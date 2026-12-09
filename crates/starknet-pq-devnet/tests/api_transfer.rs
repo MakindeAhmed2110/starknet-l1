@@ -120,15 +120,22 @@ async fn http(
     }
     request.push_str("\r\n");
     request.push_str(body.unwrap_or(""));
-    let mut stream = TcpStream::connect(api_addr).await.unwrap();
-    stream.write_all(request.as_bytes()).await.unwrap();
+    let stream = TcpStream::connect(api_addr).await.unwrap();
+    let (mut from_server, mut to_server) = stream.into_split();
     let mut answer = Vec::new();
-    // A server that refuses a long request may close before it has read all of it.
-    let _ = stream.read_to_end(&mut answer).await;
+    // A server that refuses a long request may answer and close before it has read all of it.
+    // The write can then fail, and the read can end in an error with all, part or none of the
+    // answer taken. So the answer is read while the request is written, and neither result
+    // fails the test by itself: an answer without a whole head fails where it is parsed, with
+    // both results in the message.
+    let (write_result, read_result) = tokio::join!(
+        to_server.write_all(request.as_bytes()),
+        from_server.read_to_end(&mut answer),
+    );
     let answer = String::from_utf8(answer).unwrap();
-    let (head, body) = answer
-        .split_once("\r\n\r\n")
-        .unwrap_or_else(|| panic!("no end of head in {answer:?}"));
+    let (head, body) = answer.split_once("\r\n\r\n").unwrap_or_else(|| {
+        panic!("no end of head in {answer:?} (write: {write_result:?}, read: {read_result:?})")
+    });
     let mut lines = head.split("\r\n");
     let status = lines
         .next()
