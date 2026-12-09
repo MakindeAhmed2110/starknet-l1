@@ -2514,6 +2514,18 @@ held, since another proof may still complete it. The node says which of these ha
 passed and made no tip: a transaction of the candidate is held nowhere any more (6.5), so that no block is
 stored, or the block was stored and did not join the chain. It refuses a proof while it is syncing.
 
+**In the code: the miner that calls.** The client's side of the two calls is built as a library in
+`starknet-pq-miner`, and no process runs it yet (step 4 of the order of work). A task
+(`aux_work_fetcher`) calls `createauxblock` every second with the miner's reward address and gives the answer's
+work, the block hash at the target of `bits`, to a pool of hashing threads (`hashing_pool`), each on extra
+nonces of its own. A proof a thread finds is written as AuxPoW bytes and handed in with `submitauxblock`, with
+the chain ID of the answer the block came in; the task then calls `createauxblock` at once. A call is given
+5 s (*policy*). A poll that fails, times out or answers what is not work is logged and counted, and the threads
+stay on the last work answered; before a first answer they are idle. A proof is handed in once: `true` counts
+as accepted, `false` as refused, a failure as failed, and none is tried again. The threads go on hashing the
+same work while a proof is handed in. The task remembers its last 8 answers for the chain ID; a proof for a
+block that is none of theirs is counted as failed and not handed in.
+
 ## 7. Open: reorgs, sync without a state root, chain proofs, block interval
 
 Decisions so far are marked; the rest is open.

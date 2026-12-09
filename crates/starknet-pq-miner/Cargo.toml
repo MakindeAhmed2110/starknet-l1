@@ -15,7 +15,7 @@ starknet-pq-net = { path = "../starknet-pq-net" }
 starknet-pq-p2p = { path = "../starknet-pq-p2p" }
 # The answers of a producer's mining RPC are JSON.
 serde_json = { version = "1.0.140", default-features = false, features = ["std"] }
-tokio = { version = "1.52.3", default-features = false, features = ["rt", "macros", "sync", "net"] }
+tokio = { version = "1.52.3", default-features = false, features = ["rt", "macros", "sync", "net", "time"] }
 # The URL of a producer's mining RPC and the header a miner authenticates with. Both crates
 # are in the tree through the API's JSON-RPC server.
 http = "1.3"
