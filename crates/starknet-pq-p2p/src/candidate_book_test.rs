@@ -12,7 +12,7 @@ fn template(tx_byte: u8) -> Arc<SharedTemplate> {
     let parent = ChainTip {
         hash: BlockHash::from([1; 32]),
         height: Height(41),
-        total_work: Work(100),
+        total_work: Work::from(100),
     };
     let tx_ids = vec![TxHash::from([tx_byte; 32])];
     let content = BlockContent {

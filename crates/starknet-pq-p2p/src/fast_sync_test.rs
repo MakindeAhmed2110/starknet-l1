@@ -1837,7 +1837,7 @@ fn a_node_that_is_not_synced_asks_nobody() {
     let (mut node, hashes, _) = node_on_blocks_with_transactions();
     // A peer that claims more work than the node holds: the node syncs from it, and until
     // that sync ends it asks no peer for proven ranges.
-    let actions = connect_with_work(&mut node, 2, true, Work(1_000));
+    let actions = connect_with_work(&mut node, 2, true, Work::from(1_000));
     assert_eq!(proven_ranges_requests(&actions), vec![]);
     assert!(!node.is_synced());
     assert_eq!(asked_on_tick(&mut node, NOW), vec![]);

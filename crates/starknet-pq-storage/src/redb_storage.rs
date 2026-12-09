@@ -98,13 +98,15 @@ const LATEST_CHAIN_PROOF_KEY: &str = "latest_chain_proof";
 const NETWORK_PARAMS_KEY: &str = "network_params";
 const FORMAT_VERSION_KEY: &str = "format_version";
 /// The version of the tables and row encodings. A file of another version is refused.
+/// Version 10 holds a chain's work in 32 bytes, in the rows of `headers` and in the tip, where
+/// version 9 held it in 16.
 /// Version 9 has no tables `delayed_actions` and `delayed_by_account`, and its undo records
 /// number the state tables without them, which a build of version 8 decodes as other tables.
 /// Version 8 holds headers of 168 bytes, with the `release_commitment` a build of version 7
 /// does not decode. Version 7 holds the queue of delayed transfers: the tables `delayed_transfers` and
 /// `delayed_meta`, and their rows in the undo records, which a build of version 6 does not
 /// decode. Version 6 put the time an alert was raised at the end of a row of `accounts`.
-pub const FORMAT_VERSION: u64 = 9;
+pub const FORMAT_VERSION: u64 = 10;
 
 /// Why a database file could not be opened.
 #[derive(Debug)]

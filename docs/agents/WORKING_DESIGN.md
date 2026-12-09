@@ -434,8 +434,8 @@ definitions other than the default one. Of items 13 to 18,
 as implemented: the gas costs are placeholders (a signature verification is 50,000); every undo
 record of the current chain is kept, none is pruned; the wallet, which is not told which recipients have a
 record, budgets for all of them being new; a database file of a format version other than this build's, which
-is 9, is refused. Of fast sync (section 8, items 20 to 22 and 26), the opening of section 8 says what is not
-built. The protocol version is 9, the only one a node
+is 10, is refused. Of fast sync (section 8, items 20 to 22 and 26), the opening of section 8 says what is not
+built. The protocol version is 10, the only one a node
 speaks: a peer of an earlier one is refused at the handshake. The proof and its prover are in
 `prover/crates/circuit_proofs`, on the nightly toolchain, and its verifier in
 `crates/starknet-pq-proof-verifier`, on stable. The state table of item 31
@@ -447,7 +447,8 @@ transfers: the tables `delayed_transfers` and `delayed_meta`, and their rows in 
 version 8 and protocol version 9 are the header's `release_commitment` (6.1), which changes every stored
 header and every header a peer sends. Format version 9 removed the tables `delayed_actions` and
 `delayed_by_account` of the rules the account design replaced, and numbers the state tables of an undo
-record without them.
+record without them. Format version 10 and protocol version 10 are a chain's work in 32 bytes (2.0), in the
+rows of `headers`, in the tip and in the `Handshake`.
 
 Contents:
 1. Discovery
@@ -632,7 +633,7 @@ validation, execution) is section 4.
 
 - `Handshake(version, network, relay_txs, seals_candidates, tip, work)`, followed by session authentication (1.2).
   - `version`: protocol version. Both sides use the highest version both support (versioned flow registry).
-    The code speaks one version, 8, and refuses a peer of an earlier one.
+    The code speaks one version, 10, and refuses a peer of an earlier one.
   - `network`: network ID (testnet, mainnet…). A mismatch → disconnect.
   - `relay_txs`: whether the node wants transaction announcements, as the `relay` flag of Bitcoin's `version`
     message. It is not a permission: **any peer may send transactions to any node**, whatever its own flag.
@@ -645,7 +646,11 @@ validation, execution) is section 4.
     peers that set it (a **miner peer**) and to no other. Independent of `relay_txs`: a miner needs no pool.
   - `tip`: hash of the peer's best block.
   - `work`: the peer's **total accumulated proof of work** up to its tip, i.e. the sum over its chain of the expected
-    number of hash attempts per block (from each block's difficulty target).
+    number of hash attempts per block (from each block's difficulty target). A 256-bit number, as Bitcoin's
+    chain work is (decided 2026-12-09): a block of target `t` in full adds `2^256 / (t + 1)`, rounded down,
+    computed as Bitcoin does. On the wire and in the store it is 32 bytes, little-endian. The sum is exact and
+    is never capped: a block of the hardest target a header holds (6.1) is 2^128 hashes, so the work of a
+    chain of fewer than 2^64 blocks is below 2^256.
     - Fork choice is by most work, not by height. A long chain of low-difficulty blocks has more height but
       less work, so height can be faked cheaply and work can't.
     - It tells us whether this peer has a better chain than ours, and so whether to sync from it. The claim is

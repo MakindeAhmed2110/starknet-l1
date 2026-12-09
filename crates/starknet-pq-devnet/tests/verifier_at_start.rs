@@ -71,12 +71,12 @@ async fn a_node_started_with_a_verifier_asks_a_peer_with_more_work_for_its_prove
         .expect("the node opens its connection with the network's preamble")
         .stream;
     let peer_handshake = Handshake {
-        version: ProtocolVersion::V9,
+        version: ProtocolVersion::V10,
         network: NETWORK,
         relay_txs: false,
         seals_candidates: false,
         tip: BlockHash::from([7; 32]),
-        work: Work(u128::MAX),
+        work: Work::from(u128::MAX),
     };
     write_message(&mut stream, &Message::Handshake(peer_handshake))
         .await

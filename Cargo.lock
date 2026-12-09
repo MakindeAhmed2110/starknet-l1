@@ -3250,6 +3250,7 @@ dependencies = [
  "blake2",
  "ledger_core",
  "proptest",
+ "ruint",
  "sha2 0.11.1",
 ]
 

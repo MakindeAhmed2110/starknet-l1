@@ -9,7 +9,9 @@
 use core::fmt;
 
 use crate::hash::Digest;
+use crate::units::Work;
 use ledger_core::{Decode, DecodeError, Encode, Reader};
+use ruint::aliases::U256;
 
 /// Bytes of a full target.
 pub const FULL_TARGET_BYTES: usize = 32;
@@ -65,6 +67,25 @@ impl FullTarget {
     pub fn is_met_by(&self, pow_digest: &Digest) -> bool {
         // Arrays of bytes compare as the big-endian numbers they hold.
         pow_digest.as_bytes() <= &self.0
+    }
+
+    /// Expected hash attempts to meet this target: `2^256 / (target + 1)`, computed as Bitcoin
+    /// does, `(!target / (target + 1)) + 1`. `None` for the target zero, whose work is 2^256
+    /// and does not fit.
+    pub fn work(self) -> Option<Work> {
+        let target = U256::from_be_bytes(self.0);
+        if target == U256::ZERO {
+            return None;
+        }
+        let Some(divisor) = target.checked_add(U256::ONE) else {
+            // The target 2^256 - 1, which every hash meets: one attempt.
+            return Some(Work::from(1));
+        };
+        // The quotient is below 2^255, since the divisor is at least 2.
+        let hashes = (!target / divisor)
+            .checked_add(U256::ONE)
+            .expect("a quotient by 2 or more is below 2^256 - 1");
+        Some(Work::from_be_bytes(hashes.to_be_bytes()))
     }
 
     /// The compact form of the largest target a [`CompactTarget`] can hold that is at most

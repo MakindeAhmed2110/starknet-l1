@@ -178,7 +178,7 @@ fn fixed_target_rules_read_the_parent_header() {
     let parent = StoredHeader {
         header: header(BlockHash::default(), 0),
         height: Height(0),
-        total_work: Work(1),
+        total_work: Work::from(1),
         status: BlockStatus::Stored,
     };
     assert_eq!(rules.next_target(&parent, &|_| None), Some(Target(7)));

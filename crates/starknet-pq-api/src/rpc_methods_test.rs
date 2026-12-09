@@ -12,7 +12,7 @@ fn sender_account() -> AccountAtTip {
         tip: ChainTip {
             hash: BlockHash(Digest([1; 32])),
             height: Height(9),
-            total_work: Work(10),
+            total_work: Work::from(10),
         },
         record: AccountRecord {
             balance: Amount(5),

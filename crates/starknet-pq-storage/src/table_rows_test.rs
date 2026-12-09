@@ -21,7 +21,8 @@ fn stored_header(status: BlockStatus) -> StoredHeader {
             difficulty_target: Target(13),
         },
         height: Height(15),
-        total_work: Work(u128::MAX - 16),
+        // Above 2^128, so that all 32 bytes of the work are in the row.
+        total_work: Work::from_be_bytes([0xa5; 32]),
         status,
     }
 }
@@ -55,7 +56,7 @@ fn a_chain_tip_and_a_transaction_id_list_round_trip() {
     let tip = ChainTip {
         hash: BlockHash::from([1; 32]),
         height: Height(2),
-        total_work: Work(3),
+        total_work: Work::from(3),
     };
     assert_eq!(
         decode_chain_tip(&mut Reader::new(&encode_chain_tip(&tip))),

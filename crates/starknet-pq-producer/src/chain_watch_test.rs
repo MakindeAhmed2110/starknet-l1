@@ -63,7 +63,7 @@ impl Headers {
             StoredHeader {
                 header,
                 height: parent_stored.height.plus(1),
-                total_work: parent_stored.total_work.plus(Work(1)),
+                total_work: parent_stored.total_work.plus(Work::from(1)),
                 status: BlockStatus::Stored,
             },
         );
@@ -198,7 +198,7 @@ async fn a_missing_header_and_a_foreign_genesis_are_errors() {
     let unknown_tip = ChainTip {
         hash: unknown,
         height: Height(1),
-        total_work: Work(1),
+        total_work: Work::from(1),
     };
     assert_eq!(
         watch

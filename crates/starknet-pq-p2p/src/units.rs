@@ -6,6 +6,7 @@ use core::ops::{Add, Sub};
 use crate::compact_target::{FULL_TARGET_BYTES, FullTarget};
 use crate::hash::Digest;
 use ledger_core::{Decode, DecodeError, Encode, Reader};
+use ruint::aliases::U256;
 
 /// A block height: genesis is 0.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
@@ -63,28 +64,67 @@ impl Decode for Height {
     }
 }
 
+/// Bytes of an encoded [`Work`].
+pub const WORK_BYTES: usize = 32;
+
 /// Accumulated proof of work: the expected number of hash attempts a chain represents, summed
-/// over its blocks from each block's target (design §2.0). Saturating, never wrapping.
+/// over its blocks from each block's target (design §2.0). A 256-bit number, as Bitcoin's
+/// chain work is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
-pub struct Work(pub u128);
+pub struct Work(U256);
 
 impl Work {
-    pub const ZERO: Self = Self(0);
+    pub const ZERO: Self = Self(U256::ZERO);
 
-    pub const fn plus(self, other: Self) -> Self {
-        Self(self.0.saturating_add(other.0))
+    /// The work whose big-endian bytes are `bytes`.
+    pub const fn from_be_bytes(bytes: [u8; WORK_BYTES]) -> Self {
+        Self(U256::from_be_bytes(bytes))
+    }
+
+    /// The work as big-endian bytes.
+    pub const fn to_be_bytes(self) -> [u8; WORK_BYTES] {
+        self.0.to_be_bytes()
+    }
+
+    /// The work of a chain of work `self` extended by a block of work `other`.
+    ///
+    /// # Panics
+    ///
+    /// When the sum does not fit 256 bits, which no chain reaches: a block's work is at most
+    /// 2^128 hashes, that of the hardest [`Target`], and a chain has fewer than 2^64 blocks.
+    pub fn plus(self, other: Self) -> Self {
+        Self(self.0.checked_add(other.0).expect(
+            "a chain's work fits 256 bits: a block's is at most 2^128 and a chain has fewer \
+             than 2^64 blocks",
+        ))
     }
 }
 
+impl From<u128> for Work {
+    fn from(hashes: u128) -> Self {
+        Self(U256::from(hashes))
+    }
+}
+
+/// As a decimal number of hashes.
+impl fmt::Display for Work {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(formatter)
+    }
+}
+
+/// 32 bytes, little-endian, as every integer of this encoding.
 impl Encode for Work {
     fn encode_to(&self, out: &mut Vec<u8>) {
-        self.0.encode_to(out);
+        out.extend_from_slice(&self.0.to_le_bytes::<WORK_BYTES>());
     }
 }
 
 impl Decode for Work {
     fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        reader.read_u128().map(Self)
+        reader
+            .take_array::<WORK_BYTES>()
+            .map(|bytes| Self(U256::from_le_bytes(bytes)))
     }
 }
 
@@ -112,13 +152,12 @@ impl Target {
         self.full().is_met_by(pow_digest)
     }
 
-    /// Expected hash attempts to meet this target: `2^128 / (target + 1)`, computed as
-    /// Bitcoin does (`(!target / (target + 1)) + 1`) so it never overflows.
-    pub const fn work(self) -> Work {
-        if self.0 == u128::MAX {
-            return Work(1);
-        }
-        Work(((u128::MAX - self.0) / (self.0 + 1)).saturating_add(1))
+    /// Expected hash attempts to meet this target: `2^128 / (target + 1)` rounded down, 2^128
+    /// for the target zero, which is the work of [`Self::full`].
+    pub fn work(self) -> Work {
+        self.full()
+            .work()
+            .expect("a target over 128 one bits is not zero")
     }
 }
 
@@ -145,7 +184,7 @@ pub struct ProtocolVersion(pub u16);
 
 impl ProtocolVersion {
     /// The only version this build speaks.
-    pub const V9: Self = Self(9);
+    pub const V10: Self = Self(10);
 }
 
 impl Encode for ProtocolVersion {

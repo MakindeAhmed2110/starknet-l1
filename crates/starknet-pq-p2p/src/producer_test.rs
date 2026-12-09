@@ -19,7 +19,7 @@ fn parent_tip() -> ChainTip {
     ChainTip {
         hash: BlockHash::from([1; 32]),
         height: Height(41),
-        total_work: Work(100),
+        total_work: Work::from(100),
     }
 }
 

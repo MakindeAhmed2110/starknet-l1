@@ -73,7 +73,7 @@ fn block(parent_hash: BlockHash, height: u64, salt: u8) -> (BlockHash, StoredHea
     let stored = StoredHeader {
         header,
         height: Height(height),
-        total_work: Work(u128::from(height) + 1),
+        total_work: Work::from(u128::from(height) + 1),
         status: BlockStatus::Stored,
     };
     (header.hash(), stored)
@@ -833,7 +833,7 @@ fn a_refused_file_of_another_format_version_keeps_every_row_it_held() {
 
 #[test]
 fn a_file_of_another_format_version_is_refused() {
-    assert_eq!(FORMAT_VERSION, 9);
+    assert_eq!(FORMAT_VERSION, 10);
     // Version 2 had the proof of work in the header row and no `seals` table. Version 3 had
     // undo records of overwritten records and created addresses, which do not decode as the
     // rows of version 4. Version 4 had a miner address in each seal. Version 5 had rows of
@@ -841,8 +841,9 @@ fn a_file_of_another_format_version_is_refused() {
     // Version 6 had no queue of delayed transfers: neither its tables nor its rows in an undo
     // record. Version 7 had headers of 136 bytes, without the release commitment. Version 8
     // had the tables of delayed actions and of an account's slots, and gave the queue and
-    // its counter the tags 4 and 5 in an undo record.
-    for other_version in [1_u64, 2, 3, 4, 5, 6, 7, 8, 10] {
+    // its counter the tags 4 and 5 in an undo record. Version 9 had a chain's work in 16
+    // bytes.
+    for other_version in [1_u64, 2, 3, 4, 5, 6, 7, 8, 9, 11] {
         let directory = TempDir::new().unwrap();
         let path = directory.path().join("chain.redb");
         {

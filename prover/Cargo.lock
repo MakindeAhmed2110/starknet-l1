@@ -3195,6 +3195,7 @@ name = "starknet-pq-p2p"
 version = "0.1.0"
 dependencies = [
  "ledger_core",
+ "ruint",
  "sha2 0.11.1",
 ]
 

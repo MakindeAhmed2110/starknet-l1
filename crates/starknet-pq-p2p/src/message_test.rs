@@ -8,12 +8,12 @@ use ledger_core::decode_exact;
 
 fn sample_handshake() -> Handshake {
     Handshake {
-        version: ProtocolVersion::V9,
+        version: ProtocolVersion::V10,
         network: NetworkId(7),
         relay_txs: true,
         seals_candidates: false,
         tip: BlockHash::from([3; 32]),
-        work: Work(1234),
+        work: Work::from(1234),
     }
 }
 
@@ -204,7 +204,7 @@ fn the_handshake_flags_are_one_byte_each_after_the_network() {
     })
     .encode();
     assert_eq!(bytes[1 + 2 + 8..1 + 2 + 8 + 2], [0, 1]);
-    assert_eq!(bytes.len(), 1 + 2 + 8 + 2 + 32 + 16);
+    assert_eq!(bytes.len(), 1 + 2 + 8 + 2 + 32 + 32);
 }
 
 #[test]

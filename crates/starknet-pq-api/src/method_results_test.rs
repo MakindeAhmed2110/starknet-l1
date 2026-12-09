@@ -15,7 +15,7 @@ fn tip(height: u64) -> ChainTip {
     ChainTip {
         hash: BlockHash(Digest([0xaa; 32])),
         height: Height(height),
-        total_work: Work(1),
+        total_work: Work::from(1),
     }
 }
 
@@ -178,7 +178,7 @@ fn a_block_lists_its_hashes_and_its_bodies_only_when_asked() {
         stored: StoredHeader {
             header: header(),
             height: Height(12),
-            total_work: Work(13),
+            total_work: Work::from(13),
             status: BlockStatus::Stored,
         },
         tx_ids: vec![body.tx_hash()],

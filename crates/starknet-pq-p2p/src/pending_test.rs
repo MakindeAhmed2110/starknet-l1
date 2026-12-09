@@ -16,7 +16,7 @@ fn block(parent: BlockHash, missing: &[TxHash], received: u64, peer: u64) -> Pen
         seal: Box::new(seal(&header)),
         tx_ids: missing.to_vec(),
         height: Height(1),
-        total_work: Work(1),
+        total_work: Work::from(1),
         missing: missing.iter().copied().collect(),
         announcers: vec![PeerId(peer)],
         first_received: received,

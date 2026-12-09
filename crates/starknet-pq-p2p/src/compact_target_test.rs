@@ -381,6 +381,43 @@ fn easiest_target_is_met_by_hashes_below_half_of_the_range() {
 }
 
 #[test]
+fn work_is_2_to_the_256_over_the_target_plus_one() {
+    // Bitcoin's genesis block: its chain work is 0x100010001.
+    let genesis = CompactTarget::from_bits(0x1d00_ffff).expect("Bitcoin's genesis nBits");
+    assert_eq!(genesis.full().work(), Some(Work::from(0x0001_0001_0001)));
+    // The easiest target: 2^256 / (0x7fffff * 2^232 + 1), two hashes and a fraction.
+    assert_eq!(FullTarget::EASIEST.work(), Some(Work::from(2)));
+    // The hardest: 2^256 / (2^64 + 1) rounds down to 2^192 - 2^128 + 2^64 - 1.
+    let mut hardest_work = [0u8; FULL_TARGET_BYTES];
+    hardest_work[8..16].fill(0xff);
+    hardest_work[24..].fill(0xff);
+    assert_eq!(
+        FullTarget::HARDEST.work(),
+        Some(Work::from_be_bytes(hardest_work))
+    );
+    // Every hash meets the target of all one bits; none meets zero.
+    assert_eq!(
+        FullTarget::from_be_bytes([0xff; FULL_TARGET_BYTES]).work(),
+        Some(Work::from(1))
+    );
+    assert_eq!(small_full_target(0).work(), None);
+    // The target 1: 2^255 hashes.
+    let mut two_to_the_255 = [0u8; FULL_TARGET_BYTES];
+    two_to_the_255[0] = 0x80;
+    assert_eq!(
+        small_full_target(1).work(),
+        Some(Work::from_be_bytes(two_to_the_255))
+    );
+    // 2^128 - 1: 2^128 hashes.
+    let mut two_to_the_128 = [0u8; FULL_TARGET_BYTES];
+    two_to_the_128[15] = 1;
+    assert_eq!(
+        small_full_target(u128::MAX).work(),
+        Some(Work::from_be_bytes(two_to_the_128))
+    );
+}
+
+#[test]
 fn encoding_is_four_little_endian_bytes_as_in_a_bitcoin_header() {
     let compact = CompactTarget::from_bits(0x1d00_ffff).expect("Bitcoin's genesis nBits");
     assert_eq!(compact.encode(), vec![0xff, 0xff, 0x00, 0x1d]);

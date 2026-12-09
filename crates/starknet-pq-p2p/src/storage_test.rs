@@ -29,7 +29,7 @@ fn stored(parent: BlockHash, height: u64, work: u128) -> StoredHeader {
     StoredHeader {
         header: header(parent, height),
         height: Height(height),
-        total_work: Work(work),
+        total_work: Work::from(work),
         status: BlockStatus::Stored,
     }
 }
@@ -172,7 +172,7 @@ fn main_chain_tip_accounts_and_bans() {
     let tip = |byte: u8, height: u64| ChainTip {
         hash: BlockHash::from([byte; 32]),
         height: Height(height),
-        total_work: Work(u128::from(height) + 1),
+        total_work: Work::from(u128::from(height) + 1),
     };
     storage.write(vec![
         WriteOp::ConnectTip { tip: tip(0, 0) },
