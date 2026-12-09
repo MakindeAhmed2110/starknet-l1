@@ -2414,10 +2414,10 @@ No rule is special for the first blocks.
 
 ---
 
-### 6.8 Mining pools: the plan (not implemented)
+### 6.8 Mining pools: the plan, and what of it is built
 
 This subsection says where merge mining is going, so that changes to what is in the code go the same way. What
-it plans is not in the code: the two calls, and the change of the stored and relayed format. Where it describes the seal and its check as they are today, it says so.
+it plans is not in the code: the change of the stored and relayed format. The two calls are built. Where it describes the seal and its check as they are today, it says so.
 
 **What is asked.** The requirements behind the implementation design ask that a Bitcoin pool mines this chain
 with what it already runs for other merge-mined chains: no change to ASICs, firmware or Stratum, one commitment
@@ -2460,7 +2460,7 @@ on the producer:
 | 1 | The hash the pool is handed is exactly what the proof commits to, since pool software puts it in its tree as it is | done: the leaf is the block hash (6.1) |
 | 2 | The proof is checked by the rules pool software builds it for | done for a proof with the magic bytes: 6.1 takes Namecoin's `CAuxPow::check` for the leaf, the byte orders and the slot formula, and is tested on a recorded Dogecoin block. It is stricter in three ways: the magic bytes are required, the coinbase is parsed in full, and it must be longer than a Merkle node. A proof Namecoin accepts without the magic bytes is refused here; step 2 of the order of work shows whether pool software sends any such proof |
 | 3 | The producer reads the proof in the bytes a pool sends | done: `aux_pow::seal_from_aux_pow` reads Namecoin's `CAuxPow` serialization, with or without the coinbase's witness, into a seal, and is tested on the recorded Dogecoin block. It refuses a proof whose coinbase index is not 0, and drops the parent block's hash and the chain index, which the check does not read. `aux_pow::aux_pow_from_seal` writes a seal as those bytes, for a miner that submits its own proof: the parent block's hash is the hash of the header, the coinbase index 0, and the chain index the slot the coinbase and the chain ID fix; on the seal of the recorded Dogecoin block it gives that block's proof, byte for byte |
-| 4 | The producer offers the two calls | not built |
+| 4 | The producer offers the two calls | done: `aux_calls` in `starknet-pq-api`, on the mining port of a devnet node (see "In the code" below), tested through the miner's client |
 
 **One format, the pools'.** A seal today, which a miner peer sends (6.5), holds what an AuxPoW holds in this
 repository's own encoding: it leaves out three fields of Namecoin's `CAuxPow` that the check does not read (the
@@ -2471,8 +2471,8 @@ software, since only that shows which bytes pools send.
 
 **Order of work.**
 
-1. The two calls on the producer, which hand the proof, through the reader of the standard AuxPoW bytes
-   (built), to the check of 6.1.
+1. The two calls on the producer, which hand the proof, through the reader of the standard AuxPoW bytes,
+   to the check of 6.1 (built).
 2. A run against existing pool software on a local network: the pool fetches a candidate, mines it, submits the
    proof, and a second node accepts the block and sees the reward at the pool's address.
 3. The stored and relayed format becomes the one that run used.
@@ -2488,8 +2488,8 @@ not what separates this chain's networks.
 **In the code: the candidates of the calls.** The node's side of `createauxblock` is built
 (`Node::candidate_for`), and so is its side of `submitauxblock`, below. A process reaches both through its
 node's handle (`NodeHandle::candidate_for` and `NodeHandle::aux_proof_submitted` in `starknet-pq-net`), whose
-service logs the warning at the cap. Of the JSON-RPC calls that serve them, the port is built
-(`mining_server::serve_mining` in `starknet-pq-api`) and no method is: it answers `POST /` alone, 404 for
+service logs the warning at the cap. The port that serves them is built
+(`mining_server::serve_mining` in `starknet-pq-api`), and so are the two calls on it, below: it answers `POST /` alone, 404 for
 another path and 405 for another HTTP method, with no CORS headers, and asks for HTTP basic authentication
 unless that is turned off. A credential is a user and a password, kept as a digest, or a user and a salted
 hash of its password in the format of Bitcoin Core's `rpcauth` (`user:salt$hash`, the hash HMAC-SHA256 of the
@@ -2517,7 +2517,19 @@ Core's: 404 for a method that is not found, 400 for an invalid request and 500 o
 that says it is JSON-RPC 2.0; a request that is no call gets 400 or 500 whatever it says. The port answers its calls with it (`mining_call_service`): a request body longer
 than the limit (256 KiB by default) is answered 413, and the calls of a connection beyond those served at once
 (256 by default), or a call beyond as many answered at once, are answered 429; the call layer counts the
-connections itself, since jsonrpsee would count them in its JSON-RPC service, which no request reaches. It has no method yet: every call is answered "Method not found" (-32601). A producer keeps what the
+connections itself, since jsonrpsee would count them in its JSON-RPC service, which no request reaches. The two calls are built on it (`aux_calls`), and a devnet node's port serves them. `createauxblock`
+takes one string, the address as the API writes it (`0x` and 64 lowercase hex digits; -5 otherwise), and answers
+Namecoin's seven fields, the full target under the name `target`; a node with no candidate answers -10. A
+candidate that pays more than 2^64 - 1 is answered -32603 and no value: pool software reads `coinbasevalue` into
+64 bits. `submitauxblock` takes two strings, the hash as `GetHex` writes it and the proof as hex, both read in
+either case: a hash that is not 64 hex digits is answered -8, and a proof that is not hex, or longer than 32,768
+bytes, -22, before the node is asked. Then -10 while syncing, -8 for an unknown hash, -22 for a proof that does
+not decode, `false` for a proof that fails, or passes and its block does not join the chain (a transaction of
+it is gone, so it is not stored, or its state validation fails, which leaves it in storage off the chain), with
+the reason logged as a warning, and `true` when the block joins the chain, as the new tip: a candidate extends
+the tip, and one of an earlier tip is no candidate any more (-8), so no valid block of a proof lands on a side
+branch. Either call is answered -1 for another number of parameters and -3 for one that is not a string,
+as Bitcoin Core does. A producer keeps what the
 candidates of its template share, and the candidate of a reward address is that with the address: one header
 hash, with no transaction chosen or executed again. Every candidate of a template carries the template's
 timestamp, not the time it was made: what a block releases and what its transactions do depend on its time

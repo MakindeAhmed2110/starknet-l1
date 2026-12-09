@@ -1,6 +1,8 @@
 //! The mining calls' port of a running node: with a data directory and no other credential
 //! the node writes a cookie file there, the port serves a caller that presents the cookie and
-//! refuses one that does not, and the port and the file go when the node stops.
+//! refuses one that does not, and the port and the file go when the node stops. A producer's
+//! port hands the miner crate's client a candidate and stores the block of the proof it
+//! brings back.
 
 use std::io::{self, Write};
 use std::net::SocketAddr;
@@ -8,9 +10,16 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use starknet_pq_devnet::chain_params::ChainParams;
+use starknet_pq_devnet::chain_params::{BLOCK_REWARD, CHAIN_ID, ChainParams, reward_address};
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, run};
 use starknet_pq_devnet::mining_rpc_config::MiningRpcConfig;
+use starknet_pq_miner::aux_block::AuxBlock;
+use starknet_pq_miner::aux_rpc_client::{AuxRpcClient, AuxRpcError};
+use starknet_pq_miner::aux_rpc_credentials::AuxRpcCredentials;
+use starknet_pq_miner::aux_rpc_endpoint::AuxRpcEndpoint;
+use starknet_pq_miner::hashing_thread::{AuxWork, ExtraNonceRun, HashingThread, StepOutcome};
+use starknet_pq_p2p::aux_pow::aux_pow_from_seal;
+use starknet_pq_p2p::seal::Seal;
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::NetworkId;
 use starknet_pq_producer::runner::RunError;
@@ -152,6 +161,117 @@ fn basic(user_colon_password: &[u8]) -> String {
     encoded
 }
 
+/// The miner crate's client of the port at `mining_addr`, with the credential in `cookie`,
+/// the bytes of the cookie file.
+fn client(mining_addr: SocketAddr, cookie: &[u8]) -> AuxRpcClient {
+    let (user, password) = std::str::from_utf8(cookie)
+        .unwrap()
+        .split_once(':')
+        .expect("a cookie is a user, a colon and a password");
+    AuxRpcClient::new(
+        AuxRpcEndpoint::from_url(&format!("http://{mining_addr}/")).unwrap(),
+        Some(AuxRpcCredentials::from_user_and_password(user, password).unwrap()),
+    )
+}
+
+/// A seal for `aux_block`, found as the miner's hashing thread finds one.
+fn seal_for(aux_block: &AuxBlock) -> Seal {
+    let work = AuxWork {
+        block_hash: aux_block.block_hash,
+        target: aux_block.bits,
+    };
+    let extra_nonces = ExtraNonceRun::split(1, 1.try_into().unwrap())[0];
+    let mut hashing_thread = HashingThread::new(work, extra_nonces, 4_096.try_into().unwrap());
+    // The test's difficulty is 16 hashes a block, so a batch of 4,096 misses once in 2^381.
+    match hashing_thread.step().outcome {
+        StepOutcome::Found(seal) => seal,
+        outcome => panic!("no seal in the first batch: {outcome:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_producer_hands_out_a_candidate_and_stores_the_block_of_its_proof() {
+    let data_dir = TempDir::new().unwrap();
+    let mut config = config(Some(data_dir.path().to_path_buf()), cookie_port());
+    config.producer_id = Some(1);
+    config.params.difficulty = 16;
+    // Long enough for a slow machine: the test stops the node itself when it is done.
+    config.run_for = Some(WAIT);
+    let printed = Printed::default();
+    let mut out = printed.clone();
+    let process = tokio::spawn(async move { run(&config, &mut out).await.map(|_| ()) });
+    let mining_addr: SocketAddr = printed
+        .wait_after("mining calls on ")
+        .await
+        .parse()
+        .unwrap();
+    let cookie = std::fs::read(printed.wait_after("mining cookie in ").await)
+        .expect("the cookie file is read while the node runs");
+    let client = client(mining_addr, &cookie);
+
+    // A candidate on genesis that pays the caller's address the block reward.
+    let pool_address = reward_address(7);
+    let first = client.create_aux_block(&pool_address).await.unwrap();
+    assert_eq!(first.chain_id, CHAIN_ID);
+    assert_eq!(first.height.0, 1);
+    assert_eq!(u128::from(first.coinbase_value), BLOCK_REWARD);
+    // The full target is the compact one's.
+    assert_eq!(first.full_target, first.bits.full());
+    // The same address is handed the same candidate again, and another address another.
+    assert_eq!(client.create_aux_block(&pool_address).await, Ok(first));
+    let other = client.create_aux_block(&reward_address(8)).await.unwrap();
+    assert_ne!(other.block_hash, first.block_hash);
+    assert_eq!(other.previous_block_hash, first.previous_block_hash);
+
+    let seal = seal_for(&first);
+    let aux_pow_bytes = aux_pow_from_seal(&seal, CHAIN_ID).unwrap();
+    // A proof for one candidate is no proof for another: `false`, and nothing is stored.
+    assert_eq!(
+        client
+            .submit_aux_block(&other.block_hash, &aux_pow_bytes)
+            .await,
+        Ok(false)
+    );
+    // Bytes that are no proof, and a hash of no candidate.
+    assert_eq!(
+        client
+            .submit_aux_block(&first.block_hash, &aux_pow_bytes[1..])
+            .await,
+        Err(AuxRpcError::AuxPowDecodeFailed)
+    );
+    assert_eq!(
+        client
+            .submit_aux_block(&first.previous_block_hash, &aux_pow_bytes)
+            .await,
+        Err(AuxRpcError::BlockHashUnknown)
+    );
+    assert_eq!(
+        client.create_aux_block(&pool_address).await,
+        Ok(first),
+        "a refused proof changed the candidate"
+    );
+
+    // The proof of the candidate stores its block, and the next candidate extends it.
+    assert_eq!(
+        client
+            .submit_aux_block(&first.block_hash, &aux_pow_bytes)
+            .await,
+        Ok(true)
+    );
+    let next = client.create_aux_block(&pool_address).await.unwrap();
+    assert_eq!(next.previous_block_hash, first.block_hash);
+    assert_eq!(next.height.0, 2);
+    // The candidates of the old tip are gone with it.
+    assert_eq!(
+        client
+            .submit_aux_block(&first.block_hash, &aux_pow_bytes)
+            .await,
+        Err(AuxRpcError::BlockHashUnknown)
+    );
+    // The stop of a node is the other test's to check.
+    process.abort();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_node_writes_its_cookie_and_serves_the_mining_port_to_who_presents_it() {
     let data_dir = TempDir::new().unwrap();
@@ -170,10 +290,17 @@ async fn a_node_writes_its_cookie_and_serves_the_mining_port_to_who_presents_it(
         .expect("the cookie file is read while the node runs, within its 4 seconds");
     assert!(cookie.starts_with(b"__cookie__:"), "{cookie:?}");
 
-    // With the cookie the call reaches the JSON-RPC service, which has no method yet.
+    // With the cookie the call reaches the method, which refuses it for its parameters.
     let (status_line, answer) = call(mining_addr, Some(&basic(&cookie))).await;
     assert_eq!(status_line, "HTTP/1.1 200 OK", "{answer}");
-    assert!(answer.contains(r#""code":-32601"#), "{answer}");
+    assert!(answer.contains(r#""code":-1,"#), "{answer}");
+    // This node produces no blocks, so it has no candidate to hand out.
+    assert_eq!(
+        client(mining_addr, &cookie)
+            .create_aux_block(&reward_address(7))
+            .await,
+        Err(AuxRpcError::Syncing)
+    );
     // Without it, and with another password, the caller is refused.
     let (status_line, answer) = call(mining_addr, None).await;
     assert_eq!(status_line, "HTTP/1.1 401 Unauthorized", "{answer}");

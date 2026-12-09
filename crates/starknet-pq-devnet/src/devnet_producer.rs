@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use starknet_pq_api::api_server::{ApiLimits, ApiServer};
-use starknet_pq_api::mining_call_service::NoMiningCalls;
+use starknet_pq_api::aux_calls::AuxCalls;
 use starknet_pq_api::mining_server::serve_mining;
 use starknet_pq_api::network_info::{API_VERSION, NetworkInfo, TxFormat};
 use starknet_pq_miner::sealing_loop::{self, MinerStats, SealingConfig};
@@ -34,7 +34,8 @@ use tokio::task::JoinHandle;
 use tracing::{info, warn};
 
 use crate::chain_params::{
-    ChainParams, FundedAccounts, MAX_FUTURE_TIMESTAMP_SECS, network_params, reward_address,
+    CHAIN_ID, ChainParams, FundedAccounts, MAX_FUTURE_TIMESTAMP_SECS, network_params,
+    reward_address,
 };
 use crate::difficulty_adjustment::DifficultyAdjustment;
 use crate::fake_payments::{FakePayments, MIN_PAYMENT_INTERVAL, fake_payment_gas};
@@ -630,7 +631,7 @@ pub async fn run_with(
                     serve_mining(
                         mining_listener,
                         auth,
-                        Arc::new(NoMiningCalls),
+                        Arc::new(AuxCalls::new(producer.handle().clone(), CHAIN_ID)),
                         ApiLimits::default(),
                     )
                     .map(|mining_server| (mining_server, cookie_file))

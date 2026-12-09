@@ -49,7 +49,7 @@ refuses it. The database file does not shrink; later rows reuse the space.
 
 With `--mining-listen ADDR` a `run` process serves the mining calls for pool software on `ADDR`
 (design section 6.8): JSON-RPC at `POST /`, on a port of its own, behind HTTP basic
-authentication. It serves no method yet. A caller presents one of:
+authentication. A caller presents one of:
 
 - the cookie: the process writes `__cookie__:PASSWORD` to a file readable by its owner alone,
   with a password new at every start, and removes the file when it stops. Pool software on the
@@ -67,6 +67,36 @@ A caller without a credential is answered 401, and one with a wrong one is answe
 250 ms. `--mining-no-auth` serves every caller. A process with the port on, authentication on,
 no credential, no cookie path and no data directory does not start. `spq-prover prove` passes
 these flags on to its node, which then serves the port as well.
+
+The port serves two calls, in Namecoin's fields, byte orders and error codes. A request is one
+JSON object with `method`, positional `params` and `id`; its `jsonrpc` member may be `"2.0"`,
+`"1.0"`, anything else or absent, and a batch is refused. The answer always has `result`, `error` and `id`.
+
+- `createauxblock(address)`: a block candidate that pays `address`, written `0x` and 64
+  lowercase hex digits. The result has `hash`, `chainid`, `previousblockhash`, `coinbasevalue`,
+  `bits`, `height` and `target`. A hash is the hex of its bytes in reversed order and `target`
+  the hex of the full target, least significant byte first, both without a prefix. Errors: -5
+  for a string that is no address, -10 when the node has no candidate (it is syncing, produces
+  no blocks or has stopped producing), -32603 for a candidate that pays more than
+  `coinbasevalue` can say.
+- `submitauxblock(hash, auxpow)`: the proof of work for the candidate `hash`, as the hex of
+  Namecoin's `CAuxPow` serialization. `true` when the block joins the chain, as the
+  new tip; `false` when the proof fails its check, or passes and the block does not join the
+  chain (the node logs why). A candidate extends the tip: once the tip changes its hash is unknown. Errors: -10 while
+  the node is syncing, -8 for a hash that is not 64 hex digits or is of no candidate the node
+  holds, -22 for a proof that is not hex, is longer than 32,768 bytes or does not decode.
+
+Either call is answered -1 with its usage for another number of parameters, -3 for a
+parameter that is not a string and -32603 by a node that is stopping; another method is
+answered -32601. A request body over 256 KiB is answered 413, and a
+connection beyond the 256 served at once 429, both without a body. An error's HTTP status is
+Bitcoin Core's (404 for an unknown method, 400 for a batch or an object that is no call, 500 otherwise),
+and 200 for the error of a call that says it is JSON-RPC 2.0, whose answer also has `"jsonrpc":"2.0"`.
+
+```bash
+curl --user "$(cat DATA_DIR/.cookie)" --data-binary \
+  '{"id":1,"method":"createauxblock","params":["0x<64 hex digits>"]}' http://127.0.0.1:PORT/
+```
 
 ## The JSON-RPC API
 
