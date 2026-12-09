@@ -23,8 +23,16 @@ http = "1.3"
 tower = { version = "0.5.2", default-features = false }
 serde = { version = "1.0.219", default-features = false, features = ["derive", "std"] }
 serde_json = { version = "1.0.140", default-features = false, features = ["std"] }
-tokio = { version = "1.52.3", default-features = false, features = ["rt", "net", "sync"] }
+tokio = { version = "1.52.3", default-features = false, features = ["rt", "net", "sync", "time"] }
+# The mining calls' HTTP basic authentication: the header's base64, a digest of the credential,
+# and its comparison in constant time. All three are in the lockfile already.
+base64 = { version = "0.22.1", default-features = false, features = ["std"] }
+sha2 = { workspace = true }
+subtle = { version = "2.6.1", default-features = false }
+# Wipes what a caller presented as a credential from memory once it is compared.
+zeroize = { workspace = true }
 tracing = { version = "0.1.0", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 proptest = { workspace = true }
+tokio = { version = "1.52.3", default-features = false, features = ["rt-multi-thread", "macros", "io-util", "time"] }

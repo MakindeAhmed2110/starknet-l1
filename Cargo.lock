@@ -3155,17 +3155,21 @@ dependencies = [
 name = "starknet-pq-api"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "http",
  "jsonrpsee",
  "ledger_core",
  "proptest",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
  "starknet-pq-net",
  "starknet-pq-p2p",
+ "subtle",
  "tokio",
  "tower",
  "tracing",
+ "zeroize",
 ]
 
 [[package]]

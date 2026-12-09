@@ -21,6 +21,13 @@
 //! - [`http_layer`]: the paths, the health check and the CORS headers in front of the methods.
 //! - [`api_server`]: the server and its limits.
 //!
+//! The calls of mining pools (design §6.8) are served apart, on a port of their own that asks
+//! its callers for a credential:
+//!
+//! - [`mining_credential`]: what a caller presents, and whether it is asked to.
+//! - [`mining_http_layer`]: the path, the method and HTTP basic authentication in front of them.
+//! - [`mining_server`]: their server.
+//!
 //! Every read takes one turn of the node's service loop, so its answer belongs to one tip.
 //! Reads from a database snapshot, and the block stream over WebSocket, come later.
 
@@ -30,5 +37,8 @@ pub mod hex_param;
 pub mod http_layer;
 pub mod method_params;
 pub mod method_results;
+pub mod mining_credential;
+pub mod mining_http_layer;
+pub mod mining_server;
 pub mod network_info;
 pub mod rpc_methods;

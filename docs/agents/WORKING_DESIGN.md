@@ -2337,7 +2337,17 @@ not what separates this chain's networks.
 **In the code: the candidates of the calls.** The node's side of `createauxblock` is built
 (`Node::candidate_for`), and so is its side of `submitauxblock`, below. A process reaches both through its
 node's handle (`NodeHandle::candidate_for` and `NodeHandle::aux_proof_submitted` in `starknet-pq-net`), whose
-service logs the warning at the cap; the JSON-RPC calls that serve them are not built. A producer keeps what the
+service logs the warning at the cap. Of the JSON-RPC calls that serve them, the port is built
+(`mining_server::serve_mining` in `starknet-pq-api`) and no method is: it answers `POST /` alone, 404 for
+another path and 405 for another HTTP method, with no CORS headers, and asks for HTTP basic authentication
+unless that is turned off. A credential is a user and a password, kept as a digest and compared in constant
+time. A caller without one is answered 401 with the challenge `Basic realm="jsonrpc"` and no body, and one
+with a wrong one waits 250 ms for that answer. Bitcoin Core makes it wait as long, on one of a few worker
+threads; here the wait holds no thread, so it delays each guess and bounds none made in parallel. The
+credential's header is taken off a request before the JSON-RPC service gets it, and one longer than 4,096 bytes is
+refused unread; a user and a password too long for such a header (3,066 bytes with their colon) are refused as a
+credential. The salted hash, the cookie
+file and the process's flags are not built. A producer keeps what the
 candidates of its template share, and the candidate of a reward address is that with the address and a
 timestamp: one header hash, with no transaction chosen or executed again. The answer holds the block hash, the
 header, the height and what the block credits the address, the block reward and the priority fees of the

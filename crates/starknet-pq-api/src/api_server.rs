@@ -48,6 +48,11 @@ pub struct ApiServer {
 }
 
 impl ApiServer {
+    /// A running server that listens on `local_addr`.
+    pub(crate) const fn new(local_addr: SocketAddr, server: ServerHandle) -> Self {
+        Self { local_addr, server }
+    }
+
     /// The address the server listens on.
     pub const fn local_addr(&self) -> SocketAddr {
         self.local_addr
