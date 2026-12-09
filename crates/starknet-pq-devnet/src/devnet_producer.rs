@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use starknet_pq_api::api_server::{ApiLimits, ApiServer};
+use starknet_pq_api::mining_call_service::NoMiningCalls;
 use starknet_pq_api::mining_server::serve_mining;
 use starknet_pq_api::network_info::{API_VERSION, NetworkInfo, TxFormat};
 use starknet_pq_miner::sealing_loop::{self, MinerStats, SealingConfig};
@@ -626,8 +627,13 @@ pub async fn run_with(
         Some((mining_rpc, mining_listener)) => {
             let started = mining_rpc.start_auth(config.data_dir.as_deref()).and_then(
                 |(auth, cookie_file)| {
-                    serve_mining(mining_listener, auth, ApiLimits::default())
-                        .map(|mining_server| (mining_server, cookie_file))
+                    serve_mining(
+                        mining_listener,
+                        auth,
+                        Arc::new(NoMiningCalls),
+                        ApiLimits::default(),
+                    )
+                    .map(|mining_server| (mining_server, cookie_file))
                 },
             );
             match started {

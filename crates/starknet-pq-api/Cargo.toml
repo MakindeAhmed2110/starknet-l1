@@ -21,6 +21,9 @@ jsonrpsee = { version = "0.26.2", default-features = false, features = ["server"
 # the tree through jsonrpsee.
 http = "1.3"
 tower = { version = "0.5.2", default-features = false }
+# Reads a request body of the mining calls within a size limit. Already in the tree through
+# jsonrpsee.
+http-body-util = { version = "0.1.5", default-features = false }
 serde = { version = "1.0.219", default-features = false, features = ["derive", "std"] }
 serde_json = { version = "1.0.140", default-features = false, features = ["std"] }
 tokio = { version = "1.52.3", default-features = false, features = ["rt", "net", "sync", "time"] }

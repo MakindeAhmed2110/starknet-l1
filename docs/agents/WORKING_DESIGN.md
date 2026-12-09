@@ -2514,7 +2514,10 @@ the answer always has `result`, `error` and `id`, with `"jsonrpc":"2.0"` beside 
 JSON-RPC 2.0. A batch is refused (-32600), which Bitcoin Core serves. JSON that is neither an object nor an
 array is a parse error (-32700), as in Bitcoin Core. A call without an `id` is answered with `id` `null`. The HTTP status of an error is Bitcoin
 Core's: 404 for a method that is not found, 400 for an invalid request and 500 otherwise, and 200 for the error of a call
-that says it is JSON-RPC 2.0; a request that is no call gets 400 or 500 whatever it says. The port does not use it yet. A producer keeps what the
+that says it is JSON-RPC 2.0; a request that is no call gets 400 or 500 whatever it says. The port answers its calls with it (`mining_call_service`): a request body longer
+than the limit (256 KiB by default) is answered 413, and the calls of a connection beyond those served at once
+(256 by default), or a call beyond as many answered at once, are answered 429; the call layer counts the
+connections itself, since jsonrpsee would count them in its JSON-RPC service, which no request reaches. It has no method yet: every call is answered "Method not found" (-32601). A producer keeps what the
 candidates of its template share, and the candidate of a reward address is that with the address: one header
 hash, with no transaction chosen or executed again. Every candidate of a template carries the template's
 timestamp, not the time it was made: what a block releases and what its transactions do depend on its time

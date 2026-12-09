@@ -27,6 +27,8 @@
 //! - [`mining_credential`]: what a caller presents, and whether it is asked to.
 //! - [`mining_call`]: one call on the mining port and its answer, as pool software writes
 //!   and reads them.
+//! - [`mining_call_service`]: the HTTP service that reads a call, hands it to what answers
+//!   the port's calls and writes the answer.
 //! - [`mining_cookie`]: a credential the process makes for itself and writes to a file.
 //! - [`mining_http_layer`]: the path, the method and HTTP basic authentication in front of them.
 //! - [`mining_server`]: their server.
@@ -41,6 +43,7 @@ pub mod http_layer;
 pub mod method_params;
 pub mod method_results;
 pub mod mining_call;
+pub mod mining_call_service;
 pub mod mining_cookie;
 pub mod mining_credential;
 pub mod mining_http_layer;

@@ -3126,6 +3126,7 @@ dependencies = [
  "getrandom 0.3.4",
  "hmac 0.13.0",
  "http",
+ "http-body-util",
  "jsonrpsee",
  "ledger_core",
  "serde",

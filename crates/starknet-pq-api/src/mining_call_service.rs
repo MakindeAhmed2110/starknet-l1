@@ -1,0 +1,175 @@
+//! The HTTP service that answers the mining port's calls (design §6.8), behind
+//! [`crate::mining_http_layer`], which admits the caller. It reads one call from a request's
+//! body ([`crate::mining_call`]), hands it to the port's [`MiningCalls`] and writes the
+//! answer. The JSON-RPC service behind it is never reached.
+//!
+//! It bounds what callers cost: a body longer than the limit is answered 413 before it is
+//! read whole, and the calls of a connection beyond those open at once, or a call beyond
+//! as many being answered at once, are answered 429. The cap on connections is kept here:
+//! jsonrpsee counts connections in its JSON-RPC service, which no request reaches.
+
+use core::future::Future;
+use core::pin::Pin;
+use core::task::{Context, Poll};
+use std::sync::Arc;
+
+use http::header::CONTENT_TYPE;
+use http::{HeaderValue, StatusCode};
+use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
+use jsonrpsee::core::BoxError;
+use jsonrpsee::server::{HttpBody, HttpRequest, HttpResponse};
+use serde_json::Value;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tower::{Layer, Service};
+
+use crate::mining_call::{CallError, METHOD_NOT_FOUND, answer, read_call};
+
+/// The future of a call's outcome.
+pub type CallFuture<'a> = Pin<Box<dyn Future<Output = Result<Value, CallError>> + Send + 'a>>;
+
+/// What answers the calls of a mining port.
+pub trait MiningCalls: Send + Sync + 'static {
+    /// The result of the call of `method` with the positional `params`, or its error.
+    fn call<'a>(&'a self, method: &'a str, params: Vec<Value>) -> CallFuture<'a>;
+}
+
+/// A port with no method: every call is answered [`METHOD_NOT_FOUND`].
+pub struct NoMiningCalls;
+
+impl MiningCalls for NoMiningCalls {
+    fn call<'a>(&'a self, _method: &'a str, _params: Vec<Value>) -> CallFuture<'a> {
+        Box::pin(async { Err(method_not_found()) })
+    }
+}
+
+/// The error of a method the port does not serve, in Bitcoin Core's words.
+pub fn method_not_found() -> CallError {
+    CallError::new(METHOD_NOT_FOUND, "Method not found")
+}
+
+/// The layer that puts [`MiningCallService`] in front of the JSON-RPC service.
+#[derive(Clone)]
+pub struct MiningCallLayer {
+    calls: Arc<dyn MiningCalls>,
+    connection_slots: Arc<Semaphore>,
+    call_slots: Arc<Semaphore>,
+    max_request_bytes: usize,
+}
+
+impl MiningCallLayer {
+    /// A layer that answers with `calls` on at most `max_connections` connections at a time,
+    /// as many calls at a time (a connection may carry several at once), and reads bodies of
+    /// `max_request_bytes` bytes at most.
+    pub fn new(
+        calls: Arc<dyn MiningCalls>,
+        max_connections: usize,
+        max_request_bytes: usize,
+    ) -> Self {
+        Self {
+            calls,
+            connection_slots: Arc::new(Semaphore::new(max_connections)),
+            call_slots: Arc::new(Semaphore::new(max_connections)),
+            max_request_bytes,
+        }
+    }
+}
+
+impl<S> Layer<S> for MiningCallLayer {
+    type Service = MiningCallService;
+
+    /// The service of one connection: the server makes one for each it accepts, and drops
+    /// it with the connection. A closed semaphore is not a case: nothing closes it.
+    fn layer(&self, _inner: S) -> Self::Service {
+        let connection_slot = Arc::clone(&self.connection_slots)
+            .try_acquire_owned()
+            .ok()
+            .map(Arc::new);
+        MiningCallService {
+            layer: self.clone(),
+            connection_slot,
+        }
+    }
+}
+
+/// The HTTP service of the mining calls on one connection: see the module's documentation.
+#[derive(Clone)]
+pub struct MiningCallService {
+    layer: MiningCallLayer,
+    /// Held while the connection is open; `None` for a connection beyond the cap, whose
+    /// calls are all answered 429.
+    connection_slot: Option<Arc<OwnedSemaphorePermit>>,
+}
+
+fn response(status: StatusCode, body: Vec<u8>) -> HttpResponse {
+    let is_empty = body.is_empty();
+    let mut response = HttpResponse::new(HttpBody::new(Full::from(body)));
+    *response.status_mut() = status;
+    if !is_empty {
+        response
+            .headers_mut()
+            .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    }
+    response
+}
+
+impl Service<HttpRequest> for MiningCallService {
+    type Response = HttpResponse;
+    type Error = BoxError;
+    type Future = Pin<Box<dyn Future<Output = Result<HttpResponse, BoxError>> + Send + 'static>>;
+
+    fn poll_ready(&mut self, _context: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn call(&mut self, request: HttpRequest) -> Self::Future {
+        let MiningCallLayer {
+            calls,
+            call_slots,
+            max_request_bytes,
+            ..
+        } = self.layer.clone();
+        let has_connection_slot = self.connection_slot.is_some();
+        Box::pin(async move {
+            if !has_connection_slot {
+                return Ok(response(StatusCode::TOO_MANY_REQUESTS, Vec::new()));
+            }
+            // Held until the answer is made. A closed semaphore is not a case: nothing
+            // closes it.
+            let Ok(_call_slot) = call_slots.try_acquire() else {
+                return Ok(response(StatusCode::TOO_MANY_REQUESTS, Vec::new()));
+            };
+            let body = match Limited::new(request.into_body(), max_request_bytes)
+                .collect()
+                .await
+            {
+                Ok(body) => body.to_bytes(),
+                Err(error) if error.is::<LengthLimitError>() => {
+                    return Ok(response(StatusCode::PAYLOAD_TOO_LARGE, Vec::new()));
+                }
+                // The caller stopped sending, or sent what is not HTTP.
+                Err(_) => return Ok(response(StatusCode::BAD_REQUEST, Vec::new())),
+            };
+            let (id, is_json_rpc_2, outcome) = match read_call(&body) {
+                Ok(call) => (
+                    call.id,
+                    call.is_json_rpc_2,
+                    calls.call(&call.method, call.params).await,
+                ),
+                Err(not_a_call) => (
+                    not_a_call.id,
+                    // A request that is no call is answered as a legacy one.
+                    false,
+                    Err(not_a_call.error),
+                ),
+            };
+            let (status, body) = answer(id, is_json_rpc_2, outcome);
+            let status = StatusCode::from_u16(status)
+                .expect("an answer's status is one of 200, 400, 404 and 500");
+            Ok(response(status, body))
+        })
+    }
+}
+
+#[cfg(test)]
+#[path = "mining_call_service_test.rs"]
+mod mining_call_service_test;
