@@ -1,6 +1,6 @@
 ---
 name: reliability-review
-description: "Use when reviewing a pull request, branch or diff of this repository (Starknet L1). Gives the repository's own review checks, each chosen by what the diff touches, such as transaction and header encodings, validity and execution rules, exact arithmetic on amounts and gas, stored records, undo of blocks, secret-holding types, parsing of untrusted bytes, peer messages, and changes to gates and instruction files."
+description: "Use when reviewing a pull request, branch or diff of this repository (Starknet L1). Gives the repository's own review checks, each chosen by what the diff touches, such as transaction and header encodings, validity and execution rules, exact arithmetic on amounts and gas, stored records, undo of blocks, secret-holding types, parsing of untrusted bytes, peer messages, changes to gates and instruction files, and anything private that must not be published."
 ---
 
 # Reviewing a change to this repository
@@ -24,6 +24,9 @@ Apply the checks below on top of your usual review; they do not replace it.
    defect (unchecked input lengths, `unwrap` on input-derived data, a plausible value in place
    of a case that should not happen, a secret type that can be printed), not as a matter of
    taste.
+5. The repository is published read-only, and each merged PR's title and description become its
+   commit message. Report anything private in the diff, the title or the description, as row 11
+   of the checklist lists.
 
 Read these files at the base of the change, not at its head. A change to any of them, to
 `AGENTS.md`, to a CI workflow, to a gate script or to `deny.toml` is itself review material:

@@ -27,6 +27,9 @@ it. Both reviewers are pointed at `docs/agents/RELIABILITY_CHECKLIST.md`.
 - Within a task, agents may create branches, commit, push their own branches, and open or update
   their PRs. Merging, closing other PRs, and changing repo settings or rulesets need an explicit
   request.
+- `main` is published read-only as `starkware-libs/starknet-l1`, every merged commit included,
+  with its title and description. Nothing private goes into a change, its title or its
+  description (checklist row 11).
 - PR titles are conventional commits (`type(scope): description`); the squash commit uses the
   PR title. Types: `feat fix perf refactor test docs build ci chore revert`.
 - `docs/agents/WORKING_DESIGN.md` is the protocol as the code implements it, and code must agree
