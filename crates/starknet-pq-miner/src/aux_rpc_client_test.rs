@@ -8,7 +8,7 @@ use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
 use super::*;
-use crate::aux_block::{CompactTarget, FullTarget};
+use starknet_pq_p2p::compact_target::{CompactTarget, FullTarget};
 
 const HASH_HEX: &str = "02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021";
 const PREVIOUS_HASH_HEX: &str = "a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0";
@@ -198,9 +198,9 @@ async fn create_aux_block_sends_the_call_and_parses_the_answer() {
             chain_id: ChainId(0x5350),
             previous_block_hash: BlockHash(Digest(previous_hash_bytes)),
             coinbase_value: 5_000_000_000,
-            bits: CompactTarget(0x1d00_ffff),
+            bits: CompactTarget::from_bits(0x1d00_ffff).unwrap(),
             height: Height(1_234_567),
-            full_target: FullTarget(full_target),
+            full_target: FullTarget::from_be_bytes(full_target),
         }
     );
 

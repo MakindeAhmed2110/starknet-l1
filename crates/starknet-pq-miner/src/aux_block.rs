@@ -10,18 +10,10 @@
 use core::fmt;
 
 use serde_json::{Map, Value};
+use starknet_pq_p2p::compact_target::{CompactTarget, CompactTargetError, FullTarget};
 use starknet_pq_p2p::hash::{BlockHash, DIGEST_LEN, Digest};
 use starknet_pq_p2p::seal::ChainId;
 use starknet_pq_p2p::units::Height;
-
-/// A target in Bitcoin's compact form (`nBits`), as the answer's `bits` carries it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct CompactTarget(pub u32);
-
-/// A 256-bit target, most significant byte first: a header hash, read as a number the way
-/// Bitcoin reads it, meets the target when it is at most this.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct FullTarget(pub [u8; 32]);
 
 /// The answer to `createauxblock`: a block candidate to commit to and what the producer says
 /// of it.
@@ -35,11 +27,12 @@ pub struct AuxBlock {
     pub previous_block_hash: BlockHash,
     /// `coinbasevalue`: what the candidate pays its reward address, in the smallest unit.
     pub coinbase_value: u64,
-    /// `bits`: the target in compact form.
+    /// `bits`: the target in compact form, one a header of this chain may hold.
     pub bits: CompactTarget,
     /// `height`: the candidate's height.
     pub height: Height,
-    /// `target`, or `_target` from a producer configured to name it so: the full target.
+    /// `target`, or `_target` from a producer configured to name it so: the full target, any
+    /// 256-bit number. It is not compared with `bits`.
     pub full_target: FullTarget,
 }
 
@@ -55,6 +48,8 @@ pub enum AuxBlockError {
     InvalidField { name: &'static str },
     /// The answer has both `target` and `_target`.
     TwoFullTargets,
+    /// `bits` is eight hex digits that are not the compact target of a header.
+    Bits(CompactTargetError),
 }
 
 impl fmt::Display for AuxBlockError {
@@ -64,6 +59,7 @@ impl fmt::Display for AuxBlockError {
             Self::MissingField { name } => write!(formatter, "the field {name} is missing"),
             Self::InvalidField { name } => write!(formatter, "the field {name} is invalid"),
             Self::TwoFullTargets => write!(formatter, "both target and _target are present"),
+            Self::Bits(error) => write!(formatter, "the field bits is invalid: {error}"),
         }
     }
 }
@@ -95,9 +91,10 @@ impl AuxBlock {
             ),
             previous_block_hash: hash_field(fields, "previousblockhash")?,
             coinbase_value: number_field(fields, "coinbasevalue")?,
-            bits: CompactTarget(u32::from_be_bytes(hex_field::<4>(fields, "bits")?)),
+            bits: CompactTarget::from_bits(u32::from_be_bytes(hex_field::<4>(fields, "bits")?))
+                .map_err(AuxBlockError::Bits)?,
             height: Height(number_field(fields, "height")?),
-            full_target: FullTarget(full_target),
+            full_target: FullTarget::from_be_bytes(full_target),
         })
     }
 }
