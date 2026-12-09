@@ -28,6 +28,9 @@ tokio = { version = "1.52.3", default-features = false, features = ["rt", "net",
 # and its comparison in constant time. All three are in the lockfile already.
 base64 = { version = "0.22.1", default-features = false, features = ["std"] }
 sha2 = { workspace = true }
+# HMAC-SHA256, for the salted hash of a password (Bitcoin Core's `rpcauth`). In the lockfile
+# already.
+hmac = { version = "0.13.0", default-features = false }
 subtle = { version = "2.6.1", default-features = false }
 # Wipes what a caller presented as a credential from memory once it is compared.
 zeroize = { workspace = true }

@@ -27,7 +27,7 @@ async fn serve(auth: MiningAuth) -> ApiServer {
 
 fn required() -> MiningAuth {
     MiningAuth::Required(
-        MiningCredentials::new(vec![UserPassword::new("pool", "s3cret").unwrap()]).unwrap(),
+        MiningCredentials::new(vec![UserPassword::new("pool", "s3cret").unwrap()], vec![]).unwrap(),
     )
 }
 

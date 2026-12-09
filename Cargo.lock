@@ -3156,6 +3156,7 @@ name = "starknet-pq-api"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "hmac 0.13.0",
  "http",
  "jsonrpsee",
  "ledger_core",

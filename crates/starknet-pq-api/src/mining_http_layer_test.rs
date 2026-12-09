@@ -44,7 +44,7 @@ fn post(authorizations: &[HeaderValue]) -> HttpRequest {
 
 fn required() -> MiningAuth {
     MiningAuth::Required(
-        MiningCredentials::new(vec![UserPassword::new("pool", "s3cret").unwrap()]).unwrap(),
+        MiningCredentials::new(vec![UserPassword::new("pool", "s3cret").unwrap()], vec![]).unwrap(),
     )
 }
 
@@ -208,7 +208,7 @@ fn a_header_longer_than_the_cap_is_unreadable_whatever_it_holds() {
     // The longest credential that can be configured fits in a header that is read.
     let password = "p".repeat(MAX_USER_COLON_PASSWORD_BYTES - 2);
     let auth = MiningAuth::Required(
-        MiningCredentials::new(vec![UserPassword::new("u", &password).unwrap()]).unwrap(),
+        MiningCredentials::new(vec![UserPassword::new("u", &password).unwrap()], vec![]).unwrap(),
     );
     let longest_credential = basic(format!("u:{password}").as_bytes());
     assert_eq!(longest_credential.len(), MAX_AUTHORIZATION_BYTES - 2);
