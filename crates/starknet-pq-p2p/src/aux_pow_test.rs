@@ -2,6 +2,7 @@ use ledger_core::{BoundedBytes, BoundedVec};
 use proptest::prelude::*;
 
 use super::*;
+use crate::hash::BlockHash;
 use crate::seal::seal_test::{
     DOGECOIN_CHAIN_ID, DOGECOIN_CHAIN_INDEX, DOGECOIN_CHAIN_MERKLE_BRANCH, DOGECOIN_COINBASE_TX,
     DOGECOIN_MERKLE_BRANCH, DOGECOIN_PARENT_HEADER, arbitrary_hashes, coinbase_with_script,
@@ -110,7 +111,13 @@ fn with_witness(coinbase_tx: &[u8], witness_item: &[u8]) -> Vec<u8> {
 /// A coinbase transaction of exactly `num_bytes` bytes, at least 395: below that its last
 /// script is too short for the three-byte length it is written behind.
 fn coinbase_of_len(num_bytes: usize) -> Vec<u8> {
-    let mut coinbase_tx = coinbase_with_script(&[0x51; 80]);
+    coinbase_of_len_with_script(num_bytes, &[0x51; 80])
+}
+
+/// A coinbase transaction of exactly `num_bytes` bytes whose input script is `input_script`;
+/// `num_bytes` is at least 315 more than the script's length.
+fn coinbase_of_len_with_script(num_bytes: usize, input_script: &[u8]) -> Vec<u8> {
+    let mut coinbase_tx = coinbase_with_script(input_script);
     // The last output's script is 3 bytes behind a one-byte length. Replace it with one that
     // fills the transaction, behind a three-byte length.
     let lock_time = coinbase_tx.split_off(coinbase_tx.len() - 4);
@@ -358,7 +365,163 @@ fn a_proof_is_read_up_to_its_cap() {
     }
 }
 
+/// A coinbase input script that commits to an aux tree: a height push, the magic, an aux
+/// root, `tree_size` and `slot_nonce`, then `suffix`.
+fn committing_script(tree_size: u32, slot_nonce: u32, suffix: &[u8]) -> Vec<u8> {
+    let mut input_script = vec![0x03, 0x01, 0x02, 0x03];
+    input_script.extend_from_slice(&crate::seal::MERGED_MINING_MAGIC);
+    input_script.extend_from_slice(&[0xa7; 32]);
+    input_script.extend_from_slice(&tree_size.to_le_bytes());
+    input_script.extend_from_slice(&slot_nonce.to_le_bytes());
+    input_script.extend_from_slice(suffix);
+    input_script
+}
+
+/// A seal whose coinbase has `input_script`, with two hashes in each branch.
+fn seal_with_script(input_script: &[u8]) -> Seal {
+    AuxPowParts {
+        coinbase_tx: coinbase_with_script(input_script),
+        ..parts()
+    }
+    .seal()
+}
+
+#[test]
+fn the_seal_of_a_real_dogecoin_block_is_written_as_its_auxpow() {
+    // Every byte of the recorded proof: the parent block's hash is the hash of the header,
+    // and the chain's index is the slot of Dogecoin's chain ID.
+    assert_eq!(
+        aux_pow_from_seal(&dogecoin_seal(), DOGECOIN_CHAIN_ID),
+        Ok(dogecoin_parts().serialize())
+    );
+}
+
+#[test]
+fn a_written_proof_has_the_header_hash_a_zero_coinbase_index_and_the_chains_slot() {
+    let slot_nonce = 7;
+    let chain_id = ChainId(0x5350);
+    let seal = seal_with_script(&committing_script(4, slot_nonce, &[]));
+    let chain_index = expected_slot(slot_nonce, chain_id, 2);
+    // The slot depends on the chain ID: another chain's proof of this seal differs.
+    assert_eq!(chain_index, 1);
+    assert_eq!(expected_slot(slot_nonce, ChainId(0x62), 2), 3);
+    let written = AuxPowParts {
+        coinbase_tx: seal.coinbase_tx.as_slice().to_vec(),
+        parent_block_hash: Sha256dHash::of(&seal.bitcoin_header).0,
+        chain_index,
+        ..parts()
+    };
+    assert_eq!(aux_pow_from_seal(&seal, chain_id), Ok(written.serialize()));
+    assert_eq!(seal_from_aux_pow(&written.serialize()), Ok(seal));
+}
+
+#[test]
+fn the_seal_of_a_mining_job_is_written_with_empty_branches_and_reads_back() {
+    let block_hash = BlockHash::from([0x11; 32]);
+    let seal = crate::bitcoin_job::BitcoinJob::new(&block_hash, 9)
+        .unwrap()
+        .seal(1_234);
+    let aux_pow_bytes = aux_pow_from_seal(&seal, ChainId(0x5350)).unwrap();
+    let written = AuxPowParts {
+        coinbase_tx: seal.coinbase_tx.as_slice().to_vec(),
+        parent_block_hash: Sha256dHash::of(&seal.bitcoin_header).0,
+        coinbase_branch: Vec::new(),
+        coinbase_index: 0,
+        aux_branch: Vec::new(),
+        // A tree of one leaf has one slot.
+        chain_index: 0,
+        bitcoin_header: seal.bitcoin_header,
+    };
+    assert_eq!(aux_pow_bytes, written.serialize());
+    let read = seal_from_aux_pow(&aux_pow_bytes).unwrap();
+    assert_eq!(read, seal);
+    assert_eq!(
+        read.check(&block_hash, ChainId(0x5350), Target::EASIEST),
+        Ok(())
+    );
+}
+
+#[test]
+fn a_seal_whose_coinbase_names_no_slot_is_not_written() {
+    let chain_id = ChainId(0x5350);
+    let write = |input_script: &[u8]| aux_pow_from_seal(&seal_with_script(input_script), chain_id);
+    assert_eq!(write(&[0x51; 80]), Err(SealError::NoMagic));
+    let mut twice = committing_script(4, 0, &[]);
+    twice.extend_from_slice(&crate::seal::MERGED_MINING_MAGIC);
+    assert_eq!(write(&twice), Err(SealError::RepeatedMagic));
+    // The commitment is cut one byte before the slot nonce ends, and whole with that byte.
+    let whole = committing_script(4, 0, &[]);
+    assert_eq!(
+        write(&whole[..whole.len() - 1]),
+        Err(SealError::CommitmentTruncated)
+    );
+    assert!(write(&whole).is_ok());
+
+    // A coinbase that is no transaction.
+    let mut seal = seal_with_script(&whole);
+    let cut_coinbase = seal.coinbase_tx.as_slice()[..70].to_vec();
+    seal.coinbase_tx = BoundedBytes::new(cut_coinbase).unwrap();
+    assert_eq!(
+        aux_pow_from_seal(&seal, chain_id),
+        Err(SealError::Coinbase(crate::seal::CoinbaseError::Truncated))
+    );
+}
+
+#[test]
+fn the_largest_seal_is_written_under_the_cap_of_a_proof() {
+    let input_script = committing_script(1 << MAX_AUX_BRANCH_LEN, 5, &[]);
+    let coinbase_tx = coinbase_of_len_with_script(MAX_COINBASE_TX_BYTES, &input_script);
+    let seal = Seal {
+        bitcoin_header: [7; BITCOIN_HEADER_BYTES],
+        coinbase_tx: BoundedBytes::new(coinbase_tx).unwrap(),
+        coinbase_branch: BoundedVec::new(vec![Sha256dHash([1; 32]); MAX_COINBASE_BRANCH_LEN])
+            .unwrap(),
+        aux_branch: BoundedVec::new(vec![Sha256dHash([3; 32]); MAX_AUX_BRANCH_LEN]).unwrap(),
+    };
+    let aux_pow_bytes = aux_pow_from_seal(&seal, ChainId(0x5350)).unwrap();
+    // The coinbase, a hash, two counts with their hashes, two indexes and the header.
+    assert_eq!(
+        aux_pow_bytes.len(),
+        16_384 + 32 + (1 + 32 * 32) + 4 + (1 + 30 * 32) + 4 + 80
+    );
+    assert!(aux_pow_bytes.len() <= MAX_AUX_POW_BYTES);
+    assert_eq!(seal_from_aux_pow(&aux_pow_bytes), Ok(seal));
+}
+
 proptest! {
+    /// Writing a seal and reading the bytes gives the seal back, and the bytes carry the
+    /// chain's slot.
+    #[test]
+    fn any_seal_with_a_commitment_reads_back_from_what_is_written(
+        slot_nonce in any::<u32>(),
+        chain_id in any::<u32>(),
+        suffix in prop::collection::vec(any::<u8>(), 0..=100),
+        coinbase_branch in arbitrary_hashes(MAX_COINBASE_BRANCH_LEN),
+        aux_branch in arbitrary_hashes(MAX_AUX_BRANCH_LEN),
+        header_seed in any::<[u8; 32]>(),
+    ) {
+        let mut bitcoin_header = [0u8; BITCOIN_HEADER_BYTES];
+        bitcoin_header[..32].copy_from_slice(&header_seed);
+        bitcoin_header[48..].copy_from_slice(&header_seed);
+        let tree_height = aux_branch.len();
+        let input_script = committing_script(1 << tree_height, slot_nonce, &suffix);
+        // The script holds the magic once: none starts after the first.
+        prop_assume!(crate::seal::find_magic(&input_script[5..]).is_none());
+        let seal = Seal {
+            bitcoin_header,
+            coinbase_tx: BoundedBytes::new(coinbase_with_script(&input_script)).unwrap(),
+            coinbase_branch: BoundedVec::new(coinbase_branch).unwrap(),
+            aux_branch: BoundedVec::new(aux_branch).unwrap(),
+        };
+        let aux_pow_bytes = aux_pow_from_seal(&seal, ChainId(chain_id)).unwrap();
+        prop_assert_eq!(seal_from_aux_pow(&aux_pow_bytes), Ok(seal));
+        let chain_index_offset = aux_pow_bytes.len() - BITCOIN_HEADER_BYTES - 4;
+        prop_assert_eq!(
+            &aux_pow_bytes[chain_index_offset..chain_index_offset + 4],
+            &expected_slot(slot_nonce, ChainId(chain_id), tree_height).to_le_bytes()
+        );
+    }
+
     #[test]
     fn any_seal_reads_back_from_its_proof(
         input_script in prop::collection::vec(any::<u8>(), 0..=200),

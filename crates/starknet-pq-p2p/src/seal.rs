@@ -232,16 +232,11 @@ impl Seal {
             return Err(SealError::CoinbaseNotInHeader);
         }
 
-        let magic_offset = find_magic(input_script).ok_or(SealError::NoMagic)?;
-        if find_magic(&input_script[magic_offset + 1..]).is_some() {
-            return Err(SealError::RepeatedMagic);
-        }
-        // After the magic: the aux root, the tree size, the slot nonce.
-        let mut commitment = Reader::new(&input_script[magic_offset + MERGED_MINING_MAGIC.len()..]);
-        let truncated = |_: DecodeError| SealError::CommitmentTruncated;
-        let aux_root_reversed: [u8; 32] = commitment.take_array().map_err(truncated)?;
-        let tree_size = commitment.read_u32().map_err(truncated)?;
-        let slot_nonce = commitment.read_u32().map_err(truncated)?;
+        let AuxCommitment {
+            aux_root_reversed,
+            tree_size,
+            slot_nonce,
+        } = aux_commitment(input_script)?;
 
         // At most MAX_AUX_BRANCH_LEN = 30, so the shift does not overflow.
         let tree_height = self.aux_branch.len();
@@ -276,6 +271,37 @@ impl Decode for Seal {
             aux_branch: BoundedVec::decode_named(reader, "Seal.aux_branch")?,
         })
     }
+}
+
+/// What a coinbase input script says after the merged-mining magic.
+pub(crate) struct AuxCommitment {
+    /// The root of the aux Merkle tree, in reversed byte order.
+    pub(crate) aux_root_reversed: [u8; 32],
+    /// The number of slots of the aux Merkle tree.
+    pub(crate) tree_size: u32,
+    /// The miner's choice that, with a chain ID, fixes that chain's slot.
+    pub(crate) slot_nonce: u32,
+}
+
+/// The commitment in the coinbase input script `input_script`: what follows its one
+/// merged-mining magic.
+///
+/// # Errors
+///
+/// [`SealError::NoMagic`], [`SealError::RepeatedMagic`] or [`SealError::CommitmentTruncated`].
+pub(crate) fn aux_commitment(input_script: &[u8]) -> Result<AuxCommitment, SealError> {
+    let magic_offset = find_magic(input_script).ok_or(SealError::NoMagic)?;
+    if find_magic(&input_script[magic_offset + 1..]).is_some() {
+        return Err(SealError::RepeatedMagic);
+    }
+    // After the magic: the aux root, the tree size, the slot nonce.
+    let mut commitment = Reader::new(&input_script[magic_offset + MERGED_MINING_MAGIC.len()..]);
+    let truncated = |_: DecodeError| SealError::CommitmentTruncated;
+    Ok(AuxCommitment {
+        aux_root_reversed: commitment.take_array().map_err(truncated)?,
+        tree_size: commitment.read_u32().map_err(truncated)?,
+        slot_nonce: commitment.read_u32().map_err(truncated)?,
+    })
 }
 
 /// The slot of the chain `chain_id` in an aux Merkle tree of height `tree_height` whose miner
@@ -373,6 +399,25 @@ pub(crate) fn read_compact_size(reader: &mut Reader<'_>) -> Result<u64, CompactS
         return Err(CompactSizeError::NonCanonical);
     }
     Ok(value)
+}
+
+/// Writes `value` as one of Bitcoin's variable-length integers (`CompactSize`), in the shortest
+/// encoding, the only one [`read_compact_size`] accepts.
+pub(crate) fn write_compact_size(out: &mut Vec<u8>, value: u64) {
+    if let Ok(short) = u8::try_from(value)
+        && short < 0xfd
+    {
+        out.push(short);
+    } else if let Ok(two_bytes) = u16::try_from(value) {
+        out.push(0xfd);
+        out.extend_from_slice(&two_bytes.to_le_bytes());
+    } else if let Ok(four_bytes) = u32::try_from(value) {
+        out.push(0xfe);
+        out.extend_from_slice(&four_bytes.to_le_bytes());
+    } else {
+        out.push(0xff);
+        out.extend_from_slice(&value.to_le_bytes());
+    }
 }
 
 /// The offset of the first [`MERGED_MINING_MAGIC`] in `bytes`.

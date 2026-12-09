@@ -1,5 +1,5 @@
-//! Reading a merge-mining proof in the bytes pool software sends it: Namecoin's `CAuxPow`
-//! (`src/auxpow.h` in namecoin-core), the argument of `submitauxblock`.
+//! Reading and writing a merge-mining proof in the bytes pool software sends it: Namecoin's
+//! `CAuxPow` (`src/auxpow.h` in namecoin-core), the argument of `submitauxblock`.
 //!
 //! The bytes are, in order: the parent block's coinbase transaction, the parent block's hash,
 //! the coinbase's Merkle branch and its index in the parent block, the chain's Merkle branch
@@ -14,13 +14,20 @@
 //! the seal keeps it without, which is what its transaction ID hashes.
 //! A witness in which no input has an item is refused, as Bitcoin's reader refuses it.
 //!
+//! Writing a seal as a proof ([`aux_pow_from_seal`]) puts the three fields back: the hash of
+//! the header, a coinbase index of 0, and the chain's index as the coinbase and the chain ID fix
+//! it. The coinbase goes out as the seal holds it, without a witness.
+//!
 //! Nothing is verified here: [`Seal::check`] does that.
 
 use core::fmt;
 
 use ledger_core::{BoundedBytes, BoundedVec, DecodeError, Reader};
 
-use crate::seal::{BITCOIN_HEADER_BYTES, CompactSizeError, Seal, Sha256dHash, read_compact_size};
+use crate::seal::{
+    BITCOIN_HEADER_BYTES, ChainId, CompactSizeError, Seal, SealError, Sha256dHash, aux_commitment,
+    coinbase_input_script, expected_slot, read_compact_size, write_compact_size,
+};
 
 /// Most bytes of a proof. One whose parts fit a seal is under 19 KiB without the coinbase's
 /// witness; the rest is room for a witness, which is not kept.
@@ -110,6 +117,48 @@ pub fn seal_from_aux_pow(aux_pow_bytes: &[u8]) -> Result<Seal, AuxPowError> {
         coinbase_branch,
         aux_branch,
     })
+}
+
+/// `seal` as a proof in Namecoin's serialization (see the module documentation), for the chain
+/// `chain_id`: the bytes [`seal_from_aux_pow`] reads back as `seal`. The parent block's hash is
+/// the SHA-256d hash of the seal's Bitcoin header, and the chain's index is the slot of
+/// `chain_id` in the aux tree, from the slot nonce in the coinbase and the length of the aux
+/// branch. A proof is at most [`MAX_AUX_POW_BYTES`], whatever the seal.
+///
+/// Nothing is verified: a seal that fails [`Seal::check`] is written all the same, if its
+/// coinbase can be read.
+///
+/// # Errors
+///
+/// A [`SealError`] when the chain's index cannot be read from the coinbase: it is not a
+/// well-formed coinbase ([`SealError::Coinbase`]), or its input script has no commitment
+/// ([`SealError::NoMagic`], [`SealError::RepeatedMagic`], [`SealError::CommitmentTruncated`]).
+pub fn aux_pow_from_seal(seal: &Seal, chain_id: ChainId) -> Result<Vec<u8>, SealError> {
+    let input_script = coinbase_input_script(seal.coinbase_tx.as_slice())?;
+    let slot_nonce = aux_commitment(input_script)?.slot_nonce;
+    let chain_index = expected_slot(slot_nonce, chain_id, seal.aux_branch.len());
+
+    let mut aux_pow_bytes = Vec::new();
+    aux_pow_bytes.extend_from_slice(seal.coinbase_tx.as_slice());
+    aux_pow_bytes.extend_from_slice(&Sha256dHash::of(&seal.bitcoin_header).0);
+    write_branch(&mut aux_pow_bytes, seal.coinbase_branch.as_slice());
+    // The coinbase is the first transaction of the parent block.
+    aux_pow_bytes.extend_from_slice(&0u32.to_le_bytes());
+    write_branch(&mut aux_pow_bytes, seal.aux_branch.as_slice());
+    aux_pow_bytes.extend_from_slice(&chain_index.to_le_bytes());
+    aux_pow_bytes.extend_from_slice(&seal.bitcoin_header);
+    Ok(aux_pow_bytes)
+}
+
+/// Writes a Merkle branch: a `CompactSize` count, then the hashes.
+fn write_branch(out: &mut Vec<u8>, branch: &[Sha256dHash]) {
+    write_compact_size(
+        out,
+        u64::try_from(branch.len()).expect("a length fits 64 bits"),
+    );
+    for hash in branch {
+        out.extend_from_slice(&hash.0);
+    }
 }
 
 /// Reads the Bitcoin transaction that `bytes` start with, with or without its witness, and

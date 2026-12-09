@@ -578,3 +578,43 @@ proptest! {
         prop_assert_eq!(seal.check(&block_hash(), ChainId(chain_id), Target::EASIEST), Ok(()));
     }
 }
+
+#[test]
+fn a_compact_size_is_written_in_its_shortest_encoding_and_reads_back() {
+    let cases: [(u64, &[u8]); 9] = [
+        (0, &[0x00]),
+        (0xfc, &[0xfc]),
+        (0xfd, &[0xfd, 0xfd, 0x00]),
+        (0xffff, &[0xfd, 0xff, 0xff]),
+        (0x1_0000, &[0xfe, 0x00, 0x00, 0x01, 0x00]),
+        (0xffff_ffff, &[0xfe, 0xff, 0xff, 0xff, 0xff]),
+        (
+            0x1_0000_0000,
+            &[0xff, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00],
+        ),
+        (
+            0x0102_0304_0506_0708,
+            &[0xff, 0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01],
+        ),
+        (u64::MAX, &[0xff; 9]),
+    ];
+    for (value, encoding) in cases {
+        let mut written = Vec::new();
+        write_compact_size(&mut written, value);
+        assert_eq!(written, encoding, "{value:#x}");
+        let mut reader = Reader::new(&written);
+        assert_eq!(read_compact_size(&mut reader), Ok(value));
+        assert_eq!(reader.remaining_len(), 0);
+    }
+}
+
+proptest! {
+    #[test]
+    fn any_compact_size_reads_back(value in any::<u64>()) {
+        let mut written = Vec::new();
+        write_compact_size(&mut written, value);
+        let mut reader = Reader::new(&written);
+        prop_assert_eq!(read_compact_size(&mut reader), Ok(value));
+        prop_assert_eq!(reader.remaining_len(), 0);
+    }
+}
