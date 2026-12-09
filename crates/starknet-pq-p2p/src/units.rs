@@ -3,6 +3,7 @@
 use core::fmt;
 use core::ops::{Add, Sub};
 
+use crate::compact_target::{FULL_TARGET_BYTES, FullTarget};
 use crate::hash::Digest;
 use ledger_core::{Decode, DecodeError, Encode, Reader};
 
@@ -97,11 +98,18 @@ impl Target {
     /// Every hash meets it.
     pub const EASIEST: Self = Self(u128::MAX);
 
-    /// Whether `pow_digest` meets this target.
+    /// The target in full, as a 256-bit number: this target as the high 128 bits, over 128
+    /// one bits. A hash is at most it exactly when the hash's first 16 bytes are at most this
+    /// target.
+    pub fn full(self) -> FullTarget {
+        let mut bytes = [0xff; FULL_TARGET_BYTES];
+        bytes[..16].copy_from_slice(&self.0.to_be_bytes());
+        FullTarget::from_be_bytes(bytes)
+    }
+
+    /// Whether `pow_digest` meets this target: the whole digest against [`Self::full`].
     pub fn is_met_by(self, pow_digest: &Digest) -> bool {
-        let mut prefix = [0u8; 16];
-        prefix.copy_from_slice(&pow_digest.as_bytes()[..16]);
-        u128::from_be_bytes(prefix) <= self.0
+        self.full().is_met_by(pow_digest)
     }
 
     /// Expected hash attempts to meet this target: `2^128 / (target + 1)`, computed as

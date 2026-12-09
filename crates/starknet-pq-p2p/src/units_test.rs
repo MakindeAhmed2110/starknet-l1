@@ -1,5 +1,6 @@
 use super::*;
 use ledger_core::decode_exact;
+use proptest::prelude::*;
 
 #[test]
 fn target_easiest_accepts_every_hash_and_has_unit_work() {
@@ -18,6 +19,38 @@ fn target_compares_first_16_bytes_big_endian() {
     let mut zero_prefix = Digest([0xff; 32]);
     zero_prefix.0[..16].fill(0);
     assert!(target.is_met_by(&zero_prefix));
+}
+
+#[test]
+fn full_target_is_the_target_over_128_one_bits() {
+    let target = Target(0x0102_0304_0506_0708_090a_0b0c_0d0e_0f10);
+    let mut bytes = [0xff; 32];
+    bytes[..16].copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
+    assert_eq!(target.full().to_be_bytes(), bytes);
+    assert_eq!(Target(0).full().to_be_bytes()[..16], [0; 16]);
+    assert_eq!(Target::EASIEST.full().to_be_bytes(), [0xff; 32]);
+}
+
+proptest! {
+    /// Comparing the whole hash with the full target accepts the hashes that comparing the
+    /// first 16 bytes with the target accepted.
+    #[test]
+    fn whole_hash_check_is_the_first_16_bytes_check(
+        target in any::<u128>(),
+        hash in any::<[u8; 32]>(),
+        equal_prefix in any::<bool>(),
+    ) {
+        let mut hash = hash;
+        if equal_prefix {
+            hash[..16].copy_from_slice(&target.to_be_bytes());
+        }
+        let mut prefix = [0u8; 16];
+        prefix.copy_from_slice(&hash[..16]);
+        prop_assert_eq!(
+            Target(target).is_met_by(&Digest(hash)),
+            u128::from_be_bytes(prefix) <= target
+        );
+    }
 }
 
 #[test]
