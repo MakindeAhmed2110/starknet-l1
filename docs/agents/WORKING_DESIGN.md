@@ -2335,7 +2335,9 @@ the same block on both sides. The chain ID separates this chain from the other c
 not what separates this chain's networks.
 
 **In the code: the candidates of the calls.** The node's side of `createauxblock` is built
-(`Node::candidate_for`), and so is its side of `submitauxblock`, below; the calls that serve them are not. A producer keeps what the
+(`Node::candidate_for`), and so is its side of `submitauxblock`, below. A process reaches both through its
+node's handle (`NodeHandle::candidate_for` and `NodeHandle::aux_proof_submitted` in `starknet-pq-net`), whose
+service logs the warning at the cap; the JSON-RPC calls that serve them are not built. A producer keeps what the
 candidates of its template share, and the candidate of a reward address is that with the address and a
 timestamp: one header hash, with no transaction chosen or executed again. The answer holds the block hash, the
 header, the height and what the block credits the address, the block reward and the priority fees of the

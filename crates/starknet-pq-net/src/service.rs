@@ -16,7 +16,8 @@ use starknet_pq_p2p::chain_proof::ChainProof;
 use starknet_pq_p2p::hash::{Address, BlockHash, TxHash};
 use starknet_pq_p2p::message::{Channel, Message};
 use starknet_pq_p2p::node::{
-    Action, ExtendProvenChainError, Node, NodeMetrics, OwnBlockError, ProvenTip, SubmitOutcome,
+    Action, AddressCandidate, AuxProofRefusal, CandidateRefusal, ExtendProvenChainError, Node,
+    NodeMetrics, OwnBlockError, ProvenTip, SubmitOutcome,
 };
 use starknet_pq_p2p::peer::Direction;
 use starknet_pq_p2p::producer::Template;
@@ -209,6 +210,15 @@ enum Command {
         Box<Seal>,
         oneshot::Sender<Result<BlockHash, OwnBlockError>>,
     ),
+    CandidateFor(
+        Address,
+        oneshot::Sender<Result<AddressCandidate, CandidateRefusal>>,
+    ),
+    AuxProofSubmitted(
+        BlockHash,
+        Vec<u8>,
+        oneshot::Sender<Result<BlockHash, AuxProofRefusal>>,
+    ),
     BlockCandidates(oneshot::Sender<Vec<(PeerId, BlockHeader)>>),
     SubmitSeal(PeerId, BlockHash, Box<Seal>, oneshot::Sender<bool>),
     Seal(BlockHash, oneshot::Sender<Option<Seal>>),
@@ -347,6 +357,30 @@ impl NodeHandle {
         seal: Seal,
     ) -> Result<Result<BlockHash, OwnBlockError>, ServiceStopped> {
         self.ask(|reply| Command::OwnBlockFound(header, Box::new(seal), reply))
+            .await
+    }
+
+    /// The block candidate that pays `reward_address`, for a caller that mines it: the
+    /// node's side of `createauxblock` (design §6.8, [`Node::candidate_for`]). The service
+    /// logs a warning when the candidate took the place of the oldest one at the cap.
+    pub async fn candidate_for(
+        &self,
+        reward_address: Address,
+    ) -> Result<Result<AddressCandidate, CandidateRefusal>, ServiceStopped> {
+        self.ask(|reply| Command::CandidateFor(reward_address, reply))
+            .await
+    }
+
+    /// Reports a proof of work for the candidate `block_hash` that [`Self::candidate_for`]
+    /// answered with, in the bytes pool software sends it: the node's side of
+    /// `submitauxblock` (design §6.8, [`Node::aux_proof_submitted`]). Returns the hash of
+    /// the block the proof made, which is then the tip.
+    pub async fn aux_proof_submitted(
+        &self,
+        block_hash: BlockHash,
+        aux_pow_bytes: Vec<u8>,
+    ) -> Result<Result<BlockHash, AuxProofRefusal>, ServiceStopped> {
+        self.ask(|reply| Command::AuxProofSubmitted(block_hash, aux_pow_bytes, reply))
             .await
     }
 
@@ -959,6 +993,29 @@ where
             }
             Command::OwnBlockFound(header, seal, reply) => {
                 let _ = reply.send(self.node.own_block_found(header, *seal, now));
+            }
+            Command::CandidateFor(reward_address, reply) => {
+                let candidate = self.node.candidate_for(reward_address, now);
+                if let Ok(AddressCandidate {
+                    forgotten: Some(forgotten),
+                    ..
+                }) = candidate
+                {
+                    // No honest use reaches the cap (design §6.8): a proof for the
+                    // forgotten candidate would now be refused.
+                    warn!(
+                        target: "net::service",
+                        %forgotten,
+                        "the candidates made for reward addresses are at their cap: the oldest was forgotten"
+                    );
+                }
+                let _ = reply.send(candidate);
+            }
+            Command::AuxProofSubmitted(block_hash, aux_pow_bytes, reply) => {
+                let _ = reply.send(
+                    self.node
+                        .aux_proof_submitted(block_hash, &aux_pow_bytes, now),
+                );
             }
             Command::BlockCandidates(reply) => {
                 let _ = reply.send(self.node.block_candidates());

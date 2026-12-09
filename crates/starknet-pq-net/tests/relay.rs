@@ -27,13 +27,14 @@ use starknet_pq_p2p::interval_size::IntervalSize;
 use starknet_pq_p2p::merkle::tx_list_root;
 use starknet_pq_p2p::message::{Channel, Handshake, MAX_TX_IDS_PER_REQUEST, Message, TxsReply};
 use starknet_pq_p2p::node::{
-    ExtendProvenChainError, Node, Placement, ProvenTip, Refusal, SubmitOutcome,
+    AuxProofRefusal, CandidateRefusal, ExtendProvenChainError, Node, Placement, ProvenTip, Refusal,
+    SubmitOutcome,
 };
 use starknet_pq_p2p::pool::PoolLimits;
 use starknet_pq_p2p::proof_verifier::ProofVerifier;
 use starknet_pq_p2p::proven_ranges_reply::{ListedRange, RangeListing};
 use starknet_pq_p2p::rules::{BasePriceRule, FixedTargetRules};
-use starknet_pq_p2p::seal::ChainId;
+use starknet_pq_p2p::seal::{ChainId, Seal, SealError};
 use starknet_pq_p2p::storage::{AccountRecord, MemoryStorage};
 use starknet_pq_p2p::transaction::{
     Amount, Nonce, SignatureScheme, Transaction, Transfer, Transfers, TxBody, tx_gas,
@@ -817,4 +818,126 @@ async fn the_service_goes_on_while_a_proof_is_verified_and_the_listing_s_result_
     }
     let counts = node.proof_check_counts();
     assert_eq!((counts.num_verified, counts.num_rejected), (1, 1));
+}
+
+/// `seal` in Namecoin's `CAuxPow` serialization, as pool software sends a proof: the parent
+/// block's hash as zeros, the coinbase at index 0, and this chain at index 0 of the aux tree.
+/// Each branch has fewer than 0xfd hashes.
+fn aux_pow_bytes(seal: &Seal) -> Vec<u8> {
+    let mut bytes = seal.coinbase_tx.as_slice().to_vec();
+    bytes.extend_from_slice(&[0; 32]);
+    for branch in [seal.coinbase_branch.as_slice(), seal.aux_branch.as_slice()] {
+        bytes.push(u8::try_from(branch.len()).expect("a count under 0xfd"));
+        for hash in branch {
+            bytes.extend_from_slice(&hash.0);
+        }
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+    }
+    bytes.extend_from_slice(&seal.bitcoin_header);
+    bytes
+}
+
+/// The two calls of a pool, on the handle (design §6.8): a candidate for the pool's address,
+/// a proof for it, and a block that a second node takes and that pays the address.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_candidate_for_an_address_and_its_proof_make_a_block_that_pays_the_address() {
+    let producer = spawn_node(true, true).await;
+    let other = spawn_node(true, false).await;
+    other
+        .add_candidate(producer.local_addr().unwrap())
+        .await
+        .unwrap();
+    wait_for("the connection", || async {
+        producer.num_peers().await.unwrap() == 1 && other.num_peers().await.unwrap() == 1
+    })
+    .await;
+    wait_for("a template", || async {
+        producer.template().await.unwrap().is_some()
+    })
+    .await;
+    let genesis_hash = genesis().hash();
+    let pool_address = Address::from([7; 32]);
+
+    // A node that produces no blocks has no candidate to give, and holds none.
+    assert_eq!(
+        other.candidate_for(pool_address).await.unwrap(),
+        Err(CandidateRefusal::NoTemplate)
+    );
+
+    let candidate = producer.candidate_for(pool_address).await.unwrap().unwrap();
+    assert_eq!(candidate.block_hash, candidate.header.hash());
+    assert_eq!(candidate.header.reward_address, pool_address);
+    assert_eq!(candidate.header.parent_hash, genesis_hash);
+    assert_eq!(candidate.height, Height(1));
+    assert_eq!(candidate.credit, REWARD);
+    assert_eq!(candidate.forgotten, None);
+    // The address is answered with the same candidate again.
+    assert_eq!(
+        producer.candidate_for(pool_address).await.unwrap(),
+        Ok(candidate)
+    );
+
+    let seal = BitcoinJob::new(&candidate.block_hash, 0).unwrap().seal(0);
+    let proof = aux_pow_bytes(&seal);
+    // The refusals are the node's: an unknown hash, and a proof of another block.
+    assert_eq!(
+        producer
+            .aux_proof_submitted(BlockHash(Digest([9; 32])), proof.clone())
+            .await
+            .unwrap(),
+        Err(AuxProofRefusal::UnknownCandidate)
+    );
+    assert_eq!(
+        other
+            .aux_proof_submitted(candidate.block_hash, proof.clone())
+            .await
+            .unwrap(),
+        Err(AuxProofRefusal::UnknownCandidate)
+    );
+    let of_another_block = BitcoinJob::new(&genesis_hash, 0).unwrap().seal(0);
+    assert_eq!(
+        producer
+            .aux_proof_submitted(candidate.block_hash, aux_pow_bytes(&of_another_block))
+            .await
+            .unwrap(),
+        Err(AuxProofRefusal::ProofFails(SealError::WrongAuxRoot))
+    );
+    assert_eq!(producer.tip().await.unwrap().hash, genesis_hash);
+
+    // The proof makes the block: it is the producer's tip, stored with the proof's seal.
+    assert_eq!(
+        producer
+            .aux_proof_submitted(candidate.block_hash, proof.clone())
+            .await
+            .unwrap(),
+        Ok(candidate.block_hash)
+    );
+    assert_eq!(producer.tip().await.unwrap().hash, candidate.block_hash);
+    assert_eq!(
+        producer.seal(candidate.block_hash).await.unwrap(),
+        Some(seal)
+    );
+    // The second node takes it, and both credit the pool's address what the call said.
+    wait_for("block relay", || async {
+        other.tip().await.unwrap().hash == candidate.block_hash
+    })
+    .await;
+    for node in [&producer, &other] {
+        assert_eq!(
+            *node.account(pool_address).await.unwrap().balance,
+            candidate.credit
+        );
+        assert_eq!(
+            *node.account(Address::from([1; 32])).await.unwrap().balance,
+            0
+        );
+    }
+    // The candidate went with its tip: the proof again is of no candidate.
+    assert_eq!(
+        producer
+            .aux_proof_submitted(candidate.block_hash, proof)
+            .await
+            .unwrap(),
+        Err(AuxProofRefusal::UnknownCandidate)
+    );
 }
