@@ -2,10 +2,10 @@
 
 use ledger_core::transaction_kinds;
 use ledger_core::{
-    AccountDefinition, AccountRecord, Action, ActionBody, Address, AlertLevel, Amount, Definition,
-    DefinitionChange, NetworkId, Nonce, SignatureScheme, SignerSet, SigningError, Transaction,
-    TransactionVersion, Transfer, Transfers, TxBody, action_max_cost, action_max_gas,
-    num_required_signatures, tx_max_cost, tx_max_gas,
+    AccountDefinition, AccountDefinitionError, AccountDelays, AccountRecord, Action, ActionBody,
+    Address, AlertLevel, Amount, Definition, DefinitionChange, NetworkId, Nonce, SignatureScheme,
+    SignerSet, SigningError, Transaction, TransactionVersion, Transfer, Transfers, TxBody,
+    action_max_cost, action_max_gas, num_required_signatures, tx_max_cost, tx_max_gas,
 };
 
 use crate::fake_account::FakeAccount;
@@ -63,7 +63,21 @@ pub fn funded_action_record(
     body: &ActionBody,
     definition: &AccountDefinition,
 ) -> Option<AccountRecord> {
-    let max_gas = action_max_gas(body, num_required_signatures(definition, None));
+    funded_guarded_action_record(body, definition, None)
+}
+
+/// [`funded_action_record`] of an action that `guardian_definition`, the config in force of
+/// the account's guardian, co-signs: `None` for one the owner signs alone. The guardian's
+/// threshold adds to the signatures the gas counts.
+pub fn funded_guarded_action_record(
+    body: &ActionBody,
+    definition: &AccountDefinition,
+    guardian_definition: Option<&AccountDefinition>,
+) -> Option<AccountRecord> {
+    let max_gas = action_max_gas(
+        body,
+        num_required_signatures(definition, guardian_definition),
+    );
     Some(AccountRecord {
         balance: action_max_cost(body, max_gas)?,
         nonce: body.nonce,
@@ -84,6 +98,11 @@ pub fn funded_action_record(
 /// priorities, and the account's declaration exactly at nonce 0. One time in eight it changes
 /// the account's transfer delay and owner delay, both to the same 16 to 128 seconds; otherwise
 /// it holds zero to three transfers of 1 to 10,000 to random addresses.
+///
+/// For accounts with delays, watchtowers and a guardian ([`Self::account_with_policy`]) the
+/// caller chooses the action, its nonce and its signer set ([`Self::action_body_with`]): a
+/// transfer of such an account waits, a change waits for the owner's delay, and an alert is
+/// raised by a watchtower on the network's whitelist.
 #[derive(Clone, Debug)]
 pub struct FakeTxGenerator {
     rng: FakeRng,
@@ -116,14 +135,43 @@ impl FakeTxGenerator {
         FakeAccount::from_seed(self.scheme, &seed).expect("the stream gives the seed's length")
     }
 
-    /// A random body from `sender`.
-    pub fn body(&mut self, sender: Address) -> TxBody {
-        let transfers = (0..self.rng.below(4))
+    /// A fresh account of this generator's scheme ([`Self::account`]) whose definition has
+    /// `delays`, the watchtowers `watchtowers` and the guardian `guardian`
+    /// ([`FakeAccount::with_policy`]).
+    ///
+    /// # Errors
+    ///
+    /// [`AccountDefinitionError`] for a definition [`AccountDefinition::new`] refuses.
+    pub fn account_with_policy(
+        &mut self,
+        delays: AccountDelays,
+        watchtowers: Vec<Address>,
+        guardian: Option<Address>,
+    ) -> Result<FakeAccount, AccountDefinitionError> {
+        self.account().with_policy(delays, watchtowers, guardian)
+    }
+
+    /// One to three transfers of 1 to 10,000 to random addresses.
+    pub fn transfers(&mut self) -> Transfers {
+        let num_transfers = 1 + self.rng.below(3);
+        self.transfers_of(num_transfers)
+    }
+
+    /// `num_transfers`, at most three, transfers of 1 to 10,000 to random addresses.
+    fn transfers_of(&mut self, num_transfers: u64) -> Transfers {
+        let transfers = (0..num_transfers)
             .map(|_| Transfer {
                 recipient: Address(self.rng.digest()),
                 amount: Amount((1 + self.rng.below(10_000)).into()),
             })
             .collect();
+        Transfers::new(transfers).expect("at most 3 transfers")
+    }
+
+    /// A random body from `sender`.
+    pub fn body(&mut self, sender: Address) -> TxBody {
+        let num_transfers = self.rng.below(4);
+        let transfers = self.transfers_of(num_transfers);
         let definition = (self.rng.below(8) == 0).then(|| {
             let len = usize::try_from(16 + self.rng.below(113)).expect("below 129");
             Definition::new(self.rng.bytes(len)).expect("16 to 128 bytes")
@@ -133,7 +181,7 @@ impl FakeTxGenerator {
             nonce: Nonce(self.rng.below(4)),
             price: Amount(*MIN_FAKE_PRICE + u128::from(self.rng.below(10))),
             priority: Amount(u128::from(self.rng.below(10))),
-            transfers: Transfers::new(transfers).expect("at most 3 transfers"),
+            transfers,
             definition,
         }
     }
@@ -148,15 +196,24 @@ impl FakeTxGenerator {
                 ..DefinitionChange::default()
             })
         } else {
-            let transfers = (0..self.rng.below(4))
-                .map(|_| Transfer {
-                    recipient: Address(self.rng.digest()),
-                    amount: Amount((1 + self.rng.below(10_000)).into()),
-                })
-                .collect();
-            Action::Transfers(Transfers::new(transfers).expect("at most 3 transfers"))
+            let num_transfers = self.rng.below(4);
+            Action::Transfers(self.transfers_of(num_transfers))
         };
         let nonce = Nonce(self.rng.below(4));
+        self.action_body_with(account, nonce, SignerSet::Owner, action)
+    }
+
+    /// An action of `account`'s declared account at `nonce`, signed by `signer_set`, that
+    /// does `action`: for [`FAKE_NETWORK`], with a random price and priority in the ranges of
+    /// [`Self::action_body`], and the account's declaration exactly at nonce 0. Nothing
+    /// checks that the account may send `action` with `signer_set`: execution does.
+    pub fn action_body_with(
+        &mut self,
+        account: &FakeAccount,
+        nonce: Nonce,
+        signer_set: SignerSet,
+        action: Action,
+    ) -> ActionBody {
         ActionBody {
             version: TransactionVersion::V1,
             network: FAKE_NETWORK,
@@ -164,7 +221,7 @@ impl FakeTxGenerator {
             nonce,
             price: Amount(*MIN_FAKE_PRICE + u128::from(self.rng.below(10))),
             priority: Amount(u128::from(self.rng.below(10))),
-            signer_set: SignerSet::Owner,
+            signer_set,
             declaration: (*nonce == 0).then(|| account.declaration().clone()),
             action,
         }

@@ -4,9 +4,9 @@ use core::fmt;
 
 use ledger_core::transaction_kinds;
 use ledger_core::{
-    AccountAuthorization, AccountDeclaration, AccountDefinition, ActionBody, Address, DomainTag,
-    LedgerHash, LedgerHasher, Salt, SchemeLengthError, SignatureScheme, SigningError, SigningKey,
-    Transaction, TxBody,
+    AccountAuthorization, AccountDeclaration, AccountDefinition, AccountDefinitionError,
+    AccountDelays, ActionBody, Address, DomainTag, LedgerHash, LedgerHasher, Salt,
+    SchemeLengthError, SignatureScheme, SigningError, SigningKey, Transaction, TxBody,
 };
 
 /// Domain tag of a fake account's salt: the salt is `H(FAKE_SALT_TAG, seed)`.
@@ -55,9 +55,33 @@ impl FakeAccount {
     }
 
     /// The definition the account declares: this account's key signs alone, with no delay and
-    /// no watchtowers or guardian.
+    /// no watchtowers or guardian unless [`Self::with_policy`] gave it some.
     pub fn definition(&self) -> &AccountDefinition {
         &self.declaration.definition
+    }
+
+    /// This account with a definition of its one key that has `delays`, the watchtowers
+    /// `watchtowers` and the guardian `guardian`, under the same salt: its account of the
+    /// account design is then at that definition's address. `watchtowers` are sorted with no
+    /// address twice, and a recovery delay needs a guardian.
+    ///
+    /// # Errors
+    ///
+    /// [`AccountDefinitionError`] for a definition [`AccountDefinition::new`] refuses.
+    pub fn with_policy(
+        mut self,
+        delays: AccountDelays,
+        watchtowers: Vec<Address>,
+        guardian: Option<Address>,
+    ) -> Result<Self, AccountDefinitionError> {
+        self.declaration.definition = AccountDefinition::new(
+            vec![self.signing_key.public_key().key_hash()],
+            1,
+            delays,
+            watchtowers,
+            guardian,
+        )?;
+        Ok(self)
     }
 
     /// The account's signing key.
@@ -89,6 +113,26 @@ impl FakeAccount {
             authorization: AccountAuthorization {
                 owner,
                 custody: None,
+            },
+        })
+    }
+
+    /// `body` as a transaction of the account design with this account's authorization as the
+    /// owner's and `guardian`'s as the custodian's: what a body whose signer set is `both`
+    /// carries. Like [`Self::sign`], it signs whatever body it is given.
+    pub fn co_sign_action(
+        &self,
+        body: ActionBody,
+        guardian: &FakeAccount,
+    ) -> Result<transaction_kinds::Transaction, SigningError> {
+        let tx_id = body.action_hash();
+        let owner = self.signing_key.authorize_tx(&tx_id)?;
+        let custody = guardian.signing_key.authorize_tx(&tx_id)?;
+        Ok(transaction_kinds::Transaction::Action {
+            body: Box::new(body),
+            authorization: AccountAuthorization {
+                owner,
+                custody: Some(custody),
             },
         })
     }

@@ -17,4 +17,6 @@ sha2.workspace = true
 
 [dev-dependencies]
 blake2.workspace = true
+# Fake accounts and signed transactions for node-level flows; never a normal dependency.
+fakes = { path = "../fakes" }
 proptest.workspace = true

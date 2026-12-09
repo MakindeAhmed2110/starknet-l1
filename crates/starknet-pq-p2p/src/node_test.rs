@@ -7993,3 +7993,170 @@ fn test_admission_judges_a_transaction_at_the_tips_timestamp_and_not_at_the_cloc
     );
     assert!(node.pool().contains(transfer.tx_hash()));
 }
+
+#[test]
+fn test_a_fake_guarded_accounts_co_signed_transfer_waits_and_is_released() {
+    use fakes::{FAKE_NETWORK, FakeTxGenerator};
+    use ledger_core::{
+        AccountDelays, DelayParams, KIND_GAS_MAX, RecoveryDelay, SignerSet, WatchtowerWhitelist,
+    };
+
+    use crate::authorization_record::{KeyBits, SignerKeys};
+    use crate::release_outcome::{ReleaseEffect, ReleaseOutcome, release_commitment};
+    use crate::transaction::test_support::{MAX_BASE_PRICE, TEST_SCHEME};
+    use crate::transaction::{Action as TxAction, Amount, Nonce};
+
+    // The shortest transfer delay of the test network, and an hour for the owner's changes.
+    const DELAY_SECONDS: u64 = 60;
+    let mut generator = FakeTxGenerator::with_scheme(7, TEST_SCHEME);
+    let guardian = generator.account();
+    let watchtower = generator.account();
+    let owner = generator
+        .account_with_policy(
+            AccountDelays::new(DELAY_SECONDS, 3_600, RecoveryDelay::Never).unwrap(),
+            vec![watchtower.declaration().address()],
+            Some(guardian.declaration().address()),
+        )
+        .expect("a valid definition");
+    let (owner_address, guardian_address) = (
+        owner.declaration().address(),
+        guardian.declaration().address(),
+    );
+    let mut config = with_producer(funded(&[]));
+    config.network = FAKE_NETWORK;
+    config.genesis_accounts = vec![(owner_address, FUNDS), (guardian_address, FUNDS)];
+    // An account names only watchtowers on the network's whitelist.
+    let test_params = config.delay_params;
+    config.delay_params = DelayParams::new(
+        *test_params.delay_bounds(),
+        *test_params.alert_delays(),
+        WatchtowerWhitelist::new(&[watchtower.declaration().address()]).expect("one address"),
+        test_params.tip_caps(),
+        test_params.block_release_gas_limit(),
+    )
+    .expect("the test network's parameters, with one watchtower");
+    (config.gas_max, config.block_gas_limit) = (KIND_GAS_MAX, KIND_GAS_MAX);
+    let mut node = node_with(config);
+    node.tick(NOW);
+    node.drain_actions();
+    let peer = pool_peer(&mut node, 1);
+    // Priced for every base price of the test chain.
+    let priced = |body: ActionBody| ActionBody {
+        price: Amount(MAX_BASE_PRICE),
+        priority: Amount(0),
+        ..body
+    };
+
+    // The guardian's first transaction declares it, so that its keys are known.
+    let guardian_transfers = generator.transfers();
+    let guardian_first = guardian
+        .sign_action(priced(generator.action_body_with(
+            &guardian,
+            Nonce(0),
+            SignerSet::Owner,
+            TxAction::Transfers(guardian_transfers),
+        )))
+        .expect("signs");
+    deliver(&mut node, peer, &guardian_first);
+    node.tick(NOW + 1);
+    let declaring = templates(&node.drain_actions())
+        .pop()
+        .flatten()
+        .expect("a template with the guardian's transaction");
+    assert_eq!(declaring.tx_ids, vec![guardian_first.tx_hash()]);
+    let declaring_block = relayed(declaring.header, declaring.tx_ids);
+    node.handle_message(
+        peer,
+        Message::BlockAnnounce(declaring_block.clone()),
+        NOW + 1,
+    );
+    node.drain_actions();
+    assert_eq!(node.tip().hash, declaring_block.hash());
+
+    // The guarded account's first transaction: a transfer, which the guardian co-signs and
+    // which waits.
+    let transfers = generator.transfers();
+    let delayed = owner
+        .co_sign_action(
+            priced(generator.action_body_with(
+                &owner,
+                Nonce(0),
+                SignerSet::Both,
+                TxAction::Transfers(transfers.clone()),
+            )),
+            &guardian,
+        )
+        .expect("signs");
+    deliver(&mut node, peer, &delayed);
+    assert!(node.pool().contains(delayed.tx_hash()));
+    node.tick(NOW + 2);
+    let requesting = templates(&node.drain_actions())
+        .pop()
+        .flatten()
+        .expect("a template with the request");
+    assert_eq!(requesting.tx_ids, vec![delayed.tx_hash()]);
+    let requested_at = requesting.header.timestamp;
+    let request_block = relayed(requesting.header, requesting.tx_ids);
+    node.handle_message(peer, Message::BlockAnnounce(request_block.clone()), NOW + 2);
+    node.drain_actions();
+    assert_eq!(node.tip().hash, request_block.hash());
+    assert_eq!(node.metrics().state_invalid_blocks, 0);
+    // The block keeps the keys that signed it: the first of the account's and of the
+    // guardian's.
+    assert_eq!(
+        node.storage.block_signer_keys(request_block.hash()),
+        Some(vec![SignerKeys {
+            owner_keys: KeyBits::from_byte(1),
+            custody_keys: KeyBits::from_byte(1),
+        }])
+    );
+    let owner_balance = *node.account(owner_address).balance;
+    for transfer in transfers.as_slice() {
+        assert_eq!(*node.account(transfer.recipient).balance, 0);
+    }
+
+    // Released by the first block at the due time, which commits to it, and not before.
+    let due_time = node
+        .config
+        .delay_params
+        .delay_bounds()
+        .time_grid()
+        .due(requested_at, DELAY_SECONDS)
+        .unwrap();
+    node.tick(due_time - 1);
+    let early = templates(&node.drain_actions())
+        .pop()
+        .flatten()
+        .expect("an empty template");
+    assert_eq!(early.header.release_commitment, release_commitment(&[]));
+    node.tick(due_time);
+    let releasing = templates(&node.drain_actions())
+        .pop()
+        .flatten()
+        .expect("a template that releases");
+    assert_eq!(
+        releasing.header.release_commitment,
+        release_commitment(&[ReleaseOutcome {
+            tx_id: delayed.tx_hash(),
+            effect: ReleaseEffect::Released,
+        }])
+    );
+    let release_block = relayed(releasing.header, vec![]);
+    node.handle_message(
+        peer,
+        Message::BlockAnnounce(release_block.clone()),
+        due_time,
+    );
+    node.drain_actions();
+    assert_eq!(node.tip().hash, release_block.hash());
+    assert_eq!(node.metrics().state_invalid_blocks, 0);
+    let total: u128 = transfers
+        .as_slice()
+        .iter()
+        .map(|transfer| *transfer.amount)
+        .sum();
+    for transfer in transfers.as_slice() {
+        assert_eq!(node.account(transfer.recipient).balance, transfer.amount);
+    }
+    assert_eq!(*node.account(owner_address).balance, owner_balance - total);
+}

@@ -1,7 +1,8 @@
 use ledger_core::{
-    AccountDeclaration, AccountDefinition, Action, ActionBody, Address, Amount, AuthorizationError,
-    Digest, LedgerHash, LedgerHasher, NetworkId, Nonce, Salt, SchemeLengthError, SignatureScheme,
-    SignerKeyHashes, SignerSet, SigningKey, TransactionVersion, Transfers, TxBody, VerifyError,
+    AccountDeclaration, AccountDefinition, AccountDefinitionError, AccountDelays, Action,
+    ActionBody, Address, Amount, AuthorizationError, Digest, LedgerHash, LedgerHasher, NetworkId,
+    Nonce, RecoveryDelay, Salt, SchemeLengthError, SignatureScheme, SignerKeyHashes, SignerSet,
+    SigningKey, TransactionVersion, Transfers, TxBody, VerifyError,
 };
 
 use crate::{FAKE_SALT_TAG, FakeAccount};
@@ -126,6 +127,94 @@ fn test_action_of_another_sender_is_signed_but_not_authorized() {
         Ok(Some(account.signing_key().public_key().key_hash()))
     );
     assert_eq!(later.verify(other.definition()), Err(not_a_key));
+}
+
+#[test]
+fn test_a_policy_replaces_the_definition_and_keeps_the_key_and_the_salt() {
+    let plain = account();
+    let key_hash = plain.signing_key().public_key().key_hash();
+    let salt = plain.declaration().salt;
+    let plain_address = plain.declaration().address();
+    let delays = AccountDelays::new(3_600, 86_400, RecoveryDelay::After(172_800)).unwrap();
+    let (first_tower, second_tower) = (Address(Digest([1; 32])), Address(Digest([2; 32])));
+    let guardian = Address(Digest([3; 32]));
+    let guarded = plain
+        .with_policy(delays, vec![first_tower, second_tower], Some(guardian))
+        .expect("a valid definition");
+    let definition = AccountDefinition::new(
+        vec![key_hash],
+        1,
+        delays,
+        vec![first_tower, second_tower],
+        Some(guardian),
+    )
+    .unwrap();
+    assert_eq!(guarded.definition(), &definition);
+    assert_eq!(
+        guarded.declaration(),
+        &AccountDeclaration { definition, salt }
+    );
+    assert_eq!(guarded.signing_key().public_key().key_hash(), key_hash);
+    // Another definition under the same salt is another account.
+    assert_ne!(guarded.declaration().address(), plain_address);
+}
+
+#[test]
+fn test_a_policy_the_definition_refuses_is_refused() {
+    let delays = AccountDelays::new(3_600, 86_400, RecoveryDelay::Never).unwrap();
+    let (first_tower, second_tower) = (Address(Digest([1; 32])), Address(Digest([2; 32])));
+    assert_eq!(
+        account()
+            .with_policy(delays, vec![second_tower, first_tower], None)
+            .map(|_| ()),
+        Err(AccountDefinitionError::WatchtowersNotSorted)
+    );
+    let recovering = AccountDelays::new(3_600, 86_400, RecoveryDelay::After(86_400)).unwrap();
+    assert_eq!(
+        account().with_policy(recovering, vec![], None).map(|_| ()),
+        Err(AccountDefinitionError::RecoveryDelayWithoutGuardian {
+            recovery_delay_seconds: 86_400
+        })
+    );
+}
+
+#[test]
+fn test_a_co_signed_action_carries_the_owners_signature_and_the_guardians() {
+    let guardian =
+        FakeAccount::from_seed(SignatureScheme::SlhBlake2s128s, &[5; 48]).expect("48 bytes");
+    let owner = account()
+        .with_policy(
+            AccountDelays::new(3_600, 86_400, RecoveryDelay::Never).unwrap(),
+            vec![],
+            Some(guardian.declaration().address()),
+        )
+        .expect("a valid definition");
+    let body = ActionBody {
+        signer_set: SignerSet::Both,
+        ..action_body(&owner, owner.declaration().address(), 0)
+    };
+    let transaction = owner
+        .co_sign_action(body.clone(), &guardian)
+        .expect("signs");
+    assert_eq!(transaction.action_body(), Some(&body));
+    assert_eq!(transaction.num_signatures(), 2);
+    assert_eq!(
+        transaction.verify_signatures(),
+        Ok(SignerKeyHashes {
+            owner: Some(owner.signing_key().public_key().key_hash()),
+            custodian: Some(guardian.signing_key().public_key().key_hash()),
+        })
+    );
+    // A body that names the owner alone is co-signed all the same, and refused for it.
+    let owner_alone = action_body(&owner, owner.declaration().address(), 0);
+    let mismatched = owner.co_sign_action(owner_alone, &guardian).expect("signs");
+    assert_eq!(
+        mismatched.verify_signatures().map(|_| ()),
+        Err(VerifyError::SignerSetMismatch {
+            signer_set: SignerSet::Owner,
+            custody_authorization_present: true,
+        })
+    );
 }
 
 #[test]

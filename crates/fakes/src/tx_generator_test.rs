@@ -1,14 +1,14 @@
 use std::collections::{BTreeSet, HashSet};
 
 use ledger_core::{
-    Action, Address, AlertLevel, Amount, DefinitionChange, Digest, Nonce, SignatureScheme,
-    SignerKeyHashes, SignerSet, TransactionVersion, action_max_cost, action_max_gas,
-    num_required_signatures, tx_max_cost, tx_max_gas,
+    AccountDefinitionError, AccountDelays, Action, Address, AlertLevel, Amount, DefinitionChange,
+    Digest, Nonce, RecoveryDelay, SignatureScheme, SignerKeyHashes, SignerSet, TransactionVersion,
+    action_max_cost, action_max_gas, num_required_signatures, tx_max_cost, tx_max_gas,
 };
 
 use crate::{
     FAKE_NETWORK, FakeTxGenerator, MAX_FAKE_PRICE, MAX_FAKE_PRIORITY, MIN_FAKE_PRICE,
-    funded_action_record, funded_record,
+    funded_action_record, funded_guarded_action_record, funded_record,
 };
 
 #[test]
@@ -367,4 +367,142 @@ fn test_funded_record_is_none_when_the_cost_overflows_kinds() {
     assert_eq!(record.nonce, body.nonce);
     body.price = Amount(u128::MAX);
     assert_eq!(funded_action_record(&body, account.definition()), None);
+}
+
+#[test]
+fn test_a_guarded_account_with_watchtowers_sends_a_co_signed_transfer_funded_exactly() {
+    let mut generator = FakeTxGenerator::new(8);
+    let guardian = generator.account();
+    let watchtower = generator.account();
+    let watchtowers = vec![watchtower.declaration().address()];
+    let guardian_address = guardian.declaration().address();
+    let owner = generator
+        .account_with_policy(hour_and_day(), watchtowers.clone(), Some(guardian_address))
+        .expect("a valid definition");
+    let definition = owner.definition();
+    assert_eq!(definition.delays(), hour_and_day());
+    assert_eq!(definition.watchtowers(), watchtowers.as_slice());
+    assert_eq!(definition.guardian(), Some(guardian_address));
+
+    let transfers = generator.transfers();
+    let body = generator.action_body_with(
+        &owner,
+        Nonce(0),
+        SignerSet::Both,
+        Action::Transfers(transfers.clone()),
+    );
+    assert_eq!(body.declaration.as_ref(), Some(owner.declaration()));
+    assert_eq!(body.action, Action::Transfers(transfers));
+    assert_eq!(body.check(), Ok(()));
+    let transaction = owner
+        .co_sign_action(body.clone(), &guardian)
+        .expect("signs");
+    assert_eq!(
+        transaction.verify_signatures(),
+        Ok(SignerKeyHashes {
+            owner: Some(definition.key_hashes()[0]),
+            custodian: Some(guardian.definition().key_hashes()[0]),
+        })
+    );
+    // Funded for two signatures, the owner's and the guardian's: more than the owner's alone.
+    let co_signed = funded_guarded_action_record(&body, definition, Some(guardian.definition()))
+        .expect("small amounts");
+    let max_gas = action_max_gas(
+        &body,
+        num_required_signatures(definition, Some(guardian.definition())),
+    );
+    assert_eq!(Some(co_signed.balance), action_max_cost(&body, max_gas));
+    assert_eq!(co_signed.nonce, Nonce(0));
+    let owner_alone = funded_action_record(&body, definition).expect("small amounts");
+    assert!(co_signed.balance > owner_alone.balance);
+    assert_eq!(
+        funded_guarded_action_record(&body, definition, None),
+        Some(owner_alone)
+    );
+}
+
+#[test]
+fn test_a_policy_the_definition_refuses_is_refused_by_the_generator() {
+    let mut generator = FakeTxGenerator::new(8);
+    let (first, second) = (Address(Digest([1; 32])), Address(Digest([2; 32])));
+    assert_eq!(
+        generator
+            .account_with_policy(hour_and_day(), vec![second, first], None)
+            .map(|_| ()),
+        Err(AccountDefinitionError::WatchtowersNotSorted)
+    );
+}
+
+#[test]
+fn test_an_action_body_with_a_chosen_action_keeps_it_and_draws_the_rest_in_range() {
+    let mut generator = FakeTxGenerator::new(8);
+    let watchtower = generator.account();
+    let owner = generator
+        .account_with_policy(hour_and_day(), vec![], None)
+        .expect("a valid definition");
+    let change = Action::ChangeDefinition(DefinitionChange {
+        transfer_delay_seconds: Some(7_200),
+        ..DefinitionChange::default()
+    });
+    let actions = [
+        (&watchtower, Action::Alert(AlertLevel::Low)),
+        (&owner, change),
+    ];
+    let mut prices = BTreeSet::new();
+    let mut priorities = BTreeSet::new();
+    for nonce in 0..100 {
+        for (account, action) in &actions {
+            let body =
+                generator.action_body_with(account, Nonce(nonce), SignerSet::Owner, action.clone());
+            assert_eq!(body.version, TransactionVersion::V1);
+            assert_eq!(body.network, FAKE_NETWORK);
+            assert_eq!(body.sender, account.declaration().address());
+            assert_eq!(body.nonce, Nonce(nonce));
+            assert_eq!(body.signer_set, SignerSet::Owner);
+            assert_eq!(
+                body.declaration.as_ref(),
+                (nonce == 0).then_some(account.declaration())
+            );
+            assert_eq!(&body.action, action);
+            assert_eq!(body.check(), Ok(()));
+            prices.insert(*body.price);
+            priorities.insert(*body.priority);
+        }
+    }
+    assert_eq!(prices, (1..=10).collect());
+    assert_eq!(priorities, (0..=9).collect());
+    // Signed by its sender, the alert is authorized under the watchtower's own definition.
+    let alert = generator.action_body_with(
+        &watchtower,
+        Nonce(1),
+        SignerSet::Owner,
+        Action::Alert(AlertLevel::Low),
+    );
+    let signed = watchtower.sign_action(alert).expect("signs");
+    assert_eq!(signed.verify(watchtower.definition()), Ok(()));
+}
+
+#[test]
+fn test_transfers_are_one_to_three_of_one_to_ten_thousand() {
+    let mut generator = FakeTxGenerator::new(8);
+    let mut counts = BTreeSet::new();
+    let mut recipients = HashSet::new();
+    let mut num_transfers = 0;
+    for _ in 0..100 {
+        let transfers = generator.transfers();
+        counts.insert(transfers.len());
+        num_transfers += transfers.len();
+        for transfer in transfers.as_slice() {
+            assert!((1..=10_000).contains(&*transfer.amount), "{transfer:?}");
+            recipients.insert(transfer.recipient);
+        }
+    }
+    assert_eq!(counts, BTreeSet::from([1, 2, 3]));
+    // Random recipients: none twice.
+    assert_eq!(recipients.len(), num_transfers);
+}
+
+/// An hour for transfers and a day for the owner's changes, with no recovery.
+fn hour_and_day() -> AccountDelays {
+    AccountDelays::new(3_600, 86_400, RecoveryDelay::Never).expect("an hour, then a day")
 }
