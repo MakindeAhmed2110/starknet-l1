@@ -3156,6 +3156,7 @@ name = "starknet-pq-api"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "getrandom 0.3.4",
  "hmac 0.13.0",
  "http",
  "jsonrpsee",
@@ -3167,6 +3168,7 @@ dependencies = [
  "starknet-pq-net",
  "starknet-pq-p2p",
  "subtle",
+ "tempfile",
  "tokio",
  "tower",
  "tracing",

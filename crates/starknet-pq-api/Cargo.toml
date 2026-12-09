@@ -32,10 +32,15 @@ sha2 = { workspace = true }
 # already.
 hmac = { version = "0.13.0", default-features = false }
 subtle = { version = "2.6.1", default-features = false }
-# Wipes what a caller presented as a credential from memory once it is compared.
+# The random bytes of the mining calls' cookie, from the operating system. In the lockfile
+# already.
+getrandom = { version = "0.3.4", default-features = false, features = ["std"] }
+# Wipes what a caller presented as a credential, and the cookie's password, from memory once
+# they are used.
 zeroize = { workspace = true }
 tracing = { version = "0.1.0", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 proptest = { workspace = true }
+tempfile = "3.27.0"
 tokio = { version = "1.52.3", default-features = false, features = ["rt-multi-thread", "macros", "io-util", "time"] }

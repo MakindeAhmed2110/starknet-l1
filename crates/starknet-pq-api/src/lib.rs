@@ -25,6 +25,7 @@
 //! its callers for a credential:
 //!
 //! - [`mining_credential`]: what a caller presents, and whether it is asked to.
+//! - [`mining_cookie`]: a credential the process makes for itself and writes to a file.
 //! - [`mining_http_layer`]: the path, the method and HTTP basic authentication in front of them.
 //! - [`mining_server`]: their server.
 //!
@@ -37,6 +38,7 @@ pub mod hex_param;
 pub mod http_layer;
 pub mod method_params;
 pub mod method_results;
+pub mod mining_cookie;
 pub mod mining_credential;
 pub mod mining_http_layer;
 pub mod mining_server;
