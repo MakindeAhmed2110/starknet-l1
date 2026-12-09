@@ -39,7 +39,9 @@ given the port and the cookie of producer `i` modulo the number of producers, ha
 `MINER_THREADS` threads (default 1) and is paid at an address of its own. A producer nobody
 mines on makes no block of its own and follows the others. A proof for a block another miner's
 block came before is counted under `failed`. `MINING_RPC=1 scripts/verify-devnet.sh` is the
-smoke test on the same setup, with one such miner on the first producer.
+smoke test on the same setup, with one such miner on the first producer. On Kubernetes the
+miners are `deploy/k8s/rpc-miner` ([`deploy/k8s`](../deploy/k8s/README.md), "Mine on the mining
+calls").
 
 ## Replacing signatures with proofs
 

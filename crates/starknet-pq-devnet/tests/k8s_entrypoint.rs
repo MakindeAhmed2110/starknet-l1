@@ -1,14 +1,19 @@
 //! The pod entrypoint (`deploy/k8s/entrypoint.sh`) builds command lines the binary accepts:
 //! producer <i> produces as number i + 1 and dials the producers before it by name, and a
 //! miner, the wallet, an API node, a syncing node and the prover dial all of them. A proving
-//! worker dials the prover alone.
+//! worker dials the prover alone. A producer given who may call it serves the mining calls,
+//! and a miner on those calls is no node: it is given one producer's port and a credential.
 
 use std::path::PathBuf;
 use std::process::Command as Process;
 use std::time::Duration;
 
+use starknet_pq_devnet::chain_params::reward_address;
 use starknet_pq_devnet::cli::{CliError, Command, parse_args};
 use starknet_pq_devnet::devnet_producer::DevnetConfig;
+use starknet_pq_devnet::rpc_miner_config::{
+    RpcMinerCommand, RpcMinerConfig, RpcMinerCredential, parse_rpc_miner_args,
+};
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::NetworkId;
 use starknet_pq_proof_verifier::ProofFormat;
@@ -439,6 +444,7 @@ fn the_shipped_configuration_is_a_minute_a_block_and_141_payments_per_block() {
             "SPLIT_ACCOUNTS",
             "WALLET_ACCOUNTS",
             "API_PORT",
+            "MINING_PORT",
             "PROOFS",
             "REPLACE_SIGNATURES",
             "PROVER_WORKERS_PORT",
@@ -720,4 +726,183 @@ fn a_proving_worker_pod_dials_the_prover_alone() {
     );
     let none = command_line(&[("ROLE", "prover-worker"), ("PROOFS", "none")]);
     assert!(none.unwrap_err().contains("a prover-worker makes proofs"));
+}
+
+/// A user and a salted hash of a password, as `MINING_AUTH` holds them.
+const MINING_AUTH: &str =
+    "miner:0f1e2d3c$00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+/// The address `rpc-miner.yaml` ships: 1000, in 64 hex digits.
+const SHIPPED_REWARD_ADDRESS: &str =
+    "00000000000000000000000000000000000000000000000000000000000003e8";
+
+/// The miner on the mining calls that the entrypoint's command line for `env` runs.
+fn parsed_rpc_miner(env: &[(&str, &str)]) -> RpcMinerConfig {
+    let words = entrypoint(env).unwrap();
+    let args: Vec<_> = words.iter().map(Into::into).collect();
+    match parse_rpc_miner_args(&args) {
+        Ok(RpcMinerCommand::Run(config)) => *config,
+        Ok(RpcMinerCommand::Help) => panic!("{words:?} asks for the usage"),
+        Err(error) => panic!("{words:?} is refused: {error}"),
+    }
+}
+
+#[test]
+fn a_producer_pod_serves_the_mining_calls_only_when_told_who_may_call() {
+    let closed = parsed(&[("ROLE", "producer"), ("POD_NAME", "producer-1")]);
+    assert!(closed.mining_rpc.is_none());
+    // The port alone opens nothing: there would be nobody to serve.
+    let port_alone = parsed(&[
+        ("ROLE", "producer"),
+        ("POD_NAME", "producer-1"),
+        ("MINING_PORT", "9550"),
+    ]);
+    assert!(port_alone.mining_rpc.is_none());
+
+    let open = parsed(&[
+        ("ROLE", "producer"),
+        ("POD_NAME", "producer-1"),
+        ("MINING_AUTH", MINING_AUTH),
+    ]);
+    let mining_rpc = open
+        .mining_rpc
+        .expect("the producer serves the mining calls");
+    assert_eq!(mining_rpc.listen, "0.0.0.0:9550".parse().unwrap());
+    assert!(mining_rpc.auth);
+    assert_eq!(mining_rpc.salted_hashes, vec![MINING_AUTH.to_string()]);
+    assert!(mining_rpc.user_password.is_none());
+    assert_eq!(mining_rpc.cookie_file, None);
+    // It is the same producer otherwise.
+    assert_eq!(open.producer_id, Some(2));
+    assert_eq!(open.peer_names, vec!["producer-0.producers:9000"]);
+
+    let moved = parsed(&[
+        ("ROLE", "producer"),
+        ("POD_NAME", "producer-0"),
+        ("MINING_AUTH", MINING_AUTH),
+        ("MINING_PORT", "9600"),
+    ]);
+    assert_eq!(
+        moved.mining_rpc.unwrap().listen,
+        "0.0.0.0:9600".parse().unwrap()
+    );
+
+    // No other node serves them, whatever its environment holds.
+    for role in ["api", "sync", "wallet"] {
+        let node = parsed(&[("ROLE", role), ("MINING_AUTH", MINING_AUTH)]);
+        assert!(node.mining_rpc.is_none(), "{role}");
+    }
+}
+
+#[test]
+fn an_rpc_miner_pod_is_no_node_and_calls_the_producer_of_its_ordinal() {
+    let env = [
+        ("ROLE", "rpc-miner"),
+        ("REWARD_ADDRESS", SHIPPED_REWARD_ADDRESS),
+    ];
+    let words = entrypoint(&env).unwrap();
+    assert_eq!(words[0], "miner");
+    // None of a node's flags: the parser of this miner takes none and would refuse the line.
+    for node_flag in [
+        "--listen",
+        "--network",
+        "--data-dir",
+        "--peer",
+        "--metrics-listen",
+    ] {
+        assert!(!words.contains(&node_flag.to_string()), "{words:?}");
+    }
+    let first = parsed_rpc_miner(&env);
+    assert_eq!(first.endpoint.host_and_port(), "producer-0.producers:9550");
+    assert_eq!(first.endpoint.path(), "/");
+    assert!(
+        matches!(&first.credential, RpcMinerCredential::CookieFile(path)
+            if path == &PathBuf::from("/mining/cookie")),
+        "{:?}",
+        first.credential
+    );
+    assert_eq!(first.reward_address, reward_address(1000));
+    assert_eq!(first.num_threads.map(u16::from), Some(1));
+    assert_eq!(first.status_interval, Duration::from_secs(30));
+    assert_eq!(first.run_for, None);
+
+    // The replicas are spread over the three producers, and wrap around.
+    for (pod, host_and_port) in [
+        ("rpc-miner-1", "producer-1.producers:9550"),
+        ("rpc-miner-2", "producer-2.producers:9550"),
+        ("rpc-miner-3", "producer-0.producers:9550"),
+        ("rpc-miner-7", "producer-1.producers:9550"),
+    ] {
+        let mut env = env.to_vec();
+        env.push(("POD_NAME", pod));
+        assert_eq!(
+            parsed_rpc_miner(&env).endpoint.host_and_port(),
+            host_and_port,
+            "{pod}"
+        );
+    }
+
+    let tuned = parsed_rpc_miner(&[
+        ("ROLE", "rpc-miner"),
+        ("REWARD_ADDRESS", SHIPPED_REWARD_ADDRESS),
+        ("MINING_PORT", "9600"),
+        ("MINING_COOKIE_FILE", "/run/secrets/miner"),
+        ("MINER_THREADS", "4"),
+        ("STATUS_SECS", "5"),
+        ("PRODUCER_PREFIX", "node"),
+        ("PEER_DOMAIN", "nodes"),
+    ]);
+    assert_eq!(tuned.endpoint.host_and_port(), "node-0.nodes:9600");
+    assert!(
+        matches!(&tuned.credential, RpcMinerCredential::CookieFile(path)
+            if path == &PathBuf::from("/run/secrets/miner")),
+        "{:?}",
+        tuned.credential
+    );
+    assert_eq!(tuned.num_threads.map(u16::from), Some(4));
+    assert_eq!(tuned.status_interval, Duration::from_secs(5));
+
+    // Without an address to pay, or with a pod name that gives no producer, it does not start.
+    let unpaid = entrypoint(&[("ROLE", "rpc-miner")]);
+    assert!(unpaid.unwrap_err().contains("REWARD_ADDRESS must be"));
+    let unnumbered = entrypoint(&[
+        ("ROLE", "rpc-miner"),
+        ("POD_NAME", "rpc-miner"),
+        ("REWARD_ADDRESS", SHIPPED_REWARD_ADDRESS),
+    ]);
+    assert!(unnumbered.unwrap_err().contains("does not end in a number"));
+}
+
+/// The mining port is named in the shared configuration and twice in the producers' manifest,
+/// all equal to the entrypoint's default; the Secret's two keys are read where the runbook
+/// says they are; and the miners are deployed on their own, with the address the test knows.
+#[test]
+fn the_manifests_agree_on_the_mining_port_and_its_secret() {
+    assert!(manifest("config.yaml").contains("\n  MINING_PORT: \"9550\"\n"));
+    let producers = manifest("producers.yaml");
+    assert!(producers.contains("    - name: mining\n      port: 9550\n"));
+    assert!(producers.contains("            - name: mining\n              containerPort: 9550\n"));
+    assert!(producers.contains(
+        "            - name: MINING_AUTH\n              valueFrom:\n                \
+         secretKeyRef:\n                  name: spq-mining\n                  key: auth\n                  \
+         optional: true\n"
+    ));
+
+    // Not part of the devnet's own kustomization: the miner that is a peer is the default.
+    assert!(!manifest("kustomization.yaml").contains("rpc-miner"));
+    assert!(manifest("rpc-miner/kustomization.yaml").contains("\n  - rpc-miner.yaml\n"));
+    let rpc_miner = manifest("rpc-miner/rpc-miner.yaml");
+    assert!(rpc_miner.contains("            - name: ROLE\n              value: rpc-miner\n"));
+    assert!(rpc_miner.contains("        app: spq-rpc-miner\n"));
+    assert!(rpc_miner.contains(&format!(
+        "            - name: REWARD_ADDRESS\n              value: \"{SHIPPED_REWARD_ADDRESS}\"\n"
+    )));
+    // The cookie is mounted where the entrypoint looks for it by default.
+    assert!(rpc_miner.contains("            - name: mining\n              mountPath: /mining\n"));
+    assert!(rpc_miner.contains("            secretName: spq-mining\n"));
+    assert!(rpc_miner.contains("              - key: cookie\n                path: cookie\n"));
+    // The runbook makes the Secret with both keys.
+    let readme = manifest("README.md");
+    assert!(readme.contains("kubectl create secret generic spq-mining"));
+    assert!(readme.contains("--from-file=\"$secret_dir/cookie\""));
+    assert!(readme.contains("--from-file=\"$secret_dir/auth\""));
 }

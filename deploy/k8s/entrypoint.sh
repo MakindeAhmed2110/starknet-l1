@@ -1,20 +1,23 @@
 #!/usr/bin/env bash
-# Starts one process of a Starknet L1 devnet in a pod, by ROLE: a block producer, a miner, the
-# wallet, a node that serves the API or a node that only syncs (`spq-devnet`, in the devnet
-# image), or the prover or one of its proving workers (`spq-prover`, in the prover image,
-# prover/Dockerfile).
+# Starts one process of a Starknet L1 devnet in a pod, by ROLE: a block producer, a miner, a
+# miner on a producer's mining calls, the wallet, a node that serves the API or a node that
+# only syncs (`spq-devnet`, in the devnet image), or the prover or one of its proving workers
+# (`spq-prover`, in the prover image, prover/Dockerfile).
 #
 # Producers are the pods of one StatefulSet, so producer <i> is reachable by the others at
 # <PRODUCER_PREFIX>-<i>.<PEER_DOMAIN>:<PORT>, whatever its address is after a restart. Producer
 # <i> dials the producers before it; a miner, the wallet, an API node, a syncing node and the
 # prover dial all of them. A proving worker has no node: it dials the prover's port for
-# workers, <PROVER_PREFIX>-0.<PROVER_DOMAIN>:<PROVER_WORKERS_PORT>.
+# workers, <PROVER_PREFIX>-0.<PROVER_DOMAIN>:<PROVER_WORKERS_PORT>. A miner on the mining calls
+# has no node either: miner <i> calls producer <i modulo PRODUCERS> at its MINING_PORT.
 #
 # Environment:
-#   ROLE              producer | miner | wallet | api | sync | prover | prover-worker
-#   POD_NAME          (producer, miner) the pod's name; its ordinal + 1 is the producer's number,
-#                     and a miner's seed is made from its ordinal. A miner without it is
-#                     miner-0
+#   ROLE              producer | miner | rpc-miner | wallet | api | sync | prover |
+#                     prover-worker
+#   POD_NAME          (producer, miner, rpc-miner) the pod's name; its ordinal + 1 is the
+#                     producer's number, a miner's seed is made from its ordinal, and a miner
+#                     on the mining calls takes the producer of its ordinal modulo PRODUCERS.
+#                     A miner without it is miner-0, or rpc-miner-0
 #   PRODUCERS         number of producers in the network
 #   NETWORK, SCHEME   the network's id and signature scheme, the same in every process
 #   BLOCK_INTERVAL_SECS  the block interval the network holds (default 10), the same in every
@@ -32,13 +35,22 @@
 #                     no metrics endpoint
 #   JOB_REFRESH_SECS  (miner) seconds after which the candidate to seal is drawn again
 #                     (default: the binary's)
+#   MINING_PORT       (producer, rpc-miner) the port a producer serves the mining calls on
+#                     (default 9550). A producer serves it only with MINING_AUTH
+#   MINING_AUTH       (producer) who may call the mining port: `user:salt$hash`, a user and a
+#                     salted hash of its password (`--mining-auth`). Unset: no mining port
+#   MINING_COOKIE_FILE
+#                     (rpc-miner) the file with the miner's credential, one line of
+#                     `user:password` (default /mining/cookie)
+#   REWARD_ADDRESS    (rpc-miner) the address the miner's blocks pay, 64 hex digits
+#   MINER_THREADS     (rpc-miner) hashing threads (default 1)
 #   TXS_PER_BLOCK     (wallet) payments per block interval (default 5)
 #   SPLIT_ACCOUNTS    (wallet) true: each account's payments go to one producer (default true)
 #   WALLET_ACCOUNTS   (wallet) pay only between the first WALLET_ACCOUNTS funded accounts and
 #                     leave the others to people (default: all of them)
 #   API_PORT          (api) the port that serves the JSON-RPC API, POST /v0, and GET /health
 #                     (default 9545)
-#   PROOFS            (every role but miner) the proof format: standard (the default),
+#   PROOFS            (every role but miner and rpc-miner) the proof format: standard (the default),
 #                     insecure-test (no security at all, for trying the prover on small
 #                     machines) or none (a node that verifies no proof and asks for none; not
 #                     for the prover or its workers). Every node of a network must agree
@@ -59,13 +71,14 @@
 #   SPQ_PRINT_COMMAND 1: print the command line and exit, to check a configuration
 set -euo pipefail
 
-role=${ROLE:?ROLE must be producer, miner, wallet, api, sync, prover or prover-worker}
+role=${ROLE:?ROLE must be producer, miner, rpc-miner, wallet, api, sync, prover or prover-worker}
 producers=${PRODUCERS:?PRODUCERS must be the number of producers}
 network=${NETWORK:?NETWORK must be the network id}
 scheme=${SCHEME:?SCHEME must be the signature scheme}
 prefix=${PRODUCER_PREFIX:-producer}
 domain=${PEER_DOMAIN:-producers}
 port=${PORT:-9000}
+mining_port=${MINING_PORT:-9550}
 
 args=(--listen "0.0.0.0:$port" --network "$network" --scheme "$scheme"
     --block-interval-secs "${BLOCK_INTERVAL_SECS:-10}"
@@ -152,6 +165,10 @@ producer)
         replace_signatures
     fi
     args+=(--producer "$((ordinal + 1))")
+    # The mining calls, for the callers that hold the password MINING_AUTH is the hash of.
+    if [ -n "${MINING_AUTH:-}" ]; then
+        args+=(--mining-listen "0.0.0.0:$mining_port" --mining-auth "$MINING_AUTH")
+    fi
     for ((i = 0; i < ordinal; i++)); do
         peer "$i"
     done
@@ -173,6 +190,21 @@ miner)
     for ((i = 0; i < producers; i++)); do
         peer "$i"
     done
+    ;;
+rpc-miner)
+    pod=${POD_NAME:-rpc-miner-0}
+    ordinal=${pod##*-}
+    if ! [[ "$ordinal" =~ ^[0-9]+$ ]]; then
+        echo "pod $pod does not end in a number: its ordinal chooses the producer it mines on" >&2
+        exit 1
+    fi
+    command=miner
+    # Not a node: none of the node's flags. It asks one producer for work and hands its
+    # proofs in there, so the miners are spread over the producers.
+    args=(--mining-rpc "http://$prefix-$((ordinal % producers)).$domain:$mining_port/"
+        --mining-cookie-file "${MINING_COOKIE_FILE:-/mining/cookie}"
+        --reward-address "${REWARD_ADDRESS:?REWARD_ADDRESS must be the address the blocks pay}"
+        --threads "${MINER_THREADS:-1}" --status-secs "${STATUS_SECS:-30}")
     ;;
 wallet)
     command=wallet
@@ -234,7 +266,7 @@ prover-worker)
     proof_format
     ;;
 *)
-    echo "ROLE must be producer, miner, wallet, api, sync, prover or prover-worker, got $role" >&2
+    echo "ROLE must be producer, miner, rpc-miner, wallet, api, sync, prover or prover-worker, got $role" >&2
     exit 1
     ;;
 esac

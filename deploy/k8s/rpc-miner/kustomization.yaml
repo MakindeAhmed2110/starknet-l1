@@ -1,0 +1,15 @@
+# The miners on the producers' mining calls, on their own: a devnet runs with the miner that
+# is a peer (miner.yaml) unless asked. Applied after the devnet, in the same namespace, whose
+# `spq-network` ConfigMap and `spq-mining` Secret they read (README, "Mine on the mining
+# calls"):
+#
+#   kubectl apply -n <namespace> -k deploy/k8s/rpc-miner
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - rpc-miner.yaml
+images:
+  # Point at the pushed image: `kustomize edit set image spq-devnet=<registry>/spq-devnet:<tag>`.
+  - name: spq-devnet
+    newName: spq-devnet
+    newTag: latest

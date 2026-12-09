@@ -1,0 +1,76 @@
+# Miners that are no node: each asks one producer for work over its mining calls
+# (`createauxblock`), hashes it and hands the proofs in (`submitauxblock`), as pool software
+# does. rpc-miner-<i> calls producer <i modulo PRODUCERS>, so the replicas are spread over the
+# producers; a producer nobody calls makes no block of its own and follows the others.
+#
+# A miner authenticates with the `cookie` key of the `spq-mining` Secret, one line of
+# `user:password`; the producers hold the salted hash of that password, its `auth` key
+# (producers.yaml). A miner whose Secret is missing does not start, and one whose password
+# the producers do not know is refused at every call, which its status line counts under
+# `polls failed`.
+#
+# It keeps nothing and listens on nothing: no data volume (the Secret is its only mount), no Service, no probe, and no metrics
+# endpoint yet. Its log is its status line, every STATUS_SECS:
+# `miner: hashes … | proofs accepted … refused … failed … | polls failed …`.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: rpc-miner
+spec:
+  # No Service governs these pods: a StatefulSet is used for the ordinal in each pod's name.
+  serviceName: rpc-miner
+  replicas: 1
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      app: spq-rpc-miner
+  template:
+    metadata:
+      labels:
+        app: spq-rpc-miner
+    spec:
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        fsGroup: 10001
+      containers:
+        - name: rpc-miner
+          image: spq-devnet
+          env:
+            - name: ROLE
+              value: rpc-miner
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            # The address the blocks of these miners pay, 64 hex digits. This one is no
+            # funded account and nobody holds a key for it: set your own.
+            - name: REWARD_ADDRESS
+              value: "00000000000000000000000000000000000000000000000000000000000003e8"
+            # Hashing threads. The CPU request below is one core for each.
+            - name: MINER_THREADS
+              value: "1"
+          envFrom:
+            - configMapRef:
+                name: spq-network
+          resources:
+            # Each hashing thread keeps one core busy; the calls take next to nothing.
+            requests:
+              cpu: "1"
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+          volumeMounts:
+            - name: mining
+              mountPath: /mining
+              readOnly: true
+      volumes:
+        - name: mining
+          secret:
+            secretName: spq-mining
+            # Readable by the pod's user through its group, and by nobody else.
+            defaultMode: 0440
+            items:
+              - key: cookie
+                path: cookie

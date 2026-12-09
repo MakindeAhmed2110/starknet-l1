@@ -17,6 +17,7 @@ prover").
 | `kustomization.yaml` | Ties them together and names the image. |
 | `pod-monitoring.yaml` | Has Google Managed Prometheus scrape the pods' metrics. Applied on its own. |
 | `dashboard.json` | A Google Cloud Monitoring dashboard over those metrics. Created with `gcloud`. |
+| `rpc-miner/` | Miners that are no node, on the producers' mining calls. Applied on their own; see "Mine on the mining calls". |
 | `prover/` | The prover, its proving workers and a node that syncs from genesis, the first two from their own image. Applied on their own; see "The prover". |
 
 A rolling update to a new image restarts every pod on its volume, and all of them come back on
@@ -104,7 +105,8 @@ Before the first deployment, set in `config.yaml`:
 
 The cluster must provide: a storage class (the manifests use the default one, 20 GiB per
 pod), a node pool where the miner gets a full core for its hashing and is not preempted, and
-pod-to-pod TCP on port 9000 inside the namespace, which may need a NetworkPolicy rule.
+pod-to-pod TCP on port 9000 inside the namespace, which may need a NetworkPolicy rule (and on
+port 9550 to the producers, for miners on the mining calls).
 
 If something in the cluster rewrites resource requests when a pod is created, as a rightsizing
 tool does, exclude the namespace from it. Sealing (the miner) and signing (the wallet) each
@@ -475,6 +477,74 @@ until then a node at genesis takes the whole proven chain in one interval.
   PRODUCERS=3 NETWORK=1 SCHEME=SLH-BLAKE2s-128s SPQ_PRINT_COMMAND=1 deploy/k8s/entrypoint.sh`,
   and `ROLE=prover-worker` or `ROLE=sync` for the others.
 
+## Mine on the mining calls
+
+A producer can serve the mining calls, `createauxblock` and `submitauxblock`, on a port of its
+own (`MINING_PORT`, 9550; [`docs/DEVNET.md`](../../docs/DEVNET.md), "The mining calls' port"),
+and `rpc-miner/` holds miners that work through it as pool software does: a process that is no
+node, asks one producer for work, hashes it and hands the proofs in. The miner that is a peer
+(`miner.yaml`) stays what a devnet runs by default, and the two can run side by side.
+
+The port is behind a password, which the operator makes and which is in no file of this
+directory. The producers are given a salted hash of it and the miners the password itself, as
+two keys of one Secret:
+
+```bash
+password=$(openssl rand -hex 32)
+salt=$(openssl rand -hex 16)
+hash=$(printf '%s' "$password" | openssl dgst -sha256 -hmac "$salt" -r | cut -d' ' -f1)
+# In files only their owner reads, not on a command line, which other users of the machine see.
+secret_dir=$(umask 077 && mktemp -d)
+(umask 077 && printf 'miner:%s' "$password" >"$secret_dir/cookie")
+(umask 077 && printf 'miner:%s$%s' "$salt" "$hash" >"$secret_dir/auth")
+kubectl create secret generic spq-mining -n <namespace> \
+    --from-file="$secret_dir/cookie" --from-file="$secret_dir/auth"
+rm -r "$secret_dir"
+```
+
+`auth` is an entry in the format of Bitcoin Core's `rpcauth` option, so its
+`share/rpcauth/rpcauth.py` makes one as well. Then:
+
+```bash
+cd deploy/k8s
+# The producers read the Secret only when they start, and only from these manifests on.
+kubectl apply -n <namespace> -k .
+# Restart them unless they started after the Secret was made and from these manifests, as
+# when this apply itself rolled them (`kubectl rollout status -n <namespace> statefulset
+# producer`).
+kubectl rollout restart -n <namespace> statefulset producer
+cd rpc-miner
+kustomize edit set image spq-devnet=<registry>/spq-devnet:<tag>     # the devnet's image
+kubectl apply -n <namespace> -k .
+kubectl logs -n <namespace> rpc-miner-0 --tail 3
+```
+
+A miner prints `miner: hashes … | proofs accepted … refused … failed … | polls failed …` every
+`STATUS_SECS`:
+
+- `proofs accepted` is the blocks it made, and `refused` the proofs the producer answered no to.
+- `failed` counts the proofs whose call failed or timed out, and those for a block that is no
+  longer among the producer's last answers. With more than one miner some of the latter are
+  expected: another block came first.
+- `polls failed` counts the calls for work that gave none: the call failed, timed out or
+  answered something else. When it rises and nothing is accepted, the producer has no work
+  to give yet, is not reached, or refuses the password. A producer has none while it reads
+  its chain back and catches up after a restart, which passes. The port is closed on a
+  producer started before the Secret existed or from manifests without it, and a
+  NetworkPolicy may keep the miner from port 9550. The miner's log names the error of each
+  failed call.
+
+To change what runs:
+
+- `rpc-miner-<i>` calls producer `i` modulo `PRODUCERS`. Raise `replicas` in
+  `rpc-miner/rpc-miner.yaml` for more miners; a producer nobody calls makes no block of its own.
+- The blocks pay `REWARD_ADDRESS` in `rpc-miner/rpc-miner.yaml`. Set it to an address whose key
+  you hold; the one shipped is nobody's.
+- To mine only this way, scale the other miner away: `kubectl scale -n <namespace> statefulset
+  miner --replicas=0`. The difficulty follows the hash rate at the next period.
+- To change the password, delete the Secret, make it again and restart the producers and the
+  miners. To close the port, delete the Secret and `rpc-miner`, and restart the producers.
+
 ## Operate
 
 - **Restart a pod:** `kubectl delete pod producer-1`. It stops on SIGTERM, comes back on its
@@ -529,6 +599,11 @@ until then a node at genesis takes the whole proven chain in one interval.
   are not told apart when they connect: the genesis block is the same. They agree on the first
   60 blocks, then each drops the other for a wrong target, again at every redial. Every pod
   takes its parameters from the one ConfigMap, which is what keeps this from happening.
+- The mining calls are behind a password but not encrypted: the password crosses the cluster's
+  network in every call. Keep the port inside the cluster; the producers' Service is headless
+  and has no address outside it.
+- A miner on the mining calls has no metrics endpoint yet, and no probe: its log is the only
+  view of it.
 - The liveness probe only checks that the port accepts connections.
 - A node reads its chain back from its volume before it opens its port, and that grows with
   the chain: expect 2.5 to 3 minutes at height 1,790, and 5 when redb first repairs a file
