@@ -23,7 +23,9 @@ impl AuthorizationProofConfig {
     /// The config proofs are made and checked with.
     ///
     /// - FRI: the config guarantees at least 100 bits of proven security in the Johnson radius
-    ///   regime.
+    ///   regime. At rate 1/2 a query gives log2(1 / sqrt(1/2)) = 0.5 bit, so the query phase
+    ///   gives 153 × 0.5 + 27 bits of grinding = 103.5 bits. That count does not yet include the
+    ///   commit phase, whose 24 bits of grinding the TODO below adds (design §8.1).
     /// - Target: a 2^23-row trace, which the fold sets: verifying two proofs at this FRI config
     ///   takes 5,336,800 BLAKE2s G-gate rows, 3,711,242 of `qm31_ops`, 978,654 of `m31_to_u32`,
     ///   533,680 of `triple_xor` and 122,376 of `eq`, which the targets are sized for. A

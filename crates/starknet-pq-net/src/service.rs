@@ -546,7 +546,7 @@ impl NodeHandle {
     }
 
     /// The node's latest chain proof, if it holds one (design §8.4): its bytes included,
-    /// about 173 KB under the standard format, so not for a caller that polls.
+    /// about 1.2 MB under the standard format, so not for a caller that polls.
     pub async fn chain_proof(&self) -> Result<Option<ChainProof>, ServiceStopped> {
         self.ask(Command::ChainProof).await
     }
@@ -843,8 +843,8 @@ struct Service<S, R, A> {
     delayed_tx_requests: BinaryHeap<Reverse<(tokio::time::Instant, u64)>>,
     proof_check_stats: Arc<ProofCheckStats>,
     /// The proofs being verified for the node ([`Action::VerifyProof`]), each on a blocking
-    /// thread: verifying one takes tens of milliseconds, which the service task does not
-    /// spend. The node asks for few at a time, so this starts few threads.
+    /// thread: verifying one takes about 314 ms under the standard format (design §8.1), which
+    /// the service task does not spend. The node asks for few at a time, so this starts few threads.
     proof_checks: JoinSet<ProofChecked>,
     /// Who waits for the result of each listing a caller gave ([`Command::ExtendProvenChain`]),
     /// by the check of its proof.

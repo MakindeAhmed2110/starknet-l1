@@ -80,9 +80,10 @@ spec:
               containerPort: 9100
           resources:
             # The prover proves nothing itself: it is a node that verifies each proof its
-            # workers send, tens of milliseconds each, and holds the chain proofs of the last
-            # REORG_DEPTH blocks, 173 KB each. Expect it to use about 73 MiB and a few
-            # millicores with six workers, as a producer does.
+            # workers send, about 314 ms each, and holds in memory the chain proofs of the last
+            # REORG_DEPTH blocks, 1.2 MB each: at most about 115 MiB for 100. Under the previous
+            # format, with 173 KB proofs, it used about 73 MiB and a few millicores with six
+            # workers, as a producer does; to be measured again.
             requests:
               cpu: "1"
               memory: 512Mi
@@ -122,9 +123,9 @@ kind: Deployment
 metadata:
   name: prover-worker
 spec:
-  # The shipped load, 141 payments a minute, keeps 4.2 workers busy at 1.8 seconds a
-  # signature; the fifth catches up after a slow stretch (README, "The prover").
-  replicas: 5
+  # The shipped load, 141 payments a minute, keeps about 14 workers busy at about 5.9 seconds
+  # a signature; the fifteenth catches up after a slow stretch (README, "The prover").
+  replicas: 15
   selector:
     matchLabels:
       app: spq-prover-worker

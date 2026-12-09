@@ -1,4 +1,4 @@
-//! Building a config's two circuits: the standard config's fit one shared 2^20-row layout, and a
+//! Building a config's two circuits: the standard config's fit one shared 2^23-row layout, and a
 //! config whose circuits do not fit is refused with the component at fault.
 
 use circuit_common::finalize::{ComponentSizes, raw_component_sizes};

@@ -2721,7 +2721,7 @@ it fetches the headers of one interval and no more; what a node accepts is the s
 
 (A second departure: the code does step 5 before step 4. It derives the entries from the bodies and the
 records without executing, has the proof verified off the event loop, and executes the blocks only once the
-proof verified. The reason is that a proof takes tens of milliseconds to verify, during which the event loop
+proof verified. The reason is that a proof takes about 314 ms to verify (8.1), during which the event loop
 serves no peer if it verifies there; and verifying first means the node holds no executed state while it
 waits for the verdict, and executes nothing for a proof that fails. It is possible because every account is
 still of the default definition, whose entries read no state (8.4). Once a definition can change, the entries
@@ -3042,9 +3042,10 @@ The range and prover values are the prover's own and do not affect validity.
 - **When a definition change takes effect**, and what it does to delayed actions. The check follows the state
   as it is at each transaction.
 - **Proving faster than the network fills blocks.** Ranges are proven in parallel, but folding is serial: one
-  fold takes about 3.2 s and each needs the one before, so the chain proof advances by at most one range per
-  fold, about 30 signatures a second at the initial range size. A busier network needs larger ranges. To be
-  measured.
+  fold takes about 11.6 s at the standard format (8.1: 3 signatures, one leaf and one fold, take 17.7 s, and 6,
+  one leaf more, take 23.8 s) and each needs the one before, so the chain proof advances by at most one range
+  per fold, about 8 signatures a second at the initial range size. A busier network needs larger ranges. The
+  fold's own time is to be measured.
 - **Several provers.** A chain proof belongs to one prover's cut into ranges, so a node cannot extend one
   prover's ranges with another's chain proof.
 - **How a network moves from one proof format to the next.**
