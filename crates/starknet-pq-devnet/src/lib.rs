@@ -21,6 +21,8 @@
 //! - [`mining_rpc_config`]: the mining calls' port as the command line asks for it, and the
 //!   credentials it makes of that.
 //! - [`cli`]: the command line.
+//! - [`rpc_miner_config`]: the command line of a miner that is given its work over a producer's
+//!   mining RPC and runs no node, and where its credentials come from.
 //!
 //! Peers come from the command line and the storage is in memory; both are the block producer library's
 //! current limits, not devnet choices.
@@ -33,3 +35,4 @@ pub mod difficulty_adjustment;
 pub mod fake_payments;
 pub mod metrics_endpoint;
 pub mod mining_rpc_config;
+pub mod rpc_miner_config;
