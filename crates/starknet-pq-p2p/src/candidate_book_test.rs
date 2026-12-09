@@ -6,6 +6,7 @@ use crate::hash::{Digest, TxHash};
 use crate::merkle::tx_list_root;
 use crate::producer::BlockContent;
 use crate::storage::ChainTip;
+use crate::tx_list_entry::test_support::entry_of_id;
 use crate::units::{Height, Work};
 
 /// When [`template`]'s blocks are stamped.
@@ -24,10 +25,10 @@ fn template_at(tx_byte: u8, timestamp: u64) -> Arc<SharedTemplate> {
         height: Height(41),
         total_work: Work::from(100),
     };
-    let tx_ids = vec![TxHash::from([tx_byte; 32])];
+    let tx_list = vec![entry_of_id(TxHash::from([tx_byte; 32]))];
     let content = BlockContent {
         gas: 30,
-        tx_list_commitment: tx_list_root(&tx_ids),
+        tx_list_commitment: tx_list_root(&tx_list),
         release_commitment: Digest([8; 32]),
         priority_fees: 60,
     };
@@ -36,7 +37,7 @@ fn template_at(tx_byte: u8, timestamp: u64) -> Arc<SharedTemplate> {
         7,
         CompactTarget::from_bits(0x1d00_ffff).unwrap(),
         timestamp,
-        tx_ids,
+        tx_list,
         content,
     ))
 }

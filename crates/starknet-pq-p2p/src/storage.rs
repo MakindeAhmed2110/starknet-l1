@@ -30,6 +30,7 @@ use crate::hash::{Address, BlockHash, TxHash};
 use crate::proven_range::ProvenRange;
 use crate::seal::Seal;
 use crate::transaction::{Transaction, TransactionBody};
+use crate::tx_list_entry::TxListEntry;
 use crate::units::{Height, Work};
 
 /// What is known about a stored block's validity (design §5.1, `headers.status`).
@@ -166,7 +167,10 @@ pub enum WriteOp {
         stored: StoredHeader,
         /// The block's proof of work; `None` for genesis alone, which has none.
         seal: Option<Box<Seal>>,
-        tx_ids: Vec<TxHash>,
+        /// The block's transaction list, each ID with the key hashes of the block's copy:
+        /// kept so that the commitment can be recomputed and served once the signatures are
+        /// gone.
+        tx_list: Vec<TxListEntry>,
     },
     /// `headers[block_hash].status = status` (design §5.3 E8).
     SetBlockStatus {
@@ -351,8 +355,9 @@ pub trait Storage: StateStorage {
     /// Every stored block, current chain and side chains, in no particular order.
     fn headers(&self) -> Vec<(BlockHash, StoredHeader)>;
 
-    /// The ordered transaction IDs of a stored block.
-    fn block_txs(&self, block_hash: BlockHash) -> Option<Vec<TxHash>>;
+    /// The ordered transaction list of a stored block, each ID with the key hashes of the
+    /// block's copy.
+    fn block_txs(&self, block_hash: BlockHash) -> Option<Vec<TxListEntry>>;
 
     /// The stored blocks that include `tx_id`, in no particular order.
     fn blocks_including(&self, tx_id: TxHash) -> Vec<BlockHash>;
@@ -406,7 +411,7 @@ pub struct MemoryStorage {
     pool_members: HashMap<TxHash, u64>,
     headers: HashMap<BlockHash, StoredHeader>,
     seals: HashMap<BlockHash, Seal>,
-    block_txs: HashMap<BlockHash, Vec<TxHash>>,
+    block_txs: HashMap<BlockHash, Vec<TxListEntry>>,
     tx_blocks: HashMap<TxHash, HashSet<BlockHash>>,
     main_chain: BTreeMap<Height, BlockHash>,
     tip: Option<ChainTip>,
@@ -525,16 +530,19 @@ impl Storage for MemoryStorage {
                     block_hash,
                     stored,
                     seal,
-                    tx_ids,
+                    tx_list,
                 } => {
-                    for tx_id in &tx_ids {
-                        self.tx_blocks.entry(*tx_id).or_default().insert(block_hash);
+                    for entry in &tx_list {
+                        self.tx_blocks
+                            .entry(entry.tx_id)
+                            .or_default()
+                            .insert(block_hash);
                     }
                     self.headers.insert(block_hash, stored);
                     if let Some(seal) = seal {
                         self.seals.insert(block_hash, *seal);
                     }
-                    self.block_txs.insert(block_hash, tx_ids);
+                    self.block_txs.insert(block_hash, tx_list);
                 }
                 WriteOp::SetBlockStatus { block_hash, status } => {
                     if let Some(stored) = self.headers.get_mut(&block_hash) {
@@ -681,7 +689,7 @@ impl Storage for MemoryStorage {
             .collect()
     }
 
-    fn block_txs(&self, block_hash: BlockHash) -> Option<Vec<TxHash>> {
+    fn block_txs(&self, block_hash: BlockHash) -> Option<Vec<TxListEntry>> {
         self.block_txs.get(&block_hash).cloned()
     }
 

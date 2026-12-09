@@ -240,7 +240,7 @@ fn from_storage_rebuilds_blocks_and_main_chain() {
             block_hash: *hash,
             stored: *stored,
             seal: None,
-            tx_ids: vec![],
+            tx_list: vec![],
         });
     }
     for (height, hash) in index.main_chain.iter().enumerate() {

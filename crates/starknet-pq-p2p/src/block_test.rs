@@ -1,5 +1,6 @@
 use crate::compact_target::CompactTarget;
-use ledger_core::decode_exact;
+use crate::hash::TxHash;
+use ledger_core::{KeyHash, decode_exact};
 use proptest::prelude::*;
 
 use super::test_support::{header, seal, seal_with_extra_nonce, sealed};
@@ -85,7 +86,7 @@ fn test_header_encoding_and_hash_are_pinned_to_exact_bytes() {
 }
 
 #[test]
-fn relayed_block_rejects_more_tx_ids_than_the_wire_cap() {
+fn relayed_block_rejects_more_transactions_than_the_wire_cap() {
     let block_header = header(BlockHash::default(), 0);
     let mut bytes = block_header.encode();
     seal(&block_header).encode_to(&mut bytes);
@@ -93,7 +94,7 @@ fn relayed_block_rejects_more_tx_ids_than_the_wire_cap() {
     assert_eq!(
         decode_exact::<RelayedBlock>(&bytes),
         Err(DecodeError::LengthOverCap {
-            type_name: "RelayedBlock.tx_ids",
+            type_name: "RelayedBlock.tx_list",
             len: (MAX_TXS_PER_BLOCK_WIRE + 1) as u64,
             cap: MAX_TXS_PER_BLOCK_WIRE,
         })
@@ -220,13 +221,23 @@ proptest! {
         salt in any::<u64>(),
         gas in any::<u64>(),
         extra_nonce in 0u64..1_000,
-        ids in proptest::collection::vec(any::<[u8; 32]>(), 0..8),
+        entries in proptest::collection::vec(
+            (any::<[u8; 32]>(), any::<[u8; 32]>(), proptest::option::of(any::<[u8; 32]>())),
+            0..8,
+        ),
     ) {
         let block_header = BlockHeader { gas, ..header(BlockHash::default(), salt) };
         let block = RelayedBlock {
             header: block_header,
             seal: Box::new(seal_with_extra_nonce(&block_header, extra_nonce)),
-            tx_ids: ids.into_iter().map(TxHash::from).collect(),
+            tx_list: entries
+                .into_iter()
+                .map(|(tx_id, owner, custodian)| TxListEntry {
+                    tx_id: TxHash::from(tx_id),
+                    owner: KeyHash(Digest(owner)),
+                    custodian: custodian.map(|bytes| KeyHash(Digest(bytes))),
+                })
+                .collect(),
         };
         prop_assert_eq!(decode_exact::<RelayedBlock>(&block.encode()), Ok(block));
     }

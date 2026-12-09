@@ -78,10 +78,11 @@ fn one_write_applies_its_ops_in_order() {
 #[test]
 fn blocks_reverse_index_and_status() {
     let mut storage = MemoryStorage::new();
-    let (first, second) = (
-        transaction(1, 0, 5, 2, 10).tx_hash(),
-        transaction(3, 0, 5, 2, 10).tx_hash(),
+    let (first_entry, second_entry) = (
+        TxListEntry::of_transaction(&transaction(1, 0, 5, 2, 10)),
+        TxListEntry::of_transaction(&transaction(3, 0, 5, 2, 10)),
     );
+    let (first, second) = (first_entry.tx_id, second_entry.tx_id);
     let block_a = stored(BlockHash::default(), 1, 2);
     let block_b = stored(BlockHash::default(), 2, 3);
     let (hash_a, hash_b) = (block_a.header.hash(), block_b.header.hash());
@@ -90,13 +91,13 @@ fn blocks_reverse_index_and_status() {
             block_hash: hash_a,
             stored: block_a,
             seal: Some(Box::new(seal(&block_a.header))),
-            tx_ids: vec![first, second],
+            tx_list: vec![first_entry, second_entry],
         },
         WriteOp::PutBlock {
             block_hash: hash_b,
             stored: block_b,
             seal: None,
-            tx_ids: vec![second],
+            tx_list: vec![second_entry],
         },
     ]);
     assert_eq!(storage.header(hash_a), Some(block_a));
@@ -104,7 +105,10 @@ fn blocks_reverse_index_and_status() {
     assert_eq!(storage.seal(hash_a), Some(seal(&block_a.header)));
     assert_eq!(storage.seal(hash_b), None);
     assert_eq!(storage.seal(BlockHash::from([9; 32])), None);
-    assert_eq!(storage.block_txs(hash_a), Some(vec![first, second]));
+    assert_eq!(
+        storage.block_txs(hash_a),
+        Some(vec![first_entry, second_entry])
+    );
     assert_eq!(storage.blocks_including(first), vec![hash_a]);
     let mut including = storage.blocks_including(second);
     including.sort();

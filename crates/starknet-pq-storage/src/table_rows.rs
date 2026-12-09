@@ -14,8 +14,9 @@ use ledger_core::{
 };
 use starknet_pq_p2p::authorization_record::{AuthorizationRecord, SignerKeys};
 use starknet_pq_p2p::block::BlockHeader;
-use starknet_pq_p2p::hash::{Address, BlockHash, TxHash};
+use starknet_pq_p2p::hash::{Address, BlockHash};
 use starknet_pq_p2p::storage::{BlockStatus, BlockUndo, ChainTip, StateRow, StoredHeader};
+use starknet_pq_p2p::tx_list_entry::TxListEntry;
 use starknet_pq_p2p::units::{Height, Work};
 
 const STATUS_STORED: u8 = 0;
@@ -82,15 +83,17 @@ pub fn decode_chain_tip(reader: &mut Reader<'_>) -> Result<ChainTip, DecodeError
     })
 }
 
-pub fn encode_tx_ids(tx_ids: &[TxHash]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(4 + tx_ids.len() * 32);
-    encode_list(tx_ids, &mut out);
+/// A `block_txs` row: a `u32` count, then each entry of the block's transaction list, in block
+/// order ([`TxListEntry`]).
+pub fn encode_tx_list(tx_list: &[TxListEntry]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(4 + tx_list.len() * TxListEntry::MAX_ENCODED_BYTES);
+    encode_list(tx_list, &mut out);
     out
 }
 
-pub fn decode_tx_ids(reader: &mut Reader<'_>) -> Result<Vec<TxHash>, DecodeError> {
+pub fn decode_tx_list(reader: &mut Reader<'_>) -> Result<Vec<TxListEntry>, DecodeError> {
     // The row was written by this process from a validated block: the input bounds the count.
-    decode_list(reader, "block transaction IDs", usize::MAX)
+    decode_list(reader, "block transaction list", usize::MAX)
 }
 
 /// A `block_records` row: a `u32` count, then each record of the block, in block order.

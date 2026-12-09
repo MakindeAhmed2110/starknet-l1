@@ -1,14 +1,15 @@
 //! Block headers and blocks as relayed (design §6.1, §2.0).
 
 use crate::compact_target::CompactTarget;
-use crate::hash::{Address, BlockHash, Digest, DomainTag, TxHash, ledger_hash};
+use crate::hash::{Address, BlockHash, Digest, DomainTag, ledger_hash};
 use crate::seal::Seal;
+use crate::tx_list_entry::TxListEntry;
 use ledger_core::{Decode, DecodeError, Encode, Reader, decode_list, encode_list};
 
 /// Domain tag of the block hash.
 pub const BLOCK_HASH_TAG: DomainTag = DomainTag::new("SNPQ/BLOCK/v0");
 
-/// Most transaction IDs one block may list on the wire. A network's gas limit keeps real blocks
+/// Most transactions one block may list on the wire. A network's gas limit keeps real blocks
 /// far below it.
 pub const MAX_TXS_PER_BLOCK_WIRE: usize = 16_384;
 
@@ -18,7 +19,8 @@ pub const MAX_TXS_PER_BLOCK_WIRE: usize = 16_384;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct BlockHeader {
     pub parent_hash: BlockHash,
-    /// Merkle root of the block's ordered transaction IDs ([`crate::merkle::tx_list_root`]).
+    /// Merkle root of the block's ordered transaction list, each transaction's ID with the
+    /// hashes of the keys that signed it ([`crate::merkle::tx_list_root`]).
     pub tx_list_commitment: Digest,
     /// Merkle root of what the block's release phase did with each delayed transfer it
     /// examined, in order ([`crate::release_outcome::release_commitment`]). The body carries
@@ -107,14 +109,15 @@ impl Decode for SealedHeader {
     }
 }
 
-/// A block as relayed: its header, its seal and the ordered IDs of its transactions, whose
-/// payloads travel separately (design §2.0).
+/// A block as relayed: its header, its seal and its ordered transaction list, each
+/// transaction's ID with the hashes of the keys of the copy the block holds, whose payloads
+/// travel separately (design §2.0).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct RelayedBlock {
     pub header: BlockHeader,
     /// Boxed: a seal is larger than the rest of the block's fixed part.
     pub seal: Box<Seal>,
-    pub tx_ids: Vec<TxHash>,
+    pub tx_list: Vec<TxListEntry>,
 }
 
 impl RelayedBlock {
@@ -127,7 +130,7 @@ impl Encode for RelayedBlock {
     fn encode_to(&self, out: &mut Vec<u8>) {
         self.header.encode_to(out);
         self.seal.encode_to(out);
-        encode_list(&self.tx_ids, out);
+        encode_list(&self.tx_list, out);
     }
 }
 
@@ -136,7 +139,7 @@ impl Decode for RelayedBlock {
         Ok(Self {
             header: BlockHeader::decode_from(reader)?,
             seal: Box::new(Seal::decode_from(reader)?),
-            tx_ids: decode_list(reader, "RelayedBlock.tx_ids", MAX_TXS_PER_BLOCK_WIRE)?,
+            tx_list: decode_list(reader, "RelayedBlock.tx_list", MAX_TXS_PER_BLOCK_WIRE)?,
         })
     }
 }
@@ -186,12 +189,12 @@ pub(crate) mod test_support {
         }
     }
 
-    /// The block of `header` and `tx_ids` as relayed, with [`seal`].
-    pub fn relayed(header: BlockHeader, tx_ids: Vec<TxHash>) -> RelayedBlock {
+    /// The block of `header` and `tx_list` as relayed, with [`seal`].
+    pub fn relayed(header: BlockHeader, tx_list: Vec<TxListEntry>) -> RelayedBlock {
         RelayedBlock {
             header,
             seal: Box::new(seal(&header)),
-            tx_ids,
+            tx_list,
         }
     }
 }

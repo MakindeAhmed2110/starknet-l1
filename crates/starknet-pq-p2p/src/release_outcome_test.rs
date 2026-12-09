@@ -4,6 +4,7 @@ use super::*;
 use crate::block::test_support::header;
 use crate::hash::{BlockHash, ledger_hash};
 use crate::merkle::{SiblingSide, tx_list_root};
+use crate::tx_list_entry::test_support::entry_of_id;
 
 fn tx_id(byte: u8) -> TxHash {
     TxHash::from([byte; 32])
@@ -102,7 +103,10 @@ fn test_the_commitment_of_one_outcome_is_its_leaf() {
         release_commitment(&[released])
     );
     // And it is no leaf of a transaction list.
-    assert_ne!(release_commitment(&[released]), tx_list_root(&[tx_id(1)]));
+    assert_ne!(
+        release_commitment(&[released]),
+        tx_list_root(&[entry_of_id(tx_id(1))])
+    );
 }
 
 #[test]

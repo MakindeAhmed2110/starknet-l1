@@ -1,6 +1,7 @@
-use ledger_core::{Digest, MAX_ALERT_LEVEL, MAX_DELAY_BOUND_SECONDS};
+use ledger_core::{Digest, KeyHash, MAX_ALERT_LEVEL, MAX_DELAY_BOUND_SECONDS};
 use starknet_pq_p2p::compact_target::CompactTarget;
-use starknet_pq_p2p::hash::Address;
+use starknet_pq_p2p::hash::{Address, TxHash};
+use starknet_pq_p2p::tx_list_entry::TxListEntry;
 
 use super::*;
 use crate::generated_state_rows::{
@@ -96,11 +97,26 @@ fn a_chain_tip_and_a_transaction_id_list_round_trip() {
         decode_chain_tip(&mut Reader::new(&encode_chain_tip(&tip))),
         Ok(tip)
     );
-    for tx_ids in [vec![], vec![TxHash::from([4; 32]), TxHash::from([5; 32])]] {
+    let owner_only = TxListEntry {
+        tx_id: TxHash::from([4; 32]),
+        owner: KeyHash(Digest([6; 32])),
+        custodian: None,
+    };
+    let co_signed = TxListEntry {
+        tx_id: TxHash::from([5; 32]),
+        owner: KeyHash(Digest([7; 32])),
+        custodian: Some(KeyHash(Digest([8; 32]))),
+    };
+    for tx_list in [vec![], vec![owner_only, co_signed]] {
+        let row = encode_tx_list(&tx_list);
         assert_eq!(
-            decode_tx_ids(&mut Reader::new(&encode_tx_ids(&tx_ids))),
-            Ok(tx_ids)
+            row.len(),
+            4 + tx_list
+                .iter()
+                .map(|entry| entry.encode().len())
+                .sum::<usize>()
         );
+        assert_eq!(decode_tx_list(&mut Reader::new(&row)), Ok(tx_list));
     }
 }
 

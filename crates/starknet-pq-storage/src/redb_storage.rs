@@ -36,14 +36,15 @@ use starknet_pq_p2p::seal::Seal;
 use starknet_pq_p2p::storage::{
     BlockUndo, ChainTip, StateRow, StateStorage, Storage, StoredHeader, WriteOp,
 };
+use starknet_pq_p2p::tx_list_entry::TxListEntry;
 use starknet_pq_p2p::units::Height;
 use tracing::error;
 
 use crate::table_rows::{
     ban_key, decode_account, decode_block_records, decode_block_signer_keys, decode_block_undo,
-    decode_chain_tip, decode_stored_header, decode_tx_ids, encode_account, encode_block_records,
+    decode_chain_tip, decode_stored_header, decode_tx_list, encode_account, encode_block_records,
     encode_block_signer_keys, encode_block_undo, encode_chain_tip, encode_stored_header,
-    encode_tx_ids,
+    encode_tx_list,
 };
 
 type HashKey = &'static [u8; 32];
@@ -53,6 +54,7 @@ const POOL_MEMBERS: TableDefinition<HashKey, u64> = TableDefinition::new("pool_m
 const HEADERS: TableDefinition<HashKey, &[u8]> = TableDefinition::new("headers");
 /// A block's seal, in its protocol encoding. Genesis has no row.
 const SEALS: TableDefinition<HashKey, &[u8]> = TableDefinition::new("seals");
+/// A block's transaction list, each ID with the key hashes of the block's copy.
 const BLOCK_TXS: TableDefinition<HashKey, &[u8]> = TableDefinition::new("block_txs");
 const TX_BLOCKS: MultimapTableDefinition<HashKey, HashKey> =
     MultimapTableDefinition::new("tx_blocks");
@@ -107,6 +109,8 @@ const LATEST_CHAIN_PROOF_KEY: &str = "latest_chain_proof";
 const NETWORK_PARAMS_KEY: &str = "network_params";
 const FORMAT_VERSION_KEY: &str = "format_version";
 /// The version of the tables and row encodings. A file of another version is refused.
+/// Version 14 holds each transaction of a `block_txs` row with the key hashes of the block's
+/// copy, where version 13 held the IDs alone.
 /// Version 13 holds the table `block_signer_keys`, which every block of the current chain
 /// above genesis has a row of: a file of version 12 has none for its blocks.
 /// Version 12 holds the transactions of the account design in `txs` and `tx_bodies`, in an
@@ -121,7 +125,7 @@ const FORMAT_VERSION_KEY: &str = "format_version";
 /// does not decode. Version 7 holds the queue of delayed transfers: the tables `delayed_transfers` and
 /// `delayed_meta`, and their rows in the undo records, which a build of version 6 does not
 /// decode. Version 6 put the time an alert was raised at the end of a row of `accounts`.
-pub const FORMAT_VERSION: u64 = 13;
+pub const FORMAT_VERSION: u64 = 14;
 
 /// Why a database file could not be opened.
 #[derive(Debug)]
@@ -331,10 +335,10 @@ impl RedbStorage {
                         block_hash,
                         stored,
                         seal,
-                        tx_ids,
+                        tx_list,
                     } => {
-                        for tx_id in &tx_ids {
-                            tx_blocks.insert(tx_id.as_bytes(), block_hash.as_bytes())?;
+                        for entry in &tx_list {
+                            tx_blocks.insert(entry.tx_id.as_bytes(), block_hash.as_bytes())?;
                         }
                         if let Some(seal) = seal {
                             seals.insert(block_hash.as_bytes(), seal.encode().as_slice())?;
@@ -344,7 +348,7 @@ impl RedbStorage {
                             encode_stored_header(&stored).as_slice(),
                         )?;
                         block_txs
-                            .insert(block_hash.as_bytes(), encode_tx_ids(&tx_ids).as_slice())?;
+                            .insert(block_hash.as_bytes(), encode_tx_list(&tx_list).as_slice())?;
                     }
                     WriteOp::SetBlockStatus { block_hash, status } => {
                         let stored = headers
@@ -851,8 +855,13 @@ impl Storage for RedbStorage {
             .collect()
     }
 
-    fn block_txs(&self, block_hash: BlockHash) -> Option<Vec<TxHash>> {
-        self.row(BLOCK_TXS, "block_txs", block_hash.as_bytes(), decode_tx_ids)
+    fn block_txs(&self, block_hash: BlockHash) -> Option<Vec<TxListEntry>> {
+        self.row(
+            BLOCK_TXS,
+            "block_txs",
+            block_hash.as_bytes(),
+            decode_tx_list,
+        )
     }
 
     fn blocks_including(&self, tx_id: TxHash) -> Vec<BlockHash> {

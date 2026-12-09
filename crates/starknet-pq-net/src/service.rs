@@ -29,6 +29,7 @@ use starknet_pq_p2p::rules::ConsensusRules;
 use starknet_pq_p2p::seal::Seal;
 use starknet_pq_p2p::storage::{AccountRecord, ChainTip, Storage, StoredHeader};
 use starknet_pq_p2p::transaction::{Transaction, TransactionBody};
+use starknet_pq_p2p::tx_list_entry::listed_tx_ids;
 use starknet_pq_p2p::tx_placement::TxPlacement;
 use starknet_pq_p2p::units::{Height, NetworkId, PeerId};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
@@ -986,7 +987,7 @@ where
         };
         let stored = *chain.get(hash)?;
         let storage = self.node.storage();
-        let tx_ids = storage.block_txs(hash)?;
+        let tx_ids = listed_tx_ids(&storage.block_txs(hash)?);
         let bodies = if with_bodies {
             storage
                 .tx_bodies(&tx_ids)
@@ -1141,7 +1142,7 @@ where
             }
             Command::NumBlockTxs(block_hash, reply) => {
                 let num_txs = self.node.storage().block_txs(block_hash);
-                let _ = reply.send(num_txs.map(|tx_ids| tx_ids.len()));
+                let _ = reply.send(num_txs.map(|tx_list| tx_list.len()));
             }
             Command::PoolSize(reply) => {
                 let _ = reply.send(self.node.pool().len());
@@ -1155,8 +1156,11 @@ where
             Command::BlockTransactions(block_hash, reply) => {
                 // One read of all of a block's rows, which may be thousands, on the service task.
                 let storage = self.node.storage();
-                let transactions = storage.block_txs(block_hash).and_then(|tx_ids| {
-                    storage.txs(&tx_ids).into_iter().collect::<Option<Vec<_>>>()
+                let transactions = storage.block_txs(block_hash).and_then(|tx_list| {
+                    storage
+                        .txs(&listed_tx_ids(&tx_list))
+                        .into_iter()
+                        .collect::<Option<Vec<_>>>()
                 });
                 let _ = reply.send(transactions);
             }
@@ -1606,7 +1610,9 @@ async fn writer_task<W: AsyncWrite + Unpin>(
 
 #[cfg(test)]
 mod tests {
+    use ledger_core::{Digest, KeyHash};
     use starknet_pq_p2p::message::{BlockTxIds, BlockTxIdsReply, TxsReply};
+    use starknet_pq_p2p::tx_list_entry::TxListEntry;
     use tokio::io::AsyncWriteExt;
 
     use super::*;
@@ -1633,12 +1639,19 @@ mod tests {
         })
     }
 
-    /// A message of a few hundred kilobytes: the ID list of a block of 8,192 transactions.
+    /// A message of a few hundred kilobytes: the transaction list of a block of 8,192
+    /// transactions.
     fn big_reply() -> Message {
         Message::BlockTxIds(BlockTxIdsReply {
             blocks: vec![BlockTxIds {
                 block_hash: BlockHash::from([1; 32]),
-                tx_ids: (0..8_192).map(|i| tx_id(i as u8)).collect(),
+                tx_list: (0..8_192)
+                    .map(|i| TxListEntry {
+                        tx_id: tx_id(i as u8),
+                        owner: KeyHash(Digest([0; 32])),
+                        custodian: None,
+                    })
+                    .collect(),
             }],
             not_found: vec![],
         })

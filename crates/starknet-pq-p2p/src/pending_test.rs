@@ -1,5 +1,7 @@
 use super::*;
 use crate::block::test_support::{header, seal};
+use crate::tx_list_entry::listed_tx_ids;
+use crate::tx_list_entry::test_support::entry_of_id;
 
 fn block_hash(byte: u8) -> BlockHash {
     BlockHash::from([byte; 32])
@@ -14,7 +16,7 @@ fn block(parent: BlockHash, missing: &[TxHash], received: u64, peer: u64) -> Pen
     PendingBlock {
         header,
         seal: Box::new(seal(&header)),
-        tx_ids: missing.to_vec(),
+        tx_list: missing.iter().copied().map(entry_of_id).collect(),
         height: Height(1),
         total_work: Work::from(1),
         missing: missing.iter().copied().collect(),
@@ -32,7 +34,7 @@ fn listed_transactions_are_tracked_until_the_last_block_listing_them_leaves() {
     let first = block_hash(1);
     let second = block_hash(2);
     let mut shared = block(block_hash(0), &[tx_id(1)], 10, 1);
-    shared.tx_ids.push(tx_id(2));
+    shared.tx_list.push(entry_of_id(tx_id(2)));
     shared.missing.clear();
     pending.insert(first, shared, false);
     pending.insert(second, block(block_hash(0), &[tx_id(2)], 11, 1), false);
@@ -201,7 +203,10 @@ fn a_transaction_is_held_only_while_a_pending_block_lists_it() {
 
     // The first block goes: `own` is released, `shared` stays held for the second.
     let removed = pending.remove(first).unwrap();
-    assert_eq!(removed.block.tx_ids, vec![shared.tx_hash(), own.tx_hash()]);
+    assert_eq!(
+        listed_tx_ids(&removed.block.tx_list),
+        vec![shared.tx_hash(), own.tx_hash()]
+    );
     assert_eq!(removed.released, vec![own.clone()]);
     assert!(pending.holds(shared.tx_hash()));
     assert!(!pending.holds(own.tx_hash()));

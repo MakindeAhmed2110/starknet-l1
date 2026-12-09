@@ -4,11 +4,11 @@ use crate::authorization_record::{AuthorizationRecord, KeyBits};
 use crate::block::test_support::{header, relayed, sealed};
 use crate::proven_ranges_reply::{ListedRange, RangeListing};
 use crate::transaction::test_support::transaction;
-use ledger_core::decode_exact;
+use ledger_core::{Digest, KeyHash, decode_exact};
 
 fn sample_handshake() -> Handshake {
     Handshake {
-        version: ProtocolVersion::V12,
+        version: ProtocolVersion::V13,
         network: NetworkId(7),
         relay_txs: true,
         seals_candidates: false,
@@ -21,7 +21,18 @@ fn sample_handshake() -> Handshake {
 fn every_message_round_trips() {
     let block = relayed(
         header(BlockHash::from([1; 32]), 5),
-        vec![TxHash::from([2; 32]), TxHash::from([3; 32])],
+        vec![
+            TxListEntry {
+                tx_id: TxHash::from([2; 32]),
+                owner: KeyHash(Digest([12; 32])),
+                custodian: None,
+            },
+            TxListEntry {
+                tx_id: TxHash::from([3; 32]),
+                owner: KeyHash(Digest([13; 32])),
+                custodian: Some(KeyHash(Digest([14; 32]))),
+            },
+        ],
     );
     let messages = vec![
         Message::Handshake(sample_handshake()),
@@ -52,7 +63,7 @@ fn every_message_round_trips() {
         Message::BlockTxIds(BlockTxIdsReply {
             blocks: vec![BlockTxIds {
                 block_hash: block.hash(),
-                tx_ids: block.tx_ids.clone(),
+                tx_list: block.tx_list.clone(),
             }],
             not_found: vec![BlockHash::from([9; 32])],
         }),
@@ -336,7 +347,12 @@ fn only_payloads_use_the_bulk_channel() {
 fn the_sealed_messages_fit_a_frame_at_their_largest() {
     assert_eq!(Seal::MAX_ENCODED_BYTES, 18_460);
     assert_eq!(MAX_HEADERS_REPLY_BYTES, 1 + 4 + 2_000 * (156 + 18_460));
-    assert_eq!(MAX_BLOCK_ANNOUNCE_BYTES, 1 + 156 + 18_460 + 4 + 16_384 * 32);
+    assert_eq!(TxListEntry::MAX_ENCODED_BYTES, 97);
+    assert_eq!(MAX_BLOCK_ANNOUNCE_BYTES, 1 + 156 + 18_460 + 4 + 16_384 * 97);
+    assert_eq!(
+        MAX_BLOCK_TX_IDS_REPLY_BYTES,
+        1 + 4 + 16 * (32 + 4 + 16_384 * 97) + 4 + 16 * 32
+    );
     assert_eq!(MAX_MESSAGE_BYTES, 67_108_864);
 }
 

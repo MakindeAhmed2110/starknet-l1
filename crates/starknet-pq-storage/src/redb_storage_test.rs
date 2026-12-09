@@ -19,6 +19,7 @@ use starknet_pq_p2p::rules::{BasePriceRule, FixedTargetRules};
 use starknet_pq_p2p::seal::ChainId;
 use starknet_pq_p2p::storage::{BlockStatus, MemoryStorage};
 use starknet_pq_p2p::tx_execution::{ExecutionParams, Signers};
+use starknet_pq_p2p::tx_list_entry::TxListEntry;
 use starknet_pq_p2p::units::Work;
 use tempfile::TempDir;
 
@@ -143,6 +144,11 @@ fn account(balance: u128, nonce: u64) -> AccountRecord {
 fn writes() -> Vec<Vec<WriteOp>> {
     let (tx_a, tx_b, tx_c) = (transaction(1, 0), transaction(2, 0), transaction(3, 0));
     let (id_a, id_b, id_c) = (tx_a.tx_hash(), tx_b.tx_hash(), tx_c.tx_hash());
+    let (entry_a, entry_b, entry_c) = (
+        TxListEntry::of_transaction(&tx_a),
+        TxListEntry::of_transaction(&tx_b),
+        TxListEntry::of_transaction(&tx_c),
+    );
     let (genesis_hash, genesis) = block(BlockHash::default(), 0, 0);
     let (first_hash, first) = block(genesis_hash, 1, 0);
     let (side_hash, side) = block(genesis_hash, 1, 1);
@@ -154,7 +160,7 @@ fn writes() -> Vec<Vec<WriteOp>> {
                 block_hash: genesis_hash,
                 stored: genesis,
                 seal: None,
-                tx_ids: vec![],
+                tx_list: vec![],
             },
             WriteOp::ConnectTip {
                 tip: tip_of(genesis_hash, &genesis),
@@ -208,13 +214,13 @@ fn writes() -> Vec<Vec<WriteOp>> {
                 block_hash: first_hash,
                 stored: first,
                 seal: Some(Box::new(seal_of(&first))),
-                tx_ids: vec![id_a, id_b],
+                tx_list: vec![entry_a, entry_b],
             },
             WriteOp::PutBlock {
                 block_hash: side_hash,
                 stored: side,
                 seal: Some(Box::new(seal_of(&side))),
-                tx_ids: vec![id_b, id_c],
+                tx_list: vec![entry_b, entry_c],
             },
         ],
         vec![
@@ -267,7 +273,7 @@ fn writes() -> Vec<Vec<WriteOp>> {
                 block_hash: second_hash,
                 stored: second,
                 seal: Some(Box::new(seal_of(&second))),
-                tx_ids: vec![],
+                tx_list: vec![],
             },
             WriteOp::ConnectTip {
                 tip: tip_of(second_hash, &second),
@@ -348,7 +354,7 @@ struct BlockRows {
     block_hash: BlockHash,
     header: Option<StoredHeader>,
     seal: Option<Seal>,
-    tx_ids: Option<Vec<TxHash>>,
+    tx_list: Option<Vec<TxListEntry>>,
 }
 
 fn signer_keys(owner_bits: u8, custody_bits: u8) -> SignerKeys {
@@ -437,7 +443,7 @@ fn contents(storage: &impl Storage) -> Contents {
                 block_hash,
                 header: storage.header(block_hash),
                 seal: storage.seal(block_hash),
-                tx_ids: storage.block_txs(block_hash),
+                tx_list: storage.block_txs(block_hash),
             }
         })
         .collect();
@@ -918,7 +924,7 @@ fn a_refused_file_of_another_format_version_keeps_every_row_it_held() {
 
 #[test]
 fn a_file_of_another_format_version_is_refused() {
-    assert_eq!(FORMAT_VERSION, 13);
+    assert_eq!(FORMAT_VERSION, 14);
     // Version 2 had the proof of work in the header row and no `seals` table. Version 3 had
     // undo records of overwritten records and created addresses, which do not decode as the
     // rows of version 4. Version 4 had a miner address in each seal. Version 5 had rows of
@@ -930,7 +936,8 @@ fn a_file_of_another_format_version_is_refused() {
     // bytes. Version 10 had headers of 168 bytes, with a target of 16. Version 11 held the
     // original transfer in `txs` and `tx_bodies`, and no `proven_signers`. Version 12 had no
     // `block_signer_keys`, which every block of the current chain above genesis has a row of.
-    for other_version in [1_u64, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14] {
+    // Version 13 held a block's transaction IDs alone in `block_txs`.
+    for other_version in [1_u64, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15] {
         let directory = TempDir::new().unwrap();
         let path = directory.path().join("chain.redb");
         {
@@ -962,13 +969,13 @@ fn a_seal_is_stored_with_its_block_and_outlives_a_reopen() {
             block_hash: genesis_hash,
             stored: genesis,
             seal: None,
-            tx_ids: vec![],
+            tx_list: vec![],
         },
         WriteOp::PutBlock {
             block_hash: first_hash,
             stored: first,
             seal: Some(Box::new(seal_of(&first))),
-            tx_ids: vec![],
+            tx_list: vec![],
         },
     ]);
     // A status change rewrites the header row and leaves the seal alone.

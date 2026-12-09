@@ -7,6 +7,7 @@ use crate::block::BlockHeader;
 use crate::compact_target::CompactTarget;
 use crate::hash::{Address, BlockHash, Digest, TxHash};
 use crate::storage::ChainTip;
+use crate::tx_list_entry::TxListEntry;
 use crate::units::Height;
 
 /// The next block a producer wants sealed: the header, and the transaction list the header's
@@ -15,13 +16,14 @@ use crate::units::Height;
 pub struct Template {
     pub height: Height,
     pub header: BlockHeader,
-    pub tx_ids: Vec<TxHash>,
+    /// Each transaction's ID with the key hashes of the copy the block holds.
+    pub tx_list: Vec<TxListEntry>,
 }
 
 /// The part of a template that takes work to find: the commitment to the outcomes of the
 /// block's release phase, the block's gas and its priority fees, all found by running the
 /// phase and then the ordered transactions from the parent's state at the block's timestamp,
-/// and the root of the ID list. A template for the same parent, the same transactions and a
+/// and the root of the transaction list. A template for the same parent, the same transactions and a
 /// timestamp in the same cell of the time grid has the same content, whoever it pays.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BlockContent {
@@ -38,7 +40,7 @@ pub struct BlockContent {
 impl Template {
     /// Whether `other` is the same block up to its `timestamp`.
     pub fn same_block(&self, other: &Self) -> bool {
-        self.tx_ids == other.tx_ids
+        self.tx_list == other.tx_list
             && Self::fixed_fields(&self.header) == Self::fixed_fields(&other.header)
     }
 
@@ -71,22 +73,23 @@ pub struct BuiltBlock {
     pub grid_cell: u64,
     /// The transactions of `selection` the block holds, in order: all but those left out
     /// without failing, which are the first that did not fit its gas with every one after it,
-    /// and any whose priority fee would overflow the block's sum of priority fees.
-    pub tx_ids: Vec<TxHash>,
+    /// and any whose priority fee would overflow the block's sum of priority fees. Each is
+    /// listed with the key hashes of the copy the block was worked out with.
+    pub tx_list: Vec<TxListEntry>,
     pub content: BlockContent,
 }
 
 impl BuiltBlock {
-    /// The transactions and the content of a block on `parent` selected from `selection`, in
-    /// this order, and stamped in `grid_cell`, if this is that block; `None` for any other.
+    /// The transaction list and the content of a block on `parent` selected from `selection`,
+    /// in this order, and stamped in `grid_cell`, if this is that block; `None` for any other.
     pub fn block_for(
         &self,
         parent: BlockHash,
         selection: &[TxHash],
         grid_cell: u64,
-    ) -> Option<(&[TxHash], BlockContent)> {
+    ) -> Option<(&[TxListEntry], BlockContent)> {
         (self.parent == parent && self.selection == selection && self.grid_cell == grid_cell)
-            .then_some((self.tx_ids.as_slice(), self.content))
+            .then_some((self.tx_list.as_slice(), self.content))
     }
 }
 
@@ -120,10 +123,11 @@ pub struct SharedTemplate {
     pub parent_hash: BlockHash,
     /// When the block is stamped, in seconds since the Unix epoch.
     pub timestamp: u64,
-    /// The block's transactions, in the order `content` was found for.
-    pub tx_ids: Vec<TxHash>,
+    /// The block's transactions, in the order `content` was found for, each with the key
+    /// hashes of the block's copy.
+    pub tx_list: Vec<TxListEntry>,
     /// The release commitment, the gas and the priority fees of the block's release phase and
-    /// then `tx_ids`, run in order on the parent's state at `timestamp`, and the root of the
+    /// then `tx_list`, run in order on the parent's state at `timestamp`, and the root of the
     /// list.
     pub content: BlockContent,
     /// The base price of the parent's child, per unit of gas.
@@ -134,22 +138,22 @@ pub struct SharedTemplate {
 
 impl SharedTemplate {
     /// The shared part of the templates on `parent` stamped `timestamp`, in seconds since the
-    /// Unix epoch, that hold `tx_ids`, in this order, whose `content` is that of `parent`,
-    /// `tx_ids` and `timestamp`: computed, or taken from the block last worked out for the
+    /// Unix epoch, that hold `tx_list`, in this order, whose `content` is that of `parent`,
+    /// `tx_list` and `timestamp`: computed, or taken from the block last worked out for the
     /// same parent and selection in the same cell of the time grid ([`BuiltBlock::block_for`]).
     pub fn new(
         parent: ChainTip,
         base_price: u64,
         difficulty_target: CompactTarget,
         timestamp: u64,
-        tx_ids: Vec<TxHash>,
+        tx_list: Vec<TxListEntry>,
         content: BlockContent,
     ) -> Self {
         Self {
             height: parent.height + 1,
             parent_hash: parent.hash,
             timestamp,
-            tx_ids,
+            tx_list,
             content,
             base_price,
             difficulty_target,
@@ -175,7 +179,7 @@ impl SharedTemplate {
         Template {
             height: self.height,
             header: self.header(reward_address),
-            tx_ids: self.tx_ids,
+            tx_list: self.tx_list,
         }
     }
 }

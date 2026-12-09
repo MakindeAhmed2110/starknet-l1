@@ -11,6 +11,7 @@ use crate::proven_ranges_reply::{
 };
 use crate::seal::Seal;
 use crate::transaction::{MAX_TX_BODY_BYTES, Transaction, TransactionBody};
+use crate::tx_list_entry::TxListEntry;
 use crate::units::{NetworkId, ProtocolVersion, Work};
 use ledger_core::{Decode, DecodeError, Encode, Reader, decode_list, encode_list};
 
@@ -31,7 +32,7 @@ pub const MAX_HEADERS_PER_MESSAGE: usize = 2_000;
 pub const MAX_MESSAGE_BYTES: usize = 64 << 20;
 
 /// The class of a message (design §1.4). Both classes go on the peer's one connection, in the
-/// order queued. A bulk message is a reply that carries transactions, transaction-ID lists or
+/// order queued. A bulk message is a reply that carries transactions, transaction lists or
 /// proofs: a node handles one as it arrives. A control message may be a request: a node
 /// handles one only while what it has queued to the peer is under a limit, so that the replies
 /// a peer asked for do not pile up ahead of a block announcement to it.
@@ -165,26 +166,27 @@ impl Decode for BodiesReply {
     }
 }
 
-/// The reply to `GetBlockTxIds`: the ordered transaction-ID list of each requested block the
-/// sender holds, and the hashes of the blocks it does not hold. The receiver checks each list
-/// against the header's commitment.
+/// The reply to `GetBlockTxIds`: the ordered transaction list of each requested block the
+/// sender holds, each transaction's ID with the hashes of the keys that signed the block's copy,
+/// and the hashes of the blocks it does not hold. The receiver checks each list against the
+/// header's commitment.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct BlockTxIdsReply {
     pub blocks: Vec<BlockTxIds>,
     pub not_found: Vec<BlockHash>,
 }
 
-/// One block's transaction-ID list.
+/// One block's transaction list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BlockTxIds {
     pub block_hash: BlockHash,
-    pub tx_ids: Vec<TxHash>,
+    pub tx_list: Vec<TxListEntry>,
 }
 
 impl Encode for BlockTxIds {
     fn encode_to(&self, out: &mut Vec<u8>) {
         self.block_hash.encode_to(out);
-        encode_list(&self.tx_ids, out);
+        encode_list(&self.tx_list, out);
     }
 }
 
@@ -192,7 +194,7 @@ impl Decode for BlockTxIds {
     fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Ok(Self {
             block_hash: BlockHash::decode_from(reader)?,
-            tx_ids: decode_list(reader, "BlockTxIds.tx_ids", MAX_TXS_PER_BLOCK_WIRE)?,
+            tx_list: decode_list(reader, "BlockTxIds.tx_list", MAX_TXS_PER_BLOCK_WIRE)?,
         })
     }
 }
@@ -273,7 +275,7 @@ pub enum Message {
     BlockAnnounce(RelayedBlock),
     GetHeaders(GetHeaders),
     /// At most [`MAX_HEADERS_PER_MESSAGE`] headers, each with its seal, without their
-    /// transaction-ID lists.
+    /// transaction lists.
     Headers(Vec<SealedHeader>),
     /// At most [`MAX_BLOCKS_PER_TX_IDS_REQUEST`] block hashes.
     GetBlockTxIds(Vec<BlockHash>),
@@ -486,12 +488,16 @@ pub const MAX_HEADERS_REPLY_BYTES: usize =
 /// Longest encoded `BlockTxIds` reply, in bytes.
 pub const MAX_BLOCK_TX_IDS_REPLY_BYTES: usize = 1
     + 4
-    + MAX_BLOCKS_PER_TX_IDS_REQUEST * (32 + 4 + MAX_TXS_PER_BLOCK_WIRE * 32)
+    + MAX_BLOCKS_PER_TX_IDS_REQUEST
+        * (32 + 4 + MAX_TXS_PER_BLOCK_WIRE * TxListEntry::MAX_ENCODED_BYTES)
     + 4
     + MAX_BLOCKS_PER_TX_IDS_REQUEST * 32;
 /// Longest encoded `BlockAnnounce`, in bytes.
-pub const MAX_BLOCK_ANNOUNCE_BYTES: usize =
-    1 + BlockHeader::ENCODED_BYTES + Seal::MAX_ENCODED_BYTES + 4 + MAX_TXS_PER_BLOCK_WIRE * 32;
+pub const MAX_BLOCK_ANNOUNCE_BYTES: usize = 1
+    + BlockHeader::ENCODED_BYTES
+    + Seal::MAX_ENCODED_BYTES
+    + 4
+    + MAX_TXS_PER_BLOCK_WIRE * TxListEntry::MAX_ENCODED_BYTES;
 /// Encoded size of a `Candidate`, in bytes.
 pub const CANDIDATE_BYTES: usize = 1 + BlockHeader::ENCODED_BYTES;
 /// Longest encoded `CandidateSeal`, in bytes.

@@ -423,7 +423,7 @@ fn log_template(template: Option<&Template>, producing: &mut bool) {
         Some(template) => debug!(
             target: "producer::chain",
             height = %template.height,
-            txs = template.tx_ids.len(),
+            txs = template.tx_list.len(),
             "new template"
         ),
         None => {}

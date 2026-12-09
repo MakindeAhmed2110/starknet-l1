@@ -13,6 +13,7 @@ use crate::block::BlockHeader;
 use crate::hash::{BlockHash, TxHash};
 use crate::seal::Seal;
 use crate::transaction::{Transaction, size_bytes};
+use crate::tx_list_entry::TxListEntry;
 use crate::units::{Height, PeerId, Work};
 
 /// How a block reached the node.
@@ -30,7 +31,8 @@ pub struct PendingBlock {
     pub header: BlockHeader,
     /// The seal the block arrived with, checked on arrival.
     pub seal: Box<Seal>,
-    pub tx_ids: Vec<TxHash>,
+    /// The block's transaction list, each ID with the key hashes of the block's copy.
+    pub tx_list: Vec<TxListEntry>,
     pub height: Height,
     /// Work of the chain ending at this block, from its ancestors' targets.
     pub total_work: Work,
@@ -56,7 +58,7 @@ pub struct PendingBlock {
 pub struct RemovedBlock {
     pub block: PendingBlock,
     /// Transactions of `block` that were held for pending blocks alone and that no other
-    /// pending block lists, in the order of `block.tx_ids`. They are no longer held.
+    /// pending block lists, in the order of `block.tx_list`. They are no longer held.
     pub released: Vec<Transaction>,
 }
 
@@ -126,8 +128,11 @@ impl PendingBlocks {
                 .or_default()
                 .insert(block_hash);
         }
-        for tx_id in &block.tx_ids {
-            self.listed_by.entry(*tx_id).or_default().insert(block_hash);
+        for entry in &block.tx_list {
+            self.listed_by
+                .entry(entry.tx_id)
+                .or_default()
+                .insert(block_hash);
         }
         if let Some(first_announcer) = block.announcers.first() {
             *self
@@ -150,10 +155,10 @@ impl PendingBlocks {
             block_hash,
         );
         let mut released = Vec::new();
-        for tx_id in &block.tx_ids {
-            Self::unregister(&mut self.listed_by, *tx_id, block_hash);
-            if !self.listed_by.contains_key(tx_id)
-                && let Some(held) = self.unhold(*tx_id)
+        for entry in &block.tx_list {
+            Self::unregister(&mut self.listed_by, entry.tx_id, block_hash);
+            if !self.listed_by.contains_key(&entry.tx_id)
+                && let Some(held) = self.unhold(entry.tx_id)
             {
                 released.push(held);
             }
@@ -254,9 +259,9 @@ impl PendingBlocks {
     pub fn lists_held(&self, block_hash: BlockHash) -> bool {
         self.blocks.get(&block_hash).is_some_and(|block| {
             block
-                .tx_ids
+                .tx_list
                 .iter()
-                .any(|tx_id| self.held.contains_key(tx_id))
+                .any(|entry| self.held.contains_key(&entry.tx_id))
         })
     }
 

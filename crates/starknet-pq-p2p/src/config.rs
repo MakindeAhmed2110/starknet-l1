@@ -103,7 +103,7 @@ pub struct NodeConfig {
     /// How long a ban for an invalid authorization lasts (design §1.2, §4.8).
     pub ban_duration_secs: u64,
     /// After this long without a reply, a transaction request moves to the next announcer,
-    /// and a peer that owes headers or transaction-ID lists is disconnected (design §3.7).
+    /// and a peer that owes headers or transaction lists is disconnected (design §3.7).
     pub request_timeout_secs: u64,
     /// How long after an inbound peer announced a transaction the node may first ask it for
     /// the transaction; an outbound peer is asked at once (design §2.2 step 3). Zero asks an
@@ -269,8 +269,8 @@ pub(crate) mod test_support {
         NodeConfig {
             network: NetworkId(1),
             relay_txs: true,
-            min_version: ProtocolVersion::V12,
-            max_version: ProtocolVersion::V12,
+            min_version: ProtocolVersion::V13,
+            max_version: ProtocolVersion::V13,
             // Stamped before the clock of the tests, so that a block stamped at it is valid.
             genesis: BlockHeader {
                 timestamp: 1_600_000_000,

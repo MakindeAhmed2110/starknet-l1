@@ -45,6 +45,7 @@ use crate::transaction::{
     authorization_digest, have_positive_amounts, size_bytes,
 };
 use crate::tx_execution::{Signers, TxFailure};
+use crate::tx_list_entry::{TxListEntry, listed_tx_ids};
 use crate::tx_placement::TxPlacement;
 use crate::units::{Height, NetworkId, PeerId, ProtocolVersion, Work};
 use crate::waiting::Waiting;
@@ -370,7 +371,8 @@ enum HeaderRefusal {
     UnknownAncestor,
 }
 
-/// The outcome of handling a block (an announcement or a synced header with its ID list).
+/// The outcome of handling a block (an announcement or a synced header with its
+/// transaction list).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BlockOutcome {
     /// Already stored, pending or known invalid.
@@ -455,7 +457,7 @@ impl ProducerState {
         self.candidate_txs.retain(|tx_id, _| {
             announced
                 .iter()
-                .any(|template| template.tx_ids.contains(tx_id))
+                .any(|template| template.tx_list.iter().any(|entry| entry.tx_id == *tx_id))
         });
     }
 }
@@ -575,7 +577,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                             status: BlockStatus::Stored,
                         },
                         seal: None,
-                        tx_ids: vec![],
+                        tx_list: vec![],
                     },
                     WriteOp::ConnectTip { tip },
                 ];
@@ -754,13 +756,13 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             if !self.chain.is_on_main_chain(block_hash) {
                 continue;
             }
-            let (Some(stored), Some(tx_ids)) = (
+            let (Some(stored), Some(tx_list)) = (
                 self.chain.get(block_hash),
                 self.storage.block_txs(block_hash),
             ) else {
                 continue;
             };
-            if let Some(position) = tx_ids.iter().position(|listed| *listed == tx_id) {
+            if let Some(position) = tx_list.iter().position(|entry| entry.tx_id == tx_id) {
                 return TxPlacement::Included {
                     block_hash,
                     height: stored.height,
@@ -1169,7 +1171,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             .filter(|latest| {
                 // A local timer: a clock that went back counts as no time passed.
                 let refresh_passed = now.saturating_sub(latest.made_at()) >= refresh_secs;
-                (latest.template().tx_ids == shared.tx_ids || !refresh_passed)
+                (latest.template().tx_list == shared.tx_list || !refresh_passed)
                     && !self.holds_a_transaction_the_pool_lost(latest.template())
             })
             .cloned();
@@ -1237,9 +1239,9 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// replaced since the template was built.
     fn holds_a_transaction_the_pool_lost(&self, template: &SharedTemplate) -> bool {
         template
-            .tx_ids
+            .tx_list
             .iter()
-            .any(|tx_id| !self.pool.contains(*tx_id))
+            .any(|entry| !self.pool.contains(entry.tx_id))
     }
 
     /// The candidate whose block hash is `block_hash`, if this producer made it for a reward
@@ -1336,17 +1338,17 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             .as_ref()
             .map(|producer| &producer.candidate_txs);
         let candidate_tx = |tx_id: &TxHash| candidate_txs.and_then(|txs| txs.get(tx_id));
-        let gone = template.tx_ids.iter().any(|tx_id| {
-            !self.storage.has_tx(*tx_id)
-                && !self.pending.holds(*tx_id)
-                && !self.waiting.contains(*tx_id)
-                && candidate_tx(tx_id).is_none()
+        let gone = template.tx_list.iter().any(|entry| {
+            !self.storage.has_tx(entry.tx_id)
+                && !self.pending.holds(entry.tx_id)
+                && !self.waiting.contains(entry.tx_id)
+                && candidate_tx(&entry.tx_id).is_none()
         });
         if gone {
             return Err(NotStored::TransactionGone);
         }
         let mut ops = Vec::new();
-        for tx_id in &template.tx_ids {
+        for tx_id in template.tx_list.iter().map(|entry| &entry.tx_id) {
             if self.storage.has_tx(*tx_id) {
                 continue;
             }
@@ -1373,7 +1375,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             block_hash,
             stored,
             seal: Some(Box::new(seal)),
-            tx_ids: template.tx_ids,
+            tx_list: template.tx_list,
         });
         self.storage.write(ops);
         self.chain.insert(block_hash, stored);
@@ -2445,11 +2447,11 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         }
         // Cheap header checks; any failure is a protocol violation. Those that do not read the
         // IDs come first (the size check takes only their count), the proof of work among them.
-        if block.tx_ids.len() > self.config.max_txs_per_block {
+        if block.tx_list.len() > self.config.max_txs_per_block {
             self.disconnect(
                 peer,
                 DisconnectReason::TooManyTxs {
-                    count: block.tx_ids.len(),
+                    count: block.tx_list.len(),
                 },
                 now,
             );
@@ -2469,14 +2471,14 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 return self.unknown_parent(peer, origin, now);
             }
         }
-        // The IDs themselves are read only now: hashing them and looking for a repeat grow with
+        // The list itself is read only now: hashing it and looking for a repeated ID grow with
         // the block, and until here the header could have cost its sender nothing.
-        if tx_list_root(&block.tx_ids) != header.tx_list_commitment {
+        if tx_list_root(&block.tx_list) != header.tx_list_commitment {
             self.disconnect(peer, DisconnectReason::CommitmentMismatch, now);
             return BlockOutcome::Rejected;
         }
         let mut listed: HashSet<TxHash> = HashSet::new();
-        if !block.tx_ids.iter().all(|tx_id| listed.insert(*tx_id)) {
+        if !block.tx_list.iter().all(|entry| listed.insert(entry.tx_id)) {
             self.disconnect(peer, DisconnectReason::DuplicateTxId, now);
             return BlockOutcome::Rejected;
         }
@@ -2504,15 +2506,15 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         // invalid, no penalty. Step 5: the missing transactions. One held only in `waiting`
         // counts as held, and is held for the block too (step 7) so that it outlives
         // `waiting_ttl` while the block is around.
-        let (from_waiting, missing) = match self.check_held_and_find_missing(&header, &block.tx_ids)
-        {
-            Ok(held_and_missing) => held_and_missing,
-            Err(failure) => {
-                debug_assert_ne!(failure, BlockRuleFailure::MissingTx);
-                self.mark_invalid(block_hash);
-                return BlockOutcome::Rejected;
-            }
-        };
+        let (from_waiting, missing) =
+            match self.check_held_and_find_missing(&header, &block.tx_list) {
+                Ok(held_and_missing) => held_and_missing,
+                Err(failure) => {
+                    debug_assert_ne!(failure, BlockRuleFailure::MissingTx);
+                    self.mark_invalid(block_hash);
+                    return BlockOutcome::Rejected;
+                }
+            };
 
         // Step 6: forward to pool peers if first at its height. A block the chain already has
         // at this height came before this one, whatever the map says: the map is empty after
@@ -2549,7 +2551,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             PendingBlock {
                 header,
                 seal: block.seal,
-                tx_ids: block.tx_ids,
+                tx_list: block.tx_list,
                 height,
                 total_work,
                 missing: missing.iter().copied().collect(),
@@ -2616,9 +2618,9 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         };
         let header = pending.header;
         let height = pending.height;
-        let tx_ids = pending.tx_ids.clone();
+        let tx_list = pending.tx_list.clone();
         let valid = parent.status != BlockStatus::StateInvalid
-            && self.check_block_rules(&header, &tx_ids).is_ok();
+            && self.check_block_rules(&header, &tx_list).is_ok();
         if !valid {
             self.drop_pending_subtree(block_hash, true, now);
             return false;
@@ -2628,9 +2630,9 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         // state is not validated yet. A copy held for it is written unless the node holds a
         // row of that transaction that it may not replace.
         let storage = &self.storage;
-        let mut ops: Vec<WriteOp> = tx_ids
+        let mut ops: Vec<WriteOp> = tx_list
             .iter()
-            .filter_map(|tx_id| self.pending.unhold(*tx_id))
+            .filter_map(|entry| self.pending.unhold(entry.tx_id))
             .filter(|transaction| may_write_copy(storage, transaction))
             .map(|transaction| WriteOp::PutTx { transaction })
             .collect();
@@ -2649,7 +2651,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             block_hash,
             stored,
             seal: Some(removed.block.seal),
-            tx_ids,
+            tx_list,
         });
         self.storage.write(ops);
         self.chain.insert(block_hash, stored);
@@ -2682,7 +2684,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                     .seal(block_hash)
                     .expect("every stored block but genesis has a seal"),
             ),
-            tx_ids: self.storage.block_txs(block_hash).unwrap_or_default(),
+            tx_list: self.storage.block_txs(block_hash).unwrap_or_default(),
         }
     }
 
@@ -2693,13 +2695,13 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     fn check_block_rules(
         &self,
         header: &BlockHeader,
-        tx_ids: &[TxHash],
+        tx_list: &[TxListEntry],
     ) -> Result<(), BlockRuleFailure> {
         if header.gas > self.config.block_gas_limit {
             return Err(BlockRuleFailure::GasAboveLimit);
         }
-        for tx_id in tx_ids {
-            let Some(body) = self.held_body(*tx_id) else {
+        for entry in tx_list {
+            let Some(body) = self.held_body(entry.tx_id) else {
                 return Err(BlockRuleFailure::MissingTx);
             };
             check_tx_rules(header, body.action_body())?;
@@ -2716,14 +2718,14 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     fn check_held_and_find_missing(
         &self,
         header: &BlockHeader,
-        tx_ids: &[TxHash],
+        tx_list: &[TxListEntry],
     ) -> Result<(Vec<Transaction>, Vec<TxHash>), BlockRuleFailure> {
         if header.gas > self.config.block_gas_limit {
             return Err(BlockRuleFailure::GasAboveLimit);
         }
         let mut from_waiting = Vec::new();
         let mut missing = Vec::new();
-        for tx_id in tx_ids {
+        for tx_id in tx_list.iter().map(|entry| &entry.tx_id) {
             // A row that holds the body alone is held (design §8.7).
             if let Some(held) = self.pending.held(*tx_id) {
                 check_tx_rules(header, held.action_body())?;
@@ -2795,10 +2797,10 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// Forgets pending blocks, with their descendants, in [`PendingBlocks::forget_order`]
     /// (deepest first, then oldest), until the transactions held for pending blocks fit
     /// `max_held_bytes` (design §4.5 step 8), a header sync's blocks too: a sync that loses
-    /// one ends when an ID list it asked for finds the parent gone (§3.5 step 4). It forgets
-    /// only blocks that list a held transaction
-    /// ([`PendingBlocks::lists_held`]), alone or shared: one that holds nothing would go for
-    /// nothing, and a peer that makes its blocks share their bytes gains no shelter by it.
+    /// one ends when a transaction list it asked for finds the parent gone (§3.5 step 4). It
+    /// forgets only blocks that list a held transaction ([`PendingBlocks::lists_held`]), alone or
+    /// shared: one that holds nothing would go for nothing, and a peer that makes its blocks share
+    /// their bytes gains no shelter by it.
     /// Called last in every entry point that can hold more (a message, a tick, a submission,
     /// an own block), so between two calls the held bytes can pass the
     /// cap by what one of those brings.
@@ -2951,9 +2953,12 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
 
     /// The ordered transaction IDs of a stored block.
     fn stored_block_tx_ids(&self, block_hash: BlockHash) -> Vec<TxHash> {
-        self.storage
-            .block_txs(block_hash)
-            .expect("a stored block's list of transaction IDs is stored with it")
+        listed_tx_ids(
+            &self
+                .storage
+                .block_txs(block_hash)
+                .expect("a stored block's transaction list is stored with it"),
+        )
     }
 
     /// The stored transactions `tx_ids`, those of a stored block or of the pool, in the same
@@ -3312,19 +3317,20 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         self.send(peer, Message::Headers(headers));
     }
 
-    /// Design §2.4: the ID list of every requested block the node stores or holds as pending.
+    /// Design §2.4: the transaction list of every requested block the node stores or holds as
+    /// pending.
     fn on_get_block_tx_ids(&mut self, peer: PeerId, block_hashes: &[BlockHash]) {
         let mut reply = BlockTxIdsReply::default();
         for block_hash in block_hashes {
-            let tx_ids = self.storage.block_txs(*block_hash).or_else(|| {
+            let tx_list = self.storage.block_txs(*block_hash).or_else(|| {
                 self.pending
                     .get(*block_hash)
-                    .map(|pending| pending.tx_ids.clone())
+                    .map(|pending| pending.tx_list.clone())
             });
-            match tx_ids {
-                Some(tx_ids) => reply.blocks.push(BlockTxIds {
+            match tx_list {
+                Some(tx_list) => reply.blocks.push(BlockTxIds {
                     block_hash: *block_hash,
-                    tx_ids,
+                    tx_list,
                 }),
                 None => reply.not_found.push(*block_hash),
             }
@@ -3427,7 +3433,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         Ok(())
     }
 
-    /// Headers a peer's sync holds: queued, awaiting their ID lists, or pending blocks.
+    /// Headers a peer's sync holds: queued, awaiting their transaction lists, or pending blocks.
     fn sync_backlog(&self, peer: PeerId) -> usize {
         let queued = self.peers.get(&peer).map_or(0, |state| {
             state.header_queue.len() + state.tx_ids_in_flight.len()
@@ -3438,7 +3444,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// Design §3.5 steps 1–3: the headers must chain from a block we know, and each must
     /// pass [`Self::check_header`]: the prescribed target, the proof of work against it, the
     /// base price its parent prescribes and a timestamp after its parent's. They are queued
-    /// until their transaction-ID lists are fetched (step 4). A header stamped too far ahead of
+    /// until their transaction lists are fetched (step 4). A header stamped too far ahead of
     /// the clock ends the listing there, with no penalty (design §6.3).
     fn on_headers(&mut self, peer: PeerId, headers: Vec<SealedHeader>, now: u64) {
         if self.on_interval_headers(peer, &headers, now) {
@@ -3525,8 +3531,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             views.insert(block_hash, view);
             previous = Some(view);
             self.known(peer, block_hash.0);
-            // A pending block is not queued again for its ID list, and the peer is a source of
-            // what it lacks.
+            // A pending block is not queued again for its transaction list, and the peer is a
+            // source of what it lacks.
             self.sync_pending_from(peer, block_hash, &mut num_asked_again);
             let known = self.chain.contains(block_hash)
                 || self.pending.contains(block_hash)
@@ -3594,7 +3600,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         self.schedule_sync(peer, now);
     }
 
-    /// Design §3.5 step 4, first half: the transaction-ID lists of synced headers. Each block
+    /// Design §3.5 step 4, first half: the transaction lists of synced headers. Each block
     /// is then handled like an announced one, in chain order.
     fn on_block_tx_ids(&mut self, peer: PeerId, reply: BlockTxIdsReply, now: u64) {
         if self.on_interval_block_tx_ids(peer, &reply, now) {
@@ -3607,15 +3613,15 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         if expected.is_empty() {
             return;
         }
-        let mut lists: HashMap<BlockHash, Vec<TxHash>> = reply
+        let mut lists: HashMap<BlockHash, Vec<TxListEntry>> = reply
             .blocks
             .into_iter()
-            .map(|block| (block.block_hash, block.tx_ids))
+            .map(|block| (block.block_hash, block.tx_list))
             .collect();
         while let Some(queued) = expected.pop_front() {
             let header = queued.header;
             let block_hash = header.hash();
-            let Some(tx_ids) = lists.remove(&block_hash) else {
+            let Some(tx_list) = lists.remove(&block_hash) else {
                 // The peer no longer holds the block: its chain changed. Start over from our
                 // locator.
                 self.abandon_header_queue(peer);
@@ -3635,7 +3641,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 RelayedBlock {
                     header,
                     seal: Box::new(seal),
-                    tx_ids,
+                    tx_list,
                 },
                 BlockOrigin::Sync,
                 now,
@@ -3696,8 +3702,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         }
     }
 
-    /// Drives a peer's sync: requests the ID lists of queued headers, then transactions block
-    /// by block (design §3.5 step 4), and resumes a paused header sync once the backlog
+    /// Drives a peer's sync: requests the transaction lists of queued headers, then transactions
+    /// block by block (design §3.5 step 4), and resumes a paused header sync once the backlog
     /// drained. Every caller is a step of the peer's sync, so a peer found idle here has just
     /// finished it.
     fn schedule_sync(&mut self, peer: PeerId, now: u64) {
@@ -3706,7 +3712,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         };
         let cap = self.config.max_pending_headers_per_peer;
 
-        // Transaction-ID lists, one request at a time.
+        // Transaction lists, one request at a time.
         let count = state
             .header_queue
             .iter()
@@ -3887,10 +3893,11 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         // are ascending, and `failed` is part of `left_out`: each index is looked for once.
         let mut failed_indices = fields.failed.iter().copied().peekable();
         let mut left_out = fields.left_out.iter().copied().peekable();
+        // Each transaction the block holds is listed with the keys it was executed with.
         let mut selection = Vec::with_capacity(selected.len());
-        let mut tx_ids = Vec::with_capacity(selected.len());
+        let mut tx_list = Vec::with_capacity(selected.len());
         let mut failed = Vec::new();
-        for (index, tx_id) in selected.into_iter().enumerate() {
+        for (index, (tx_id, (_, signers))) in selected.into_iter().zip(&signed).enumerate() {
             let is_held = left_out.next_if_eq(&index).is_none();
             if failed_indices.next_if_eq(&index).is_some() {
                 failed.push(tx_id);
@@ -3898,12 +3905,15 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             }
             selection.push(tx_id);
             if is_held {
-                tx_ids.push(tx_id);
+                tx_list.push(TxListEntry::of_signers(tx_id, signers).expect(
+                    "a pool transaction is stored with its authorization, which carries one \
+                     owner signature and at most one guardian signature",
+                ));
             }
         }
         let content = BlockContent {
             gas: fields.gas,
-            tx_list_commitment: tx_list_root(&tx_ids),
+            tx_list_commitment: tx_list_root(&tx_list),
             release_commitment: fields.release_commitment,
             priority_fees: fields.priority_fees,
         };
@@ -3911,7 +3921,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             parent: tip.hash,
             selection,
             grid_cell,
-            tx_ids,
+            tx_list,
             content,
         };
         Some((built, failed))
@@ -3923,8 +3933,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// a block on the tip would be stamped further ahead of the clock than nodes accept.
     ///
     /// The selection is made again every time; the block's gas, its release commitment and
-    /// the root of its ID list are computed only when the tip, the selection or the cell of
-    /// the time grid changed ([`Self::template_block`]). A pool transaction that fails in the
+    /// the root of its transaction list are computed only when the tip, the selection or the cell
+    /// of the time grid changed ([`Self::template_block`]). A pool transaction that fails in the
     /// block is dropped from the pool and from the tables, like one evicted
     /// (`ACCOUNT_TX_DESIGN.md`, 4.5): it is not moved to `waiting`.
     fn rebuild_template(&mut self, now: u64, force: bool) {
@@ -3982,7 +3992,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                     base_price,
                     target,
                     timestamp,
-                    built_block.tx_ids.clone(),
+                    built_block.tx_list.clone(),
                     built_block.content,
                 ));
                 Some((shared, built_block, failed))
@@ -4068,7 +4078,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         let listed = producer
             .announced
             .iter()
-            .any(|template| template.tx_ids.contains(&tx_id));
+            .any(|template| template.tx_list.iter().any(|entry| entry.tx_id == tx_id));
         if !listed {
             return;
         }

@@ -46,6 +46,7 @@ use crate::storage::{
 };
 use crate::transaction::{Transaction, TransactionBody};
 use crate::tx_execution::{Signers, TxFailure};
+use crate::tx_list_entry::{TxListEntry, listed_tx_ids};
 use crate::units::PeerId;
 
 /// Most blocks of one interval a node syncs from proofs. The entries bound an interval's
@@ -63,8 +64,9 @@ struct IntervalBlock {
     block_hash: BlockHash,
     stored: StoredHeader,
     seal: Seal,
-    /// The block's transaction IDs, once the peer sent them.
-    tx_ids: Vec<TxHash>,
+    /// The block's transaction list, once the peer sent it: each ID with the key hashes of
+    /// the block's copy.
+    tx_list: Vec<TxListEntry>,
     /// The record of each of them, from the listing.
     records: Vec<AuthorizationRecord>,
 }
@@ -528,7 +530,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 block_hash,
                 stored,
                 seal: seal.clone(),
-                tx_ids: Vec::new(),
+                tx_list: Vec::new(),
                 records: Vec::new(),
             });
             if block_hash == end {
@@ -586,26 +588,26 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             .listing
             .as_ref()
             .expect("the blocks are fetched with a listing");
-        let lists: HashMap<BlockHash, &Vec<TxHash>> = reply
+        let lists: HashMap<BlockHash, &Vec<TxListEntry>> = reply
             .blocks
             .iter()
-            .map(|block| (block.block_hash, &block.tx_ids))
+            .map(|block| (block.block_hash, &block.tx_list))
             .collect();
         for block_hash in std::mem::take(&mut sync.tx_ids_asked) {
             let block = &mut sync.blocks[sync.num_with_tx_ids];
             debug_assert_eq!(block.block_hash, block_hash);
             // The peer no longer holds the block: its chain changed.
-            let tx_ids = *lists.get(&block_hash).ok_or(IntervalEnd::NotTaken)?;
-            if tx_ids.len() > self.config.max_txs_per_block {
+            let tx_list = *lists.get(&block_hash).ok_or(IntervalEnd::NotTaken)?;
+            if tx_list.len() > self.config.max_txs_per_block {
                 return Err(IntervalEnd::Fault(DisconnectReason::TooManyTxs {
-                    count: tx_ids.len(),
+                    count: tx_list.len(),
                 }));
             }
-            if tx_list_root(tx_ids) != block.stored.header.tx_list_commitment {
+            if tx_list_root(tx_list) != block.stored.header.tx_list_commitment {
                 return Err(IntervalEnd::Fault(DisconnectReason::CommitmentMismatch));
             }
             let mut listed: HashSet<TxHash> = HashSet::new();
-            if !tx_ids.iter().all(|tx_id| listed.insert(*tx_id)) {
+            if !tx_list.iter().all(|entry| listed.insert(entry.tx_id)) {
                 return Err(IntervalEnd::Fault(DisconnectReason::DuplicateTxId));
             }
             // The block's records are the next of its range's, one per transaction (design
@@ -617,7 +619,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 .get(sync.range_index)
                 .ok_or(IntervalEnd::NotTaken)?;
             let ends_the_range = block_hash == range.last;
-            let range_num_txs = sync.range_num_txs + tx_ids.len();
+            let range_num_txs = sync.range_num_txs + tx_list.len();
             let records = range
                 .records
                 .get(sync.range_num_txs..range_num_txs)
@@ -627,7 +629,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                         index: sync.range_index,
                     },
                 )))?;
-            block.tx_ids.clone_from(tx_ids);
+            block.tx_list.clone_from(tx_list);
             block.records = records.to_vec();
             sync.num_with_tx_ids += 1;
             if ends_the_range {
@@ -655,7 +657,12 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// covered one as its body, another whole.
     fn sort_interval_transactions(&self, sync: &mut IntervalSync) {
         for block in &sync.blocks {
-            for (tx_id, record) in block.tx_ids.iter().zip(&block.records) {
+            for (tx_id, record) in block
+                .tx_list
+                .iter()
+                .map(|entry| &entry.tx_id)
+                .zip(&block.records)
+            {
                 if *record == AuthorizationRecord::NotCovered {
                     // The node holds one only with a signature it verified.
                     match self.held_tx(*tx_id) {
@@ -901,9 +908,14 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             // the keys of its signatures, which the node verified. Those of a body are the
             // ones its covered record names under the configs in force at its point in the
             // block, which executing the block reads; the proof is checked for them below.
-            let mut tx_bodies: Vec<TransactionBody> = Vec::with_capacity(block.tx_ids.len());
-            let mut tx_signers: Vec<TxSigners> = Vec::with_capacity(block.tx_ids.len());
-            for (tx_id, record) in block.tx_ids.iter().zip(&block.records) {
+            let mut tx_bodies: Vec<TransactionBody> = Vec::with_capacity(block.tx_list.len());
+            let mut tx_signers: Vec<TxSigners> = Vec::with_capacity(block.tx_list.len());
+            for (tx_id, record) in block
+                .tx_list
+                .iter()
+                .map(|entry| &entry.tx_id)
+                .zip(&block.records)
+            {
                 match *record {
                     // A covered transaction executes under the keys its record's bits name,
                     // even where the node holds signatures of it: those bits are what it
@@ -988,7 +1000,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                         index,
                         failure: TxFailure::Record(error),
                     } => fault(ExtendProvenChainError::Record {
-                        tx_id: block.tx_ids[index],
+                        tx_id: block.tx_list[index].tx_id,
                         error,
                     }),
                     // A block that fails on the state is not the peer's fault: the header
@@ -1018,6 +1030,11 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
 
         // Step 5: the entries, the digests, and the output the proof must have.
         let mut derived_ranges = Vec::with_capacity(listing.ranges().len());
+        let block_tx_ids: Vec<Vec<TxHash>> = sync
+            .blocks
+            .iter()
+            .map(|block| listed_tx_ids(&block.tx_list))
+            .collect();
         let mut range_start = sync.after;
         let mut num_blocks_before = 0;
         for (index, range) in listing.ranges().iter().enumerate() {
@@ -1034,10 +1051,11 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 (last.block_hash, last.stored.height),
                 sync.blocks[range_blocks.clone()]
                     .iter()
+                    .zip(&block_tx_ids[range_blocks.clone()])
                     .zip(&block_signers[range_blocks])
-                    .map(|(block, signers)| RangeBlock {
+                    .map(|((block, tx_ids), signers)| RangeBlock {
                         block_hash: block.block_hash,
-                        tx_ids: &block.tx_ids,
+                        tx_ids,
                         signers,
                         records: &block.records,
                     }),
@@ -1118,7 +1136,13 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         for (((block, bodies), all_signers), (writes, range_start)) in
             blocks.zip(block_writes.into_iter().zip(range_starts))
         {
-            for ((tx_id, body), signers) in block.tx_ids.iter().zip(bodies).zip(all_signers) {
+            for ((tx_id, body), signers) in block
+                .tx_list
+                .iter()
+                .map(|entry| &entry.tx_id)
+                .zip(bodies)
+                .zip(all_signers)
+            {
                 // A copy with signatures, in a row or in memory, is kept only if its keys are
                 // the ones execution read: for a covered transaction, those its record names.
                 // The `tx_id` covers the body alone, so a copy the node holds may be signed by
@@ -1159,7 +1183,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 block_hash: block.block_hash,
                 stored: block.stored,
                 seal: Some(Box::new(block.seal.clone())),
-                tx_ids: block.tx_ids.clone(),
+                tx_list: block.tx_list.clone(),
             });
             touched.extend(writes.iter().filter_map(|write| match write {
                 WriteOp::PutStateRow(row) => touched_address(row),
@@ -1173,13 +1197,13 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                     total_work: block.stored.total_work,
                 },
             });
-            for tx_id in &block.tx_ids {
-                if self.pool.remove(*tx_id).is_some() {
-                    ops.push(WriteOp::DeletePoolMember { tx_id: *tx_id });
+            for tx_id in block.tx_list.iter().map(|entry| entry.tx_id) {
+                if self.pool.remove(tx_id).is_some() {
+                    ops.push(WriteOp::DeletePoolMember { tx_id });
                 }
-                self.waiting.remove(*tx_id);
+                self.waiting.remove(tx_id);
             }
-            num_txs += block.tx_ids.len();
+            num_txs += block.tx_list.len();
         }
         let (proven_writes, proven_tip) =
             self.proven_chain_writes(derived_ranges, listed, chain_proof);

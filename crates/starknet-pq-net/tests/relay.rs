@@ -41,6 +41,7 @@ use starknet_pq_p2p::storage::{AccountRecord, MemoryStorage};
 use starknet_pq_p2p::transaction::{
     Action, ActionBody, Amount, Nonce, SignatureScheme, Transaction, Transfer, Transfers,
 };
+use starknet_pq_p2p::tx_list_entry::listed_tx_ids;
 use starknet_pq_p2p::tx_placement::TxPlacement;
 use starknet_pq_p2p::units::{Height, NetworkId, ProtocolVersion, Work};
 use starknet_pq_p2p::waiting::WaitingLimits;
@@ -101,8 +102,8 @@ fn node_config(relay_txs: bool, producer: bool) -> NodeConfig {
     NodeConfig {
         network: NETWORK,
         relay_txs,
-        min_version: ProtocolVersion::V12,
-        max_version: ProtocolVersion::V12,
+        min_version: ProtocolVersion::V13,
+        max_version: ProtocolVersion::V13,
         genesis: genesis(),
         genesis_accounts: vec![(payer_address(), PAYER_FUNDS)],
         signature_scheme: SignatureScheme::SlhBlake2s128s,
@@ -310,7 +311,9 @@ async fn transactions_and_blocks_relay_and_a_late_joiner_syncs() {
     // easiest target) yields a block announced to both peers, which validate and apply it.
     let template = loop {
         match producer_events.recv().await.unwrap() {
-            NodeEvent::Template(Some(template)) if template.tx_ids == vec![tx_id] => {
+            NodeEvent::Template(Some(template))
+                if listed_tx_ids(&template.tx_list) == vec![tx_id] =>
+            {
                 break template;
             }
             _ => {}
@@ -385,7 +388,7 @@ async fn transactions_and_blocks_relay_and_a_late_joiner_syncs() {
     assert_eq!(pool_node.pool_size().await.unwrap(), 1);
 
     // A node joining later learns the chain from the producer: headers first, then the
-    // transaction-ID lists, then the transactions.
+    // transaction lists, then the transactions.
     let late = spawn_node(true, false).await;
     late.add_candidate(producer_addr).await.unwrap();
     wait_for("late sync", || async {
@@ -497,7 +500,7 @@ async fn a_burst_of_requests_larger_than_the_send_queue_is_answered_in_full() {
     let (mut replies, mut control) = link.stream.into_split();
     let genesis_hash = genesis().hash();
     let handshake = Message::Handshake(Handshake {
-        version: ProtocolVersion::V12,
+        version: ProtocolVersion::V13,
         network: NETWORK,
         relay_txs: false,
         seals_candidates: false,

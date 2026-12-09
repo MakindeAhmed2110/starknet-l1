@@ -54,9 +54,9 @@ pub struct Peer {
     /// sync resumes, and the parent the next page must link to.
     pub last_header: Option<StoredHeader>,
     /// Headers from this peer's header sync, checked for links and proof of work (design §3.5
-    /// step 1), whose transaction-ID lists are still to be requested, in chain order (step 4).
+    /// step 1), whose transaction lists are still to be requested, in chain order (step 4).
     pub header_queue: VecDeque<StoredHeader>,
-    /// Headers whose transaction-ID lists were requested with `GetBlockTxIds`, in chain order.
+    /// Headers whose transaction lists were requested with `GetBlockTxIds`, in chain order.
     pub tx_ids_in_flight: VecDeque<StoredHeader>,
     /// The seals of the headers in `header_queue` and `tx_ids_in_flight`, by block hash: a
     /// queued header becomes a block with the seal it came with.
