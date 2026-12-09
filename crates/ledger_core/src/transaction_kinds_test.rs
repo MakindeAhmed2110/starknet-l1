@@ -1030,7 +1030,7 @@ fn test_the_hash_is_the_bodys_hash_under_the_actions_tag() {
 
 #[test]
 fn test_the_body_names_the_sender() {
-    assert_eq!(sample_action().sender(), Some(key(1).address()));
+    assert_eq!(sample_action().sender(), key(1).address());
 }
 
 /// The sample action's body, signed with the custodian, and authorized by `signer` and by
@@ -1074,9 +1074,7 @@ fn test_the_signatures_a_transaction_carries_are_named() {
 
     // Signed by the owner alone: one signature, the sole one.
     let action = sample_action();
-    let authorization = action
-        .account_authorization()
-        .expect("an action carries one");
+    let authorization = action.account_authorization();
     assert_eq!(authorization.owner.public_key().key_hash(), owner_key_hash);
     assert_eq!(authorization.custody, None);
     assert_eq!(action.num_signatures(), 1);
@@ -1090,9 +1088,7 @@ fn test_the_signatures_a_transaction_carries_are_named() {
     );
     // Co-signed: two signatures, and no sole one.
     let co_signed = co_signed_action(&signer, &guardian);
-    let authorization = co_signed
-        .account_authorization()
-        .expect("an action carries one");
+    let authorization = co_signed.account_authorization();
     assert_eq!(
         authorization
             .custody
@@ -1463,12 +1459,12 @@ fn a_later_action_by_any_key_has_good_signatures() {
 #[test]
 fn test_the_nonce_the_network_and_the_action_body_are_read() {
     let action = sample_action();
-    assert_eq!(action.nonce(), Some(Nonce(7)));
+    assert_eq!(action.nonce(), Nonce(7));
     assert_eq!(action.network(), TEST_NETWORK);
     let Transaction::Action { body, .. } = &action;
-    assert_eq!(action.action_body(), Some(body.as_ref()));
+    assert_eq!(action.action_body(), body.as_ref());
     // The same on the body alone.
-    assert_eq!(action.body().action_body(), Some(body.as_ref()));
+    assert_eq!(action.body().action_body(), body.as_ref());
     // A transaction for another network says so.
     let other_network = Transaction::Action {
         body: Box::new(ActionBody {
@@ -1853,10 +1849,10 @@ proptest! {
         let body = transaction.body();
         prop_assert_eq!(transaction.encoded_len(), transaction.encode().len());
         prop_assert_eq!(transaction.network(), body.network());
-        prop_assert_eq!(transaction.action_body(), Some(&action));
-        prop_assert_eq!(body.action_body(), Some(&action));
-        prop_assert_eq!(transaction.sender(), Some(action.sender));
-        prop_assert_eq!(transaction.nonce(), Some(action.nonce));
+        prop_assert_eq!(transaction.action_body(), &action);
+        prop_assert_eq!(body.action_body(), &action);
+        prop_assert_eq!(transaction.sender(), action.sender);
+        prop_assert_eq!(transaction.nonce(), action.nonce);
         prop_assert_eq!(transaction.num_signatures(), 1 + usize::from(co_signed));
         prop_assert_eq!(
             transaction.sole_signature(),

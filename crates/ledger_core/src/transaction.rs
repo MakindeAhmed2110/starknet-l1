@@ -394,8 +394,8 @@ pub struct Transaction {
 impl Transaction {
     /// The longest encoding, in bytes: [`MAX_TRANSACTION_BYTES`]. A stand-in under the name the
     /// account design's [`Transaction`](crate::transaction_kinds::Transaction) gives its bound,
-    /// so code can move to that name before the node moves to that transaction; it is removed
-    /// then, with every other stand-in here.
+    /// kept while the demo wallet's signer still builds this type; it is removed with it, with
+    /// every other stand-in here.
     pub const MAX_ENCODED_BYTES: usize = MAX_TRANSACTION_BYTES;
 
     /// The transaction hash, `body.tx_hash()`.
@@ -412,17 +412,17 @@ impl Transaction {
     }
 
     // Stand-ins under the names of the account design's transaction
-    // (`transaction_kinds::Transaction`), so code can read either through the same methods
-    // before the node moves to that transaction. They are removed then, with this type.
+    // (`transaction_kinds::Transaction`), kept while the demo wallet's signer still builds this
+    // type. They are removed with it.
 
-    /// The body's sender, always present. A stand-in for the account design's method, which
-    /// is optional too.
+    /// The body's sender, always present. A stand-in under the name of the account design's
+    /// method, which returns the sender itself.
     pub fn sender(&self) -> Option<Address> {
         Some(self.body.sender)
     }
 
-    /// The body's nonce, always present. A stand-in for the account design's method, which
-    /// is optional too.
+    /// The body's nonce, always present. A stand-in under the name of the account design's
+    /// method, which returns the nonce itself.
     pub fn nonce(&self) -> Option<Nonce> {
         Some(self.body.nonce)
     }

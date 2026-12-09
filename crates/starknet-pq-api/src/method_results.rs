@@ -5,7 +5,7 @@ use serde::Serialize;
 use starknet_pq_net::service::{AccountAtTip, BlockContents, TipWithHeader, TxStatus};
 use starknet_pq_p2p::hash::{Address, TxHash};
 use starknet_pq_p2p::storage::{AccountRecord, ChainTip};
-use starknet_pq_p2p::transaction::{Action, TransactionBody, action_of};
+use starknet_pq_p2p::transaction::{Action, TransactionBody};
 use starknet_pq_p2p::tx_placement::TxPlacement;
 
 use crate::hex_param::to_hex;
@@ -206,7 +206,7 @@ pub enum ActionName {
 
 impl From<&TransactionBody> for BodyResult {
     fn from(body: &TransactionBody) -> Self {
-        let action = action_of(body);
+        let action = body.action_body();
         let (action_name, transfers) = match &action.action {
             Action::Transfers(transfers) => (ActionName::Transfers, transfers.as_slice()),
             Action::ChangeDefinition(_) => (ActionName::ChangeDefinition, [].as_slice()),

@@ -187,7 +187,7 @@ fn test_generated_transactions_are_authorized_and_funded_exactly_kinds() {
     // below.
     for _ in 0..5 {
         let fake = generator.action_transaction().expect("signs");
-        let body = fake.transaction.action_body().expect("an action");
+        let body = fake.transaction.action_body();
         num_declaring += usize::from(body.declaration.is_some());
         match &body.action {
             Action::Transfers(_) => num_transfers += 1,
@@ -329,7 +329,6 @@ fn test_every_transaction_comes_from_a_fresh_account_kinds() {
                 .expect("signs")
                 .transaction
                 .sender()
-                .expect("an action names its sender")
         })
         .collect();
     assert_eq!(senders.len(), 3);

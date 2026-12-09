@@ -41,8 +41,8 @@ use crate::storage::{
     AccountRecord, AlertLevel, BlockStatus, ChainTip, StateRow, Storage, StoredHeader, WriteOp,
 };
 use crate::transaction::{
-    Action as TxAction, ActionBody, Amount, Nonce, Transaction, TransactionBody, action_body,
-    action_least_gas, action_of, authorization_digest, have_positive_amounts, size_bytes,
+    Action as TxAction, ActionBody, Amount, Nonce, Transaction, TransactionBody, action_least_gas,
+    authorization_digest, have_positive_amounts, size_bytes,
 };
 use crate::tx_execution::{Signers, TxFailure};
 use crate::tx_placement::TxPlacement;
@@ -1822,7 +1822,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 .custody
                 .as_ref()
                 .is_none_or(|custody| custody.scheme() == scheme)
-            && self.is_action_includable(action_body(transaction))
+            && self.is_body_includable(transaction.action_body())
     }
 
     /// [`Self::is_includable`] of a body without its authorization (design §8.7): everything
@@ -1830,13 +1830,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// rules it is held to on its own (`ActionBody::check`, the Amount rule among them), a
     /// transfer names a recipient, and it has at most `gas_max` of gas in the state that
     /// charges it least.
-    fn is_body_includable(&self, body: &TransactionBody) -> bool {
-        self.is_action_includable(action_of(body))
-    }
-
-    /// [`Self::is_body_includable`] of the body of an action, borrowed from wherever it is
-    /// held: admission checks a transaction's body without copying it.
-    fn is_action_includable(&self, action: &ActionBody) -> bool {
+    fn is_body_includable(&self, action: &ActionBody) -> bool {
         action.network == self.config.network
             && action.check().is_ok()
             && !matches!(&action.action, TxAction::Transfers(transfers) if transfers.is_empty())
@@ -1859,7 +1853,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             &self.storage,
             &self.config.execution_params(),
             self.tip_timestamp(),
-            action_body(transaction),
+            transaction.action_body(),
             Signers::from(&key_hashes),
         ) {
             Ok(outcome) => Ok(outcome.gas),
@@ -1921,7 +1915,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 &self.storage,
                 &self.config.execution_params(),
                 self.tip_timestamp(),
-                action_body(transaction),
+                transaction.action_body(),
                 Signers::from(&key_hashes),
             )
             .map_err(Refusal::RuleNotMet)
@@ -1933,7 +1927,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// with its authorization not looked at.
     fn check_before_authorization(&self, transaction: &Transaction) -> Result<(), Refusal> {
         self.check_state(transaction)?;
-        if self.replaces_pool_tx(action_body(transaction)) == Some(false) {
+        if self.replaces_pool_tx(transaction.action_body()) == Some(false) {
             return Err(Refusal::MarginNotMet);
         }
         Ok(())
@@ -2027,7 +2021,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         if self.pool.contains(tx_id) {
             return Placement::Pool;
         }
-        let body = action_body(&transaction);
+        let body = transaction.action_body();
         let sender = body.sender;
         let placement = match self.check_state(&transaction) {
             Err(refusal) => Placement::Refused(refusal),
@@ -2708,7 +2702,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             let Some(body) = self.held_body(*tx_id) else {
                 return Err(BlockRuleFailure::MissingTx);
             };
-            check_tx_rules(header, action_of(&body))?;
+            check_tx_rules(header, body.action_body())?;
         }
         Ok(())
     }
@@ -2732,11 +2726,11 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         for tx_id in tx_ids {
             // A row that holds the body alone is held (design §8.7).
             if let Some(held) = self.pending.held(*tx_id) {
-                check_tx_rules(header, action_body(held))?;
+                check_tx_rules(header, held.action_body())?;
             } else if let Some(body) = self.storage.tx_body(*tx_id) {
-                check_tx_rules(header, action_of(&body))?;
+                check_tx_rules(header, body.action_body())?;
             } else if let Some(waiting) = self.waiting.get(*tx_id) {
-                check_tx_rules(header, action_body(waiting))?;
+                check_tx_rules(header, waiting.action_body())?;
                 from_waiting.push(waiting.clone());
             } else {
                 missing.push(*tx_id);
@@ -3129,11 +3123,11 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             if !seen.insert(tx_id) || self.pool.contains(tx_id) || self.is_included(tx_id) {
                 continue;
             }
-            // A transaction that names no sender is placed under no account.
-            if let Some(transaction) = self.storage.tx(tx_id)
-                && let Some(sender) = transaction.sender()
-            {
-                returning.entry(sender).or_default().push(transaction);
+            if let Some(transaction) = self.storage.tx(tx_id) {
+                returning
+                    .entry(transaction.sender())
+                    .or_default()
+                    .push(transaction);
             }
         }
         // The pool's order is by the priority fee at the next block's base price.
@@ -3237,7 +3231,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         // Within a nonce the pool's own goes first: a tip change is no new offer, so another of
         // the sender's takes the slot only by the replacement margin, as on arrival.
         offers.sort_by_key(|(transaction, _)| {
-            let body = action_body(transaction);
+            let body = transaction.action_body();
             let tx_id = transaction.tx_hash();
             let is_not_the_pool_tx = pool_tx != Some(tx_id);
             (

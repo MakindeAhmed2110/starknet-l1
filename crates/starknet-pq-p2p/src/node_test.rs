@@ -21,7 +21,7 @@ use crate::transaction::test_support::{
     address, body, forged, gas_of, one_transfer_gas, one_transfer_gas_creating, signed_by,
     transaction,
 };
-use crate::transaction::{ActionBody, TransactionBody, action_body};
+use crate::transaction::{ActionBody, TransactionBody};
 
 pub(super) type TestNode = Node<MemoryStorage, FixedTargetRules>;
 
@@ -196,7 +196,7 @@ pub(super) fn deliver<S: Storage>(
 /// gas of transactions that create no record: every recipient has one already. `salt` tells
 /// siblings apart.
 pub(super) fn block_on(parent: BlockHash, txs: &[&Transaction], salt: u64) -> RelayedBlock {
-    let gas: u64 = txs.iter().map(|tx| gas_of(action_body(tx), 0)).sum();
+    let gas: u64 = txs.iter().map(|tx| gas_of(tx.action_body(), 0)).sum();
     block_with_gas(parent, txs, salt, u128::from(gas))
 }
 
@@ -569,7 +569,7 @@ fn an_invalid_authorization_bans_the_peer_and_the_next_announcer_is_asked() {
     let mut node = new_node();
     let (liar, honest) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
     let tx = transaction(1, 0, 2, 2, 100);
-    let forged = forged(1, action_body(&tx).clone());
+    let forged = forged(1, tx.action_body().clone());
     node.handle_message(liar, Message::TxAnnounce(vec![tx.tx_hash()]), NOW);
     node.handle_message(honest, Message::TxAnnounce(vec![tx.tx_hash()]), NOW);
     node.drain_actions();
@@ -600,7 +600,7 @@ fn an_invalid_authorization_is_counted_whoever_offers_the_transaction() {
     let mut node = new_node();
     // The node's own user submits a transaction with a forged authorization.
     let tx = transaction(1, 0, 2, 2, 100);
-    let forged_tx = forged(1, action_body(&tx).clone());
+    let forged_tx = forged(1, tx.action_body().clone());
     assert_eq!(
         node.submit_transaction(forged_tx, NOW),
         SubmitOutcome::InvalidSignature
@@ -611,7 +611,7 @@ fn an_invalid_authorization_is_counted_whoever_offers_the_transaction() {
     let liar = pool_peer(&mut node, 1);
     let other_tx = transaction(2, 0, 2, 3, 100);
     node.handle_message(liar, Message::TxAnnounce(vec![other_tx.tx_hash()]), NOW);
-    let other_forged_tx = forged(2, action_body(&other_tx).clone());
+    let other_forged_tx = forged(2, other_tx.action_body().clone());
     node.handle_message(liar, txs_reply(&[&other_forged_tx]), NOW);
     assert_eq!(node.metrics().invalid_signatures, 2);
     assert_eq!(node.metrics().signatures_verified, 2);
@@ -626,7 +626,7 @@ fn a_restarted_node_reports_the_bans_that_still_last_with_the_time_each_ends_at(
         let liar = pool_peer(&mut node, id);
         let tx = transaction(sender, 0, 2, 3, 100);
         node.handle_message(liar, Message::TxAnnounce(vec![tx.tx_hash()]), banned_at);
-        let forged = forged(sender, action_body(&tx).clone());
+        let forged = forged(sender, tx.action_body().clone());
         node.handle_message(liar, txs_reply(&[&forged]), banned_at);
         assert_eq!(bans(&node.drain_actions()), vec![liar]);
     }
@@ -663,7 +663,7 @@ fn the_rest_of_a_reply_from_a_banned_peer_is_ignored() {
     let mut node = new_node();
     let (liar, honest) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
     let (first, second) = (transaction(1, 0, 2, 2, 100), transaction(2, 0, 2, 3, 100));
-    let forged = forged(1, action_body(&first).clone());
+    let forged = forged(1, first.action_body().clone());
     node.handle_message(
         liar,
         Message::TxAnnounce(vec![first.tx_hash(), second.tx_hash()]),
@@ -689,7 +689,7 @@ fn the_same_failed_authorization_is_not_verified_twice() {
     let mut node = new_node();
     let (first, second) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
     let tx = transaction(1, 0, 2, 2, 100);
-    let forged = forged(1, action_body(&tx).clone());
+    let forged = forged(1, tx.action_body().clone());
     node.handle_message(first, Message::TxAnnounce(vec![tx.tx_hash()]), NOW);
     node.handle_message(second, Message::TxAnnounce(vec![tx.tx_hash()]), NOW);
     node.handle_message(first, txs_reply(&[&forged]), NOW);
@@ -764,7 +764,7 @@ fn a_transaction_outside_the_networks_limits_disconnects_its_sender() {
         let mut config = funded(&[(1, FUNDS)]);
         config
             .genesis_accounts
-            .push((action_body(&tx).sender, FUNDS));
+            .push((tx.action_body().sender, FUNDS));
         config.gas_max = 2 * one_transfer_gas();
         let mut node = node_with(config);
         let peer = pool_peer(&mut node, 1);
@@ -1108,7 +1108,7 @@ fn a_higher_price_replaces_the_pool_transaction_and_the_other_waits() {
         1,
         ActionBody {
             priority: Amount(20),
-            ..action_body(&cheap).clone()
+            ..cheap.action_body().clone()
         },
     );
     // A priority up by the margin under a price that is not: 13 to 14 is under 10%.
@@ -1149,7 +1149,7 @@ fn a_tip_change_keeps_the_pool_transaction_over_a_waiting_one_that_does_not_meet
         1,
         ActionBody {
             priority: Amount(20),
-            ..action_body(&pooled).clone()
+            ..pooled.action_body().clone()
         },
     );
     let never_arrives = transaction(3, 0, 2, 2, 1);
@@ -3022,7 +3022,7 @@ fn a_wrong_key_payload_is_not_held_for_a_block_and_the_real_transaction_validate
     let tx = transaction(1, 0, 2, 2, 100);
     // A valid signature under a key that is not account 1's, on the same body: the same
     // transaction ID, so the block lists it either way.
-    let wrong_key = signed_by(77, action_body(&tx).clone());
+    let wrong_key = signed_by(77, tx.action_body().clone());
     assert_eq!(wrong_key.tx_hash(), tx.tx_hash());
     let block = block_on(node.tip().hash, &[&tx], 1);
     announce(&mut node, liar, &block);
@@ -3056,7 +3056,7 @@ fn a_wrong_key_local_submission_is_refused_and_not_held() {
     let mut node = new_node();
     let peer = pool_peer(&mut node, 1);
     let tx = transaction(1, 0, 2, 2, 100);
-    let wrong_key = signed_by(77, action_body(&tx).clone());
+    let wrong_key = signed_by(77, tx.action_body().clone());
     let block = block_on(node.tip().hash, &[&tx], 1);
     announce(&mut node, peer, &block);
     assert_eq!(
@@ -4029,8 +4029,8 @@ fn after_a_revert_a_pool_transaction_whose_recipient_lost_its_record_is_checked_
     // the record. The body's price is 5 per unit of gas.
     let amount = 100;
     let to_nine = transaction(2, 0, 2, 9, amount);
-    let covers_existing = amount + gas() * *action_body(&to_nine).price;
-    assert!(covers_existing < amount + gas_creating() * *action_body(&to_nine).price);
+    let covers_existing = amount + gas() * *to_nine.action_body().price;
+    assert!(covers_existing < amount + gas_creating() * *to_nine.action_body().price);
     let mut node = node_with(funded(&[(1, FUNDS), (2, covers_existing)]));
     let peer = pool_peer(&mut node, 1);
     let genesis = node.tip().hash;
@@ -7734,7 +7734,7 @@ fn next_transfer(first: &Transaction, priority: u128, amount: u128) -> Transacti
     signed_by(
         1,
         ActionBody {
-            sender: action_body(first).sender,
+            sender: first.action_body().sender,
             ..body(1, 1, priority, 9, amount)
         },
     )
@@ -7747,7 +7747,7 @@ fn test_admission_reads_the_tip_alone_and_a_transaction_that_fails_in_a_template
     const FIRST_AMOUNT: u128 = WAITING_TRANSFER_AMOUNT;
     const SECOND_AMOUNT: u128 = UNCOVERED_AFTER_RELEASE;
     let (mut node, peer, first, due_time) = node_with_a_waiting_transfer();
-    let sender = action_body(&first).sender;
+    let sender = first.action_body().sender;
 
     // The account's next transfer is covered on the tip's state, where the first has not
     // been released: it is admitted, and a block stamped before the release holds it.
@@ -7848,7 +7848,7 @@ fn test_a_candidate_that_lists_a_transaction_a_later_template_dropped_is_still_s
     assert_eq!(node.tip().hash, block_hash);
     assert_eq!(node.storage().tx(second.tx_hash()), Some(second.clone()));
     assert_eq!(
-        *node.account(action_body(&first).sender).nonce,
+        *node.account(first.action_body().sender).nonce,
         2,
         "the block holds the second transfer"
     );

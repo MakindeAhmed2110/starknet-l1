@@ -199,7 +199,6 @@ proptest::proptest! {
         let sender_of = |candidate: usize| {
             CANDIDATES[candidate]
                 .sender()
-                .expect("every candidate names its sender")
         };
         for operation in operations {
             match operation {

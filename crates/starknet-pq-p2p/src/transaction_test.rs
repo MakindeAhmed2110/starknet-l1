@@ -33,7 +33,7 @@ fn the_id_covers_the_body_and_the_digest_covers_the_authorization() {
     let tx = transaction(1, 0, 5, 2, 100);
     assert_eq!(tx.verify_signatures(), Ok(tx.signer_key_hashes()));
     // The same body signed by another key: the same ID, another authorization.
-    let other = signed_by(7, action_body(&tx).clone());
+    let other = signed_by(7, tx.action_body().clone());
     assert_eq!(tx.tx_hash(), other.tx_hash());
     let digest_of = |transaction: &Transaction| {
         let Transaction::Action { authorization, .. } = transaction;
@@ -57,14 +57,8 @@ fn the_gas_of_a_first_transaction_counts_its_declaration() {
     assert_eq!(first.declaration, Some(declaration(1)));
     assert_eq!(later.declaration, None);
     // The least gas of a body is its gas where it creates no record.
-    assert_eq!(
-        least_gas(&TransactionBody::Action(Box::new(first.clone()))),
-        one_transfer_gas()
-    );
-    assert_eq!(
-        least_gas(&TransactionBody::Action(Box::new(later.clone()))),
-        later_transfer_gas()
-    );
+    assert_eq!(action_least_gas(&first), one_transfer_gas());
+    assert_eq!(action_least_gas(&later), later_transfer_gas());
     assert_eq!(gas_of(&first, 1), one_transfer_gas_creating());
     assert_eq!(gas_of(&later, 1), later_transfer_gas_creating());
     // A declaration is bytes of the body, which a later transaction does not pay for, and
@@ -100,7 +94,7 @@ fn the_pinned_key_hashes_are_the_keys() {
     // A transaction's sender is the address of the declaration it carries, and its signature
     // verifies for the key the declaration names.
     let tx = transaction(1, 0, 5, 2, 100);
-    assert_eq!(action_body(&tx).sender, declaration(1).address());
+    assert_eq!(tx.action_body().sender, declaration(1).address());
     assert_eq!(tx.signer_key_hashes().owner, Some(key_hash(1)));
     assert_eq!(tx.verify_signatures(), Ok(tx.signer_key_hashes()));
 }

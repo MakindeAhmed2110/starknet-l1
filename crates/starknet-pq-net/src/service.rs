@@ -28,7 +28,7 @@ use starknet_pq_p2p::release_log::LoggedRelease;
 use starknet_pq_p2p::rules::ConsensusRules;
 use starknet_pq_p2p::seal::Seal;
 use starknet_pq_p2p::storage::{AccountRecord, ChainTip, Storage, StoredHeader};
-use starknet_pq_p2p::transaction::{Transaction, TransactionBody, action_body};
+use starknet_pq_p2p::transaction::{Transaction, TransactionBody};
 use starknet_pq_p2p::tx_placement::TxPlacement;
 use starknet_pq_p2p::units::{Height, NetworkId, PeerId};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
@@ -994,7 +994,7 @@ where
                 let _ = reply.send(self.node.submit_transaction(*transaction, now));
             }
             Command::SubmitTransactionReporting(transaction, reply) => {
-                let sender = action_body(&transaction).sender;
+                let sender = transaction.action_body().sender;
                 let outcome = self.node.submit_transaction(*transaction, now);
                 let _ = reply.send(SubmitReport {
                     outcome,

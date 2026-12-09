@@ -18,7 +18,6 @@ use starknet_pq_p2p::proven_range::ProvenRange;
 use starknet_pq_p2p::rules::{BasePriceRule, FixedTargetRules};
 use starknet_pq_p2p::seal::ChainId;
 use starknet_pq_p2p::storage::{BlockStatus, MemoryStorage};
-use starknet_pq_p2p::transaction::action_body;
 use starknet_pq_p2p::tx_execution::{ExecutionParams, Signers};
 use starknet_pq_p2p::units::Work;
 use tempfile::TempDir;
@@ -483,11 +482,11 @@ fn contents(storage: &impl Storage) -> Contents {
         tip: storage.tip(),
         accounts: known_txs
             .iter()
-            .map(|transaction| storage.account(action_body(transaction).sender))
+            .map(|transaction| storage.account(transaction.action_body().sender))
             .collect(),
         account_configs: known_txs
             .iter()
-            .map(|transaction| storage.account_config(action_body(transaction).sender))
+            .map(|transaction| storage.account_config(transaction.action_body().sender))
             .collect(),
         queued_transfers: queue_rows(storage),
         next_delayed_sequence_number: storage.next_delayed_sequence_number(),

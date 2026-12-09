@@ -37,8 +37,8 @@ use ledger_core::{
     AccountDefinitionError, Action, ActionBody, ActionBodyError, AlertLevel, AlertRecordError,
     BalanceError, ConfigInForce, ConfigRowError, DefinitionChange, DefinitionDelayError,
     DelayParams, DelayedTransfer, GasEffect, KeyHash, NetworkId, NumRequiredSignatures,
-    SignerKeyHashes, SignerSet, TransactionBody, action_gas, active_alert, balance_after,
-    change_delay_seconds, fee_in_block, longest_transfer_wait_seconds, max_fee, num_new_recipients,
+    SignerKeyHashes, SignerSet, action_gas, active_alert, balance_after, change_delay_seconds,
+    fee_in_block, longest_transfer_wait_seconds, max_fee, num_new_recipients,
     num_required_signatures, priority_fee_per_gas, transfer_wait_seconds,
 };
 
@@ -625,7 +625,7 @@ pub(crate) fn pay(
     Ok(())
 }
 
-/// Executes the transaction with `body`, signed by `signers`, against `state` in a block whose
+/// Executes the action with `body`, signed by `signers`, against `state` in a block whose
 /// timestamp is `now`, in seconds since the Unix epoch, and returns what it took. On a failure
 /// `state` is as it was before.
 pub(crate) fn execute_tx(
@@ -633,7 +633,7 @@ pub(crate) fn execute_tx(
     params: &ExecutionParams,
     pricing: Pricing,
     now: u64,
-    body: &TransactionBody,
+    body: &ActionBody,
     signers: Signers<'_>,
 ) -> Result<TxOutcome, TxFailure> {
     execute_signed_tx(state, params, pricing, now, body, signers).map(|(outcome, _)| outcome)
@@ -642,32 +642,6 @@ pub(crate) fn execute_tx(
 /// [`execute_tx`], which also returns the keys that signed, as the configs in force at the
 /// transaction's point name them.
 pub(crate) fn execute_signed_tx(
-    state: &mut BlockState<'_, impl StateStorage>,
-    params: &ExecutionParams,
-    pricing: Pricing,
-    now: u64,
-    body: &TransactionBody,
-    signers: Signers<'_>,
-) -> Result<(TxOutcome, ResolvedSigners), TxFailure> {
-    let TransactionBody::Action(body) = body;
-    execute_signed_action_tx(state, params, pricing, now, body, signers)
-}
-
-/// [`execute_tx`] of the body of an action, for a caller that holds it outside a
-/// [`TransactionBody`].
-pub(crate) fn execute_action_tx(
-    state: &mut BlockState<'_, impl StateStorage>,
-    params: &ExecutionParams,
-    pricing: Pricing,
-    now: u64,
-    body: &ActionBody,
-    signers: Signers<'_>,
-) -> Result<TxOutcome, TxFailure> {
-    execute_signed_action_tx(state, params, pricing, now, body, signers).map(|(outcome, _)| outcome)
-}
-
-/// [`execute_signed_tx`] of the body of an action.
-fn execute_signed_action_tx(
     state: &mut BlockState<'_, impl StateStorage>,
     params: &ExecutionParams,
     pricing: Pricing,

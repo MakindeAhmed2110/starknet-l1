@@ -61,9 +61,8 @@ pub use fee::{BalanceError, balance_after, fee_in_block, max_fee, priority_fee_p
 pub use gas::{
     BLOCK_GAS_LIMIT, DELAYED_ROW_GAS, GAS_MAX, GasEffect, KIND_GAS_MAX,
     MAX_DELAYED_TRANSFER_WEIGHT, NumRequiredSignatures, action_gas, action_least_gas,
-    action_max_cost, action_max_gas, delayed_transfer_weight, least_gas, num_created_records,
-    num_new_recipients, num_required_signatures, tx_debit, tx_gas, tx_max_cost, tx_max_gas,
-    tx_min_gas,
+    action_max_cost, action_max_gas, delayed_transfer_weight, num_created_records,
+    num_new_recipients, num_required_signatures, tx_gas, tx_max_cost, tx_max_gas,
 };
 pub use hash::{
     Blake2s256, DIGEST_LEN, Digest, DomainTag, LedgerHash, LedgerHasher, MAX_DOMAIN_TAG_LEN,

@@ -8,7 +8,7 @@
 //! The node charges [`action_gas`] for a transaction of the account design, the only kind it
 //! takes. Account thresholds determine the signature charge. An action may take effect
 //! immediately or pay to store a request for later execution (`docs/agents/WORKING_DESIGN.md`,
-//! item 30). Without the state, [`least_gas`] and [`action_max_gas`] bound that gas from below
+//! item 30). Without the state, [`action_least_gas`] and [`action_max_gas`] bound that gas from below
 //! and above, and [`KIND_GAS_MAX`] bounds every action's.
 //!
 //! [`tx_gas`] is the gas of the original transfer, a [`TxBody`], which no node takes: one
@@ -19,12 +19,12 @@
 
 use crate::account_definition::{AccountDefinition, MAX_ACCOUNT_DEFINITION_BYTES, MAX_KEYS};
 use crate::delayed_transfer::DelayedTransfer;
-use crate::fee::{fee_in_block, max_fee};
+use crate::fee::max_fee;
 use crate::transaction::{
     Address, Amount, MAX_DEFINITION_BYTES, MAX_RECIPIENTS, MAX_TX_BODY_BYTES, Transfer, Transfers,
     TxBody, total_amount,
 };
-use crate::transaction_kinds::{Action, ActionBody, MAX_ACTION_BODY_BYTES, TransactionBody};
+use crate::transaction_kinds::{Action, ActionBody, MAX_ACTION_BODY_BYTES};
 
 /// Authorization gas per signature the sender's definition requires: one under the default
 /// definition. The size of the authorization is not charged for separately.
@@ -78,12 +78,6 @@ pub fn tx_gas(body: &TxBody, num_created_records: usize) -> u64 {
         .saturating_add(state_diff)
 }
 
-/// The least gas the transaction with `body` can have: its gas where every recipient has a
-/// record.
-pub fn tx_min_gas(body: &TxBody) -> u64 {
-    tx_gas(body, 0)
-}
-
 /// The most gas the transaction with `body` can have: its gas where every distinct recipient
 /// is a new record.
 pub fn tx_max_gas(body: &TxBody) -> u64 {
@@ -95,14 +89,6 @@ pub fn tx_max_gas(body: &TxBody) -> u64 {
 /// balance covers this. `None` if that overflows a `u128`, which no balance covers.
 pub fn tx_max_cost(body: &TxBody, gas: u64) -> Option<Amount> {
     let fees = max_fee(gas, body.price)?;
-    body.total_transferred()?.checked_add(*fees).map(Amount)
-}
-
-/// What the transaction with `body` takes from its sender in a block at `base_price`, where
-/// its gas is `gas`: the transfers, plus the gas at the base price and at its priority fee.
-/// `None` if `price` is below `base_price`, or on overflow.
-pub fn tx_debit(body: &TxBody, gas: u64, base_price: u128) -> Option<Amount> {
-    let fees = fee_in_block(gas, body.price, body.priority, base_price)?;
     body.total_transferred()?.checked_add(*fees).map(Amount)
 }
 
@@ -402,23 +388,14 @@ pub fn action_gas(
     base_gas(num_signatures.0, num_body_bytes) + declared_gas + effect.gas()
 }
 
-/// Lower bound on the gas of `body` in any state: no state charges less, so a body above the
-/// gas maximum is never valid. Replaces [`tx_min_gas`] once the node runs the account design.
-///
-/// - Action: the fewest signatures (the declared threshold or 1, plus 1 if signed with the
-///   custodian) and its cheapest effect. Transfers pay in the block to records that exist,
-///   which costs less than waiting; an alert has no effect. A config change counts no effect,
-///   since what it writes depends on the state.
+/// Lower bound on the gas of the action with body `action` in any state: no state charges
+/// less, so a body above the gas maximum is never valid. It counts the fewest signatures (the
+/// declared threshold or 1, plus 1 if signed with the custodian) and the action's cheapest
+/// effect. Transfers pay in the block to records that exist, which costs less than waiting;
+/// an alert has no effect. A config change counts no effect, since what it writes depends on
+/// the state.
 ///
 /// Exact for transfers: some state charges this much.
-pub fn least_gas(body: &TransactionBody) -> u64 {
-    match body {
-        TransactionBody::Action(action) => action_least_gas(action),
-    }
-}
-
-/// [`least_gas`] of the body of an action, for a caller that holds it outside a
-/// [`TransactionBody`].
 pub fn action_least_gas(action: &ActionBody) -> u64 {
     let declared = action
         .declaration

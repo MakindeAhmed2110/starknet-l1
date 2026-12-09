@@ -422,7 +422,7 @@ impl World {
                     &self.params,
                     pricing,
                     now,
-                    signed.body,
+                    signed.body.action_body(),
                     signed.signers,
                 )
                 .ok()

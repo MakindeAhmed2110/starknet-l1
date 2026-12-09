@@ -33,7 +33,7 @@ use crate::storage::{AccountRecord, BlockUndo, StateRow, StateStorage, WriteOp};
 use crate::transaction::{ActionBody, Amount, TransactionBody};
 use crate::tx_execution::{
     ExecutionParams, Pricing, ResolvedSigners, Signers, TxFailure, TxOutcome, check_keys_in_force,
-    execute_action_tx, execute_signed_tx, execute_tx,
+    execute_signed_tx, execute_tx,
 };
 
 /// Why a block failed state validation (design §4.1): the rule, and for a transaction's rule
@@ -212,7 +212,7 @@ impl Executor {
                 params,
                 pricing,
                 now,
-                transaction.body,
+                transaction.body.action_body(),
                 transaction.signers,
             ) else {
                 // A failed transaction left the state as it was.
@@ -292,7 +292,7 @@ impl Executor {
         signers: Signers<'_>,
     ) -> Result<TxOutcome, TxFailure> {
         let mut state = BlockState::new(self, storage);
-        execute_action_tx(&mut state, params, Pricing::AtMost, now, body, signers)
+        execute_tx(&mut state, params, Pricing::AtMost, now, body, signers)
     }
 
     /// Whether the keys of `signers` are those the configs in force at the tip ask of the
@@ -407,7 +407,7 @@ fn execute_transactions(
             params,
             pricing,
             now,
-            transaction.body,
+            transaction.body.action_body(),
             transaction.signers,
         )
         .map_err(|failure| StateFailure::Tx { index, failure })?;

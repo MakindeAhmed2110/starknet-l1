@@ -44,7 +44,7 @@ use crate::storage::{
     AccountConfig, AccountRecord, BlockStatus, ChainTip, DelayedTransfer, DelayedTransferKey,
     StateRow, StateRowKey, StateStorage, Storage, StoredHeader, WriteOp,
 };
-use crate::transaction::{Transaction, TransactionBody, action_of};
+use crate::transaction::{Transaction, TransactionBody};
 use crate::tx_execution::{Signers, TxFailure};
 use crate::units::PeerId;
 
@@ -953,8 +953,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             // it. The sync by signatures marks it invalid.
             if header.gas > self.config.block_gas_limit
                 || tx_bodies.iter().any(|body| {
-                    !self.is_body_includable(body)
-                        || check_tx_rules(header, action_of(body)).is_err()
+                    !self.is_body_includable(body.action_body())
+                        || check_tx_rules(header, body.action_body()).is_err()
                 })
             {
                 return Err(IntervalEnd::NotTaken);

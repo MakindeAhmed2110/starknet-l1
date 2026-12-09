@@ -660,11 +660,10 @@ impl TransactionBody {
         }
     }
 
-    /// The body of an action. Always present while an action is the one kind: it stays
-    /// optional until the node moves to this transaction, as [`Transaction::action_body`].
-    pub fn action_body(&self) -> Option<&ActionBody> {
+    /// The body of the action: the one kind there is.
+    pub fn action_body(&self) -> &ActionBody {
         match self {
-            Self::Action(body) => Some(body),
+            Self::Action(body) => body,
         }
     }
 
@@ -723,8 +722,10 @@ pub enum Transaction {
 /// value, with neither, is no transaction's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct SignerKeyHashes {
-    /// The hash of the owner authorization's key. Every transaction carries one: it stays
-    /// optional until the node moves to the account design's transaction.
+    /// The hash of the owner authorization's key. Every transaction carries one; the field
+    /// becomes a [`KeyHash`] when the original transfer's
+    /// [`Transaction`](crate::transaction::Transaction), whose stand-ins build this type too,
+    /// is removed.
     pub owner: Option<KeyHash>,
     /// The hash of the custody authorization's key; `None` for a transaction that carries no
     /// custody authorization.
@@ -759,18 +760,14 @@ impl Transaction {
     }
 
     /// The account the body names as the one whose definition authorizes the transaction: the
-    /// sender of an action. Always present while an action is the one kind: it stays optional,
-    /// with [`Self::nonce`], [`Self::action_body`] and [`Self::account_authorization`], until
-    /// the node moves to this transaction and its callers with it.
-    pub fn sender(&self) -> Option<Address> {
-        match self {
-            Self::Action { body, .. } => Some(body.sender),
-        }
+    /// sender of the action.
+    pub fn sender(&self) -> Address {
+        self.action_body().sender
     }
 
-    /// The sender's nonce an action expects. Always present, as [`Self::sender`].
-    pub fn nonce(&self) -> Option<Nonce> {
-        self.action_body().map(|body| body.nonce)
+    /// The sender's nonce the action expects.
+    pub fn nonce(&self) -> Nonce {
+        self.action_body().nonce
     }
 
     /// The network the transaction is for.
@@ -780,10 +777,10 @@ impl Transaction {
         }
     }
 
-    /// The body of an action. Always present, as [`Self::sender`].
-    pub fn action_body(&self) -> Option<&ActionBody> {
+    /// The body of the action: the one kind there is.
+    pub fn action_body(&self) -> &ActionBody {
         match self {
-            Self::Action { body, .. } => Some(body),
+            Self::Action { body, .. } => body,
         }
     }
 
@@ -799,11 +796,10 @@ impl Transaction {
         }
     }
 
-    /// The authorization of an action: the owner's, and the guardian's when it co-signs.
-    /// Always present, as [`Self::sender`].
-    pub fn account_authorization(&self) -> Option<&AccountAuthorization> {
+    /// The authorization of the action: the owner's, and the guardian's when it co-signs.
+    pub fn account_authorization(&self) -> &AccountAuthorization {
         match self {
-            Self::Action { authorization, .. } => Some(authorization),
+            Self::Action { authorization, .. } => authorization,
         }
     }
 
@@ -811,34 +807,32 @@ impl Transaction {
     /// for one the guardian co-signs. Not how many the state asks for, which is what gas charges
     /// ([`num_required_signatures`](crate::num_required_signatures)).
     pub fn num_signatures(&self) -> usize {
-        self.account_authorization().map_or(0, |authorization| {
-            1 + usize::from(authorization.custody.is_some())
-        })
+        1 + usize::from(self.account_authorization().custody.is_some())
     }
 
     /// The owner's authorization, when it is the only signature the transaction carries: an
     /// action with no custody authorization. `None` for one the guardian co-signs. This is
     /// the one definition of a transaction that carries exactly one signature.
     pub fn sole_signature(&self) -> Option<&Authorization> {
-        self.account_authorization()
-            .and_then(|authorization| match authorization.custody {
-                None => Some(&authorization.owner),
-                Some(_) => None,
-            })
+        let authorization = self.account_authorization();
+        match authorization.custody {
+            None => Some(&authorization.owner),
+            Some(_) => None,
+        }
     }
 
     /// The hashes of the keys of the signatures the transaction carries, which this does not
     /// verify: for a transaction whose signatures were verified before it was kept. It is
     /// what [`Self::verify_signatures`] returns when they verify.
     pub fn signer_key_hashes(&self) -> SignerKeyHashes {
-        self.account_authorization()
-            .map_or_else(SignerKeyHashes::default, |authorization| SignerKeyHashes {
-                owner: Some(authorization.owner.public_key().key_hash()),
-                custodian: authorization
-                    .custody
-                    .as_ref()
-                    .map(|custody| custody.public_key().key_hash()),
-            })
+        let authorization = self.account_authorization();
+        SignerKeyHashes {
+            owner: Some(authorization.owner.public_key().key_hash()),
+            custodian: authorization
+                .custody
+                .as_ref()
+                .map(|custody| custody.public_key().key_hash()),
+        }
     }
 
     /// Whether the signers' keys can authorize the transaction in some state, on the
@@ -894,12 +888,11 @@ impl Transaction {
     /// [`VerifyError::Authorization`] for a signature that does not verify, the owner's first.
     pub fn verify_signatures(&self) -> Result<SignerKeyHashes, VerifyError> {
         self.check_signer_keys()?;
-        if let Some(authorization) = self.account_authorization() {
-            let tx_hash = self.tx_hash();
-            authorization.owner.verify_tx_signature(&tx_hash)?;
-            if let Some(custody) = &authorization.custody {
-                custody.verify_tx_signature(&tx_hash)?;
-            }
+        let authorization = self.account_authorization();
+        let tx_hash = self.tx_hash();
+        authorization.owner.verify_tx_signature(&tx_hash)?;
+        if let Some(custody) = &authorization.custody {
+            custody.verify_tx_signature(&tx_hash)?;
         }
         Ok(self.signer_key_hashes())
     }

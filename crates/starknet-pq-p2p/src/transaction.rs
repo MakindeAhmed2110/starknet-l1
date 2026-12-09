@@ -9,7 +9,7 @@ pub use ledger_core::transaction::have_positive_amounts;
 pub use ledger_core::transaction_kinds::{MAX_ACTION_BODY_BYTES, Transaction};
 pub use ledger_core::{
     Action, ActionBody, Amount, Nonce, SignatureScheme, SignerKeyHashes, TransactionBody, Transfer,
-    Transfers, action_least_gas, least_gas,
+    Transfers, action_least_gas,
 };
 
 use crate::hash::{AuthorizationDigest, DomainTag, ledger_hash};
@@ -36,18 +36,6 @@ pub fn authorization_digest(transaction: &Transaction) -> AuthorizationDigest {
 /// Encoded size, in bytes: what the pool's byte limit counts.
 pub fn size_bytes(transaction: &Transaction) -> usize {
     transaction.encoded_len()
-}
-
-/// The body of `transaction`, an action's: the one kind there is.
-pub fn action_body(transaction: &Transaction) -> &ActionBody {
-    let Transaction::Action { body, .. } = transaction;
-    body
-}
-
-/// The body of an action, out of a transaction body: the one kind there is.
-pub fn action_of(body: &TransactionBody) -> &ActionBody {
-    let TransactionBody::Action(action) = body;
-    action
 }
 
 #[cfg(test)]

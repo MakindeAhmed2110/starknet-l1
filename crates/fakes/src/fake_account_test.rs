@@ -89,7 +89,7 @@ fn test_signed_action_is_authorized_for_its_sender() {
     for nonce in [0, 1] {
         let body = action_body(&account, account.declaration().address(), nonce);
         let transaction = account.sign_action(body.clone()).expect("signs");
-        assert_eq!(transaction.action_body(), Some(&body));
+        assert_eq!(transaction.action_body(), &body);
         assert_eq!(transaction.num_signatures(), 1);
         assert_eq!(
             transaction.verify_signatures(),
@@ -196,7 +196,7 @@ fn test_a_co_signed_action_carries_the_owners_signature_and_the_guardians() {
     let transaction = owner
         .co_sign_action(body.clone(), &guardian)
         .expect("signs");
-    assert_eq!(transaction.action_body(), Some(&body));
+    assert_eq!(transaction.action_body(), &body);
     assert_eq!(transaction.num_signatures(), 2);
     assert_eq!(
         transaction.verify_signatures(),

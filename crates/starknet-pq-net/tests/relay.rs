@@ -40,7 +40,6 @@ use starknet_pq_p2p::seal::{ChainId, Seal, SealError};
 use starknet_pq_p2p::storage::{AccountRecord, MemoryStorage};
 use starknet_pq_p2p::transaction::{
     Action, ActionBody, Amount, Nonce, SignatureScheme, Transaction, Transfer, Transfers,
-    action_body,
 };
 use starknet_pq_p2p::tx_placement::TxPlacement;
 use starknet_pq_p2p::units::{Height, NetworkId, ProtocolVersion, Work};
@@ -213,7 +212,7 @@ fn signed(body: ActionBody) -> Transaction {
 /// The gas of `transaction`, a payment of the funded account, where its recipient has no
 /// record yet.
 fn gas_creating_a_record(transaction: &Transaction) -> u64 {
-    let body = action_body(transaction);
+    let body = transaction.action_body();
     let Action::Transfers(transfers) = &body.action else {
         panic!("a payment");
     };
