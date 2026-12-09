@@ -1,9 +1,9 @@
 use std::sync::mpsc::Sender;
 use std::thread::JoinHandle as ThreadHandle;
 
+use starknet_pq_p2p::compact_target::CompactTarget;
 use starknet_pq_p2p::hash::{Address, BlockHash, Digest};
-use starknet_pq_p2p::seal::ChainId;
-use starknet_pq_p2p::units::Target;
+use starknet_pq_p2p::seal::{ChainId, Seal};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use super::*;
@@ -11,7 +11,7 @@ use super::*;
 const CHAIN_ID: ChainId = ChainId(0x5350);
 const WAIT: Duration = Duration::from_secs(10);
 
-fn candidate(producer: u8, target: Target) -> (PeerId, BlockHeader) {
+fn candidate(producer: u8, target: CompactTarget) -> (PeerId, BlockHeader) {
     (
         PeerId(u64::from(producer)),
         BlockHeader {
@@ -72,18 +72,30 @@ impl RunningThread {
     }
 }
 
+/// The header nonce of `seal`: the last four bytes of its Bitcoin header, little-endian.
+fn header_nonce(seal: &Seal) -> u32 {
+    let bytes = seal.bitcoin_header[76..].try_into().expect("four bytes");
+    u32::from_le_bytes(bytes)
+}
+
 #[test]
 fn the_thread_seals_the_candidate_it_is_given_and_stops_with_the_channel() {
     let mut running = start(Duration::from_secs(3_600));
-    let (peer, header) = candidate(1, Target::EASIEST);
+    let (peer, header) = candidate(1, CompactTarget::EASIEST);
     running.candidates.send(vec![(peer, header)]).unwrap();
     let found = running.next_found();
     assert_eq!((found.peer, found.block_hash), (peer, header.hash()));
     assert_eq!(
-        found.seal.check(&header.hash(), CHAIN_ID, Target::EASIEST),
+        found
+            .seal
+            .check(&header.hash(), CHAIN_ID, CompactTarget::EASIEST),
         Ok(())
     );
-    assert_eq!(running.stats.hashes.load(Ordering::Relaxed), 1);
+    // One hash in two meets the easiest target: the thread hashed up to the first that does.
+    assert_eq!(
+        running.stats.hashes.load(Ordering::Relaxed),
+        u64::from(header_nonce(&found.seal)) + 1
+    );
     assert_eq!(running.stats.jobs_started.load(Ordering::Relaxed), 1);
     running.stop();
 }
@@ -94,7 +106,7 @@ fn a_candidate_replaced_while_it_is_searched_is_not_sealed() {
     // No nonce seals the first candidate; the thread works on it until the list changes.
     running
         .candidates
-        .send(vec![candidate(1, Target(0))])
+        .send(vec![candidate(1, CompactTarget::HARDEST)])
         .unwrap();
     let deadline = Instant::now() + WAIT;
     while running.stats.hashes.load(Ordering::Relaxed) == 0 {
@@ -104,7 +116,7 @@ fn a_candidate_replaced_while_it_is_searched_is_not_sealed() {
         );
         thread::sleep(Duration::from_millis(1));
     }
-    let (peer, header) = candidate(2, Target::EASIEST);
+    let (peer, header) = candidate(2, CompactTarget::EASIEST);
     running.candidates.send(vec![(peer, header)]).unwrap();
     let found = running.next_found();
     assert_eq!((found.peer, found.block_hash), (peer, header.hash()));
@@ -116,7 +128,10 @@ fn the_candidate_is_drawn_again_at_every_job_refresh() {
     let running = start(Duration::from_millis(20));
     running
         .candidates
-        .send(vec![candidate(1, Target(0)), candidate(2, Target(0))])
+        .send(vec![
+            candidate(1, CompactTarget::HARDEST),
+            candidate(2, CompactTarget::HARDEST),
+        ])
         .unwrap();
     let deadline = Instant::now() + WAIT;
     while running.stats.jobs_started.load(Ordering::Relaxed) < 4 {
@@ -133,7 +148,7 @@ fn an_idle_thread_sleeps_until_candidates_arrive() {
     thread::sleep(Duration::from_millis(100));
     assert_eq!(running.stats.hashes.load(Ordering::Relaxed), 0);
     assert_eq!(running.stats.jobs_started.load(Ordering::Relaxed), 0);
-    let (peer, header) = candidate(1, Target::EASIEST);
+    let (peer, header) = candidate(1, CompactTarget::EASIEST);
     running.candidates.send(vec![(peer, header)]).unwrap();
     assert_eq!(running.next_found().block_hash, header.hash());
     running.stop();

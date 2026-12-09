@@ -15,7 +15,7 @@ use starknet_pq_p2p::hash::BlockHash;
 use starknet_pq_p2p::message::Message;
 use starknet_pq_p2p::node::NodeMetrics;
 use starknet_pq_p2p::transaction::SignatureScheme;
-use starknet_pq_p2p::units::NetworkId;
+use starknet_pq_p2p::units::{NetworkId, Work};
 use starknet_pq_wallet::wallet::WalletTimings;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -289,8 +289,8 @@ pub fn render(info: &ProcessInfo, snapshot: &MetricsSnapshot) -> String {
     // The tip's difficulty; the one the chain started at while the tip's header is unknown.
     let difficulty = snapshot
         .tip_header
-        .map_or(u128::from(info.difficulty), |tip_header| {
-            u128::MAX / tip_header.difficulty_target.0.max(1)
+        .map_or(Work::from(u128::from(info.difficulty)), |tip_header| {
+            tip_header.difficulty_target.work()
         });
     out.gauge(
         "spq_difficulty_hashes",

@@ -1,4 +1,5 @@
 use super::*;
+use crate::compact_target::CompactTarget;
 use crate::hash::BlockHash;
 use crate::merkle::tx_list_root;
 use crate::units::Work;
@@ -30,7 +31,13 @@ fn shared(tx_ids: Vec<TxHash>, gas: u64) -> SharedTemplate {
         tx_list_commitment: tx_list_root(&tx_ids),
         priority_fees: Some(110),
     };
-    SharedTemplate::new(parent_tip(), 7, Target(99), tx_ids, content)
+    SharedTemplate::new(
+        parent_tip(),
+        7,
+        CompactTarget::from_bits(0x1d00_ffff).unwrap(),
+        tx_ids,
+        content,
+    )
 }
 
 /// The template of [`shared`] that pays [`REWARD_ADDRESS`], stamped `timestamp`.
@@ -88,7 +95,10 @@ fn template_header_fields_come_from_the_shared_part_the_address_and_the_timestam
     assert_eq!(header.base_price, 7);
     assert_eq!(header.reward_address, Address::from([5; 32]));
     assert_eq!(header.timestamp, TIMESTAMP);
-    assert_eq!(header.difficulty_target, Target(99));
+    assert_eq!(
+        header.difficulty_target,
+        CompactTarget::from_bits(0x1d00_ffff).unwrap()
+    );
     let empty = template_at(vec![], 0, TIMESTAMP);
     assert_eq!(empty.header.gas, 0);
     assert_eq!(empty.header.tx_list_commitment, tx_list_root(&[]));
@@ -157,7 +167,7 @@ fn headers_of_one_shared_part_differ_only_in_what_the_caller_names() {
             base_price: 7,
             reward_address: first_address,
             timestamp: TIMESTAMP,
-            difficulty_target: Target(99),
+            difficulty_target: CompactTarget::from_bits(0x1d00_ffff).unwrap(),
         }
     );
     // Another address: the reward address differs, and with it the hash; nothing else does.

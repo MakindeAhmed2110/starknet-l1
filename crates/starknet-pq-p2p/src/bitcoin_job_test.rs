@@ -1,3 +1,4 @@
+use crate::compact_target::CompactTarget;
 use proptest::prelude::*;
 
 use super::*;
@@ -16,12 +17,13 @@ fn job(extra_nonce: u64) -> BitcoinJob {
 #[test]
 fn a_seal_is_for_its_block() {
     let seal = job(0).seal(9);
+    assert_eq!(seal.check_commitment(&block_hash(), TEST_CHAIN_ID), Ok(()));
     assert_eq!(
-        seal.check(&block_hash(), TEST_CHAIN_ID, Target::EASIEST),
-        Ok(())
-    );
-    assert_eq!(
-        seal.check(&BlockHash::from([0x12; 32]), TEST_CHAIN_ID, Target::EASIEST),
+        seal.check(
+            &BlockHash::from([0x12; 32]),
+            TEST_CHAIN_ID,
+            CompactTarget::EASIEST
+        ),
         Err(SealError::WrongAuxRoot)
     );
 }
@@ -30,12 +32,9 @@ fn a_seal_is_for_its_block() {
 fn a_tree_of_one_leaf_has_the_same_slot_for_every_chain() {
     let seal = job(0).seal(0);
     assert!(seal.aux_branch.is_empty());
+    assert_eq!(seal.check_commitment(&block_hash(), ChainId(1)), Ok(()));
     assert_eq!(
-        seal.check(&block_hash(), ChainId(1), Target::EASIEST),
-        Ok(())
-    );
-    assert_eq!(
-        seal.check(&block_hash(), ChainId(u32::MAX), Target::EASIEST),
+        seal.check_commitment(&block_hash(), ChainId(u32::MAX)),
         Ok(())
     );
 }
@@ -73,7 +72,7 @@ fn extra_nonces_give_different_headers_for_the_same_block() {
     let second = job(1).seal(0);
     assert_ne!(first.bitcoin_header, second.bitcoin_header);
     assert_eq!(
-        second.check(&block_hash(), TEST_CHAIN_ID, Target::EASIEST),
+        second.check_commitment(&block_hash(), TEST_CHAIN_ID),
         Ok(())
     );
 }
@@ -96,11 +95,11 @@ fn an_extra_nonce_with_the_magic_is_refused() {
 #[test]
 fn grind_stops_at_the_first_nonce_that_meets_the_target() {
     // One nonce in 16 qualifies on average.
-    let target = Target(u128::MAX / 16);
+    let target = CompactTarget::from_bits(0x200f_ffff).unwrap();
     let job = job(0);
     let first_nonce = 1_000u32;
     let expected_nonce = (first_nonce..)
-        .find(|&nonce| target.is_met_by(&job.seal(nonce).pow_digest()))
+        .find(|&nonce| target.full().is_met_by(&job.seal(nonce).pow_digest()))
         .unwrap();
 
     let result = job.grind(target, first_nonce, 4_096);
@@ -116,26 +115,51 @@ fn grind_stops_at_the_first_nonce_that_meets_the_target() {
 #[test]
 fn grind_exhausts_its_range_on_an_impossible_target() {
     assert_eq!(
-        job(0).grind(Target(0), 0, 100),
+        job(0).grind(CompactTarget::HARDEST, 0, 100),
         GrindResult {
             seal: None,
             num_hashes: 100,
         }
     );
-    assert_eq!(job(0).grind(Target::EASIEST, 0, 0).seal, None);
+    assert_eq!(job(0).grind(CompactTarget::EASIEST, 0, 0).seal, None);
 }
 
 #[test]
 fn grind_wraps_around_the_nonce_range() {
-    let job = job(0);
+    let meets = |job: &BitcoinJob, nonce: u32| {
+        let digest = job.seal(nonce).pow_digest();
+        CompactTarget::EASIEST.full().is_met_by(&digest)
+    };
+    // One hash in two meets the easiest target. A job whose last nonce does stops there.
+    let met_at_last = (0u64..)
+        .map(job)
+        .find(|job| meets(job, u32::MAX))
+        .expect("half of all jobs do");
     assert_eq!(
-        job.grind(Target::EASIEST, u32::MAX, 2),
+        met_at_last.grind(CompactTarget::EASIEST, u32::MAX, 2),
         GrindResult {
-            seal: Some(job.seal(u32::MAX)),
+            seal: Some(met_at_last.seal(u32::MAX)),
             num_hashes: 1,
         }
     );
-    assert_eq!(job.grind(Target(0), u32::MAX, 2).num_hashes, 2);
+    // A job whose last nonce does not, and whose first does, goes on to the first.
+    let met_after_wrapping = (0u64..)
+        .map(job)
+        .find(|job| !meets(job, u32::MAX) && meets(job, 0))
+        .expect("a quarter of all jobs do");
+    assert_eq!(
+        met_after_wrapping.grind(CompactTarget::EASIEST, u32::MAX, 2),
+        GrindResult {
+            seal: Some(met_after_wrapping.seal(0)),
+            num_hashes: 2,
+        }
+    );
+    assert_eq!(
+        met_at_last
+            .grind(CompactTarget::HARDEST, u32::MAX, 2)
+            .num_hashes,
+        2
+    );
 }
 
 proptest! {
@@ -152,7 +176,7 @@ proptest! {
             return Ok(());
         };
         prop_assert_eq!(
-            job.seal(nonce).check(&block_hash, TEST_CHAIN_ID, Target::EASIEST),
+            job.seal(nonce).check_commitment(&block_hash, TEST_CHAIN_ID),
             Ok(())
         );
     }

@@ -2,6 +2,7 @@
 //! but not an observer, a producer's block reaches everyone and changes the state the same way
 //! everywhere, and a late joiner syncs the chain headers-first.
 
+use starknet_pq_p2p::compact_target::CompactTarget;
 use std::net::SocketAddr;
 use std::num::NonZeroU64;
 use std::sync::LazyLock;
@@ -40,7 +41,7 @@ use starknet_pq_p2p::transaction::{
     Amount, Nonce, SignatureScheme, Transaction, Transfer, Transfers, TxBody, tx_gas,
 };
 use starknet_pq_p2p::tx_placement::TxPlacement;
-use starknet_pq_p2p::units::{Height, NetworkId, ProtocolVersion, Target, Work};
+use starknet_pq_p2p::units::{Height, NetworkId, ProtocolVersion, Work};
 use starknet_pq_p2p::waiting::WaitingLimits;
 
 const NETWORK: NetworkId = NetworkId(7);
@@ -59,7 +60,7 @@ fn genesis() -> BlockHeader {
         base_price: 1,
         reward_address: Address::default(),
         timestamp: 1_700_000_000,
-        difficulty_target: Target::EASIEST,
+        difficulty_target: CompactTarget::EASIEST,
     }
 }
 
@@ -85,8 +86,8 @@ fn node_config(relay_txs: bool, producer: bool) -> NodeConfig {
     NodeConfig {
         network: NETWORK,
         relay_txs,
-        min_version: ProtocolVersion::V10,
-        max_version: ProtocolVersion::V10,
+        min_version: ProtocolVersion::V11,
+        max_version: ProtocolVersion::V11,
         genesis: genesis(),
         genesis_accounts: vec![(PAYER.address(), PAYER_FUNDS)],
         signature_scheme: SignatureScheme::SlhBlake2s128s,
@@ -134,7 +135,7 @@ fn node_config(relay_txs: bool, producer: bool) -> NodeConfig {
 fn rules() -> FixedTargetRules {
     FixedTargetRules {
         chain_id: ChainId(0x5350),
-        target: Target::EASIEST,
+        target: CompactTarget::EASIEST,
         base_price: BasePriceRule::constant(NonZeroU64::MIN),
         reward: REWARD,
     }
@@ -202,6 +203,20 @@ where
     }
 }
 
+/// A seal of `header` that meets the easiest target, which half of all hashes do.
+fn easiest_seal(header: &BlockHeader) -> Seal {
+    easiest_seal_of(&header.hash())
+}
+
+/// A seal of the block of `block_hash` that meets the easiest target.
+fn easiest_seal_of(block_hash: &BlockHash) -> Seal {
+    BitcoinJob::new(block_hash, 0)
+        .expect("a hash without the magic bytes")
+        .grind(CompactTarget::EASIEST, 0, u32::MAX)
+        .seal
+        .expect("a nonce in 2^32 meets the easiest target")
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn transactions_and_blocks_relay_and_a_late_joiner_syncs() {
     let producer = spawn_node(true, true).await;
@@ -264,7 +279,7 @@ async fn transactions_and_blocks_relay_and_a_late_joiner_syncs() {
         }
     };
     let mined = template.header;
-    let seal = BitcoinJob::new(&mined.hash(), 0).unwrap().seal(0);
+    let seal = easiest_seal(&mined);
     let block_hash = producer
         .own_block_found(mined, seal.clone())
         .await
@@ -444,7 +459,7 @@ async fn a_burst_of_requests_larger_than_the_send_queue_is_answered_in_full() {
     let (mut replies, mut control) = link.stream.into_split();
     let genesis_hash = genesis().hash();
     let handshake = Message::Handshake(Handshake {
-        version: ProtocolVersion::V10,
+        version: ProtocolVersion::V11,
         network: NETWORK,
         relay_txs: false,
         seals_candidates: false,
@@ -769,7 +784,7 @@ async fn the_service_goes_on_while_a_proof_is_verified_and_the_listing_s_result_
     let mined = template
         .expect("a synced producer keeps its template")
         .header;
-    let seal = BitcoinJob::new(&mined.hash(), 0).unwrap().seal(0);
+    let seal = easiest_seal(&mined);
     let block_hash = node.own_block_found(mined, seal).await.unwrap().unwrap();
 
     let (started_tx, mut started_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -877,7 +892,7 @@ async fn a_candidate_for_an_address_and_its_proof_make_a_block_that_pays_the_add
         Ok(candidate)
     );
 
-    let seal = BitcoinJob::new(&candidate.block_hash, 0).unwrap().seal(0);
+    let seal = easiest_seal_of(&candidate.block_hash);
     let proof = aux_pow_bytes(&seal);
     // The refusals are the node's: an unknown hash, and a proof of another block.
     assert_eq!(
@@ -894,7 +909,7 @@ async fn a_candidate_for_an_address_and_its_proof_make_a_block_that_pays_the_add
             .unwrap(),
         Err(AuxProofRefusal::UnknownCandidate)
     );
-    let of_another_block = BitcoinJob::new(&genesis_hash, 0).unwrap().seal(0);
+    let of_another_block = easiest_seal_of(&genesis_hash);
     assert_eq!(
         producer
             .aux_proof_submitted(candidate.block_hash, aux_pow_bytes(&of_another_block))

@@ -12,12 +12,12 @@ use core::fmt;
 
 use ledger_core::{BoundedBytes, BoundedVec};
 
+use crate::compact_target::CompactTarget;
 use crate::hash::BlockHash;
 use crate::seal::{
     BITCOIN_HEADER_BYTES, MAX_COINBASE_TX_BYTES, MERGED_MINING_MAGIC, MERKLE_ROOT_OFFSET, Seal,
     Sha256dHash, find_magic,
 };
-use crate::units::Target;
 
 /// Offset of the nonce in a Bitcoin block header: its last four bytes.
 const NONCE_OFFSET: usize = BITCOIN_HEADER_BYTES - 4;
@@ -132,7 +132,8 @@ impl BitcoinJob {
 
     /// Tries `max_nonces` nonces from `first_nonce` on (wrapping) and stops at the first whose
     /// header hash meets `target`.
-    pub fn grind(&self, target: Target, first_nonce: u32, max_nonces: u32) -> GrindResult {
+    pub fn grind(&self, target: CompactTarget, first_nonce: u32, max_nonces: u32) -> GrindResult {
+        let target = target.full();
         for offset in 0..max_nonces {
             let nonce = first_nonce.wrapping_add(offset);
             if target.is_met_by(&Seal::pow_digest_of(&self.header_with_nonce(nonce))) {

@@ -12,6 +12,7 @@ use ledger_core::{
 };
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::candidate_book::{CandidateCap, CandidateRefreshSecs};
+use starknet_pq_p2p::compact_target::{CompactTarget, FULL_TARGET_BYTES, FullTarget};
 use starknet_pq_p2p::config::{NodeConfig, ProducerConfig};
 use starknet_pq_p2p::hash::{Address, BlockHash, DomainTag, ledger_hash};
 use starknet_pq_p2p::merkle::tx_list_root;
@@ -19,7 +20,7 @@ use starknet_pq_p2p::pool::PoolLimits;
 use starknet_pq_p2p::rules::BasePriceRule;
 use starknet_pq_p2p::seal::ChainId;
 use starknet_pq_p2p::transaction::SignatureScheme;
-use starknet_pq_p2p::units::{NetworkId, ProtocolVersion, Target};
+use starknet_pq_p2p::units::{NetworkId, ProtocolVersion};
 use starknet_pq_p2p::waiting::WaitingLimits;
 use starknet_pq_wallet::wallet::WalletAccount;
 
@@ -41,6 +42,10 @@ pub const BASE_PRICE: u64 = 1;
 /// The reward minted per block, on top of the priority fees of its transactions.
 pub const BLOCK_REWARD: u128 = 1_000_000;
 pub const MAX_TXS_PER_BLOCK: usize = 1_024;
+/// The least difficulty of a network, in expected hashes per block: about what the easiest
+/// target a header may hold takes, which just under half of all hashes meet.
+pub const MIN_DIFFICULTY: u64 = 2;
+
 /// The block interval of a network that names none, in seconds.
 pub const DEFAULT_BLOCK_INTERVAL_SECS: u64 = 10;
 /// The longest block interval a network can have, in seconds: a day.
@@ -122,8 +127,8 @@ pub const REBUILD_INTERVAL_SECS: u64 = 1;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ChainParams {
     pub network: NetworkId,
-    /// Expected hashes per block at the genesis block's target, at least 1; `1` means every
-    /// hash meets the target. With a difficulty adjustment it is where the difficulty starts.
+    /// Expected hashes per block at the genesis block's target, at least [`MIN_DIFFICULTY`].
+    /// With a difficulty adjustment it is where the difficulty starts.
     pub difficulty: u64,
     pub scheme: SignatureScheme,
     /// Accounts the genesis state funds, [`MIN_FUNDED_ACCOUNTS`] to [`MAX_FUNDED_ACCOUNTS`].
@@ -253,9 +258,27 @@ impl FundedAccounts {
 }
 
 impl ChainParams {
-    /// The genesis block's target: a hash meets it with probability `1 / difficulty`.
-    pub const fn target(&self) -> Target {
-        Target(u128::MAX / (self.difficulty as u128))
+    /// The genesis block's target: `(2^256 - 1) / difficulty` rounded down to the compact
+    /// form, which a hash meets with a probability of `1 / difficulty` or just under.
+    ///
+    /// # Panics
+    ///
+    /// When `difficulty` is below [`MIN_DIFFICULTY`], which the command line refuses.
+    pub fn target(&self) -> CompactTarget {
+        assert!(
+            self.difficulty >= MIN_DIFFICULTY,
+            "a difficulty is at least {MIN_DIFFICULTY}"
+        );
+        let difficulty = NonZeroU64::new(self.difficulty).expect("a difficulty is at least 2");
+        let full = FullTarget::from_be_bytes([0xff; FULL_TARGET_BYTES])
+            .mul_div(1, difficulty)
+            .expect("a quotient is at most its dividend");
+        // At a difficulty of 2 the quotient is 2^255 - 1, whose three most significant bytes
+        // are the easiest target's: taking the easiest is rounding down to the compact form.
+        // No difficulty takes the quotient below 2^192, so it is above the hardest target.
+        full.min(FullTarget::EASIEST)
+            .to_compact_rounded_down()
+            .expect("the target of a difficulty from 2 to 2^64 - 1 is in range")
     }
 
     /// The genesis block: no parent, no transactions, no reward; the starting target and base
@@ -314,7 +337,7 @@ impl ChainParams {
         }
     }
 
-    pub const fn rules(&self) -> DevnetRules {
+    pub fn rules(&self) -> DevnetRules {
         DevnetRules {
             chain_id: CHAIN_ID,
             start_target: self.target(),
@@ -338,8 +361,8 @@ impl ChainParams {
         NodeConfig {
             network: self.network,
             relay_txs,
-            min_version: ProtocolVersion::V10,
-            max_version: ProtocolVersion::V10,
+            min_version: ProtocolVersion::V11,
+            max_version: ProtocolVersion::V11,
             genesis: self.genesis(),
             genesis_accounts,
             signature_scheme: self.scheme,

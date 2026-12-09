@@ -1,24 +1,26 @@
 use std::time::Duration;
 
 use starknet_pq_p2p::bitcoin_job::{BitcoinJob, BitcoinJobError};
+use starknet_pq_p2p::compact_target::CompactTarget;
 use starknet_pq_p2p::hash::{BlockHash, Digest};
 use starknet_pq_p2p::seal::ChainId;
-use starknet_pq_p2p::units::Target;
 
 use super::*;
 
 const CHAIN_ID: ChainId = ChainId(0x5350);
 const PROCESS_START: u64 = 0x0123_4567_89ab_cdef;
 /// One header in 16 meets it on average.
-const ONE_IN_16: Target = Target(u128::MAX / 16);
-/// No header meets it in the time a test runs: one in 2^128 does.
-const NEVER_MET: Target = Target(0);
+fn one_in_16() -> CompactTarget {
+    CompactTarget::from_bits(0x200f_ffff).expect("a canonical target in range")
+}
+/// No header meets it in the time a test runs: one in 2^192 does.
+const NEVER_MET: CompactTarget = CompactTarget::HARDEST;
 /// How long a test waits for the threads before it fails.
 const DEADLINE: Duration = Duration::from_secs(30);
 /// How long a test watches to see that the threads did nothing.
 const QUIET_TIME: Duration = Duration::from_millis(200);
 
-fn work(hash_byte: u8, target: Target) -> AuxWork {
+fn work(hash_byte: u8, target: CompactTarget) -> AuxWork {
     AuxWork {
         block_hash: BlockHash(Digest([hash_byte; 32])),
         target,
@@ -32,7 +34,7 @@ fn work_without_job() -> AuxWork {
     block_hash_bytes[..4].copy_from_slice(&[0x6d, 0x6d, 0xbe, 0xfa]);
     let work = AuxWork {
         block_hash: BlockHash(Digest(block_hash_bytes)),
-        target: Target::EASIEST,
+        target: CompactTarget::EASIEST,
     };
     assert_eq!(
         BitcoinJob::new(&work.block_hash, PROCESS_START).err(),
@@ -66,7 +68,7 @@ async fn next_proof(found: &mut Receiver<FoundProof>) -> Option<FoundProof> {
 fn first_proof_of(work: AuxWork, extra_nonces: ExtraNonceRun) -> FoundProof {
     let job = BitcoinJob::new(&work.block_hash, extra_nonces.first()).unwrap();
     let nonce = (0u32..)
-        .find(|&nonce| work.target.is_met_by(&job.seal(nonce).pow_digest()))
+        .find(|&nonce| work.target.full().is_met_by(&job.seal(nonce).pow_digest()))
         .unwrap();
     FoundProof {
         work,
@@ -76,7 +78,7 @@ fn first_proof_of(work: AuxWork, extra_nonces: ExtraNonceRun) -> FoundProof {
 
 #[tokio::test]
 async fn every_thread_finds_the_first_proof_of_its_own_extra_nonces() {
-    let work = work(1, ONE_IN_16);
+    let work = work(1, one_in_16());
     let config = config(3);
     let mut expected_proofs: Vec<FoundProof> =
         ExtraNonceRun::split(config.process_start, config.num_threads)
@@ -107,7 +109,7 @@ async fn a_pool_without_work_hashes_nothing() {
     assert!(found.try_recv().is_err());
 
     // The same threads hash once they are given work.
-    let work = work(1, ONE_IN_16);
+    let work = work(1, one_in_16());
     pool.set_work(Some(work));
     assert_eq!(next_proof(&mut found).await.unwrap().work, work);
 }
@@ -115,7 +117,7 @@ async fn a_pool_without_work_hashes_nothing() {
 #[tokio::test]
 async fn other_work_replaces_the_work_the_threads_are_on() {
     let unmet_work = work(1, NEVER_MET);
-    let other_work = work(2, ONE_IN_16);
+    let other_work = work(2, one_in_16());
     let (pool, mut found, stats) = pool(2);
     pool.set_work(Some(unmet_work));
     // The threads are on the first work: they hash, and find nothing.
@@ -134,7 +136,7 @@ async fn other_work_replaces_the_work_the_threads_are_on() {
 
 #[tokio::test]
 async fn taking_the_work_away_stops_the_threads() {
-    let work = work(1, ONE_IN_16);
+    let work = work(1, one_in_16());
     let (pool, mut found, stats) = pool(2);
     pool.set_work(Some(work));
     next_proof(&mut found).await.unwrap();
@@ -173,7 +175,7 @@ async fn work_no_job_can_commit_to_is_not_hashed_and_other_work_is() {
     assert_eq!(stats.hashes.load(Ordering::Relaxed), 0);
     assert!(found.try_recv().is_err());
 
-    let work = work(1, ONE_IN_16);
+    let work = work(1, one_in_16());
     pool.set_work(Some(work));
     assert_eq!(next_proof(&mut found).await.unwrap().work, work);
 }
@@ -232,14 +234,23 @@ async fn dropping_the_receiver_ends_threads_that_find_no_proof() {
 
 #[tokio::test]
 async fn a_full_queue_of_proofs_makes_the_threads_wait_and_loses_none() {
-    let work = work(1, Target::EASIEST);
+    let work = work(1, CompactTarget::EASIEST);
     let (pool, mut found, stats) = pool(1);
     pool.set_work(Some(work));
 
-    // Every hash is a proof. The thread fills the queue, finds one more and waits for room.
-    let num_proofs_before_waiting = u64::try_from(FOUND_PROOFS_CAPACITY).unwrap() + 1;
+    // One hash in two is a proof. The thread fills the queue, finds one more and waits for
+    // room: it has hashed up to the header nonce of that proof.
+    let job = BitcoinJob::new(&work.block_hash, PROCESS_START).unwrap();
+    let proof_nonces: Vec<u32> = (0u32..)
+        .filter(|&nonce| work.target.full().is_met_by(&job.seal(nonce).pow_digest()))
+        .take(FOUND_PROOFS_CAPACITY + 1)
+        .collect();
+    let last_proof_nonce = *proof_nonces
+        .last()
+        .expect("the queue holds a proof or more");
+    let num_hashes_before_waiting = u64::from(last_proof_nonce) + 1;
     tokio::time::timeout(DEADLINE, async {
-        while stats.hashes.load(Ordering::Relaxed) < num_proofs_before_waiting {
+        while stats.hashes.load(Ordering::Relaxed) < num_hashes_before_waiting {
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
     })
@@ -249,12 +260,11 @@ async fn a_full_queue_of_proofs_makes_the_threads_wait_and_loses_none() {
     tokio::time::sleep(QUIET_TIME).await;
     assert_eq!(
         stats.hashes.load(Ordering::Relaxed),
-        num_proofs_before_waiting
+        num_hashes_before_waiting
     );
 
     // The proofs come in the order of the header nonces: none was dropped.
-    let job = BitcoinJob::new(&work.block_hash, PROCESS_START).unwrap();
-    for nonce in 0..u32::try_from(num_proofs_before_waiting).unwrap() {
+    for nonce in proof_nonces {
         assert_eq!(
             next_proof(&mut found).await,
             Some(FoundProof {

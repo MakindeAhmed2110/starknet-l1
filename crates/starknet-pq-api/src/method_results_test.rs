@@ -1,9 +1,10 @@
 use serde_json::json;
 use starknet_pq_p2p::block::BlockHeader;
+use starknet_pq_p2p::compact_target::CompactTarget;
 use starknet_pq_p2p::hash::{BlockHash, Digest};
 use starknet_pq_p2p::storage::{BlockStatus, StoredHeader};
 use starknet_pq_p2p::transaction::{Amount, Nonce, Transfer, Transfers};
-use starknet_pq_p2p::units::{Height, Target, Work};
+use starknet_pq_p2p::units::{Height, Work};
 
 use super::*;
 
@@ -28,7 +29,7 @@ fn header() -> BlockHeader {
         base_price: u64::MAX,
         reward_address: Address(Digest([3; 32])),
         timestamp: 1_764_750_000,
-        difficulty_target: Target::EASIEST,
+        difficulty_target: CompactTarget::EASIEST,
     }
 }
 

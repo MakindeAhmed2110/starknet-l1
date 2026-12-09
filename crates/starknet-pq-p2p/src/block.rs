@@ -1,8 +1,8 @@
 //! Block headers and blocks as relayed (design §6.1, §2.0).
 
+use crate::compact_target::CompactTarget;
 use crate::hash::{Address, BlockHash, Digest, DomainTag, TxHash, ledger_hash};
 use crate::seal::Seal;
-use crate::units::Target;
 use ledger_core::{Decode, DecodeError, Encode, Reader, decode_list, encode_list};
 
 /// Domain tag of the block hash.
@@ -33,12 +33,12 @@ pub struct BlockHeader {
     pub reward_address: Address,
     /// Seconds since the Unix epoch.
     pub timestamp: u64,
-    pub difficulty_target: Target,
+    pub difficulty_target: CompactTarget,
 }
 
 impl BlockHeader {
     /// Encoded size, in bytes.
-    pub const ENCODED_BYTES: usize = 32 + 32 + 32 + 8 + 8 + 32 + 8 + 16;
+    pub const ENCODED_BYTES: usize = 32 + 32 + 32 + 8 + 8 + 32 + 8 + 4;
 
     /// The block hash: `H(BLOCK_HASH_TAG, encoding)`. It does not cover the seal, so a block is
     /// the same block under any seal.
@@ -70,7 +70,7 @@ impl Decode for BlockHeader {
             base_price: reader.read_u64()?,
             reward_address: Address::decode_from(reader)?,
             timestamp: reader.read_u64()?,
-            difficulty_target: Target::decode_from(reader)?,
+            difficulty_target: CompactTarget::decode_from(reader)?,
         })
     }
 }
@@ -159,7 +159,7 @@ pub(crate) mod test_support {
             base_price: 1,
             reward_address: Address::from(reward_address),
             timestamp: 1_700_000_000,
-            difficulty_target: Target::EASIEST,
+            difficulty_target: CompactTarget::EASIEST,
         }
     }
 
@@ -168,7 +168,9 @@ pub(crate) mod test_support {
     pub fn seal_with_extra_nonce(header: &BlockHeader, extra_nonce: u64) -> Seal {
         BitcoinJob::new(&header.hash(), extra_nonce)
             .expect("a block hash without the magic")
-            .seal(0)
+            .grind(CompactTarget::EASIEST, 0, u32::MAX)
+            .seal
+            .expect("about half of all nonces meet the easiest target")
     }
 
     /// A seal of `header` that meets the easiest target.

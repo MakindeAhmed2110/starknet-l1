@@ -418,6 +418,103 @@ fn work_is_2_to_the_256_over_the_target_plus_one() {
 }
 
 #[test]
+fn the_work_of_a_compact_target_is_its_full_target_s() {
+    for bits in [0x1d00_ffff, 0x207f_ffff, 0x0901_0000, 0x1b04_04cb] {
+        let compact = CompactTarget::from_bits(bits).expect("a canonical target in range");
+        assert_eq!(Some(compact.work()), compact.full().work(), "{bits:08x}");
+    }
+    assert_eq!(CompactTarget::EASIEST.work(), Work::from(2));
+}
+
+fn nonzero(value: u64) -> NonZeroU64 {
+    NonZeroU64::new(value).expect("not zero")
+}
+
+#[test]
+fn scaling_a_target_is_exact_and_rounds_down() {
+    assert_eq!(
+        small_full_target(10).mul_div(3, nonzero(4)),
+        Some(small_full_target(7))
+    );
+    assert_eq!(
+        small_full_target(0).mul_div(3, nonzero(4)),
+        Some(small_full_target(0))
+    );
+    // 2^128 * 2 / 3 is 0xaaaa...aaaa and two thirds.
+    assert_eq!(
+        full_target("0000000000000000000000000000000100000000000000000000000000000000")
+            .mul_div(2, nonzero(3)),
+        Some(full_target(
+            "00000000000000000000000000000000aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        ))
+    );
+    let all_ones = FullTarget::from_be_bytes([0xff; FULL_TARGET_BYTES]);
+    assert_eq!(all_ones.mul_div(1, nonzero(1)), Some(all_ones));
+    assert_eq!(
+        all_ones.mul_div(u64::MAX, nonzero(u64::MAX)),
+        Some(all_ones)
+    );
+    // (2^256 - 1) / 2 is 2^255 - 1.
+    assert_eq!(
+        all_ones.mul_div(1, nonzero(2)),
+        Some(full_target(
+            "7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+        ))
+    );
+    // (2^255 + 1) * 3 does not fit 256 bits; its half does: 2^255 + 2^254 + 1.
+    assert_eq!(
+        full_target("8000000000000000000000000000000000000000000000000000000000000001")
+            .mul_div(3, nonzero(2)),
+        Some(full_target(
+            "c000000000000000000000000000000000000000000000000000000000000001"
+        ))
+    );
+    // 2^128 - 1 is a multiple of 3: seven thirds of it is 0x2_5555...5553.
+    assert_eq!(
+        small_full_target(u128::MAX).mul_div(7, nonzero(3)),
+        Some(full_target(
+            "0000000000000000000000000000000255555555555555555555555555555553"
+        ))
+    );
+}
+
+#[test]
+fn scaling_past_256_bits_has_no_result() {
+    let all_ones = FullTarget::from_be_bytes([0xff; FULL_TARGET_BYTES]);
+    assert_eq!(all_ones.mul_div(2, nonzero(1)), None);
+    assert_eq!(all_ones.mul_div(u64::MAX, nonzero(u64::MAX - 1)), None);
+    // 2^255 * 2 is the first product past the range; (2^255 - 1) * 2 is the last within it.
+    assert_eq!(
+        full_target("8000000000000000000000000000000000000000000000000000000000000000")
+            .mul_div(2, nonzero(1)),
+        None
+    );
+    assert_eq!(
+        full_target("7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff")
+            .mul_div(2, nonzero(1)),
+        Some(full_target(
+            "fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe"
+        ))
+    );
+}
+
+proptest! {
+    #[test]
+    fn scaling_agrees_with_128_bit_arithmetic(
+        value in any::<u64>(),
+        numerator in any::<u64>(),
+        denominator in 1..=u64::MAX,
+    ) {
+        // value * numerator fits 128 bits.
+        let expected = u128::from(value) * u128::from(numerator) / u128::from(denominator);
+        prop_assert_eq!(
+            small_full_target(u128::from(value)).mul_div(numerator, nonzero(denominator)),
+            Some(small_full_target(expected))
+        );
+    }
+}
+
+#[test]
 fn encoding_is_four_little_endian_bytes_as_in_a_bitcoin_header() {
     let compact = CompactTarget::from_bits(0x1d00_ffff).expect("Bitcoin's genesis nBits");
     assert_eq!(compact.encode(), vec![0xff, 0xff, 0x00, 0x1d]);

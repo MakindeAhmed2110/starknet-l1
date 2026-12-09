@@ -1,3 +1,4 @@
+use starknet_pq_p2p::compact_target::CompactTarget;
 use std::collections::{HashMap, HashSet};
 
 use proptest::collection::vec;
@@ -5,7 +6,7 @@ use proptest::prelude::*;
 use proptest::sample::Index;
 use starknet_pq_p2p::hash::Digest;
 use starknet_pq_p2p::storage::BlockStatus;
-use starknet_pq_p2p::units::{Target, Work};
+use starknet_pq_p2p::units::Work;
 
 use super::*;
 
@@ -22,7 +23,7 @@ impl Headers {
             base_price: 1,
             reward_address: Address::default(),
             timestamp: 1,
-            difficulty_target: Target::EASIEST,
+            difficulty_target: CompactTarget::EASIEST,
         };
         let mut headers = HashMap::new();
         headers.insert(

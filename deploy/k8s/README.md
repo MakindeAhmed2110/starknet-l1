@@ -95,7 +95,7 @@ Before the first deployment, set in `config.yaml`:
 
 - `BLOCK_INTERVAL_SECS` and `TXS_PER_BLOCK`: see "Tune" below.
 - `DIFFICULTY`: where the difficulty starts, in expected hashes per block. The adjustment
-  corrects it, so any value works; one near `miners × hash rate of one miner ×
+  corrects it, so any value from 2 up works; one near `miners × hash rate of one miner ×
   BLOCK_INTERVAL_SECS` starts at the right pace. Too low costs little, a burst of fast blocks
   while it rises four times per period; too high costs time, since the first period's blocks
   are that much slower.

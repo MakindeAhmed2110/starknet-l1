@@ -1,6 +1,6 @@
 use ledger_core::{Digest, MAX_ALERT_LEVEL, MAX_DELAY_BOUND_SECONDS};
+use starknet_pq_p2p::compact_target::CompactTarget;
 use starknet_pq_p2p::hash::Address;
-use starknet_pq_p2p::units::Target;
 
 use super::*;
 use crate::generated_state_rows::{
@@ -18,7 +18,7 @@ fn stored_header(status: BlockStatus) -> StoredHeader {
             base_price: 10,
             reward_address: Address::from([11; 32]),
             timestamp: 12,
-            difficulty_target: Target(13),
+            difficulty_target: CompactTarget::from_bits(0x1d00_ffff).unwrap(),
         },
         height: Height(15),
         // Above 2^128, so that all 32 bytes of the work are in the row.

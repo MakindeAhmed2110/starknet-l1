@@ -4,10 +4,10 @@ use std::net::{IpAddr, Ipv4Addr};
 
 use super::*;
 use crate::authorization_record::AuthorizationRecord;
-use crate::bitcoin_job::BitcoinJob;
 use crate::block::test_support::{header, relayed, seal, seal_with_extra_nonce, sealed};
 use crate::candidate_book::{CandidateCap, CandidateRefreshSecs};
 use crate::chain_proof::ChainProof;
+use crate::compact_target::CompactTarget;
 use crate::config::ProducerConfig;
 use crate::config::test_support::config;
 use crate::proven_range::ProvenRange;
@@ -21,7 +21,6 @@ use crate::transaction::TxBody;
 use crate::transaction::test_support::{
     address, body, forged, one_transfer_gas, one_transfer_gas_creating, signed_by, transaction,
 };
-use crate::units::Target;
 
 pub(super) type TestNode = Node<MemoryStorage, FixedTargetRules>;
 
@@ -84,7 +83,7 @@ fn ip(id: u64) -> IpAddr {
 
 fn handshake<S: Storage>(node: &Node<S, FixedTargetRules>, relay_txs: bool, work: Work) -> Message {
     Message::Handshake(Handshake {
-        version: ProtocolVersion::V10,
+        version: ProtocolVersion::V11,
         network: node.config().network,
         relay_txs,
         seals_candidates: false,
@@ -108,13 +107,13 @@ pub(super) fn connect_with_work<S: Storage>(
 
 /// Connects a pool peer claiming genesis work.
 pub(super) fn pool_peer<S: Storage>(node: &mut Node<S, FixedTargetRules>, id: u64) -> PeerId {
-    connect_with_work(node, id, true, Work::from(1));
+    connect_with_work(node, id, true, Work::from(2));
     PeerId(id)
 }
 
 /// Connects a peer without a pool (a wallet, an observer) claiming genesis work.
 fn plain_peer(node: &mut TestNode, id: u64) -> PeerId {
-    connect_with_work(node, id, false, Work::from(1));
+    connect_with_work(node, id, false, Work::from(2));
     PeerId(id)
 }
 
@@ -262,10 +261,10 @@ fn handshake_is_sent_first_and_mismatches_disconnect() {
     node.peer_connected(PeerId(1), ip(1), Direction::Inbound, NOW);
     let sent = messages_to(&node.drain_actions(), PeerId(1));
     // The node says the one version it speaks.
-    let Message::Handshake(mut expected) = handshake(&node, true, Work::from(1)) else {
+    let Message::Handshake(mut expected) = handshake(&node, true, Work::from(2)) else {
         unreachable!("a handshake");
     };
-    expected.version = ProtocolVersion::V10;
+    expected.version = ProtocolVersion::V11;
     assert_eq!(sent, vec![Message::Handshake(expected)]);
 
     // A message before the handshake.
@@ -277,12 +276,12 @@ fn handshake_is_sent_first_and_mismatches_disconnect() {
 
     node.peer_connected(PeerId(2), ip(2), Direction::Inbound, NOW);
     let wrong_network = Message::Handshake(Handshake {
-        version: ProtocolVersion::V10,
+        version: ProtocolVersion::V11,
         network: NetworkId(99),
         relay_txs: true,
         seals_candidates: false,
         tip: node.tip().hash,
-        work: Work::from(1),
+        work: Work::from(2),
     });
     node.handle_message(PeerId(2), wrong_network, NOW);
     assert_eq!(
@@ -296,7 +295,7 @@ fn handshake_is_sent_first_and_mismatches_disconnect() {
     );
 
     let peer = pool_peer(&mut node, 3);
-    node.handle_message(peer, handshake(&node, true, Work::from(1)), NOW);
+    node.handle_message(peer, handshake(&node, true, Work::from(2)), NOW);
     assert_eq!(
         disconnects(&node.drain_actions()),
         vec![(peer, DisconnectReason::DuplicateHandshake)]
@@ -314,7 +313,7 @@ fn a_peer_of_an_earlier_version_is_refused_and_a_later_one_speaks_this_one() {
             relay_txs: true,
             seals_candidates: false,
             tip: node.tip().hash,
-            work: Work::from(1),
+            work: Work::from(2),
         })
     };
     let earlier = PeerId(1);
@@ -335,7 +334,7 @@ fn a_peer_of_an_earlier_version_is_refused_and_a_later_one_speaks_this_one() {
     let later = PeerId(2);
     node.peer_connected(later, ip(2), Direction::Inbound, NOW);
     node.drain_actions();
-    node.handle_message(later, says(&node, 10), NOW);
+    node.handle_message(later, says(&node, 12), NOW);
     assert_eq!(disconnects(&node.drain_actions()), vec![]);
     assert_eq!(node.num_peers(), 1);
 }
@@ -1280,7 +1279,7 @@ fn requests_handed_to_a_fallback_together_go_in_full_messages() {
 fn inbound_pool_peer(node: &mut TestNode, id: u64) -> PeerId {
     let peer = PeerId(id);
     node.peer_connected(peer, ip(id), Direction::Inbound, NOW);
-    node.handle_message(peer, handshake(node, true, Work::from(1)), NOW);
+    node.handle_message(peer, handshake(node, true, Work::from(2)), NOW);
     node.drain_actions();
     peer
 }
@@ -1934,7 +1933,7 @@ fn a_block_that_came_by_a_header_sync_is_left_to_its_sync() {
     let mut node = new_node();
     let tx = transaction(1, 0, 2, 2, 100);
     let block = block_on(node.tip().hash, &[&tx], 1);
-    connect_with_work(&mut node, 1, true, Work::from(2));
+    connect_with_work(&mut node, 1, true, Work::from(4));
     let source = PeerId(1);
     node.handle_message(source, Message::Headers(vec![sealed(block.header)]), NOW);
     node.handle_message(source, Message::Headers(vec![]), NOW);
@@ -1981,10 +1980,10 @@ impl Line {
             relay: node_with(relay_config),
             follower: node_with(funded(&accounts)),
         };
-        connect_with_work(&mut line.producer, Self::RELAY_ID, false, Work::from(1));
-        connect_with_work(&mut line.relay, Self::PRODUCER_ID, true, Work::from(1));
-        connect_with_work(&mut line.relay, Self::FOLLOWER_ID, true, Work::from(1));
-        connect_with_work(&mut line.follower, Self::RELAY_ID, false, Work::from(1));
+        connect_with_work(&mut line.producer, Self::RELAY_ID, false, Work::from(2));
+        connect_with_work(&mut line.relay, Self::PRODUCER_ID, true, Work::from(2));
+        connect_with_work(&mut line.relay, Self::FOLLOWER_ID, true, Work::from(2));
+        connect_with_work(&mut line.follower, Self::RELAY_ID, false, Work::from(2));
         line
     }
 
@@ -2592,7 +2591,7 @@ fn a_header_sync_asks_for_the_missing_transactions_of_a_block_that_is_already_pe
 
     // A peer with the longer chain connects. Its headers cover the pending block, which is
     // known, and its child, which is not.
-    connect_with_work(&mut node, 2, true, Work::from(3));
+    connect_with_work(&mut node, 2, true, Work::from(6));
     let second = PeerId(2);
     node.handle_message(
         second,
@@ -2634,7 +2633,7 @@ fn a_sync_pass_asks_for_no_more_transactions_than_its_cap_and_never_splits_a_blo
         parent = block.hash();
         blocks.push(block);
     }
-    connect_with_work(&mut node, 1, true, Work::from(4));
+    connect_with_work(&mut node, 1, true, Work::from(8));
     let source = PeerId(1);
     let headers: Vec<_> = blocks.iter().map(|block| sealed(block.header)).collect();
     node.handle_message(source, Message::Headers(headers), NOW);
@@ -2668,7 +2667,7 @@ fn a_sync_pass_asks_for_no_more_transactions_than_its_cap_and_never_splits_a_blo
     config.max_sync_txs_per_pass = 1;
     let mut node = node_with(config);
     let block = block_on(node.tip().hash, &[&txs[0], &txs[1]], 1);
-    connect_with_work(&mut node, 1, true, Work::from(2));
+    connect_with_work(&mut node, 1, true, Work::from(4));
     node.handle_message(source, Message::Headers(vec![sealed(block.header)]), NOW);
     node.drain_actions();
     node.handle_message(source, tx_ids_reply(std::slice::from_ref(&block)), NOW);
@@ -2705,7 +2704,7 @@ fn a_header_sync_asks_for_what_pending_blocks_lack_within_its_window_of_blocks_i
     // A peer with the longer chain connects, and its headers cover all three. The page is
     // full (three headers), so the next page is asked for too; only the transaction requests
     // are looked at here.
-    connect_with_work(&mut node, 2, true, Work::from(4));
+    connect_with_work(&mut node, 2, true, Work::from(8));
     let second = PeerId(2);
     let tx_requests = |node: &mut TestNode| -> Vec<Message> {
         messages_to(&node.drain_actions(), second)
@@ -2936,7 +2935,7 @@ fn header_violations_disconnect_the_relayer() {
         (
             resealed(RelayedBlock {
                 header: BlockHeader {
-                    difficulty_target: Target(5),
+                    difficulty_target: CompactTarget::from_bits(0x1d00_ffff).unwrap(),
                     ..good.header
                 },
                 ..good.clone()
@@ -2969,14 +2968,14 @@ fn a_header_missing_its_target_disconnects_the_relayer() {
         funded(&[(1, FUNDS)]),
         MemoryStorage::new(),
         FixedTargetRules {
-            target: Target(0),
+            target: CompactTarget::HARDEST,
             ..rules()
         },
         NOW,
     );
     let peer = pool_peer(&mut node, 1);
     let mut block = block_on(node.tip().hash, &[], 1);
-    block.header.difficulty_target = Target(0);
+    block.header.difficulty_target = CompactTarget::HARDEST;
     // The seal is the header's: all it lacks is the work.
     let block = resealed(block);
     let actions = announce(&mut node, peer, &block);
@@ -2992,7 +2991,7 @@ fn a_header_that_fails_is_refused_before_the_id_list_is_looked_at() {
     // repeats. The header's own failure is the one reported: hashing a list of up to the
     // largest block is work a peer could otherwise have for a header that cost it nothing.
     let unmet_target = FixedTargetRules {
-        target: Target(0),
+        target: CompactTarget::HARDEST,
         ..rules()
     };
     let repeated_id = TxHash::from([7; 32]);
@@ -3000,7 +2999,7 @@ fn a_header_that_fails_is_refused_before_the_id_list_is_looked_at() {
         (
             unmet_target,
             BlockHeader {
-                difficulty_target: Target(0),
+                difficulty_target: CompactTarget::HARDEST,
                 ..block_on(BlockHash::default(), &[], 1).header
             },
             DisconnectReason::InvalidProofOfWork,
@@ -3008,7 +3007,7 @@ fn a_header_that_fails_is_refused_before_the_id_list_is_looked_at() {
         (
             rules(),
             BlockHeader {
-                difficulty_target: Target(5),
+                difficulty_target: CompactTarget::from_bits(0x1d00_ffff).unwrap(),
                 ..block_on(BlockHash::default(), &[], 1).header
             },
             DisconnectReason::WrongTarget,
@@ -3237,7 +3236,7 @@ fn a_peer_that_answers_headers_but_never_the_id_lists_is_dropped() {
     let (blocks, _, _) = three_blocks(genesis);
     let headers: Vec<SealedHeader> = blocks.iter().map(|block| sealed(block.header)).collect();
     let hashes: Vec<BlockHash> = blocks.iter().map(RelayedBlock::hash).collect();
-    connect_with_work(&mut node, 1, true, Work::from(4));
+    connect_with_work(&mut node, 1, true, Work::from(8));
     let source = PeerId(1);
 
     // The headers come two seconds later, in time: a full page, so the node asks for the next
@@ -3278,8 +3277,8 @@ fn a_peer_that_answers_headers_but_never_the_id_lists_is_dropped() {
 fn silent_peers_are_dropped_in_the_order_of_their_ids_and_a_peer_that_owes_nothing_is_kept() {
     let mut node = node_with(with_producer(funded(&[(1, FUNDS)])));
     let timeout = node.config().request_timeout_secs;
-    connect_with_work(&mut node, 3, true, Work::from(4));
-    connect_with_work(&mut node, 1, true, Work::from(4));
+    connect_with_work(&mut node, 3, true, Work::from(8));
+    connect_with_work(&mut node, 1, true, Work::from(8));
     // Peer 2 claims no more work than ours, so nothing was asked of it.
     pool_peer(&mut node, 2);
 
@@ -3711,7 +3710,7 @@ fn a_competitor_of_a_block_that_arrived_by_header_sync_is_not_forwarded() {
     let mut node = new_node();
     let genesis = node.tip().hash;
     let synced = block_on(genesis, &[], 1);
-    connect_with_work(&mut node, 1, true, Work::from(2));
+    connect_with_work(&mut node, 1, true, Work::from(4));
     let source = PeerId(1);
     node.handle_message(source, Message::Headers(vec![sealed(synced.header)]), NOW);
     node.drain_actions();
@@ -3929,7 +3928,7 @@ fn a_new_node_syncs_headers_then_id_lists_then_transactions() {
     let hashes: Vec<BlockHash> = blocks.iter().map(RelayedBlock::hash).collect();
 
     // A peer with more work: ask for its headers, and stop mining.
-    let actions = connect_with_work(&mut node, 1, true, Work::from(4));
+    let actions = connect_with_work(&mut node, 1, true, Work::from(8));
     let source = PeerId(1);
     assert_eq!(
         messages_to(&actions, source)[1..],
@@ -3996,17 +3995,17 @@ fn a_peer_that_claimed_more_work_than_its_headers_hold_is_disconnected() {
     let mut node = new_node();
     let genesis = node.tip().hash;
     let block = block_on(genesis, &[], 1);
-    connect_with_work(&mut node, 1, true, Work::from(10));
+    connect_with_work(&mut node, 1, true, Work::from(20));
     let source = PeerId(1);
-    // A short page ends the header sync: the chain it showed has work 2, not 10.
+    // A short page ends the header sync: the chain it showed has work 4, not 20.
     node.handle_message(source, Message::Headers(vec![sealed(block.header)]), NOW);
     assert_eq!(
         disconnects(&node.drain_actions()),
         vec![(
             source,
             DisconnectReason::WorkClaimUnmet {
-                claimed: Work::from(10),
-                best: Work::from(2)
+                claimed: Work::from(20),
+                best: Work::from(4)
             }
         )]
     );
@@ -4016,9 +4015,9 @@ fn a_peer_that_claimed_more_work_than_its_headers_hold_is_disconnected() {
 #[test]
 fn synced_headers_are_checked_for_their_target_before_anything_is_fetched() {
     let mut node = new_node();
-    connect_with_work(&mut node, 1, true, Work::from(4));
+    connect_with_work(&mut node, 1, true, Work::from(8));
     let mut block = block_on(node.tip().hash, &[], 1);
-    block.header.difficulty_target = Target(5);
+    block.header.difficulty_target = CompactTarget::from_bits(0x1d00_ffff).unwrap();
     node.handle_message(PeerId(1), Message::Headers(vec![sealed(block.header)]), NOW);
     assert_eq!(
         disconnects(&node.drain_actions()),
@@ -4030,7 +4029,7 @@ fn synced_headers_are_checked_for_their_target_before_anything_is_fetched() {
 fn synced_headers_are_checked_for_their_base_price_before_anything_is_fetched() {
     let mut node = new_node();
     // The peer claims exactly the work of the one block it then shows.
-    connect_with_work(&mut node, 1, true, Work::from(2));
+    connect_with_work(&mut node, 1, true, Work::from(4));
     let mut block = block_on(node.tip().hash, &[], 1);
     block.header.base_price += 1;
     node.handle_message(PeerId(1), Message::Headers(vec![sealed(block.header)]), NOW);
@@ -4054,7 +4053,7 @@ fn synced_headers_are_checked_for_a_timestamp_after_their_parents() {
         ),
     ] {
         let mut node = new_node();
-        connect_with_work(&mut node, 1, true, Work::from(3));
+        connect_with_work(&mut node, 1, true, Work::from(6));
         let first = block_on(node.tip().hash, &[], 5);
         let second = block_on(first.hash(), &[], salt);
         let headers = vec![sealed(first.header), sealed(second.header)];
@@ -4102,7 +4101,7 @@ fn a_block_stamped_too_far_ahead_is_still_held_to_the_commitment_rule() {
 fn a_sync_stops_unpenalized_at_a_header_stamped_too_far_ahead() {
     let mut node = new_node();
     // The peer claims the work of both blocks; the node takes one of them for now.
-    connect_with_work(&mut node, 1, true, Work::from(3));
+    connect_with_work(&mut node, 1, true, Work::from(6));
     let max_future = node.config().max_future_timestamp_secs;
     let first = block_on(node.tip().hash, &[], 1);
     let too_new = block_on(first.hash(), &[], max_future + 1);
@@ -4151,7 +4150,7 @@ fn a_template_on_a_tip_stamped_ahead_of_the_clock_is_stamped_after_the_tip() {
 #[test]
 fn headers_that_do_not_chain_disconnect_the_peer() {
     let mut node = new_node();
-    connect_with_work(&mut node, 1, true, Work::from(4));
+    connect_with_work(&mut node, 1, true, Work::from(8));
     let stray = block_on(BlockHash::from([9; 32]), &[], 1);
     node.handle_message(PeerId(1), Message::Headers(vec![sealed(stray.header)]), NOW);
     assert_eq!(
@@ -4174,7 +4173,7 @@ fn the_header_backlog_of_a_peer_is_capped_and_resumes() {
         parent = block.hash();
         blocks.push(block);
     }
-    connect_with_work(&mut node, 1, true, Work::from(4));
+    connect_with_work(&mut node, 1, true, Work::from(8));
     let source = PeerId(1);
     let headers: Vec<SealedHeader> = blocks.iter().map(|block| sealed(block.header)).collect();
     node.handle_message(source, Message::Headers(headers), NOW);
@@ -4212,7 +4211,7 @@ fn a_missing_id_list_restarts_the_header_sync() {
     let mut node = new_node();
     let genesis = node.tip().hash;
     let block = block_on(genesis, &[], 1);
-    connect_with_work(&mut node, 1, true, Work::from(2));
+    connect_with_work(&mut node, 1, true, Work::from(4));
     let source = PeerId(1);
     node.handle_message(source, Message::Headers(vec![sealed(block.header)]), NOW);
     node.drain_actions();
@@ -5008,7 +5007,7 @@ fn a_header_sync_whose_queued_headers_lost_their_parent_ends_and_keeps_the_peer(
     // The parent is announced and pending; a header sync queues the child on top of it.
     let announcer = pool_peer(&mut node, 2);
     announce(&mut node, announcer, &parent);
-    connect_with_work(&mut node, 1, true, Work::from(3));
+    connect_with_work(&mut node, 1, true, Work::from(6));
     let source = PeerId(1);
     node.handle_message(
         source,
@@ -5057,7 +5056,7 @@ fn forgetting_a_subtree_asks_for_no_transaction_of_a_block_in_it() {
     let first = block_on(genesis, &[&first_tx], 1);
     let second = block_on(first.hash(), &[&second_tx], 2);
     let third = block_on(second.hash(), &[&third_tx], 3);
-    connect_with_work(&mut node, 1, true, Work::from(4));
+    connect_with_work(&mut node, 1, true, Work::from(8));
     let source = PeerId(1);
     node.handle_message(
         source,
@@ -5177,7 +5176,7 @@ fn a_header_sync_whose_blocks_age_out_ends_and_the_node_mines_again() {
         let parent = chain.last().map_or(genesis, RelayedBlock::hash);
         chain.push(block_on(parent, &[&tx], nonce + 1));
     }
-    connect_with_work(&mut node, 1, true, Work::from(5));
+    connect_with_work(&mut node, 1, true, Work::from(10));
     let source = PeerId(1);
     node.handle_message(
         source,
@@ -5223,7 +5222,7 @@ fn past_the_held_bytes_cap_blocks_holding_nothing_are_kept_while_others_release_
         let parent = chain.last().map_or(genesis, RelayedBlock::hash);
         chain.push(block_on(parent, &[&tx], nonce + 1));
     }
-    connect_with_work(&mut node, 1, true, Work::from(5));
+    connect_with_work(&mut node, 1, true, Work::from(10));
     let source = PeerId(1);
     node.handle_message(
         source,
@@ -5296,7 +5295,7 @@ fn a_synced_header_with_a_bad_seal_disconnects_its_peer_and_is_accepted_with_a_g
     let good = block_on(genesis, &[], 1);
     for bad_seal in bad_seals(&good) {
         let mut node = new_node();
-        connect_with_work(&mut node, 1, true, Work::from(2));
+        connect_with_work(&mut node, 1, true, Work::from(4));
         let liar = PeerId(1);
         node.drain_actions();
         node.handle_message(
@@ -5316,7 +5315,7 @@ fn a_synced_header_with_a_bad_seal_disconnects_its_peer_and_is_accepted_with_a_g
         assert_eq!(messages_to(&actions, liar), vec![]);
         assert_eq!(node.metrics().invalid_blocks, 0);
 
-        connect_with_work(&mut node, 2, true, Work::from(2));
+        connect_with_work(&mut node, 2, true, Work::from(4));
         let honest = PeerId(2);
         node.drain_actions();
         node.handle_message(honest, Message::Headers(vec![sealed(good.header)]), NOW);
@@ -5420,13 +5419,13 @@ fn an_own_block_whose_seal_lacks_the_work_is_refused() {
         with_producer(config()),
         MemoryStorage::new(),
         FixedTargetRules {
-            target: Target(0),
+            target: CompactTarget::HARDEST,
             ..rules()
         },
         NOW,
     );
     let template = templates(&node.drain_actions()).pop().unwrap().unwrap();
-    assert_eq!(template.header.difficulty_target, Target(0));
+    assert_eq!(template.header.difficulty_target, CompactTarget::HARDEST);
     assert_eq!(
         node.own_block_found(template.header, seal(&template.header), NOW + 1),
         Err(OwnBlockError::ProofOfWorkNotMet)
@@ -5474,7 +5473,7 @@ fn with_miner(mut config: NodeConfig) -> NodeConfig {
 fn connect_miner_peer(node: &mut TestNode, id: u64) -> Vec<Action> {
     let peer = PeerId(id);
     node.peer_connected(peer, ip(id), Direction::Inbound, NOW);
-    let Message::Handshake(handshake) = handshake(node, false, Work::from(1)) else {
+    let Message::Handshake(handshake) = handshake(node, false, Work::from(2)) else {
         unreachable!("a handshake");
     };
     node.handle_message(
@@ -5674,7 +5673,7 @@ fn a_producer_that_stops_for_a_sync_forgets_its_candidates() {
     let mut node = node_with(with_producer(config()));
     let template = node.template().unwrap().clone();
     // A peer with more work: the node syncs and has no template.
-    connect_with_work(&mut node, 1, true, Work::from(100));
+    connect_with_work(&mut node, 1, true, Work::from(200));
     assert!(node.template().is_none());
     node.handle_message(PeerId(1), candidate_seal(&template.header), NOW + 1);
     assert_eq!(disconnects(&node.drain_actions()), vec![]);
@@ -5752,7 +5751,7 @@ fn a_candidate_that_breaks_a_header_rule_disconnects_its_sender() {
         let valid = block_on(node.tip().hash, &[], 1).header;
         let candidate = match reason {
             DisconnectReason::WrongTarget => BlockHeader {
-                difficulty_target: Target(5),
+                difficulty_target: CompactTarget::from_bits(0x1d00_ffff).unwrap(),
                 ..valid
             },
             DisconnectReason::WrongBasePrice => BlockHeader {
@@ -5846,7 +5845,7 @@ fn a_peers_candidate_goes_with_the_peer() {
 fn a_syncing_miner_keeps_no_candidate() {
     let mut node = node_with(with_miner(config()));
     // A peer with more work: the node syncs.
-    connect_with_work(&mut node, 1, true, Work::from(100));
+    connect_with_work(&mut node, 1, true, Work::from(200));
     assert!(!node.is_synced());
     let candidate = block_on(node.tip().hash, &[], 1).header;
     node.handle_message(PeerId(1), Message::Candidate(candidate), NOW);
@@ -5873,8 +5872,7 @@ fn a_producer_and_a_miner_make_a_block_between_them() {
             miner.handle_message(producer_id, message, NOW);
         }
         if !sealed_by_miner && let Some((peer, candidate)) = miner.block_candidates().pop() {
-            let job_seal = BitcoinJob::new(&candidate.hash(), 0).unwrap().seal(0);
-            assert!(miner.submit_seal(peer, candidate.hash(), job_seal));
+            assert!(miner.submit_seal(peer, candidate.hash(), seal(&candidate)));
             sealed_by_miner = true;
         }
         to_producer.extend(messages_to(&miner.drain_actions(), producer_id));
@@ -5940,7 +5938,7 @@ fn a_page_in_flight_when_queued_headers_lose_their_parent_is_dropped_and_the_pee
     let next = block_on(grandchild.hash(), &[], 4);
     let announcer = pool_peer(&mut node, 2);
     announce(&mut node, announcer, &parent);
-    connect_with_work(&mut node, 1, true, Work::from(5));
+    connect_with_work(&mut node, 1, true, Work::from(10));
     let source = PeerId(1);
     // A full page: the next one is asked for at once.
     node.handle_message(
@@ -6108,9 +6106,9 @@ impl ConsensusRules for ReadsTheParentsParent {
         &self,
         parent: &StoredHeader,
         ancestor: &dyn Fn(BlockHash) -> Option<StoredHeader>,
-    ) -> Option<Target> {
+    ) -> Option<CompactTarget> {
         (parent.height == Height::GENESIS || ancestor(parent.header.parent_hash).is_some())
-            .then_some(Target::EASIEST)
+            .then_some(CompactTarget::EASIEST)
     }
 
     fn next_base_price(&self, parent: &BlockHeader) -> u64 {
@@ -6275,7 +6273,7 @@ impl ConsensusRules for KnowsNoTarget {
         &self,
         _parent: &StoredHeader,
         _ancestor: &dyn Fn(BlockHash) -> Option<StoredHeader>,
-    ) -> Option<Target> {
+    ) -> Option<CompactTarget> {
         None
     }
 
@@ -6777,7 +6775,7 @@ fn a_node_with_no_template_refuses_a_candidate() {
     // candidates made before are forgotten with those of the miner peers.
     let mut node = node_with(with_producer(config()));
     let before = node.candidate_for(address(50), NOW).unwrap();
-    connect_with_work(&mut node, 1, true, Work::from(100));
+    connect_with_work(&mut node, 1, true, Work::from(200));
     assert!(node.template().is_none());
     assert_eq!(
         node.candidate_for(address(50), NOW + 1),
@@ -7060,14 +7058,14 @@ fn a_proof_whose_header_lacks_the_work_fails_the_check() {
         with_producer(config()),
         MemoryStorage::new(),
         FixedTargetRules {
-            target: Target(0),
+            target: CompactTarget::HARDEST,
             ..rules()
         },
         NOW,
     );
     let genesis = node.tip().hash;
     let candidate = node.candidate_for(address(50), NOW).unwrap();
-    assert_eq!(candidate.header.difficulty_target, Target(0));
+    assert_eq!(candidate.header.difficulty_target, CompactTarget::HARDEST);
     assert_eq!(
         node.aux_proof_submitted(candidate.block_hash, &proof_of(&candidate), NOW),
         Err(AuxProofRefusal::ProofFails(SealError::WorkNotMet))

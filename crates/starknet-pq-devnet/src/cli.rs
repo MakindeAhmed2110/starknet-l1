@@ -13,7 +13,8 @@ use starknet_pq_proof_verifier::ProofFormat;
 
 use crate::chain_params::{
     ChainParams, DEFAULT_BLOCK_INTERVAL_SECS, DEFAULT_NUM_FUNDED_ACCOUNTS,
-    DIFFICULTY_PERIOD_BLOCKS, MAX_BLOCK_INTERVAL_SECS, MAX_FUNDED_ACCOUNTS, MIN_FUNDED_ACCOUNTS,
+    DIFFICULTY_PERIOD_BLOCKS, MAX_BLOCK_INTERVAL_SECS, MAX_FUNDED_ACCOUNTS, MIN_DIFFICULTY,
+    MIN_FUNDED_ACCOUNTS,
 };
 use crate::devnet_producer::DevnetConfig;
 use crate::fake_payments::MIN_PAYMENT_INTERVAL;
@@ -102,7 +103,7 @@ Logs go to stderr, status lines to stdout. Ctrl-C or SIGTERM stops the process.
                         the block interval, 1 to 86400 (default 10). Every 60 blocks the
                         difficulty is set again from the time they took, so as to hold it,
                         and the timeouts are multiples of it
-  --difficulty N        expected hashes per block at the start, 1 or more (default 90000000).
+  --difficulty N        expected hashes per block at the start, 2 or more (default 90000000).
                         The adjustment corrects it; a value near miners x hash rate x block
                         interval starts at the right pace
   --fixed-difficulty    keep the difficulty at --difficulty: no adjustment. The block interval
@@ -376,7 +377,7 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Command, C
             }
             RunFlag::DataDir => config.data_dir = Some(PathBuf::from(value)),
             RunFlag::Difficulty => {
-                config.params.difficulty = parse_in_range(flag, value, 1, u64::MAX)?;
+                config.params.difficulty = parse_in_range(flag, value, MIN_DIFFICULTY, u64::MAX)?;
             }
             RunFlag::Scheme => {
                 config.params.scheme = SignatureScheme::ALL

@@ -25,7 +25,7 @@ fn new_index_holds_genesis_as_tip() {
         ChainTip {
             hash,
             height: Height::GENESIS,
-            total_work: Work::from(1)
+            total_work: Work::from(2)
         }
     );
     assert!(index.is_on_main_chain(hash));
@@ -206,7 +206,7 @@ fn connect_and_disconnect_move_the_tip() {
     index.connect(child[0]);
     assert_eq!(index.tip().hash, child[0]);
     assert_eq!(index.tip().height, Height(3));
-    assert_eq!(index.tip().total_work, Work::from(4));
+    assert_eq!(index.tip().total_work, Work::from(5));
     assert_eq!(index.disconnect_tip(), child[0]);
     assert_eq!(index.tip(), tip_before);
     assert!(index.contains(child[0]));

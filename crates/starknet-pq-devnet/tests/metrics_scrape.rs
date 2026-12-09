@@ -140,7 +140,7 @@ async fn scrape_a_relay_at_genesis(printed: Printed) {
         ),
         "1"
     );
-    assert_eq!(sample(exposition, "spq_difficulty_hashes"), "100000");
+    assert_eq!(sample(exposition, "spq_difficulty_hashes"), "100001");
     assert_eq!(sample(exposition, "spq_chain_height"), "0");
     assert_eq!(
         sample(exposition, "spq_chain_tip_timestamp_seconds"),

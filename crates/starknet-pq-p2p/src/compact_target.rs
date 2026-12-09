@@ -7,6 +7,7 @@
 //! target are refused; and a target is at least 2^64, where Bitcoin takes any above zero.
 
 use core::fmt;
+use core::num::NonZeroU64;
 
 use crate::hash::Digest;
 use crate::units::Work;
@@ -86,6 +87,26 @@ impl FullTarget {
             .checked_add(U256::ONE)
             .expect("a quotient by 2 or more is below 2^256 - 1");
         Some(Work::from_be_bytes(hashes.to_be_bytes()))
+    }
+
+    /// `self * numerator / denominator`, rounded down, as a difficulty adjustment scales a
+    /// target by the time a period took over the time it should have taken. `None` when the
+    /// result does not fit 256 bits.
+    pub fn mul_div(self, numerator: u64, denominator: NonZeroU64) -> Option<Self> {
+        let target = U256::from_be_bytes(self.0);
+        let numerator = U256::from(numerator);
+        let denominator = U256::from(denominator.get());
+        // target = quotient * denominator + remainder, so the result is
+        // quotient * numerator + remainder * numerator / denominator, exactly.
+        let (quotient, remainder) = target.div_rem(denominator);
+        let from_remainder = remainder
+            .checked_mul(numerator)
+            .expect("both factors are below 2^64")
+            / denominator;
+        let scaled = quotient
+            .checked_mul(numerator)?
+            .checked_add(from_remainder)?;
+        Some(Self(scaled.to_be_bytes()))
     }
 
     /// The compact form of the largest target a [`CompactTarget`] can hold that is at most
@@ -263,6 +284,13 @@ impl CompactTarget {
             return Err(CompactTargetError::NotCanonical);
         }
         Ok(Self(bits))
+    }
+
+    /// Expected hash attempts to meet this target: `2^256 / (target + 1)`, at most 2^192.
+    pub fn work(self) -> Work {
+        self.full()
+            .work()
+            .expect("a compact target is at least 2^64, so it is not zero")
     }
 
     /// The four bytes as a number, Bitcoin's `nBits`.

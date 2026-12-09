@@ -3,8 +3,6 @@
 use core::fmt;
 use core::ops::{Add, Sub};
 
-use crate::compact_target::{FULL_TARGET_BYTES, FullTarget};
-use crate::hash::Digest;
 use ledger_core::{Decode, DecodeError, Encode, Reader};
 use ruint::aliases::U256;
 
@@ -91,10 +89,12 @@ impl Work {
     /// # Panics
     ///
     /// When the sum does not fit 256 bits, which no chain reaches: a block's work is at most
-    /// 2^128 hashes, that of the hardest [`Target`], and a chain has fewer than 2^64 blocks.
+    /// 2^192 hashes, by the hardest target a header may hold
+    /// ([`crate::compact_target::CompactTarget::HARDEST`]), and a chain has fewer than 2^64
+    /// blocks.
     pub fn plus(self, other: Self) -> Self {
         Self(self.0.checked_add(other.0).expect(
-            "a chain's work fits 256 bits: a block's is at most 2^128 and a chain has fewer \
+            "a chain's work fits 256 bits: a block's is at most 2^192 and a chain has fewer \
              than 2^64 blocks",
         ))
     }
@@ -128,51 +128,6 @@ impl Decode for Work {
     }
 }
 
-/// A proof-of-work target: a seal's PoW digest ([`crate::seal::Seal::pow_digest`]) meets it
-/// when the digest's first 16 bytes, as a big-endian integer, are at most the target. Larger
-/// targets are easier.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct Target(pub u128);
-
-impl Target {
-    /// Every hash meets it.
-    pub const EASIEST: Self = Self(u128::MAX);
-
-    /// The target in full, as a 256-bit number: this target as the high 128 bits, over 128
-    /// one bits. A hash is at most it exactly when the hash's first 16 bytes are at most this
-    /// target.
-    pub fn full(self) -> FullTarget {
-        let mut bytes = [0xff; FULL_TARGET_BYTES];
-        bytes[..16].copy_from_slice(&self.0.to_be_bytes());
-        FullTarget::from_be_bytes(bytes)
-    }
-
-    /// Whether `pow_digest` meets this target: the whole digest against [`Self::full`].
-    pub fn is_met_by(self, pow_digest: &Digest) -> bool {
-        self.full().is_met_by(pow_digest)
-    }
-
-    /// Expected hash attempts to meet this target: `2^128 / (target + 1)` rounded down, 2^128
-    /// for the target zero, which is the work of [`Self::full`].
-    pub fn work(self) -> Work {
-        self.full()
-            .work()
-            .expect("a target over 128 one bits is not zero")
-    }
-}
-
-impl Encode for Target {
-    fn encode_to(&self, out: &mut Vec<u8>) {
-        self.0.encode_to(out);
-    }
-}
-
-impl Decode for Target {
-    fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        reader.read_u128().map(Self)
-    }
-}
-
 /// Which Starknet L1 network a node belongs to (the same value as in its discovery record). It
 /// is the ledger crate's, the one a transaction names, so that a node compares the two as one
 /// type.
@@ -184,7 +139,7 @@ pub struct ProtocolVersion(pub u16);
 
 impl ProtocolVersion {
     /// The only version this build speaks.
-    pub const V10: Self = Self(10);
+    pub const V11: Self = Self(11);
 }
 
 impl Encode for ProtocolVersion {

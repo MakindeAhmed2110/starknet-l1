@@ -1,3 +1,4 @@
+use crate::compact_target::CompactTarget;
 use ledger_core::decode_exact;
 use proptest::prelude::*;
 
@@ -7,7 +8,7 @@ use super::*;
 #[test]
 fn header_encoding_has_fixed_size_and_hash_covers_every_field() {
     let base = header(BlockHash::default(), 0);
-    assert_eq!(BlockHeader::ENCODED_BYTES, 168);
+    assert_eq!(BlockHeader::ENCODED_BYTES, 156);
     assert_eq!(base.encode().len(), BlockHeader::ENCODED_BYTES);
     assert_eq!(decode_exact::<BlockHeader>(&base.encode()), Ok(base));
     let variants = [
@@ -21,7 +22,7 @@ fn header_encoding_has_fixed_size_and_hash_covers_every_field() {
             ..base
         },
         BlockHeader {
-            difficulty_target: Target(1),
+            difficulty_target: CompactTarget::from_bits(0x1d00_ffff).unwrap(),
             ..base
         },
         BlockHeader {
@@ -56,7 +57,7 @@ fn test_header_encoding_and_hash_are_pinned_to_exact_bytes() {
         base_price: 0x1112_1314_1516_1718,
         reward_address: Address::from([0x44; 32]),
         timestamp: 0x2122_2324_2526_2728,
-        difficulty_target: Target(0x3132_3334_3536_3738_393a_3b3c_3d3e_3f40),
+        difficulty_target: CompactTarget::from_bits(0x1d00_ffff).unwrap(),
     };
     // Fields in order, integers little-endian.
     let mut expected = Vec::new();
@@ -67,17 +68,18 @@ fn test_header_encoding_and_hash_are_pinned_to_exact_bytes() {
     expected.extend([0x18, 0x17, 0x16, 0x15, 0x14, 0x13, 0x12, 0x11]);
     expected.extend([0x44; 32]);
     expected.extend([0x28, 0x27, 0x26, 0x25, 0x24, 0x23, 0x22, 0x21]);
-    expected.extend([
-        0x40, 0x3f, 0x3e, 0x3d, 0x3c, 0x3b, 0x3a, 0x39, 0x38, 0x37, 0x36, 0x35, 0x34, 0x33, 0x32,
-        0x31,
-    ]);
+    // The compact target as in a Bitcoin header: Bitcoin's genesis block ends its own with
+    // these four bytes before the nonce.
+    expected.extend([0xff, 0xff, 0x00, 0x1d]);
     assert_eq!(block_header.encode(), expected);
+    assert_eq!(expected.len(), 156);
+    assert_eq!(BlockHeader::ENCODED_BYTES, 156);
     assert_eq!(
         block_header.hash(),
         BlockHash::from([
-            0x75, 0xcc, 0x7c, 0x07, 0xd3, 0xe9, 0x1d, 0x47, 0x6a, 0x2f, 0x3f, 0x5a, 0xb9, 0xf4,
-            0xcb, 0xaf, 0x61, 0xbc, 0xfd, 0xe6, 0xf2, 0x80, 0xe3, 0xf5, 0xcc, 0x8f, 0x3b, 0x24,
-            0xa2, 0x83, 0xc4, 0x6c
+            0x90, 0x2c, 0x23, 0xda, 0xf8, 0x29, 0x39, 0x01, 0x5a, 0xff, 0x92, 0x41, 0x6a, 0xa6,
+            0x1b, 0xe1, 0x13, 0x97, 0x4a, 0x7f, 0x3d, 0x38, 0x09, 0xf4, 0x6d, 0x01, 0xa1, 0x22,
+            0xb1, 0x3c, 0xad, 0xe0
         ])
     );
 }
@@ -127,13 +129,61 @@ fn a_sealed_header_is_the_header_then_the_seal() {
         BlockHeader::ENCODED_BYTES + Seal::MAX_ENCODED_BYTES
     );
     // Cut inside the header and inside the seal.
-    for len in [0, 167, 168, expected.len() - 1] {
+    for len in [0, 155, 156, expected.len() - 1] {
         assert!(
             matches!(
                 decode_exact::<SealedHeader>(&expected[..len]),
                 Err(DecodeError::UnexpectedEnd { .. })
             ),
             "cut to {len} bytes"
+        );
+    }
+}
+
+/// A compact target a header may hold.
+fn compact_target() -> impl Strategy<Value = CompactTarget> {
+    (9u32..=32, 0x0000_8000u32..=0x007f_ffff).prop_filter_map(
+        "not the compact form of a target in range",
+        |(size, mantissa)| CompactTarget::from_bits((size << 24) | mantissa).ok(),
+    )
+}
+
+/// A header's bytes with `bits` as its compact target.
+fn header_bytes_with_bits(bits: u32) -> Vec<u8> {
+    let mut bytes = header(BlockHash::default(), 0).encode();
+    let target_offset = bytes.len() - 4;
+    bytes[target_offset..].copy_from_slice(&bits.to_le_bytes());
+    bytes
+}
+
+#[test]
+fn a_header_with_a_target_out_of_range_or_not_canonical_does_not_decode() {
+    // The limits themselves decode.
+    for bits in [0x207f_ffff_u32, 0x0901_0000, 0x1d00_ffff] {
+        let decoded = decode_exact::<BlockHeader>(&header_bytes_with_bits(bits));
+        assert_eq!(
+            decoded.map(|block_header| block_header.difficulty_target.bits()),
+            Ok(bits),
+            "{bits:#010x}"
+        );
+    }
+    for (bits, reason) in [
+        (0x0000_0000_u32, "zero"),
+        (0x1d80_0001, "negative"),
+        (0x2300_00ff, "does not fit 256 bits"),
+        // The first compact target past the easiest, and the last before the hardest.
+        (0x2100_8000, "easier than the easiest target"),
+        (0x0900_ffff, "harder than the hardest target"),
+        // Bitcoin's genesis target with its mantissa shifted down a byte.
+        (0x1e00_00ff, "not the compact form of its target"),
+    ] {
+        assert_eq!(
+            decode_exact::<BlockHeader>(&header_bytes_with_bits(bits)),
+            Err(DecodeError::Invalid {
+                type_name: "CompactTarget",
+                reason,
+            }),
+            "{bits:#010x}"
         );
     }
 }
@@ -148,7 +198,7 @@ proptest! {
         base_price in any::<u64>(),
         reward_address in any::<[u8; 32]>(),
         timestamp in any::<u64>(),
-        difficulty_target in any::<u128>(),
+        difficulty_target in compact_target(),
     ) {
         let block_header = BlockHeader {
             parent_hash: BlockHash::from(parent_hash),
@@ -158,7 +208,7 @@ proptest! {
             base_price,
             reward_address: Address::from(reward_address),
             timestamp,
-            difficulty_target: Target(difficulty_target),
+            difficulty_target,
         };
         let encoding = block_header.encode();
         prop_assert_eq!(encoding.len(), BlockHeader::ENCODED_BYTES);

@@ -434,8 +434,8 @@ definitions other than the default one. Of items 13 to 18,
 as implemented: the gas costs are placeholders (a signature verification is 50,000); every undo
 record of the current chain is kept, none is pruned; the wallet, which is not told which recipients have a
 record, budgets for all of them being new; a database file of a format version other than this build's, which
-is 10, is refused. Of fast sync (section 8, items 20 to 22 and 26), the opening of section 8 says what is not
-built. The protocol version is 10, the only one a node
+is 11, is refused. Of fast sync (section 8, items 20 to 22 and 26), the opening of section 8 says what is not
+built. The protocol version is 11, the only one a node
 speaks: a peer of an earlier one is refused at the handshake. The proof and its prover are in
 `prover/crates/circuit_proofs`, on the nightly toolchain, and its verifier in
 `crates/starknet-pq-proof-verifier`, on stable. The state table of item 31
@@ -448,7 +448,8 @@ version 8 and protocol version 9 are the header's `release_commitment` (6.1), wh
 header and every header a peer sends. Format version 9 removed the tables `delayed_actions` and
 `delayed_by_account` of the rules the account design replaced, and numbers the state tables of an undo
 record without them. Format version 10 and protocol version 10 are a chain's work in 32 bytes (2.0), in the
-rows of `headers`, in the tip and in the `Handshake`.
+rows of `headers`, in the tip and in the `Handshake`. Format version 11 and protocol version 11 are the header's
+target in its compact form (6.1): a header of 156 bytes where it was 168, and another hash for every block.
 
 Contents:
 1. Discovery
@@ -633,7 +634,7 @@ validation, execution) is section 4.
 
 - `Handshake(version, network, relay_txs, seals_candidates, tip, work)`, followed by session authentication (1.2).
   - `version`: protocol version. Both sides use the highest version both support (versioned flow registry).
-    The code speaks one version, 10, and refuses a peer of an earlier one.
+    The code speaks one version, 11, and refuses a peer of an earlier one.
   - `network`: network ID (testnet, mainnet…). A mismatch → disconnect.
   - `relay_txs`: whether the node wants transaction announcements, as the `relay` flag of Bitcoin's `version`
     message. It is not a permission: **any peer may send transactions to any node**, whatever its own flag.
@@ -649,8 +650,8 @@ validation, execution) is section 4.
     number of hash attempts per block (from each block's difficulty target). A 256-bit number, as Bitcoin's
     chain work is (decided 2026-12-09): a block of target `t` in full adds `2^256 / (t + 1)`, rounded down,
     computed as Bitcoin does. On the wire and in the store it is 32 bytes, little-endian. The sum is exact and
-    is never capped: a block of the hardest target a header holds (6.1) is 2^128 hashes, so the work of a
-    chain of fewer than 2^64 blocks is below 2^256.
+    is never capped: a block of the hardest target a header holds, 2^64 (6.1), is below 2^192 hashes, so
+    the work of a chain of fewer than 2^64 blocks is below 2^256.
     - Fork choice is by most work, not by height. A long chain of low-difficulty blocks has more height but
       less work, so height can be faked cheaply and work can't.
     - It tells us whether this peer has a better chain than ours, and so whether to sync from it. The claim is
@@ -2077,7 +2078,7 @@ The work itself is done on a Bitcoin-format block header (item 23). A **seal** i
 A seal seals a header when all of these hold, checked in this order:
 
 1. `SHA-256d(bitcoin_header)`, read as a number the way Bitcoin reads it, meets the header's `difficulty_target`:
-   its high 128 bits are at most the target. The Bitcoin header's own target is not read.
+   the whole 256-bit number is at most the target in full. The Bitcoin header's own target is not read.
 2. `coinbase_tx` is exactly one Bitcoin transaction with a single input that spends nothing, and is longer than
    64 bytes, so that it cannot be an inner node of the transaction tree.
 3. Its transaction ID, hashed up `coinbase_branch` as leaf 0, is the Merkle root in `bitcoin_header`.
@@ -2101,11 +2102,26 @@ parameter (`0x5350` on the devnets).
 | `base_price` | from the parent header: its base price and its `gas` (EIP-1559 style). Every included transaction executes, so the parent's `gas` is its paid gas; no lagged field is needed. Rounded down, and by at least one unit when the gas is off the target (item 19) |
 | `addr_reward` | the producer's reward account, from the config (6.4) |
 | `timestamp` | the local clock, or one second after the parent's timestamp if that is later (6.3) |
-| `difficulty_target` | the difficulty adjustment over the ancestors |
+| `difficulty_target` | the difficulty adjustment over the ancestors, in Bitcoin's compact form (below) |
 
 No state root and no lagged field. The header says one thing about the state: `release_commitment`, so that
 two nodes whose release phases disagree reject each other's blocks instead of diverging silently. An encoded
-header is 168 bytes.
+header is 156 bytes.
+
+**The target is compact** (decided 2026-12-09). A header holds its target as Bitcoin's `nBits`: 4 bytes,
+little-endian, a size in bytes and three bytes of the number, read and written as Bitcoin's `SetCompact` and
+`GetCompact` do. In full it is a 256-bit number, and a seal meets it as Bitcoin's does (step 1 above). A header
+whose target is not one of these does not decode, so it is refused where it enters, as any malformed message is:
+
+- negative, zero, or too large for 256 bits, as Bitcoin refuses them;
+- easier than `0x207fffff`, the easiest target of Bitcoin's regtest, which half of all hashes meet;
+- harder than 2^64, `0x09010000`. This bound is this chain's own, where Bitcoin has none: it keeps a block's
+  work below 2^192 and so a chain's work within 256 bits (2.0), and no network comes near it;
+- not the compact form `GetCompact` gives its number. Bitcoin accepts such a header, since its hash covers the
+  four bytes as they are; here one target has one encoding.
+
+A rule that computes a target does it in full and rounds down to the compact form, toward the harder target, as
+Bitcoin does.
 
 ### 6.2 Choosing the transactions
 
@@ -2161,7 +2177,10 @@ block timestamps is only as long as those timestamps are honest.
 - *Implemented on the devnet, as its own rule and not a decision of this design:* the difficulty
   adjustment, as in Bitcoin. The target is set again once per period of 60 blocks (Bitcoin's 2016 are two
   weeks of its blocks), to the period's target times the time the period took over the time
-  it should have taken at the network's block interval, by at most a factor of 4 either way. A period is timed from the
+  it should have taken at the network's block interval, by at most a factor of 4 either way, computed in full and
+  rounded down to the compact form (6.1). A target that would pass a limit takes the limit: the easiest target
+  like Bitcoin's `powLimit`, and the hardest, 2^64. The starting target is 2^256 − 1 over `--difficulty`, rounded
+  down the same way; a difficulty below 2 has no target a header may hold, and the command line refuses it. A period is timed from the
   last block of the period before it to its own last block; the first period from its first block, since the genesis
   timestamp is a constant. Bitcoin times one interval less than it expects; the devnet does not. A producer that
   lies about the time of a period's last block, within the rules above, stamps it at most `F` ahead or as far back

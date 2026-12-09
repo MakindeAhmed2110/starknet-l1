@@ -1,18 +1,26 @@
 use std::num::NonZeroU64;
 
+use starknet_pq_p2p::compact_target::CompactTarget;
 use starknet_pq_p2p::storage::BlockStatus;
 use starknet_pq_p2p::units::{Height, Work};
 
 use super::*;
 
-const START_TARGET: Target = Target(u128::MAX / 10);
-/// A target other than the one the network started at.
-const EASED_TARGET: Target = Target(u128::MAX / 5);
+/// 0xffff * 2^208, the target of Bitcoin's first block.
+const START_BITS: u32 = 0x1d00_ffff;
+/// A target other than the one the network started at: twice it.
+const EASED_BITS: u32 = 0x1d01_fffe;
+/// A quarter of the eased target, 0x7fff80 * 2^200: exact in the compact form.
+const TIGHTENED_BITS: u32 = 0x1c7f_ff80;
+
+fn target(bits: u32) -> CompactTarget {
+    CompactTarget::from_bits(bits).expect("a canonical target in range")
+}
 
 fn rules(difficulty_adjustment: Option<DifficultyAdjustment>) -> DevnetRules {
     DevnetRules {
         chain_id: ChainId(0x5350),
-        start_target: START_TARGET,
+        start_target: target(START_BITS),
         difficulty_adjustment,
         base_price: BasePriceRule::constant(NonZeroU64::new(3).unwrap()),
         reward: 1_000_000,
@@ -20,7 +28,7 @@ fn rules(difficulty_adjustment: Option<DifficultyAdjustment>) -> DevnetRules {
 }
 
 /// A header at `height` carrying `target`, 60 seconds a block after second 1000.
-fn stored(height: u64, target: Target) -> StoredHeader {
+fn stored(height: u64, target: CompactTarget) -> StoredHeader {
     StoredHeader {
         header: BlockHeader {
             parent_hash: BlockHash::from([u8::try_from(height).unwrap(); 32]),
@@ -44,11 +52,14 @@ fn a_fixed_difficulty_gives_every_block_the_start_target() {
     let no_ancestor = |_| None;
     // Whatever the parent's height and target.
     for parent in [
-        stored(0, START_TARGET),
-        stored(7, EASED_TARGET),
-        stored(60, EASED_TARGET),
+        stored(0, target(START_BITS)),
+        stored(7, target(EASED_BITS)),
+        stored(60, target(EASED_BITS)),
     ] {
-        assert_eq!(fixed.next_target(&parent, &no_ancestor), Some(START_TARGET));
+        assert_eq!(
+            fixed.next_target(&parent, &no_ancestor),
+            Some(target(START_BITS))
+        );
     }
 }
 
@@ -61,7 +72,9 @@ fn an_adjusted_difficulty_gives_every_block_the_target_of_the_adjustment() {
     let adjusted = rules(Some(adjustment));
     // Blocks 0 to 4 at the eased target, on time, each the parent of the next by the hash
     // `stored` gives it; the adjustment walks them.
-    let chain: Vec<StoredHeader> = (0..=4).map(|height| stored(height, EASED_TARGET)).collect();
+    let chain: Vec<StoredHeader> = (0..=4)
+        .map(|height| stored(height, target(EASED_BITS)))
+        .collect();
     let ancestor = |hash: BlockHash| {
         chain
             .iter()
@@ -79,12 +92,12 @@ fn an_adjusted_difficulty_gives_every_block_the_target_of_the_adjustment() {
     // Inside a period that is the parent's target, not the start one.
     assert_eq!(
         adjusted.next_target(&chain[2], &ancestor),
-        Some(EASED_TARGET)
+        Some(target(EASED_BITS))
     );
     // At the end of the first period, three on-time intervals keep it.
     assert_eq!(
         adjusted.next_target(&chain[4], &ancestor),
-        Some(EASED_TARGET)
+        Some(target(EASED_BITS))
     );
     // A period that took no time tightens it: the child of block 4 stamped as block 1 is.
     let burst = StoredHeader {
@@ -96,16 +109,14 @@ fn an_adjusted_difficulty_gives_every_block_the_target_of_the_adjustment() {
     };
     assert_eq!(
         adjusted.next_target(&burst, &ancestor),
-        Some(Target(
-            EASED_TARGET.0 / 180 * 45 + EASED_TARGET.0 % 180 * 45 / 180
-        ))
+        Some(target(TIGHTENED_BITS))
     );
 }
 
 #[test]
 fn the_base_price_and_the_reward_are_constant() {
     let rules = rules(None);
-    let empty = stored(5, START_TARGET).header;
+    let empty = stored(5, target(START_BITS)).header;
     let full = BlockHeader {
         gas: 30_000_000,
         ..empty

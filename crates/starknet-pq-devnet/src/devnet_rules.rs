@@ -2,11 +2,11 @@
 //! fixed or adjusted, a constant base price and a constant block reward.
 
 use starknet_pq_p2p::block::BlockHeader;
+use starknet_pq_p2p::compact_target::CompactTarget;
 use starknet_pq_p2p::hash::BlockHash;
 use starknet_pq_p2p::rules::{BasePriceRule, ConsensusRules};
 use starknet_pq_p2p::seal::ChainId;
 use starknet_pq_p2p::storage::StoredHeader;
-use starknet_pq_p2p::units::Target;
 
 use crate::difficulty_adjustment::DifficultyAdjustment;
 
@@ -15,7 +15,7 @@ use crate::difficulty_adjustment::DifficultyAdjustment;
 pub struct DevnetRules {
     pub chain_id: ChainId,
     /// The genesis block's target.
-    pub start_target: Target,
+    pub start_target: CompactTarget,
     /// How the target follows the block times; `None` keeps every block at `start_target`.
     pub difficulty_adjustment: Option<DifficultyAdjustment>,
     pub base_price: BasePriceRule,
@@ -32,7 +32,7 @@ impl ConsensusRules for DevnetRules {
         &self,
         parent: &StoredHeader,
         ancestor: &dyn Fn(BlockHash) -> Option<StoredHeader>,
-    ) -> Option<Target> {
+    ) -> Option<CompactTarget> {
         match &self.difficulty_adjustment {
             Some(difficulty_adjustment) => difficulty_adjustment.next_target(parent, ancestor),
             None => Some(self.start_target),

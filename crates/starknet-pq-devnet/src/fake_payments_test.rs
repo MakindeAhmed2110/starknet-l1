@@ -7,7 +7,7 @@ use crate::chain_params::ChainParams;
 fn accounts() -> Arc<FundedAccounts> {
     Arc::new(FundedAccounts::new(&ChainParams {
         network: NetworkId(7),
-        difficulty: 1,
+        difficulty: 2,
         scheme: SignatureScheme::SlhBlake2s128s,
         num_funded_accounts: 32,
         block_interval_secs: 10,

@@ -9,7 +9,6 @@ use crate::seal::seal_test::{
     dogecoin_block_hash, dogecoin_seal, hash_from_display, hex,
 };
 use crate::seal::{MAX_AUX_BRANCH_LEN, MAX_COINBASE_BRANCH_LEN, MAX_COINBASE_TX_BYTES};
-use crate::units::Target;
 
 /// The `blockhash` of the coinbase transaction in the Dogecoin block's `auxpow` object (see
 /// the fixture in `seal_test.rs`): the hash of the Litecoin block it was mined on, in display
@@ -137,7 +136,7 @@ fn a_real_dogecoin_auxpow_reads_as_the_seal_of_its_block() {
     assert_eq!(seal, Ok(dogecoin_seal()));
     // The target of the Dogecoin block, bits 1a010be6, is far above the parent's hash.
     assert_eq!(
-        dogecoin_seal().check(&dogecoin_block_hash(), DOGECOIN_CHAIN_ID, Target::EASIEST),
+        dogecoin_seal().check_commitment(&dogecoin_block_hash(), DOGECOIN_CHAIN_ID),
         Ok(())
     );
 }
@@ -435,10 +434,7 @@ fn the_seal_of_a_mining_job_is_written_with_empty_branches_and_reads_back() {
     assert_eq!(aux_pow_bytes, written.serialize());
     let read = seal_from_aux_pow(&aux_pow_bytes).unwrap();
     assert_eq!(read, seal);
-    assert_eq!(
-        read.check(&block_hash, ChainId(0x5350), Target::EASIEST),
-        Ok(())
-    );
+    assert_eq!(read.check_commitment(&block_hash, ChainId(0x5350)), Ok(()));
 }
 
 #[test]

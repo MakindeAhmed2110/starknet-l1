@@ -17,8 +17,8 @@ use core::fmt;
 use ledger_core::{BoundedBytes, BoundedVec, Decode, DecodeError, Encode, Reader};
 use sha2::{Digest as _, Sha256};
 
+use crate::compact_target::CompactTarget;
 use crate::hash::{BlockHash, Digest};
-use crate::units::Target;
 
 /// The bytes that announce the aux Merkle root in a coinbase input script (Namecoin's
 /// `pchMergedMiningHeader`).
@@ -196,7 +196,7 @@ impl Seal {
         + MAX_AUX_BRANCH_LEN * 32;
 
     /// The hash of the Bitcoin header as a big-endian number, the way Bitcoin compares it
-    /// against a target: what [`Target::is_met_by`] is given.
+    /// against a target: what [`crate::compact_target::FullTarget::is_met_by`] is given.
     pub fn pow_digest(&self) -> Digest {
         Self::pow_digest_of(&self.bitcoin_header)
     }
@@ -217,11 +217,26 @@ impl Seal {
         &self,
         block_hash: &BlockHash,
         chain_id: ChainId,
-        target: Target,
+        target: CompactTarget,
     ) -> Result<(), SealError> {
-        if !target.is_met_by(&self.pow_digest()) {
+        if !target.full().is_met_by(&self.pow_digest()) {
             return Err(SealError::WorkNotMet);
         }
+        self.check_commitment(block_hash, chain_id)
+    }
+
+    /// The part of [`Self::check`] that reads no target: the Bitcoin header commits, through
+    /// its coinbase transaction, to `block_hash` in the slot of `chain_id`, and to nothing
+    /// else in that slot. It says nothing of the work.
+    ///
+    /// # Errors
+    ///
+    /// The first check that fails, in the order coinbase, inclusion, commitment.
+    pub fn check_commitment(
+        &self,
+        block_hash: &BlockHash,
+        chain_id: ChainId,
+    ) -> Result<(), SealError> {
         let input_script = coinbase_input_script(self.coinbase_tx.as_slice())?;
 
         let coinbase_txid = Sha256dHash::of(self.coinbase_tx.as_slice());

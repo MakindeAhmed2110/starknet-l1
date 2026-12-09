@@ -4,10 +4,11 @@
 use core::cmp::Reverse;
 
 use crate::block::BlockHeader;
+use crate::compact_target::CompactTarget;
 use crate::hash::{Address, BlockHash, Digest, TxHash};
 use crate::release_outcome::release_commitment;
 use crate::storage::ChainTip;
-use crate::units::{Height, Target};
+use crate::units::Height;
 
 /// The next block a producer wants sealed: the header, and the transaction list the header's
 /// commitment covers.
@@ -92,7 +93,7 @@ pub struct SharedTemplate {
     /// The base price of the parent's child, per unit of gas.
     pub base_price: u64,
     /// The target of the parent's child.
-    pub difficulty_target: Target,
+    pub difficulty_target: CompactTarget,
 }
 
 impl SharedTemplate {
@@ -102,7 +103,7 @@ impl SharedTemplate {
     pub fn new(
         parent: ChainTip,
         base_price: u64,
-        difficulty_target: Target,
+        difficulty_target: CompactTarget,
         tx_ids: Vec<TxHash>,
         content: BlockContent,
     ) -> Self {

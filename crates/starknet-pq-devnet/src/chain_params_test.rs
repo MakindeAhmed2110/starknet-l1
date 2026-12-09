@@ -1,4 +1,6 @@
 use super::*;
+use starknet_pq_p2p::compact_target::CompactTarget;
+use starknet_pq_p2p::units::Work;
 
 fn params(network: u64, difficulty: u64) -> ChainParams {
     ChainParams {
@@ -12,11 +14,38 @@ fn params(network: u64, difficulty: u64) -> ChainParams {
     }
 }
 
+fn compact(bits: u32) -> CompactTarget {
+    CompactTarget::from_bits(bits).expect("a canonical target in range")
+}
+
 #[test]
-fn difficulty_one_is_the_easiest_target_and_higher_difficulty_divides_it() {
-    assert_eq!(params(1, 1).target(), Target::EASIEST);
-    assert_eq!(params(1, 2).target(), Target(u128::MAX / 2));
-    assert_eq!(params(1, 1_000_000).target(), Target(u128::MAX / 1_000_000));
+fn the_target_is_2_to_the_256_over_the_difficulty_rounded_down_to_compact() {
+    // (2^256 - 1) / 2 is 2^255 - 1, and its compact form is the easiest target.
+    assert_eq!(params(1, MIN_DIFFICULTY).target(), CompactTarget::EASIEST);
+    assert_eq!(params(1, 3).target(), compact(0x2055_5555));
+    assert_eq!(params(1, 10).target(), compact(0x2019_9999));
+    assert_eq!(params(1, 1_000_000).target(), compact(0x1e10_c6f7));
+    // The largest difficulty gives 2^192, far above the hardest target.
+    assert_eq!(params(1, u64::MAX).target(), compact(0x1901_0000));
+}
+
+#[test]
+fn a_block_at_the_target_takes_at_least_the_difficulty_in_hashes() {
+    // Rounding down to the compact form makes the target harder, by less than one part in
+    // 2^15.
+    for difficulty in [2, 3, 10, 500, 1_000_000, 75_000_000, u64::MAX] {
+        let work = params(1, difficulty).target().work();
+        let asked = Work::from(u128::from(difficulty));
+        let slack = Work::from(u128::from(difficulty >> 15) + 1);
+        assert!(work >= asked, "difficulty {difficulty}: {work}");
+        assert!(work <= asked.plus(slack), "difficulty {difficulty}: {work}");
+    }
+}
+
+#[test]
+#[should_panic(expected = "a difficulty is at least 2")]
+fn a_difficulty_below_the_least_has_no_target() {
+    params(1, MIN_DIFFICULTY - 1).target();
 }
 
 #[test]
@@ -24,7 +53,7 @@ fn genesis_differs_per_network_and_carries_the_target_and_no_transactions() {
     let genesis_7 = params(7, 10).genesis();
     let genesis_8 = params(8, 10).genesis();
     assert_ne!(genesis_7.hash(), genesis_8.hash());
-    assert_eq!(genesis_7.difficulty_target, Target(u128::MAX / 10));
+    assert_eq!(genesis_7.difficulty_target, compact(0x2019_9999));
     assert_eq!(genesis_7.timestamp, GENESIS_TIMESTAMP);
     assert_eq!(genesis_7.base_price, BASE_PRICE);
     assert_eq!(genesis_7.tx_list_commitment, tx_list_root(&[]));
@@ -296,7 +325,7 @@ fn the_rules_are_the_network_s_target_adjustment_base_price_and_reward() {
         fixed.rules(),
         DevnetRules {
             chain_id: ChainId(0x5350),
-            start_target: Target(u128::MAX / 10),
+            start_target: compact(0x2019_9999),
             difficulty_adjustment: None,
             base_price: BasePriceRule::constant(NonZeroU64::new(BASE_PRICE).unwrap()),
             reward: BLOCK_REWARD,

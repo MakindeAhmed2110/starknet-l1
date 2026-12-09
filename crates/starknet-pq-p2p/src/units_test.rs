@@ -1,70 +1,26 @@
 use super::*;
+use crate::compact_target::CompactTarget;
 use ledger_core::{DecodeError, decode_exact};
 use proptest::prelude::*;
 
 #[test]
-fn target_easiest_accepts_every_hash_and_has_unit_work() {
-    assert!(Target::EASIEST.is_met_by(&Digest([0xff; 32])));
-    assert_eq!(Target::EASIEST.work(), Work::from(1));
-}
-
-#[test]
-fn target_compares_first_16_bytes_big_endian() {
-    let target = Target(0x0100_0000_0000_0000_0000_0000_0000_0000);
-    let mut hash = Digest([0xff; 32]);
-    hash.0[..16].copy_from_slice(&target.0.to_be_bytes());
-    assert!(target.is_met_by(&hash));
-    hash.0[15] = 1;
-    assert!(!target.is_met_by(&hash));
-    let mut zero_prefix = Digest([0xff; 32]);
-    zero_prefix.0[..16].fill(0);
-    assert!(target.is_met_by(&zero_prefix));
-}
-
-#[test]
-fn full_target_is_the_target_over_128_one_bits() {
-    let target = Target(0x0102_0304_0506_0708_090a_0b0c_0d0e_0f10);
-    let mut bytes = [0xff; 32];
-    bytes[..16].copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
-    assert_eq!(target.full().to_be_bytes(), bytes);
-    assert_eq!(Target(0).full().to_be_bytes()[..16], [0; 16]);
-    assert_eq!(Target::EASIEST.full().to_be_bytes(), [0xff; 32]);
-}
-
-proptest! {
-    /// Comparing the whole hash with the full target accepts the hashes that comparing the
-    /// first 16 bytes with the target accepted.
-    #[test]
-    fn whole_hash_check_is_the_first_16_bytes_check(
-        target in any::<u128>(),
-        hash in any::<[u8; 32]>(),
-        equal_prefix in any::<bool>(),
-    ) {
-        let mut hash = hash;
-        if equal_prefix {
-            hash[..16].copy_from_slice(&target.to_be_bytes());
-        }
-        let mut prefix = [0u8; 16];
-        prefix.copy_from_slice(&hash[..16]);
-        prop_assert_eq!(
-            Target(target).is_met_by(&Digest(hash)),
-            u128::from_be_bytes(prefix) <= target
-        );
-    }
-}
-
-#[test]
-fn work_halves_as_target_doubles() {
-    assert_eq!(Target(u128::MAX / 2).work(), Work::from(2));
-    assert_eq!(Target(u128::MAX / 4).work(), Work::from(4));
-    assert_eq!(Target(1).work(), Work::from(1 << 127));
-    // The hardest target takes 2^128 hashes, one more than a `u128` holds.
-    let mut two_to_the_128 = [0u8; WORK_BYTES];
-    two_to_the_128[15] = 1;
-    assert_eq!(Target(0).work(), Work::from_be_bytes(two_to_the_128));
+fn work_of_a_header_target_is_between_2_and_2_to_the_192() {
+    assert_eq!(CompactTarget::EASIEST.work(), Work::from(2));
+    // 2^256 / (2^64 + 1), rounded down: 2^192 - 2^128 + 2^64 - 1.
+    let mut hardest_work = [0u8; WORK_BYTES];
+    hardest_work[8..16].fill(0xff);
+    hardest_work[24..].fill(0xff);
     assert_eq!(
-        Work::from(u128::MAX).plus(Work::from(1)),
-        Work::from_be_bytes(two_to_the_128)
+        CompactTarget::HARDEST.work(),
+        Work::from_be_bytes(hardest_work)
+    );
+    let mut two_to_the_192 = [0u8; WORK_BYTES];
+    two_to_the_192[7] = 1;
+    assert!(CompactTarget::HARDEST.work() < Work::from_be_bytes(two_to_the_192));
+    // Bitcoin's genesis block.
+    assert_eq!(
+        CompactTarget::from_bits(0x1d00_ffff).unwrap().work(),
+        Work::from(0x0001_0001_0001)
     );
 }
 
@@ -135,14 +91,6 @@ fn work_encodes_as_32_little_endian_bytes() {
 }
 
 proptest! {
-    /// The work of a target of 128 bits is the number the `u128` computation gave, wherever
-    /// that one fit.
-    #[test]
-    fn work_of_a_target_is_2_to_the_128_over_the_target_plus_one(target in 1..u128::MAX) {
-        let hashes = ((u128::MAX - target) / (target + 1)) + 1;
-        prop_assert_eq!(Target(target).work(), Work::from(hashes));
-    }
-
     #[test]
     fn work_round_trips(bytes in any::<[u8; WORK_BYTES]>()) {
         let work = Work::from_be_bytes(bytes);
@@ -178,13 +126,12 @@ fn units_round_trip() {
         decode_exact::<Work>(&Work::from(9).encode()),
         Ok(Work::from(9))
     );
-    assert_eq!(decode_exact::<Target>(&Target(11).encode()), Ok(Target(11)));
     assert_eq!(
         decode_exact::<NetworkId>(&NetworkId(3).encode()),
         Ok(NetworkId(3))
     );
     assert_eq!(
-        decode_exact::<ProtocolVersion>(&ProtocolVersion::V10.encode()),
-        Ok(ProtocolVersion::V10)
+        decode_exact::<ProtocolVersion>(&ProtocolVersion::V11.encode()),
+        Ok(ProtocolVersion::V11)
     );
 }

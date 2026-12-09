@@ -1,3 +1,4 @@
+use crate::compact_target::{CompactTarget, FullTarget};
 use ledger_core::decode_exact;
 use proptest::prelude::*;
 
@@ -100,7 +101,7 @@ fn valid_seal() -> Seal {
 }
 
 fn check(seal: &Seal) -> Result<(), SealError> {
-    seal.check(&block_hash(), TEST_CHAIN_ID, Target::EASIEST)
+    seal.check_commitment(&block_hash(), TEST_CHAIN_ID)
 }
 
 // Dogecoin block 5,000,000 (hash 5ae6eadf…e469), merge-mined on a Litecoin block: the `auxpow`
@@ -164,7 +165,7 @@ fn a_real_dogecoin_auxpow_commits_to_its_block() {
         DOGECOIN_CHAIN_INDEX
     );
     assert_eq!(
-        seal.check(&dogecoin_block_hash(), DOGECOIN_CHAIN_ID, Target::EASIEST),
+        seal.check_commitment(&dogecoin_block_hash(), DOGECOIN_CHAIN_ID),
         Ok(())
     );
 }
@@ -176,12 +177,12 @@ fn a_real_dogecoin_auxpow_commits_to_no_other_block_or_chain() {
         hash_from_display("f0fdd1e4234f28fa81e3550785c5f6a15b879949fceae8677d1d523dbff3eb2e").0,
     );
     assert_eq!(
-        seal.check(&next_block_hash, DOGECOIN_CHAIN_ID, Target::EASIEST),
+        seal.check_commitment(&next_block_hash, DOGECOIN_CHAIN_ID),
         Err(SealError::WrongAuxRoot)
     );
     // Namecoin's chain ID: another slot of the same tree.
     assert_eq!(
-        seal.check(&dogecoin_block_hash(), ChainId(1), Target::EASIEST),
+        seal.check_commitment(&dogecoin_block_hash(), ChainId(1)),
         Err(SealError::WrongAuxRoot)
     );
 }
@@ -210,10 +211,15 @@ fn pow_digest_is_the_header_hash_as_bitcoin_compares_it() {
         .try_into()
         .expect("32 bytes");
     assert_eq!(seal.pow_digest(), Digest(display));
-    // The hash starts with 0x00000000_0019d668…: it meets a target of that prefix, not one below.
-    let prefix = u128::from_be_bytes(display[..16].try_into().expect("16 bytes"));
-    assert!(Target(prefix).is_met_by(&seal.pow_digest()));
-    assert!(!Target(prefix - 1).is_met_by(&seal.pow_digest()));
+    // Bitcoin's genesis block: its hash meets its own target, 0x1d00ffff, and not the
+    // compact target of the hash itself rounded down, which is just below the hash.
+    let genesis_target = CompactTarget::from_bits(0x1d00_ffff).unwrap();
+    assert!(genesis_target.full().is_met_by(&seal.pow_digest()));
+    let below_the_hash = FullTarget::from_be_bytes(display)
+        .to_compact_rounded_down()
+        .unwrap();
+    assert_eq!(below_the_hash.bits(), 0x1b19_d668);
+    assert!(!below_the_hash.full().is_met_by(&seal.pow_digest()));
 }
 
 #[test]
@@ -228,16 +234,36 @@ fn a_seal_alone_in_its_tree_passes() {
 
 #[test]
 fn work_above_the_target_is_refused_first() {
-    let seal = valid_seal();
-    let digest_prefix =
-        u128::from_be_bytes(seal.pow_digest().0[..16].try_into().expect("16 bytes"));
+    // The Bitcoin header's nonce is free: the first one whose hash meets the easiest target.
+    let mut seal = valid_seal();
+    let nonce = (0u32..)
+        .find(|nonce| {
+            seal.bitcoin_header[76..].copy_from_slice(&nonce.to_le_bytes());
+            CompactTarget::EASIEST.full().is_met_by(&seal.pow_digest())
+        })
+        .expect("about half of all nonces meet the easiest target");
+    seal.bitcoin_header[76..].copy_from_slice(&nonce.to_le_bytes());
     assert_eq!(
-        seal.check(&block_hash(), TEST_CHAIN_ID, Target(digest_prefix)),
+        seal.check(&block_hash(), TEST_CHAIN_ID, CompactTarget::EASIEST),
         Ok(())
     );
+    // The same seal against a target its hash is above: the work is what is refused, and
+    // before the commitment is read.
     assert_eq!(
-        seal.check(&block_hash(), TEST_CHAIN_ID, Target(digest_prefix - 1)),
+        seal.check(&block_hash(), TEST_CHAIN_ID, CompactTarget::HARDEST),
         Err(SealError::WorkNotMet)
+    );
+    assert_eq!(
+        seal.check(
+            &BlockHash::from([0x12; 32]),
+            TEST_CHAIN_ID,
+            CompactTarget::HARDEST
+        ),
+        Err(SealError::WorkNotMet)
+    );
+    assert_eq!(
+        seal.check_commitment(&BlockHash::from([0x12; 32]), TEST_CHAIN_ID),
+        Err(SealError::WrongAuxRoot)
     );
 }
 
@@ -245,11 +271,11 @@ fn work_above_the_target_is_refused_first() {
 fn a_seal_is_for_one_block_and_one_chain() {
     let seal = valid_seal();
     assert_eq!(
-        seal.check(&BlockHash::from([0x12; 32]), TEST_CHAIN_ID, Target::EASIEST),
+        seal.check_commitment(&BlockHash::from([0x12; 32]), TEST_CHAIN_ID),
         Err(SealError::WrongAuxRoot)
     );
     assert_eq!(
-        seal.check(&block_hash(), ChainId(TEST_CHAIN_ID.0 + 1), Target::EASIEST),
+        seal.check_commitment(&block_hash(), ChainId(TEST_CHAIN_ID.0 + 1)),
         Err(SealError::WrongAuxRoot)
     );
 }
@@ -575,7 +601,7 @@ proptest! {
         chain_id in any::<u32>(),
     ) {
         let seal = seal_in_tree(ChainId(chain_id), aux_branch, slot_nonce);
-        prop_assert_eq!(seal.check(&block_hash(), ChainId(chain_id), Target::EASIEST), Ok(()));
+        prop_assert_eq!(seal.check_commitment(&block_hash(), ChainId(chain_id)), Ok(()));
     }
 }
 

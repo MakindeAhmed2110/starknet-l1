@@ -1,3 +1,4 @@
+use crate::compact_target::CompactTarget;
 use proptest::prelude::*;
 
 use super::*;
@@ -5,7 +6,7 @@ use crate::hash::TxHash;
 use crate::merkle::tx_list_root;
 use crate::producer::BlockContent;
 use crate::storage::ChainTip;
-use crate::units::{Height, Target, Work};
+use crate::units::{Height, Work};
 
 /// A shared template on one parent whose only transaction is `[tx_byte; 32]`.
 fn template(tx_byte: u8) -> Arc<SharedTemplate> {
@@ -20,7 +21,13 @@ fn template(tx_byte: u8) -> Arc<SharedTemplate> {
         tx_list_commitment: tx_list_root(&tx_ids),
         priority_fees: Some(60),
     };
-    Arc::new(SharedTemplate::new(parent, 7, Target(99), tx_ids, content))
+    Arc::new(SharedTemplate::new(
+        parent,
+        7,
+        CompactTarget::from_bits(0x1d00_ffff).unwrap(),
+        tx_ids,
+        content,
+    ))
 }
 
 /// When the tests' candidates were made.

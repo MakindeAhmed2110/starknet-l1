@@ -9,6 +9,7 @@
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::num::NonZeroU64;
 use std::time::{Duration, Instant};
 
 use starknet_pq_devnet::chain_params::ChainParams;
@@ -198,20 +199,36 @@ async fn the_difficulty_follows_the_rule_and_every_node_of_the_network_agrees() 
         first_period_expected_secs * 4,
     );
     assert_eq!(
-        target_at(5).0,
-        genesis_target.0 * u128::from(first_period_secs) / u128::from(first_period_expected_secs),
+        target_at(5),
+        genesis_target
+            .full()
+            .mul_div(
+                first_period_secs,
+                NonZeroU64::new(first_period_expected_secs).unwrap()
+            )
+            .unwrap()
+            .to_compact_rounded_down()
+            .unwrap(),
         "the first period's timestamps span {first_period_span_secs} s, counted as \
          {first_period_secs} s"
     );
     for period_start in [5, 9, 13, 17] {
-        let (before, after) = (target_at(period_start - 1).0, target_at(period_start).0);
-        assert!(
-            after >= before / 4 && after <= before.saturating_mul(4),
-            "at {period_start}"
-        );
+        let before = target_at(period_start - 1).full();
+        let after = target_at(period_start).full();
+        // A quarter rounded down to the compact form is below the exact quarter by less than
+        // one part in 2^15: a fifth is a bound that holds.
+        let fifth = before.mul_div(1, NonZeroU64::new(5).unwrap()).unwrap();
+        let four_times = before
+            .mul_div(4, NonZeroU64::MIN)
+            .expect("a target this hard times four fits 256 bits");
+        assert!(after >= fifth && after <= four_times, "at {period_start}");
     }
     // Four periods on, the chain is harder than it started.
-    assert!(target_at(17) < target_at(5), "{:?}", target_at(17));
+    assert!(
+        target_at(17).full() < target_at(5).full(),
+        "{:?}",
+        target_at(17)
+    );
 
     // Stopped and started again, the producer continues its chain from its data directory:
     // the headers the rule reads are the stored ones. It mines on through an adjustment that

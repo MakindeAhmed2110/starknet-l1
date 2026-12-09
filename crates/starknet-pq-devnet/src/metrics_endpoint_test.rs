@@ -1,5 +1,6 @@
+use starknet_pq_p2p::compact_target::CompactTarget;
 use starknet_pq_p2p::hash::{Address, Digest};
-use starknet_pq_p2p::units::{Height, Target};
+use starknet_pq_p2p::units::Height;
 use starknet_pq_producer::chain_watch::BLOCK_INTERVAL_BOUNDS_MS;
 use starknet_pq_producer::runner::Status;
 use starknet_pq_wallet::wallet::{INCLUSION_BOUNDS_MS, SIGNING_BOUNDS_MS, WalletStats};
@@ -252,8 +253,9 @@ fn tip_header() -> BlockHeader {
         base_price: 15,
         reward_address: Address::default(),
         timestamp: 1_794_753_000,
-        // 300 million expected hashes: four times where the chain started.
-        difficulty_target: Target(u128::MAX / 300_000_000),
+        // 2^228, or 2^256 / (2^228 + 1) expected hashes, one under 2^28: over three times where
+        // the chain started.
+        difficulty_target: CompactTarget::from_bits(0x1d10_0000).unwrap(),
     }
 }
 
@@ -278,7 +280,7 @@ fn a_producer_exposes_every_figure_under_its_own_name() {
     let mut expected: Vec<String> = [
         "spq_info{network=\"7\",scheme=\"SLH-BLAKE2s-128s\",role=\"producer\"} 1",
         "spq_process_start_time_seconds 1794750000",
-        "spq_difficulty_hashes 300000000",
+        "spq_difficulty_hashes 268435455",
         "spq_block_interval_target_seconds 180",
         "spq_chain_height 30",
         "spq_chain_tip_hash_prefix 4328719365",

@@ -223,11 +223,30 @@ fn numbers_are_checked_for_shape_and_range() {
         parse(&["run", "--difficulty", "99999999999999999999999"]),
         Err(CliError::OutOfRange {
             flag: "--difficulty".to_string(),
-            min: 1,
+            min: 2,
             max: u64::MAX,
             value: "99999999999999999999999".to_string(),
         })
     );
+    // A difficulty of 2 is the easiest target a header may hold; below it there is none.
+    for below in ["0", "1"] {
+        assert_eq!(
+            parse(&["run", "--difficulty", below]),
+            Err(CliError::OutOfRange {
+                flag: "--difficulty".to_string(),
+                min: 2,
+                max: u64::MAX,
+                value: below.to_string(),
+            })
+        );
+    }
+    for (within, difficulty) in [("2", 2), ("18446744073709551615", u64::MAX)] {
+        let Ok(Command::Run(config)) = parse(&["run", "--difficulty", within]) else {
+            panic!("a difficulty of {within} is in range");
+        };
+        assert_eq!(config.params.difficulty, difficulty);
+        config.params.target();
+    }
     assert_eq!(
         parse(&["wallet", "--txs-per-block", "1025"]),
         Err(CliError::OutOfRange {

@@ -10,9 +10,9 @@
 use core::num::{NonZeroU16, NonZeroU32};
 
 use starknet_pq_p2p::bitcoin_job::{BitcoinJob, BitcoinJobError};
+use starknet_pq_p2p::compact_target::CompactTarget;
 use starknet_pq_p2p::hash::BlockHash;
 use starknet_pq_p2p::seal::Seal;
-use starknet_pq_p2p::units::Target;
 
 /// Nonces of one Bitcoin header: the nonce is 32 bits.
 const NONCES_PER_JOB: u64 = 1 << 32;
@@ -21,7 +21,7 @@ const NONCES_PER_JOB: u64 = 1 << 32;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AuxWork {
     pub block_hash: BlockHash,
-    pub target: Target,
+    pub target: CompactTarget,
 }
 
 /// The extra nonces of one thread: `num_extra_nonces` consecutive values from `first` on,

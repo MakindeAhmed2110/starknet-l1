@@ -1,3 +1,4 @@
+use starknet_pq_p2p::compact_target::CompactTarget;
 use std::num::NonZeroU64;
 
 use ledger_core::transaction::{Transfer, Transfers, TxBody};
@@ -18,7 +19,7 @@ use starknet_pq_p2p::rules::{BasePriceRule, FixedTargetRules};
 use starknet_pq_p2p::seal::ChainId;
 use starknet_pq_p2p::storage::{BlockStatus, MemoryStorage};
 use starknet_pq_p2p::tx_execution::{ExecutionParams, Signers};
-use starknet_pq_p2p::units::{Target, Work};
+use starknet_pq_p2p::units::Work;
 use tempfile::TempDir;
 
 use super::*;
@@ -68,7 +69,7 @@ fn block(parent_hash: BlockHash, height: u64, salt: u8) -> (BlockHash, StoredHea
         base_price: 1,
         reward_address: Address::from([salt; 32]),
         timestamp: 1_700_000_000,
-        difficulty_target: Target::EASIEST,
+        difficulty_target: CompactTarget::EASIEST,
     };
     let stored = StoredHeader {
         header,
@@ -833,7 +834,7 @@ fn a_refused_file_of_another_format_version_keeps_every_row_it_held() {
 
 #[test]
 fn a_file_of_another_format_version_is_refused() {
-    assert_eq!(FORMAT_VERSION, 10);
+    assert_eq!(FORMAT_VERSION, 11);
     // Version 2 had the proof of work in the header row and no `seals` table. Version 3 had
     // undo records of overwritten records and created addresses, which do not decode as the
     // rows of version 4. Version 4 had a miner address in each seal. Version 5 had rows of
@@ -843,7 +844,7 @@ fn a_file_of_another_format_version_is_refused() {
     // had the tables of delayed actions and of an account's slots, and gave the queue and
     // its counter the tags 4 and 5 in an undo record. Version 9 had a chain's work in 16
     // bytes.
-    for other_version in [1_u64, 2, 3, 4, 5, 6, 7, 8, 9, 11] {
+    for other_version in [1_u64, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12] {
         let directory = TempDir::new().unwrap();
         let path = directory.path().join("chain.redb");
         {
@@ -1374,7 +1375,7 @@ proptest::proptest! {
     ) {
         let rules = FixedTargetRules {
             chain_id: ChainId(1),
-            target: Target::EASIEST,
+            target: CompactTarget::EASIEST,
             base_price: BasePriceRule::constant(NonZeroU64::MIN),
             reward: 1_000,
         };
@@ -1442,7 +1443,7 @@ proptest::proptest! {
                 base_price: 1,
                 reward_address: generated_address(block.0),
                 timestamp: 1_700_000_000,
-                difficulty_target: Target::EASIEST,
+                difficulty_target: CompactTarget::EASIEST,
             };
             // The header's gas is a function of the state: a first attempt without it names
             // the sum, unless a transaction fails or the block is empty.

@@ -2,6 +2,7 @@
 //! that holds a ban does not dial the banned address while the ban lasts, even when the
 //! address is one of its configured peers, and refuses a connection from it at accept.
 
+use starknet_pq_p2p::compact_target::CompactTarget;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::num::NonZeroU64;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -21,7 +22,7 @@ use starknet_pq_p2p::rules::{BasePriceRule, FixedTargetRules};
 use starknet_pq_p2p::seal::ChainId;
 use starknet_pq_p2p::storage::{MemoryStorage, Storage, WriteOp};
 use starknet_pq_p2p::transaction::SignatureScheme;
-use starknet_pq_p2p::units::{NetworkId, ProtocolVersion, Target};
+use starknet_pq_p2p::units::{NetworkId, ProtocolVersion};
 use starknet_pq_p2p::waiting::WaitingLimits;
 use tokio::io::AsyncReadExt;
 use tokio::net::{TcpListener, TcpStream};
@@ -54,8 +55,8 @@ fn node_config() -> NodeConfig {
     NodeConfig {
         network: NETWORK,
         relay_txs: true,
-        min_version: ProtocolVersion::V10,
-        max_version: ProtocolVersion::V10,
+        min_version: ProtocolVersion::V11,
+        max_version: ProtocolVersion::V11,
         genesis: BlockHeader {
             parent_hash: BlockHash::default(),
             tx_list_commitment: tx_list_root(&[]),
@@ -64,7 +65,7 @@ fn node_config() -> NodeConfig {
             base_price: 1,
             reward_address: Address::default(),
             timestamp: 1_700_000_000,
-            difficulty_target: Target::EASIEST,
+            difficulty_target: CompactTarget::EASIEST,
         },
         genesis_accounts: Vec::new(),
         signature_scheme: SignatureScheme::SlhBlake2s128s,
@@ -128,7 +129,7 @@ async fn start_listening_with_localhost_banned_at(
     }]);
     let rules = FixedTargetRules {
         chain_id: ChainId(0x5350),
-        target: Target::EASIEST,
+        target: CompactTarget::EASIEST,
         base_price: BasePriceRule::constant(NonZeroU64::MIN),
         reward: 1,
     };
