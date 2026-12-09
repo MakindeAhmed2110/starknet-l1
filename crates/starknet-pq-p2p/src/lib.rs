@@ -27,6 +27,7 @@ mod block_state;
 pub mod candidate_book;
 pub mod chain;
 pub mod chain_proof;
+pub mod compact_target;
 pub mod config;
 mod delayed_queue_in_block;
 pub mod executor;
