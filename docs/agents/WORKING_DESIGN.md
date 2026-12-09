@@ -2507,7 +2507,14 @@ when the process drops it. A devnet `run` process serves the port with `--mining
 `--mining-auth` for each salted hash, and the cookie, written at `--mining-cookie-file` when that is given and
 otherwise at `.cookie` in the data directory when there is no other credential, once the node holds its data
 directory and has bound the port; `--mining-no-auth` turns authentication off. With authentication on and no
-credential, cookie path or data directory the process does not start. A producer keeps what the
+credential, cookie path or data directory the process does not start. A call and its answer are read and
+written as pool software does (`mining_call` in `starknet-pq-api`), not as JSON-RPC 2.0 alone: the request's
+`jsonrpc` member may be `"2.0"`, `"1.0"`, anything else or absent, its parameters are given by position, and
+the answer always has `result`, `error` and `id`, with `"jsonrpc":"2.0"` beside them to a call that says it is
+JSON-RPC 2.0. A batch is refused (-32600), which Bitcoin Core serves. JSON that is neither an object nor an
+array is a parse error (-32700), as in Bitcoin Core. A call without an `id` is answered with `id` `null`. The HTTP status of an error is Bitcoin
+Core's: 404 for a method that is not found, 400 for an invalid request and 500 otherwise, and 200 for the error of a call
+that says it is JSON-RPC 2.0; a request that is no call gets 400 or 500 whatever it says. The port does not use it yet. A producer keeps what the
 candidates of its template share, and the candidate of a reward address is that with the address: one header
 hash, with no transaction chosen or executed again. Every candidate of a template carries the template's
 timestamp, not the time it was made: what a block releases and what its transactions do depend on its time
