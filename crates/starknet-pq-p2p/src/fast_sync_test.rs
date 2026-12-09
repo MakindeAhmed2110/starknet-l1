@@ -7,21 +7,28 @@
 //! transaction, so the records there are made up to tell the blocks apart. The tests of
 //! extending run on blocks with transactions, with a verifier of their own.
 
+use ledger_core::{
+    AccountAuthorization, AccountDeclaration, AccountDefinition, AccountDelays, KIND_GAS_MAX,
+    RecoveryDelay, Salt, SignerSet,
+};
+
 use crate::authorization_proof::{
     AuthorizationEntry, CHECKPOINT_ENTRIES, ProofBytes, ProofOutput, authorization_list_hash,
 };
 use crate::authorization_record::{
-    AuthorizationRecord, CoveredRecordError, KeyBitOutOfRange, KeyBits, RecordError, RecordSigners,
+    AuthorizationRecord, KeyBitOutOfRange, KeyBits, RecordError, RecordSigners, SignerKeys,
 };
 use crate::block::RelayedBlock;
 use crate::chain_proof::ChainProof;
+use crate::config::NodeConfig;
+use crate::executor::{Executor, SignedBody};
 use crate::hash::{BlockHash, DomainTag, ledger_hash};
 use crate::interval_size::IntervalSize;
 use crate::message::Message;
 use crate::node::fast_sync::{DerivedRange, listed_size_and_output};
 use crate::node::tests::{
-    FUNDS, NOW, TestNode, announce, block_on, connect_with_work, deliver, disconnects, funded,
-    messages_to, node_with, pool_peer,
+    FUNDS, NOW, TestNode, announce, block_on, block_with_gas, connect_with_work, deliver,
+    disconnects, funded, messages_to, node_with, pool_peer,
 };
 use crate::node::{
     Action, DisconnectReason, ExtendProvenChainError, Node, PROOF_REQUEST_TIMEOUT_SECS,
@@ -34,8 +41,8 @@ use crate::proven_ranges_reply::{
 };
 use crate::rules::test_support::rules;
 use crate::storage::{Storage, WriteOp};
-use crate::transaction::Transaction;
-use crate::transaction::test_support::transaction;
+use crate::transaction::test_support::{address, body, key_hash, signing_key, transaction};
+use crate::transaction::{ActionBody, Transaction, TransactionBody};
 use crate::units::{Height, PeerId, Work};
 
 pub(crate) const FORMAT: u8 = 255;
@@ -359,6 +366,13 @@ pub(crate) const SIGNED: AuthorizationRecord = AuthorizationRecord::Covered {
     custody_keys: KeyBits::NONE,
 };
 
+/// The keys of such a transaction, as executing its block finds them: the first key of its
+/// account's config.
+const FIRST_KEY_SIGNED: SignerKeys = SignerKeys {
+    owner_keys: KeyBits::from_byte(1),
+    custody_keys: KeyBits::NONE,
+};
+
 /// A listing of `ranges`, each the height it ends at with its records, whose proof is the one
 /// the hashing verifier accepts for `output`.
 pub(crate) fn listing(
@@ -421,6 +435,219 @@ pub(crate) fn node_on_blocks_with_transactions() -> (TestNode, Vec<BlockHash>, V
     }
     assert_eq!(node.tip().hash, hashes[6]);
     (node, hashes, txs)
+}
+
+/// The declaration of the account that test account 9 guards: the key of test account 8
+/// signs for it, its transfers wait an hour and its owner's changes a day.
+pub(crate) fn guarded_declaration() -> AccountDeclaration {
+    AccountDeclaration {
+        definition: AccountDefinition::new(
+            vec![key_hash(8)],
+            1,
+            AccountDelays::new(3_600, 86_400, RecoveryDelay::Never).expect("an hour, a day"),
+            vec![],
+            Some(address(9)),
+        )
+        .expect("one key of one, a guardian"),
+        salt: Salt([8; 32]),
+    }
+}
+
+/// The config of [`node_on_blocks_with_a_guarded_account`]: its genesis state funds the
+/// guardian, the account it guards and their recipient, and its `gas_max` and block gas
+/// limit let through every transaction of the account design, an account's first one signed
+/// by both included.
+pub(crate) fn config_with_a_guarded_account() -> NodeConfig {
+    let mut config = funded(&[(2, FUNDS), (9, FUNDS)]);
+    (config.gas_max, config.block_gas_limit) = (KIND_GAS_MAX, KIND_GAS_MAX);
+    config
+        .genesis_accounts
+        .push((guarded_declaration().address(), FUNDS));
+    config
+}
+
+/// A node with the hashing verifier on a chain of two blocks after genesis, and the hashes
+/// by height. Block 1 holds the first transaction of test account 9, a guardian. Block 2
+/// holds the first transaction of the account it guards, a transfer signed by both, which
+/// waits, and then the guardian's second transaction. The transactions are returned in that
+/// order.
+pub(crate) fn node_on_blocks_with_a_guarded_account() -> (TestNode, Vec<BlockHash>, Vec<Transaction>)
+{
+    let mut node = node_with(config_with_a_guarded_account());
+    node.set_proof_verifier(Box::new(HashingVerifier));
+    let peer = pool_peer(&mut node, 1);
+    let declaration = guarded_declaration();
+    let guarded_body = ActionBody {
+        sender: declaration.address(),
+        signer_set: SignerSet::Both,
+        declaration: Some(declaration),
+        ..body(8, 0, 1, 2, 10)
+    };
+    let tx_id = guarded_body.action_hash();
+    let co_signed = Transaction::Action {
+        body: Box::new(guarded_body),
+        authorization: AccountAuthorization {
+            owner: signing_key(8).authorize_tx(&tx_id).expect("a signature"),
+            custody: Some(signing_key(9).authorize_tx(&tx_id).expect("a signature")),
+        },
+    };
+    let txs = vec![
+        transaction(9, 0, 1, 2, 10),
+        co_signed,
+        transaction(9, 1, 1, 2, 10),
+    ];
+    let mut hashes = vec![node.tip().hash];
+    deliver(&mut node, peer, &txs[0]);
+    let first = block_on(hashes[0], &[&txs[0]], 1);
+    announce(&mut node, peer, &first);
+    hashes.push(first.hash());
+    // The gas of the second block is what the state asks of its transactions: one waits,
+    // signed by two.
+    let block_txs = [&txs[1], &txs[2]];
+    let signers: Vec<RecordSigners> = block_txs
+        .iter()
+        .map(|tx| RecordSigners::of_signatures(tx.signer_key_hashes()))
+        .collect();
+    let bodies: Vec<TransactionBody> = block_txs.iter().map(|tx| tx.body()).collect();
+    let signed: Vec<SignedBody<'_>> = bodies
+        .iter()
+        .zip(&signers)
+        .map(|(body, signers)| SignedBody::new(body, signers))
+        .collect();
+    let fields = Executor::new(0)
+        .block_fields(
+            &node.storage,
+            &node.config().execution_params(),
+            node.config().block_gas_limit,
+            1,
+            NOW + 2,
+            &signed,
+        )
+        .expect("the release phase passes: the queue is empty");
+    assert_eq!(
+        fields.left_out,
+        Vec::<usize>::new(),
+        "both transactions are valid on the first block"
+    );
+    let gas = fields.gas;
+    for tx in block_txs {
+        deliver(&mut node, peer, tx);
+    }
+    let second = block_with_gas(hashes[1], &block_txs, 2, u128::from(gas));
+    announce(&mut node, peer, &second);
+    hashes.push(second.hash());
+    assert_eq!(node.tip().hash, hashes[2]);
+    (node, hashes, txs)
+}
+
+/// The record of a transaction signed by the first key of its account and the first of its
+/// guardian.
+pub(crate) const CO_SIGNED: AuthorizationRecord = AuthorizationRecord::Covered {
+    owner_keys: KeyBits::from_byte(1),
+    custody_keys: KeyBits::from_byte(1),
+};
+
+/// The digests of the two ranges of [`node_on_blocks_with_a_guarded_account`], a block
+/// each: of the guardian's first transaction, and of the co-signed one, the account's key
+/// then the guardian's, with the guardian's second.
+pub(crate) fn guarded_account_digests(txs: &[Transaction]) -> [ProofOutput; 2] {
+    let entry_of = |tx: &Transaction, seed: u8| AuthorizationEntry {
+        tx_id: tx.tx_hash(),
+        key_hash: key_hash(seed),
+    };
+    let second = [
+        entry_of(&txs[1], 8),
+        entry_of(&txs[1], 9),
+        entry_of(&txs[2], 9),
+    ];
+    [
+        digest(&[&txs[0]]),
+        HashingVerifier.range_digest(&second).expect("entries"),
+    ]
+}
+
+#[test]
+fn test_a_co_signed_transaction_and_a_later_one_are_covered_under_the_configs_in_force() {
+    let (mut node, hashes, txs) = node_on_blocks_with_a_guarded_account();
+    node.config.replace_proven_signatures = true;
+    // What executing the blocks found: the one key of each account, and of the guardian.
+    let co_signed_keys = SignerKeys {
+        owner_keys: KeyBits::from_byte(1),
+        custody_keys: KeyBits::from_byte(1),
+    };
+    assert_eq!(
+        node.storage.block_signer_keys(hashes[2]),
+        Some(vec![co_signed_keys, FIRST_KEY_SIGNED])
+    );
+    // Genesis holds no transaction, and no row of keys: no range starts before it.
+    assert_eq!(node.storage.main_chain_at(Height(0)), Some(hashes[0]));
+    assert_eq!(node.storage.block_signer_keys(hashes[0]), None);
+    let [first_digest, second_digest] = guarded_account_digests(&txs);
+    let output = fold(first_digest, second_digest);
+    let listed = |second_records: &[AuthorizationRecord], output| {
+        listing(&hashes, &[(1, &[SIGNED]), (2, second_records)], output)
+    };
+
+    // A record that leaves out the guardian's key, or names a second key of it, is not the
+    // record of the keys that signed.
+    let co_signed_by = |custody_byte| AuthorizationRecord::Covered {
+        owner_keys: KeyBits::from_byte(1),
+        custody_keys: KeyBits::from_byte(custody_byte),
+    };
+    for record in [SIGNED, co_signed_by(0b10), co_signed_by(0b11)] {
+        assert_eq!(
+            node.extend_proven_chain(hashes[0], &listed(&[record, SIGNED], output)),
+            Err(ExtendProvenChainError::SignedByOtherKeys {
+                tx_id: txs[1].tx_hash(),
+                signer_keys: co_signed_keys,
+            }),
+            "{record:?}"
+        );
+    }
+    // So is a guardian's bit on the transaction the guardian sent alone.
+    assert_eq!(
+        node.extend_proven_chain(hashes[0], &listed(&[CO_SIGNED, CO_SIGNED], output)),
+        Err(ExtendProvenChainError::SignedByOtherKeys {
+            tx_id: txs[2].tx_hash(),
+            signer_keys: FIRST_KEY_SIGNED,
+        })
+    );
+    // A proof that covers the account's signature and not the guardian's is of other
+    // entries.
+    let owner_alone = fold(first_digest, digest(&[&txs[1], &txs[2]]));
+    assert_eq!(
+        node.extend_proven_chain(hashes[0], &listed(&[CO_SIGNED, SIGNED], owner_alone)),
+        Err(ExtendProvenChainError::ProofRejected)
+    );
+    assert_eq!(node.proven_tip().end, hashes[0]);
+
+    assert_eq!(
+        node.extend_proven_chain(hashes[0], &listed(&[CO_SIGNED, SIGNED], output)),
+        Ok(())
+    );
+    assert_eq!(node.proven_tip().end, hashes[2]);
+    assert_eq!(
+        stored_range(&node, &hashes, 1).map(|range| range.num_entries),
+        Some(3)
+    );
+    // The signatures are replaced by the keys that signed, the guardian's among them.
+    node.tick(NOW);
+    assert!(held_as_body_alone(&node, &txs[1], hashes[1]));
+    assert_eq!(
+        node.storage.proven_signers(txs[1].tx_hash()),
+        Some(RecordSigners {
+            owner: vec![key_hash(8)],
+            custodian: vec![key_hash(9)],
+        })
+    );
+    assert!(held_as_body_alone(&node, &txs[2], hashes[1]));
+    assert_eq!(
+        node.storage.proven_signers(txs[2].tx_hash()),
+        Some(RecordSigners {
+            owner: vec![key_hash(9)],
+            custodian: vec![],
+        })
+    );
 }
 
 pub(crate) fn stored_range(
@@ -545,9 +772,9 @@ fn a_listing_that_does_not_hold_is_refused_and_nothing_is_written() {
         owner_keys: KeyBits::from_byte(1),
         custody_keys: KeyBits::from_byte(1),
     };
-    let record_error = |tx: &Transaction, error| ExtendProvenChainError::Record {
+    let signed_by_other_keys = |tx: &Transaction| ExtendProvenChainError::SignedByOtherKeys {
         tx_id: tx.tx_hash(),
-        error,
+        signer_keys: FIRST_KEY_SIGNED,
     };
     let side: RelayedBlock = block_on(hashes[2], &[], 77);
     let peer = pool_peer(&mut node, 2);
@@ -597,35 +824,26 @@ fn a_listing_that_does_not_hold_is_refused_and_nothing_is_written() {
             ExtendProvenChainError::RecordCount { index: 0 },
         ),
         (
-            "a record names a key the account does not have",
+            "a record names a key that did not sign",
             hashes[0],
             listing(
                 &hashes,
                 &[(3, &[SIGNED, owner_bit_1, SIGNED])],
                 first_digest,
             ),
-            record_error(
-                &txs[1],
-                CoveredRecordError::Record(RecordError::Owner(KeyBitOutOfRange {
-                    index: 1,
-                    num_keys: 1,
-                })),
-            ),
+            signed_by_other_keys(&txs[1]),
         ),
         (
             "a covered record names no key",
             hashes[0],
             listing(&hashes, &[(3, &[unsigned, SIGNED, SIGNED])], first_digest),
-            record_error(&txs[0], CoveredRecordError::NotOneKey { num_keys: 0 }),
+            signed_by_other_keys(&txs[0]),
         ),
         (
             "a record names a custodian's key",
             hashes[0],
             listing(&hashes, &[(3, &[SIGNED, SIGNED, co_signed])], first_digest),
-            record_error(
-                &txs[2],
-                CoveredRecordError::Record(RecordError::UnexpectedCustodianKeys),
-            ),
+            signed_by_other_keys(&txs[2]),
         ),
         (
             "a range has no entry: its blocks hold no transaction",
@@ -1675,6 +1893,40 @@ fn a_listing_that_is_wrong_for_anyone_disconnects_its_sender_and_one_the_node_ca
 }
 
 #[test]
+fn test_a_record_of_other_keys_than_the_copy_the_node_holds_costs_its_sender_nothing() {
+    // The `tx_id` covers the body alone: the peer may hold a copy of the second transaction
+    // signed by another key of its account, which the node cannot judge.
+    let (mut node, hashes, txs) = node_on_blocks_with_transactions();
+    assert_eq!(asked_on_tick(&mut node, NOW), vec![(FIRST_PEER, hashes[0])]);
+    let other_key = AuthorizationRecord::Covered {
+        owner_keys: KeyBits::from_byte(0b10),
+        custody_keys: KeyBits::NONE,
+    };
+    // Refused before the proof: its output is never read.
+    let by_other_keys = listing(
+        &hashes,
+        &[(3, &[SIGNED, other_key, SIGNED])],
+        digest(&[&txs[0], &txs[1], &txs[2]]),
+    );
+    assert_eq!(
+        node.derive_extension(hashes[0], &by_other_keys).err(),
+        Some(ExtendProvenChainError::SignedByOtherKeys {
+            tx_id: txs[1].tx_hash(),
+            signer_keys: FIRST_KEY_SIGNED,
+        })
+    );
+    let actions = replied(
+        &mut node,
+        FIRST_PEER,
+        ProvenRangesReply::Ranges(by_other_keys),
+    );
+    assert_eq!(actions, vec![]);
+    assert_eq!(node.num_peers(), 1);
+    assert_eq!(node.proven_tip().end, hashes[0]);
+    assert_eq!(node.storage.chain_proof(), None);
+}
+
+#[test]
 fn the_errors_that_are_the_listing_s_fault_are_those_no_state_of_the_node_explains() {
     let tx_id = transaction(1, 0, 1, 2, 10).tx_hash();
     let block = BlockHash::from([9; 32]);
@@ -1683,7 +1935,10 @@ fn the_errors_that_are_the_listing_s_fault_are_those_no_state_of_the_node_explai
         ExtendProvenChainError::RecordCount { index: 0 },
         ExtendProvenChainError::Record {
             tx_id,
-            error: CoveredRecordError::NotOneKey { num_keys: 0 },
+            error: RecordError::Owner(KeyBitOutOfRange {
+                index: 1,
+                num_keys: 1,
+            }),
         },
         ExtendProvenChainError::EmptyRange { index: 0 },
         ExtendProvenChainError::TooManyEntries {
@@ -1697,6 +1952,10 @@ fn the_errors_that_are_the_listing_s_fault_are_those_no_state_of_the_node_explai
         ExtendProvenChainError::ProvenEndNotOnChain { proven_end: block },
         ExtendProvenChainError::RangeNotOnChain { index: 0 },
         ExtendProvenChainError::NotCoveredWithoutSignature { tx_id },
+        ExtendProvenChainError::SignedByOtherKeys {
+            tx_id,
+            signer_keys: FIRST_KEY_SIGNED,
+        },
         ExtendProvenChainError::NoOutputToFoldOnto,
     ];
     for error in the_listing_s {

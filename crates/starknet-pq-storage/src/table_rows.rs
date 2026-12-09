@@ -12,7 +12,7 @@ use ledger_core::{
     AccountConfig, AccountRecord, AlertLevel, Amount, DELAYED_TRANSFER_KEY_BYTES, DelayedTransfer,
     DelayedTransferKey, Nonce,
 };
-use starknet_pq_p2p::authorization_record::AuthorizationRecord;
+use starknet_pq_p2p::authorization_record::{AuthorizationRecord, SignerKeys};
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::hash::{Address, BlockHash, TxHash};
 use starknet_pq_p2p::storage::{BlockStatus, BlockUndo, ChainTip, StateRow, StoredHeader};
@@ -105,6 +105,19 @@ pub fn decode_block_records(
 ) -> Result<Vec<AuthorizationRecord>, DecodeError> {
     // The row was written by this process for a validated block: the input bounds the count.
     decode_list(reader, "block records", usize::MAX)
+}
+
+/// A `block_signer_keys` row: a `u32` count, then the keys that signed each transaction of
+/// the block, in block order, two bytes each.
+pub fn encode_block_signer_keys(signer_keys: &[SignerKeys]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(4 + signer_keys.len() * 2);
+    encode_list(signer_keys, &mut out);
+    out
+}
+
+pub fn decode_block_signer_keys(reader: &mut Reader<'_>) -> Result<Vec<SignerKeys>, DecodeError> {
+    // The row was written by this process for a block it executed: the input bounds the count.
+    decode_list(reader, "block signer keys", usize::MAX)
 }
 
 /// An `accounts` row: the balance, the nonce, the alert level and the time the alert was

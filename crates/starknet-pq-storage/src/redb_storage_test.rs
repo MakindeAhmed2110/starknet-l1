@@ -9,7 +9,7 @@ use ledger_core::{
     SignerSet, TipCaps, TransactionBody, TransactionVersion, WatchtowerWhitelist,
 };
 use starknet_pq_p2p::authorization_proof::{ProofBytes, ProofOutput};
-use starknet_pq_p2p::authorization_record::{AuthorizationRecord, KeyBits};
+use starknet_pq_p2p::authorization_record::{AuthorizationRecord, KeyBits, SignerKeys};
 use starknet_pq_p2p::bitcoin_job::BitcoinJob;
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::chain_proof::ChainProof;
@@ -257,6 +257,11 @@ fn writes() -> Vec<Vec<WriteOp>> {
                     BlockUndo { rows_before }
                 },
             },
+            // The keys that signed the first block's transactions: these stay.
+            WriteOp::PutBlockSignerKeys {
+                block_hash: first_hash,
+                signer_keys: vec![signer_keys(0b1, 0), signer_keys(0b1000_0001, 0b110)],
+            },
         ],
         vec![
             WriteOp::PutBlock {
@@ -272,12 +277,19 @@ fn writes() -> Vec<Vec<WriteOp>> {
                 block_hash: second_hash,
                 undo: BlockUndo::default(),
             },
+            WriteOp::PutBlockSignerKeys {
+                block_hash: second_hash,
+                signer_keys: vec![],
+            },
         ],
         vec![
             WriteOp::DisconnectTip {
                 new_tip: tip_of(first_hash, &first),
             },
             WriteOp::DeleteBlockUndo {
+                block_hash: second_hash,
+            },
+            WriteOp::DeleteBlockSignerKeys {
                 block_hash: second_hash,
             },
             WriteOp::SetBlockStatus {
@@ -340,6 +352,13 @@ struct BlockRows {
     tx_ids: Option<Vec<TxHash>>,
 }
 
+fn signer_keys(owner_bits: u8, custody_bits: u8) -> SignerKeys {
+    SignerKeys {
+        owner_keys: KeyBits::from_byte(owner_bits),
+        custody_keys: KeyBits::from_byte(custody_bits),
+    }
+}
+
 /// Everything the trait reads, in a comparable order.
 #[derive(Debug, PartialEq, Eq)]
 struct Contents {
@@ -352,6 +371,9 @@ struct Contents {
     blocks: Vec<BlockRows>,
     /// The undo record of every stored block, `None` for a block that has none.
     block_undos: Vec<Option<BlockUndo>>,
+    /// The keys that signed the transactions of every stored block, `None` for a block that
+    /// has none.
+    block_signer_keys: Vec<Option<Vec<SignerKeys>>>,
     main_chain: Vec<Option<BlockHash>>,
     tip: Option<ChainTip>,
     accounts: Vec<AccountRecord>,
@@ -425,6 +447,10 @@ fn contents(storage: &impl Storage) -> Contents {
         .iter()
         .map(|block| storage.block_undo(block.block_hash))
         .collect();
+    let block_signer_keys = blocks
+        .iter()
+        .map(|block| storage.block_signer_keys(block.block_hash))
+        .collect();
     let mut bans = storage.bans();
     bans.sort();
     let one_by_one: Vec<Option<TransactionBody>> =
@@ -450,6 +476,7 @@ fn contents(storage: &impl Storage) -> Contents {
         pool_members,
         blocks,
         block_undos,
+        block_signer_keys,
         main_chain: (0..4)
             .map(|height| storage.main_chain_at(Height(height)))
             .collect(),
@@ -892,7 +919,7 @@ fn a_refused_file_of_another_format_version_keeps_every_row_it_held() {
 
 #[test]
 fn a_file_of_another_format_version_is_refused() {
-    assert_eq!(FORMAT_VERSION, 12);
+    assert_eq!(FORMAT_VERSION, 13);
     // Version 2 had the proof of work in the header row and no `seals` table. Version 3 had
     // undo records of overwritten records and created addresses, which do not decode as the
     // rows of version 4. Version 4 had a miner address in each seal. Version 5 had rows of
@@ -902,8 +929,9 @@ fn a_file_of_another_format_version_is_refused() {
     // had the tables of delayed actions and of an account's slots, and gave the queue and
     // its counter the tags 4 and 5 in an undo record. Version 9 had a chain's work in 16
     // bytes. Version 10 had headers of 168 bytes, with a target of 16. Version 11 held the
-    // original transfer in `txs` and `tx_bodies`, and no `proven_signers`.
-    for other_version in [1_u64, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13] {
+    // original transfer in `txs` and `tx_bodies`, and no `proven_signers`. Version 12 had no
+    // `block_signer_keys`, which every block of the current chain above genesis has a row of.
+    for other_version in [1_u64, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14] {
         let directory = TempDir::new().unwrap();
         let path = directory.path().join("chain.redb");
         {
@@ -1488,7 +1516,7 @@ proptest::proptest! {
                 .iter()
                 .map(|(body, owner)| SignedBody {
                     body,
-                    signers: Signers {
+                    signers: Signers::Keys {
                         owner,
                         custodian: &[],
                     },
@@ -1514,16 +1542,28 @@ proptest::proptest! {
                 header.gas = u64::try_from(found).expect("the gas of a few transactions");
                 outcome = apply(&header);
             }
-            let Ok(ops) = outcome else {
+            let Ok(applied_block) = outcome else {
                 // A sender that was not funded, still at nonce 0 with no definition: the block
                 // is invalid and nothing is written.
                 continue;
             };
+            let ops = applied_block.writes;
             on_disk.write(ops.clone());
             in_memory.write(ops);
             block_hashes.push(header.hash());
             assert_same_state_and_undo_records(&on_disk, &in_memory, &block_hashes);
             proptest::prop_assert!(on_disk.block_undo(header.hash()).is_some());
+            // The keys that signed: each generated sender has one key, its first.
+            proptest::prop_assert_eq!(
+                on_disk.block_signer_keys(header.hash()),
+                Some(vec![
+                    SignerKeys {
+                        owner_keys: KeyBits::from_byte(0b1),
+                        custody_keys: KeyBits::NONE,
+                    };
+                    txs.len()
+                ])
+            );
             applied.push((header, bytes_at_tip));
             parent_hash = header.hash();
         }
@@ -1536,6 +1576,7 @@ proptest::proptest! {
             in_memory.write(ops);
             proptest::prop_assert_eq!(accounts_table_bytes(&on_disk), bytes_before_block);
             proptest::prop_assert_eq!(on_disk.block_undo(header.hash()), None);
+            proptest::prop_assert_eq!(on_disk.block_signer_keys(header.hash()), None);
             assert_same_state_and_undo_records(&on_disk, &in_memory, &block_hashes);
         }
     }

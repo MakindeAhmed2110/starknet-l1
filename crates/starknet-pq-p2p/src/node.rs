@@ -2948,24 +2948,16 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     ///
     /// Read in one go ([`Storage::signed_bodies`]): a block holds up to thousands. A pool
     /// transaction is read the same way, for a template.
-    fn stored_signed_bodies(&self, tx_ids: &[TxHash]) -> Vec<(TransactionBody, RecordSigners)> {
+    pub(crate) fn stored_signed_bodies(
+        &self,
+        tx_ids: &[TxHash],
+    ) -> Vec<(TransactionBody, RecordSigners)> {
         self.storage
             .signed_bodies(tx_ids)
             .into_iter()
             .map(|signed_body| {
                 signed_body.expect("the transactions of a stored block and of the pool are stored")
             })
-            .collect()
-    }
-
-    /// The bodies of `tx_ids`, a stored block's transactions, in the same order. Some are
-    /// held without their authorization (design §8.7).
-    pub(crate) fn block_bodies(&self, tx_ids: &[TxHash]) -> Vec<TransactionBody> {
-        // Read in one go: a block holds up to thousands.
-        self.storage
-            .tx_bodies(tx_ids)
-            .into_iter()
-            .map(|body| body.expect("a stored block's transactions are stored"))
             .collect()
     }
 
@@ -3018,14 +3010,17 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             .iter()
             .map(|(body, signers)| SignedBody::new(body, signers))
             .collect();
-        let applied: Result<Vec<WriteOp>, StateFailure> = self.executor.apply_kinds(
-            &self.storage,
-            &self.rules,
-            &self.config.execution_params(),
-            self.config.block_gas_limit,
-            &header,
-            &signed_bodies,
-        );
+        let applied: Result<Vec<WriteOp>, StateFailure> = self
+            .executor
+            .apply_kinds(
+                &self.storage,
+                &self.rules,
+                &self.config.execution_params(),
+                self.config.block_gas_limit,
+                &header,
+                &signed_bodies,
+            )
+            .map(|applied| applied.writes);
         let Ok(mut ops) = applied else {
             self.state_invalid(block_hash, now);
             return false;

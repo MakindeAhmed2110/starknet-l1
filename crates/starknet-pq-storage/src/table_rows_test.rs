@@ -52,6 +52,40 @@ fn an_unknown_block_status_is_refused() {
 }
 
 #[test]
+fn test_a_block_signer_keys_row_is_a_count_and_two_bytes_a_transaction() {
+    use starknet_pq_p2p::authorization_record::{KeyBits, SignerKeys};
+    let signer_keys = vec![
+        SignerKeys {
+            owner_keys: KeyBits::from_byte(0b1),
+            custody_keys: KeyBits::NONE,
+        },
+        SignerKeys {
+            owner_keys: KeyBits::from_byte(0b1000_0010),
+            custody_keys: KeyBits::from_byte(0b100),
+        },
+    ];
+    let bytes = encode_block_signer_keys(&signer_keys);
+    assert_eq!(bytes, vec![2, 0, 0, 0, 0b1, 0, 0b1000_0010, 0b100]);
+    assert_eq!(
+        decode_block_signer_keys(&mut Reader::new(&bytes)),
+        Ok(signer_keys)
+    );
+    assert_eq!(encode_block_signer_keys(&[]), vec![0, 0, 0, 0]);
+    assert_eq!(
+        decode_block_signer_keys(&mut Reader::new(&[0, 0, 0, 0])),
+        Ok(vec![])
+    );
+    // A row cut short within a transaction's two bytes does not decode.
+    assert_eq!(
+        decode_block_signer_keys(&mut Reader::new(&bytes[..bytes.len() - 1])),
+        Err(DecodeError::UnexpectedEnd {
+            needed: 1,
+            remaining: 0
+        })
+    );
+}
+
+#[test]
 fn a_chain_tip_and_a_transaction_id_list_round_trip() {
     let tip = ChainTip {
         hash: BlockHash::from([1; 32]),

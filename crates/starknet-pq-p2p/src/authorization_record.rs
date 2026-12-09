@@ -5,6 +5,14 @@
 //!
 //! Nothing here verifies anything. Whether the keys a record names are enough is execution's
 //! check; whether they did sign is the proof's, on the entries.
+//!
+//! The bits of a record are read under the configs in force at the transaction's point in its
+//! block: the account's for the owner's keys, its guardian's for the guardian's. Only
+//! execution has the state there, so execution is what turns key hashes into bits and bits
+//! into key hashes ([`crate::tx_execution::ResolvedSigners`]). A node keeps the bits of every
+//! transaction of each block of its current chain ([`SignerKeys`], table
+//! `block_signer_keys`): what the record of a transaction it verified is made of, and what a
+//! record it is given is checked against.
 
 use core::fmt;
 
@@ -13,8 +21,8 @@ use ledger_core::{
 };
 
 use crate::authorization_proof::AuthorizationEntry;
-use crate::transaction::{SignatureScheme, SignerKeyHashes, Transaction, TransactionBody};
-use crate::tx_execution::Signers;
+use crate::transaction::{SignatureScheme, SignerKeyHashes, Transaction};
+use crate::tx_execution::{SignerRole, Signers};
 
 // One byte holds a bit per key of any definition.
 const _: () = assert!(MAX_KEYS <= u8::BITS as usize);
@@ -92,6 +100,81 @@ impl KeyBits {
         }
         Ok(named)
     }
+
+    /// The bits that name `key_hashes` under `definition`.
+    ///
+    /// # Errors
+    ///
+    /// The first of `key_hashes` that is no key of `definition`.
+    pub fn naming(key_hashes: &[KeyHash], definition: &AccountDefinition) -> Result<Self, KeyHash> {
+        let mut bits = 0u8;
+        for key_hash in key_hashes {
+            let index = definition
+                .key_hashes()
+                .iter()
+                .position(|definition_key_hash| definition_key_hash == key_hash)
+                .ok_or(*key_hash)?;
+            // A definition has at most `MAX_KEYS` keys, a bit of the byte each (asserted
+            // above).
+            bits |= 1 << index;
+        }
+        Ok(Self(bits))
+    }
+}
+
+/// The keys that signed one transaction of a block, as bits under the configs in force at
+/// the transaction's point in that block: what execution found there. The same transaction
+/// in another block may have other bits, since the configs in force may differ.
+///
+/// Encoded as two bytes: the owner's bits, then the guardian's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub struct SignerKeys {
+    /// The keys of the account's config in force that signed.
+    pub owner_keys: KeyBits,
+    /// The keys of the config in force of the account's guardian that signed; empty unless
+    /// the transaction's signer set is `both`.
+    pub custody_keys: KeyBits,
+}
+
+impl SignerKeys {
+    /// Checks that the bits name at most one key of each role, as the keys of a copy's
+    /// signatures do: an authorization is one key and one signature (`AccountAuthorization`).
+    /// Bits of more keys name no copy of the transaction, and would meet a threshold that no
+    /// copy meets on a node that verifies the signatures.
+    ///
+    /// # Errors
+    ///
+    /// [`RecordError::MoreThanOneKey`] for the first role, the owner's then the custodian's,
+    /// whose bits name more.
+    pub fn check_one_key_per_role(self) -> Result<(), RecordError> {
+        let roles = [
+            (SignerRole::Owner, self.owner_keys),
+            (SignerRole::Custodian, self.custody_keys),
+        ];
+        for (role, key_bits) in roles {
+            // At most 8: a bit of a byte per key.
+            let num_keys = key_bits.num_keys() as usize;
+            if num_keys > 1 {
+                return Err(RecordError::MoreThanOneKey { role, num_keys });
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Encode for SignerKeys {
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&[self.owner_keys.to_byte(), self.custody_keys.to_byte()]);
+    }
+}
+
+impl Decode for SignerKeys {
+    fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(Self {
+            owner_keys: KeyBits::from_byte(reader.read_u8()?),
+            custody_keys: KeyBits::from_byte(reader.read_u8()?),
+        })
+    }
 }
 
 /// What a node keeps of one transaction's authorization in fast sync (design §8.2).
@@ -113,10 +196,10 @@ pub enum AuthorizationRecord {
     NotCovered,
     /// The proof covers every signature of the transaction.
     Covered {
-        /// The keys of the account's definition that signed.
+        /// The keys of the account's config in force that signed.
         owner_keys: KeyBits,
-        /// The keys of the guardian's definition that signed; empty unless the
-        /// transaction is signed with the custodian.
+        /// The keys of the config in force of the account's guardian that signed; empty
+        /// unless the transaction is signed with the custodian.
         custody_keys: KeyBits,
     },
 }
@@ -178,14 +261,26 @@ impl Decode for AuthorizationRecord {
     }
 }
 
-/// Whose bits of a record name a key its definition does not have.
+/// Why the bits of a covered record name keys that cannot have authorized its transaction
+/// under the configs in force at its point in its block (design §8.3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RecordError {
+    /// A bit names a key the account's config in force does not have.
     Owner(KeyBitOutOfRange),
+    /// A bit names a key the config in force of the account's guardian does not have.
     Custodian(KeyBitOutOfRange),
-    /// The record has custodian bits and the caller gave no custodian definition: the
-    /// transaction is not signed with a custodian, so no key of one can have signed it.
+    /// The record has custodian bits and the transaction is not signed with a custodian, so
+    /// no key of one can have signed it.
     UnexpectedCustodianKeys,
+    /// The bits of `role` name `num_keys` keys, fewer than the `threshold` of its config.
+    BelowThreshold {
+        role: SignerRole,
+        threshold: u8,
+        num_keys: usize,
+    },
+    /// The bits of `role` name `num_keys` keys, more than one: an authorization is one key and
+    /// one signature, so no copy of the transaction was signed by them.
+    MoreThanOneKey { role: SignerRole, num_keys: usize },
 }
 
 impl fmt::Display for RecordError {
@@ -197,11 +292,33 @@ impl fmt::Display for RecordError {
                 formatter,
                 "custodian keys on a transaction that is not signed with a custodian"
             ),
+            Self::BelowThreshold {
+                role,
+                threshold,
+                num_keys,
+            } => write!(
+                formatter,
+                "{} keys: the record names {num_keys}, and the threshold is {threshold}",
+                whose(*role)
+            ),
+            Self::MoreThanOneKey { role, num_keys } => write!(
+                formatter,
+                "{} keys: the record names {num_keys}, and an authorization is one key",
+                whose(*role)
+            ),
         }
     }
 }
 
 impl std::error::Error for RecordError {}
+
+/// Whose keys a role's bits name, for an error's text.
+fn whose(role: SignerRole) -> &'static str {
+    match role {
+        SignerRole::Owner => "the account's",
+        SignerRole::Custodian => "the custodian's",
+    }
+}
 
 /// The keys a covered record says signed a transaction, as their hashes: what execution
 /// checks against the definitions, and what the proof must cover ([`Self::entries`]).
@@ -251,35 +368,6 @@ impl Decode for RecordSigners {
 }
 
 impl RecordSigners {
-    /// The keys that `owner_keys` and `custody_keys` name under the account's `definition`
-    /// and, for a transaction signed with the custodian, the `custodian_definition` of the
-    /// account's guardian. Both definitions are the caller's, read from the state at
-    /// the transaction's point (design §8.3 steps 1 to 3); whether the keys meet the
-    /// thresholds is execution's check.
-    ///
-    /// # Errors
-    ///
-    /// [`RecordError`] if a bit names a key its definition does not have, or custodian bits
-    /// are set with no `custodian_definition`.
-    pub fn of_covered(
-        owner_keys: KeyBits,
-        custody_keys: KeyBits,
-        definition: &AccountDefinition,
-        custodian_definition: Option<&AccountDefinition>,
-    ) -> Result<Self, RecordError> {
-        let owner = owner_keys
-            .key_hashes(definition)
-            .map_err(RecordError::Owner)?;
-        let custodian = match custodian_definition {
-            Some(custodian_definition) => custody_keys
-                .key_hashes(custodian_definition)
-                .map_err(RecordError::Custodian)?,
-            None if custody_keys.is_empty() => Vec::new(),
-            None => return Err(RecordError::UnexpectedCustodianKeys),
-        };
-        Ok(Self { owner, custodian })
-    }
-
     /// The keys of the signatures a transaction carries, `key_hashes`
     /// ([`Transaction::signer_key_hashes`]): one key per role at most.
     pub fn of_signatures(key_hashes: SignerKeyHashes) -> Self {
@@ -297,7 +385,7 @@ impl RecordSigners {
 
     /// The keys as execution takes them.
     pub fn as_signers(&self) -> Signers<'_> {
-        Signers {
+        Signers::Keys {
             owner: &self.owner,
             custodian: &self.custodian,
         }
@@ -316,138 +404,91 @@ impl RecordSigners {
     }
 }
 
-/// Why a covered record is not one a proof can cover for its transaction.
+/// A covered record whose bits are not those of the keys that signed its transaction, which
+/// are `signer_keys`: what the node found when it executed the block with the keys whose
+/// signatures it verified, or that a proof it verified covers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CoveredRecordError {
-    /// The record's bits name a key the declared definition does not have, or a guardian's.
-    Record(RecordError),
-    /// The record names `num_keys` keys of the account, not one: a transaction carries one
-    /// signature of its owner, so no copy of it was signed by any other number of them.
-    NotOneKey { num_keys: usize },
-    /// The transaction carries no declaration: the keys its record names are those of the
-    /// config in force at its point in its block, which only the state there gives.
-    NoDeclaration,
-    /// The transaction is signed with the guardian, whose keys are those of the guardian's
-    /// config in force, which only the state gives.
-    SignedWithGuardian,
+pub struct NotTheSigners {
+    pub signer_keys: SignerKeys,
 }
 
-impl fmt::Display for CoveredRecordError {
+impl fmt::Display for NotTheSigners {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Record(error) => write!(formatter, "{error}"),
-            Self::NotOneKey { num_keys } => write!(
-                formatter,
-                "a record that names {num_keys} keys of the account, not one"
-            ),
-            Self::NoDeclaration => write!(
-                formatter,
-                "a covered transaction that carries no declaration of its account"
-            ),
-            Self::SignedWithGuardian => {
-                write!(formatter, "a covered transaction signed with the guardian")
-            }
-        }
+        write!(
+            formatter,
+            "the record does not name the keys that signed: the account's bits are {:#010b} \
+             and the custodian's {:#010b}",
+            self.signer_keys.owner_keys.to_byte(),
+            self.signer_keys.custody_keys.to_byte()
+        )
     }
 }
 
-impl std::error::Error for CoveredRecordError {}
+impl std::error::Error for NotTheSigners {}
 
-/// The record of `transaction`, whose signatures the node verified (design §8.2).
-///
-/// A proof covers a transaction only where the keys that signed it can be named from its
-/// body alone: an account's first transaction, which carries the account's declaration,
-/// signed by the owner alone with a key of that declaration, where `is_proven_scheme` says
-/// that a proof covers signatures of its scheme. Every other transaction is not covered:
-/// the keys of a later one are those of the config in force at its point in its block, and
-/// naming them from the state there is not built yet (`docs/agents/WORKING_DESIGN.md`,
-/// section 8).
+/// The record of `transaction`, whose signatures the node verified, in a block where the
+/// keys that signed it are `signer_keys` under the configs in force at its point (design
+/// §8.2): covered, with those bits, where `is_proven_scheme` says that a proof covers
+/// signatures of the scheme of each signature it carries, the owner's and the custodian's;
+/// not covered otherwise.
 pub fn record_of(
     transaction: &Transaction,
+    signer_keys: SignerKeys,
     is_proven_scheme: impl Fn(SignatureScheme) -> bool,
 ) -> AuthorizationRecord {
-    let Transaction::Action {
-        body,
-        authorization,
-    } = transaction;
-    let Some(declaration) = &body.declaration else {
-        return AuthorizationRecord::NotCovered;
-    };
-    if authorization.custody.is_some() || !is_proven_scheme(authorization.owner.scheme()) {
+    let Transaction::Action { authorization, .. } = transaction;
+    let is_covered = is_proven_scheme(authorization.owner.scheme())
+        && authorization
+            .custody
+            .as_ref()
+            .is_none_or(|custody| is_proven_scheme(custody.scheme()));
+    if !is_covered {
         return AuthorizationRecord::NotCovered;
     }
-    let owner_key_hash = authorization.owner.public_key().key_hash();
-    let Some(key_index) = declaration
-        .definition
-        .key_hashes()
-        .iter()
-        .position(|key_hash| *key_hash == owner_key_hash)
-    else {
-        return AuthorizationRecord::NotCovered;
-    };
     AuthorizationRecord::Covered {
-        owner_keys: KeyBits::from_byte(1 << key_index),
-        custody_keys: KeyBits::NONE,
+        owner_keys: signer_keys.owner_keys,
+        custody_keys: signer_keys.custody_keys,
     }
 }
 
-/// The keys that `record` says signed the transaction with `body`: `None` for a record that
-/// is not covered, and for a covered one the keys its bits name under the definition the
-/// body declares. What execution checks against the config in force, and what the proof must
-/// cover ([`RecordSigners::entries`]).
+/// Checks `record`, a record the node is given for a transaction of one of its own blocks,
+/// against `signer_keys`, the keys that signed the transaction as executing that block found
+/// them: a covered record names exactly those keys. A record that is not covered names none
+/// and passes.
 ///
 /// # Errors
 ///
-/// [`CoveredRecordError`] for a covered record of a body that carries no declaration or is
-/// signed with the guardian ([`record_of`] covers neither), and for one that names a key the
-/// declared definition does not have, a guardian's key, or other than one key: the owner's
-/// one signature.
-pub fn covered_signers(
-    body: &TransactionBody,
+/// [`NotTheSigners`] for a covered record with other bits.
+pub fn check_record(
     record: AuthorizationRecord,
-) -> Result<Option<RecordSigners>, CoveredRecordError> {
-    let AuthorizationRecord::Covered {
-        owner_keys,
-        custody_keys,
-    } = record
-    else {
-        return Ok(None);
-    };
-    let TransactionBody::Action(action) = body;
-    let declaration = action
-        .declaration
-        .as_ref()
-        .ok_or(CoveredRecordError::NoDeclaration)?;
-    if action.signed_with_custodian() {
-        return Err(CoveredRecordError::SignedWithGuardian);
+    signer_keys: SignerKeys,
+) -> Result<(), NotTheSigners> {
+    match record {
+        AuthorizationRecord::NotCovered => Ok(()),
+        AuthorizationRecord::Covered {
+            owner_keys,
+            custody_keys,
+        } if owner_keys == signer_keys.owner_keys && custody_keys == signer_keys.custody_keys => {
+            Ok(())
+        }
+        AuthorizationRecord::Covered { .. } => Err(NotTheSigners { signer_keys }),
     }
-    let signers =
-        RecordSigners::of_covered(owner_keys, custody_keys, &declaration.definition, None)
-            .map_err(CoveredRecordError::Record)?;
-    // The one owner signature a transaction carries (`AccountAuthorization`): a record of
-    // more keys would meet a threshold that no copy of it can.
-    if signers.owner.len() != 1 {
-        return Err(CoveredRecordError::NotOneKey {
-            num_keys: signers.owner.len(),
-        });
-    }
-    Ok(Some(signers))
 }
 
-/// The entries a proof must cover for the transaction with `body`, whose record is `record`
-/// (design §8.3): none for a record that is not covered, and for a covered one the
-/// transaction's ID with the hash of each key the record names ([`covered_signers`]).
-///
-/// # Errors
-///
-/// What [`covered_signers`] returns.
+/// The entries a proof must cover for the transaction `tx_id`, whose record is `record` and
+/// which `signers` signed (design §8.3): none for a record that is not covered, and for a
+/// covered one the transaction's ID with the hash of each of `signers`. The caller has
+/// `signers` be the keys the record names: from executing the block with the record's bits,
+/// or checked against the bits ([`check_record`]).
 pub fn covered_entries(
-    body: &TransactionBody,
+    tx_id: TxHash,
     record: AuthorizationRecord,
-) -> Result<Vec<AuthorizationEntry>, CoveredRecordError> {
-    Ok(covered_signers(body, record)?
-        .map(|signers| signers.entries(body.tx_hash()).collect())
-        .unwrap_or_default())
+    signers: &RecordSigners,
+) -> Vec<AuthorizationEntry> {
+    match record {
+        AuthorizationRecord::NotCovered => Vec::new(),
+        AuthorizationRecord::Covered { .. } => signers.entries(tx_id).collect(),
+    }
 }
 
 #[cfg(test)]

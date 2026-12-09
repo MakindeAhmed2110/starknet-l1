@@ -23,7 +23,7 @@ pub use ledger_core::{
     DelayedTransferKey,
 };
 
-use crate::authorization_record::{AuthorizationRecord, RecordSigners};
+use crate::authorization_record::{AuthorizationRecord, RecordSigners, SignerKeys};
 use crate::block::BlockHeader;
 use crate::chain_proof::ChainProof;
 use crate::hash::{Address, BlockHash, TxHash};
@@ -196,6 +196,17 @@ pub enum WriteOp {
     DeleteBlockUndo {
         block_hash: BlockHash,
     },
+    /// `block_signer_keys[block_hash] = signer_keys`, in the write that connects the block:
+    /// the keys that signed each of its transactions, in block order, as bits under the
+    /// configs in force at the transaction's point in the block (design §8.2).
+    PutBlockSignerKeys {
+        block_hash: BlockHash,
+        signer_keys: Vec<SignerKeys>,
+    },
+    /// Deletes `block_signer_keys[block_hash]`, in the write that disconnects the block.
+    DeleteBlockSignerKeys {
+        block_hash: BlockHash,
+    },
     /// `bans[ip] = banned_at` (seconds since the Unix epoch).
     PutBan {
         ip: IpAddr,
@@ -354,6 +365,11 @@ pub trait Storage: StateStorage {
     /// The undo record of a block of the current chain; `None` for any other block.
     fn block_undo(&self, block_hash: BlockHash) -> Option<BlockUndo>;
 
+    /// The keys that signed each transaction of a block of the current chain above genesis,
+    /// in block order (design §8.2); `None` for genesis, which holds no transaction, and for
+    /// any other block.
+    fn block_signer_keys(&self, block_hash: BlockHash) -> Option<Vec<SignerKeys>>;
+
     fn bans(&self) -> Vec<(IpAddr, u64)>;
 
     /// The range of the proven chain that starts after the block `after` (design §8.4).
@@ -400,6 +416,7 @@ pub struct MemoryStorage {
     delayed_transfers: BTreeMap<DelayedTransferKey, DelayedTransfer>,
     next_delayed_sequence_number: u64,
     block_undo: HashMap<BlockHash, BlockUndo>,
+    block_signer_keys: HashMap<BlockHash, Vec<SignerKeys>>,
     bans: HashMap<IpAddr, u64>,
 }
 
@@ -565,6 +582,15 @@ impl Storage for MemoryStorage {
                 WriteOp::DeleteBlockUndo { block_hash } => {
                     self.block_undo.remove(&block_hash);
                 }
+                WriteOp::PutBlockSignerKeys {
+                    block_hash,
+                    signer_keys,
+                } => {
+                    self.block_signer_keys.insert(block_hash, signer_keys);
+                }
+                WriteOp::DeleteBlockSignerKeys { block_hash } => {
+                    self.block_signer_keys.remove(&block_hash);
+                }
                 WriteOp::PutBan { ip, banned_at } => {
                     self.bans.insert(ip, banned_at);
                 }
@@ -676,6 +702,10 @@ impl Storage for MemoryStorage {
 
     fn block_undo(&self, block_hash: BlockHash) -> Option<BlockUndo> {
         self.block_undo.get(&block_hash).cloned()
+    }
+
+    fn block_signer_keys(&self, block_hash: BlockHash) -> Option<Vec<SignerKeys>> {
+        self.block_signer_keys.get(&block_hash).cloned()
     }
 
     fn bans(&self) -> Vec<(IpAddr, u64)> {

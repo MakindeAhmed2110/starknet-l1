@@ -5,12 +5,12 @@
 //! The node asks a peer for the ranges after its tip, which is where its proven chain ends.
 //! From the listing it then fetches, from the same peer, the headers up to the listing's end,
 //! each block's transaction IDs, the covered transactions as bodies and the others whole. All
-//! of it is held in memory. Once it is complete the node derives the entries, folds them onto
-//! the output its proven chain ends with, and asks for the proof to be verified with the
-//! result, which is not done while the node handles an event
-//! ([`crate::node::Action::VerifyProof`]). When it is told that the proof verifies it executes
-//! the blocks on a copy of its state that lives in memory. Only then is anything written: the
-//! blocks, their state, the records and the proof, in one write.
+//! of it is held in memory. Once it is complete the node executes the blocks on a copy of its
+//! state that lives in memory, derives the entries from what executing found and the records,
+//! folds them onto the output its proven chain ends with, and asks for the proof to be
+//! verified with the result, which is not done while the node handles an event
+//! ([`crate::node::Action::VerifyProof`]). Only when it is told that the proof verifies is
+//! anything written: the blocks, their state, the records and the proof, in one write.
 //!
 //! One interval is synced at a time, from one peer: the peer that sent the records sent the
 //! proof, so a failure is that peer's.
@@ -19,9 +19,9 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::iter::repeat_n;
 
 use crate::authorization_proof::ProofOutput;
-use crate::authorization_record::{AuthorizationRecord, RecordSigners, covered_signers};
+use crate::authorization_record::{AuthorizationRecord, RecordSigners, SignerKeys};
 use crate::block::SealedHeader;
-use crate::executor::{Executor, SignedBody};
+use crate::executor::{Executor, SignedBody, StateFailure};
 use crate::hash::{Address, BlockHash, TxHash};
 use crate::interval_size::IntervalSize;
 use crate::merkle::tx_list_root;
@@ -30,8 +30,8 @@ use crate::message::{
     MAX_TX_IDS_PER_REQUEST, Message,
 };
 use crate::node::fast_sync::{
-    DerivedRange, ExtendProvenChainError, PROOF_REQUEST_TIMEOUT_SECS, chain_proof_at_end, count_of,
-    listed_size_and_output,
+    DerivedRange, ExtendProvenChainError, PROOF_REQUEST_TIMEOUT_SECS, RangeBlock,
+    chain_proof_at_end, count_of, listed_size_and_output,
 };
 use crate::node::{DisconnectReason, HeaderRefusal, Node, check_tx_rules, touched_address};
 use crate::peer::Peer;
@@ -44,6 +44,7 @@ use crate::storage::{
     StateRow, StateRowKey, StateStorage, Storage, StoredHeader, WriteOp,
 };
 use crate::transaction::{Transaction, TransactionBody, action_of};
+use crate::tx_execution::{Signers, TxFailure};
 use crate::units::PeerId;
 
 /// Most blocks of one interval a node syncs from proofs. The entries bound an interval's
@@ -83,8 +84,17 @@ enum Stage {
     Verdict,
 }
 
-/// What the node derived of a complete interval when it asked for the listing's proof to be
-/// verified: what it executes and writes if the proof verifies.
+/// The keys that signed a transaction of the interval, as the node has them before it
+/// executes the block.
+enum TxSigners {
+    /// Of a transaction fetched whole: the keys of its signatures, which the node verified.
+    Signatures(RecordSigners),
+    /// Of a body: the keys its covered record names under the configs in force.
+    Named(SignerKeys),
+}
+
+/// What the node derived of a complete interval, the blocks executed, when it asked for the
+/// listing's proof to be verified: what it writes if the proof verifies.
 struct IntervalCheck {
     check: ProofCheckId,
     /// The output the proof must have.
@@ -94,10 +104,17 @@ struct IntervalCheck {
     listed: IntervalSize,
     /// The bodies of each block's transactions, in the block's order.
     block_bodies: Vec<Vec<TransactionBody>>,
-    /// The keys that signed each block's transactions, in the block's order: those a covered
-    /// record names for a body, which the proof is checked for, and those of the signatures
-    /// of a transaction fetched whole, which the node verified.
+    /// The keys that signed each block's transactions, in the block's order, as executing it
+    /// found them: of a body, those its covered record names under the configs in force,
+    /// which the proof is checked for; of a transaction fetched whole, those of the signatures
+    /// the node verified.
     block_signers: Vec<Vec<RecordSigners>>,
+    /// The writes of executing each block, in order, on the state the blocks before it
+    /// reached.
+    block_writes: Vec<Vec<WriteOp>>,
+    /// The executor that executed the blocks: its cache of account records is the state
+    /// after the interval.
+    executor: Executor,
     /// [`Node::num_proven_tip_changes`] when the interval was derived.
     num_proven_tip_changes: u64,
 }
@@ -833,14 +850,13 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         true
     }
 
-    /// Design §8.5 step 5, for a complete interval, which the code does before step 4:
-    /// derives the entries from the bodies and the records, folds the ranges' digests onto
-    /// the output the proven chain ends with, and asks for the listing's proof to be verified
-    /// with the result ([`crate::node::Action::VerifyProof`]). The sync then waits for the
-    /// verdict. Nothing is executed yet: the entries need no state, and the blocks of a
-    /// listing whose proof does not verify are not worth executing. The rules a block must
-    /// meet whatever the state are checked first, so that no proof is verified for an
-    /// interval the node would not take.
+    /// Design §8.5 steps 4 and 5, for a complete interval: executes the blocks on a copy of
+    /// the state in memory, derives the entries from what executing found and the records,
+    /// folds the ranges' digests onto the output the proven chain ends with, and asks for the
+    /// listing's proof to be verified with the result ([`crate::node::Action::VerifyProof`]).
+    /// The sync then waits for the verdict, holding the blocks' writes and the executor that
+    /// made them. A block that breaks a rule, whatever the state or on it, ends the interval
+    /// before any proof is asked for.
     fn ask_for_interval_verdict(&mut self, sync: &mut IntervalSync) -> Result<(), IntervalEnd> {
         let fault = |error| IntervalEnd::Fault(DisconnectReason::InvalidProvenRanges(error));
         let listing = sync
@@ -859,57 +875,142 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         let output = self
             .output_at_proven_end(verifier)
             .map_err(|_| IntervalEnd::NotTaken)?;
-        // The bodies move to what is derived of the interval: the wait for the verdict has
-        // no deadline, and holds them once. Each transaction goes with the keys that signed
-        // it: those a covered record names for a body, which the proof is checked for, and
-        // those of the signatures of one fetched whole, which the node verified.
+        // Design §8.5 step 4: the blocks, executed in memory. The entries of a block are the
+        // keys its covered records name under the configs in force, which depend on the
+        // state before it, so the blocks are executed before the proof is asked for, and the
+        // state they reach is kept until the verdict. The bodies move to what is kept: the
+        // wait for the verdict has no deadline, and holds them once.
         let bodies = std::mem::take(&mut sync.bodies);
+        let params = self.config.execution_params();
+        let mut state = IntervalState {
+            base: &self.storage,
+            rows: BTreeMap::new(),
+        };
+        let mut executor = Executor::new(self.config.account_cache_size);
+        let mut block_writes: Vec<Vec<WriteOp>> = Vec::with_capacity(sync.blocks.len());
         let mut block_bodies: Vec<Vec<TransactionBody>> = Vec::with_capacity(sync.blocks.len());
         let mut block_signers: Vec<Vec<RecordSigners>> = Vec::with_capacity(sync.blocks.len());
         for block in &sync.blocks {
+            let header = &block.stored.header;
+            // Each transaction with the keys that signed it. Those of one fetched whole are
+            // the keys of its signatures, which the node verified. Those of a body are the
+            // ones its covered record names under the configs in force at its point in the
+            // block, which executing the block reads; the proof is checked for them below.
             let mut tx_bodies: Vec<TransactionBody> = Vec::with_capacity(block.tx_ids.len());
-            let mut tx_signers: Vec<RecordSigners> = Vec::with_capacity(block.tx_ids.len());
+            let mut tx_signers: Vec<TxSigners> = Vec::with_capacity(block.tx_ids.len());
             for (tx_id, record) in block.tx_ids.iter().zip(&block.records) {
-                if let Some(body) = bodies.get(tx_id) {
-                    let record_signers = covered_signers(body, *record)
-                        .map_err(|error| {
+                match *record {
+                    // A covered transaction executes under the keys its record's bits name,
+                    // even where the node holds signatures of it: those bits are what it
+                    // stores and serves, and the keys the proof is checked for below.
+                    AuthorizationRecord::Covered {
+                        owner_keys,
+                        custody_keys,
+                    } => {
+                        let signer_keys = SignerKeys {
+                            owner_keys,
+                            custody_keys,
+                        };
+                        // Bits that no copy's signatures have are the peer's record: they
+                        // would meet a threshold that a node verifying signatures finds
+                        // unmet.
+                        signer_keys.check_one_key_per_role().map_err(|error| {
                             fault(ExtendProvenChainError::Record {
                                 tx_id: *tx_id,
                                 error,
                             })
-                        })?
-                        // A body the interval holds under a record that is not covered: the
-                        // blocks list the transaction twice, and no chain holds both.
-                        .ok_or(IntervalEnd::NotTaken)?;
-                    tx_bodies.push(body.clone());
-                    tx_signers.push(record_signers);
-                } else {
-                    let transaction = sync
-                        .transactions
-                        .get(tx_id)
-                        .expect("a complete interval holds every transaction");
-                    tx_bodies.push(transaction.body());
-                    tx_signers.push(RecordSigners::of_transaction(transaction));
+                        })?;
+                        let body = bodies.get(tx_id).expect(
+                            "a complete interval holds the body of every covered transaction",
+                        );
+                        tx_bodies.push(body.clone());
+                        tx_signers.push(TxSigners::Named(signer_keys));
+                    }
+                    AuthorizationRecord::NotCovered => {
+                        if bodies.contains_key(tx_id) {
+                            // A body the interval holds for a covered record, and this one is
+                            // not: the blocks list the transaction twice, and no chain holds
+                            // both.
+                            return Err(IntervalEnd::NotTaken);
+                        }
+                        let transaction = sync.transactions.get(tx_id).expect(
+                            "a complete interval holds every transaction whose record is not \
+                             covered",
+                        );
+                        tx_bodies.push(transaction.body());
+                        tx_signers.push(TxSigners::Signatures(RecordSigners::of_transaction(
+                            transaction,
+                        )));
+                    }
                 }
             }
-            block_bodies.push(tx_bodies);
-            block_signers.push(tx_signers);
-        }
-        drop(bodies);
-        // A block that breaks a rule is not the peer's fault: the header chain holds it. The
-        // sync by signatures marks it invalid.
-        for (block, bodies) in sync.blocks.iter().zip(&block_bodies) {
-            let header = &block.stored.header;
+            // A block that breaks a rule is not the peer's fault: the header chain holds
+            // it. The sync by signatures marks it invalid.
             if header.gas > self.config.block_gas_limit
-                || bodies.iter().any(|body| {
+                || tx_bodies.iter().any(|body| {
                     !self.is_body_includable(body)
                         || check_tx_rules(header, action_of(body)).is_err()
                 })
             {
                 return Err(IntervalEnd::NotTaken);
             }
+            let signed_bodies: Vec<SignedBody<'_>> = tx_bodies
+                .iter()
+                .zip(&tx_signers)
+                .map(|(body, signers)| match signers {
+                    TxSigners::Signatures(signers) => SignedBody::new(body, signers),
+                    TxSigners::Named(signer_keys) => SignedBody {
+                        body,
+                        signers: Signers::Named(*signer_keys),
+                    },
+                })
+                .collect();
+            let applied = executor
+                .apply_kinds(
+                    &state,
+                    &self.rules,
+                    &params,
+                    self.config.block_gas_limit,
+                    header,
+                    &signed_bodies,
+                )
+                .map_err(|failure| match failure {
+                    // Bits that cannot have authorized the transaction under the configs in
+                    // force (a key a config does not have, custodian keys where no custodian
+                    // signs, fewer than a threshold) are the peer's record, not the block
+                    // (design §8.5).
+                    StateFailure::Tx {
+                        index,
+                        failure: TxFailure::Record(error),
+                    } => fault(ExtendProvenChainError::Record {
+                        tx_id: block.tx_ids[index],
+                        error,
+                    }),
+                    // A block that fails on the state is not the peer's fault: the header
+                    // chain holds it. The sync by signatures marks it invalid.
+                    _ => IntervalEnd::NotTaken,
+                })?;
+            for write in &applied.writes {
+                if let WriteOp::PutStateRow(row) = write {
+                    state.rows.insert(row.key(), row.clone());
+                }
+            }
+            block_writes.push(applied.writes);
+            block_bodies.push(tx_bodies);
+            // The keys execution read for each transaction: of a body, the ones its record
+            // names.
+            block_signers.push(
+                applied
+                    .signers
+                    .into_iter()
+                    .map(|signers| signers.key_hashes)
+                    .collect(),
+            );
         }
+        drop(state);
+        drop(bodies);
 
+        // Step 5: the entries, the digests, and the output the proof must have.
         let mut derived_ranges = Vec::with_capacity(listing.ranges().len());
         let mut range_start = sync.after;
         let mut num_blocks_before = 0;
@@ -927,13 +1028,12 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 (last.block_hash, last.stored.height),
                 sync.blocks[range_blocks.clone()]
                     .iter()
-                    .zip(&block_bodies[range_blocks])
-                    .map(|(block, bodies)| {
-                        (
-                            block.block_hash,
-                            bodies.as_slice(),
-                            block.records.as_slice(),
-                        )
+                    .zip(&block_signers[range_blocks])
+                    .map(|(block, signers)| RangeBlock {
+                        block_hash: block.block_hash,
+                        tx_ids: &block.tx_ids,
+                        signers,
+                        records: &block.records,
                     }),
             )
             .map_err(fault)?;
@@ -954,15 +1054,17 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             listed,
             block_bodies,
             block_signers,
+            block_writes,
+            executor,
             num_proven_tip_changes,
         });
         Ok(())
     }
 
-    /// Design §8.5 steps 4 and 6, for an interval whose proof verified: executes the blocks
-    /// on a copy of the state in memory, and in one write stores the blocks, their
-    /// transactions, the state after them with each block's undo record, the records, the
-    /// ranges and the proof. The node's tip is then the interval's end. If anything fails
+    /// Design §8.5 step 6, for an interval whose proof verified: in one write stores the
+    /// blocks, their transactions, the state their execution reached with each block's undo
+    /// record, the records, the ranges and the proof. The node's tip is then the interval's
+    /// end. If the node's chain or proven chain moved since the interval was executed,
     /// nothing is written.
     fn commit_interval(&mut self, sync: IntervalSync, now: u64) -> Result<(), IntervalEnd> {
         let listing = sync.listing.expect("a complete interval has its listing");
@@ -972,6 +1074,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             listed,
             block_bodies,
             block_signers,
+            block_writes,
+            executor,
             num_proven_tip_changes,
             ..
         } = sync
@@ -986,40 +1090,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             return Err(IntervalEnd::NotTaken);
         }
 
-        // Step 4: the blocks, executed in memory.
-        let params = self.config.execution_params();
-        let mut state = IntervalState {
-            base: &self.storage,
-            rows: BTreeMap::new(),
-        };
-        let mut executor = Executor::new(self.config.account_cache_size);
-        let mut block_writes: Vec<Vec<WriteOp>> = Vec::with_capacity(sync.blocks.len());
-        for ((block, bodies), signers) in sync.blocks.iter().zip(&block_bodies).zip(&block_signers)
-        {
-            let signed_bodies: Vec<SignedBody<'_>> = bodies
-                .iter()
-                .zip(signers)
-                .map(|(body, signers)| SignedBody::new(body, signers))
-                .collect();
-            // A block that fails on the state is not the peer's fault: the header chain
-            // holds it. The sync by signatures marks it invalid.
-            let writes = executor
-                .apply_kinds(
-                    &state,
-                    &self.rules,
-                    &params,
-                    self.config.block_gas_limit,
-                    &block.stored.header,
-                    &signed_bodies,
-                )
-                .map_err(|_| IntervalEnd::NotTaken)?;
-            for write in &writes {
-                if let WriteOp::PutStateRow(row) = write {
-                    state.rows.insert(row.key(), row.clone());
-                }
-            }
-            block_writes.push(writes);
-        }
         let chain_proof = chain_proof_at_end(
             listing.format(),
             listing.proof().clone(),

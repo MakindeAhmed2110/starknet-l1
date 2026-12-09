@@ -42,32 +42,67 @@ use ledger_core::{
     num_required_signatures, priority_fee_per_gas, transfer_wait_seconds,
 };
 
+use crate::authorization_record::{KeyBits, RecordError, RecordSigners, SignerKeys};
 use crate::block_state::BlockState;
 pub use crate::delayed_queue_in_block::DelayedQueueError;
 use crate::hash::{Address, TxHash};
 use crate::storage::{AccountConfig, AccountDefinition, AccountRecord, StateStorage};
 use crate::transaction::{Amount, Nonce, Transfers};
 
-/// The hashes of the keys whose signatures on a transaction were verified, or proven: what
-/// execution compares with the configs in force.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub struct Signers<'a> {
-    /// The keys that signed for the account.
-    pub owner: &'a [KeyHash],
-    /// The keys that signed for the account's guardian: none unless the body's signer set is
-    /// `both`.
-    pub custodian: &'a [KeyHash],
+/// Who signed a transaction, as execution is told: what it compares with the configs in
+/// force.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Signers<'a> {
+    /// The hashes of the keys whose signatures on the transaction were verified, or that a
+    /// proof the node verified covers.
+    Keys {
+        /// The keys that signed for the account.
+        owner: &'a [KeyHash],
+        /// The keys that signed for the account's guardian: none unless the body's signer
+        /// set is `both`.
+        custodian: &'a [KeyHash],
+    },
+    /// The keys a covered record names (design §8.2), as bits under the configs in force at
+    /// the transaction's point in its block: of a transaction held as its body alone, whose
+    /// keys nothing else says. Execution reads the keys the bits name there, and the caller
+    /// has a proof cover them ([`ResolvedSigners::key_hashes`]).
+    Named(SignerKeys),
 }
 
 impl<'a> From<&'a SignerKeyHashes> for Signers<'a> {
     /// The signers of a transaction whose signatures carry `key_hashes`: none, or one key per
     /// role.
     fn from(key_hashes: &'a SignerKeyHashes) -> Self {
-        Self {
+        Self::Keys {
             owner: key_hashes.owner.as_slice(),
             custodian: key_hashes.custodian.as_slice(),
         }
     }
+}
+
+impl<'a> Signers<'a> {
+    /// The keys that sign in each role: the owner's, then the custodian's.
+    const fn by_role(self) -> (RoleSigners<'a>, RoleSigners<'a>) {
+        match self {
+            Self::Keys { owner, custodian } => {
+                (RoleSigners::Keys(owner), RoleSigners::Keys(custodian))
+            }
+            Self::Named(signer_keys) => (
+                RoleSigners::Named(signer_keys.owner_keys),
+                RoleSigners::Named(signer_keys.custody_keys),
+            ),
+        }
+    }
+}
+
+/// The keys that signed a transaction that executed, both ways of naming them.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct ResolvedSigners {
+    /// The keys as bits under the configs in force at the transaction's point in its block:
+    /// the account's for the owner's, its guardian's for the custodian's.
+    pub signer_keys: SignerKeys,
+    /// The same keys as their hashes, each role's in its definition's order.
+    pub key_hashes: RecordSigners,
 }
 
 /// What a network fixes for the execution of a transaction.
@@ -152,6 +187,10 @@ pub enum TxFailure {
     },
     /// The body's signer set is the owner alone, and guardian signers came with it.
     UnexpectedCustodianSigners,
+    /// The bits of the covered record the transaction came with ([`Signers::Named`]) name
+    /// keys that cannot have authorized it under the configs in force: a key a config does
+    /// not have, custodian keys where no custodian signs, or fewer than a threshold.
+    Record(RecordError),
     /// The guardian set no config, so nothing says which keys sign for it.
     CustodianHasNoDefinition,
     /// A transfer of an account that has a pending config change which is not due.
@@ -285,36 +324,65 @@ fn fee_of(
     }
 }
 
-/// Whether `signers` sign for the account with `definition`, its config in force: each is one
-/// of its keys, none twice, and they are as many as its threshold at least.
+/// The keys that sign in one role, as execution is told ([`Signers`]).
+#[derive(Clone, Copy)]
+enum RoleSigners<'a> {
+    Keys(&'a [KeyHash]),
+    Named(KeyBits),
+}
+
+/// Checks that `signers` sign for the account with `definition`, its config in force: each is
+/// one of its keys, none twice, and they are as many as its threshold at least. Returns them
+/// as bits under `definition` and as hashes in its order.
 fn check_keys(
     role: SignerRole,
-    signers: &[KeyHash],
+    signers: RoleSigners<'_>,
     definition: &AccountDefinition,
-) -> Result<(), TxFailure> {
-    for (index, key_hash) in signers.iter().enumerate() {
-        if !definition.key_hashes().contains(key_hash) {
-            return Err(TxFailure::NotAKey {
-                role,
-                key_hash: *key_hash,
-            });
+) -> Result<(KeyBits, Vec<KeyHash>), TxFailure> {
+    let key_bits = match signers {
+        RoleSigners::Keys(key_hashes) => {
+            for (index, key_hash) in key_hashes.iter().enumerate() {
+                if !definition.key_hashes().contains(key_hash) {
+                    return Err(TxFailure::NotAKey {
+                        role,
+                        key_hash: *key_hash,
+                    });
+                }
+                if key_hashes[..index].contains(key_hash) {
+                    return Err(TxFailure::SignerTwice {
+                        role,
+                        key_hash: *key_hash,
+                    });
+                }
+            }
+            KeyBits::naming(key_hashes, definition)
+                .map_err(|key_hash| TxFailure::NotAKey { role, key_hash })?
         }
-        if signers[..index].contains(key_hash) {
-            return Err(TxFailure::SignerTwice {
-                role,
-                key_hash: *key_hash,
-            });
-        }
-    }
+        RoleSigners::Named(key_bits) => key_bits,
+    };
+    let key_hashes = key_bits.key_hashes(definition).map_err(|error| {
+        TxFailure::Record(match role {
+            SignerRole::Owner => RecordError::Owner(error),
+            SignerRole::Custodian => RecordError::Custodian(error),
+        })
+    })?;
     let threshold = definition.threshold();
-    if signers.len() < usize::from(threshold) {
-        return Err(TxFailure::ThresholdNotMet {
-            role,
-            threshold,
-            num_signers: signers.len(),
+    if key_hashes.len() < usize::from(threshold) {
+        return Err(match signers {
+            RoleSigners::Keys(_) => TxFailure::ThresholdNotMet {
+                role,
+                threshold,
+                num_signers: key_hashes.len(),
+            },
+            // Too few bits are the record's fault, not the transaction's (design §8.5).
+            RoleSigners::Named(_) => TxFailure::Record(RecordError::BelowThreshold {
+                role,
+                threshold,
+                num_keys: key_hashes.len(),
+            }),
         });
     }
-    Ok(())
+    Ok((key_bits, key_hashes))
 }
 
 /// The config in force of the account at `address` in a block stamped `now`, with what the
@@ -419,7 +487,7 @@ fn is_signer_set_allowed(
 
 /// Check 4 of the module's list for an action whose sender has the config in force
 /// `definition`. Returns the guardian's config in force for an action signed by both, which
-/// the gas counts the threshold of.
+/// the gas counts the threshold of, and the keys that signed.
 fn check_signers(
     state: &mut BlockState<'_, impl StateStorage>,
     params: &ExecutionParams,
@@ -427,19 +495,36 @@ fn check_signers(
     definition: &AccountDefinition,
     body: &ActionBody,
     signers: Signers<'_>,
-) -> Result<Option<AccountDefinition>, TxFailure> {
+) -> Result<(Option<AccountDefinition>, ResolvedSigners), TxFailure> {
     let signer_set = body.signer_set;
     if !is_signer_set_allowed(definition, &body.action, signer_set) {
         return Err(TxFailure::SignerSetNotAllowed { signer_set });
     }
-    check_keys(SignerRole::Owner, signers.owner, definition)?;
+    let (owner_signers, custodian_signers) = signers.by_role();
+    let (owner_keys, owner) = check_keys(SignerRole::Owner, owner_signers, definition)?;
     let guardian = match (signer_set, definition.guardian()) {
         (SignerSet::Both, Some(guardian)) => guardian,
         (SignerSet::Owner, _) => {
-            if !signers.custodian.is_empty() {
-                return Err(TxFailure::UnexpectedCustodianSigners);
+            match custodian_signers {
+                RoleSigners::Keys(key_hashes) if !key_hashes.is_empty() => {
+                    return Err(TxFailure::UnexpectedCustodianSigners);
+                }
+                RoleSigners::Named(key_bits) if !key_bits.is_empty() => {
+                    return Err(TxFailure::Record(RecordError::UnexpectedCustodianKeys));
+                }
+                RoleSigners::Keys(_) | RoleSigners::Named(_) => {}
             }
-            return Ok(None);
+            let resolved = ResolvedSigners {
+                signer_keys: SignerKeys {
+                    owner_keys,
+                    custody_keys: KeyBits::NONE,
+                },
+                key_hashes: RecordSigners {
+                    owner,
+                    custodian: Vec::new(),
+                },
+            };
+            return Ok((None, resolved));
         }
         // `is_signer_set_allowed` let neither through: both on an account with no guardian,
         // and the guardian alone.
@@ -450,12 +535,19 @@ fn check_signers(
     let guardian_definition = config_in_force(state, params, now, guardian)?
         .ok_or(TxFailure::CustodianHasNoDefinition)?
         .definition;
-    check_keys(
+    let (custody_keys, custodian) = check_keys(
         SignerRole::Custodian,
-        signers.custodian,
+        custodian_signers,
         &guardian_definition,
     )?;
-    Ok(Some(guardian_definition))
+    let resolved = ResolvedSigners {
+        signer_keys: SignerKeys {
+            owner_keys,
+            custody_keys,
+        },
+        key_hashes: RecordSigners { owner, custodian },
+    };
+    Ok((Some(guardian_definition), resolved))
 }
 
 /// The part of check 4 of the module's list that depends on the copy of a transaction and
@@ -474,13 +566,14 @@ pub(crate) fn check_keys_in_force(
     body: &ActionBody,
     signers: Signers<'_>,
 ) -> Result<(), TxFailure> {
+    let (owner_signers, custodian_signers) = signers.by_role();
     let guardian = match &body.declaration {
         Some(declaration) => declaration.definition.guardian(),
         None => {
             let Some(config) = config_in_force(state, params, now, body.sender)? else {
                 return Ok(());
             };
-            check_keys(SignerRole::Owner, signers.owner, &config.definition)?;
+            check_keys(SignerRole::Owner, owner_signers, &config.definition)?;
             config.definition.guardian()
         }
     };
@@ -495,9 +588,10 @@ pub(crate) fn check_keys_in_force(
     };
     check_keys(
         SignerRole::Custodian,
-        signers.custodian,
+        custodian_signers,
         &guardian_config.definition,
     )
+    .map(|_| ())
 }
 
 /// The sum of the amounts of `transfers` ([`total_amount`], as the original transaction has it):
@@ -542,8 +636,21 @@ pub(crate) fn execute_tx(
     body: &TransactionBody,
     signers: Signers<'_>,
 ) -> Result<TxOutcome, TxFailure> {
+    execute_signed_tx(state, params, pricing, now, body, signers).map(|(outcome, _)| outcome)
+}
+
+/// [`execute_tx`], which also returns the keys that signed, as the configs in force at the
+/// transaction's point name them.
+pub(crate) fn execute_signed_tx(
+    state: &mut BlockState<'_, impl StateStorage>,
+    params: &ExecutionParams,
+    pricing: Pricing,
+    now: u64,
+    body: &TransactionBody,
+    signers: Signers<'_>,
+) -> Result<(TxOutcome, ResolvedSigners), TxFailure> {
     let TransactionBody::Action(body) = body;
-    execute_action_tx(state, params, pricing, now, body, signers)
+    execute_signed_action_tx(state, params, pricing, now, body, signers)
 }
 
 /// [`execute_tx`] of the body of an action, for a caller that holds it outside a
@@ -556,6 +663,18 @@ pub(crate) fn execute_action_tx(
     body: &ActionBody,
     signers: Signers<'_>,
 ) -> Result<TxOutcome, TxFailure> {
+    execute_signed_action_tx(state, params, pricing, now, body, signers).map(|(outcome, _)| outcome)
+}
+
+/// [`execute_signed_tx`] of the body of an action.
+fn execute_signed_action_tx(
+    state: &mut BlockState<'_, impl StateStorage>,
+    params: &ExecutionParams,
+    pricing: Pricing,
+    now: u64,
+    body: &ActionBody,
+    signers: Signers<'_>,
+) -> Result<(TxOutcome, ResolvedSigners), TxFailure> {
     // Check 1 of the module's list: the network. Nothing is written before it.
     if body.network != params.network {
         return Err(TxFailure::WrongNetwork {
@@ -611,7 +730,7 @@ fn execute_action(
     now: u64,
     body: &ActionBody,
     signers: Signers<'_>,
-) -> Result<TxOutcome, TxFailure> {
+) -> Result<(TxOutcome, ResolvedSigners), TxFailure> {
     body.check()?;
     if matches!(&body.action, Action::Transfers(transfers) if transfers.is_empty()) {
         return Err(TxFailure::NoRecipient);
@@ -640,7 +759,8 @@ fn execute_action(
         }
         None => config_in_force(state, params, now, body.sender)?.ok_or(TxFailure::NoDefinition)?,
     };
-    let guardian_definition = check_signers(state, params, now, &config.definition, body, signers)?;
+    let (guardian_definition, resolved_signers) =
+        check_signers(state, params, now, &config.definition, body, signers)?;
     let num_signatures = num_required_signatures(&config.definition, guardian_definition.as_ref());
     sender.nonce = Nonce(sender.nonce.checked_add(1).ok_or(TxFailure::Overflow)?);
     let action = CheckedAction {
@@ -649,7 +769,7 @@ fn execute_action(
         config,
         num_signatures,
     };
-    match &body.action {
+    let outcome = match &body.action {
         Action::Transfers(transfers) => {
             request_transfers(state, params, pricing, now, action, transfers)
         }
@@ -657,7 +777,8 @@ fn execute_action(
             request_change(state, params, pricing, now, action, change)
         }
         Action::Alert(level) => request_alert(state, params, pricing, now, action, *level),
-    }
+    }?;
+    Ok((outcome, resolved_signers))
 }
 
 /// A transfer is refused while its account has a pending change that is not due. Otherwise

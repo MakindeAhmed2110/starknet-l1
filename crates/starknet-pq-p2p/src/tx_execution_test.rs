@@ -6,14 +6,19 @@ use ledger_core::{
 
 use proptest::prelude::*;
 
-use crate::storage::{AccountConfig, AccountDefinition, AccountRecord, AlertLevel};
+use crate::authorization_record::{
+    KeyBitOutOfRange, KeyBits, RecordError, RecordSigners, SignerKeys,
+};
+use crate::executor::{Executor, SignedBody, StateFailure};
+use crate::rules::test_support::rules;
+use crate::storage::{AccountConfig, AccountDefinition, AccountRecord, AlertLevel, Storage};
 use crate::test_world::{
     DAY, FUNDS, GRID, HOUR, MIN_TRANSFER_DELAY, PRIORITY, PRODUCER, REWARD, START, STEPS, TIP_CAP,
     TestAccount, Tx, World, account, account_of, alert, change, fee, fresh, guarded, key_hash,
     params_with, plain, record, tower, transfer, transfers, trivial_change,
 };
 use crate::transaction::{Amount, Nonce};
-use crate::tx_execution::{SignerRole, TxFailure};
+use crate::tx_execution::{ResolvedSigners, SignerRole, Signers, TxFailure};
 
 // The gas of the test transactions, by the gas table: a signature is 50,000, a body byte 16,
 // a balance change 500, a new record 20,000, the row of a delayed transfer 20,000, a
@@ -1764,6 +1769,281 @@ proptest! {
                 at_other_time.header.release_commitment
             );
             world.apply(now, &txs).unwrap();
+        }
+    }
+}
+
+fn signer_keys(owner_byte: u8, custody_byte: u8) -> SignerKeys {
+    SignerKeys {
+        owner_keys: KeyBits::from_byte(owner_byte),
+        custody_keys: KeyBits::from_byte(custody_byte),
+    }
+}
+
+/// `tx` as execution is told the bits of its signers, a covered record's, in place of their
+/// hashes.
+fn named(tx: &Tx, signer_keys: SignerKeys) -> SignedBody<'_> {
+    SignedBody {
+        body: &tx.body,
+        signers: Signers::Named(signer_keys),
+    }
+}
+
+/// Applies `tx` alone in a block stamped `now`, told the bits of its signers. The header is
+/// the one of the block of `tx` with the signers it carries.
+fn apply_named(
+    world: &mut World,
+    now: u64,
+    tx: &Tx,
+    signer_keys: SignerKeys,
+) -> Result<Vec<ResolvedSigners>, StateFailure> {
+    let header = world.header_of(now, 1, core::slice::from_ref(tx)).header;
+    world.apply_signed_under(&header, &[named(tx, signer_keys)])
+}
+
+/// The failure of `tx` told the bits `signer_keys`, alone in a block stamped `now`, which
+/// leaves the state as it was.
+fn named_failure(world: &mut World, now: u64, tx: &Tx, signer_keys: SignerKeys) -> TxFailure {
+    let rows_before = world.storage.state_rows();
+    let failure = match apply_named(world, now, tx, signer_keys) {
+        Err(StateFailure::Tx { index: 0, failure }) => failure,
+        other => panic!("expected the transaction to fail, got {other:?}"),
+    };
+    assert_eq!(world.storage.state_rows(), rows_before);
+    failure
+}
+
+/// A chain with a guardian of three keys, 7 to 9, any one of which signs, and an account it
+/// guards of three keys, 1 to 3, two of which sign. Returns the guarded account's transfer
+/// signed by both: by its keys 3 and 1, in that order, and by the guardian's key 8.
+fn world_of_several_keys() -> (World, TestAccount, Tx) {
+    let keys = |seeds: [u8; 3]| seeds.map(key_hash).to_vec();
+    let guardian = account_of(
+        9,
+        AccountDefinition::new(keys([7, 8, 9]), 1, AccountDelays::NONE, vec![], None).unwrap(),
+    );
+    let alice = account_of(
+        1,
+        AccountDefinition::new(
+            keys([1, 2, 3]),
+            2,
+            AccountDelays::new(MIN_TRANSFER_DELAY, DAY, RecoveryDelay::Never).unwrap(),
+            vec![],
+            Some(guardian.address),
+        )
+        .unwrap(),
+    );
+    let mut world = World::new();
+    world.declare(&guardian);
+    world.declare(&alice);
+    let tx = transfer(&alice, 1, &[(fresh(0x51), 5)])
+        .with_body(|body| body.signer_set = SignerSet::Both)
+        .with_owner_signers(&[key_hash(3), key_hash(1)])
+        .with_custodian_signers(&[key_hash(8)]);
+    (world, alice, tx)
+}
+
+#[test]
+fn test_execution_names_each_signer_by_its_place_in_the_config_in_force() {
+    let (mut world, _alice, tx) = world_of_several_keys();
+    let applied = world.header_of(START, 1, core::slice::from_ref(&tx));
+    let resolved = world
+        .apply_signed_under(&applied.header, &[tx.signed()])
+        .unwrap();
+    // The owner's first and third keys and the guardian's second, each role's hashes in its
+    // definition's order whatever order they came in.
+    let expected = vec![ResolvedSigners {
+        signer_keys: signer_keys(0b101, 0b010),
+        key_hashes: RecordSigners {
+            owner: vec![key_hash(1), key_hash(3)],
+            custodian: vec![key_hash(8)],
+        },
+    }];
+    assert_eq!(resolved, expected);
+    // The block's bits are stored with it, and go with it.
+    let block_hash = applied.header.hash();
+    assert_eq!(
+        world.storage.block_signer_keys(block_hash),
+        Some(vec![signer_keys(0b101, 0b010)])
+    );
+    let rows_by_keys = world.storage.state_rows();
+    world.revert(&applied);
+    assert_eq!(world.storage.block_signer_keys(block_hash), None);
+
+    // Told the bits in place of the hashes, execution reads the same keys and writes the
+    // same rows.
+    let (mut by_bits, _, _) = world_of_several_keys();
+    assert_eq!(
+        apply_named(&mut by_bits, START, &tx, signer_keys(0b101, 0b010)),
+        Ok(expected)
+    );
+    assert_eq!(by_bits.storage.state_rows(), rows_by_keys);
+    assert_eq!(
+        by_bits.storage.block_signer_keys(block_hash),
+        Some(vec![signer_keys(0b101, 0b010)])
+    );
+}
+
+#[test]
+fn test_bits_that_name_too_few_keys_or_none_of_the_config_in_force_fail_the_transaction() {
+    let (mut world, alice, tx) = world_of_several_keys();
+    // The first bit past the last key of each definition, which has three.
+    let out_of_range = KeyBitOutOfRange {
+        index: 3,
+        num_keys: 3,
+    };
+    assert_eq!(
+        named_failure(&mut world, START, &tx, signer_keys(0b1101, 0b010)),
+        TxFailure::Record(RecordError::Owner(out_of_range))
+    );
+    assert_eq!(
+        named_failure(&mut world, START, &tx, signer_keys(0b101, 0b1010)),
+        TxFailure::Record(RecordError::Custodian(out_of_range))
+    );
+    // Fewer keys than a threshold: one of the owner's two, none of them, and none of the
+    // guardian's one. Bits that name too few are the record's fault, as signatures that
+    // are too few are the transaction's.
+    for (owner_byte, num_keys) in [(0b100, 1), (0, 0)] {
+        assert_eq!(
+            named_failure(&mut world, START, &tx, signer_keys(owner_byte, 0b010)),
+            TxFailure::Record(RecordError::BelowThreshold {
+                role: SignerRole::Owner,
+                threshold: 2,
+                num_keys,
+            })
+        );
+    }
+    assert_eq!(
+        named_failure(&mut world, START, &tx, signer_keys(0b101, 0)),
+        TxFailure::Record(RecordError::BelowThreshold {
+            role: SignerRole::Custodian,
+            threshold: 1,
+            num_keys: 0,
+        })
+    );
+    // Every key of both definitions, the most the bits can name, signs.
+    let all_keys = apply_named(&mut world, START, &tx, signer_keys(0b111, 0b111));
+    assert_eq!(
+        all_keys.map(|resolved| resolved[0].signer_keys),
+        Ok(signer_keys(0b111, 0b111))
+    );
+    // Guardian bits on an action the owner alone signs: a change of the account's config.
+    let by_owner = trivial_change(&alice, 2).with_owner_signers(&[key_hash(1), key_hash(2)]);
+    assert_eq!(
+        named_failure(&mut world, START, &by_owner, signer_keys(0b011, 0b1)),
+        TxFailure::Record(RecordError::UnexpectedCustodianKeys)
+    );
+    // The same told as hashes is the failure of a transaction whose signatures say so.
+    assert_eq!(
+        world.failure(
+            START,
+            &by_owner.clone().with_custodian_signers(&[key_hash(7)])
+        ),
+        TxFailure::UnexpectedCustodianSigners
+    );
+    assert_eq!(
+        apply_named(&mut world, START, &by_owner, signer_keys(0b011, 0)).map(|_| ()),
+        Ok(())
+    );
+}
+
+#[test]
+fn test_the_same_key_has_other_bits_once_another_config_is_in_force() {
+    // The account's one key is 5; it adds key 1, which sorts before it. The change is due an
+    // hour later.
+    let bob = account(
+        5,
+        AccountDelays::without_recovery(HOUR).unwrap(),
+        vec![],
+        None,
+    );
+    let mut world = World::new();
+    world.declare(&bob);
+    let two_keys = DefinitionChange {
+        key_hashes: Some(BoundedVec::new(vec![key_hash(1), key_hash(5)]).unwrap()),
+        ..DefinitionChange::default()
+    };
+    let requested = change(&bob, 1, two_keys);
+    let header = world
+        .header_of(START, 1, core::slice::from_ref(&requested))
+        .header;
+    let resolved = world
+        .apply_signed_under(&header, &[requested.signed()])
+        .unwrap();
+    assert_eq!(resolved[0].signer_keys, signer_keys(0b01, 0));
+
+    let due_time = START + HOUR;
+    let later = transfer(&bob, 2, &[(fresh(0x51), 5)]);
+    // A second before, the bit past the one key names nothing.
+    assert_eq!(
+        named_failure(&mut world, due_time - 1, &later, signer_keys(0b10, 0)),
+        TxFailure::Record(RecordError::Owner(KeyBitOutOfRange {
+            index: 1,
+            num_keys: 1
+        }))
+    );
+    // At the time, key 5 is the config's second key, and the first bit names key 1: a proof
+    // for a record with that bit must cover key 1's signature.
+    let header = world
+        .header_of(due_time, 1, core::slice::from_ref(&later))
+        .header;
+    let by_first_bit = Executor::new(0)
+        .apply_kinds(
+            &world.storage,
+            &rules(),
+            &world.params,
+            ledger_core::BLOCK_GAS_LIMIT,
+            &header,
+            &[named(&later, signer_keys(0b01, 0))],
+        )
+        .unwrap();
+    assert_eq!(
+        by_first_bit.signers[0].key_hashes,
+        RecordSigners {
+            owner: vec![key_hash(1)],
+            custodian: vec![],
+        }
+    );
+    let resolved = world
+        .apply_signed_under(&header, &[later.signed()])
+        .unwrap();
+    assert_eq!(
+        resolved,
+        vec![ResolvedSigners {
+            signer_keys: signer_keys(0b10, 0),
+            key_hashes: RecordSigners {
+                owner: vec![key_hash(5)],
+                custodian: vec![],
+            },
+        }]
+    );
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(32))]
+
+    /// A block executed with the bits of its signers, as executing it with their hashes
+    /// found them, reads the same keys and leaves the same state.
+    #[test]
+    fn test_a_block_told_the_bits_of_its_signers_executes_as_told_their_hashes(
+        blocks in proptest::collection::vec(arbitrary_block(), 1..10),
+    ) {
+        let mut by_keys = generated_world(ledger_core::BLOCK_GAS_LIMIT);
+        let mut by_bits = generated_world(ledger_core::BLOCK_GAS_LIMIT);
+        let mut now = START;
+        for (seconds_after_parent, actions) in &blocks {
+            now += seconds_after_parent;
+            let txs = valid_txs(&by_keys, now, actions);
+            let header = by_keys.header_of(now, 1, &txs).header;
+            let signed: Vec<SignedBody<'_>> = txs.iter().map(Tx::signed).collect();
+            let resolved = by_keys.apply_signed_under(&header, &signed).unwrap();
+            let told_bits: Vec<SignedBody<'_>> = txs
+                .iter()
+                .zip(&resolved)
+                .map(|(tx, signers)| named(tx, signers.signer_keys))
+                .collect();
+            prop_assert_eq!(by_bits.apply_signed_under(&header, &told_bits), Ok(resolved));
+            prop_assert_eq!(by_bits.storage.state_rows(), by_keys.storage.state_rows());
         }
     }
 }

@@ -28,7 +28,7 @@ use ledger_core::{
 use redb::{
     Database, Durability, MultimapTableDefinition, ReadableDatabase, ReadableTable, TableDefinition,
 };
-use starknet_pq_p2p::authorization_record::{AuthorizationRecord, RecordSigners};
+use starknet_pq_p2p::authorization_record::{AuthorizationRecord, RecordSigners, SignerKeys};
 use starknet_pq_p2p::chain_proof::ChainProof;
 use starknet_pq_p2p::hash::{Address, BlockHash, TxHash};
 use starknet_pq_p2p::proven_range::ProvenRange;
@@ -40,9 +40,10 @@ use starknet_pq_p2p::units::Height;
 use tracing::error;
 
 use crate::table_rows::{
-    ban_key, decode_account, decode_block_records, decode_block_undo, decode_chain_tip,
-    decode_stored_header, decode_tx_ids, encode_account, encode_block_records, encode_block_undo,
-    encode_chain_tip, encode_stored_header, encode_tx_ids,
+    ban_key, decode_account, decode_block_records, decode_block_signer_keys, decode_block_undo,
+    decode_chain_tip, decode_stored_header, decode_tx_ids, encode_account, encode_block_records,
+    encode_block_signer_keys, encode_block_undo, encode_chain_tip, encode_stored_header,
+    encode_tx_ids,
 };
 
 type HashKey = &'static [u8; 32];
@@ -91,6 +92,10 @@ const PROVEN_RANGES: TableDefinition<HashKey, &[u8]> = TableDefinition::new("pro
 /// Block hash → the records of the block's transactions, in block order (design §8.2). A file
 /// written before it gains it empty.
 const BLOCK_RECORDS: TableDefinition<HashKey, &[u8]> = TableDefinition::new("block_records");
+/// Block hash → the keys that signed each of the block's transactions
+/// ([`encode_block_signer_keys`]), for a block of the current chain above genesis.
+const BLOCK_SIGNER_KEYS: TableDefinition<HashKey, &[u8]> =
+    TableDefinition::new("block_signer_keys");
 /// The height a checkpoint ends at → the encoded chain proof (design §8.4). A file written
 /// before it gains it empty.
 const CHECKPOINTS: TableDefinition<u64, &[u8]> = TableDefinition::new("checkpoints");
@@ -102,6 +107,8 @@ const LATEST_CHAIN_PROOF_KEY: &str = "latest_chain_proof";
 const NETWORK_PARAMS_KEY: &str = "network_params";
 const FORMAT_VERSION_KEY: &str = "format_version";
 /// The version of the tables and row encodings. A file of another version is refused.
+/// Version 13 holds the table `block_signer_keys`, which every block of the current chain
+/// above genesis has a row of: a file of version 12 has none for its blocks.
 /// Version 12 holds the transactions of the account design in `txs` and `tx_bodies`, in an
 /// encoding a build of version 11 does not decode, and the table `proven_signers`.
 /// Version 11 holds headers of 156 bytes, their target in the 4 bytes of its compact form,
@@ -114,7 +121,7 @@ const FORMAT_VERSION_KEY: &str = "format_version";
 /// does not decode. Version 7 holds the queue of delayed transfers: the tables `delayed_transfers` and
 /// `delayed_meta`, and their rows in the undo records, which a build of version 6 does not
 /// decode. Version 6 put the time an alert was raised at the end of a row of `accounts`.
-pub const FORMAT_VERSION: u64 = 12;
+pub const FORMAT_VERSION: u64 = 13;
 
 /// Why a database file could not be opened.
 #[derive(Debug)]
@@ -235,6 +242,7 @@ impl RedbStorage {
             transaction.open_table(DELAYED_TRANSFERS)?;
             transaction.open_table(DELAYED_META)?;
             transaction.open_table(BLOCK_UNDO)?;
+            transaction.open_table(BLOCK_SIGNER_KEYS)?;
             transaction.open_table(BANS)?;
             transaction.open_table(PROVEN_RANGES)?;
             transaction.open_table(BLOCK_RECORDS)?;
@@ -278,6 +286,7 @@ impl RedbStorage {
             let mut delayed_transfers = transaction.open_table(DELAYED_TRANSFERS)?;
             let mut delayed_meta = transaction.open_table(DELAYED_META)?;
             let mut block_undo = transaction.open_table(BLOCK_UNDO)?;
+            let mut block_signer_keys = transaction.open_table(BLOCK_SIGNER_KEYS)?;
             let mut bans = transaction.open_table(BANS)?;
             let mut chain_meta = transaction.open_table(CHAIN_META)?;
             let mut proven_txs = transaction.open_table(PROVEN_TXS)?;
@@ -400,6 +409,18 @@ impl RedbStorage {
                     }
                     WriteOp::DeleteBlockUndo { block_hash } => {
                         block_undo.remove(block_hash.as_bytes())?;
+                    }
+                    WriteOp::PutBlockSignerKeys {
+                        block_hash,
+                        signer_keys,
+                    } => {
+                        block_signer_keys.insert(
+                            block_hash.as_bytes(),
+                            encode_block_signer_keys(&signer_keys).as_slice(),
+                        )?;
+                    }
+                    WriteOp::DeleteBlockSignerKeys { block_hash } => {
+                        block_signer_keys.remove(block_hash.as_bytes())?;
                     }
                     WriteOp::PutBan { ip, banned_at } => {
                         bans.insert(ban_key(ip).as_str(), banned_at)?;
@@ -672,6 +693,8 @@ const fn must_survive_a_crash(op: &WriteOp) -> bool {
         | WriteOp::PutStateRow(_)
         | WriteOp::PutBlockUndo { .. }
         | WriteOp::DeleteBlockUndo { .. }
+        | WriteOp::PutBlockSignerKeys { .. }
+        | WriteOp::DeleteBlockSignerKeys { .. }
         | WriteOp::PutProvenRange { .. }
         | WriteOp::DeleteProvenRange { .. }
         | WriteOp::PutBlockRecords { .. }
@@ -851,6 +874,15 @@ impl Storage for RedbStorage {
             "block_undo",
             block_hash.as_bytes(),
             decode_block_undo,
+        )
+    }
+
+    fn block_signer_keys(&self, block_hash: BlockHash) -> Option<Vec<SignerKeys>> {
+        self.row(
+            BLOCK_SIGNER_KEYS,
+            "block_signer_keys",
+            block_hash.as_bytes(),
+            decode_block_signer_keys,
         )
     }
 

@@ -6,6 +6,7 @@ use ledger_core::{
 };
 
 use super::*;
+use crate::authorization_record::{KeyBits, SignerKeys};
 use crate::block::test_support::header;
 use crate::config::test_support::delay_params;
 use crate::hash::{BlockHash, TxHash};
@@ -64,7 +65,7 @@ impl Tx {
     fn signed(&self) -> SignedBody<'_> {
         SignedBody {
             body: &self.body,
-            signers: Signers {
+            signers: Signers::Keys {
                 owner: &self.owner,
                 custodian: &[],
             },
@@ -213,14 +214,16 @@ fn apply(
     transactions: &[Tx],
 ) -> Result<Vec<WriteOp>, StateFailure> {
     let transactions = signed(transactions);
-    executor.apply_kinds(
-        storage,
-        &rules(),
-        &params(),
-        BLOCK_GAS_LIMIT,
-        header,
-        &transactions,
-    )
+    executor
+        .apply_kinds(
+            storage,
+            &rules(),
+            &params(),
+            BLOCK_GAS_LIMIT,
+            header,
+            &transactions,
+        )
+        .map(|applied| applied.writes)
 }
 
 /// What a block built from `selection` at base price 1 holds and carries, under
@@ -263,9 +266,19 @@ fn apply_moves_amounts_burns_the_base_fee_and_pays_the_producer_the_priority_fee
     let gas = gas_creating(0);
     let header = block(9, gas);
     let ops = apply(&mut executor, &storage, &header, &[tx]).unwrap();
-    // Three account rows, the definition the sender's first action declares, and the undo
-    // record.
-    assert_eq!(ops.len(), 5);
+    // Three account rows, the definition the sender's first action declares, the undo
+    // record, and the keys that signed: the one key of the sender's config.
+    assert_eq!(ops.len(), 6);
+    assert_eq!(
+        ops[5],
+        WriteOp::PutBlockSignerKeys {
+            block_hash: header.hash(),
+            signer_keys: vec![SignerKeys {
+                owner_keys: KeyBits::from_byte(0b1),
+                custody_keys: KeyBits::NONE,
+            }],
+        }
+    );
     assert_eq!(
         ops[4],
         WriteOp::PutBlockUndo {
@@ -939,12 +952,22 @@ fn apply_and_revert_need_the_execution_state_and_no_node_storage() {
         gas_at_tip(&executor, &state, &transaction(3, 0, 0, 2, 5)),
         gas_updating(0)
     );
+    assert_eq!(
+        ops.pop(),
+        Some(WriteOp::PutBlockSignerKeys {
+            block_hash: header.hash(),
+            signer_keys: vec![SignerKeys {
+                owner_keys: KeyBits::from_byte(0b1),
+                custody_keys: KeyBits::NONE,
+            }],
+        })
+    );
     let Some(WriteOp::PutBlockUndo { block_hash, undo }) = ops.pop() else {
-        panic!("the last write of an applied block is its undo record");
+        panic!("the write before an applied block's signer keys is its undo record");
     };
     assert_eq!(block_hash, header.hash());
     // Reverting takes the record and reads nothing: its writes are the record's rows, then
-    // the deletion of the record.
+    // the deletion of the record and of the block's signer keys.
     let mut expected: Vec<WriteOp> = undo
         .rows_before
         .iter()
@@ -952,6 +975,7 @@ fn apply_and_revert_need_the_execution_state_and_no_node_storage() {
         .map(WriteOp::PutStateRow)
         .collect();
     expected.push(WriteOp::DeleteBlockUndo { block_hash });
+    expected.push(WriteOp::DeleteBlockSignerKeys { block_hash });
     assert_eq!(executor.revert(&header, undo), expected);
     assert_eq!(executor.view(&state, address(1)), record(FUNDS, 0));
     assert_eq!(executor.view(&state, address(2)), AccountRecord::default());
@@ -978,7 +1002,7 @@ fn the_undo_record_holds_a_row_once_however_many_times_the_block_wrote_it() {
         StateRow::AccountConfig(address(2), None),
     ];
     rows_before.sort_by_key(StateRow::key);
-    assert_eq!(ops.len(), 6);
+    assert_eq!(ops.len(), 7);
     assert_eq!(
         ops[5],
         WriteOp::PutBlockUndo {
@@ -1183,8 +1207,22 @@ proptest::proptest! {
                 prop_assert_eq!(&generated_views(&executor, &storage), &generated_rows(&storage));
                 continue;
             };
+            // The last write is the keys that signed: each generated sender's one key.
+            prop_assert_eq!(
+                ops.pop(),
+                Some(WriteOp::PutBlockSignerKeys {
+                    block_hash: header.hash(),
+                    signer_keys: vec![
+                        SignerKeys {
+                            owner_keys: KeyBits::from_byte(0b1),
+                            custody_keys: KeyBits::NONE,
+                        };
+                        txs.len()
+                    ],
+                })
+            );
             let Some(WriteOp::PutBlockUndo { block_hash, undo }) = ops.last().cloned() else {
-                panic!("the last write of an applied block is its undo record");
+                panic!("the write before an applied block's signer keys is its undo record");
             };
             prop_assert_eq!(block_hash, header.hash());
             let written: Vec<StateRow> = ops[..ops.len() - 1]
@@ -1286,6 +1324,9 @@ fn revert_writes_back_the_rows_of_every_state_table() {
     );
     let mut expected: Vec<WriteOp> = rows_before.into_iter().map(WriteOp::PutStateRow).collect();
     expected.push(WriteOp::DeleteBlockUndo {
+        block_hash: header.hash(),
+    });
+    expected.push(WriteOp::DeleteBlockSignerKeys {
         block_hash: header.hash(),
     });
     assert_eq!(ops, expected);

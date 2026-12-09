@@ -84,6 +84,9 @@ pub enum ProverStopped {
     /// closes only with a signature (design §8.4) and is listed whole, so no listing can hold
     /// the range that would take this block, and the proven chain cannot pass it.
     RangeCannotBeListed { height: Height },
+    /// The node holds, for the block at `height`, signer keys that are not one per
+    /// transaction: its storage breaks its own rule.
+    SignerKeysCount { height: Height },
 }
 
 impl fmt::Display for ProverStopped {
@@ -95,6 +98,11 @@ impl fmt::Display for ProverStopped {
                 formatter,
                 "the open range holds no signature, and with the transactions of the block at \
                  height {} it has more records than a listing holds",
+                height.0
+            ),
+            Self::SignerKeysCount { height } => write!(
+                formatter,
+                "the node's signer keys of the block at height {} are not one per transaction",
                 height.0
             ),
             Self::OtherFormat { found } => write!(
@@ -440,22 +448,42 @@ impl ChainProver {
                 }
                 break;
             };
-            // The record of each transaction, and the signature of each one a proof covers:
-            // the owner's, the one signature such a transaction carries.
+            let Some(block_signer_keys) = self.handle.block_signer_keys(block_hash).await? else {
+                // The block left the current chain since it was read; the next step starts
+                // again.
+                work.open = Some(range);
+                self.abandon(work);
+                return Ok(Pace::Poll);
+            };
+            if block_signer_keys.len() != transactions.len() {
+                return Err(ProverStopped::SignerKeysCount {
+                    height: next_height,
+                });
+            }
+            // The record of each transaction, with the keys that signed it as the node found
+            // them when it executed the block, and the signatures of each one a proof
+            // covers: the owner's, then the custodian's, the order of the entries (design
+            // §8.3).
             let block_records: Vec<AuthorizationRecord> = transactions
                 .iter()
-                .map(|transaction| record_of(transaction, |scheme| scheme == PROVEN_SCHEME))
+                .zip(block_signer_keys)
+                .map(|(transaction, signer_keys)| {
+                    record_of(transaction, signer_keys, |scheme| scheme == PROVEN_SCHEME)
+                })
                 .collect();
             let block_signatures: Vec<TxSignature> = transactions
                 .iter()
                 .zip(&block_records)
                 .filter(|(_, record)| **record != AuthorizationRecord::NotCovered)
-                .map(|(transaction, _)| {
+                .flat_map(|(transaction, _)| {
                     let Transaction::Action { authorization, .. } = transaction;
-                    TxSignature {
-                        tx_id: transaction.tx_hash(),
-                        authorization: authorization.owner.clone(),
-                    }
+                    let tx_id = transaction.tx_hash();
+                    core::iter::once(&authorization.owner)
+                        .chain(&authorization.custody)
+                        .map(move |signature| TxSignature {
+                            tx_id,
+                            authorization: signature.clone(),
+                        })
                 })
                 .collect();
             match records_room(

@@ -32,8 +32,8 @@ use crate::rules::ConsensusRules;
 use crate::storage::{AccountRecord, BlockUndo, StateRow, StateStorage, WriteOp};
 use crate::transaction::{ActionBody, Amount, TransactionBody};
 use crate::tx_execution::{
-    ExecutionParams, Pricing, Signers, TxFailure, TxOutcome, check_keys_in_force,
-    execute_action_tx, execute_tx,
+    ExecutionParams, Pricing, ResolvedSigners, Signers, TxFailure, TxOutcome, check_keys_in_force,
+    execute_action_tx, execute_signed_tx, execute_tx,
 };
 
 /// Why a block failed state validation (design §4.1): the rule, and for a transaction's rule
@@ -76,6 +76,16 @@ pub struct BlockFields {
     /// The indices, ascending, of those of `left_out` that failed a rule of execution. The
     /// others passed and did not fit: the gas limit, or the sum of the priority fees.
     pub failed: Vec<usize>,
+}
+
+/// A block that passed [`Executor::apply_kinds`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppliedBlock {
+    /// Every state row the block wrote, then its undo record, then the keys that signed its
+    /// transactions ([`WriteOp::PutBlockSignerKeys`]).
+    pub writes: Vec<WriteOp>,
+    /// The keys that signed each of the block's transactions, in block order.
+    pub signers: Vec<ResolvedSigners>,
 }
 
 /// A transaction of the account design as a block executes it: its body, and the keys whose
@@ -127,8 +137,9 @@ impl Executor {
     /// The rules of each transaction are [`crate::tx_execution`]'s, in a block of the header's
     /// timestamp and base price. Executing reads bodies and signers only: a signature is
     /// verified, or proven, before. On success the state is the one after the block, and the
-    /// returned writes hold every state row the block wrote and then its undo record: the
-    /// same rows as they were before the block, in key order. On failure the state is
+    /// returned writes hold every state row the block wrote, then its undo record, the same
+    /// rows as they were before the block, in key order, and then the keys that signed each
+    /// transaction, as bits under the configs in force at its point. On failure the state is
     /// unchanged.
     pub fn apply_kinds(
         &mut self,
@@ -138,7 +149,7 @@ impl Executor {
         block_gas_limit: u64,
         header: &BlockHeader,
         transactions: &[SignedBody<'_>],
-    ) -> Result<Vec<WriteOp>, StateFailure> {
+    ) -> Result<AppliedBlock, StateFailure> {
         let pricing = Pricing::InBlock {
             base_price: u128::from(header.base_price),
         };
@@ -146,11 +157,16 @@ impl Executor {
         let release_outcomes = run_release_phase(&mut state, params, header.timestamp)
             .map_err(|failure| StateFailure::Release { failure })?;
         check_release_commitment(header, release_commitment(&release_outcomes))?;
-        let block_totals =
+        let (block_totals, signers) =
             execute_transactions(&mut state, params, pricing, header.timestamp, transactions)?;
         close_block(&mut state, rules, block_gas_limit, header, block_totals)?;
         let (rows, rows_before) = state.into_rows();
-        Ok(self.write_block(header, rows, rows_before))
+        let mut writes = self.write_block(header, rows, rows_before);
+        writes.push(WriteOp::PutBlockSignerKeys {
+            block_hash: header.hash(),
+            signer_keys: signers.iter().map(|signers| signers.signer_keys).collect(),
+        });
+        Ok(AppliedBlock { writes, signers })
     }
 
     /// The block a producer builds after the tip from `selection`, stamped `now`, in seconds
@@ -311,11 +327,14 @@ impl Executor {
     /// Reverts the tip block, whose header is `header`, from `undo`, its undo record: every
     /// row the block wrote is written back as it was before the block, which deletes a row
     /// that was absent. The state is then the one after the parent. The returned writes hold
-    /// the state rows and then delete the undo record. No transaction is read, and neither is
-    /// the state.
+    /// the state rows and then delete the undo record and the keys that signed the block's
+    /// transactions. No transaction is read, and neither is the state.
     pub fn revert(&mut self, header: &BlockHeader, undo: BlockUndo) -> Vec<WriteOp> {
         let mut ops = self.commit(undo.rows_before);
         ops.push(WriteOp::DeleteBlockUndo {
+            block_hash: header.hash(),
+        });
+        ops.push(WriteOp::DeleteBlockSignerKeys {
             block_hash: header.hash(),
         });
         ops
@@ -363,18 +382,20 @@ struct BlockTotals {
 }
 
 /// Executes `transactions` in order against `state`, in a block stamped `now` under `pricing`,
-/// and returns what they came to, or the failure of the first that fails.
+/// and returns what they came to and the keys that signed each, or the failure of the first
+/// that fails.
 fn execute_transactions(
     state: &mut BlockState<'_, impl StateStorage>,
     params: &ExecutionParams,
     pricing: Pricing,
     now: u64,
     transactions: &[SignedBody<'_>],
-) -> Result<BlockTotals, StateFailure> {
+) -> Result<(BlockTotals, Vec<ResolvedSigners>), StateFailure> {
     let mut gas_sum = 0u128;
     let mut priority_fees = 0u128;
+    let mut signers = Vec::with_capacity(transactions.len());
     for (index, transaction) in transactions.iter().enumerate() {
-        let outcome = execute_tx(
+        let (outcome, tx_signers) = execute_signed_tx(
             state,
             params,
             pricing,
@@ -387,12 +408,14 @@ fn execute_transactions(
         priority_fees = priority_fees
             .checked_add(outcome.priority_fee)
             .ok_or(StateFailure::Overflow { index })?;
+        signers.push(tx_signers);
     }
-    Ok(BlockTotals {
+    let block_totals = BlockTotals {
         num_txs: transactions.len(),
         gas_sum,
         priority_fees,
-    })
+    };
+    Ok((block_totals, signers))
 }
 
 /// The rule of the header's `release_commitment`: it is `expected`, the commitment to what

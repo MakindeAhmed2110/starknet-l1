@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use starknet_pq_p2p::authorization_record::SignerKeys;
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::chain_proof::ChainProof;
 use starknet_pq_p2p::hash::{Address, BlockHash, TxHash};
@@ -241,6 +242,7 @@ enum Command {
     WaitingSize(oneshot::Sender<usize>),
     MainChainAt(Height, oneshot::Sender<Option<BlockHash>>),
     BlockTransactions(BlockHash, oneshot::Sender<Option<Vec<Transaction>>>),
+    BlockSignerKeys(BlockHash, oneshot::Sender<Option<Vec<SignerKeys>>>),
     SetProofVerifier(Box<dyn ProofVerifier + Send + Sync>),
     ProvenTip(oneshot::Sender<ProvenTip>),
     ChainProof(oneshot::Sender<Option<ChainProof>>),
@@ -526,6 +528,18 @@ impl NodeHandle {
         block_hash: BlockHash,
     ) -> Result<Option<Vec<Transaction>>, ServiceStopped> {
         self.ask(|reply| Command::BlockTransactions(block_hash, reply))
+            .await
+    }
+
+    /// The keys that signed each transaction of a block of the current chain, in block order,
+    /// as bits under the configs in force at the transaction's point in the block (design
+    /// §8.2): what a prover makes the block's records of. `None` for a block that is not on
+    /// the current chain.
+    pub async fn block_signer_keys(
+        &self,
+        block_hash: BlockHash,
+    ) -> Result<Option<Vec<SignerKeys>>, ServiceStopped> {
+        self.ask(|reply| Command::BlockSignerKeys(block_hash, reply))
             .await
     }
 
@@ -1104,6 +1118,9 @@ where
                     storage.txs(&tx_ids).into_iter().collect::<Option<Vec<_>>>()
                 });
                 let _ = reply.send(transactions);
+            }
+            Command::BlockSignerKeys(block_hash, reply) => {
+                let _ = reply.send(self.node.storage().block_signer_keys(block_hash));
             }
             Command::SetProofVerifier(verifier) => self.node.set_proof_verifier(verifier),
             Command::ProvenTip(reply) => {

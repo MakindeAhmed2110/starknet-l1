@@ -202,7 +202,12 @@ pub(super) fn block_on(parent: BlockHash, txs: &[&Transaction], salt: u64) -> Re
 
 /// A block on `parent` holding `txs` whose header carries `gas`, sealed. `salt` tells siblings
 /// apart, through the timestamp.
-fn block_with_gas(parent: BlockHash, txs: &[&Transaction], salt: u64, gas: u128) -> RelayedBlock {
+pub(super) fn block_with_gas(
+    parent: BlockHash,
+    txs: &[&Transaction],
+    salt: u64,
+    gas: u128,
+) -> RelayedBlock {
     let tx_ids: Vec<TxHash> = txs.iter().map(|tx| tx.tx_hash()).collect();
     relayed(
         BlockHeader {
@@ -2227,6 +2232,12 @@ fn leaving_a_block_whose_undo_record_is_gone_panics() {
         fn block_undo(&self, block_hash: BlockHash) -> Option<BlockUndo> {
             self.0.block_undo(block_hash)
         }
+        fn block_signer_keys(
+            &self,
+            block_hash: BlockHash,
+        ) -> Option<Vec<crate::authorization_record::SignerKeys>> {
+            self.0.block_signer_keys(block_hash)
+        }
         fn bans(&self) -> Vec<(IpAddr, u64)> {
             self.0.bans()
         }
@@ -2353,6 +2364,12 @@ impl Storage for CountingStorage {
     }
     fn block_undo(&self, block_hash: BlockHash) -> Option<BlockUndo> {
         self.inner.block_undo(block_hash)
+    }
+    fn block_signer_keys(
+        &self,
+        block_hash: BlockHash,
+    ) -> Option<Vec<crate::authorization_record::SignerKeys>> {
+        self.inner.block_signer_keys(block_hash)
     }
     fn bans(&self) -> Vec<(IpAddr, u64)> {
         self.inner.bans()
@@ -5056,6 +5073,12 @@ fn a_crash_at_any_write_of_a_restart_leaves_every_row_of_txs_in_the_pool_or_a_st
         }
         fn block_undo(&self, block_hash: BlockHash) -> Option<BlockUndo> {
             self.inner.block_undo(block_hash)
+        }
+        fn block_signer_keys(
+            &self,
+            block_hash: BlockHash,
+        ) -> Option<Vec<crate::authorization_record::SignerKeys>> {
+            self.inner.block_signer_keys(block_hash)
         }
         fn bans(&self) -> Vec<(IpAddr, u64)> {
             self.inner.bans()

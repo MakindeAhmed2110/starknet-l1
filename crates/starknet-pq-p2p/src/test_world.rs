@@ -22,7 +22,9 @@ use crate::storage::{
     StateStorage, Storage, WriteOp,
 };
 use crate::transaction::{Amount, Nonce, Transfer, Transfers};
-use crate::tx_execution::{ExecutionParams, Pricing, Signers, TxFailure, TxOutcome, execute_tx};
+use crate::tx_execution::{
+    ExecutionParams, Pricing, ResolvedSigners, Signers, TxFailure, TxOutcome, execute_tx,
+};
 
 pub(crate) const NETWORK: NetworkId = NetworkId(9);
 pub(crate) const HOUR: u64 = 60 * 60;
@@ -162,7 +164,7 @@ impl Tx {
     pub(crate) fn signed(&self) -> SignedBody<'_> {
         SignedBody {
             body: &self.body,
-            signers: Signers {
+            signers: Signers::Keys {
                 owner: &self.owner,
                 custodian: &self.custodian,
             },
@@ -457,17 +459,27 @@ impl World {
         txs: &[Tx],
     ) -> Result<(), StateFailure> {
         let signed: Vec<SignedBody<'_>> = txs.iter().map(Tx::signed).collect();
-        let ops = self.executor.apply_kinds(
+        self.apply_signed_under(header, &signed).map(|_| ())
+    }
+
+    /// Applies a block of `signed`, each a body with its signers as execution is told them,
+    /// under `header`, writes it, and returns the keys execution found signed each.
+    pub(crate) fn apply_signed_under(
+        &mut self,
+        header: &BlockHeader,
+        signed: &[SignedBody<'_>],
+    ) -> Result<Vec<ResolvedSigners>, StateFailure> {
+        let applied = self.executor.apply_kinds(
             &self.storage,
             &rules(),
             &self.params,
             BLOCK_GAS_LIMIT,
             header,
-            &signed,
+            signed,
         )?;
-        self.storage.write(ops);
+        self.storage.write(applied.writes);
         self.num_blocks += 1;
-        Ok(())
+        Ok(applied.signers)
     }
 
     /// Applies a block of `txs` stamped `now` at `base_price` and writes it.

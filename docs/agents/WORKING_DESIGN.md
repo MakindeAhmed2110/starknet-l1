@@ -406,7 +406,7 @@ step):
 34. **A node carries, stores and applies the transactions of the account design, and no other.** Every
     message that carries a transaction or a body, every stored transaction and body, the pool, the
     templates, the API and the wallet are on `ledger_core::transaction_kinds::Transaction` (protocol
-    version 12, storage format version 12). The original transfer stays in `ledger_core` for the
+    version 12, storage format version 13). The original transfer stays in `ledger_core` for the
     authorization circuit and the demo wallet's signer; no node accepts it. What the node does with the new
     transactions:
     - **Arrival.** A transaction's signatures are verified once, without the state
@@ -461,11 +461,18 @@ step):
       holds with its signatures are the hashes of their keys. A row that holds a body alone (8.7) stores
       the keys the authorization record named for it (table `proven_signers`, written with the body in
       one transaction), because a reorg can put that body in a block that comes with no record.
-    - **Authorization records, for now.** A record's bits are read against a definition, and the stateless
-      checks of section 8 have only the one a body declares. So a covered record is of an account's first
-      transaction signed by the owner alone, and every other transaction's record says not covered, which
-      keeps its signatures on every node. Reading the bits of a later transaction against the config in
-      force is the step that follows.
+    - **Authorization records.** A record's bits are read under the configs in force at the
+      transaction's point in its block (8.3): the account's for the owner's bits, its guardian's for the
+      custody bits. Only execution has that state, so execution turns key hashes into bits and bits into
+      key hashes, and returns both for each transaction (`ResolvedSigners`). Executing a block told the
+      hashes of the keys whose signatures the node verified gives their bits; told a covered record's
+      bits (`Signers::Named`), it gives the keys they name, which the proof must then cover. A node keeps
+      the bits of every transaction of each block of its current chain (table `block_signer_keys`, storage
+      format version 13, written and deleted with the block's undo record). A prover makes a block's
+      records from them; extending the proven chain over held blocks checks a listed covered record
+      against them (`check_record`). A prover covers any transaction whose signatures are all of the
+      proven scheme, a later one and one the guardian co-signs included: the owner's entries first, then
+      the guardian's.
     - **Devnet.** Genesis funds the addresses of single-key declarations with no delay, and the wallet and
       the fabricated payments send immediate transfers, the first of an account carrying its declaration.
     - **API.** `spq_getNetwork` reports the transaction format `action`; a body names its action; a
@@ -504,7 +511,7 @@ candidates a producer may send a miner; a difficulty adjustment in the protocol 
 as implemented: the gas costs are placeholders (a signature verification is 50,000); every undo
 record of the current chain is kept, none is pruned; the wallet, which is not told which recipients have a
 record, budgets for all of them being new; a database file of a format version other than this build's, which
-is 12, is refused. Of fast sync (section 8, items 20 to 22 and 26), the opening of section 8 says what is not
+is 13, is refused. Of fast sync (section 8, items 20 to 22 and 26), the opening of section 8 says what is not
 built. The protocol version is 12, the only one a node
 speaks: a peer of an earlier one is refused at the handshake. The proof and its prover are in
 `prover/crates/circuit_proofs`, on the nightly toolchain, and its verifier in
@@ -522,7 +529,8 @@ rows of `headers`, in the tip and in the `Handshake`. Format version 11 and prot
 target in its compact form (6.1): a header of 156 bytes where it was 168, and another hash for every block.
 Format version 12 and protocol version 12 are the transactions of the account design (item 34): every stored
 transaction and body, and every one a peer sends, is in their encoding, and a row that holds a body alone has
-the keys that signed it in the table `proven_signers`.
+the keys that signed it in the table `proven_signers`. Format version 13 is the table `block_signer_keys`
+(item 34): the bits of every transaction of each block of the current chain.
 
 Contents:
 1. Discovery
@@ -1871,6 +1879,7 @@ this and needs a new decision.
 | `delayed_transfers` | `(release time, sequence number)` → `(tx ID, sender, requested at, cancel count, records paid for, List[transfer])` | The queue of delayed transfers (4.2), written when a transfer comes to wait and read, deleted and rewritten by the release phase of a block (item 30), both when the node connects a block (`Executor::apply_kinds`). The key is 16 bytes, the release time then the sequence number, each a big-endian `u64`, so the order of the table is the order of the queue: by release time, then by the order the transfers were queued in. The row: the ID of the transaction that requested the transfer, its sender, the timestamp of the block that included the request and the sender's cancel count at the request as `u64`s, the number of recipient records the request paid to create in one byte, then the transfers as a transaction carries them (133 bytes for one recipient). More records paid for than transfers does not decode. Read in key order: the first row at or after a key. State after `chain_meta.tip`, changed only together with the tip. | E4, E5 |
 | `delayed_meta` | `"next_sequence_number"` → `u64` | The sequence number the next queued transfer takes (4.2), the one row of the table. No row = 0, where the counter starts. State after `chain_meta.tip`, changed only together with the tip. | E4, E5 |
 | `block_undo` | `block_hash` → `List[(state table, key, value before the block or absent)]`, in key order, one entry per row | The undo record of each block of the current chain (4.2): the state rows the block wrote, each as it was before the block. The state tables are `accounts`, `account_configs`, `delayed_transfers` and `delayed_meta`, so a key is an address, the 16 bytes of a queued transfer's key, or nothing for the one row of `delayed_meta`. On disk: a `u32` count, then per entry the table's tag byte (0 for `accounts`, 1 for `account_configs`, 2 for `delayed_transfers`, 3 for `delayed_meta`), the key, and a byte that is 0 for a row that was absent or 1 followed by the length-prefixed row, which for `delayed_meta` is the counter as 8 little-endian bytes. An unknown tag, entries out of key order, a repeated entry and an entry marked as a row that existed whose value is the one an absent row reads as (the empty record, or the counter at 0; no definition and no queued transfer have no value to carry) do not decode. Written when the block is connected, deleted when it is disconnected; a side-chain block has none. How far back they are kept: *open* (4.9). | E4, E5 |
+| `block_signer_keys` | `block_hash` → `List[(owner bits, custody bits)]`, in block order | The keys that signed each transaction of a block of the current chain, as bits under the configs in force at the transaction's point in the block (8.2, 8.3, item 34): what a prover makes the block's records of, and what a listed record is checked against. On disk: a `u32` count, then two bytes a transaction. Written when the block is connected, deleted when it is disconnected, with the undo record; genesis, which holds no transaction, has none. | E4, E5 |
 | `bans` | IP → `banned_at` | Bans for invalid signatures. The ban ends at `banned_at + ban_duration`, with `ban_duration` from the config, so a config change applies to existing bans too. | E2 |
 | `proven_ranges` | `after` (block hash) → `(last, last_height, num_entries, digest or none)` | Fast sync (8.4): each range of the proven chain, keyed by the block before it. Ranges chain from genesis. | when the proven chain changes (8.4 to 8.6) |
 | `block_records` | `block_hash` → `List[record]`, in block order | Fast sync (8.2): which keys signed each transaction of a block of a proven range. | when the proven chain changes (8.4 to 8.6) |
@@ -2617,8 +2626,7 @@ regular **checkpoints**. A node fetches transactions without signatures, and a f
 say which of the account's keys signed. It executes one checkpoint interval in memory, derives from its own
 state what the proof must say, and commits the interval only if the checkpoint verifies.
 
-**Not built yet**, beside what a part below says is not: a record names keys only for an account's first
-transaction (item 34), so a proof covers no later one, and the prover (8.9) reports no metrics.
+**Not built yet**, beside what a part below says is not: the prover (8.9) reports no metrics.
 
 ### 8.1 The proof
 
@@ -2638,8 +2646,8 @@ fold output   BLAKE2s(circuit_hash_left ‖ output_left ‖ circuit_hash_right �
 - **Keys and signatures stay with the prover.** The one public output is the root's digest. A signature signs
   the body's hash, which is `tx_id`, so the proof never sees a body.
 - **Entries are never sent.** A node derives them: the transaction ID from the block, the key hashes from its
-  state (8.3). Until the records follow the configs in force, only an account's first transaction is
-  covered, and its key hashes come from the declaration its body carries (item 34).
+  state (8.3): the keys a record's bits name under the configs in force at the transaction's point in its
+  block (item 34).
 - **Not a proof of execution.** This one proves which keys signed, and names no header and no state.
 - **Format.** A one-byte tag fixes the circuit and its parameters, and a node accepts only its network's. Tag 0
   is the standard format (`AuthorizationProofConfig::STANDARD`: 22 signatures per leaf, the most its `eq` rows hold, a 2^23-row trace, FRI at
@@ -2665,8 +2673,8 @@ A **record** is what a node needs beyond the block and its own state: which keys
 ```
 record   one per transaction, in block order
          covered        whether the proof covers this transaction
-         owner_keys     one bit per key of the account's definition, set if that key signed
-         custody_keys   the same for the guardian's definition; empty unless co-signed
+         owner_keys     one bit per key of the account's config in force, set if that key signed
+         custody_keys   the same for the guardian's config in force; empty unless co-signed
 ```
 
 - A record is a byte or two, three when co-signed. It replaces about 7.9 KB per signature, and it is all a
@@ -2758,13 +2766,17 @@ already holds: what a prover gives its own node, range by range (8.9). It takes 
 - The proven chain must end on the current chain: once a reorg reverted that end, no listing extends it until
   the reverted ranges are dropped (8.6). Each range must end at a block of the current chain above the range
   before it, and list one record per transaction of its blocks.
-- It derives the entries from the bodies it holds and the records (8.3). A covered record is of an
-  account's first transaction, signed by the owner alone: its bits name keys of the definition the body
-  declares, so the entries read no state (item 34). A covered record of any other transaction, one that names
-  a key the declared definition does not have or a guardian's, and one that names other than one key, is
-  refused: a transaction carries one signature of its owner, so a record of two keys would meet a threshold of
-  two that no copy of the transaction meets. A record that says not
-  covered needs the signature the node holds: a transaction held as its body alone must be covered.
+- It derives the entries from the records and the keys that signed the transactions it holds (8.3): those
+  of the signatures it verified, or, for a row that holds a body alone, the keys written with it. A covered
+  record must have the bits executing the block found for those keys under the configs in force at the
+  transaction's point (`block_signer_keys`, item 34); one with other bits is refused
+  (`ExtendProvenChainError::SignedByOtherKeys`), for a reason of the node's own: the `tx_id` covers the body
+  alone, so the record may be of another copy, signed by other keys of the account, which the node cannot
+  judge without the configs in force at that point. *Open*: such a node extends its proven chain past that
+  block only once it holds the copy the record names, which, like the open cases of 4.4 step 3, needs a way
+  to fetch again a transaction of a stored block, and to execute the block again under that copy's keys.
+  A record that says not covered needs the signature the node holds: a transaction held as its body alone
+  must be covered.
 - A range with no entry, and a listing of more than `CHECKPOINT_ENTRIES` entries, are refused.
 - It folds each range's digest onto the output its proven chain ends with: that of its latest chain proof,
   or, when that proof does not end there (8.6), its last checkpoint's with the digests of the ranges after it.
@@ -2808,9 +2820,9 @@ the signatures were there.
 | 1,048,576 | 1,048,576 | About 2 |
 
 Records are a byte or two, so the data in an interval is not what limits it. A small interval costs storage: at
-16,384 the checkpoint proofs are most of what a node keeps. A large one costs memory and work: a node holds
-the whole interval until its proof verifies, and loses it to a bad reply; it then executes the whole interval
-with its state in memory before it writes anything, and loses that to a crash. The design takes 262,144, to
+16,384 the checkpoint proofs are most of what a node keeps. A large one costs memory and work: a node
+executes the whole interval and holds it, with the state it reaches, in memory until its proof verifies, and
+loses it to a bad reply or a crash. The design takes 262,144, to
 be tuned once execution speed is measured. An interval is one reply, so no listing spans replies.
 
 ### 8.5 Sync
@@ -2859,11 +2871,11 @@ what its peers list, over blocks it already holds and verified by their signatur
 - **The reply.** The listing extends the proven chain if it holds (8.4): the node derives the entries from its
   own blocks, and takes nothing on trust. Its proof is verified off the event loop, and the listing is written
   with the verdict (8.4, "The verdict comes later"). A listing that is wrong whoever reads it disconnects its sender: a
-  proof of another format, a wrong number of records, a record the account cannot have, a range with no entry,
+  proof of another format, a wrong number of records, a range with no entry,
   more than `CHECKPOINT_ENTRIES` entries, or a proof that does not verify. One the node cannot take for a
   reason of its own costs nothing: the listed blocks are not on its chain (the peer may be ahead, or on
-  another branch), its proven chain moved since it asked, or it lacks a signature or a digest. A reply that
-  lists nothing costs nothing either.
+  another branch), its proven chain moved since it asked, it lacks a signature or a digest, or a record names
+  other keys than those that signed the copy it holds (8.4). A reply that lists nothing costs nothing either.
 - **No answer.** After `PROOF_REQUEST_TIMEOUT` the node gives the request up, with no penalty, and asks
   another peer. The reply that comes later is ignored, whatever it lists, and the peer can then be asked
   again. A request to a peer that left is forgotten with it.
@@ -2888,17 +2900,12 @@ what its peers list, over blocks it already holds and verified by their signatur
 (The implementation design lists the headers before the ranges. The code asks for the ranges first, so that
 it fetches the headers of one interval and no more; what a node accepts is the same.)
 
-(A second departure: the code does step 5 before step 4. It derives the entries from the bodies and the
-records without executing, has the proof verified off the event loop, and executes the blocks only once the
-proof verified. The reason is that a proof takes about half a second to verify (8.1), during which the event
-loop serves no peer if it verifies there; and verifying first means the node holds no executed state while it
-waits for the verdict, and executes nothing for a proof that fails. It is possible because a covered record
-is only of an account's first transaction, whose keys the declaration it carries names, so the entries read no
-state (item 34). Once a record's bits are read against the config in force, the entries of a block depend on
-the state before it: the blocks must then be executed first, as the steps say, and the state they reach kept
-until the verdict. What a node accepts is the same in both orders. The rules a block
-must meet whatever the state (4.1) are checked before the proof is asked for: an interval with a block that
-breaks one is not taken, and no proof is verified for it.)
+(A second departure: the code verifies the proof of step 5 off the event loop, and writes when the verdict
+comes. A proof takes about half a second to verify (8.1), during which the event loop serves no peer if it
+verifies there. The entries of a block depend on the state before it, since a record's bits name keys under
+the configs in force (8.3), so the blocks are executed first, as the steps say, and the state they reach is
+kept in memory until the verdict. The rules a block must meet whatever the state (4.1) are checked as each
+block is executed: an interval with a block that breaks one is not taken, and no proof is verified for it.)
 
 - A peer cannot invent transactions: the blocks are on the validated header chain and the bodies hash to the
   IDs the headers commit to. For one interval, in memory, the node takes only the signatures on trust.
@@ -2922,15 +2929,21 @@ In the code:
   more IDs are held. All of it comes from the peer that
   sent the listing, and is held in memory. A reply that brings nothing the node waits for does not move the
   deadline of what it does wait for.
-- **Verifying, executing and committing.** With every transaction held, the node derives the entries of each
-  range from the bodies and the records, folds the digests onto the output its proven chain ends with, and
-  asks for the proof to be verified with the result, off the event loop (8.4, "The verdict comes later").
-  Until the verdict the sync waits, with no deadline, and needs nothing more of the peer: if the peer leaves,
-  the interval is still committed when its proof verifies. With the verdict, if the node's tip and proven
-  chain are still where the interval starts, the node applies the blocks in order to a copy of its state
-  that lives in memory, each block reading the rows the ones before it wrote. Then one write holds every block with its seal and transaction list, each
+- **Executing, verifying and committing.** With every transaction held, the node applies the blocks in order
+  to a copy of its state that lives in memory, each block reading the rows the ones before it wrote. It
+  derives the entries of each range from what executing found: a body is executed told its covered record's
+  bits, which name keys under the configs in force at its point, and its entries are those keys; bits that
+  name no key there, or fewer than a threshold, are the peer's fault, not the block's. So are bits of more than
+  one key of a role: an authorization is one key and one signature, so no copy of the transaction carries
+  them, and they would meet a threshold of two that a node verifying the signatures finds unmet. It folds the digests
+  onto the output its proven chain ends with, and asks for the proof to be verified with the result, off the
+  event loop (8.4, "The verdict comes later"), keeping the blocks and the state they reach in memory. Until
+  the verdict the sync waits, with no deadline, and needs nothing more of the peer: if the peer leaves, the
+  interval is still committed when its proof verifies. With the verdict, if the node's tip and proven chain
+  are still where the interval starts, one write holds every block with its seal and transaction list, each
   covered transaction as a `txs` row of its body alone and each other with its signature, the state rows
-  with each block's undo record, the tip, the ranges with their digests, the records, and the proof (with a
+  with each block's undo record and its `block_signer_keys` row, the tip, the ranges with their digests,
+  the records, and the proof (with a
   checkpoint by the rule of 8.4). A transaction the node already held with signatures, in a row or in memory,
   is written with them if they are of the keys execution read, for a covered one the keys its record names.
   The `tx_id` covers the body alone, so a copy held may be signed by other keys of the account: the body is
@@ -3146,10 +3159,7 @@ protocol role: it is trusted by no one, and any node may run one.
     transactions would carry it past that. One that holds none cannot close (8.4): if its records with all the
     transactions of the next block, covered or not, are more than a listing holds, no listing can hold the
     range, and the prover stops with an error that names that block's height. On a network whose one scheme is the circuit's, which `spq-prover prove`
-    requires, an account's first transaction is covered and a later one is not yet (8.2, item 34). So once
-    every account has sent its first, no block brings a signature: the open range takes them in without
-    closing, the proven chain's end waits, and after `MAX_RECORDS_PER_REPLY` records the prover stops with
-    this error. Covering every transaction ends both.
+    requires, every transaction is covered and this cannot happen.
   - **A range that fails.** The prover verifies each proof a worker returns, of a range or of a fold, before it
     uses it. A range that was not proven, or whose proof does not verify, is given to the workers again, and a
     fold that failed is tried again with the range's proof kept, each after 30 seconds. Either costs that one job:
@@ -3210,10 +3220,8 @@ The range and prover values are the prover's own and do not affect validity.
 - **Does Testnet v1 need more than sync from proofs**, such as sync without replay? That needs a state root and
   execution in the proof, which this design does not have (7.2).
 - **Executing before verifying.** By the steps of 8.5 a node runs one interval in memory before its
-  checkpoint verifies, and a bad reply costs that execution and one peer. The code verifies first while a
-  covered record is only of an account's first transaction, whose keys its declaration names, so that the
-  entries read no state (8.5, item 34): a bad reply costs one verification and one peer. The question returns
-  when a record's bits are read against the config in force. Whether `CHECKPOINT_ENTRIES` bounds this well
+  checkpoint verifies, and a bad reply costs that execution and one peer. The code does too, since the
+  entries of a block depend on the state before it (8.5). Whether `CHECKPOINT_ENTRIES` bounds this well
   enough is to be measured. The execution of an interval, up to `MAX_INTERVAL_BLOCKS` blocks, still runs on the node's
   event loop.
 - **When a definition change takes effect**, and what it does to delayed actions. The check follows the state
@@ -3246,12 +3254,10 @@ The range and prover values are the prover's own and do not affect validity.
   worker asks for one. The prover gives a failed range to the workers again (8.9), so this costs time and no
   proof, which is what the design allows a false worker; bounding the time needs the pool to hold a worker's
   failures against it, or workers that are authenticated.
-- **Entries of blocks the node already executed.** Extending the proven chain over held blocks (8.4) derives
-  the entries without the state, which holds for an account's first transaction alone: its body declares the
-  definition. The keys of a later one come from the definition in force at the transaction, so to cover it a
-  node must keep what it derived when it executed the block, or the key hashes of the signatures it holds.
-  Until then a later transaction is not covered (item 34), and a prover closes no range once blocks hold
-  later transactions alone: the proven chain stops at the last range with a first transaction (8.9).
+- **The bits of the blocks a node executed.** A node keeps them per block of its current chain
+  (`block_signer_keys`, item 34), two bytes a transaction, for as long as the block's undo record. How far
+  back both are kept is open (4.9); a node that dropped them could not extend its proven chain over those
+  blocks without executing them again.
 - **What a row that holds a body alone is marked with.** The storage marks it with a block hash, and holds
   the keys that signed the transaction beside it (item 34), which executing it in any block reads. Fast sync
   writes the block the transaction's range starts after, which is the key of the range's row; nothing reads

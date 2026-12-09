@@ -8,7 +8,7 @@ use ledger_core::{
 
 use crate::authorization_proof::{AuthorizationEntry, ProofBytes, ProofOutput};
 use crate::authorization_record::{
-    AuthorizationRecord, CoveredRecordError, KeyBitOutOfRange, KeyBits, RecordError, RecordSigners,
+    AuthorizationRecord, KeyBitOutOfRange, KeyBits, RecordError, RecordSigners,
 };
 use crate::block::RelayedBlock;
 use crate::chain_proof::ChainProof;
@@ -16,9 +16,10 @@ use crate::config::NodeConfig;
 use crate::hash::BlockHash;
 use crate::message::{BodiesReply, Message, TxsReply};
 use crate::node::fast_sync::fast_sync_test::{
-    FUNDED_ACCOUNTS, HashingVerifier, SIGNED, actions_with_proofs_checked, digest,
-    extend_by_one_range, fold, four_digests, full, listing, node_on_blocks_with_transactions,
-    stored_range,
+    CO_SIGNED, FUNDED_ACCOUNTS, HashingVerifier, SIGNED, actions_with_proofs_checked,
+    config_with_a_guarded_account, digest, extend_by_one_range, fold, four_digests, full,
+    guarded_account_digests, listing, node_on_blocks_with_a_guarded_account,
+    node_on_blocks_with_transactions, stored_range,
 };
 use crate::node::interval_sync::IntervalState;
 use crate::node::tests::{
@@ -35,6 +36,7 @@ use crate::transaction::test_support::{
     body, key_hash, one_transfer_gas, signing_key, transaction,
 };
 use crate::transaction::{ActionBody, Transaction};
+use crate::tx_execution::SignerRole;
 use crate::units::{Height, PeerId};
 
 /// The lister as the syncing node numbers it, and the syncing node as the lister does.
@@ -210,6 +212,113 @@ fn a_new_node_syncs_a_proven_interval_without_a_signature_and_ends_in_the_same_s
             lister.storage.block_undo(*block_hash)
         );
     }
+}
+
+/// A lister on the chain with a guarded account, its proven chain over both blocks, and a
+/// new node on the same genesis that has just met it, with its first messages.
+fn guarded_account_sync() -> (
+    TestNode,
+    TestNode,
+    Vec<Action>,
+    Vec<BlockHash>,
+    Vec<Transaction>,
+) {
+    let (mut lister, hashes, txs) = node_on_blocks_with_a_guarded_account();
+    pool_peer(&mut lister, SYNCER.0);
+    lister.drain_actions();
+    let [first_digest, second_digest] = guarded_account_digests(&txs);
+    let listed = listing(
+        &hashes,
+        &[(1, &[SIGNED]), (2, &[CO_SIGNED, SIGNED])],
+        fold(first_digest, second_digest),
+    );
+    assert_eq!(lister.extend_proven_chain(hashes[0], &listed), Ok(()));
+    let mut syncer = node_with(config_with_a_guarded_account());
+    syncer.set_proof_verifier(Box::new(HashingVerifier));
+    let first = connect_with_work(&mut syncer, LISTER.0, true, lister.tip().total_work);
+    (lister, syncer, first, hashes, txs)
+}
+
+#[test]
+fn test_a_new_node_reads_the_keys_of_a_co_signed_and_a_later_transaction_from_their_records() {
+    let (mut lister, mut syncer, first, hashes, txs) = guarded_account_sync();
+    let exchange = exchange(&mut syncer, &mut lister, first);
+    assert_eq!(exchange.disconnected, vec![]);
+    assert_eq!(count(&exchange.asked, "GetBodies"), 1);
+    assert_eq!(count(&exchange.asked, "GetTxs"), 0);
+    assert_eq!(syncer.tip(), lister.tip());
+    assert_eq!(syncer.metrics().signatures_verified, 0);
+    // The same state, the transfer that waits included.
+    assert_eq!(syncer.storage.state_rows(), lister.storage.state_rows());
+    assert_eq!(
+        syncer
+            .storage
+            .first_delayed_transfer(DelayedTransferKey::from_bytes([0; 16]))
+            .map(|(_, delayed_transfer)| delayed_transfer.tx_id()),
+        Some(txs[1].tx_hash())
+    );
+    // The keys it holds each body with are the ones the records name under the configs in
+    // force: the account's and its guardian's for the co-signed one, and the guardian's own
+    // for its later transaction, which carries no declaration.
+    assert_held_as_body(&syncer, &txs[1], hashes[1]);
+    assert_eq!(
+        syncer.storage.proven_signers(txs[1].tx_hash()),
+        Some(RecordSigners {
+            owner: vec![key_hash(8)],
+            custodian: vec![key_hash(9)],
+        })
+    );
+    assert_held_as_body(&syncer, &txs[2], hashes[1]);
+    assert_eq!(
+        syncer.storage.proven_signers(txs[2].tx_hash()),
+        Some(RecordSigners {
+            owner: vec![key_hash(9)],
+            custodian: vec![],
+        })
+    );
+    for block_hash in &hashes[1..] {
+        assert_eq!(
+            syncer.storage.block_signer_keys(*block_hash),
+            lister.storage.block_signer_keys(*block_hash)
+        );
+        assert_eq!(
+            syncer.storage.block_records(*block_hash),
+            lister.storage.block_records(*block_hash)
+        );
+    }
+    assert_eq!(syncer.proven_tip(), lister.proven_tip());
+}
+
+#[test]
+fn test_a_record_that_names_a_key_the_guardian_does_not_have_fails_the_interval() {
+    let (mut lister, mut syncer, first, hashes, txs) = guarded_account_sync();
+    // The lister's row for the second block, changed to name a second key of the guardian.
+    lister.storage.write(vec![WriteOp::PutBlockRecords {
+        block_hash: hashes[2],
+        records: vec![
+            AuthorizationRecord::Covered {
+                owner_keys: KeyBits::from_byte(0b1),
+                custody_keys: KeyBits::from_byte(0b10),
+            },
+            SIGNED,
+        ],
+    }]);
+    let exchange = exchange(&mut syncer, &mut lister, first);
+    assert_eq!(
+        exchange.disconnected,
+        vec![(
+            LISTER,
+            DisconnectReason::InvalidProvenRanges(ExtendProvenChainError::Record {
+                tx_id: txs[1].tx_hash(),
+                error: RecordError::Custodian(KeyBitOutOfRange {
+                    index: 1,
+                    num_keys: 1
+                }),
+            })
+        )]
+    );
+    assert_eq!(syncer.tip().height, Height(0));
+    assert_eq!(syncer.storage.num_txs(), 0);
 }
 
 #[test]
@@ -399,10 +508,10 @@ fn a_record_no_account_can_have_fails_the_interval_before_its_proof_is_looked_at
     assert_eq!(*peer, LISTER);
     assert_eq!(
         *error,
-        CoveredRecordError::Record(RecordError::Owner(KeyBitOutOfRange {
+        RecordError::Owner(KeyBitOutOfRange {
             index: 1,
             num_keys: 1
-        }))
+        })
     );
     // The bodies were fetched, and the record failed where the entries are derived from
     // them: no proof was to be verified, and nothing was written.
@@ -411,6 +520,62 @@ fn a_record_no_account_can_have_fails_the_interval_before_its_proof_is_looked_at
     assert_eq!(syncer.tip().height, Height(0));
     assert_eq!(syncer.storage.num_txs(), 0);
     assert_eq!(balance(&syncer, 1), FUNDS);
+}
+
+#[test]
+fn test_a_record_of_fewer_keys_than_the_threshold_or_of_more_than_one_fails_the_interval() {
+    // The first block's record, changed to name none of the account's one key, and two
+    // keys: an authorization is one key, so no copy carries two, and two would meet a
+    // threshold of two that a node verifying the signatures finds unmet.
+    let cases = [
+        (
+            KeyBits::NONE,
+            RecordError::BelowThreshold {
+                role: SignerRole::Owner,
+                threshold: 1,
+                num_keys: 0,
+            },
+        ),
+        (
+            KeyBits::from_byte(0b11),
+            RecordError::MoreThanOneKey {
+                role: SignerRole::Owner,
+                num_keys: 2,
+            },
+        ),
+    ];
+    for (owner_keys, error) in cases {
+        let (mut lister, hashes, txs) = lister();
+        let digests = four_digests(&txs);
+        let listed = listing(
+            &hashes,
+            &[(1, &[SIGNED]), (3, &[SIGNED; 2])],
+            fold(digests[0], digests[1]),
+        );
+        assert_eq!(lister.extend_proven_chain(hashes[0], &listed), Ok(()));
+        lister.storage.write(vec![WriteOp::PutBlockRecords {
+            block_hash: hashes[1],
+            records: vec![AuthorizationRecord::Covered {
+                owner_keys,
+                custody_keys: KeyBits::NONE,
+            }],
+        }]);
+        let (mut syncer, first) = syncer_meeting(&lister);
+        let exchange = exchange(&mut syncer, &mut lister, first);
+        assert_eq!(
+            exchange.disconnected,
+            vec![(
+                LISTER,
+                DisconnectReason::InvalidProvenRanges(ExtendProvenChainError::Record {
+                    tx_id: txs[0].tx_hash(),
+                    error,
+                })
+            )]
+        );
+        assert_eq!(syncer.tip().height, Height(0));
+        assert_eq!(syncer.storage.num_txs(), 0);
+        assert_eq!(balance(&syncer, 1), FUNDS);
+    }
 }
 
 #[test]
@@ -997,6 +1162,10 @@ fn test_a_held_copy_signed_by_other_keys_than_its_record_names_gives_way_to_the_
         })
     );
     assert_eq!(syncer.storage.block_records(hashes[1]), Some(vec![SIGNED]));
+    assert_eq!(
+        syncer.storage.block_signer_keys(hashes[1]),
+        lister.storage.block_signer_keys(hashes[1])
+    );
 }
 
 #[test]

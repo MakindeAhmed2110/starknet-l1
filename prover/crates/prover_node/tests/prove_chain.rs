@@ -47,16 +47,16 @@ const WAIT: Duration = Duration::from_secs(300);
 const FORMAT: ProofFormat = ProofFormat::InsecureTest;
 /// Slow enough that the wallet is stopped after a few payments.
 const PAYMENT_INTERVAL: Duration = Duration::from_secs(2);
-/// Payments in blocks before the wallet is stopped.
-const MIN_PAYMENTS: usize = 3;
+/// Payments in blocks before the wallet is stopped: more than the funded accounts, from each
+/// of which the wallet pays in turn, so that a later transaction of an account is proven too,
+/// under the keys of its config in force.
+const MIN_PAYMENTS: usize = 5;
 
 const PARAMS: ChainParams = ChainParams {
     network: NetworkId(44),
     difficulty: TEST_DIFFICULTY,
     scheme: PROVEN_SCHEME,
-    // The wallet pays from each account in turn, and a proof covers an account's first
-    // transaction alone: with this many accounts every payment of the test is a first one.
-    num_funded_accounts: 16,
+    num_funded_accounts: 4,
     block_interval_secs: 10,
     difficulty_period_blocks: None,
 };
