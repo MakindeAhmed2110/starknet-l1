@@ -1,0 +1,268 @@
+//! The two calls of the mining port (design §6.8): `createauxblock(address)` hands pool
+//! software a block candidate that pays its address, and `submitauxblock(hash, auxpow)` takes
+//! the proof of work for it. Their fields, byte orders and error codes are Namecoin's.
+//!
+//! A hash is written and read as `uint256::GetHex` writes one: 64 hex digits of its bytes in
+//! reversed order, without a prefix. The full target is the hex of its bytes, least
+//! significant first, and `bits` the eight hex digits of the compact target. The address is
+//! read as the API writes one: `0x` and 64 lowercase hex digits. The hash and the proof are
+//! read in either case, as Bitcoin Core reads them.
+
+use serde_json::{Value, json};
+use starknet_pq_net::service::NodeHandle;
+use starknet_pq_p2p::aux_pow::MAX_AUX_POW_BYTES;
+use starknet_pq_p2p::hash::{Address, BlockHash, DIGEST_LEN, Digest};
+use starknet_pq_p2p::node::{AddressCandidate, AuxProofRefusal, CandidateRefusal};
+use starknet_pq_p2p::seal::ChainId;
+use tracing::warn;
+
+use crate::hex_param::digest_from_hex;
+use crate::mining_call::CallError;
+use crate::mining_call_service::{CallFuture, MiningCalls, method_not_found};
+
+/// The call has another number of parameters than its method takes (Bitcoin Core's
+/// `RPC_MISC_ERROR`, which it answers with the method's usage).
+const WRONG_PARAMS: i32 = -1;
+/// A parameter is not a string (`RPC_TYPE_ERROR`).
+const TYPE_ERROR: i32 = -3;
+/// The address is not one (`RPC_INVALID_ADDRESS_OR_KEY`).
+const INVALID_ADDRESS: i32 = -5;
+/// The hash is malformed, or of no candidate this producer holds (`RPC_INVALID_PARAMETER`).
+const UNKNOWN_BLOCK: i32 = -8;
+/// `createauxblock`: the node has no candidate, since it is syncing, produces no blocks, or
+/// its block production is stopped. `submitauxblock`: the node is syncing
+/// (`RPC_CLIENT_IN_INITIAL_DOWNLOAD`).
+const NO_WORK: i32 = -10;
+/// The proof is not hex, or not one proof as pool software serializes it
+/// (`RPC_DESERIALIZATION_ERROR`).
+const UNDECODABLE_PROOF: i32 = -22;
+/// The node could not answer: its service stopped, or a candidate pays more than the answer
+/// can say (`RPC_INTERNAL_ERROR`).
+const INTERNAL_ERROR: i32 = -32_603;
+
+/// What answers the two calls: a node, and the chain ID the answer names.
+pub struct AuxCalls {
+    handle: NodeHandle,
+    chain_id: ChainId,
+}
+
+impl AuxCalls {
+    /// The calls on the node of `handle`, whose rules have the chain ID `chain_id`.
+    pub const fn new(handle: NodeHandle, chain_id: ChainId) -> Self {
+        Self { handle, chain_id }
+    }
+
+    async fn create_aux_block(&self, params: &[Value]) -> Result<Value, CallError> {
+        let reward_address = reward_address_param(params)?;
+        let candidate = self
+            .handle
+            .candidate_for(reward_address)
+            .await
+            .map_err(|_| service_stopped())?
+            .map_err(candidate_refusal)?;
+        aux_block(&candidate, self.chain_id)
+    }
+
+    async fn submit_aux_block(&self, params: &[Value]) -> Result<Value, CallError> {
+        let (block_hash, aux_pow_bytes) = proof_params(params)?;
+        let submitted = self
+            .handle
+            .aux_proof_submitted(block_hash, aux_pow_bytes)
+            .await
+            .map_err(|_| service_stopped())?;
+        proof_outcome(block_hash, submitted)
+    }
+}
+
+impl MiningCalls for AuxCalls {
+    fn call<'a>(&'a self, method: &'a str, params: Vec<Value>) -> CallFuture<'a> {
+        Box::pin(async move {
+            match method {
+                "createauxblock" => self.create_aux_block(&params).await,
+                "submitauxblock" => self.submit_aux_block(&params).await,
+                _ => Err(method_not_found()),
+            }
+        })
+    }
+}
+
+fn service_stopped() -> CallError {
+    CallError::new(INTERNAL_ERROR, "the node is stopping")
+}
+
+/// The parameters of a method that takes `NUM_PARAMS` strings.
+fn string_params<'a, const NUM_PARAMS: usize>(
+    params: &'a [Value],
+    usage: &str,
+) -> Result<[&'a str; NUM_PARAMS], CallError> {
+    let params: &[Value; NUM_PARAMS] = params
+        .try_into()
+        .map_err(|_| CallError::new(WRONG_PARAMS, usage))?;
+    let mut strings = [""; NUM_PARAMS];
+    for (string, param) in strings.iter_mut().zip(params) {
+        *string = param.as_str().ok_or_else(|| {
+            CallError::new(TYPE_ERROR, format!("a parameter is not a string: {usage}"))
+        })?;
+    }
+    Ok(strings)
+}
+
+/// The value of a hex digit of either case.
+const fn hex_digit_value(digit: u8) -> Option<u8> {
+    match digit {
+        b'0'..=b'9' => Some(digit - b'0'),
+        b'a'..=b'f' => Some(digit - b'a' + 10),
+        b'A'..=b'F' => Some(digit - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// The bytes `hex` encodes, without a prefix and in either case; `None` for an odd number of
+/// digits, a character that is no hex digit, or more than `max_bytes` bytes, which is checked
+/// before any digit is read.
+fn bytes_from_bare_hex(hex: &str, max_bytes: usize) -> Option<Vec<u8>> {
+    let digits = hex.as_bytes();
+    if !digits.len().is_multiple_of(2) || digits.len() / 2 > max_bytes {
+        return None;
+    }
+    digits
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|[high, low]| Some((hex_digit_value(*high)? << 4) | hex_digit_value(*low)?))
+        .collect()
+}
+
+/// The address `createauxblock` is called with.
+///
+/// # Errors
+///
+/// [`WRONG_PARAMS`] for another number of parameters than one, [`TYPE_ERROR`] for one that
+/// is not a string, [`INVALID_ADDRESS`] for a string that is not an address.
+fn reward_address_param(params: &[Value]) -> Result<Address, CallError> {
+    let [address] = string_params::<1>(params, "createauxblock \"address\"")?;
+    digest_from_hex(address).map(Address).map_err(|error| {
+        CallError::new(
+            INVALID_ADDRESS,
+            format!("the address is not 0x and 64 lowercase hex digits: {error}"),
+        )
+    })
+}
+
+fn candidate_refusal(refusal: CandidateRefusal) -> CallError {
+    match refusal {
+        CandidateRefusal::NoTemplate => CallError::new(
+            NO_WORK,
+            "no block candidate: the node is syncing, produces no blocks, or its block \
+             production is stopped",
+        ),
+        CandidateRefusal::IncomeOverflows => CallError::new(
+            INTERNAL_ERROR,
+            "the candidate's block reward and fees overflow",
+        ),
+    }
+}
+
+/// `digest` as `uint256::GetHex` writes it: the hex of its bytes in reversed order.
+fn get_hex(digest: &Digest) -> String {
+    let mut reversed_bytes = *digest.as_bytes();
+    reversed_bytes.reverse();
+    Digest(reversed_bytes).to_string()
+}
+
+/// The answer to `createauxblock` for `candidate` on the chain of `chain_id`: Namecoin's
+/// seven fields.
+///
+/// # Errors
+///
+/// [`INTERNAL_ERROR`] when the candidate credits its address more than a `u64` holds: the
+/// answer's `coinbasevalue` is a whole number that pool software reads into 64 bits.
+fn aux_block(candidate: &AddressCandidate, chain_id: ChainId) -> Result<Value, CallError> {
+    let coinbase_value = u64::try_from(candidate.credit).map_err(|_| {
+        CallError::new(
+            INTERNAL_ERROR,
+            "the candidate pays more than `coinbasevalue` can say",
+        )
+    })?;
+    let difficulty_target = candidate.header.difficulty_target;
+    Ok(json!({
+        "hash": get_hex(&candidate.block_hash.0),
+        "chainid": chain_id.0,
+        "previousblockhash": get_hex(&candidate.header.parent_hash.0),
+        "coinbasevalue": coinbase_value,
+        "bits": difficulty_target.to_string(),
+        "height": candidate.height.0,
+        // Least significant byte first, as a hash is written.
+        "target": get_hex(&Digest(difficulty_target.full().to_be_bytes())),
+    }))
+}
+
+/// The block hash and the proof `submitauxblock` is called with.
+///
+/// # Errors
+///
+/// [`WRONG_PARAMS`] for another number of parameters than two, [`TYPE_ERROR`] for one that
+/// is not a string, [`UNKNOWN_BLOCK`] for a hash that is not 64 hex digits, and
+/// [`UNDECODABLE_PROOF`] for a proof that is not hex or is longer than
+/// [`MAX_AUX_POW_BYTES`].
+fn proof_params(params: &[Value]) -> Result<(BlockHash, Vec<u8>), CallError> {
+    let [hash, aux_pow] = string_params::<2>(params, "submitauxblock \"hash\" \"auxpow\"")?;
+    let mut hash_bytes: [u8; DIGEST_LEN] = bytes_from_bare_hex(hash, DIGEST_LEN)
+        .and_then(|bytes| bytes.try_into().ok())
+        .ok_or_else(|| CallError::new(UNKNOWN_BLOCK, "the hash is not 64 hex digits"))?;
+    hash_bytes.reverse();
+    let aux_pow_bytes = bytes_from_bare_hex(aux_pow, MAX_AUX_POW_BYTES).ok_or_else(|| {
+        CallError::new(
+            UNDECODABLE_PROOF,
+            format!("the proof is not hex of at most {MAX_AUX_POW_BYTES} bytes"),
+        )
+    })?;
+    Ok((BlockHash(Digest(hash_bytes)), aux_pow_bytes))
+}
+
+/// The answer to `submitauxblock` for the candidate `block_hash`, from what the node made of
+/// the proof: `true` when its block is the new tip, and `false` when the proof fails, or
+/// passes and the block did not become the tip, which is logged here since the caller is
+/// told no reason.
+///
+/// # Errors
+///
+/// [`NO_WORK`] while the node is syncing, [`UNKNOWN_BLOCK`] for a hash of no candidate the
+/// producer holds, [`UNDECODABLE_PROOF`] for bytes that are not one proof.
+fn proof_outcome(
+    block_hash: BlockHash,
+    submitted: Result<BlockHash, AuxProofRefusal>,
+) -> Result<Value, CallError> {
+    match submitted {
+        Ok(_stored) => Ok(Value::Bool(true)),
+        Err(AuxProofRefusal::Syncing) => Err(CallError::new(
+            NO_WORK,
+            "the node is syncing and takes no proof",
+        )),
+        Err(AuxProofRefusal::UnknownCandidate) => Err(CallError::new(
+            UNKNOWN_BLOCK,
+            "no candidate of this hash on the current tip",
+        )),
+        Err(AuxProofRefusal::Undecodable(error)) => Err(CallError::new(
+            UNDECODABLE_PROOF,
+            format!("the proof does not decode: {error}"),
+        )),
+        Err(AuxProofRefusal::ProofFails(error)) => {
+            warn!(target: "api", %block_hash, %error, "a submitted proof fails its check");
+            Ok(Value::Bool(false))
+        }
+        Err(refusal @ (AuxProofRefusal::TransactionGone | AuxProofRefusal::NotConnected)) => {
+            warn!(
+                target: "api",
+                %block_hash,
+                ?refusal,
+                "a submitted proof passes, and its block did not become the tip"
+            );
+            Ok(Value::Bool(false))
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "aux_calls_test.rs"]
+mod aux_calls_test;

@@ -1,0 +1,237 @@
+use serde_json::json;
+use starknet_pq_p2p::aux_pow::AuxPowError;
+use starknet_pq_p2p::block::BlockHeader;
+use starknet_pq_p2p::compact_target::CompactTarget;
+use starknet_pq_p2p::seal::SealError;
+use starknet_pq_p2p::units::Height;
+
+use super::*;
+
+/// The digest whose bytes are 0, 1, 2 and so on.
+fn counting_digest() -> Digest {
+    let mut bytes = [0u8; DIGEST_LEN];
+    for (index, byte) in bytes.iter_mut().enumerate() {
+        *byte = u8::try_from(index).unwrap();
+    }
+    Digest(bytes)
+}
+
+/// The counting digest as `uint256::GetHex` writes it: its last byte first.
+const COUNTING_GET_HEX: &str = "1f1e1d1c1b1a191817161514131211100f0e0d0c0b0a09080706050403020100";
+
+fn candidate(credit: u128, difficulty_target: CompactTarget) -> AddressCandidate {
+    AddressCandidate {
+        block_hash: BlockHash(counting_digest()),
+        header: BlockHeader {
+            parent_hash: BlockHash(Digest([0xab; DIGEST_LEN])),
+            tx_list_commitment: Digest([1; DIGEST_LEN]),
+            release_commitment: Digest([2; DIGEST_LEN]),
+            gas: 3,
+            base_price: 4,
+            reward_address: Address(Digest([5; DIGEST_LEN])),
+            timestamp: 6,
+            difficulty_target,
+        },
+        height: Height(812_345),
+        credit,
+        forgotten: None,
+    }
+}
+
+fn code<T: core::fmt::Debug>(outcome: Result<T, CallError>) -> i32 {
+    outcome.unwrap_err().code
+}
+
+#[test]
+fn the_answer_to_createauxblock_has_namecoins_seven_fields_in_its_byte_orders() {
+    // Bitcoin's genesis target, 0x1d00ffff: 0x00000000ffff followed by 26 zero bytes.
+    let bitcoin_genesis = CompactTarget::from_bits(0x1d00_ffff).unwrap();
+    assert_eq!(
+        aux_block(&candidate(5_000_000_123, bitcoin_genesis), ChainId(0x5350)),
+        Ok(json!({
+            "hash": COUNTING_GET_HEX,
+            "chainid": 0x5350,
+            "previousblockhash": "ab".repeat(32),
+            "coinbasevalue": 5_000_000_123_u64,
+            "bits": "1d00ffff",
+            "height": 812_345,
+            // The least significant byte first.
+            "target": format!("{}ffff00000000", "00".repeat(26)),
+        }))
+    );
+    // The easiest target, whose first byte is its most significant.
+    let answer = aux_block(&candidate(0, CompactTarget::EASIEST), ChainId(1)).unwrap();
+    assert_eq!(answer["bits"], "207fffff");
+    assert_eq!(answer["target"], format!("{}ffff7f", "00".repeat(29)));
+    assert_eq!(answer["coinbasevalue"], 0);
+}
+
+#[test]
+fn a_candidate_that_pays_more_than_64_bits_hold_is_not_answered_with_another_value() {
+    let largest = aux_block(
+        &candidate(u128::from(u64::MAX), CompactTarget::EASIEST),
+        ChainId(1),
+    );
+    assert_eq!(largest.unwrap()["coinbasevalue"], u64::MAX);
+    assert_eq!(
+        code(aux_block(
+            &candidate(u128::from(u64::MAX) + 1, CompactTarget::EASIEST),
+            ChainId(1)
+        )),
+        INTERNAL_ERROR
+    );
+}
+
+#[test]
+fn createauxblock_takes_one_address_as_the_api_writes_it() {
+    let address = format!("0x{}", "5a".repeat(32));
+    assert_eq!(
+        reward_address_param(&[json!(address)]),
+        Ok(Address(Digest([0x5a; DIGEST_LEN])))
+    );
+    // Another number of parameters.
+    assert_eq!(code(reward_address_param(&[])), WRONG_PARAMS);
+    assert_eq!(
+        code(reward_address_param(&[json!(address), json!(address)])),
+        WRONG_PARAMS
+    );
+    // Not a string.
+    for not_a_string in [
+        json!(5),
+        json!(null),
+        json!([address]),
+        json!({"address": address}),
+    ] {
+        assert_eq!(code(reward_address_param(&[not_a_string])), TYPE_ERROR);
+    }
+    // Not an address: no prefix, a byte short or long, uppercase, not hex, empty.
+    for not_an_address in [
+        "5a".repeat(32),
+        format!("0x{}", "5a".repeat(31)),
+        format!("0x{}", "5a".repeat(33)),
+        format!("0x{}", "5A".repeat(32)),
+        format!("0x{}zz", "5a".repeat(31)),
+        String::new(),
+    ] {
+        assert_eq!(
+            code(reward_address_param(&[json!(not_an_address)])),
+            INVALID_ADDRESS,
+            "{not_an_address:?}"
+        );
+    }
+}
+
+#[test]
+fn a_node_with_no_candidate_hands_out_no_work() {
+    assert_eq!(
+        candidate_refusal(CandidateRefusal::NoTemplate).code,
+        NO_WORK
+    );
+    assert_eq!(
+        candidate_refusal(CandidateRefusal::IncomeOverflows).code,
+        INTERNAL_ERROR
+    );
+}
+
+#[test]
+fn submitauxblock_takes_the_hash_in_reversed_order_and_the_proof_as_hex() {
+    assert_eq!(
+        proof_params(&[json!(COUNTING_GET_HEX), json!("00ff10")]),
+        Ok((BlockHash(counting_digest()), vec![0x00, 0xff, 0x10]))
+    );
+    // Hex of either case, as Bitcoin Core reads it.
+    assert_eq!(
+        proof_params(&[json!(COUNTING_GET_HEX.to_uppercase()), json!("00Ff10")]),
+        Ok((BlockHash(counting_digest()), vec![0x00, 0xff, 0x10]))
+    );
+    // An empty proof is hex; whether it is a proof is the node's to say.
+    assert_eq!(
+        proof_params(&[json!(COUNTING_GET_HEX), json!("")]),
+        Ok((BlockHash(counting_digest()), vec![]))
+    );
+}
+
+#[test]
+fn submitauxblock_refuses_parameters_that_are_not_a_hash_and_hex() {
+    let hash = json!(COUNTING_GET_HEX);
+    assert_eq!(code(proof_params(&[])), WRONG_PARAMS);
+    assert_eq!(
+        code(proof_params(std::slice::from_ref(&hash))),
+        WRONG_PARAMS
+    );
+    assert_eq!(
+        code(proof_params(&[hash.clone(), json!("00"), json!("00")])),
+        WRONG_PARAMS
+    );
+    assert_eq!(code(proof_params(&[json!(1), json!("00")])), TYPE_ERROR);
+    assert_eq!(code(proof_params(&[hash.clone(), json!(null)])), TYPE_ERROR);
+    // A hash a digit short or long, with a prefix, or with a character that is no digit.
+    for not_a_hash in [
+        COUNTING_GET_HEX[1..].to_string(),
+        format!("{COUNTING_GET_HEX}0"),
+        format!("{COUNTING_GET_HEX}00"),
+        format!("0x{}", &COUNTING_GET_HEX[2..]),
+        format!("{}g", &COUNTING_GET_HEX[1..]),
+        String::new(),
+    ] {
+        assert_eq!(
+            code(proof_params(&[json!(not_a_hash), json!("00")])),
+            UNKNOWN_BLOCK,
+            "{not_a_hash:?}"
+        );
+    }
+    // A proof with an odd number of digits, a prefix, or a character that is no digit.
+    for not_hex in ["0", "0x00", "0g", "é0"] {
+        assert_eq!(
+            code(proof_params(&[hash.clone(), json!(not_hex)])),
+            UNDECODABLE_PROOF,
+            "{not_hex:?}"
+        );
+    }
+}
+
+#[test]
+fn a_proof_longer_than_the_cap_is_refused_before_it_is_decoded() {
+    let hash = json!(COUNTING_GET_HEX);
+    let longest = "00".repeat(MAX_AUX_POW_BYTES);
+    assert_eq!(
+        proof_params(&[hash.clone(), json!(longest)]).map(|(_, bytes)| bytes.len()),
+        Ok(MAX_AUX_POW_BYTES)
+    );
+    assert_eq!(
+        code(proof_params(&[hash, json!(format!("{longest}00"))])),
+        UNDECODABLE_PROOF
+    );
+}
+
+#[test]
+fn the_answer_to_submitauxblock_is_what_the_node_made_of_the_proof() {
+    let block_hash = BlockHash(counting_digest());
+    assert_eq!(proof_outcome(block_hash, Ok(block_hash)), Ok(json!(true)));
+    assert_eq!(
+        code(proof_outcome(block_hash, Err(AuxProofRefusal::Syncing))),
+        NO_WORK
+    );
+    assert_eq!(
+        code(proof_outcome(
+            block_hash,
+            Err(AuxProofRefusal::UnknownCandidate)
+        )),
+        UNKNOWN_BLOCK
+    );
+    assert_eq!(
+        code(proof_outcome(
+            block_hash,
+            Err(AuxProofRefusal::Undecodable(AuxPowError::TooLong))
+        )),
+        UNDECODABLE_PROOF
+    );
+    // A proof that fails, and one that passes and whose block is not stored: `false`.
+    for not_stored in [
+        AuxProofRefusal::ProofFails(SealError::WorkNotMet),
+        AuxProofRefusal::TransactionGone,
+        AuxProofRefusal::NotConnected,
+    ] {
+        assert_eq!(proof_outcome(block_hash, Err(not_stored)), Ok(json!(false)));
+    }
+}
