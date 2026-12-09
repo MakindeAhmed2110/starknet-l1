@@ -2335,7 +2335,7 @@ the same block on both sides. The chain ID separates this chain from the other c
 not what separates this chain's networks.
 
 **In the code: the candidates of the calls.** The node's side of `createauxblock` is built
-(`Node::candidate_for`); the calls that serve it and the submit side are not. A producer keeps what the
+(`Node::candidate_for`), and so is its side of `submitauxblock`, below; the calls that serve them are not. A producer keeps what the
 candidates of its template share, and the candidate of a reward address is that with the address and a
 timestamp: one header hash, with no transaction chosen or executed again. The answer holds the block hash, the
 header, the height and what the block credits the address, the block reward and the priority fees of the
@@ -2351,6 +2351,18 @@ makes the block invalid (4.2). Candidates are remembered by block hash, up to a 
 10,000): at the cap the oldest is forgotten and the answer says so, for the caller to log a warning. The
 candidates sent to miner peers (6.5) are remembered apart, and a seal from a miner peer is taken for those
 alone.
+
+**In the code: a proof for a candidate.** The node's side of `submitauxblock` is `Node::aux_proof_submitted`,
+which takes a block hash and the proof in the bytes a pool sends. The hash is looked up first, among the
+candidates made for reward addresses on the current tip, as Namecoin does: one that is of none is refused
+whatever the bytes are, and the candidates sent to miner peers (6.5) are not among them. The bytes are then
+read into a seal (`aux_pow::seal_from_aux_pow`) and the seal is checked against the candidate's hash and
+target (6.1). A proof that passes makes the candidate's block, exactly as a seal from a miner peer does (6.5):
+it is stored with that seal, and when it joins the chain it becomes the tip and is relayed, and the new tip
+drops every candidate. A proof that does not decode or fails the check changes nothing and leaves the candidate
+held, since another proof may still complete it. The node says which of these happened, and also where a proof
+passed and made no tip: a transaction of the candidate is held nowhere any more (6.5), so that no block is
+stored, or the block was stored and did not join the chain. It refuses a proof while it is syncing.
 
 ## 7. Open: reorgs, sync without a state root, chain proofs, block interval
 

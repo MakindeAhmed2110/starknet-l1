@@ -13,6 +13,7 @@ use crate::config::test_support::config;
 use crate::proven_range::ProvenRange;
 use crate::rules::FixedTargetRules;
 use crate::rules::test_support::rules;
+use crate::seal::Sha256dHash;
 use crate::storage::{
     AccountConfig, BlockUndo, DelayedTransfer, DelayedTransferKey, MemoryStorage, StateStorage,
 };
@@ -6867,4 +6868,285 @@ fn a_candidate_is_refused_from_the_moment_a_sync_starts() {
         Err(CandidateRefusal::NoTemplate)
     );
     assert!(node.address_candidate(before.block_hash).is_some());
+}
+
+// ---------------------------------------------------------------------------------------
+// A proof of work for a candidate of a reward address (design §6.8)
+// ---------------------------------------------------------------------------------------
+
+/// `seal` in Namecoin's `CAuxPow` serialization, as pool software sends a proof: the parent
+/// block's hash as zeros, the coinbase at index 0, and this chain at index 0 of the aux tree.
+/// Each branch has fewer than 0xfd hashes.
+fn aux_pow_bytes(seal: &Seal) -> Vec<u8> {
+    fn push_branch(bytes: &mut Vec<u8>, branch: &[Sha256dHash]) {
+        bytes.push(u8::try_from(branch.len()).expect("a count under 0xfd"));
+        for hash in branch {
+            bytes.extend_from_slice(&hash.0);
+        }
+    }
+    let mut bytes = seal.coinbase_tx.as_slice().to_vec();
+    bytes.extend_from_slice(&[0; 32]);
+    push_branch(&mut bytes, seal.coinbase_branch.as_slice());
+    bytes.extend_from_slice(&0u32.to_le_bytes());
+    push_branch(&mut bytes, seal.aux_branch.as_slice());
+    bytes.extend_from_slice(&0u32.to_le_bytes());
+    bytes.extend_from_slice(&seal.bitcoin_header);
+    bytes
+}
+
+/// The proof of work of `candidate`, as pool software sends it.
+fn proof_of(candidate: &AddressCandidate) -> Vec<u8> {
+    aux_pow_bytes(&seal(&candidate.header))
+}
+
+#[test]
+fn a_proof_for_a_candidate_stores_its_block_which_pays_the_address_of_the_call() {
+    let mut node = node_with(with_producer(funded(&[(1, FUNDS), (2, FUNDS)])));
+    let peer = pool_peer(&mut node, 1);
+    let payment = transaction(1, 0, 2, 7, 5);
+    deliver(&mut node, peer, &payment);
+    node.tick(NOW + 1);
+    let first = node.candidate_for(address(50), NOW + 1).unwrap();
+    let second = node.candidate_for(address(51), NOW + 1).unwrap();
+    node.drain_actions();
+
+    // The proof comes for the second address's candidate.
+    assert_eq!(
+        node.aux_proof_submitted(second.block_hash, &proof_of(&second), NOW + 2),
+        Ok(second.block_hash)
+    );
+    // Its block is the tip, stored with the seal the proof holds and with its transactions.
+    assert_eq!(node.tip().hash, second.block_hash);
+    assert_eq!(node.tip().height, second.height);
+    assert_eq!(
+        node.storage().seal(second.block_hash),
+        Some(seal(&second.header))
+    );
+    // It pays the address of that call what the call said, and nobody else.
+    assert_eq!(second.credit, REWARD + 2 * gas_creating());
+    assert_eq!(*node.account(address(51)).balance, second.credit);
+    assert_eq!(*node.account(address(50)).balance, 0);
+    assert_eq!(*node.account(address(PRODUCER)).balance, 0);
+    // It is announced to the peer, as a block a miner peer sealed is.
+    let announced = Message::BlockAnnounce(relayed(second.header, vec![payment.tx_hash()]));
+    assert!(messages_to(&node.drain_actions(), peer).contains(&announced));
+
+    // The tip changed: every candidate of the old tip is dropped, the sealed one included.
+    assert_eq!(node.address_candidate(first.block_hash), None);
+    assert_eq!(node.address_candidate(second.block_hash), None);
+    assert_eq!(
+        node.aux_proof_submitted(first.block_hash, &proof_of(&first), NOW + 2),
+        Err(AuxProofRefusal::UnknownCandidate)
+    );
+    assert_eq!(
+        node.aux_proof_submitted(second.block_hash, &proof_of(&second), NOW + 2),
+        Err(AuxProofRefusal::UnknownCandidate)
+    );
+    assert_eq!(node.tip().hash, second.block_hash);
+    // The address's next candidate is on the new tip.
+    let next = node.candidate_for(address(50), NOW + 2).unwrap();
+    assert_eq!(next.header.parent_hash, second.block_hash);
+    assert_eq!(next.height, Height(2));
+}
+
+#[test]
+fn a_proof_for_a_hash_that_is_of_no_candidate_is_refused_before_it_is_read() {
+    let mut node = node_with(with_producer(config()));
+    let genesis = node.tip().hash;
+    let held = node.candidate_for(address(50), NOW).unwrap();
+    // A header of the same template that no call answered with: the one the miner peers
+    // were sent, which the old path would take.
+    let of_the_miner_peers = node.template().unwrap().header;
+    assert_ne!(of_the_miner_peers.hash(), held.block_hash);
+    assert_eq!(
+        node.aux_proof_submitted(
+            of_the_miner_peers.hash(),
+            &aux_pow_bytes(&seal(&of_the_miner_peers)),
+            NOW
+        ),
+        Err(AuxProofRefusal::UnknownCandidate)
+    );
+    // The hash is looked up first: bytes that are no proof get the same answer.
+    assert_eq!(
+        node.aux_proof_submitted(BlockHash::from([9; 32]), &[], NOW),
+        Err(AuxProofRefusal::UnknownCandidate)
+    );
+    assert_eq!(node.tip().hash, genesis);
+
+    // A node that produces no blocks holds no candidate.
+    let mut not_a_producer = node_with(config());
+    assert_eq!(
+        not_a_producer.aux_proof_submitted(held.block_hash, &proof_of(&held), NOW),
+        Err(AuxProofRefusal::UnknownCandidate)
+    );
+}
+
+#[test]
+fn a_proof_for_a_candidate_forgotten_at_the_cap_is_refused() {
+    let mut node = node_with(with_candidate_cap(2));
+    let oldest = node.candidate_for(address(50), NOW).unwrap();
+    node.candidate_for(address(51), NOW).unwrap();
+    let newest = node.candidate_for(address(52), NOW).unwrap();
+    assert_eq!(newest.forgotten, Some(oldest.block_hash));
+    let genesis = node.tip().hash;
+    assert_eq!(
+        node.aux_proof_submitted(oldest.block_hash, &proof_of(&oldest), NOW),
+        Err(AuxProofRefusal::UnknownCandidate)
+    );
+    assert_eq!(node.tip().hash, genesis);
+    assert_eq!(
+        node.aux_proof_submitted(newest.block_hash, &proof_of(&newest), NOW),
+        Ok(newest.block_hash)
+    );
+}
+
+#[test]
+fn bytes_that_are_no_proof_are_refused_and_the_candidate_stays() {
+    let mut node = node_with(with_producer(config()));
+    let genesis = node.tip().hash;
+    let candidate = node.candidate_for(address(50), NOW).unwrap();
+    let proof = proof_of(&candidate);
+    node.drain_actions();
+
+    let mut with_a_byte_more = proof.clone();
+    with_a_byte_more.push(0);
+    for (bytes, error) in [
+        (&[][..], AuxPowError::Truncated),
+        (&proof[..proof.len() - 1], AuxPowError::Truncated),
+        (&with_a_byte_more[..], AuxPowError::TrailingBytes),
+    ] {
+        assert_eq!(
+            node.aux_proof_submitted(candidate.block_hash, bytes, NOW),
+            Err(AuxProofRefusal::Undecodable(error))
+        );
+    }
+    // Nothing changed, and the proof itself is still taken.
+    assert_eq!(node.tip().hash, genesis);
+    assert_eq!(node.drain_actions(), vec![]);
+    assert_eq!(node.candidate_for(address(50), NOW), Ok(candidate));
+    assert_eq!(
+        node.aux_proof_submitted(candidate.block_hash, &proof, NOW),
+        Ok(candidate.block_hash)
+    );
+}
+
+#[test]
+fn a_proof_of_another_block_fails_the_check_and_the_candidate_stays() {
+    let mut node = node_with(with_producer(config()));
+    let genesis = node.tip().hash;
+    let candidate = node.candidate_for(address(50), NOW).unwrap();
+    let other = node.candidate_for(address(51), NOW).unwrap();
+    node.drain_actions();
+
+    // A proof that decodes and commits to the other address's candidate.
+    assert_eq!(
+        node.aux_proof_submitted(candidate.block_hash, &proof_of(&other), NOW),
+        Err(AuxProofRefusal::ProofFails(SealError::WrongAuxRoot))
+    );
+    assert_eq!(node.tip().hash, genesis);
+    assert_eq!(node.storage().seal(candidate.block_hash), None);
+    assert_eq!(node.drain_actions(), vec![]);
+    // A failed proof says nothing about the candidate: its own proof still completes it.
+    assert_eq!(
+        node.aux_proof_submitted(candidate.block_hash, &proof_of(&candidate), NOW),
+        Ok(candidate.block_hash)
+    );
+    assert_eq!(*node.account(address(50)).balance, REWARD);
+}
+
+#[test]
+fn a_proof_whose_header_lacks_the_work_fails_the_check() {
+    let mut node = Node::new(
+        with_producer(config()),
+        MemoryStorage::new(),
+        FixedTargetRules {
+            target: Target(0),
+            ..rules()
+        },
+        NOW,
+    );
+    let genesis = node.tip().hash;
+    let candidate = node.candidate_for(address(50), NOW).unwrap();
+    assert_eq!(candidate.header.difficulty_target, Target(0));
+    assert_eq!(
+        node.aux_proof_submitted(candidate.block_hash, &proof_of(&candidate), NOW),
+        Err(AuxProofRefusal::ProofFails(SealError::WorkNotMet))
+    );
+    assert_eq!(node.tip().hash, genesis);
+    assert!(node.address_candidate(candidate.block_hash).is_some());
+}
+
+#[test]
+fn a_proof_for_an_earlier_candidate_is_taken_while_its_transactions_are_held() {
+    let mut node = node_with(with_producer(funded(&[(1, FUNDS), (2, FUNDS), (3, FUNDS)])));
+    node.drain_actions();
+    let (cheap, dear) = (transaction(1, 0, 10, 2, 5), transaction(1, 0, 12, 2, 5));
+    node.submit_transaction(cheap.clone(), NOW);
+    node.tick(NOW + 1);
+    let earlier = node.candidate_for(address(50), NOW + 1).unwrap();
+
+    // A dearer transaction of the same nonce replaces the candidate's in the pool, and the
+    // address gets a new candidate; the earlier one stays, and its transaction waits.
+    node.submit_transaction(dear.clone(), NOW + 1);
+    let later = node.candidate_for(address(50), NOW + 1).unwrap();
+    assert_eq!(
+        later.header.tx_list_commitment,
+        tx_list_root(&[dear.tx_hash()])
+    );
+    assert!(node.waiting().contains(cheap.tx_hash()));
+    assert!(!node.storage().has_tx(cheap.tx_hash()));
+
+    // The pool's miners were still on the earlier candidate: its proof makes its block.
+    assert_eq!(
+        node.aux_proof_submitted(earlier.block_hash, &proof_of(&earlier), NOW + 2),
+        Ok(earlier.block_hash)
+    );
+    assert_eq!(node.tip().hash, earlier.block_hash);
+    assert_eq!(node.storage().tx(cheap.tx_hash()), Some(cheap));
+    assert_eq!(*node.account(address(50)).balance, earlier.credit);
+}
+
+#[test]
+fn a_proof_for_a_candidate_whose_transaction_is_held_nowhere_stores_no_block() {
+    let mut config = with_producer(funded(&[(1, FUNDS), (2, FUNDS), (3, FUNDS)]));
+    config.waiting_limits.ttl_secs = 5;
+    let mut node = node_with(config);
+    let (cheap, dear) = (transaction(1, 0, 10, 2, 5), transaction(1, 0, 12, 2, 5));
+    node.submit_transaction(cheap.clone(), NOW);
+    node.tick(NOW + 1);
+    let earlier = node.candidate_for(address(50), NOW + 1).unwrap();
+    node.submit_transaction(dear, NOW + 1);
+    // `waiting` drops the replaced one too: it is held nowhere.
+    node.tick(NOW + 10);
+    node.drain_actions();
+    assert!(!node.waiting().contains(cheap.tx_hash()));
+    let tip = node.tip().hash;
+
+    assert_eq!(
+        node.aux_proof_submitted(earlier.block_hash, &proof_of(&earlier), NOW + 10),
+        Err(AuxProofRefusal::TransactionGone)
+    );
+    assert_eq!(node.tip().hash, tip);
+    assert_eq!(node.storage().seal(earlier.block_hash), None);
+    assert_eq!(node.drain_actions(), vec![]);
+}
+
+#[test]
+fn a_proof_is_refused_from_the_moment_a_sync_starts() {
+    let mut node = node_with(with_producer(config()));
+    let peer = pool_peer(&mut node, 1);
+    let genesis = node.tip().hash;
+    let candidate = node.candidate_for(address(50), NOW).unwrap();
+    // A block on a parent the node does not hold starts a header sync with its announcer.
+    // The candidate is still held, since the template is rebuilt only at the next tick.
+    let orphan = block_on(BlockHash::from([9; 32]), &[], 1);
+    announce(&mut node, peer, &orphan);
+    assert!(!node.is_synced());
+    assert!(node.address_candidate(candidate.block_hash).is_some());
+    assert_eq!(
+        node.aux_proof_submitted(candidate.block_hash, &proof_of(&candidate), NOW),
+        Err(AuxProofRefusal::Syncing)
+    );
+    assert_eq!(node.tip().hash, genesis);
+    assert_eq!(node.storage().seal(candidate.block_hash), None);
 }

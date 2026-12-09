@@ -10,6 +10,7 @@ use std::net::IpAddr;
 use std::sync::Arc;
 
 use crate::authorization_proof::{ProofBytes, ProofOutput};
+use crate::aux_pow::{AuxPowError, seal_from_aux_pow};
 use crate::block::{BlockHeader, RelayedBlock, SealedHeader};
 use crate::candidate_book::{Candidate, CandidateBook};
 use crate::chain::ChainIndex;
@@ -31,7 +32,7 @@ use crate::producer::{
 use crate::proof_verifier::{ProofCheckId, ProofVerifier};
 use crate::recent::RecentSet;
 use crate::rules::ConsensusRules;
-use crate::seal::Seal;
+use crate::seal::{Seal, SealError};
 use crate::storage::{
     AccountRecord, AlertLevel, BlockStatus, ChainTip, StateRow, Storage, StoredHeader, WriteOp,
 };
@@ -262,6 +263,38 @@ pub enum OwnBlockError {
     /// A transaction of the candidate is no longer held anywhere: it left the pool, by
     /// replacement or age, after the candidate was built. The block cannot be stored.
     TransactionGone,
+}
+
+/// Why a candidate's block whose seal passed its check was not stored as the tip
+/// (`Node::store_own_block`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NotStored {
+    /// A transaction of the candidate is no longer held anywhere.
+    TransactionGone,
+    /// The block did not join the chain: its state validation failed.
+    NotConnected,
+}
+
+/// Why a proof of work submitted for a candidate of a reward address made no block
+/// ([`Node::aux_proof_submitted`], design §6.8).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AuxProofRefusal {
+    /// The node is syncing: it takes no proof until it produces again.
+    Syncing,
+    /// The hash is of no candidate this producer holds on the current tip: it never made
+    /// one, forgot it at the cap, or dropped it when the tip changed.
+    UnknownCandidate,
+    /// The bytes are not one proof in the serialization pool software sends.
+    Undecodable(AuxPowError),
+    /// The proof fails the seal check of design §6.1 for the candidate.
+    ProofFails(SealError),
+    /// The proof passes, and a transaction of the candidate is no longer held anywhere: it
+    /// left the pool, by replacement or age, after the candidate was made. The block cannot
+    /// be stored.
+    TransactionGone,
+    /// The proof passes, and the block did not join the chain: its state validation failed,
+    /// which a template built from the pool rules out.
+    NotConnected,
 }
 
 /// The block candidate of a reward address ([`Node::candidate_for`]): what the caller mines,
@@ -1017,6 +1050,10 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             return Err(OwnBlockError::ProofOfWorkNotMet);
         }
         self.store_own_block(template, seal, now)
+            .map_err(|not_stored| match not_stored {
+                NotStored::TransactionGone => OwnBlockError::TransactionGone,
+                NotStored::NotConnected => OwnBlockError::NotConnected,
+            })
     }
 
     /// The block candidate that pays `reward_address`, for a caller that mines it (design
@@ -1147,6 +1184,56 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         self.producer.as_ref()?.candidates.get(block_hash)
     }
 
+    /// A proof of work came for the candidate `block_hash`, which [`Node::candidate_for`]
+    /// answered with (design §6.8); `aux_pow_bytes` are the proof as pool software sends it
+    /// ([`seal_from_aux_pow`]), and `now` is in seconds since the Unix epoch. When the proof
+    /// passes the seal check of design §6.1 the candidate's block is stored, becomes the
+    /// tip and is relayed, as a block a miner peer sealed is (design §6.5). Returns the
+    /// block's hash, which is `block_hash`.
+    ///
+    /// The candidate is looked up before the proof is read, as Namecoin's `submitauxblock`
+    /// does. A proof that fails says nothing about the candidate, which stays held: another
+    /// proof may still complete it.
+    ///
+    /// # Errors
+    ///
+    /// An [`AuxProofRefusal`]; the node is then as it was, but for
+    /// [`AuxProofRefusal::NotConnected`], where the block is stored and is not the tip.
+    pub fn aux_proof_submitted(
+        &mut self,
+        block_hash: BlockHash,
+        aux_pow_bytes: &[u8],
+        now: u64,
+    ) -> Result<BlockHash, AuxProofRefusal> {
+        // As for a candidate: a sync may have started since the template was last rebuilt
+        // (design §3.7).
+        if !self.is_synced() {
+            return Err(AuxProofRefusal::Syncing);
+        }
+        let tip_hash = self.chain.tip().hash;
+        let template = self
+            .address_candidate(block_hash)
+            .filter(|candidate| candidate.header().parent_hash == tip_hash)
+            .map(|candidate| {
+                let header = candidate.header();
+                SharedTemplate::clone(candidate.template())
+                    .into_template(header.reward_address, header.timestamp)
+            })
+            .ok_or(AuxProofRefusal::UnknownCandidate)?;
+        let seal = seal_from_aux_pow(aux_pow_bytes).map_err(AuxProofRefusal::Undecodable)?;
+        seal.check(
+            &block_hash,
+            self.rules.chain_id(),
+            template.header.difficulty_target,
+        )
+        .map_err(AuxProofRefusal::ProofFails)?;
+        self.store_own_block(template, seal, now)
+            .map_err(|not_stored| match not_stored {
+                NotStored::TransactionGone => AuxProofRefusal::TransactionGone,
+                NotStored::NotConnected => AuxProofRefusal::NotConnected,
+            })
+    }
+
     /// The template of the block candidate `block_hash`, if this producer announced it on the
     /// current tip and still remembers it.
     fn announced_candidate(&self, block_hash: BlockHash) -> Option<Template> {
@@ -1168,14 +1255,14 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         template: Template,
         seal: Seal,
         now: u64,
-    ) -> Result<BlockHash, OwnBlockError> {
+    ) -> Result<BlockHash, NotStored> {
         let header = template.header;
         let block_hash = header.hash();
         let tip = self.chain.tip();
         // A second seal of a block that is stored and did not become the tip: its state
         // validation failed, and another seal does not change that.
         if self.chain.contains(block_hash) {
-            return Err(OwnBlockError::NotConnected);
+            return Err(NotStored::NotConnected);
         }
         // The candidate's transactions were in the pool when it was built; one may have left it
         // since (replaced, or aged out) and lost its row. It is written again from where the
@@ -1187,7 +1274,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 && !self.waiting.contains(*tx_id)
         });
         if gone {
-            return Err(OwnBlockError::TransactionGone);
+            return Err(NotStored::TransactionGone);
         }
         let mut ops = Vec::new();
         for tx_id in &template.tx_ids {
@@ -1228,7 +1315,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         if self.chain.is_on_main_chain(block_hash) {
             Ok(block_hash)
         } else {
-            Err(OwnBlockError::NotConnected)
+            Err(NotStored::NotConnected)
         }
     }
 
