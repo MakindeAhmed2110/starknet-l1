@@ -10,7 +10,8 @@ use crate::authorization_proof::{AuthorizationEntry, ProofBytes, ProofOutput};
 use crate::authorization_record::{
     AuthorizationRecord, KeyBitOutOfRange, KeyBits, RecordError, RecordSigners,
 };
-use crate::block::RelayedBlock;
+use crate::block::test_support::{header, relayed};
+use crate::block::{BlockHeader, RelayedBlock};
 use crate::chain_proof::ChainProof;
 use crate::config::NodeConfig;
 use crate::hash::BlockHash;
@@ -29,6 +30,8 @@ use crate::node::tests::{
 use crate::node::{Action, DisconnectReason, ExtendProvenChainError, PROOF_REQUEST_TIMEOUT_SECS};
 use crate::proof_verifier::{ProofCheckId, ProofVerifier};
 use crate::proven_ranges_reply::ProvenRangesReply;
+use crate::release_log::LoggedRelease;
+use crate::release_outcome::{ReleaseEffect, ReleaseOutcome, release_commitment};
 use crate::storage::{
     DelayedTransfer, DelayedTransferKey, MemoryStorage, StateRow, StateStorage, Storage, WriteOp,
 };
@@ -287,6 +290,79 @@ fn test_a_new_node_reads_the_keys_of_a_co_signed_and_a_later_transaction_from_th
         );
     }
     assert_eq!(syncer.proven_tip(), lister.proven_tip());
+}
+
+/// A release in a block of an interval synced from proofs is logged with that block and
+/// counted, as a release in a block the node took on its own is.
+#[test]
+fn test_a_release_in_a_synced_interval_is_logged_and_counted() {
+    let (mut lister, mut hashes, txs) = node_on_blocks_with_a_guarded_account();
+    // The co-signed transfer of block 2 waits an hour, and the block on it stamped when it is
+    // due releases it. The nodes' clocks stay at `NOW`: they take a block stamped that far
+    // ahead.
+    let hour = 3_600;
+    lister.config.max_future_timestamp_secs = 2 * hour;
+    let requested_at = lister.chain().get(hashes[2]).unwrap().header.timestamp;
+    let due_time = lister
+        .config
+        .delay_params
+        .delay_bounds()
+        .time_grid()
+        .due(requested_at, hour)
+        .unwrap();
+    let released = [ReleaseOutcome {
+        tx_id: txs[1].tx_hash(),
+        effect: ReleaseEffect::Released,
+    }];
+    let release_block = relayed(
+        BlockHeader {
+            release_commitment: release_commitment(&released),
+            timestamp: due_time,
+            ..header(hashes[2], 3)
+        },
+        vec![],
+    );
+    announce(&mut lister, PeerId(1), &release_block);
+    assert_eq!(lister.tip().hash, release_block.hash());
+    hashes.push(release_block.hash());
+    let logged = [LoggedRelease {
+        block_hash: release_block.hash(),
+        effect: ReleaseEffect::Released,
+    }];
+    assert_eq!(lister.release_outcomes(txs[1].tx_hash()), &logged);
+    pool_peer(&mut lister, SYNCER.0);
+    lister.drain_actions();
+    // The second range ends at the release block, which holds no transaction.
+    let [first_digest, second_digest] = guarded_account_digests(&txs);
+    let listed = listing(
+        &hashes,
+        &[(1, &[SIGNED]), (3, &[CO_SIGNED, SIGNED])],
+        fold(first_digest, second_digest),
+    );
+    assert_eq!(lister.extend_proven_chain(hashes[0], &listed), Ok(()));
+
+    let mut config = config_with_a_guarded_account();
+    config.max_future_timestamp_secs = 2 * hour;
+    let mut syncer = node_with(config);
+    syncer.set_proof_verifier(Box::new(HashingVerifier));
+    let first = connect_with_work(&mut syncer, LISTER.0, true, lister.tip().total_work);
+    let exchange = exchange(&mut syncer, &mut lister, first);
+    assert_eq!(exchange.disconnected, vec![]);
+    assert_eq!(syncer.tip(), lister.tip());
+    // Synced from the proof: no signature verified.
+    assert_eq!(syncer.metrics().signatures_verified, 0);
+    assert_eq!(syncer.metrics().blocks_connected, 3);
+    assert_eq!(syncer.release_outcomes(txs[1].tx_hash()), &logged);
+    let metrics = syncer.metrics();
+    assert_eq!(
+        (
+            metrics.releases_released,
+            metrics.releases_rescheduled,
+            metrics.releases_dropped_canceled,
+            metrics.releases_dropped_insufficient_funds,
+        ),
+        (1, 0, 0, 0)
+    );
 }
 
 #[test]

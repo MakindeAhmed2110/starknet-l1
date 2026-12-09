@@ -2026,6 +2026,11 @@ of the new branch, oldest first).
 3. Memory: remove those transactions from `pool`, `by_sender`, `by_priority_fee`. Their data stays in `txs`: the block
    references it.
 4. `touched`: add the block's senders, recipients and reward address.
+5. The release log, in memory: the outcomes of the block's release phase (item 30), by the transfer each is
+   of, counted in `NodeMetrics` by effect. It answers for the top `RELEASE_LOG_BLOCKS` (1,024) blocks of the
+   current chain the node connected, sets aside up to as many below them, and starts empty at a start; it
+   decides nothing. A wallet on the node reads it to follow a delayed transfer
+   (`Node::release_outcomes`). A block of an interval synced from proofs (8.5) is logged the same way.
 
 **E5. A block is disconnected from the current chain at height `h`** (a switch, once per block of the old branch,
 newest first).
@@ -2035,6 +2040,8 @@ newest first).
    stays in `headers` / `block_txs` /
    `tx_blocks` as a side-chain block.
 3. `returning`: add its transactions. `touched`: add its senders, recipients and reward address.
+4. The release log forgets the block's outcomes, if it keeps the block: the last one it logged. It answers
+   again for the last block it set aside, if any, so that a switch leaves it answering for as many blocks.
 
 **E6. The tip changed** (after one E4, or after a whole switch of E5s and E4s, 4.6).
 

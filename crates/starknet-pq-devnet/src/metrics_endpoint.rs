@@ -485,6 +485,23 @@ pub fn render(info: &ProcessInfo, snapshot: &MetricsSnapshot) -> String {
         "Transactions of the blocks reverted off the chain.",
         node.txs_disconnected,
     );
+    out.open(
+        "spq_releases_total",
+        "counter",
+        "Delayed transfers the release phases of the blocks that joined the chain examined, by \
+         what they did with each.",
+    );
+    for (effect, count) in [
+        ("released", node.releases_released),
+        ("rescheduled", node.releases_rescheduled),
+        ("dropped_canceled", node.releases_dropped_canceled),
+        (
+            "dropped_insufficient_funds",
+            node.releases_dropped_insufficient_funds,
+        ),
+    ] {
+        out.sample("spq_releases_total", &format!("effect=\"{effect}\""), count);
+    }
     out.histogram(
         "spq_block_interval_seconds",
         "Time between the timestamps of a block that joined the chain and of its parent.",

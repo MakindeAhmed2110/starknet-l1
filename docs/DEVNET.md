@@ -164,6 +164,7 @@ The others are gauges.
 | `spq_blocks_invalid_total{validation}` | blocks that failed `stateless` or `state` validation |
 | `spq_chain_blocks_connected_total`, `spq_chain_blocks_disconnected_total` | blocks that joined the chain, a block again each time it joins, and blocks reverted off it |
 | `spq_chain_txs_connected_total`, `spq_chain_txs_disconnected_total` | the transactions of those blocks; their difference is what the chain gained |
+| `spq_releases_total{effect}` | delayed transfers the release phases of those blocks examined, by what they did with each: `released`, `rescheduled` (an alert of a watchtower moved it later), `dropped_canceled` (a config change of the sender canceled it) or `dropped_insufficient_funds` |
 | `spq_block_interval_seconds` | histogram: the time between the timestamps of a block that joined the chain and of its parent, to the second; the first block after genesis is not measured |
 | `spq_messages_total{message, direction}`, `spq_message_bytes_total{message, direction}` | protocol messages `received` and `sent`, and the bytes they took on the wire, by kind of message (`Txs`, `BlockAnnounce`, …) |
 | `spq_message_handling_seconds_total{message}` | time the node took to handle the messages it received, by kind: for `Txs` it is mostly signature verification, for `BlockAnnounce` and `BlockTxIds` validation and execution |

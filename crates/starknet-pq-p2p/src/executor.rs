@@ -86,6 +86,9 @@ pub struct AppliedBlock {
     pub writes: Vec<WriteOp>,
     /// The keys that signed each of the block's transactions, in block order.
     pub signers: Vec<ResolvedSigners>,
+    /// What the block's release phase did with each row it examined, in the order it examined
+    /// them: the list its header's `release_commitment` is the root of.
+    pub release_outcomes: Vec<ReleaseOutcome>,
 }
 
 /// A transaction of the account design as a block executes it: its body, and the keys whose
@@ -166,7 +169,11 @@ impl Executor {
             block_hash: header.hash(),
             signer_keys: signers.iter().map(|signers| signers.signer_keys).collect(),
         });
-        Ok(AppliedBlock { writes, signers })
+        Ok(AppliedBlock {
+            writes,
+            signers,
+            release_outcomes,
+        })
     }
 
     /// The block a producer builds after the tip from `selection`, stamped `now`, in seconds

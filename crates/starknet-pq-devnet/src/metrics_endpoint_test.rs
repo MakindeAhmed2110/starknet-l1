@@ -65,6 +65,10 @@ fn snapshot(wallet: Option<WalletStats>, tip_header: Option<BlockHeader>) -> Met
             txs_disconnected: 16,
             held_bytes: 41,
             stored_block_scans: 3,
+            releases_released: 18,
+            releases_rescheduled: 19,
+            releases_dropped_canceled: 20,
+            releases_dropped_insufficient_funds: 22,
         },
         waiting_size: 13,
         blocks_dropped: 14,
@@ -318,6 +322,10 @@ fn a_producer_exposes_every_figure_under_its_own_name() {
         "spq_chain_blocks_disconnected_total 15",
         "spq_chain_txs_connected_total 70",
         "spq_chain_txs_disconnected_total 16",
+        "spq_releases_total{effect=\"released\"} 18",
+        "spq_releases_total{effect=\"rescheduled\"} 19",
+        "spq_releases_total{effect=\"dropped_canceled\"} 20",
+        "spq_releases_total{effect=\"dropped_insufficient_funds\"} 22",
         "spq_block_interval_seconds_bucket{le=\"1\"} 0",
         "spq_block_interval_seconds_bucket{le=\"2\"} 0",
         "spq_block_interval_seconds_bucket{le=\"5\"} 1",
@@ -444,9 +452,9 @@ fn every_metric_has_a_help_and_a_type_line_before_its_samples() {
         assert!(index > first_sample, "{name} has no sample");
         num_metrics += 1;
     }
-    // 31 of every process, 9 new with the chain's and the messages', 3 of the proofs, and 9 and 2
+    // 32 of every process, 9 new with the chain's and the messages', 3 of the proofs, and 9 and 2
     // of the wallet.
-    assert_eq!(num_metrics, 31 + 9 + 3 + 9 + 2);
+    assert_eq!(num_metrics, 32 + 9 + 3 + 9 + 2);
 }
 
 #[test]

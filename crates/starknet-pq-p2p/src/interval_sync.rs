@@ -37,6 +37,7 @@ use crate::node::{DisconnectReason, HeaderRefusal, Node, check_tx_rules, touched
 use crate::peer::Peer;
 use crate::proof_verifier::ProofCheckId;
 use crate::proven_ranges_reply::{ProvenRangesReply, RangeListing};
+use crate::release_outcome::ReleaseOutcome;
 use crate::rules::ConsensusRules;
 use crate::seal::Seal;
 use crate::storage::{
@@ -112,6 +113,9 @@ struct IntervalCheck {
     /// The writes of executing each block, in order, on the state the blocks before it
     /// reached.
     block_writes: Vec<Vec<WriteOp>>,
+    /// What the release phase of each block did with each delayed transfer it examined, in
+    /// order.
+    block_releases: Vec<Vec<ReleaseOutcome>>,
     /// The executor that executed the blocks: its cache of account records is the state
     /// after the interval.
     executor: Executor,
@@ -890,6 +894,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         let mut block_writes: Vec<Vec<WriteOp>> = Vec::with_capacity(sync.blocks.len());
         let mut block_bodies: Vec<Vec<TransactionBody>> = Vec::with_capacity(sync.blocks.len());
         let mut block_signers: Vec<Vec<RecordSigners>> = Vec::with_capacity(sync.blocks.len());
+        let mut block_releases: Vec<Vec<ReleaseOutcome>> = Vec::with_capacity(sync.blocks.len());
         for block in &sync.blocks {
             let header = &block.stored.header;
             // Each transaction with the keys that signed it. Those of one fetched whole are
@@ -996,6 +1001,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 }
             }
             block_writes.push(applied.writes);
+            block_releases.push(applied.release_outcomes);
             block_bodies.push(tx_bodies);
             // The keys execution read for each transaction: of a body, the ones its record
             // names.
@@ -1055,6 +1061,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             block_bodies,
             block_signers,
             block_writes,
+            block_releases,
             executor,
             num_proven_tip_changes,
         });
@@ -1075,6 +1082,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             block_bodies,
             block_signers,
             block_writes,
+            block_releases,
             executor,
             num_proven_tip_changes,
             ..
@@ -1178,9 +1186,10 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         ops.extend(proven_writes);
         self.storage.write(ops);
 
-        for block in &sync.blocks {
+        for (block, release_outcomes) in sync.blocks.iter().zip(&block_releases) {
             self.chain.insert(block.block_hash, block.stored);
             self.chain.connect(block.block_hash);
+            self.record_releases(block.block_hash, release_outcomes);
         }
         // The state after the interval is the one the copy reached: its cache of account
         // records is the node's from here.

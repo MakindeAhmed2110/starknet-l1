@@ -24,6 +24,7 @@ use starknet_pq_p2p::peer::Direction;
 use starknet_pq_p2p::producer::Template;
 use starknet_pq_p2p::proof_verifier::{ProofCheckId, ProofVerifier};
 use starknet_pq_p2p::proven_ranges_reply::RangeListing;
+use starknet_pq_p2p::release_log::LoggedRelease;
 use starknet_pq_p2p::rules::ConsensusRules;
 use starknet_pq_p2p::seal::Seal;
 use starknet_pq_p2p::storage::{AccountRecord, ChainTip, Storage, StoredHeader};
@@ -233,6 +234,7 @@ enum Command {
     AccountAtTip(Address, oneshot::Sender<AccountAtTip>),
     TipWithHeader(oneshot::Sender<Option<TipWithHeader>>),
     TxStatus(TxHash, oneshot::Sender<TxStatus>),
+    ReleaseOutcomes(TxHash, oneshot::Sender<Vec<LoggedRelease>>),
     BlockContents(BlockSelector, bool, oneshot::Sender<Option<BlockContents>>),
     SyncState(oneshot::Sender<SyncState>),
     Template(oneshot::Sender<Option<Template>>),
@@ -466,6 +468,16 @@ impl NodeHandle {
     /// at.
     pub async fn tx_status(&self, tx_id: TxHash) -> Result<TxStatus, ServiceStopped> {
         self.ask(|reply| Command::TxStatus(tx_id, reply)).await
+    }
+
+    /// What the release phases of the blocks the node connected last did with the delayed
+    /// transfer requested by `tx_id`, oldest first ([`Node::release_outcomes`]).
+    pub async fn release_outcomes(
+        &self,
+        tx_id: TxHash,
+    ) -> Result<Vec<LoggedRelease>, ServiceStopped> {
+        self.ask(|reply| Command::ReleaseOutcomes(tx_id, reply))
+            .await
     }
 
     /// The selected stored block with its transaction list, and the bodies if `with_bodies`;
@@ -1080,6 +1092,9 @@ where
                     tip: self.node.tip(),
                     placement: self.node.tx_placement(tx_id),
                 });
+            }
+            Command::ReleaseOutcomes(tx_id, reply) => {
+                let _ = reply.send(self.node.release_outcomes(tx_id).to_vec());
             }
             Command::BlockContents(selector, with_bodies, reply) => {
                 let _ = reply.send(self.block_contents(selector, with_bodies));

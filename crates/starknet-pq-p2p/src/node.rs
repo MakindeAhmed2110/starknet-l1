@@ -17,7 +17,7 @@ use crate::block::{BlockHeader, RelayedBlock, SealedHeader};
 use crate::candidate_book::{Candidate, CandidateBook};
 use crate::chain::ChainIndex;
 use crate::config::NodeConfig;
-use crate::executor::{Executor, SignedBody, StateFailure};
+use crate::executor::{Executor, SignedBody};
 use crate::hash::{Address, AuthorizationDigest, BlockHash, Digest, TxHash};
 use crate::merkle::tx_list_root;
 use crate::message::{
@@ -33,6 +33,8 @@ use crate::producer::{
 };
 use crate::proof_verifier::{ProofCheckId, ProofVerifier};
 use crate::recent::RecentSet;
+use crate::release_log::{LoggedRelease, ReleaseLog};
+use crate::release_outcome::{ReleaseEffect, ReleaseOutcome};
 use crate::rules::ConsensusRules;
 use crate::seal::{Seal, SealError};
 use crate::storage::{
@@ -200,6 +202,16 @@ pub struct NodeMetrics {
     /// choice after a start: once to begin with, and once more for each block that fails state
     /// validation in it.
     pub stored_block_scans: u64,
+    /// Delayed transfers released by the blocks counted in `blocks_connected`.
+    pub releases_released: u64,
+    /// Delayed transfers those blocks moved to a later release time.
+    pub releases_rescheduled: u64,
+    /// Delayed transfers those blocks dropped because a config change of the sender canceled
+    /// them.
+    pub releases_dropped_canceled: u64,
+    /// Delayed transfers those blocks dropped because the sender's balance did not cover the
+    /// amounts.
+    pub releases_dropped_insufficient_funds: u64,
 }
 
 /// Why a transaction is in neither the pool nor the waiting cache (design §4.4 steps 4 and
@@ -496,6 +508,8 @@ pub struct Node<S, R> {
     /// choice does not read this, and searches in its first run either way.
     tip_was_best_stored_block_at_start: bool,
     metrics: NodeMetrics,
+    /// The release outcomes of the blocks connected last, by the transfer each is of.
+    release_log: ReleaseLog,
     actions: Vec<Action>,
     /// For each peer, the index in `actions` of the last message queued to its control
     /// connection since the actions were last drained: an announcement or a request of
@@ -626,6 +640,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             tip_is_best_stored_block: false,
             tip_was_best_stored_block_at_start,
             metrics: NodeMetrics::default(),
+            release_log: ReleaseLog::default(),
             actions: Vec::new(),
             last_control_send: HashMap::new(),
             proof_verifier: None,
@@ -762,6 +777,14 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             return TxPlacement::Waiting;
         }
         TxPlacement::Unknown
+    }
+
+    /// What the release phases of the top blocks of the current chain did with the delayed
+    /// transfer requested by `tx_id`, oldest first ([`ReleaseLog::outcomes`]): empty when
+    /// none of them examined it, or when the outcome is deeper than the log answers for or
+    /// older than the node's start.
+    pub fn release_outcomes(&self, tx_id: TxHash) -> &[LoggedRelease] {
+        self.release_log.outcomes(tx_id)
     }
 
     pub fn peer(&self, peer: PeerId) -> Option<&Peer> {
@@ -2995,6 +3018,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         }
         self.metrics.blocks_disconnected += 1;
         self.metrics.txs_disconnected += tx_ids.len() as u64;
+        self.release_log.disconnected(block_hash);
         self.returning.extend(tx_ids);
     }
 
@@ -3010,21 +3034,19 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             .iter()
             .map(|(body, signers)| SignedBody::new(body, signers))
             .collect();
-        let applied: Result<Vec<WriteOp>, StateFailure> = self
-            .executor
-            .apply_kinds(
-                &self.storage,
-                &self.rules,
-                &self.config.execution_params(),
-                self.config.block_gas_limit,
-                &header,
-                &signed_bodies,
-            )
-            .map(|applied| applied.writes);
-        let Ok(mut ops) = applied else {
+        let applied = self.executor.apply_kinds(
+            &self.storage,
+            &self.rules,
+            &self.config.execution_params(),
+            self.config.block_gas_limit,
+            &header,
+            &signed_bodies,
+        );
+        let Ok(applied) = applied else {
             self.state_invalid(block_hash, now);
             return false;
         };
+        let mut ops = applied.writes;
         // The accounts the block changes are those of the state rows it writes: its
         // senders, its recipients and the address its reward goes to.
         self.touched.extend(ops.iter().filter_map(|op| match op {
@@ -3044,7 +3066,30 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         self.storage.write(ops);
         self.metrics.blocks_connected += 1;
         self.metrics.txs_connected += tx_ids.len() as u64;
+        self.record_releases(block_hash, &applied.release_outcomes);
         true
+    }
+
+    /// `block_hash` joined the current chain with `release_outcomes`: they are logged and
+    /// counted.
+    pub(crate) fn record_releases(
+        &mut self,
+        block_hash: BlockHash,
+        release_outcomes: &[ReleaseOutcome],
+    ) {
+        for outcome in release_outcomes {
+            // Metrics: a count of outcomes, which decides nothing.
+            let counter = match outcome.effect {
+                ReleaseEffect::Released => &mut self.metrics.releases_released,
+                ReleaseEffect::Rescheduled { .. } => &mut self.metrics.releases_rescheduled,
+                ReleaseEffect::DroppedCanceled => &mut self.metrics.releases_dropped_canceled,
+                ReleaseEffect::DroppedInsufficientFunds => {
+                    &mut self.metrics.releases_dropped_insufficient_funds
+                }
+            };
+            *counter += 1;
+        }
+        self.release_log.connected(block_hash, release_outcomes);
     }
 
     /// E8: a block failed state validation. The verdict is permanent: it depends only on the
