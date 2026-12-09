@@ -12,6 +12,11 @@ export interface TransferRequest {
   price: string;
   priority: string;
   transfers: { recipient: string; amount: string }[];
+  /**
+   * Whether a transfer may move nothing; absent means no. The node never includes such a
+   * transaction, so the wallet sets it only to send one on purpose, with its checks off.
+   */
+  allowZeroAmounts?: boolean;
 }
 
 /** A key the worker now holds. */

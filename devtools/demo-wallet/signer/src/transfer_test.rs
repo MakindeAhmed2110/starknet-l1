@@ -28,6 +28,7 @@ fn request(transfers: &[(u8, &str)]) -> TransferRequest {
                 amount: (*amount).to_owned(),
             })
             .collect(),
+        allow_zero_amounts: false,
     }
 }
 
@@ -192,4 +193,48 @@ fn a_body_signed_for_another_sender_does_not_verify() {
     let signed = sign_transfer(&key, body).unwrap();
     let transaction: Transaction = decode_exact(&from_hex(&signed.raw).unwrap()).unwrap();
     assert!(transaction.verify().is_err());
+}
+
+#[test]
+fn builds_a_zero_amount_only_when_the_request_allows_it() {
+    let mut zero = request(&[(2, "10"), (3, "0")]);
+    zero.allow_zero_amounts = true;
+    let body = transfer_body(address(1), &zero).unwrap();
+    assert_eq!(body.transfers.as_slice()[1].amount, Amount(0));
+    // The node's Amount rule: such a body is never includable.
+    assert!(!body.has_positive_amounts());
+}
+
+#[test]
+fn reads_allow_zero_amounts_from_json_and_takes_its_absence_as_false() {
+    let base = r#"{"nonce":1,"price":"2","priority":"1","transfers":[{"recipient":"0x0101010101010101010101010101010101010101010101010101010101010101","amount":"0"}]"#;
+    let absent: TransferRequest = serde_json::from_str(&format!("{base}}}")).unwrap();
+    assert!(!absent.allow_zero_amounts);
+    let allowed: TransferRequest =
+        serde_json::from_str(&format!(r#"{base},"allowZeroAmounts":true}}"#)).unwrap();
+    assert!(allowed.allow_zero_amounts);
+    assert!(
+        serde_json::from_str::<TransferRequest>(&format!(r#"{base},"allowZero":true}}"#)).is_err()
+    );
+}
+
+/// What the wallet's faults rely on (`lib/faults.ts`): the signature is the encoding's last
+/// bytes, so flipping the last bit leaves a transaction that decodes and does not verify, and a
+/// byte fewer or more does not decode.
+#[test]
+fn the_signature_ends_the_encoding() {
+    let key = SigningKey::from_seed(SignatureScheme::SlhBlake2s128s, &[9; 48])
+        .expect("48 bytes is SLH-BLAKE2s-128s's seed");
+    let body = transfer_body(key.address(), &request(&[(2, "1")])).unwrap();
+    let raw = from_hex(&sign_transfer(&key, body).unwrap().raw).unwrap();
+
+    let mut flipped = raw.clone();
+    *flipped.last_mut().unwrap() ^= 1;
+    let transaction: Transaction = decode_exact(&flipped).unwrap();
+    assert!(transaction.verify().is_err());
+
+    assert!(decode_exact::<Transaction>(&raw[..raw.len() - 1]).is_err());
+    let mut longer = raw.clone();
+    longer.push(0);
+    assert!(decode_exact::<Transaction>(&longer).is_err());
 }

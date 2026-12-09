@@ -187,6 +187,26 @@ describe("WalletApp", () => {
     vi.useRealTimers();
   });
 
+  it("turns the checks off until the page reloads, with a band that says so", async () => {
+    vi.stubGlobal("fetch", fakeNode().fetchImpl);
+    const band = /^Checks off\. Send signs and submits what you build/;
+    const { unmount } = render(<WalletApp />);
+    const checks = screen.getByRole("group", { name: "Checks" });
+    expect(within(checks).getByRole("button", { name: "On" })).toHaveProperty("ariaPressed", "true");
+    expect(screen.queryByText(band)).toBeNull();
+
+    fireEvent.click(within(checks).getByRole("button", { name: "Off" }));
+    expect(screen.getByText(band)).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Turn on" }));
+    expect(screen.queryByText(band)).toBeNull();
+
+    // Off, then the page reloads: the checks are on again.
+    fireEvent.click(within(checks).getByRole("button", { name: "Off" }));
+    unmount();
+    render(<WalletApp />);
+    expect(screen.queryByText(band)).toBeNull();
+  });
+
   it("shows a failed read of a new watch entry, and reads it again at the next poll", async () => {
     const { node, fetchImpl } = fakeNode();
     vi.stubGlobal("fetch", fetchImpl);

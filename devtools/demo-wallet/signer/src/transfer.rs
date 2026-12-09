@@ -26,6 +26,11 @@ pub struct TransferRequest {
     pub priority: String,
     /// The recipients and their amounts, at least one and at most 16.
     pub transfers: Vec<TransferLine>,
+    /// Whether a transfer may move nothing. The node never includes such a transaction (the
+    /// Amount rule); the wallet sends one only with its checks off, to see the node refuse it.
+    /// Absent means false.
+    #[serde(default)]
+    pub allow_zero_amounts: bool,
 }
 
 /// One recipient of a [`TransferRequest`] and the amount it gets.
@@ -50,7 +55,7 @@ pub enum TransferError {
     NoTransfers,
     /// The request has `num_transfers` transfers, above the 16 a body holds.
     TooManyTransfers { num_transfers: usize },
-    /// Transfer `index` moves nothing (the Amount rule).
+    /// Transfer `index` moves nothing (the Amount rule), and the request does not allow it.
     ZeroAmount { index: usize },
     /// The total of the amounts, the most the fee can be (the gas times the price), or the
     /// two together do not fit a `u128`.
@@ -93,7 +98,7 @@ pub fn transfer_body(sender: Address, request: &TransferRequest) -> Result<TxBod
         let recipient = parse_address(&line.recipient)
             .map_err(|error| TransferError::Recipient { index, error })?;
         let amount = amount_field(&format!("amount of transfer {index}"), &line.amount)?;
-        if amount == 0 {
+        if amount == 0 && !request.allow_zero_amounts {
             return Err(TransferError::ZeroAmount { index });
         }
         transfers.push(Transfer {

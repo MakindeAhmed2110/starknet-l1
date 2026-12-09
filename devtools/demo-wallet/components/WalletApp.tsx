@@ -97,6 +97,8 @@ export function WalletApp() {
   const [sent, setSent] = useState<SentTransaction[]>([]);
   const [sheet, setSheet] = useState<"send" | "receive" | "mint">();
   const [theme, setTheme] = useState<Theme>("auto");
+  // Off only until the page reloads: nobody keeps sending broken transactions by forgetting it.
+  const [checksOff, setChecksOff] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const [loaded, setLoaded] = useState(false);
   // The blocks the wallet read, by height: the window up to the tip and any read on demand.
@@ -549,6 +551,17 @@ export function WalletApp() {
             onToggle={() => setChainOpen((open) => !open)}
           />
           <span className="spacer" />
+          <span className="seg checks" role="group" aria-label="Checks">
+            <span className="seg-label" aria-hidden="true">
+              Checks
+            </span>
+            <button aria-pressed={!checksOff} onClick={() => setChecksOff(false)}>
+              On
+            </button>
+            <button aria-pressed={checksOff} className="off" onClick={() => setChecksOff(true)}>
+              Off
+            </button>
+          </span>
           <span className="seg" role="group" aria-label="Theme">
             {(["auto", "light", "dark"] as const).map((option) => (
               <button key={option} aria-pressed={theme === option} onClick={() => setTheme(option)}>
@@ -571,6 +584,18 @@ export function WalletApp() {
             me={active?.address}
             myHashes={myHashes}
           />
+        )}
+        {checksOff && (
+          <div className="checks-band" role="status">
+            <Icon name="alert" size={14} />
+            <span>
+              Checks off. Send signs and submits what you build, faults included, and the node decides. Mint stays
+              checked. Back on when you reload.
+            </span>
+            <button className="btn link" onClick={() => setChecksOff(false)}>
+              Turn on
+            </button>
+          </div>
         )}
       </header>
 
@@ -743,6 +768,7 @@ export function WalletApp() {
               ? undefined
               : "Your last transfer is still waiting for a block. The pool holds one transaction per account, so send the next one once it is in."
           }
+          checksOff={checksOff}
           onClose={() => setSheet(undefined)}
           onSent={(entry) => setSent((previous) => withSent(previous, entry))}
         />

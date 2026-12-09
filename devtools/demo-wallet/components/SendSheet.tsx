@@ -4,7 +4,19 @@ import { useState } from "react";
 
 import type { ActiveAccount } from "@/lib/accounts";
 import { describeAmountInputError, formatAmount, parseAmountInput } from "@/lib/amounts";
-import { type AccountState, type NodeApi, NodeApiError } from "@/lib/nodeApi";
+import {
+  type Expectation,
+  FAULTS,
+  type FaultContext,
+  type FaultId,
+  answerMatches,
+  applyFault,
+  expectAnswer,
+  expectHeld,
+  faultUnavailable,
+  tamperRaw,
+} from "@/lib/faults";
+import { type AccountState, type NodeApi, NodeApiError, type TxStatus } from "@/lib/nodeApi";
 import { parseRecipient, shortAddress } from "@/lib/recipient";
 import { type SentTransaction, describeSent } from "@/lib/sentLog";
 import type { TransferPreview, TransferRequest } from "@/lib/signer/protocol";
@@ -12,6 +24,7 @@ import type { SignerClient } from "@/lib/signer/signerClient";
 import { MAX_TRANSFERS, type TransferDraft, parseTransferLines, repeatedRecipients, totalOf } from "@/lib/transfers";
 
 import { CopyChip } from "./Copy";
+import { FaultPicker } from "./FaultPicker";
 import { Icon } from "./Icons";
 
 interface SendSheetProps {
@@ -25,8 +38,13 @@ interface SendSheetProps {
   /** The sending account as last read. */
   myAccount: AccountState;
   nextBasePrice: string;
-  /** Why the account cannot send now; `undefined` when it can. */
+  /** Why the account cannot send now; `undefined` when it can. With the checks off it is a warning. */
   blockedReason: string | undefined;
+  /**
+   * Whether the wallet's checks are off: it then sends what it would stop, with a fault put in on
+   * purpose if one is picked, and shows the node's answer against the one its rules give.
+   */
+  checksOff: boolean;
   onClose: () => void;
   onSent: (sent: SentTransaction) => void;
 }
@@ -48,13 +66,19 @@ interface Review {
   repeated: string[];
   request: TransferRequest;
   preview: TransferPreview;
+  /** The fault put in it; "none" with the checks on. */
+  fault: FaultId;
+  /** The answer the node's rules give it, with the checks off; `undefined` with them on. */
+  expectation: Expectation | undefined;
+  /** What the wallet's checks would have said of it, with them off. */
+  warnings: string[];
 }
 
 type Step =
   | { kind: "form"; error: string | undefined; busy: boolean }
   | { kind: "review"; review: Review }
   | { kind: "signing"; review: Review }
-  | { kind: "done"; sent: SentTransaction };
+  | { kind: "done"; sent: SentTransaction; expectation: Expectation | undefined };
 
 const EMPTY_ROW: TransferDraft = { to: "", amount: "" };
 
@@ -64,6 +88,16 @@ export function SendSheet(props: SendSheetProps) {
   const [pasting, setPasting] = useState(false);
   const [pasted, setPasted] = useState("");
   const [step, setStep] = useState<Step>({ kind: "form", error: undefined, busy: false });
+  const [pickedFault, setFault] = useState<FaultId>("none");
+  const fault = props.checksOff ? pickedFault : "none";
+  const polledContext: FaultContext = {
+    nonce: props.myAccount.nonce,
+    balance: props.myAccount.balance,
+    nextBasePrice: props.nextBasePrice,
+    // The node's pool transaction, as the review reads it: an open transfer of the wallet's may
+    // be lost or waiting, out of the pool.
+    hasPoolTx: props.myAccount.poolTx !== undefined,
+  };
 
   const setRow = (index: number, row: Partial<TransferDraft>) =>
     setRows((previous) => previous.map((each, at) => (at === index ? { ...each, ...row } : each)));
@@ -96,6 +130,7 @@ export function SendSheet(props: SendSheetProps) {
       checked.push({ input, amount: amount.amount });
     }
     setStep({ kind: "form", error: undefined, busy: true });
+    const warnings: string[] = [];
     try {
       const transfers: ReviewedTransfer[] = [];
       for (const [index, { input, amount }] of checked.entries()) {
@@ -118,7 +153,9 @@ export function SendSheet(props: SendSheetProps) {
           throw new Error(input.reason);
         }
         if (recipient === props.me.address) {
-          return fail(`${rows.length > 1 ? `Transfer ${index + 1}: ` : ""}That is this account.`);
+          const text = `${rows.length > 1 ? `Transfer ${index + 1}: ` : ""}That is this account.`;
+          if (!props.checksOff) return fail(text);
+          warnings.push(text);
         }
         transfers.push({ recipient, label, amount });
       }
@@ -134,18 +171,28 @@ export function SendSheet(props: SendSheetProps) {
       };
       const mine = read(props.me.address);
       if (mine.poolTx !== undefined) {
-        return fail(
-          "This account has a transaction in the pool. The pool holds one per account: send once it is in a block.",
-        );
+        const text =
+          "This account has a transaction in the pool. The pool holds one per account: send once it is in a block.";
+        if (!props.checksOff) return fail(text);
+        warnings.push(text);
       }
       // Gas creates a record once per distinct recipient without one, however often it is paid.
       const createdRecords = distinct.filter((address) => !read(address).exists).length;
-      const request: TransferRequest = {
+      const built: TransferRequest = {
         nonce: mine.nonce,
         price: (BigInt(props.nextBasePrice) * 2n || 1n).toString(),
         priority: "1",
         transfers: transfers.map((transfer) => ({ recipient: transfer.recipient, amount: transfer.amount })),
       };
+      const context: FaultContext = {
+        nonce: mine.nonce,
+        balance: mine.balance,
+        nextBasePrice: props.nextBasePrice,
+        hasPoolTx: mine.poolTx !== undefined,
+      };
+      const unavailable = faultUnavailable(fault, context);
+      if (unavailable !== undefined) return fail(unavailable);
+      const request = applyFault(fault, built, context);
       const preview = await props.signer.previewTransfer(
         props.me.address,
         request,
@@ -154,17 +201,27 @@ export function SendSheet(props: SendSheetProps) {
         mine.balance,
       );
       const labelOf = new Map(transfers.map((transfer) => [transfer.recipient, transfer.label]));
+      // The review shows the transfers as signed, the fault's amount included.
+      const reviewed = transfers.map((transfer, index) => ({
+        ...transfer,
+        amount: request.transfers[index]?.amount ?? transfer.amount,
+      }));
       setStep({
         kind: "review",
         review: {
-          transfers,
-          total: totalOf(transfers.map((transfer) => transfer.amount)).toString(),
+          transfers: reviewed,
+          total: totalOf(reviewed.map((transfer) => transfer.amount)).toString(),
           createdRecords,
           repeated: repeatedRecipients(transfers.map((transfer) => transfer.recipient)).map(
             (recipient) => labelOf.get(recipient) ?? shortAddress(recipient),
           ),
           request,
           preview,
+          fault,
+          expectation: props.checksOff
+            ? expectAnswer(fault, request, context, preview.balanceAfter !== null)
+            : undefined,
+          warnings,
         },
       });
     } catch (error) {
@@ -176,11 +233,12 @@ export function SendSheet(props: SendSheetProps) {
     setStep({ kind: "signing", review });
     try {
       const signed = await props.signer.signTransfer(props.me.key, review.request);
+      const expectation = await heldExpectation(props.api, review, signed.hash);
       // A lost answer comes back as unconfirmed; a request no node saw throws, and the form
       // shows why.
       // Stamped before the request: a block can land, and the poll see it, while it is under way.
       const sentAt = Date.now();
-      const answer = await props.api.submitSigned(signed.raw, signed.hash);
+      const answer = await props.api.submitSigned(tamperRaw(review.fault, signed.raw), signed.hash);
       const sent: SentTransaction = {
         kind: "transfer",
         hash: signed.hash,
@@ -195,9 +253,10 @@ export function SendSheet(props: SendSheetProps) {
         signingMs: Math.round(signed.signingMs),
         answer,
         status: undefined,
+        fault: review.fault === "none" ? undefined : FAULTS.find((each) => each.id === review.fault)?.label,
       };
       props.onSent(sent);
-      setStep({ kind: "done", sent });
+      setStep({ kind: "done", sent, expectation });
     } catch (error) {
       setStep({ kind: "form", error: errorText(error), busy: false });
     }
@@ -210,7 +269,12 @@ export function SendSheet(props: SendSheetProps) {
           <>
             <h2 id="send-title">Send</h2>
             <div className="step">Step 1 of 2</div>
-            {props.blockedReason !== undefined && <p className="note">{props.blockedReason}</p>}
+            {props.blockedReason !== undefined && (
+              <p className="note">
+                {props.blockedReason}
+                {props.checksOff && " The checks are off: you can send anyway."}
+              </p>
+            )}
             {pasting ? (
               <div className="field">
                 <label htmlFor="send-paste">Transfers, one per line</label>
@@ -306,6 +370,9 @@ export function SendSheet(props: SendSheetProps) {
               In base units. Available: {formatAmount(props.myAccount.balance)}. One transaction holds up to{" "}
               {MAX_TRANSFERS} transfers.
             </span>
+            {props.checksOff && !pasting && (
+              <FaultPicker fault={pickedFault} context={polledContext} onChange={setFault} />
+            )}
             {step.error !== undefined && <p className="error">{step.error}</p>}
             <div className="sheet-actions">
               <button className="btn" onClick={props.onClose}>
@@ -314,7 +381,7 @@ export function SendSheet(props: SendSheetProps) {
               <button
                 className="btn primary big"
                 onClick={review}
-                disabled={step.busy || pasting || props.blockedReason !== undefined}
+                disabled={step.busy || pasting || (props.blockedReason !== undefined && !props.checksOff)}
               >
                 {step.busy ? "Checking…" : "Review"}
               </button>
@@ -354,6 +421,9 @@ export function SendSheet(props: SendSheetProps) {
             {step.sent.answer.kind === "refused" && (
               <p className="error">The node refused it: {step.sent.answer.reason}</p>
             )}
+            {step.expectation !== undefined && (
+              <NodeAnswer expectation={step.expectation} answer={step.sent.answer} fault={step.sent.fault} />
+            )}
             <p className="small mono">{step.sent.hash}</p>
             <div className="sheet-actions">
               <button className="btn primary big" onClick={props.onClose}>
@@ -367,6 +437,19 @@ export function SendSheet(props: SendSheetProps) {
   );
 }
 
+/**
+ * The review's expectation once `hash` is known: a body the node holds already (one sent before,
+ * in the pool or a block) is that very transaction, which the node answers with where it is. Read
+ * only with the checks off; a failed read leaves the expectation as it was.
+ */
+async function heldExpectation(api: NodeApi, review: Review, hash: string): Promise<Expectation | undefined> {
+  if (review.expectation === undefined) return undefined;
+  const status = (await api.statuses([hash]).catch(() => new Map<string, TxStatus>())).get(hash);
+  return status === undefined || status.kind === "unknown"
+    ? review.expectation
+    : expectHeld(review.fault, review.expectation, status.kind);
+}
+
 function ReviewStep(props: {
   review: Review;
   nextBasePrice: string;
@@ -378,6 +461,7 @@ function ReviewStep(props: {
   const { review } = props;
   const preview = review.preview;
   const covered = preview.balanceAfter !== null;
+  const unchecked = review.expectation !== undefined;
   const many = review.transfers.length > 1;
   return (
     <>
@@ -435,20 +519,76 @@ function ReviewStep(props: {
         <dd>{covered ? formatAmount(preview.balanceAfter ?? "0") : "Not enough"}</dd>
       </dl>
       {!covered && (
-        <p className="error">
+        <p className={unchecked ? "note warn" : "error"}>
           The balance does not cover {formatAmount(preview.totalAmount)} plus a fee of up to{" "}
           {formatAmount(preview.maxFee)}.
         </p>
+      )}
+      {review.warnings.map((warning) => (
+        <p key={warning} className="note warn">
+          {warning}
+        </p>
+      ))}
+      {review.expectation !== undefined && (
+        <dl className="facts unchecked">
+          <dt>Fault</dt>
+          <dd>{FAULTS.find((fault) => fault.id === review.fault)?.label}</dd>
+          <dt>Nonce, prices</dt>
+          <dd className="num">
+            {review.request.nonce} · {review.request.price} · {review.request.priority}
+          </dd>
+          <dt>Expected</dt>
+          <dd>{review.expectation.text}</dd>
+        </dl>
       )}
       <div className="sheet-actions">
         <button className="btn" onClick={props.onBack} disabled={props.signing}>
           Back
         </button>
-        <button className="btn primary big" onClick={props.onConfirm} disabled={props.signing || !covered}>
-          {props.signing ? `Signing with ${props.scheme}…` : "Confirm"}
+        <button
+          className={unchecked ? "btn warn big" : "btn primary big"}
+          onClick={props.onConfirm}
+          disabled={props.signing || (!covered && !unchecked)}
+        >
+          {props.signing ? `Signing with ${props.scheme}…` : unchecked ? "Send unchecked" : "Confirm"}
         </button>
       </div>
     </>
+  );
+}
+
+/** The node's answer to a transfer sent with the checks off, against the answer its rules give. */
+function NodeAnswer(props: { expectation: Expectation; answer: SentTransaction["answer"]; fault: string | undefined }) {
+  const matches = answerMatches(props.expectation, props.answer);
+  const said =
+    props.answer.kind === "refused"
+      ? (props.answer.code ?? "a refusal the wallet does not know")
+      : props.answer.kind === "accepted"
+        ? `accepted, in the ${props.answer.where === "included" ? "chain" : props.answer.where}`
+        : "no answer";
+  return (
+    <div className="node-answer">
+      <div className="node-answer-head">
+        <span className="label">Node&apos;s answer</span>
+        <span className={`pill ${matches === true ? "now" : matches === false ? "bad" : "wait"}`}>
+          {matches === true ? "As expected" : matches === false ? "Not what the rules say" : "Unknown"}
+        </span>
+      </div>
+      <dl className="facts">
+        <dt>Fault</dt>
+        <dd>{props.fault ?? "none"}</dd>
+        <dt>Expected</dt>
+        <dd>{props.expectation.text}</dd>
+        <dt>Answered</dt>
+        <dd className="mono small">{said}</dd>
+      </dl>
+      {matches === false && (
+        <p className="note warn">
+          The node answered otherwise than its rules, as the wallet reads them, say. Worth a look: the bug may be in
+          the node or in the wallet.
+        </p>
+      )}
+    </div>
   );
 }
 

@@ -319,6 +319,7 @@ function sentView(entry: SentTransaction, mint: boolean, props: ActivityListProp
         <Cell label="Signed in">
           <span className="num">{(entry.signingMs / 1_000).toFixed(2)} s</span>
         </Cell>
+        {entry.fault !== undefined && <Cell label="Fault, on purpose">{entry.fault}</Cell>}
       </>
     ),
   };

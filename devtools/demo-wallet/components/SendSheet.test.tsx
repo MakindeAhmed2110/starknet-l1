@@ -43,7 +43,7 @@ const preview: TransferPreview = {
 };
 const signed: SignedTransfer = {
   hash: "0x" + "cd".repeat(32),
-  raw: "0x00",
+  raw: "0x0a0b0c",
   bodyBytes: 128,
   transactionBytes: 7_984,
   signingMs: 260,
@@ -53,26 +53,50 @@ const signed: SignedTransfer = {
  * A node at height 119, where `me` is at nonce 2, with `myPoolTx` in its pool; the addresses in
  * `newAccounts` have no record yet.
  */
-function node(myPoolTx: string | null = null, newAccounts: ReadonlySet<string> = new Set()): typeof fetch {
+function node(
+  myPoolTx: string | null = null,
+  newAccounts: ReadonlySet<string> = new Set(),
+  submit: { error?: { code: number; message: string; data?: unknown }; submitted?: string[] } = {},
+): typeof fetch {
   return (async (_url: string | URL | Request, init?: RequestInit) => {
-    const calls = JSON.parse(String(init?.body)) as { id: number; method: string; params?: { address?: string } }[];
-    const answers = calls.map((call) => ({
-      jsonrpc: "2.0",
-      id: call.id,
-      result:
-        call.method === "spq_submitTransaction"
-          ? { hash: signed.hash, status: "pool" }
-          : call.params?.address === me.address
+    const calls = JSON.parse(String(init?.body)) as {
+      id: number;
+      method: string;
+      params?: { address?: string; transaction?: string; hash?: string };
+    }[];
+    const answers = calls.map((call) => {
+      if (call.method === "spq_getTransactionStatus") {
+        const held = call.params?.hash === myPoolTx;
+        return { jsonrpc: "2.0", id: call.id, result: { tip: { hash: "0x" + "22".repeat(32), height: 119 }, status: held ? "pool" : "unknown" } };
+      }
+      if (call.method === "spq_submitTransaction") {
+        submit.submitted?.push(String(call.params?.transaction));
+        return submit.error === undefined
+          ? { jsonrpc: "2.0", id: call.id, result: { hash: signed.hash, status: "pool" } }
+          : { jsonrpc: "2.0", id: call.id, error: submit.error };
+      }
+      return {
+        jsonrpc: "2.0",
+        id: call.id,
+        result:
+          call.params?.address === me.address
             ? { tip: { hash: "0x" + "22".repeat(32), height: 119 }, exists: true, balance: "999893903", nonce: 2, pool_tx: myPoolTx }
             : newAccounts.has(String(call.params?.address))
               ? { tip: { hash: "0x" + "22".repeat(32), height: 119 }, exists: false, balance: "0", nonce: 0, pool_tx: null }
               : { tip: { hash: "0x" + "22".repeat(32), height: 119 }, exists: true, balance: "5", nonce: 0, pool_tx: null },
-    }));
+      };
+    });
     return new Response(JSON.stringify(answers), { status: 200 });
   }) as typeof fetch;
 }
 
-function renderSheet(signer: Partial<SignerClient>, fetchImpl: typeof fetch, onSent = vi.fn()) {
+function renderSheet(
+  signer: Partial<SignerClient>,
+  fetchImpl: typeof fetch,
+  onSent = vi.fn(),
+  checksOff = false,
+  myAccount: AccountState = polled,
+) {
   render(
     <SendSheet
       api={new NodeApi("https://node.test/v0", fetchImpl)}
@@ -81,9 +105,10 @@ function renderSheet(signer: Partial<SignerClient>, fetchImpl: typeof fetch, onS
       scheme={scheme}
       numFundedAccounts={512}
       me={me}
-      myAccount={polled}
+      myAccount={myAccount}
       nextBasePrice="1"
       blockedReason={undefined}
+      checksOff={checksOff}
       onClose={() => {}}
       onSent={onSent}
     />,
@@ -203,5 +228,185 @@ describe("SendSheet", () => {
     for (let row = 1; row < 16; row++) fireEvent.click(add);
     expect(screen.getByLabelText("To, transfer 16")).toBeDefined();
     expect(add).toHaveProperty("disabled", true);
+  });
+
+  it("shows no faults while the checks are on", () => {
+    renderSheet({}, node());
+    expect(screen.queryByRole("group", { name: "Break it" })).toBeNull();
+  });
+});
+
+describe("SendSheet with the checks off", () => {
+  const short: TransferPreview = { ...preview, balanceAfter: null };
+
+  it("sends a transfer the balance does not cover, and shows the node refused it as its rules say", async () => {
+    const previewTransfer = vi.fn<SignerClient["previewTransfer"]>().mockResolvedValue(short);
+    const signTransfer = vi.fn<SignerClient["signTransfer"]>().mockResolvedValue(signed);
+    const submitted: string[] = [];
+    const onSent = renderSheet(
+      { previewTransfer, signTransfer },
+      node(null, new Set(), { error: { code: 7, message: "BALANCE_NOT_COVERED", data: null }, submitted }),
+      vi.fn(),
+      true,
+    );
+
+    fillAndReview();
+    await screen.findByText("Refused: the balance does not cover the amounts and the fee.");
+    fireEvent.click(screen.getByRole("button", { name: "Send unchecked" }));
+
+    await screen.findByText("As expected");
+    expect(submitted).toEqual([signed.raw]);
+    expect(screen.getByText("BALANCE_NOT_COVERED")).toBeDefined();
+    const entry = onSent.mock.calls[0]?.[0] as SentTransaction;
+    expect(entry.answer).toMatchObject({ kind: "refused", code: "BALANCE_NOT_COVERED" });
+    expect(entry.fault).toBeUndefined();
+  });
+
+  it("puts the picked fault in the bytes it submits, and records it", async () => {
+    const signTransfer = vi.fn<SignerClient["signTransfer"]>().mockResolvedValue(signed);
+    const submitted: string[] = [];
+    const onSent = renderSheet(
+      { previewTransfer: vi.fn<SignerClient["previewTransfer"]>().mockResolvedValue(preview), signTransfer },
+      node(null, new Set(), { error: { code: 2, message: "INVALID_SIGNATURE", data: null }, submitted }),
+      vi.fn(),
+      true,
+    );
+
+    fireEvent.click(screen.getByLabelText(/Broken signature/));
+    fillAndReview();
+    await screen.findByText("Refused: the signature does not verify.");
+    fireEvent.click(screen.getByRole("button", { name: "Send unchecked" }));
+
+    await screen.findByText("As expected");
+    // The signer signed the transfer as built; the last bit of its signature went out flipped.
+    expect(signTransfer.mock.calls[0]?.[1]).toEqual({
+      nonce: 2,
+      price: "2",
+      priority: "1",
+      transfers: [{ recipient, amount: "1" }],
+    });
+    expect(submitted).toEqual(["0x0a0b0d"]);
+    expect((onSent.mock.calls[0]?.[0] as SentTransaction).fault).toBe("Broken signature");
+  });
+
+  it("signs a fault in the body, at the nonce and balance the node has now", async () => {
+    const previewTransfer = vi.fn<SignerClient["previewTransfer"]>().mockResolvedValue(short);
+    const signTransfer = vi.fn<SignerClient["signTransfer"]>().mockResolvedValue(signed);
+    renderSheet(
+      { previewTransfer, signTransfer },
+      node(null, new Set(), { error: { code: 7, message: "BALANCE_NOT_COVERED", data: null } }),
+      vi.fn(),
+      true,
+    );
+
+    fireEvent.click(screen.getByLabelText(/Amount above the balance/));
+    fillAndReview();
+    await screen.findByRole("button", { name: "Send unchecked" });
+    // The balance read now, 999,893,903, plus 1; not the polled 1,000,000,000.
+    const faulted = { nonce: 2, price: "2", priority: "1", transfers: [{ recipient, amount: "999893904" }] };
+    expect(previewTransfer.mock.calls[0]?.[1]).toEqual(faulted);
+    expect(screen.getByText("999,893,904")).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Send unchecked" }));
+    await screen.findByText("As expected");
+    expect(signTransfer.mock.calls[0]?.[1]).toEqual(faulted);
+  });
+
+  it("replaces a pool transaction without outbidding it, which the checks would stop", async () => {
+    const poolTx = "0x" + "ee".repeat(32);
+    const signTransfer = vi.fn<SignerClient["signTransfer"]>().mockResolvedValue(signed);
+    renderSheet(
+      { previewTransfer: vi.fn<SignerClient["previewTransfer"]>().mockResolvedValue(preview), signTransfer },
+      node(poolTx, new Set(), { error: { code: 9, message: "MARGIN_NOT_MET", data: { pool_tx: poolTx } } }),
+      vi.fn(),
+      true,
+      { ...polled, nonce: 2, poolTx },
+    );
+
+    fireEvent.click(screen.getByLabelText(/Replace without outbidding/));
+    fillAndReview();
+    await screen.findByText(
+      "This account has a transaction in the pool. The pool holds one per account: send once it is in a block.",
+    );
+    expect(screen.getByText("Refused: it does not outbid the account's pool transaction.")).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Send unchecked" }));
+
+    await screen.findByText("As expected");
+    expect(signTransfer.mock.calls[0]?.[1]).toMatchObject({ nonce: 2, price: "0", priority: "0" });
+  });
+
+  it("expects the node to take a transfer it already holds, the same body as the pool transaction", async () => {
+    // The pool transaction is this very transfer: the same body, so the same hash.
+    const poolTx = signed.hash;
+    renderSheet(
+      {
+        previewTransfer: vi.fn<SignerClient["previewTransfer"]>().mockResolvedValue(preview),
+        signTransfer: vi.fn<SignerClient["signTransfer"]>().mockResolvedValue(signed),
+      },
+      node(poolTx),
+      vi.fn(),
+      true,
+      { ...polled, nonce: 2, poolTx },
+    );
+
+    fireEvent.click(screen.getByLabelText(/Replace without outbidding/));
+    fillAndReview();
+    fireEvent.click(await screen.findByRole("button", { name: "Send unchecked" }));
+
+    await screen.findByText("As expected");
+    expect(
+      screen.getByText("Accepted: the node already holds this very transaction in its pool (the same body, so the same hash)."),
+    ).toBeDefined();
+  });
+
+  it("does not offer a replacement for an open transfer the node no longer holds in its pool", () => {
+    // The wallet's last transfer is open (its answer was lost), but the node reports no pool
+    // transaction: the review would refuse the fault, so the picker does too.
+    render(
+      <SendSheet
+        api={new NodeApi("https://node.test/v0", node())}
+        signer={{} as SignerClient}
+        networkId={1}
+        scheme={scheme}
+        numFundedAccounts={512}
+        me={me}
+        myAccount={polled}
+        nextBasePrice="1"
+        blockedReason="Your last transfer is still waiting for a block."
+        checksOff
+        onClose={() => {}}
+        onSent={() => {}}
+      />,
+    );
+    expect((screen.getByLabelText(/Replace without outbidding/) as HTMLInputElement).disabled).toBe(true);
+  });
+
+  it("offers a fault only where it can apply", () => {
+    renderSheet({}, node(), vi.fn(), true, { ...polled, nonce: 0 });
+    const radio = (name: RegExp) => screen.getByLabelText(name) as HTMLInputElement;
+    expect(radio(/Spent nonce/).disabled).toBe(true);
+    expect(screen.getByText("The account has sent nothing yet, so it has no spent nonce.")).toBeDefined();
+    expect(radio(/Replace without outbidding/).disabled).toBe(true);
+    expect(radio(/Nonce ahead/).disabled).toBe(false);
+    expect(radio(/No fault/).checked).toBe(true);
+  });
+
+  it("says when the node answers otherwise than its rules", async () => {
+    // A spent nonce the node took: the rules say NONCE_EXPIRED.
+    renderSheet(
+      {
+        previewTransfer: vi.fn<SignerClient["previewTransfer"]>().mockResolvedValue(preview),
+        signTransfer: vi.fn<SignerClient["signTransfer"]>().mockResolvedValue(signed),
+      },
+      node(),
+      vi.fn(),
+      true,
+    );
+
+    fireEvent.click(screen.getByLabelText(/Spent nonce/));
+    fillAndReview();
+    fireEvent.click(await screen.findByRole("button", { name: "Send unchecked" }));
+
+    await screen.findByText("Not what the rules say");
+    expect(screen.getByText("accepted, in the pool")).toBeDefined();
   });
 });

@@ -15,6 +15,7 @@ fn signed_raw() -> (SigningKey, Vec<u8>, String) {
             recipient: to_hex(&[5; 32]),
             amount: "1200000".to_owned(),
         }],
+        allow_zero_amounts: false,
     };
     let body = transfer_body(key.address(), &request).unwrap();
     let signed = sign_transfer(&key, body).unwrap();

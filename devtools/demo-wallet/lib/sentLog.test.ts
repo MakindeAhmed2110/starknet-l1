@@ -130,6 +130,20 @@ describe("withSent", () => {
     expect(retried).toEqual({ ...refused, answer: lost.answer, status: undefined });
     expect(isOpen(retried as SentTransaction)).toBe(true);
   });
+
+  it("keeps the fault with the answer it brought, since a broken copy shares the body's hash", () => {
+    const broken = sent("0x1", {
+      sentAt: 10,
+      fault: "Broken signature",
+      answer: { kind: "refused", reason: "the signature does not verify", code: "INVALID_SIGNATURE" },
+    });
+    const sound = sent("0x1", { sentAt: 30 });
+    const [merged] = withSent([broken], sound);
+    expect(merged?.answer).toEqual(sound.answer);
+    expect(merged?.fault).toBeUndefined();
+    // A broken copy refused after the sound one was taken leaves the sound one as it was.
+    expect(withSent([sound], { ...broken, sentAt: 40 })).toEqual([{ ...sound, fault: undefined }]);
+  });
 });
 
 describe("describeSent", () => {

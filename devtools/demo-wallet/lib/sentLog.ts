@@ -40,6 +40,11 @@ export interface SentTransaction {
   signingMs: number;
   /** The node's answer to the submission. */
   answer: SubmitOutcome;
+  /**
+   * The fault the wallet put in it on purpose, with its checks off (`lib/faults.ts`), as the
+   * picker names it; absent for a transaction sent as built.
+   */
+  fault?: string | undefined;
   /** The latest status read; `undefined` until the first read. */
   status: TxStatus | undefined;
 }
@@ -75,7 +80,15 @@ const ANSWER_RANK: Record<SubmitOutcome["kind"], number> = { refused: 0, unconfi
 export function mergeSends(older: SentTransaction, newer: SentTransaction): SentTransaction {
   const newerWins = ANSWER_RANK[newer.answer.kind] >= ANSWER_RANK[older.answer.kind];
   const winner = newerWins ? newer : older;
-  return { ...older, answer: winner.answer, status: winner.status, sentAt: Math.min(older.sentAt, newer.sentAt) };
+  // The fault goes with the answer: a broken copy that was refused and a sound one the node took
+  // share the body's hash.
+  return {
+    ...older,
+    answer: winner.answer,
+    status: winner.status,
+    fault: winner.fault,
+    sentAt: Math.min(older.sentAt, newer.sentAt),
+  };
 }
 
 /**

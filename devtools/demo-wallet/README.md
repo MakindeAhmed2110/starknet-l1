@@ -28,6 +28,27 @@ encoding, hashes, signatures and gas are the node's.
   `--wallet-accounts` set to the funded count less twelve (`WALLET_ACCOUNTS=500` of 512);
   otherwise it races anyone using those accounts for their nonces, the faucet included.
 
+## Checks off
+
+The header's **Checks** switch turns the wallet's own checks off, to send transactions the node
+must refuse and see how it answers. A chain block never holds a transaction that fails: the node
+refuses it when it is submitted, so the refusal is what there is to see.
+
+- **What changes.** Send no longer stops a transfer the balance does not cover, one to the
+  account itself, or one while the account has a transaction in the pool; it says so and sends it.
+  A **Break it** list puts one fault in the transfer on purpose: an amount above the balance or of
+  0, a spent nonce or one ahead, a price below the base price, a replacement that does not
+  outbid the pool transaction, a broken signature, or bytes one short or one too many
+  (`lib/faults.ts`).
+- **What it expects.** The review gives the answer the node's rules give the transfer, in the
+  order `spq_submitTransaction` checks: the bytes, the signature, whether the node already holds
+  this very transaction (the same body), the Amount rule, the nonce, the balance, the replacement
+  margin. After sending, the sheet shows the node's answer against it, and Activity keeps the fault
+  with the transaction. An answer the rules do not give is worth a look: the bug is in the node or
+  in the wallet.
+- **What stays.** Mint is always checked: the faucet is shared, and a broken nonce there would
+  stop everyone's mints. The checks come back on when the page reloads.
+
 ## The node API
 
 The browser calls the node's JSON-RPC API directly, at `NEXT_PUBLIC_SPQ_RPC_URL` (`POST /v0`,
@@ -42,7 +63,7 @@ when it gets a 403.
 | Path | What |
 | --- | --- |
 | `signer/` | A Rust crate in a Cargo workspace of its own: `ledger_core` compiled to WebAssembly with wasm-bindgen. It derives the devnet's funded keys (`funded_seed`, a copy of the devnet's, checked against addresses the devnet's tests pin too) and keys from browser-drawn seeds, builds, prices and signs transfers, and decodes transactions. |
-| `lib/` | The TypeScript side: the node API client (`nodeApi.ts`), the chain panel's figures (`chain.ts`), accounts and the faucet, the signer worker (`signer/`), amounts, balance tracking and the log of sent transactions. |
+| `lib/` | The TypeScript side: the node API client (`nodeApi.ts`), the chain panel's figures (`chain.ts`), the faults and the answers they should get (`faults.ts`), accounts and the faucet, the signer worker (`signer/`), amounts, balance tracking and the log of sent transactions. |
 | `components/`, `app/` | The Next.js app: the wallet screen (`WalletApp`), its activity rows (`ActivityList`), the status line and chain panel (`ChainPanel`), the copy chips (`Copy`), and the Send and Mint flows. |
 | `scripts/` | `build-signer.sh` builds `signer/` into `signer-pkg/` and `public/signer/`; `vercel-build.sh` is Vercel's build. |
 
