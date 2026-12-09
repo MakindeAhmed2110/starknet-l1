@@ -127,8 +127,8 @@ fn test_shape_depends_only_on_the_count() {
 
 #[test]
 fn test_each_signature_adds_the_same_rows() {
-    // What the standard config's target is sized from: 338,480 BLAKE2s G-gate rows per
-    // signature, plus the list hash's.
+    // What the standard config's leaf is sized from: 338,400 BLAKE2s G-gate rows per
+    // signature, plus 80 for the list hash.
     assert_eq!(
         raw_component_sizes(&leaf_shape(1)),
         ComponentSizes {
@@ -147,6 +147,17 @@ fn test_each_signature_adds_the_same_rows() {
             m31_to_u32: 12_576,
             triple_xor: 101_528,
             blake_g_gate: 1_015_280,
+        }
+    );
+    // The standard leaf: 22 signatures, the most the targets hold (`eq` is the first to fill).
+    assert_eq!(
+        raw_component_sizes(&leaf_shape(22)),
+        ComponentSizes {
+            eq: 129_118,
+            qm31_ops: 1_558_688,
+            m31_to_u32: 92_224,
+            triple_xor: 744_488,
+            blake_g_gate: 7_444_880,
         }
     );
 }

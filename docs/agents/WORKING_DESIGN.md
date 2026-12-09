@@ -2514,18 +2514,21 @@ fold output   BLAKE2s(circuit_hash_left ‖ output_left ‖ circuit_hash_right �
   state (8.3).
 - **Not a proof of execution.** This one proves which keys signed, and names no header and no state.
 - **Format.** A one-byte tag fixes the circuit and its parameters, and a node accepts only its network's. Tag 0
-  is the standard format (`AuthorizationProofConfig::STANDARD`: 3 signatures per leaf, a 2^23-row trace, FRI at
+  is the standard format (`AuthorizationProofConfig::STANDARD`: 22 signatures per leaf, the most its `eq` rows hold, a 2^23-row trace, FRI at
   blowup 2 with 153 queries and 27 bits of grinding: 103.5 bits in the query phase in the Johnson radius regime,
   0.5 bit a query; the commit phase is to gain 24 bits of grinding once the proving dependency offers it). It proves SLH-BLAKE2s-128s
   signatures, the scheme of the circuit. Tag 255 (`crates/starknet-pq-proof-verifier`) is an insecure test format (one
   signature per leaf, a 2^19-row trace, 4 queries) that proves in seconds on a laptop, for tests and local runs
   only.
-- **Costs**, measured on a 32-core machine under the standard format:
+- **Costs** under the standard format, measured with `authorization_proof_cost` on an n2-standard-32 (Intel at
+  2.8 GHz):
   - a proof is 1,185,676 bytes whatever it covers, against 7,856 bytes per signature, so it is smaller than
     the signatures it covers from 151 of them; `MAX_AUTHORIZATION_PROOF_BYTES` is 2 MiB;
-  - verifying one takes about 314 ms;
-  - proving 3 signatures (one leaf and one fold) takes about 17.7 s and 6 (two leaves) about 23.8 s, after a
-    setup of about 5 s, with about 29 GB of memory at the peak whatever the list.
+  - verifying one takes about 0.5 s (about 314 ms on a faster 32-core machine);
+  - proving 22 signatures (one leaf and one fold) takes about 21.7 s and 44 (two leaves) about 31.4 s, so a
+    leaf takes about 9.7 s and a fold about 12 s, after a setup of about 6 s, with about 27.5 GiB of memory at
+    the peak whatever the list. A leaf is padded to the trace whatever it holds (3 signatures take 21.1 s), so
+    a tree of full leaves costs a worker about 1 s per signature.
 
 ### 8.2 Records
 
@@ -2756,8 +2759,8 @@ it fetches the headers of one interval and no more; what a node accepts is the s
 
 (A second departure: the code does step 5 before step 4. It derives the entries from the bodies and the
 records without executing, has the proof verified off the event loop, and executes the blocks only once the
-proof verified. The reason is that a proof takes about 314 ms to verify (8.1), during which the event loop
-serves no peer if it verifies there; and verifying first means the node holds no executed state while it
+proof verified. The reason is that a proof takes about half a second to verify (8.1), during which the event
+loop serves no peer if it verifies there; and verifying first means the node holds no executed state while it
 waits for the verdict, and executes nothing for a proof that fails. It is possible because every account is
 still of the default definition, whose entries read no state (8.4). Once a definition can change, the entries
 of a block depend on the state before it: the blocks must then be executed first, as the steps say, and the
@@ -3038,8 +3041,8 @@ protocol role: it is trusted by no one, and any node may run one.
   commitments kept). On a machine
   with AVX-512, `RUSTFLAGS="-C target-cpu=native"` takes a further fifth off (1.87 s), for a binary that runs
   only on such a CPU. An aarch64 build needs nothing.
-- **Memory.** About 29 GB to prove at the standard format, the same for any range (28.6 GB at the peak for 3
-  signatures, 29.2 GB for 6, on a 32-core machine).
+- **Memory.** About 27.5 GiB to prove at the standard format, the same for any range (27.4 GiB at the peak
+  for 22 signatures, 27.8 GiB for 44, on an n2-standard-32).
 
 ### 8.10 Parameters
 
@@ -3051,7 +3054,7 @@ RANGE_MAX_BLOCKS        blocks at which a range closes                          
 PROVER_REORG_DEPTH      blocks back for which the prover keeps every chain proof     100
                         (and the last one at or before them), of the proof it last
                         read from its node and those it made since (8.11)
-SIGNATURES_PER_LEAF     signatures one leaf verifies; fixed by the format tag        3
+SIGNATURES_PER_LEAF     signatures one leaf verifies; fixed by the format tag        22
 PROOF_REQUEST_TIMEOUT   how long an unanswered proof request holds a sync back       5 s
 PROVEN_RANGES_ASK_INTERVAL
                         how long before a node asks a peer, or another peer at its   10 s
@@ -3077,10 +3080,9 @@ The range and prover values are the prover's own and do not affect validity.
 - **When a definition change takes effect**, and what it does to delayed actions. The check follows the state
   as it is at each transaction.
 - **Proving faster than the network fills blocks.** Ranges are proven in parallel, but folding is serial: one
-  fold takes about 11.6 s at the standard format (8.1: 3 signatures, one leaf and one fold, take 17.7 s, and 6,
-  one leaf more, take 23.8 s) and each needs the one before, so the chain proof advances by at most one range
-  per fold, about 8 signatures a second at the initial range size. A busier network needs larger ranges. The
-  fold's own time is to be measured.
+  fold takes about 12 s at the standard format (8.1; 10.8 to 12.8 s onto the chain proof on the devnet's
+  workers) and each needs the one before, so the chain proof advances by at most one range per fold, about 8
+  signatures a second at the initial range size. A busier network needs larger ranges.
 - **Several provers.** A chain proof belongs to one prover's cut into ranges, so a node cannot extend one
   prover's ranges with another's chain proof.
 - **How a network moves from one proof format to the next.**

@@ -843,8 +843,9 @@ struct Service<S, R, A> {
     delayed_tx_requests: BinaryHeap<Reverse<(tokio::time::Instant, u64)>>,
     proof_check_stats: Arc<ProofCheckStats>,
     /// The proofs being verified for the node ([`Action::VerifyProof`]), each on a blocking
-    /// thread: verifying one takes about 314 ms under the standard format (design §8.1), which
-    /// the service task does not spend. The node asks for few at a time, so this starts few threads.
+    /// thread: verifying one takes about half a second under the standard format (design §8.1),
+    /// which the service task does not spend. The node asks for few at a time, so this starts few
+    /// threads.
     proof_checks: JoinSet<ProofChecked>,
     /// Who waits for the result of each listing a caller gave ([`Command::ExtendProvenChain`]),
     /// by the check of its proof.

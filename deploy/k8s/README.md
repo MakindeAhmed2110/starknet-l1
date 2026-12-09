@@ -365,7 +365,11 @@ start otherwise. `PROOFS` in `config.yaml` is the format every node verifies and
 makes: `standard`, or `insecure-test`, which has no security and lets a worker prove in about
 4 GB. With `none` the nodes verify every signature and ask for no proof, and the prover and
 its workers refuse to start. The prover keeps its proofs on its volume and stops on a volume
-whose chain proof is of another format, so change `PROOFS` with "Start over".
+whose chain proof is of another format, so change `PROOFS` with "Start over". A chain proof of
+the same format made under other circuit keys, by an image whose format changed its circuits
+under the same tag, passes that check but nothing extends it: the prover retries the fold onto
+it without end, and a node with the new keys refuses it. Deploy such an image with "Start over"
+too.
 
 **Replacing signatures.** With `REPLACE_SIGNATURES` true in `config.yaml`, every producer but
 `producer-0`, the wallet, the API node and the syncer drop the signature of each transaction
@@ -392,36 +396,32 @@ taken once 6 are above it; and 16 ranges wait for their proofs at once (`spq-pro
 Under the shipped load a block holds up to 141 signatures, and usually somewhat fewer ("Tune"),
 so a range is one to four blocks. A change needs only a restart of the prover pod.
 
-**What to expect** under the standard format, with the shipped `config.yaml`. A worker's
-process peaks near 29 GB, so the spot pool needs machines of 32 vCPUs with more than 32 GB
-(an n2-standard-32, not an n2-highcpu-32). On a 32-core machine the format proves 3
-signatures (one leaf and one fold) in about 17.7 seconds and 6 (one leaf more) in about 23.8,
-so a leaf takes about 6.1 seconds and a fold about 11.6, and it verifies a proof in about
-314 ms (`docs/agents/WORKING_DESIGN.md`, 8.1). The figures below that come from these are
-estimates; those marked as of the previous format were measured on n2-highcpu-32 machines
-(Intel at 2.8 GHz) under the previous standard format (a 2^20-row trace, 23 queries, a
-173,300-byte proof). All are to be measured again on the cluster:
+**What to expect** under the standard format, with the shipped `config.yaml` and the workers on
+n2-standard-32 spot machines (Intel at 2.8 GHz), measured on a cluster over an hour with 5
+workers. A worker's process peaks near 27.5 GiB and its pod near 29 GiB, so the spot pool needs
+machines of 32 vCPUs with more than 32 GB (an n2-standard-32, not an n2-highcpu-32):
 
-- **Proving.** A range's proof is a tree of leaves of 3 signatures and about as many folds,
-  so a worker spends about (6.1 + 11.6) / 3 = 5.9 seconds per signature whatever the range's
-  size, about 10 signatures a minute. Folding a range's proof onto the chain proof is one fold
-  more. Under the previous format a worker proved about 34 signatures a minute, 1.8 seconds
-  each, and a worker that had just started took about 12 seconds for its first fold.
+- **Proving.** A range's proof is a tree of leaves of 22 signatures and about as many folds. A
+  leaf takes about 9.7 seconds whatever it holds, and a fold about 12, so a worker spends about
+  a second per signature: 0.94 over 5,135 signatures in 30 ranges. A range of 100 to 180
+  signatures took 1.5 to 3 minutes, and one of 399 about 6.4. Folding a range's proof onto the
+  chain proof took 10.8 to 12.8 seconds. A worker uses about 23 cores while it proves. The same
+  machine, alone, proves 22 signatures in about 21.7 seconds and 44 in about 31.4 with
+  `authorization_proof_cost prove 22` (the example of `circuit_proofs`), and sets its circuits up
+  in about 6 seconds.
 - **How far the proofs trail the tip.** A block is taken once 6 are above it, and a range is
-  whole blocks proven by one worker, so a block of N signatures is proven about 5.9 × N
-  seconds after it is 6 deep: 14 minutes for 141. Under the previous format, at 1.8 × N, the
-  proven chain trailed the tip by 10 to 19 blocks, about 13 on average; expect more now.
-- **How many workers.** The signatures the chain takes per minute × 5.9 / 60, and one more to
-  catch up after a slow stretch. The shipped 141 payments a minute keep about 14 workers busy,
-  so the manifest has 15; a load of 100 a minute keeps about 10 busy, and 11 keep pace with
-  it.
+  whole blocks proven by one worker. With 60-second blocks the proven chain trailed the tip by 7
+  to 16 blocks, 10 at the median: a block was proven about 10 minutes after it arrived, and 14
+  at most.
+- **How many workers.** The signatures the chain takes per minute / 60, in seconds of a worker,
+  and one more to catch up after a slow stretch. The shipped 141 payments a minute keep 2 to 3
+  workers busy, so the manifest has 4; the wallet's 85 a minute kept 1.3 of the 5 busy on average.
 - **Size.** A proof is 1,185,676 bytes whatever it covers: 151 signatures' worth. A node takes a
   range's records and the chain proof in one reply, and the bodies of its transactions
   (about 128 bytes each) in place of the signed transactions (about 8,000 bytes each).
-- **Verifying.** A node verifies a chain proof in about 314 ms, whatever it covers. The
-  prover's node verifies each proof a worker sends, and every other node each listing it
-  takes. Under the previous format, at 73 ms a proof, a producer on shared e2 cores spent 0.2
-  to 0.3 seconds handling a listing, where a signature takes it about 1.7 ms; expect more now.
+- **Verifying.** A node verifies a chain proof in about half a second on an n2-standard-32,
+  whatever it covers; the devnet's nodes, on shared e2 cores, took 1.2 to 1.9 seconds. The prover's node verifies
+  each proof a worker sends, and every other node each listing it takes.
 
 ### Try a sync from proofs
 
@@ -440,22 +440,20 @@ one proof and only then writes them, in one write: the log shows a `new tip` lin
 signatures. Applying `prover/` again scales `syncer` back to 0.
 
 What to expect: a syncer next to a copy of it with `PROOFS` set to `none`, which verifies
-every signature, both on e2-standard-4 machines. These were measured under the previous
-standard format, whose proof was 173,300 bytes and verified in about 73 ms; the current one
-is 1,185,676 bytes and verifies in about 314 ms, so a sync from proofs takes about 1 MB and a
-quarter of a second more per proof. To be measured again.
+every signature, both on e2-standard-4 machines, two runs each, after 22 to 25 seconds of key
+derivation before the node listens:
 
 | Chain | | From proofs | By signatures |
 |---|---|---|---|
-| Height 48, about 4,000 transactions | Time to the tip | 1.1 s, of which 0.3 s for blocks 1 to 38 from one proof | 5.6 s |
-| | Signatures verified, at height 49 | 1,168 | 4,099 |
-| Height 71, 6,173 transactions | Time to the tip | 2.8 s, of which 0.6 s for blocks 1 to 57 from one proof | 7.0 s |
-| | Signatures verified | 1,482 | 6,228 |
-| | Bytes received | 13.2 MB | 50.5 MB |
+| Height 72 to 76, about 6,000 transactions | Time to the tip | 2.6 to 3.0 s, of which 1.5 to 1.7 s for blocks 1 to 61 from one proof | 6.5 to 6.7 s |
+| | Signatures verified | 824 to 924 | 6,027 to 6,067 |
+| | Bytes received | 8.8 to 9.6 MB | 49.2 to 49.4 MB |
+| | Peak memory | 514 MB | 143 to 153 MB |
 
-The 4,750 transactions of blocks 1 to 57 come as 0.61 MB of bodies and a 0.18 MB reply of
-proven ranges (about 1.2 MB under the current format), in place of about 38 MB of signed transactions. The rest of the bytes are the
-blocks past the proof and the payments the producers relay to any node. A checkpoint falls
+The 5,100 transactions of blocks 1 to 61 come as 0.66 MB of bodies and a 1.2 MB reply of proven
+ranges, in place of about 41 MB of signed transactions; verifying its proof took 1.3 to 1.5
+seconds, and is what raises the node's peak memory. The rest of the bytes are the blocks past the proof
+and the payments the producers relay to any node. A checkpoint falls
 every 262,144 entries (`CHECKPOINT_ENTRIES`), about 2,600 blocks under the shipped load, so
 until then a node at genesis takes the whole proven chain in one interval.
 
@@ -488,8 +486,9 @@ until then a node at genesis takes the whole proven chain in one interval.
 - **Add a miner:** raise `replicas` in `miner.yaml` and apply. `miner-1` seals with its own draws. Blocks come faster until the period ends, then the difficulty
   takes the new miner in.
 - **Start over** (new chain; new `BLOCK_INTERVAL_SECS`, `DIFFICULTY`, `SCHEME`, `NETWORK` or
-  `FUNDED_ACCOUNTS`; or an image with another storage format): a volume is bound to the
-  parameters and the storage format version it was created with, there is no migration, and
+  `FUNDED_ACCOUNTS`; an image with another storage format; or an image whose proof format has
+  other circuit keys under the same tag, which no pod detects, "Deploy the prover"): a volume
+  is bound to the parameters and the storage format version it was created with, there is no migration, and
   a pod refuses to start on a volume of other ones, then restarts in a loop. On a volume with
   another genesis block (another `NETWORK` or `DIFFICULTY`) it exits with "holds the chain of
   another network"; with another scheme, set of funded accounts or difficulty adjustment,

@@ -28,11 +28,13 @@ impl AuthorizationProofConfig {
     ///   commit phase, whose 24 bits of grinding the TODO below adds (design §8.1).
     /// - Target: a 2^23-row trace, which the fold sets: verifying two proofs at this FRI config
     ///   takes 5,336,800 BLAKE2s G-gate rows, 3,711,242 of `qm31_ops`, 978,654 of `m31_to_u32`,
-    ///   533,680 of `triple_xor` and 122,376 of `eq`, which the targets are sized for. A
-    ///   signature is 338,480 G-gate rows, so a leaf of 3 fills 12% of that component and is
-    ///   padded to the fold's size.
+    ///   533,680 of `triple_xor` and 122,376 of `eq`, which the targets are sized for.
+    /// - Leaf: 22 signatures, the most those targets hold. A signature takes 5,869 `eq` rows and
+    ///   338,400 G-gate rows (and 80 for the list), so 22 take 129,118 of the 2^17 `eq` rows and
+    ///   7,444,880 of the 2^23 G-gate rows; 23 would not fit `eq`. A leaf is padded to the fold's
+    ///   size whatever it holds.
     pub const STANDARD: Self = Self {
-        leaf_signatures: 3,
+        leaf_signatures: 22,
         // TODO(leo-starkware): add 24 bit grinding in the commit phase of FRI once the stwo dependency is bumped.
         fri_config: FriConfig {
             pow_bits: 27,

@@ -76,8 +76,9 @@ fn test_a_leaf_of_no_signatures_is_refused() {
 
 #[test]
 fn test_a_leaf_over_the_target_is_refused() {
-    // 23 signatures need 134,987 eq rows, over 2^17, though their 7,785,040 G-gate rows fit
-    // 2^23: components are checked in the order padding visits them.
+    // The standard leaf holds 22, the most that fit: 23 signatures need 134,987 eq rows, over
+    // 2^17, though their 7,783,280 G-gate rows fit 2^23. Components are checked in the order
+    // padding visits them.
     let config = AuthorizationProofConfig {
         leaf_signatures: 23,
         ..AuthorizationProofConfig::STANDARD
