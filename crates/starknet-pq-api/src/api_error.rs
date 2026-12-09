@@ -36,6 +36,15 @@ pub enum ApiError {
     MarginNotMet { pool_tx: Option<TxHash> },
     /// The node has no room to keep a transaction that is not the pool's.
     WaitingFull,
+    /// The transaction breaks a rule of execution at the tip other than the ones above, such
+    /// as a signer that is not a key of the account. `rule` names it, for a person to read:
+    /// its text is not part of the API. A rule that reads the state may pass on a later one;
+    /// one that reads only the transaction and the network's parameters, such as a priority
+    /// above the tip cap, never does, so a client does not retry on this code alone.
+    RuleNotMet { rule: String },
+    /// The node holds this transaction's body signed by, or proven with, other keys of the
+    /// account than this copy's, and keeps that copy.
+    SignedByOtherKeys,
     /// A read pinned with `at`, and the tip is another block.
     TipMoved { tip: TipRef },
     /// The node's service stopped.
@@ -56,6 +65,8 @@ impl ApiError {
             Self::PoolFull => 8,
             Self::MarginNotMet { .. } => 9,
             Self::WaitingFull => 10,
+            Self::RuleNotMet { .. } => 11,
+            Self::SignedByOtherKeys => 12,
             Self::TipMoved { .. } => 20,
             Self::NodeStopped => INTERNAL_ERROR_CODE,
         }
@@ -74,6 +85,8 @@ impl ApiError {
             Self::PoolFull => "POOL_FULL",
             Self::MarginNotMet { .. } => "MARGIN_NOT_MET",
             Self::WaitingFull => "WAITING_FULL",
+            Self::RuleNotMet { .. } => "RULE_NOT_MET",
+            Self::SignedByOtherKeys => "SIGNED_BY_OTHER_KEYS",
             Self::TipMoved { .. } => "TIP_MOVED",
             Self::NodeStopped => "NODE_STOPPED",
         }
@@ -89,6 +102,7 @@ impl ApiError {
             Self::MarginNotMet { pool_tx } => Some(json!({
                 "pool_tx": pool_tx.map(|tx_id| to_hex(tx_id.as_bytes())),
             })),
+            Self::RuleNotMet { rule } => Some(json!({ "rule": rule })),
             Self::TipMoved { tip } => Some(json!({ "tip": tip })),
             Self::InvalidSignature
             | Self::NeverIncludable
@@ -96,6 +110,7 @@ impl ApiError {
             | Self::BalanceNotCovered
             | Self::PoolFull
             | Self::WaitingFull
+            | Self::SignedByOtherKeys
             | Self::NodeStopped => None,
         }
     }

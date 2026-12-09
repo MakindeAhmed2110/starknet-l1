@@ -1,12 +1,12 @@
 use starknet_pq_p2p::compact_target::CompactTarget;
 use std::num::NonZeroU64;
 
-use ledger_core::transaction::{Transfer, Transfers, TxBody};
+use ledger_core::transaction::{Transfer, Transfers};
 use ledger_core::{
-    AccountDefinition, Action, ActionBody, AlertDelays, AlertLevel, Amount, Authorization,
-    BLOCK_GAS_LIMIT, DelayBounds, DelayParams, Digest, KIND_GAS_MAX, KeyHash, NetworkId, Nonce,
-    PublicKey, Signature, SignatureScheme, SignerSet, TipCaps, TransactionBody, TransactionVersion,
-    WatchtowerWhitelist,
+    AccountAuthorization, AccountDeclaration, AccountDefinition, Action, ActionBody, AlertDelays,
+    AlertLevel, Amount, Authorization, BLOCK_GAS_LIMIT, DelayBounds, DelayParams, Digest,
+    KIND_GAS_MAX, KeyHash, NetworkId, Nonce, PublicKey, Salt, Signature, SignatureScheme,
+    SignerSet, TipCaps, TransactionBody, TransactionVersion, WatchtowerWhitelist,
 };
 use starknet_pq_p2p::authorization_proof::{ProofBytes, ProofOutput};
 use starknet_pq_p2p::authorization_record::{AuthorizationRecord, KeyBits};
@@ -18,6 +18,7 @@ use starknet_pq_p2p::proven_range::ProvenRange;
 use starknet_pq_p2p::rules::{BasePriceRule, FixedTargetRules};
 use starknet_pq_p2p::seal::ChainId;
 use starknet_pq_p2p::storage::{BlockStatus, MemoryStorage};
+use starknet_pq_p2p::transaction::action_body;
 use starknet_pq_p2p::tx_execution::{ExecutionParams, Signers};
 use starknet_pq_p2p::units::Work;
 use tempfile::TempDir;
@@ -28,34 +29,69 @@ use crate::generated_state_rows::{
     generated_queued_transfer, queue_key, queued_transfer,
 };
 
-/// A payment of account `sender` at `nonce`. Storage writes a transaction and reads it back
-/// and never verifies one, so its key and signature are bytes of the scheme's lengths that
-/// no key signed: `sender` repeated for the key, and the nonce's low byte for the signature.
-/// The sender is that key's address, as in a signed transaction.
+/// A key of the test scheme's length that no seed gives: `sender` in every byte.
+fn public_key(sender: u8) -> PublicKey {
+    let scheme = SignatureScheme::SlhBlake2s128s;
+    PublicKey::new(scheme, &vec![sender; scheme.public_key_bytes()])
+        .expect("the scheme's key length")
+}
+
+/// What account `sender` declares: the key of [`public_key`] signs alone.
+fn declaration(sender: u8) -> AccountDeclaration {
+    AccountDeclaration {
+        definition: AccountDefinition::single_key(public_key(sender).key_hash()),
+        salt: Salt([sender; 32]),
+    }
+}
+
+/// The address of account `sender`: the address of its [`declaration`].
+fn sender_address(sender: u8) -> Address {
+    declaration(sender).address()
+}
+
+/// The keys that signed a transaction of account `sender`, as a row without an authorization
+/// holds them: the account's one key.
+fn signers(sender: u8) -> RecordSigners {
+    RecordSigners {
+        owner: vec![public_key(sender).key_hash()],
+        custodian: vec![],
+    }
+}
+
+/// A payment of account `sender` at `nonce`, with the account's declaration at nonce 0.
+/// Storage writes a transaction and reads it back and never verifies one, so its key and
+/// signature are bytes of the scheme's lengths that no key signed: `sender` repeated for the
+/// key, and the nonce's low byte for the signature.
 fn transaction(sender: u8, nonce: u64) -> Transaction {
     let scheme = SignatureScheme::SlhBlake2s128s;
-    let public_key = PublicKey::new(scheme, &vec![sender; scheme.public_key_bytes()])
-        .expect("the scheme's key length");
     let signature = Signature::new(
         scheme,
         &vec![nonce.to_le_bytes()[0]; scheme.signature_bytes()],
     )
     .expect("the scheme's signature length");
-    let body = TxBody {
-        sender: public_key.address(),
+    let body = ActionBody {
+        version: TransactionVersion::V1,
+        network: NetworkId(1),
+        sender: sender_address(sender),
         nonce: Nonce(nonce),
         price: Amount(3),
         priority: Amount(1),
-        transfers: Transfers::new(vec![Transfer {
-            recipient: Address::from([9; 32]),
-            amount: Amount(5),
-        }])
-        .unwrap(),
-        definition: None,
+        signer_set: SignerSet::Owner,
+        declaration: (nonce == 0).then(|| declaration(sender)),
+        action: Action::Transfers(
+            Transfers::new(vec![Transfer {
+                recipient: Address::from([9; 32]),
+                amount: Amount(5),
+            }])
+            .unwrap(),
+        ),
     };
-    Transaction {
-        body,
-        authorization: Authorization::new(public_key, signature).expect("one scheme"),
+    Transaction::Action {
+        body: Box::new(body),
+        authorization: AccountAuthorization {
+            owner: Authorization::new(public_key(sender), signature).expect("one scheme"),
+            custody: None,
+        },
     }
 }
 
@@ -112,7 +148,7 @@ fn writes() -> Vec<Vec<WriteOp>> {
     let (first_hash, first) = block(genesis_hash, 1, 0);
     let (side_hash, side) = block(genesis_hash, 1, 1);
     let (second_hash, second) = block(first_hash, 2, 0);
-    let (address_a, address_b) = (tx_a.body.sender, tx_b.body.sender);
+    let (address_a, address_b) = (sender_address(1), sender_address(2));
     vec![
         vec![
             WriteOp::PutBlock {
@@ -259,15 +295,18 @@ fn writes() -> Vec<Vec<WriteOp>> {
         // afterwards, one is deleted.
         vec![
             WriteOp::PutProvenBody {
-                body: transaction(1, 0).body,
+                body: transaction(1, 0).body(),
+                signers: signers(1),
                 after: genesis_hash,
             },
             WriteOp::PutProvenBody {
-                body: transaction(2, 0).body,
+                body: transaction(2, 0).body(),
+                signers: signers(2),
                 after: first_hash,
             },
             WriteOp::PutProvenBody {
-                body: transaction(3, 0).body,
+                body: transaction(3, 0).body(),
+                signers: signers(3),
                 after: first_hash,
             },
         ],
@@ -285,10 +324,11 @@ fn writes() -> Vec<Vec<WriteOp>> {
 struct TxContents {
     tx_id: TxHash,
     row: Option<Transaction>,
-    body: Option<TxBody>,
+    body: Option<TransactionBody>,
     held: bool,
     blocks_including: Vec<BlockHash>,
     proven_by: Option<BlockHash>,
+    proven_signers: Option<RecordSigners>,
 }
 
 /// What the tables hold of one stored block.
@@ -305,7 +345,9 @@ struct BlockRows {
 struct Contents {
     txs: Vec<TxContents>,
     /// The bodies of the known transactions, read in one go.
-    bodies_read_together: Vec<Option<TxBody>>,
+    bodies_read_together: Vec<Option<TransactionBody>>,
+    /// The known transactions as a block executes them, read in one go.
+    signed_bodies_read_together: Vec<Option<(TransactionBody, RecordSigners)>>,
     pool_members: Vec<(TxHash, u64)>,
     blocks: Vec<BlockRows>,
     /// The undo record of every stored block, `None` for a block that has none.
@@ -341,6 +383,7 @@ fn contents(storage: &impl Storage) -> Contents {
     let known_txs = [transaction(1, 0), transaction(2, 0), transaction(3, 0)];
     let known_tx_ids: Vec<TxHash> = known_txs.iter().map(Transaction::tx_hash).collect();
     let bodies_read_together = storage.tx_bodies(&known_tx_ids);
+    let signed_bodies_read_together = storage.signed_bodies(&known_tx_ids);
     let mut tx_ids = storage.tx_ids();
     tx_ids.sort();
     // Asked by ID, so a transaction that is no longer stored is looked up too.
@@ -358,6 +401,7 @@ fn contents(storage: &impl Storage) -> Contents {
                 held: storage.has_tx(tx_id),
                 blocks_including: blocks,
                 proven_by: storage.proven_by(tx_id),
+                proven_signers: storage.proven_signers(tx_id),
             }
         })
         .collect();
@@ -383,12 +427,26 @@ fn contents(storage: &impl Storage) -> Contents {
         .collect();
     let mut bans = storage.bans();
     bans.sort();
-    let one_by_one: Vec<Option<TxBody>> =
+    let one_by_one: Vec<Option<TransactionBody>> =
         txs.iter().map(|tx: &TxContents| tx.body.clone()).collect();
     assert_eq!(bodies_read_together, one_by_one);
+    // Read together, each is its row's body with the keys of its signatures, or its body
+    // with the keys its row without an authorization was written with.
+    let signed_one_by_one: Vec<Option<(TransactionBody, RecordSigners)>> = txs
+        .iter()
+        .map(|tx: &TxContents| {
+            let signers = match &tx.row {
+                Some(transaction) => RecordSigners::of_transaction(transaction),
+                None => tx.proven_signers.clone()?,
+            };
+            Some((tx.body.clone()?, signers))
+        })
+        .collect();
+    assert_eq!(signed_bodies_read_together, signed_one_by_one);
     Contents {
         txs,
         bodies_read_together,
+        signed_bodies_read_together,
         pool_members,
         blocks,
         block_undos,
@@ -398,11 +456,11 @@ fn contents(storage: &impl Storage) -> Contents {
         tip: storage.tip(),
         accounts: known_txs
             .iter()
-            .map(|transaction| storage.account(transaction.body.sender))
+            .map(|transaction| storage.account(action_body(transaction).sender))
             .collect(),
         account_configs: known_txs
             .iter()
-            .map(|transaction| storage.account_config(transaction.body.sender))
+            .map(|transaction| storage.account_config(action_body(transaction).sender))
             .collect(),
         queued_transfers: queue_rows(storage),
         next_delayed_sequence_number: storage.next_delayed_sequence_number(),
@@ -834,7 +892,7 @@ fn a_refused_file_of_another_format_version_keeps_every_row_it_held() {
 
 #[test]
 fn a_file_of_another_format_version_is_refused() {
-    assert_eq!(FORMAT_VERSION, 11);
+    assert_eq!(FORMAT_VERSION, 12);
     // Version 2 had the proof of work in the header row and no `seals` table. Version 3 had
     // undo records of overwritten records and created addresses, which do not decode as the
     // rows of version 4. Version 4 had a miner address in each seal. Version 5 had rows of
@@ -843,8 +901,9 @@ fn a_file_of_another_format_version_is_refused() {
     // record. Version 7 had headers of 136 bytes, without the release commitment. Version 8
     // had the tables of delayed actions and of an account's slots, and gave the queue and
     // its counter the tags 4 and 5 in an undo record. Version 9 had a chain's work in 16
-    // bytes.
-    for other_version in [1_u64, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12] {
+    // bytes. Version 10 had headers of 168 bytes, with a target of 16. Version 11 held the
+    // original transfer in `txs` and `tx_bodies`, and no `proven_signers`.
+    for other_version in [1_u64, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13] {
         let directory = TempDir::new().unwrap();
         let path = directory.path().join("chain.redb");
         {

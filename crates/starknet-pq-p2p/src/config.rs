@@ -56,8 +56,8 @@ pub struct NodeConfig {
     /// The most gas one transaction may have (the Gas rule); at most `block_gas_limit`.
     pub gas_max: u64,
     /// What the network sets for delayed actions (design item 30): the bounds on the delays an
-    /// account may set, and the delay of each alert level. Rules of the network, the same on every node. The executor's rules
-    /// for the transaction kinds read them; the node does not call those rules yet.
+    /// account may set, and the delay of each alert level. Rules of the network, the same on
+    /// every node. The executor's rules for the transaction kinds read them.
     pub delay_params: DelayParams,
     /// At most this many transactions per block (design §4.5 step 3, size); at most
     /// [`MAX_TXS_PER_BLOCK_WIRE`].
@@ -269,8 +269,8 @@ pub(crate) mod test_support {
         NodeConfig {
             network: NetworkId(1),
             relay_txs: true,
-            min_version: ProtocolVersion::V11,
-            max_version: ProtocolVersion::V11,
+            min_version: ProtocolVersion::V12,
+            max_version: ProtocolVersion::V12,
             // Stamped before the clock of the tests, so that a block stamped at it is valid.
             genesis: BlockHeader {
                 timestamp: 1_600_000_000,

@@ -4,10 +4,11 @@
 //! The state lives in the tables `accounts`, `account_configs`, `delayed_transfers` and
 //! `delayed_meta`; the executor keeps a cache of account records in front of the first, and
 //! reads the others from the storage. It reads the execution state alone, through
-//! [`StateStorage`]: executing a block needs the state and the block, and nothing of node storage. [`Executor::apply`] is a
-//! block's state validation: it checks the Nonce, Balance and Gas rules transaction by
-//! transaction and either changes the state or reports the block invalid and leaves the state
-//! untouched. It also returns the block's undo record: every state row the block wrote, as it
+//! [`StateStorage`]: executing a block needs the state and the block, and nothing of node
+//! storage. [`Executor::apply_kinds`] is a block's state validation: it runs the release
+//! phase, checks the rules of each transaction in order and the Gas rule on the block, and
+//! either changes the state or reports the block invalid and leaves the state untouched. It
+//! also returns the block's undo record: every state row the block wrote, as it
 //! was before the block. [`Executor::revert`] undoes the tip block from that record, which the
 //! caller reads from node storage. Both return the writes, which the node puts in the same
 //! storage write as the tip move.
@@ -19,8 +20,9 @@
 //! What a transaction pays (design §4.2, §6.4): its gas at the block's base price, which is
 //! burned, and its gas at its priority fee, which goes to the block's producer.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
+use crate::authorization_record::RecordSigners;
 use crate::block::BlockHeader;
 use crate::block_state::BlockState;
 use crate::hash::{Address, Digest};
@@ -28,42 +30,19 @@ use crate::release_outcome::{ReleaseOutcome, release_commitment};
 use crate::release_phase::run_release_phase;
 use crate::rules::ConsensusRules;
 use crate::storage::{AccountRecord, BlockUndo, StateRow, StateStorage, WriteOp};
-use crate::transaction::{
-    Amount, Nonce, Transaction, TransactionBody, TxBody, num_created_records, tx_debit, tx_gas,
-    tx_max_cost,
+use crate::transaction::{ActionBody, Amount, TransactionBody};
+use crate::tx_execution::{
+    ExecutionParams, Pricing, Signers, TxFailure, TxOutcome, check_keys_in_force,
+    execute_action_tx, execute_tx,
 };
-use crate::tx_execution::{ExecutionParams, Pricing, Signers, TxFailure, TxOutcome, execute_tx};
 
-/// The gas limits of the Gas rule (design §4.1).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct GasLimits {
-    /// The most gas one transaction may have, in the state it executes against.
-    pub gas_max: u64,
-    /// The most gas one block may hold.
-    pub block_gas_limit: u64,
-}
-
-/// Why a block failed state validation (design §4.1): the rule, and the index of the
-/// transaction that failed it.
+/// Why a block failed state validation (design §4.1): the rule, and for a transaction's rule
+/// the index of the transaction that failed it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StateFailure {
-    /// The nonce is not the sender's nonce at that point of the block.
-    Nonce {
-        index: usize,
-        expected: u64,
-        found: u64,
-    },
-    /// The sender's balance does not cover the transaction's debit: the amounts sent plus the
-    /// gas at the block's base price and at the priority fee.
-    Balance { index: usize },
-    /// The transaction's `price` is below the block's base price.
-    PriceBelowBase { index: usize },
-    /// The transaction's gas, in the state it executes against, is above `gas_max`.
-    GasAboveMax { index: usize },
     /// The header's `gas` is not the sum of the gas of its transactions, which is `found`.
     GasMismatch { header_gas: u64, found: u128 },
-    /// The header's `gas` is above `block_gas_limit`. From [`Executor::block_fields`]: the gas
-    /// of the transactions does not fit a header's `u64`, so it is above every limit.
+    /// The header's `gas` is above `block_gas_limit`.
     GasAboveLimit,
     /// The header's `release_commitment` is not the commitment to what the block's release
     /// phase did, which is `expected`
@@ -78,14 +57,22 @@ pub enum StateFailure {
     Release { failure: TxFailure },
 }
 
-/// What the header of a block must carry of its execution ([`Executor::block_fields`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What a block that a producer builds holds of a selection, and what its header must carry
+/// of its execution ([`Executor::block_fields`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BlockFields {
-    /// The header's `gas`: the sum of the gas of the block's transactions.
+    /// The header's `gas`: the sum of the gas of the transactions the block holds, at most
+    /// the block gas limit.
     pub gas: u64,
     /// The header's `release_commitment`: the commitment to the outcomes of the block's
     /// release phase.
     pub release_commitment: Digest,
+    /// What the transactions the block holds pay its reward address above the block reward
+    /// (design §6.4): the sum over them of gas times priority fee, at most `u128::MAX`.
+    pub priority_fees: u128,
+    /// The indices, ascending, of the transactions of the selection that the block leaves
+    /// out. It holds the others, in the selection's order.
+    pub left_out: Vec<usize>,
 }
 
 /// A transaction of the account design as a block executes it: its body, and the keys whose
@@ -96,20 +83,14 @@ pub struct SignedBody<'a> {
     pub signers: Signers<'a>,
 }
 
-/// How a transaction stands against the state at the tip (design §4.4 step 4).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TxStateCheck {
-    /// The right nonce and a balance that covers the most the transaction can cost: it could be
-    /// in the next block. `gas` is its gas at the tip's state.
-    Valid { gas: u64 },
-    /// Its nonce is below the account's: used on this chain (design §5.4).
-    Expired,
-    /// Its nonce is above the account's, which is `account_nonce`.
-    NonceAhead { account_nonce: u64 },
-    /// Its gas at the tip's state is above `gas_max`.
-    GasAboveMax,
-    /// The right nonce, but the balance does not cover it.
-    BalanceNotCovered,
+impl<'a> SignedBody<'a> {
+    /// `body` as a block executes it, signed by the keys of `signers`.
+    pub fn new(body: &'a TransactionBody, signers: &'a RecordSigners) -> Self {
+        Self {
+            body,
+            signers: signers.as_signers(),
+        }
+    }
 }
 
 /// The account state after the tip, as a cache over the `accounts` table.
@@ -136,163 +117,16 @@ impl Executor {
             .unwrap_or_else(|| storage.account(address))
     }
 
-    /// The gas of the transaction with `body` at the tip's state.
-    pub fn gas_at_tip(&self, storage: &impl StateStorage, body: &TxBody) -> u64 {
-        let num_created =
-            num_created_records(body, |address| self.exists_at_tip(storage, *address));
-        tx_gas(body, num_created)
-    }
-
-    /// Whether `address` has a record at the tip.
-    fn exists_at_tip(&self, storage: &impl StateStorage, address: Address) -> bool {
-        self.view(storage, address) != AccountRecord::default()
-    }
-
-    /// Checks one transaction against the state at the tip, in the order of admission (design
-    /// §4.4 step 4): the nonce, the gas, the balance. The authorization is not looked at.
-    pub fn check_transaction(
-        &self,
-        storage: &impl StateStorage,
-        transaction: &Transaction,
-        gas_max: u64,
-    ) -> TxStateCheck {
-        let body = &transaction.body;
-        let record = self.view(storage, body.sender);
-        if body.nonce < record.nonce {
-            return TxStateCheck::Expired;
-        }
-        if body.nonce > record.nonce {
-            return TxStateCheck::NonceAhead {
-                account_nonce: *record.nonce,
-            };
-        }
-        let gas = self.gas_at_tip(storage, body);
-        if gas > gas_max {
-            return TxStateCheck::GasAboveMax;
-        }
-        match tx_max_cost(body, gas) {
-            Some(max_cost) if max_cost <= record.balance => TxStateCheck::Valid { gas },
-            _ => TxStateCheck::BalanceNotCovered,
-        }
-    }
-
-    /// The gas of each of `bodies` executed in this order from the tip's state (design §6.2): a
-    /// record one of them creates exists for the ones after it. For a selection of pool
-    /// transactions, which pass Nonce and Balance in any order.
-    pub fn gas_of_each_in_order(
-        &self,
-        storage: &impl StateStorage,
-        bodies: &[&TxBody],
-    ) -> Vec<u64> {
-        let mut created: HashSet<Address> = HashSet::new();
-        let mut gas_of_each = Vec::with_capacity(bodies.len());
-        for body in bodies {
-            let num_created = num_created_records(body, |address| {
-                created.contains(address) || self.exists_at_tip(storage, *address)
-            });
-            gas_of_each.push(tx_gas(body, num_created));
-            created.extend(
-                body.transfers
-                    .as_slice()
-                    .iter()
-                    .map(|transfer| transfer.recipient),
-            );
-        }
-        gas_of_each
-    }
-
-    /// Applies the block after the tip: the `bodies` of its transactions in order, then the
-    /// producer's income. Executing reads bodies only: an authorization is checked before.
-    /// On success the state is the one after the block, and the returned writes hold every
-    /// state row the block wrote and then its undo record: the same rows as they were before
-    /// the block, in key order. On failure the state is unchanged.
-    ///
-    /// No release phase runs on this path: it examines no row of the queue of delayed
-    /// transfers, so the header's `release_commitment` must be the one of no outcome.
-    pub fn apply(
-        &mut self,
-        storage: &impl StateStorage,
-        rules: &impl ConsensusRules,
-        limits: GasLimits,
-        header: &BlockHeader,
-        bodies: &[TxBody],
-    ) -> Result<Vec<WriteOp>, StateFailure> {
-        check_release_commitment(header, release_commitment(&[]))?;
-        let base_price = u128::from(header.base_price);
-        let mut state = BlockState::new(self, storage);
-        let mut gas_sum = 0u128;
-        let mut priority_fees = 0u128;
-        for (index, body) in bodies.iter().enumerate() {
-            let mut sender = state.account(body.sender);
-            if body.nonce != sender.nonce {
-                return Err(StateFailure::Nonce {
-                    index,
-                    expected: *sender.nonce,
-                    found: *body.nonce,
-                });
-            }
-            // Before the transaction changes anything: the state it executes against.
-            let gas = gas_in(&mut state, body);
-            if gas > limits.gas_max {
-                return Err(StateFailure::GasAboveMax { index });
-            }
-            gas_sum += u128::from(gas);
-            let priority_fee = body
-                .priority_fee(base_price)
-                .ok_or(StateFailure::PriceBelowBase { index })?;
-            let debit = tx_debit(body, gas, base_price)
-                .filter(|debit| *debit <= sender.balance)
-                .ok_or(StateFailure::Balance { index })?;
-            priority_fees = u128::from(gas)
-                .checked_mul(*priority_fee)
-                .and_then(|fee| priority_fees.checked_add(fee))
-                .ok_or(StateFailure::Overflow { index })?;
-            sender.balance = Amount(*sender.balance - *debit);
-            sender.nonce = Nonce(
-                sender
-                    .nonce
-                    .checked_add(1)
-                    .ok_or(StateFailure::Overflow { index })?,
-            );
-            state.set_account(body.sender, sender);
-            // The base fee is burned: nobody is credited. The priority fee is credited below.
-            for transfer in body.transfers.as_slice() {
-                let mut recipient = state.account(transfer.recipient);
-                recipient.balance = Amount(
-                    recipient
-                        .balance
-                        .checked_add(*transfer.amount)
-                        .ok_or(StateFailure::Overflow { index })?,
-                );
-                state.set_account(transfer.recipient, recipient);
-            }
-        }
-        let block_totals = BlockTotals {
-            num_txs: bodies.len(),
-            gas_sum,
-            priority_fees,
-        };
-        close_block(
-            &mut state,
-            rules,
-            limits.block_gas_limit,
-            header,
-            block_totals,
-        )?;
-        let (rows, rows_before) = state.into_rows();
-        Ok(self.write_block(header, rows, rows_before))
-    }
-
-    /// Applies the block after the tip, where its transactions are of the account design:
-    /// the release phase ([`crate::release_phase`]) on the state the parent left, then
+    /// Applies the block after the tip: the release phase ([`crate::release_phase`]) on the
+    /// state the parent left, then
     /// `transactions` in order, each with the keys that signed it, then the producer's income.
     /// The header's `release_commitment` must be the commitment to the outcomes of the phase.
     /// The rules of each transaction are [`crate::tx_execution`]'s, in a block of the header's
-    /// timestamp and base price. As for [`Self::apply`], on success the state is the one after
-    /// the block and the returned writes hold every state row the block wrote and then its
-    /// undo record, and on failure the state is unchanged.
-    ///
-    /// The node does not call it yet: it runs on the transaction of [`Self::apply`].
+    /// timestamp and base price. Executing reads bodies and signers only: a signature is
+    /// verified, or proven, before. On success the state is the one after the block, and the
+    /// returned writes hold every state row the block wrote and then its undo record: the
+    /// same rows as they were before the block, in key order. On failure the state is
+    /// unchanged.
     pub fn apply_kinds(
         &mut self,
         storage: &impl StateStorage,
@@ -316,28 +150,70 @@ impl Executor {
         Ok(self.write_block(header, rows, rows_before))
     }
 
-    /// What [`Self::apply_kinds`] requires of the header of a block after the tip that holds
-    /// `transactions`, stamped `now`, in seconds since the Unix epoch, at `base_price`: the
-    /// commitment to the outcomes of its release phase, and the sum of the gas of its
-    /// transactions, each executed against the state the phase and the ones before it left.
-    /// A release phase or a transaction that would fail the block fails this with the same
-    /// [`StateFailure`]. The block's gas limit is not checked. Nothing is written.
+    /// The block a producer builds after the tip from `selection`, stamped `now`, in seconds
+    /// since the Unix epoch, at `base_price`: which of the selection it holds, and what
+    /// [`Self::apply_kinds`] requires of its header. The release phase runs, then the
+    /// selection in order, once, each transaction against the state the phase and the ones
+    /// the block holds left. A transaction that fails there is left out, with nothing it
+    /// wrote kept, and so is one whose priority fee would overflow the sum of the block's.
+    /// The first transaction whose gas would take the block's above `block_gas_limit` is left
+    /// out with every one after it. Nothing is written.
+    ///
+    /// # Errors
+    ///
+    /// [`StateFailure::Release`] when the release phase finds the state breaking one of its
+    /// rules: no block on this tip at this time is valid.
     pub fn block_fields(
         &self,
         storage: &impl StateStorage,
         params: &ExecutionParams,
+        block_gas_limit: u64,
         base_price: u128,
         now: u64,
-        transactions: &[SignedBody<'_>],
+        selection: &[SignedBody<'_>],
     ) -> Result<BlockFields, StateFailure> {
         let mut state = BlockState::new(self, storage);
         let release_outcomes = run_release_phase(&mut state, params, now)
             .map_err(|failure| StateFailure::Release { failure })?;
         let pricing = Pricing::InBlock { base_price };
-        let block_totals = execute_transactions(&mut state, params, pricing, now, transactions)?;
+        let mut gas = 0u64;
+        let mut priority_fees = 0u128;
+        let mut left_out = Vec::new();
+        for (index, transaction) in selection.iter().enumerate() {
+            let Ok(outcome) = execute_tx(
+                &mut state,
+                params,
+                pricing,
+                now,
+                transaction.body,
+                transaction.signers,
+            ) else {
+                // A failed transaction left the state as it was.
+                left_out.push(index);
+                continue;
+            };
+            let gas_with = gas
+                .checked_add(outcome.gas)
+                .filter(|gas_with| *gas_with <= block_gas_limit);
+            let priority_fees_with = priority_fees.checked_add(outcome.priority_fee);
+            let (Some(gas_with), Some(priority_fees_with)) = (gas_with, priority_fees_with) else {
+                // The transaction passed and is not held: its writes, the ones since the
+                // checkpoint its execution made, are taken back.
+                state.rollback();
+                left_out.push(index);
+                if gas_with.is_none() {
+                    left_out.extend(index + 1..selection.len());
+                    break;
+                }
+                continue;
+            };
+            (gas, priority_fees) = (gas_with, priority_fees_with);
+        }
         Ok(BlockFields {
-            gas: u64::try_from(block_totals.gas_sum).map_err(|_| StateFailure::GasAboveLimit)?,
+            gas,
             release_commitment: release_commitment(&release_outcomes),
+            priority_fees,
+            left_out,
         })
     }
 
@@ -372,15 +248,42 @@ impl Executor {
         now: u64,
         transaction: SignedBody<'_>,
     ) -> Result<TxOutcome, TxFailure> {
+        let TransactionBody::Action(body) = transaction.body;
+        self.check_action_at_tip(storage, params, now, body, transaction.signers)
+    }
+
+    /// [`Self::check_kind_at_tip`] of the action with `body`, signed by `signers`: for a
+    /// caller that holds the body inside a transaction, which borrows it and copies nothing.
+    pub fn check_action_at_tip(
+        &self,
+        storage: &impl StateStorage,
+        params: &ExecutionParams,
+        now: u64,
+        body: &ActionBody,
+        signers: Signers<'_>,
+    ) -> Result<TxOutcome, TxFailure> {
         let mut state = BlockState::new(self, storage);
-        execute_tx(
-            &mut state,
-            params,
-            Pricing::AtMost,
-            now,
-            transaction.body,
-            transaction.signers,
-        )
+        execute_action_tx(&mut state, params, Pricing::AtMost, now, body, signers)
+    }
+
+    /// Whether the keys of `signers` are those the configs in force at the tip ask of the
+    /// action with `body`, in a block stamped `now` (`check_keys_in_force`): the one check
+    /// that depends on which copy of a transaction the node holds. Nothing is written.
+    ///
+    /// # Errors
+    ///
+    /// The [`TxFailure`] of a key that is not one of the config's, a key twice, or a
+    /// threshold not met.
+    pub fn check_keys_at_tip(
+        &self,
+        storage: &impl StateStorage,
+        params: &ExecutionParams,
+        now: u64,
+        body: &ActionBody,
+        signers: Signers<'_>,
+    ) -> Result<(), TxFailure> {
+        let mut state = BlockState::new(self, storage);
+        check_keys_in_force(&mut state, params, now, body, signers)
     }
 
     /// The writes of a block that passed: the rows it wrote, which also go to the cache, and
@@ -527,12 +430,6 @@ fn close_block(
     producer.balance = Amount(producer.balance.checked_add(income).ok_or(overflow)?);
     state.set_account(header.reward_address, producer);
     Ok(())
-}
-
-/// The gas of `body` in the state as the block sees it now.
-fn gas_in(state: &mut BlockState<'_, impl StateStorage>, body: &TxBody) -> u64 {
-    let num_created = num_created_records(body, |address| state.account_exists(*address));
-    tx_gas(body, num_created)
 }
 
 #[cfg(test)]

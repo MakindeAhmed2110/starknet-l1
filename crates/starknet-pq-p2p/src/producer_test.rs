@@ -1,6 +1,6 @@
 use super::*;
 use crate::compact_target::CompactTarget;
-use crate::hash::BlockHash;
+use crate::hash::{BlockHash, Digest};
 use crate::merkle::tx_list_root;
 use crate::units::Work;
 
@@ -15,6 +15,8 @@ fn candidate(byte: u8, gas: u64, priority_fee: u128, first_seen: u64) -> Templat
 
 const REWARD_ADDRESS: [u8; 32] = [5; 32];
 const TIMESTAMP: u64 = 1_700_000_123;
+/// A commitment to the outcomes of a release phase: any digest, the template carries it.
+const RELEASE_COMMITMENT: Digest = Digest([8; 32]);
 
 fn parent_tip() -> ChainTip {
     ChainTip {
@@ -24,25 +26,33 @@ fn parent_tip() -> ChainTip {
     }
 }
 
-/// The shared part of the templates on [`parent_tip`] holding `tx_ids`, whose gas is `gas`.
-fn shared(tx_ids: Vec<TxHash>, gas: u64) -> SharedTemplate {
+/// The shared part of the templates on [`parent_tip`] stamped `timestamp` holding `tx_ids`,
+/// whose gas is `gas`.
+fn shared_at(tx_ids: Vec<TxHash>, gas: u64, timestamp: u64) -> SharedTemplate {
     let content = BlockContent {
         gas,
         tx_list_commitment: tx_list_root(&tx_ids),
-        priority_fees: Some(110),
+        release_commitment: RELEASE_COMMITMENT,
+        priority_fees: 110,
     };
     SharedTemplate::new(
         parent_tip(),
         7,
         CompactTarget::from_bits(0x1d00_ffff).unwrap(),
+        timestamp,
         tx_ids,
         content,
     )
 }
 
-/// The template of [`shared`] that pays [`REWARD_ADDRESS`], stamped `timestamp`.
+/// [`shared_at`] stamped [`TIMESTAMP`].
+fn shared(tx_ids: Vec<TxHash>, gas: u64) -> SharedTemplate {
+    shared_at(tx_ids, gas, TIMESTAMP)
+}
+
+/// The template of [`shared_at`] that pays [`REWARD_ADDRESS`].
 fn template_at(tx_ids: Vec<TxHash>, gas: u64, timestamp: u64) -> Template {
-    shared(tx_ids, gas).into_template(Address::from(REWARD_ADDRESS), timestamp)
+    shared_at(tx_ids, gas, timestamp).into_template(Address::from(REWARD_ADDRESS))
 }
 
 fn ids(bytes: &[u8]) -> Vec<TxHash> {
@@ -83,8 +93,9 @@ fn selection_dedups_ties_by_id_and_handles_overflow() {
 }
 
 #[test]
-fn template_header_fields_come_from_the_shared_part_the_address_and_the_timestamp() {
-    // The gas is the caller's: the selection executed in order, not the candidates' sum.
+fn template_header_fields_come_from_the_shared_part_and_the_address() {
+    // The gas and the release commitment are the caller's: the selection executed in order,
+    // not the candidates' sum.
     let template = template_at(ids(&[2, 1]), 55, TIMESTAMP);
     assert_eq!(template.height, Height(42));
     assert_eq!(template.tx_ids, ids(&[2, 1]));
@@ -92,6 +103,7 @@ fn template_header_fields_come_from_the_shared_part_the_address_and_the_timestam
     assert_eq!(header.parent_hash, BlockHash::from([1; 32]));
     assert_eq!(header.tx_list_commitment, tx_list_root(&template.tx_ids));
     assert_eq!(header.gas, 55);
+    assert_eq!(header.release_commitment, RELEASE_COMMITMENT);
     assert_eq!(header.base_price, 7);
     assert_eq!(header.reward_address, Address::from([5; 32]));
     assert_eq!(header.timestamp, TIMESTAMP);
@@ -105,41 +117,41 @@ fn template_header_fields_come_from_the_shared_part_the_address_and_the_timestam
 }
 
 #[test]
-fn a_shared_template_gives_its_content_only_for_its_own_parent_and_ordered_transactions() {
+fn test_a_shared_template_gives_its_content_only_for_its_own_parent_transactions_and_time() {
     let shared_template = shared(ids(&[2, 1]), 55);
     let parent = BlockHash::from([1; 32]);
-    let content = shared_template.content_for(parent, &ids(&[2, 1]));
+    let content = shared_template.content_for(parent, &ids(&[2, 1]), TIMESTAMP);
     assert_eq!(
         content,
         Some(BlockContent {
             gas: 55,
             tx_list_commitment: tx_list_root(&ids(&[2, 1])),
-            priority_fees: Some(110),
+            release_commitment: RELEASE_COMMITMENT,
+            priority_fees: 110,
         })
     );
     // Another order, another list or another parent is another block.
-    assert_eq!(shared_template.content_for(parent, &ids(&[1, 2])), None);
-    assert_eq!(shared_template.content_for(parent, &ids(&[2])), None);
     assert_eq!(
-        shared_template.content_for(BlockHash::from([9; 32]), &ids(&[2, 1])),
+        shared_template.content_for(parent, &ids(&[1, 2]), TIMESTAMP),
         None
     );
-}
-
-#[test]
-fn the_priority_fees_are_the_sum_of_gas_times_fee_or_none_past_the_largest_amount() {
-    assert_eq!(priority_fees(&[]), Some(0));
-    assert_eq!(priority_fees(&[(10, 3), (7, 0), (2, 5)]), Some(40));
-    // The largest sum is given; one unit more is none, whether a product or the sum passes it.
-    assert_eq!(priority_fees(&[(1, u128::MAX)]), Some(u128::MAX));
     assert_eq!(
-        priority_fees(&[(1, u128::MAX - 1), (1, 1)]),
-        Some(u128::MAX)
+        shared_template.content_for(parent, &ids(&[2]), TIMESTAMP),
+        None
     );
-    assert_eq!(priority_fees(&[(1, u128::MAX), (1, 1)]), None);
-    assert_eq!(priority_fees(&[(2, u128::MAX / 2 + 1)]), None);
-    // A product that passes it is none even if nothing is added after it.
-    assert_eq!(priority_fees(&[(u64::MAX, u128::MAX), (0, 0)]), None);
+    assert_eq!(
+        shared_template.content_for(BlockHash::from([9; 32]), &ids(&[2, 1]), TIMESTAMP),
+        None
+    );
+    // So is another time, one second either way: what a block releases depends on it.
+    assert_eq!(
+        shared_template.content_for(parent, &ids(&[2, 1]), TIMESTAMP + 1),
+        None
+    );
+    assert_eq!(
+        shared_template.content_for(parent, &ids(&[2, 1]), TIMESTAMP - 1),
+        None
+    );
 }
 
 #[test]
@@ -156,13 +168,13 @@ fn headers_of_one_shared_part_differ_only_in_what_the_caller_names() {
     let shared_template = shared(ids(&[2, 1]), 55);
     let first_address = Address::from([5; 32]);
     let second_address = Address::from([6; 32]);
-    let first = shared_template.header(first_address, TIMESTAMP);
+    let first = shared_template.header(first_address);
     assert_eq!(
         first,
         BlockHeader {
             parent_hash: BlockHash::from([1; 32]),
             tx_list_commitment: tx_list_root(&ids(&[2, 1])),
-            release_commitment: release_commitment(&[]),
+            release_commitment: RELEASE_COMMITMENT,
             gas: 55,
             base_price: 7,
             reward_address: first_address,
@@ -171,7 +183,7 @@ fn headers_of_one_shared_part_differ_only_in_what_the_caller_names() {
         }
     );
     // Another address: the reward address differs, and with it the hash; nothing else does.
-    let second = shared_template.header(second_address, TIMESTAMP);
+    let second = shared_template.header(second_address);
     assert_eq!(
         second,
         BlockHeader {
@@ -180,22 +192,11 @@ fn headers_of_one_shared_part_differ_only_in_what_the_caller_names() {
         }
     );
     assert_ne!(second.hash(), first.hash());
-    // Another time: the timestamp alone.
-    assert_eq!(
-        shared_template.header(first_address, 1_700_000_999),
-        BlockHeader {
-            timestamp: 1_700_000_999,
-            ..first
-        }
-    );
-    // The same address and time give the same header, so the same hash.
-    assert_eq!(
-        shared_template.header(first_address, TIMESTAMP).hash(),
-        first.hash()
-    );
+    // The same address gives the same header, so the same hash.
+    assert_eq!(shared_template.header(first_address).hash(), first.hash());
     // The template of a candidate is its header with the shared height and transactions.
     assert_eq!(
-        shared_template.into_template(second_address, TIMESTAMP),
+        shared_template.into_template(second_address),
         Template {
             height: Height(42),
             header: second,

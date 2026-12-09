@@ -131,7 +131,7 @@ fn units_round_trip() {
         Ok(NetworkId(3))
     );
     assert_eq!(
-        decode_exact::<ProtocolVersion>(&ProtocolVersion::V11.encode()),
-        Ok(ProtocolVersion::V11)
+        decode_exact::<ProtocolVersion>(&ProtocolVersion::V12.encode()),
+        Ok(ProtocolVersion::V12)
     );
 }

@@ -260,6 +260,7 @@ pub async fn launch(config: &DevnetConfig) -> Result<DevnetProducer, RunError> {
             let wallet: SharedWallet = Arc::new(Mutex::new(Wallet::new(
                 payers,
                 WalletConfig {
+                    network: params.network,
                     rebroadcast_after_secs: REBROADCAST_AFTER_INTERVALS
                         .saturating_mul(params.block_interval_secs),
                     keep_nonces: WALLET_KEEP_NONCES,
@@ -468,7 +469,7 @@ pub fn api_network_info(params: &ChainParams) -> NetworkInfo {
         network_id: params.network.0,
         genesis_hash: params.genesis().hash(),
         scheme: params.scheme.name(),
-        tx_format: TxFormat::Transfer,
+        tx_format: TxFormat::Action,
         block_interval_secs: params.block_interval_secs,
         max_future_timestamp_secs: MAX_FUTURE_TIMESTAMP_SECS,
         funded_accounts: Some(params.num_funded_accounts),

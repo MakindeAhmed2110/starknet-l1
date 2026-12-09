@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use crate::authorization_proof::{CHECKPOINT_ENTRIES, ProofBytes, ProofOutput};
 use crate::authorization_record::{
-    AuthorizationRecord, DefaultRecordError, default_definition_entries,
+    AuthorizationRecord, CoveredRecordError, covered_entries, covered_signers,
 };
 use crate::chain::ChainIndex;
 use crate::chain_proof::ChainProof;
@@ -24,7 +24,7 @@ use crate::proven_ranges_reply::{
 };
 use crate::rules::ConsensusRules;
 use crate::storage::{Storage, WriteOp};
-use crate::transaction::TxBody;
+use crate::transaction::TransactionBody;
 use crate::units::{Height, PeerId};
 
 /// `PROOF_REQUEST_TIMEOUT` of design §8.10: how long a peer has to answer a request for proven
@@ -136,7 +136,7 @@ pub enum ExtendProvenChainError {
     /// A covered record is not one the transaction's account can have.
     Record {
         tx_id: TxHash,
-        error: DefaultRecordError,
+        error: CoveredRecordError,
     },
     /// The range at `index` has no entry: no proof covers it, and a prover closes no such
     /// range (design §8.4).
@@ -249,20 +249,20 @@ impl DerivedRange {
     /// The range at `index` of a listing, which starts after the block `after` and ends at
     /// `last`: its row, with the digest of its entries, and the records of its blocks.
     /// `blocks` are the range's blocks in chain order, each with the bodies of its
-    /// transactions and one record per body; the entries are derived from them under the
-    /// default definition (design §8.3).
+    /// transactions and one record per body; the entries are derived from them
+    /// ([`covered_entries`], design §8.3).
     pub(crate) fn derive<'a>(
         verifier: &dyn ProofVerifier,
         index: usize,
         after: BlockHash,
         (last, last_height): (BlockHash, Height),
-        blocks: impl IntoIterator<Item = (BlockHash, &'a [TxBody], &'a [AuthorizationRecord])>,
+        blocks: impl IntoIterator<Item = (BlockHash, &'a [TransactionBody], &'a [AuthorizationRecord])>,
     ) -> Result<Self, ExtendProvenChainError> {
         let mut entries = Vec::new();
         let mut block_records = Vec::new();
         for (block_hash, bodies, records) in blocks {
             for (body, record) in bodies.iter().zip(records) {
-                entries.extend(default_definition_entries(body, *record).map_err(|error| {
+                entries.extend(covered_entries(body, *record).map_err(|error| {
                     ExtendProvenChainError::Record {
                         tx_id: body.tx_hash(),
                         error,
@@ -846,21 +846,33 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                     "a block's records are one per transaction, checked when they are written"
                 );
                 num_txs += tx_ids.len();
-                let signed_covered: Vec<TxHash> = tx_ids
-                    .into_iter()
-                    .zip(records)
-                    .filter(|(tx_id, record)| {
-                        *record != AuthorizationRecord::NotCovered
-                            && self.storage.proven_by(*tx_id).is_none()
-                    })
-                    .map(|(tx_id, _)| tx_id)
-                    .collect();
-                ops.extend(self.block_bodies(&signed_covered).into_iter().map(|body| {
-                    WriteOp::PutProvenBody {
-                        body,
-                        after: range.after,
-                    }
-                }));
+                let (signed_covered, covered_records): (Vec<TxHash>, Vec<AuthorizationRecord>) =
+                    tx_ids
+                        .into_iter()
+                        .zip(records)
+                        .filter(|(tx_id, record)| {
+                            *record != AuthorizationRecord::NotCovered
+                                && self.storage.proven_by(*tx_id).is_none()
+                        })
+                        .unzip();
+                let bodies = self.block_bodies(&signed_covered);
+                ops.extend(
+                    bodies
+                        .into_iter()
+                        .zip(covered_records)
+                        .map(|(body, record)| {
+                            let signers = covered_signers(&body, record)
+                                .expect(
+                                    "a stored range's records were checked against their bodies",
+                                )
+                                .expect("a covered record, filtered above");
+                            WriteOp::PutProvenBody {
+                                body,
+                                signers,
+                                after: range.after,
+                            }
+                        }),
+                );
             }
             (range_start, range_start_height) = (range.last, range.last_height);
         }
@@ -982,7 +994,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// One range of a listing, the one at `index`, which starts after the block `range_start`
     /// at `range_start_height`: its row with the digest of its entries, and the records of
     /// each of its blocks. The entries are derived from the bodies the node holds (design
-    /// §8.3), under the default definition.
+    /// §8.3), each under the definition its body declares ([`covered_entries`]).
     fn derive_range(
         &self,
         verifier: &dyn ProofVerifier,

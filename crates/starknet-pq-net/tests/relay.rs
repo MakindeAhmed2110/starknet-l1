@@ -9,8 +9,9 @@ use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use ledger_core::{
-    AlertDelays, BLOCK_GAS_LIMIT, DelayBounds, DelayParams, SigningKey, TipCaps,
-    WatchtowerWhitelist,
+    AccountAuthorization, AccountDeclaration, AccountDefinition, AlertDelays, BLOCK_GAS_LIMIT,
+    DelayBounds, DelayParams, GasEffect, Salt, SignerSet, SigningKey, TipCaps, TransactionVersion,
+    WatchtowerWhitelist, action_gas, num_required_signatures,
 };
 use starknet_pq_net::framing::{read_message, write_message};
 use starknet_pq_net::service::{
@@ -38,7 +39,8 @@ use starknet_pq_p2p::rules::{BasePriceRule, FixedTargetRules};
 use starknet_pq_p2p::seal::{ChainId, Seal, SealError};
 use starknet_pq_p2p::storage::{AccountRecord, MemoryStorage};
 use starknet_pq_p2p::transaction::{
-    Amount, Nonce, SignatureScheme, Transaction, Transfer, Transfers, TxBody, tx_gas,
+    Action, ActionBody, Amount, Nonce, SignatureScheme, Transaction, Transfer, Transfers,
+    action_body,
 };
 use starknet_pq_p2p::tx_placement::TxPlacement;
 use starknet_pq_p2p::units::{Height, NetworkId, ProtocolVersion, Work};
@@ -49,6 +51,20 @@ const WAIT: Duration = Duration::from_secs(20);
 /// The key of the account the genesis state funds.
 static PAYER: LazyLock<SigningKey> = LazyLock::new(|| SigningKey::slh_blake2s_128s(&[1; 48]));
 const PAYER_FUNDS: u128 = 1_000_000_000;
+
+/// What the funded account declares in its first transaction: its one key signs alone, with
+/// no delay.
+fn payer_declaration() -> AccountDeclaration {
+    AccountDeclaration {
+        definition: AccountDefinition::single_key(PAYER.public_key().key_hash()),
+        salt: Salt([1; 32]),
+    }
+}
+
+/// The funded account's address: the address of its declaration.
+fn payer_address() -> Address {
+    payer_declaration().address()
+}
 const REWARD: u128 = 1_000_000;
 
 fn genesis() -> BlockHeader {
@@ -86,10 +102,10 @@ fn node_config(relay_txs: bool, producer: bool) -> NodeConfig {
     NodeConfig {
         network: NETWORK,
         relay_txs,
-        min_version: ProtocolVersion::V11,
-        max_version: ProtocolVersion::V11,
+        min_version: ProtocolVersion::V12,
+        max_version: ProtocolVersion::V12,
         genesis: genesis(),
-        genesis_accounts: vec![(PAYER.address(), PAYER_FUNDS)],
+        genesis_accounts: vec![(payer_address(), PAYER_FUNDS)],
         signature_scheme: SignatureScheme::SlhBlake2s128s,
         block_gas_limit: 10_000_000,
         gas_max: 1_000_000,
@@ -160,29 +176,52 @@ async fn spawn_node(relay_txs: bool, producer: bool) -> NodeHandle {
 }
 
 /// A body of the funded account paying `amount` to `to` with a `priority` per unit of gas,
-/// under a price that leaves room for all of it at a base price up to 2.
-fn payment_body(nonce: u64, priority: u128, to: Address, amount: u128) -> TxBody {
-    TxBody {
-        sender: PAYER.address(),
+/// under a price that leaves room for all of it at a base price up to 2. At nonce 0 it
+/// carries the account's declaration.
+fn payment_body(nonce: u64, priority: u128, to: Address, amount: u128) -> ActionBody {
+    ActionBody {
+        version: TransactionVersion::V1,
+        network: NETWORK,
+        sender: payer_address(),
         nonce: Nonce(nonce),
         price: Amount(2 + priority),
         priority: Amount(priority),
-        transfers: Transfers::new(vec![Transfer {
-            recipient: to,
-            amount: Amount(amount),
-        }])
-        .unwrap(),
-        definition: None,
+        signer_set: SignerSet::Owner,
+        declaration: (nonce == 0).then(payer_declaration),
+        action: Action::Transfers(
+            Transfers::new(vec![Transfer {
+                recipient: to,
+                amount: Amount(amount),
+            }])
+            .unwrap(),
+        ),
     }
 }
 
 /// `body` signed by the funded account.
-fn signed(body: TxBody) -> Transaction {
-    let authorization = PAYER.authorize_tx(&body.tx_hash()).unwrap();
-    Transaction {
-        body,
-        authorization,
+fn signed(body: ActionBody) -> Transaction {
+    let owner = PAYER.authorize_tx(&body.action_hash()).unwrap();
+    Transaction::Action {
+        body: Box::new(body),
+        authorization: AccountAuthorization {
+            owner,
+            custody: None,
+        },
     }
+}
+
+/// The gas of `transaction`, a payment of the funded account, where its recipient has no
+/// record yet.
+fn gas_creating_a_record(transaction: &Transaction) -> u64 {
+    let body = action_body(transaction);
+    let Action::Transfers(transfers) = &body.action else {
+        panic!("a payment");
+    };
+    action_gas(
+        body,
+        num_required_signatures(&payer_declaration().definition, None),
+        GasEffect::pays(transfers, |_| false),
+    )
 }
 
 /// The funded account pays `amount` to `to` at a priority of 2 per unit of gas.
@@ -239,7 +278,7 @@ async fn transactions_and_blocks_relay_and_a_late_joiner_syncs() {
     let payee = Address::from([9; 32]);
     let tx = payment(0, payee, 100);
     // The payee has no record: the transfer creates it.
-    let gas = u128::from(tx_gas(&tx.body, 1));
+    let gas = u128::from(gas_creating_a_record(&tx));
     let tx_id = tx.tx_hash();
     assert_eq!(
         producer.submit_transaction(tx.clone()).await.unwrap(),
@@ -320,7 +359,7 @@ async fn transactions_and_blocks_relay_and_a_late_joiner_syncs() {
     assert!(observer.has_tx(tx_id).await.unwrap());
     for node in [&producer, &pool_node, &observer] {
         assert_eq!(*node.account(payee).await.unwrap().balance, 100);
-        let payer = node.account(PAYER.address()).await.unwrap();
+        let payer = node.account(payer_address()).await.unwrap();
         // The gas at the base price of 1 is burned; the gas at the priority of 2 goes to the
         // producer, with the block reward.
         assert_eq!(*payer.balance, PAYER_FUNDS - 100 - 3 * gas);
@@ -459,7 +498,7 @@ async fn a_burst_of_requests_larger_than_the_send_queue_is_answered_in_full() {
     let (mut replies, mut control) = link.stream.into_split();
     let genesis_hash = genesis().hash();
     let handshake = Message::Handshake(Handshake {
-        version: ProtocolVersion::V11,
+        version: ProtocolVersion::V12,
         network: NETWORK,
         relay_txs: false,
         seals_candidates: false,
@@ -527,7 +566,7 @@ async fn a_burst_of_requests_larger_than_the_send_queue_is_answered_in_full() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_local_submission_reports_the_senders_account_of_its_own_turn() {
     let node = spawn_node(true, false).await;
-    let payer = PAYER.address();
+    let payer = payer_address();
     let recipient = Address(Digest([7; 32]));
     let genesis_tip = node.tip().await.unwrap();
     assert_eq!(genesis_tip.height, Height::GENESIS);

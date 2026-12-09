@@ -1,8 +1,10 @@
-use ledger_core::{AccountDefinition, AccountDelays, AlertLevel, Salt, Transfer, tx_max_gas};
+use ledger_core::{AccountDefinition, AccountDelays, AlertLevel, Salt, Transfer};
 
 use super::*;
 
+const NETWORK: NetworkId = NetworkId(5);
 const CONFIG: WalletConfig = WalletConfig {
+    network: NETWORK,
     rebroadcast_after_secs: 30,
     keep_nonces: 2,
 };
@@ -44,9 +46,20 @@ fn record(balance: u128, nonce: u64) -> AccountRecord {
 
 /// A payment of `amount` to account 9 at a price of 3 and a priority of 1.
 fn payment(amount: u128) -> Payment {
+    payment_to(key(9).address(), amount)
+}
+
+/// The body of `transaction`, an action's.
+fn body_of(transaction: &Transaction) -> &ActionBody {
+    let Transaction::Action { body, .. } = transaction;
+    body
+}
+
+/// A payment of `amount` to `recipient` at a price of 3 and a priority of 1.
+fn payment_to(recipient: Address, amount: u128) -> Payment {
     Payment {
         transfers: Transfers::new(vec![Transfer {
-            recipient: key(9).address(),
+            recipient,
             amount: Amount(amount),
         }])
         .unwrap(),
@@ -111,16 +124,51 @@ fn an_account_is_a_key_and_a_declaration_the_key_signs_for_alone() {
 fn a_payment_is_signed_by_the_account_at_its_nonce() {
     let mut wallet = wallet();
     assert_eq!(wallet.num_accounts(), 2);
-    assert_eq!(wallet.address(0), key(1).address());
+    // The account's address is its declaration's, not its key's.
+    assert_eq!(wallet.address(0), declaration(1).address());
     wallet.observe(0, record(FUNDS, 7), 1_000);
     let tx = wallet.pay(0, payment(100), 1_000).unwrap();
-    assert_eq!(tx.body.sender, key(1).address());
-    assert_eq!(tx.body.nonce, Nonce(7));
-    assert_eq!(tx.body.price, Amount(3));
-    assert_eq!(tx.body.priority, Amount(1));
-    assert_eq!(tx.body.definition, None);
-    assert_eq!(tx.verify(), Ok(()));
+    assert_eq!(
+        body_of(&tx),
+        &ActionBody {
+            version: TransactionVersion::V1,
+            network: NETWORK,
+            sender: declaration(1).address(),
+            nonce: Nonce(7),
+            price: Amount(3),
+            priority: Amount(1),
+            signer_set: SignerSet::Owner,
+            // Past the account's first transaction, the body declares nothing.
+            declaration: None,
+            action: Action::Transfers(payment(100).transfers),
+        }
+    );
+    assert_eq!(tx.verify(&declaration(1).definition), Ok(()));
+    assert_eq!(
+        tx.signer_key_hashes().owner,
+        Some(key(1).public_key().key_hash())
+    );
     assert_eq!(wallet.record(0), &record(FUNDS, 7));
+}
+
+#[test]
+fn test_an_accounts_first_payment_carries_its_declaration() {
+    let mut wallet = wallet();
+    let first = wallet.pay(0, payment(100), 1_000).unwrap();
+    assert_eq!(body_of(&first).nonce, Nonce(0));
+    assert_eq!(body_of(&first).declaration, Some(declaration(1)));
+    // The signature verifies under the declared definition, and under no other.
+    assert_eq!(first.verify(&declaration(1).definition), Ok(()));
+    assert_eq!(
+        first.verify(&declaration(2).definition),
+        Err(ledger_core::VerifyError::DefinitionNotDeclared)
+    );
+    assert_eq!(first.verify_signatures(), Ok(first.signer_key_hashes()));
+    // The next one, once the first is included, carries none.
+    wallet.observe(0, record(FUNDS - 500, 1), 1_000);
+    let second = wallet.pay(0, payment(100), 1_010).unwrap();
+    assert_eq!(body_of(&second).nonce, Nonce(1));
+    assert_eq!(body_of(&second).declaration, None);
 }
 
 #[test]
@@ -135,22 +183,29 @@ fn an_account_has_a_single_live_transaction() {
     wallet.observe(0, record(FUNDS - 500, 1), 1_000);
     assert!(wallet.is_idle(0));
     let next = wallet.pay(0, payment(100), 1_010).unwrap();
-    assert_eq!(next.body.nonce, Nonce(1));
+    assert_eq!(body_of(&next).nonce, Nonce(1));
 }
 
 #[test]
 fn the_balance_must_cover_the_most_the_payment_can_cost() {
     let mut wallet = wallet();
-    let draft = TxBody {
+    let draft = ActionBody {
+        version: TransactionVersion::V1,
+        network: NETWORK,
         sender: wallet.address(0),
         nonce: Nonce(0),
         price: Amount(3),
         priority: Amount(1),
-        transfers: payment(100).transfers,
-        definition: None,
+        signer_set: SignerSet::Owner,
+        declaration: Some(declaration(1)),
+        action: Action::Transfers(payment(100).transfers),
     };
-    // The wallet budgets for the recipient being a new record.
-    let max_cost = 100 + 3 * u128::from(tx_max_gas(&draft));
+    // The wallet budgets for the recipient being a new record, under its one signature.
+    let max_gas = action_max_gas(
+        &draft,
+        num_required_signatures(&declaration(1).definition, None),
+    );
+    let max_cost = 100 + 3 * u128::from(max_gas);
     wallet.observe(0, record(max_cost - 1, 0), 1_000);
     assert_eq!(
         wallet.pay(0, payment(100), 1_000),
@@ -211,8 +266,11 @@ fn a_payment_prepared_and_signed_apart_is_recorded_only_when_handed_back() {
     assert_eq!(wallet.stats().sent, 0);
     let signed = unsigned.sign().unwrap();
     assert_eq!(signed.nonce, Nonce(0));
-    assert_eq!(signed.transaction.body.nonce, Nonce(0));
-    assert_eq!(signed.transaction.verify(), Ok(()));
+    assert_eq!(body_of(&signed.transaction).nonce, Nonce(0));
+    assert_eq!(
+        signed.transaction.verify(&declaration(1).definition),
+        Ok(())
+    );
     wallet.record_sent(0, signed.clone(), 1_000);
     assert!(!wallet.is_idle(0));
     assert_eq!(wallet.stats().sent, 1);
@@ -276,10 +334,10 @@ fn sent_transactions_are_remembered_a_few_nonces_back() {
 fn a_transaction_the_node_refused_is_forgotten() {
     let mut wallet = wallet();
     let tx = wallet.pay(0, payment(100), 1_000).unwrap();
-    wallet.forget(0, tx.body.nonce);
+    wallet.forget(0, body_of(&tx).nonce);
     assert!(wallet.is_idle(0));
     assert_eq!(wallet.stats().sent, 0);
-    wallet.forget(0, tx.body.nonce);
+    wallet.forget(0, body_of(&tx).nonce);
     assert_eq!(wallet.stats().sent, 0);
     assert_eq!(
         PayError::Busy.to_string(),

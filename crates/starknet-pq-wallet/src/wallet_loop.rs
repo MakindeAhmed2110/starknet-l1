@@ -5,7 +5,7 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use ledger_core::Transaction;
+use ledger_core::transaction_kinds::Transaction;
 use starknet_pq_net::service::{NodeHandle, ServiceStopped};
 use starknet_pq_p2p::hash::BlockHash;
 use starknet_pq_p2p::node::{Placement, SubmitOutcome};

@@ -1,6 +1,7 @@
 use starknet_pq_p2p::hash::{BlockHash, Digest, TxHash};
 use starknet_pq_p2p::storage::AccountRecord;
 use starknet_pq_p2p::transaction::{Amount, Nonce};
+use starknet_pq_p2p::tx_execution::TxFailure;
 use starknet_pq_p2p::units::{Height, Work};
 
 use super::*;
@@ -50,6 +51,13 @@ fn every_other_refusal_maps_to_its_own_error() {
         (Refusal::BalanceNotCovered, ApiError::BalanceNotCovered),
         (Refusal::PoolFull, ApiError::PoolFull),
         (Refusal::WaitingFull, ApiError::WaitingFull),
+        (
+            Refusal::RuleNotMet(TxFailure::NoRecipient),
+            ApiError::RuleNotMet {
+                rule: "NoRecipient".to_owned(),
+            },
+        ),
+        (Refusal::SignedByOtherKeys, ApiError::SignedByOtherKeys),
     ] {
         assert_eq!(refusal_error(refusal, &account), error, "{refusal:?}");
     }

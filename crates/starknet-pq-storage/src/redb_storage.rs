@@ -20,14 +20,15 @@ use std::net::IpAddr;
 use std::path::Path;
 
 use ledger_core::encoding::{Decode, DecodeError, Encode, Reader, decode_exact};
+use ledger_core::transaction_kinds::Transaction;
 use ledger_core::{
     AccountConfig, AccountRecord, DELAYED_TRANSFER_KEY_BYTES, DelayedTransfer, DelayedTransferKey,
-    Transaction, TxBody,
+    TransactionBody,
 };
 use redb::{
     Database, Durability, MultimapTableDefinition, ReadableDatabase, ReadableTable, TableDefinition,
 };
-use starknet_pq_p2p::authorization_record::AuthorizationRecord;
+use starknet_pq_p2p::authorization_record::{AuthorizationRecord, RecordSigners};
 use starknet_pq_p2p::chain_proof::ChainProof;
 use starknet_pq_p2p::hash::{Address, BlockHash, TxHash};
 use starknet_pq_p2p::proven_range::ProvenRange;
@@ -76,6 +77,9 @@ const CHAIN_META: TableDefinition<&str, &[u8]> = TableDefinition::new("chain_met
 /// `tx_id` → the block hash a `txs` row without an authorization is marked with; no row for one
 /// authorized by its signature (design §8.7).
 const PROVEN_TXS: TableDefinition<HashKey, HashKey> = TableDefinition::new("proven_txs");
+/// The keys that signed a transaction held without its authorization, by transaction ID: a
+/// row for each row of `proven_txs`, written and deleted with it.
+const PROVEN_SIGNERS: TableDefinition<HashKey, &[u8]> = TableDefinition::new("proven_signers");
 /// `tx_id` → the encoded body of a `txs` row without an authorization (design §8.7): `txs`
 /// holds the rows with one. Every file of this build's format version has the table: the
 /// builds before it wrote earlier versions, which are refused as they are.
@@ -98,6 +102,8 @@ const LATEST_CHAIN_PROOF_KEY: &str = "latest_chain_proof";
 const NETWORK_PARAMS_KEY: &str = "network_params";
 const FORMAT_VERSION_KEY: &str = "format_version";
 /// The version of the tables and row encodings. A file of another version is refused.
+/// Version 12 holds the transactions of the account design in `txs` and `tx_bodies`, in an
+/// encoding a build of version 11 does not decode, and the table `proven_signers`.
 /// Version 11 holds headers of 156 bytes, their target in the 4 bytes of its compact form,
 /// where version 10 held headers of 168 bytes with a target of 16.
 /// Version 10 holds a chain's work in 32 bytes, in the rows of `headers` and in the tip, where
@@ -108,7 +114,7 @@ const FORMAT_VERSION_KEY: &str = "format_version";
 /// does not decode. Version 7 holds the queue of delayed transfers: the tables `delayed_transfers` and
 /// `delayed_meta`, and their rows in the undo records, which a build of version 6 does not
 /// decode. Version 6 put the time an alert was raised at the end of a row of `accounts`.
-pub const FORMAT_VERSION: u64 = 11;
+pub const FORMAT_VERSION: u64 = 12;
 
 /// Why a database file could not be opened.
 #[derive(Debug)]
@@ -234,6 +240,7 @@ impl RedbStorage {
             transaction.open_table(BLOCK_RECORDS)?;
             transaction.open_table(CHECKPOINTS)?;
             transaction.open_table(PROVEN_TXS)?;
+            transaction.open_table(PROVEN_SIGNERS)?;
             transaction.open_table(TX_BODIES)?;
             let mut chain_meta = transaction.open_table(CHAIN_META)?;
             // The version read above: this build's, or none in a file that is new.
@@ -274,6 +281,7 @@ impl RedbStorage {
             let mut bans = transaction.open_table(BANS)?;
             let mut chain_meta = transaction.open_table(CHAIN_META)?;
             let mut proven_txs = transaction.open_table(PROVEN_TXS)?;
+            let mut proven_signers = transaction.open_table(PROVEN_SIGNERS)?;
             let mut tx_bodies = transaction.open_table(TX_BODIES)?;
             let mut proven_ranges = transaction.open_table(PROVEN_RANGES)?;
             let mut block_records = transaction.open_table(BLOCK_RECORDS)?;
@@ -283,12 +291,18 @@ impl RedbStorage {
                     WriteOp::PutTx { transaction } => {
                         let tx_id = transaction.tx_hash();
                         proven_txs.remove(tx_id.as_bytes())?;
+                        proven_signers.remove(tx_id.as_bytes())?;
                         tx_bodies.remove(tx_id.as_bytes())?;
                         txs.insert(tx_id.as_bytes(), transaction.encode().as_slice())?;
                     }
-                    WriteOp::PutProvenBody { body, after } => {
+                    WriteOp::PutProvenBody {
+                        body,
+                        signers,
+                        after,
+                    } => {
                         let tx_id = body.tx_hash();
                         proven_txs.insert(tx_id.as_bytes(), after.as_bytes())?;
+                        proven_signers.insert(tx_id.as_bytes(), signers.encode().as_slice())?;
                         txs.remove(tx_id.as_bytes())?;
                         tx_bodies.insert(tx_id.as_bytes(), body.encode().as_slice())?;
                     }
@@ -296,6 +310,7 @@ impl RedbStorage {
                         txs.remove(tx_id.as_bytes())?;
                         tx_bodies.remove(tx_id.as_bytes())?;
                         proven_txs.remove(tx_id.as_bytes())?;
+                        proven_signers.remove(tx_id.as_bytes())?;
                     }
                     WriteOp::PutPoolMember { tx_id, first_seen } => {
                         pool_members.insert(tx_id.as_bytes(), first_seen)?;
@@ -484,7 +499,10 @@ impl RedbStorage {
     }
 
     /// The body of each of `tx_ids`, from `txs` or from `tx_bodies`, in one read transaction.
-    fn try_tx_bodies(&self, tx_ids: &[TxHash]) -> Result<Vec<Option<TxBody>>, redb::Error> {
+    fn try_tx_bodies(
+        &self,
+        tx_ids: &[TxHash],
+    ) -> Result<Vec<Option<TransactionBody>>, redb::Error> {
         let read = self.database.begin_read()?;
         let (txs, tx_bodies) = (read.open_table(TXS)?, read.open_table(TX_BODIES)?);
         let mut bodies = Vec::with_capacity(tx_ids.len());
@@ -492,7 +510,7 @@ impl RedbStorage {
             let body = match txs.get(tx_id.as_bytes())? {
                 Some(row) => {
                     let transaction: Transaction = or_abort("txs", decode_exact(row.value()));
-                    Some(transaction.body)
+                    Some(transaction.into_body())
                 }
                 None => tx_bodies
                     .get(tx_id.as_bytes())?
@@ -501,6 +519,37 @@ impl RedbStorage {
             bodies.push(body);
         }
         Ok(bodies)
+    }
+
+    /// The body of each of `tx_ids` and the keys that signed it, in one read transaction:
+    /// from `txs`, or from `tx_bodies` and `proven_signers`.
+    fn try_signed_bodies(
+        &self,
+        tx_ids: &[TxHash],
+    ) -> Result<Vec<Option<(TransactionBody, RecordSigners)>>, redb::Error> {
+        let read = self.database.begin_read()?;
+        let (txs, tx_bodies) = (read.open_table(TXS)?, read.open_table(TX_BODIES)?);
+        let proven_signers = read.open_table(PROVEN_SIGNERS)?;
+        let mut signed_bodies = Vec::with_capacity(tx_ids.len());
+        for tx_id in tx_ids {
+            if let Some(row) = txs.get(tx_id.as_bytes())? {
+                let transaction: Transaction = or_abort("txs", decode_exact(row.value()));
+                let signers = RecordSigners::of_transaction(&transaction);
+                signed_bodies.push(Some((transaction.into_body(), signers)));
+                continue;
+            }
+            let Some(body_row) = tx_bodies.get(tx_id.as_bytes())? else {
+                signed_bodies.push(None);
+                continue;
+            };
+            let body = or_abort("tx_bodies", decode_exact(body_row.value()));
+            let signers_row = proven_signers
+                .get(tx_id.as_bytes())?
+                .expect("a row without an authorization is written with the keys that signed");
+            let signers = or_abort("proven_signers", decode_exact(signers_row.value()));
+            signed_bodies.push(Some((body, signers)));
+        }
+        Ok(signed_bodies)
     }
 
     fn try_has_tx(&self, tx_id: TxHash) -> Result<bool, redb::Error> {
@@ -715,12 +764,12 @@ impl Storage for RedbStorage {
     }
 
     /// One read transaction over both tables.
-    fn tx_body(&self, tx_id: TxHash) -> Option<TxBody> {
+    fn tx_body(&self, tx_id: TxHash) -> Option<TransactionBody> {
         self.tx_bodies(&[tx_id]).pop().flatten()
     }
 
     /// One read transaction for all of `tx_ids`.
-    fn tx_bodies(&self, tx_ids: &[TxHash]) -> Vec<Option<TxBody>> {
+    fn tx_bodies(&self, tx_ids: &[TxHash]) -> Vec<Option<TransactionBody>> {
         or_abort("txs and tx_bodies", self.try_tx_bodies(tx_ids))
     }
 
@@ -731,6 +780,22 @@ impl Storage for RedbStorage {
 
     fn proven_by(&self, tx_id: TxHash) -> Option<BlockHash> {
         or_abort("proven_txs", self.try_proven_by(tx_id))
+    }
+
+    fn proven_signers(&self, tx_id: TxHash) -> Option<RecordSigners> {
+        or_abort(
+            "proven_signers",
+            self.try_row(PROVEN_SIGNERS, tx_id.as_bytes()),
+        )
+        .map(|bytes| or_abort("proven_signers", decode_exact(&bytes)))
+    }
+
+    /// One read transaction for all of `tx_ids`, over the three tables.
+    fn signed_bodies(&self, tx_ids: &[TxHash]) -> Vec<Option<(TransactionBody, RecordSigners)>> {
+        or_abort(
+            "txs, tx_bodies and proven_signers",
+            self.try_signed_bodies(tx_ids),
+        )
     }
 
     fn pool_members(&self) -> Vec<(TxHash, u64)> {

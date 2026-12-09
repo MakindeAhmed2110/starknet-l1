@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use ledger_core::{
     AccountDeclaration, AccountDefinition, AlertDelays, Amount, BLOCK_GAS_LIMIT, DelayBounds,
-    DelayParams, Encode, GAS_MAX, MAX_ALERT_STEPS, MAX_DELAY_BOUND_SECONDS, Salt, SigningKey,
+    DelayParams, Encode, KIND_GAS_MAX, MAX_ALERT_STEPS, MAX_DELAY_BOUND_SECONDS, Salt, SigningKey,
     TipCaps, WatchtowerWhitelist,
 };
 use starknet_pq_p2p::block::BlockHeader;
@@ -150,10 +150,10 @@ pub struct ChainParams {
 /// key is derived from the network id, so anyone can sign for it. Deriving the keys takes a
 /// moment under the hash-based schemes, so this is built once and shared.
 ///
-/// Each account also has its declaration under the account design: its key signs alone, with
-/// no delay and no watchtowers or guardian, under a salt derived from the network id and the
-/// index. The genesis state funds the key's address under the default definition until the node
-/// runs the account design.
+/// Each account is the one its declaration declares: its key signs alone, with no delay and
+/// no watchtowers or guardian, under a salt derived from the network id and the index. The
+/// genesis state funds the declaration's address, and the account's first transaction
+/// carries the declaration.
 pub struct FundedAccounts {
     keys: Vec<Arc<SigningKey>>,
     /// The declaration of each account, in account order.
@@ -223,12 +223,12 @@ impl FundedAccounts {
         &self.keys[index]
     }
 
-    /// The address of account `index`.
+    /// The address of account `index`: the address of its declaration.
     pub fn address(&self, index: usize) -> Address {
-        self.keys[index].address()
+        self.declarations[index].address()
     }
 
-    /// The declaration of account `index` under the account design: the single-key
+    /// The declaration of account `index`: the single-key
     /// definition of its key, with the salt `H(FUNDED_SALT_TAG, network id, index)`.
     pub fn declaration(&self, index: usize) -> &AccountDeclaration {
         &self.declarations[index]
@@ -250,9 +250,9 @@ impl FundedAccounts {
 
     /// The state after genesis: every account holds [`FUNDED_BALANCE`].
     pub fn genesis_accounts(&self) -> Vec<(Address, u128)> {
-        self.keys
+        self.declarations
             .iter()
-            .map(|key| (key.address(), FUNDED_BALANCE))
+            .map(|declaration| (declaration.address(), FUNDED_BALANCE))
             .collect()
     }
 }
@@ -361,13 +361,13 @@ impl ChainParams {
         NodeConfig {
             network: self.network,
             relay_txs,
-            min_version: ProtocolVersion::V11,
-            max_version: ProtocolVersion::V11,
+            min_version: ProtocolVersion::V12,
+            max_version: ProtocolVersion::V12,
             genesis: self.genesis(),
             genesis_accounts,
             signature_scheme: self.scheme,
             block_gas_limit: BLOCK_GAS_LIMIT,
-            gas_max: GAS_MAX,
+            gas_max: KIND_GAS_MAX,
             delay_params: delay_params(),
             max_txs_per_block: MAX_TXS_PER_BLOCK,
             max_headers_per_reply: 500,

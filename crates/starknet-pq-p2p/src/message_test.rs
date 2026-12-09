@@ -8,7 +8,7 @@ use ledger_core::decode_exact;
 
 fn sample_handshake() -> Handshake {
     Handshake {
-        version: ProtocolVersion::V11,
+        version: ProtocolVersion::V12,
         network: NetworkId(7),
         relay_txs: true,
         seals_candidates: false,
@@ -65,8 +65,8 @@ fn every_message_round_trips() {
         Message::GetBodies(vec![]),
         Message::Bodies(BodiesReply {
             bodies: vec![
-                transaction(1, 0, 5, 2, 10).body,
-                transaction(2, 3, 1, 1, 7).body,
+                transaction(1, 0, 5, 2, 10).body(),
+                transaction(2, 3, 1, 1, 7).body(),
             ],
             not_found: vec![TxHash::from([17; 32])],
         }),

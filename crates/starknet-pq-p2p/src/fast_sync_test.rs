@@ -7,13 +7,11 @@
 //! transaction, so the records there are made up to tell the blocks apart. The tests of
 //! extending run on blocks with transactions, with a verifier of their own.
 
-use ledger_core::KeyHash;
-
 use crate::authorization_proof::{
     AuthorizationEntry, CHECKPOINT_ENTRIES, ProofBytes, ProofOutput, authorization_list_hash,
 };
 use crate::authorization_record::{
-    AuthorizationRecord, DefaultRecordError, KeyBitOutOfRange, KeyBits, RecordError,
+    AuthorizationRecord, CoveredRecordError, KeyBitOutOfRange, KeyBits, RecordError, RecordSigners,
 };
 use crate::block::RelayedBlock;
 use crate::chain_proof::ChainProof;
@@ -342,7 +340,7 @@ impl ProofVerifier for HashingVerifier {
 fn entry(transaction: &Transaction) -> AuthorizationEntry {
     AuthorizationEntry {
         tx_id: transaction.tx_hash(),
-        key_hash: KeyHash(transaction.body.sender.0),
+        key_hash: transaction.signer_key_hashes().owner.unwrap(),
     }
 }
 
@@ -383,19 +381,32 @@ pub(crate) fn listing(
     .expect("a listing")
 }
 
+/// The accounts the genesis state of [`node_on_blocks_with_transactions`] funds, each with its
+/// balance: the senders of its transactions and of the tests' later ones, and their recipient.
+pub(crate) const FUNDED_ACCOUNTS: [(u8, u128); 7] = [
+    (1, FUNDS),
+    (2, FUNDS),
+    (3, FUNDS),
+    (4, FUNDS),
+    (5, FUNDS),
+    (6, FUNDS),
+    (7, FUNDS),
+];
+
 /// A node with the hashing verifier on a chain of six blocks after genesis, and the hashes by
 /// height. Blocks 1, 3, 4 and 6 hold the transactions returned, in this order: one, two, one
-/// and one; blocks 2 and 5 hold none.
+/// and one; blocks 2 and 5 hold none. Each is the first transaction of its account, the kind
+/// a proof covers: it carries the declaration that names its key.
 pub(crate) fn node_on_blocks_with_transactions() -> (TestNode, Vec<BlockHash>, Vec<Transaction>) {
-    let mut node = node_with(funded(&[(1, FUNDS), (2, FUNDS), (3, FUNDS)]));
+    let mut node = node_with(funded(&FUNDED_ACCOUNTS));
     node.set_proof_verifier(Box::new(HashingVerifier));
     let peer = pool_peer(&mut node, 1);
     let txs = vec![
         transaction(1, 0, 1, 2, 10),
-        transaction(1, 1, 1, 2, 10),
+        transaction(4, 0, 1, 2, 10),
         transaction(3, 0, 1, 2, 10),
-        transaction(3, 1, 1, 2, 10),
-        transaction(1, 2, 1, 2, 10),
+        transaction(5, 0, 1, 2, 10),
+        transaction(6, 0, 1, 2, 10),
     ];
     let blocks: [&[usize]; 6] = [&[0], &[], &[1, 2], &[3], &[], &[4]];
     let mut hashes = vec![node.tip().hash];
@@ -595,7 +606,7 @@ fn a_listing_that_does_not_hold_is_refused_and_nothing_is_written() {
             ),
             record_error(
                 &txs[1],
-                DefaultRecordError::Record(RecordError::Owner(KeyBitOutOfRange {
+                CoveredRecordError::Record(RecordError::Owner(KeyBitOutOfRange {
                     index: 1,
                     num_keys: 1,
                 })),
@@ -605,7 +616,7 @@ fn a_listing_that_does_not_hold_is_refused_and_nothing_is_written() {
             "a covered record names no key",
             hashes[0],
             listing(&hashes, &[(3, &[unsigned, SIGNED, SIGNED])], first_digest),
-            record_error(&txs[0], DefaultRecordError::NoKey),
+            record_error(&txs[0], CoveredRecordError::NotOneKey { num_keys: 0 }),
         ),
         (
             "a record names a custodian's key",
@@ -613,7 +624,7 @@ fn a_listing_that_does_not_hold_is_refused_and_nothing_is_written() {
             listing(&hashes, &[(3, &[SIGNED, SIGNED, co_signed])], first_digest),
             record_error(
                 &txs[2],
-                DefaultRecordError::Record(RecordError::UnexpectedCustodianKeys),
+                CoveredRecordError::Record(RecordError::UnexpectedCustodianKeys),
             ),
         ),
         (
@@ -678,7 +689,8 @@ fn a_transaction_the_proof_does_not_cover_needs_the_signature_the_node_holds() {
     without_signature
         .storage
         .write(vec![WriteOp::PutProvenBody {
-            body: txs[1].body.clone(),
+            body: txs[1].body(),
+            signers: RecordSigners::of_signatures(txs[1].signer_key_hashes()),
             after: hashes[0],
         }]);
     assert_eq!(
@@ -711,7 +723,7 @@ fn a_transaction_the_proof_does_not_cover_needs_the_signature_the_node_holds() {
 fn held_as_body_alone(node: &TestNode, tx: &Transaction, after: BlockHash) -> bool {
     let tx_id = tx.tx_hash();
     node.storage.tx(tx_id).is_none()
-        && node.storage.tx_body(tx_id) == Some(tx.body.clone())
+        && node.storage.tx_body(tx_id) == Some(tx.body())
         && node.storage.proven_by(tx_id) == Some(after)
 }
 
@@ -1341,7 +1353,7 @@ fn a_reorg_that_drops_a_checkpoint_does_not_give_back_the_digests_it_took() {
     let (mut node, mut hashes, txs) = node_on_blocks_with_transactions();
     // A seventh block with a transaction, for a fifth range.
     let peer = pool_peer(&mut node, 8);
-    let fifth_tx = transaction(3, 2, 1, 2, 10);
+    let fifth_tx = transaction(7, 0, 1, 2, 10);
     deliver(&mut node, peer, &fifth_tx);
     let seventh: RelayedBlock = block_on(hashes[6], &[&fifth_tx], 7);
     announce(&mut node, peer, &seventh);
@@ -1671,7 +1683,7 @@ fn the_errors_that_are_the_listing_s_fault_are_those_no_state_of_the_node_explai
         ExtendProvenChainError::RecordCount { index: 0 },
         ExtendProvenChainError::Record {
             tx_id,
-            error: DefaultRecordError::NoKey,
+            error: CoveredRecordError::NotOneKey { num_keys: 0 },
         },
         ExtendProvenChainError::EmptyRange { index: 0 },
         ExtendProvenChainError::TooManyEntries {

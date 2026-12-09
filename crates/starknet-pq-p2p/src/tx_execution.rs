@@ -458,6 +458,48 @@ fn check_signers(
     Ok(Some(guardian_definition))
 }
 
+/// The part of check 4 of the module's list that depends on the copy of a transaction and
+/// not on its ID: whether the keys of `signers` are the keys of the configs in force at `now`,
+/// the sender's and, for the signer set `both`, its guardian's. The ID covers the body alone,
+/// so another copy of the same transaction can carry other keys; every other rule reads the
+/// body, which the ID fixes. A config that `state` does not hold yet is not judged: the
+/// account's first transaction, or its guardian's, may come earlier in the same block. The
+/// owner's keys of an action that carries a declaration are judged against it without the
+/// state ([`crate::transaction::Transaction::check_signer_keys`]); its guardian's are judged
+/// here, as any other's.
+pub(crate) fn check_keys_in_force(
+    state: &mut BlockState<'_, impl StateStorage>,
+    params: &ExecutionParams,
+    now: u64,
+    body: &ActionBody,
+    signers: Signers<'_>,
+) -> Result<(), TxFailure> {
+    let guardian = match &body.declaration {
+        Some(declaration) => declaration.definition.guardian(),
+        None => {
+            let Some(config) = config_in_force(state, params, now, body.sender)? else {
+                return Ok(());
+            };
+            check_keys(SignerRole::Owner, signers.owner, &config.definition)?;
+            config.definition.guardian()
+        }
+    };
+    let guardian = match (body.signer_set, guardian) {
+        (SignerSet::Both, Some(guardian)) => guardian,
+        // No guardian's keys to judge, or a signer set that execution refuses whatever the
+        // copy: the ID fixes it.
+        _ => return Ok(()),
+    };
+    let Some(guardian_config) = config_in_force(state, params, now, guardian)? else {
+        return Ok(());
+    };
+    check_keys(
+        SignerRole::Custodian,
+        signers.custodian,
+        &guardian_config.definition,
+    )
+}
+
 /// The sum of the amounts of `transfers` ([`total_amount`], as the original transaction has it):
 /// a sum that overflows is invalid.
 fn total_of(transfers: &Transfers) -> Result<Amount, TxFailure> {
@@ -500,8 +542,21 @@ pub(crate) fn execute_tx(
     body: &TransactionBody,
     signers: Signers<'_>,
 ) -> Result<TxOutcome, TxFailure> {
-    // Check 1 of the module's list: the network. Nothing is written before it.
     let TransactionBody::Action(body) = body;
+    execute_action_tx(state, params, pricing, now, body, signers)
+}
+
+/// [`execute_tx`] of the body of an action, for a caller that holds it outside a
+/// [`TransactionBody`].
+pub(crate) fn execute_action_tx(
+    state: &mut BlockState<'_, impl StateStorage>,
+    params: &ExecutionParams,
+    pricing: Pricing,
+    now: u64,
+    body: &ActionBody,
+    signers: Signers<'_>,
+) -> Result<TxOutcome, TxFailure> {
+    // Check 1 of the module's list: the network. Nothing is written before it.
     if body.network != params.network {
         return Err(TxFailure::WrongNetwork {
             network: body.network,

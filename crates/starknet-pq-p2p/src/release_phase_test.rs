@@ -91,7 +91,7 @@ fn test_a_row_is_released_by_the_first_block_stamped_at_its_release_time() {
     );
     let fields = world
         .executor
-        .block_fields(&world.storage, &world.params, 1, DUE_TIME, &[])
+        .block_fields(&world.storage, &world.params, u64::MAX, 1, DUE_TIME, &[])
         .unwrap();
     assert_eq!(
         (fields.gas, fields.release_commitment),
@@ -443,7 +443,7 @@ fn test_a_queue_row_whose_sender_has_no_config_row_fails_the_block() {
     assert_eq!(
         world
             .executor
-            .block_fields(&world.storage, &world.params, 1, START, &[]),
+            .block_fields(&world.storage, &world.params, u64::MAX, 1, START, &[]),
         Err(failure)
     );
     // The row is not ready a second earlier, and the block is valid.

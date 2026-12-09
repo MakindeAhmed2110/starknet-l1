@@ -9,9 +9,11 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use ledger_core::transaction_kinds::Transaction;
 use ledger_core::{
-    AccountDeclaration, AccountRecord, Address, Amount, KeyHash, Nonce, SigningError, SigningKey,
-    Transaction, Transfers, TxBody, tx_max_cost, tx_max_gas,
+    AccountAuthorization, AccountDeclaration, AccountRecord, Action, ActionBody, Address, Amount,
+    KeyHash, NetworkId, Nonce, SignerSet, SigningError, SigningKey, TransactionVersion, Transfers,
+    action_max_cost, action_max_gas, num_required_signatures,
 };
 use starknet_pq_metrics::histogram::Histogram;
 
@@ -82,6 +84,9 @@ impl From<SigningError> for PayError {
 /// The wallet's settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WalletConfig {
+    /// The network the wallet's transactions are for: a transaction names it, and a node of
+    /// another network refuses it.
+    pub network: NetworkId,
     /// A transaction not included this long after it was last announced is announced again.
     pub rebroadcast_after_secs: u64,
     /// Sent transactions are remembered this many nonces back, so that a reorg that takes one
@@ -176,8 +181,7 @@ impl WalletAccount {
 /// sent from it.
 struct Account {
     account: WalletAccount,
-    /// The address the account pays from: its key's under the default definition, until the
-    /// node runs the account design.
+    /// The address the account pays from: the address of its declaration.
     address: Address,
     record: AccountRecord,
     sent: BTreeMap<u64, Sent>,
@@ -186,7 +190,7 @@ struct Account {
 /// A payment the wallet agreed to send, before its signature. Signing takes long under the
 /// hash-based schemes, so it is done on this value, away from the wallet.
 pub struct UnsignedPayment {
-    body: TxBody,
+    body: ActionBody,
     key: Arc<SigningKey>,
 }
 
@@ -204,12 +208,15 @@ impl UnsignedPayment {
     ///
     /// The scheme's signing failed.
     pub fn sign(self) -> Result<SignedPayment, PayError> {
-        let authorization = self.key.authorize_tx(&self.body.tx_hash())?;
+        let owner = self.key.authorize_tx(&self.body.action_hash())?;
         let nonce = self.body.nonce;
         Ok(SignedPayment {
-            transaction: Transaction {
-                body: self.body,
-                authorization,
+            transaction: Transaction::Action {
+                body: Box::new(self.body),
+                authorization: AccountAuthorization {
+                    owner,
+                    custody: None,
+                },
             },
             nonce,
         })
@@ -268,7 +275,7 @@ impl Wallet {
         let accounts = accounts
             .into_iter()
             .map(|account| Account {
-                address: account.key.address(),
+                address: account.declaration.address(),
                 account,
                 record: AccountRecord::default(),
                 sent: BTreeMap::new(),
@@ -369,17 +376,28 @@ impl Wallet {
             return Err(PayError::Busy);
         }
         let entry = &self.accounts[account];
-        let body = TxBody {
+        let nonce = entry.record.nonce;
+        let declaration = &entry.account.declaration;
+        let body = ActionBody {
+            version: TransactionVersion::V1,
+            network: self.config.network,
             sender: entry.address,
-            nonce: entry.record.nonce,
+            nonce,
             price: payment.price,
             priority: payment.priority,
-            transfers: payment.transfers,
-            definition: None,
+            signer_set: SignerSet::Owner,
+            // An account's first transaction declares it; no later one does.
+            declaration: (*nonce == 0).then(|| declaration.clone()),
+            action: Action::Transfers(payment.transfers),
         };
         // The wallet does not know which recipients have a record: it budgets for all of
-        // them being new, which is the most the gas can be.
-        match tx_max_cost(&body, tx_max_gas(&body)) {
+        // them being new, which is the most the gas can be. The account is under its
+        // declaration, which the wallet never changes: one signature.
+        let max_gas = action_max_gas(
+            &body,
+            num_required_signatures(&declaration.definition, None),
+        );
+        match action_max_cost(&body, max_gas) {
             Some(max_cost) if max_cost <= entry.record.balance => {}
             _ => return Err(PayError::BalanceNotCovered),
         }

@@ -10,7 +10,7 @@ use crate::proven_ranges_reply::{
     MAX_PROVEN_RANGES_PER_REPLY, MAX_RECORDS_PER_REPLY, ProvenRangesReply,
 };
 use crate::seal::Seal;
-use crate::transaction::{MAX_TX_BODY_BYTES, Transaction, TxBody};
+use crate::transaction::{MAX_TX_BODY_BYTES, Transaction, TransactionBody};
 use crate::units::{NetworkId, ProtocolVersion, Work};
 use ledger_core::{Decode, DecodeError, Encode, Reader, decode_list, encode_list};
 
@@ -145,7 +145,7 @@ impl Decode for TxsReply {
 /// hash, which is the transaction's ID.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct BodiesReply {
-    pub bodies: Vec<TxBody>,
+    pub bodies: Vec<TransactionBody>,
     pub not_found: Vec<TxHash>,
 }
 

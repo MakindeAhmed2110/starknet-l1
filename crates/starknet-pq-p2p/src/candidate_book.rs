@@ -12,8 +12,8 @@ use crate::block::BlockHeader;
 use crate::hash::{Address, BlockHash};
 use crate::producer::SharedTemplate;
 
-/// A block candidate: the header of a shared template for one reward address and one
-/// timestamp, with its block hash.
+/// A block candidate: the header of a shared template for one reward address, stamped at the
+/// template's timestamp, with its block hash.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Candidate {
     block_hash: BlockHash,
@@ -23,16 +23,10 @@ pub struct Candidate {
 }
 
 impl Candidate {
-    /// The candidate of `template` that pays `reward_address` and is stamped `timestamp`, made
-    /// when the maker's clock read `made_at`; both in seconds since the Unix epoch. Costs one
-    /// header hash.
-    pub fn new(
-        template: Arc<SharedTemplate>,
-        reward_address: Address,
-        timestamp: u64,
-        made_at: u64,
-    ) -> Self {
-        let header = template.header(reward_address, timestamp);
+    /// The candidate of `template` that pays `reward_address`, made when the maker's clock
+    /// read `made_at`, in seconds since the Unix epoch. Costs one header hash.
+    pub fn new(template: Arc<SharedTemplate>, reward_address: Address, made_at: u64) -> Self {
+        let header = template.header(reward_address);
         Self {
             block_hash: header.hash(),
             header,
@@ -62,7 +56,7 @@ impl Candidate {
     }
 
     /// What the maker's clock read when it made the candidate, in seconds since the Unix
-    /// epoch. The header's timestamp is later where the parent is stamped ahead of that clock.
+    /// epoch. The header's timestamp is the template's, stamped when the template was built.
     pub const fn made_at(&self) -> u64 {
         self.made_at
     }

@@ -17,10 +17,11 @@ use crate::seal::Sha256dHash;
 use crate::storage::{
     AccountConfig, BlockUndo, DelayedTransfer, DelayedTransferKey, MemoryStorage, StateStorage,
 };
-use crate::transaction::TxBody;
 use crate::transaction::test_support::{
-    address, body, forged, one_transfer_gas, one_transfer_gas_creating, signed_by, transaction,
+    address, body, forged, gas_of, one_transfer_gas, one_transfer_gas_creating, signed_by,
+    transaction,
 };
+use crate::transaction::{ActionBody, TransactionBody, action_body};
 
 pub(super) type TestNode = Node<MemoryStorage, FixedTargetRules>;
 
@@ -83,7 +84,7 @@ fn ip(id: u64) -> IpAddr {
 
 fn handshake<S: Storage>(node: &Node<S, FixedTargetRules>, relay_txs: bool, work: Work) -> Message {
     Message::Handshake(Handshake {
-        version: ProtocolVersion::V11,
+        version: ProtocolVersion::V12,
         network: node.config().network,
         relay_txs,
         seals_candidates: false,
@@ -195,7 +196,8 @@ pub(super) fn deliver<S: Storage>(
 /// gas of transactions that create no record: every recipient has one already. `salt` tells
 /// siblings apart.
 pub(super) fn block_on(parent: BlockHash, txs: &[&Transaction], salt: u64) -> RelayedBlock {
-    block_with_gas(parent, txs, salt, gas() * txs.len() as u128)
+    let gas: u64 = txs.iter().map(|tx| gas_of(action_body(tx), 0)).sum();
+    block_with_gas(parent, txs, salt, u128::from(gas))
 }
 
 /// A block on `parent` holding `txs` whose header carries `gas`, sealed. `salt` tells siblings
@@ -236,7 +238,7 @@ pub(super) fn announce<S: Storage>(
 fn below_base_price(from: u8, to: u8) -> Transaction {
     signed_by(
         from,
-        TxBody {
+        ActionBody {
             price: Amount(0),
             ..body(from, 0, 0, to, 100)
         },
@@ -264,7 +266,7 @@ fn handshake_is_sent_first_and_mismatches_disconnect() {
     let Message::Handshake(mut expected) = handshake(&node, true, Work::from(2)) else {
         unreachable!("a handshake");
     };
-    expected.version = ProtocolVersion::V11;
+    expected.version = ProtocolVersion::V12;
     assert_eq!(sent, vec![Message::Handshake(expected)]);
 
     // A message before the handshake.
@@ -276,7 +278,7 @@ fn handshake_is_sent_first_and_mismatches_disconnect() {
 
     node.peer_connected(PeerId(2), ip(2), Direction::Inbound, NOW);
     let wrong_network = Message::Handshake(Handshake {
-        version: ProtocolVersion::V11,
+        version: ProtocolVersion::V12,
         network: NetworkId(99),
         relay_txs: true,
         seals_candidates: false,
@@ -388,7 +390,7 @@ fn any_node_serves_the_bodies_it_holds_and_ignores_a_bodies_reply() {
     assert_eq!(
         messages_to(&node.drain_actions(), peer),
         vec![Message::Bodies(BodiesReply {
-            bodies: vec![held.body.clone()],
+            bodies: vec![held.body()],
             not_found: vec![unknown.tx_hash()],
         })]
     );
@@ -399,7 +401,7 @@ fn any_node_serves_the_bodies_it_holds_and_ignores_a_bodies_reply() {
     node.handle_message(
         peer,
         Message::Bodies(BodiesReply {
-            bodies: vec![unknown.body.clone()],
+            bodies: vec![unknown.body()],
             not_found: vec![held.tx_hash()],
         }),
         NOW,
@@ -411,12 +413,82 @@ fn any_node_serves_the_bodies_it_holds_and_ignores_a_bodies_reply() {
 }
 
 #[test]
+fn test_a_copy_signed_by_other_keys_than_a_row_of_its_body_alone_is_refused_and_kept_nowhere() {
+    use ledger_core::{AccountDefinition, AccountDelays};
+
+    use crate::transaction::test_support::key_hash;
+
+    // Account 1 is signed for by either of two keys alone, so its body has two valid copies.
+    let mut key_hashes = vec![key_hash(1), key_hash(9)];
+    key_hashes.sort();
+    let definition = AccountDefinition::new(key_hashes, 1, AccountDelays::NONE, vec![], None)
+        .expect("two distinct keys in order, and a threshold of one of them");
+    let tx = transaction(1, 1, 2, 2, 100);
+    let tx_id = tx.tx_hash();
+    let signers = RecordSigners::of_transaction(&tx);
+    let after = BlockHash::from([9; 32]);
+    let mut storage = MemoryStorage::new();
+    storage.write(vec![
+        WriteOp::PutStateRow(StateRow::Account(
+            address(1),
+            AccountRecord {
+                balance: Amount(FUNDS),
+                nonce: Nonce(1),
+                ..AccountRecord::default()
+            },
+        )),
+        WriteOp::PutStateRow(StateRow::AccountConfig(
+            address(1),
+            Some(AccountConfig::new(definition)),
+        )),
+        WriteOp::PutProvenBody {
+            body: tx.body(),
+            signers: signers.clone(),
+            after,
+        },
+    ]);
+    let mut node = Node::new(funded(&[(2, FUNDS)]), storage, rules(), NOW);
+    node.drain_actions();
+    let (first, second) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
+
+    // The copy signed by the other key verifies and is valid at the tip. The row keeps its
+    // keys, which a reorg that applies the row's block again executes it with, and the pool's
+    // copy is the row: the copy is refused, kept nowhere, and not announced.
+    let other_copy = signed_by(9, body(1, 1, 2, 2, 100));
+    assert_eq!(other_copy.tx_hash(), tx_id);
+    let actions = deliver(&mut node, first, &other_copy);
+    assert_eq!(node.metrics().signatures_verified, 1);
+    assert_eq!(node.storage().proven_by(tx_id), Some(after));
+    assert_eq!(node.storage().proven_signers(tx_id), Some(signers.clone()));
+    assert_eq!(node.storage().tx(tx_id), None);
+    assert!(!node.pool().contains(tx_id));
+    assert!(!node.waiting().contains(tx_id));
+    assert!(messages_to(&actions, second).is_empty());
+
+    // Submitted locally, the same copy is refused for the same reason.
+    assert_eq!(
+        node.submit_transaction(other_copy, NOW),
+        SubmitOutcome::Placed(Placement::Refused(Refusal::SignedByOtherKeys))
+    );
+    assert_eq!(node.storage().proven_signers(tx_id), Some(signers));
+    assert!(!node.waiting().contains(tx_id));
+
+    // Nothing holds its `tx_id`, so a copy signed by the row's key is still fetched when
+    // another peer announces it: it replaces the row and is pooled.
+    deliver(&mut node, second, &tx);
+    assert_eq!(node.storage().proven_by(tx_id), None);
+    assert_eq!(node.storage().tx(tx_id), Some(tx));
+    assert!(node.pool().contains(tx_id));
+}
+
+#[test]
 fn a_row_held_as_its_body_alone_is_served_as_a_body_until_a_verified_copy_replaces_it() {
     let tx = transaction(1, 0, 2, 2, 100);
     let tx_id = tx.tx_hash();
     let mut storage = MemoryStorage::new();
     storage.write(vec![WriteOp::PutProvenBody {
-        body: tx.body.clone(),
+        body: tx.body(),
+        signers: crate::authorization_record::RecordSigners::of_signatures(tx.signer_key_hashes()),
         after: BlockHash::from([9; 32]),
     }]);
     let mut node = Node::new(funded(&[(1, FUNDS), (2, FUNDS)]), storage, rules(), NOW);
@@ -434,7 +506,7 @@ fn a_row_held_as_its_body_alone_is_served_as_a_body_until_a_verified_copy_replac
                 not_found: vec![tx_id],
             }),
             Message::Bodies(BodiesReply {
-                bodies: vec![tx.body.clone()],
+                bodies: vec![tx.body()],
                 not_found: vec![],
             }),
         ]
@@ -492,7 +564,7 @@ fn an_invalid_authorization_bans_the_peer_and_the_next_announcer_is_asked() {
     let mut node = new_node();
     let (liar, honest) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
     let tx = transaction(1, 0, 2, 2, 100);
-    let forged = forged(1, tx.body.clone());
+    let forged = forged(1, action_body(&tx).clone());
     node.handle_message(liar, Message::TxAnnounce(vec![tx.tx_hash()]), NOW);
     node.handle_message(honest, Message::TxAnnounce(vec![tx.tx_hash()]), NOW);
     node.drain_actions();
@@ -523,7 +595,7 @@ fn an_invalid_authorization_is_counted_whoever_offers_the_transaction() {
     let mut node = new_node();
     // The node's own user submits a transaction with a forged authorization.
     let tx = transaction(1, 0, 2, 2, 100);
-    let forged_tx = forged(1, tx.body.clone());
+    let forged_tx = forged(1, action_body(&tx).clone());
     assert_eq!(
         node.submit_transaction(forged_tx, NOW),
         SubmitOutcome::InvalidSignature
@@ -534,7 +606,7 @@ fn an_invalid_authorization_is_counted_whoever_offers_the_transaction() {
     let liar = pool_peer(&mut node, 1);
     let other_tx = transaction(2, 0, 2, 3, 100);
     node.handle_message(liar, Message::TxAnnounce(vec![other_tx.tx_hash()]), NOW);
-    let other_forged_tx = forged(2, other_tx.body.clone());
+    let other_forged_tx = forged(2, action_body(&other_tx).clone());
     node.handle_message(liar, txs_reply(&[&other_forged_tx]), NOW);
     assert_eq!(node.metrics().invalid_signatures, 2);
     assert_eq!(node.metrics().signatures_verified, 2);
@@ -549,7 +621,7 @@ fn a_restarted_node_reports_the_bans_that_still_last_with_the_time_each_ends_at(
         let liar = pool_peer(&mut node, id);
         let tx = transaction(sender, 0, 2, 3, 100);
         node.handle_message(liar, Message::TxAnnounce(vec![tx.tx_hash()]), banned_at);
-        let forged = forged(sender, tx.body.clone());
+        let forged = forged(sender, action_body(&tx).clone());
         node.handle_message(liar, txs_reply(&[&forged]), banned_at);
         assert_eq!(bans(&node.drain_actions()), vec![liar]);
     }
@@ -586,7 +658,7 @@ fn the_rest_of_a_reply_from_a_banned_peer_is_ignored() {
     let mut node = new_node();
     let (liar, honest) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
     let (first, second) = (transaction(1, 0, 2, 2, 100), transaction(2, 0, 2, 3, 100));
-    let forged = forged(1, first.body.clone());
+    let forged = forged(1, action_body(&first).clone());
     node.handle_message(
         liar,
         Message::TxAnnounce(vec![first.tx_hash(), second.tx_hash()]),
@@ -612,7 +684,7 @@ fn the_same_failed_authorization_is_not_verified_twice() {
     let mut node = new_node();
     let (first, second) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
     let tx = transaction(1, 0, 2, 2, 100);
-    let forged = forged(1, tx.body.clone());
+    let forged = forged(1, action_body(&tx).clone());
     node.handle_message(first, Message::TxAnnounce(vec![tx.tx_hash()]), NOW);
     node.handle_message(second, Message::TxAnnounce(vec![tx.tx_hash()]), NOW);
     node.handle_message(first, txs_reply(&[&forged]), NOW);
@@ -638,34 +710,56 @@ fn a_transaction_over_gas_max_disconnects_its_sender() {
 
 #[test]
 fn a_transaction_outside_the_networks_limits_disconnects_its_sender() {
-    use ledger_core::{Definition, SigningKey};
+    use ledger_core::{
+        AccountAuthorization, AccountDeclaration, AccountDefinition, NetworkId, Salt, SigningKey,
+    };
 
-    // Signed under a scheme that is not the network's.
+    // Signed under a scheme that is not the network's, by the key its declaration names.
     let key = SigningKey::slh_dsa_sha2_128s(&[5; 48]);
-    let other_scheme_body = TxBody {
-        sender: key.address(),
+    let declaration = AccountDeclaration {
+        definition: AccountDefinition::single_key(key.public_key().key_hash()),
+        salt: Salt([5; 32]),
+    };
+    let other_scheme_body = ActionBody {
+        sender: declaration.address(),
+        declaration: Some(declaration),
         ..body(1, 0, 2, 2, 100)
     };
-    let authorization = key.authorize_tx(&other_scheme_body.tx_hash()).unwrap();
-    let other_scheme = Transaction {
-        body: other_scheme_body,
-        authorization,
+    let owner = key.authorize_tx(&other_scheme_body.action_hash()).unwrap();
+    let other_scheme = Transaction::Action {
+        body: Box::new(other_scheme_body),
+        authorization: AccountAuthorization {
+            owner,
+            custody: None,
+        },
     };
-    assert!(
-        other_scheme.verify().is_ok(),
+    assert_eq!(
+        other_scheme.verify_signatures(),
+        Ok(other_scheme.signer_key_hashes()),
         "a valid signature all the same"
     );
-    // Changing the account's definition: not supported in the first version.
-    let with_definition = signed_by(
+    // For another network.
+    let other_network = signed_by(
         1,
-        TxBody {
-            definition: Some(Definition::new(vec![1]).unwrap()),
+        ActionBody {
+            network: NetworkId(crate::transaction::test_support::TEST_NETWORK.0 + 1),
             ..body(1, 0, 2, 2, 100)
         },
     );
-    for tx in [other_scheme, with_definition] {
+    // A body that breaks a rule it is held to on its own: a first transaction that carries
+    // no declaration of its account.
+    let undeclared = signed_by(
+        1,
+        ActionBody {
+            declaration: None,
+            ..body(1, 0, 2, 2, 100)
+        },
+    );
+    for tx in [other_scheme, other_network, undeclared] {
         let mut config = funded(&[(1, FUNDS)]);
-        config.genesis_accounts.push((tx.body.sender, FUNDS));
+        config
+            .genesis_accounts
+            .push((action_body(&tx).sender, FUNDS));
         config.gas_max = 2 * one_transfer_gas();
         let mut node = node_with(config);
         let peer = pool_peer(&mut node, 1);
@@ -974,7 +1068,7 @@ fn a_huge_priority_is_not_replaced_without_the_margin() {
     let priced = |price: u128, priority: u128| {
         signed_by(
             1,
-            TxBody {
+            ActionBody {
                 price: Amount(price),
                 priority: Amount(priority),
                 ..body(1, 0, 0, 2, 100)
@@ -1007,9 +1101,9 @@ fn a_higher_price_replaces_the_pool_transaction_and_the_other_waits() {
     // A higher priority under the same price: both fields must rise by the margin.
     let priority_only = signed_by(
         1,
-        TxBody {
+        ActionBody {
             priority: Amount(20),
-            ..cheap.body.clone()
+            ..action_body(&cheap).clone()
         },
     );
     // A priority up by the margin under a price that is not: 13 to 14 is under 10%.
@@ -1048,9 +1142,9 @@ fn a_tip_change_keeps_the_pool_transaction_over_a_waiting_one_that_does_not_meet
     // waits beside the pool's transaction.
     let rival = signed_by(
         1,
-        TxBody {
+        ActionBody {
             priority: Amount(20),
-            ..pooled.body.clone()
+            ..action_body(&pooled).clone()
         },
     );
     let never_arrives = transaction(3, 0, 2, 2, 1);
@@ -2088,7 +2182,7 @@ fn leaving_a_block_whose_undo_record_is_gone_panics() {
         fn tx(&self, tx_id: TxHash) -> Option<Transaction> {
             self.0.tx(tx_id)
         }
-        fn tx_body(&self, tx_id: TxHash) -> Option<TxBody> {
+        fn tx_body(&self, tx_id: TxHash) -> Option<TransactionBody> {
             self.0.tx_body(tx_id)
         }
         fn has_tx(&self, tx_id: TxHash) -> bool {
@@ -2096,6 +2190,12 @@ fn leaving_a_block_whose_undo_record_is_gone_panics() {
         }
         fn proven_by(&self, tx_id: TxHash) -> Option<BlockHash> {
             self.0.proven_by(tx_id)
+        }
+        fn proven_signers(
+            &self,
+            tx_id: TxHash,
+        ) -> Option<crate::authorization_record::RecordSigners> {
+            self.0.proven_signers(tx_id)
         }
         fn pool_members(&self) -> Vec<(TxHash, u64)> {
             self.0.pool_members()
@@ -2208,7 +2308,7 @@ impl Storage for CountingStorage {
         self.count_tx_read();
         self.inner.tx(tx_id)
     }
-    fn tx_body(&self, tx_id: TxHash) -> Option<TxBody> {
+    fn tx_body(&self, tx_id: TxHash) -> Option<TransactionBody> {
         self.count_tx_read();
         self.inner.tx_body(tx_id)
     }
@@ -2219,6 +2319,9 @@ impl Storage for CountingStorage {
     fn proven_by(&self, tx_id: TxHash) -> Option<BlockHash> {
         self.count_tx_read();
         self.inner.proven_by(tx_id)
+    }
+    fn proven_signers(&self, tx_id: TxHash) -> Option<crate::authorization_record::RecordSigners> {
+        self.inner.proven_signers(tx_id)
     }
     fn seal(&self, block_hash: BlockHash) -> Option<Seal> {
         self.inner.seal(block_hash)
@@ -2397,7 +2500,7 @@ fn applying_a_block_reads_each_account_it_touches_once() {
 }
 
 #[test]
-fn a_template_for_the_same_block_is_not_built_from_storage_again() {
+fn a_template_is_built_from_storage_again_only_for_another_block_or_another_time() {
     let mut node = Node::new(
         with_producer(funded(&[(1, FUNDS), (2, FUNDS), (3, FUNDS)])),
         CountingStorage::default(),
@@ -2426,9 +2529,16 @@ fn a_template_for_the_same_block_is_not_built_from_storage_again() {
         })
     };
 
-    // The clock alone: the same tip and the same transactions, so only the timestamp moves.
+    // The clock alone: the same tip and the same transactions, executed again at the new
+    // time, since what a block releases and what its transactions do depend on its time.
+    // Nothing waits here, so only the timestamp moves.
     node.tick(NOW + 2);
     assert_eq!(templates(&node.drain_actions()), vec![at(NOW + 2)]);
+    assert_eq!(node.storage().num_tx_reads.get(), num_tx_reads + 2);
+    // The same time again: the same block, and nothing is read.
+    let num_tx_reads = node.storage().num_tx_reads.get();
+    node.tick(NOW + 2);
+    assert_eq!(templates(&node.drain_actions()), vec![]);
     assert_eq!(node.storage().num_tx_reads.get(), num_tx_reads);
 
     // Mining stops for a peer's sync and resumes on the same tip: the same block again.
@@ -2440,7 +2550,7 @@ fn a_template_for_the_same_block_is_not_built_from_storage_again() {
         templates(&node.drain_actions()),
         vec![at(NOW + 2 + timeout)]
     );
-    assert_eq!(node.storage().num_tx_reads.get(), num_tx_reads);
+    assert_eq!(node.storage().num_tx_reads.get(), num_tx_reads + 2);
 
     // Another transaction changes the selection: the block is built anew, from storage.
     let third = transaction(3, 0, 4, 1, 100);
@@ -2783,6 +2893,46 @@ fn an_announcer_of_a_pending_block_becomes_a_fallback_while_a_request_is_in_flig
 }
 
 #[test]
+fn test_a_pending_blocks_transaction_signed_under_keys_that_are_not_the_accounts_is_refused() {
+    let mut node = new_node();
+    let (first_peer, second_peer) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
+    // Account 1's first transaction declares its key.
+    let first = transaction(1, 0, 2, 2, 100);
+    let block = block_on(node.tip().hash, &[&first], 1);
+    announce(&mut node, first_peer, &block);
+    node.handle_message(first_peer, txs_reply(&[&first]), NOW);
+    node.drain_actions();
+    assert_eq!(node.tip().hash, block.hash());
+
+    // Its second carries no declaration. A copy signed by account 9's key, whose signature
+    // verifies, has the same ID: the ID covers the body alone.
+    let second = transaction(1, 1, 2, 2, 100);
+    let impostor = signed_by(9, body(1, 1, 2, 2, 100));
+    assert_eq!(impostor.tx_hash(), second.tx_hash());
+    assert_eq!(impostor.verify_signatures().map(|_| ()), Ok(()));
+    let next = block_on(block.hash(), &[&second], 2);
+    announce(&mut node, first_peer, &next);
+    announce(&mut node, second_peer, &next);
+
+    // The copy is refused, without a ban, and asked of the next announcer.
+    node.handle_message(first_peer, txs_reply(&[&impostor]), NOW);
+    assert_eq!(
+        messages_to(&node.drain_actions(), second_peer),
+        vec![Message::GetTxs(vec![second.tx_hash()])]
+    );
+    assert!(!node.is_banned(ip(1), NOW));
+    assert!(!node.pending().holds(second.tx_hash()));
+    assert!(node.pending().contains(next.hash()));
+    assert_eq!(node.tip().hash, block.hash());
+
+    // The real copy completes the block, which joins the chain.
+    node.handle_message(second_peer, txs_reply(&[&second]), NOW);
+    node.drain_actions();
+    assert_eq!(node.tip().hash, next.hash());
+    assert_eq!(balance(&node, 2), FUNDS + 200);
+}
+
+#[test]
 fn a_waiting_transaction_counts_as_held_for_a_block() {
     let mut node = new_node();
     let peer = pool_peer(&mut node, 1);
@@ -2844,7 +2994,7 @@ fn a_wrong_key_payload_is_not_held_for_a_block_and_the_real_transaction_validate
     let tx = transaction(1, 0, 2, 2, 100);
     // A valid signature under a key that is not account 1's, on the same body: the same
     // transaction ID, so the block lists it either way.
-    let wrong_key = signed_by(77, tx.body.clone());
+    let wrong_key = signed_by(77, action_body(&tx).clone());
     assert_eq!(wrong_key.tx_hash(), tx.tx_hash());
     let block = block_on(node.tip().hash, &[&tx], 1);
     announce(&mut node, liar, &block);
@@ -2878,7 +3028,7 @@ fn a_wrong_key_local_submission_is_refused_and_not_held() {
     let mut node = new_node();
     let peer = pool_peer(&mut node, 1);
     let tx = transaction(1, 0, 2, 2, 100);
-    let wrong_key = signed_by(77, tx.body.clone());
+    let wrong_key = signed_by(77, action_body(&tx).clone());
     let block = block_on(node.tip().hash, &[&tx], 1);
     announce(&mut node, peer, &block);
     assert_eq!(
@@ -3851,8 +4001,8 @@ fn after_a_revert_a_pool_transaction_whose_recipient_lost_its_record_is_checked_
     // the record. The body's price is 5 per unit of gas.
     let amount = 100;
     let to_nine = transaction(2, 0, 2, 9, amount);
-    let covers_existing = amount + gas() * *to_nine.body.price;
-    assert!(covers_existing < amount + gas_creating() * *to_nine.body.price);
+    let covers_existing = amount + gas() * *action_body(&to_nine).price;
+    assert!(covers_existing < amount + gas_creating() * *action_body(&to_nine).price);
     let mut node = node_with(funded(&[(1, FUNDS), (2, covers_existing)]));
     let peer = pool_peer(&mut node, 1);
     let genesis = node.tip().hash;
@@ -4863,7 +5013,7 @@ fn a_crash_at_any_write_of_a_restart_leaves_every_row_of_txs_in_the_pool_or_a_st
         fn tx(&self, tx_id: TxHash) -> Option<Transaction> {
             self.inner.tx(tx_id)
         }
-        fn tx_body(&self, tx_id: TxHash) -> Option<TxBody> {
+        fn tx_body(&self, tx_id: TxHash) -> Option<TransactionBody> {
             self.inner.tx_body(tx_id)
         }
         fn has_tx(&self, tx_id: TxHash) -> bool {
@@ -4916,6 +5066,12 @@ fn a_crash_at_any_write_of_a_restart_leaves_every_row_of_txs_in_the_pool_or_a_st
         }
         fn proven_by(&self, tx_id: TxHash) -> Option<BlockHash> {
             self.inner.proven_by(tx_id)
+        }
+        fn proven_signers(
+            &self,
+            tx_id: TxHash,
+        ) -> Option<crate::authorization_record::RecordSigners> {
+            self.inner.proven_signers(tx_id)
         }
         fn seal(&self, block_hash: BlockHash) -> Option<Seal> {
             self.inner.seal(block_hash)
@@ -6818,7 +6974,6 @@ fn a_candidate_whose_income_passes_the_largest_amount_is_refused() {
         Arc::clone(node.producer_template().unwrap()),
         address(51),
         NOW + 1,
-        NOW + 1,
     );
     assert!(node.address_candidate(refused.block_hash()).is_none());
     assert_eq!(node.producer.as_ref().unwrap().candidates.len(), 1);
@@ -7147,4 +7302,265 @@ fn a_proof_is_refused_from_the_moment_a_sync_starts() {
     );
     assert_eq!(node.tip().hash, genesis);
     assert_eq!(node.storage().seal(candidate.block_hash), None);
+}
+
+/// A producing node with accounts 1, 2 and 3 funded, and its first template taken.
+fn producing_node() -> TestNode {
+    let mut node = node_with(with_producer(funded(&[(1, FUNDS), (2, FUNDS), (3, FUNDS)])));
+    node.tick(NOW);
+    node.drain_actions();
+    node
+}
+
+#[test]
+fn test_a_later_transaction_signed_by_a_key_that_is_not_the_accounts_is_refused_by_the_rule() {
+    let mut node = new_node();
+    let peer = pool_peer(&mut node, 1);
+    let first = transaction(1, 0, 2, 2, 100);
+    deliver(&mut node, peer, &first);
+    let block = block_on(node.tip().hash, &[&first], 1);
+    announce(&mut node, peer, &block);
+    assert_eq!(nonce(&node, 1), 1);
+    let num_verified = node.metrics().signatures_verified;
+
+    // Account 1's next transaction under key 77's signature: a later transaction carries no
+    // declaration, so only the state says that the key is not the account's. That is a
+    // refusal by a rule of execution, before any signature is verified, and no fault of
+    // whoever offers it.
+    let wrong_key = signed_by(77, body(1, 1, 2, 2, 100));
+    let refusal = Refusal::RuleNotMet(TxFailure::NotAKey {
+        role: crate::tx_execution::SignerRole::Owner,
+        key_hash: crate::transaction::test_support::key_hash(77),
+    });
+    assert_eq!(
+        node.submit_transaction(wrong_key.clone(), NOW),
+        SubmitOutcome::Placed(Placement::Refused(refusal))
+    );
+    let actions = deliver(&mut node, peer, &wrong_key);
+    assert!(disconnects(&actions).is_empty());
+    assert!(bans(&actions).is_empty());
+    assert!(node.pool().is_empty());
+    assert!(!node.storage().has_tx(wrong_key.tx_hash()));
+    assert_eq!(node.metrics().signatures_verified, num_verified);
+    assert_eq!(node.metrics().invalid_signatures, 0);
+    // Under the account's key the same body is admitted.
+    let rightly_signed = signed_by(1, body(1, 1, 2, 2, 100));
+    assert_eq!(
+        node.submit_transaction(rightly_signed, NOW),
+        SubmitOutcome::Placed(Placement::Pool)
+    );
+}
+
+#[test]
+fn test_a_template_leaves_out_a_transaction_that_fails_and_the_last_ones_above_the_gas_limit() {
+    let mut node = producing_node();
+    let first = transaction(1, 0, 2, 2, 100);
+    // Not valid on the tip: account 2's nonce is 0.
+    let ahead = transaction(2, 1, 2, 1, 100);
+    let third = transaction(3, 0, 2, 1, 100);
+    // Not valid after `first`: account 1's nonce is then 1.
+    let again = transaction(1, 0, 2, 3, 100);
+    // Not valid on the tip either: account 3's nonce is 0.
+    let far_ahead = transaction(3, 4, 2, 1, 100);
+    node.storage.write(
+        [&first, &ahead, &third, &again, &far_ahead]
+            .into_iter()
+            .map(|transaction| WriteOp::PutTx {
+                transaction: transaction.clone(),
+            })
+            .collect(),
+    );
+    let selected = vec![first.tx_hash(), ahead.tx_hash(), third.tx_hash()];
+    let producer = node.producer.as_ref().expect("a producing node");
+    let no_release = crate::release_outcome::release_commitment(&[]);
+
+    // The failing transaction is left out, and the two others are the block.
+    let kept = vec![first.tx_hash(), third.tx_hash()];
+    assert_eq!(
+        node.template_content(producer, selected.clone(), 1, NOW + 1),
+        Some((
+            kept.clone(),
+            BlockContent {
+                gas: 2 * one_transfer_gas(),
+                tx_list_commitment: tx_list_root(&kept),
+                release_commitment: no_release,
+                // Each pays its priority of 2 per unit of gas: the price is far above the base.
+                priority_fees: 2 * 2 * u128::from(one_transfer_gas()),
+            }
+        ))
+    );
+
+    // Several failing transactions among the valid ones give the content of the valid ones
+    // alone.
+    let with_failures = vec![
+        first.tx_hash(),
+        again.tx_hash(),
+        ahead.tx_hash(),
+        third.tx_hash(),
+    ];
+    assert_eq!(
+        node.template_content(producer, with_failures, 1, NOW + 1),
+        node.template_content(producer, kept.clone(), 1, NOW + 1)
+    );
+    assert_eq!(
+        node.template_content(
+            producer,
+            vec![far_ahead.tx_hash(), ahead.tx_hash()],
+            1,
+            NOW + 2
+        ),
+        Some((
+            vec![],
+            BlockContent {
+                gas: 0,
+                tx_list_commitment: tx_list_root(&[]),
+                release_commitment: no_release,
+                priority_fees: 0,
+            }
+        ))
+    );
+
+    // A limit that the two pass by one unit of gas: the last one is left out too. At exactly
+    // their gas both stay.
+    let producer_state = node.producer.take().expect("a producing node");
+    node.config.block_gas_limit = 2 * one_transfer_gas();
+    assert_eq!(
+        node.template_content(&producer_state, selected.clone(), 1, NOW + 1)
+            .map(|(tx_ids, content)| (tx_ids, content.gas)),
+        Some((kept, 2 * one_transfer_gas()))
+    );
+    node.config.block_gas_limit = 2 * one_transfer_gas() - 1;
+    let only_first = vec![first.tx_hash()];
+    assert_eq!(
+        node.template_content(&producer_state, selected, 1, NOW + 1),
+        Some((
+            only_first.clone(),
+            BlockContent {
+                gas: one_transfer_gas(),
+                tx_list_commitment: tx_list_root(&only_first),
+                release_commitment: no_release,
+                priority_fees: 2 * u128::from(one_transfer_gas()),
+            }
+        ))
+    );
+}
+
+#[test]
+fn test_a_delayed_transfer_is_released_by_a_later_block_that_commits_to_the_outcome() {
+    use ledger_core::{AccountDeclaration, AccountDefinition, AccountDelays, Salt};
+
+    use crate::release_outcome::{ReleaseEffect, ReleaseOutcome, release_commitment};
+    use crate::transaction::test_support::key_hash;
+
+    // An account of key 1 whose transfers wait a minute, the shortest delay of the test
+    // network.
+    const DELAY_SECONDS: u64 = 60;
+    const AMOUNT: u128 = 1_000;
+    let declaration = AccountDeclaration {
+        definition: AccountDefinition::new(
+            vec![key_hash(1)],
+            1,
+            AccountDelays::without_recovery(DELAY_SECONDS).unwrap(),
+            vec![],
+            None,
+        )
+        .unwrap(),
+        salt: Salt([1; 32]),
+    };
+    let sender = declaration.address();
+    let mut config = with_producer(funded(&[]));
+    config.genesis_accounts = vec![(sender, FUNDS)];
+    config.gas_max = 4 * one_transfer_gas_creating();
+    let mut node = node_with(config);
+    node.tick(NOW);
+    node.drain_actions();
+    let peer = pool_peer(&mut node, 1);
+    let delayed = signed_by(
+        1,
+        ActionBody {
+            sender,
+            declaration: Some(declaration),
+            ..body(1, 0, 2, 9, AMOUNT)
+        },
+    );
+    deliver(&mut node, peer, &delayed);
+    assert!(node.pool().contains(delayed.tx_hash()));
+
+    // The block that holds the request: nothing is due, so it commits to no outcome, and the
+    // recipient is not paid.
+    node.tick(NOW + 1);
+    let requesting = templates(&node.drain_actions())
+        .pop()
+        .flatten()
+        .expect("a template with the request");
+    assert_eq!(requesting.tx_ids, vec![delayed.tx_hash()]);
+    assert_eq!(
+        requesting.header.release_commitment,
+        release_commitment(&[])
+    );
+    let requested_at = requesting.header.timestamp;
+    let request_block = relayed(requesting.header, requesting.tx_ids);
+    node.handle_message(peer, Message::BlockAnnounce(request_block.clone()), NOW + 1);
+    node.drain_actions();
+    assert_eq!(node.tip().hash, request_block.hash());
+    assert_eq!(balance(&node, 9), 0);
+    assert_eq!(node.metrics().state_invalid_blocks, 0);
+
+    // The transfer is due a minute after its block, rounded up to the network's time grid,
+    // which is a minute too: later than the delay alone, and by less than a cell.
+    let due_time = node
+        .config
+        .delay_params
+        .delay_bounds()
+        .time_grid()
+        .due(requested_at, DELAY_SECONDS)
+        .unwrap();
+    assert_eq!(due_time % 60, 0);
+    assert!((requested_at + DELAY_SECONDS..requested_at + 2 * DELAY_SECONDS).contains(&due_time));
+    // A block a second before it releases nothing.
+    node.tick(due_time - 1);
+    let early = templates(&node.drain_actions())
+        .pop()
+        .flatten()
+        .expect("an empty template");
+    assert_eq!(early.header.timestamp, due_time - 1);
+    assert_eq!(early.header.release_commitment, release_commitment(&[]));
+
+    // At the due time the node's template commits to the release.
+    node.tick(due_time);
+    let releasing = templates(&node.drain_actions())
+        .pop()
+        .flatten()
+        .expect("a template that releases");
+    assert_eq!(releasing.header.timestamp, due_time);
+    assert_eq!(releasing.tx_ids, vec![]);
+    let released = release_commitment(&[ReleaseOutcome {
+        tx_id: delayed.tx_hash(),
+        effect: ReleaseEffect::Released,
+    }]);
+    assert_eq!(releasing.header.release_commitment, released);
+
+    // A block at that time that commits to no outcome is invalid; the template's is applied,
+    // and pays the recipient.
+    let silent = relayed(
+        BlockHeader {
+            release_commitment: release_commitment(&[]),
+            ..releasing.header
+        },
+        vec![],
+    );
+    node.handle_message(peer, Message::BlockAnnounce(silent), due_time);
+    node.drain_actions();
+    assert_eq!(node.metrics().state_invalid_blocks, 1);
+    assert_eq!(node.tip().hash, request_block.hash());
+    let release_block = relayed(releasing.header, vec![]);
+    node.handle_message(
+        peer,
+        Message::BlockAnnounce(release_block.clone()),
+        due_time,
+    );
+    node.drain_actions();
+    assert_eq!(node.tip().hash, release_block.hash());
+    assert_eq!(node.metrics().state_invalid_blocks, 1);
+    assert_eq!(balance(&node, 9), AMOUNT);
 }

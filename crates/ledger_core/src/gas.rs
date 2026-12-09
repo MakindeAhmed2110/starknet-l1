@@ -5,14 +5,15 @@
 //! threshold from account state. The threshold tells us how many keys must sign, but not
 //! which schemes signed.
 //!
-//! The running node charges [`tx_gas`] for a [`TxBody`]. Each transaction requires one
-//! signature and pays for any account records it creates.
+//! The node charges [`action_gas`] for a transaction of the account design, the only kind it
+//! takes. Account thresholds determine the signature charge. An action may take effect
+//! immediately or pay to store a request for later execution (`docs/agents/WORKING_DESIGN.md`,
+//! item 30). Without the state, [`least_gas`] and [`action_max_gas`] bound that gas from below
+//! and above, and [`KIND_GAS_MAX`] bounds every action's.
 //!
-//! The account design, pending integration into the node, uses [`action_gas`].
-//! Account thresholds determine the signature charge. An action may
-//! take effect immediately or pay to store a request for later execution
-//! (`docs/agents/WORKING_DESIGN.md`, item 30). Without the state, [`least_gas`] and
-//! [`action_max_gas`] bound that gas from below and above.
+//! [`tx_gas`] is the gas of the original transfer, a [`TxBody`], which no node takes: one
+//! signature, and the account records it creates. It stays for code outside the node that
+//! still builds that body.
 //!
 //! Gas costs and limits are provisional.
 
@@ -146,8 +147,8 @@ const MAX_EFFECT_GAS: u64 = {
 /// an account's first action, with the longest declaration
 /// and the longest payload, signed by every key of the account and of its guardian,
 /// with the dearest effect. Every such transaction is within it in every state, since every
-/// field is capped. It takes the place of [`GAS_MAX`] when the node moves to these
-/// transactions.
+/// field is capped. A node's transactions are these, so it is the `gas_max` a network
+/// sets; [`GAS_MAX`] is the original transaction's.
 pub const KIND_GAS_MAX: u64 = 2 * MAX_KEYS as u64 * SIGNATURE_VERIFICATION_GAS
     + MAX_ACTION_BODY_BYTES as u64 * BODY_BYTE_GAS
     + BALANCE_CHANGE_GAS
@@ -412,20 +413,23 @@ pub fn action_gas(
 /// Exact for transfers: some state charges this much.
 pub fn least_gas(body: &TransactionBody) -> u64 {
     match body {
-        TransactionBody::Action(action) => {
-            let declared = action
-                .declaration
-                .as_ref()
-                .map(|declaration| &declaration.definition);
-            let num_signatures =
-                NumRequiredSignatures::fewest(declared, action.signed_with_custodian());
-            let effect = match &action.action {
-                Action::Transfers(transfers) => GasEffect::pays(transfers, |_| true),
-                Action::ChangeDefinition(_) | Action::Alert(_) => GasEffect::NOTHING,
-            };
-            action_gas(action, num_signatures, effect)
-        }
+        TransactionBody::Action(action) => action_least_gas(action),
     }
+}
+
+/// [`least_gas`] of the body of an action, for a caller that holds it outside a
+/// [`TransactionBody`].
+pub fn action_least_gas(action: &ActionBody) -> u64 {
+    let declared = action
+        .declaration
+        .as_ref()
+        .map(|declaration| &declaration.definition);
+    let num_signatures = NumRequiredSignatures::fewest(declared, action.signed_with_custodian());
+    let effect = match &action.action {
+        Action::Transfers(transfers) => GasEffect::pays(transfers, |_| true),
+        Action::ChangeDefinition(_) | Action::Alert(_) => GasEffect::NOTHING,
+    };
+    action_gas(action, num_signatures, effect)
 }
 
 /// Upper bound on the gas of `body` in any state that requires `num_signatures`

@@ -519,6 +519,19 @@ impl World {
     pub(crate) fn check(&self, now: u64, tx: &Tx) -> Result<u64, TxFailure> {
         self.outcome_at_tip(now, tx).map(|outcome| outcome.gas)
     }
+
+    /// The keys of the transaction against the configs in force at the tip, in a block
+    /// stamped `now`, as admission checks a copy a pending block lists.
+    pub(crate) fn keys_at_tip(&self, now: u64, tx: &Tx) -> Result<(), TxFailure> {
+        let signed = tx.signed();
+        self.executor.check_keys_at_tip(
+            &self.storage,
+            &self.params,
+            now,
+            tx.action_body(),
+            signed.signers,
+        )
+    }
 }
 
 pub(crate) fn record(balance: u128, nonce: u64) -> AccountRecord {

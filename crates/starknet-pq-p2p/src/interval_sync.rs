@@ -19,9 +19,9 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::iter::repeat_n;
 
 use crate::authorization_proof::ProofOutput;
-use crate::authorization_record::AuthorizationRecord;
+use crate::authorization_record::{AuthorizationRecord, RecordSigners, covered_signers};
 use crate::block::SealedHeader;
-use crate::executor::{Executor, GasLimits};
+use crate::executor::{Executor, SignedBody};
 use crate::hash::{Address, BlockHash, TxHash};
 use crate::interval_size::IntervalSize;
 use crate::merkle::tx_list_root;
@@ -43,7 +43,7 @@ use crate::storage::{
     AccountConfig, AccountRecord, BlockStatus, ChainTip, DelayedTransfer, DelayedTransferKey,
     StateRow, StateRowKey, StateStorage, Storage, StoredHeader, WriteOp,
 };
-use crate::transaction::{Transaction, TxBody};
+use crate::transaction::{Transaction, TransactionBody, action_of};
 use crate::units::PeerId;
 
 /// Most blocks of one interval a node syncs from proofs. The entries bound an interval's
@@ -93,7 +93,11 @@ struct IntervalCheck {
     /// The size of the listing.
     listed: IntervalSize,
     /// The bodies of each block's transactions, in the block's order.
-    block_bodies: Vec<Vec<TxBody>>,
+    block_bodies: Vec<Vec<TransactionBody>>,
+    /// The keys that signed each block's transactions, in the block's order: those a covered
+    /// record names for a body, which the proof is checked for, and those of the signatures
+    /// of a transaction fetched whole, which the node verified.
+    block_signers: Vec<Vec<RecordSigners>>,
     /// [`Node::num_proven_tip_changes`] when the interval was derived.
     num_proven_tip_changes: u64,
 }
@@ -119,7 +123,7 @@ pub(crate) struct IntervalSync {
     range_num_txs: usize,
     /// The blocks whose transaction IDs were asked for and not answered yet.
     tx_ids_asked: Vec<BlockHash>,
-    bodies: HashMap<TxHash, TxBody>,
+    bodies: HashMap<TxHash, TransactionBody>,
     /// The transactions the proof does not cover, each with its signature verified.
     transactions: HashMap<TxHash, Transaction>,
     bodies_to_ask: VecDeque<TxHash>,
@@ -856,25 +860,41 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             .output_at_proven_end(verifier)
             .map_err(|_| IntervalEnd::NotTaken)?;
         // The bodies move to what is derived of the interval: the wait for the verdict has
-        // no deadline, and holds them once.
+        // no deadline, and holds them once. Each transaction goes with the keys that signed
+        // it: those a covered record names for a body, which the proof is checked for, and
+        // those of the signatures of one fetched whole, which the node verified.
         let bodies = std::mem::take(&mut sync.bodies);
-        let block_bodies: Vec<Vec<TxBody>> = sync
-            .blocks
-            .iter()
-            .map(|block| {
-                block
-                    .tx_ids
-                    .iter()
-                    .map(|tx_id| {
-                        bodies
-                            .get(tx_id)
-                            .cloned()
-                            .or_else(|| sync.transactions.get(tx_id).map(Transaction::body))
-                            .expect("a complete interval holds every transaction")
-                    })
-                    .collect()
-            })
-            .collect();
+        let mut block_bodies: Vec<Vec<TransactionBody>> = Vec::with_capacity(sync.blocks.len());
+        let mut block_signers: Vec<Vec<RecordSigners>> = Vec::with_capacity(sync.blocks.len());
+        for block in &sync.blocks {
+            let mut tx_bodies: Vec<TransactionBody> = Vec::with_capacity(block.tx_ids.len());
+            let mut tx_signers: Vec<RecordSigners> = Vec::with_capacity(block.tx_ids.len());
+            for (tx_id, record) in block.tx_ids.iter().zip(&block.records) {
+                if let Some(body) = bodies.get(tx_id) {
+                    let record_signers = covered_signers(body, *record)
+                        .map_err(|error| {
+                            fault(ExtendProvenChainError::Record {
+                                tx_id: *tx_id,
+                                error,
+                            })
+                        })?
+                        // A body the interval holds under a record that is not covered: the
+                        // blocks list the transaction twice, and no chain holds both.
+                        .ok_or(IntervalEnd::NotTaken)?;
+                    tx_bodies.push(body.clone());
+                    tx_signers.push(record_signers);
+                } else {
+                    let transaction = sync
+                        .transactions
+                        .get(tx_id)
+                        .expect("a complete interval holds every transaction");
+                    tx_bodies.push(transaction.body());
+                    tx_signers.push(RecordSigners::of_transaction(transaction));
+                }
+            }
+            block_bodies.push(tx_bodies);
+            block_signers.push(tx_signers);
+        }
         drop(bodies);
         // A block that breaks a rule is not the peer's fault: the header chain holds it. The
         // sync by signatures marks it invalid.
@@ -882,7 +902,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             let header = &block.stored.header;
             if header.gas > self.config.block_gas_limit
                 || bodies.iter().any(|body| {
-                    !self.is_body_includable(body) || check_tx_rules(header, body).is_err()
+                    !self.is_body_includable(body)
+                        || check_tx_rules(header, action_of(body)).is_err()
                 })
             {
                 return Err(IntervalEnd::NotTaken);
@@ -932,6 +953,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             derived_ranges,
             listed,
             block_bodies,
+            block_signers,
             num_proven_tip_changes,
         });
         Ok(())
@@ -949,6 +971,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             derived_ranges,
             listed,
             block_bodies,
+            block_signers,
             num_proven_tip_changes,
             ..
         } = sync
@@ -964,21 +987,31 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         }
 
         // Step 4: the blocks, executed in memory.
-        let limits = GasLimits {
-            gas_max: self.config.gas_max,
-            block_gas_limit: self.config.block_gas_limit,
-        };
+        let params = self.config.execution_params();
         let mut state = IntervalState {
             base: &self.storage,
             rows: BTreeMap::new(),
         };
         let mut executor = Executor::new(self.config.account_cache_size);
         let mut block_writes: Vec<Vec<WriteOp>> = Vec::with_capacity(sync.blocks.len());
-        for (block, bodies) in sync.blocks.iter().zip(&block_bodies) {
+        for ((block, bodies), signers) in sync.blocks.iter().zip(&block_bodies).zip(&block_signers)
+        {
+            let signed_bodies: Vec<SignedBody<'_>> = bodies
+                .iter()
+                .zip(signers)
+                .map(|(body, signers)| SignedBody::new(body, signers))
+                .collect();
             // A block that fails on the state is not the peer's fault: the header chain
             // holds it. The sync by signatures marks it invalid.
             let writes = executor
-                .apply(&state, &self.rules, limits, &block.stored.header, bodies)
+                .apply_kinds(
+                    &state,
+                    &self.rules,
+                    &params,
+                    self.config.block_gas_limit,
+                    &block.stored.header,
+                    &signed_bodies,
+                )
                 .map_err(|_| IntervalEnd::NotTaken)?;
             for write in &writes {
                 if let WriteOp::PutStateRow(row) = write {
@@ -1003,24 +1036,43 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         let mut ops = Vec::new();
         let mut touched = Vec::new();
         let mut num_txs = 0;
-        let blocks = sync.blocks.iter().zip(block_bodies).zip(block_writes);
-        for (((block, bodies), writes), range_start) in blocks.zip(range_starts) {
-            for (tx_id, body) in block.tx_ids.iter().zip(bodies) {
-                // A row the node holds with a signature it verified stays as it is.
-                if self.storage.tx(*tx_id).is_some() {
+        let blocks = sync.blocks.iter().zip(block_bodies).zip(block_signers);
+        for (((block, bodies), all_signers), (writes, range_start)) in
+            blocks.zip(block_writes.into_iter().zip(range_starts))
+        {
+            for ((tx_id, body), signers) in block.tx_ids.iter().zip(bodies).zip(all_signers) {
+                // A copy with signatures, in a row or in memory, is kept only if its keys are
+                // the ones execution read: for a covered transaction, those its record names.
+                // The `tx_id` covers the body alone, so a copy the node holds may be signed by
+                // other keys of the account, and the record's keys are the ones the node
+                // stores per block, serves and extends its proven chain over.
+                let signed_by_these_keys =
+                    |copy: &Transaction| RecordSigners::of_transaction(copy) == signers;
+                // A row that holds such a copy stays as it is.
+                if self
+                    .storage
+                    .tx(*tx_id)
+                    .is_some_and(|copy| signed_by_these_keys(&copy))
+                {
                     continue;
                 }
-                // So does a signature it holds in memory, for a pending block or waiting
-                // for its turn: the transaction is written with it.
-                let signed = sync
-                    .transactions
-                    .get(tx_id)
-                    .cloned()
-                    .or_else(|| self.held_tx(*tx_id));
+                // So does such a copy held in memory, for a pending block or waiting for its
+                // turn: the transaction is written with it. Without one, the body is written
+                // alone with the keys, in place of any row with other keys.
+                let signed = [
+                    sync.transactions.get(tx_id),
+                    self.pending.held(*tx_id),
+                    self.waiting.get(*tx_id),
+                ]
+                .into_iter()
+                .flatten()
+                .find(|copy| signed_by_these_keys(copy))
+                .cloned();
                 match signed {
                     Some(transaction) => ops.push(WriteOp::PutTx { transaction }),
                     None => ops.push(WriteOp::PutProvenBody {
                         body,
+                        signers,
                         after: range_start,
                     }),
                 }

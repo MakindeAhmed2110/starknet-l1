@@ -26,7 +26,7 @@ use starknet_pq_p2p::proven_ranges_reply::RangeListing;
 use starknet_pq_p2p::rules::ConsensusRules;
 use starknet_pq_p2p::seal::Seal;
 use starknet_pq_p2p::storage::{AccountRecord, ChainTip, Storage, StoredHeader};
-use starknet_pq_p2p::transaction::{Transaction, TxBody};
+use starknet_pq_p2p::transaction::{Transaction, TransactionBody, action_body};
 use starknet_pq_p2p::tx_placement::TxPlacement;
 use starknet_pq_p2p::units::{Height, NetworkId, PeerId};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
@@ -157,7 +157,7 @@ pub struct BlockContents {
     pub tx_ids: Vec<TxHash>,
     /// The bodies, in block order: `None` when not asked for, or when the node does not hold
     /// them all.
-    pub bodies: Option<Vec<TxBody>>,
+    pub bodies: Option<Vec<TransactionBody>>,
 }
 
 /// Whether the node has caught up with its peers, for a health check.
@@ -968,7 +968,7 @@ where
                 let _ = reply.send(self.node.submit_transaction(*transaction, now));
             }
             Command::SubmitTransactionReporting(transaction, reply) => {
-                let sender = transaction.body.sender;
+                let sender = action_body(&transaction).sender;
                 let outcome = self.node.submit_transaction(*transaction, now);
                 let _ = reply.send(SubmitReport {
                     outcome,

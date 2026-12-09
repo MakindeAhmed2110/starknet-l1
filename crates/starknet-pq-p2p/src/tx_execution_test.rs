@@ -394,6 +394,78 @@ fn test_each_action_has_the_signer_sets_its_account_allows() {
 }
 
 #[test]
+fn test_the_keys_of_a_copy_are_judged_under_the_configs_in_force_and_nothing_else() {
+    let guardian = account(
+        9,
+        AccountDelays::without_recovery(HOUR).unwrap(),
+        vec![],
+        None,
+    );
+    let alice = guarded(1, &guardian, vec![]);
+    let mut world = World::new();
+    world.fund(guardian.address);
+    let tx = transfer(&alice, 1, &[(fresh(0x51), 5)]).by_both(&guardian);
+    let not_a_key = |role, seed| {
+        Err(TxFailure::NotAKey {
+            role,
+            key_hash: key_hash(seed),
+        })
+    };
+    // Neither has a config: there is nothing to judge the keys by.
+    let by_other_keys = tx
+        .clone()
+        .with_owner_signers(&[key_hash(7)])
+        .with_custodian_signers(&[key_hash(7)]);
+    assert_eq!(world.keys_at_tip(START, &by_other_keys), Ok(()));
+    // The owner's keys of a first transaction are judged by its declaration, without the
+    // state.
+    let first = by_other_keys.clone().first(&alice);
+    assert_eq!(world.keys_at_tip(START, &first), Ok(()));
+
+    // The owner's keys are judged once the account has a config; its guardian's are not yet.
+    world.declare(&alice);
+    assert_eq!(
+        world.keys_at_tip(START, &by_other_keys),
+        not_a_key(SignerRole::Owner, 7)
+    );
+    let by_other_guardian_key = tx.clone().with_custodian_signers(&[key_hash(7)]);
+    assert_eq!(world.keys_at_tip(START, &by_other_guardian_key), Ok(()));
+
+    // And the guardian's once it has one: a key that is not its own, or none, of a later
+    // transaction or of a first one, whose declaration names the guardian.
+    world.declare(&guardian);
+    assert_eq!(world.keys_at_tip(START, &tx), Ok(()));
+    assert_eq!(
+        world.keys_at_tip(START, &by_other_guardian_key),
+        not_a_key(SignerRole::Custodian, 7)
+    );
+    assert_eq!(world.keys_at_tip(START, &tx.clone().first(&alice)), Ok(()));
+    assert_eq!(
+        world.keys_at_tip(START, &by_other_guardian_key.clone().first(&alice)),
+        not_a_key(SignerRole::Custodian, 7)
+    );
+    assert_eq!(
+        world.keys_at_tip(START, &tx.clone().with_custodian_signers(&[])),
+        Err(TxFailure::ThresholdNotMet {
+            role: SignerRole::Custodian,
+            threshold: 1,
+            num_signers: 0
+        })
+    );
+
+    // A rule the body decides is not this check's: the owner alone may not send a transfer
+    // of a guarded account, whatever copy carries it.
+    let by_owner_alone = transfer(&alice, 1, &[(fresh(0x51), 5)]);
+    assert_eq!(world.keys_at_tip(START, &by_owner_alone), Ok(()));
+    assert_eq!(
+        world.failure(START, &by_owner_alone),
+        TxFailure::SignerSetNotAllowed {
+            signer_set: SignerSet::Owner
+        }
+    );
+}
+
+#[test]
 fn test_a_guardian_signs_under_its_own_config_in_force() {
     // The guardian's own changes wait an hour.
     let guardian = account(

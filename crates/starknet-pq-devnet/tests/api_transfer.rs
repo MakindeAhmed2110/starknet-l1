@@ -8,13 +8,13 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use ledger_core::Encode;
+use ledger_core::{AccountAuthorization, Encode, SignerSet, TransactionVersion};
 use serde_json::{Value, json};
 use starknet_pq_devnet::chain_params::{BASE_PRICE, ChainParams, FUNDED_BALANCE};
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, DevnetProducer, NODE_COMMIT, launch, run};
 use starknet_pq_p2p::hash::Address;
 use starknet_pq_p2p::transaction::{
-    Amount, Nonce, SignatureScheme, Transaction, Transfer, Transfers, TxBody,
+    Action, ActionBody, Amount, Nonce, SignatureScheme, Transaction, Transfer, Transfers,
 };
 use starknet_pq_p2p::units::NetworkId;
 use starknet_pq_producer::runner::RunError;
@@ -196,25 +196,50 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// A transfer of `amount` from the payer to `recipient` at `nonce`, signed with the payer's
-/// key, whose price leaves room for the whole priority at the devnet's base price.
+/// key, whose price leaves room for the whole priority at the devnet's base price. At nonce
+/// 0 it carries the payer's declaration.
 fn transfer(node: &DevnetProducer, nonce: u64, recipient: Address, amount: u128) -> Transaction {
-    let key = node.accounts.key(PAYER);
-    let body = TxBody {
-        sender: key.address(),
+    signed(node, transfer_body(node, nonce, recipient, amount))
+}
+
+fn transfer_body(
+    node: &DevnetProducer,
+    nonce: u64,
+    recipient: Address,
+    amount: u128,
+) -> ActionBody {
+    ActionBody {
+        version: TransactionVersion::V1,
+        network: PARAMS.network,
+        sender: node.accounts.address(PAYER),
         nonce: Nonce(nonce),
         price: Amount(u128::from(BASE_PRICE) + PRIORITY),
         priority: Amount(PRIORITY),
-        transfers: Transfers::new(vec![Transfer {
-            recipient,
-            amount: Amount(amount),
-        }])
-        .unwrap(),
-        definition: None,
-    };
-    let authorization = key.authorize_tx(&body.tx_hash()).unwrap();
-    Transaction {
-        body,
-        authorization,
+        signer_set: SignerSet::Owner,
+        declaration: (nonce == 0).then(|| node.accounts.declaration(PAYER).clone()),
+        action: Action::Transfers(
+            Transfers::new(vec![Transfer {
+                recipient,
+                amount: Amount(amount),
+            }])
+            .unwrap(),
+        ),
+    }
+}
+
+/// `body` signed with the payer's key.
+fn signed(node: &DevnetProducer, body: ActionBody) -> Transaction {
+    let owner = node
+        .accounts
+        .key(PAYER)
+        .authorize_tx(&body.action_hash())
+        .unwrap();
+    Transaction::Action {
+        body: Box::new(body),
+        authorization: AccountAuthorization {
+            owner,
+            custody: None,
+        },
     }
 }
 
@@ -269,7 +294,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             "network_id": 45,
             "genesis_hash": genesis_hash,
             "scheme": "SLH-BLAKE2s-128s",
-            "tx_format": "transfer",
+            "tx_format": "action",
             "block_interval_secs": 10,
             "max_future_timestamp_secs": 60,
             "funded_accounts": 8,
@@ -355,9 +380,11 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
         refused(api, &transfer(&api_node, 0, recipient_address, 0)).await,
         (3, "NEVER_INCLUDABLE".to_string(), Value::Null)
     );
-    // A valid transaction with one bit of its signature changed.
+    // A valid transaction with one bit of its signature changed: the signature's last byte,
+    // which the byte that says there is no custody authorization follows.
     let mut tampered = paid.encode();
-    *tampered.last_mut().unwrap() ^= 1;
+    let last_signature_byte = tampered.len() - 2;
+    tampered[last_signature_byte] ^= 1;
     assert_eq!(
         error(
             api,
@@ -449,8 +476,10 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             "nonce": 0,
             "price": (u128::from(BASE_PRICE) + PRIORITY).to_string(),
             "priority": PRIORITY.to_string(),
+            "action": "transfers",
             "transfers": [{"recipient": recipient, "amount": AMOUNT.to_string()}],
-            "definition": null,
+            // The payer's first transaction declares its account.
+            "definition": hex(&api_node.accounts.declaration(PAYER).definition.encode()),
         }])
     );
     let mut without_bodies = with_bodies.clone();

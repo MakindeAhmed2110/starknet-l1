@@ -1,5 +1,9 @@
+use ledger_core::gas::{BODY_BYTE_GAS, DEFINITION_BYTE_GAS};
 use starknet_pq_p2p::transaction::SignatureScheme;
-use starknet_pq_p2p::units::NetworkId;
+
+/// The gas of a fabricated payment after its account's first: one signature verification, the
+/// fee's balance change and the transfer's, and a body of 136 bytes at 16 gas a byte.
+const PINNED_GAS: u64 = 50_000 + 2 * 500 + 136 * 16;
 
 use super::*;
 use crate::chain_params::ChainParams;
@@ -53,24 +57,42 @@ fn payments_are_within_the_fake_limits_and_go_to_another_funded_account() {
 
 #[test]
 fn every_payment_has_the_fake_payment_gas() {
-    // One signature verification, two balance changes, and a body of 80 bytes plus one
-    // transfer of 48, at 16 gas a byte.
-    assert_eq!(fake_payment_gas(), 50_000 + 2 * 500 + (80 + 48) * 16);
+    assert_eq!(fake_payment_gas(), PINNED_GAS);
     let accounts = accounts();
     let payments = FakePayments::new(Arc::clone(&accounts), accounts.len(), 5);
-    for account in 0..accounts.len() {
-        for nonce in [0, 1, 1_000_000] {
-            let payment = payments.payment(account, nonce);
-            let body = TxBody {
-                sender: accounts.address(account),
-                nonce: Nonce(nonce),
-                price: payment.price,
-                priority: payment.priority,
-                transfers: payment.transfers,
-                definition: None,
-            };
-            assert_eq!(tx_min_gas(&body), fake_payment_gas());
+    let body_of = |account: usize, nonce: u64| {
+        let payment = payments.payment(account, nonce);
+        ActionBody {
+            version: TransactionVersion::V1,
+            network: NetworkId(7),
+            sender: accounts.address(account),
+            nonce: Nonce(nonce),
+            price: payment.price,
+            priority: payment.priority,
+            signer_set: SignerSet::Owner,
+            declaration: (nonce == 0).then(|| accounts.declaration(account).clone()),
+            action: Action::Transfers(payment.transfers),
         }
+    };
+    for account in 0..accounts.len() {
+        for nonce in [1, 2, 1_000_000] {
+            assert_eq!(
+                action_least_gas(&body_of(account, nonce)),
+                fake_payment_gas()
+            );
+        }
+        // An account's first payment also carries its declaration: the bytes of it in the
+        // body, and the definition it writes.
+        let first = body_of(account, 0);
+        let declaration = accounts.declaration(account);
+        let num_declaration_bytes = declaration.encoded_len() as u64;
+        let num_definition_bytes = declaration.definition.encoded_len() as u64;
+        assert_eq!(
+            action_least_gas(&first),
+            fake_payment_gas()
+                + num_declaration_bytes * BODY_BYTE_GAS
+                + num_definition_bytes * DEFINITION_BYTE_GAS
+        );
     }
 }
 

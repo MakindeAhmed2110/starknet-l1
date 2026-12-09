@@ -1,15 +1,18 @@
 use ledger_core::{
-    AccountDefinition, AccountDelays, DecodeError, Digest, Encode, KeyHash, TxHash, decode_exact,
+    AccountAuthorization, AccountDeclaration, AccountDefinition, AccountDelays, DecodeError,
+    Digest, Encode, KeyHash, MAX_KEYS, Salt, SignerSet, TxHash, decode_exact,
 };
 use proptest::prelude::*;
 
 use crate::authorization_proof::AuthorizationEntry;
 use crate::authorization_record::{
-    AuthorizationRecord, DefaultRecordError, KeyBitOutOfRange, KeyBits, RecordError, RecordSigners,
-    default_definition_entries, default_definition_record,
+    AuthorizationRecord, CoveredRecordError, KeyBitOutOfRange, KeyBits, RecordError, RecordSigners,
+    covered_entries, covered_signers, record_of,
 };
-use crate::transaction::SignatureScheme;
-use crate::transaction::test_support::{TEST_SCHEME, transaction};
+use crate::transaction::test_support::{
+    TEST_SCHEME, body, key_hash as test_key_hash, signed_by, transaction,
+};
+use crate::transaction::{ActionBody, SignatureScheme, Transaction, TransactionBody};
 
 fn key_hash(byte: u8) -> KeyHash {
     KeyHash(Digest([byte; 32]))
@@ -237,60 +240,251 @@ proptest! {
 }
 
 #[test]
-fn a_default_definition_transaction_is_covered_by_its_one_key_when_its_scheme_is_proven() {
+fn test_a_first_transaction_is_covered_by_its_declared_key_when_its_scheme_is_proven() {
     let transaction = transaction(1, 0, 1, 2, 10);
-    let record = default_definition_record(&transaction, |scheme| scheme == TEST_SCHEME);
+    let record = record_of(&transaction, |scheme| scheme == TEST_SCHEME);
     assert_eq!(record, covered(0b1, 0));
     assert_eq!(
-        default_definition_record(&transaction, |scheme| {
+        record_of(&transaction, |scheme| {
             scheme == SignatureScheme::SlhDsaSha2_128s
         }),
         AuthorizationRecord::NotCovered
     );
 
-    // The entry names the account's one key, whose hash is the sender's address.
+    // The record names the declaration's one key, and the entry is of that key.
+    let signers = RecordSigners {
+        owner: vec![test_key_hash(1)],
+        custodian: vec![],
+    };
     assert_eq!(
-        default_definition_entries(&transaction.body, record),
+        covered_signers(&transaction.body(), record),
+        Ok(Some(signers.clone()))
+    );
+    assert_eq!(
+        RecordSigners::of_signatures(transaction.signer_key_hashes()),
+        signers
+    );
+    assert_eq!(
+        covered_entries(&transaction.body(), record),
         Ok(vec![AuthorizationEntry {
             tx_id: transaction.tx_hash(),
-            key_hash: transaction.authorization.public_key().key_hash(),
+            key_hash: test_key_hash(1),
         }])
     );
     assert_eq!(
-        default_definition_entries(&transaction.body, AuthorizationRecord::NotCovered),
+        covered_signers(&transaction.body(), AuthorizationRecord::NotCovered),
+        Ok(None)
+    );
+    assert_eq!(
+        covered_entries(&transaction.body(), AuthorizationRecord::NotCovered),
         Ok(vec![])
     );
 }
 
 #[test]
-fn a_covered_record_no_default_definition_account_can_have_gives_no_entries() {
-    let body = transaction(1, 0, 1, 2, 10).body;
+fn test_a_first_transaction_names_the_position_of_its_key_in_the_declaration() {
+    // The account's keys in increasing order, the signer's among them.
+    let mut key_hashes = vec![test_key_hash(1), key_hash(0), key_hash(0xff)];
+    key_hashes.sort();
+    let signer_index = key_hashes
+        .iter()
+        .position(|key_hash| *key_hash == test_key_hash(1))
+        .unwrap();
+    let declaration = AccountDeclaration {
+        definition: AccountDefinition::new(
+            key_hashes,
+            1,
+            AccountDelays::without_recovery(0).unwrap(),
+            vec![],
+            None,
+        )
+        .unwrap(),
+        salt: Salt([1; 32]),
+    };
+    let body = ActionBody {
+        sender: declaration.address(),
+        declaration: Some(declaration),
+        ..body(1, 0, 1, 2, 10)
+    };
+    let transaction = signed_by(1, body);
+    let record = record_of(&transaction, |_| true);
+    assert_eq!(record, covered(1 << signer_index, 0));
+    assert_eq!(
+        covered_signers(&transaction.body(), record),
+        Ok(Some(RecordSigners {
+            owner: vec![test_key_hash(1)],
+            custodian: vec![],
+        }))
+    );
+}
+
+#[test]
+fn test_a_transaction_whose_keys_only_the_state_names_is_not_covered() {
+    // A later transaction carries no declaration.
+    assert_eq!(
+        record_of(&transaction(1, 1, 1, 2, 10), |_| true),
+        AuthorizationRecord::NotCovered
+    );
+    // A first transaction signed by a key its declaration does not hold.
+    assert_eq!(
+        record_of(&signed_by(7, body(1, 0, 1, 2, 10)), |_| true),
+        AuthorizationRecord::NotCovered
+    );
+    // A first transaction that carries a custody authorization.
+    let Transaction::Action {
+        body: signed_body,
+        authorization,
+    } = transaction(1, 0, 1, 2, 10);
+    let with_custody = Transaction::Action {
+        body: signed_body,
+        authorization: AccountAuthorization {
+            custody: Some(authorization.owner.clone()),
+            ..authorization
+        },
+    };
+    assert_eq!(
+        record_of(&with_custody, |_| true),
+        AuthorizationRecord::NotCovered
+    );
+}
+
+#[test]
+fn test_a_record_of_two_keys_is_refused_even_where_the_threshold_asks_for_two() {
+    // The account's two keys and a threshold of both: a copy carries one owner signature,
+    // so it never meets the threshold, and a record of both keys would.
+    let declaration = AccountDeclaration {
+        definition: AccountDefinition::new(
+            vec![key_hash(1), key_hash(2)],
+            2,
+            AccountDelays::without_recovery(0).unwrap(),
+            vec![],
+            None,
+        )
+        .unwrap(),
+        salt: Salt([1; 32]),
+    };
+    let first = TransactionBody::Action(Box::new(ActionBody {
+        sender: declaration.address(),
+        declaration: Some(declaration),
+        ..body(1, 0, 1, 2, 10)
+    }));
+    assert_eq!(
+        covered_signers(&first, covered(0b11, 0)),
+        Err(CoveredRecordError::NotOneKey { num_keys: 2 })
+    );
+    assert_eq!(
+        covered_entries(&first, covered(0b11, 0)),
+        Err(CoveredRecordError::NotOneKey { num_keys: 2 })
+    );
+    // One key is what a copy can carry: the record stands, and execution finds the
+    // threshold not met, as it does for the copy.
+    assert_eq!(
+        covered_signers(&first, covered(0b10, 0)),
+        Ok(Some(RecordSigners {
+            owner: vec![key_hash(2)],
+            custodian: vec![],
+        }))
+    );
+}
+
+#[test]
+fn test_a_covered_record_no_first_transaction_can_have_gives_no_signers() {
+    let first = transaction(1, 0, 1, 2, 10).body();
+    let later = transaction(1, 1, 1, 2, 10).body();
+    let with_guardian = TransactionBody::Action(Box::new(ActionBody {
+        signer_set: SignerSet::Both,
+        ..body(1, 0, 1, 2, 10)
+    }));
+    let out_of_range = |index| {
+        CoveredRecordError::Record(RecordError::Owner(KeyBitOutOfRange { index, num_keys: 1 }))
+    };
     let cases = [
-        (covered(0, 0), DefaultRecordError::NoKey),
         (
-            covered(0b10, 0),
-            DefaultRecordError::Record(RecordError::Owner(KeyBitOutOfRange {
-                index: 1,
-                num_keys: 1,
-            })),
+            &first,
+            covered(0, 0),
+            CoveredRecordError::NotOneKey { num_keys: 0 },
         ),
+        (&first, covered(0b10, 0), out_of_range(1)),
+        (&first, covered(0b11, 0), out_of_range(1)),
         (
-            covered(0b11, 0),
-            DefaultRecordError::Record(RecordError::Owner(KeyBitOutOfRange {
-                index: 1,
-                num_keys: 1,
-            })),
-        ),
-        (
+            &first,
             covered(0b1, 0b1),
-            DefaultRecordError::Record(RecordError::UnexpectedCustodianKeys),
+            CoveredRecordError::Record(RecordError::UnexpectedCustodianKeys),
+        ),
+        (&later, covered(0b1, 0), CoveredRecordError::NoDeclaration),
+        (
+            &with_guardian,
+            covered(0b1, 0),
+            CoveredRecordError::SignedWithGuardian,
         ),
     ];
-    for (record, error) in cases {
-        assert_eq!(
-            default_definition_entries(&body, record),
-            Err(error),
-            "{record:?}"
-        );
+    for (body, record, error) in cases {
+        assert_eq!(covered_signers(body, record), Err(error), "{record:?}");
+        assert_eq!(covered_entries(body, record), Err(error), "{record:?}");
     }
+}
+
+#[test]
+fn test_record_signers_encode_as_two_counted_lists_of_key_hashes() {
+    let signers = RecordSigners {
+        owner: vec![key_hash(3), key_hash(1)],
+        custodian: vec![key_hash(7)],
+    };
+    let mut bytes = vec![2];
+    bytes.extend_from_slice(&[3; 32]);
+    bytes.extend_from_slice(&[1; 32]);
+    bytes.push(1);
+    bytes.extend_from_slice(&[7; 32]);
+    assert_eq!(signers.encode(), bytes);
+    assert_eq!(decode_exact::<RecordSigners>(&bytes), Ok(signers));
+    // No keys at all: two zero counts.
+    assert_eq!(RecordSigners::default().encode(), vec![0, 0]);
+    assert_eq!(
+        decode_exact::<RecordSigners>(&[0, 0]),
+        Ok(RecordSigners::default())
+    );
+}
+
+#[test]
+fn test_record_signers_of_more_keys_than_a_definition_has_or_cut_short_do_not_decode() {
+    // As many keys as a definition can have, for each role.
+    let full = RecordSigners {
+        owner: vec![key_hash(1); MAX_KEYS],
+        custodian: vec![key_hash(2); MAX_KEYS],
+    };
+    let bytes = full.encode();
+    assert_eq!(decode_exact::<RecordSigners>(&bytes), Ok(full));
+    // One more, of either role.
+    let num_over = u8::try_from(MAX_KEYS + 1).unwrap();
+    let mut owner_over = vec![num_over];
+    owner_over.extend_from_slice(&[1; 32 * (MAX_KEYS + 1)]);
+    owner_over.push(0);
+    assert_eq!(
+        decode_exact::<RecordSigners>(&owner_over),
+        Err(DecodeError::LengthOverCap {
+            type_name: "RecordSigners.owner",
+            len: u64::from(num_over),
+            cap: MAX_KEYS,
+        })
+    );
+    assert_eq!(
+        decode_exact::<RecordSigners>(&[0, num_over]),
+        Err(DecodeError::LengthOverCap {
+            type_name: "RecordSigners.custodian",
+            len: u64::from(num_over),
+            cap: MAX_KEYS,
+        })
+    );
+    // Cut short, and with a byte after the value.
+    assert_eq!(
+        decode_exact::<RecordSigners>(&bytes[..bytes.len() - 1]),
+        Err(DecodeError::UnexpectedEnd {
+            needed: 32,
+            remaining: 31
+        })
+    );
+    assert_eq!(
+        decode_exact::<RecordSigners>(&[0, 0, 0]),
+        Err(DecodeError::TrailingBytes { num_bytes: 1 })
+    );
 }

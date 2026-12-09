@@ -45,7 +45,9 @@ const PARAMS: ChainParams = ChainParams {
     network: NetworkId(45),
     difficulty: TEST_DIFFICULTY,
     scheme: PROVEN_SCHEME,
-    num_funded_accounts: 4,
+    // The wallet pays from each account in turn, and a proof covers an account's first
+    // transaction alone: with this many accounts every payment of the test is a first one.
+    num_funded_accounts: 16,
     block_interval_secs: 10,
     difficulty_period_blocks: None,
 };
@@ -129,7 +131,10 @@ async fn blocks_with_txs(handle: &NodeHandle) -> Vec<(BlockHash, Height, Vec<Aut
                 .iter()
                 .map(|transaction| AuthorizationEntry {
                     tx_id: transaction.tx_hash(),
-                    key_hash: transaction.authorization.public_key().key_hash(),
+                    key_hash: transaction
+                        .signer_key_hashes()
+                        .owner
+                        .expect("an action carries its owner's authorization"),
                 })
                 .collect();
             blocks.push((block_hash, Height(height), entries));

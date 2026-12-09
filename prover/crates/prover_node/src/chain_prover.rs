@@ -14,11 +14,11 @@ use std::time::{Duration, Instant};
 use circuit_proofs::TxSignature;
 use starknet_pq_net::service::{NodeHandle, ServiceStopped};
 use starknet_pq_p2p::authorization_proof::{AuthorizationEntry, ProofBytes};
-use starknet_pq_p2p::authorization_record::{AuthorizationRecord, default_definition_record};
+use starknet_pq_p2p::authorization_record::{AuthorizationRecord, record_of};
 use starknet_pq_p2p::hash::BlockHash;
 use starknet_pq_p2p::node::ExtendProvenChainError;
 use starknet_pq_p2p::proven_ranges_reply::{ListedRange, RangeListing};
-use starknet_pq_p2p::transaction::SignatureScheme;
+use starknet_pq_p2p::transaction::{SignatureScheme, Transaction};
 use starknet_pq_p2p::units::Height;
 use starknet_pq_proof_verifier::{AuthorizationVerifier, ProofFormat};
 use tokio::sync::oneshot;
@@ -440,10 +440,23 @@ impl ChainProver {
                 }
                 break;
             };
+            // The record of each transaction, and the signature of each one a proof covers:
+            // the owner's, the one signature such a transaction carries.
+            let block_records: Vec<AuthorizationRecord> = transactions
+                .iter()
+                .map(|transaction| record_of(transaction, |scheme| scheme == PROVEN_SCHEME))
+                .collect();
             let block_signatures: Vec<TxSignature> = transactions
                 .iter()
-                .filter(|transaction| transaction.authorization.scheme() == PROVEN_SCHEME)
-                .map(TxSignature::of_transaction)
+                .zip(&block_records)
+                .filter(|(_, record)| **record != AuthorizationRecord::NotCovered)
+                .map(|(transaction, _)| {
+                    let Transaction::Action { authorization, .. } = transaction;
+                    TxSignature {
+                        tx_id: transaction.tx_hash(),
+                        authorization: authorization.owner.clone(),
+                    }
+                })
                 .collect();
             match records_room(
                 range.records.len(),
@@ -480,9 +493,7 @@ impl ChainProver {
                     range = self.close(work, range);
                 }
                 NextBlock::Add { close } => {
-                    range.records.extend(transactions.iter().map(|transaction| {
-                        default_definition_record(transaction, |scheme| scheme == PROVEN_SCHEME)
-                    }));
+                    range.records.extend(block_records);
                     range.signatures.extend(block_signatures);
                     range.num_blocks += 1;
                     range.last = block_hash;

@@ -5,7 +5,7 @@ use serde::Serialize;
 use starknet_pq_net::service::{AccountAtTip, BlockContents, TipWithHeader, TxStatus};
 use starknet_pq_p2p::hash::{Address, TxHash};
 use starknet_pq_p2p::storage::{AccountRecord, ChainTip};
-use starknet_pq_p2p::transaction::TxBody;
+use starknet_pq_p2p::transaction::{Action, TransactionBody, action_of};
 use starknet_pq_p2p::tx_placement::TxPlacement;
 
 use crate::hex_param::to_hex;
@@ -186,32 +186,50 @@ pub struct BodyResult {
     pub price: String,
     /// The most of `price`, per unit of gas, that goes to the block's producer.
     pub priority: String,
+    /// What the transaction does.
+    pub action: ActionName,
+    /// The transfers of a body whose `action` is `transfers`; empty for any other action.
     pub transfers: Vec<TransferResult>,
-    /// The new definition the body carries, as hex; `null` for none.
+    /// The encoded definition the body declares for its account, as hex: an account's first
+    /// transaction carries one. `null` for any later transaction.
     pub definition: Option<String>,
 }
 
-impl From<&TxBody> for BodyResult {
-    fn from(body: &TxBody) -> Self {
+/// What a transaction does, as `spq_getBlock` names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActionName {
+    Transfers,
+    ChangeDefinition,
+    Alert,
+}
+
+impl From<&TransactionBody> for BodyResult {
+    fn from(body: &TransactionBody) -> Self {
+        let action = action_of(body);
+        let (action_name, transfers) = match &action.action {
+            Action::Transfers(transfers) => (ActionName::Transfers, transfers.as_slice()),
+            Action::ChangeDefinition(_) => (ActionName::ChangeDefinition, [].as_slice()),
+            Action::Alert(_) => (ActionName::Alert, [].as_slice()),
+        };
         Self {
             hash: to_hex(body.tx_hash().as_bytes()),
-            sender: to_hex(body.sender.as_bytes()),
-            nonce: body.nonce.0,
-            price: body.price.to_string(),
-            priority: body.priority.to_string(),
-            transfers: body
-                .transfers
-                .as_slice()
+            sender: to_hex(action.sender.as_bytes()),
+            nonce: action.nonce.0,
+            price: action.price.to_string(),
+            priority: action.priority.to_string(),
+            action: action_name,
+            transfers: transfers
                 .iter()
                 .map(|transfer| TransferResult {
                     recipient: to_hex(transfer.recipient.as_bytes()),
                     amount: transfer.amount.to_string(),
                 })
                 .collect(),
-            definition: body
-                .definition
+            definition: action
+                .declaration
                 .as_ref()
-                .map(|definition| to_hex(definition.as_slice())),
+                .map(|declaration| to_hex(&ledger_core::Encode::encode(&declaration.definition))),
         }
     }
 }

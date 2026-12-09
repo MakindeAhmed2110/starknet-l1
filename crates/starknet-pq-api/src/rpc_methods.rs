@@ -121,6 +121,10 @@ fn refusal_error(refusal: Refusal, sender_account: &AccountAtTip) -> ApiError {
         Refusal::BalanceNotCovered => ApiError::BalanceNotCovered,
         Refusal::PoolFull => ApiError::PoolFull,
         Refusal::WaitingFull => ApiError::WaitingFull,
+        Refusal::RuleNotMet(failure) => ApiError::RuleNotMet {
+            rule: format!("{failure:?}"),
+        },
+        Refusal::SignedByOtherKeys => ApiError::SignedByOtherKeys,
     }
 }
 
@@ -142,7 +146,7 @@ async fn submit_transaction(
         .await
         .map_err(|_| ApiError::NodeStopped)?;
     let (transaction, verifies) = tokio::task::spawn_blocking(move || {
-        let verifies = transaction.verify().is_ok();
+        let verifies = transaction.verify_signatures().is_ok();
         drop(permit);
         (transaction, verifies)
     })

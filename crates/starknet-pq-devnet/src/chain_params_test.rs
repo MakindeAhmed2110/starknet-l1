@@ -76,11 +76,14 @@ fn funded_accounts_are_distinct_reproducible_and_differ_per_network() {
             .all(|(_, balance)| *balance == FUNDED_BALANCE)
     );
     assert_eq!(genesis[3].0, accounts.address(3));
-    assert_eq!(accounts.key(3).address(), accounts.address(3));
+    assert_eq!(accounts.declaration(3).address(), accounts.address(3));
     assert_eq!(accounts.key(3).scheme(), SignatureScheme::SlhBlake2s128s);
     let wallet_accounts = accounts.wallet_accounts();
     assert_eq!(wallet_accounts.len(), accounts.len());
-    assert_eq!(wallet_accounts[3].key().address(), accounts.address(3));
+    assert_eq!(
+        wallet_accounts[3].declaration().address(),
+        accounts.address(3)
+    );
     assert_eq!(wallet_accounts[3].declaration(), accounts.declaration(3));
     // The same network gives the same accounts; another network, others.
     assert_eq!(
@@ -172,9 +175,13 @@ fn a_funded_account_declares_its_key_alone_under_a_salt_of_its_network_and_index
         salt(8, 3)
     );
     assert_ne!(salt(8, 3), salt(7, 3));
-    // The declared account is not the key's account under the default definition, which is
-    // the one the genesis state funds.
-    assert_ne!(accounts.declaration(3).address(), accounts.address(3));
+    // The declared account is the one the genesis state funds, and not the key's hash.
+    assert_eq!(accounts.declaration(3).address(), accounts.address(3));
+    assert_eq!(accounts.genesis_accounts()[3].0, accounts.address(3));
+    assert_ne!(
+        accounts.address(3).as_bytes(),
+        accounts.key(3).public_key().key_hash().0.as_bytes()
+    );
 }
 
 #[test]
@@ -206,7 +213,7 @@ fn node_config_validates_for_a_relay_node_and_a_producer() {
     assert_eq!(relay.genesis_accounts, accounts.genesis_accounts());
     assert_eq!(relay.signature_scheme, SignatureScheme::SlhBlake2s128s);
     assert_eq!(relay.block_gas_limit, BLOCK_GAS_LIMIT);
-    assert_eq!(relay.gas_max, GAS_MAX);
+    assert_eq!(relay.gas_max, KIND_GAS_MAX);
 
     let producer = ChainParams::producer_config(reward_address(3));
     let producing = params(7, 10).node_config(accounts.genesis_accounts(), true, Some(producer));
@@ -255,14 +262,18 @@ fn the_number_of_funded_accounts_is_the_network_s_and_keeps_each_account() {
     let addresses: std::collections::HashSet<_> =
         (0..67).map(|index| many.address(index)).collect();
     assert_eq!(addresses.len(), 67);
-    // Each is the key of its own seed, whichever thread derived it.
+    // Each declares the key of its own seed, whichever thread derived it.
     let params = ChainParams {
         num_funded_accounts: 67,
         ..params(7, 10)
     };
     for index in [0, 1, 33, 65, 66] {
         let key = SigningKey::from_seed(params.scheme, &params.funded_seed(index)).unwrap();
-        assert_eq!(many.address(index as usize), key.address());
+        assert_eq!(
+            many.declaration(index as usize).definition,
+            AccountDefinition::single_key(key.public_key().key_hash())
+        );
+        assert_eq!(many.key(index as usize).public_key(), key.public_key());
     }
 }
 
@@ -393,7 +404,7 @@ fn every_node_of_a_devnet_has_the_devnet_s_delay_parameters() {
 }
 
 #[test]
-fn a_stored_chain_is_not_bound_to_the_delay_parameters_yet() {
+fn test_a_stored_chain_is_not_bound_to_the_delay_parameters() {
     let accounts = FundedAccounts::new(&params(7, 10));
     let config = params(7, 10).node_config(accounts.genesis_accounts(), true, None);
     let other_delay_params = DelayParams::new(
@@ -413,6 +424,7 @@ fn a_stored_chain_is_not_bound_to_the_delay_parameters_yet() {
         delay_params: other_delay_params,
         ..config.clone()
     };
-    // No rule reads them yet, so a data directory written before they existed still opens.
+    // A build that changes them restarts the devnet from its genesis (`docs/DEVNET.md`): a data
+    // directory written under other delay parameters still opens.
     assert_eq!(network_params(&other, None), network_params(&config, None));
 }

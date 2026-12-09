@@ -21,7 +21,7 @@
 //! an account may set are parameters of the network, so a definition is to be held to them
 //! where it enters a network's state
 //! ([`DelayBounds::check_definition`](crate::DelayBounds::check_definition)).
-//! The executor's rules for the transaction kinds do; the node does not call them yet.
+//! The executor's rules for the transaction kinds do, in every block a node applies.
 //!
 //! The bounds `MAX_KEYS` and `MAX_WATCHTOWERS` are the requirements' parameters; their values
 //! here are placeholders.

@@ -1,9 +1,13 @@
+use ledger_core::{
+    AccountDeclaration, AccountDefinition, AlertLevel, Encode, KeyHash, NetworkId, Salt, SignerSet,
+    TransactionVersion,
+};
 use serde_json::json;
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::compact_target::CompactTarget;
 use starknet_pq_p2p::hash::{BlockHash, Digest};
 use starknet_pq_p2p::storage::{BlockStatus, StoredHeader};
-use starknet_pq_p2p::transaction::{Amount, Nonce, Transfer, Transfers};
+use starknet_pq_p2p::transaction::{ActionBody, Amount, Nonce, Transfer, Transfers};
 use starknet_pq_p2p::units::{Height, Work};
 
 use super::*;
@@ -150,13 +154,24 @@ fn a_submission_names_the_hash_and_the_place() {
     );
 }
 
-fn body() -> TxBody {
-    TxBody {
+/// A body of account 7 at nonce 3 that does `action`, with no declaration.
+fn body_with(action: Action) -> TransactionBody {
+    TransactionBody::Action(Box::new(ActionBody {
+        version: TransactionVersion::V1,
+        network: NetworkId(1),
         sender: Address(Digest([7; 32])),
         nonce: Nonce(3),
         price: Amount(30),
         priority: Amount(2),
-        transfers: Transfers::new(vec![
+        signer_set: SignerSet::Owner,
+        declaration: None,
+        action,
+    }))
+}
+
+fn body() -> TransactionBody {
+    body_with(Action::Transfers(
+        Transfers::new(vec![
             Transfer {
                 recipient: Address(Digest([8; 32])),
                 amount: Amount(u128::MAX),
@@ -167,8 +182,39 @@ fn body() -> TxBody {
             },
         ])
         .unwrap(),
-        definition: None,
-    }
+    ))
+}
+
+#[test]
+fn test_a_body_names_its_action_and_the_definition_it_declares() {
+    // An account's first transaction: its declaration's definition, as hex.
+    let declaration = AccountDeclaration {
+        definition: AccountDefinition::single_key(KeyHash(Digest([4; 32]))),
+        salt: Salt([5; 32]),
+    };
+    let TransactionBody::Action(transfers) = body();
+    let first = TransactionBody::Action(Box::new(ActionBody {
+        sender: declaration.address(),
+        nonce: Nonce(0),
+        declaration: Some(declaration.clone()),
+        ..*transfers
+    }));
+    let result = BodyResult::from(&first);
+    assert_eq!(result.action, ActionName::Transfers);
+    assert_eq!(result.sender, to_hex(declaration.address().as_bytes()));
+    assert_eq!(
+        result.definition,
+        Some(to_hex(&declaration.definition.encode()))
+    );
+    // An alert moves nothing: no transfers, and its own name.
+    let alert = body_with(Action::Alert(AlertLevel::Low));
+    let result = BodyResult::from(&alert);
+    assert_eq!(result.transfers, vec![]);
+    assert_eq!(serde_json::to_value(result.action).unwrap(), json!("alert"));
+    assert_eq!(
+        serde_json::to_value(ActionName::ChangeDefinition).unwrap(),
+        json!("change_definition")
+    );
 }
 
 #[test]
@@ -209,6 +255,7 @@ fn a_block_lists_its_hashes_and_its_bodies_only_when_asked() {
         "nonce": 3,
         "price": "30",
         "priority": "2",
+        "action": "transfers",
         "transfers": [
             {"recipient": hex_of(8), "amount": "340282366920938463463374607431768211455"},
             {"recipient": hex_of(9), "amount": "1"},

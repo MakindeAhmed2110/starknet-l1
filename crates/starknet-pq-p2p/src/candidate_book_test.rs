@@ -2,14 +2,23 @@ use crate::compact_target::CompactTarget;
 use proptest::prelude::*;
 
 use super::*;
-use crate::hash::TxHash;
+use crate::hash::{Digest, TxHash};
 use crate::merkle::tx_list_root;
 use crate::producer::BlockContent;
 use crate::storage::ChainTip;
 use crate::units::{Height, Work};
 
-/// A shared template on one parent whose only transaction is `[tx_byte; 32]`.
+/// When [`template`]'s blocks are stamped.
+const TIMESTAMP: u64 = 10;
+
+/// [`template_at`] stamped [`TIMESTAMP`].
 fn template(tx_byte: u8) -> Arc<SharedTemplate> {
+    template_at(tx_byte, TIMESTAMP)
+}
+
+/// A shared template on one parent, stamped `timestamp`, whose only transaction is
+/// `[tx_byte; 32]`.
+fn template_at(tx_byte: u8, timestamp: u64) -> Arc<SharedTemplate> {
     let parent = ChainTip {
         hash: BlockHash::from([1; 32]),
         height: Height(41),
@@ -19,12 +28,14 @@ fn template(tx_byte: u8) -> Arc<SharedTemplate> {
     let content = BlockContent {
         gas: 30,
         tx_list_commitment: tx_list_root(&tx_ids),
-        priority_fees: Some(60),
+        release_commitment: Digest([8; 32]),
+        priority_fees: 60,
     };
     Arc::new(SharedTemplate::new(
         parent,
         7,
         CompactTarget::from_bits(0x1d00_ffff).unwrap(),
+        timestamp,
         tx_ids,
         content,
     ))
@@ -37,9 +48,9 @@ fn address(byte: u8) -> Address {
     Address::from([byte; 32])
 }
 
-/// The candidate of `template(1)` for `address(address_byte)` stamped `timestamp`.
+/// The candidate of `template_at(1, timestamp)` for `address(address_byte)`.
 fn candidate(address_byte: u8, timestamp: u64) -> Candidate {
-    Candidate::new(template(1), address(address_byte), timestamp, MADE_AT)
+    Candidate::new(template_at(1, timestamp), address(address_byte), MADE_AT)
 }
 
 fn book(max_candidates: usize) -> CandidateBook {
@@ -48,9 +59,9 @@ fn book(max_candidates: usize) -> CandidateBook {
 
 #[test]
 fn a_candidate_is_its_templates_header_for_the_address_and_time_with_its_hash() {
-    let shared = template(1);
-    let made = Candidate::new(Arc::clone(&shared), address(5), 1_700_000_123, MADE_AT);
-    let header = shared.header(address(5), 1_700_000_123);
+    let shared = template_at(1, 1_700_000_123);
+    let made = Candidate::new(Arc::clone(&shared), address(5), MADE_AT);
+    let header = shared.header(address(5));
     assert_eq!(*made.header(), header);
     assert_eq!(made.block_hash(), header.hash());
     assert_eq!(made.reward_address(), address(5));
@@ -141,8 +152,8 @@ fn the_latest_of_an_address_is_the_last_inserted_for_it() {
 #[test]
 fn a_candidate_of_another_template_is_another_candidate_of_the_address() {
     let mut book = book(8);
-    let first = Candidate::new(template(1), address(5), 10, MADE_AT);
-    let second = Candidate::new(template(2), address(5), 10, MADE_AT);
+    let first = Candidate::new(template(1), address(5), MADE_AT);
+    let second = Candidate::new(template(2), address(5), MADE_AT);
     let _ = book.insert(first.clone());
     let _ = book.insert(second.clone());
     assert_eq!(book.len(), 2);
@@ -225,7 +236,7 @@ fn a_candidate_made_again_replaces_the_one_held_and_is_the_newest() {
     let _ = book.insert(newer.clone());
     // The same header made again later: the same hash, in a full book. Nothing is forgotten,
     // it is the latest of its address again, and it is held with the time it was made at now.
-    let made_again = Candidate::new(template(1), address(5), 10, MADE_AT + 40);
+    let made_again = Candidate::new(template(1), address(5), MADE_AT + 40);
     assert_eq!(made_again.block_hash(), older.block_hash());
     assert_eq!(
         book.insert(made_again.clone()),
@@ -276,7 +287,7 @@ fn clearing_forgets_every_candidate_and_every_latest() {
 /// One step of a book's life.
 #[derive(Clone, Debug)]
 enum Step {
-    /// Insert the candidate of `template(tx_byte)` for `address(address_byte)` at `timestamp`,
+    /// Insert the candidate of `template_at(tx_byte, timestamp)` for `address(address_byte)`,
     /// made `made_after` seconds after [`MADE_AT`].
     Insert {
         tx_byte: u8,
@@ -325,9 +336,8 @@ proptest! {
                     made_after,
                 } => {
                     let inserted = Candidate::new(
-                        template(tx_byte),
+                        template_at(tx_byte, timestamp),
                         address(address_byte),
-                        timestamp,
                         MADE_AT + made_after,
                     );
                     let mut expected_forgotten = None;

@@ -223,6 +223,26 @@ fn apply(
     )
 }
 
+/// What a block built from `selection` at base price 1 holds and carries, under
+/// `block_gas_limit`.
+fn block_fields(
+    executor: &Executor,
+    storage: &impl StateStorage,
+    block_gas_limit: u64,
+    selection: &[Tx],
+) -> BlockFields {
+    executor
+        .block_fields(
+            storage,
+            &params(),
+            block_gas_limit,
+            1,
+            NOW,
+            &signed(selection),
+        )
+        .expect("the release phase passes: the queue is empty")
+}
+
 /// The writes that revert the block of `header`, the tip, from the undo record `storage`
 /// holds for it: the executor reads no node storage, so the record is read here, as the node
 /// does.
@@ -305,31 +325,21 @@ fn test_a_block_whose_release_commitment_is_not_the_one_of_no_outcome_is_refused
             ),
             Err(StateFailure::ReleaseCommitmentMismatch { expected })
         );
-        // A block of the original transaction, as the node applies one: an empty one here.
-        let limits = GasLimits {
-            gas_max: KIND_GAS_MAX,
-            block_gas_limit: BLOCK_GAS_LIMIT,
-        };
+        // An empty block is held to the same commitment.
         let empty = BlockHeader {
             release_commitment,
             ..block(9, 0)
         };
         assert_eq!(
-            executor.apply(&storage, &rules(), limits, &empty, &[]),
+            apply(&mut executor, &storage, &empty, &[]),
             Err(StateFailure::ReleaseCommitmentMismatch { expected })
         );
         assert_eq!(balance(&executor, &storage, 9), 0);
     }
-    // With the commitment of no outcome both blocks are valid.
+    // With the commitment of no outcome the empty block is valid.
     let mut executor = Executor::new(16);
-    let limits = GasLimits {
-        gas_max: KIND_GAS_MAX,
-        block_gas_limit: BLOCK_GAS_LIMIT,
-    };
     assert_eq!(block(9, 0).release_commitment, expected);
-    executor
-        .apply(&storage, &rules(), limits, &block(9, 0), &[])
-        .unwrap();
+    apply(&mut executor, &storage, &block(9, 0), &[]).unwrap();
     assert_eq!(balance(&executor, &storage, 9), REWARD);
 }
 
@@ -411,8 +421,9 @@ fn gas_charges_for_a_record_only_where_the_transfer_creates_it() {
     );
     // Two transactions paying the same new address: only the first creates it.
     let txs = [transaction(1, 0, 0, 7, 5), transaction(2, 0, 0, 7, 5)];
-    let in_order = executor.block_fields(&storage, &params(), 1, NOW, &signed(&txs));
-    let in_order = u128::from(in_order.unwrap().gas);
+    let in_order = block_fields(&executor, &storage, BLOCK_GAS_LIMIT, &txs);
+    assert_eq!(in_order.left_out, Vec::<usize>::new());
+    let in_order = u128::from(in_order.gas);
     assert_eq!(in_order, gas_creating(0) + gas_updating(0));
     // A header carrying the sum of the gas at the tip is refused; the exact one is applied.
     let header = block(9, 2 * gas_creating(0));
@@ -1306,35 +1317,123 @@ fn revert_writes_back_the_rows_of_every_state_table() {
 }
 
 #[test]
-fn the_gas_of_each_in_order_charges_a_new_record_to_the_first_that_pays_it() {
-    use crate::transaction::test_support::{
-        one_transfer_gas, one_transfer_gas_creating, transaction as original_transaction,
-    };
-    let storage = MemoryStorage::new();
+fn test_block_fields_leaves_out_each_failing_transaction_and_holds_the_valid_ones() {
+    // Account 4 cannot pay for a transfer.
+    let storage = funded(&[(1, FUNDS), (2, FUNDS), (3, FUNDS), (4, 1)]);
     let executor = Executor::new(16);
-    // No recipient has a record. The first and the second pay the same new address, the
-    // third another: the second finds the record the first created.
-    let transactions = [
-        original_transaction(1, 0, 0, 7, 5),
-        original_transaction(2, 0, 0, 7, 5),
-        original_transaction(3, 0, 0, 8, 5),
+    let valid = [
+        transaction(1, 0, 0, 7, 5),
+        transaction(2, 0, 0, 7, 5),
+        transaction(3, 0, 0, 8, 5),
     ];
-    let bodies: Vec<&TxBody> = transactions.iter().map(|tx| &tx.body).collect();
+    let selection = [
+        valid[0].clone(),
+        // Account 1's nonce is 1 once the first is executed.
+        transaction(1, 0, 0, 8, 5),
+        transaction(4, 0, 0, 7, 5),
+        valid[1].clone(),
+        // Ahead of account 3's nonce.
+        transaction(3, 5, 0, 7, 5),
+        valid[2].clone(),
+    ];
+    // The first creates the record of 7, the second pays it, the third creates that of 8,
+    // which no transaction left out did.
+    let gas = u64::try_from(2 * gas_creating(0) + gas_updating(0)).unwrap();
+    let no_release = release_commitment(&[]);
     assert_eq!(
-        executor.gas_of_each_in_order(&storage, &bodies),
-        vec![
-            one_transfer_gas_creating(),
-            one_transfer_gas(),
-            one_transfer_gas_creating()
-        ]
+        block_fields(&executor, &storage, BLOCK_GAS_LIMIT, &selection),
+        BlockFields {
+            gas,
+            release_commitment: no_release,
+            priority_fees: 0,
+            left_out: vec![1, 2, 4],
+        }
     );
-    // In the other order the same two swap what they pay.
+    // The same as from the valid ones alone, which are a valid block of that gas.
     assert_eq!(
-        executor.gas_of_each_in_order(&storage, &[bodies[1], bodies[0]]),
-        vec![one_transfer_gas_creating(), one_transfer_gas()]
+        block_fields(&executor, &storage, BLOCK_GAS_LIMIT, &valid),
+        BlockFields {
+            gas,
+            release_commitment: no_release,
+            priority_fees: 0,
+            left_out: vec![],
+        }
+    );
+    let mut executor = executor;
+    let header = block(9, u128::from(gas));
+    apply(&mut executor, &storage, &header, &valid).unwrap();
+    // Every transaction fails on the tip (a sender that cannot pay, a nonce ahead): an empty
+    // block.
+    let failing = [selection[2].clone(), selection[4].clone()];
+    assert_eq!(
+        block_fields(&Executor::new(16), &storage, BLOCK_GAS_LIMIT, &failing),
+        BlockFields {
+            gas: 0,
+            release_commitment: no_release,
+            priority_fees: 0,
+            left_out: vec![0, 1],
+        }
+    );
+}
+
+#[test]
+fn test_block_fields_stops_at_the_first_transaction_that_passes_the_block_gas_limit() {
+    let storage = funded(&[(1, FUNDS), (2, FUNDS), (3, FUNDS)]);
+    let executor = Executor::new(16);
+    let selection = [
+        transaction(1, 0, 0, 7, 5),
+        transaction(2, 0, 0, 8, 5),
+        // Pays the record the first created: less gas than the second, which creates one.
+        transaction(3, 0, 0, 7, 5),
+    ];
+    let (creating, updating) = (
+        u64::try_from(gas_creating(0)).unwrap(),
+        u64::try_from(gas_updating(0)).unwrap(),
+    );
+    assert!(updating < creating);
+    let held = |block_gas_limit: u64| {
+        let fields = block_fields(&executor, &storage, block_gas_limit, &selection);
+        (fields.gas, fields.left_out)
+    };
+    // At exactly their gas all three are held; one unit less leaves out the last.
+    let all = 2 * creating + updating;
+    assert_eq!(held(all), (all, vec![]));
+    assert_eq!(held(all - 1), (2 * creating, vec![2]));
+    assert_eq!(held(2 * creating), (2 * creating, vec![2]));
+    // The second passes the limit: it is left out with the third, which would have fitted.
+    assert!(creating + updating < 2 * creating);
+    assert_eq!(held(2 * creating - 1), (creating, vec![1, 2]));
+    assert_eq!(held(creating), (creating, vec![1, 2]));
+    assert_eq!(held(creating - 1), (0, vec![0, 1, 2]));
+    assert_eq!(held(0), (0, vec![0, 1, 2]));
+}
+
+#[test]
+fn test_block_fields_leaves_out_a_priority_fee_that_overflows_the_sum_and_undoes_its_writes() {
+    // Two accounts that can each pay a priority fee above half of `u128::MAX`.
+    let storage = funded(&[(1, u128::MAX), (2, u128::MAX), (3, FUNDS), (7, 1)]);
+    let executor = Executor::new(16);
+    let high_priority = u128::MAX / gas_updating(0) / 10 * 6;
+    let selection = [
+        transaction(1, 0, high_priority, 7, 5),
+        // Valid on its own, and its priority fee does not fit beside the first's.
+        transaction(2, 0, high_priority, 7, 5),
+        // Account 2 at nonce 0 again: valid only if the one before left no write.
+        transaction(2, 0, 0, 7, 5),
+        transaction(3, 0, 0, 7, 5),
+    ];
+    assert_eq!(
+        gas_at_tip(&executor, &storage, &selection[1]),
+        gas_updating(0)
     );
     assert_eq!(
-        executor.gas_of_each_in_order(&storage, &[]),
-        Vec::<u64>::new()
+        block_fields(&executor, &storage, BLOCK_GAS_LIMIT, &selection),
+        BlockFields {
+            gas: u64::try_from(3 * gas_updating(0)).unwrap(),
+            release_commitment: release_commitment(&[]),
+            // The first's alone: the others held pay no priority fee.
+            priority_fees: gas_updating(0) * high_priority,
+            left_out: vec![1],
+        }
     );
 }

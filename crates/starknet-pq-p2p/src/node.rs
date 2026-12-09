@@ -10,12 +10,13 @@ use std::net::IpAddr;
 use std::sync::Arc;
 
 use crate::authorization_proof::{ProofBytes, ProofOutput};
+use crate::authorization_record::RecordSigners;
 use crate::aux_pow::{AuxPowError, seal_from_aux_pow};
 use crate::block::{BlockHeader, RelayedBlock, SealedHeader};
 use crate::candidate_book::{Candidate, CandidateBook};
 use crate::chain::ChainIndex;
 use crate::config::NodeConfig;
-use crate::executor::{Executor, GasLimits, StateFailure, TxStateCheck};
+use crate::executor::{Executor, SignedBody, StateFailure};
 use crate::hash::{Address, AuthorizationDigest, BlockHash, Digest, TxHash};
 use crate::merkle::tx_list_root;
 use crate::message::{
@@ -27,7 +28,7 @@ use crate::peer::{Direction, InFlightRequest, Peer};
 use crate::pending::{BlockOrigin, PendingBlock, PendingBlocks};
 use crate::pool::{PoolEntry, TxPool, priority_fee};
 use crate::producer::{
-    BlockContent, SharedTemplate, Template, TemplateCandidate, priority_fees, select_transactions,
+    BlockContent, SharedTemplate, Template, TemplateCandidate, select_transactions,
 };
 use crate::proof_verifier::{ProofCheckId, ProofVerifier};
 use crate::recent::RecentSet;
@@ -37,8 +38,10 @@ use crate::storage::{
     AccountRecord, AlertLevel, BlockStatus, ChainTip, StateRow, Storage, StoredHeader, WriteOp,
 };
 use crate::transaction::{
-    Amount, Nonce, Transaction, TxBody, authorization_digest, size_bytes, tx_min_gas,
+    Action as TxAction, ActionBody, Amount, Nonce, Transaction, TransactionBody, action_body,
+    action_least_gas, action_of, authorization_digest, have_positive_amounts, size_bytes,
 };
+use crate::tx_execution::{Signers, TxFailure};
 use crate::tx_placement::TxPlacement;
 use crate::units::{Height, NetworkId, PeerId, ProtocolVersion, Work};
 use crate::waiting::Waiting;
@@ -162,6 +165,7 @@ pub enum Action {
 /// Counters the design asks for or that tests read.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct NodeMetrics {
+    /// Signatures checked, whether or not they verified: the work of verifying.
     pub signatures_verified: u64,
     /// Offered transactions whose authorization was judged invalid, whether a peer sent them
     /// or the node's own user submitted them.
@@ -212,6 +216,15 @@ pub enum Refusal {
     MarginNotMet,
     /// A verified transaction that is not the pool's had no room left in `waiting`.
     WaitingFull,
+    /// Another rule of execution fails it on the tip's state, in a block stamped next: the
+    /// rule is the failure's. A rule that reads the state may pass on a later one. One that
+    /// reads only the body and the network's delay parameters (a priority above the tip cap,
+    /// an alert level with no step, a watchtower off the whitelist) never passes.
+    RuleNotMet(TxFailure),
+    /// The node holds this transaction's body in a `txs` row signed by other keys of the
+    /// account, or written with other keys for a body alone. The row stays as it is (design
+    /// §8.7), and this copy is not kept, so a copy signed by the row's keys can still be taken.
+    SignedByOtherKeys,
 }
 
 /// Where a verified transaction ended up.
@@ -1003,7 +1016,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             }
         }
         self.in_flight.remove(&tx_id);
-        match self.check_offered_tx(&transaction) {
+        match self.check_offered_tx(&transaction, now) {
             Err(NotAdmitted::NeverIncludable) => SubmitOutcome::NeverIncludable,
             Err(NotAdmitted::Refused(refusal)) => {
                 SubmitOutcome::Placed(Placement::Refused(refusal))
@@ -1058,8 +1071,9 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
 
     /// The block candidate that pays `reward_address`, for a caller that mines it (design
     /// §6.8); `now` is in seconds since the Unix epoch. It is a header of the producer's
-    /// template for that address, so it costs one header hash: no transaction is chosen or
-    /// executed for it.
+    /// template for that address, stamped at the template's time, so it costs one header
+    /// hash: no transaction is chosen or executed for it. The time is the template's because
+    /// what the block releases and what its transactions do depend on it.
     ///
     /// While a tip stands, an address is answered with the candidate it was answered with
     /// before, timestamp included, unless one of two things happened. At least the refresh
@@ -1112,13 +1126,13 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             return Ok(Self::address_candidate_of(&candidate, credit, None));
         }
         // As for a template: a block stamped further ahead of the clock than nodes accept
-        // is not built yet (design §6.3). The template was in the bound when it was built,
-        // so this refuses only a clock that went back.
-        let timestamp = self.next_block_timestamp(now);
-        if timestamp > now.saturating_add(self.config.max_future_timestamp_secs) {
+        // is not built yet (design §6.3). The candidate is stamped at the template's time,
+        // which was in the bound when the template was built, so this refuses only a clock
+        // that went back.
+        if shared.timestamp > now.saturating_add(self.config.max_future_timestamp_secs) {
             return Err(CandidateRefusal::NoTemplate);
         }
-        let candidate = Candidate::new(shared, reward_address, timestamp, now);
+        let candidate = Candidate::new(shared, reward_address, now);
         // Before the candidate is remembered: a refusal changes nothing.
         let credit = self.credit_of(&candidate)?;
         let producer = self.producer.as_mut().expect("checked above");
@@ -1136,9 +1150,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             .template()
             .content
             .priority_fees
-            .and_then(|priority_fees| {
-                priority_fees.checked_add(self.rules.block_reward(candidate.header()))
-            })
+            .checked_add(self.rules.block_reward(candidate.header()))
             .ok_or(CandidateRefusal::IncomeOverflows)
     }
 
@@ -1215,9 +1227,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             .address_candidate(block_hash)
             .filter(|candidate| candidate.header().parent_hash == tip_hash)
             .map(|candidate| {
-                let header = candidate.header();
                 SharedTemplate::clone(candidate.template())
-                    .into_template(header.reward_address, header.timestamp)
+                    .into_template(candidate.reward_address())
             })
             .ok_or(AuxProofRefusal::UnknownCandidate)?;
         let seal = seal_from_aux_pow(aux_pow_bytes).map_err(AuxProofRefusal::Undecodable)?;
@@ -1702,16 +1713,21 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             self.in_flight.remove(&tx_id);
             return;
         }
-        match self.check_offered_tx(&transaction) {
+        match self.check_offered_tx(&transaction, now) {
             // An honest node never forwards such a transaction.
             Err(NotAdmitted::NeverIncludable) => {
                 self.in_flight.remove(&tx_id);
                 self.disconnect(peer, DisconnectReason::NeverIncludableTx, now);
                 return;
             }
-            // A refusal is no violation, and nothing is cached.
+            // A refusal is no violation, and nothing is cached. A copy a pending block needs
+            // is asked of the next announcer.
             Err(NotAdmitted::Refused(_)) => {
-                self.in_flight.remove(&tx_id);
+                if self.pending.lists(tx_id) {
+                    self.retry_from_fallback(tx_id, now);
+                } else {
+                    self.in_flight.remove(&tx_id);
+                }
                 return;
             }
             // E2. The ban is this node's policy (design §4.8). Banning forgets the peer, which
@@ -1734,35 +1750,57 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     }
 
     /// The stateless limits a transaction must be within to ever be in a block (design §4.4
-    /// step 2): the network's signature scheme, no account definition (not supported in the
-    /// first version), positive amounts (the Amount rule), and at most `gas_max` of gas where
-    /// every recipient has a record, which is the least its gas can be.
+    /// step 2): every signature it carries is of the network's scheme, and its body is one a
+    /// block can hold ([`Self::is_body_includable`]).
     fn is_includable(&self, transaction: &Transaction) -> bool {
-        transaction.authorization.scheme() == self.config.signature_scheme
-            && self.is_body_includable(&transaction.body)
+        let Transaction::Action { authorization, .. } = transaction;
+        let scheme = self.config.signature_scheme;
+        authorization.owner.scheme() == scheme
+            && authorization
+                .custody
+                .as_ref()
+                .is_none_or(|custody| custody.scheme() == scheme)
+            && self.is_action_includable(action_body(transaction))
     }
 
     /// [`Self::is_includable`] of a body without its authorization (design §8.7): everything
-    /// but the scheme, which the authorization names.
-    fn is_body_includable(&self, body: &TxBody) -> bool {
-        body.definition.is_none()
-            && body.has_positive_amounts()
-            && tx_min_gas(body) <= self.config.gas_max
+    /// but the scheme, which the authorization names. The body is for this network, keeps the
+    /// rules it is held to on its own (`ActionBody::check`, the Amount rule among them), a
+    /// transfer names a recipient, and it has at most `gas_max` of gas in the state that
+    /// charges it least.
+    fn is_body_includable(&self, body: &TransactionBody) -> bool {
+        self.is_action_includable(action_of(body))
     }
 
-    /// The state checks of admission (design §4.4 step 4) against the tip: the nonce, the gas
-    /// and the balance. They read a few records, so they come before the authorization.
-    /// Returns the transaction's gas at the tip's state.
-    fn check_state(&self, transaction: &Transaction) -> Result<u64, Refusal> {
-        match self
-            .executor
-            .check_transaction(&self.storage, transaction, self.config.gas_max)
-        {
-            TxStateCheck::Valid { gas } => Ok(gas),
-            TxStateCheck::Expired => Err(Refusal::Expired),
-            TxStateCheck::NonceAhead { .. } => Err(Refusal::NonceAhead),
-            TxStateCheck::GasAboveMax => Err(Refusal::GasAboveMax),
-            TxStateCheck::BalanceNotCovered => Err(Refusal::BalanceNotCovered),
+    /// [`Self::is_body_includable`] of the body of an action, borrowed from wherever it is
+    /// held: admission checks a transaction's body without copying it.
+    fn is_action_includable(&self, action: &ActionBody) -> bool {
+        action.network == self.config.network
+            && action.check().is_ok()
+            && !matches!(&action.action, TxAction::Transfers(transfers) if transfers.is_empty())
+            && action_least_gas(action) <= self.config.gas_max
+    }
+
+    /// The state checks of admission (design §4.4 step 4) against the tip: every rule of
+    /// execution, with the most the transaction can pay in place of its fee, in a block that
+    /// would be stamped after `now`. No release phase runs first. The keys of its signatures
+    /// are read and the signatures are not: these checks read a few rows, so they come before
+    /// the authorization. Returns the transaction's gas at the tip's state.
+    fn check_state(&self, transaction: &Transaction, now: u64) -> Result<u64, Refusal> {
+        let key_hashes = transaction.signer_key_hashes();
+        match self.executor.check_action_at_tip(
+            &self.storage,
+            &self.config.execution_params(),
+            self.next_block_timestamp(now),
+            action_body(transaction),
+            Signers::from(&key_hashes),
+        ) {
+            Ok(outcome) => Ok(outcome.gas),
+            Err(TxFailure::Nonce { expected, found }) if found < expected => Err(Refusal::Expired),
+            Err(TxFailure::Nonce { .. }) => Err(Refusal::NonceAhead),
+            Err(TxFailure::GasAboveMax { .. }) => Err(Refusal::GasAboveMax),
+            Err(TxFailure::Balance) => Err(Refusal::BalanceNotCovered),
+            Err(failure) => Err(Refusal::RuleNotMet(failure)),
         }
     }
 
@@ -1780,16 +1818,25 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// never held: the ID covers the body alone, so it would stand in for the real
     /// transaction in every block that lists the ID. `metrics.txs_refused` and
     /// `metrics.invalid_signatures` are counted here.
-    fn check_offered_tx(&mut self, transaction: &Transaction) -> Result<(), NotAdmitted> {
+    fn check_offered_tx(&mut self, transaction: &Transaction, now: u64) -> Result<(), NotAdmitted> {
         if !self.is_includable(transaction) {
             return Err(NotAdmitted::NeverIncludable);
         }
-        if !self.pending.lists(transaction.tx_hash())
-            && transaction.check_signer_keys().is_ok()
-            && let Err(refusal) = self.check_before_authorization(transaction)
-        {
-            self.metrics.txs_refused += 1;
-            return Err(NotAdmitted::Refused(refusal));
+        // A transaction a pending block lists skips the state checks, since the block may
+        // hold its sender's earlier transactions. Its keys are still checked at the tip: the
+        // ID covers the body alone, so a copy signed under keys that are not the account's
+        // would stand in for the real transaction, and the block would fail its state
+        // validation here though it is valid.
+        if transaction.check_signer_keys().is_ok() {
+            let checked = if self.pending.lists(transaction.tx_hash()) {
+                self.check_keys_at_tip(transaction, now)
+            } else {
+                self.check_before_authorization(transaction, now)
+            };
+            if let Err(refusal) = checked {
+                self.metrics.txs_refused += 1;
+                return Err(NotAdmitted::Refused(refusal));
+            }
         }
         if !self.authorization_verifies(transaction) {
             self.metrics.invalid_signatures += 1;
@@ -1798,13 +1845,32 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         Ok(())
     }
 
+    /// The keys of `transaction`'s signatures against the configs in force at the tip, in a
+    /// block that would be stamped after `now` ([`Executor::check_keys_at_tip`]).
+    fn check_keys_at_tip(&self, transaction: &Transaction, now: u64) -> Result<(), Refusal> {
+        let key_hashes = transaction.signer_key_hashes();
+        self.executor
+            .check_keys_at_tip(
+                &self.storage,
+                &self.config.execution_params(),
+                self.next_block_timestamp(now),
+                action_body(transaction),
+                Signers::from(&key_hashes),
+            )
+            .map_err(Refusal::RuleNotMet)
+    }
+
     /// What admission checks before the authorization (design §4.4 step 4): the
     /// state checks, then the replacement margin. A transaction with the nonce of its sender's
     /// pool transaction goes on only if it would replace that one; any other is refused here,
     /// with its authorization not looked at.
-    fn check_before_authorization(&self, transaction: &Transaction) -> Result<(), Refusal> {
-        self.check_state(transaction)?;
-        if self.replaces_pool_tx(&transaction.body) == Some(false) {
+    fn check_before_authorization(
+        &self,
+        transaction: &Transaction,
+        now: u64,
+    ) -> Result<(), Refusal> {
+        self.check_state(transaction, now)?;
+        if self.replaces_pool_tx(action_body(transaction)) == Some(false) {
             return Err(Refusal::MarginNotMet);
         }
         Ok(())
@@ -1813,24 +1879,20 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// Whether `body` would replace its sender's pool transaction: both `price` and `priority`
     /// higher by the margin, the fields themselves and not what the two
     /// transactions would pay. `None` when the pool holds no transaction of the sender.
-    fn replaces_pool_tx(&self, body: &TxBody) -> Option<bool> {
+    fn replaces_pool_tx(&self, body: &ActionBody) -> Option<bool> {
         let pooled = self.pool.get(self.pool.of_sender(body.sender)?)?;
         Some(self.bumps(*body.price, pooled.price) && self.bumps(*body.priority, pooled.priority))
     }
 
-    /// The Authorization rule (design §4.1): the sender's definition accepts the body and the
-    /// authorization. Every account has the default definition, so the public key must hash to
-    /// the sender's address and the signature must verify on the transaction hash under it.
-    /// Checked once, on arrival; the verdict is kept (across a reorg: design §4.9, open).
-    ///
-    /// A transaction that carries no signature has nothing to verify: it passes, and is
-    /// neither counted nor given a verdict. `metrics.signatures_verified` counts each
-    /// signature of one that is verified.
+    /// The part of the Authorization rule (design §4.1) that reads no state: every signature
+    /// the transaction carries, the owner's and the guardian's when it co-signs, verifies on
+    /// the transaction hash under the key it comes with ([`Transaction::verify_signatures`]).
+    /// Whether those keys are the ones the configs in force ask for is execution's check.
+    /// Checked once, on arrival; an invalid verdict is kept (across a reorg: design §4.9,
+    /// open). `metrics.signatures_verified` counts each signature checked, whether or not it
+    /// verifies.
     fn authorization_verifies(&mut self, transaction: &Transaction) -> bool {
         let num_signatures = transaction.num_signatures();
-        if num_signatures == 0 {
-            return true;
-        }
         let verdict_key = (transaction.tx_hash(), authorization_digest(transaction));
         if self.invalid_signatures.contains(&verdict_key) {
             return false;
@@ -1850,7 +1912,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         let tx_id = transaction.tx_hash();
         // A copy held as its body alone gives way to this one, whose signature verified
         // (design §8.7): it is then pooled and served like any verified transaction.
-        if self.storage.proven_by(tx_id).is_some() {
+        if replaces_its_body_alone_row(&self.storage, &transaction) {
             self.storage.write(vec![WriteOp::PutTx {
                 transaction: transaction.clone(),
             }]);
@@ -1877,16 +1939,24 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// the pool holds it, and a verified same-nonce transaction that does not replace it waits.
     /// A nonce ahead is refused. A transaction that arrives on its own does not get here unless
     /// it would replace the pool's ([`Self::check_before_authorization`]); the ones that wait
-    /// were verified for another reason.
+    /// were verified for another reason. A copy signed by other keys than the node's `txs` row
+    /// of its body is refused and not kept: the pool's copy is the row, which stays (design
+    /// §8.7), and a copy signed by the row's keys may still come.
     fn place(&mut self, transaction: Transaction, offer: Offer, now: u64) -> Placement {
         let tx_id = transaction.tx_hash();
         if self.pool.contains(tx_id) {
             return Placement::Pool;
         }
-        let body = &transaction.body;
+        let body = action_body(&transaction);
         let sender = body.sender;
-        let placement = match self.check_state(&transaction) {
+        let placement = match self.check_state(&transaction, now) {
             Err(refusal) => Placement::Refused(refusal),
+            // The pool's copy is the `txs` row, and a row signed by other keys of the account
+            // stays as it is (design §8.7). This copy is not kept, not even in `waiting`, which
+            // would hold its `tx_id` and turn away a copy signed by the row's keys.
+            Ok(_) if is_signed_by_other_keys_than_its_row(&self.storage, &transaction) => {
+                Placement::Refused(Refusal::SignedByOtherKeys)
+            }
             Ok(gas) => {
                 let entry = PoolEntry {
                     sender,
@@ -2003,16 +2073,12 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
 
     /// The body of a transaction the node holds, with or without its authorization (design
     /// §8.7): what the stateless block rules and execution read.
-    pub(crate) fn held_body(&self, tx_id: TxHash) -> Option<TxBody> {
+    pub(crate) fn held_body(&self, tx_id: TxHash) -> Option<TransactionBody> {
         self.pending
             .held(tx_id)
-            .map(|transaction| transaction.body.clone())
+            .map(Transaction::body)
             .or_else(|| self.storage.tx_body(tx_id))
-            .or_else(|| {
-                self.waiting
-                    .get(tx_id)
-                    .map(|transaction| transaction.body.clone())
-            })
+            .or_else(|| self.waiting.get(tx_id).map(Transaction::body))
     }
 
     fn is_held(&self, tx_id: TxHash) -> bool {
@@ -2484,10 +2550,13 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         }
 
         // E3: the block reaches the tables, with the transactions held for it in memory. Its
-        // state is not validated yet.
+        // state is not validated yet. A copy held for it is written unless the node holds a
+        // row of that transaction that it may not replace.
+        let storage = &self.storage;
         let mut ops: Vec<WriteOp> = tx_ids
             .iter()
             .filter_map(|tx_id| self.pending.unhold(*tx_id))
+            .filter(|transaction| may_write_copy(storage, transaction))
             .map(|transaction| WriteOp::PutTx { transaction })
             .collect();
         let removed = self.pending.remove(block_hash).expect("present");
@@ -2558,7 +2627,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             let Some(body) = self.held_body(*tx_id) else {
                 return Err(BlockRuleFailure::MissingTx);
             };
-            check_tx_rules(header, &body)?;
+            check_tx_rules(header, action_of(&body))?;
         }
         Ok(())
     }
@@ -2582,11 +2651,11 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         for tx_id in tx_ids {
             // A row that holds the body alone is held (design §8.7).
             if let Some(held) = self.pending.held(*tx_id) {
-                check_tx_rules(header, &held.body)?;
+                check_tx_rules(header, action_body(held))?;
             } else if let Some(body) = self.storage.tx_body(*tx_id) {
-                check_tx_rules(header, &body)?;
+                check_tx_rules(header, action_of(&body))?;
             } else if let Some(waiting) = self.waiting.get(*tx_id) {
-                check_tx_rules(header, &waiting.body)?;
+                check_tx_rules(header, action_body(waiting))?;
                 from_waiting.push(waiting.clone());
             } else {
                 missing.push(*tx_id);
@@ -2812,9 +2881,28 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             .expect("a stored block's list of transaction IDs is stored with it")
     }
 
-    /// The bodies of `tx_ids`, a stored block's transactions, in the same order: what
-    /// executing the block reads. Some are held without their authorization (design §8.7).
-    fn block_bodies(&self, tx_ids: &[TxHash]) -> Vec<TxBody> {
+    /// The stored transactions `tx_ids`, those of a stored block or of the pool, in the same
+    /// order, each as its body and the keys that signed it: what executing them reads.
+    /// The keys of a transaction held with its authorization, which the node verified, are
+    /// those of its signatures. One held as its body alone (design §8.7) has the keys its row
+    /// was written with, which a proof the node verified covers: they signed the transaction
+    /// whichever block holds it.
+    ///
+    /// Read in one go ([`Storage::signed_bodies`]): a block holds up to thousands. A pool
+    /// transaction is read the same way, for a template.
+    fn stored_signed_bodies(&self, tx_ids: &[TxHash]) -> Vec<(TransactionBody, RecordSigners)> {
+        self.storage
+            .signed_bodies(tx_ids)
+            .into_iter()
+            .map(|signed_body| {
+                signed_body.expect("the transactions of a stored block and of the pool are stored")
+            })
+            .collect()
+    }
+
+    /// The bodies of `tx_ids`, a stored block's transactions, in the same order. Some are
+    /// held without their authorization (design §8.7).
+    pub(crate) fn block_bodies(&self, tx_ids: &[TxHash]) -> Vec<TransactionBody> {
         // Read in one go: a block holds up to thousands.
         self.storage
             .tx_bodies(tx_ids)
@@ -2867,14 +2955,19 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         let stored = *self.chain.get(block_hash).expect("a stored block");
         let header = stored.header;
         let tx_ids = self.stored_block_tx_ids(block_hash);
-        let bodies = self.block_bodies(&tx_ids);
-        let limits = GasLimits {
-            gas_max: self.config.gas_max,
-            block_gas_limit: self.config.block_gas_limit,
-        };
-        let applied: Result<Vec<WriteOp>, StateFailure> =
-            self.executor
-                .apply(&self.storage, &self.rules, limits, &header, &bodies);
+        let signed = self.stored_signed_bodies(&tx_ids);
+        let signed_bodies: Vec<SignedBody<'_>> = signed
+            .iter()
+            .map(|(body, signers)| SignedBody::new(body, signers))
+            .collect();
+        let applied: Result<Vec<WriteOp>, StateFailure> = self.executor.apply_kinds(
+            &self.storage,
+            &self.rules,
+            &self.config.execution_params(),
+            self.config.block_gas_limit,
+            &header,
+            &signed_bodies,
+        );
         let Ok(mut ops) = applied else {
             self.state_invalid(block_hash, now);
             return false;
@@ -3000,7 +3093,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             let gas = self
                 .storage
                 .tx(pool_tx)
-                .and_then(|transaction| self.check_state(&transaction).ok());
+                .and_then(|transaction| self.check_state(&transaction, now).ok());
             if let Some(gas) = gas {
                 self.pool.set_gas(pool_tx, gas);
                 return;
@@ -3046,7 +3139,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         // Within a nonce the pool's own goes first: a tip change is no new offer, so another of
         // the sender's takes the slot only by the replacement margin, as on arrival.
         offers.sort_by_key(|(transaction, _)| {
-            let body = &transaction.body;
+            let body = action_body(transaction);
             let tx_id = transaction.tx_hash();
             let is_not_the_pool_tx = pool_tx != Some(tx_id);
             (
@@ -3636,15 +3729,77 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         now.max(tip_header.timestamp.saturating_add(1))
     }
 
+    /// The content of a block on the tip stamped `timestamp` at `base_price` that holds the
+    /// transactions of `selected`, pool transactions in the order of selection: the header's
+    /// gas and `release_commitment` and the block's priority fees, found by running the
+    /// release phase and then the transactions from the tip's state, once
+    /// ([`Executor::block_fields`]). A transaction
+    /// that fails there is left out, and so are the first whose gas would take the block's
+    /// above the limit and every one after it: its gas inside the block can be above its gas
+    /// at the tip. Returns the transactions the block holds with the content; `None` where
+    /// the release phase itself fails, which no block on this tip at this time passes.
+    ///
+    /// The content of the last shared template, kept while block production is stopped too,
+    /// is taken where it is for the same tip, the same transactions and the same timestamp.
+    /// A template is executed again for every other second: a pool transaction that fails
+    /// stays in the pool.
+    fn template_content(
+        &self,
+        producer: &ProducerState,
+        mut selected: Vec<TxHash>,
+        base_price: u128,
+        timestamp: u64,
+    ) -> Option<(Vec<TxHash>, BlockContent)> {
+        let tip = self.chain.tip();
+        let built_before = producer
+            .last_shared
+            .as_ref()
+            .and_then(|built| built.content_for(tip.hash, &selected, timestamp));
+        if let Some(content) = built_before {
+            return Some((selected, content));
+        }
+        let signed = self.stored_signed_bodies(&selected);
+        let signed_bodies: Vec<SignedBody<'_>> = signed
+            .iter()
+            .map(|(body, signers)| SignedBody::new(body, signers))
+            .collect();
+        // The one failure is the release phase's: no block on this tip at this time.
+        let fields = self
+            .executor
+            .block_fields(
+                &self.storage,
+                &self.config.execution_params(),
+                self.config.block_gas_limit,
+                base_price,
+                timestamp,
+                &signed_bodies,
+            )
+            .ok()?;
+        // `left_out` is ascending: each index is looked for once, in order.
+        let mut left_out = fields.left_out.iter().copied().peekable();
+        let mut index = 0;
+        selected.retain(|_| {
+            let is_held = left_out.next_if_eq(&index).is_none();
+            index += 1;
+            is_held
+        });
+        let content = BlockContent {
+            gas: fields.gas,
+            tx_list_commitment: tx_list_root(&selected),
+            release_commitment: fields.release_commitment,
+            priority_fees: fields.priority_fees,
+        };
+        Some((selected, content))
+    }
+
     /// Builds the next template and emits it if it changed, or if `force` (a new tip or
     /// timestamp). Emits `Template(None)` when block production must stop: while the node is
     /// not synced, when the difficulty rule cannot say the target of the tip's child, or while
     /// a block on the tip would be stamped further ahead of the clock than nodes accept.
     ///
-    /// The selection is made again every time; the block's gas and the root of its ID list
-    /// are read and computed only when the tip or the selection changed, since they are
-    /// functions of the two alone. A clock tick, and block production that resumes after a peer's sync,
-    /// then cost no storage read.
+    /// The selection is made again every time; the block's gas, its release commitment and
+    /// the root of its ID list are computed only when the tip, the selection or the timestamp
+    /// changed ([`Self::template_content`]).
     fn rebuild_template(&mut self, now: u64, force: bool) {
         let Some(producer_config) = self.config.producer else {
             return;
@@ -3688,61 +3843,19 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                         })
                     })
                     .collect();
-                let priority_fee_by_id: HashMap<TxHash, u128> = candidates
-                    .iter()
-                    .map(|candidate| (candidate.tx_id, candidate.priority_fee))
-                    .collect();
                 let (tx_ids, _) = select_transactions(
                     candidates,
                     self.config.block_gas_limit,
                     self.config.max_txs_per_block,
                 );
-                let built_before = producer
-                    .last_shared
-                    .as_ref()
-                    .and_then(|built| built.content_for(tip.hash, &tx_ids));
-                let content = built_before.unwrap_or_else(|| {
-                    // The header's gas is exact: the selection executed in order, each
-                    // transaction against the state after the previous one (two that pay one
-                    // new address do not both create it). It is at most the sum the selection
-                    // was bounded by.
-                    let selected: Vec<Transaction> = tx_ids
-                        .iter()
-                        .map(|tx_id| {
-                            self.storage
-                                .tx(*tx_id)
-                                .expect("a pool transaction is stored")
-                        })
-                        .collect();
-                    let bodies: Vec<&TxBody> = selected
-                        .iter()
-                        .map(|transaction| &transaction.body)
-                        .collect();
-                    let gas_of_each = self.executor.gas_of_each_in_order(&self.storage, &bodies);
-                    let gas_and_priority_fee: Vec<(u64, u128)> = tx_ids
-                        .iter()
-                        .zip(&gas_of_each)
-                        .map(|(tx_id, gas)| {
-                            let priority_fee = priority_fee_by_id
-                                .get(tx_id)
-                                .expect("a selected transaction was offered with its fee");
-                            (*gas, *priority_fee)
-                        })
-                        .collect();
-                    BlockContent {
-                        gas: gas_of_each
-                            .iter()
-                            .fold(0u64, |total, gas| total.saturating_add(*gas)),
-                        tx_list_commitment: tx_list_root(&tx_ids),
-                        priority_fees: priority_fees(&gas_and_priority_fee),
-                    }
-                });
+                let (tx_ids, content) =
+                    self.template_content(producer, tx_ids, u128::from(base_price), timestamp)?;
                 Some(Arc::new(SharedTemplate::new(
-                    tip, base_price, target, tx_ids, content,
+                    tip, base_price, target, timestamp, tx_ids, content,
                 )))
             });
         let template = shared.as_ref().map(|shared| {
-            SharedTemplate::clone(shared).into_template(producer_config.reward_address, timestamp)
+            SharedTemplate::clone(shared).into_template(producer_config.reward_address)
         });
         let changed = match (&producer.template, &template) {
             (None, None) => false,
@@ -3991,11 +4104,13 @@ fn check_timestamp(header: &BlockHeader, parent: &StoredHeader) -> Result<(), He
 
 /// The stateless rules one transaction of a block must meet (design §4.1): the second half of
 /// the Price rule and the Amount rule.
-fn check_tx_rules(header: &BlockHeader, body: &TxBody) -> Result<(), BlockRuleFailure> {
-    if *body.price < u128::from(header.base_price) {
+fn check_tx_rules(header: &BlockHeader, action: &ActionBody) -> Result<(), BlockRuleFailure> {
+    if *action.price < u128::from(header.base_price) {
         return Err(BlockRuleFailure::PriceBelowBase);
     }
-    if !body.has_positive_amounts() {
+    if let TxAction::Transfers(transfers) = &action.action
+        && !have_positive_amounts(transfers.as_slice())
+    {
         return Err(BlockRuleFailure::NonPositiveAmount);
     }
     Ok(())
@@ -4017,6 +4132,39 @@ fn is_bumped(new: u128, old: u128, bump_percent: u64) -> bool {
     whole
         .and_then(|whole| whole.checked_add(rounded_up_rest))
         .is_some_and(|required_increase| increase >= required_increase)
+}
+
+/// Whether `copy`, a transaction whose signatures verified, may be written to `txs`: when the
+/// node holds no row of it, or a row of its body alone written with the keys that signed the
+/// copy, which gives way to it as in E1 (design §8.7). Any other row stays as it is: the
+/// `tx_id` covers the body alone, so the copy may be signed by other keys of the account than
+/// those the row has, which the blocks that include it were executed or recorded with, and
+/// which a reorg reads again.
+fn may_write_copy<S: Storage>(storage: &S, copy: &Transaction) -> bool {
+    !storage.has_tx(copy.tx_hash()) || replaces_its_body_alone_row(storage, copy)
+}
+
+/// Whether the node holds a `txs` row of `copy`'s body alone written with the keys that
+/// signed `copy`, a transaction whose signatures verified: such a row gives way to it (design
+/// §8.7). Only to a copy of those keys, which a proof covers and which execution reads when a
+/// reorg applies the row's block again.
+fn replaces_its_body_alone_row<S: Storage>(storage: &S, copy: &Transaction) -> bool {
+    storage.proven_signers(copy.tx_hash()) == Some(RecordSigners::of_transaction(copy))
+}
+
+/// Whether `copy`, a transaction whose signatures verified, is signed by other keys than the
+/// `txs` row of its `tx_id`: the keys of the row's signatures, or for a row of its body alone
+/// the keys it was written with. `false` when the node holds no row of it. Such a row stays
+/// as it is: the `tx_id` covers the body alone, and the blocks that include the row were
+/// executed or recorded with its keys, which a reorg reads again (design §8.7).
+fn is_signed_by_other_keys_than_its_row<S: Storage>(storage: &S, copy: &Transaction) -> bool {
+    let tx_id = copy.tx_hash();
+    let row_signers = storage.proven_signers(tx_id).or_else(|| {
+        storage
+            .tx(tx_id)
+            .map(|row| RecordSigners::of_transaction(&row))
+    });
+    row_signers.is_some_and(|row_signers| row_signers != RecordSigners::of_transaction(copy))
 }
 
 #[cfg(test)]

@@ -3,6 +3,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use ledger_core::{AccountDelays, DefinitionChange, Digest, KeyHash, PendingChange, SignerSet};
 
 use super::*;
+use crate::authorization_record::RecordSigners;
 use crate::block::test_support::{header, seal};
 use crate::transaction::test_support::{address, transaction};
 use crate::transaction::{Amount, Nonce};
@@ -267,13 +268,16 @@ fn a_txs_row_without_an_authorization_holds_the_body_alone() {
     let tx = transaction(1, 0, 5, 2, 10);
     let tx_id = tx.tx_hash();
     let after = BlockHash::from([4; 32]);
+    let signers = RecordSigners::of_signatures(tx.signer_key_hashes());
     storage.write(vec![WriteOp::PutProvenBody {
-        body: tx.body.clone(),
+        body: tx.body(),
+        signers: signers.clone(),
         after,
     }]);
+    assert_eq!(storage.proven_signers(tx_id), Some(signers.clone()));
     assert!(storage.has_tx(tx_id));
     assert_eq!(storage.tx(tx_id), None);
-    assert_eq!(storage.tx_body(tx_id), Some(tx.body.clone()));
+    assert_eq!(storage.tx_body(tx_id), Some(tx.body()));
     assert_eq!(storage.proven_by(tx_id), Some(after));
     assert_eq!(storage.tx_ids(), vec![tx_id]);
     assert_eq!(storage.num_txs(), 1);
@@ -282,16 +286,19 @@ fn a_txs_row_without_an_authorization_holds_the_body_alone() {
         transaction: tx.clone(),
     }]);
     assert_eq!(storage.tx(tx_id), Some(tx.clone()));
-    assert_eq!(storage.tx_body(tx_id), Some(tx.body.clone()));
+    assert_eq!(storage.tx_body(tx_id), Some(tx.body()));
     assert_eq!(storage.proven_by(tx_id), None);
+    assert_eq!(storage.proven_signers(tx_id), None);
     assert_eq!(storage.num_txs(), 1);
     // Written as its body alone again: the authorization is discarded, the body kept.
     storage.write(vec![WriteOp::PutProvenBody {
-        body: tx.body.clone(),
+        body: tx.body(),
+        signers: signers.clone(),
         after,
     }]);
+    assert_eq!(storage.proven_signers(tx_id), Some(signers));
     assert_eq!(storage.tx(tx_id), None);
-    assert_eq!(storage.tx_body(tx_id), Some(tx.body.clone()));
+    assert_eq!(storage.tx_body(tx_id), Some(tx.body()));
     assert_eq!(storage.proven_by(tx_id), Some(after));
     assert_eq!(storage.num_txs(), 1);
     // Deleting the row deletes the body and the mark.

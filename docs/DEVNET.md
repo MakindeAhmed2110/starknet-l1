@@ -13,7 +13,7 @@ seals one at a time, drawn at random, with SHA-256d work on a simulated Bitcoin 
 only process that hashes, and a network without one makes no blocks), a
 wallet (`spq-devnet wallet`: a node that produces no blocks, holds the keys of
 those accounts, sends signed payments to the producers and tracks the balances and nonces) and a
-late joiner; logs go to `devnet-logs/`. With `DATA_DIR=<dir>` every process keeps its chain and state on disk (`--data-dir`, a redb database file) and continues from them on the next run.
+late joiner; logs go to `devnet-logs/`. With `DATA_DIR=<dir>` every process keeps its chain and state on disk (`--data-dir`, a redb database file) and continues from them on the next run. A database file of another format version than the build's is refused when it opens, as one written before the transactions of the account design is: remove the directory, and the devnet starts over from its genesis. A build that changes the network's constants, such as the delay parameters (`delay_params` in `crates/starknet-pq-devnet/src/chain_params.rs`), restarts the whole devnet the same way, every process's directory removed: a database is not bound to those constants, so one written under others still opens, and nodes of the two builds take each other as peers.
 
 To run a network on Kubernetes, one producer, miner or wallet per pod with its own volume, see
 [`deploy/k8s`](../deploy/k8s/README.md).
@@ -61,12 +61,12 @@ the tip is another block. `spq_getNetwork` and `spq_getBlock` name no tip and ta
 
 | Method | Parameters | Result |
 |---|---|---|
-| `spq_getNetwork` | none | `api_version`, `network_id`, `genesis_hash`, `scheme`, `tx_format` (`"transfer"`), `block_interval_secs`, `max_future_timestamp_secs`, `funded_accounts`, `node_commit` (`null` unless the build was given `SPQ_NODE_COMMIT`) |
+| `spq_getNetwork` | none | `api_version`, `network_id`, `genesis_hash`, `scheme`, `tx_format` (`"action"`: a transaction of the account design, and no other is accepted), `block_interval_secs`, `max_future_timestamp_secs`, `funded_accounts`, `node_commit` (`null` unless the build was given `SPQ_NODE_COMMIT`) |
 | `spq_getTip` | none | `hash`, `height`, `timestamp`, `next_base_price` |
 | `spq_getAccount` | `address`, `at` | `tip`, `address`, `exists`, `balance`, `nonce`, `pool_tx` (the account's transaction in the pool, or `null`) |
 | `spq_submitTransaction` | `transaction`: the canonical encoding, as hex | `hash`, and `status`: `pool`, `waiting` or `included` |
 | `spq_getTransactionStatus` | `hash`, `at` | `tip`, and `status`: `unknown`, `pool` (with `price_below_base`), `waiting`, or `included` (with `block_hash`, `height`, `position` and `depth`, which is 1 in the tip) |
-| `spq_getBlock` | `block_id`: a hash, a height on the current chain or `"latest"`; `bodies` | `hash`, `height`, `parent_hash`, `timestamp`, `gas`, `base_price`, `reward_address`, `tx_list_commitment`, `tx_hashes`, and with `bodies` the decoded `transactions`, which is `null` if the node does not hold every body of the block; the whole result is `null` for a block the node does not store |
+| `spq_getBlock` | `block_id`: a hash, a height on the current chain or `"latest"`; `bodies` | `hash`, `height`, `parent_hash`, `timestamp`, `gas`, `base_price`, `reward_address`, `tx_list_commitment`, `tx_hashes`, and with `bodies` the decoded `transactions` (each with its `action`: `transfers`, `change_definition` or `alert`, and `definition`, the hex of the definition its first transaction declares or `null`), which is `null` if the node does not hold every body of the block; the whole result is `null` for a block the node does not store |
 
 A transaction the node refuses is an error: its code, its name as the message, and `data`.
 
@@ -82,6 +82,8 @@ A transaction the node refuses is an error: its code, its name as the message, a
 | 8 | `POOL_FULL` | |
 | 9 | `MARGIN_NOT_MET`: the account's pool transaction is not outbid in both price and priority | `pool_tx` |
 | 10 | `WAITING_FULL` | |
+| 11 | `RULE_NOT_MET`: a rule of execution refuses it at the tip, such as a key that is not the account's. One that reads the state may pass later; one that reads only the transaction and the network's parameters (a priority above the tip cap) never does | `rule` |
+| 12 | `SIGNED_BY_OTHER_KEYS`: the node holds this transaction's body signed by, or proven with, other keys of the account, and keeps that copy | |
 | 20 | `TIP_MOVED`: a read pinned with `at`, at another tip | `tip` |
 
 The signature is checked once the bytes decode and before the node's own checks, so a
