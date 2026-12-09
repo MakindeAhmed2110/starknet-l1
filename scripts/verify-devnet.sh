@@ -4,9 +4,9 @@
 #
 # Starts two block producers, a miner that seals for both and a wallet on localhost, in memory,
 # and checks from their metrics endpoints that the chain grows, the miner sealed its blocks, the
-# wallet's payments are included, both producers are on the same tip, and no process judged a
-# signature or a block invalid; and from the second producer's JSON-RPC API that it answers its
-# health check and names a tip at that height. Prints one line
+# wallet's payments are included and its delayed ones released, both producers are on the same
+# tip, and no process judged a signature or a block invalid; and from the second producer's
+# JSON-RPC API that it answers its health check and names a tip at that height. Prints one line
 # per step, so a failure names the step that failed, and then the last lines of every log.
 # A process of this run that exits fails the run at once, so the figures read always come
 # from the processes started here, never from an earlier run still holding the ports.
@@ -162,6 +162,17 @@ payments_included() {
     [ "${confirmed:-0}" -ge "$target_confirmed_payments" ]
 }
 
+# Every other funded account's payments wait 2 seconds: the wallet saw one released, and the
+# release phase of both producers released at least one.
+delayed_payments_released() {
+    local wallet released_0 released_1
+    wallet=$(metric 2 spq_wallet_transfers_released)
+    released_0=$(metric 0 'spq_releases_total{effect="released"}')
+    released_1=$(metric 1 'spq_releases_total{effect="released"}')
+    seen="released: wallet ${wallet:-?}, producer-0 ${released_0:-?}, producer-1 ${released_1:-?}"
+    [ "${wallet:-0}" -ge 1 ] && [ "${released_0:-0}" -ge 1 ] && [ "${released_1:-0}" -ge 1 ]
+}
+
 # Two samples of one producer are not atomic, so the tip is read as (height, hash prefix) and
 # compared only when both producers report the same height.
 producers_agree() {
@@ -212,6 +223,7 @@ step "the chain reaches height $target_height on every process" chain_grows
 step "the second producer's API passes its health check and names the tip" api_answers
 step "the miner sealed the chain's blocks and the producers hashed nothing" miner_sealed
 step "the wallet's payments are included in blocks" payments_included
+step "the wallet's delayed payments are released on both producers" delayed_payments_released
 step "both producers are on the same tip" producers_agree
 step "no signature or block was judged invalid" nothing_invalid
 

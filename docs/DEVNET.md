@@ -128,6 +128,14 @@ The signature is checked once the bytes decode and before the node's own checks,
 transaction with a bad signature and a spent nonce is `INVALID_SIGNATURE`. A price below the next base price is not refused: the
 transaction waits in the pool, and its status says `price_below_base`.
 
+Every other funded account, those of odd index, has account 0 as its guardian and transfers
+that wait 2 seconds (the network's shortest delay for an account with a guardian): a block
+requests such a payment, and the first block stamped 2 seconds after it releases it. A
+transfer of an account with a guardian is signed by both, so the wallet signs these with the
+account's key and account 0's. It holds them back until a block includes account 0's first
+payment, which declares it: until then a node has no definition of the guardian to check its
+signature against, and refuses them. The others pay in their block, signed by their own key.
+
 To use funded accounts by hand next to the devnet's wallet, start the wallet with
 `--wallet-accounts N` (`WALLET_ACCOUNTS=N scripts/devnet.sh`): it pays between the first `N`
 funded accounts only, and neither spends from the others nor pays them.
@@ -136,7 +144,8 @@ funded accounts only, and neither spends from the others nor pays them.
 
 Each process prints a status line every few seconds (`h=… tip=… peers=… pool=…`, and
 `proven=…`, the height where its proven chain ends; for the wallet also `sent`, `confirmed`,
-`pending`; for a miner `sealed`, `stale`, `jobs`, `hashes`) and logs these events:
+`pending`, and `waiting`, `released`, `dropped` for the payments of accounts whose transfers
+wait; for a miner `sealed`, `stale`, `jobs`, `hashes`) and logs these events:
 
 | Line | Meaning |
 |---|---|
@@ -189,7 +198,8 @@ The others are gauges.
 | `spq_wallet_accounts`, `spq_wallet_balance` | (wallet) its accounts and the sum of their balances |
 | `spq_wallet_txs_sent_total`, `spq_wallet_txs_confirmed`, `spq_wallet_txs_pending` | (wallet) payments sent, included now, and waiting for a block |
 | `spq_wallet_rebroadcasts_total`, `spq_wallet_txs_reverted_total` | (wallet) announcements repeated; confirmed payments a reorg took out |
-| `spq_wallet_payment_interval_seconds`, `spq_wallet_payment_gas` | (wallet) the time between two payments and the gas of each: the block interval over the first is the payments per block it paces, and that times the second the gas per block. That is `TXS_PER_BLOCK` up to the interval's rounding down to the millisecond and its floor of 10 ms: 141 a minute paces 141.18, 1024 per 10 seconds 1000 |
+| `spq_wallet_transfers_waiting`, `spq_wallet_transfers_released`, `spq_wallet_transfers_dropped` | (wallet) payments of accounts with a transfer delay that the chain includes: those no block has released or dropped yet, those released, and those dropped, as the node's release log tells (a reorg can lower the last two) |
+| `spq_wallet_payment_interval_seconds`, `spq_wallet_payment_gas` | (wallet) the time between two payments and the gas of each from an account that pays in its block (one from an account whose transfers wait pays its guardian's signature and the weight of its release on top): the block interval over the first is the payments per block it paces, and that times the second about the gas per block. That is `TXS_PER_BLOCK` up to the interval's rounding down to the millisecond and its floor of 10 ms: 141 a minute paces 141.18, 1024 per 10 seconds 1000 |
 | `spq_wallet_inclusion_seconds` | (wallet) histogram: from sending a payment to first seeing it included, to the second and no finer than the wallet reads its accounts |
 | `spq_wallet_signing_seconds` | (wallet) histogram: time to sign a payment |
 

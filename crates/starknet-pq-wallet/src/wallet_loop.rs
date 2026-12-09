@@ -5,15 +5,16 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use ledger_core::TxHash;
 use ledger_core::transaction_kinds::Transaction;
-use starknet_pq_net::service::{NodeHandle, ServiceStopped};
+use starknet_pq_net::service::{NodeHandle, ReleaseReport, ServiceStopped};
 use starknet_pq_p2p::hash::BlockHash;
 use starknet_pq_p2p::node::{Placement, SubmitOutcome};
 use starknet_pq_p2p::units::PeerId;
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 
-use crate::wallet::{PayError, Payment, Wallet, WalletStats, WalletTimings};
+use crate::wallet::{PayError, Payment, TransferEnd, Wallet, WalletStats, WalletTimings};
 
 /// What the wallet pays next from an account: called with the account's number and the nonce
 /// the payment will carry.
@@ -149,7 +150,7 @@ pub fn spawn(
             let num_accounts = lock(&wallet).num_accounts();
             let Some(account) = (0..num_accounts)
                 .map(|offset| (next_account + offset) % num_accounts)
-                .find(|account| lock(&wallet).is_idle(*account))
+                .find(|account| lock(&wallet).may_pay(*account))
             else {
                 continue;
             };
@@ -249,7 +250,74 @@ async fn refresh(
         let record = handle.account(address).await?;
         lock(wallet).observe(account, record, now_secs());
     }
+    follow_releases(handle, wallet).await?;
     *refreshed_at_tip = Some(tip);
+    Ok(())
+}
+
+/// What the wallet asks the node to follow its delayed transfers.
+pub(crate) trait ReleaseReads {
+    /// [`NodeHandle::release_reports`]: a report on each of `transfers`, in their order, in one
+    /// round trip.
+    async fn release_reports(
+        &self,
+        transfers: Vec<(TxHash, Option<BlockHash>)>,
+    ) -> Result<Vec<ReleaseReport>, ServiceStopped>;
+}
+
+impl ReleaseReads for NodeHandle {
+    async fn release_reports(
+        &self,
+        transfers: Vec<(TxHash, Option<BlockHash>)>,
+    ) -> Result<Vec<ReleaseReport>, ServiceStopped> {
+        NodeHandle::release_reports(self, transfers).await
+    }
+}
+
+/// Asks `node` what became of every delayed transfer `wallet` follows, and has the wallet take
+/// the answers in: one round trip a refresh, however many it follows. With each transfer goes
+/// the block the wallet saw it end in, so that an end the release log no longer holds stands
+/// while that block is on the chain.
+async fn follow_releases(
+    node: &impl ReleaseReads,
+    wallet: &SharedWallet,
+) -> Result<(), ServiceStopped> {
+    let (followed, transfers): (Vec<_>, Vec<_>) = {
+        let wallet = lock(wallet);
+        wallet
+            .followed_transfers()
+            .into_iter()
+            .map(|(account, nonce, tx_id)| {
+                let end_block = wallet.end_block(account, nonce);
+                ((account, nonce, tx_id), (tx_id, end_block))
+            })
+            .unzip()
+    };
+    if followed.is_empty() {
+        return Ok(());
+    }
+    let reports = node.release_reports(transfers).await?;
+    assert_eq!(
+        reports.len(),
+        followed.len(),
+        "the node answers for every transfer it is asked about"
+    );
+    for ((account, nonce, tx_id), report) in followed.into_iter().zip(reports) {
+        let ReleaseReport {
+            last_release,
+            end_on_chain,
+        } = report;
+        let last_effect = last_release.map(|release| release.effect);
+        match lock(wallet).observe_release(account, nonce, last_release, end_on_chain) {
+            Some(TransferEnd::Released) => {
+                debug!(target: "wallet", account, tx = %tx_id, "delayed transfer released");
+            }
+            Some(TransferEnd::Dropped) => {
+                info!(target: "wallet", account, tx = %tx_id, effect = ?last_effect, "delayed transfer dropped");
+            }
+            None => {}
+        }
+    }
     Ok(())
 }
 

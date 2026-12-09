@@ -6,9 +6,9 @@ use std::num::NonZeroU64;
 use std::sync::Arc;
 
 use ledger_core::{
-    AccountDeclaration, AccountDefinition, AlertDelays, Amount, BLOCK_GAS_LIMIT, DelayBounds,
-    DelayParams, Encode, KIND_GAS_MAX, MAX_ALERT_STEPS, MAX_DELAY_BOUND_SECONDS, Salt, SigningKey,
-    TipCaps, WatchtowerWhitelist,
+    AccountDeclaration, AccountDefinition, AccountDelays, AlertDelays, Amount, BLOCK_GAS_LIMIT,
+    DelayBounds, DelayParams, Encode, KIND_GAS_MAX, KeyHash, MAX_ALERT_STEPS,
+    MAX_DELAY_BOUND_SECONDS, Salt, SigningKey, TipCaps, WatchtowerWhitelist,
 };
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::candidate_book::{CandidateCap, CandidateRefreshSecs};
@@ -85,6 +85,10 @@ pub const MAX_CONFIG_CHANGE_TIP: u128 = 1_000;
 /// The most an alert names as its priority fee per unit of gas, in base units
 /// (`MAX_ALERT_TIP`). A placeholder: the production value is open.
 pub const MAX_ALERT_TIP: u128 = 1_000;
+/// The transfer delay and the owner delay of a funded account of odd index, in seconds: the
+/// shortest an account with a guardian may set, so that its payments are released a few
+/// seconds after the block that requests them.
+pub const FUNDED_TRANSFER_DELAY_SECS: u64 = MIN_TRANSFER_DELAY_SECS;
 /// Accounts the genesis state funds when a network names no number, so that transactions can
 /// be sent from the first block.
 pub const DEFAULT_NUM_FUNDED_ACCOUNTS: u64 = 256;
@@ -150,10 +154,11 @@ pub struct ChainParams {
 /// key is derived from the network id, so anyone can sign for it. Deriving the keys takes a
 /// moment under the hash-based schemes, so this is built once and shared.
 ///
-/// Each account is the one its declaration declares: its key signs alone, with no delay and
-/// no watchtowers or guardian, under a salt derived from the network id and the index. The
-/// genesis state funds the declaration's address, and the account's first transaction
-/// carries the declaration.
+/// Each account is the one its declaration declares ([`funded_definition`]), under a salt
+/// derived from the network id and the index: its key signs alone, and every other account,
+/// those of odd index, has account 0 as its guardian and transfers that wait
+/// [`FUNDED_TRANSFER_DELAY_SECS`]. The genesis state funds the declaration's address, and the
+/// account's first transaction carries the declaration.
 pub struct FundedAccounts {
     keys: Vec<Arc<SigningKey>>,
     /// The declaration of each account, in account order.
@@ -200,13 +205,16 @@ impl FundedAccounts {
                 Arc::clone(&per_thread[thread][position])
             })
             .collect();
-        let declarations = (0..num_accounts)
-            .zip(&keys)
-            .map(|(index, key)| AccountDeclaration {
-                definition: AccountDefinition::single_key(key.public_key().key_hash()),
+        let mut declarations: Vec<AccountDeclaration> = Vec::with_capacity(keys.len());
+        for (index, key) in (0..num_accounts).zip(&keys) {
+            // Account 0 is declared first, and only an account of odd index, past it, reads it.
+            let guardian = || declarations[0].address();
+            let definition = funded_definition(index, key.public_key().key_hash(), guardian);
+            declarations.push(AccountDeclaration {
+                definition,
                 salt: params.funded_salt(index),
-            })
-            .collect();
+            });
+        }
         Self { keys, declarations }
     }
 
@@ -228,24 +236,34 @@ impl FundedAccounts {
         self.declarations[index].address()
     }
 
-    /// The declaration of account `index`: the single-key
-    /// definition of its key, with the salt `H(FUNDED_SALT_TAG, network id, index)`.
+    /// The declaration of account `index`: its definition ([`funded_definition`]), with the
+    /// salt `H(FUNDED_SALT_TAG, network id, index)`.
     pub fn declaration(&self, index: usize) -> &AccountDeclaration {
         &self.declarations[index]
     }
 
     /// The accounts as the wallet that pays from them takes them, in account order: each
-    /// key, shared, with its declaration.
+    /// key, shared, with its declaration, and for one of odd index account 0 as the guardian
+    /// whose key co-signs its payments.
     pub fn wallet_accounts(&self) -> Vec<WalletAccount> {
-        self.keys
-            .iter()
-            .zip(&self.declarations)
-            .map(|(key, declaration)| {
-                WalletAccount::new(Arc::clone(key), declaration.clone()).expect(
-                    "a funded account's declaration is the single-key definition of its key",
-                )
-            })
-            .collect()
+        let mut accounts: Vec<WalletAccount> = Vec::with_capacity(self.keys.len());
+        for (key, declaration) in self.keys.iter().zip(&self.declarations) {
+            let account = match accounts.first() {
+                Some(guardian) if declaration.definition.guardian().is_some() => {
+                    WalletAccount::with_guardian(Arc::clone(key), declaration.clone(), guardian)
+                        .expect(
+                            "a funded account with a guardian lists its key alone, at a \
+                             threshold of 1, and names account 0",
+                        )
+                }
+                _ => WalletAccount::new(Arc::clone(key), declaration.clone()).expect(
+                    "a funded account of even index lists its key alone, at a threshold of 1, \
+                     and names no guardian",
+                ),
+            };
+            accounts.push(account);
+        }
+        accounts
     }
 
     /// The state after genesis: every account holds [`FUNDED_BALANCE`].
@@ -255,6 +273,25 @@ impl FundedAccounts {
             .map(|declaration| (declaration.address(), FUNDED_BALANCE))
             .collect()
     }
+}
+
+/// The definition of funded account `index`, whose key has the hash `key_hash`. The key signs
+/// alone, and no watchtower is named. An account of even index transfers at once and has no
+/// guardian. One of odd index has `guardian()`, account 0's address, as its guardian; its
+/// transfers and its owner's config changes wait [`FUNDED_TRANSFER_DELAY_SECS`], and its
+/// guardian alone changes nothing.
+fn funded_definition(
+    index: u64,
+    key_hash: KeyHash,
+    guardian: impl FnOnce() -> Address,
+) -> AccountDefinition {
+    if index.is_multiple_of(2) {
+        return AccountDefinition::single_key(key_hash);
+    }
+    let delays = AccountDelays::without_recovery(FUNDED_TRANSFER_DELAY_SECS)
+        .expect("a delay of seconds is within the bound");
+    AccountDefinition::new(vec![key_hash], 1, delays, vec![], Some(guardian()))
+        .expect("one key at a threshold of 1, no watchtower and a guardian is a valid definition")
 }
 
 impl ChainParams {

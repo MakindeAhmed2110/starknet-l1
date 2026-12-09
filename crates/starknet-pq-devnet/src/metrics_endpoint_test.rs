@@ -452,9 +452,9 @@ fn every_metric_has_a_help_and_a_type_line_before_its_samples() {
         assert!(index > first_sample, "{name} has no sample");
         num_metrics += 1;
     }
-    // 32 of every process, 9 new with the chain's and the messages', 3 of the proofs, and 9 and 2
-    // of the wallet.
-    assert_eq!(num_metrics, 32 + 9 + 3 + 9 + 2);
+    // 32 of every process, 9 new with the chain's and the messages', 3 of the proofs, and 12 and
+    // 2 of the wallet.
+    assert_eq!(num_metrics, 32 + 9 + 3 + 12 + 2);
 }
 
 #[test]
@@ -468,6 +468,9 @@ fn a_wallet_adds_its_figures_and_a_missing_tip_header_drops_its_three() {
         pending: 3,
         rebroadcasts: 4,
         reverted: 1,
+        waiting: 5,
+        released: 40,
+        dropped: 2,
     };
     let exposition = render(&info(Role::Wallet), &snapshot(Some(wallet), None));
     let samples = samples(&exposition);
@@ -483,6 +486,9 @@ fn a_wallet_adds_its_figures_and_a_missing_tip_header_drops_its_three() {
         "spq_wallet_txs_pending 3",
         "spq_wallet_rebroadcasts_total 4",
         "spq_wallet_txs_reverted_total 1",
+        "spq_wallet_transfers_waiting 5",
+        "spq_wallet_transfers_released 40",
+        "spq_wallet_transfers_dropped 2",
         "spq_wallet_payment_interval_seconds 1.276",
         "spq_wallet_payment_gas 53048",
     ]

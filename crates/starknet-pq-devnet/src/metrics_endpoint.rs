@@ -581,6 +581,21 @@ pub fn render(info: &ProcessInfo, snapshot: &MetricsSnapshot) -> String {
             "Times a reorg took a confirmed transaction out of the chain.",
             wallet.reverted,
         );
+        out.gauge(
+            "spq_wallet_transfers_waiting",
+            "Delayed transfers the chain includes that no release phase released or dropped yet.",
+            wallet.waiting,
+        );
+        out.gauge(
+            "spq_wallet_transfers_released",
+            "Delayed transfers the chain released now; a reorg can lower it.",
+            wallet.released,
+        );
+        out.gauge(
+            "spq_wallet_transfers_dropped",
+            "Delayed transfers the chain dropped now; a reorg can lower it.",
+            wallet.dropped,
+        );
     }
     if let Some(wallet_load) = &info.wallet_load {
         let payment_interval_ms =
@@ -593,8 +608,10 @@ pub fn render(info: &ProcessInfo, snapshot: &MetricsSnapshot) -> String {
         );
         out.gauge(
             "spq_wallet_payment_gas",
-            "Gas of each of the wallet's payments: times the payments per block, the gas per \
-             block the wallet asks for.",
+            "Gas of each of the wallet's payments from an account that pays in its block; one \
+             from an account whose transfers wait has its guardian's signature and the weight \
+             of its release on top. Times the payments per block, about the gas per block the \
+             wallet asks for.",
             wallet_load.payment_gas,
         );
     }

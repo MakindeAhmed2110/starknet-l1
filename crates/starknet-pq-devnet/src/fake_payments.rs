@@ -25,13 +25,15 @@ pub const FAKE_MAX_BASE_PRICE: u128 = 2 * BASE_PRICE as u128;
 /// The least time between two payments of a wallet: 6000 a minute.
 pub const MIN_PAYMENT_INTERVAL: Duration = Duration::from_millis(10);
 
-/// The gas of every fabricated payment after its account's first: one transfer, signed by
-/// the account's one key, to an account the genesis funds and so creating no record. An
-/// account's first payment has more, since it carries the account's declaration. It is
-/// computed on a stand-in body whose sender and recipient are the zero address, with
-/// [`action_least_gas`], which charges no record creation whatever the recipient. The body's
-/// encoding is fixed-width, so the network, the sender, the recipient, the nonce past zero,
-/// the amount and the priority do not change it.
+/// The gas of every fabricated payment after its account's first, from an account whose
+/// transfers do not wait: one transfer, signed by the account's one key, to an account the
+/// genesis funds and so creating no record. An account's first payment has more, since it
+/// carries the account's declaration, and so does one from an account whose transfers wait
+/// (every other funded account), which pays its guardian's signature and the weight of its
+/// release on top. It is computed on a stand-in body whose sender and recipient are the zero
+/// address, with [`action_least_gas`], which charges no record creation whatever the
+/// recipient. The body's encoding is fixed-width, so the network, the sender, the recipient,
+/// the nonce past zero, the amount and the priority do not change it.
 pub fn fake_payment_gas() -> u64 {
     let body = ActionBody {
         version: TransactionVersion::V1,

@@ -1,8 +1,9 @@
 //! Three producers on localhost, with one miner that seals for all of them, make one chain:
 //! their tips converge, every main-chain block is one of theirs, more than one producer's
 //! blocks survive, the fabricated
-//! transactions a wallet node sends end up in blocks on all of them, and applying those blocks
-//! leaves all of them with the same account state.
+//! transactions a wallet node sends end up in blocks on all of them, the wallet follows its
+//! delayed ones to their release, and applying those blocks leaves all of them with the same
+//! account state.
 
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
@@ -202,6 +203,17 @@ async fn three_producers_converge_on_one_chain_and_one_state() {
             .unwrap()
             .wallet
             .is_some_and(|stats| stats.confirmed >= 3)
+    })
+    .await;
+    // The payments of every other account wait 2 seconds: the wallet, refreshing on each tip,
+    // follows one to its release.
+    wait_for("the wallet seeing a delayed payment released", || async {
+        wallet
+            .status()
+            .await
+            .unwrap()
+            .wallet
+            .is_some_and(|stats| stats.released >= 1)
     })
     .await;
     let wallet_status = wallet.status().await.unwrap();

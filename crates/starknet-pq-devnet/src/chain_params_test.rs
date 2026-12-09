@@ -1,3 +1,5 @@
+use ledger_core::RecoveryDelay;
+
 use super::*;
 use starknet_pq_p2p::compact_target::CompactTarget;
 use starknet_pq_p2p::units::Work;
@@ -147,23 +149,42 @@ fn a_funded_account_declares_its_key_alone_under_a_salt_of_its_network_and_index
         );
         Salt(*digest.as_bytes())
     };
+    // An account of even index: its key signs alone, at once, with no watchtowers or
+    // guardian.
     assert_eq!(
-        accounts.declaration(3),
+        accounts.declaration(4),
         &AccountDeclaration {
-            definition: AccountDefinition::single_key(accounts.key(3).public_key().key_hash()),
-            salt: salt(7, 3),
+            definition: AccountDefinition::single_key(accounts.key(4).public_key().key_hash()),
+            salt: salt(7, 4),
         }
     );
-    // The key signs alone, at once, with no watchtowers or guardian.
-    let definition = &accounts.declaration(3).definition;
+    let definition = &accounts.declaration(4).definition;
     assert_eq!(
         definition.key_hashes(),
-        [accounts.key(3).public_key().key_hash()]
+        [accounts.key(4).public_key().key_hash()]
     );
     assert_eq!(definition.threshold(), 1);
     assert_eq!(definition.transfer_delay_seconds(), 0);
     assert!(definition.watchtowers().is_empty());
     assert_eq!(definition.guardian(), None);
+    // One of odd index: its key signs alone, its transfers and its owner's changes wait the
+    // shortest delay, account 0 is its guardian, and its guardian alone changes nothing.
+    let definition = &accounts.declaration(3).definition;
+    assert_eq!(accounts.declaration(3).salt, salt(7, 3));
+    assert_eq!(
+        definition.key_hashes(),
+        [accounts.key(3).public_key().key_hash()]
+    );
+    assert_eq!(definition.threshold(), 1);
+    assert_eq!(definition.transfer_delay_seconds(), 2);
+    assert_eq!(definition.owner_delay_seconds(), 2);
+    assert_eq!(definition.recovery_delay(), RecoveryDelay::Never);
+    assert!(definition.watchtowers().is_empty());
+    assert_eq!(definition.guardian(), Some(accounts.address(0)));
+    assert!(accounts.wallet_accounts()[3].transfers_wait());
+    assert!(!accounts.wallet_accounts()[4].transfers_wait());
+    // Account 0, the guardian, has none of its own.
+    assert_eq!(accounts.declaration(0).definition.guardian(), None);
     // The salt differs per index and per network, and repeats for the same two.
     assert_ne!(accounts.declaration(3).salt, accounts.declaration(4).salt);
     assert_eq!(
@@ -271,7 +292,7 @@ fn the_number_of_funded_accounts_is_the_network_s_and_keeps_each_account() {
         let key = SigningKey::from_seed(params.scheme, &params.funded_seed(index)).unwrap();
         assert_eq!(
             many.declaration(index as usize).definition,
-            AccountDefinition::single_key(key.public_key().key_hash())
+            funded_definition(index, key.public_key().key_hash(), || many.address(0))
         );
         assert_eq!(many.key(index as usize).public_key(), key.public_key());
     }

@@ -126,14 +126,22 @@ async fn blocks_with_txs(handle: &NodeHandle) -> Vec<(BlockHash, Height, Vec<Aut
             .unwrap()
             .expect("a node that verified signatures holds them");
         if !transactions.is_empty() {
+            // The sender's one key, then, for a transfer its guardian co-signs, the
+            // guardian's.
             let entries = transactions
                 .iter()
-                .map(|transaction| AuthorizationEntry {
-                    tx_id: transaction.tx_hash(),
-                    key_hash: transaction
-                        .signer_key_hashes()
+                .flat_map(|transaction| {
+                    let signers = transaction.signer_key_hashes();
+                    let owner = signers
                         .owner
-                        .expect("an action carries its owner's authorization"),
+                        .expect("an action carries its owner's authorization");
+                    [Some(owner), signers.custodian]
+                        .into_iter()
+                        .flatten()
+                        .map(|key_hash| AuthorizationEntry {
+                            tx_id: transaction.tx_hash(),
+                            key_hash,
+                        })
                 })
                 .collect();
             blocks.push((block_hash, Height(height), entries));

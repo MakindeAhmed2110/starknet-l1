@@ -1,21 +1,28 @@
 //! The wallet's accounts and the transactions it sent, without I/O.
 //!
 //! The caller feeds it what the node's state says about each account ([`Wallet::observe`]) and
-//! asks it to pay ([`Wallet::pay`]) and which transactions to announce again
-//! ([`Wallet::due_rebroadcasts`]). Time is passed in as seconds, so it is deterministic.
+//! what the node's release log says about each delayed transfer it follows
+//! ([`Wallet::observe_release`]), and asks it to pay ([`Wallet::pay`]) and which transactions
+//! to announce again ([`Wallet::due_rebroadcasts`]). Time is passed in as seconds, so it is
+//! deterministic.
 
 use core::fmt;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use ledger_core::transaction::total_amount;
 use ledger_core::transaction_kinds::Transaction;
 use ledger_core::{
-    AccountAuthorization, AccountDeclaration, AccountRecord, Action, ActionBody, Address, Amount,
-    KeyHash, NetworkId, Nonce, SignerSet, SigningError, SigningKey, TransactionVersion, Transfers,
-    action_max_cost, action_max_gas, num_required_signatures,
+    AccountAuthorization, AccountDeclaration, AccountDefinition, AccountRecord, Action, ActionBody,
+    Address, Amount, KeyHash, NetworkId, Nonce, SignerSet, SigningError, SigningKey,
+    TransactionVersion, Transfers, TxHash, action_max_cost, action_max_gas,
+    num_required_signatures,
 };
 use starknet_pq_metrics::histogram::Histogram;
+use starknet_pq_p2p::hash::BlockHash;
+use starknet_pq_p2p::release_log::LoggedRelease;
+use starknet_pq_p2p::release_outcome::ReleaseEffect;
 
 /// The buckets of [`WalletTimings::inclusion`], in milliseconds: 1 second to 10 minutes.
 pub const INCLUSION_BOUNDS_MS: &[u64] = &[
@@ -54,8 +61,13 @@ pub enum PayError {
     /// The account's transaction at its current nonce is not included yet: an account has a
     /// single live transaction.
     Busy,
-    /// The balance does not cover the most the transaction can cost.
+    /// The balance does not cover the most the transaction can cost on top of the amounts of
+    /// the account's delayed transfers that await their release.
     BalanceNotCovered,
+    /// The account's guardian is an account of the wallet that has not declared its definition
+    /// yet. The node checks the guardian's signature against that definition, and refuses the
+    /// payment until a block includes the guardian's first transaction, which declares it.
+    GuardianUndeclared,
     /// The scheme's signing failed.
     Signing,
 }
@@ -68,6 +80,10 @@ impl fmt::Display for PayError {
                 "the account's last transaction is not included yet"
             ),
             Self::BalanceNotCovered => write!(formatter, "the balance does not cover the payment"),
+            Self::GuardianUndeclared => write!(
+                formatter,
+                "the account's guardian has not declared its definition yet"
+            ),
             Self::Signing => write!(formatter, "signing failed"),
         }
     }
@@ -91,6 +107,10 @@ pub struct WalletConfig {
     pub rebroadcast_after_secs: u64,
     /// Sent transactions are remembered this many nonces back, so that a reorg that takes one
     /// out of the chain finds it again instead of a new one being signed for the same nonce.
+    /// A delayed transfer is remembered further back for as long as it awaits its release:
+    /// its amounts are still in its account's balance, and no other payment may spend them.
+    /// Once it ended, it is remembered this many nonces past its account's nonce when the
+    /// wallet saw it end.
     pub keep_nonces: u64,
 }
 
@@ -98,6 +118,8 @@ pub struct WalletConfig {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Sent {
     transaction: Transaction,
+    /// The sum of its amounts.
+    amounts: Amount,
     /// When it was sent, in seconds.
     first_sent: u64,
     /// When it was last announced, in seconds.
@@ -106,6 +128,60 @@ struct Sent {
     confirmed: bool,
     /// Whether its time to inclusion is in the wallet's timings.
     inclusion_timed: bool,
+    /// Whether it is a delayed transfer: its account's transfers wait, so its block requests
+    /// it and a later block's release phase releases or drops it.
+    waits: bool,
+    /// While it is confirmed and `waits`: what the last release phase that examined it did,
+    /// with that phase's block, by the node's release log. `None` while none has.
+    last_release: Option<LoggedRelease>,
+    /// While it has ended: its account's nonce when the wallet saw the block that ended it
+    /// end it, set again when a reorg has another block end it. Its account may have used
+    /// many nonces while it waited, so `keep_nonces` counts from here: a reorg that takes out
+    /// only the block that ended it finds it again.
+    ended_at_nonce: Option<u64>,
+}
+
+impl Sent {
+    /// Whether it is a delayed transfer the chain includes that no release phase has released
+    /// or dropped: its amounts are in its account's balance, promised to it.
+    fn awaits_release(&self) -> bool {
+        self.confirmed && self.waits && self.end().is_none()
+    }
+
+    /// The nonce from which `keep_nonces` counts, at `nonce`: its own, or the account's nonce
+    /// when the wallet saw it end, whichever is later.
+    fn remembered_from(&self, nonce: u64) -> u64 {
+        self.ended_at_nonce
+            .map_or(nonce, |ended_at| ended_at.max(nonce))
+    }
+
+    /// What became of the delayed transfer in the end, once a release phase released or
+    /// dropped it.
+    fn end(&self) -> Option<TransferEnd> {
+        match self.last_release?.effect {
+            ReleaseEffect::Released => Some(TransferEnd::Released),
+            ReleaseEffect::DroppedCanceled | ReleaseEffect::DroppedInsufficientFunds => {
+                Some(TransferEnd::Dropped)
+            }
+            ReleaseEffect::Rescheduled { .. } => None,
+        }
+    }
+
+    /// The block whose release phase released or dropped it, once one did.
+    fn end_block(&self) -> Option<BlockHash> {
+        self.end()?;
+        self.last_release.map(|release| release.block_hash)
+    }
+}
+
+/// What became of a delayed transfer in the end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransferEnd {
+    /// Its amounts were paid.
+    Released,
+    /// A config change of the account canceled it, or the balance did not cover its amounts:
+    /// nothing was paid. Its fee was, in the block that requested it.
+    Dropped,
 }
 
 /// Why a key and a declaration do not make an account the wallet can pay from.
@@ -115,6 +191,15 @@ pub enum WalletAccountError {
     KeyNotInDefinition { key_hash: KeyHash },
     /// The definition asks for `threshold` signatures, and the wallet signs with one key.
     ThresholdAboveOne { threshold: u8 },
+    /// The definition names `guardian`, which co-signs every transfer, and the wallet was
+    /// given no key of it.
+    NoGuardianKey { guardian: Address },
+    /// The guardian the wallet was given, at `given`, is not the one the definition names:
+    /// `named`, or none.
+    NotTheGuardian {
+        named: Option<Address>,
+        given: Address,
+    },
 }
 
 impl fmt::Display for WalletAccountError {
@@ -129,40 +214,98 @@ impl fmt::Display for WalletAccountError {
                 "the declared definition asks for {threshold} signatures, and the wallet signs \
                  with one key"
             ),
+            Self::NoGuardianKey { guardian } => write!(
+                formatter,
+                "the declared definition names the guardian {guardian}, and the wallet holds no \
+                 key of it"
+            ),
+            Self::NotTheGuardian {
+                named: Some(named),
+                given,
+            } => write!(
+                formatter,
+                "the declared definition names the guardian {named}, not {given}"
+            ),
+            Self::NotTheGuardian { named: None, given } => write!(
+                formatter,
+                "the declared definition names no guardian, and {given} was given as one"
+            ),
         }
     }
 }
 
 impl std::error::Error for WalletAccountError {}
 
-/// An account the wallet pays from: a signing key, and the declaration of the account of the
-/// account design that the key signs for alone.
+/// An account the wallet pays from: a signing key, the declaration of the account of the
+/// account design that the key signs for alone, and the guardian that co-signs its transfers
+/// if the declaration names one.
 pub struct WalletAccount {
     key: Arc<SigningKey>,
     declaration: AccountDeclaration,
+    guardian: Option<Guardian>,
+}
+
+/// The guardian of a wallet account, as the wallet signs for it: its key, which signs alone,
+/// and the definition it declares, which the wallet takes as its config in force.
+struct Guardian {
+    key: Arc<SigningKey>,
+    address: Address,
+    definition: AccountDefinition,
 }
 
 impl WalletAccount {
-    /// The account that `declaration` declares, signed for by `key`.
+    /// The account that `declaration` declares, signed for by `key`, with no guardian.
     ///
     /// # Errors
     ///
-    /// The declaration's definition does not list the key's hash, or asks for more than one
-    /// signature: the wallet signs with this key alone.
+    /// The declaration's definition does not list the key's hash, asks for more than one
+    /// signature (the wallet signs with this key alone), or names a guardian, whose signature
+    /// every transfer of the account needs ([`Self::with_guardian`]).
     pub fn new(
         key: impl Into<Arc<SigningKey>>,
         declaration: AccountDeclaration,
     ) -> Result<Self, WalletAccountError> {
+        if let Some(guardian) = declaration.definition.guardian() {
+            return Err(WalletAccountError::NoGuardianKey { guardian });
+        }
         let key = key.into();
-        let key_hash = key.public_key().key_hash();
-        if !declaration.definition.key_hashes().contains(&key_hash) {
-            return Err(WalletAccountError::KeyNotInDefinition { key_hash });
+        check_signs_alone(&key, &declaration.definition)?;
+        Ok(Self {
+            key,
+            declaration,
+            guardian: None,
+        })
+    }
+
+    /// The account that `declaration` declares, signed for by `key`, whose guardian is the
+    /// wallet account `guardian`: its key co-signs every payment, which is signed by `both`.
+    /// The wallet takes the definition `guardian` declares as the guardian's config in force.
+    ///
+    /// # Errors
+    ///
+    /// The declaration's definition does not list the key's hash, asks for more than one
+    /// signature, or does not name `guardian`'s address as its guardian.
+    pub fn with_guardian(
+        key: impl Into<Arc<SigningKey>>,
+        declaration: AccountDeclaration,
+        guardian: &Self,
+    ) -> Result<Self, WalletAccountError> {
+        let given = guardian.declaration.address();
+        let named = declaration.definition.guardian();
+        if named != Some(given) {
+            return Err(WalletAccountError::NotTheGuardian { named, given });
         }
-        let threshold = declaration.definition.threshold();
-        if threshold != 1 {
-            return Err(WalletAccountError::ThresholdAboveOne { threshold });
-        }
-        Ok(Self { key, declaration })
+        let key = key.into();
+        check_signs_alone(&key, &declaration.definition)?;
+        Ok(Self {
+            key,
+            declaration,
+            guardian: Some(Guardian {
+                key: Arc::clone(&guardian.key),
+                address: given,
+                definition: guardian.declaration.definition.clone(),
+            }),
+        })
     }
 
     /// The account's signing key.
@@ -175,6 +318,30 @@ impl WalletAccount {
     pub fn declaration(&self) -> &AccountDeclaration {
         &self.declaration
     }
+
+    /// Whether the account's transfers wait: its declaration, which the wallet never changes,
+    /// has a transfer delay. One of an account without a delay pays in its block, unless an
+    /// alert of one of its watchtowers is active; the wallet does not follow that wait.
+    pub fn transfers_wait(&self) -> bool {
+        self.declaration.definition.transfer_delay_seconds() > 0
+    }
+}
+
+/// Checks that `key` signs for an account of `definition` alone: the definition lists its hash,
+/// at a threshold of 1.
+fn check_signs_alone(
+    key: &SigningKey,
+    definition: &AccountDefinition,
+) -> Result<(), WalletAccountError> {
+    let key_hash = key.public_key().key_hash();
+    if !definition.key_hashes().contains(&key_hash) {
+        return Err(WalletAccountError::KeyNotInDefinition { key_hash });
+    }
+    let threshold = definition.threshold();
+    if threshold != 1 {
+        return Err(WalletAccountError::ThresholdAboveOne { threshold });
+    }
+    Ok(())
 }
 
 /// One account: its key and declaration, what the node's state says about it, and what was
@@ -183,6 +350,8 @@ struct Account {
     account: WalletAccount,
     /// The address the account pays from: the address of its declaration.
     address: Address,
+    /// The number of the account's guardian when the guardian is one of the wallet's accounts.
+    guardian_account: Option<usize>,
     record: AccountRecord,
     sent: BTreeMap<u64, Sent>,
 }
@@ -191,7 +360,11 @@ struct Account {
 /// hash-based schemes, so it is done on this value, away from the wallet.
 pub struct UnsignedPayment {
     body: ActionBody,
+    /// The sum of the payment's amounts.
+    amounts: Amount,
     key: Arc<SigningKey>,
+    /// The guardian's key, which co-signs a body signed by `both`.
+    guardian_key: Option<Arc<SigningKey>>,
 }
 
 /// A signed payment, with the nonce of its account that it was signed at.
@@ -199,26 +372,32 @@ pub struct UnsignedPayment {
 pub struct SignedPayment {
     pub transaction: Transaction,
     pub nonce: Nonce,
+    /// The sum of the payment's amounts.
+    amounts: Amount,
 }
 
 impl UnsignedPayment {
-    /// Signs the payment with its account's key.
+    /// Signs the payment with its account's key, and with its guardian's when the account
+    /// has one.
     ///
     /// # Errors
     ///
     /// The scheme's signing failed.
     pub fn sign(self) -> Result<SignedPayment, PayError> {
-        let owner = self.key.authorize_tx(&self.body.action_hash())?;
+        let tx_id = self.body.action_hash();
+        let owner = self.key.authorize_tx(&tx_id)?;
+        let custody = self
+            .guardian_key
+            .map(|guardian_key| guardian_key.authorize_tx(&tx_id))
+            .transpose()?;
         let nonce = self.body.nonce;
         Ok(SignedPayment {
             transaction: Transaction::Action {
                 body: Box::new(self.body),
-                authorization: AccountAuthorization {
-                    owner,
-                    custody: None,
-                },
+                authorization: AccountAuthorization { owner, custody },
             },
             nonce,
+            amounts: self.amounts,
         })
     }
 }
@@ -239,13 +418,20 @@ pub struct WalletStats {
     pub rebroadcasts: u64,
     /// Times a reorg took a confirmed transaction out of the chain.
     pub reverted: u64,
+    /// Confirmed delayed transfers that no release phase released or dropped yet.
+    pub waiting: u64,
+    /// Delayed transfers the chain released now.
+    pub released: u64,
+    /// Delayed transfers the chain dropped now.
+    pub dropped: u64,
 }
 
 impl fmt::Display for WalletStats {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             formatter,
-            "accounts={} balance={} sent={} confirmed={} pending={} rebroadcasts={} reverted={}",
+            "accounts={} balance={} sent={} confirmed={} pending={} rebroadcasts={} reverted={} \
+             waiting={} released={} dropped={}",
             self.num_accounts,
             self.balance,
             self.sent,
@@ -253,6 +439,9 @@ impl fmt::Display for WalletStats {
             self.pending,
             self.rebroadcasts,
             self.reverted,
+            self.waiting,
+            self.released,
+            self.dropped,
         )
     }
 }
@@ -265,6 +454,8 @@ pub struct Wallet {
     confirmed: u64,
     rebroadcasts: u64,
     reverted: u64,
+    released: u64,
+    dropped: u64,
     timings: WalletTimings,
 }
 
@@ -272,10 +463,21 @@ impl Wallet {
     /// A wallet over `accounts`, numbered in that order. Every account starts with the record
     /// of an address the state does not know; [`Self::observe`] sets the real one.
     pub fn new(accounts: impl IntoIterator<Item = WalletAccount>, config: WalletConfig) -> Self {
+        let accounts: Vec<WalletAccount> = accounts.into_iter().collect();
+        let addresses: Vec<Address> = accounts
+            .iter()
+            .map(|account| account.declaration.address())
+            .collect();
         let accounts = accounts
             .into_iter()
-            .map(|account| Account {
-                address: account.declaration.address(),
+            .zip(&addresses)
+            .map(|(account, address)| Account {
+                address: *address,
+                guardian_account: account.guardian.as_ref().and_then(|guardian| {
+                    addresses
+                        .iter()
+                        .position(|address| *address == guardian.address)
+                }),
                 account,
                 record: AccountRecord::default(),
                 sent: BTreeMap::new(),
@@ -288,6 +490,8 @@ impl Wallet {
             confirmed: 0,
             rebroadcasts: 0,
             reverted: 0,
+            released: 0,
+            dropped: 0,
             timings: WalletTimings {
                 inclusion: Histogram::new(INCLUSION_BOUNDS_MS),
                 signing: Histogram::new(SIGNING_BOUNDS_MS),
@@ -309,10 +513,27 @@ impl Wallet {
         &self.accounts[account].record
     }
 
-    /// Whether the account has no transaction waiting at its current nonce, so that it can pay.
+    /// Whether the account has no transaction waiting at its current nonce.
     pub fn is_idle(&self, account: usize) -> bool {
         let account = &self.accounts[account];
         !account.sent.contains_key(&*account.record.nonce)
+    }
+
+    /// Whether account `account` can pay now: it is idle, and its guardian, if it has one, has
+    /// declared its definition.
+    pub fn may_pay(&self, account: usize) -> bool {
+        self.is_idle(account) && self.guardian_declared(account)
+    }
+
+    /// Whether the guardian of account `account` has declared its definition, which the node
+    /// checks the guardian's signature against. A guardian that is an account of the wallet
+    /// has declared once its observed nonce is past 0, since an account's first transaction
+    /// carries its declaration. True of an account with no guardian, and of one whose guardian
+    /// is not an account of the wallet: the wallet does not read its record.
+    fn guardian_declared(&self, account: usize) -> bool {
+        self.accounts[account]
+            .guardian_account
+            .is_none_or(|guardian| *self.accounts[guardian].record.nonce > 0)
     }
 
     /// Takes in the account's record at the node's tip, read at `now` in seconds. A nonce past
@@ -338,11 +559,20 @@ impl Wallet {
                 sent.confirmed = false;
                 self.confirmed -= 1;
                 self.reverted += 1;
+                // The request left the chain, and every release phase after it with it.
+                match sent.end() {
+                    Some(TransferEnd::Released) => self.released -= 1,
+                    Some(TransferEnd::Dropped) => self.dropped -= 1,
+                    None => {}
+                }
+                sent.last_release = None;
+                sent.ended_at_nonce = None;
             }
         }
-        entry
-            .sent
-            .retain(|nonce, _| nonce.saturating_add(keep_nonces) >= state_nonce);
+        entry.sent.retain(|nonce, sent| {
+            sent.remembered_from(*nonce).saturating_add(keep_nonces) >= state_nonce
+                || sent.awaits_release()
+        });
         entry.record = record;
     }
 
@@ -352,7 +582,8 @@ impl Wallet {
     ///
     /// # Errors
     ///
-    /// The account is not idle, its balance does not cover the payment, or signing failed.
+    /// The account is not idle, its guardian has not declared its definition, its balance does
+    /// not cover the payment, or signing failed.
     pub fn pay(
         &mut self,
         account: usize,
@@ -370,14 +601,21 @@ impl Wallet {
     ///
     /// # Errors
     ///
-    /// The account is not idle, or its balance does not cover the payment.
+    /// The account is not idle, its guardian has not declared its definition, or its balance
+    /// does not cover the payment.
     pub fn prepare(&self, account: usize, payment: Payment) -> Result<UnsignedPayment, PayError> {
         if !self.is_idle(account) {
             return Err(PayError::Busy);
         }
+        if !self.guardian_declared(account) {
+            return Err(PayError::GuardianUndeclared);
+        }
         let entry = &self.accounts[account];
         let nonce = entry.record.nonce;
+        let amounts =
+            total_amount(payment.transfers.as_slice()).ok_or(PayError::BalanceNotCovered)?;
         let declaration = &entry.account.declaration;
+        let guardian = entry.account.guardian.as_ref();
         let body = ActionBody {
             version: TransactionVersion::V1,
             network: self.config.network,
@@ -385,25 +623,46 @@ impl Wallet {
             nonce,
             price: payment.price,
             priority: payment.priority,
-            signer_set: SignerSet::Owner,
+            // On an account with a guardian, a transfer is signed by both.
+            signer_set: if guardian.is_some() {
+                SignerSet::Both
+            } else {
+                SignerSet::Owner
+            },
             // An account's first transaction declares it; no later one does.
             declaration: (*nonce == 0).then(|| declaration.clone()),
             action: Action::Transfers(payment.transfers),
         };
         // The wallet does not know which recipients have a record: it budgets for all of
         // them being new, which is the most the gas can be. The account is under its
-        // declaration, which the wallet never changes: one signature.
+        // declaration, which the wallet never changes: one signature, and one of its
+        // guardian's.
         let max_gas = action_max_gas(
             &body,
-            num_required_signatures(&declaration.definition, None),
+            num_required_signatures(
+                &declaration.definition,
+                guardian.map(|guardian| &guardian.definition),
+            ),
         );
-        match action_max_cost(&body, max_gas) {
-            Some(max_cost) if max_cost <= entry.record.balance => {}
+        // The amounts of the account's delayed transfers that await their release are still
+        // in its balance: they are promised, and the payment may not spend them.
+        let promised = entry
+            .sent
+            .values()
+            .filter(|sent| sent.awaits_release())
+            .try_fold(0u128, |sum, sent| sum.checked_add(*sent.amounts));
+        let needed = action_max_cost(&body, max_gas)
+            .zip(promised)
+            .and_then(|(max_cost, promised)| max_cost.checked_add(promised));
+        match needed {
+            Some(needed) if needed <= *entry.record.balance => {}
             _ => return Err(PayError::BalanceNotCovered),
         }
         Ok(UnsignedPayment {
             body,
+            amounts,
             key: Arc::clone(&entry.account.key),
+            guardian_key: guardian.map(|guardian| Arc::clone(&guardian.key)),
         })
     }
 
@@ -412,14 +671,90 @@ impl Wallet {
         let nonce = *signed.nonce;
         let sent = Sent {
             transaction: signed.transaction,
+            amounts: signed.amounts,
             first_sent: now,
             last_broadcast: now,
             confirmed: false,
             inclusion_timed: false,
+            waits: self.accounts[account].account.transfers_wait(),
+            last_release: None,
+            ended_at_nonce: None,
         };
         if self.accounts[account].sent.insert(nonce, sent).is_none() {
             self.sent += 1;
         }
+    }
+
+    /// The delayed transfers to ask the node's release log about, each with its account and
+    /// nonce: every one the chain includes that the wallet remembers, released or dropped
+    /// ones too, since a reorg can take out the block that released or dropped one.
+    pub fn followed_transfers(&self) -> Vec<(usize, Nonce, TxHash)> {
+        self.accounts
+            .iter()
+            .enumerate()
+            .flat_map(|(index, account)| {
+                account
+                    .sent
+                    .iter()
+                    .filter(|(_, sent)| sent.confirmed && sent.waits)
+                    .map(move |(nonce, sent)| (index, Nonce(*nonce), sent.transaction.tx_hash()))
+            })
+            .collect()
+    }
+
+    /// Takes in what the node says of the delayed transfer sent from `account` at `nonce`:
+    /// `last_release`, the last outcome of a release phase that examined it by the node's
+    /// release log, and `end_on_chain`, whether the block the wallet saw it released or
+    /// dropped in is still on the node's current chain ([`Self::end_block`]). With no outcome
+    /// logged, the transfer waits again, unless that block is on the chain: the log answers
+    /// for the top blocks of the chain only, and the end stands below them. Returns how the
+    /// transfer ended if it just did: released or dropped now, and not when the wallet last
+    /// looked. Nothing changes for a transaction that is not a confirmed delayed transfer.
+    pub fn observe_release(
+        &mut self,
+        account: usize,
+        nonce: Nonce,
+        last_release: Option<LoggedRelease>,
+        end_on_chain: bool,
+    ) -> Option<TransferEnd> {
+        let state_nonce = *self.accounts[account].record.nonce;
+        let sent = self.accounts[account].sent.get_mut(&*nonce)?;
+        if !(sent.confirmed && sent.waits) {
+            return None;
+        }
+        if last_release.is_none() && end_on_chain && sent.end().is_some() {
+            return None;
+        }
+        let end_before = sent.end();
+        let end_block_before = sent.end_block();
+        sent.last_release = last_release;
+        let end_now = sent.end();
+        if sent.end_block() != end_block_before {
+            // It ended, waits again, or ended again in another block once a reorg took out the
+            // one that ended it: `keep_nonces` counts from the account's nonce now.
+            sent.ended_at_nonce = end_now.map(|_| state_nonce);
+        }
+        if end_now == end_before {
+            return None;
+        }
+        match end_before {
+            Some(TransferEnd::Released) => self.released -= 1,
+            Some(TransferEnd::Dropped) => self.dropped -= 1,
+            None => {}
+        }
+        match end_now {
+            Some(TransferEnd::Released) => self.released += 1,
+            Some(TransferEnd::Dropped) => self.dropped += 1,
+            None => {}
+        }
+        end_now
+    }
+
+    /// The block whose release phase released or dropped the delayed transfer sent from
+    /// `account` at `nonce`, as the wallet last saw: `None` while it waits, and for a
+    /// transaction that is not a confirmed delayed transfer.
+    pub fn end_block(&self, account: usize, nonce: Nonce) -> Option<BlockHash> {
+        self.accounts[account].sent.get(&*nonce)?.end_block()
     }
 
     /// Forgets the transaction sent from `account` at `nonce`: the node did not take it.
@@ -485,6 +820,14 @@ impl Wallet {
                 .count() as u64,
             rebroadcasts: self.rebroadcasts,
             reverted: self.reverted,
+            waiting: self
+                .accounts
+                .iter()
+                .flat_map(|account| account.sent.values())
+                .filter(|sent| sent.awaits_release())
+                .count() as u64,
+            released: self.released,
+            dropped: self.dropped,
         }
     }
 }

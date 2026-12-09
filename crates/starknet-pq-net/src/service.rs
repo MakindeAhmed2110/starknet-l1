@@ -139,6 +139,19 @@ pub struct TxStatus {
     pub placement: TxPlacement,
 }
 
+/// What the node says of one delayed transfer a wallet follows
+/// ([`NodeHandle::release_reports`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReleaseReport {
+    /// What the release phase of the newest block that examined the transfer did with it: the
+    /// last of [`Node::release_outcomes`]; `None` where the node's release log holds nothing
+    /// of it.
+    pub last_release: Option<LoggedRelease>,
+    /// Whether the block asked about with the transfer is on the node's current chain;
+    /// `false` when none was.
+    pub end_on_chain: bool,
+}
+
 /// Which stored block a read is about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BlockSelector {
@@ -234,7 +247,10 @@ enum Command {
     AccountAtTip(Address, oneshot::Sender<AccountAtTip>),
     TipWithHeader(oneshot::Sender<Option<TipWithHeader>>),
     TxStatus(TxHash, oneshot::Sender<TxStatus>),
-    ReleaseOutcomes(TxHash, oneshot::Sender<Vec<LoggedRelease>>),
+    ReleaseReports(
+        Vec<(TxHash, Option<BlockHash>)>,
+        oneshot::Sender<Vec<ReleaseReport>>,
+    ),
     BlockContents(BlockSelector, bool, oneshot::Sender<Option<BlockContents>>),
     SyncState(oneshot::Sender<SyncState>),
     Template(oneshot::Sender<Option<Template>>),
@@ -470,13 +486,14 @@ impl NodeHandle {
         self.ask(|reply| Command::TxStatus(tx_id, reply)).await
     }
 
-    /// What the release phases of the blocks the node connected last did with the delayed
-    /// transfer requested by `tx_id`, oldest first ([`Node::release_outcomes`]).
-    pub async fn release_outcomes(
+    /// A report on each of `transfers`, in their order: each is the ID of a delayed transfer,
+    /// with the block a wallet saw it released or dropped in, if any. One round trip answers
+    /// for all of them, on one view of the chain.
+    pub async fn release_reports(
         &self,
-        tx_id: TxHash,
-    ) -> Result<Vec<LoggedRelease>, ServiceStopped> {
-        self.ask(|reply| Command::ReleaseOutcomes(tx_id, reply))
+        transfers: Vec<(TxHash, Option<BlockHash>)>,
+    ) -> Result<Vec<ReleaseReport>, ServiceStopped> {
+        self.ask(|reply| Command::ReleaseReports(transfers, reply))
             .await
     }
 
@@ -1093,8 +1110,17 @@ where
                     placement: self.node.tx_placement(tx_id),
                 });
             }
-            Command::ReleaseOutcomes(tx_id, reply) => {
-                let _ = reply.send(self.node.release_outcomes(tx_id).to_vec());
+            Command::ReleaseReports(transfers, reply) => {
+                let reports = transfers
+                    .iter()
+                    .map(|(tx_id, end_block)| ReleaseReport {
+                        last_release: self.node.release_outcomes(*tx_id).last().copied(),
+                        end_on_chain: end_block.is_some_and(|block_hash| {
+                            self.node.chain().is_on_main_chain(block_hash)
+                        }),
+                    })
+                    .collect();
+                let _ = reply.send(reports);
             }
             Command::BlockContents(selector, with_bodies, reply) => {
                 let _ = reply.send(self.block_contents(selector, with_bodies));

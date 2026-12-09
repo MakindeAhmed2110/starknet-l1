@@ -1,4 +1,6 @@
-use ledger_core::{AccountDefinition, AccountDelays, AlertLevel, Salt, Transfer};
+use ledger_core::{
+    AccountDefinition, AccountDelays, AlertLevel, Digest, Salt, SignerKeyHashes, Transfer,
+};
 
 use super::*;
 
@@ -118,6 +120,167 @@ fn an_account_is_a_key_and_a_declaration_the_key_signs_for_alone() {
         WalletAccountError::ThresholdAboveOne { threshold: 2 }.to_string(),
         "the declared definition asks for 2 signatures, and the wallet signs with one key"
     );
+}
+
+/// The declaration of the account of key `seed`, salted with `seed`, whose transfers wait 2
+/// seconds and whose guardian is `guardian`.
+fn guarded_declaration(seed: u8, guardian: &WalletAccount) -> AccountDeclaration {
+    AccountDeclaration {
+        definition: AccountDefinition::new(
+            vec![key(seed).public_key().key_hash()],
+            1,
+            AccountDelays::without_recovery(2).unwrap(),
+            Vec::new(),
+            Some(guardian.declaration().address()),
+        )
+        .expect("one key at a threshold of one, a delay and a guardian"),
+        salt: Salt([seed; 32]),
+    }
+}
+
+#[test]
+fn test_an_account_with_a_guardian_is_paid_from_only_with_its_guardian_s_key() {
+    let guardian = account(1);
+    let guardian_address = guardian.declaration().address();
+    let guarded = guarded_declaration(3, &guardian);
+    // A transfer of the account needs its guardian's signature.
+    assert_eq!(
+        WalletAccount::new(key(3), guarded.clone()).err(),
+        Some(WalletAccountError::NoGuardianKey {
+            guardian: guardian_address
+        })
+    );
+    // Another account as its guardian, or a guardian for an account that names none.
+    let other = account(2);
+    assert_eq!(
+        WalletAccount::with_guardian(key(3), guarded.clone(), &other).err(),
+        Some(WalletAccountError::NotTheGuardian {
+            named: Some(guardian_address),
+            given: other.declaration().address(),
+        })
+    );
+    assert_eq!(
+        WalletAccount::with_guardian(key(3), declaration(3), &guardian).err(),
+        Some(WalletAccountError::NotTheGuardian {
+            named: None,
+            given: guardian_address,
+        })
+    );
+    // The account's own key is checked as without a guardian.
+    assert_eq!(
+        WalletAccount::with_guardian(key(4), guarded.clone(), &guardian).err(),
+        Some(WalletAccountError::KeyNotInDefinition {
+            key_hash: key(4).public_key().key_hash()
+        })
+    );
+    assert_eq!(
+        WalletAccountError::NoGuardianKey {
+            guardian: guardian_address
+        }
+        .to_string(),
+        format!(
+            "the declared definition names the guardian {guardian_address}, and the wallet \
+             holds no key of it"
+        )
+    );
+
+    // Its payment is signed by both: its key and the guardian's, over the body's hash.
+    let account = WalletAccount::with_guardian(key(3), guarded.clone(), &guardian)
+        .expect("the declaration lists the key and names the guardian");
+    assert!(account.transfers_wait());
+    let mut wallet = Wallet::new(vec![account], CONFIG);
+    wallet.observe(0, record(FUNDS, 0), 1_000);
+    let tx = wallet.pay(0, payment(100), 1_000).unwrap();
+    assert_eq!(body_of(&tx).signer_set, SignerSet::Both);
+    assert_eq!(body_of(&tx).sender, guarded.address());
+    assert_eq!(
+        tx.verify_signatures(),
+        Ok(SignerKeyHashes {
+            owner: Some(key(3).public_key().key_hash()),
+            custodian: Some(key(1).public_key().key_hash()),
+        })
+    );
+}
+
+#[test]
+fn test_the_balance_of_an_account_with_a_guardian_covers_both_signatures() {
+    let guardian = account(1);
+    let guarded = guarded_declaration(3, &guardian);
+    let account = WalletAccount::with_guardian(key(3), guarded.clone(), &guardian)
+        .expect("the declaration lists the key and names the guardian");
+    let mut wallet = Wallet::new(vec![account], CONFIG);
+    wallet.observe(0, record(FUNDS, 0), 1_000);
+    let unsigned = wallet.prepare(0, payment(100)).unwrap();
+    let max_gas = action_max_gas(
+        &unsigned.body,
+        num_required_signatures(
+            &guarded.definition,
+            Some(&guardian.declaration().definition),
+        ),
+    );
+    let max_cost = action_max_cost(&unsigned.body, max_gas).unwrap().0;
+    // The owner's signature alone costs less: a balance that covers only that is short.
+    let owner_alone = action_max_cost(
+        &unsigned.body,
+        action_max_gas(
+            &unsigned.body,
+            num_required_signatures(&guarded.definition, None),
+        ),
+    )
+    .unwrap()
+    .0;
+    assert!(owner_alone < max_cost, "{owner_alone} {max_cost}");
+    wallet.observe(0, record(max_cost - 1, 0), 1_000);
+    assert_eq!(
+        wallet.prepare(0, payment(100)).err(),
+        Some(PayError::BalanceNotCovered)
+    );
+    wallet.observe(0, record(max_cost, 0), 1_000);
+    assert!(wallet.prepare(0, payment(100)).is_ok());
+}
+
+#[test]
+fn test_an_account_pays_once_its_guardian_of_the_wallet_has_declared() {
+    let guardian = account(1);
+    let guarded = || {
+        WalletAccount::with_guardian(key(3), guarded_declaration(3, &guardian), &guardian)
+            .expect("the declaration lists the key and names the guardian")
+    };
+    let mut wallet = Wallet::new(vec![account(1), guarded()], CONFIG);
+    wallet.observe(0, record(FUNDS, 0), 1_000);
+    wallet.observe(1, record(FUNDS, 0), 1_000);
+    // The guardian has sent nothing, so it declared nothing: the node would refuse the
+    // payment, and the wallet does not sign it.
+    assert!(wallet.is_idle(1));
+    assert!(!wallet.may_pay(1));
+    assert_eq!(
+        wallet.pay(1, payment(100), 1_000),
+        Err(PayError::GuardianUndeclared)
+    );
+    assert_eq!(wallet.stats().sent, 0);
+    assert_eq!(
+        PayError::GuardianUndeclared.to_string(),
+        "the account's guardian has not declared its definition yet"
+    );
+
+    // The guardian's first transaction, which declares it, is included.
+    assert!(wallet.may_pay(0));
+    wallet.pay(0, payment(100), 1_000).unwrap();
+    assert!(!wallet.may_pay(0), "the guardian's own transaction is live");
+    wallet.observe(0, record(FUNDS - 500, 1), 1_001);
+    assert!(wallet.may_pay(1));
+    assert!(wallet.prepare(1, payment(100)).is_ok());
+
+    // A reorg took it out: the account waits again.
+    wallet.observe(0, record(FUNDS, 0), 1_002);
+    assert!(!wallet.may_pay(1));
+
+    // A guardian that is not an account of the wallet is taken to have declared: the wallet
+    // does not read its record.
+    let mut wallet = Wallet::new(vec![guarded()], CONFIG);
+    wallet.observe(0, record(FUNDS, 0), 1_000);
+    assert!(wallet.may_pay(0));
+    assert!(wallet.prepare(0, payment(100)).is_ok());
 }
 
 #[test]
@@ -433,4 +596,378 @@ fn signing_times_are_kept_to_the_millisecond() {
     // Signing is not sending: the wallet's other figures stand.
     assert_eq!(wallet.stats().sent, 0);
     assert_eq!(wallet.timings().inclusion.count(), 0);
+}
+
+/// The account of key `seed` whose transfers wait `delay_seconds`.
+fn delayed_account(seed: u8, delay_seconds: u64) -> WalletAccount {
+    let declaration = AccountDeclaration {
+        definition: AccountDefinition::new(
+            vec![key(seed).public_key().key_hash()],
+            1,
+            AccountDelays::without_recovery(delay_seconds).unwrap(),
+            vec![],
+            None,
+        )
+        .unwrap(),
+        salt: Salt([seed; 32]),
+    };
+    WalletAccount::new(key(seed), declaration).expect("the declaration lists the key")
+}
+
+/// A wallet of an account of key 1 whose transfers wait 2 seconds, then the single-key
+/// account of key 2, each having paid once at nonce 0, its payment included. Returns the
+/// wallet and the ID of the delayed transfer.
+fn wallet_with_a_delayed_transfer() -> (Wallet, TxHash) {
+    let delayed = delayed_account(1, 2);
+    assert!(delayed.transfers_wait());
+    assert!(!account(2).transfers_wait());
+    let mut wallet = Wallet::new(vec![delayed, account(2)], CONFIG);
+    wallet.observe(0, record(FUNDS, 0), 1_000);
+    wallet.observe(1, record(FUNDS, 0), 1_000);
+    let delayed_transfer = wallet.pay(0, payment(100), 1_000).unwrap();
+    wallet.pay(1, payment(100), 1_000).unwrap();
+    // Before its inclusion nothing is followed.
+    assert_eq!(wallet.followed_transfers(), vec![]);
+    wallet.observe(0, record(FUNDS - 300, 1), 1_001);
+    wallet.observe(1, record(FUNDS - 400, 1), 1_001);
+    (wallet, delayed_transfer.tx_hash())
+}
+
+/// (waiting, released, dropped) of `wallet`'s stats.
+fn ends(wallet: &Wallet) -> (u64, u64, u64) {
+    let stats = wallet.stats();
+    (stats.waiting, stats.released, stats.dropped)
+}
+
+#[test]
+fn test_an_included_delayed_transfer_waits_until_a_release_phase_releases_it() {
+    let (mut wallet, delayed_tx) = wallet_with_a_delayed_transfer();
+    // Only the delayed transfer is followed: the other paid in its block.
+    assert_eq!(wallet.followed_transfers(), vec![(0, Nonce(0), delayed_tx)]);
+    assert_eq!(ends(&wallet), (1, 0, 0));
+
+    // No phase examined it, then one moved it later: it still waits.
+    assert_eq!(wallet.observe_release(0, Nonce(0), None, false), None);
+    let rescheduled = ReleaseEffect::Rescheduled {
+        release_time: 1_010,
+    };
+    assert_eq!(
+        wallet.observe_release(0, Nonce(0), Some(logged(rescheduled)), false),
+        None
+    );
+    assert_eq!(ends(&wallet), (1, 0, 0));
+
+    // Released: reported once, counted once, and still followed.
+    assert_eq!(
+        wallet.observe_release(0, Nonce(0), Some(logged(ReleaseEffect::Released)), false),
+        Some(TransferEnd::Released)
+    );
+    assert_eq!(
+        wallet.observe_release(0, Nonce(0), Some(logged(ReleaseEffect::Released)), false),
+        None
+    );
+    assert_eq!(ends(&wallet), (0, 1, 0));
+    assert_eq!(wallet.followed_transfers(), vec![(0, Nonce(0), delayed_tx)]);
+    assert!(
+        wallet
+            .stats()
+            .to_string()
+            .ends_with("waiting=0 released=1 dropped=0")
+    );
+}
+
+#[test]
+fn test_a_delayed_transfer_dropped_either_way_is_dropped() {
+    for effect in [
+        ReleaseEffect::DroppedCanceled,
+        ReleaseEffect::DroppedInsufficientFunds,
+    ] {
+        let (mut wallet, _) = wallet_with_a_delayed_transfer();
+        assert_eq!(
+            wallet.observe_release(0, Nonce(0), Some(logged(effect)), false),
+            Some(TransferEnd::Dropped),
+            "{effect:?}"
+        );
+        assert_eq!(ends(&wallet), (0, 0, 1), "{effect:?}");
+    }
+}
+
+#[test]
+fn test_a_reorg_takes_back_how_a_delayed_transfer_ended() {
+    let (mut wallet, delayed_tx) = wallet_with_a_delayed_transfer();
+    wallet.observe_release(0, Nonce(0), Some(logged(ReleaseEffect::Released)), false);
+
+    // A reorg took out the block that released it: it waits again, and a phase on the new
+    // branch drops it.
+    assert_eq!(wallet.observe_release(0, Nonce(0), None, false), None);
+    assert_eq!(ends(&wallet), (1, 0, 0));
+    assert_eq!(
+        wallet.observe_release(
+            0,
+            Nonce(0),
+            Some(logged(ReleaseEffect::DroppedInsufficientFunds)),
+            false
+        ),
+        Some(TransferEnd::Dropped)
+    );
+    assert_eq!(ends(&wallet), (0, 0, 1));
+
+    // A deeper reorg took out its request: it is pending, not followed, and counted nowhere.
+    wallet.observe(0, record(FUNDS, 0), 1_002);
+    assert_eq!(wallet.stats().reverted, 1);
+    assert_eq!(wallet.followed_transfers(), vec![]);
+    assert_eq!(ends(&wallet), (0, 0, 0));
+    // What the release log says of it then changes nothing.
+    assert_eq!(
+        wallet.observe_release(0, Nonce(0), Some(logged(ReleaseEffect::Released)), false),
+        None
+    );
+    assert_eq!(ends(&wallet), (0, 0, 0));
+
+    // Included again, it waits again.
+    wallet.observe(0, record(FUNDS - 300, 1), 1_003);
+    assert_eq!(wallet.followed_transfers(), vec![(0, Nonce(0), delayed_tx)]);
+    assert_eq!(ends(&wallet), (1, 0, 0));
+}
+
+#[test]
+fn test_an_end_the_release_log_no_longer_holds_stands_while_its_block_is_on_the_chain() {
+    let (mut wallet, _) = wallet_with_a_delayed_transfer();
+    let rescheduled = logged(ReleaseEffect::Rescheduled {
+        release_time: 1_010,
+    });
+    assert_eq!(
+        wallet.observe_release(0, Nonce(0), Some(rescheduled), false),
+        None
+    );
+    // A reschedule is no end: there is no block to look for.
+    assert_eq!(wallet.end_block(0, Nonce(0)), None);
+    assert_eq!(
+        wallet.observe_release(0, Nonce(0), Some(logged(ReleaseEffect::Released)), false),
+        Some(TransferEnd::Released)
+    );
+    assert_eq!(wallet.end_block(0, Nonce(0)), Some(END_BLOCK));
+
+    // The log holds no outcome of it any more, and the block that released it is still on the
+    // chain, below the top blocks the log answers for: it stays released.
+    assert_eq!(wallet.observe_release(0, Nonce(0), None, true), None);
+    assert_eq!(ends(&wallet), (0, 1, 0));
+    assert_eq!(wallet.end_block(0, Nonce(0)), Some(END_BLOCK));
+
+    // A reorg took that block out: it waits again, and with no end, the chain changes
+    // nothing.
+    assert_eq!(wallet.observe_release(0, Nonce(0), None, false), None);
+    assert_eq!(ends(&wallet), (1, 0, 0));
+    assert_eq!(wallet.end_block(0, Nonce(0)), None);
+    assert_eq!(wallet.observe_release(0, Nonce(0), None, true), None);
+    assert_eq!(ends(&wallet), (1, 0, 0));
+}
+
+#[test]
+fn test_a_transfer_that_paid_in_its_block_or_is_unknown_has_no_release_to_observe() {
+    let (mut wallet, _) = wallet_with_a_delayed_transfer();
+    assert_eq!(
+        wallet.observe_release(1, Nonce(0), Some(logged(ReleaseEffect::Released)), false),
+        None
+    );
+    assert_eq!(
+        wallet.observe_release(0, Nonce(5), Some(logged(ReleaseEffect::Released)), false),
+        None
+    );
+    assert_eq!(ends(&wallet), (1, 0, 0));
+}
+
+#[test]
+fn test_a_payment_may_not_spend_the_amounts_of_a_transfer_awaiting_its_release() {
+    let ends_of_the_wait = [
+        ReleaseEffect::Released,
+        ReleaseEffect::DroppedCanceled,
+        ReleaseEffect::DroppedInsufficientFunds,
+    ];
+    for effect in ends_of_the_wait {
+        // Account 0's transfer of 100 at nonce 0 awaits its release: its 100 are still in the
+        // balance.
+        let (mut wallet, _) = wallet_with_a_delayed_transfer();
+        let max_cost = max_cost_of_a_payment(&wallet, 0, payment(100));
+        wallet.observe(0, record(max_cost + 99, 1), 1_002);
+        assert_eq!(
+            wallet.prepare(0, payment(100)).err(),
+            Some(PayError::BalanceNotCovered),
+            "{effect:?}"
+        );
+        wallet.observe(0, record(max_cost + 100, 1), 1_002);
+        assert!(wallet.prepare(0, payment(100)).is_ok(), "{effect:?}");
+
+        // Moved later, it still awaits its release.
+        let rescheduled = ReleaseEffect::Rescheduled {
+            release_time: 1_010,
+        };
+        wallet.observe_release(0, Nonce(0), Some(logged(rescheduled)), false);
+        wallet.observe(0, record(max_cost + 99, 1), 1_003);
+        assert_eq!(
+            wallet.prepare(0, payment(100)).err(),
+            Some(PayError::BalanceNotCovered),
+            "{effect:?}"
+        );
+
+        // Released or dropped, its amounts are promised no more.
+        wallet.observe_release(0, Nonce(0), Some(logged(effect)), false);
+        wallet.observe(0, record(max_cost, 1), 1_004);
+        assert!(wallet.prepare(0, payment(100)).is_ok(), "{effect:?}");
+        wallet.observe(0, record(max_cost - 1, 1), 1_004);
+        assert_eq!(
+            wallet.prepare(0, payment(100)).err(),
+            Some(PayError::BalanceNotCovered),
+            "{effect:?}"
+        );
+    }
+}
+
+#[test]
+fn test_a_transfer_awaiting_its_release_is_remembered_past_keep_nonces() {
+    let (mut wallet, delayed_tx) = wallet_with_a_delayed_transfer();
+    let mut followed = vec![(0, Nonce(0), delayed_tx)];
+    for nonce in 1..4u64 {
+        let transaction = wallet.pay(0, payment(1), 1_010).unwrap();
+        wallet.observe(0, record(FUNDS - 300, nonce + 1), 1_011);
+        followed.push((0, Nonce(nonce), transaction.tx_hash()));
+    }
+    // `keep_nonces` is 2 and the account is at nonce 4: the transfers at nonces 0 and 1 are
+    // remembered only because they await their release.
+    assert_eq!(wallet.followed_transfers(), followed);
+    assert_eq!(ends(&wallet), (4, 0, 0));
+
+    // Released at nonce 4, they are forgotten once the account's nonce is past 4 + 2.
+    for nonce in 0..2 {
+        wallet.observe_release(
+            0,
+            Nonce(nonce),
+            Some(logged(ReleaseEffect::Released)),
+            false,
+        );
+    }
+    wallet.observe(0, record(FUNDS - 300, 6), 1_012);
+    assert_eq!(wallet.followed_transfers(), followed);
+    wallet.observe(0, record(FUNDS - 300, 7), 1_012);
+    assert_eq!(wallet.followed_transfers(), followed[2..].to_vec());
+    assert_eq!(ends(&wallet), (2, 2, 0));
+}
+
+#[test]
+fn test_an_ended_transfer_is_remembered_keep_nonces_past_its_end() {
+    let (mut wallet, delayed_tx) = wallet_with_a_delayed_transfer();
+    // The account pays at nonces 1 to 3 while its transfer at nonce 0 waits.
+    let mut later = Vec::new();
+    for nonce in 1..4u64 {
+        let transaction = wallet.pay(0, payment(1), 1_010).unwrap();
+        wallet.observe(0, record(FUNDS - 300, nonce + 1), 1_011);
+        later.push((0, Nonce(nonce), transaction.tx_hash()));
+    }
+    let followed = |first: Option<TxHash>, later: &[(usize, Nonce, TxHash)]| {
+        let mut followed: Vec<_> = first.map(|tx| (0, Nonce(0), tx)).into_iter().collect();
+        followed.extend_from_slice(later);
+        followed
+    };
+    // Released at nonce 4: `keep_nonces`, 2, counts from there, not from nonce 0.
+    assert_eq!(
+        wallet.observe_release(0, Nonce(0), Some(logged(ReleaseEffect::Released)), false),
+        Some(TransferEnd::Released)
+    );
+    wallet.observe(0, record(FUNDS - 400, 4), 1_012);
+    assert_eq!(
+        wallet.followed_transfers(),
+        followed(Some(delayed_tx), &later)
+    );
+
+    // A reorg took out the block that released it alone: it waits again, and its amounts
+    // are promised again.
+    assert_eq!(wallet.observe_release(0, Nonce(0), None, false), None);
+    assert_eq!(ends(&wallet), (4, 0, 0));
+    let max_cost = max_cost_of_a_payment(&wallet, 0, payment(100));
+    wallet.observe(0, record(max_cost + 102, 4), 1_013);
+    assert_eq!(
+        wallet.prepare(0, payment(100)).err(),
+        Some(PayError::BalanceNotCovered)
+    );
+    wallet.observe(0, record(max_cost + 103, 4), 1_013);
+    assert!(wallet.prepare(0, payment(100)).is_ok());
+
+    // Released again, it is forgotten once the account has used two nonces past 4.
+    wallet.observe_release(0, Nonce(0), Some(logged(ReleaseEffect::Released)), false);
+    for nonce in 4..7u64 {
+        wallet.observe(0, record(FUNDS - 400, nonce), 1_014);
+        let transaction = wallet.pay(0, payment(1), 1_014).unwrap();
+        later.push((0, Nonce(nonce), transaction.tx_hash()));
+    }
+    wallet.observe(0, record(FUNDS - 400, 6), 1_015);
+    assert_eq!(
+        wallet.followed_transfers(),
+        followed(Some(delayed_tx), &later[..5])
+    );
+    wallet.observe(0, record(FUNDS - 400, 7), 1_015);
+    assert_eq!(wallet.followed_transfers(), followed(None, &later));
+    assert_eq!(ends(&wallet), (6, 1, 0));
+}
+
+#[test]
+fn test_a_transfer_ended_again_in_another_block_is_remembered_keep_nonces_past_that_end() {
+    let (mut wallet, delayed_tx) = wallet_with_a_delayed_transfer();
+    // Released at nonce 1, then the account pays at nonces 1 and 2.
+    assert_eq!(
+        wallet.observe_release(0, Nonce(0), Some(logged(ReleaseEffect::Released)), false),
+        Some(TransferEnd::Released)
+    );
+    let mut later = Vec::new();
+    for nonce in 1..3u64 {
+        let transaction = wallet.pay(0, payment(1), 1_010).unwrap();
+        wallet.observe(0, record(FUNDS - 300, nonce + 1), 1_011);
+        later.push((0, Nonce(nonce), transaction.tx_hash()));
+    }
+
+    // At nonce 3, a reorg replaced the block that released it with one that releases it too:
+    // the end is the same, and `keep_nonces`, 2, now counts from 3.
+    let released_again = LoggedRelease {
+        block_hash: OTHER_END_BLOCK,
+        effect: ReleaseEffect::Released,
+    };
+    assert_eq!(
+        wallet.observe_release(0, Nonce(0), Some(released_again), false),
+        None
+    );
+    assert_eq!(wallet.end_block(0, Nonce(0)), Some(OTHER_END_BLOCK));
+    assert_eq!(ends(&wallet), (2, 1, 0));
+    for nonce in 3..5u64 {
+        let transaction = wallet.pay(0, payment(1), 1_012).unwrap();
+        wallet.observe(0, record(FUNDS - 300, nonce + 1), 1_013);
+        later.push((0, Nonce(nonce), transaction.tx_hash()));
+    }
+    let mut followed = vec![(0, Nonce(0), delayed_tx)];
+    followed.extend_from_slice(&later);
+    assert_eq!(wallet.followed_transfers(), followed);
+
+    // Past nonce 5 it is forgotten.
+    wallet.observe(0, record(FUNDS - 300, 6), 1_014);
+    assert_eq!(wallet.followed_transfers(), later);
+}
+
+/// The block of the tests' release phases.
+const END_BLOCK: BlockHash = BlockHash(Digest([0xe1; 32]));
+
+/// The block of a release phase on another branch than [`END_BLOCK`]'s.
+const OTHER_END_BLOCK: BlockHash = BlockHash(Digest([0xe2; 32]));
+
+/// `effect`, logged with the release phase of [`END_BLOCK`].
+fn logged(effect: ReleaseEffect) -> LoggedRelease {
+    LoggedRelease {
+        block_hash: END_BLOCK,
+        effect,
+    }
+}
+
+/// The most `payment` from `account`, which has no guardian, can cost at its next nonce.
+fn max_cost_of_a_payment(wallet: &Wallet, account: usize, payment: Payment) -> u128 {
+    let unsigned = wallet.prepare(account, payment).unwrap();
+    let definition = &wallet.accounts[account].account.declaration.definition;
+    let max_gas = action_max_gas(&unsigned.body, num_required_signatures(definition, None));
+    action_max_cost(&unsigned.body, max_gas).unwrap().0
 }
