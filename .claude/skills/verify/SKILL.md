@@ -26,6 +26,12 @@ ok    no signature or block was judged invalid (...)
 PASS
 ```
 
+When the change touches the mining calls or the miner that is given its work over them (the
+`mining_*` and `rpc_miner*` modules, `starknet-pq-miner`, the mining port of `starknet-pq-api`),
+run it once more as `MINING_RPC=1 scripts/verify-devnet.sh`: the first producer then serves the
+mining calls and the miner is a process on that port, whose step reads
+`the miner's proofs were accepted for the chain's blocks and the producers hashed nothing`.
+
 ## Reading a failure
 
 A `FAIL` line names the step and what the script last saw, followed by the last lines of every
@@ -37,6 +43,7 @@ process's log and the directory where the full logs are kept.
 | every process answers | A process that started but does not serve its metrics endpoint. |
 | the chain reaches height | The miner (its log has a `sealed a candidate` line per seal; without one, the candidates do not reach it or it finds no seal), block relay or validation. `new tip` lines show whose block each is; `spq_blocks_invalid_total` shows a rejected block. |
 | the miner sealed | The miner's counters, or a producer that hashes. |
+| the miner's proofs were accepted (`MINING_RPC=1`) | The miner's status lines in its log: `polls failed` rising means the first producer's mining port is not reached or refuses the cookie; `refused` means a proof the producer judged wrong. With `MINING_RPC=1` this log has no `sealed a candidate` lines, and a chain that does not grow is read here first too. |
 | payments are included | The wallet, transaction relay or the pool. The wallet's status line reports `sent`, `confirmed` and `pending`. |
 | both producers are on the same tip | Block relay or fork choice. Compare the `new tip` lines of the two producers. |
 | no signature or block was judged invalid | Signature verification or the validation rules. An honest network never produces either. |

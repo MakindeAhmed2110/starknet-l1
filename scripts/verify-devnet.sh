@@ -16,11 +16,15 @@
 #   scripts/verify-devnet.sh
 #
 # Environment: BASE_PORT (default 19000; the script uses BASE_PORT to BASE_PORT+199),
-# STEP_TIMEOUT_SECS (how long each step may take, default 60).
+# STEP_TIMEOUT_SECS (how long each step may take, default 60), MINING_RPC (1: the first
+# producer serves the mining calls, and the miner is no node but a process given that port and
+# the producer's cookie file; it has no metrics endpoint, so its figures are read from the
+# status lines it prints; default 0, where the miner is a peer of both producers).
 set -euo pipefail
 
 base_port=${BASE_PORT:-19000}
 step_timeout_secs=${STEP_TIMEOUT_SECS:-60}
+mining_rpc=${MINING_RPC:-0}
 target_height=10
 target_confirmed_payments=5
 # Every wait in this script is bounded by a step timeout, so the processes need no longer.
@@ -55,8 +59,19 @@ names=(producer-0 producer-1 wallet miner)
 metrics_ports=("$((base_port + 100))" "$((base_port + 101))" "$((base_port + 199))"
     "$((base_port + 198))")
 api_port=$((base_port + 150))
+mining_port=$((base_port + 140))
+cookie_file=$log_dir/producer-0.cookie
+# The processes with a metrics endpoint are the first of `names`: all four, or all but the
+# miner on the mining calls.
+num_with_metrics=4
+mining_flags=()
+if [ "$mining_rpc" = 1 ]; then
+    num_with_metrics=3
+    mining_flags=(--mining-listen "127.0.0.1:$mining_port" --mining-cookie-file "$cookie_file")
+fi
 
 "$node_bin" run --listen "127.0.0.1:$base_port" --producer 1 \
+    ${mining_flags[@]+"${mining_flags[@]}"} \
     --metrics-listen "127.0.0.1:${metrics_ports[0]}" "${common[@]}" \
     >"$log_dir/producer-0.log" 2>&1 &
 pids+=($!)
@@ -70,11 +85,31 @@ pids+=($!)
     --metrics-listen "127.0.0.1:${metrics_ports[2]}" "${common[@]}" \
     >"$log_dir/wallet.log" 2>&1 &
 pids+=($!)
-# Candidates are not relayed: the miner dials both producers.
-"$node_bin" miner --listen "127.0.0.1:$((base_port + 98))" --peer "127.0.0.1:$base_port" \
-    --peer "127.0.0.1:$((base_port + 1))" \
-    --metrics-listen "127.0.0.1:${metrics_ports[3]}" "${common[@]}" \
-    >"$log_dir/miner.log" 2>&1 &
+if [ "$mining_rpc" = 1 ]; then
+    # The miner reads the cookie once, when it starts: wait for the producer to write it.
+    cookie_deadline=$((SECONDS + step_timeout_secs))
+    until [ -s "$cookie_file" ]; do
+        if ! kill -0 "${pids[0]}" 2>/dev/null || [ "$SECONDS" -ge "$cookie_deadline" ]; then
+            echo "FAIL  the first producer writes its mining cookie (no file at $cookie_file)"
+            echo "--- last lines of producer-0.log"
+            tail -n 15 "$log_dir/producer-0.log" || true
+            echo "logs kept in $log_dir"
+            exit 1
+        fi
+        sleep 1
+    done
+    # One thread, as the miner that is a peer hashes on. Its blocks pay an address of its own.
+    "$node_bin" miner --mining-rpc "http://127.0.0.1:$mining_port/" \
+        --mining-cookie-file "$cookie_file" --reward-address "$(printf '%064x' 1000)" \
+        --threads 1 --status-secs 2 --run-secs "$run_secs" \
+        >"$log_dir/miner.log" 2>&1 &
+else
+    # Candidates are not relayed: the miner dials both producers.
+    "$node_bin" miner --listen "127.0.0.1:$((base_port + 98))" --peer "127.0.0.1:$base_port" \
+        --peer "127.0.0.1:$((base_port + 1))" \
+        --metrics-listen "127.0.0.1:${metrics_ports[3]}" "${common[@]}" \
+        >"$log_dir/miner.log" 2>&1 &
+fi
 pids+=($!)
 
 # metric <process index> <metric name, with labels if it has any>: the sample's value, or
@@ -127,23 +162,23 @@ step() {
 all_answer() {
     seen=""
     local index height answered=0
-    for index in 0 1 2 3; do
+    for ((index = 0; index < num_with_metrics; index++)); do
         height=$(metric "$index" spq_chain_height)
         seen+="${names[$index]}=${height:-no answer} "
         [ -n "$height" ] && answered=$((answered + 1))
     done
-    [ "$answered" -eq 4 ]
+    [ "$answered" -eq "$num_with_metrics" ]
 }
 
 chain_grows() {
     seen=""
     local index height reached=0
-    for index in 0 1 2 3; do
+    for ((index = 0; index < num_with_metrics; index++)); do
         height=$(metric "$index" spq_chain_height)
         seen+="${names[$index]} height=${height:-?} "
         [ "${height:-0}" -ge "$target_height" ] && reached=$((reached + 1))
     done
-    [ "$reached" -eq 4 ]
+    [ "$reached" -eq "$num_with_metrics" ]
 }
 
 # Every block needed a seal from the miner, the only process that hashes.
@@ -154,6 +189,20 @@ miner_sealed() {
     producer_hashes=$(metric 0 spq_miner_hashes_total)
     seen="miner seals sent=${sent:-?} hashes=${hashes:-?}, producer-0 hashes=${producer_hashes:-?}"
     [ "${sent:-0}" -ge "$target_height" ] && [ "${producer_hashes:-1}" -eq 0 ]
+}
+
+# The miner on the mining calls, by the last status line it printed:
+# `miner: hashes H | proofs accepted A refused R failed F | polls failed P`. Every block
+# needed one of its proofs, and none was refused.
+miner_proofs_accepted() {
+    local status accepted refused producer_hashes
+    status=$(grep '^miner: hashes ' "$log_dir/miner.log" | tail -n 1 || true)
+    accepted=$(printf '%s' "$status" | sed -n 's/.* proofs accepted \([0-9][0-9]*\) .*/\1/p')
+    refused=$(printf '%s' "$status" | sed -n 's/.* refused \([0-9][0-9]*\) .*/\1/p')
+    producer_hashes=$(metric 0 spq_miner_hashes_total)
+    seen="${status:-no status line yet}, producer-0 hashes=${producer_hashes:-?}"
+    [ "${accepted:-0}" -ge "$target_height" ] && [ "${refused:-1}" -eq 0 ] \
+        && [ "${producer_hashes:-1}" -eq 0 ]
 }
 
 payments_included() {
@@ -213,7 +262,7 @@ producers_agree() {
 nothing_invalid() {
     seen=""
     local index name value total=0
-    for index in 0 1 2 3; do
+    for ((index = 0; index < num_with_metrics; index++)); do
         for name in spq_signatures_invalid_total \
             'spq_blocks_invalid_total{validation="stateless"}' \
             'spq_blocks_invalid_total{validation="state"}'; do
@@ -225,7 +274,7 @@ nothing_invalid() {
             total=$((total + value))
         done
     done
-    seen="invalid signatures and blocks on the four processes: $total"
+    seen="invalid signatures and blocks on the $num_with_metrics processes with metrics: $total"
     [ "$total" -eq 0 ]
 }
 
@@ -246,7 +295,12 @@ api_answers() {
 step "every process answers on its metrics endpoint" all_answer
 step "the chain reaches height $target_height on every process" chain_grows
 step "the second producer's API passes its health check and names the tip" api_answers
-step "the miner sealed the chain's blocks and the producers hashed nothing" miner_sealed
+if [ "$mining_rpc" = 1 ]; then
+    step "the miner's proofs were accepted for the chain's blocks and the producers hashed nothing" \
+        miner_proofs_accepted
+else
+    step "the miner sealed the chain's blocks and the producers hashed nothing" miner_sealed
+fi
 step "the wallet's payments are included in blocks" payments_included
 step "the wallet's delayed payments are released on both producers" delayed_payments_released
 step "the wallet's canceled payments are dropped on both producers" delayed_payments_canceled

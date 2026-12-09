@@ -30,8 +30,16 @@ is logged and the next one is made a second later; no proof is handed in twice.
 
 It prints what it mines on, then a status line every `--status-secs`:
 `miner: hashes … | proofs accepted … refused … failed … | polls failed …`. It has no metrics
-endpoint yet. A producer run with `--mining-listen` serves the two calls (below);
-`scripts/devnet.sh` starts its producers without it and still runs the miner that is a peer.
+endpoint yet. A producer run with `--mining-listen` serves the two calls (below).
+
+`MINING_RPC=1 scripts/devnet.sh 3` runs the network with such miners in place of the miner that
+is a peer, which stays the default: every producer serves the mining calls on a port of its own
+(`BASE_PORT+40+i`) and writes its cookie to `devnet-logs/producer-<i>.cookie`, and miner `i` is
+given the port and the cookie of producer `i` modulo the number of producers, hashes on
+`MINER_THREADS` threads (default 1) and is paid at an address of its own. A producer nobody
+mines on makes no block of its own and follows the others. A proof for a block another miner's
+block came before is counted under `failed`. `MINING_RPC=1 scripts/verify-devnet.sh` is the
+smoke test on the same setup, with one such miner on the first producer.
 
 ## Replacing signatures with proofs
 
