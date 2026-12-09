@@ -60,6 +60,10 @@ usage: spq-devnet run [--listen ADDR] [--peer ADDR]... [--producer N] [--data-di
                       [--fixed-difficulty] [--scheme NAME] [--network N] [--funded-accounts N]
                       [--metrics-listen ADDR] [--api-listen ADDR] [--status-secs N]
                       [--run-secs N] [--verbose]
+       spq-devnet miner --mining-rpc URL --reward-address HEX [--threads N]
+                      [--mining-user NAME --mining-password PASSWORD
+                      | --mining-cookie-file FILE] [--status-secs N] [--run-secs N]
+                      [--verbose]
 
 `run` runs one block producer of a Starknet L1 development network: the real producer (relay,
 sync, templates, signature verification, execution) with the devnet's parameters. A producer
@@ -70,6 +74,10 @@ a block once one of them sends back a seal. A network without a miner makes no b
 producers it is connected to, and seals one of them at a time, drawn at random, with SHA-256d
 work on a simulated Bitcoin block header. It is paid nothing. Connect it to every producer:
 candidates are not relayed.
+
+`miner --mining-rpc URL` runs a miner that is no node: it asks the producer whose mining RPC
+is at URL for work every second, hashes it, and hands in each proof it finds. Its blocks pay
+--reward-address. It takes the flags of its usage line above and no other.
 
 `wallet` runs the network's wallet: a node that follows the chain without producing blocks,
 holds the keys of the accounts the genesis state funds, sends signed payments between them to
@@ -87,6 +95,21 @@ Logs go to stderr, status lines to stdout. Ctrl-C or SIGTERM stops the process.
                         without it the process only relays
   --job-refresh-secs N  (miner) seconds after which the candidate to seal is drawn again while
                         the candidates stand, 1 to 3600 (default 5)
+  --mining-rpc URL      (miner) take work from the mining RPC at URL, an http URL, in place
+                        of block candidates from peers
+  --reward-address HEX  (miner, with --mining-rpc) the address the miner's blocks pay: 64 hex
+                        digits, with or without 0x. Required
+  --threads N           (miner, with --mining-rpc) threads that hash, 1 to 65535 (default: one
+                        per core of the machine)
+  --mining-user NAME, --mining-password PASSWORD
+                        (miner, with --mining-rpc) what to authenticate with at the mining
+                        RPC, both or neither. Other users of the machine can read a command
+                        line
+  --mining-cookie-file FILE
+                        (miner, with --mining-rpc) authenticate with the user and password in
+                        FILE, one line of user:password, such as the cookie file the server
+                        of a mining RPC writes. Read once, at the start: start the miner
+                        after that server. Not with --mining-user
   --txs-per-block N     (wallet) payments to send per block interval, 1 to 1024 (default 5),
                         spread evenly over it and at most 6000 a minute. A block holds at
                         most one payment per funded account, and about 565 by its gas
@@ -142,7 +165,8 @@ Logs go to stderr, status lines to stdout. Ctrl-C or SIGTERM stops the process.
                         two processes on one path replace each other's cookie
   --mining-no-auth      (run) serve the mining calls to every caller, with no credential
   --status-secs N       seconds between status lines, 1 to 3600 (default 5)
-  --run-secs N          stop after N seconds; 0 runs until Ctrl-C (default 0)
+  --run-secs N          stop after N seconds; 0 runs until Ctrl-C (default 0). With
+                        --mining-rpc, a year at most
   --verbose             log at debug level
   --insecure-test-proofs
                         (run, wallet) take proofs of the insecure test format in place of the

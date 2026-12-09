@@ -18,6 +18,21 @@ late joiner; logs go to `devnet-logs/`. With `DATA_DIR=<dir>` every process keep
 To run a network on Kubernetes, one producer, miner or wallet per pod with its own volume, see
 [`deploy/k8s`](../deploy/k8s/README.md).
 
+## A miner on a producer's mining RPC
+
+`spq-devnet miner --mining-rpc URL --reward-address HEX` runs a miner that is no node: it calls
+`createauxblock` at the mining RPC of one producer every second, hashes the work it is answered on
+`--threads` threads (default: one per core of the machine), and hands in each proof with
+`submitauxblock` (design section 6.8). Its blocks pay `--reward-address`. It authenticates with
+`--mining-user` and `--mining-password`, or with a cookie file, one line of `user:password`
+(`--mining-cookie-file`, read once when the miner starts), or not at all. A call that fails
+is logged and the next one is made a second later; no proof is handed in twice.
+
+It prints what it mines on, then a status line every `--status-secs`:
+`miner: hashes … | proofs accepted … refused … failed … | polls failed …`. It has no metrics
+endpoint yet. No devnet process serves the two calls yet, so `scripts/devnet.sh` still runs the
+miner that is a peer.
+
 ## Replacing signatures with proofs
 
 With `--replace-signatures` a node with a proof verifier drops the 7.9 KB signature of each
