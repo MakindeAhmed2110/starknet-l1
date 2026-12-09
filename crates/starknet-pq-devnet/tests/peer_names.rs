@@ -35,6 +35,7 @@ fn config(producer_id: Option<u64>, peer_names: Vec<String>) -> DevnetConfig {
         data_dir: None,
         metrics_listen: None,
         api_listen: None,
+        mining_rpc: None,
         wallet_accounts: None,
         status_interval: Duration::from_secs(1),
         run_for: None,

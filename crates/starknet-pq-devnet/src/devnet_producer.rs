@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use starknet_pq_api::api_server::{ApiLimits, ApiServer};
+use starknet_pq_api::mining_server::serve_mining;
 use starknet_pq_api::network_info::{API_VERSION, NetworkInfo, TxFormat};
 use starknet_pq_miner::sealing_loop::{self, MinerStats, SealingConfig};
 use starknet_pq_net::service::{NodeHandle, ServiceStopped};
@@ -39,6 +40,7 @@ use crate::fake_payments::{FakePayments, MIN_PAYMENT_INTERVAL, fake_payment_gas}
 use crate::metrics_endpoint::{
     MAX_CONCURRENT_SCRAPES, MetricsSnapshot, ProcessInfo, Role, WalletLoad, answer_scrape, render,
 };
+use crate::mining_rpc_config::MiningRpcConfig;
 
 /// A wallet announces a transaction again if it is not included after this many block
 /// intervals.
@@ -85,6 +87,9 @@ pub struct DevnetConfig {
     /// Where [`run`] serves the JSON-RPC API for wallets ([`starknet_pq_api`]); `None` for no
     /// API.
     pub api_listen: Option<SocketAddr>,
+    /// The port [`run`] serves the mining calls on (design §6.8), and what its callers
+    /// present; `None` for no such port.
+    pub mining_rpc: Option<MiningRpcConfig>,
     /// How many of the funded accounts the process's wallet pays between, the first ones, 2
     /// at least; `None` for all of them. The others are left to people: the wallet neither
     /// spends from them nor pays them.
@@ -120,6 +125,7 @@ impl DevnetConfig {
             data_dir: None,
             metrics_listen: None,
             api_listen: None,
+            mining_rpc: None,
             wallet_accounts: None,
             // A miner seals candidates; it serves no chain.
             proof_format: None,
@@ -553,8 +559,10 @@ async fn next_scrape(metrics_listener: Option<&TcpListener>) -> io::Result<tokio
 ///
 /// # Errors
 ///
-/// [`launch`] failed, the metrics address could not be bound, the service stopped, or `out`
-/// could not be written.
+/// [`launch`] failed; the address of the metrics, of the API or of the mining calls could not
+/// be bound; the API or the mining calls could not be served, the latter also when the
+/// credentials of `config.mining_rpc` are none or its cookie file could not be written; the
+/// service stopped; or `out` could not be written.
 pub async fn run(
     config: &DevnetConfig,
     out: &mut (impl Write + ?Sized),
@@ -584,6 +592,11 @@ pub async fn run_with(
         Some(api_listen) => Some(TcpListener::bind(api_listen).await?),
         None => None,
     };
+    // And the mining calls' port.
+    let mining_listener = match &config.mining_rpc {
+        Some(mining_rpc) => Some(TcpListener::bind(mining_rpc.listen).await?),
+        None => None,
+    };
     let mut info = process_info(config);
     if let Some(role) = extras.role {
         info.role = role;
@@ -607,6 +620,32 @@ pub async fn run_with(
         },
         None => None,
     };
+    // After the launch, which holds the data directory, and the bind: only the one node of
+    // a data directory writes its cookie file, and removes it at the end.
+    let mining = match config.mining_rpc.as_ref().zip(mining_listener) {
+        Some((mining_rpc, mining_listener)) => {
+            let started = mining_rpc.start_auth(config.data_dir.as_deref()).and_then(
+                |(auth, cookie_file)| {
+                    serve_mining(mining_listener, auth, ApiLimits::default())
+                        .map(|mining_server| (mining_server, cookie_file))
+                },
+            );
+            match started {
+                Ok(mining) => Some(mining),
+                Err(error) => {
+                    if let Some(extra_task) = extra_task {
+                        extra_task.abort();
+                    }
+                    if let Some(api_server) = api_server {
+                        api_server.stop().await;
+                    }
+                    producer.shutdown().await;
+                    return Err(error.into());
+                }
+            }
+        }
+        None => None,
+    };
     // Every exit from here on, an error included, passes the cleanup below.
     let served = async {
         if let Some(local_addr) = producer.handle().local_addr() {
@@ -617,6 +656,12 @@ pub async fn run_with(
         }
         if let Some(api_server) = &api_server {
             writeln!(out, "api on {}", api_server.local_addr())?;
+        }
+        if let Some((mining_server, cookie_file)) = &mining {
+            writeln!(out, "mining calls on {}", mining_server.local_addr())?;
+            if let Some(cookie_file) = cookie_file {
+                writeln!(out, "mining cookie in {}", cookie_file.path().display())?;
+            }
         }
         let deadline = config.run_for.map(|run_for| Instant::now() + run_for);
         let until_deadline = async move {
@@ -678,6 +723,11 @@ pub async fn run_with(
     // Before the node: a call in flight is answered or fails, and none starts on a stopped node.
     if let Some(api_server) = api_server {
         api_server.stop().await;
+    }
+    // The cookie file is removed once the port it opens no longer answers.
+    if let Some((mining_server, cookie_file)) = mining {
+        mining_server.stop().await;
+        drop(cookie_file);
     }
     producer.shutdown().await;
     served

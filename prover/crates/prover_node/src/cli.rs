@@ -4,7 +4,10 @@
 use core::fmt;
 use std::ffi::OsString;
 
-use starknet_pq_devnet::cli::{CliError, Command, parse_args as parse_devnet_args, parse_in_range};
+use starknet_pq_devnet::cli::{
+    CliError, Command, check_mining_password_placement, parse_args as parse_devnet_args,
+    parse_in_range,
+};
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_proof_verifier::ProofFormat;
 
@@ -138,6 +141,9 @@ impl From<CliError> for ProverCliError {
 pub fn parse_args(
     args: impl IntoIterator<Item = OsString>,
 ) -> Result<ProverCommand, ProverCliError> {
+    let args: Vec<OsString> = args.into_iter().collect();
+    // Before any other error, which may show an argument: `prove` passes the mining flags on.
+    check_mining_password_placement(&args).map_err(ProverCliError::Flag)?;
     let mut args = args.into_iter();
     let Some(command) = args.next() else {
         return Err(ProverCliError::MissingCommand);
@@ -173,8 +179,11 @@ fn parse_prove_args(
             }
             "--workers-listen" | "--range-signatures" | "--range-blocks" | "--range-depth"
             | "--reorg-depth" | "--ranges-in-flight" => {
+                // `--mining-password` in the place of a value would leave the password
+                // after it to be read, and shown, as an argument: the value is missing.
                 let value = args
                     .next()
+                    .filter(|value| value != "--mining-password")
                     .ok_or_else(|| CliError::MissingValue { flag: flag.clone() })?;
                 let value = value.to_str().ok_or_else(|| CliError::NotUnicode {
                     lossy: value.to_string_lossy().into_owned(),
@@ -247,8 +256,11 @@ fn parse_work_args(
         match flag.as_str() {
             "--insecure-test-proofs" => format = ProofFormat::InsecureTest,
             "--prover" => {
+                // `--mining-password` in the place of a value would leave the password
+                // after it to be read, and shown, as an argument: the value is missing.
                 let value = args
                     .next()
+                    .filter(|value| value != "--mining-password")
                     .ok_or_else(|| CliError::MissingValue { flag: flag.clone() })?;
                 let value = value.to_str().ok_or_else(|| CliError::NotUnicode {
                     lossy: value.to_string_lossy().into_owned(),

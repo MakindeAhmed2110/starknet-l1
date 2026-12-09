@@ -2492,7 +2492,12 @@ refused unread; a user and a password too long for such a header (3,066 bytes wi
 credential, and so is a salted hash of a user that long. A process can also make a credential for itself (`mining_cookie::CookieFile`), as Bitcoin Core's
 `.cookie`: the user `__cookie__` with a password of 64 hex digits from 32 random bytes of the operating system,
 new at every start, written as one line `__cookie__:<password>` to a file that only its owner reads (on Unix), and removed
-when the process drops it. The process's flags are not built. A producer keeps what the
+when the process drops it. A devnet `run` process serves the port with `--mining-listen`
+(`mining_rpc_config` in `starknet-pq-devnet`): its credentials are `--mining-user` with `--mining-password`,
+`--mining-auth` for each salted hash, and the cookie, written at `--mining-cookie-file` when that is given and
+otherwise at `.cookie` in the data directory when there is no other credential, once the node holds its data
+directory and has bound the port; `--mining-no-auth` turns authentication off. With authentication on and no
+credential, cookie path or data directory the process does not start. A producer keeps what the
 candidates of its template share, and the candidate of a reward address is that with the address: one header
 hash, with no transaction chosen or executed again. Every candidate of a template carries the template's
 timestamp, not the time it was made: what a block releases and what its transactions do depend on its time

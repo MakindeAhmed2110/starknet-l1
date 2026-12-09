@@ -85,6 +85,7 @@ fn config(
         data_dir: None,
         metrics_listen: None,
         api_listen: None,
+        mining_rpc: None,
         wallet_accounts: None,
         verbose: false,
         proof_format: None,

@@ -18,6 +18,7 @@ use crate::chain_params::{
 };
 use crate::devnet_producer::DevnetConfig;
 use crate::fake_payments::MIN_PAYMENT_INTERVAL;
+use crate::mining_rpc_config::{MiningFlags, MiningFlagsError, MiningPassword};
 
 /// Expected hashes per block at the start when `--difficulty` is not given: about 10 seconds
 /// for one miner of 9 million SHA-256d hashes per second (about what one optimized thread
@@ -43,6 +44,8 @@ usage: spq-devnet run [--listen ADDR] [--peer ADDR]... [--producer N] [--data-di
                       [--block-interval-secs N] [--difficulty N] [--fixed-difficulty]
                       [--scheme NAME] [--network N] [--funded-accounts N]
                       [--metrics-listen ADDR] [--api-listen ADDR] [--status-secs N]
+                      [--mining-listen ADDR] [--mining-user USER --mining-password PW]
+                      [--mining-auth ENTRY]... [--mining-cookie-file PATH] [--mining-no-auth]
                       [--run-secs N] [--verbose] [--insecure-test-proofs | --no-proofs]
                       [--replace-signatures]
        spq-devnet wallet [--listen ADDR] [--peer ADDR]... [--txs-per-block N] [--seed N]
@@ -121,6 +124,23 @@ Logs go to stderr, status lines to stdout. Ctrl-C or SIGTERM stops the process.
                         GET /health for a load balancer; without it there is no API. Not
                         authenticated, and any web page may call it: give it a public
                         address only behind a load balancer that ends TLS and limits clients
+  --mining-listen ADDR  (run) serve the mining calls for pool software on ADDR (ip:port):
+                        POST /, behind HTTP basic authentication; without it there is no
+                        such port. With none of the three credentials below, the cookie
+                        file is written in the data directory
+  --mining-user USER    (run) with --mining-password, a user the mining calls accept. The
+  --mining-password PW  password is on the command line, where other users of the machine
+                        can read it: prefer --mining-auth or the cookie file. PW is the
+                        next argument and does not start with --
+  --mining-auth ENTRY   (run) a user with a salted hash of its password, user:salt$hash as
+                        Bitcoin Core's rpcauth and its rpcauth.py write it; may be repeated
+  --mining-cookie-file PATH
+                        (run) write the cookie file at PATH: one line __cookie__:PASSWORD
+                        with a password new at every start, readable by its owner alone
+                        and removed at exit (default: .cookie in the data directory, when
+                        there is no other credential). The path is this process's own:
+                        two processes on one path replace each other's cookie
+  --mining-no-auth      (run) serve the mining calls to every caller, with no credential
   --status-secs N       seconds between status lines, 1 to 3600 (default 5)
   --run-secs N          stop after N seconds; 0 runs until Ctrl-C (default 0)
   --verbose             log at debug level
@@ -183,6 +203,13 @@ pub enum CliError {
     ReplaceSignaturesWithoutProofs,
     /// An argument is not valid UTF-8; `lossy` shows it with replacement characters.
     NotUnicode { lossy: String },
+    /// The value of `--mining-password` is not valid UTF-8. It is not shown.
+    MiningPasswordNotUnicode,
+    /// The password is written as `--mining-password=VALUE`, which no flag here is. It is
+    /// not shown.
+    MiningPasswordInline,
+    /// The flags of the mining calls' port do not go together.
+    Mining(MiningFlagsError),
 }
 
 impl fmt::Display for CliError {
@@ -232,6 +259,14 @@ impl fmt::Display for CliError {
                 "`--replace-signatures` needs a proof verifier, and `--no-proofs` gives none"
             ),
             Self::NotUnicode { lossy } => write!(formatter, "argument `{lossy}` is not UTF-8"),
+            Self::MiningPasswordNotUnicode => {
+                write!(formatter, "the value of `--mining-password` is not UTF-8")
+            }
+            Self::MiningPasswordInline => write!(
+                formatter,
+                "`--mining-password` takes its value as the next argument, not after `=`"
+            ),
+            Self::Mining(error) => write!(formatter, "{error}"),
         }
     }
 }
@@ -262,6 +297,7 @@ pub fn default_config() -> DevnetConfig {
         data_dir: None,
         metrics_listen: None,
         api_listen: None,
+        mining_rpc: None,
         wallet_accounts: None,
         status_interval: Duration::from_secs(DEFAULT_STATUS_SECS),
         run_for: None,
@@ -278,6 +314,9 @@ pub fn default_config() -> DevnetConfig {
 /// The first argument that is not UTF-8, or the first that is missing, unknown, malformed or
 /// out of range.
 pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Command, CliError> {
+    let args: Vec<OsString> = args.into_iter().collect();
+    // Before any other error, which may show an argument.
+    check_mining_password_placement(&args)?;
     let args: Vec<String> = args
         .into_iter()
         .map(|arg| {
@@ -307,6 +346,8 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Command, C
         config.proof_format = None;
     }
     let mut txs_per_block = DEFAULT_WALLET_TXS_PER_BLOCK;
+    let mut mining_flags = MiningFlags::default();
+    let producer = process == Process::Producer;
     let mut flags = flags.iter();
     while let Some(flag) = flags.next() {
         if flag == "--help" || flag == "-h" {
@@ -332,6 +373,10 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Command, C
             config.split_accounts = true;
             continue;
         }
+        if producer && flag == "--mining-no-auth" {
+            mining_flags.no_auth = true;
+            continue;
+        }
         if flag == "--fixed-difficulty" {
             config.params.difficulty_period_blocks = None;
             continue;
@@ -354,13 +399,23 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Command, C
             "--block-interval-secs" => RunFlag::BlockIntervalSecs,
             "--seed" if wallet || miner => RunFlag::Seed,
             "--metrics-listen" => RunFlag::MetricsListen,
+            "--mining-listen" if producer => RunFlag::MiningListen,
+            "--mining-user" if producer => RunFlag::MiningUser,
+            "--mining-password" if producer => RunFlag::MiningPassword,
+            "--mining-auth" if producer => RunFlag::MiningAuth,
+            "--mining-cookie-file" if producer => RunFlag::MiningCookieFile,
             "--status-secs" => RunFlag::StatusSecs,
             "--run-secs" => RunFlag::RunSecs,
             other => return Err(CliError::UnknownFlag(other.to_string())),
         };
-        let value = flags.next().ok_or_else(|| CliError::MissingValue {
-            flag: flag.to_string(),
-        })?;
+        // A flag that takes `--mining-password` for its value would leave the password to
+        // be read as a flag, and shown as an unknown one.
+        let value = flags
+            .next()
+            .filter(|value| *value != "--mining-password")
+            .ok_or_else(|| CliError::MissingValue {
+                flag: flag.to_string(),
+            })?;
         match run_flag {
             RunFlag::Listen => config.listen = parse_addr(flag, value)?,
             RunFlag::Peer => match parse_addr(flag, value) {
@@ -410,6 +465,11 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Command, C
             }
             RunFlag::Seed => config.seed = parse_in_range(flag, value, 0, u64::MAX)?,
             RunFlag::MetricsListen => config.metrics_listen = Some(parse_addr(flag, value)?),
+            RunFlag::MiningListen => mining_flags.listen = Some(parse_addr(flag, value)?),
+            RunFlag::MiningUser => mining_flags.user = Some(value.to_string()),
+            RunFlag::MiningPassword => mining_flags.password = Some(MiningPassword::new(value)),
+            RunFlag::MiningAuth => mining_flags.salted_hashes.push(value.to_string()),
+            RunFlag::MiningCookieFile => mining_flags.cookie_file = Some(PathBuf::from(value)),
             RunFlag::StatusSecs => {
                 config.status_interval =
                     Duration::from_secs(parse_in_range(flag, value, 1, MAX_STATUS_SECS)?);
@@ -420,6 +480,10 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Command, C
             }
         }
     }
+    // After every flag: the data directory may follow on the command line.
+    config.mining_rpc = mining_flags
+        .into_config(config.data_dir.as_deref())
+        .map_err(CliError::Mining)?;
     // After every flag: `--no-proofs` may follow on the command line.
     if config.replace_proven_signatures && config.proof_format.is_none() {
         return Err(CliError::ReplaceSignaturesWithoutProofs);
@@ -463,6 +527,46 @@ enum Process {
     Miner,
 }
 
+/// The start of a password written in one argument with its flag.
+const INLINE_MINING_PASSWORD: &str = "--mining-password=";
+
+/// Refuses a command line on which an error could show a mining password, before anything
+/// else reads `args`, the arguments of a process wherever they stand, the command included:
+/// one that starts with `--mining-password=`, and one after `--mining-password` that is not
+/// UTF-8 or starts with `--`, which is a flag in the place of the password and would leave
+/// the password to be read as something else. So a password does not start with `--`.
+///
+/// # Errors
+///
+/// [`CliError::MiningPasswordInline`], [`CliError::MiningPasswordNotUnicode`], or
+/// [`CliError::MissingValue`] of `--mining-password`. None shows any of the arguments.
+pub fn check_mining_password_placement(args: &[OsString]) -> Result<(), CliError> {
+    let mut after_mining_password = false;
+    for arg in args {
+        let lossy = arg.to_string_lossy();
+        let is_unicode = arg.to_str().is_some();
+        if lossy.starts_with(INLINE_MINING_PASSWORD) {
+            return Err(if is_unicode {
+                CliError::MiningPasswordInline
+            } else {
+                CliError::MiningPasswordNotUnicode
+            });
+        }
+        if after_mining_password {
+            if !is_unicode {
+                return Err(CliError::MiningPasswordNotUnicode);
+            }
+            if lossy.starts_with("--") {
+                return Err(CliError::MissingValue {
+                    flag: "--mining-password".to_string(),
+                });
+            }
+        }
+        after_mining_password = lossy == "--mining-password";
+    }
+    Ok(())
+}
+
 /// The flags the commands take with a value.
 enum RunFlag {
     Listen,
@@ -480,6 +584,11 @@ enum RunFlag {
     BlockIntervalSecs,
     Seed,
     MetricsListen,
+    MiningListen,
+    MiningUser,
+    MiningPassword,
+    MiningAuth,
+    MiningCookieFile,
     StatusSecs,
     RunSecs,
 }

@@ -30,6 +30,29 @@ Such a node cannot serve the signatures it dropped, so a node that syncs by sign
 does, needs a peer that kept them: leave the flag off on at least one producer. `spq-prover prove`
 refuses it. The database file does not shrink; later rows reuse the space.
 
+## The mining calls' port
+
+With `--mining-listen ADDR` a `run` process serves the mining calls for pool software on `ADDR`
+(design section 6.8): JSON-RPC at `POST /`, on a port of its own, behind HTTP basic
+authentication. It serves no method yet. A caller presents one of:
+
+- the cookie: the process writes `__cookie__:PASSWORD` to a file readable by its owner alone,
+  with a password new at every start, and removes the file when it stops. Pool software on the
+  same machine reads the file and presents the line as it is. The file is at
+  `--mining-cookie-file PATH` when that is given, beside any other credential; otherwise it is
+  `.cookie` in the data directory, and only when there is no other credential. The path is one
+  process's own: two processes given the same path replace each other's cookie;
+- a user with a salted hash of its password, `--mining-auth 'user:salt$hash'`, in the format of
+  Bitcoin Core's `rpcauth` (its `share/rpcauth/rpcauth.py` writes the entry); the flag may be
+  repeated;
+- `--mining-user USER --mining-password PW`. The password is on the command line, where other
+  users of the machine can read it, so prefer one of the two above.
+
+A caller without a credential is answered 401, and one with a wrong one is answered 401 after
+250 ms. `--mining-no-auth` serves every caller. A process with the port on, authentication on,
+no credential, no cookie path and no data directory does not start. `spq-prover prove` passes
+these flags on to its node, which then serves the port as well.
+
 ## The JSON-RPC API
 
 With `--api-listen ADDR` a process serves the node's API for wallets and explorers on `ADDR`

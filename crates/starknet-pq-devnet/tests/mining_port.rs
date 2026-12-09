@@ -1,0 +1,222 @@
+//! The mining calls' port of a running node: with a data directory and no other credential
+//! the node writes a cookie file there, the port serves a caller that presents the cookie and
+//! refuses one that does not, and the port and the file go when the node stops.
+
+use std::io::{self, Write};
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use starknet_pq_devnet::chain_params::ChainParams;
+use starknet_pq_devnet::devnet_producer::{DevnetConfig, run};
+use starknet_pq_devnet::mining_rpc_config::MiningRpcConfig;
+use starknet_pq_p2p::transaction::SignatureScheme;
+use starknet_pq_p2p::units::NetworkId;
+use starknet_pq_producer::runner::RunError;
+use tempfile::TempDir;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+
+const WAIT: Duration = Duration::from_secs(60);
+
+/// A node of a network of its own that produces no blocks, with the mining port on.
+fn config(data_dir: Option<PathBuf>, mining_rpc: MiningRpcConfig) -> DevnetConfig {
+    DevnetConfig {
+        listen: SocketAddr::from(([127, 0, 0, 1], 0)),
+        peers: vec![],
+        peer_names: vec![],
+        params: ChainParams {
+            network: NetworkId(46),
+            difficulty: 100_000,
+            scheme: SignatureScheme::SlhBlake2s128s,
+            num_funded_accounts: 2,
+            block_interval_secs: 10,
+            difficulty_period_blocks: None,
+        },
+        relay_txs: true,
+        producer_id: None,
+        miner: false,
+        job_refresh: Duration::from_secs(1),
+        payment_interval: None,
+        split_accounts: false,
+        seed: 1,
+        status_interval: Duration::from_secs(1),
+        run_for: Some(Duration::from_secs(4)),
+        data_dir,
+        metrics_listen: None,
+        api_listen: None,
+        mining_rpc: Some(mining_rpc),
+        wallet_accounts: None,
+        verbose: false,
+        proof_format: None,
+        replace_proven_signatures: false,
+    }
+}
+
+/// The port with authentication on and no credential but the cookie.
+fn cookie_port() -> MiningRpcConfig {
+    MiningRpcConfig {
+        listen: SocketAddr::from(([127, 0, 0, 1], 0)),
+        auth: true,
+        user_password: None,
+        salted_hashes: vec![],
+        cookie_file: None,
+    }
+}
+
+/// What the process printed so far, readable while `run` still writes to it.
+#[derive(Clone, Default)]
+struct Printed(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Printed {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Printed {
+    /// What follows `prefix` on the line that starts with it, once it is printed.
+    fn after(&self, prefix: &str) -> Option<String> {
+        let printed = String::from_utf8(self.0.lock().unwrap().clone()).unwrap();
+        printed
+            .lines()
+            .find_map(|line| line.strip_prefix(prefix).map(str::to_string))
+    }
+
+    /// [`Self::after`], polled until [`WAIT`] passes.
+    async fn wait_after(&self, prefix: &str) -> String {
+        let started = Instant::now();
+        loop {
+            if let Some(found) = self.after(prefix) {
+                return found;
+            }
+            assert!(
+                started.elapsed() < WAIT,
+                "timed out waiting for the `{prefix}` line"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+}
+
+/// The first line of the answer to a JSON-RPC call on `mining_addr` with `authorization`
+/// as a header line, and the whole answer.
+async fn call(mining_addr: SocketAddr, authorization: Option<&str>) -> (String, String) {
+    let body = r#"{"jsonrpc":"2.0","id":1,"method":"createauxblock","params":[]}"#;
+    let authorization = authorization
+        .map(|value| format!("Authorization: {value}\r\n"))
+        .unwrap_or_default();
+    let request = format!(
+        "POST / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n{authorization}\
+         Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    let answer = tokio::time::timeout(WAIT, async {
+        let mut stream = TcpStream::connect(mining_addr)
+            .await
+            .expect("the mining port is open while the node runs, within its 4 seconds");
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut answer = Vec::new();
+        stream.read_to_end(&mut answer).await.unwrap();
+        String::from_utf8(answer).unwrap()
+    })
+    .await
+    .expect("the mining port answers within the deadline");
+    let status_line = answer.lines().next().unwrap_or_default().to_string();
+    (status_line, answer)
+}
+
+/// The value of an `Authorization` header for `user_colon_password`.
+fn basic(user_colon_password: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut encoded = String::from("Basic ");
+    for chunk in user_colon_password.chunks(3) {
+        let mut group = [0u8; 3];
+        group[..chunk.len()].copy_from_slice(chunk);
+        let bits = u32::from_be_bytes([0, group[0], group[1], group[2]]);
+        for position in 0..4 {
+            if position <= chunk.len() {
+                let index = (bits >> (18 - 6 * position)) & 0x3f;
+                encoded.push(char::from(ALPHABET[usize::try_from(index).unwrap()]));
+            } else {
+                encoded.push('=');
+            }
+        }
+    }
+    encoded
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_node_writes_its_cookie_and_serves_the_mining_port_to_who_presents_it() {
+    let data_dir = TempDir::new().unwrap();
+    let config = config(Some(data_dir.path().to_path_buf()), cookie_port());
+    let printed = Printed::default();
+    let mut out = printed.clone();
+    let process = tokio::spawn(async move { run(&config, &mut out).await.map(|_| ()) });
+    let mining_addr: SocketAddr = printed
+        .wait_after("mining calls on ")
+        .await
+        .parse()
+        .unwrap();
+    let cookie_path = PathBuf::from(printed.wait_after("mining cookie in ").await);
+    assert_eq!(cookie_path, data_dir.path().join(".cookie"));
+    let cookie = std::fs::read(&cookie_path)
+        .expect("the cookie file is read while the node runs, within its 4 seconds");
+    assert!(cookie.starts_with(b"__cookie__:"), "{cookie:?}");
+
+    // With the cookie the call reaches the JSON-RPC service, which has no method yet.
+    let (status_line, answer) = call(mining_addr, Some(&basic(&cookie))).await;
+    assert_eq!(status_line, "HTTP/1.1 200 OK", "{answer}");
+    assert!(answer.contains(r#""code":-32601"#), "{answer}");
+    // Without it, and with another password, the caller is refused.
+    let (status_line, answer) = call(mining_addr, None).await;
+    assert_eq!(status_line, "HTTP/1.1 401 Unauthorized", "{answer}");
+    let (status_line, answer) = call(mining_addr, Some(&basic(b"__cookie__:guess"))).await;
+    assert_eq!(status_line, "HTTP/1.1 401 Unauthorized", "{answer}");
+
+    // The run ends at its deadline: the port closes and the cookie file is removed.
+    process.await.unwrap().unwrap();
+    assert!(TcpStream::connect(mining_addr).await.is_err());
+    assert!(!cookie_path.exists());
+}
+
+#[tokio::test]
+async fn a_node_with_nowhere_to_write_its_cookie_does_not_start() {
+    // A configuration the command line refuses: authentication on, no credential, no cookie
+    // path, and no data directory.
+    let config = config(None, cookie_port());
+    let mut out = Vec::new();
+    let error = run(&config, &mut out).await.unwrap_err();
+    assert!(
+        matches!(&error, RunError::Io(io_error) if io_error.kind() == io::ErrorKind::InvalidInput),
+        "{error}"
+    );
+    assert_eq!(out, b"");
+}
+
+#[tokio::test]
+async fn a_taken_mining_address_fails_the_start_and_writes_no_cookie() {
+    let data_dir = TempDir::new().unwrap();
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let config = config(
+        Some(data_dir.path().to_path_buf()),
+        MiningRpcConfig {
+            listen: taken.local_addr().unwrap(),
+            ..cookie_port()
+        },
+    );
+    let mut out = Vec::new();
+    let error = run(&config, &mut out).await.unwrap_err();
+    assert!(
+        matches!(&error, RunError::Io(io_error) if io_error.kind() == io::ErrorKind::AddrInUse),
+        "{error}"
+    );
+    assert_eq!(out, b"");
+    assert!(!data_dir.path().join(".cookie").exists());
+}

@@ -85,6 +85,7 @@ fn relay_config() -> DevnetConfig {
         data_dir: None,
         metrics_listen: Some(SocketAddr::from(([127, 0, 0, 1], 0))),
         api_listen: None,
+        mining_rpc: None,
         wallet_accounts: None,
         status_interval: Duration::from_secs(1),
         run_for: None,
@@ -405,6 +406,7 @@ async fn a_taken_metrics_address_fails_the_start() {
     let config = DevnetConfig {
         metrics_listen: Some(taken.local_addr().unwrap()),
         api_listen: None,
+        mining_rpc: None,
         wallet_accounts: None,
         ..relay_config()
     };
