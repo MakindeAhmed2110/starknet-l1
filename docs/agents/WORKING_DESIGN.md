@@ -2434,7 +2434,7 @@ A producer that serves these calls takes `addr_reward` from the call, not from i
 6.4, where the producer configures the address once, and it is what pool software expects: the pool, not the
 daemon's operator, says where each candidate pays. Consensus is the same either way, since a block pays the
 address its header names whatever chose it. A producer that mines through its miner peers keeps the configured
-address until the last step of the order of work below.
+address until the miner peer is removed, step 4 of the order of work below.
 
 **How a pool and its producer talk.** Through the two calls merge-mined chains since Namecoin offer, as JSON-RPC
 on the producer:
@@ -2474,10 +2474,15 @@ software, since only that shows which bytes pools send.
 1. The two calls on the producer, which hand the proof, through the reader of the standard AuxPoW bytes,
    to the check of 6.1 (built).
 2. A run against existing pool software on a local network: the pool fetches a candidate, mines it, submits the
-   proof, and a second node accepts the block and sees the reward at the pool's address.
-3. The stored and relayed format becomes the one that run used.
-4. The devnets' miner becomes a client of the same two calls, so that a devnet runs what a pool runs. The miner
-   peer and its two messages (6.5) then have no use and are removed.
+   proof, and a second node accepts the block and sees the reward at the pool's address. It comes right after
+   the calls because the devnets' miner and the producer are written together, so a misreading of the calls
+   would be in both and no test of ours would show it; software written elsewhere can. It is run by hand, not
+   in CI, and of the steps below only the last waits for it. Not run yet.
+3. The devnets' miner becomes a client of the same two calls, so that a devnet runs what a pool runs (built,
+   see "In the code" below; the devnet's scripts still start the miner that is a peer).
+4. The miner peer and its two messages (6.5) then have no use and are removed. Until then a producer serves
+   both, so that every step leaves a network that mines.
+5. The stored and relayed format becomes the one the run of step 2 used.
 
 **Network identity (requirement 7).** A proof commits to a block hash, and a block hash commits to its chain
 down to genesis. Two networks differ in their genesis block, so a proof for a block of one is a proof for no
@@ -2565,7 +2570,7 @@ stored, or the block was stored and did not join the chain. It refuses a proof w
 
 **In the code: the miner that calls.** The client's side of the two calls is built as a library in
 `starknet-pq-miner`, and `spq-devnet miner --mining-rpc URL` runs it as a process that is no node, with one
-hashing thread per core unless told otherwise (step 4 of the order of work). A task
+hashing thread per core unless told otherwise (step 3 of the order of work). A task
 (`aux_work_fetcher`) calls `createauxblock` every second with the miner's reward address and gives the answer's
 work, the block hash at the target of `bits`, to a pool of hashing threads (`hashing_pool`), each on extra
 nonces of its own. A proof a thread finds is written as AuxPoW bytes and handed in with `submitauxblock`, with
