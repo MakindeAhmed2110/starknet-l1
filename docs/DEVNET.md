@@ -177,6 +177,17 @@ account's cancel count, and the release phase that reaches the payment drops it 
 the change is due, ten block intervals after its block, and the wallet sends nothing from the
 account until the node's tip is stamped that late.
 
+The same accounts then overdraw: a payment of 1,000,000,000 and, once a block includes it and
+again ahead of the other accounts' turns, a transfer from the account to itself of all its
+balance but the most that transfer can cost in fees. A block takes the second, since a request
+needs the balance to cover only its own fee and amounts, and so it spends the first one's
+amount while that one waits. The release phase pays the first and drops the second for
+insufficient funds (`spq_releases_total{effect="dropped_insufficient_funds"}`), unless the
+account received enough meanwhile to cover both, as when another of these accounts pays it its
+1,000,000,000; if it reaches the second first, both being due in the same second, it pays both,
+the second to the account itself. The wallet sends nothing from the account until neither waits
+or its balance covers both again.
+
 To use funded accounts by hand next to the devnet's wallet, start the wallet with
 `--wallet-accounts N` (`WALLET_ACCOUNTS=N scripts/devnet.sh`): it pays between the first `N`
 funded accounts only, and neither spends from the others nor pays them.

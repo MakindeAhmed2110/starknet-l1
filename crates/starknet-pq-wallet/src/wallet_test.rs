@@ -1096,6 +1096,92 @@ fn test_a_change_a_reorg_takes_out_holds_its_account_no_more_once_the_wallet_for
     assert!(wallet.may_pay(0));
 }
 
+#[test]
+fn test_an_overdraft_sends_the_account_all_its_balance_but_its_most_fees() {
+    // Account 0's transfer of 100 at nonce 0 awaits its release; a payment may not spend its
+    // 100, and an overdraft does.
+    let (wallet, _) = wallet_with_a_delayed_transfer();
+    let balance = FUNDS - 300;
+    let unsigned = wallet.prepare(0, OVERDRAW).unwrap();
+    let most_fees = most_fees(&wallet, 0, &unsigned.body);
+    let address = wallet.address(0);
+    assert_eq!(
+        unsigned.body.action,
+        Action::Transfers(one_transfer(address, Amount(balance - most_fees)))
+    );
+    assert_eq!(unsigned.amounts, Amount(balance - most_fees));
+    assert_eq!(
+        (
+            unsigned.body.signer_set,
+            unsigned.body.price,
+            unsigned.body.priority
+        ),
+        (SignerSet::Owner, Amount(3), Amount(1))
+    );
+    let definition = &wallet.accounts[0].account.declaration.definition;
+    let max_gas = action_max_gas(&unsigned.body, num_required_signatures(definition, None));
+    assert_eq!(
+        action_max_cost(&unsigned.body, max_gas),
+        Some(Amount(balance))
+    );
+    assert_eq!(
+        wallet.prepare(0, payment(balance - most_fees)).err(),
+        Some(PayError::BalanceNotCovered)
+    );
+
+    // The least balance it is sent from covers its most fees and an amount of 1.
+    let (mut wallet, _) = wallet_with_a_delayed_transfer();
+    wallet.observe(0, record(most_fees + 1, 1), 1_002);
+    let unsigned = wallet.prepare(0, OVERDRAW).unwrap();
+    assert_eq!(unsigned.amounts, Amount(1));
+    wallet.observe(0, record(most_fees, 1), 1_002);
+    assert_eq!(
+        wallet.prepare(0, OVERDRAW).err(),
+        Some(PayError::BalanceNotCovered)
+    );
+}
+
+#[test]
+fn test_an_overdrawn_account_pays_again_once_its_promised_amounts_are_within_its_balance() {
+    // Account 0's transfer of 100 at nonce 0 awaits its release, and so does its overdraft at
+    // nonce 1: together they promise more than the balance.
+    let (mut wallet, _) = wallet_with_a_delayed_transfer();
+    let overdraft = wallet.pay(0, OVERDRAW, 1_002).unwrap();
+    let Action::Transfers(transfers) = &body_of(&overdraft).action else {
+        panic!("an overdraft is a transfer");
+    };
+    let overdrawn_amount = *transfers.as_slice()[0].amount;
+    // Its block charged it its most fees.
+    let most_fees = most_fees(&wallet, 0, body_of(&overdraft));
+    assert_eq!(overdrawn_amount, FUNDS - 300 - most_fees);
+    wallet.observe(0, record(FUNDS - 300 - most_fees, 2), 1_003);
+    assert_eq!(ends(&wallet), (2, 0, 0));
+    assert!(!wallet.may_pay(0));
+    assert_eq!(
+        wallet.prepare(0, payment(1)).err(),
+        Some(PayError::BalanceNotCovered)
+    );
+
+    // The transfer of 100 is released: the overdraft alone is above the balance.
+    wallet.observe_release(0, Nonce(0), Some(logged(ReleaseEffect::Released)), false);
+    wallet.observe(0, record(overdrawn_amount - 1, 2), 1_004);
+    assert!(!wallet.may_pay(0));
+    // Promised amounts that equal the balance are within it.
+    wallet.observe(0, record(overdrawn_amount, 2), 1_004);
+    assert!(wallet.may_pay(0));
+
+    // The overdraft is dropped: nothing is promised.
+    wallet.observe(0, record(overdrawn_amount - 1, 2), 1_005);
+    wallet.observe_release(
+        0,
+        Nonce(1),
+        Some(logged(ReleaseEffect::DroppedInsufficientFunds)),
+        false,
+    );
+    assert_eq!(ends(&wallet), (0, 1, 1));
+    assert!(wallet.may_pay(0));
+}
+
 /// The block of the tests' release phases.
 const END_BLOCK: BlockHash = BlockHash(Digest([0xe1; 32]));
 
@@ -1123,3 +1209,17 @@ const CANCEL: Order = Order::Cancel {
     price: Amount(3),
     priority: Amount(1),
 };
+
+/// An overdraft at a price of 3 and a priority of 1.
+const OVERDRAW: Order = Order::Overdraw {
+    price: Amount(3),
+    priority: Amount(1),
+};
+
+/// The most `body`, of `account`, which has no guardian, can cost in fees: its most gas at
+/// its price.
+fn most_fees(wallet: &Wallet, account: usize, body: &ActionBody) -> u128 {
+    let definition = &wallet.accounts[account].account.declaration.definition;
+    let max_gas = action_max_gas(body, num_required_signatures(definition, None));
+    max_fee(max_gas, body.price).unwrap().0
+}

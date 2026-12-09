@@ -481,7 +481,11 @@ step):
       drop by the node's release log. It follows each payment of an account with the long delay, ahead of
       the other accounts' turns, by a config change that changes nothing, signed by the owner alone, which
       cancels the payment; it sends nothing more from that account until its tip is stamped an owner delay
-      after the tip it first saw the change in.
+      after the tip it first saw the change in. It then has the account overdraw: a payment, then, ahead of
+      the turns, a transfer to the account itself of its balance but the most that transfer can cost in
+      fees, which spends the payment's amount while that one waits. The release phase pays the payment and
+      drops the overdraft for insufficient funds, unless the account received enough meanwhile to cover
+      both.
     - **API.** `spq_getNetwork` reports the transaction format `action`; a body names its action; a
       refusal by a rule has the code `RULE_NOT_MET`, and a copy signed by other keys than the node's row of
       its body `SIGNED_BY_OTHER_KEYS` (E1 step 3). The methods of the account design are not built.
@@ -497,7 +501,7 @@ only when its nonce is used (a node still drops what it holds after a TTL); no L
 skipped transactions and no record of charges; the base price is computed from the parent's gas, since every included
 transaction executes.
 
-**First version (demo):** the accounts a devnet funds and its wallet pays from are single-key accounts, each declared by its first transaction (item 34); every other one has account 0 as its guardian and transfers that wait 2 seconds, or ten block intervals for every fourth, which the wallet co-signs with account 0's key. A node applies every transaction kind of item 30; the wallet and the fabricated payments send transfers, and config changes that change nothing to cancel the long-waiting ones.
+**First version (demo):** the accounts a devnet funds and its wallet pays from are single-key accounts, each declared by its first transaction (item 34); every other one has account 0 as its guardian and transfers that wait 2 seconds, or ten block intervals for every fourth, which the wallet co-signs with account 0's key. A node applies every transaction kind of item 30; the wallet and the fabricated payments send transfers, config changes that change nothing to cancel the long-waiting ones, and overdrafts that a release phase drops for funds.
 
 *Implementation status:* the crates (`starknet-pq-p2p`, `-net`, `-producer`, `-miner`, `-devnet`) implement this design, with
 real signatures, on storage in memory or on disk (`starknet-pq-storage`: a redb database file; a production network

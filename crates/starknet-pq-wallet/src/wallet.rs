@@ -3,7 +3,8 @@
 //! The caller feeds it the timestamp of the node's tip ([`Wallet::observe_tip`]), what the
 //! node's state says about each account ([`Wallet::observe`]) and what the node's release log
 //! says about each delayed transfer it follows ([`Wallet::observe_release`]), and asks it to
-//! pay, or to cancel an account's delayed transfers ([`Wallet::pay`] with an [`Order`]), and
+//! pay, to cancel an account's delayed transfers or to overdraw it ([`Wallet::pay`] with an
+//! [`Order`]), and
 //! which transactions to announce again ([`Wallet::due_rebroadcasts`]). Time is passed in as
 //! seconds, so it is deterministic.
 
@@ -17,8 +18,8 @@ use ledger_core::transaction_kinds::Transaction;
 use ledger_core::{
     AccountAuthorization, AccountDeclaration, AccountDefinition, AccountRecord, Action, ActionBody,
     Address, Amount, DefinitionChange, KeyHash, NetworkId, Nonce, SignerSet, SigningError,
-    SigningKey, TransactionVersion, Transfers, TxHash, action_max_cost, action_max_gas,
-    num_required_signatures,
+    SigningKey, TransactionVersion, Transfer, Transfers, TxHash, action_max_cost, action_max_gas,
+    max_fee, num_required_signatures,
 };
 use starknet_pq_metrics::histogram::Histogram;
 use starknet_pq_p2p::hash::BlockHash;
@@ -66,6 +67,19 @@ pub enum Order {
     /// refuses the account's transfers until the change is due, an owner delay after its
     /// block, and the wallet sends nothing from the account until then.
     Cancel {
+        price: Amount,
+        priority: Amount,
+    },
+    /// One transfer from the account to itself of all its balance but the most the transfer
+    /// can cost in fees, at `price` and `priority` as in a [`Payment`]. Its block requests it,
+    /// since a request needs the balance to cover only the transfer's own fee and amounts, and
+    /// so it spends the amounts promised to the account's delayed transfers that await their
+    /// release, which no other order does. Once one of those is paid, the release phase that
+    /// reaches it drops it for insufficient funds, unless the account received enough
+    /// meanwhile to cover it as well. Reached first, it pays the account itself, and leaves the
+    /// balance as it was. The wallet sends nothing more from the account until the amounts
+    /// promised are within its balance again.
+    Overdraw {
         price: Amount,
         priority: Amount,
     },
@@ -569,9 +583,33 @@ impl Wallet {
     }
 
     /// Whether account `account` can pay now: it is idle, its guardian, if it has one, has
-    /// declared its definition, and no change the wallet sent from it is pending.
+    /// declared its definition, no change the wallet sent from it is pending, and it is not
+    /// overdrawn.
     pub fn may_pay(&self, account: usize) -> bool {
-        self.is_idle(account) && self.guardian_declared(account) && !self.change_pending(account)
+        self.is_idle(account)
+            && self.guardian_declared(account)
+            && !self.change_pending(account)
+            && !self.overdrawn(account)
+    }
+
+    /// The sum of the amounts of account `account`'s delayed transfers that await their
+    /// release: still in its balance, and promised to them. `None` if it does not fit a
+    /// `u128`.
+    fn promised(&self, account: usize) -> Option<u128> {
+        self.accounts[account]
+            .sent
+            .values()
+            .filter(|sent| sent.awaits_release())
+            .try_fold(0u128, |sum, sent| sum.checked_add(*sent.amounts))
+    }
+
+    /// Whether the amounts promised to account `account`'s delayed transfers are above its
+    /// balance, or above any `u128`: an overdraft ([`Order::Overdraw`]) spent them, and the
+    /// account has not received enough since to cover them. No order of the account's is
+    /// covered until they end or its balance covers them again.
+    fn overdrawn(&self, account: usize) -> bool {
+        self.promised(account)
+            .is_none_or(|promised| promised > *self.accounts[account].record.balance)
     }
 
     /// Whether a change the wallet sent from account `account` is in the chain and not due by
@@ -687,7 +725,9 @@ impl Wallet {
     /// # Errors
     ///
     /// The account is not idle, its guardian has not declared its definition, a change the
-    /// wallet sent from it is pending, or its balance does not cover the order.
+    /// wallet sent from it is pending, or its balance does not cover the order. For an
+    /// overdraft: its balance does not cover the most the transfer can cost in fees and an
+    /// amount of 1.
     pub fn prepare(
         &self,
         account: usize,
@@ -705,9 +745,11 @@ impl Wallet {
         let entry = &self.accounts[account];
         let nonce = entry.record.nonce;
         let declaration = &entry.account.declaration;
+        let order = order.into();
+        let overdraws = matches!(order, Order::Overdraw { .. });
         // On an account with a guardian, a transfer is signed by both. A change is signed by
         // the owner alone, and waits the owner delay.
-        let (action, amounts, price, priority, co_signer) = match order.into() {
+        let (action, amounts, price, priority, co_signer) = match order {
             Order::Pay(payment) => {
                 let amounts = total_amount(payment.transfers.as_slice())
                     .ok_or(PayError::BalanceNotCovered)?;
@@ -726,8 +768,17 @@ impl Wallet {
                 priority,
                 None,
             ),
+            // A stand-in amount of 1: the amount is set once the most the transfer can cost in
+            // fees is known.
+            Order::Overdraw { price, priority } => (
+                Action::Transfers(one_transfer(entry.address, Amount(1))),
+                Amount(1),
+                price,
+                priority,
+                entry.account.guardian.as_ref(),
+            ),
         };
-        let body = ActionBody {
+        let mut body = ActionBody {
             version: TransactionVersion::V1,
             network: self.config.network,
             sender: entry.address,
@@ -754,13 +805,24 @@ impl Wallet {
                 co_signer.map(|guardian| &guardian.definition),
             ),
         );
-        // The amounts of the account's delayed transfers that await their release are still
-        // in its balance: they are promised, and the payment may not spend them.
-        let promised = entry
-            .sent
-            .values()
-            .filter(|sent| sent.awaits_release())
-            .try_fold(0u128, |sum, sent| sum.checked_add(*sent.amounts));
+        let (amounts, promised) = if overdraws {
+            // The body's encoding is fixed-width, so its gas does not depend on the amount:
+            // the stand-in's most is the transfer's. The overdraft is meant to spend the
+            // amounts promised to the account's waiting transfers.
+            let most_fees = max_fee(max_gas, price).ok_or(PayError::BalanceNotCovered)?;
+            let amount = entry
+                .record
+                .balance
+                .checked_sub(*most_fees)
+                .filter(|amount| *amount > 0)
+                .ok_or(PayError::BalanceNotCovered)?;
+            body.action = Action::Transfers(one_transfer(entry.address, Amount(amount)));
+            (Amount(amount), Some(0))
+        } else {
+            // The amounts of the account's delayed transfers that await their release are
+            // still in its balance: they are promised, and the order may not spend them.
+            (amounts, self.promised(account))
+        };
         let needed = action_max_cost(&body, max_gas)
             .zip(promised)
             .and_then(|(max_cost, promised)| max_cost.checked_add(promised));
@@ -944,6 +1006,11 @@ impl Wallet {
             dropped: self.dropped,
         }
     }
+}
+
+/// One transfer of `amount` to `recipient`.
+fn one_transfer(recipient: Address, amount: Amount) -> Transfers {
+    Transfers::new(vec![Transfer { recipient, amount }]).expect("one transfer is within the limit")
 }
 
 #[cfg(test)]

@@ -1,8 +1,10 @@
 //! Fabricated payments for a development network's wallet: small amounts between the accounts
-//! the devnet's genesis funds ([`crate::chain_params`]), and config changes that cancel the
-//! payments of the accounts whose transfers wait long. They exercise relay, signature
-//! verification, the pool, templates, the executor and its release phase. The `MAX_FAKE_*`
-//! bounds shape the fabricated payments; they are not protocol values.
+//! the devnet's genesis funds ([`crate::chain_params`]), and for the accounts whose transfers
+//! wait long, config changes that cancel their payments and overdrafts that a release phase
+//! drops for insufficient funds unless the account received enough meanwhile. They exercise
+//! relay, signature verification, the pool, templates, the executor and its release phase.
+//! The `MAX_FAKE_*` bounds and [`OVERDRAWN_AMOUNT`] shape the fabricated payments; they are
+//! not protocol values.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -27,6 +29,12 @@ const _: () = assert!(MAX_FAKE_PRIORITY as u128 <= MAX_CONFIG_CHANGE_TIP);
 /// The highest base price a fabricated payment can be included at with its whole priority
 /// paid: twice the devnet's constant one. Its `price` is this plus its priority.
 pub const FAKE_MAX_BASE_PRICE: u128 = 2 * BASE_PRICE as u128;
+/// The amount of the payment an overdraft spends: far above the most a fabricated payment can
+/// cost in fees, so that once a release phase pays it, the overdraft is short by more than
+/// that most and the small payments the account may receive meanwhile. A payment of this
+/// amount from another account with a long delay can cover it, and the overdraft is then
+/// paid. A millionth of a funded balance.
+pub const OVERDRAWN_AMOUNT: u128 = 1_000_000_000;
 /// The least time between two payments of a wallet: 6000 a minute.
 pub const MIN_PAYMENT_INTERVAL: Duration = Duration::from_millis(10);
 
@@ -113,25 +121,48 @@ impl FakePayments {
         }
     }
 
-    /// The order of paying account `account` at `nonce`. One whose transfers wait long
-    /// ([`has_long_delay`]) alternates: the payment at an even nonce, and at an odd one a
-    /// config change that changes nothing, at the payment's price and priority, which cancels
-    /// the payment before it while that one waits ([`Order::Cancel`]). Every other account
-    /// pays at every nonce.
+    /// The order of paying account `account` at `nonce`. Every account pays at every nonce
+    /// but one whose transfers wait long ([`has_long_delay`]), which runs a cycle of four
+    /// nonces:
+    ///
+    /// 0. the payment;
+    /// 1. a config change that changes nothing, which cancels that payment while it waits
+    ///    ([`Order::Cancel`]);
+    /// 2. the payment, of [`OVERDRAWN_AMOUNT`];
+    /// 3. an overdraft ([`Order::Overdraw`]), which spends that payment's amount while it
+    ///    waits: a release phase pays that payment, then drops the overdraft for insufficient
+    ///    funds, unless the account received enough meanwhile to cover it as well. One that
+    ///    reaches the overdraft first, both being due in the same second, pays both, the
+    ///    overdraft to the account itself.
+    ///
+    /// A change and an overdraft take the price and the priority of the payment at their
+    /// nonce.
     pub fn order(&self, account: usize, nonce: u64) -> Order {
-        let payment = self.payment(account, nonce);
-        if cancels(account, nonce) {
-            return Order::Cancel {
-                price: payment.price,
-                priority: payment.priority,
-            };
+        let mut payment = self.payment(account, nonce);
+        if !has_long_delay(account as u64) {
+            return Order::Pay(payment);
         }
-        Order::Pay(payment)
+        let (price, priority) = (payment.price, payment.priority);
+        match nonce % 4 {
+            0 => Order::Pay(payment),
+            1 => Order::Cancel { price, priority },
+            2 => {
+                let recipient = payment.transfers.as_slice()[0].recipient;
+                payment.transfers = Transfers::new(vec![Transfer {
+                    recipient,
+                    amount: Amount(OVERDRAWN_AMOUNT),
+                }])
+                .expect("one transfer is within the limit");
+                Order::Pay(payment)
+            }
+            _ => Order::Overdraw { price, priority },
+        }
     }
 }
 
-/// Whether the order of paying account `account` at `nonce` is a change that cancels.
-fn cancels(account: usize, nonce: u64) -> bool {
+/// Whether the order of paying account `account` at `nonce` follows a payment of the account
+/// that it must reach a block before: a change or an overdraft ([`FakePayments::order`]).
+fn follows_a_payment(account: usize, nonce: u64) -> bool {
     has_long_delay(account as u64) && nonce % 2 == 1
 }
 
@@ -140,11 +171,11 @@ impl OrderSource for FakePayments {
         self.order(account, nonce)
     }
 
-    /// True of a change: it must reach a block before the account's payment at the nonce
-    /// before it is released, a long delay after that payment's block, and the account's turn
-    /// may come later than that.
+    /// True of a change and of an overdraft: each must reach a block before the account's
+    /// payment at the nonce before it is released, a long delay after that payment's block,
+    /// and the account's turn may come later than that.
     fn is_urgent(&self, account: usize, nonce: u64) -> bool {
-        cancels(account, nonce)
+        follows_a_payment(account, nonce)
     }
 }
 

@@ -5,8 +5,10 @@ use starknet_pq_p2p::transaction::SignatureScheme;
 /// fee's balance change and the transfer's, and a body of 136 bytes at 16 gas a byte.
 const PINNED_GAS: u64 = 50_000 + 2 * 500 + 136 * 16;
 
+use starknet_pq_wallet::wallet::{Wallet, WalletConfig};
+
 use super::*;
-use crate::chain_params::ChainParams;
+use crate::chain_params::{ChainParams, FUNDED_BALANCE};
 
 fn accounts() -> Arc<FundedAccounts> {
     Arc::new(FundedAccounts::new(&ChainParams {
@@ -139,20 +141,27 @@ fn payments_stay_between_the_paying_accounts() {
 }
 
 #[test]
-fn test_an_account_with_a_long_delay_cancels_each_of_its_payments_at_once() {
+fn test_an_account_with_a_long_delay_cancels_a_payment_and_overdraws_another() {
     let mut payments = FakePayments::new(accounts(), 8, 3);
-    for nonce in 0..6 {
-        // Accounts 3 and 7 wait long: a payment at an even nonce, and at the next one a cancel
-        // at its price and priority, which goes ahead of the other accounts' turns.
+    for nonce in 0..8 {
+        // Accounts 3 and 7 wait long: a payment, a cancel, a payment of the overdrawn amount
+        // and an overdraft, the last three at the price and priority of the payment at their
+        // nonce. The cancel and the overdraft go ahead of the other accounts' turns.
         for account in [3, 7] {
             let payment = payments.payment(account, nonce);
-            let expected = if nonce % 2 == 0 {
-                Order::Pay(payment)
-            } else {
-                Order::Cancel {
-                    price: payment.price,
-                    priority: payment.priority,
-                }
+            let (price, priority) = (payment.price, payment.priority);
+            let expected = match nonce % 4 {
+                0 => Order::Pay(payment),
+                1 => Order::Cancel { price, priority },
+                2 => Order::Pay(Payment {
+                    transfers: Transfers::new(vec![Transfer {
+                        recipient: payment.transfers.as_slice()[0].recipient,
+                        amount: Amount(OVERDRAWN_AMOUNT),
+                    }])
+                    .unwrap(),
+                    ..payment
+                }),
+                _ => Order::Overdraw { price, priority },
             };
             assert_eq!(payments.next_order(account, nonce), expected);
             assert_eq!(payments.is_urgent(account, nonce), nonce % 2 == 1);
@@ -166,6 +175,49 @@ fn test_an_account_with_a_long_delay_cancels_each_of_its_payments_at_once() {
             assert!(!payments.is_urgent(account, nonce));
         }
     }
+}
+
+#[test]
+fn test_the_overdrawn_amount_is_far_above_the_most_a_fake_payment_costs_in_fees() {
+    // The most an overdraft of account 3 costs in fees, at the highest price a fabricated
+    // payment names, is its balance less its amount: its gas is that of any transfer of the
+    // account, with its guardian's signature and a recipient the wallet budgets as new.
+    let accounts = accounts();
+    let mut wallet = Wallet::new(
+        accounts.wallet_accounts(),
+        WalletConfig {
+            network: NetworkId(7),
+            rebroadcast_after_secs: 30,
+            keep_nonces: 2,
+        },
+    );
+    let balance = ledger_core::AccountRecord {
+        balance: Amount(FUNDED_BALANCE),
+        nonce: Nonce(5),
+        ..ledger_core::AccountRecord::default()
+    };
+    wallet.observe(0, balance.clone(), 1_000);
+    wallet.observe(3, balance, 1_000);
+    let highest_price = FAKE_MAX_BASE_PRICE + u128::from(MAX_FAKE_PRIORITY);
+    let overdraft = wallet
+        .pay(
+            3,
+            Order::Overdraw {
+                price: Amount(highest_price),
+                priority: Amount(u128::from(MAX_FAKE_PRIORITY)),
+            },
+            1_000,
+        )
+        .unwrap();
+    let Action::Transfers(transfers) = &overdraft.action_body().action else {
+        panic!("an overdraft is a transfer");
+    };
+    let most_fees = FUNDED_BALANCE - *transfers.as_slice()[0].amount;
+    assert_eq!(most_fees % highest_price, 0);
+    assert!(
+        OVERDRAWN_AMOUNT >= 100 * most_fees,
+        "{OVERDRAWN_AMOUNT} against fees of at most {most_fees}"
+    );
 }
 
 #[test]
