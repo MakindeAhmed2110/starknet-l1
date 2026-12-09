@@ -168,20 +168,23 @@ fn a_funded_account_declares_its_key_alone_under_a_salt_of_its_network_and_index
     assert!(definition.watchtowers().is_empty());
     assert_eq!(definition.guardian(), None);
     // One of odd index: its key signs alone, its transfers and its owner's changes wait the
-    // shortest delay, account 0 is its guardian, and its guardian alone changes nothing.
-    let definition = &accounts.declaration(3).definition;
-    assert_eq!(accounts.declaration(3).salt, salt(7, 3));
-    assert_eq!(
-        definition.key_hashes(),
-        [accounts.key(3).public_key().key_hash()]
-    );
-    assert_eq!(definition.threshold(), 1);
-    assert_eq!(definition.transfer_delay_seconds(), 2);
-    assert_eq!(definition.owner_delay_seconds(), 2);
-    assert_eq!(definition.recovery_delay(), RecoveryDelay::Never);
-    assert!(definition.watchtowers().is_empty());
-    assert_eq!(definition.guardian(), Some(accounts.address(0)));
-    assert!(accounts.wallet_accounts()[3].transfers_wait());
+    // shortest delay, or ten block intervals at index 3 modulo 4, account 0 is its guardian,
+    // and its guardian alone changes nothing.
+    for (index, delay_secs) in [(1, 2), (3, 100), (5, 2), (7, 100)] {
+        let definition = &accounts.declaration(index).definition;
+        assert_eq!(accounts.declaration(index).salt, salt(7, index as u64));
+        assert_eq!(
+            definition.key_hashes(),
+            [accounts.key(index).public_key().key_hash()]
+        );
+        assert_eq!(definition.threshold(), 1);
+        assert_eq!(definition.transfer_delay_seconds(), delay_secs);
+        assert_eq!(definition.owner_delay_seconds(), delay_secs);
+        assert_eq!(definition.recovery_delay(), RecoveryDelay::Never);
+        assert!(definition.watchtowers().is_empty());
+        assert_eq!(definition.guardian(), Some(accounts.address(0)));
+        assert!(accounts.wallet_accounts()[index].transfers_wait());
+    }
     assert!(!accounts.wallet_accounts()[4].transfers_wait());
     // Account 0, the guardian, has none of its own.
     assert_eq!(accounts.declaration(0).definition.guardian(), None);
@@ -292,7 +295,12 @@ fn the_number_of_funded_accounts_is_the_network_s_and_keeps_each_account() {
         let key = SigningKey::from_seed(params.scheme, &params.funded_seed(index)).unwrap();
         assert_eq!(
             many.declaration(index as usize).definition,
-            funded_definition(index, key.public_key().key_hash(), || many.address(0))
+            funded_definition(
+                index,
+                key.public_key().key_hash(),
+                params.long_delay_secs(),
+                || many.address(0)
+            )
         );
         assert_eq!(many.key(index as usize).public_key(), key.public_key());
     }
@@ -448,4 +456,28 @@ fn test_a_stored_chain_is_not_bound_to_the_delay_parameters() {
     // A build that changes them restarts the devnet from its genesis (`docs/DEVNET.md`): a data
     // directory written under other delay parameters still opens.
     assert_eq!(network_params(&other, None), network_params(&config, None));
+}
+
+#[test]
+fn test_a_long_delay_is_ten_block_intervals_within_the_bounds_of_an_account_with_a_guardian() {
+    let long_delay_secs = |block_interval_secs| {
+        ChainParams {
+            block_interval_secs,
+            ..params(7, 10)
+        }
+        .long_delay_secs()
+    };
+    assert_eq!(long_delay_secs(1), 10);
+    assert_eq!(long_delay_secs(10), 100);
+    assert_eq!(long_delay_secs(60), 600);
+    // The longest interval whose ten fit the longest transfer delay, and the first past it.
+    assert_eq!(long_delay_secs(60_480), 604_800);
+    assert_eq!(long_delay_secs(60_481), 604_800);
+    assert_eq!(
+        long_delay_secs(MAX_BLOCK_INTERVAL_SECS),
+        MAX_TRANSFER_DELAY_SECS
+    );
+    // Only the accounts of index 3 modulo 4 have it.
+    let with_long_delay: Vec<u64> = (0..12).filter(|index| has_long_delay(*index)).collect();
+    assert_eq!(with_long_delay, [3, 7, 11]);
 }

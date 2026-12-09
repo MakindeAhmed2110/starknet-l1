@@ -1,10 +1,11 @@
 //! The wallet's accounts and the transactions it sent, without I/O.
 //!
-//! The caller feeds it what the node's state says about each account ([`Wallet::observe`]) and
-//! what the node's release log says about each delayed transfer it follows
-//! ([`Wallet::observe_release`]), and asks it to pay ([`Wallet::pay`]) and which transactions
-//! to announce again ([`Wallet::due_rebroadcasts`]). Time is passed in as seconds, so it is
-//! deterministic.
+//! The caller feeds it the timestamp of the node's tip ([`Wallet::observe_tip`]), what the
+//! node's state says about each account ([`Wallet::observe`]) and what the node's release log
+//! says about each delayed transfer it follows ([`Wallet::observe_release`]), and asks it to
+//! pay, or to cancel an account's delayed transfers ([`Wallet::pay`] with an [`Order`]), and
+//! which transactions to announce again ([`Wallet::due_rebroadcasts`]). Time is passed in as
+//! seconds, so it is deterministic.
 
 use core::fmt;
 use std::collections::BTreeMap;
@@ -15,8 +16,8 @@ use ledger_core::transaction::total_amount;
 use ledger_core::transaction_kinds::Transaction;
 use ledger_core::{
     AccountAuthorization, AccountDeclaration, AccountDefinition, AccountRecord, Action, ActionBody,
-    Address, Amount, KeyHash, NetworkId, Nonce, SignerSet, SigningError, SigningKey,
-    TransactionVersion, Transfers, TxHash, action_max_cost, action_max_gas,
+    Address, Amount, DefinitionChange, KeyHash, NetworkId, Nonce, SignerSet, SigningError,
+    SigningKey, TransactionVersion, Transfers, TxHash, action_max_cost, action_max_gas,
     num_required_signatures,
 };
 use starknet_pq_metrics::histogram::Histogram;
@@ -55,12 +56,36 @@ pub struct Payment {
     pub priority: Amount,
 }
 
-/// Why the wallet did not send a payment.
+/// What the wallet sends from an account.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Order {
+    Pay(Payment),
+    /// A config change that changes nothing, signed by the account's owner alone, at `price`
+    /// and `priority` as in a [`Payment`]. Like every change it raises the account's cancel
+    /// count, which cancels the account's delayed transfers that await their release. The node
+    /// refuses the account's transfers until the change is due, an owner delay after its
+    /// block, and the wallet sends nothing from the account until then.
+    Cancel {
+        price: Amount,
+        priority: Amount,
+    },
+}
+
+impl From<Payment> for Order {
+    fn from(payment: Payment) -> Self {
+        Self::Pay(payment)
+    }
+}
+
+/// Why the wallet did not send a payment or a change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PayError {
     /// The account's transaction at its current nonce is not included yet: an account has a
     /// single live transaction.
     Busy,
+    /// A change the wallet sent from the account is not due yet, by the timestamp of the
+    /// node's tip: the node refuses the account's transfers until it is.
+    ChangePending,
     /// The balance does not cover the most the transaction can cost on top of the amounts of
     /// the account's delayed transfers that await their release.
     BalanceNotCovered,
@@ -79,7 +104,10 @@ impl fmt::Display for PayError {
                 formatter,
                 "the account's last transaction is not included yet"
             ),
-            Self::BalanceNotCovered => write!(formatter, "the balance does not cover the payment"),
+            Self::ChangePending => write!(formatter, "the account's config change is not due"),
+            Self::BalanceNotCovered => {
+                write!(formatter, "the balance does not cover the transaction")
+            }
             Self::GuardianUndeclared => write!(
                 formatter,
                 "the account's guardian has not declared its definition yet"
@@ -128,8 +156,8 @@ struct Sent {
     confirmed: bool,
     /// Whether its time to inclusion is in the wallet's timings.
     inclusion_timed: bool,
-    /// Whether it is a delayed transfer: its account's transfers wait, so its block requests
-    /// it and a later block's release phase releases or drops it.
+    /// Whether it is a delayed transfer: a transfer of an account whose transfers wait, so its
+    /// block requests it and a later block's release phase releases or drops it.
     waits: bool,
     /// While it is confirmed and `waits`: what the last release phase that examined it did,
     /// with that phase's block, by the node's release log. `None` while none has.
@@ -354,31 +382,48 @@ struct Account {
     guardian_account: Option<usize>,
     record: AccountRecord,
     sent: BTreeMap<u64, Sent>,
+    /// The last change the wallet saw included from the account, while the account's nonce
+    /// is past it.
+    included_change: Option<IncludedChange>,
 }
 
-/// A payment the wallet agreed to send, before its signature. Signing takes long under the
-/// hash-based schemes, so it is done on this value, away from the wallet.
+/// A change the wallet sent from an account, in the chain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct IncludedChange {
+    /// The change's nonce. The account's nonce back at or before it means a reorg took the
+    /// change out, whether the wallet still remembers the change or not.
+    nonce: u64,
+    /// The tip timestamp from which the wallet takes the change to be due: the timestamp of
+    /// the tip it was first seen in plus the account's owner delay. That tip's block is the
+    /// change's or a later one, so the change is due by then on a network whose time grid is
+    /// one second; on a coarser grid the node may refuse a transfer a little longer, and the
+    /// wallet sends it again.
+    due: u64,
+}
+
+/// A payment or a change the wallet agreed to send, before its signature. Signing takes long
+/// under the hash-based schemes, so it is done on this value, away from the wallet.
 pub struct UnsignedPayment {
     body: ActionBody,
-    /// The sum of the payment's amounts.
+    /// The sum of the payment's amounts; zero for a change.
     amounts: Amount,
     key: Arc<SigningKey>,
     /// The guardian's key, which co-signs a body signed by `both`.
     guardian_key: Option<Arc<SigningKey>>,
 }
 
-/// A signed payment, with the nonce of its account that it was signed at.
+/// A signed payment or change, with the nonce of its account that it was signed at.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SignedPayment {
     pub transaction: Transaction,
     pub nonce: Nonce,
-    /// The sum of the payment's amounts.
+    /// The sum of the payment's amounts; zero for a change.
     amounts: Amount,
 }
 
 impl UnsignedPayment {
-    /// Signs the payment with its account's key, and with its guardian's when the account
-    /// has one.
+    /// Signs the payment or the change with its account's key, and with its guardian's when
+    /// the guardian co-signs it: a transfer of an account that has one.
     ///
     /// # Errors
     ///
@@ -450,6 +495,8 @@ impl fmt::Display for WalletStats {
 pub struct Wallet {
     config: WalletConfig,
     accounts: Vec<Account>,
+    /// The timestamp of the node's tip when last observed, in seconds; 0 until then.
+    tip_timestamp: u64,
     sent: u64,
     confirmed: u64,
     rebroadcasts: u64,
@@ -481,11 +528,13 @@ impl Wallet {
                 account,
                 record: AccountRecord::default(),
                 sent: BTreeMap::new(),
+                included_change: None,
             })
             .collect();
         Self {
             config,
             accounts,
+            tip_timestamp: 0,
             sent: 0,
             confirmed: 0,
             rebroadcasts: 0,
@@ -519,10 +568,25 @@ impl Wallet {
         !account.sent.contains_key(&*account.record.nonce)
     }
 
-    /// Whether account `account` can pay now: it is idle, and its guardian, if it has one, has
-    /// declared its definition.
+    /// Whether account `account` can pay now: it is idle, its guardian, if it has one, has
+    /// declared its definition, and no change the wallet sent from it is pending.
     pub fn may_pay(&self, account: usize) -> bool {
-        self.is_idle(account) && self.guardian_declared(account)
+        self.is_idle(account) && self.guardian_declared(account) && !self.change_pending(account)
+    }
+
+    /// Whether a change the wallet sent from account `account` is in the chain and not due by
+    /// the timestamp of the node's tip ([`IncludedChange::due`]).
+    fn change_pending(&self, account: usize) -> bool {
+        self.accounts[account]
+            .included_change
+            .is_some_and(|change| self.tip_timestamp < change.due)
+    }
+
+    /// Takes in the timestamp of the node's tip, in seconds, read after the account records
+    /// that [`Self::observe`] then takes in: a change those records show included is in that
+    /// tip's block or an earlier one, whose timestamp is not later.
+    pub fn observe_tip(&mut self, timestamp: u64) {
+        self.tip_timestamp = timestamp;
     }
 
     /// Whether the guardian of account `account` has declared its definition, which the node
@@ -543,11 +607,33 @@ impl Wallet {
         let keep_nonces = self.config.keep_nonces;
         let state_nonce = *record.nonce;
         let entry = &mut self.accounts[account];
+        let owner_delay_seconds = entry.account.declaration.definition.owner_delay_seconds();
+        if entry
+            .included_change
+            .is_some_and(|change| state_nonce <= change.nonce)
+        {
+            // A reorg took the change out: it is pending in no block, and the account's nonce
+            // is back at or before it, so the wallet sends it again first.
+            entry.included_change = None;
+        }
         for (nonce, sent) in &mut entry.sent {
             let included = *nonce < state_nonce;
+            let is_change = matches!(
+                sent.transaction.action_body().action,
+                Action::ChangeDefinition(_)
+            );
             if included && !sent.confirmed {
                 sent.confirmed = true;
                 self.confirmed += 1;
+                if is_change {
+                    entry.included_change = Some(IncludedChange {
+                        nonce: *nonce,
+                        // A local deadline of the wallet's, which decides nothing on the
+                        // chain: it saturates rather than overflows on a node whose tip is
+                        // near `u64::MAX`.
+                        due: self.tip_timestamp.saturating_add(owner_delay_seconds),
+                    });
+                }
                 if !sent.inclusion_timed {
                     sent.inclusion_timed = true;
                     let inclusion_secs = now.saturating_sub(sent.first_sent);
@@ -576,72 +662,96 @@ impl Wallet {
         entry.record = record;
     }
 
-    /// Signs a payment from account `account` at its current nonce and records it as sent at
+    /// Signs `order` from account `account` at its current nonce and records it as sent at
     /// `now`: [`Self::prepare`], [`UnsignedPayment::sign`] and [`Self::record_sent`] in one
     /// call. The caller hands the transaction to the node.
     ///
     /// # Errors
     ///
-    /// The account is not idle, its guardian has not declared its definition, its balance does
-    /// not cover the payment, or signing failed.
+    /// As [`Self::prepare`], or signing failed.
     pub fn pay(
         &mut self,
         account: usize,
-        payment: Payment,
+        order: impl Into<Order>,
         now: u64,
     ) -> Result<Transaction, PayError> {
-        let signed = self.prepare(account, payment)?.sign()?;
+        let signed = self.prepare(account, order)?.sign()?;
         let transaction = signed.transaction.clone();
         self.record_sent(account, signed, now);
         Ok(transaction)
     }
 
-    /// The payment from account `account` at its current nonce, to be signed. Nothing is
-    /// recorded until [`Self::record_sent`].
+    /// `order` from account `account` at its current nonce, to be signed. Nothing is recorded
+    /// until [`Self::record_sent`].
     ///
     /// # Errors
     ///
-    /// The account is not idle, its guardian has not declared its definition, or its balance
-    /// does not cover the payment.
-    pub fn prepare(&self, account: usize, payment: Payment) -> Result<UnsignedPayment, PayError> {
+    /// The account is not idle, its guardian has not declared its definition, a change the
+    /// wallet sent from it is pending, or its balance does not cover the order.
+    pub fn prepare(
+        &self,
+        account: usize,
+        order: impl Into<Order>,
+    ) -> Result<UnsignedPayment, PayError> {
         if !self.is_idle(account) {
             return Err(PayError::Busy);
         }
         if !self.guardian_declared(account) {
             return Err(PayError::GuardianUndeclared);
         }
+        if self.change_pending(account) {
+            return Err(PayError::ChangePending);
+        }
         let entry = &self.accounts[account];
         let nonce = entry.record.nonce;
-        let amounts =
-            total_amount(payment.transfers.as_slice()).ok_or(PayError::BalanceNotCovered)?;
         let declaration = &entry.account.declaration;
-        let guardian = entry.account.guardian.as_ref();
+        // On an account with a guardian, a transfer is signed by both. A change is signed by
+        // the owner alone, and waits the owner delay.
+        let (action, amounts, price, priority, co_signer) = match order.into() {
+            Order::Pay(payment) => {
+                let amounts = total_amount(payment.transfers.as_slice())
+                    .ok_or(PayError::BalanceNotCovered)?;
+                (
+                    Action::Transfers(payment.transfers),
+                    amounts,
+                    payment.price,
+                    payment.priority,
+                    entry.account.guardian.as_ref(),
+                )
+            }
+            Order::Cancel { price, priority } => (
+                Action::ChangeDefinition(DefinitionChange::default()),
+                Amount(0),
+                price,
+                priority,
+                None,
+            ),
+        };
         let body = ActionBody {
             version: TransactionVersion::V1,
             network: self.config.network,
             sender: entry.address,
             nonce,
-            price: payment.price,
-            priority: payment.priority,
-            // On an account with a guardian, a transfer is signed by both.
-            signer_set: if guardian.is_some() {
+            price,
+            priority,
+            signer_set: if co_signer.is_some() {
                 SignerSet::Both
             } else {
                 SignerSet::Owner
             },
             // An account's first transaction declares it; no later one does.
             declaration: (*nonce == 0).then(|| declaration.clone()),
-            action: Action::Transfers(payment.transfers),
+            action,
         };
         // The wallet does not know which recipients have a record: it budgets for all of
         // them being new, which is the most the gas can be. The account is under its
-        // declaration, which the wallet never changes: one signature, and one of its
-        // guardian's.
+        // declaration, which a change of the wallet's leaves as it is: one signature, and one
+        // of its guardian's when the guardian co-signs.
         let max_gas = action_max_gas(
             &body,
             num_required_signatures(
                 &declaration.definition,
-                guardian.map(|guardian| &guardian.definition),
+                co_signer.map(|guardian| &guardian.definition),
             ),
         );
         // The amounts of the account's delayed transfers that await their release are still
@@ -662,13 +772,17 @@ impl Wallet {
             body,
             amounts,
             key: Arc::clone(&entry.account.key),
-            guardian_key: guardian.map(|guardian| Arc::clone(&guardian.key)),
+            guardian_key: co_signer.map(|guardian| Arc::clone(&guardian.key)),
         })
     }
 
     /// Records `signed`, signed from a [`Self::prepare`] of `account`, as sent at `now`.
     pub fn record_sent(&mut self, account: usize, signed: SignedPayment, now: u64) {
         let nonce = *signed.nonce;
+        let is_transfer = matches!(
+            signed.transaction.action_body().action,
+            Action::Transfers(_)
+        );
         let sent = Sent {
             transaction: signed.transaction,
             amounts: signed.amounts,
@@ -676,7 +790,7 @@ impl Wallet {
             last_broadcast: now,
             confirmed: false,
             inclusion_timed: false,
-            waits: self.accounts[account].account.transfers_wait(),
+            waits: is_transfer && self.accounts[account].account.transfers_wait(),
             last_release: None,
             ended_at_nonce: None,
         };

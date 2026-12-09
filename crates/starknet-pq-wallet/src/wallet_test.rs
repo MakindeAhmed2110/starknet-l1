@@ -788,7 +788,7 @@ fn test_a_payment_may_not_spend_the_amounts_of_a_transfer_awaiting_its_release()
         // Account 0's transfer of 100 at nonce 0 awaits its release: its 100 are still in the
         // balance.
         let (mut wallet, _) = wallet_with_a_delayed_transfer();
-        let max_cost = max_cost_of_a_payment(&wallet, 0, payment(100));
+        let max_cost = max_cost_of(&wallet, 0, payment(100));
         wallet.observe(0, record(max_cost + 99, 1), 1_002);
         assert_eq!(
             wallet.prepare(0, payment(100)).err(),
@@ -883,7 +883,7 @@ fn test_an_ended_transfer_is_remembered_keep_nonces_past_its_end() {
     // are promised again.
     assert_eq!(wallet.observe_release(0, Nonce(0), None, false), None);
     assert_eq!(ends(&wallet), (4, 0, 0));
-    let max_cost = max_cost_of_a_payment(&wallet, 0, payment(100));
+    let max_cost = max_cost_of(&wallet, 0, payment(100));
     wallet.observe(0, record(max_cost + 102, 4), 1_013);
     assert_eq!(
         wallet.prepare(0, payment(100)).err(),
@@ -950,6 +950,152 @@ fn test_a_transfer_ended_again_in_another_block_is_remembered_keep_nonces_past_t
     assert_eq!(wallet.followed_transfers(), later);
 }
 
+#[test]
+fn test_a_cancel_is_a_change_that_changes_nothing_signed_by_the_owner_alone() {
+    let guardian = account(1);
+    let guarded = guarded_declaration(3, &guardian);
+    let account = WalletAccount::with_guardian(key(3), guarded.clone(), &guardian)
+        .expect("the declaration lists the key and names the guardian");
+    let mut wallet = Wallet::new(vec![guardian, account], CONFIG);
+    wallet.observe(0, record(FUNDS, 1), 1_000);
+    wallet.observe(1, record(FUNDS, 4), 1_000);
+    let tx = wallet.pay(1, CANCEL, 1_000).unwrap();
+    let body = body_of(&tx);
+    assert_eq!(
+        body.action,
+        Action::ChangeDefinition(DefinitionChange::default())
+    );
+    // The guardian does not sign it, though it co-signs the account's transfers.
+    assert_eq!(body.signer_set, SignerSet::Owner);
+    assert_eq!(
+        (body.sender, body.nonce, body.price, body.priority),
+        (guarded.address(), Nonce(4), Amount(3), Amount(1))
+    );
+    assert_eq!(body.declaration, None);
+    assert_eq!(
+        tx.verify_signatures(),
+        Ok(SignerKeyHashes {
+            owner: Some(key(3).public_key().key_hash()),
+            custodian: None,
+        })
+    );
+    // It is no delayed transfer: included, it waits for no release and is not followed.
+    wallet.observe(1, record(FUNDS - 10, 5), 1_001);
+    assert_eq!(wallet.stats().confirmed, 1);
+    assert_eq!(wallet.followed_transfers(), vec![]);
+    assert_eq!(ends(&wallet), (0, 0, 0));
+
+    // As an account's first transaction it carries the declaration.
+    let mut first = Wallet::new(vec![delayed_account(5, 2)], CONFIG);
+    first.observe(0, record(FUNDS, 0), 1_000);
+    let tx = first.pay(0, CANCEL, 1_000).unwrap();
+    assert_eq!(
+        body_of(&tx).declaration.as_ref(),
+        Some(delayed_account(5, 2).declaration())
+    );
+}
+
+#[test]
+fn test_the_balance_covers_a_cancel_and_the_amounts_awaiting_release() {
+    // Account 0's transfer of 100 at nonce 0 awaits its release: the change may not spend its
+    // 100 either.
+    let (mut wallet, _) = wallet_with_a_delayed_transfer();
+    let max_cost = max_cost_of(&wallet, 0, CANCEL);
+    wallet.observe(0, record(max_cost + 100, 1), 1_002);
+    assert!(wallet.prepare(0, CANCEL).is_ok());
+    wallet.observe(0, record(max_cost + 99, 1), 1_002);
+    assert_eq!(
+        wallet.prepare(0, CANCEL).err(),
+        Some(PayError::BalanceNotCovered)
+    );
+}
+
+#[test]
+fn test_a_change_included_holds_its_account_until_the_tip_is_an_owner_delay_later() {
+    // Account 0's transfers and owner's changes wait 2 seconds.
+    let mut wallet = Wallet::new(vec![delayed_account(1, 2), account(2)], CONFIG);
+    wallet.observe_tip(1_000);
+    wallet.observe(0, record(FUNDS, 3), 1_000);
+    wallet.observe(1, record(FUNDS, 3), 1_000);
+    wallet.pay(0, CANCEL, 1_000).unwrap();
+    assert_eq!(wallet.prepare(0, payment(1)).err(), Some(PayError::Busy));
+
+    // First seen included at a tip stamped 1_005: the change's block is that one or an
+    // earlier one, so it is due by 1_007.
+    wallet.observe_tip(1_005);
+    wallet.observe(0, record(FUNDS - 10, 4), 1_005);
+    assert!(!wallet.may_pay(0));
+    assert_eq!(
+        wallet.prepare(0, payment(1)).err(),
+        Some(PayError::ChangePending)
+    );
+    assert_eq!(
+        wallet.prepare(0, CANCEL).err(),
+        Some(PayError::ChangePending)
+    );
+    // The other account is not held.
+    assert!(wallet.may_pay(1));
+    // A later tip that still shows it included does not move the hold.
+    wallet.observe_tip(1_006);
+    wallet.observe(0, record(FUNDS - 10, 4), 1_006);
+    assert!(!wallet.may_pay(0));
+    wallet.observe_tip(1_007);
+    assert!(wallet.may_pay(0));
+    assert!(wallet.prepare(0, payment(1)).is_ok());
+    assert_eq!(
+        PayError::ChangePending.to_string(),
+        "the account's config change is not due"
+    );
+}
+
+#[test]
+fn test_a_change_a_reorg_takes_out_holds_its_account_again_from_its_next_inclusion() {
+    let mut wallet = Wallet::new(vec![delayed_account(1, 2)], CONFIG);
+    wallet.observe_tip(1_000);
+    // The account's transactions before nonce 3 are not the wallet's.
+    wallet.observe(0, record(FUNDS, 3), 1_000);
+    wallet.pay(0, CANCEL, 1_000).unwrap();
+    wallet.observe(0, record(FUNDS - 10, 4), 1_000);
+    assert!(!wallet.may_pay(0));
+
+    // A reorg to a chain where the account is at nonce 2: the change is in no block, and
+    // nothing holds the account.
+    wallet.observe_tip(1_001);
+    wallet.observe(0, record(FUNDS, 2), 1_001);
+    assert!(wallet.may_pay(0));
+    // Back at nonce 3 the change is the account's live transaction; included again, at a tip
+    // stamped 1_010, it holds the account until 1_012.
+    wallet.observe(0, record(FUNDS, 3), 1_001);
+    assert_eq!(wallet.prepare(0, payment(1)).err(), Some(PayError::Busy));
+    wallet.observe_tip(1_010);
+    wallet.observe(0, record(FUNDS - 10, 4), 1_010);
+    wallet.observe_tip(1_011);
+    assert!(!wallet.may_pay(0));
+    wallet.observe_tip(1_012);
+    assert!(wallet.may_pay(0));
+}
+
+#[test]
+fn test_a_change_a_reorg_takes_out_holds_its_account_no_more_once_the_wallet_forgot_it() {
+    // `keep_nonces` is 0: the wallet forgets the change as soon as it sees it included.
+    let config = WalletConfig {
+        keep_nonces: 0,
+        ..CONFIG
+    };
+    let mut wallet = Wallet::new(vec![delayed_account(1, 2)], config);
+    wallet.observe_tip(1_000);
+    wallet.observe(0, record(FUNDS, 3), 1_000);
+    wallet.pay(0, CANCEL, 1_000).unwrap();
+    wallet.observe(0, record(FUNDS - 10, 4), 1_000);
+    assert!(!wallet.may_pay(0));
+
+    // A reorg to a chain where the account is back at nonce 3, at a tip before the change
+    // would be due: the change is in no block, and nothing holds the account.
+    wallet.observe_tip(1_001);
+    wallet.observe(0, record(FUNDS, 3), 1_001);
+    assert!(wallet.may_pay(0));
+}
+
 /// The block of the tests' release phases.
 const END_BLOCK: BlockHash = BlockHash(Digest([0xe1; 32]));
 
@@ -964,10 +1110,16 @@ fn logged(effect: ReleaseEffect) -> LoggedRelease {
     }
 }
 
-/// The most `payment` from `account`, which has no guardian, can cost at its next nonce.
-fn max_cost_of_a_payment(wallet: &Wallet, account: usize, payment: Payment) -> u128 {
-    let unsigned = wallet.prepare(account, payment).unwrap();
+/// The most `order` from `account`, which has no guardian, can cost at its next nonce.
+fn max_cost_of(wallet: &Wallet, account: usize, order: impl Into<Order>) -> u128 {
+    let unsigned = wallet.prepare(account, order).unwrap();
     let definition = &wallet.accounts[account].account.declaration.definition;
     let max_gas = action_max_gas(&unsigned.body, num_required_signatures(definition, None));
     action_max_cost(&unsigned.body, max_gas).unwrap().0
 }
+
+/// A cancel at a price of 3 and a priority of 1.
+const CANCEL: Order = Order::Cancel {
+    price: Amount(3),
+    priority: Amount(1),
+};

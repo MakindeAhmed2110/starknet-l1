@@ -279,7 +279,7 @@ pub async fn launch(config: &DevnetConfig) -> Result<DevnetProducer, RunError> {
             let task = wallet_loop::spawn(
                 producer.handle.clone(),
                 Arc::clone(&wallet),
-                move |account, nonce| payments.payment(account, nonce),
+                payments,
                 payment_interval.max(MIN_PAYMENT_INTERVAL),
                 if config.split_accounts {
                     Routing::OnePeerPerAccount

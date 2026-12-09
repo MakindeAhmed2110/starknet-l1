@@ -85,10 +85,15 @@ pub const MAX_CONFIG_CHANGE_TIP: u128 = 1_000;
 /// The most an alert names as its priority fee per unit of gas, in base units
 /// (`MAX_ALERT_TIP`). A placeholder: the production value is open.
 pub const MAX_ALERT_TIP: u128 = 1_000;
-/// The transfer delay and the owner delay of a funded account of odd index, in seconds: the
-/// shortest an account with a guardian may set, so that its payments are released a few
-/// seconds after the block that requests them.
+/// The transfer delay and the owner delay of a funded account of index 1 modulo 4, in
+/// seconds: the shortest an account with a guardian may set, so that its payments are released
+/// a few seconds after the block that requests them.
 pub const FUNDED_TRANSFER_DELAY_SECS: u64 = MIN_TRANSFER_DELAY_SECS;
+/// The transfer delay and the owner delay of a funded account of index 3 modulo 4, in block
+/// intervals ([`ChainParams::long_delay_secs`]): long enough that the network's wallet has a
+/// block include the account's next transaction, a config change that cancels the account's
+/// waiting transfer, before a block releases that transfer.
+pub const LONG_DELAY_BLOCK_INTERVALS: u64 = 10;
 /// Accounts the genesis state funds when a network names no number, so that transactions can
 /// be sent from the first block.
 pub const DEFAULT_NUM_FUNDED_ACCOUNTS: u64 = 256;
@@ -157,8 +162,9 @@ pub struct ChainParams {
 /// Each account is the one its declaration declares ([`funded_definition`]), under a salt
 /// derived from the network id and the index: its key signs alone, and every other account,
 /// those of odd index, has account 0 as its guardian and transfers that wait
-/// [`FUNDED_TRANSFER_DELAY_SECS`]. The genesis state funds the declaration's address, and the
-/// account's first transaction carries the declaration.
+/// [`FUNDED_TRANSFER_DELAY_SECS`], or [`ChainParams::long_delay_secs`] for those of index 3
+/// modulo 4. The genesis state funds the declaration's address, and the account's first
+/// transaction carries the declaration.
 pub struct FundedAccounts {
     keys: Vec<Arc<SigningKey>>,
     /// The declaration of each account, in account order.
@@ -209,7 +215,12 @@ impl FundedAccounts {
         for (index, key) in (0..num_accounts).zip(&keys) {
             // Account 0 is declared first, and only an account of odd index, past it, reads it.
             let guardian = || declarations[0].address();
-            let definition = funded_definition(index, key.public_key().key_hash(), guardian);
+            let definition = funded_definition(
+                index,
+                key.public_key().key_hash(),
+                params.long_delay_secs(),
+                guardian,
+            );
             declarations.push(AccountDeclaration {
                 definition,
                 salt: params.funded_salt(index),
@@ -275,21 +286,33 @@ impl FundedAccounts {
     }
 }
 
+/// Whether funded account `index` is one whose transfers and owner's config changes wait
+/// [`ChainParams::long_delay_secs`]: one of index 3 modulo 4.
+pub const fn has_long_delay(index: u64) -> bool {
+    index % 4 == 3
+}
+
 /// The definition of funded account `index`, whose key has the hash `key_hash`. The key signs
 /// alone, and no watchtower is named. An account of even index transfers at once and has no
 /// guardian. One of odd index has `guardian()`, account 0's address, as its guardian; its
-/// transfers and its owner's config changes wait [`FUNDED_TRANSFER_DELAY_SECS`], and its
-/// guardian alone changes nothing.
+/// transfers and its owner's config changes wait [`FUNDED_TRANSFER_DELAY_SECS`], or
+/// `long_delay_secs` seconds if it [`has_long_delay`], and its guardian alone changes nothing.
 fn funded_definition(
     index: u64,
     key_hash: KeyHash,
+    long_delay_secs: u64,
     guardian: impl FnOnce() -> Address,
 ) -> AccountDefinition {
     if index.is_multiple_of(2) {
         return AccountDefinition::single_key(key_hash);
     }
-    let delays = AccountDelays::without_recovery(FUNDED_TRANSFER_DELAY_SECS)
-        .expect("a delay of seconds is within the bound");
+    let delay_secs = if has_long_delay(index) {
+        long_delay_secs
+    } else {
+        FUNDED_TRANSFER_DELAY_SECS
+    };
+    let delays = AccountDelays::without_recovery(delay_secs)
+        .expect("a delay of at most the longest transfer delay is within the bound");
     AccountDefinition::new(vec![key_hash], 1, delays, vec![], Some(guardian()))
         .expect("one key at a threshold of 1, no watchtower and a guardian is a valid definition")
 }
@@ -316,6 +339,19 @@ impl ChainParams {
         full.min(FullTarget::EASIEST)
             .to_compact_rounded_down()
             .expect("the target of a difficulty from 2 to 2^64 - 1 is in range")
+    }
+
+    /// The transfer delay and the owner delay of a funded account that [`has_long_delay`], in
+    /// seconds: [`LONG_DELAY_BLOCK_INTERVALS`] block intervals, and at most
+    /// [`MAX_TRANSFER_DELAY_SECS`], the longest the network allows, which a block interval
+    /// of 16.8 hours (60,480 seconds) or more reaches. A block interval of at least 1 second
+    /// puts it above [`MIN_TRANSFER_DELAY_SECS`].
+    pub fn long_delay_secs(&self) -> u64 {
+        // The `min` is the rule. The product saturates only far above the bound, so the
+        // result is exact.
+        self.block_interval_secs
+            .saturating_mul(LONG_DELAY_BLOCK_INTERVALS)
+            .min(MAX_TRANSFER_DELAY_SECS)
     }
 
     /// The genesis block: no parent, no transactions, no reward; the starting target and base

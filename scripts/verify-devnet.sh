@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # Smoke test of the real binary, for a developer or an agent before a commit. Not run by CI:
-# the flows it covers have tests of their own in crates/starknet-pq-devnet/tests.
+# the flows it covers have tests of their own in crates/starknet-pq-devnet/tests, all but the
+# canceled payments, which wait ten block intervals, too long for a test CI runs.
 #
 # Starts two block producers, a miner that seals for both and a wallet on localhost, in memory,
 # and checks from their metrics endpoints that the chain grows, the miner sealed its blocks, the
-# wallet's payments are included and its delayed ones released, both producers are on the same
-# tip, and no process judged a signature or a block invalid; and from the second producer's
-# JSON-RPC API that it answers its health check and names a tip at that height. Prints one line
-# per step, so a failure names the step that failed, and then the last lines of every log.
+# wallet's payments are included, its delayed ones released and those it cancels dropped, both
+# producers are on the same tip, and no process judged a signature or a block invalid; and from
+# the second producer's JSON-RPC API that it answers its health check and names a tip at that
+# height. Prints one line per step, so a failure names the step that failed, and then the last
+# lines of every log.
 # A process of this run that exits fails the run at once, so the figures read always come
 # from the processes started here, never from an earlier run still holding the ports.
 #
@@ -173,6 +175,18 @@ delayed_payments_released() {
     [ "${wallet:-0}" -ge 1 ] && [ "${released_0:-0}" -ge 1 ] && [ "${released_1:-0}" -ge 1 ]
 }
 
+# Every fourth funded account's payments wait ten block intervals, and the wallet follows each
+# with a config change that changes nothing, which cancels it: the wallet saw one dropped, and the
+# release phase of both producers dropped at least one as canceled.
+delayed_payments_canceled() {
+    local wallet canceled_0 canceled_1
+    wallet=$(metric 2 spq_wallet_transfers_dropped)
+    canceled_0=$(metric 0 'spq_releases_total{effect="dropped_canceled"}')
+    canceled_1=$(metric 1 'spq_releases_total{effect="dropped_canceled"}')
+    seen="dropped: wallet ${wallet:-?}; dropped as canceled: producer-0 ${canceled_0:-?}, producer-1 ${canceled_1:-?}"
+    [ "${wallet:-0}" -ge 1 ] && [ "${canceled_0:-0}" -ge 1 ] && [ "${canceled_1:-0}" -ge 1 ]
+}
+
 # Two samples of one producer are not atomic, so the tip is read as (height, hash prefix) and
 # compared only when both producers report the same height.
 producers_agree() {
@@ -224,6 +238,7 @@ step "the second producer's API passes its health check and names the tip" api_a
 step "the miner sealed the chain's blocks and the producers hashed nothing" miner_sealed
 step "the wallet's payments are included in blocks" payments_included
 step "the wallet's delayed payments are released on both producers" delayed_payments_released
+step "the wallet's canceled payments are dropped on both producers" delayed_payments_canceled
 step "both producers are on the same tip" producers_agree
 step "no signature or block was judged invalid" nothing_invalid
 

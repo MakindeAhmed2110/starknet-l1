@@ -139,6 +139,36 @@ fn payments_stay_between_the_paying_accounts() {
 }
 
 #[test]
+fn test_an_account_with_a_long_delay_cancels_each_of_its_payments_at_once() {
+    let mut payments = FakePayments::new(accounts(), 8, 3);
+    for nonce in 0..6 {
+        // Accounts 3 and 7 wait long: a payment at an even nonce, and at the next one a cancel
+        // at its price and priority, which goes ahead of the other accounts' turns.
+        for account in [3, 7] {
+            let payment = payments.payment(account, nonce);
+            let expected = if nonce % 2 == 0 {
+                Order::Pay(payment)
+            } else {
+                Order::Cancel {
+                    price: payment.price,
+                    priority: payment.priority,
+                }
+            };
+            assert_eq!(payments.next_order(account, nonce), expected);
+            assert_eq!(payments.is_urgent(account, nonce), nonce % 2 == 1);
+        }
+        // The others pay at every nonce, in turn.
+        for account in [0, 1, 2, 4, 5, 6] {
+            assert_eq!(
+                payments.next_order(account, nonce),
+                Order::Pay(payments.payment(account, nonce))
+            );
+            assert!(!payments.is_urgent(account, nonce));
+        }
+    }
+}
+
+#[test]
 #[should_panic(expected = "1 paying accounts of 32 funded")]
 fn one_paying_account_has_nobody_to_pay() {
     let _ = FakePayments::new(accounts(), 1, 9);

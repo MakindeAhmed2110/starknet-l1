@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use starknet_pq_devnet::chain_params::{ChainParams, reward_address};
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, DevnetProducer, launch};
 use starknet_pq_p2p::storage::{AccountRecord, ChainTip};
-use starknet_pq_p2p::transaction::{Nonce, SignatureScheme};
+use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::{Height, NetworkId};
 use tempfile::TempDir;
 
@@ -136,6 +136,7 @@ async fn a_restarted_producer_continues_from_its_stored_tip_and_state() {
     })
     .await;
     let seen_tip = producer.handle().tip().await.unwrap();
+    let num_confirmed = confirmed(&wallet).await;
     wallet.shutdown().await;
     miner.shutdown().await;
     producer.shutdown().await;
@@ -160,13 +161,15 @@ async fn a_restarted_producer_continues_from_its_stored_tip_and_state() {
             .is_some(),
         "the tip seen before the stop is not stored"
     );
+    // The wallet's node had the producer's chain or a prefix of it, so the stored state holds
+    // every transaction the wallet saw confirmed, each of which raised its account's nonce by
+    // one. They need not be of different accounts: an account's urgent order goes before the
+    // other accounts' turns.
+    let num_transactions: u64 = accounts.iter().map(|record| *record.nonce).sum();
     assert!(
-        accounts
-            .iter()
-            .filter(|record| record.nonce > Nonce(0))
-            .count()
-            >= 5,
-        "the payments are not in the stored state"
+        num_transactions >= num_confirmed,
+        "the payments are not in the stored state: the nonces add up to {num_transactions}, \
+         and the wallet saw {num_confirmed} confirmed"
     );
     let reward_account = accounts.last().unwrap();
     assert!(

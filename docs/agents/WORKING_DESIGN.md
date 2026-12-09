@@ -475,9 +475,13 @@ step):
       the guardian's.
     - **Devnet.** Genesis funds the addresses of single-key declarations, the first of an account's
       transactions carrying its declaration. An account of even index has no delay and no guardian, and
-      pays in its block. One of odd index has account 0 as its guardian and transfers that wait 2 seconds:
-      the wallet signs its payments with `both`, its own key and account 0's, once account 0's first
-      transaction has declared it, and follows each to its release or drop by the node's release log.
+      pays in its block. One of odd index has account 0 as its guardian and transfers that wait 2 seconds,
+      ten block intervals at index 3 modulo 4: the wallet signs its payments with `both`, its own key and
+      account 0's, once account 0's first transaction has declared it, and follows each to its release or
+      drop by the node's release log. It follows each payment of an account with the long delay, ahead of
+      the other accounts' turns, by a config change that changes nothing, signed by the owner alone, which
+      cancels the payment; it sends nothing more from that account until its tip is stamped an owner delay
+      after the tip it first saw the change in.
     - **API.** `spq_getNetwork` reports the transaction format `action`; a body names its action; a
       refusal by a rule has the code `RULE_NOT_MET`, and a copy signed by other keys than the node's row of
       its body `SIGNED_BY_OTHER_KEYS` (E1 step 3). The methods of the account design are not built.
@@ -493,7 +497,7 @@ only when its nonce is used (a node still drops what it holds after a TTL); no L
 skipped transactions and no record of charges; the base price is computed from the parent's gas, since every included
 transaction executes.
 
-**First version (demo):** the accounts a devnet funds and its wallet pays from are single-key accounts, each declared by its first transaction (item 34); every other one has account 0 as its guardian and transfers that wait 2 seconds, which the wallet co-signs with account 0's key. A node applies every transaction kind of item 30; the wallet and the fabricated payments send transfers alone.
+**First version (demo):** the accounts a devnet funds and its wallet pays from are single-key accounts, each declared by its first transaction (item 34); every other one has account 0 as its guardian and transfers that wait 2 seconds, or ten block intervals for every fourth, which the wallet co-signs with account 0's key. A node applies every transaction kind of item 30; the wallet and the fabricated payments send transfers, and config changes that change nothing to cancel the long-waiting ones.
 
 *Implementation status:* the crates (`starknet-pq-p2p`, `-net`, `-producer`, `-miner`, `-devnet`) implement this design, with
 real signatures, on storage in memory or on disk (`starknet-pq-storage`: a redb database file; a production network

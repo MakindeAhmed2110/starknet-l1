@@ -166,6 +166,16 @@ account's key and account 0's. It holds them back until a block includes account
 payment, which declares it: until then a node has no definition of the guardian to check its
 signature against, and refuses them. The others pay in their block, signed by their own key.
 
+Every fourth funded account, those of index 3 modulo 4, waits ten block intervals instead (at
+most 7 days, the network's longest transfer delay), for its transfers and for its owner's
+config changes, so that the wallet can cancel its payments. Once a block includes one, the
+wallet sends that account's next transaction ahead of the other accounts' turns: a config
+change that changes nothing, signed by the account's key alone. Like every change it raises the
+account's cancel count, and the release phase that reaches the payment drops it as canceled
+(`spq_releases_total{effect="dropped_canceled"}`). A node refuses the account's transfers until
+the change is due, ten block intervals after its block, and the wallet sends nothing from the
+account until the node's tip is stamped that late.
+
 To use funded accounts by hand next to the devnet's wallet, start the wallet with
 `--wallet-accounts N` (`WALLET_ACCOUNTS=N scripts/devnet.sh`): it pays between the first `N`
 funded accounts only, and neither spends from the others nor pays them.

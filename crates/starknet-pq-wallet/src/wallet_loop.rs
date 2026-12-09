@@ -1,12 +1,13 @@
 //! The task that drives a [`Wallet`] against a running node: it reads the accounts from the
-//! node's state, sends payments at a steady rate, and announces again what is not included.
+//! node's state, sends payments and changes at a steady rate, and announces again what is not
+//! included.
 
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use ledger_core::TxHash;
 use ledger_core::transaction_kinds::Transaction;
+use ledger_core::{AccountRecord, Address, TxHash};
 use starknet_pq_net::service::{NodeHandle, ReleaseReport, ServiceStopped};
 use starknet_pq_p2p::hash::BlockHash;
 use starknet_pq_p2p::node::{Placement, SubmitOutcome};
@@ -14,17 +15,30 @@ use starknet_pq_p2p::units::PeerId;
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 
-use crate::wallet::{PayError, Payment, TransferEnd, Wallet, WalletStats, WalletTimings};
+use crate::wallet::{Order, PayError, TransferEnd, Wallet, WalletStats, WalletTimings};
 
-/// What the wallet pays next from an account: called with the account's number and the nonce
-/// the payment will carry.
-pub trait PaymentSource: Send + 'static {
-    fn next_payment(&mut self, account: usize, nonce: u64) -> Payment;
+/// What the wallet sends next from an account.
+pub trait OrderSource: Send + 'static {
+    /// The order of account `account` at `nonce`, the nonce its transaction will carry.
+    fn next_order(&mut self, account: usize, nonce: u64) -> Order;
+
+    /// Whether the order of account `account` at `nonce` is sent as soon as the account may
+    /// pay, ahead of the accounts whose turn comes first: one that must reach a block soon
+    /// after the account's previous transaction, such as a change that cancels the delayed
+    /// transfer before it. None is, unless the source says so. An urgent order that was not
+    /// sent at its nonce waits its turn there like any other.
+    fn is_urgent(&self, _account: usize, _nonce: u64) -> bool {
+        false
+    }
 }
 
-impl<F: FnMut(usize, u64) -> Payment + Send + 'static> PaymentSource for F {
-    fn next_payment(&mut self, account: usize, nonce: u64) -> Payment {
-        self(account, nonce)
+impl<F, O> OrderSource for F
+where
+    F: FnMut(usize, u64) -> O + Send + 'static,
+    O: Into<Order>,
+{
+    fn next_order(&mut self, account: usize, nonce: u64) -> Order {
+        self(account, nonce).into()
     }
 }
 
@@ -87,14 +101,15 @@ fn now_secs() -> u64 {
 
 /// Every `interval`, check the chain tip and refresh account records if it changed.
 /// With peers connected, reannounce transactions that are due and send at most one
-/// new payment from the next idle account. `routing` selects the recipients of each announcement.
+/// new order from an account that may pay ([`next_sender`]). `routing` selects the recipients
+/// of each announcement.
 ///
 /// An increase in peer count makes all pending transactions due for reannouncement.
 /// The task ends when the node stops.
 pub fn spawn(
     handle: NodeHandle,
     wallet: SharedWallet,
-    mut payments: impl PaymentSource,
+    mut orders: impl OrderSource,
     interval: Duration,
     routing: Routing,
 ) -> JoinHandle<()> {
@@ -107,6 +122,7 @@ pub fn spawn(
         );
         let mut ticker = tokio::time::interval(interval);
         let mut next_account = 0usize;
+        let mut failed_at = vec![None; lock(&wallet).num_accounts()];
         let mut num_peers = 0usize;
         let mut refreshed_at_tip = None;
         loop {
@@ -146,22 +162,23 @@ pub fn spawn(
                 info!(target: "wallet", tx_id = %short(tx_id), "transaction announced again");
             }
 
-            // One payment per round, from the next account that is free to pay.
-            let num_accounts = lock(&wallet).num_accounts();
-            let Some(account) = (0..num_accounts)
-                .map(|offset| (next_account + offset) % num_accounts)
-                .find(|account| lock(&wallet).may_pay(*account))
-            else {
+            // One order per round.
+            let sender = next_sender(&lock(&wallet), &orders, next_account, &failed_at);
+            let Some(sender) = sender else {
                 continue;
             };
-            next_account = (account + 1) % num_accounts;
+            let account = sender.account;
+            if !sender.urgent {
+                next_account = (account + 1) % lock(&wallet).num_accounts();
+            }
             let nonce = *lock(&wallet).record(account).nonce;
-            let payment = payments.next_payment(account, nonce);
-            let unsigned = match lock(&wallet).prepare(account, payment) {
+            let order = orders.next_order(account, nonce);
+            let unsigned = match lock(&wallet).prepare(account, order) {
                 Ok(unsigned) => unsigned,
                 Err(PayError::Busy) => continue,
                 Err(error) => {
-                    warn!(target: "wallet", account, %error, "payment not sent");
+                    failed_at[account] = Some(nonce);
+                    warn!(target: "wallet", account, %error, "order not sent");
                     continue;
                 }
             };
@@ -178,7 +195,8 @@ pub fn spawn(
                     signed
                 }
                 Ok((Err(error), _)) => {
-                    warn!(target: "wallet", account, %error, "payment not sent");
+                    failed_at[account] = Some(nonce);
+                    warn!(target: "wallet", account, %error, "order not sent");
                     continue;
                 }
                 Err(_) => break,
@@ -194,6 +212,7 @@ pub fn spawn(
                     debug!(target: "wallet", account, %tx_id, ?outcome, "transaction sent");
                 }
                 Ok(outcome) => {
+                    failed_at[account] = Some(nonce);
                     lock(&wallet).forget(account, tx_nonce);
                     warn!(target: "wallet", account, %tx_id, ?outcome, "the node did not take the transaction");
                 }
@@ -202,6 +221,50 @@ pub fn spawn(
         }
         info!(target: "wallet", "wallet stopped");
     })
+}
+
+/// The account a round sends an order from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Sender {
+    account: usize,
+    /// Whether its order is urgent ([`OrderSource::is_urgent`]): it does not take the turn of
+    /// the round robin.
+    urgent: bool,
+}
+
+/// The account that sends the next order, of those that may pay ([`Wallet::may_pay`]): the
+/// first, by number, whose order is urgent, or else the first from `next_account` on, in
+/// turn, wrapping around. `None` when none may pay.
+///
+/// `failed_at[account]` is the nonce at which the last order of account `account` was not
+/// sent, if one was not: the wallet or the node refused it. At that nonce its order is not
+/// urgent and waits its turn, so an urgent order that keeps failing does not take every
+/// round from the other accounts.
+fn next_sender(
+    wallet: &Wallet,
+    orders: &impl OrderSource,
+    next_account: usize,
+    failed_at: &[Option<u64>],
+) -> Option<Sender> {
+    let num_accounts = wallet.num_accounts();
+    let may_pay = |account: &usize| wallet.may_pay(*account);
+    let urgent = (0..num_accounts).filter(may_pay).find(|account| {
+        let nonce = *wallet.record(*account).nonce;
+        failed_at[*account] != Some(nonce) && orders.is_urgent(*account, nonce)
+    });
+    if let Some(account) = urgent {
+        return Some(Sender {
+            account,
+            urgent: true,
+        });
+    }
+    (0..num_accounts)
+        .map(|offset| (next_account + offset) % num_accounts)
+        .find(may_pay)
+        .map(|account| Sender {
+            account,
+            urgent: false,
+        })
 }
 
 /// Whether the node has the transaction after this answer to its submission: in the pool,
@@ -229,14 +292,16 @@ fn lock(wallet: &SharedWallet) -> std::sync::MutexGuard<'_, Wallet> {
     wallet.lock().expect("the wallet lock is never poisoned")
 }
 
-/// Read the tip before fetching the account records. If the tip moves during the reads,
+/// Reads the account records of `wallet` from `node` if its tip changed since
+/// `refreshed_at_tip`, and the tip's timestamp after them, then follows the wallet's delayed
+/// transfers. The tip's hash is read before the records: if the tip moves during the reads,
 /// the next round sees a different hash and refreshes the records again.
 async fn refresh(
-    handle: &NodeHandle,
+    node: &impl NodeReads,
     wallet: &SharedWallet,
     refreshed_at_tip: &mut Option<BlockHash>,
 ) -> Result<(), ServiceStopped> {
-    let tip = handle.tip().await?.hash;
+    let tip = node.tip_hash().await?;
     if *refreshed_at_tip == Some(tip) {
         return Ok(());
     }
@@ -246,17 +311,37 @@ async fn refresh(
             .map(|account| wallet.address(account))
             .collect()
     };
-    for (account, address) in addresses.into_iter().enumerate() {
-        let record = handle.account(address).await?;
-        lock(wallet).observe(account, record, now_secs());
+    let mut records = Vec::with_capacity(addresses.len());
+    for address in addresses {
+        records.push(node.account(address).await?);
     }
-    follow_releases(handle, wallet).await?;
+    // After the records: a change they show included is in the tip's block or an earlier one.
+    let timestamp = node.tip_timestamp().await?;
+    {
+        let mut wallet = lock(wallet);
+        wallet.observe_tip(timestamp);
+        let now = now_secs();
+        for (account, record) in records.into_iter().enumerate() {
+            wallet.observe(account, record, now);
+        }
+    }
+    follow_releases(node, wallet).await?;
     *refreshed_at_tip = Some(tip);
     Ok(())
 }
 
-/// What the wallet asks the node to follow its delayed transfers.
-pub(crate) trait ReleaseReads {
+/// What the wallet reads from its node: the tip and the accounts' records, and what became of
+/// its delayed transfers.
+pub(crate) trait NodeReads {
+    /// The hash of the node's tip ([`NodeHandle::tip`]).
+    async fn tip_hash(&self) -> Result<BlockHash, ServiceStopped>;
+
+    /// The timestamp of the node's tip, in seconds ([`NodeHandle::tip_with_header`]).
+    async fn tip_timestamp(&self) -> Result<u64, ServiceStopped>;
+
+    /// The record of `address` at the node's tip ([`NodeHandle::account`]).
+    async fn account(&self, address: Address) -> Result<AccountRecord, ServiceStopped>;
+
     /// [`NodeHandle::release_reports`]: a report on each of `transfers`, in their order, in one
     /// round trip.
     async fn release_reports(
@@ -265,7 +350,22 @@ pub(crate) trait ReleaseReads {
     ) -> Result<Vec<ReleaseReport>, ServiceStopped>;
 }
 
-impl ReleaseReads for NodeHandle {
+impl NodeReads for NodeHandle {
+    async fn tip_hash(&self) -> Result<BlockHash, ServiceStopped> {
+        Ok(self.tip().await?.hash)
+    }
+
+    async fn tip_timestamp(&self) -> Result<u64, ServiceStopped> {
+        // The tip's header is always in the node's index; without it the node is not sound,
+        // and the wallet stops as it does for a node that stopped.
+        let tip = self.tip_with_header().await?.ok_or(ServiceStopped)?;
+        Ok(tip.header.timestamp)
+    }
+
+    async fn account(&self, address: Address) -> Result<AccountRecord, ServiceStopped> {
+        NodeHandle::account(self, address).await
+    }
+
     async fn release_reports(
         &self,
         transfers: Vec<(TxHash, Option<BlockHash>)>,
@@ -279,7 +379,7 @@ impl ReleaseReads for NodeHandle {
 /// the block the wallet saw it end in, so that an end the release log no longer holds stands
 /// while that block is on the chain.
 async fn follow_releases(
-    node: &impl ReleaseReads,
+    node: &impl NodeReads,
     wallet: &SharedWallet,
 ) -> Result<(), ServiceStopped> {
     let (followed, transfers): (Vec<_>, Vec<_>) = {
