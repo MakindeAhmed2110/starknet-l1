@@ -39,12 +39,21 @@ struct Process {
     stderr_path: PathBuf,
 }
 
+/// The `spq-devnet` binary. cargo sets its path at compile time; nextest also sets it at run time
+/// to where it unpacked an archive of the tests, which may be another machine than the build.
+fn spq_devnet_binary() -> PathBuf {
+    std::env::var_os("CARGO_BIN_EXE_spq-devnet").map_or_else(
+        || PathBuf::from(env!("CARGO_BIN_EXE_spq-devnet")),
+        PathBuf::from,
+    )
+}
+
 impl Process {
     /// Starts `spq-devnet <command>` with the network's flags, `--data-dir <data_dir>` and
     /// `flags`; its stderr goes to `<data_dir>.<run>.log`.
     fn start(command: &str, data_dir: &Path, run: u32, flags: &[String]) -> Self {
         let stderr_path = data_dir.with_extension(format!("{run}.log"));
-        let mut child = Command::new(env!("CARGO_BIN_EXE_spq-devnet"))
+        let mut child = Command::new(spq_devnet_binary())
             .arg(command)
             // Fast blocks at a low difficulty: the adjustment would slow them to seconds.
             .args([

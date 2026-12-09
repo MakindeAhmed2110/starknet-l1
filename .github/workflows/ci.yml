@@ -41,8 +41,13 @@ jobs:
             fi
           done
 
-  test:
+  # The tests are built once, here, and run in three parts by test-partition, each on its own
+  # runner. The build keeps only line tables of debug info (file and line in a panic), which
+  # makes the archive the parts download several times smaller.
+  test-build:
     runs-on: ubuntu-latest
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install toolchain from rust-toolchain.toml
@@ -53,9 +58,56 @@ jobs:
       - uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32 # v2.88.0
         with:
           tool: cargo-nextest
-      - run: cargo nextest run --workspace --all-targets --locked
+      - run: cargo nextest archive --workspace --all-targets --locked --archive-file nextest-archive.tar.zst
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nextest-archive
+          path: nextest-archive.tar.zst
+          # Long enough to re-run a part of this run days later.
+          retention-days: 7
+          # The archive is zstd already.
+          compression-level: 0
+          if-no-files-found: error
+          # A re-run of this job in the same run uploads the archive again.
+          overwrite: true
       # nextest does not run doctests.
       - run: cargo test --doc --workspace --locked
+
+  # One part of the tests each, dealt round-robin from the list (`slice:`), so the slow tests of
+  # one binary spread over the parts. Every test runs in exactly one part, whatever the number
+  # of parts.
+  test-partition:
+    needs: test-build
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        partition: [1, 2, 3]
+    steps:
+      # Tests read files of the repository at run time (deploy/k8s, test vectors).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32 # v2.88.0
+        with:
+          tool: cargo-nextest
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nextest-archive
+      # `cargo-nextest` directly: `cargo` here would make rustup install the pinned toolchain,
+      # which running prebuilt tests does not need.
+      - run: cargo-nextest nextest run --archive-file nextest-archive.tar.zst --workspace-remap . --partition slice:${{ matrix.partition }}/${{ strategy.job-total }}
+
+  # The required check `test`: green only when the build, its doctests and every part passed.
+  test:
+    needs: [test-build, test-partition]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          BUILD: ${{ needs.test-build.result }}
+          PARTITIONS: ${{ needs.test-partition.result }}
+        run: |
+          echo "test-build: $BUILD, test-partition: $PARTITIONS"
+          test "$BUILD" = success && test "$PARTITIONS" = success
 
   deny:
     runs-on: ubuntu-latest
