@@ -93,6 +93,39 @@ fn json_that_is_neither_an_object_nor_an_array_is_a_parse_error() {
 }
 
 #[test]
+fn a_number_too_large_for_a_double_is_a_parse_error_and_one_too_small_is_zero() {
+    assert_eq!(
+        refused(br#"{"id":1e999,"method":"m"}"#),
+        (PARSE_ERROR, Value::Null)
+    );
+    assert_eq!(
+        read_call(br#"{"id":1e-999,"method":"m"}"#),
+        Ok(call("m", vec![], json!(0.0), false))
+    );
+}
+
+/// A call whose one parameter is `depth` arrays, one inside the other.
+fn call_nested(depth: usize) -> Vec<u8> {
+    format!(
+        r#"{{"id":1,"method":"m","params":[{}{}]}}"#,
+        "[".repeat(depth),
+        "]".repeat(depth)
+    )
+    .into_bytes()
+}
+
+#[test]
+fn a_body_nested_128_deep_is_a_parse_error() {
+    // The object and the list of parameters are two levels: with 125 more the body is 127
+    // deep, the deepest read.
+    let deepest = read_call(&call_nested(125)).unwrap();
+    assert_eq!(deepest.params.len(), 1);
+    assert_eq!(refused(&call_nested(126)), (PARSE_ERROR, Value::Null));
+    // However deep, it is refused and not read.
+    assert_eq!(refused(&call_nested(100_000)), (PARSE_ERROR, Value::Null));
+}
+
+#[test]
 fn json_that_is_not_one_call_is_an_invalid_request() {
     // A batch, even an empty one or one of one call.
     for body in [&b"[]"[..], br#"[{"method":"m","id":1}]"#] {
@@ -167,11 +200,6 @@ fn an_answer_always_has_its_three_members() {
             200,
             json!({"result": null, "error": {"code": -8, "message": "x"}, "id": 1, "jsonrpc": "2.0"})
         )
-    );
-    // A number no double holds is not read.
-    assert_eq!(
-        refused(br#"{"id":1e999,"method":"m"}"#),
-        (PARSE_ERROR, Value::Null)
     );
     // The members are there as `null`, not left out.
     let (_status, body) = answer(json!(1), true, Ok(json!(true)));

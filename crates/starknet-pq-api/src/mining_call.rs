@@ -15,12 +15,13 @@
 //! Where this departs from Bitcoin Core: a batch, which is a JSON array, is refused; a call
 //! without an `id` is answered like any other, with `id` `null`, not left unanswered; of a
 //! member written twice the last counts; an `id` that is a number beyond 64 bits comes
-//! back as the nearest double; and a body with a number beyond a double's range, or nested
-//! more than 128 deep, is not read as JSON.
+//! back as the nearest double; and a body with a number too large for a double, or nested
+//! 128 deep or deeper, is not read as JSON (a number too small for one is read as zero).
 
 use serde_json::{Map, Value, json};
 
-/// The request is not JSON, or is JSON that is neither an object nor an array.
+/// The request is not JSON, is JSON that is neither an object nor an array, or is JSON the
+/// reader does not take: with a number too large for a double, or nested 128 deep or deeper.
 pub const PARSE_ERROR: i32 = -32_700;
 /// The request is a JSON object that is no call, or a batch.
 pub const INVALID_REQUEST: i32 = -32_600;
@@ -68,7 +69,9 @@ pub struct NotACall {
 /// # Errors
 ///
 /// [`PARSE_ERROR`] for a body that is not JSON, or is JSON that is neither an object nor an
-/// array, as Bitcoin Core answers one; [`INVALID_REQUEST`] for a batch, and for an object
+/// array, as Bitcoin Core answers one; and, as this reader's own refusals, for a body that
+/// holds a number too large for a double or is nested 128 deep or deeper.
+/// [`INVALID_REQUEST`] for a batch, and for an object
 /// that has no `method` or one that is not a string, or has `params` that are neither an
 /// array nor `null`.
 pub fn read_call(body: &[u8]) -> Result<MiningCall, NotACall> {

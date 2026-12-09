@@ -30,8 +30,8 @@ is logged and the next one is made a second later; no proof is handed in twice.
 
 It prints what it mines on, then a status line every `--status-secs`:
 `miner: hashes … | proofs accepted … refused … failed … | polls failed …`. It has no metrics
-endpoint yet. No devnet process serves the two calls yet, so `scripts/devnet.sh` still runs the
-miner that is a peer.
+endpoint yet. A producer run with `--mining-listen` serves the two calls (below);
+`scripts/devnet.sh` starts its producers without it and still runs the miner that is a peer.
 
 ## Replacing signatures with proofs
 
@@ -89,7 +89,8 @@ JSON object with `method`, positional `params` and `id`; its `jsonrpc` member ma
 Either call is answered -1 with its usage for another number of parameters, -3 for a
 parameter that is not a string and -32603 by a node that is stopping; another method is
 answered -32601. A request body over 256 KiB is answered 413, and a
-connection beyond the 256 served at once 429, both without a body. An error's HTTP status is
+connection beyond the 256 served at once, or a call beyond the 256 answered at once, 429,
+all without a body. An error's HTTP status is
 Bitcoin Core's (404 for an unknown method, 400 for a batch or an object that is no call, 500 otherwise),
 and 200 for the error of a call that says it is JSON-RPC 2.0, whose answer also has `"jsonrpc":"2.0"`.
 
