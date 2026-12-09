@@ -18,6 +18,8 @@
 //!   that produces no blocks), and the run loop of the binary.
 //! - [`metrics_endpoint`]: the process's figures in the Prometheus text format, served over
 //!   HTTP for a monitoring system.
+//! - [`mining_rpc_config`]: the mining calls' port as the command line asks for it, and the
+//!   credentials it makes of that.
 //! - [`cli`]: the command line.
 //!
 //! Peers come from the command line and the storage is in memory; both are the block producer library's
@@ -30,3 +32,4 @@ pub mod devnet_rules;
 pub mod difficulty_adjustment;
 pub mod fake_payments;
 pub mod metrics_endpoint;
+pub mod mining_rpc_config;
