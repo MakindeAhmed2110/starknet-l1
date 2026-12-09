@@ -419,6 +419,11 @@ pub fn render(info: &ProcessInfo, snapshot: &MetricsSnapshot) -> String {
         node.txs_refused,
     );
     out.counter(
+        "spq_txs_dropped_in_template_total",
+        "Pool transactions dropped because they failed in a block built for a template.",
+        node.txs_dropped_in_template,
+    );
+    out.counter(
         "spq_signatures_verified_total",
         "Transaction signatures verified.",
         node.signatures_verified,

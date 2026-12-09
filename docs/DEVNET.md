@@ -136,6 +136,7 @@ The others are gauges.
 | `spq_pool_txs`, `spq_waiting_txs` | transactions in the pool and in the waiting cache |
 | `spq_pending_held_bytes` | bytes of the transactions held in memory for pending blocks alone |
 | `spq_txs_pooled_total`, `spq_txs_waiting_total`, `spq_txs_refused_total` | where arriving transactions went |
+| `spq_txs_dropped_in_template_total` | pool transactions dropped because they failed in a block the producer built for a template |
 | `spq_signatures_verified_total`, `spq_signatures_invalid_total` | transaction signatures verified; those that did not verify |
 | `spq_blocks_invalid_total{validation}` | blocks that failed `stateless` or `state` validation |
 | `spq_chain_blocks_connected_total`, `spq_chain_blocks_disconnected_total` | blocks that joined the chain, a block again each time it joins, and blocks reverted off it |

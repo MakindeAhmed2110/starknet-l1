@@ -57,6 +57,7 @@ fn snapshot(wallet: Option<WalletStats>, tip_header: Option<BlockHeader>) -> Met
             txs_pooled: 59,
             txs_waiting: 9,
             txs_refused: 12,
+            txs_dropped_in_template: 17,
             reorgs: 2,
             blocks_connected: 33,
             blocks_disconnected: 15,
@@ -305,6 +306,7 @@ fn a_producer_exposes_every_figure_under_its_own_name() {
         "spq_txs_pooled_total 59",
         "spq_txs_waiting_total 9",
         "spq_txs_refused_total 12",
+        "spq_txs_dropped_in_template_total 17",
         "spq_signatures_verified_total 61",
         "spq_signatures_invalid_total 6",
         "spq_proofs_verified_total 5",
@@ -442,9 +444,9 @@ fn every_metric_has_a_help_and_a_type_line_before_its_samples() {
         assert!(index > first_sample, "{name} has no sample");
         num_metrics += 1;
     }
-    // 30 of every process, 9 new with the chain's and the messages', 3 of the proofs, and 9 and 2
+    // 31 of every process, 9 new with the chain's and the messages', 3 of the proofs, and 9 and 2
     // of the wallet.
-    assert_eq!(num_metrics, 30 + 9 + 3 + 9 + 2);
+    assert_eq!(num_metrics, 31 + 9 + 3 + 9 + 2);
 }
 
 #[test]

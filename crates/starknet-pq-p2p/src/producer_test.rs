@@ -117,41 +117,37 @@ fn template_header_fields_come_from_the_shared_part_and_the_address() {
 }
 
 #[test]
-fn test_a_shared_template_gives_its_content_only_for_its_own_parent_transactions_and_time() {
-    let shared_template = shared(ids(&[2, 1]), 55);
+fn test_a_built_block_is_given_only_for_its_parent_its_selection_and_its_grid_cell() {
     let parent = BlockHash::from([1; 32]);
-    let content = shared_template.content_for(parent, &ids(&[2, 1]), TIMESTAMP);
-    assert_eq!(
+    let content = BlockContent {
+        gas: 55,
+        tx_list_commitment: tx_list_root(&ids(&[2, 1])),
+        release_commitment: RELEASE_COMMITMENT,
+        priority_fees: 110,
+    };
+    // Transaction 3 was selected and did not fit the block.
+    let built = BuiltBlock {
+        parent,
+        selection: ids(&[2, 1, 3]),
+        grid_cell: 7,
+        tx_ids: ids(&[2, 1]),
         content,
-        Some(BlockContent {
-            gas: 55,
-            tx_list_commitment: tx_list_root(&ids(&[2, 1])),
-            release_commitment: RELEASE_COMMITMENT,
-            priority_fees: 110,
-        })
-    );
-    // Another order, another list or another parent is another block.
+    };
     assert_eq!(
-        shared_template.content_for(parent, &ids(&[1, 2]), TIMESTAMP),
+        built.block_for(parent, &ids(&[2, 1, 3]), 7),
+        Some((ids(&[2, 1]).as_slice(), content))
+    );
+    // Another order, another selection or another parent is another block: the list the
+    // block holds is not the selection it came from.
+    assert_eq!(built.block_for(parent, &ids(&[1, 2, 3]), 7), None);
+    assert_eq!(built.block_for(parent, &ids(&[2, 1]), 7), None);
+    assert_eq!(
+        built.block_for(BlockHash::from([9; 32]), &ids(&[2, 1, 3]), 7),
         None
     );
-    assert_eq!(
-        shared_template.content_for(parent, &ids(&[2]), TIMESTAMP),
-        None
-    );
-    assert_eq!(
-        shared_template.content_for(BlockHash::from([9; 32]), &ids(&[2, 1]), TIMESTAMP),
-        None
-    );
-    // So is another time, one second either way: what a block releases depends on it.
-    assert_eq!(
-        shared_template.content_for(parent, &ids(&[2, 1]), TIMESTAMP + 1),
-        None
-    );
-    assert_eq!(
-        shared_template.content_for(parent, &ids(&[2, 1]), TIMESTAMP - 1),
-        None
-    );
+    // So is the cell before and the cell after: what a block releases depends on it.
+    assert_eq!(built.block_for(parent, &ids(&[2, 1, 3]), 6), None);
+    assert_eq!(built.block_for(parent, &ids(&[2, 1, 3]), 8), None);
 }
 
 #[test]

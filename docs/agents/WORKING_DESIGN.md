@@ -408,28 +408,55 @@ step):
     templates, the API and the wallet are on `ledger_core::transaction_kinds::Transaction` (protocol
     version 12, storage format version 12). The original transfer stays in `ledger_core` for the
     authorization circuit and the demo wallet's signer; no node accepts it. What the node does with the new
-    transactions is the least that keeps it whole, and the rest of part 4.5 is not built:
+    transactions:
     - **Arrival.** A transaction's signatures are verified once, without the state
       (`Transaction::verify_signatures`); a failure is an invalid signature of the peer. The body-alone
       rules of item 30 run there too.
     - **Admission.** The pool then runs the executor's check at the tip
-      (`Executor::check_action_at_tip`), with the hashes of the keys that signed, at the timestamp of
-      the next block a template would have. A transaction that fails a rule there (a key that is not
-      the account's, a signer set the action may not have) is refused with the rule
+      (`Executor::check_action_at_tip`), with the hashes of the keys that signed, on the tip's state
+      and at the tip's own timestamp: no release phase runs and no clock is read, so every node on a
+      tip judges a transaction alike. It misjudges a transaction whose standing the next block's
+      timestamp or release phase changes, both ways: one they make invalid (signed under a config a
+      change replaces when it comes due) is admitted, fails in the template and is dropped there; one
+      they make valid (a transfer a release pays for, one a change that comes due unblocks) is
+      refused, and its wallet offers it again a block later. A transaction that fails a rule there
+      (a key that is not the account's, a signer set the action may not have) is refused with the rule
       (`Refusal::RuleNotMet`) and without a penalty for the peer, since the state it was checked
       against is the node's own; a gas above `gas_max` keeps its own refusal (`Refusal::GasAboveMax`).
-      The admission rules of part 4.5 (what the pool holds per account, what it drops when time
-      changes a transaction's standing) are not built. A tip change that touches a pooled
-      transaction's sender places it again, and a refusal then drops it; after a block is undone,
-      every sender of the pool and of `waiting` is placed again. One whose sender no tip change
-      places again stays in the pool until its nonce passes or its TTL does.
+      A tip change that touches a pooled transaction's sender places it again, and a refusal then
+      drops it; after a block is undone, every sender of the pool and of `waiting` is placed
+      again. The pool holds one transaction per account, of any action. One with the pool's
+      nonce takes its place when its signer set is stronger (guardian, then owner, then both),
+      whatever the prices, and when the set is the same and its price and its priority are both
+      higher by the margin. A weaker set never takes the place, even with the margin. This departs
+      from the transactions design, which lets the margin decide whenever the set is not stronger:
+      the stronger set could then take the place back for nothing, and the two would replace each
+      other without end, each replacement relayed. The refusal is `Refusal::MarginNotMet` in both
+      cases.
     - **Templates.** `Executor::block_fields` runs the release phase and then the selected
       transactions once, at the template's timestamp, and gives the template's gas, its release
-      commitment and the transactions it leaves out; the list root is that of the transactions the
-      template holds. It is computed again when the tip, the selection or the timestamp changes. A
-      selected transaction that fails there is left out of the template and stays in the pool; so
-      are the first whose gas would take the template's above the block's limit and every one
-      after it; a release phase that fails gives no template.
+      commitment, the transactions it leaves out and which of those failed; the list root is that
+      of the transactions the template holds. The result is kept, without any state, and used
+      again while the tip, the selection and the cell of `TIME_GRID` the timestamp falls in are the
+      same. Each time the release phase and the transactions compare the timestamp against is the
+      start of a cell (a due time with a delay, which `TIME_GRID` rounds up), at most the parent's
+      timestamp (a due time with no delay, of a request in an earlier block), or the timestamp
+      itself (a due time with no delay, of a request in the block: a change of a guardian's config
+      that a later transaction the guardian co-signs reads, in force at any timestamp). So two
+      timestamps after the parent in one cell are on the same side of each, and the releases, the
+      transactions held and failed, their gas and the priority fees are the same. One result is
+      kept, and a stop of production does not discard it. A selected transaction that fails there is
+      left out and dropped from the pool, as an evicted one is (`NodeMetrics::txs_dropped_in_template`),
+      which is how a transaction that stopped being valid leaves a producer's pool when no tip change
+      touched its sender; on a node that builds no template it stays until its nonce passes or its
+      TTL does. Its sender's place in the pool is then free, and a transaction of that sender in
+      `waiting` (one the dropped one replaced) is placed again at once. A block candidate the
+      producer announced earlier on the same tip may list the dropped transaction and still be a
+      valid block, stamped before what made it fail: its body is kept while a remembered
+      candidate lists it, so that a seal for that candidate can store the block. The first transaction whose gas would take the template's above the block's limit is
+      left out with every one after it, and one whose priority fee would overflow the sum of the
+      block's is left out too: they did not fail, and stay in the pool. A release phase that fails
+      gives no template.
     - **Blocks.** A block is applied by `Executor::apply_kinds`. The signers of a transaction the node
       holds with its signatures are the hashes of their keys. A row that holds a body alone (8.7) stores
       the keys the authorization record named for it (table `proven_signers`, written with the body in
@@ -794,8 +821,9 @@ Per `tx_id`:
 6. Not valid on our state → don't forward. **No penalty**: the peer may be on another tip.
    - Its nonce is already used on our chain, its nonce is ahead of the account's, or the account does not have
      enough balance → drop it, with its authorization not verified.
-   - It has the same nonce as our pool transaction and would not replace it (both `price` and `priority` higher
-     by the margin) → drop it, with its authorization not verified (4.4 step 4). If another producer
+   - It has the same nonce as our pool transaction and would not replace it (a stronger signer set, or the
+     same set with both `price` and `priority` higher by the margin; item 34) → drop it, with its
+     authorization not verified (4.4 step 4). If another producer
      puts it in a block, the node fetches it with that block (2.5 step 5).
 7. `NotFound` or timeout → `GetTxs` to the next fallback announcer.
 
@@ -1471,9 +1499,11 @@ Per transaction (body + authorization):
      `gas_max` → refuse (`Refusal::GasAboveMax`).
    - **Balance.** Below the most the transaction can cost, amounts + `gas × price` → refuse. It is not kept: the
      wallet sends it again once the account is funded.
-   - **Replacement margin**, when the pool holds a transaction of this sender: both `price` and `priority` of
-     the new one must be higher by at least `replace_bump` (*policy*), else → refuse. The margin is checked
-     here, with the nonce and before the authorization.
+   - **Replacement**, when the pool holds a transaction of this sender (item 34): the new one replaces it if
+     its signer set is stronger (guardian, then owner, then both), whatever the prices; if the set is the
+     same, only with both `price` and `priority` higher by at least `replace_bump` (*policy*); if it is
+     weaker, never. Else → refuse (`Refusal::MarginNotMet`). This is checked here, with the nonce and before
+     the authorization.
 
    A refused transaction's authorization is not verified (unless step 3 did), and nothing is cached about it.
 5. **Authorization, then the pool → E1** (section 5.3). Unless step 3 verified it already:
@@ -1486,8 +1516,8 @@ Per transaction (body + authorization):
    - **Valid →** the verdict is kept and the authorization is not verified again (4.1; a reorg: *open*, 4.9).
 
    The transaction is now valid on the tip's state → **pool**. The pool holds **one transaction per account: the
-   one with the account's next free nonce**. If it already holds one for this sender, the new one met the
-   margin in step 4 and replaces it. The replaced one goes to **`waiting`**: it is verified and valid on the
+   one with the account's next free nonce**. If it already holds one for this sender, the new one passed the
+   replacement check of step 4 and replaces it. The replaced one goes to **`waiting`**: it is verified and valid on the
    current state too, so another producer may put it in a block, and then the node already holds it. A
    transaction that skipped step 4 because a pending block lists it (step 3) and does not replace the pool's
    goes to `waiting` as well.
@@ -1724,7 +1754,7 @@ The actions:
   memory only, so a transaction dropped from it is simply sent again by its wallet.
 - **Spam.** A transaction enters the pool only if its sender can pay for it on the current state, as in Bitcoin
   (inputs must exist), and a sender has one pool transaction at a time. A second one with the same nonce that
-  misses the replacement margin is refused before its authorization (4.4 step 4). What is left is the `waiting`
+  would not replace it is refused before its authorization (4.4 step 4). What is left is the `waiting`
   cache, which is bounded, and the cost of verifying signatures of transactions that are then refused (an
   invalid authorization, a full pool): per-peer rate limits.
 - **Undo depth**. How many blocks back the node keeps undo records (`block_undo`, 4.2), and so how
@@ -1807,7 +1837,7 @@ Principles:
   Such transactions are never put
   in the node's own block, are checked again when the tip changes, and live for a short time (`waiting_ttl`). A
   transaction whose nonce is ahead or whose balance is not covered is not kept at all, and neither is one that
-  arrives with the nonce of the pool's transaction and misses the replacement margin: it is refused before its
+  arrives with the nonce of the pool's transaction and would not replace it: it is refused before its
   authorization (4.4 step 4).
 - **A transaction listed by a stored or pending block is kept, whatever the pool thinks of it.** Pool rules judge
   the current chain's state and decide what the node mines, never what it can validate: a competing branch spends
@@ -2007,7 +2037,7 @@ newest first).
    step 3, no authorization verified), lowest nonce first and, within a nonce, the pool transaction first and
    then highest `priority` first: pool, `waiting`, or dropped. The pool transaction goes first because a tip
    change is no new offer: while it still passes the checks it keeps its slot, and another of the sender's
-   takes it only by the replacement margin, as on arrival. A `txs` row that holds the
+   takes it only as on arrival (4.4 step 4: a stronger signer set, or the margin with the same set). A `txs` row that holds the
    body alone (8.7) is not placed, since the node puts in its blocks only transactions it can serve (2.3):
    its data stays with its block, and it enters the pool only when a copy whose signature verifies arrives
    (E1 step 3). After a revert, check every other pool and

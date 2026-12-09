@@ -423,6 +423,7 @@ fn gas_charges_for_a_record_only_where_the_transfer_creates_it() {
     let txs = [transaction(1, 0, 0, 7, 5), transaction(2, 0, 0, 7, 5)];
     let in_order = block_fields(&executor, &storage, BLOCK_GAS_LIMIT, &txs);
     assert_eq!(in_order.left_out, Vec::<usize>::new());
+    assert_eq!(in_order.failed, Vec::<usize>::new());
     let in_order = u128::from(in_order.gas);
     assert_eq!(in_order, gas_creating(0) + gas_updating(0));
     // A header carrying the sum of the gas at the tip is refused; the exact one is applied.
@@ -1347,6 +1348,7 @@ fn test_block_fields_leaves_out_each_failing_transaction_and_holds_the_valid_one
             release_commitment: no_release,
             priority_fees: 0,
             left_out: vec![1, 2, 4],
+            failed: vec![1, 2, 4],
         }
     );
     // The same as from the valid ones alone, which are a valid block of that gas.
@@ -1357,6 +1359,7 @@ fn test_block_fields_leaves_out_each_failing_transaction_and_holds_the_valid_one
             release_commitment: no_release,
             priority_fees: 0,
             left_out: vec![],
+            failed: vec![],
         }
     );
     let mut executor = executor;
@@ -1372,6 +1375,7 @@ fn test_block_fields_leaves_out_each_failing_transaction_and_holds_the_valid_one
             release_commitment: no_release,
             priority_fees: 0,
             left_out: vec![0, 1],
+            failed: vec![0, 1],
         }
     );
 }
@@ -1393,6 +1397,8 @@ fn test_block_fields_stops_at_the_first_transaction_that_passes_the_block_gas_li
     assert!(updating < creating);
     let held = |block_gas_limit: u64| {
         let fields = block_fields(&executor, &storage, block_gas_limit, &selection);
+        // None failed: the ones left out did not fit.
+        assert_eq!(fields.failed, Vec::<usize>::new());
         (fields.gas, fields.left_out)
     };
     // At exactly their gas all three are held; one unit less leaves out the last.
@@ -1434,6 +1440,7 @@ fn test_block_fields_leaves_out_a_priority_fee_that_overflows_the_sum_and_undoes
             // The first's alone: the others held pay no priority fee.
             priority_fees: gas_updating(0) * high_priority,
             left_out: vec![1],
+            failed: vec![],
         }
     );
 }

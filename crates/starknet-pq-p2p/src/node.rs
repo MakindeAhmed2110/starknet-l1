@@ -4,6 +4,7 @@
 //! The transport feeds [`Node`] events and carries out the [`Action`]s it emits. Time is passed
 //! in as seconds since the Unix epoch, so the machine is deterministic and testable.
 
+use core::cmp::Ordering;
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
@@ -28,7 +29,7 @@ use crate::peer::{Direction, InFlightRequest, Peer};
 use crate::pending::{BlockOrigin, PendingBlock, PendingBlocks};
 use crate::pool::{PoolEntry, TxPool, priority_fee};
 use crate::producer::{
-    BlockContent, SharedTemplate, Template, TemplateCandidate, select_transactions,
+    BlockContent, BuiltBlock, SharedTemplate, Template, TemplateCandidate, select_transactions,
 };
 use crate::proof_verifier::{ProofCheckId, ProofVerifier};
 use crate::recent::RecentSet;
@@ -177,6 +178,10 @@ pub struct NodeMetrics {
     pub txs_pooled: u64,
     pub txs_waiting: u64,
     pub txs_refused: u64,
+    /// Pool transactions dropped because they failed in a block the node worked out for a
+    /// template (`ACCOUNT_TX_DESIGN.md`, 4.5). One that only did not fit the block's gas is
+    /// not counted: it stays in the pool.
+    pub txs_dropped_in_template: u64,
     /// Tip changes that disconnected at least one block.
     pub reorgs: u64,
     /// Blocks that passed state validation and joined the current chain, a block again each
@@ -211,12 +216,13 @@ pub enum Refusal {
     BalanceNotCovered,
     /// The pool is full and the transaction would not pay more than its lowest-paying one.
     PoolFull,
-    /// The pool holds a transaction of this sender, and this one does not have both `price`
-    /// and `priority` higher by the replacement margin.
+    /// The pool holds a transaction of this sender, and this one does not replace it: it is
+    /// signed by a weaker signer set, or by the same one without both `price` and `priority`
+    /// higher by the replacement margin.
     MarginNotMet,
     /// A verified transaction that is not the pool's had no room left in `waiting`.
     WaitingFull,
-    /// Another rule of execution fails it on the tip's state, in a block stamped next: the
+    /// Another rule of execution fails it on the tip's state, at the tip's timestamp: the
     /// rule is the failure's. A rule that reads the state may pass on a later one. One that
     /// reads only the body and the network's delay parameters (a priority above the tip cap,
     /// an alert level with no step, a watchtower off the whitelist) never passes.
@@ -406,9 +412,13 @@ struct Offer {
 struct ProducerState {
     template: Option<Template>,
     /// What the candidates of the last template emitted share, kept while block production is
-    /// stopped too: a template on the same tip with the same transactions, as when production
-    /// resumes, has the same content.
+    /// stopped too.
     last_shared: Option<Arc<SharedTemplate>>,
+    /// The last block worked out for a template, kept across a stop of block production: the
+    /// same tip, the same selection and a timestamp in the same cell of the time grid need
+    /// the same block, and it is not executed again (`ACCOUNT_TX_DESIGN.md`, 4.5). None of
+    /// the state is kept.
+    built_block: Option<BuiltBlock>,
     /// When the last template was emitted.
     last_rebuild: u64,
     /// The pool changed; rebuild at the next allowed time.
@@ -419,6 +429,23 @@ struct ProducerState {
     /// The candidates made for reward addresses on the current tip ([`Node::candidate_for`]),
     /// each a header of a shared template this producer emitted on it.
     candidates: CandidateBook,
+    /// Transactions that a later template dropped from the pool, as failing there, while a
+    /// candidate of `announced` lists them: that candidate is still a valid block, stamped
+    /// before what made them fail, and a seal for it needs their bodies. Only those some
+    /// candidate of `announced` lists are kept.
+    candidate_txs: HashMap<TxHash, Transaction>,
+}
+
+impl ProducerState {
+    /// Forgets the transactions of `candidate_txs` that no remembered candidate lists.
+    fn forget_unlisted_candidate_txs(&mut self) {
+        let announced = &self.announced;
+        self.candidate_txs.retain(|tx_id, _| {
+            announced
+                .iter()
+                .any(|template| template.tx_ids.contains(tx_id))
+        });
+    }
 }
 
 /// The node state machine. `S` is the storage, `R` holds the consensus rules the protocol
@@ -556,10 +583,12 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         let producer = config.producer.map(|producer_config| ProducerState {
             template: None,
             last_shared: None,
+            built_block: None,
             last_rebuild: 0,
             dirty: false,
             announced: VecDeque::new(),
             candidates: CandidateBook::new(producer_config.candidate_cap),
+            candidate_txs: HashMap::new(),
         });
         let bans = storage
             .bans()
@@ -1016,7 +1045,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             }
         }
         self.in_flight.remove(&tx_id);
-        match self.check_offered_tx(&transaction, now) {
+        match self.check_offered_tx(&transaction) {
             Err(NotAdmitted::NeverIncludable) => SubmitOutcome::NeverIncludable,
             Err(NotAdmitted::Refused(refusal)) => {
                 SubmitOutcome::Placed(Placement::Refused(refusal))
@@ -1276,13 +1305,19 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             return Err(NotStored::NotConnected);
         }
         // The candidate's transactions were in the pool when it was built; one may have left it
-        // since (replaced, or aged out) and lost its row. It is written again from where the
-        // node still holds it, in the same write as the block: a stored block's transactions
-        // are in `txs` (design §5.1).
+        // since (replaced, failed in a later template, or aged out) and lost its row. It is
+        // written again from where the node still holds it, in the same write as the block: a
+        // stored block's transactions are in `txs` (design §5.1).
+        let candidate_txs = self
+            .producer
+            .as_ref()
+            .map(|producer| &producer.candidate_txs);
+        let candidate_tx = |tx_id: &TxHash| candidate_txs.and_then(|txs| txs.get(tx_id));
         let gone = template.tx_ids.iter().any(|tx_id| {
             !self.storage.has_tx(*tx_id)
                 && !self.pending.holds(*tx_id)
                 && !self.waiting.contains(*tx_id)
+                && candidate_tx(tx_id).is_none()
         });
         if gone {
             return Err(NotStored::TransactionGone);
@@ -1296,6 +1331,10 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 let transaction = self.pending.unhold(*tx_id).expect("checked above");
                 ops.push(WriteOp::PutTx { transaction });
             } else if let Some(transaction) = self.waiting.get(*tx_id) {
+                ops.push(WriteOp::PutTx {
+                    transaction: transaction.clone(),
+                });
+            } else if let Some(transaction) = candidate_tx(tx_id) {
                 ops.push(WriteOp::PutTx {
                     transaction: transaction.clone(),
                 });
@@ -1713,7 +1752,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             self.in_flight.remove(&tx_id);
             return;
         }
-        match self.check_offered_tx(&transaction, now) {
+        match self.check_offered_tx(&transaction) {
             // An honest node never forwards such a transaction.
             Err(NotAdmitted::NeverIncludable) => {
                 self.in_flight.remove(&tx_id);
@@ -1781,17 +1820,22 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             && action_least_gas(action) <= self.config.gas_max
     }
 
-    /// The state checks of admission (design §4.4 step 4) against the tip: every rule of
-    /// execution, with the most the transaction can pay in place of its fee, in a block that
-    /// would be stamped after `now`. No release phase runs first. The keys of its signatures
-    /// are read and the signatures are not: these checks read a few rows, so they come before
-    /// the authorization. Returns the transaction's gas at the tip's state.
-    fn check_state(&self, transaction: &Transaction, now: u64) -> Result<u64, Refusal> {
+    /// The state checks of admission (design §4.4 step 4, `ACCOUNT_TX_DESIGN.md` 4.5) against
+    /// the tip: every rule of execution, with the most the transaction can pay in place of
+    /// its fee, on the tip's state at the tip's own timestamp. No release phase runs first,
+    /// and the clock is not read, so every node on the tip judges a transaction alike. A
+    /// transaction whose standing the next block's timestamp or release phase changes is
+    /// misjudged: one they make valid is refused, and its wallet offers it again a block
+    /// later; one they make invalid is admitted, fails in a template and is dropped there.
+    /// The keys of its signatures are read and the signatures are not: these checks read a
+    /// few rows, so they come before the authorization. Returns the transaction's gas at the
+    /// tip's state.
+    fn check_state(&self, transaction: &Transaction) -> Result<u64, Refusal> {
         let key_hashes = transaction.signer_key_hashes();
         match self.executor.check_action_at_tip(
             &self.storage,
             &self.config.execution_params(),
-            self.next_block_timestamp(now),
+            self.tip_timestamp(),
             action_body(transaction),
             Signers::from(&key_hashes),
         ) {
@@ -1818,7 +1862,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// never held: the ID covers the body alone, so it would stand in for the real
     /// transaction in every block that lists the ID. `metrics.txs_refused` and
     /// `metrics.invalid_signatures` are counted here.
-    fn check_offered_tx(&mut self, transaction: &Transaction, now: u64) -> Result<(), NotAdmitted> {
+    fn check_offered_tx(&mut self, transaction: &Transaction) -> Result<(), NotAdmitted> {
         if !self.is_includable(transaction) {
             return Err(NotAdmitted::NeverIncludable);
         }
@@ -1829,9 +1873,9 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         // validation here though it is valid.
         if transaction.check_signer_keys().is_ok() {
             let checked = if self.pending.lists(transaction.tx_hash()) {
-                self.check_keys_at_tip(transaction, now)
+                self.check_keys_at_tip(transaction)
             } else {
-                self.check_before_authorization(transaction, now)
+                self.check_before_authorization(transaction)
             };
             if let Err(refusal) = checked {
                 self.metrics.txs_refused += 1;
@@ -1845,15 +1889,15 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         Ok(())
     }
 
-    /// The keys of `transaction`'s signatures against the configs in force at the tip, in a
-    /// block that would be stamped after `now` ([`Executor::check_keys_at_tip`]).
-    fn check_keys_at_tip(&self, transaction: &Transaction, now: u64) -> Result<(), Refusal> {
+    /// The keys of `transaction`'s signatures against the configs in force at the tip, at the
+    /// tip's own timestamp as the rest of admission ([`Executor::check_keys_at_tip`]).
+    fn check_keys_at_tip(&self, transaction: &Transaction) -> Result<(), Refusal> {
         let key_hashes = transaction.signer_key_hashes();
         self.executor
             .check_keys_at_tip(
                 &self.storage,
                 &self.config.execution_params(),
-                self.next_block_timestamp(now),
+                self.tip_timestamp(),
                 action_body(transaction),
                 Signers::from(&key_hashes),
             )
@@ -1864,24 +1908,37 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// state checks, then the replacement margin. A transaction with the nonce of its sender's
     /// pool transaction goes on only if it would replace that one; any other is refused here,
     /// with its authorization not looked at.
-    fn check_before_authorization(
-        &self,
-        transaction: &Transaction,
-        now: u64,
-    ) -> Result<(), Refusal> {
-        self.check_state(transaction, now)?;
+    fn check_before_authorization(&self, transaction: &Transaction) -> Result<(), Refusal> {
+        self.check_state(transaction)?;
         if self.replaces_pool_tx(action_body(transaction)) == Some(false) {
             return Err(Refusal::MarginNotMet);
         }
         Ok(())
     }
 
-    /// Whether `body` would replace its sender's pool transaction: both `price` and `priority`
-    /// higher by the margin, the fields themselves and not what the two
-    /// transactions would pay. `None` when the pool holds no transaction of the sender.
+    /// Whether `body` would replace its sender's pool transaction (`ACCOUNT_TX_DESIGN.md`,
+    /// 4.5). One signed by a stronger signer set does, whatever the prices. One signed by the
+    /// same set does when both `price` and `priority` are higher by the margin, the fields
+    /// themselves and not what the two transactions would pay. One signed by a weaker set
+    /// does not, at any price: a stronger set could then take the place back for nothing,
+    /// and the two would replace each other without end. `None` when the pool holds no
+    /// transaction of the sender.
     fn replaces_pool_tx(&self, body: &ActionBody) -> Option<bool> {
         let pooled = self.pool.get(self.pool.of_sender(body.sender)?)?;
-        Some(self.bumps(*body.price, pooled.price) && self.bumps(*body.priority, pooled.priority))
+        Some(
+            match body
+                .signer_set
+                .strength()
+                .cmp(&pooled.signer_set.strength())
+            {
+                Ordering::Greater => true,
+                Ordering::Equal => {
+                    self.bumps(*body.price, pooled.price)
+                        && self.bumps(*body.priority, pooled.priority)
+                }
+                Ordering::Less => false,
+            },
+        )
     }
 
     /// The part of the Authorization rule (design §4.1) that reads no state: every signature
@@ -1949,7 +2006,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         }
         let body = action_body(&transaction);
         let sender = body.sender;
-        let placement = match self.check_state(&transaction, now) {
+        let placement = match self.check_state(&transaction) {
             Err(refusal) => Placement::Refused(refusal),
             // The pool's copy is the `txs` row, and a row signed by other keys of the account
             // stays as it is (design §8.7). This copy is not kept, not even in `waiting`, which
@@ -1961,6 +2018,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 let entry = PoolEntry {
                     sender,
                     nonce: *body.nonce,
+                    signer_set: body.signer_set,
                     gas,
                     price: *body.price,
                     priority: *body.priority,
@@ -3093,7 +3151,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             let gas = self
                 .storage
                 .tx(pool_tx)
-                .and_then(|transaction| self.check_state(&transaction, now).ok());
+                .and_then(|transaction| self.check_state(&transaction).ok());
             if let Some(gas) = gas {
                 self.pool.set_gas(pool_tx, gas);
                 return;
@@ -3715,6 +3773,16 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         }
     }
 
+    /// The tip's timestamp, in seconds since the Unix epoch: the time admission judges a
+    /// transaction at.
+    fn tip_timestamp(&self) -> u64 {
+        self.chain
+            .get(self.chain.tip().hash)
+            .expect("tip is stored")
+            .header
+            .timestamp
+    }
+
     /// The timestamp of a block this node would build on the tip at `now`, both in seconds
     /// since the Unix epoch: `now`, or one second after the tip's where the tip is stamped at
     /// `now` or ahead of it, since every header is stamped after its parent.
@@ -3729,34 +3797,39 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         now.max(tip_header.timestamp.saturating_add(1))
     }
 
-    /// The content of a block on the tip stamped `timestamp` at `base_price` that holds the
-    /// transactions of `selected`, pool transactions in the order of selection: the header's
-    /// gas and `release_commitment` and the block's priority fees, found by running the
-    /// release phase and then the transactions from the tip's state, once
-    /// ([`Executor::block_fields`]). A transaction
-    /// that fails there is left out, and so are the first whose gas would take the block's
-    /// above the limit and every one after it: its gas inside the block can be above its gas
-    /// at the tip. Returns the transactions the block holds with the content; `None` where
-    /// the release phase itself fails, which no block on this tip at this time passes.
+    /// The block on the tip stamped `timestamp` at `base_price` that is selected from
+    /// `selected`, pool transactions in the order of selection: what it holds, its gas, its
+    /// `release_commitment` and its priority fees, found by running the release phase and then the transactions
+    /// from the tip's state, once ([`Executor::block_fields`], `ACCOUNT_TX_DESIGN.md`, 4.5).
+    /// A transaction that fails there is left out and returned, for the pool to drop. So are
+    /// the first whose gas would take the block's above the limit and every one after it, and
+    /// one whose priority fee would overflow the sum of the block's; they did not fail, and
+    /// stay in the pool. `None` where the release phase itself fails, which no block on this
+    /// tip at this time passes.
     ///
-    /// The content of the last shared template, kept while block production is stopped too,
-    /// is taken where it is for the same tip, the same transactions and the same timestamp.
-    /// A template is executed again for every other second: a pool transaction that fails
-    /// stays in the pool.
-    fn template_content(
+    /// The last block worked out is taken where it is for the same tip, the same selection
+    /// and a timestamp in the same cell of the time grid: nothing is executed, and no
+    /// transaction is returned as failed.
+    fn template_block(
         &self,
         producer: &ProducerState,
-        mut selected: Vec<TxHash>,
+        selected: Vec<TxHash>,
         base_price: u128,
         timestamp: u64,
-    ) -> Option<(Vec<TxHash>, BlockContent)> {
+    ) -> Option<(BuiltBlock, Vec<TxHash>)> {
         let tip = self.chain.tip();
-        let built_before = producer
-            .last_shared
-            .as_ref()
-            .and_then(|built| built.content_for(tip.hash, &selected, timestamp));
-        if let Some(content) = built_before {
-            return Some((selected, content));
+        let grid_cell = self
+            .config
+            .delay_params
+            .delay_bounds()
+            .time_grid()
+            .cell(timestamp);
+        if let Some(built_before) = producer.built_block.as_ref()
+            && built_before
+                .block_for(tip.hash, &selected, grid_cell)
+                .is_some()
+        {
+            return Some((built_before.clone(), Vec::new()));
         }
         let signed = self.stored_signed_bodies(&selected);
         let signed_bodies: Vec<SignedBody<'_>> = signed
@@ -3775,21 +3848,39 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 &signed_bodies,
             )
             .ok()?;
-        // `left_out` is ascending: each index is looked for once, in order.
+        // The selection without the transactions that failed, and the transactions the block
+        // holds: the selection without those that did not fit either. Both lists of indices
+        // are ascending, and `failed` is part of `left_out`: each index is looked for once.
+        let mut failed_indices = fields.failed.iter().copied().peekable();
         let mut left_out = fields.left_out.iter().copied().peekable();
-        let mut index = 0;
-        selected.retain(|_| {
+        let mut selection = Vec::with_capacity(selected.len());
+        let mut tx_ids = Vec::with_capacity(selected.len());
+        let mut failed = Vec::new();
+        for (index, tx_id) in selected.into_iter().enumerate() {
             let is_held = left_out.next_if_eq(&index).is_none();
-            index += 1;
-            is_held
-        });
+            if failed_indices.next_if_eq(&index).is_some() {
+                failed.push(tx_id);
+                continue;
+            }
+            selection.push(tx_id);
+            if is_held {
+                tx_ids.push(tx_id);
+            }
+        }
         let content = BlockContent {
             gas: fields.gas,
-            tx_list_commitment: tx_list_root(&selected),
+            tx_list_commitment: tx_list_root(&tx_ids),
             release_commitment: fields.release_commitment,
             priority_fees: fields.priority_fees,
         };
-        Some((selected, content))
+        let built = BuiltBlock {
+            parent: tip.hash,
+            selection,
+            grid_cell,
+            tx_ids,
+            content,
+        };
+        Some((built, failed))
     }
 
     /// Builds the next template and emits it if it changed, or if `force` (a new tip or
@@ -3798,8 +3889,10 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// a block on the tip would be stamped further ahead of the clock than nodes accept.
     ///
     /// The selection is made again every time; the block's gas, its release commitment and
-    /// the root of its ID list are computed only when the tip, the selection or the timestamp
-    /// changed ([`Self::template_content`]).
+    /// the root of its ID list are computed only when the tip, the selection or the cell of
+    /// the time grid changed ([`Self::template_block`]). A pool transaction that fails in the
+    /// block is dropped from the pool and from the tables, like one evicted
+    /// (`ACCOUNT_TX_DESIGN.md`, 4.5): it is not moved to `waiting`.
     fn rebuild_template(&mut self, now: u64, force: bool) {
         let Some(producer_config) = self.config.producer else {
             return;
@@ -3815,7 +3908,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         let timestamp = self.next_block_timestamp(now);
         let stamped_in_bound =
             timestamp <= now.saturating_add(self.config.max_future_timestamp_secs);
-        let shared = (self.is_synced() && stamped_in_bound)
+        let built = (self.is_synced() && stamped_in_bound)
             .then_some(())
             .and_then(|()| {
                 let base_price = self.rules.next_base_price(&tip_header.header);
@@ -3848,12 +3941,22 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                     self.config.block_gas_limit,
                     self.config.max_txs_per_block,
                 );
-                let (tx_ids, content) =
-                    self.template_content(producer, tx_ids, u128::from(base_price), timestamp)?;
-                Some(Arc::new(SharedTemplate::new(
-                    tip, base_price, target, timestamp, tx_ids, content,
-                )))
+                let (built_block, failed) =
+                    self.template_block(producer, tx_ids, u128::from(base_price), timestamp)?;
+                let shared = Arc::new(SharedTemplate::new(
+                    tip,
+                    base_price,
+                    target,
+                    timestamp,
+                    built_block.tx_ids.clone(),
+                    built_block.content,
+                ));
+                Some((shared, built_block, failed))
             });
+        let (shared, built_block, failed) = match built {
+            Some((shared, built_block, failed)) => (Some(shared), Some(built_block), failed),
+            None => (None, None, Vec::new()),
+        };
         let template = shared.as_ref().map(|shared| {
             SharedTemplate::clone(shared).into_template(producer_config.reward_address)
         });
@@ -3863,6 +3966,9 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             _ => true,
         };
         let producer = self.producer.as_mut().expect("checked above");
+        if let Some(built_block) = built_block {
+            producer.built_block = Some(built_block);
+        }
         // A block held back for the clock is tried again at the next tick: nothing else
         // would rebuild a template that is not there.
         producer.dirty = !stamped_in_bound;
@@ -3894,12 +4000,50 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 producer.announced.clear();
                 producer.template = None;
             }
+            producer.forget_unlisted_candidate_txs();
             producer.last_rebuild = now;
             self.actions.push(Action::Template(template));
             if let Some(header) = candidate {
                 let miner_peers = self.miner_peers();
                 self.send_candidate(miner_peers, header);
             }
+        }
+        let mut freed_senders = Vec::new();
+        for failed_tx in failed {
+            self.keep_for_candidates(failed_tx);
+            if let Some(entry) = self.remove_from_pool(failed_tx) {
+                self.metrics.txs_dropped_in_template += 1;
+                freed_senders.push(entry.sender);
+            }
+        }
+        // The account's place in the pool is free: a transaction of it that waits (one the
+        // dropped transaction replaced, say) is placed again.
+        for sender in freed_senders {
+            if self.waiting.has_sender(sender) {
+                self.place_again(sender, Vec::new(), now);
+            }
+        }
+    }
+
+    /// Keeps the body of `tx_id`, which leaves the pool for failing in a template, if a block
+    /// candidate this producer remembers lists it ([`ProducerState::candidate_txs`]).
+    fn keep_for_candidates(&mut self, tx_id: TxHash) {
+        let Some(producer) = self.producer.as_ref() else {
+            return;
+        };
+        let listed = producer
+            .announced
+            .iter()
+            .any(|template| template.tx_ids.contains(&tx_id));
+        if !listed {
+            return;
+        }
+        if let Some(transaction) = self.storage.tx(tx_id) {
+            self.producer
+                .as_mut()
+                .expect("checked above")
+                .candidate_txs
+                .insert(tx_id, transaction);
         }
     }
 

@@ -73,6 +73,9 @@ pub struct BlockFields {
     /// The indices, ascending, of the transactions of the selection that the block leaves
     /// out. It holds the others, in the selection's order.
     pub left_out: Vec<usize>,
+    /// The indices, ascending, of those of `left_out` that failed a rule of execution. The
+    /// others passed and did not fit: the gas limit, or the sum of the priority fees.
+    pub failed: Vec<usize>,
 }
 
 /// A transaction of the account design as a block executes it: its body, and the keys whose
@@ -179,6 +182,7 @@ impl Executor {
         let mut gas = 0u64;
         let mut priority_fees = 0u128;
         let mut left_out = Vec::new();
+        let mut failed = Vec::new();
         for (index, transaction) in selection.iter().enumerate() {
             let Ok(outcome) = execute_tx(
                 &mut state,
@@ -190,6 +194,7 @@ impl Executor {
             ) else {
                 // A failed transaction left the state as it was.
                 left_out.push(index);
+                failed.push(index);
                 continue;
             };
             let gas_with = gas
@@ -214,6 +219,7 @@ impl Executor {
             release_commitment: release_commitment(&release_outcomes),
             priority_fees,
             left_out,
+            failed,
         })
     }
 

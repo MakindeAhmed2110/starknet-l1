@@ -358,6 +358,41 @@ fn test_in_the_block_stamped_at_an_alerts_expiry_the_alert_reschedules_nothing()
 }
 
 #[test]
+fn test_a_block_holds_and_commits_to_the_same_at_every_timestamp_of_a_grid_cell() {
+    let (mut world, guardian, alice) = guarded_world();
+    let tx = transfer(&alice, 1, &[(fresh(0x51), 700)]).by_both(&guardian);
+    world.apply(START, core::slice::from_ref(&tx)).unwrap();
+    // A low alert raised an hour later: the row is due a day after its request, at the
+    // start of a cell.
+    world
+        .apply(START + HOUR, &[alert(&tower(1), 1, AlertLevel::Low)])
+        .unwrap();
+    world.apply(DUE_TIME, &[]).unwrap();
+    let release_time = START + DAY;
+    assert_eq!(release_time % GRID, 0);
+    // A block that also holds a transfer of the guardian: what it releases, its gas and its
+    // commitment are the same from the first second of the cell to the last, which is what
+    // lets a producer keep a block it worked out for the whole cell.
+    let in_block = [transfer(&guardian, 1, &[(fresh(0x52), 5)])];
+    let first = world.header_of(release_time, 1, &in_block);
+    assert_eq!(first.releases, vec![outcome(&tx, ReleaseEffect::Released)]);
+    for timestamp in [release_time + 1, release_time + GRID - 1] {
+        let later = world.header_of(timestamp, 1, &in_block);
+        assert_eq!(later.releases, first.releases, "at {timestamp}");
+        assert_eq!(later.gas, first.gas, "at {timestamp}");
+        assert_eq!(
+            later.header.release_commitment, first.header.release_commitment,
+            "at {timestamp}"
+        );
+    }
+    // The last second of the cell before releases nothing.
+    assert_eq!(
+        world.header_of(release_time - 1, 1, &in_block).releases,
+        vec![]
+    );
+}
+
+#[test]
 fn test_the_phase_stops_at_the_first_row_that_does_not_fit_its_budget() {
     // A block releases at most the weight of the heaviest transfer.
     let guardian = plain(9);

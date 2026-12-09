@@ -67,6 +67,14 @@ impl TimeGrid {
         self.seconds.get()
     }
 
+    /// The cell of the grid that `time` is in: the times from one multiple of the grid up to
+    /// the next, counted from the cell that starts at 0. A time [`Self::due`] rounded is the
+    /// start of a cell, so whatever is due at one timestamp of a cell is due at every
+    /// timestamp of it.
+    pub const fn cell(self, time: u64) -> u64 {
+        time / self.seconds.get()
+    }
+
     /// `due(time, delay_seconds)` of the design: the first block timestamp at which something
     /// requested in a block of timestamp `time`, with a delay of `delay_seconds`, is in force.
     /// With no delay it is `time` itself, not rounded: the same block. Otherwise it is

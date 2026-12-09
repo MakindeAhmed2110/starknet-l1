@@ -21,8 +21,8 @@ pub struct Template {
 /// The part of a template that takes work to find: the commitment to the outcomes of the
 /// block's release phase, the block's gas and its priority fees, all found by running the
 /// phase and then the ordered transactions from the parent's state at the block's timestamp,
-/// and the root of the ID list. A template for the same parent, the same transactions and the
-/// same timestamp has the same content, whoever it pays.
+/// and the root of the ID list. A template for the same parent, the same transactions and a
+/// timestamp in the same cell of the time grid has the same content, whoever it pays.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BlockContent {
     pub gas: u64,
@@ -47,6 +47,46 @@ impl Template {
             timestamp: 0,
             ..*header
         }
+    }
+}
+
+/// The last block a producer worked out, kept so that the same block is not executed again
+/// (`docs/agents/ACCOUNT_TX_DESIGN.md`, 4.5): what the block holds and what its header
+/// carries, and none of the state. Two blocks on the same parent, from the same selection,
+/// stamped after the parent and in the same cell of the network's time grid hold the same
+/// transactions, have the same gas and commit to the same release outcomes. Each time a rule
+/// compares a block's timestamp against is the start of a cell (a due time with a delay,
+/// which [`ledger_core::TimeGrid::due`] rounds up to the grid), at most the parent's timestamp
+/// (a due time with no delay, of a request in an earlier block: that block's time, not
+/// rounded), or the block's own timestamp (a due time with no delay, of a request in the block
+/// itself, in force at once), so both timestamps fall on the same side of each.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BuiltBlock {
+    /// The tip the block extends.
+    pub parent: BlockHash,
+    /// The pool transactions the block was selected from, in the order of selection, without
+    /// those that failed in it.
+    pub selection: Vec<TxHash>,
+    /// The cell of the time grid the block was stamped in ([`ledger_core::TimeGrid::cell`]).
+    pub grid_cell: u64,
+    /// The transactions of `selection` the block holds, in order: all but those left out
+    /// without failing, which are the first that did not fit its gas with every one after it,
+    /// and any whose priority fee would overflow the block's sum of priority fees.
+    pub tx_ids: Vec<TxHash>,
+    pub content: BlockContent,
+}
+
+impl BuiltBlock {
+    /// The transactions and the content of a block on `parent` selected from `selection`, in
+    /// this order, and stamped in `grid_cell`, if this is that block; `None` for any other.
+    pub fn block_for(
+        &self,
+        parent: BlockHash,
+        selection: &[TxHash],
+        grid_cell: u64,
+    ) -> Option<(&[TxHash], BlockContent)> {
+        (self.parent == parent && self.selection == selection && self.grid_cell == grid_cell)
+            .then_some((self.tx_ids.as_slice(), self.content))
     }
 }
 
@@ -95,8 +135,8 @@ pub struct SharedTemplate {
 impl SharedTemplate {
     /// The shared part of the templates on `parent` stamped `timestamp`, in seconds since the
     /// Unix epoch, that hold `tx_ids`, in this order, whose `content` is that of `parent`,
-    /// `tx_ids` and `timestamp`: computed, or taken from an earlier template for the same
-    /// three ([`SharedTemplate::content_for`]).
+    /// `tx_ids` and `timestamp`: computed, or taken from the block last worked out for the
+    /// same parent and selection in the same cell of the time grid ([`BuiltBlock::block_for`]).
     pub fn new(
         parent: ChainTip,
         base_price: u64,
@@ -114,20 +154,6 @@ impl SharedTemplate {
             base_price,
             difficulty_target,
         }
-    }
-
-    /// This template's content if it is for a block on `parent` holding `tx_ids` in this
-    /// order and stamped `timestamp`, in seconds since the Unix epoch; `None` for any other
-    /// block. The timestamp is part of it: which delayed transfers a block releases, and what
-    /// its transactions do, depend on the block's time.
-    pub fn content_for(
-        &self,
-        parent: BlockHash,
-        tx_ids: &[TxHash],
-        timestamp: u64,
-    ) -> Option<BlockContent> {
-        (self.parent_hash == parent && self.tx_ids == tx_ids && self.timestamp == timestamp)
-            .then_some(self.content)
     }
 
     /// The header of the candidate that pays `reward_address`.

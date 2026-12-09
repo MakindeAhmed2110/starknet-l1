@@ -153,3 +153,34 @@ proptest! {
         prop_assert_eq!(due_again, due + seconds);
     }
 }
+
+#[test]
+fn test_a_cell_runs_from_a_multiple_of_the_grid_to_the_second_before_the_next() {
+    assert_eq!(grid(60).cell(0), 0);
+    assert_eq!(grid(60).cell(59), 0);
+    assert_eq!(grid(60).cell(60), 1);
+    assert_eq!(grid(60).cell(119), 1);
+    assert_eq!(grid(60).cell(120), 2);
+    // A grid of one second has a cell for each second, the last one included.
+    assert_eq!(grid(1).cell(121), 121);
+    assert_eq!(grid(1).cell(u64::MAX), u64::MAX);
+    assert_eq!(grid(u64::MAX).cell(u64::MAX - 1), 0);
+    assert_eq!(grid(u64::MAX).cell(u64::MAX), 1);
+}
+
+proptest! {
+    /// A rounded due time starts a cell: it is reached at every timestamp of its cell and at
+    /// none of the cell before.
+    #[test]
+    fn test_a_rounded_due_time_is_the_first_time_of_its_cell(
+        seconds in 1u64..10_000,
+        time in 0u64..1_000_000_000,
+        delay_seconds in 1u64..1_000_000,
+    ) {
+        let time_grid = grid(seconds);
+        let due = time_grid.due(time, delay_seconds).unwrap();
+        prop_assert_eq!(time_grid.cell(due) * seconds, due);
+        prop_assert_eq!(time_grid.cell(due - 1) + 1, time_grid.cell(due));
+        prop_assert_eq!(time_grid.cell(due + seconds - 1), time_grid.cell(due));
+    }
+}

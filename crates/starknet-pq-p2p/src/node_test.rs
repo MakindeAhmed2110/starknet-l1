@@ -2500,7 +2500,7 @@ fn applying_a_block_reads_each_account_it_touches_once() {
 }
 
 #[test]
-fn a_template_is_built_from_storage_again_only_for_another_block_or_another_time() {
+fn test_a_template_is_built_from_storage_again_only_for_another_block_or_another_grid_cell() {
     let mut node = Node::new(
         with_producer(funded(&[(1, FUNDS), (2, FUNDS), (3, FUNDS)])),
         CountingStorage::default(),
@@ -2529,34 +2529,45 @@ fn a_template_is_built_from_storage_again_only_for_another_block_or_another_time
         })
     };
 
-    // The clock alone: the same tip and the same transactions, executed again at the new
-    // time, since what a block releases and what its transactions do depend on its time.
-    // Nothing waits here, so only the timestamp moves.
+    // The clock alone, inside one cell of the time grid: the same tip and the same selection
+    // are the same block, and nothing is read. The grid is a minute, and the cell `NOW` is
+    // in ends 40 seconds after it.
+    assert_eq!((NOW + 40) % 60, 0);
     node.tick(NOW + 2);
     assert_eq!(templates(&node.drain_actions()), vec![at(NOW + 2)]);
+    node.tick(NOW + 39);
+    assert_eq!(templates(&node.drain_actions()), vec![at(NOW + 39)]);
+    assert_eq!(node.storage().num_tx_reads.get(), num_tx_reads);
+    // The first second of the next cell: executed again, since what a block releases and
+    // what its transactions do depend on the cell of its time. Nothing waits here, so only
+    // the timestamp moves.
+    node.tick(NOW + 40);
+    assert_eq!(templates(&node.drain_actions()), vec![at(NOW + 40)]);
     assert_eq!(node.storage().num_tx_reads.get(), num_tx_reads + 2);
     // The same time again: the same block, and nothing is read.
     let num_tx_reads = node.storage().num_tx_reads.get();
-    node.tick(NOW + 2);
+    node.tick(NOW + 40);
     assert_eq!(templates(&node.drain_actions()), vec![]);
     assert_eq!(node.storage().num_tx_reads.get(), num_tx_reads);
 
-    // Mining stops for a peer's sync and resumes on the same tip: the same block again.
+    // Mining stops for a peer's sync and resumes on the same tip in the same cell: the same
+    // block again, and nothing is read.
     let timeout = node.config().request_timeout_secs;
+    assert!(timeout < 20);
     let actions = connect_with_work(&mut node, 9, true, Work::from(u128::MAX));
     assert_eq!(templates(&actions), vec![None]);
-    node.tick(NOW + 2 + timeout);
+    node.tick(NOW + 40 + timeout);
     assert_eq!(
         templates(&node.drain_actions()),
-        vec![at(NOW + 2 + timeout)]
+        vec![at(NOW + 40 + timeout)]
     );
-    assert_eq!(node.storage().num_tx_reads.get(), num_tx_reads + 2);
+    assert_eq!(node.storage().num_tx_reads.get(), num_tx_reads);
 
     // Another transaction changes the selection: the block is built anew, from storage.
     let third = transaction(3, 0, 4, 1, 100);
     deliver(&mut node, peer, &third);
     let num_tx_reads = node.storage().num_tx_reads.get();
-    node.tick(NOW + 3 + timeout);
+    node.tick(NOW + 41 + timeout);
     let rebuilt = templates(&node.drain_actions())
         .pop()
         .flatten()
@@ -7373,25 +7384,34 @@ fn test_a_template_leaves_out_a_transaction_that_fails_and_the_last_ones_above_t
     let selected = vec![first.tx_hash(), ahead.tx_hash(), third.tx_hash()];
     let producer = node.producer.as_ref().expect("a producing node");
     let no_release = crate::release_outcome::release_commitment(&[]);
+    let parent = node.tip().hash;
+    let grid_cell = (NOW + 1) / 60;
+    let block_of = |selection: &[TxHash], tx_ids: &[TxHash], gas: u64| BuiltBlock {
+        parent,
+        selection: selection.to_vec(),
+        grid_cell,
+        tx_ids: tx_ids.to_vec(),
+        content: BlockContent {
+            gas,
+            tx_list_commitment: tx_list_root(tx_ids),
+            release_commitment: no_release,
+            // Each pays its priority of 2 per unit of gas: the price is far above the base.
+            priority_fees: 2 * u128::from(gas),
+        },
+    };
 
-    // The failing transaction is left out, and the two others are the block.
+    // The failing transaction is left out and named, and the two others are the block.
     let kept = vec![first.tx_hash(), third.tx_hash()];
     assert_eq!(
-        node.template_content(producer, selected.clone(), 1, NOW + 1),
+        node.template_block(producer, selected.clone(), 1, NOW + 1),
         Some((
-            kept.clone(),
-            BlockContent {
-                gas: 2 * one_transfer_gas(),
-                tx_list_commitment: tx_list_root(&kept),
-                release_commitment: no_release,
-                // Each pays its priority of 2 per unit of gas: the price is far above the base.
-                priority_fees: 2 * 2 * u128::from(one_transfer_gas()),
-            }
+            block_of(&kept, &kept, 2 * one_transfer_gas()),
+            vec![ahead.tx_hash()]
         ))
     );
 
-    // Several failing transactions among the valid ones give the content of the valid ones
-    // alone.
+    // Several failing transactions among the valid ones: the block of the valid ones alone,
+    // and every failing one named.
     let with_failures = vec![
         first.tx_hash(),
         again.tx_hash(),
@@ -7399,50 +7419,105 @@ fn test_a_template_leaves_out_a_transaction_that_fails_and_the_last_ones_above_t
         third.tx_hash(),
     ];
     assert_eq!(
-        node.template_content(producer, with_failures, 1, NOW + 1),
-        node.template_content(producer, kept.clone(), 1, NOW + 1)
+        node.template_block(producer, with_failures, 1, NOW + 1),
+        Some((
+            block_of(&kept, &kept, 2 * one_transfer_gas()),
+            vec![again.tx_hash(), ahead.tx_hash()]
+        ))
     );
+    // Every one fails: an empty block, and both named.
     assert_eq!(
-        node.template_content(
+        node.template_block(
             producer,
             vec![far_ahead.tx_hash(), ahead.tx_hash()],
             1,
-            NOW + 2
+            NOW + 1
         ),
         Some((
-            vec![],
-            BlockContent {
-                gas: 0,
-                tx_list_commitment: tx_list_root(&[]),
-                release_commitment: no_release,
-                priority_fees: 0,
-            }
+            block_of(&[], &[], 0),
+            vec![far_ahead.tx_hash(), ahead.tx_hash()]
         ))
     );
 
-    // A limit that the two pass by one unit of gas: the last one is left out too. At exactly
-    // their gas both stay.
+    // A limit that the two pass by one unit of gas: the last one is left out too. It did
+    // not fail, so it is not named and stays in the selection the block is kept under. At
+    // exactly their gas both stay.
     let producer_state = node.producer.take().expect("a producing node");
     node.config.block_gas_limit = 2 * one_transfer_gas();
     assert_eq!(
-        node.template_content(&producer_state, selected.clone(), 1, NOW + 1)
-            .map(|(tx_ids, content)| (tx_ids, content.gas)),
-        Some((kept, 2 * one_transfer_gas()))
+        node.template_block(&producer_state, selected.clone(), 1, NOW + 1),
+        Some((
+            block_of(&kept, &kept, 2 * one_transfer_gas()),
+            vec![ahead.tx_hash()]
+        ))
     );
     node.config.block_gas_limit = 2 * one_transfer_gas() - 1;
     let only_first = vec![first.tx_hash()];
     assert_eq!(
-        node.template_content(&producer_state, selected, 1, NOW + 1),
+        node.template_block(&producer_state, selected, 1, NOW + 1),
         Some((
-            only_first.clone(),
-            BlockContent {
-                gas: one_transfer_gas(),
-                tx_list_commitment: tx_list_root(&only_first),
-                release_commitment: no_release,
-                priority_fees: 2 * u128::from(one_transfer_gas()),
-            }
+            block_of(&kept, &only_first, one_transfer_gas()),
+            vec![ahead.tx_hash()]
         ))
     );
+}
+
+#[test]
+fn test_the_stronger_signer_set_takes_the_accounts_place_in_the_pool_whatever_the_prices() {
+    use ledger_core::SignerSet;
+
+    let mut node = new_node();
+    // The pool's transaction of account 1, at price 100 and priority 50. The margin is 10
+    // percent.
+    let pooled_tx = TxHash(Digest([7; 32]));
+    let pooled = |signer_set: SignerSet| PoolEntry {
+        sender: address(1),
+        nonce: 0,
+        signer_set,
+        gas: 15,
+        price: 100,
+        priority: 50,
+        size_bytes: 100,
+        first_seen: NOW,
+        announced_by: BTreeSet::new(),
+    };
+    let offered = |signer_set: SignerSet, price: u128, priority: u128| ActionBody {
+        signer_set,
+        price: Amount(price),
+        priority: Amount(priority),
+        ..body(1, 0, 0, 2, 100)
+    };
+    assert_eq!(
+        node.replaces_pool_tx(&offered(SignerSet::Both, 1_000, 1_000)),
+        None
+    );
+    let sets = [SignerSet::Guardian, SignerSet::Owner, SignerSet::Both];
+    for (pooled_strength, pooled_set) in sets.into_iter().enumerate() {
+        node.pool.insert(pooled_tx, pooled(pooled_set));
+        for (offered_strength, offered_set) in sets.into_iter().enumerate() {
+            // (price, priority, whether a transaction of the same set replaces): the least
+            // prices, the margin on both, and one unit below it on either.
+            for (price, priority, meets_margin) in [
+                (1, 0, false),
+                (110, 55, true),
+                (109, 55, false),
+                (110, 54, false),
+                (u128::MAX, u128::MAX, true),
+            ] {
+                let replaces = match offered_strength.cmp(&pooled_strength) {
+                    core::cmp::Ordering::Greater => true,
+                    core::cmp::Ordering::Equal => meets_margin,
+                    core::cmp::Ordering::Less => false,
+                };
+                assert_eq!(
+                    node.replaces_pool_tx(&offered(offered_set, price, priority)),
+                    Some(replaces),
+                    "{offered_set} at ({price}, {priority}) on {pooled_set}"
+                );
+            }
+        }
+        node.pool.remove(pooled_tx);
+    }
 }
 
 #[test]
@@ -7563,4 +7638,335 @@ fn test_a_delayed_transfer_is_released_by_a_later_block_that_commits_to_the_outc
     assert_eq!(node.tip().hash, release_block.hash());
     assert_eq!(node.metrics().state_invalid_blocks, 1);
     assert_eq!(balance(&node, 9), AMOUNT);
+}
+
+/// The delay of the account of [`node_with_a_waiting_transfer`]: a minute, the cell of the
+/// test network's time grid.
+const WAITING_TRANSFER_DELAY_SECONDS: u64 = 60;
+/// The amount of the transfer of [`node_with_a_waiting_transfer`]: most of its account's funds.
+const WAITING_TRANSFER_AMOUNT: u128 = 6_000_000;
+/// An amount the account of [`node_with_a_waiting_transfer`] covers before its transfer is
+/// released and not after.
+const UNCOVERED_AFTER_RELEASE: u128 = 5_000_000;
+
+/// A producer whose tip holds the request of a transfer of [`WAITING_TRANSFER_AMOUNT`] from an
+/// account of key 1 whose transfers wait [`WAITING_TRANSFER_DELAY_SECONDS`]. Returns the
+/// node, the pool peer the transfer came from, the transfer, and the time it is due.
+fn node_with_a_waiting_transfer() -> (TestNode, PeerId, Transaction, u64) {
+    use ledger_core::{AccountDeclaration, AccountDefinition, AccountDelays, Salt};
+
+    use crate::transaction::test_support::key_hash;
+
+    let declaration = AccountDeclaration {
+        definition: AccountDefinition::new(
+            vec![key_hash(1)],
+            1,
+            AccountDelays::without_recovery(WAITING_TRANSFER_DELAY_SECONDS).unwrap(),
+            vec![],
+            None,
+        )
+        .unwrap(),
+        salt: Salt([1; 32]),
+    };
+    let sender = declaration.address();
+    let mut config = with_producer(funded(&[]));
+    config.genesis_accounts = vec![(sender, FUNDS)];
+    config.gas_max = 4 * one_transfer_gas_creating();
+    let mut node = node_with(config);
+    node.tick(NOW);
+    node.drain_actions();
+    let peer = pool_peer(&mut node, 1);
+    let first = signed_by(
+        1,
+        ActionBody {
+            sender,
+            declaration: Some(declaration),
+            ..body(1, 0, 2, 9, WAITING_TRANSFER_AMOUNT)
+        },
+    );
+    deliver(&mut node, peer, &first);
+    node.tick(NOW + 1);
+    let requesting = templates(&node.drain_actions())
+        .pop()
+        .flatten()
+        .expect("a template with the request");
+    let requested_at = requesting.header.timestamp;
+    let request_block = relayed(requesting.header, requesting.tx_ids);
+    node.handle_message(peer, Message::BlockAnnounce(request_block.clone()), NOW + 1);
+    node.drain_actions();
+    assert_eq!(node.tip().hash, request_block.hash());
+    let due_time = node
+        .config
+        .delay_params
+        .delay_bounds()
+        .time_grid()
+        .due(requested_at, WAITING_TRANSFER_DELAY_SECONDS)
+        .unwrap();
+    (node, peer, first, due_time)
+}
+
+/// The next transfer of the account of [`node_with_a_waiting_transfer`], of `amount`, with
+/// `priority`.
+fn next_transfer(first: &Transaction, priority: u128, amount: u128) -> Transaction {
+    signed_by(
+        1,
+        ActionBody {
+            sender: action_body(first).sender,
+            ..body(1, 1, priority, 9, amount)
+        },
+    )
+}
+
+#[test]
+fn test_admission_reads_the_tip_alone_and_a_transaction_that_fails_in_a_template_is_dropped() {
+    use crate::release_outcome::{ReleaseEffect, ReleaseOutcome, release_commitment};
+
+    const FIRST_AMOUNT: u128 = WAITING_TRANSFER_AMOUNT;
+    const SECOND_AMOUNT: u128 = UNCOVERED_AFTER_RELEASE;
+    let (mut node, peer, first, due_time) = node_with_a_waiting_transfer();
+    let sender = action_body(&first).sender;
+
+    // The account's next transfer is covered on the tip's state, where the first has not
+    // been released: it is admitted, and a block stamped before the release holds it.
+    let second = next_transfer(&first, 2, SECOND_AMOUNT);
+    assert!(*node.account(sender).balance < FIRST_AMOUNT + SECOND_AMOUNT);
+    deliver(&mut node, peer, &second);
+    assert!(node.pool().contains(second.tx_hash()));
+    node.tick(due_time - 1);
+    let before_release = templates(&node.drain_actions())
+        .pop()
+        .flatten()
+        .expect("a template with the second transfer");
+    assert_eq!(before_release.header.timestamp, due_time - 1);
+    assert_eq!(before_release.tx_ids, vec![second.tx_hash()]);
+    assert!(node.pool().contains(second.tx_hash()));
+    assert_eq!(node.metrics().txs_dropped_in_template, 0);
+
+    // The recipient of the first transfer is paid by the next block's release phase, which
+    // admission does not run, whatever the clock says: its own transfer is not covered on
+    // the tip's state and is refused.
+    let by_recipient = transaction(9, 0, 2, 2, 1_000);
+    assert_eq!(
+        node.submit_transaction(by_recipient.clone(), due_time),
+        SubmitOutcome::Placed(Placement::Refused(Refusal::BalanceNotCovered))
+    );
+
+    // The block stamped at the release time releases the first transfer, which leaves the
+    // second one uncovered: it fails in the template, and is dropped from the pool and from
+    // the tables.
+    node.tick(due_time);
+    let releasing = templates(&node.drain_actions())
+        .pop()
+        .flatten()
+        .expect("a template that releases");
+    assert_eq!(releasing.header.timestamp, due_time);
+    assert_eq!(releasing.tx_ids, vec![]);
+    assert_eq!(
+        releasing.header.release_commitment,
+        release_commitment(&[ReleaseOutcome {
+            tx_id: first.tx_hash(),
+            effect: ReleaseEffect::Released,
+        }])
+    );
+    assert!(!node.pool().contains(second.tx_hash()));
+    assert!(node.pool().is_empty());
+    assert!(!node.storage().has_tx(second.tx_hash()));
+    assert_eq!(node.metrics().txs_dropped_in_template, 1);
+    // The next template has nothing to drop.
+    node.tick(due_time + 1);
+    node.drain_actions();
+    assert_eq!(node.metrics().txs_dropped_in_template, 1);
+
+    // Once a block has released the transfer, the recipient's transaction is covered.
+    let release_block = relayed(releasing.header, vec![]);
+    node.handle_message(
+        peer,
+        Message::BlockAnnounce(release_block.clone()),
+        due_time,
+    );
+    node.drain_actions();
+    assert_eq!(node.tip().hash, release_block.hash());
+    assert_eq!(balance(&node, 9), FIRST_AMOUNT);
+    assert_eq!(
+        node.submit_transaction(by_recipient, due_time),
+        SubmitOutcome::Placed(Placement::Pool)
+    );
+}
+
+#[test]
+fn test_a_candidate_that_lists_a_transaction_a_later_template_dropped_is_still_sealed() {
+    let (mut node, peer, first, due_time) = node_with_a_waiting_transfer();
+    let second = next_transfer(&first, 2, UNCOVERED_AFTER_RELEASE);
+    deliver(&mut node, peer, &second);
+    node.tick(due_time - 1);
+    let before_release = templates(&node.drain_actions())
+        .pop()
+        .flatten()
+        .expect("a template with the second transfer");
+    assert_eq!(before_release.tx_ids, vec![second.tx_hash()]);
+    // The template that releases the first transfer drops the second, which it leaves
+    // uncovered.
+    node.tick(due_time);
+    node.drain_actions();
+    assert!(!node.pool().contains(second.tx_hash()));
+    assert!(!node.storage().has_tx(second.tx_hash()));
+    assert_eq!(node.metrics().txs_dropped_in_template, 1);
+
+    // The candidate stamped before the release is still a valid block, and a seal for it
+    // stores it with the dropped transaction.
+    let block_hash = node
+        .own_block_found(
+            before_release.header,
+            seal(&before_release.header),
+            due_time,
+        )
+        .unwrap();
+    node.drain_actions();
+    assert_eq!(node.tip().hash, block_hash);
+    assert_eq!(node.storage().tx(second.tx_hash()), Some(second.clone()));
+    assert_eq!(
+        *node.account(action_body(&first).sender).nonce,
+        2,
+        "the block holds the second transfer"
+    );
+    // A template on the new tip remembers no candidate of the old one, nor its transactions.
+    node.tick(due_time + 1);
+    node.drain_actions();
+    let producer = node.producer.as_ref().unwrap();
+    assert!(
+        producer
+            .announced
+            .iter()
+            .all(|t| t.header.parent_hash == block_hash)
+    );
+    assert_eq!(producer.candidate_txs.len(), 0);
+}
+
+#[test]
+fn test_a_waiting_transaction_takes_the_place_of_one_dropped_in_a_template() {
+    const COVERED_AFTER_RELEASE: u128 = 1_000;
+    let (mut node, _, first, due_time) = node_with_a_waiting_transfer();
+    // A transfer the release leaves covered is replaced in the pool by one of a higher price
+    // and priority that it leaves uncovered, and waits, a second before the release.
+    let covered = next_transfer(&first, 1, COVERED_AFTER_RELEASE);
+    let uncovered = next_transfer(&first, 2, UNCOVERED_AFTER_RELEASE);
+    for transaction in [&covered, &uncovered] {
+        assert_eq!(
+            node.submit_transaction(transaction.clone(), due_time - 1),
+            SubmitOutcome::Placed(Placement::Pool)
+        );
+    }
+    assert!(node.pool().contains(uncovered.tx_hash()));
+    assert!(node.waiting.contains(covered.tx_hash()));
+
+    // The template that releases the first transfer drops the uncovered one, and the waiting
+    // one takes the account's place in the pool at once: the next template holds it.
+    node.tick(due_time);
+    node.drain_actions();
+    assert_eq!(node.metrics().txs_dropped_in_template, 1);
+    assert!(!node.pool().contains(uncovered.tx_hash()));
+    assert!(node.pool().contains(covered.tx_hash()));
+    assert!(!node.waiting.contains(covered.tx_hash()));
+    node.tick(due_time + 1);
+    let template = templates(&node.drain_actions())
+        .pop()
+        .flatten()
+        .expect("a template with the waiting transfer");
+    assert_eq!(template.tx_ids, vec![covered.tx_hash()]);
+}
+
+#[test]
+fn test_admission_judges_a_transaction_at_the_tips_timestamp_and_not_at_the_clocks() {
+    use ledger_core::{
+        AccountDeclaration, AccountDefinition, AccountDelays, DefinitionChange, Salt,
+    };
+
+    use crate::transaction::test_support::key_hash;
+
+    // An account of key 1 whose config changes wait a minute, the cell of the test network's
+    // time grid. Its first transaction requests the trivial change.
+    const DELAY_SECONDS: u64 = 60;
+    let declaration = AccountDeclaration {
+        definition: AccountDefinition::new(
+            vec![key_hash(1)],
+            1,
+            AccountDelays::without_recovery(DELAY_SECONDS).unwrap(),
+            vec![],
+            None,
+        )
+        .unwrap(),
+        salt: Salt([1; 32]),
+    };
+    let sender = declaration.address();
+    let mut config = with_producer(funded(&[]));
+    config.genesis_accounts = vec![(sender, FUNDS)];
+    config.gas_max = 4 * one_transfer_gas_creating();
+    let mut node = node_with(config);
+    node.tick(NOW);
+    node.drain_actions();
+    let peer = pool_peer(&mut node, 1);
+    let change = signed_by(
+        1,
+        ActionBody {
+            sender,
+            declaration: Some(declaration),
+            action: crate::transaction::Action::ChangeDefinition(DefinitionChange::default()),
+            ..body(1, 0, 2, 9, 1)
+        },
+    );
+    deliver(&mut node, peer, &change);
+    node.tick(NOW + 1);
+    let requesting = templates(&node.drain_actions())
+        .pop()
+        .flatten()
+        .expect("a template with the change");
+    assert_eq!(requesting.tx_ids, vec![change.tx_hash()]);
+    let requested_at = requesting.header.timestamp;
+    let request_block = relayed(requesting.header, requesting.tx_ids);
+    node.handle_message(peer, Message::BlockAnnounce(request_block.clone()), NOW + 1);
+    node.drain_actions();
+    assert_eq!(node.tip().hash, request_block.hash());
+    let due_time = node
+        .config
+        .delay_params
+        .delay_bounds()
+        .time_grid()
+        .due(requested_at, DELAY_SECONDS)
+        .unwrap();
+
+    // The clock has passed the time the change is due, and the tip has not: on the tip the
+    // change is pending, and a transfer of the account is refused by that rule, although
+    // the next block would take it.
+    let transfer = signed_by(
+        1,
+        ActionBody {
+            sender,
+            ..body(1, 1, 2, 9, 1_000)
+        },
+    );
+    assert_eq!(
+        node.submit_transaction(transfer.clone(), due_time + 30),
+        SubmitOutcome::Placed(Placement::Refused(Refusal::RuleNotMet(
+            TxFailure::TransferBlockedByPendingChange
+        )))
+    );
+    assert!(node.pool().is_empty());
+
+    // A block stamped at the due time joins the chain: offered again, the transfer is
+    // admitted.
+    node.tick(due_time);
+    let at_due_time = templates(&node.drain_actions())
+        .pop()
+        .flatten()
+        .expect("an empty template");
+    assert_eq!(at_due_time.header.timestamp, due_time);
+    let due_block = relayed(at_due_time.header, vec![]);
+    node.handle_message(peer, Message::BlockAnnounce(due_block.clone()), due_time);
+    node.drain_actions();
+    assert_eq!(node.tip().hash, due_block.hash());
+    assert_eq!(
+        node.submit_transaction(transfer.clone(), due_time),
+        SubmitOutcome::Placed(Placement::Pool)
+    );
+    assert!(node.pool().contains(transfer.tx_hash()));
 }
