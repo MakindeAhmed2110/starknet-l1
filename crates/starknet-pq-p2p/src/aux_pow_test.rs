@@ -134,6 +134,14 @@ fn coinbase_of_len_with_script(num_bytes: usize, input_script: &[u8]) -> Vec<u8>
 fn a_real_dogecoin_auxpow_reads_as_the_seal_of_its_block() {
     let seal = seal_from_aux_pow(&dogecoin_parts().serialize());
     assert_eq!(seal, Ok(dogecoin_seal()));
+    // The index the block's proof names is the one the check asks for.
+    let read = read_aux_pow(&dogecoin_parts().serialize()).unwrap();
+    assert_eq!(read.chain_index, DOGECOIN_CHAIN_INDEX);
+    assert_eq!(
+        read.seal
+            .check_chain_index(read.chain_index, DOGECOIN_CHAIN_ID),
+        Ok(())
+    );
     // The target of the Dogecoin block, bits 1a010be6, is far above the parent's hash.
     assert_eq!(
         dogecoin_seal().check_commitment(&dogecoin_block_hash(), DOGECOIN_CHAIN_ID),
@@ -217,13 +225,39 @@ fn a_witness_in_which_no_input_has_an_item_is_refused() {
 }
 
 #[test]
-fn the_parent_block_hash_and_the_chain_index_are_not_kept() {
+fn the_parent_block_hash_is_dropped_and_the_chain_index_is_handed_back_as_written() {
     let other = AuxPowParts {
         parent_block_hash: [0xab; 32],
         chain_index: u32::MAX,
         ..parts()
     };
     assert_eq!(seal_from_aux_pow(&other.serialize()), Ok(parts().seal()));
+    assert_eq!(
+        read_aux_pow(&other.serialize()),
+        Ok(ReadAuxPow {
+            seal: parts().seal(),
+            chain_index: u32::MAX,
+        })
+    );
+    assert_eq!(
+        read_aux_pow(&parts().serialize()),
+        Ok(ReadAuxPow {
+            seal: parts().seal(),
+            chain_index: 3,
+        })
+    );
+    // The index is four bytes, little-endian, before the header.
+    let low_byte = AuxPowParts {
+        chain_index: 0x0403_0201,
+        ..parts()
+    };
+    let bytes = low_byte.serialize();
+    let index_offset = bytes.len() - BITCOIN_HEADER_BYTES - 4;
+    assert_eq!(bytes[index_offset..index_offset + 4], [1, 2, 3, 4]);
+    assert_eq!(
+        read_aux_pow(&bytes).map(|read| read.chain_index),
+        Ok(0x0403_0201)
+    );
 }
 
 #[test]

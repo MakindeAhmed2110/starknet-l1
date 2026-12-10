@@ -7476,6 +7476,35 @@ fn a_proof_of_another_block_fails_the_check_and_the_candidate_stays() {
 }
 
 #[test]
+fn a_proof_that_names_another_slot_fails_the_check_and_the_candidate_stays() {
+    let mut node = node_with(with_producer(config()));
+    let genesis = node.tip().hash;
+    let candidate = node.candidate_for(address(50), NOW).unwrap();
+    node.drain_actions();
+
+    // The proof of the candidate, alone in its tree, whose only slot is 0, naming slot 1:
+    // the four bytes before the header.
+    let proof = proof_of(&candidate);
+    let chain_index_offset = proof.len() - crate::seal::BITCOIN_HEADER_BYTES - 4;
+    assert_eq!(proof[chain_index_offset..chain_index_offset + 4], [0; 4]);
+    let mut other_slot = proof.clone();
+    other_slot[chain_index_offset] = 1;
+    assert_eq!(
+        node.aux_proof_submitted(candidate.block_hash, &other_slot, NOW),
+        Err(AuxProofRefusal::ProofFails(SealError::WrongChainIndex))
+    );
+    assert_eq!(node.tip().hash, genesis);
+    assert_eq!(node.storage().seal(candidate.block_hash), None);
+    assert_eq!(node.drain_actions(), vec![]);
+    // With the slot it has, the same proof completes the candidate.
+    assert_eq!(
+        node.aux_proof_submitted(candidate.block_hash, &proof, NOW),
+        Ok(candidate.block_hash)
+    );
+    assert_eq!(node.tip().hash, candidate.block_hash);
+}
+
+#[test]
 fn a_proof_whose_header_lacks_the_work_fails_the_check() {
     let mut node = Node::new(
         with_producer(config()),

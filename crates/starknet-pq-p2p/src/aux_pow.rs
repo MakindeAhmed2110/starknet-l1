@@ -6,11 +6,13 @@
 //! and its index in the aux tree, and the parent block's 80-byte header. Lists are a
 //! `CompactSize` count and then the items; the indexes are 4 bytes, little-endian.
 //!
-//! A [`Seal`] holds the same proof without three of those fields, which its check does not
-//! read. The parent block's hash is the hash of the header that follows, and Namecoin itself
-//! writes zeros there. The chain's index is computed from the coinbase by
-//! [`crate::seal::expected_slot`]. The coinbase's index is always 0, and a proof that says
-//! otherwise is refused here. The coinbase may come serialized with its witness (BIP 144);
+//! A [`Seal`] holds the same proof without three of those fields. The parent block's hash is
+//! the hash of the header that follows, and Namecoin itself writes zeros there: it is not
+//! read. The chain's index is computed from the coinbase by [`crate::seal::expected_slot`];
+//! the one a proof names is handed back beside the seal ([`read_aux_pow`]) for
+//! [`Seal::check_chain_index`], since Namecoin and Dogecoin refuse a proof that names
+//! another. The coinbase's index is always 0, and a proof that says otherwise is refused
+//! here. The coinbase may come serialized with its witness (BIP 144);
 //! the seal keeps it without, which is what its transaction ID hashes.
 //! A witness in which no input has an item is refused, as Bitcoin's reader refuses it.
 //!
@@ -84,15 +86,35 @@ impl From<CompactSizeError> for AuxPowError {
     }
 }
 
+/// A proof as [`read_aux_pow`] reads it: the seal, and the field of the proof that a seal
+/// does not hold and a node checks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadAuxPow {
+    pub seal: Seal,
+    /// The slot the proof names for the chain in the aux tree, as written:
+    /// [`Seal::check_chain_index`] says whether it is the chain's.
+    pub chain_index: u32,
+}
+
 /// The seal that `aux_pow_bytes` hold, when they are exactly one proof in Namecoin's
-/// serialization (see the module documentation). The parent block's hash and the chain's index
-/// are read and dropped, whatever they are.
+/// serialization (see the module documentation): [`read_aux_pow`] without the chain's index.
+///
+/// # Errors
+///
+/// As [`read_aux_pow`].
+pub fn seal_from_aux_pow(aux_pow_bytes: &[u8]) -> Result<Seal, AuxPowError> {
+    read_aux_pow(aux_pow_bytes).map(|read| read.seal)
+}
+
+/// The seal and the chain's index that `aux_pow_bytes` hold, when they are exactly one proof
+/// in Namecoin's serialization (see the module documentation). The parent block's hash is
+/// read and dropped, whatever it is.
 ///
 /// # Errors
 ///
 /// An [`AuxPowError`] when the bytes are not one proof, or when a part is larger than a seal
 /// holds.
-pub fn seal_from_aux_pow(aux_pow_bytes: &[u8]) -> Result<Seal, AuxPowError> {
+pub fn read_aux_pow(aux_pow_bytes: &[u8]) -> Result<ReadAuxPow, AuxPowError> {
     if aux_pow_bytes.len() > MAX_AUX_POW_BYTES {
         return Err(AuxPowError::TooLong);
     }
@@ -106,16 +128,19 @@ pub fn seal_from_aux_pow(aux_pow_bytes: &[u8]) -> Result<Seal, AuxPowError> {
         return Err(AuxPowError::CoinbaseNotFirst);
     }
     let aux_branch = read_branch(&mut reader, AuxPowError::AuxBranchTooLong)?;
-    let _chain_index = reader.read_u32()?;
+    let chain_index = reader.read_u32()?;
     let bitcoin_header: [u8; BITCOIN_HEADER_BYTES] = reader.take_array()?;
     if reader.remaining_len() != 0 {
         return Err(AuxPowError::TrailingBytes);
     }
-    Ok(Seal {
-        bitcoin_header,
-        coinbase_tx,
-        coinbase_branch,
-        aux_branch,
+    Ok(ReadAuxPow {
+        seal: Seal {
+            bitcoin_header,
+            coinbase_tx,
+            coinbase_branch,
+            aux_branch,
+        },
+        chain_index,
     })
 }
 

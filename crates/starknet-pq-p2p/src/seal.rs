@@ -152,6 +152,9 @@ pub enum SealError {
     /// The block hash does not hash up the aux branch, at this chain's slot, to the aux root in
     /// the coinbase: the seal is for another block or another chain.
     WrongAuxRoot,
+    /// A proof names another slot of the aux tree for this chain than the one its coinbase
+    /// and the chain ID fix (Namecoin's "Aux POW wrong index").
+    WrongChainIndex,
 }
 
 impl fmt::Display for SealError {
@@ -263,6 +266,25 @@ impl Seal {
         let aux_root = merkle_root_from_branch(&leaf, self.aux_branch.as_slice(), slot);
         if aux_root.reversed() != aux_root_reversed {
             return Err(SealError::WrongAuxRoot);
+        }
+        Ok(())
+    }
+
+    /// Checks that `chain_index`, the slot a proof names for this chain in the aux tree, is
+    /// the slot of `chain_id` there: the last check of Namecoin's and Dogecoin's
+    /// `CAuxPow::check`, which refuse any other. [`Self::check_commitment`] hashes the block
+    /// up from the slot it computes, so this check is of the proof's field alone.
+    ///
+    /// # Errors
+    ///
+    /// [`SealError::WrongChainIndex`] when the two differ, and the error of reading the
+    /// commitment when the coinbase holds none, which a seal that passed
+    /// [`Self::check_commitment`] rules out.
+    pub fn check_chain_index(&self, chain_index: u32, chain_id: ChainId) -> Result<(), SealError> {
+        let input_script = coinbase_input_script(self.coinbase_tx.as_slice())?;
+        let slot_nonce = aux_commitment(input_script)?.slot_nonce;
+        if chain_index != expected_slot(slot_nonce, chain_id, self.aux_branch.len()) {
+            return Err(SealError::WrongChainIndex);
         }
         Ok(())
     }

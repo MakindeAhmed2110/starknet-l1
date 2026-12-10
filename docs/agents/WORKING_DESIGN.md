@@ -2488,12 +2488,13 @@ on the producer:
 |---|---|---|
 | 1 | The hash the pool is handed is exactly what the proof commits to, since pool software puts it in its tree as it is | done: the leaf is the block hash (6.1) |
 | 2 | The proof is checked by the rules pool software builds it for | done for a proof with the magic bytes: 6.1 takes Namecoin's `CAuxPow::check` for the leaf, the byte orders and the slot formula, and is tested on a recorded Dogecoin block. It is stricter in three ways: the magic bytes are required, the coinbase is parsed in full, and it must be longer than a Merkle node. A proof Namecoin accepts without the magic bytes is refused here; step 2 of the order of work shows whether pool software sends any such proof |
-| 3 | The producer reads the proof in the bytes a pool sends | done: `aux_pow::seal_from_aux_pow` reads Namecoin's `CAuxPow` serialization, with or without the coinbase's witness, into a seal, and is tested on the recorded Dogecoin block. It refuses a proof whose coinbase index is not 0, and drops the parent block's hash and the chain index, which the check does not read. `aux_pow::aux_pow_from_seal` writes a seal as those bytes, for a miner that submits its own proof: the parent block's hash is the hash of the header, the coinbase index 0, and the chain index the slot the coinbase and the chain ID fix; on the seal of the recorded Dogecoin block it gives that block's proof, byte for byte |
+| 3 | The producer reads the proof in the bytes a pool sends | done: `aux_pow::seal_from_aux_pow` reads Namecoin's `CAuxPow` serialization, with or without the coinbase's witness, into a seal, and is tested on the recorded Dogecoin block. It refuses a proof whose coinbase index is not 0 and drops the parent block's hash, which no check reads. `aux_pow::read_aux_pow`, which the node calls, is the same reading with the chain index the proof names beside the seal, and `Seal::check_chain_index` holds that index to the chain's slot as Namecoin and Dogecoin do. `aux_pow::aux_pow_from_seal` writes a seal as those bytes, for a miner that submits its own proof: the parent block's hash is the hash of the header, the coinbase index 0, and the chain index the slot the coinbase and the chain ID fix; on the seal of the recorded Dogecoin block it gives that block's proof, byte for byte |
 | 4 | The producer offers the two calls | done: `aux_calls` in `starknet-pq-api`, on the mining port of a devnet node (see "In the code" below), tested through the miner's client |
 
 **One format, the pools'.** A seal today holds what an AuxPoW holds in this
-repository's own encoding: it leaves out three fields of Namecoin's `CAuxPow` that the check does not read (the
-parent block's hash, the coinbase's index and the chain index), frames its lists with 4-byte lengths where Bitcoin uses CompactSize, and takes the
+repository's own encoding: it leaves out three fields of Namecoin's `CAuxPow` (the
+parent block's hash, the coinbase's index and the chain index, of which a submitted proof's chain index is
+checked before it is dropped), frames its lists with 4-byte lengths where Bitcoin uses CompactSize, and takes the
 coinbase without its witness only. The aim is one format: what a node decodes, stores and relays is the AuxPoW as
 pools serialize it, and the seal's own encoding goes. That change waits for the calls to have run against pool
 software, since only that shows which bytes pools send.
@@ -2601,8 +2602,10 @@ candidate that lists it.
 which takes a block hash and the proof in the bytes a pool sends. The hash is looked up first, among the
 candidates made for reward addresses on the current tip, as Namecoin does: one that is of none is refused
 whatever the bytes are. The bytes are then
-read into a seal (`aux_pow::seal_from_aux_pow`) and the seal is checked against the candidate's hash and
-target (6.1). A proof that passes makes the candidate's block, as in 6.5 ("own block found"):
+read into a seal and the chain index the proof names (`aux_pow::read_aux_pow`), and the seal is checked
+against the candidate's hash and target (6.1). Last, as in Namecoin's and Dogecoin's `CAuxPow::check`, the
+chain index must be the slot the coinbase and the chain ID fix: a proof that names another is refused, though
+its seal passes. A proof that passes makes the candidate's block, as in 6.5 ("own block found"):
 it is stored with that seal, and when it joins the chain it becomes the tip and is relayed, and the new tip
 drops every candidate. A proof that does not decode or fails the check changes nothing and leaves the candidate
 held, since another proof may still complete it. The node says which of these happened, and also where a proof

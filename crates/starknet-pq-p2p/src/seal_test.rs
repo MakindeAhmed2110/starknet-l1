@@ -367,6 +367,62 @@ fn a_leaf_in_another_slot_is_refused() {
 }
 
 #[test]
+fn a_chain_index_is_the_slot_of_the_chain_and_no_other() {
+    // A tree of four slots: the slot nonce 7 puts this chain in one of them.
+    let seal = valid_seal();
+    let slot = expected_slot(7, TEST_CHAIN_ID, 2);
+    assert_eq!(slot, 1);
+    assert_eq!(seal.check_chain_index(slot, TEST_CHAIN_ID), Ok(()));
+    for other in [0, 2, 3, 4, 5, u32::MAX] {
+        assert_eq!(
+            seal.check_chain_index(other, TEST_CHAIN_ID),
+            Err(SealError::WrongChainIndex),
+            "{other}"
+        );
+    }
+    // Another chain's slot in the same tree is another.
+    assert_eq!(expected_slot(7, DOGECOIN_CHAIN_ID, 2), 3);
+    assert_eq!(seal.check_chain_index(3, DOGECOIN_CHAIN_ID), Ok(()));
+    assert_eq!(
+        seal.check_chain_index(slot, DOGECOIN_CHAIN_ID),
+        Err(SealError::WrongChainIndex)
+    );
+    // A tree of one leaf has the slot 0 alone.
+    let alone = seal_in_tree(TEST_CHAIN_ID, vec![], 7);
+    assert_eq!(alone.check_chain_index(0, TEST_CHAIN_ID), Ok(()));
+    assert_eq!(
+        alone.check_chain_index(1, TEST_CHAIN_ID),
+        Err(SealError::WrongChainIndex)
+    );
+}
+
+#[test]
+fn the_real_dogecoin_auxpow_names_the_slot_of_its_chain() {
+    let seal = dogecoin_seal();
+    assert_eq!(
+        seal.check_chain_index(DOGECOIN_CHAIN_INDEX, DOGECOIN_CHAIN_ID),
+        Ok(())
+    );
+    assert_eq!(
+        seal.check_chain_index(DOGECOIN_CHAIN_INDEX + 1, DOGECOIN_CHAIN_ID),
+        Err(SealError::WrongChainIndex)
+    );
+    assert_eq!(
+        seal.check_chain_index(DOGECOIN_CHAIN_INDEX, TEST_CHAIN_ID),
+        Err(SealError::WrongChainIndex)
+    );
+}
+
+#[test]
+fn a_chain_index_has_no_slot_to_match_without_a_commitment() {
+    let no_magic = seal_from_parts(&[0x51; 60], vec![], vec![]);
+    assert_eq!(
+        no_magic.check_chain_index(0, TEST_CHAIN_ID),
+        Err(SealError::NoMagic)
+    );
+}
+
+#[test]
 fn expected_slot_follows_namecoin() {
     // rand = 12345; rand += 1; rand = rand * 1103515245 + 12345 (mod 2^32).
     let after_chain_id = 12_345u32 + 1;
