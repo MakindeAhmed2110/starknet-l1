@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ledger_core::transaction_kinds::Transaction;
-use ledger_core::{AccountRecord, Address, TxHash};
+use ledger_core::{AccountRecord, Address, ConfigInForce, ConfigRowError, TxHash};
 use starknet_pq_net::service::{NodeHandle, ServiceStopped};
 use starknet_pq_p2p::hash::BlockHash;
 use starknet_pq_p2p::node::{Placement, SubmitOutcome};
@@ -293,10 +293,14 @@ fn lock(wallet: &SharedWallet) -> std::sync::MutexGuard<'_, Wallet> {
     wallet.lock().expect("the wallet lock is never poisoned")
 }
 
-/// Reads the account records of `wallet` from `node` if its tip changed since
-/// `refreshed_at_tip`, and the tip's timestamp after them, then follows the wallet's delayed
-/// transfers. The tip's hash is read before the records: if the tip moves during the reads,
-/// the next round sees a different hash and refreshes the records again.
+/// Reads the account records of `wallet` from `node`, each with its config in force, if its
+/// tip changed since `refreshed_at_tip`, then follows the wallet's delayed transfers. A record
+/// and its config are read in one turn of the node, so a change the record shows included is
+/// in the config, pending while it is not due, and holds the account
+/// ([`Wallet::observe_config`]). The tip's hash is read before the records: if the tip moves
+/// during the reads, the next round sees a different hash and refreshes the records again. An
+/// account whose config in force the node cannot give, because its row breaks its own rules,
+/// keeps the config the wallet last saw, and a warning says why.
 async fn refresh(
     node: &impl NodeReads,
     wallet: &SharedWallet,
@@ -312,18 +316,21 @@ async fn refresh(
             .map(|account| wallet.address(account))
             .collect()
     };
-    let mut records = Vec::with_capacity(addresses.len());
+    let mut readings = Vec::with_capacity(addresses.len());
     for address in addresses {
-        records.push(node.account(address).await?);
+        readings.push(node.account(address).await?);
     }
-    // After the records: a change they show included is in the tip's block or an earlier one.
-    let timestamp = node.tip_timestamp().await?;
     {
         let mut wallet = lock(wallet);
-        wallet.observe_tip(timestamp);
         let now = now_secs();
-        for (account, record) in records.into_iter().enumerate() {
-            wallet.observe(account, record, now);
+        for (account, reading) in readings.into_iter().enumerate() {
+            wallet.observe(account, reading.record, now);
+            match reading.config_in_force {
+                Ok(config_in_force) => wallet.observe_config(account, config_in_force),
+                Err(error) => {
+                    warn!(target: "wallet", account, %error, "no config in force of an account");
+                }
+            }
         }
     }
     follow_releases(node, wallet).await?;
@@ -331,17 +338,24 @@ async fn refresh(
     Ok(())
 }
 
-/// What the wallet reads from its node: the tip and the accounts' records, and what became of
-/// its delayed transfers.
+/// What the node's state says of an account at its tip.
+pub(crate) struct AccountReading {
+    pub record: AccountRecord,
+    /// The account's config in force at the tip's timestamp, with its pending change while
+    /// that change is not due there: `None` for an account that set no definition, and an
+    /// error for a row that gives no config in force.
+    pub config_in_force: Result<Option<ConfigInForce>, ConfigRowError>,
+}
+
+/// What the wallet reads from its node: the tip and the accounts' records with their configs
+/// in force, and what became of its delayed transfers.
 pub(crate) trait NodeReads {
     /// The hash of the node's tip ([`NodeHandle::tip`]).
     async fn tip_hash(&self) -> Result<BlockHash, ServiceStopped>;
 
-    /// The timestamp of the node's tip, in seconds ([`NodeHandle::tip_with_header`]).
-    async fn tip_timestamp(&self) -> Result<u64, ServiceStopped>;
-
-    /// The record of `address` at the node's tip ([`NodeHandle::account`]).
-    async fn account(&self, address: Address) -> Result<AccountRecord, ServiceStopped>;
+    /// The record of `address` at the node's tip, with its config in force there, both read
+    /// in one turn of the node ([`NodeHandle::account_at_tip`]).
+    async fn account(&self, address: Address) -> Result<AccountReading, ServiceStopped>;
 
     /// [`NodeHandle::delayed_statuses`]: where the delayed transfer requested by each of
     /// `tx_ids` stands, in their order, in one round trip.
@@ -356,15 +370,14 @@ impl NodeReads for NodeHandle {
         Ok(self.tip().await?.hash)
     }
 
-    async fn tip_timestamp(&self) -> Result<u64, ServiceStopped> {
-        // The tip's header is always in the node's index; without it the node is not sound,
-        // and the wallet stops as it does for a node that stopped.
-        let tip = self.tip_with_header().await?.ok_or(ServiceStopped)?;
-        Ok(tip.header.timestamp)
-    }
-
-    async fn account(&self, address: Address) -> Result<AccountRecord, ServiceStopped> {
-        NodeHandle::account(self, address).await
+    async fn account(&self, address: Address) -> Result<AccountReading, ServiceStopped> {
+        let at_tip = self.account_at_tip(address).await?;
+        Ok(AccountReading {
+            record: at_tip.record,
+            config_in_force: at_tip
+                .config
+                .map(|config| config.map(|config| config.in_force)),
+        })
     }
 
     async fn delayed_statuses(

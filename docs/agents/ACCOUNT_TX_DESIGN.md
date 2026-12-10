@@ -7,7 +7,8 @@
 **Where the code is.** Step 1 is built: stages 1 to 6 have merged, a node carries, applies and serves the
 transactions of part 1 on the rules of parts 2 to 4 and 6, and `WORKING_DESIGN.md` describes them
 (items 28 to 35). Step 2, recovery, is stage 7 (5.3): a node carries and applies a recovery (tasks 7.1
-to 7.6), and the fakes, the wallet and the devnet's flow of it (tasks 7.7 and 7.8) are still to come.
+to 7.6), the fakes and the wallet sign one (task 7.7), and the devnet's flow of it (task 7.8) is still
+to come.
 
 - Parts 1 to 4 and 6 are the rules. Part 5 is the work plan and its tests. Part 7 is what is still open.
 - A rule marked **(open)** follows the recommendation of its question in part 7. Every other rule is settled.

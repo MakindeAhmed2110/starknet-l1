@@ -130,6 +130,22 @@ impl FakeAccount {
             authorization: AccountAuthorization::Both { owner, custody },
         })
     }
+
+    /// `body` as a transaction of the account design with this account's authorization as the
+    /// guardian's alone: what a body whose signer set is `guardian`, a recovery of an account
+    /// this one guards, carries. Like [`Self::sign`], it signs whatever body it is given, so
+    /// tests can build mismatched transactions: verifying the signatures of one whose signer
+    /// set is not `guardian` fails with [`ledger_core::VerifyError::SignerSetMismatch`].
+    pub fn sign_as_guardian(
+        &self,
+        body: ActionBody,
+    ) -> Result<transaction_kinds::Transaction, SigningError> {
+        let guardian = self.signing_key.authorize_tx(&body.action_hash())?;
+        Ok(transaction_kinds::Transaction::Action {
+            body: Box::new(body),
+            authorization: AccountAuthorization::Guardian(guardian),
+        })
+    }
 }
 
 /// `FakeAccount(<scheme>, address=<hex>)`.

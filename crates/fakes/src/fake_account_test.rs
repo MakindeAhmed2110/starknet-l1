@@ -1,8 +1,9 @@
 use ledger_core::{
     AccountDeclaration, AccountDefinition, AccountDefinitionError, AccountDelays, Action,
-    ActionBody, Address, Amount, AuthorizationError, Digest, LedgerHash, LedgerHasher, NetworkId,
-    Nonce, RecoveryDelay, Salt, SchemeLengthError, SignatureScheme, SignerKeyHashes, SignerSet,
-    SigningKey, TransactionVersion, Transfers, TxBody, VerifyError,
+    ActionBody, Address, Amount, AuthorizationError, BoundedVec, DefinitionChange, Digest, KeyHash,
+    LedgerHash, LedgerHasher, NetworkId, Nonce, RecoveryDelay, Salt, SchemeLengthError,
+    SignatureScheme, SignerKeyHashes, SignerSet, SigningKey, TransactionVersion, Transfers, TxBody,
+    VerifyError,
 };
 
 use crate::{FAKE_SALT_TAG, FakeAccount};
@@ -213,6 +214,55 @@ fn test_a_co_signed_action_carries_the_owners_signature_and_the_guardians() {
         Err(VerifyError::SignerSetMismatch {
             signer_set: SignerSet::Owner,
             authorization_signer_set: SignerSet::Both,
+        })
+    );
+}
+
+#[test]
+fn test_a_recovery_signed_as_guardian_carries_the_guardians_signature_alone() {
+    let guardian =
+        FakeAccount::from_seed(SignatureScheme::SlhBlake2s128s, &[5; 48]).expect("48 bytes");
+    let owner = account()
+        .with_policy(
+            AccountDelays::new(3_600, 86_400, RecoveryDelay::After(172_800)).unwrap(),
+            vec![],
+            Some(guardian.declaration().address()),
+        )
+        .expect("a valid definition");
+    let new_key_hash = KeyHash(Digest([0x99; 32]));
+    let recovery = ActionBody {
+        signer_set: SignerSet::Guardian,
+        declaration: None,
+        action: Action::ChangeDefinition(DefinitionChange {
+            key_hashes: Some(BoundedVec::new(vec![new_key_hash]).expect("one key hash")),
+            threshold: Some(1),
+            ..DefinitionChange::default()
+        }),
+        ..action_body(&owner, owner.declaration().address(), 3)
+    };
+    let transaction = guardian.sign_as_guardian(recovery.clone()).expect("signs");
+    assert_eq!(transaction.action_body(), &recovery);
+    assert_eq!(transaction.num_signatures(), 1);
+    assert_eq!(
+        transaction.account_authorization().signer_set(),
+        SignerSet::Guardian
+    );
+    assert_eq!(transaction.account_authorization().owner(), None);
+    assert_eq!(
+        transaction.verify_signatures(),
+        Ok(SignerKeyHashes {
+            owner: None,
+            custodian: Some(guardian.signing_key().public_key().key_hash()),
+        })
+    );
+    // A body that names the owner alone is signed all the same, and refused for it.
+    let owner_alone = action_body(&owner, owner.declaration().address(), 3);
+    let mismatched = guardian.sign_as_guardian(owner_alone).expect("signs");
+    assert_eq!(
+        mismatched.verify_signatures().map(|_| ()),
+        Err(VerifyError::SignerSetMismatch {
+            signer_set: SignerSet::Owner,
+            authorization_signer_set: SignerSet::Guardian,
         })
     );
 }

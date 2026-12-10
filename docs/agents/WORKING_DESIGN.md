@@ -491,12 +491,32 @@ step):
       account 0's, once account 0's first transaction has declared it, and follows each to its release or
       drop by the node's status index (`Node::delayed_status`). It follows each payment of an account with the long delay, ahead of
       the other accounts' turns, by a config change that changes nothing, signed by the owner alone, which
-      cancels the payment; it sends nothing more from that account until its tip is stamped an owner delay
-      after the tip it first saw the change in. It then has the account overdraw: a payment, then, ahead of
+      cancels the payment; it sends nothing more from that account while the change holds it (the
+      **Wallet** bullet). It then has the account overdraw: a payment, then, ahead of
       the turns, a transfer to the account itself of its balance but the most that transfer can cost in
       fees, which spends the payment's amount while that one waits. The release phase pays the payment and
       drops the overdraft for insufficient funds, unless the account received enough meanwhile to cover
       both.
+    - **Wallet.** It reads each account's config in force at the node's tip with its record, in one
+      turn of the node (`Node::account_config`). It signs an account's orders with the one of the
+      account's keys that config lists, its declared key while the node holds no config of it; when
+      that config lists neither key, or asks for more than one signature, it sends nothing from the
+      account but a recovery. It sends nothing at all from an account while that config holds a
+      pending change that is not due (`ConfigInForce::pending_change`), which is when the node refuses
+      the account's transfers: whoever sent the change, and whatever holds it, its own due time or an
+      alert. It keeps no deadline of its own: the hold ends when the node's config shows no pending
+      change, and comes back when a reorg brings one back. It sends a recovery of an account it holds
+      a recovery key of, which needs a guardian and a recovery delay: a config change the guardian
+      signs alone that makes that key the account's one key, at a threshold of 1, paid for the
+      guardian's signatures alone, which holds the account like any change. Once the recovery is in
+      force it signs with the recovery key, and after a reorg that takes the recovery out, with the
+      declared key again. The guardian follows that config too: the one it names co-signs a transfer
+      and signs a recovery, with the key its own config in force lists when it is one of the
+      wallet's accounts, whose threshold the gas counts; a transfer under a config that names no
+      guardian is signed by the owner alone, and the wallet sends nothing a guardian signs under a
+      config naming one it holds no key of, and no recovery under a config with no guardian or a
+      recovery delay of never. The devnet's wallet sends no recovery yet (`ACCOUNT_TX_DESIGN.md`,
+      7.8).
     - **API.** `spq_getNetwork` reports the transaction format `action`; a body names its action.
       Each refusal of the account design's 4.4 has a code of its own (30 to 41, `docs/DEVNET.md`),
       and a refusal by any other rule has `RULE_NOT_MET`. A transfer with no recipient, which 4.4

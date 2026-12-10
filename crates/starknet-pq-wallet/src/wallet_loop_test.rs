@@ -1,9 +1,10 @@
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::HashMap;
 
 use ledger_core::{
-    AccountDeclaration, AccountDefinition, AccountDelays, AccountRecord, Amount, Digest, NetworkId,
-    Nonce, Salt, SigningKey, Transfer, Transfers,
+    AccountDeclaration, AccountDefinition, AccountDelays, AccountRecord, Amount, BoundedVec,
+    ConfigInForce, ConfigRowError, DefinitionChange, Digest, KeyHash, NetworkId, Nonce,
+    PendingNotDue, RecoveryDelay, Salt, SignerSet, SigningKey, Transfer, Transfers,
 };
 use starknet_pq_p2p::node::Refusal;
 use starknet_pq_p2p::transfer_status::{DelayedState, DropReason};
@@ -97,11 +98,10 @@ async fn test_the_loop_follows_its_delayed_transfers_in_one_round_trip_a_refresh
 }
 
 #[tokio::test]
-async fn test_a_change_holds_its_account_by_the_tip_read_after_its_record() {
-    // The account sent a cancel at nonce 0. The node's tip is stamped 1_000 when the wallet
-    // starts its refresh, and a block stamped 1_010 that includes the cancel connects while
-    // the wallet reads the account's record.
-    let mut wallet = Wallet::new(vec![delayed_account()], CONFIG);
+async fn test_a_refresh_carries_a_pending_change_through_to_the_hold() {
+    // The account sent a cancel at nonce 0, its first transaction, which declares it. A block
+    // stamped 1_010 includes it, and the node's tip shows it pending until 1_012.
+    let mut wallet = Wallet::new(vec![delayed_account(), single_key_account(2)], CONFIG);
     wallet.observe(0, record(0), 1_000);
     let cancel = Order::Cancel {
         price: Amount(3),
@@ -109,21 +109,122 @@ async fn test_a_change_holds_its_account_by_the_tip_read_after_its_record() {
     };
     wallet.send(0, cancel, 1_000).unwrap();
     let wallet = Arc::new(Mutex::new(wallet));
-    let node = ScriptedNode {
-        tip_timestamp: Cell::new(1_000),
+    let address = lock(&wallet).address(0);
+    let definition = delayed_account().declaration().definition.clone();
+    let mut node = ScriptedNode {
         record: record(1),
-        connects_on_read: Some(1_010),
         ..ScriptedNode::default()
     };
+    let cancel_pending = ConfigInForce {
+        definition: definition.clone(),
+        cancel_count: 1,
+        pending_change: Some(PendingNotDue {
+            signer_set: SignerSet::Owner,
+            own_due_time: 1_012,
+            spacing_end: 1_012,
+        }),
+    };
+    node.configs.insert(address, Ok(cancel_pending));
     refresh(&node, &wallet, &mut None).await.unwrap();
+    assert!(!lock(&wallet).may_send(0));
+    assert_eq!(
+        lock(&wallet).prepare(0, payment()).err(),
+        Some(OrderError::ChangePending)
+    );
+    // The other account, which the node holds no config of, is not held.
+    assert!(lock(&wallet).may_send(1));
+    // The account's row then gives no config in force: the wallet keeps the config it saw, and
+    // the hold with it.
+    node.configs.insert(
+        address,
+        Err(ConfigRowError::GuardianChangeWithoutRecoveryDelay),
+    );
+    refresh(&node, &wallet, &mut None).await.unwrap();
+    assert_eq!(
+        lock(&wallet).prepare(0, payment()).err(),
+        Some(OrderError::ChangePending)
+    );
 
-    // The cancel is due 2 seconds after its block, at 1_012: the wallet holds the account
-    // until its tip is stamped that late.
-    let mut wallet = lock(&wallet);
-    wallet.observe_tip(1_011);
-    assert!(!wallet.may_send(0));
-    wallet.observe_tip(1_012);
-    assert!(wallet.may_send(0));
+    // The node's tip shows the cancel due: nothing is pending, and the account pays again.
+    let cancel_due = ConfigInForce {
+        definition,
+        cancel_count: 1,
+        pending_change: None,
+    };
+    node.configs.insert(address, Ok(cancel_due));
+    refresh(&node, &wallet, &mut None).await.unwrap();
+    assert!(lock(&wallet).may_send(0));
+    assert!(lock(&wallet).prepare(0, payment()).is_ok());
+}
+
+#[tokio::test]
+async fn test_a_refresh_takes_in_the_config_in_force_the_node_shows() {
+    // Account 0 guards account 1, which its guardian recovers to the key of seed 7.
+    let guardian = single_key_account(1);
+    let key = SigningKey::slh_blake2s_128s(&[3; 48]);
+    let declaration = AccountDeclaration {
+        definition: AccountDefinition::new(
+            vec![key.public_key().key_hash()],
+            1,
+            AccountDelays::new(2, 2, RecoveryDelay::After(5)).unwrap(),
+            vec![],
+            Some(guardian.declaration().address()),
+        )
+        .unwrap(),
+        salt: Salt([3; 32]),
+    };
+    let recovery_key = SigningKey::slh_blake2s_128s(&[7; 48]);
+    let recovery_key_hash = recovery_key.public_key().key_hash();
+    let recovered = declaration
+        .definition
+        .with_change(&DefinitionChange {
+            key_hashes: Some(BoundedVec::new(vec![recovery_key_hash]).unwrap()),
+            ..DefinitionChange::default()
+        })
+        .unwrap();
+    let address = declaration.address();
+    let key_hash = key.public_key().key_hash();
+    let account = WalletAccount::with_guardian(key, declaration, &guardian)
+        .unwrap()
+        .with_recovery_key(recovery_key)
+        .unwrap();
+    let wallet = Arc::new(Mutex::new(Wallet::new(vec![guardian, account], CONFIG)));
+    let mut node = ScriptedNode {
+        record: record(5),
+        ..ScriptedNode::default()
+    };
+
+    // The recovery is in force at the node's tip: the recovery key signs.
+    let recovered = ConfigInForce {
+        definition: recovered,
+        cancel_count: 1,
+        pending_change: None,
+    };
+    node.configs.insert(address, Ok(recovered));
+    refresh(&node, &wallet, &mut None).await.unwrap();
+    assert_eq!(owner_of_payment(&wallet), Some(recovery_key_hash));
+    // The account's row gives no config in force: the wallet keeps the one it saw.
+    node.configs.insert(
+        address,
+        Err(ConfigRowError::GuardianChangeWithoutRecoveryDelay),
+    );
+    refresh(&node, &wallet, &mut None).await.unwrap();
+    assert_eq!(owner_of_payment(&wallet), Some(recovery_key_hash));
+    // The node holds no config of the account: its declared key signs.
+    node.configs.remove(&address);
+    refresh(&node, &wallet, &mut None).await.unwrap();
+    assert_eq!(owner_of_payment(&wallet), Some(key_hash));
+}
+
+/// The hash of the key that signs a payment of `wallet`'s account 1 for its owner.
+fn owner_of_payment(wallet: &SharedWallet) -> Option<KeyHash> {
+    let unsigned = lock(wallet).prepare(1, payment()).unwrap();
+    unsigned
+        .sign()
+        .unwrap()
+        .transaction
+        .signer_key_hashes()
+        .owner
 }
 
 #[test]
@@ -226,12 +327,12 @@ const END_BLOCK: BlockHash = BlockHash(Digest([0xe1; 32]));
 /// The node's answers as a test sets them, with the questions it was asked.
 #[derive(Default)]
 struct ScriptedNode {
-    /// The timestamp of the node's tip.
-    tip_timestamp: Cell<u64>,
     /// The record of every account, whatever its address.
     record: AccountRecord,
-    /// The timestamp of a block that connects as the wallet reads a record, if one does.
-    connects_on_read: Option<u64>,
+    /// The config in force of each account at the node's tip, with its pending change while
+    /// that change is not due, or the error of a row that gives none; an account not here has
+    /// no config.
+    configs: HashMap<Address, Result<ConfigInForce, ConfigRowError>>,
     /// What the node's status index says of each transfer, or the error of an index that
     /// breaks its rules; a transfer not here is one whose request the current chain does not
     /// hold.
@@ -245,15 +346,11 @@ impl NodeReads for ScriptedNode {
         Ok(BlockHash(Digest([0x7e; 32])))
     }
 
-    async fn tip_timestamp(&self) -> Result<u64, ServiceStopped> {
-        Ok(self.tip_timestamp.get())
-    }
-
-    async fn account(&self, _address: Address) -> Result<AccountRecord, ServiceStopped> {
-        if let Some(timestamp) = self.connects_on_read {
-            self.tip_timestamp.set(timestamp);
-        }
-        Ok(self.record.clone())
+    async fn account(&self, address: Address) -> Result<AccountReading, ServiceStopped> {
+        Ok(AccountReading {
+            record: self.record.clone(),
+            config_in_force: self.configs.get(&address).cloned().transpose(),
+        })
     }
 
     async fn delayed_statuses(
