@@ -10,6 +10,7 @@ pub enum CalledMethod {
     CreateAuxBlock,
     SubmitAuxBlock,
     Help,
+    GetNetworkInfo,
     /// A method the port does not serve. One label for all of them: a caller chooses the
     /// name, and a label for each would let it grow the metrics without bound.
     Other,
@@ -17,10 +18,11 @@ pub enum CalledMethod {
 
 impl CalledMethod {
     /// Every method, in the order of the counts.
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::CreateAuxBlock,
         Self::SubmitAuxBlock,
         Self::Help,
+        Self::GetNetworkInfo,
         Self::Other,
     ];
 
@@ -30,6 +32,7 @@ impl CalledMethod {
             Self::CreateAuxBlock => "createauxblock",
             Self::SubmitAuxBlock => "submitauxblock",
             Self::Help => "help",
+            Self::GetNetworkInfo => "getnetworkinfo",
             Self::Other => "other",
         }
     }

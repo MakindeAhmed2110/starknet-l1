@@ -368,6 +368,25 @@ fn a_peer_of_an_earlier_version_is_refused_and_a_later_one_speaks_this_one() {
     node.handle_message(later, says(&node, ProtocolVersion::V5.0 + 1), NOW);
     assert_eq!(disconnects(&node.drain_actions()), vec![]);
     assert_eq!(node.num_peers(), 1);
+    // Peers are counted by who opened the connection, one whose handshake is not done too.
+    assert_eq!(
+        node.peer_counts(),
+        PeerCounts {
+            num_inbound: 1,
+            num_outbound: 0
+        }
+    );
+    node.peer_connected(PeerId(3), ip(3), Direction::Outbound, NOW);
+    node.peer_connected(PeerId(4), ip(4), Direction::Outbound, NOW);
+    node.drain_actions();
+    assert_eq!(
+        node.peer_counts(),
+        PeerCounts {
+            num_inbound: 1,
+            num_outbound: 2
+        }
+    );
+    assert_eq!(node.num_peers(), 3);
     // The two speak the highest version both support.
     assert_eq!(node.peer(later).unwrap().version, Some(ProtocolVersion::V5));
 }

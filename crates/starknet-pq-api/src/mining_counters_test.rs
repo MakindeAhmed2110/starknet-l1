@@ -24,6 +24,7 @@ fn a_count_goes_to_its_own_counter_and_no_other() {
     counters.count_call(CalledMethod::Help);
     counters.count_call(CalledMethod::Help);
     counters.count_call(CalledMethod::Help);
+    counters.count_call(CalledMethod::GetNetworkInfo);
     counters.count_call(CalledMethod::Other);
     counters.count_submission(SubmissionOutcome::Stored);
     counters.count_submission(SubmissionOutcome::Internal);
@@ -31,7 +32,7 @@ fn a_count_goes_to_its_own_counter_and_no_other() {
     assert_eq!(
         counters.counts(),
         MiningCounts {
-            calls: [0, 2, 3, 1],
+            calls: [0, 2, 3, 1, 1],
             submissions: [1, 0, 0, 0, 0, 0, 0, 0, 0, 1],
             refusals: [0, 0, 0, 1, 0],
         }
@@ -42,7 +43,13 @@ fn a_count_goes_to_its_own_counter_and_no_other() {
 fn the_labels_are_the_metrics_own() {
     assert_eq!(
         CalledMethod::ALL.map(CalledMethod::label),
-        ["createauxblock", "submitauxblock", "help", "other"]
+        [
+            "createauxblock",
+            "submitauxblock",
+            "help",
+            "getnetworkinfo",
+            "other"
+        ]
     );
     assert_eq!(
         SubmissionOutcome::ALL.map(SubmissionOutcome::label),

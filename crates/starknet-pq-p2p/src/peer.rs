@@ -18,6 +18,14 @@ pub enum Direction {
     Outbound,
 }
 
+/// How many peers a node is connected to, by who opened the connection. A peer is counted
+/// from the moment its connection is up, before its handshake.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PeerCounts {
+    pub num_inbound: usize,
+    pub num_outbound: usize,
+}
+
 /// A connected peer.
 #[derive(Debug)]
 pub struct Peer {

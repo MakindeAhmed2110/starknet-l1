@@ -27,7 +27,7 @@ use crate::message::{
     MAX_BLOCKS_PER_TX_IDS_REQUEST, MAX_TX_IDS_PER_ANNOUNCE, MAX_TX_IDS_PER_REQUEST, Message,
     TxsReply,
 };
-use crate::peer::{Direction, InFlightRequest, Peer};
+use crate::peer::{Direction, InFlightRequest, Peer, PeerCounts};
 use crate::pending::{BlockOrigin, PendingBlock, PendingBlocks};
 use crate::pool::{PoolEntry, TxPool, priority_fee};
 use crate::producer::{
@@ -864,6 +864,24 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
 
     pub fn num_peers(&self) -> usize {
         self.peers.len()
+    }
+
+    /// The connected peers by who opened the connection; the two counts add up to
+    /// [`Self::num_peers`].
+    pub fn peer_counts(&self) -> PeerCounts {
+        let num_inbound = self
+            .peers
+            .values()
+            .filter(|peer| peer.direction == Direction::Inbound)
+            .count();
+        PeerCounts {
+            num_inbound,
+            num_outbound: self
+                .peers
+                .len()
+                .checked_sub(num_inbound)
+                .expect("the inbound peers are among the peers counted"),
+        }
     }
 
     /// The current template, if the node is producing blocks.

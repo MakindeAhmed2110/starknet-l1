@@ -185,7 +185,7 @@ async fn a_request_that_is_not_authorized_is_not_passed_on() {
     assert!(inner.seen.lock().unwrap().is_none());
     // Both are counted, and nothing else is.
     assert_eq!(counters.counts().refusals, [2, 0, 0, 0, 0]);
-    assert_eq!(counters.counts().calls, [0; 4]);
+    assert_eq!(counters.counts().calls, [0; 5]);
 }
 
 #[tokio::test]

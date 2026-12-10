@@ -15,6 +15,7 @@ use starknet_pq_api::mining_counters::MiningCounters;
 use starknet_pq_api::mining_credential::MiningAuth;
 use starknet_pq_api::mining_server::{MiningLimits, MiningServer, serve_mining};
 use starknet_pq_api::network_info::{API_VERSION, DelayParamsInfo, NetworkInfo, TxFormat};
+use starknet_pq_api::node_build::NodeBuild;
 use starknet_pq_net::service::{NodeHandle, ServiceStopped};
 use starknet_pq_p2p::config::NodeConfig;
 use starknet_pq_p2p::storage::{MemoryStorage, Storage};
@@ -34,8 +35,8 @@ use tokio::task::JoinHandle;
 use tracing::{info, warn};
 
 use crate::chain_params::{
-    CHAIN_ID, ChainParams, FundedAccounts, MAX_FUTURE_TIMESTAMP_SECS, network_params,
-    reward_address,
+    CHAIN_ID, ChainParams, FundedAccounts, MAX_FUTURE_TIMESTAMP_SECS, PROTOCOL_VERSION,
+    network_params, reward_address,
 };
 use crate::difficulty_adjustment::DifficultyAdjustment;
 use crate::fake_payments::{FakePayments, MIN_PAYMENT_INTERVAL, fake_payment_gas};
@@ -236,6 +237,24 @@ pub async fn launch(config: &DevnetConfig) -> Result<DevnetProducer, RunError> {
     })
 }
 
+/// The build of this crate, which `getnetworkinfo` on the mining port states: the package's
+/// name and version, and the protocol version of a devnet node.
+pub fn devnet_build() -> NodeBuild {
+    let part = |digits: &str| {
+        digits
+            .parse::<u32>()
+            .expect("cargo gives a package's version as three numbers")
+    };
+    NodeBuild::new(
+        env!("CARGO_PKG_NAME"),
+        part(env!("CARGO_PKG_VERSION_MAJOR")),
+        part(env!("CARGO_PKG_VERSION_MINOR")),
+        part(env!("CARGO_PKG_VERSION_PATCH")),
+        PROTOCOL_VERSION,
+    )
+    .expect("this package's minor and patch numbers are below 100, and the flow test of the mining port calls this")
+}
+
 /// Opens the database in `data_dir`, creating the directory and the file on the first run.
 ///
 /// # Errors
@@ -384,6 +403,7 @@ impl DevnetProducer {
             auth,
             Arc::new(AuxCalls::new(
                 self.handle().clone(),
+                devnet_build(),
                 CHAIN_ID,
                 target_name,
                 Arc::clone(&counters),

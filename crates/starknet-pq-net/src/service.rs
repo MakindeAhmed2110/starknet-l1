@@ -22,7 +22,7 @@ use starknet_pq_p2p::node::{
     Action, AddressCandidate, AuxProofRefusal, CandidateRefusal, ConfigAtTip,
     ExtendProvenChainError, Node, NodeMetrics, ProvenTip, SubmitOutcome,
 };
-use starknet_pq_p2p::peer::Direction;
+use starknet_pq_p2p::peer::{Direction, PeerCounts};
 use starknet_pq_p2p::producer::Template;
 use starknet_pq_p2p::proof_verifier::{ProofCheckId, ProofVerifier};
 use starknet_pq_p2p::proven_ranges_reply::RangeListing;
@@ -269,6 +269,7 @@ enum Command {
     Tip(oneshot::Sender<ChainTip>),
     Metrics(oneshot::Sender<NodeMetrics>),
     NumPeers(oneshot::Sender<usize>),
+    PeerCounts(oneshot::Sender<PeerCounts>),
     HasTx(TxHash, oneshot::Sender<bool>),
     Account(Address, oneshot::Sender<AccountRecord>),
     AccountAtTip(Address, oneshot::Sender<AccountAtTip>),
@@ -457,6 +458,11 @@ impl NodeHandle {
 
     pub async fn num_peers(&self) -> Result<usize, ServiceStopped> {
         self.ask(Command::NumPeers).await
+    }
+
+    /// The connected peers by who opened the connection, both counts of one moment.
+    pub async fn peer_counts(&self) -> Result<PeerCounts, ServiceStopped> {
+        self.ask(Command::PeerCounts).await
     }
 
     /// Whether the node's tables hold the transaction: in the pool, in a stored block, or held
@@ -1112,6 +1118,9 @@ where
             }
             Command::NumPeers(reply) => {
                 let _ = reply.send(self.node.num_peers());
+            }
+            Command::PeerCounts(reply) => {
+                let _ = reply.send(self.node.peer_counts());
             }
             Command::HasTx(tx_id, reply) => {
                 let _ = reply.send(self.node.storage().has_tx(tx_id));

@@ -13,7 +13,10 @@ fn help_without_a_command_lists_every_method_under_its_category() {
                    \n\
                    == Mining ==\n\
                    createauxblock \"address\"\n\
-                   submitauxblock \"hash\" \"auxpow\"";
+                   submitauxblock \"hash\" \"auxpow\"\n\
+                   \n\
+                   == Network ==\n\
+                   getnetworkinfo";
     assert_eq!(help(&SERVED_METHODS, &[]), Ok(json!(listing)));
     // An empty command is no command, as in Bitcoin Core.
     assert_eq!(help(&SERVED_METHODS, &[json!("")]), Ok(json!(listing)));
@@ -49,6 +52,13 @@ fn help_with_a_method_answers_its_usage_and_what_it_does() {
             "submitauxblock \"hash\" \"auxpow\"\n\n\
              Submits a solved auxpow for a block that was previously created by \
              'createauxblock'."
+        ))
+    );
+    assert_eq!(
+        help(&SERVED_METHODS, &[json!("getnetworkinfo")]),
+        Ok(json!(
+            "getnetworkinfo\n\n\
+             Returns an object containing various state info regarding P2P networking."
         ))
     );
     assert_eq!(

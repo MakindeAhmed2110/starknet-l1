@@ -566,7 +566,7 @@ fn other_paths_methods_and_malformed_requests_get_an_error_status() {
 #[test]
 fn a_mining_port_exposes_every_count_under_its_label() {
     let counts = MiningCounts {
-        calls: [1, 2, 19, 3],
+        calls: [1, 2, 19, 20, 3],
         submissions: [4, 5, 6, 7, 8, 9, 10, 11, 12, 13],
         refusals: [14, 15, 16, 17, 18],
     };
@@ -581,6 +581,7 @@ fn a_mining_port_exposes_every_count_under_its_label() {
             "spq_mining_calls_total{method=\"createauxblock\"} 1",
             "spq_mining_calls_total{method=\"submitauxblock\"} 2",
             "spq_mining_calls_total{method=\"help\"} 19",
+            "spq_mining_calls_total{method=\"getnetworkinfo\"} 20",
             "spq_mining_calls_total{method=\"other\"} 3",
             "spq_mining_submissions_total{outcome=\"stored\"} 4",
             "spq_mining_submissions_total{outcome=\"proof_fails\"} 5",

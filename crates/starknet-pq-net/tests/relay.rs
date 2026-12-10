@@ -3,6 +3,7 @@
 //! everywhere, and a late joiner syncs the chain headers-first.
 
 use starknet_pq_p2p::compact_target::CompactTarget;
+use starknet_pq_p2p::peer::PeerCounts;
 use std::net::SocketAddr;
 use std::num::NonZeroU64;
 use std::sync::LazyLock;
@@ -278,6 +279,21 @@ async fn transactions_and_blocks_relay_and_a_late_joiner_syncs() {
             && observer.num_peers().await.unwrap() == 1
     })
     .await;
+    // The producer was dialed by both, and each of them dialed it.
+    assert_eq!(
+        producer.peer_counts().await.unwrap(),
+        PeerCounts {
+            num_inbound: 2,
+            num_outbound: 0
+        }
+    );
+    assert_eq!(
+        observer.peer_counts().await.unwrap(),
+        PeerCounts {
+            num_inbound: 0,
+            num_outbound: 1
+        }
+    );
 
     // A transaction: announced to the node with a pool, which fetches and verifies it; the
     // observer never hears of it.

@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use ledger_core::Encode as _;
 use starknet_pq_api::aux_calls::TargetName;
 use starknet_pq_devnet::chain_params::{BLOCK_REWARD, CHAIN_ID, ChainParams, reward_address};
-use starknet_pq_devnet::devnet_producer::{DevnetConfig, run};
+use starknet_pq_devnet::devnet_producer::{DevnetConfig, launch, run};
 use starknet_pq_devnet::mining_rpc_config::MiningRpcConfig;
 use starknet_pq_miner::aux_block::AuxBlock;
 use starknet_pq_miner::aux_rpc_client::{AuxRpcClient, AuxRpcError};
@@ -376,6 +376,79 @@ async fn a_port_told_the_name_answers_the_full_target_as_underscore_target() {
     process.abort();
 }
 
+/// The body of the answer to `getnetworkinfo` on `mining_addr`, as pool software calls it.
+async fn network_info_body(mining_addr: SocketAddr) -> String {
+    let body = r#"{"jsonrpc":"1.0","id":"1","method":"getnetworkinfo","params":[]}"#;
+    let (status_line, answer) = call_with(mining_addr, None, body).await;
+    assert_eq!(status_line, "HTTP/1.1 200 OK", "{answer}");
+    let (_, answer_body) = answer.split_once("\r\n\r\n").unwrap();
+    answer_body.to_string()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn getnetworkinfo_answers_the_build_and_the_number_of_connected_peers() {
+    let mut config = config(
+        None,
+        MiningRpcConfig {
+            auth: false,
+            ..cookie_port()
+        },
+    );
+    // Longer than the wait below, so a count that never comes fails there and says so.
+    config.run_for = Some(2 * WAIT);
+    let peer_config = DevnetConfig {
+        mining_rpc: None,
+        ..config.clone()
+    };
+    let printed = Printed::default();
+    let mut out = printed.clone();
+    let process = tokio::spawn(async move { run(&config, &mut out).await.map(|_| ()) });
+    let node_addr: SocketAddr = printed.wait_after("listening on ").await.parse().unwrap();
+    let mining_addr: SocketAddr = printed
+        .wait_after("mining calls on ")
+        .await
+        .parse()
+        .unwrap();
+
+    // This package's version, as Bitcoin Core numbers one: 10000 * major + 100 * minor + patch.
+    let part = |digits: &str| digits.parse::<u32>().unwrap();
+    let version = 10_000 * part(env!("CARGO_PKG_VERSION_MAJOR"))
+        + 100 * part(env!("CARGO_PKG_VERSION_MINOR"))
+        + part(env!("CARGO_PKG_VERSION_PATCH"));
+    // Every connection of this node is one a peer opened.
+    let answer_with = |num_connections: u32| {
+        format!(
+            r#"{{"error":null,"id":"1","result":{{"connections":{num_connections},"connections_in":{num_connections},"connections_out":0,"protocolversion":5,"subversion":"/starknet-pq-devnet:{}/","version":{version}}}}}"#,
+            env!("CARGO_PKG_VERSION")
+        )
+    };
+    // A node alone says it has no connection, which pool software refuses to mine on.
+    assert_eq!(network_info_body(mining_addr).await, answer_with(0));
+
+    // A second node connects to it: one connection, and nothing else in the answer changes.
+    let peer = launch(&DevnetConfig {
+        peers: vec![node_addr],
+        ..peer_config
+    })
+    .await
+    .unwrap();
+    let started = Instant::now();
+    loop {
+        let answer_body = network_info_body(mining_addr).await;
+        if answer_body == answer_with(1) {
+            break;
+        }
+        assert!(
+            started.elapsed() < WAIT,
+            "the node never answered one connection; last answer: {answer_body}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    peer.shutdown().await;
+    // The stop of a node is the other test's to check.
+    process.abort();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_node_writes_its_cookie_and_serves_the_mining_port_to_who_presents_it() {
     let data_dir = TempDir::new().unwrap();
@@ -412,7 +485,7 @@ async fn a_node_writes_its_cookie_and_serves_the_mining_port_to_who_presents_it(
     let (_, answer_body) = answer.split_once("\r\n\r\n").unwrap();
     assert_eq!(
         answer_body,
-        r#"{"error":null,"id":"1","result":"== Control ==\nhelp ( \"command\" )\n\n== Mining ==\ncreateauxblock \"address\"\nsubmitauxblock \"hash\" \"auxpow\""}"#
+        r#"{"error":null,"id":"1","result":"== Control ==\nhelp ( \"command\" )\n\n== Mining ==\ncreateauxblock \"address\"\nsubmitauxblock \"hash\" \"auxpow\"\n\n== Network ==\ngetnetworkinfo"}"#
     );
     // It is behind the credential as the other calls are.
     let (status_line, answer) = call_with(mining_addr, None, help).await;

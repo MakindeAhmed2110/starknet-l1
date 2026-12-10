@@ -38,6 +38,8 @@ pub const GENESIS_ACCOUNTS_TAG: DomainTag = DomainTag::new("SNPQ/DEVNET-GENESIS-
 /// The devnets' slot in a miner's aux Merkle tree ("SP"). No other merge-mined chain is known
 /// to use it.
 pub const CHAIN_ID: ChainId = ChainId(0x5350);
+/// The one version of the peer protocol a devnet node speaks.
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::V5;
 pub const BASE_PRICE: u64 = 1;
 /// The reward minted per block, on top of the priority fees of its transactions.
 pub const BLOCK_REWARD: u128 = 1_000_000;
@@ -493,8 +495,8 @@ impl ChainParams {
         NodeConfig {
             network: self.network,
             relay_txs,
-            min_version: ProtocolVersion::V5,
-            max_version: ProtocolVersion::V5,
+            min_version: PROTOCOL_VERSION,
+            max_version: PROTOCOL_VERSION,
             genesis: self.genesis(),
             genesis_accounts,
             signature_scheme: self.scheme,

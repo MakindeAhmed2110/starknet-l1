@@ -5,6 +5,7 @@
 use serde_json::Value;
 
 use crate::mining_call::CallError;
+use crate::node_build::GET_NETWORK_INFO_USAGE;
 
 /// Another number of parameters than `help` takes (Bitcoin Core's `RPC_MISC_ERROR`).
 const WRONG_PARAMS: i32 = -1;
@@ -30,7 +31,7 @@ pub struct ServedMethod {
 pub const HELP_USAGE: &str = "help ( \"command\" )";
 
 /// Every method the port serves, in the order `help` lists them: by category, then by name.
-pub const SERVED_METHODS: [ServedMethod; 3] = [
+pub const SERVED_METHODS: [ServedMethod; 4] = [
     ServedMethod {
         category: "Control",
         name: "help",
@@ -49,6 +50,12 @@ pub const SERVED_METHODS: [ServedMethod; 3] = [
         usage: "submitauxblock \"hash\" \"auxpow\"",
         description: "Submits a solved auxpow for a block that was previously created by \
                       'createauxblock'.",
+    },
+    ServedMethod {
+        category: "Network",
+        name: "getnetworkinfo",
+        usage: GET_NETWORK_INFO_USAGE,
+        description: "Returns an object containing various state info regarding P2P networking.",
     },
 ];
 

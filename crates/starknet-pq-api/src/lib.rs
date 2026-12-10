@@ -26,7 +26,8 @@
 //! its callers for a credential:
 //!
 //! - [`mining_credential`]: what a caller presents, and whether it is asked to.
-//! - [`aux_calls`]: the two calls of the mining port, `createauxblock` and `submitauxblock`.
+//! - [`aux_calls`]: the calls of the mining port: `createauxblock` and `submitauxblock`, and
+//!   beside them `help` and `getnetworkinfo`.
 //! - [`help_call`]: `help`, which tells a caller the methods the port serves.
 //! - [`mining_call`]: one call on the mining port and its answer, as pool software writes
 //!   and reads them.
@@ -36,6 +37,7 @@
 //! - [`mining_counters`]: counts of the port's calls, their outcomes and its refusals.
 //! - [`mining_http_layer`]: the path, the method and HTTP basic authentication in front of them.
 //! - [`mining_server`]: their server.
+//! - [`node_build`]: `getnetworkinfo`, which tells a caller the node's build and connections.
 //!
 //! Every read takes one turn of the node's service loop, so its answer belongs to one tip.
 //! Reads from a database snapshot, and the block stream over WebSocket, come later.
@@ -57,4 +59,5 @@ pub mod mining_credential;
 pub mod mining_http_layer;
 pub mod mining_server;
 pub mod network_info;
+pub mod node_build;
 pub mod rpc_methods;

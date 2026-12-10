@@ -2617,7 +2617,15 @@ as Bitcoin Core does. The port also answers `help` (`help_call`), since pool sof
 has and searches the answer for the two names: without a command the usage line of every method the port serves,
 under a line per category as Bitcoin Core's `help` lists its own; with a method's name its usage and a sentence;
 with another name the text `help: unknown command: NAME`, which is Bitcoin Core's answer and no error. It is behind
-the same credential and counted by method like the other calls. A producer keeps what the
+the same credential and counted by method like the other calls. So is `getnetworkinfo` (`node_build`), which pool
+software calls before it takes work, refusing a node whose `connections` is 0: it answers six fields of Bitcoin
+Core's, `version` and `subversion` of the build, `protocolversion` of the peer protocol, `connections`, the
+number of connections to peers that are open, one whose handshake is not done included, as Bitcoin Core counts its
+own, and `connections_in` and `connections_out`, those the peers opened and those the node opened, both read in one
+turn of the node so that they add up to `connections`. No other field is answered and none is made up. The node has
+no value for `localservices`, `localservicesnames`, `timeoffset`, `networkactive`, `networks`, `relayfee`,
+`incrementalfee`, `localaddresses` and `warnings`. `localrelay` is not published: the node's `relay_txs` says it
+keeps a transaction pool and wants announcements, which is not shown to mean what Bitcoin Core's field does. A producer keeps what the
 candidates of its template share, and the candidate of a reward address is that with the address: one header
 hash, with no transaction chosen or executed again. Every candidate of a template carries the template's
 timestamp, not the time it was made: what a block releases and what its transactions do depend on its time

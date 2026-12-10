@@ -1,7 +1,8 @@
 //! The calls of the mining port (design §6.8): `createauxblock(address)` hands pool
 //! software a block candidate that pays its address, and `submitauxblock(hash, auxpow)` takes
 //! the proof of work for it. Their fields, byte orders and error codes are Namecoin's. Beside
-//! them `help` ([`crate::help_call`]) tells a caller which methods the port serves.
+//! them `help` ([`crate::help_call`]) tells a caller which methods the port serves, and
+//! `getnetworkinfo` ([`crate::node_build`]) the node's build and connections.
 //!
 //! A hash is written and read as `uint256::GetHex` writes one: 64 hex digits of its bytes in
 //! reversed order, without a prefix. The full target is the hex of its bytes, least
@@ -24,6 +25,7 @@ use crate::hex_param::digest_from_hex;
 use crate::mining_call::CallError;
 use crate::mining_call_service::{CallFuture, MiningCalls, method_not_found};
 use crate::mining_counters::{CalledMethod, MiningCounters, SubmissionOutcome};
+use crate::node_build::{NodeBuild, network_info};
 
 /// The call has another number of parameters than its method takes (Bitcoin Core's
 /// `RPC_MISC_ERROR`, which it answers with the method's usage).
@@ -74,31 +76,43 @@ impl TargetName {
     }
 }
 
-/// What answers the two calls: a node, the chain ID the answer names, and the name the
-/// answer gives the full target.
+/// What answers the port's calls: a node and its build, the chain ID the answer to
+/// `createauxblock` names, and the name that answer gives the full target.
 pub struct AuxCalls {
     handle: NodeHandle,
+    build: NodeBuild,
     chain_id: ChainId,
     target_name: TargetName,
     counters: Arc<MiningCounters>,
 }
 
 impl AuxCalls {
-    /// The calls on the node of `handle`, whose rules have the chain ID `chain_id`, with
+    /// The calls on the node of `handle`, a node of `build` whose rules have the chain ID `chain_id`, with
     /// the full target of a candidate under `target_name`, counted in `counters`: each by
     /// its method, and each `submitauxblock` by its outcome.
     pub const fn new(
         handle: NodeHandle,
+        build: NodeBuild,
         chain_id: ChainId,
         target_name: TargetName,
         counters: Arc<MiningCounters>,
     ) -> Self {
         Self {
             handle,
+            build,
             chain_id,
             target_name,
             counters,
         }
+    }
+
+    async fn get_network_info(&self, params: &[Value]) -> Result<Value, CallError> {
+        let peer_counts = self
+            .handle
+            .peer_counts()
+            .await
+            .map_err(|_| service_stopped())?;
+        network_info(&self.build, peer_counts, params)
     }
 
     async fn create_aux_block(&self, params: &[Value]) -> Result<Value, CallError> {
@@ -149,6 +163,10 @@ impl MiningCalls for AuxCalls {
                 "help" => {
                     self.counters.count_call(CalledMethod::Help);
                     help(&SERVED_METHODS, &params)
+                }
+                "getnetworkinfo" => {
+                    self.counters.count_call(CalledMethod::GetNetworkInfo);
+                    self.get_network_info(&params).await
                 }
                 _ => {
                     self.counters.count_call(CalledMethod::Other);
