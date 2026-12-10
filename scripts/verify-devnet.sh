@@ -3,8 +3,9 @@
 # the flows it covers have tests of their own in crates/starknet-pq-devnet/tests, all but the
 # canceled and overdrawn payments, which wait ten block intervals, too long for a test CI runs.
 #
-# Starts two block producers, a miner that seals for both and a wallet on localhost, in memory,
-# and checks from their metrics endpoints that the chain grows, the miner sealed its blocks, the
+# Starts two block producers, a miner on the first one's mining calls and a wallet on localhost,
+# in memory, and checks from the nodes' metrics endpoints and the miner's status lines that the
+# chain grows, the miner's proofs made its blocks, the
 # wallet's payments are included, its delayed ones released, and those it cancels or overdraws
 # dropped, both producers are on the same tip, and no process judged a signature or a block
 # invalid; and from the second producer's JSON-RPC API that it answers its health check and names
@@ -16,15 +17,11 @@
 #   scripts/verify-devnet.sh
 #
 # Environment: BASE_PORT (default 19000; the script uses BASE_PORT to BASE_PORT+199),
-# STEP_TIMEOUT_SECS (how long each step may take, default 60), MINING_RPC (1: the first
-# producer serves the mining calls, and the miner is no node but a process given that port and
-# the producer's cookie file; it has no metrics endpoint, so its figures are read from the
-# status lines it prints; default 0, where the miner is a peer of both producers).
+# STEP_TIMEOUT_SECS (how long each step may take, default 60).
 set -euo pipefail
 
 base_port=${BASE_PORT:-19000}
 step_timeout_secs=${STEP_TIMEOUT_SECS:-60}
-mining_rpc=${MINING_RPC:-0}
 target_height=10
 target_confirmed_payments=5
 # Every wait in this script is bounded by a step timeout, so the processes need no longer.
@@ -56,22 +53,16 @@ trap 'exit 143' TERM
 common=(--network 4242 --difficulty 9000000 --fixed-difficulty --block-interval-secs 1
     --funded-accounts 16 --status-secs 2 --run-secs "$run_secs")
 names=(producer-0 producer-1 wallet miner)
-metrics_ports=("$((base_port + 100))" "$((base_port + 101))" "$((base_port + 199))"
-    "$((base_port + 198))")
+metrics_ports=("$((base_port + 100))" "$((base_port + 101))" "$((base_port + 199))")
 api_port=$((base_port + 150))
 mining_port=$((base_port + 140))
 cookie_file=$log_dir/producer-0.cookie
-# The processes with a metrics endpoint are the first of `names`: all four, or all but the
-# miner on the mining calls.
-num_with_metrics=4
-mining_flags=()
-if [ "$mining_rpc" = 1 ]; then
-    num_with_metrics=3
-    mining_flags=(--mining-listen "127.0.0.1:$mining_port" --mining-cookie-file "$cookie_file")
-fi
+# The processes with a metrics endpoint are the first of `names`: all but the miner, which is
+# no node and whose figures are read from the status lines it prints.
+num_with_metrics=3
 
 "$node_bin" run --listen "127.0.0.1:$base_port" --producer 1 \
-    ${mining_flags[@]+"${mining_flags[@]}"} \
+    --mining-listen "127.0.0.1:$mining_port" --mining-cookie-file "$cookie_file" \
     --metrics-listen "127.0.0.1:${metrics_ports[0]}" "${common[@]}" \
     >"$log_dir/producer-0.log" 2>&1 &
 pids+=($!)
@@ -85,31 +76,23 @@ pids+=($!)
     --metrics-listen "127.0.0.1:${metrics_ports[2]}" "${common[@]}" \
     >"$log_dir/wallet.log" 2>&1 &
 pids+=($!)
-if [ "$mining_rpc" = 1 ]; then
-    # The miner reads the cookie once, when it starts: wait for the producer to write it.
-    cookie_deadline=$((SECONDS + step_timeout_secs))
-    until [ -s "$cookie_file" ]; do
-        if ! kill -0 "${pids[0]}" 2>/dev/null || [ "$SECONDS" -ge "$cookie_deadline" ]; then
-            echo "FAIL  the first producer writes its mining cookie (no file at $cookie_file)"
-            echo "--- last lines of producer-0.log"
-            tail -n 15 "$log_dir/producer-0.log" || true
-            echo "logs kept in $log_dir"
-            exit 1
-        fi
-        sleep 1
-    done
-    # One thread, as the miner that is a peer hashes on. Its blocks pay an address of its own.
-    "$node_bin" miner --mining-rpc "http://127.0.0.1:$mining_port/" \
-        --mining-cookie-file "$cookie_file" --reward-address "$(printf '%064x' 1000)" \
-        --threads 1 --status-secs 2 --run-secs "$run_secs" \
-        >"$log_dir/miner.log" 2>&1 &
-else
-    # Candidates are not relayed: the miner dials both producers.
-    "$node_bin" miner --listen "127.0.0.1:$((base_port + 98))" --peer "127.0.0.1:$base_port" \
-        --peer "127.0.0.1:$((base_port + 1))" \
-        --metrics-listen "127.0.0.1:${metrics_ports[3]}" "${common[@]}" \
-        >"$log_dir/miner.log" 2>&1 &
-fi
+# The miner reads the cookie once, when it starts: wait for the producer to write it.
+cookie_deadline=$((SECONDS + step_timeout_secs))
+until [ -s "$cookie_file" ]; do
+    if ! kill -0 "${pids[0]}" 2>/dev/null || [ "$SECONDS" -ge "$cookie_deadline" ]; then
+        echo "FAIL  the first producer writes its mining cookie (no file at $cookie_file)"
+        echo "--- last lines of producer-0.log"
+        tail -n 15 "$log_dir/producer-0.log" || true
+        echo "logs kept in $log_dir"
+        exit 1
+    fi
+    sleep 1
+done
+# One thread. Its blocks pay the reward address of the producer it mines on, number 1.
+"$node_bin" miner --mining-rpc "http://127.0.0.1:$mining_port/" \
+    --mining-cookie-file "$cookie_file" --reward-address "$(printf '%064x' 1)" \
+    --threads 1 --status-secs 2 --run-secs "$run_secs" \
+    >"$log_dir/miner.log" 2>&1 &
 pids+=($!)
 
 # metric <process index> <metric name, with labels if it has any>: the sample's value, or
@@ -179,16 +162,6 @@ chain_grows() {
         [ "${height:-0}" -ge "$target_height" ] && reached=$((reached + 1))
     done
     [ "$reached" -eq "$num_with_metrics" ]
-}
-
-# Every block needed a seal from the miner, the only process that hashes.
-miner_sealed() {
-    local sent hashes producer_hashes
-    sent=$(metric 3 spq_miner_seals_sent_total)
-    hashes=$(metric 3 spq_miner_hashes_total)
-    producer_hashes=$(metric 0 spq_miner_hashes_total)
-    seen="miner seals sent=${sent:-?} hashes=${hashes:-?}, producer-0 hashes=${producer_hashes:-?}"
-    [ "${sent:-0}" -ge "$target_height" ] && [ "${producer_hashes:-1}" -eq 0 ]
 }
 
 # The miner on the mining calls, by the last status line it printed:
@@ -295,12 +268,8 @@ api_answers() {
 step "every process answers on its metrics endpoint" all_answer
 step "the chain reaches height $target_height on every process" chain_grows
 step "the second producer's API passes its health check and names the tip" api_answers
-if [ "$mining_rpc" = 1 ]; then
-    step "the miner's proofs were accepted for the chain's blocks and the producers hashed nothing" \
-        miner_proofs_accepted
-else
-    step "the miner sealed the chain's blocks and the producers hashed nothing" miner_sealed
-fi
+step "the miner's proofs were accepted for the chain's blocks and the producers hashed nothing" \
+    miner_proofs_accepted
 step "the wallet's payments are included in blocks" payments_included
 step "the wallet's delayed payments are released on both producers" delayed_payments_released
 step "the wallet's canceled payments are dropped on both producers" delayed_payments_canceled

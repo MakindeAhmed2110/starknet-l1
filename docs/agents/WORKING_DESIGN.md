@@ -2527,7 +2527,8 @@ software, since only that shows which bytes pools send.
    would be in both and no test of ours would show it; software written elsewhere can. It is run by hand, not
    in CI, and of the steps below only the last waits for it. Not run yet.
 3. The devnets' miner becomes a client of the same two calls, so that a devnet runs what a pool runs (built,
-   see "In the code" below; the devnet's scripts still start the miner that is a peer).
+   see "In the code" below; the devnet's scripts and flows start this miner, and the miner that is a
+   peer is still a command of the binary).
 4. The miner peer and its two messages (6.5) then have no use and are removed. Until then a producer serves
    both, so that every step leaves a network that mines.
 5. The stored and relayed format becomes the one the run of step 2 used.

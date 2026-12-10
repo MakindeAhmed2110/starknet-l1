@@ -8,12 +8,12 @@ processes print and export. The [README](../README.md) has the short version.
 `scripts/devnet.sh 3` runs three block producers on localhost (the `spq-devnet` binary of
 `crates/starknet-pq-devnet`: the real producer with a difficulty adjusted every 60 blocks to hold
 a set block interval, `BLOCK_INTERVAL_SECS`, and a genesis state that funds a set of accounts), a
-miner (`spq-devnet miner`: a node that dials every producer, takes their block candidates and
-seals one at a time, drawn at random, with SHA-256d work on a simulated Bitcoin header; it is the
-only process that hashes, and a network without one makes no blocks), a
+miner on each producer's mining calls (`spq-devnet miner --mining-rpc`, below: it is given
+candidates by its producer and does SHA-256d work on a simulated Bitcoin header for them; the
+miners are the only processes that hash, and a network without one makes no blocks), a
 wallet (`spq-devnet wallet`: a node that produces no blocks, holds the keys of
 those accounts, sends signed payments to the producers and tracks the balances and nonces) and a
-late joiner; logs go to `devnet-logs/`. With `DATA_DIR=<dir>` every process keeps its chain and state on disk (`--data-dir`, a redb database file) and continues from them on the next run. A database file of another format version than the build's is refused when it opens, and so is one written by a build before the format version restarted at 1: remove the directory, and the devnet starts over from its genesis. A build that changes the network's constants, such as the delay parameters (`delay_params` in `crates/starknet-pq-devnet/src/chain_params.rs`), restarts the whole devnet the same way, every process's directory removed: a database is not bound to those constants, so one written under others still opens, and nodes of the two builds take each other as peers.
+late joiner; logs go to `devnet-logs/`. With `DATA_DIR=<dir>` every node keeps its chain and state on disk (`--data-dir`, a redb database file) and continues from them on the next run. A database file of another format version than the build's is refused when it opens, and so is one written by a build before the format version restarted at 1: remove the directory, and the devnet starts over from its genesis. A build that changes the network's constants, such as the delay parameters (`delay_params` in `crates/starknet-pq-devnet/src/chain_params.rs`), restarts the whole devnet the same way, every process's directory removed: a database is not bound to those constants, so one written under others still opens, and nodes of the two builds take each other as peers.
 
 To run a network on Kubernetes, one producer, miner or wallet per pod with its own volume, see
 [`deploy/k8s`](../deploy/k8s/README.md).
@@ -32,13 +32,14 @@ It prints what it mines on, then a status line every `--status-secs`:
 `miner: hashes … | proofs accepted … refused … failed … | polls failed …`. It has no metrics
 endpoint yet. A producer run with `--mining-listen` serves the two calls (below).
 
-`MINING_RPC=1 scripts/devnet.sh 3` runs the network with such miners in place of the miner that
-is a peer, which stays the default: every producer serves the mining calls on a port of its own
-(`BASE_PORT+40+i`) and writes its cookie to `devnet-logs/producer-<i>.cookie`, and miner `i` is
+`scripts/devnet.sh 3` runs the network with such miners: every producer serves the mining calls
+on a port of its own (`BASE_PORT+40+i`) and writes its cookie to
+`devnet-logs/producer-<i>.cookie`, and miner `i` of `MINERS` (default: as many as producers) is
 given the port and the cookie of producer `i` modulo the number of producers, hashes on
-`MINER_THREADS` threads (default 1) and is paid at an address of its own. A producer nobody
+`MINER_THREADS` threads (default 1) and is paid at that producer's reward address, so that the
+producer's status line and metrics count the blocks as its own. A producer nobody
 mines on makes no block of its own and follows the others. A proof for a block another miner's
-block came before is counted under `failed`. `MINING_RPC=1 scripts/verify-devnet.sh` is the
+block came before is counted under `failed`. `scripts/verify-devnet.sh` is the
 smoke test on the same setup, with one such miner on the first producer. On Kubernetes the
 miners are `deploy/k8s/rpc-miner` ([`deploy/k8s`](../deploy/k8s/README.md), "Mine on the mining
 calls").
