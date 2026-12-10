@@ -47,7 +47,9 @@ use crate::transaction::{
     Action as TxAction, ActionBody, Amount, Nonce, Transaction, TransactionBody, action_least_gas,
     authorization_digest, have_positive_amounts, size_bytes,
 };
-use crate::transfer_status::{self, DelayedStatus, DelayedStatusError};
+use crate::transfer_status::{
+    self, DelayedStatus, DelayedStatusError, TransferEffect, TransferStatusEntry,
+};
 use crate::tx_execution::{Signers, TxFailure};
 use crate::tx_list_entry::{TxListEntry, listed_tx_ids};
 use crate::tx_placement::TxPlacement;
@@ -861,6 +863,29 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                     .map(|row| row.cancel_count())
             },
         )
+    }
+
+    /// What the block `block_hash` of the current chain did with the transfer `tx_id` it
+    /// includes, from the status index: [`TransferEffect::Delayed`], with the release time
+    /// the request set, when the block holds the transfer's request; else
+    /// [`TransferEffect::Paid`]. A later reschedule does not change it: [`Self::delayed_status`]
+    /// gives the time at the tip.
+    pub fn transfer_effect(&self, tx_id: TxHash, block_hash: BlockHash) -> TransferEffect {
+        self.storage
+            .transfer_status(tx_id)
+            .into_iter()
+            .find_map(|(entry_block, entry)| match entry {
+                TransferStatusEntry::Requested(request) if entry_block == block_hash => {
+                    Some(TransferEffect::Delayed {
+                        release_time: request.release_time,
+                    })
+                }
+                TransferStatusEntry::Requested(_) | TransferStatusEntry::Examined(_) => None,
+            })
+            // The rule, not a substitute: every block of the current chain holds the request
+            // of each transfer it queued (format version 15), so a transfer without one was
+            // paid.
+            .unwrap_or(TransferEffect::Paid)
     }
 
     /// What the release phases of the top blocks of the current chain did with the delayed

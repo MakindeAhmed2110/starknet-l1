@@ -7,7 +7,7 @@ use starknet_pq_p2p::hash::{Address, TxHash};
 use starknet_pq_p2p::release_outcome::{ReleaseEffect, ReleaseListEntry};
 use starknet_pq_p2p::storage::{AccountRecord, ChainTip};
 use starknet_pq_p2p::transaction::{Action, TransactionBody};
-use starknet_pq_p2p::transfer_status::{DelayedState, DelayedStatus, DropReason};
+use starknet_pq_p2p::transfer_status::{DelayedState, DelayedStatus, DropReason, TransferEffect};
 use starknet_pq_p2p::tx_list_entry::TxListEntry;
 use starknet_pq_p2p::tx_placement::TxPlacement;
 
@@ -278,6 +278,21 @@ pub struct BodyResult {
     /// The encoded definition the body declares for its account, as hex: an account's first
     /// transaction carries one. `null` for any later transaction.
     pub definition: Option<String>,
+    /// What the block did with a transfer: `paid` at once, or `delayed`, queued until
+    /// `release_time`. `null` for any other action, and in a block off the current chain.
+    pub effect: Option<EffectName>,
+    /// For a `delayed` transfer, the release time the block queued it with, in seconds: its
+    /// request's. A later reschedule moves it, which `spq_getTransactionStatus` shows. `null`
+    /// for any other.
+    pub release_time: Option<u64>,
+}
+
+/// What a block did with a transfer it includes, as `spq_getBlock` names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EffectName {
+    Paid,
+    Delayed,
 }
 
 /// What a transaction does, as `spq_getBlock` names it.
@@ -289,9 +304,18 @@ pub enum ActionName {
     Alert,
 }
 
-impl From<&TransactionBody> for BodyResult {
-    fn from(body: &TransactionBody) -> Self {
+impl BodyResult {
+    /// `body`, with what its block did with it if it transfers (`None` for any other action,
+    /// and for a block off the current chain).
+    pub fn new(body: &TransactionBody, effect: Option<TransferEffect>) -> Self {
         let action = body.action_body();
+        let (effect, release_time) = match effect {
+            None => (None, None),
+            Some(TransferEffect::Paid) => (Some(EffectName::Paid), None),
+            Some(TransferEffect::Delayed { release_time }) => {
+                (Some(EffectName::Delayed), Some(release_time))
+            }
+        };
         let (action_name, transfers) = match &action.action {
             Action::Transfers(transfers) => (ActionName::Transfers, transfers.as_slice()),
             Action::ChangeDefinition(_) => (ActionName::ChangeDefinition, [].as_slice()),
@@ -315,6 +339,8 @@ impl From<&TransactionBody> for BodyResult {
                 .declaration
                 .as_ref()
                 .map(|declaration| to_hex(&ledger_core::Encode::encode(&declaration.definition))),
+            effect,
+            release_time,
         }
     }
 }
@@ -472,7 +498,17 @@ impl BlockResult {
                 block
                     .bodies
                     .as_ref()
-                    .map(|bodies| bodies.iter().map(BodyResult::from).collect())
+                    .map(|bodies| match &block.transfer_effects {
+                        Some(effects) => bodies
+                            .iter()
+                            .zip(effects)
+                            .map(|(body, effect)| BodyResult::new(body, *effect))
+                            .collect(),
+                        None => bodies
+                            .iter()
+                            .map(|body| BodyResult::new(body, None))
+                            .collect(),
+                    })
             }),
             releases: parts.releases.then(|| {
                 block

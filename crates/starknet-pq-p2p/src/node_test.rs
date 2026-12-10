@@ -9115,6 +9115,32 @@ fn test_a_transfers_entries_in_the_status_index_and_its_status_come_and_go_with_
 }
 
 #[test]
+fn test_a_transfer_is_queued_by_the_block_that_holds_its_request_and_paid_by_any_other() {
+    use crate::transfer_status::TransferEffect;
+
+    // A transfer that waits: the block that includes it queued it until its due time.
+    let (node, _, transfer, due_time) = node_with_a_waiting_transfer();
+    let request_block = node.tip().hash;
+    assert_eq!(
+        node.transfer_effect(transfer.tx_hash(), request_block),
+        TransferEffect::Delayed {
+            release_time: due_time
+        }
+    );
+
+    // A transfer of an account that waits for nothing: the block paid it.
+    let mut node = new_node();
+    let peer = pool_peer(&mut node, 1);
+    let (block, _) = node_past_account_1s_declaration(&mut node, peer);
+    let paid = transaction(1, 0, 2, 2, 100);
+    assert_eq!(node.tip().hash, block.hash());
+    assert_eq!(
+        node.transfer_effect(paid.tx_hash(), block.hash()),
+        TransferEffect::Paid
+    );
+}
+
+#[test]
 fn test_a_config_change_cancels_a_waiting_transfer_at_once_and_a_block_drops_it_later() {
     use ledger_core::DefinitionChange;
 

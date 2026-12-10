@@ -110,6 +110,18 @@ pub enum DropReason {
     InsufficientFunds,
 }
 
+/// What a block of the current chain did with a transfer it includes
+/// (`docs/agents/ACCOUNT_TX_DESIGN.md`, 4.4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransferEffect {
+    /// The block paid it: the sender was debited and every recipient credited.
+    Paid,
+    /// The block queued it until `release_time`, in seconds: the release time its request
+    /// set. A later release phase may move that time or drop the transfer; where it stands at
+    /// the tip is its [`DelayedStatus`].
+    Delayed { release_time: u64 },
+}
+
 /// What a transfer's entries in the status index, or its sender's config row, should not be:
 /// a broken invariant of what the node wrote.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -305,7 +305,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     assert_eq!(
         result(api, "spq_getNetwork", json!({})).await,
         json!({
-            "api_version": "0.6.0",
+            "api_version": "0.7.0",
             "network_id": 45,
             "genesis_hash": genesis_hash,
             "scheme": "SLH-BLAKE2s-128s",
@@ -529,6 +529,9 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             "transfers": [{"recipient": recipient, "amount": AMOUNT.to_string()}],
             // The payer's first transaction declares its account.
             "definition": hex(&api_node.accounts.declaration(PAYER).definition.encode()),
+            // The payer's transfers wait for nothing: the block paid it.
+            "effect": "paid",
+            "release_time": null,
         }])
     );
     let mut without_bodies = with_bodies.clone();
@@ -805,6 +808,21 @@ async fn a_transfer_that_waits_is_listed_in_the_releases_of_the_block_that_relea
         (&requested["release_commitment"], &requested["releases"]),
         (&json!(empty_root), &json!([]))
     );
+    // It queued the transfer, until the due time.
+    let due_time = requested["timestamp"].as_u64().unwrap() + FUNDED_TRANSFER_DELAY_SECS;
+    let with_bodies = result(
+        api,
+        "spq_getBlock",
+        json!({"block_id": included["block_hash"], "bodies": true}),
+    )
+    .await;
+    let position = usize::try_from(included["position"].as_u64().unwrap()).unwrap();
+    let queued = &with_bodies["transactions"][position];
+    assert_eq!(
+        (&queued["hash"], &queued["effect"], &queued["release_time"]),
+        (&json!(transfer_hash), &json!("delayed"), &json!(due_time)),
+        "{with_bodies}"
+    );
 
     // The first block stamped at its due time or after releases it, no later: the list names
     // it, its sender and its outcome, and the header commits to the root a client computes
@@ -847,7 +865,6 @@ async fn a_transfer_that_waits_is_listed_in_the_releases_of_the_block_that_relea
         released_in["release_commitment"],
         json!(hex(release_commitment(&[released]).as_bytes()))
     );
-    let due_time = requested["timestamp"].as_u64().unwrap() + FUNDED_TRANSFER_DELAY_SECS;
     assert!(
         released_in["timestamp"].as_u64().unwrap() >= due_time,
         "released before its due time {due_time}: {released_in}"

@@ -10,7 +10,7 @@ use starknet_pq_p2p::node::ConfigAtTip;
 use starknet_pq_p2p::release_outcome::ReleaseOutcome;
 use starknet_pq_p2p::storage::{BlockStatus, StoredHeader};
 use starknet_pq_p2p::transaction::{ActionBody, Amount, Nonce, Transfer, Transfers};
-use starknet_pq_p2p::transfer_status::DelayedStatusError;
+use starknet_pq_p2p::transfer_status::{DelayedStatusError, TransferEffect};
 use starknet_pq_p2p::units::{Height, Work};
 
 use super::*;
@@ -337,7 +337,7 @@ fn test_a_body_names_its_action_and_the_definition_it_declares() {
         declaration: Some(declaration.clone()),
         ..*transfers
     }));
-    let result = BodyResult::from(&first);
+    let result = BodyResult::new(&first, None);
     assert_eq!(result.action, ActionName::Transfers);
     assert_eq!(result.sender, to_hex(declaration.address().as_bytes()));
     assert_eq!(
@@ -346,7 +346,7 @@ fn test_a_body_names_its_action_and_the_definition_it_declares() {
     );
     // An alert moves nothing: no transfers, and its own name.
     let alert = body_with(Action::Alert(AlertLevel::Low));
-    let result = BodyResult::from(&alert);
+    let result = BodyResult::new(&alert, None);
     assert_eq!(result.transfers, vec![]);
     assert_eq!(serde_json::to_value(result.action).unwrap(), json!("alert"));
     assert_eq!(
@@ -419,6 +419,9 @@ fn a_block_lists_its_hashes_and_its_bodies_only_when_asked() {
             {"recipient": hex_of(9), "amount": "1"},
         ],
         "definition": null,
+        // No effects read: a block off the current chain.
+        "effect": null,
+        "release_time": null,
     }]);
     assert_eq!(
         serde_json::to_value(BlockResult::new(
@@ -434,6 +437,63 @@ fn a_block_lists_its_hashes_and_its_bodies_only_when_asked() {
     assert_eq!(
         serde_json::to_value(BlockResult::new(&contents(None), BODIES)).unwrap(),
         not_held
+    );
+}
+
+#[test]
+fn test_each_transfer_of_a_block_on_the_chain_shows_whether_it_was_paid_or_queued() {
+    let paid = body();
+    let TransactionBody::Action(transfers) = body();
+    let delayed = TransactionBody::Action(Box::new(ActionBody {
+        nonce: Nonce(4),
+        ..*transfers
+    }));
+    let alert = body_with(Action::Alert(AlertLevel::Low));
+    let bodies = vec![paid, delayed, alert];
+    let contents = BlockContents {
+        transfer_effects: Some(vec![
+            Some(TransferEffect::Paid),
+            Some(TransferEffect::Delayed {
+                release_time: 1_764_750_120,
+            }),
+            None,
+        ]),
+        bodies: Some(bodies.clone()),
+        ..block_contents(
+            bodies
+                .iter()
+                .map(|body| TxListEntry {
+                    tx_id: body.tx_hash(),
+                    owner: KeyHash::from([0xc1; 32]),
+                    custodian: None,
+                })
+                .collect(),
+        )
+    };
+    let result = serde_json::to_value(BlockResult::new(&contents, BODIES)).unwrap();
+    let effects: Vec<_> = result["transactions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|transaction| {
+            (
+                transaction["action"].clone(),
+                transaction["effect"].clone(),
+                transaction["release_time"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        effects,
+        vec![
+            (json!("transfers"), json!("paid"), json!(null)),
+            (
+                json!("transfers"),
+                json!("delayed"),
+                json!(1_764_750_120_u64)
+            ),
+            (json!("alert"), json!(null), json!(null)),
+        ]
     );
 }
 
@@ -546,6 +606,7 @@ fn block_contents(tx_list: Vec<TxListEntry>) -> BlockContents {
         },
         tx_list,
         bodies: None,
+        transfer_effects: None,
         releases: None,
     }
 }

@@ -661,6 +661,7 @@ async fn a_local_submission_reports_the_senders_account_of_its_own_turn() {
         stored: node.header(genesis_tip.hash).await.unwrap().unwrap(),
         tx_list: vec![],
         bodies: None,
+        transfer_effects: None,
         releases: None,
     };
     for selector in [
@@ -687,6 +688,7 @@ async fn a_local_submission_reports_the_senders_account_of_its_own_turn() {
             .unwrap(),
             Some(BlockContents {
                 bodies: Some(vec![]),
+                transfer_effects: Some(vec![]),
                 ..genesis_block.clone()
             }),
             "{selector:?} with bodies"

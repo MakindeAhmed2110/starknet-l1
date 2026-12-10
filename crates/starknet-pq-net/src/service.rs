@@ -30,8 +30,8 @@ use starknet_pq_p2p::release_outcome::ReleaseListEntry;
 use starknet_pq_p2p::rules::ConsensusRules;
 use starknet_pq_p2p::seal::Seal;
 use starknet_pq_p2p::storage::{AccountRecord, ChainTip, Storage, StoredHeader};
-use starknet_pq_p2p::transaction::{Transaction, TransactionBody};
-use starknet_pq_p2p::transfer_status::{DelayedStatus, DelayedStatusError};
+use starknet_pq_p2p::transaction::{Action as TxAction, Transaction, TransactionBody};
+use starknet_pq_p2p::transfer_status::{DelayedStatus, DelayedStatusError, TransferEffect};
 use starknet_pq_p2p::tx_list_entry::{TxListEntry, listed_tx_ids};
 use starknet_pq_p2p::tx_placement::TxPlacement;
 use starknet_pq_p2p::units::{Height, NetworkId, PeerId};
@@ -195,6 +195,11 @@ pub struct BlockContents {
     /// The bodies, in block order: `None` when not asked for, or when the node does not hold
     /// them all.
     pub bodies: Option<Vec<TransactionBody>>,
+    /// With the bodies, for a block of the current chain: what the block did with each
+    /// transaction, in block order ([`Node::transfer_effect`]), `None` for one that does not
+    /// transfer. `None` when there are no bodies, and for a block off the current chain, which
+    /// the status index does not cover.
+    pub transfer_effects: Option<Vec<Option<TransferEffect>>>,
     /// Each delayed transfer the block's release phase examined, in order, with its sender and
     /// its outcome (`docs/agents/ACCOUNT_TX_DESIGN.md`, 4.4): `None` when not asked for, or
     /// for a block off the current chain, whose list the node does not hold. Empty for
@@ -1028,6 +1033,19 @@ where
         } else {
             None
         };
+        let transfer_effects = bodies
+            .as_ref()
+            .filter(|_| chain.is_on_main_chain(hash))
+            .map(|bodies| {
+                bodies
+                    .iter()
+                    .zip(&tx_list)
+                    .map(|(body, entry)| {
+                        matches!(body.action_body().action, TxAction::Transfers(_))
+                            .then(|| self.node.transfer_effect(entry.tx_id, hash))
+                    })
+                    .collect()
+            });
         let releases = if !parts.releases {
             None
         } else if stored.height == Height::GENESIS {
@@ -1042,6 +1060,7 @@ where
             stored,
             tx_list,
             bodies,
+            transfer_effects,
             releases,
         })
     }
