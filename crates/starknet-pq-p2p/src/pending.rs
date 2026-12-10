@@ -9,9 +9,9 @@ use std::cmp::Reverse;
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use crate::aux_pow::AuxPow;
 use crate::block::BlockHeader;
 use crate::hash::{BlockHash, TxHash};
-use crate::seal::Seal;
 use crate::transaction::{Transaction, size_bytes};
 use crate::tx_list_entry::TxListEntry;
 use crate::units::{Height, PeerId, Work};
@@ -29,8 +29,8 @@ pub enum BlockOrigin {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PendingBlock {
     pub header: BlockHeader,
-    /// The seal the block arrived with, checked on arrival.
-    pub seal: Box<Seal>,
+    /// The AuxPoW the block arrived with, checked on arrival.
+    pub aux_pow: Box<AuxPow>,
     /// The block's transaction list, each ID with the key hashes of the block's copy.
     pub tx_list: Vec<TxListEntry>,
     pub height: Height,

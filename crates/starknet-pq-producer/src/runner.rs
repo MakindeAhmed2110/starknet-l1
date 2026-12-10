@@ -1,6 +1,6 @@
 //! One block producer as a process: the service with its peers and the chain watch, with the
 //! status that sums them up. The consensus rules and the `NodeConfig` (genesis included) are the
-//! caller's. A producer seals nothing: its block candidates go to the miners that ask for them.
+//! caller's. A producer mines nothing: its block candidates go to the miners that ask for them.
 
 use core::fmt;
 use std::collections::BTreeSet;

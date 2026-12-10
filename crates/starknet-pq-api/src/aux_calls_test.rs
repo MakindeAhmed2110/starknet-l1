@@ -1,7 +1,7 @@
 use serde_json::json;
+use starknet_pq_p2p::aux_pow::AuxPowError;
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::compact_target::CompactTarget;
-use starknet_pq_p2p::seal::SealError;
 use starknet_pq_p2p::submitted_aux_pow::SubmittedAuxPowError;
 use starknet_pq_p2p::units::Height;
 
@@ -285,7 +285,7 @@ fn the_answer_to_submitauxblock_is_what_the_node_made_of_the_proof() {
     // `false`, each counted by its reason.
     for (not_stored, outcome) in [
         (
-            AuxProofRefusal::ProofFails(SealError::WorkNotMet),
+            AuxProofRefusal::ProofFails(AuxPowError::WorkNotMet),
             SubmissionOutcome::ProofFails,
         ),
         (

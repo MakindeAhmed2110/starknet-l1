@@ -24,12 +24,12 @@ pub use ledger_core::{
 };
 
 use crate::authorization_record::{AuthorizationRecord, RecordSigners, SignerKeys};
+use crate::aux_pow::AuxPow;
 use crate::block::BlockHeader;
 use crate::chain_proof::ChainProof;
 use crate::hash::{Address, BlockHash, TxHash};
 use crate::proven_range::ProvenRange;
 use crate::release_outcome::ReleaseListEntry;
-use crate::seal::Seal;
 use crate::transaction::{Transaction, TransactionBody};
 use crate::transfer_status::TransferStatusEntry;
 use crate::tx_list_entry::{TxListEntry, listed_tx_ids};
@@ -168,7 +168,7 @@ pub enum WriteOp {
         block_hash: BlockHash,
         stored: StoredHeader,
         /// The block's proof of work; `None` for genesis alone, which has none.
-        seal: Option<Box<Seal>>,
+        aux_pow: Option<Box<AuxPow>>,
         /// The block's transaction list, each ID with the key hashes of the block's copy:
         /// kept so that the commitment can be recomputed and served once the signatures are
         /// gone.
@@ -376,8 +376,8 @@ pub trait Storage: StateStorage {
 
     fn header(&self, block_hash: BlockHash) -> Option<StoredHeader>;
 
-    /// The seal a stored block was written with; `None` for genesis and for a block not stored.
-    fn seal(&self, block_hash: BlockHash) -> Option<Seal>;
+    /// The AuxPoW a stored block was written with; `None` for genesis and for a block not stored.
+    fn aux_pow(&self, block_hash: BlockHash) -> Option<AuxPow>;
 
     /// Every stored block, current chain and side chains, in no particular order.
     fn headers(&self) -> Vec<(BlockHash, StoredHeader)>;
@@ -464,7 +464,7 @@ pub struct MemoryStorage {
     chain_proof: Option<ChainProof>,
     pool_members: HashMap<TxHash, u64>,
     headers: HashMap<BlockHash, StoredHeader>,
-    seals: HashMap<BlockHash, Seal>,
+    aux_pows: HashMap<BlockHash, AuxPow>,
     block_txs: HashMap<BlockHash, Vec<TxListEntry>>,
     tx_blocks: HashMap<TxHash, HashSet<BlockHash>>,
     main_chain: BTreeMap<Height, BlockHash>,
@@ -585,7 +585,7 @@ impl Storage for MemoryStorage {
                 WriteOp::PutBlock {
                     block_hash,
                     stored,
-                    seal,
+                    aux_pow,
                     tx_list,
                 } => {
                     for entry in &tx_list {
@@ -595,8 +595,8 @@ impl Storage for MemoryStorage {
                             .insert(block_hash);
                     }
                     self.headers.insert(block_hash, stored);
-                    if let Some(seal) = seal {
-                        self.seals.insert(block_hash, *seal);
+                    if let Some(aux_pow) = aux_pow {
+                        self.aux_pows.insert(block_hash, *aux_pow);
                     }
                     self.block_txs.insert(block_hash, tx_list);
                 }
@@ -753,8 +753,8 @@ impl Storage for MemoryStorage {
         self.headers.get(&block_hash).copied()
     }
 
-    fn seal(&self, block_hash: BlockHash) -> Option<Seal> {
-        self.seals.get(&block_hash).cloned()
+    fn aux_pow(&self, block_hash: BlockHash) -> Option<AuxPow> {
+        self.aux_pows.get(&block_hash).cloned()
     }
 
     fn headers(&self) -> Vec<(BlockHash, StoredHeader)> {

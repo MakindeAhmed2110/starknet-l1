@@ -6,7 +6,10 @@ use std::net::{IpAddr, Ipv4Addr};
 
 use super::*;
 use crate::authorization_record::AuthorizationRecord;
-use crate::block::test_support::{header, relayed, seal, seal_with_extra_nonce, sealed};
+use crate::aux_pow::Sha256dHash;
+use crate::block::test_support::{
+    aux_pow, aux_pow_with_extra_nonce, header, relayed, with_aux_pow,
+};
 use crate::candidate_book::{CandidateCap, CandidateRefreshSecs};
 use crate::chain_proof::ChainProof;
 use crate::compact_target::CompactTarget;
@@ -15,7 +18,6 @@ use crate::config::test_support::config;
 use crate::proven_range::ProvenRange;
 use crate::rules::FixedTargetRules;
 use crate::rules::test_support::rules;
-use crate::seal::Sha256dHash;
 use crate::storage::{
     AccountConfig, BlockUndo, DelayedTransfer, DelayedTransferKey, MemoryStorage, StateStorage,
 };
@@ -221,7 +223,7 @@ pub(super) fn block_on(parent: BlockHash, txs: &[&Transaction], salt: u64) -> Re
     block_with_gas(parent, txs, salt, u128::from(gas))
 }
 
-/// A block on `parent` holding `txs` whose header carries `gas`, sealed. `salt` tells siblings
+/// A block on `parent` holding `txs` whose header carries `gas`, mined. `salt` tells siblings
 /// apart, through the timestamp.
 pub(super) fn block_with_gas(
     parent: BlockHash,
@@ -246,10 +248,10 @@ pub(super) fn block_with_gas(
     )
 }
 
-/// `block` with a seal of its header as it now stands: for a block whose header a test changed
-/// after it was sealed.
-fn resealed(mut block: RelayedBlock) -> RelayedBlock {
-    block.seal = Box::new(seal(&block.header));
+/// `block` with an AuxPoW of its header as it now stands: for a block whose header a test changed
+/// after it was mined.
+fn mined_again(mut block: RelayedBlock) -> RelayedBlock {
+    block.aux_pow = Box::new(aux_pow(&block.header));
     block
 }
 
@@ -2222,7 +2224,11 @@ fn a_block_that_came_by_a_header_sync_is_left_to_its_sync() {
     let block = block_on(node.tip().hash, &[&tx], 1);
     connect_with_work(&mut node, 1, true, Work::from(4));
     let source = PeerId(1);
-    node.handle_message(source, Message::Headers(vec![sealed(block.header)]), NOW);
+    node.handle_message(
+        source,
+        Message::Headers(vec![with_aux_pow(block.header)]),
+        NOW,
+    );
     node.handle_message(source, Message::Headers(vec![]), NOW);
     node.handle_message(source, tx_ids_reply(std::slice::from_ref(&block)), NOW);
     assert_eq!(
@@ -2399,8 +2405,8 @@ fn leaving_a_block_whose_undo_record_is_gone_panics() {
         fn header(&self, block_hash: BlockHash) -> Option<StoredHeader> {
             self.0.header(block_hash)
         }
-        fn seal(&self, block_hash: BlockHash) -> Option<Seal> {
-            self.0.seal(block_hash)
+        fn aux_pow(&self, block_hash: BlockHash) -> Option<AuxPow> {
+            self.0.aux_pow(block_hash)
         }
         fn headers(&self) -> Vec<(BlockHash, StoredHeader)> {
             self.0.headers()
@@ -2542,8 +2548,8 @@ impl Storage for CountingStorage {
         tx_ids.iter().for_each(|_| self.count_tx_read());
         self.inner.signed_bodies(tx_ids)
     }
-    fn seal(&self, block_hash: BlockHash) -> Option<Seal> {
-        self.inner.seal(block_hash)
+    fn aux_pow(&self, block_hash: BlockHash) -> Option<AuxPow> {
+        self.inner.aux_pow(block_hash)
     }
     fn pool_members(&self) -> Vec<(TxHash, u64)> {
         self.inner.pool_members()
@@ -2972,7 +2978,7 @@ fn a_header_sync_asks_for_the_missing_transactions_of_a_block_that_is_already_pe
     let second = PeerId(2);
     node.handle_message(
         second,
-        Message::Headers(vec![sealed(block.header), sealed(child.header)]),
+        Message::Headers(vec![with_aux_pow(block.header), with_aux_pow(child.header)]),
         NOW,
     );
     // The pending block joins the sync: the ID list of the new header is asked for, then the
@@ -3012,7 +3018,10 @@ fn a_sync_pass_asks_for_no_more_transactions_than_its_cap_and_never_splits_a_blo
     }
     connect_with_work(&mut node, 1, true, Work::from(8));
     let source = PeerId(1);
-    let headers: Vec<_> = blocks.iter().map(|block| sealed(block.header)).collect();
+    let headers: Vec<_> = blocks
+        .iter()
+        .map(|block| with_aux_pow(block.header))
+        .collect();
     node.handle_message(source, Message::Headers(headers), NOW);
     node.handle_message(source, Message::Headers(vec![]), NOW);
     node.drain_actions();
@@ -3048,7 +3057,11 @@ fn a_sync_pass_asks_for_no_more_transactions_than_its_cap_and_never_splits_a_blo
     let mut node = node_with(config);
     let block = block_on(node.tip().hash, &[&txs[0], &txs[1]], 1);
     connect_with_work(&mut node, 1, true, Work::from(4));
-    node.handle_message(source, Message::Headers(vec![sealed(block.header)]), NOW);
+    node.handle_message(
+        source,
+        Message::Headers(vec![with_aux_pow(block.header)]),
+        NOW,
+    );
     node.drain_actions();
     node.handle_message(source, tx_ids_reply(std::slice::from_ref(&block)), NOW);
     assert_eq!(tx_requests(&mut node), vec![tx_ids(0..2)]);
@@ -3092,7 +3105,10 @@ fn a_header_sync_asks_for_what_pending_blocks_lack_within_its_window_of_blocks_i
             .filter(|message| matches!(message, Message::GetListedTxs(_)))
             .collect()
     };
-    let headers: Vec<_> = blocks.iter().map(|block| sealed(block.header)).collect();
+    let headers: Vec<_> = blocks
+        .iter()
+        .map(|block| with_aux_pow(block.header))
+        .collect();
     node.handle_message(second, Message::Headers(headers.clone()), NOW);
     assert_eq!(
         tx_requests(&mut node),
@@ -3824,7 +3840,7 @@ fn header_violations_disconnect_the_relayer() {
             DisconnectReason::TooManyTxs { count: 9 },
         ),
         (
-            resealed(RelayedBlock {
+            mined_again(RelayedBlock {
                 header: BlockHeader {
                     base_price: 2,
                     ..good.header
@@ -3834,7 +3850,7 @@ fn header_violations_disconnect_the_relayer() {
             DisconnectReason::WrongBasePrice,
         ),
         (
-            resealed(RelayedBlock {
+            mined_again(RelayedBlock {
                 header: BlockHeader {
                     difficulty_target: CompactTarget::from_bits(0x1d00_ffff).unwrap(),
                     ..good.header
@@ -3844,7 +3860,7 @@ fn header_violations_disconnect_the_relayer() {
             DisconnectReason::WrongTarget,
         ),
         (
-            resealed(RelayedBlock {
+            mined_again(RelayedBlock {
                 header: BlockHeader {
                     timestamp: config().genesis.timestamp,
                     ..good.header
@@ -3877,8 +3893,8 @@ fn a_header_missing_its_target_disconnects_the_relayer() {
     let peer = pool_peer(&mut node, 1);
     let mut block = block_on(node.tip().hash, &[], 1);
     block.header.difficulty_target = CompactTarget::HARDEST;
-    // The seal is the header's: all it lacks is the work.
-    let block = resealed(block);
+    // The AuxPoW is the header's: all it lacks is the work.
+    let block = mined_again(block);
     let actions = announce(&mut node, peer, &block);
     assert_eq!(
         disconnects(&actions),
@@ -3937,7 +3953,7 @@ fn a_header_that_fails_is_refused_before_the_id_list_is_looked_at() {
         };
         let block = RelayedBlock {
             header,
-            seal: Box::new(seal(&header)),
+            aux_pow: Box::new(aux_pow(&header)),
             tx_list: vec![entry_of_id(repeated_id), entry_of_id(repeated_id)],
         };
         let actions = announce(&mut node, peer, &block);
@@ -3956,7 +3972,7 @@ fn blocks_breaking_a_rule_on_their_transactions_are_invalid_without_penalty() {
     // The header's gas is above the block gas limit.
     let mut over_limit = block_on(node.tip().hash, &[&first], 1);
     over_limit.header.gas = node.config().block_gas_limit + 1;
-    let over_limit = resealed(over_limit);
+    let over_limit = mined_again(over_limit);
     assert!(announce(&mut node, peer, &over_limit).is_empty());
     assert_eq!(node.metrics().invalid_blocks, 1);
 
@@ -4135,7 +4151,10 @@ fn a_peer_that_answers_headers_but_never_the_id_lists_is_dropped() {
     let timeout = node.config().request_timeout_secs;
     let genesis = node.tip().hash;
     let (blocks, _, _) = three_blocks(genesis);
-    let headers: Vec<SealedHeader> = blocks.iter().map(|block| sealed(block.header)).collect();
+    let headers: Vec<HeaderWithAuxPow> = blocks
+        .iter()
+        .map(|block| with_aux_pow(block.header))
+        .collect();
     let hashes: Vec<BlockHash> = blocks.iter().map(RelayedBlock::hash).collect();
     connect_with_work(&mut node, 1, true, Work::from(8));
     let source = PeerId(1);
@@ -4253,9 +4272,9 @@ fn a_header_sync_paused_behind_blocks_the_peer_announced_resumes_and_then_times_
     // It answers the header request with a full page of headers the node already holds.
     // Nothing is queued and the backlog is at its cap, so the header sync is paused with no
     // request in flight.
-    let page: Vec<SealedHeader> = blocks[..config.max_headers_per_reply]
+    let page: Vec<HeaderWithAuxPow> = blocks[..config.max_headers_per_reply]
         .iter()
-        .map(|block| sealed(block.header))
+        .map(|block| with_aux_pow(block.header))
         .collect();
     let last_of_page = blocks[config.max_headers_per_reply - 1].hash();
     node.handle_message(peer, Message::Headers(page), NOW);
@@ -4613,7 +4632,11 @@ fn a_competitor_of_a_block_that_arrived_by_header_sync_is_not_forwarded() {
     let synced = block_on(genesis, &[], 1);
     connect_with_work(&mut node, 1, true, Work::from(4));
     let source = PeerId(1);
-    node.handle_message(source, Message::Headers(vec![sealed(synced.header)]), NOW);
+    node.handle_message(
+        source,
+        Message::Headers(vec![with_aux_pow(synced.header)]),
+        NOW,
+    );
     node.drain_actions();
     node.handle_message(source, tx_ids_reply(std::slice::from_ref(&synced)), NOW);
     node.drain_actions();
@@ -4825,7 +4848,10 @@ fn a_new_node_syncs_headers_then_id_lists_then_transactions() {
     let bystander = pool_peer(&mut node, 2);
     let genesis = node.tip().hash;
     let (blocks, first_tx, third_tx) = three_blocks(genesis);
-    let headers: Vec<SealedHeader> = blocks.iter().map(|block| sealed(block.header)).collect();
+    let headers: Vec<HeaderWithAuxPow> = blocks
+        .iter()
+        .map(|block| with_aux_pow(block.header))
+        .collect();
     let hashes: Vec<BlockHash> = blocks.iter().map(RelayedBlock::hash).collect();
 
     // A peer with more work: ask for its headers, and stop mining.
@@ -4896,7 +4922,11 @@ fn a_peer_that_claimed_more_work_than_its_headers_hold_is_disconnected() {
     connect_with_work(&mut node, 1, true, Work::from(20));
     let source = PeerId(1);
     // A short page ends the header sync: the chain it showed has work 4, not 20.
-    node.handle_message(source, Message::Headers(vec![sealed(block.header)]), NOW);
+    node.handle_message(
+        source,
+        Message::Headers(vec![with_aux_pow(block.header)]),
+        NOW,
+    );
     assert_eq!(
         disconnects(&node.drain_actions()),
         vec![(
@@ -4916,7 +4946,11 @@ fn synced_headers_are_checked_for_their_target_before_anything_is_fetched() {
     connect_with_work(&mut node, 1, true, Work::from(8));
     let mut block = block_on(node.tip().hash, &[], 1);
     block.header.difficulty_target = CompactTarget::from_bits(0x1d00_ffff).unwrap();
-    node.handle_message(PeerId(1), Message::Headers(vec![sealed(block.header)]), NOW);
+    node.handle_message(
+        PeerId(1),
+        Message::Headers(vec![with_aux_pow(block.header)]),
+        NOW,
+    );
     assert_eq!(
         disconnects(&node.drain_actions()),
         vec![(PeerId(1), DisconnectReason::WrongTarget)]
@@ -4930,7 +4964,11 @@ fn synced_headers_are_checked_for_their_base_price_before_anything_is_fetched() 
     connect_with_work(&mut node, 1, true, Work::from(4));
     let mut block = block_on(node.tip().hash, &[], 1);
     block.header.base_price += 1;
-    node.handle_message(PeerId(1), Message::Headers(vec![sealed(block.header)]), NOW);
+    node.handle_message(
+        PeerId(1),
+        Message::Headers(vec![with_aux_pow(block.header)]),
+        NOW,
+    );
     let actions = node.drain_actions();
     assert_eq!(
         disconnects(&actions),
@@ -4954,7 +4992,7 @@ fn synced_headers_are_checked_for_a_timestamp_after_their_parents() {
         connect_with_work(&mut node, 1, true, Work::from(6));
         let first = block_on(node.tip().hash, &[], 5);
         let second = block_on(first.hash(), &[], salt);
-        let headers = vec![sealed(first.header), sealed(second.header)];
+        let headers = vec![with_aux_pow(first.header), with_aux_pow(second.header)];
         node.handle_message(PeerId(1), Message::Headers(headers), NOW);
         assert_eq!(disconnects(&node.drain_actions()), expected);
     }
@@ -5003,7 +5041,7 @@ fn a_sync_stops_unpenalized_at_a_header_stamped_too_far_ahead() {
     let max_future = node.config().max_future_timestamp_secs;
     let first = block_on(node.tip().hash, &[], 1);
     let too_new = block_on(first.hash(), &[], max_future + 1);
-    let headers = vec![sealed(first.header), sealed(too_new.header)];
+    let headers = vec![with_aux_pow(first.header), with_aux_pow(too_new.header)];
     node.handle_message(PeerId(1), Message::Headers(headers), NOW);
     let actions = node.drain_actions();
     assert_eq!(disconnects(&actions), vec![]);
@@ -5050,7 +5088,11 @@ fn headers_that_do_not_chain_disconnect_the_peer() {
     let mut node = new_node();
     connect_with_work(&mut node, 1, true, Work::from(8));
     let stray = block_on(BlockHash::from([9; 32]), &[], 1);
-    node.handle_message(PeerId(1), Message::Headers(vec![sealed(stray.header)]), NOW);
+    node.handle_message(
+        PeerId(1),
+        Message::Headers(vec![with_aux_pow(stray.header)]),
+        NOW,
+    );
     assert_eq!(
         disconnects(&node.drain_actions()),
         vec![(PeerId(1), DisconnectReason::HeadersNotLinked)]
@@ -5073,7 +5115,10 @@ fn the_header_backlog_of_a_peer_is_capped_and_resumes() {
     }
     connect_with_work(&mut node, 1, true, Work::from(8));
     let source = PeerId(1);
-    let headers: Vec<SealedHeader> = blocks.iter().map(|block| sealed(block.header)).collect();
+    let headers: Vec<HeaderWithAuxPow> = blocks
+        .iter()
+        .map(|block| with_aux_pow(block.header))
+        .collect();
     node.handle_message(source, Message::Headers(headers), NOW);
     // Only two headers fit: their ID lists are asked for, the page is paused.
     assert_eq!(
@@ -5096,7 +5141,7 @@ fn the_header_backlog_of_a_peer_is_capped_and_resumes() {
     );
     node.handle_message(
         source,
-        Message::Headers(vec![sealed(blocks[2].header)]),
+        Message::Headers(vec![with_aux_pow(blocks[2].header)]),
         NOW,
     );
     node.handle_message(source, tx_ids_reply(&blocks[2..]), NOW);
@@ -5111,7 +5156,11 @@ fn a_missing_id_list_restarts_the_header_sync() {
     let block = block_on(genesis, &[], 1);
     connect_with_work(&mut node, 1, true, Work::from(4));
     let source = PeerId(1);
-    node.handle_message(source, Message::Headers(vec![sealed(block.header)]), NOW);
+    node.handle_message(
+        source,
+        Message::Headers(vec![with_aux_pow(block.header)]),
+        NOW,
+    );
     node.drain_actions();
     node.handle_message(
         source,
@@ -5156,8 +5205,8 @@ fn headers_id_lists_and_transactions_are_served_from_the_chain() {
     assert_eq!(
         messages_to(&node.drain_actions(), asker),
         vec![Message::Headers(vec![
-            sealed(blocks[1].header),
-            sealed(blocks[2].header)
+            with_aux_pow(blocks[1].header),
+            with_aux_pow(blocks[2].header)
         ])]
     );
     let unknown = BlockHash::from([9; 32]);
@@ -5824,8 +5873,8 @@ fn a_crash_at_any_write_of_a_restart_leaves_every_row_of_txs_in_the_pool_or_a_st
         ) -> Option<crate::authorization_record::RecordSigners> {
             self.inner.proven_signers(tx_id)
         }
-        fn seal(&self, block_hash: BlockHash) -> Option<Seal> {
-            self.inner.seal(block_hash)
+        fn aux_pow(&self, block_hash: BlockHash) -> Option<AuxPow> {
+            self.inner.aux_pow(block_hash)
         }
     }
 
@@ -5918,7 +5967,10 @@ fn a_header_sync_whose_queued_headers_lost_their_parent_ends_and_keeps_the_peer(
     let source = PeerId(1);
     node.handle_message(
         source,
-        Message::Headers(vec![sealed(parent.header), sealed(child.header)]),
+        Message::Headers(vec![
+            with_aux_pow(parent.header),
+            with_aux_pow(child.header),
+        ]),
         NOW,
     );
     let asked = messages_to(&node.drain_actions(), source);
@@ -5968,9 +6020,9 @@ fn forgetting_a_subtree_asks_for_no_transaction_of_a_block_in_it() {
     node.handle_message(
         source,
         Message::Headers(vec![
-            sealed(first.header),
-            sealed(second.header),
-            sealed(third.header),
+            with_aux_pow(first.header),
+            with_aux_pow(second.header),
+            with_aux_pow(third.header),
         ]),
         NOW,
     );
@@ -6078,7 +6130,12 @@ fn a_header_sync_whose_blocks_age_out_ends_and_the_node_mines_again() {
     let source = PeerId(1);
     node.handle_message(
         source,
-        Message::Headers(chain.iter().map(|block| sealed(block.header)).collect()),
+        Message::Headers(
+            chain
+                .iter()
+                .map(|block| with_aux_pow(block.header))
+                .collect(),
+        ),
         NOW,
     );
     node.handle_message(source, Message::Headers(vec![]), NOW);
@@ -6124,7 +6181,12 @@ fn past_the_held_bytes_cap_blocks_holding_nothing_are_kept_while_others_release_
     let source = PeerId(1);
     node.handle_message(
         source,
-        Message::Headers(chain.iter().map(|block| sealed(block.header)).collect()),
+        Message::Headers(
+            chain
+                .iter()
+                .map(|block| with_aux_pow(block.header))
+                .collect(),
+        ),
         NOW,
     );
     node.handle_message(source, Message::Headers(vec![]), NOW);
@@ -6147,39 +6209,39 @@ fn past_the_held_bytes_cap_blocks_holding_nothing_are_kept_while_others_release_
 }
 
 // -------------------------------------------------------------------------------------------
-// Seals (design §6.1)
+// AuxPoWs (design §6.1)
 // -------------------------------------------------------------------------------------------
 
-/// Seals that do not seal `block`: one of another block, one whose Bitcoin header no
+/// AuxPoWs that are no proof of work of `block`: one of another block, one whose Bitcoin header no
 /// longer holds its coinbase, and one that names another slot of the aux tree than the
 /// chain's.
-fn bad_seals(block: &RelayedBlock) -> Vec<Seal> {
-    let of_another_block = seal(&header(block.header.parent_hash, 99));
-    let mut with_another_merkle_root = (*block.seal).clone();
+fn bad_aux_pows(block: &RelayedBlock) -> Vec<AuxPow> {
+    let of_another_block = aux_pow(&header(block.header.parent_hash, 99));
+    let mut with_another_merkle_root = (*block.aux_pow).clone();
     with_another_merkle_root.bitcoin_header[40] ^= 1;
-    let in_another_slot = Seal {
-        chain_index: block.seal.chain_index + 1,
-        ..(*block.seal).clone()
+    let in_another_slot = AuxPow {
+        chain_index: block.aux_pow.chain_index + 1,
+        ..(*block.aux_pow).clone()
     };
     assert_eq!(
         in_another_slot.check_commitment(
             &block.header.hash(),
             crate::rules::test_support::TEST_CHAIN_ID
         ),
-        Err(SealError::WrongChainIndex)
+        Err(AuxPowError::WrongChainIndex)
     );
     vec![of_another_block, with_another_merkle_root, in_another_slot]
 }
 
 #[test]
-fn an_announced_block_with_a_bad_seal_disconnects_its_relayer_and_is_accepted_with_a_good_one() {
+fn an_announced_block_with_a_bad_aux_pow_disconnects_its_relayer_and_is_accepted_with_a_good_one() {
     let genesis = new_node().tip().hash;
     let good = block_on(genesis, &[], 1);
-    for bad_seal in bad_seals(&good) {
+    for bad_aux_pow in bad_aux_pows(&good) {
         let mut node = new_node();
         let liar = pool_peer(&mut node, 1);
         let bad = RelayedBlock {
-            seal: Box::new(bad_seal),
+            aux_pow: Box::new(bad_aux_pow),
             ..good.clone()
         };
         let actions = announce(&mut node, liar, &bad);
@@ -6187,7 +6249,7 @@ fn an_announced_block_with_a_bad_seal_disconnects_its_relayer_and_is_accepted_wi
             disconnects(&actions),
             vec![(liar, DisconnectReason::InvalidProofOfWork)]
         );
-        // The block hash does not cover the seal: nothing is held against the block.
+        // The block hash does not cover the AuxPoW: nothing is held against the block.
         assert!(node.pending().is_empty());
         assert_eq!(node.metrics().invalid_blocks, 0);
         assert_eq!(node.tip().hash, genesis);
@@ -6195,24 +6257,27 @@ fn an_announced_block_with_a_bad_seal_disconnects_its_relayer_and_is_accepted_wi
         let honest = pool_peer(&mut node, 2);
         assert_eq!(disconnects(&announce(&mut node, honest, &good)), vec![]);
         assert_eq!(node.tip().hash, good.hash());
-        assert_eq!(node.storage().seal(good.hash()), Some((*good.seal).clone()));
+        assert_eq!(
+            node.storage().aux_pow(good.hash()),
+            Some((*good.aux_pow).clone())
+        );
     }
 }
 
 #[test]
-fn a_synced_header_with_a_bad_seal_disconnects_its_peer_and_is_accepted_with_a_good_one() {
+fn a_synced_header_with_a_bad_aux_pow_disconnects_its_peer_and_is_accepted_with_a_good_one() {
     let genesis = new_node().tip().hash;
     let good = block_on(genesis, &[], 1);
-    for bad_seal in bad_seals(&good) {
+    for bad_aux_pow in bad_aux_pows(&good) {
         let mut node = new_node();
         connect_with_work(&mut node, 1, true, Work::from(4));
         let liar = PeerId(1);
         node.drain_actions();
         node.handle_message(
             liar,
-            Message::Headers(vec![SealedHeader {
+            Message::Headers(vec![HeaderWithAuxPow {
                 header: good.header,
-                seal: bad_seal,
+                aux_pow: bad_aux_pow,
             }]),
             NOW,
         );
@@ -6221,14 +6286,18 @@ fn a_synced_header_with_a_bad_seal_disconnects_its_peer_and_is_accepted_with_a_g
             disconnects(&actions),
             vec![(liar, DisconnectReason::InvalidProofOfWork)]
         );
-        // The ID list of a header whose seal fails is never asked for.
+        // The ID list of a header whose AuxPoW fails is never asked for.
         assert_eq!(messages_to(&actions, liar), vec![]);
         assert_eq!(node.metrics().invalid_blocks, 0);
 
         connect_with_work(&mut node, 2, true, Work::from(4));
         let honest = PeerId(2);
         node.drain_actions();
-        node.handle_message(honest, Message::Headers(vec![sealed(good.header)]), NOW);
+        node.handle_message(
+            honest,
+            Message::Headers(vec![with_aux_pow(good.header)]),
+            NOW,
+        );
         let actions = node.drain_actions();
         assert_eq!(disconnects(&actions), vec![]);
         assert_eq!(
@@ -6248,14 +6317,17 @@ fn a_synced_header_with_a_bad_seal_disconnects_its_peer_and_is_accepted_with_a_g
         );
         assert_eq!(disconnects(&node.drain_actions()), vec![]);
         assert_eq!(node.tip().hash, good.hash());
-        // The block is stored with the seal its header came with.
-        assert_eq!(node.storage().seal(good.hash()), Some((*good.seal).clone()));
-        assert!(node.peer(honest).unwrap().queued_seals.is_empty());
+        // The block is stored with the AuxPoW its header came with.
+        assert_eq!(
+            node.storage().aux_pow(good.hash()),
+            Some((*good.aux_pow).clone())
+        );
+        assert!(node.peer(honest).unwrap().queued_aux_pows.is_empty());
     }
 }
 
 #[test]
-fn another_valid_seal_of_a_held_block_changes_nothing() {
+fn another_valid_aux_pow_of_a_held_block_changes_nothing() {
     let mut node = new_node();
     let (first_peer, second_peer) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
 
@@ -6264,24 +6336,28 @@ fn another_valid_seal_of_a_held_block_changes_nothing() {
     let pending = block_on(node.tip().hash, &[&missing], 1);
     announce(&mut node, first_peer, &pending);
     assert_eq!(
-        node.pending().get(pending.hash()).map(|block| &block.seal),
-        Some(&pending.seal)
+        node.pending()
+            .get(pending.hash())
+            .map(|block| &block.aux_pow),
+        Some(&pending.aux_pow)
     );
-    let other_seal = seal_with_extra_nonce(&pending.header, 1);
-    assert_ne!(other_seal, *pending.seal);
+    let other_aux_pow = aux_pow_with_extra_nonce(&pending.header, 1);
+    assert_ne!(other_aux_pow, *pending.aux_pow);
     let actions = announce(
         &mut node,
         second_peer,
         &RelayedBlock {
-            seal: Box::new(other_seal.clone()),
+            aux_pow: Box::new(other_aux_pow.clone()),
             ..pending.clone()
         },
     );
     assert_eq!(disconnects(&actions), vec![]);
     assert_eq!(node.pending().len(), 1);
     assert_eq!(
-        node.pending().get(pending.hash()).map(|block| &block.seal),
-        Some(&pending.seal)
+        node.pending()
+            .get(pending.hash())
+            .map(|block| &block.aux_pow),
+        Some(&pending.aux_pow)
     );
 
     // A stored block.
@@ -6292,31 +6368,31 @@ fn another_valid_seal_of_a_held_block_changes_nothing() {
         &mut node,
         second_peer,
         &RelayedBlock {
-            seal: Box::new(seal_with_extra_nonce(&stored.header, 1)),
+            aux_pow: Box::new(aux_pow_with_extra_nonce(&stored.header, 1)),
             ..stored.clone()
         },
     );
     assert_eq!(disconnects(&actions), vec![]);
-    assert_eq!(node.storage().seal(stored.hash()), Some(*stored.seal));
+    assert_eq!(node.storage().aux_pow(stored.hash()), Some(*stored.aux_pow));
     assert_eq!(node.metrics().invalid_blocks, 0);
 }
 
 #[test]
-fn an_own_block_needs_a_seal_of_its_header_with_the_work() {
+fn an_own_block_needs_an_aux_pow_of_its_header_with_the_work() {
     let mut node = Node::new(with_producer(config()), MemoryStorage::new(), rules(), NOW);
     let template = templates(&node.drain_actions()).pop().unwrap().unwrap();
     let genesis = node.tip().hash;
     let candidate = node.candidate_for(address(PRODUCER), NOW + 1).unwrap();
     assert_eq!(candidate.header, template.header);
 
-    let of_another_block = seal(&header(genesis, 99));
+    let of_another_block = aux_pow(&header(genesis, 99));
     assert_eq!(
         node.aux_proof_submitted(
             candidate.block_hash,
             &aux_pow_bytes(&of_another_block),
             NOW + 1
         ),
-        Err(AuxProofRefusal::ProofFails(SealError::WrongAuxRoot))
+        Err(AuxProofRefusal::ProofFails(AuxPowError::WrongAuxRoot))
     );
     assert_eq!(node.tip().hash, genesis);
 
@@ -6326,22 +6402,22 @@ fn an_own_block_needs_a_seal_of_its_header_with_the_work() {
     );
     assert_eq!(node.tip().hash, candidate.block_hash);
     assert_eq!(
-        node.storage().seal(candidate.block_hash),
-        Some(seal(&template.header))
+        node.storage().aux_pow(candidate.block_hash),
+        Some(aux_pow(&template.header))
     );
-    // Genesis has no seal.
-    assert_eq!(node.storage().seal(genesis), None);
+    // Genesis has no AuxPoW.
+    assert_eq!(node.storage().aux_pow(genesis), None);
 }
 
 #[test]
-fn a_stored_block_is_relayed_and_served_with_its_seal() {
+fn a_stored_block_is_relayed_and_served_with_its_aux_pow() {
     let mut node = new_node();
     let source = pool_peer(&mut node, 1);
     let block = block_on(node.tip().hash, &[], 1);
     let genesis = node.tip().hash;
     announce(&mut node, source, &block);
 
-    // A peer that connects later is told of the tip with the seal the block came with.
+    // A peer that connects later is told of the tip with the AuxPoW the block came with.
     let asker = pool_peer(&mut node, 2);
     node.drain_actions();
     node.handle_message(
@@ -6354,9 +6430,9 @@ fn a_stored_block_is_relayed_and_served_with_its_seal() {
     );
     assert_eq!(
         messages_to(&node.drain_actions(), asker),
-        vec![Message::Headers(vec![SealedHeader {
+        vec![Message::Headers(vec![HeaderWithAuxPow {
             header: block.header,
-            seal: *block.seal,
+            aux_pow: *block.aux_pow,
         }])]
     );
 }
@@ -6416,9 +6492,9 @@ fn a_page_in_flight_when_queued_headers_lose_their_parent_is_dropped_and_the_pee
     node.handle_message(
         source,
         Message::Headers(vec![
-            sealed(parent.header),
-            sealed(child.header),
-            sealed(grandchild.header),
+            with_aux_pow(parent.header),
+            with_aux_pow(child.header),
+            with_aux_pow(grandchild.header),
         ]),
         NOW,
     );
@@ -6432,7 +6508,11 @@ fn a_page_in_flight_when_queued_headers_lose_their_parent_is_dropped_and_the_pee
     node.drain_actions();
     assert!(!node.pending().contains(parent.hash()));
     node.handle_message(source, tx_ids_reply(&[child, grandchild]), NOW);
-    node.handle_message(source, Message::Headers(vec![sealed(next.header)]), NOW);
+    node.handle_message(
+        source,
+        Message::Headers(vec![with_aux_pow(next.header)]),
+        NOW,
+    );
     let actions = node.drain_actions();
     assert_eq!(disconnects(&actions), vec![]);
     assert!(!node.pending().contains(next.hash()));
@@ -6520,7 +6600,7 @@ fn a_long_chain_of_pending_blocks_is_stored_when_its_first_block_completes() {
 struct ReadsTheParentsParent(FixedTargetRules);
 
 impl ConsensusRules for ReadsTheParentsParent {
-    fn chain_id(&self) -> crate::seal::ChainId {
+    fn chain_id(&self) -> crate::aux_pow::ChainId {
         self.0.chain_id()
     }
 
@@ -6542,9 +6622,12 @@ impl ConsensusRules for ReadsTheParentsParent {
     }
 }
 
-/// The headers of `blocks`, each with its seal.
-fn sealed_headers(blocks: &[RelayedBlock]) -> Vec<SealedHeader> {
-    blocks.iter().map(|block| sealed(block.header)).collect()
+/// The headers of `blocks`, each with its AuxPoW.
+fn headers_with_aux_pow(blocks: &[RelayedBlock]) -> Vec<HeaderWithAuxPow> {
+    blocks
+        .iter()
+        .map(|block| with_aux_pow(block.header))
+        .collect()
 }
 
 /// A node under [`ReadsTheParentsParent`] whose header sync with a peer resumes from the last
@@ -6601,7 +6684,7 @@ fn node_resuming_a_sync_past_forgotten_headers() -> (
     // A full page of headers the node holds as pending blocks pauses the header sync.
     node.handle_message(
         peer,
-        Message::Headers(sealed_headers(&blocks[..page_len])),
+        Message::Headers(headers_with_aux_pow(&blocks[..page_len])),
         NOW,
     );
     assert!(node.peer(peer).unwrap().headers_paused);
@@ -6633,7 +6716,7 @@ fn a_page_whose_target_needs_a_forgotten_header_ends_the_sync_without_a_fault() 
         node_resuming_a_sync_past_forgotten_headers();
     node.handle_message(
         peer,
-        Message::Headers(sealed_headers(&blocks[page_len..page_len + 2])),
+        Message::Headers(headers_with_aux_pow(&blocks[page_len..page_len + 2])),
         forgotten_at,
     );
     let actions = node.drain_actions();
@@ -6647,32 +6730,36 @@ fn a_page_whose_target_needs_a_forgotten_header_ends_the_sync_without_a_fault() 
 }
 
 /// A header whose target is unknown is still held to the checks that do not need the missing
-/// ancestor: the seal, against the target the header carries, and the base price. A peer does
+/// ancestor: the AuxPoW, against the target the header carries, and the base price. A peer does
 /// not get junk past them by sending it where the node cannot judge the target.
 #[test]
-fn a_header_whose_target_is_unknown_is_still_refused_for_its_seal_or_base_price() {
+fn a_header_whose_target_is_unknown_is_still_refused_for_its_aux_pow_or_base_price() {
     let (_, _, blocks, page_len, _) = node_resuming_a_sync_past_forgotten_headers();
     let honest = blocks[page_len].header;
     let cases = [
         (
-            // The seal of another header.
-            SealedHeader {
+            // The AuxPoW of another header.
+            HeaderWithAuxPow {
                 header: honest,
-                seal: sealed(blocks[0].header).seal,
+                aux_pow: with_aux_pow(blocks[0].header).aux_pow,
             },
             DisconnectReason::InvalidProofOfWork,
         ),
         (
-            sealed(BlockHeader {
+            with_aux_pow(BlockHeader {
                 base_price: honest.base_price + 1,
                 ..honest
             }),
             DisconnectReason::WrongBasePrice,
         ),
     ];
-    for (sealed_header, reason) in cases {
+    for (header_with_aux_pow, reason) in cases {
         let (mut node, peer, _, _, forgotten_at) = node_resuming_a_sync_past_forgotten_headers();
-        node.handle_message(peer, Message::Headers(vec![sealed_header]), forgotten_at);
+        node.handle_message(
+            peer,
+            Message::Headers(vec![header_with_aux_pow]),
+            forgotten_at,
+        );
         assert_eq!(
             disconnects(&node.drain_actions()),
             vec![(peer, reason)],
@@ -6686,7 +6773,7 @@ fn a_header_whose_target_is_unknown_is_still_refused_for_its_seal_or_base_price(
 struct KnowsNoTarget(FixedTargetRules);
 
 impl ConsensusRules for KnowsNoTarget {
-    fn chain_id(&self) -> crate::seal::ChainId {
+    fn chain_id(&self) -> crate::aux_pow::ChainId {
         self.0.chain_id()
     }
 
@@ -6856,7 +6943,7 @@ fn a_start_that_finds_an_unconnected_stored_block_says_its_tip_is_not_the_best()
                 .plus(second.header.difficulty_target.work()),
             status: BlockStatus::Stored,
         },
-        seal: Some(second.seal.clone()),
+        aux_pow: Some(second.aux_pow.clone()),
         tx_list: vec![],
     }]);
     let mut node: TestNode = Node::new(config, storage, rules(), NOW);
@@ -7287,29 +7374,29 @@ fn a_candidate_is_refused_from_the_moment_a_sync_starts() {
 // A proof of work for a candidate of a reward address (design §6.8)
 // ---------------------------------------------------------------------------------------
 
-/// `seal` in Namecoin's `CAuxPow` serialization, as pool software sends a proof: the parent
+/// `aux_pow` in Namecoin's `CAuxPow` serialization, as pool software sends a proof: the parent
 /// block's hash as zeros, the coinbase at index 0, and this chain at index 0 of the aux tree.
 /// Each branch has fewer than 0xfd hashes.
-fn aux_pow_bytes(seal: &Seal) -> Vec<u8> {
+fn aux_pow_bytes(aux_pow: &AuxPow) -> Vec<u8> {
     fn push_branch(bytes: &mut Vec<u8>, branch: &[Sha256dHash]) {
         bytes.push(u8::try_from(branch.len()).expect("a count under 0xfd"));
         for hash in branch {
             bytes.extend_from_slice(&hash.0);
         }
     }
-    let mut bytes = seal.coinbase_tx.as_slice().to_vec();
+    let mut bytes = aux_pow.coinbase_tx.as_slice().to_vec();
     bytes.extend_from_slice(&[0; 32]);
-    push_branch(&mut bytes, seal.coinbase_branch.as_slice());
+    push_branch(&mut bytes, aux_pow.coinbase_branch.as_slice());
     bytes.extend_from_slice(&0u32.to_le_bytes());
-    push_branch(&mut bytes, seal.aux_branch.as_slice());
+    push_branch(&mut bytes, aux_pow.aux_branch.as_slice());
     bytes.extend_from_slice(&0u32.to_le_bytes());
-    bytes.extend_from_slice(&seal.bitcoin_header);
+    bytes.extend_from_slice(&aux_pow.bitcoin_header);
     bytes
 }
 
 /// The proof of work of `candidate`, as pool software sends it.
 fn proof_of(candidate: &AddressCandidate) -> Vec<u8> {
-    aux_pow_bytes(&seal(&candidate.header))
+    aux_pow_bytes(&aux_pow(&candidate.header))
 }
 
 /// Makes the producer's block that pays `reward_address`, in the one way there is: asks for
@@ -7343,12 +7430,12 @@ fn a_proof_for_a_candidate_stores_its_block_which_pays_the_address_of_the_call()
         node.aux_proof_submitted(second.block_hash, &proof_of(&second), NOW + 2),
         Ok(second.block_hash)
     );
-    // Its block is the tip, stored with the seal the proof holds and with its transactions.
+    // Its block is the tip, stored with the AuxPoW the proof holds and with its transactions.
     assert_eq!(node.tip().hash, second.block_hash);
     assert_eq!(node.tip().height, second.height);
     assert_eq!(
-        node.storage().seal(second.block_hash),
-        Some(seal(&second.header))
+        node.storage().aux_pow(second.block_hash),
+        Some(aux_pow(&second.header))
     );
     // It pays the address of that call what the call said, and nobody else.
     assert_eq!(second.credit, REWARD + 2 * gas_creating());
@@ -7362,7 +7449,7 @@ fn a_proof_for_a_candidate_stores_its_block_which_pays_the_address_of_the_call()
     ));
     assert!(messages_to(&node.drain_actions(), peer).contains(&announced));
 
-    // The tip changed: every candidate of the old tip is dropped, the sealed one included.
+    // The tip changed: every candidate of the old tip is dropped, the mined one included.
     assert_eq!(node.address_candidate(first.block_hash), None);
     assert_eq!(node.address_candidate(second.block_hash), None);
     assert_eq!(
@@ -7392,7 +7479,7 @@ fn a_proof_for_a_hash_that_is_of_no_candidate_is_refused_before_it_is_read() {
     assert_eq!(
         node.aux_proof_submitted(
             of_the_template.hash(),
-            &aux_pow_bytes(&seal(&of_the_template)),
+            &aux_pow_bytes(&aux_pow(&of_the_template)),
             NOW
         ),
         Err(AuxProofRefusal::UnknownCandidate)
@@ -7472,10 +7559,10 @@ fn a_proof_of_another_block_fails_the_check_and_the_candidate_stays() {
     // A proof that decodes and commits to the other address's candidate.
     assert_eq!(
         node.aux_proof_submitted(candidate.block_hash, &proof_of(&other), NOW),
-        Err(AuxProofRefusal::ProofFails(SealError::WrongAuxRoot))
+        Err(AuxProofRefusal::ProofFails(AuxPowError::WrongAuxRoot))
     );
     assert_eq!(node.tip().hash, genesis);
-    assert_eq!(node.storage().seal(candidate.block_hash), None);
+    assert_eq!(node.storage().aux_pow(candidate.block_hash), None);
     assert_eq!(node.drain_actions(), vec![]);
     // A failed proof says nothing about the candidate: its own proof still completes it.
     assert_eq!(
@@ -7499,12 +7586,12 @@ fn a_proof_whose_transaction_is_no_coinbase_fails_and_the_candidate_stays() {
     spends_an_output[5] = 1;
     assert_eq!(
         node.aux_proof_submitted(candidate.block_hash, &spends_an_output, NOW),
-        Err(AuxProofRefusal::ProofFails(SealError::NotACoinbase(
-            crate::seal::CoinbaseError::PreviousOutputNotNull
+        Err(AuxProofRefusal::ProofFails(AuxPowError::NotACoinbase(
+            crate::aux_pow::CoinbaseError::PreviousOutputNotNull
         )))
     );
     assert_eq!(node.tip().hash, genesis);
-    assert_eq!(node.storage().seal(candidate.block_hash), None);
+    assert_eq!(node.storage().aux_pow(candidate.block_hash), None);
     assert_eq!(node.drain_actions(), vec![]);
     assert_eq!(
         node.aux_proof_submitted(candidate.block_hash, &proof, NOW),
@@ -7513,16 +7600,16 @@ fn a_proof_whose_transaction_is_no_coinbase_fails_and_the_candidate_stays() {
 }
 
 #[test]
-fn a_proof_is_stored_as_the_one_encoding_of_its_seal_whatever_was_handed_in() {
+fn a_proof_is_stored_as_the_one_encoding_of_its_aux_pow_whatever_was_handed_in() {
     let mut node = node_with(with_producer(config()));
     let candidate = node.candidate_for(address(50), NOW).unwrap();
-    let seal = seal(&candidate.header);
-    let canonical = seal.encode();
+    let aux_pow = aux_pow(&candidate.header);
+    let canonical = aux_pow.encode();
 
     // As handed in: zeros for the parent block hash, and the coinbase with a witness of one
     // item of 32 bytes (BIP 144: a marker and a flag after the version, the witness before
     // the lock time).
-    let coinbase_tx = seal.coinbase_tx.as_slice();
+    let coinbase_tx = aux_pow.coinbase_tx.as_slice();
     let (before_lock_time, lock_time) = coinbase_tx.split_at(coinbase_tx.len() - 4);
     let mut handed_in = before_lock_time[..4].to_vec();
     handed_in.extend_from_slice(&[0, 1]);
@@ -7534,9 +7621,9 @@ fn a_proof_is_stored_as_the_one_encoding_of_its_seal_whatever_was_handed_in() {
     handed_in.extend_from_slice(&canonical[coinbase_tx.len() + 32..]);
     assert_eq!(handed_in.len(), canonical.len() + 2 + 34);
     assert_eq!(
-        decode_exact::<Seal>(&handed_in),
+        decode_exact::<AuxPow>(&handed_in),
         Err(DecodeError::Invalid {
-            type_name: "Seal",
+            type_name: "AuxPow",
             reason: "the coinbase transaction is serialized with a witness",
         })
     );
@@ -7545,28 +7632,28 @@ fn a_proof_is_stored_as_the_one_encoding_of_its_seal_whatever_was_handed_in() {
         node.aux_proof_submitted(candidate.block_hash, &handed_in, NOW),
         Ok(candidate.block_hash)
     );
-    let stored = node.storage().seal(candidate.block_hash).unwrap();
-    assert_eq!(stored, seal);
+    let stored = node.storage().aux_pow(candidate.block_hash).unwrap();
+    assert_eq!(stored, aux_pow);
     assert_eq!(stored.encode(), canonical);
     // The parent block hash of what is stored is the hash of the parent header.
     assert_eq!(
         canonical[coinbase_tx.len()..coinbase_tx.len() + 32],
-        Sha256dHash::of(&seal.bitcoin_header).0
+        Sha256dHash::of(&aux_pow.bitcoin_header).0
     );
 }
 
 #[test]
-fn a_proof_handed_in_as_the_encoding_of_its_seal_is_stored_byte_for_byte() {
+fn a_proof_handed_in_as_the_encoding_of_its_aux_pow_is_stored_byte_for_byte() {
     let mut node = node_with(with_producer(config()));
     let candidate = node.candidate_for(address(50), NOW).unwrap();
-    let handed_in = seal(&candidate.header).encode();
+    let handed_in = aux_pow(&candidate.header).encode();
     assert_eq!(
         node.aux_proof_submitted(candidate.block_hash, &handed_in, NOW),
         Ok(candidate.block_hash)
     );
     assert_eq!(
         node.storage()
-            .seal(candidate.block_hash)
+            .aux_pow(candidate.block_hash)
             .map(|stored| stored.encode()),
         Some(handed_in)
     );
@@ -7582,16 +7669,16 @@ fn a_proof_that_names_another_slot_fails_the_check_and_the_candidate_stays() {
     // The proof of the candidate, alone in its tree, whose only slot is 0, naming slot 1:
     // the four bytes before the header.
     let proof = proof_of(&candidate);
-    let chain_index_offset = proof.len() - crate::seal::BITCOIN_HEADER_BYTES - 4;
+    let chain_index_offset = proof.len() - crate::aux_pow::BITCOIN_HEADER_BYTES - 4;
     assert_eq!(proof[chain_index_offset..chain_index_offset + 4], [0; 4]);
     let mut other_slot = proof.clone();
     other_slot[chain_index_offset] = 1;
     assert_eq!(
         node.aux_proof_submitted(candidate.block_hash, &other_slot, NOW),
-        Err(AuxProofRefusal::ProofFails(SealError::WrongChainIndex))
+        Err(AuxProofRefusal::ProofFails(AuxPowError::WrongChainIndex))
     );
     assert_eq!(node.tip().hash, genesis);
-    assert_eq!(node.storage().seal(candidate.block_hash), None);
+    assert_eq!(node.storage().aux_pow(candidate.block_hash), None);
     assert_eq!(node.drain_actions(), vec![]);
     // With the slot it has, the same proof completes the candidate.
     assert_eq!(
@@ -7617,7 +7704,7 @@ fn a_proof_whose_header_lacks_the_work_fails_the_check() {
     assert_eq!(candidate.header.difficulty_target, CompactTarget::HARDEST);
     assert_eq!(
         node.aux_proof_submitted(candidate.block_hash, &proof_of(&candidate), NOW),
-        Err(AuxProofRefusal::ProofFails(SealError::WorkNotMet))
+        Err(AuxProofRefusal::ProofFails(AuxPowError::WorkNotMet))
     );
     assert_eq!(node.tip().hash, genesis);
     assert!(node.address_candidate(candidate.block_hash).is_some());
@@ -7674,7 +7761,7 @@ fn a_proof_for_a_candidate_whose_transaction_is_held_nowhere_stores_no_block() {
         Err(AuxProofRefusal::TransactionGone)
     );
     assert_eq!(node.tip().hash, tip);
-    assert_eq!(node.storage().seal(earlier.block_hash), None);
+    assert_eq!(node.storage().aux_pow(earlier.block_hash), None);
     assert_eq!(node.drain_actions(), vec![]);
 }
 
@@ -7695,7 +7782,7 @@ fn a_proof_is_refused_from_the_moment_a_sync_starts() {
         Err(AuxProofRefusal::Syncing)
     );
     assert_eq!(node.tip().hash, genesis);
-    assert_eq!(node.storage().seal(candidate.block_hash), None);
+    assert_eq!(node.storage().aux_pow(candidate.block_hash), None);
 }
 
 /// A producing node with accounts 1, 2 and 3 funded, and its first template taken.
@@ -8199,7 +8286,7 @@ fn test_admission_reads_the_tip_alone_and_a_transaction_that_fails_in_a_template
 }
 
 #[test]
-fn test_a_candidate_that_lists_a_transaction_a_later_template_dropped_is_still_sealed() {
+fn test_a_candidate_that_lists_a_transaction_a_later_template_dropped_is_still_mined() {
     let (mut node, peer, first, due_time) = node_with_a_waiting_transfer();
     let second = next_transfer(&first, 2, UNCOVERED_AFTER_RELEASE);
     deliver(&mut node, peer, &second);

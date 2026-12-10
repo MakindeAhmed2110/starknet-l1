@@ -2,20 +2,20 @@ use ledger_core::{BoundedVec, DecodeError, Encode, decode_exact};
 use proptest::prelude::*;
 
 use super::*;
-use crate::compact_target::CompactTarget;
-use crate::hash::BlockHash;
-use crate::seal::seal_test::{
+use crate::aux_pow::aux_pow_test::{
     DOGECOIN_CHAIN_ID, DOGECOIN_CHAIN_INDEX, DOGECOIN_CHAIN_MERKLE_BRANCH, DOGECOIN_COINBASE_TX,
     DOGECOIN_MERKLE_BRANCH, DOGECOIN_PARENT_HEADER, arbitrary_hashes, coinbase_with_script,
-    dogecoin_block_hash, dogecoin_seal, hash_from_display, hex,
+    dogecoin_aux_pow, dogecoin_block_hash, hash_from_display, hex,
 };
-use crate::seal::{
-    ChainId, MAX_AUX_BRANCH_LEN, MAX_COINBASE_BRANCH_LEN, MAX_COINBASE_TX_BYTES, SealError,
+use crate::aux_pow::{
+    AuxPowError, ChainId, MAX_AUX_BRANCH_LEN, MAX_COINBASE_BRANCH_LEN, MAX_COINBASE_TX_BYTES,
     WRONG_PARENT_BLOCK_HASH, aux_commitment, expected_slot,
 };
+use crate::compact_target::CompactTarget;
+use crate::hash::BlockHash;
 
 /// The `blockhash` of the coinbase transaction in the Dogecoin block's `auxpow` object (see
-/// the fixture in `seal_test.rs`): the hash of the Litecoin block it was mined on, in display
+/// the fixture in `aux_pow_test.rs`): the hash of the Litecoin block it was mined on, in display
 /// order.
 const DOGECOIN_PARENT_BLOCK_HASH: &str =
     "c1bcdc2fe2ad6aa3fae2d6dcdd063b571b11d2eda2e3cf66773b05f843f4e3ae";
@@ -45,9 +45,9 @@ impl AuxPowParts {
         bytes
     }
 
-    /// The seal these fields are, when the coinbase is serialized without a witness.
-    fn seal(&self) -> Seal {
-        Seal {
+    /// The AuxPoW these fields are, when the coinbase is serialized without a witness.
+    fn aux_pow(&self) -> AuxPow {
+        AuxPow {
             coinbase_tx: CoinbaseTx::new(self.coinbase_tx.clone()).expect("a coinbase"),
             coinbase_branch: BoundedVec::new(self.coinbase_branch.clone()).expect("under the cap"),
             aux_branch: BoundedVec::new(self.aux_branch.clone()).expect("under the cap"),
@@ -136,18 +136,18 @@ fn coinbase_of_len_with_script(num_bytes: usize, input_script: &[u8]) -> Vec<u8>
 }
 
 #[test]
-fn a_real_dogecoin_auxpow_reads_as_the_seal_of_its_block() {
+fn a_real_dogecoin_auxpow_reads_as_the_aux_pow_of_its_block() {
     let proof = dogecoin_parts().serialize();
-    assert_eq!(read_submitted_aux_pow(&proof), Ok(dogecoin_seal()));
-    // The recorded proof is the one encoding of its seal: the parent block's hash is the
+    assert_eq!(read_submitted_aux_pow(&proof), Ok(dogecoin_aux_pow()));
+    // The recorded proof is the one encoding of its AuxPoW: the parent block's hash is the
     // hash of the header.
-    assert_eq!(decode_exact::<Seal>(&proof), Ok(dogecoin_seal()));
-    assert_eq!(dogecoin_seal().encode(), proof);
+    assert_eq!(decode_exact::<AuxPow>(&proof), Ok(dogecoin_aux_pow()));
+    assert_eq!(dogecoin_aux_pow().encode(), proof);
     // The index the block's proof names is the one the check asks for.
-    assert_eq!(dogecoin_seal().chain_index, DOGECOIN_CHAIN_INDEX);
+    assert_eq!(dogecoin_aux_pow().chain_index, DOGECOIN_CHAIN_INDEX);
     // The target of the Dogecoin block, bits 1a010be6, is far above the parent's hash.
     assert_eq!(
-        dogecoin_seal().check_commitment(&dogecoin_block_hash(), DOGECOIN_CHAIN_ID),
+        dogecoin_aux_pow().check_commitment(&dogecoin_block_hash(), DOGECOIN_CHAIN_ID),
         Ok(())
     );
 }
@@ -201,10 +201,10 @@ fn namecoin_block(header_with_proof: &str) -> (BlockHash, Vec<u8>) {
     (BlockHash::from(Sha256dHash::of(header).0), proof.to_vec())
 }
 
-/// The offset of the parent block's hash in `proof`, whose seal is `seal`: it follows the
+/// The offset of the parent block's hash in `proof`, whose AuxPoW is `aux_pow`: it follows the
 /// coinbase.
-fn parent_block_hash_range(seal: &Seal) -> std::ops::Range<usize> {
-    let start = seal.coinbase_tx.as_slice().len();
+fn parent_block_hash_range(aux_pow: &AuxPow) -> std::ops::Range<usize> {
+    let start = aux_pow.coinbase_tx.as_slice().len();
     start..start + 32
 }
 
@@ -218,64 +218,67 @@ fn a_real_namecoin_proof_reads_passes_its_check_and_is_written_back_byte_for_byt
         )
     );
     assert_eq!(proof.len(), 1_648);
-    let seal = read_submitted_aux_pow(&proof).unwrap();
-    assert_eq!(seal.coinbase_tx.as_slice().len(), 1_238);
-    assert_eq!(seal.coinbase_tx.as_slice(), &proof[..1_238]);
-    assert_eq!(seal.coinbase_branch.len(), 5);
-    assert_eq!(seal.aux_branch.len(), 4);
-    assert_eq!(seal.chain_index, 11);
+    let aux_pow = read_submitted_aux_pow(&proof).unwrap();
+    assert_eq!(aux_pow.coinbase_tx.as_slice().len(), 1_238);
+    assert_eq!(aux_pow.coinbase_tx.as_slice(), &proof[..1_238]);
+    assert_eq!(aux_pow.coinbase_branch.len(), 5);
+    assert_eq!(aux_pow.aux_branch.len(), 4);
+    assert_eq!(aux_pow.chain_index, 11);
     assert_eq!(
-        seal.bitcoin_header[..],
+        aux_pow.bitcoin_header[..],
         proof[proof.len() - BITCOIN_HEADER_BYTES..]
     );
     // The parent header's hash, 0000000000002411…db84.
     assert_eq!(
-        Sha256dHash::of(&seal.bitcoin_header),
+        Sha256dHash::of(&aux_pow.bitcoin_header),
         hash_from_display("00000000000024111173f561b36ad4906df95f52503a79332d7f540c2a57db84")
     );
 
     // The coinbase records a tree of 16 slots, the size of a branch of 4, and the slot nonce 0.
-    let commitment = aux_commitment(seal.coinbase_tx.input_script()).unwrap();
+    let commitment = aux_commitment(aux_pow.coinbase_tx.input_script()).unwrap();
     assert_eq!((commitment.tree_size, commitment.slot_nonce), (16, 0));
     assert_eq!(expected_slot(0, NAMECOIN_CHAIN_ID, 4), 11);
 
     // The Namecoin block's own target, which the parent's hash is just under.
     let target = CompactTarget::from_bits(0x1a24_2a4a).unwrap();
-    assert_eq!(seal.check(&block_hash, NAMECOIN_CHAIN_ID, target), Ok(()));
+    assert_eq!(
+        aux_pow.check(&block_hash, NAMECOIN_CHAIN_ID, target),
+        Ok(())
+    );
     // The parent's hash starts 241111 73: the compact target 241112 is the hardest it meets,
     // and under the next, 241111, the same proof lacks the work.
     let hardest_met = CompactTarget::from_bits(0x1a24_1112).unwrap();
     assert_eq!(
-        seal.check(&block_hash, NAMECOIN_CHAIN_ID, hardest_met),
+        aux_pow.check(&block_hash, NAMECOIN_CHAIN_ID, hardest_met),
         Ok(())
     );
     let harder = CompactTarget::from_bits(0x1a24_1111).unwrap();
     assert_eq!(
-        seal.check(&block_hash, NAMECOIN_CHAIN_ID, harder),
-        Err(SealError::WorkNotMet)
+        aux_pow.check(&block_hash, NAMECOIN_CHAIN_ID, harder),
+        Err(AuxPowError::WorkNotMet)
     );
     // It is the proof of this block on this chain alone.
     assert_eq!(
-        seal.check(&block_hash, DOGECOIN_CHAIN_ID, target),
-        Err(SealError::WrongAuxRoot)
+        aux_pow.check(&block_hash, DOGECOIN_CHAIN_ID, target),
+        Err(AuxPowError::WrongAuxRoot)
     );
     assert_eq!(
-        seal.check(&BlockHash::from([0x11; 32]), NAMECOIN_CHAIN_ID, target),
-        Err(SealError::WrongAuxRoot)
+        aux_pow.check(&BlockHash::from([0x11; 32]), NAMECOIN_CHAIN_ID, target),
+        Err(AuxPowError::WrongAuxRoot)
     );
     // The slot it names is Namecoin's alone in that tree.
-    let named_elsewhere = Seal {
+    let named_elsewhere = AuxPow {
         chain_index: 10,
-        ..seal.clone()
+        ..aux_pow.clone()
     };
     assert_eq!(
         named_elsewhere.check(&block_hash, NAMECOIN_CHAIN_ID, target),
-        Err(SealError::WrongChainIndex)
+        Err(AuxPowError::WrongChainIndex)
     );
 
-    // The block's proof, as its chain holds it, is the one encoding of its seal.
-    assert_eq!(seal.encode(), proof);
-    assert_eq!(decode_exact::<Seal>(&proof), Ok(seal));
+    // The block's proof, as its chain holds it, is the one encoding of its AuxPoW.
+    assert_eq!(aux_pow.encode(), proof);
+    assert_eq!(decode_exact::<AuxPow>(&proof), Ok(aux_pow));
 }
 
 #[test]
@@ -288,20 +291,20 @@ fn a_real_namecoin_proof_without_the_magic_bytes_reads_and_fails_the_check() {
         )
     );
     assert_eq!(proof.len(), 2_168);
-    let seal = read_submitted_aux_pow(&proof).unwrap();
-    assert_eq!(seal.coinbase_tx.as_slice(), &proof[..1_918]);
-    assert_eq!(seal.coinbase_branch.len(), 4);
-    assert_eq!(seal.aux_branch.len(), 0);
-    assert_eq!(seal.chain_index, 0);
-    // Namecoin accepts this proof, whose root is within the first 20 bytes of the script. A
-    // seal requires the magic bytes (design 6.1).
+    let aux_pow = read_submitted_aux_pow(&proof).unwrap();
+    assert_eq!(aux_pow.coinbase_tx.as_slice(), &proof[..1_918]);
+    assert_eq!(aux_pow.coinbase_branch.len(), 4);
+    assert_eq!(aux_pow.aux_branch.len(), 0);
+    assert_eq!(aux_pow.chain_index, 0);
+    // Namecoin accepts this proof, whose root is within the first 20 bytes of the script. An
+    // AuxPoW requires the magic bytes (design 6.1).
     assert_eq!(
-        seal.check_commitment(&block_hash, NAMECOIN_CHAIN_ID),
-        Err(SealError::NoMagic)
+        aux_pow.check_commitment(&block_hash, NAMECOIN_CHAIN_ID),
+        Err(AuxPowError::NoMagic)
     );
-    // The encoding asks for no commitment: the block's proof is its seal's.
-    assert_eq!(seal.encode(), proof);
-    assert_eq!(decode_exact::<Seal>(&proof), Ok(seal));
+    // The encoding asks for no commitment: the block's proof is its AuxPoW's.
+    assert_eq!(aux_pow.encode(), proof);
+    assert_eq!(decode_exact::<AuxPow>(&proof), Ok(aux_pow));
 }
 
 #[test]
@@ -314,42 +317,42 @@ fn a_real_proof_with_a_zero_parent_block_hash_and_no_outputs_reads() {
         )
     );
     assert_eq!(proof.len(), 214);
-    let seal = read_submitted_aux_pow(&proof).unwrap();
-    assert_eq!(seal.coinbase_tx.as_slice(), &proof[..92]);
-    assert_eq!(seal.coinbase_branch.len(), 0);
-    assert_eq!(seal.aux_branch.len(), 0);
-    assert_eq!(seal.chain_index, 0);
+    let aux_pow = read_submitted_aux_pow(&proof).unwrap();
+    assert_eq!(aux_pow.coinbase_tx.as_slice(), &proof[..92]);
+    assert_eq!(aux_pow.coinbase_branch.len(), 0);
+    assert_eq!(aux_pow.aux_branch.len(), 0);
+    assert_eq!(aux_pow.chain_index, 0);
     assert_eq!(
-        seal.check_commitment(&block_hash, NAMECOIN_CHAIN_ID),
-        Err(SealError::NoMagic)
+        aux_pow.check_commitment(&block_hash, NAMECOIN_CHAIN_ID),
+        Err(AuxPowError::NoMagic)
     );
     // Zeros where the helper of Namecoin Core's tests writes a hash: the field is read and
     // dropped, whatever it is.
-    let hash_range = parent_block_hash_range(&seal);
+    let hash_range = parent_block_hash_range(&aux_pow);
     assert_eq!(proof[hash_range.clone()], [0; 32]);
-    // A seal's own decoding refuses the zeros, and its encoding has the header's hash there
+    // An AuxPoW's own decoding refuses the zeros, and its encoding has the header's hash there
     // and differs in nothing else.
     assert_eq!(
-        decode_exact::<Seal>(&proof),
+        decode_exact::<AuxPow>(&proof),
         Err(DecodeError::Invalid {
-            type_name: "Seal",
+            type_name: "AuxPow",
             reason: WRONG_PARENT_BLOCK_HASH,
         })
     );
     let mut with_the_header_hash = proof;
-    with_the_header_hash[hash_range].copy_from_slice(&seal.parent_block_hash().0);
-    assert_eq!(seal.encode(), with_the_header_hash);
+    with_the_header_hash[hash_range].copy_from_slice(&aux_pow.parent_block_hash().0);
+    assert_eq!(aux_pow.encode(), with_the_header_hash);
 }
 
 #[test]
 fn the_proof_of_namecoin_cores_test_helper_reads_and_commits_to_its_block() {
     let proof = hex(NAMECOIN_CORE_HELPER_PROOF);
     assert_eq!(proof.len(), 217);
-    let seal = read_submitted_aux_pow(&proof).unwrap();
-    assert_eq!(seal.coinbase_tx.as_slice(), &proof[..95]);
-    assert_eq!(seal.coinbase_branch.len(), 0);
-    assert_eq!(seal.aux_branch.len(), 0);
-    assert_eq!(seal.chain_index, 0);
+    let aux_pow = read_submitted_aux_pow(&proof).unwrap();
+    assert_eq!(aux_pow.coinbase_tx.as_slice(), &proof[..95]);
+    assert_eq!(aux_pow.coinbase_branch.len(), 0);
+    assert_eq!(aux_pow.aux_branch.len(), 0);
+    assert_eq!(aux_pow.chain_index, 0);
     // The helper writes the hash in the coinbase as `createauxblock` prints it, which is
     // the reverse of the bytes that are hashed.
     let mut block_hash_bytes: [u8; 32] = std::array::from_fn(|index| 0x20 + index as u8);
@@ -357,36 +360,36 @@ fn the_proof_of_namecoin_cores_test_helper_reads_and_commits_to_its_block() {
     let block_hash = BlockHash::from(block_hash_bytes);
     // A tree of one leaf has the same slot for every chain.
     for chain_id in [NAMECOIN_CHAIN_ID, DOGECOIN_CHAIN_ID, ChainId(0x5350)] {
-        assert_eq!(seal.check_commitment(&block_hash, chain_id), Ok(()));
+        assert_eq!(aux_pow.check_commitment(&block_hash, chain_id), Ok(()));
     }
     assert_eq!(
-        seal.check_commitment(&BlockHash::from([0x20; 32]), NAMECOIN_CHAIN_ID),
-        Err(SealError::WrongAuxRoot)
+        aux_pow.check_commitment(&BlockHash::from([0x20; 32]), NAMECOIN_CHAIN_ID),
+        Err(AuxPowError::WrongAuxRoot)
     );
     // The helper writes the parent block's hash in display order, the reverse of the header's
     // hash, and differs from a written proof in nothing else.
-    let hash_range = parent_block_hash_range(&seal);
-    let header_hash = Sha256dHash::of(&seal.bitcoin_header);
+    let hash_range = parent_block_hash_range(&aux_pow);
+    let header_hash = Sha256dHash::of(&aux_pow.bitcoin_header);
     let mut header_hash_reversed = header_hash.0;
     header_hash_reversed.reverse();
     assert_eq!(proof[hash_range.clone()], header_hash_reversed);
     let mut with_the_header_hash = proof.clone();
     with_the_header_hash[hash_range].copy_from_slice(&header_hash.0);
-    assert_eq!(seal.encode(), with_the_header_hash);
+    assert_eq!(aux_pow.encode(), with_the_header_hash);
     assert_eq!(
-        decode_exact::<Seal>(&proof),
+        decode_exact::<AuxPow>(&proof),
         Err(DecodeError::Invalid {
-            type_name: "Seal",
+            type_name: "AuxPow",
             reason: WRONG_PARENT_BLOCK_HASH,
         })
     );
 }
 
 #[test]
-fn a_proof_reads_as_its_seal() {
+fn a_proof_reads_as_its_aux_pow() {
     assert_eq!(
         read_submitted_aux_pow(&parts().serialize()),
-        Ok(parts().seal())
+        Ok(parts().aux_pow())
     );
 }
 
@@ -397,7 +400,10 @@ fn empty_branches_are_read() {
         aux_branch: vec![],
         ..parts()
     };
-    assert_eq!(read_submitted_aux_pow(&alone.serialize()), Ok(alone.seal()));
+    assert_eq!(
+        read_submitted_aux_pow(&alone.serialize()),
+        Ok(alone.aux_pow())
+    );
 }
 
 #[test]
@@ -408,7 +414,7 @@ fn a_coinbase_with_a_witness_is_kept_without_it() {
     };
     assert_eq!(
         read_submitted_aux_pow(&with_witness.serialize()),
-        Ok(parts().seal())
+        Ok(parts().aux_pow())
     );
 }
 
@@ -456,7 +462,7 @@ fn a_witness_in_which_no_input_has_an_item_is_refused() {
     };
     assert_eq!(
         read_submitted_aux_pow(&empty_item.serialize()),
-        Ok(parts().seal())
+        Ok(parts().aux_pow())
     );
 }
 
@@ -469,16 +475,16 @@ fn the_parent_block_hash_is_dropped_and_the_chain_index_is_kept_as_written() {
     };
     assert_eq!(
         read_submitted_aux_pow(&other.serialize()),
-        Ok(Seal {
+        Ok(AuxPow {
             chain_index: u32::MAX,
-            ..parts().seal()
+            ..parts().aux_pow()
         })
     );
     assert_eq!(
         read_submitted_aux_pow(&parts().serialize()),
-        Ok(parts().seal())
+        Ok(parts().aux_pow())
     );
-    assert_eq!(parts().seal().chain_index, 3);
+    assert_eq!(parts().aux_pow().chain_index, 3);
     // The index is four bytes, little-endian, before the header.
     let low_byte = AuxPowParts {
         chain_index: 0x0403_0201,
@@ -488,39 +494,39 @@ fn the_parent_block_hash_is_dropped_and_the_chain_index_is_kept_as_written() {
     let index_offset = bytes.len() - BITCOIN_HEADER_BYTES - 4;
     assert_eq!(bytes[index_offset..index_offset + 4], [1, 2, 3, 4]);
     assert_eq!(
-        read_submitted_aux_pow(&bytes).map(|seal| seal.chain_index),
+        read_submitted_aux_pow(&bytes).map(|aux_pow| aux_pow.chain_index),
         Ok(0x0403_0201)
     );
 }
 
 #[test]
-fn a_proof_as_a_pool_sends_it_reads_as_the_seal_whose_encoding_is_its_canonical_form() {
+fn a_proof_as_a_pool_sends_it_reads_as_the_aux_pow_whose_encoding_is_its_canonical_form() {
     // A hash that is not the header's, and a coinbase with its witness.
     let sent = AuxPowParts {
         parent_block_hash: [0xab; 32],
         coinbase_tx: with_witness(&parts().coinbase_tx, &[0u8; 32]),
         ..parts()
     };
-    let seal = read_submitted_aux_pow(&sent.serialize()).unwrap();
-    assert_eq!(seal, parts().seal());
+    let aux_pow = read_submitted_aux_pow(&sent.serialize()).unwrap();
+    assert_eq!(aux_pow, parts().aux_pow());
     let canonical = AuxPowParts {
         parent_block_hash: Sha256dHash::of(&parts().bitcoin_header).0,
         ..parts()
     }
     .serialize();
-    assert_eq!(seal.encode(), canonical);
-    // A seal's own decoding takes the canonical form and not what was sent.
-    assert_eq!(decode_exact::<Seal>(&canonical), Ok(seal));
+    assert_eq!(aux_pow.encode(), canonical);
+    // An AuxPoW's own decoding takes the canonical form and not what was sent.
+    assert_eq!(decode_exact::<AuxPow>(&canonical), Ok(aux_pow));
     assert_eq!(
-        decode_exact::<Seal>(&sent.serialize()),
+        decode_exact::<AuxPow>(&sent.serialize()),
         Err(DecodeError::Invalid {
-            type_name: "Seal",
+            type_name: "AuxPow",
             reason: "the coinbase transaction is serialized with a witness",
         })
     );
     // A proof that is sent in the canonical form is kept byte for byte.
     assert_eq!(
-        read_submitted_aux_pow(&canonical).map(|seal| seal.encode()),
+        read_submitted_aux_pow(&canonical).map(|aux_pow| aux_pow.encode()),
         Ok(canonical)
     );
 }
@@ -643,7 +649,10 @@ fn branches_are_read_up_to_their_caps() {
         aux_branch: vec![Sha256dHash([3; 32]); MAX_AUX_BRANCH_LEN],
         ..parts()
     };
-    assert_eq!(read_submitted_aux_pow(&full.serialize()), Ok(full.seal()));
+    assert_eq!(
+        read_submitted_aux_pow(&full.serialize()),
+        Ok(full.aux_pow())
+    );
 
     let coinbase_branch_over = AuxPowParts {
         coinbase_branch: vec![Sha256dHash([1; 32]); MAX_COINBASE_BRANCH_LEN + 1],
@@ -692,14 +701,14 @@ fn a_count_in_a_longer_encoding_is_refused() {
 }
 
 #[test]
-fn a_coinbase_is_read_up_to_the_cap_of_a_seal() {
+fn a_coinbase_is_read_up_to_the_cap_of_an_aux_pow() {
     let largest = AuxPowParts {
         coinbase_tx: coinbase_of_len(MAX_COINBASE_TX_BYTES),
         ..parts()
     };
     assert_eq!(
         read_submitted_aux_pow(&largest.serialize()),
-        Ok(largest.seal())
+        Ok(largest.aux_pow())
     );
 
     let over = AuxPowParts {
@@ -726,7 +735,7 @@ fn a_proof_is_read_up_to_its_cap() {
     // An item of 0xfd bytes or more has its length in three bytes.
     let witness_item_len = MAX_SUBMITTED_AUX_POW_BYTES - (proof_len(0xfd) - 0xfd);
     for (extra, expected) in [
-        (0, Ok(parts().seal())),
+        (0, Ok(parts().aux_pow())),
         (1, Err(SubmittedAuxPowError::TooLong)),
     ] {
         let proof = AuxPowParts {
@@ -740,30 +749,30 @@ fn a_proof_is_read_up_to_its_cap() {
 }
 
 #[test]
-fn the_seal_of_a_mining_job_is_encoded_with_empty_branches_and_reads_back() {
+fn the_aux_pow_of_a_mining_job_is_encoded_with_empty_branches_and_reads_back() {
     let block_hash = BlockHash::from([0x11; 32]);
-    let seal = crate::bitcoin_job::BitcoinJob::new(&block_hash, 9)
+    let aux_pow = crate::bitcoin_job::BitcoinJob::new(&block_hash, 9)
         .unwrap()
-        .seal(1_234);
+        .aux_pow(1_234);
     let written = AuxPowParts {
-        coinbase_tx: seal.coinbase_tx.as_slice().to_vec(),
-        parent_block_hash: Sha256dHash::of(&seal.bitcoin_header).0,
+        coinbase_tx: aux_pow.coinbase_tx.as_slice().to_vec(),
+        parent_block_hash: Sha256dHash::of(&aux_pow.bitcoin_header).0,
         coinbase_branch: Vec::new(),
         coinbase_index: 0,
         aux_branch: Vec::new(),
         // A tree of one leaf has one slot.
         chain_index: 0,
-        bitcoin_header: seal.bitcoin_header,
+        bitcoin_header: aux_pow.bitcoin_header,
     };
-    assert_eq!(seal.encode(), written.serialize());
-    let read = read_submitted_aux_pow(&seal.encode()).unwrap();
-    assert_eq!(read, seal);
+    assert_eq!(aux_pow.encode(), written.serialize());
+    let read = read_submitted_aux_pow(&aux_pow.encode()).unwrap();
+    assert_eq!(read, aux_pow);
     assert_eq!(read.check_commitment(&block_hash, ChainId(0x5350)), Ok(()));
 }
 
 #[test]
-fn the_largest_seal_is_under_the_cap_of_a_submitted_proof_and_reads_back() {
-    let seal = Seal {
+fn the_largest_aux_pow_is_under_the_cap_of_a_submitted_proof_and_reads_back() {
+    let aux_pow = AuxPow {
         coinbase_tx: CoinbaseTx::new(coinbase_of_len(MAX_COINBASE_TX_BYTES)).unwrap(),
         coinbase_branch: BoundedVec::new(vec![Sha256dHash([1; 32]); MAX_COINBASE_BRANCH_LEN])
             .unwrap(),
@@ -771,18 +780,18 @@ fn the_largest_seal_is_under_the_cap_of_a_submitted_proof_and_reads_back() {
         chain_index: u32::MAX,
         bitcoin_header: [7; BITCOIN_HEADER_BYTES],
     };
-    let encoded = seal.encode();
-    assert_eq!(encoded.len(), Seal::MAX_ENCODED_BYTES);
+    let encoded = aux_pow.encode();
+    assert_eq!(encoded.len(), AuxPow::MAX_ENCODED_BYTES);
     assert!(encoded.len() <= MAX_SUBMITTED_AUX_POW_BYTES);
-    assert_eq!(read_submitted_aux_pow(&encoded), Ok(seal));
+    assert_eq!(read_submitted_aux_pow(&encoded), Ok(aux_pow));
 }
 
 proptest! {
     /// Whatever a pool sends for a proof, in the parent block's hash and with or without the
-    /// coinbase's witness, it reads as one seal, whose encoding a seal's own decoding
+    /// coinbase's witness, it reads as one AuxPoW, whose encoding an AuxPoW's own decoding
     /// accepts and which reads as itself.
     #[test]
-    fn any_seal_reads_back_from_its_proof(
+    fn any_aux_pow_reads_back_from_its_proof(
         input_script in prop::collection::vec(any::<u8>(), 2..=200),
         witness_item in prop::option::of(prop::collection::vec(any::<u8>(), 0..=64)),
         parent_block_hash in any::<[u8; 32]>(),
@@ -810,11 +819,11 @@ proptest! {
             },
             None => without_witness.clone(),
         };
-        let seal = read_submitted_aux_pow(&sent.serialize()).unwrap();
-        prop_assert_eq!(&seal, &without_witness.seal());
-        let canonical = seal.encode();
-        prop_assert_eq!(decode_exact::<Seal>(&canonical), Ok(seal.clone()));
-        prop_assert_eq!(read_submitted_aux_pow(&canonical), Ok(seal));
+        let aux_pow = read_submitted_aux_pow(&sent.serialize()).unwrap();
+        prop_assert_eq!(&aux_pow, &without_witness.aux_pow());
+        let canonical = aux_pow.encode();
+        prop_assert_eq!(decode_exact::<AuxPow>(&canonical), Ok(aux_pow.clone()));
+        prop_assert_eq!(read_submitted_aux_pow(&canonical), Ok(aux_pow));
         // The canonical form of what was sent is what was sent, but for the hash.
         let with_the_header_hash = AuxPowParts {
             parent_block_hash: Sha256dHash::of(&bitcoin_header).0,
@@ -823,12 +832,12 @@ proptest! {
         prop_assert_eq!(canonical, with_the_header_hash.serialize());
     }
 
-    /// The loose reading takes every encoding of a seal, and gives the seal.
+    /// The loose reading takes every encoding of an AuxPoW, and gives the AuxPoW.
     #[test]
-    fn the_encoding_of_any_seal_reads_as_the_seal(
-        seal in crate::seal::seal_test::arbitrary_seal(),
+    fn the_encoding_of_any_aux_pow_reads_as_the_aux_pow(
+        aux_pow in crate::aux_pow::aux_pow_test::arbitrary_aux_pow(),
     ) {
-        prop_assert_eq!(read_submitted_aux_pow(&seal.encode()), Ok(seal));
+        prop_assert_eq!(read_submitted_aux_pow(&aux_pow.encode()), Ok(aux_pow));
     }
 
     #[test]

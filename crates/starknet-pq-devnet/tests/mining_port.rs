@@ -20,7 +20,7 @@ use starknet_pq_miner::aux_rpc_client::{AuxRpcClient, AuxRpcError};
 use starknet_pq_miner::aux_rpc_credentials::AuxRpcCredentials;
 use starknet_pq_miner::aux_rpc_endpoint::AuxRpcEndpoint;
 use starknet_pq_miner::hashing_thread::{AuxWork, ExtraNonceRun, HashingThread, StepOutcome};
-use starknet_pq_p2p::seal::Seal;
+use starknet_pq_p2p::aux_pow::AuxPow;
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::NetworkId;
 use starknet_pq_producer::runner::RunError;
@@ -203,8 +203,8 @@ fn client(mining_addr: SocketAddr, cookie: &[u8]) -> AuxRpcClient {
     )
 }
 
-/// A seal for `aux_block`, found as the miner's hashing thread finds one.
-fn seal_for(aux_block: &AuxBlock) -> Seal {
+/// An AuxPoW for `aux_block`, found as the miner's hashing thread finds one.
+fn aux_pow_for(aux_block: &AuxBlock) -> AuxPow {
     let work = AuxWork {
         block_hash: aux_block.block_hash,
         target: aux_block.bits,
@@ -213,8 +213,8 @@ fn seal_for(aux_block: &AuxBlock) -> Seal {
     let mut hashing_thread = HashingThread::new(work, extra_nonces, 4_096.try_into().unwrap());
     // The test's difficulty is 16 hashes a block, so a batch of 4,096 misses once in 2^381.
     match hashing_thread.step().outcome {
-        StepOutcome::Found(seal) => seal,
-        outcome => panic!("no seal in the first batch: {outcome:?}"),
+        StepOutcome::Found(aux_pow) => aux_pow,
+        outcome => panic!("no AuxPoW in the first batch: {outcome:?}"),
     }
 }
 
@@ -253,8 +253,8 @@ async fn a_producer_hands_out_a_candidate_and_stores_the_block_of_its_proof() {
     assert_ne!(other.block_hash, first.block_hash);
     assert_eq!(other.previous_block_hash, first.previous_block_hash);
 
-    let seal = seal_for(&first);
-    let aux_pow_bytes = seal.encode();
+    let aux_pow = aux_pow_for(&first);
+    let aux_pow_bytes = aux_pow.encode();
     // A proof for one candidate is no proof for another: `false`, and nothing is stored.
     assert_eq!(
         client

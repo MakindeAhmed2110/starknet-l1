@@ -13,6 +13,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ledger_core::ConfigRowError;
 use starknet_pq_p2p::authorization_record::SignerKeys;
+use starknet_pq_p2p::aux_pow::AuxPow;
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::chain_proof::ChainProof;
 use starknet_pq_p2p::hash::{Address, BlockHash, TxHash};
@@ -27,7 +28,6 @@ use starknet_pq_p2p::proof_verifier::{ProofCheckId, ProofVerifier};
 use starknet_pq_p2p::proven_ranges_reply::RangeListing;
 use starknet_pq_p2p::release_outcome::ReleaseListEntry;
 use starknet_pq_p2p::rules::ConsensusRules;
-use starknet_pq_p2p::seal::Seal;
 use starknet_pq_p2p::storage::{AccountRecord, ChainTip, Storage, StoredHeader};
 use starknet_pq_p2p::transaction::{Action as TxAction, Transaction, TransactionBody};
 use starknet_pq_p2p::transfer_status::{DelayedStatus, DelayedStatusError, TransferEffect};
@@ -263,7 +263,7 @@ enum Command {
         Vec<u8>,
         oneshot::Sender<Result<BlockHash, AuxProofRefusal>>,
     ),
-    Seal(BlockHash, oneshot::Sender<Option<Seal>>),
+    AuxPow(BlockHash, oneshot::Sender<Option<AuxPow>>),
     AddCandidate(SocketAddr),
     AddStaticPeer(SocketAddr),
     Tip(oneshot::Sender<ChainTip>),
@@ -424,9 +424,9 @@ impl NodeHandle {
             .await
     }
 
-    /// The seal a stored block came with; `None` for genesis and for a block not stored.
-    pub async fn seal(&self, block_hash: BlockHash) -> Result<Option<Seal>, ServiceStopped> {
-        self.ask(|reply| Command::Seal(block_hash, reply)).await
+    /// The AuxPoW a stored block came with; `None` for genesis and for a block not stored.
+    pub async fn aux_pow(&self, block_hash: BlockHash) -> Result<Option<AuxPow>, ServiceStopped> {
+        self.ask(|reply| Command::AuxPow(block_hash, reply)).await
     }
 
     /// Offers an address to dial, e.g. a bootnode or a discovered peer.
@@ -1093,8 +1093,8 @@ where
                         .aux_proof_submitted(block_hash, &aux_pow_bytes, now),
                 );
             }
-            Command::Seal(block_hash, reply) => {
-                let _ = reply.send(self.node.storage().seal(block_hash));
+            Command::AuxPow(block_hash, reply) => {
+                let _ = reply.send(self.node.storage().aux_pow(block_hash));
             }
             Command::AddCandidate(addr) => {
                 self.manager.add_candidate(addr, now);

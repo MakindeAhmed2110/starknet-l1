@@ -100,12 +100,12 @@ For authorization proofs (section 8):
 
 To mine with Bitcoin's hash rate:
 
-23. Proof of work is merge-mined with Bitcoin. A block is sealed by a Bitcoin-format block header carrying
+23. Proof of work is merge-mined with Bitcoin. A block is mined by a Bitcoin-format block header carrying
     SHA-256d work, whose coinbase transaction commits, in the standard merged-mining (AuxPoW) slot of the chain's
     ID, to the block hash (6.1), as merge-mined chains since Namecoin do. So the header has no nonce, and the
     proof of work is not the hash `H`. The block hash does not cover the
-    seal: a block is the same block under any seal, and a seal that fails is held against the peer that sent it,
-    never against the block. A seal names nobody: whoever does the work is paid only by being the producer, whose
+    AuxPoW: a block is the same block under any AuxPoW, and an AuxPoW that fails is held against the peer that sent it,
+    never against the block. An AuxPoW names nobody: whoever does the work is paid only by being the producer, whose
     reward address the header carries (6.4). So the hash a pool is given to mine on is the block hash itself.
 24. A producer does no proof of work: a **miner** does it for its blocks. A miner is no node. By the two
     calls of 6.8 it asks a producer for a **block candidate** that pays the address it names, searches for a
@@ -113,7 +113,7 @@ To mine with Bitcoin's hash rate:
     proof passes (6.5). A candidate carries no work and is never relayed. The protocol pays a miner nothing
     apart from that: the reward goes to the address the candidate's header names, which is the one the miner
     gave. Under version 1 of the protocol a miner was a peer, which a producer sent its candidates and which
-    answered with seals; it went with its two messages (2.0; 6.8, order of work).
+    answered with AuxPoWs; it went with its two messages (2.0; 6.8, order of work).
 
 For the memory a node holds for pending blocks:
 
@@ -550,8 +550,8 @@ transaction; the methods for the transaction kinds of item 30, the stream of blo
 are not built. Not implemented yet: a slot
 class for wallet connections (1.2); TLS and session authentication, and discovery wiring (section 1), so a
 node's peers are a configured list of addresses or names; a miner on real Bitcoin mining software: the miner
-(`starknet-pq-miner`, item 24) works on a simulated Bitcoin mining job that commits to this chain alone, and a
-seal as merged-mining software makes it is checked only against recorded blocks (one of Dogecoin and three of Namecoin, one of them with its work); a difficulty adjustment in the protocol crates (it is the devnet's:
+(`starknet-pq-miner`, item 24) works on a simulated Bitcoin mining job that commits to this chain alone, and an
+AuxPoW as merged-mining software makes it is checked only against recorded blocks (one of Dogecoin and three of Namecoin, one of them with its work); a difficulty adjustment in the protocol crates (it is the devnet's:
 6.3); a network configuration file. Of items 13 to 18,
 as implemented: the gas costs are placeholders (a signature verification is 50,000); every undo
 record of the current chain is kept, none is pruned; the wallet, which is not told which recipients have a
@@ -750,7 +750,7 @@ validation, execution) is section 4.
   - `version`: protocol version. Both sides use the highest version both support (versioned flow registry).
     The code speaks one version, 5, and refuses a peer that offers none it speaks. Version 2 had no form of
     an authorization or of a `tx_entry` for the guardian's signatures alone, version 3 had them and
-    refused every recovery, which later versions execute, and version 4 carried a block's seal in another
+    refused every recovery, which later versions execute, and version 4 carried a block's AuxPoW in another
     encoding (6.1). Their handshakes are this one, so a node of
     any of them is refused as offering no version this code speaks. Version 1 had a second
     flag in the handshake, `seals_candidates`, and the two messages of a miner that was a peer, `Candidate`
@@ -787,8 +787,8 @@ validation, execution) is section 4.
 | `GetListedTxs(List[tx_entry])` | `Txs(List[tx])` + `NotFound(List[tx_id])` for the entries whose copy is not held | fetching the transactions of a block: each entry names the copy the block lists, signed by its keys (item 35) |
 | `GetBodies(List[tx_id])` | `Bodies(List[body])` + `NotFound(List[tx_id])` for the ones not held | the bodies of transactions, without their authorizations: any node serves them, and a node asks for them when it syncs an interval from proofs (8.5, 8.7) |
 | `GetProvenRanges(after)` | `ProvenRanges`: the ranges of the replier's proven chain that start after `after`, up to its next checkpoint or its latest chain proof, each with its last block and its records, and that proof; or nothing | fast sync (8.5): every node serves it; a node with a verifier sends it once it is synced, and one that is behind, with its proven chain ending at its tip, sends it when a peer's handshake claims more work |
-| `BlockAnnounce(header, seal, List[tx_entry])` | (none) | a block is relayed as its header, its seal (6.1) and its transaction list, not the full block |
-| `GetHeaders(locator, stop_hash?)` | `Headers(List[(header, seal)])` | unknown parent, sync (section 3) |
+| `BlockAnnounce(header, aux_pow, List[tx_entry])` | (none) | a block is relayed as its header, its AuxPoW (6.1) and its transaction list, not the full block |
+| `GetHeaders(locator, stop_hash?)` | `Headers(List[(header, aux_pow)])` | unknown parent, sync (section 3) |
 | `GetBlockTxIds(List[block_hash])` | `BlockTxIds(List[(block_hash, List[tx_entry])])` + `NotFound(List[block_hash])` | the transaction list of a block known only by its header (section 3) |
 
 - `tx_entry` = an entry of a block's transaction list (item 35): the `tx_id`, the byte of the signer set of the
@@ -903,9 +903,9 @@ Per `tx_id`:
    the transactions it lacks (step 5; 4.5 step 1).
 2. Parent unknown → don't store, don't forward → `GetHeaders(locator)` to the announcer. The gap is filled as in
    section 3.
-3. Invalid proof of work (the seal does not seal this header with the target's work, 6.1), or the
-   transaction list doesn't match the header's commitment → drop, disconnect (no ban). A failed seal says
-   nothing about the block: the block is not marked invalid, and is accepted when it comes with a good seal.
+3. Invalid proof of work (the AuxPoW is no proof of work of this header with the target's work, 6.1), or the
+   transaction list doesn't match the header's commitment → drop, disconnect (no ban). A failed AuxPoW says
+   nothing about the block: the block is not marked invalid, and is accepted when it comes with a good AuxPoW.
 4. A stateless rule we can already check with the transactions we hold fails (gas, base price) → drop, don't forward.
 5. Transactions missing → **send** `GetListedTxs` with their entries to the announcer, and **don't wait** for the
    reply before step 6.
@@ -942,7 +942,7 @@ A miner hands the proof in with `submitauxblock` (6.8); nothing of it comes from
 1. The block hash is not a candidate the producer remembers on the current tip → the call is refused: the
    tip moved, or the proof is late (6.5).
 2. The proof fails (6.1) → the call is refused. The candidate stays: another proof may complete it.
-3. `BlockAnnounce(header, seal, List[tx_entry])` to **all peers**, pool and non-pool: we validated it ourselves.
+3. `BlockAnnounce(header, aux_pow, List[tx_entry])` to **all peers**, pool and non-pool: we validated it ourselves.
 4. Serve the `GetListedTxs` and `GetTxs` that follow (2.3).
 
 ### 2.8 End-to-end examples
@@ -1148,14 +1148,14 @@ Copied from Bitcoin's **headers-first sync** (Bitcoin Core since 0.10, 2015). On
 
 ### 3.1 Messages
 
-- `GetHeaders(locator, stop_hash?)` → `Headers(List[(header, seal)])`
+- `GetHeaders(locator, stop_hash?)` → `Headers(List[(header, aux_pow)])`
 - then `GetBlockTxIds(List[block_hash])` → `BlockTxIds` + `NotFound` (2.4)
 - then `GetListedTxs(List[tx_entry])` → `Txs` + `NotFound` (2.3)
 
-`Headers` carries each header with its seal, and no transactions. A block's transaction list can be long, so it
+`Headers` carries each header with its AuxPoW, and no transactions. A block's transaction list can be long, so it
 is fetched separately, after the header chain's links and each header's target, proof of work and base price were
-checked (3.5 step 1). A seal is at most 18,490 bytes (a coinbase transaction of up to 16,384 bytes and two
-Merkle branches), so a reply of 2,000 headers is at most about 37 MB; a seal from a miner that works on this
+checked (3.5 step 1). An AuxPoW is at most 18,490 bytes (a coinbase transaction of up to 16,384 bytes and two
+Merkle branches), so a reply of 2,000 headers is at most about 37 MB; an AuxPoW from a miner that works on this
 chain alone is under 250 bytes.
 
 ### 3.2 The block locator: how to walk back without knowing the missing hashes
@@ -1212,10 +1212,10 @@ Our locator (heights): 100 99 98 97 96 95 94 93 92 91 | 89 85 77 61 29 | 0
 ### 3.5 Receiving `Headers`
 
 1. The first header must link to a block we know (the fork point), and each next header to the previous one. Each
-   must pass the header checks of a relayed block (4.5 step 3): the target its ancestors prescribe, its seal as
+   must pass the header checks of a relayed block (4.5 step 3): the target its ancestors prescribe, its AuxPoW as
    that target's worth of work (6.1), the base price its parent prescribes, and a timestamp after its parent's
    (6.3). Otherwise → drop, disconnect.
-   The seal is kept with the queued header and becomes the block's.
+   The AuxPoW is kept with the queued header and becomes the block's.
 2. Store the headers. We now know the peer's chain and its total work, before downloading any transaction.
 3. The reply was full (= maximum count) → `GetHeaders` again, with a locator built from the **last header received**,
    so the peer continues from there. Repeat until a reply is shorter than the maximum: we've reached the peer's tip.
@@ -1247,7 +1247,7 @@ Our locator (heights): 100 99 98 97 96 95 94 93 92 91 | 89 85 77 61 29 | 0
      place a paused sync resumes from, and the headers under it are not. The Work rule (4.1) reads ancestor
      headers, so the target such a page must carry is then unknown. A header whose target cannot be computed is
      not judged by it: the sync ends there in the same way, and the peer is not disconnected for a wrong
-     target. Its seal, checked against the target it carries, and its base price need no ancestor but the
+     target. Its AuxPoW, checked against the target it carries, and its base price need no ancestor but the
      parent, so a header that fails either still disconnects the peer. The same holds for a block whose parent the node holds while an ancestor the rule reads is gone: it is handled
      as a block with an unknown parent (4.5 step 2).
 
@@ -1601,8 +1601,8 @@ Steps in the agreed order (2.5), with the local work.
    **Cheap header checks**, no transaction needed. A failure of any of these → protocol violation (4.8), since an
    honest relayer makes the same checks before forwarding:
    - **size**: `len(tx_list)` is at most what `block_gas_limit` allows at the minimum gas of a transaction;
-   - **Work** rule: the target its ancestors prescribe, and the seal as that target's worth of work on this
-     header (6.1). A block is never marked invalid for its seal: the hash does not cover it (item 23);
+   - **Work** rule: the target its ancestors prescribe, and the AuxPoW as that target's worth of work on this
+     header (6.1). A block is never marked invalid for its AuxPoW: the hash does not cover it (item 23);
    - **base price**: equals the value computed from the parent header (Price rule, first half);
    - **timestamp**: greater than the parent header's (6.3);
    - **Commitment** rule, including no ID twice. It is the last of these: it hashes the whole list, and none
@@ -1914,7 +1914,7 @@ this and needs a new decision.
 | `proven_signers` | `tx_id` → `(List[owner key hash], List[guardian key hash])` | For each `txs` row that holds the body alone (8.7), the keys its block's transaction list names for it, which its record covers (item 35): they say which block's copy the row stands for, since a block runs under the keys its list names, and a reorg can put that body in a block that comes with no record. On disk: the number of the owner's keys in one byte and their hashes, then the same for the guardian's. Written in the same write as the body alone, and deleted with it or when a verified copy takes its place: a copy signed by those keys, or any copy the pool takes, which takes the row whatever its keys. | With the body alone (8.5, 8.7); deleted with the row (E4, E6, E7, E9), when a verified copy signed by its keys replaces it (E1, E3, 8.5), or when the pool takes any copy (E1) |
 | `pool_members` | `tx_id` → `first_seen` | The pool's transactions, to rebuild the pool after a restart. | E1, E4, E6, E7 |
 | `headers` | `block_hash` → `(header, height, total_work, status)` | Every block that passed stateless validation, current chain and side chains. `status`: stored, or failed state validation. | E3, E8 |
-| `aux_pows` | `block_hash` → `seal` | The seal each stored block arrived with, in its one encoding (6.1), for relaying the block and serving its header. Genesis has none. | E3 |
+| `aux_pows` | `block_hash` → `aux_pow` | The AuxPoW each stored block arrived with, in its one encoding (6.1), for relaying the block and serving its header. Genesis has none. | E3 |
 | `block_txs` | `block_hash` → `List[tx_entry]` | The ordered transaction list of each stored block (the block body, minus the payloads in `txs`): each ID with the key hashes of the block's copy (item 35), so the commitment can be recomputed and served once the signatures are gone. | E3 |
 | `tx_blocks` | `(tx_id, block_hash)` → `()` | Reverse index of `block_txs`: the stored blocks that include a transaction. | E3 |
 | `main_chain` | `height` → `block_hash` | The current chain. | E4, E5 |
@@ -2044,7 +2044,7 @@ pending block, E10): it starts at step 3, with no signature verified again.
    keys a pending block lists stays). DB, one write batch:
    `txs[tx_id] = (body, authorization)`, `pool_members[tx_id] = first_seen`.
 5. `waiting`: insert into `waiting` (memory only; nothing is written).
-6. Pool only. Producing: recompute `template`; restart the search for a seal if it changed (6.5).
+6. Pool only. Producing: recompute `template`; restart the search for an AuxPoW if it changed (6.5).
 7. Pool only. Network: `TxAnnounce` to pool peers not in `known_inventory` for it (2.2).
 
 **E2. A transaction arrives and its signature does not verify** (4.4).
@@ -2126,7 +2126,7 @@ newest first).
    producer includes it in a block, and is then fetched like any missing transaction.
 4. Pool below its limit again → clear `last_evicted_priority_fee` (*policy*).
 5. Producing: recompute the next block's base price (from the tip header's base price and gas), build
-   `by_priority_fee` again at that price, and recompute the `template`; restart the search for a seal (6.5).
+   `by_priority_fee` again at that price, and recompute the `template`; restart the search for an AuxPoW (6.5).
 
 **E7. The pool is over its limit.**
 
@@ -2233,46 +2233,46 @@ transaction or revive an expired one. Take `T` = (sender `A`, nonce `n`):
 
 ## 6. Block production
 
-What gets sealed with proof of work, how a producer fills each field, and when it starts over.
+What gets mined with proof of work, how a producer fills each field, and when it starts over.
 
-### 6.1 The header and its seal
+### 6.1 The header and its AuxPoW
 
 PoW is over the **block header**, through its hash. The transactions enter only through a commitment to their list
 entries, each an ID with the hashes of the keys that signed the block's copy (`tx_entry`, item 35). An ID covers the
 transaction body, not its signature: the PoW binds which transactions a block holds and which keys signed them, not
 which signature bytes were relayed.
 
-The work itself is done on a Bitcoin-format block header (item 23). A **seal** is what proves it. Its fields,
+The work itself is done on a Bitcoin-format block header (item 23). An **AuxPoW** is what proves it. Its fields,
 in the order they are encoded:
 
-| Seal field | What it is |
+| AuxPoW field | What it is |
 |---|---|
 | `coinbase_tx` | the Bitcoin block's coinbase transaction, without witness: exactly one Bitcoin transaction with a single input that spends nothing, longer than 64 bytes, so that it cannot be an inner node of the transaction tree, and at most 16,384 bytes |
 | parent block hash | `SHA-256d(bitcoin_header)`, 32 bytes in the order SHA-256 outputs them. It is no field of its own: it is written from the header and checked against it |
 | `coinbase_branch` | the sibling hashes from the coinbase, leaf 0, up to the header's Merkle root; at most 32 |
 | coinbase index | 4 bytes, always 0 |
 | `aux_branch` | the sibling hashes from this chain's slot up to the aux Merkle root; at most 30, none for a miner that works on this chain alone |
-| `chain_index` | the slot the seal names for this chain in the aux tree, 4 bytes, little-endian |
+| `chain_index` | the slot the AuxPoW names for this chain in the aux tree, 4 bytes, little-endian |
 | `bitcoin_header` | the 80-byte header the work was done on |
 
 That is the layout of Namecoin's `CAuxPow`, the bytes merged-mining software hands in (6.8) and tools for
 merge-mined chains read: the coinbase by its own length, each branch behind a count in Bitcoin's
-`CompactSize`. It is the only encoding of a seal: what a node stores and what it relays.
+`CompactSize`. It is the only encoding of an AuxPoW: what a node stores and what it relays.
 
 **One encoding (a departure from the reference chains).** Namecoin and Dogecoin read that layout loosely.
 They check nothing of the parent block hash, where Namecoin itself writes zeros, and they take the coinbase
 with or without its witness, so one proof has many serializations there. A block hash here does not cover the
-seal, so with a loose reading two nodes could hold different bytes for one block. A seal therefore has one
+AuxPoW, so with a loose reading two nodes could hold different bytes for one block. An AuxPoW therefore has one
 encoding, and the decoding of a stored row or of a peer's message refuses every other, each with its own
 error and none of them normalized: a parent block hash that is not the hash of `bitcoin_header`, a coinbase
 serialized with its witness or that is not the transaction the table describes, a coinbase index other than
 0, a count that is not in its shortest form or is over its cap, bytes that end early or go on. The 32 bytes
 of the parent block hash stay in the layout so that outside tools read a stored proof; since they are always
 the real hash, they cannot differ between nodes. The loose reading is kept at one place, the mining port,
-where a pool hands in a proof (6.8): what is read there becomes a seal, and the seal is stored and relayed in
+where a pool hands in a proof (6.8): what is read there becomes an AuxPoW, and the AuxPoW is stored and relayed in
 its one encoding.
 
-A seal seals a header when all of these hold, checked in this order:
+An AuxPoW is the proof of work of a header when all of these hold, checked in this order:
 
 1. `SHA-256d(bitcoin_header)`, read as a number the way Bitcoin reads it, meets the header's `difficulty_target`:
    the whole 256-bit number is at most the target in full. The Bitcoin header's own target is not read.
@@ -2287,7 +2287,7 @@ A seal seals a header when all of these hold, checked in this order:
 Steps 2 to 4 leave one unit of work one block to commit to. Nothing else of the Bitcoin block is checked: not its
 previous block, its time or its other transactions, so it need not be a Bitcoin block at all. Byte orders and the
 slot formula are those of Namecoin's `CAuxPow::check`, so that existing merged-mining software produces a valid
-seal; magic bytes are required, where Namecoin still accepts a coinbase without them. The chain ID is a network
+AuxPoW; magic bytes are required, where Namecoin still accepts a coinbase without them. The chain ID is a network
 parameter (`0x5350` on the devnets).
 
 | Field | Source |
@@ -2307,7 +2307,7 @@ header is 156 bytes.
 
 **The target is compact** (decided 2026-12-09). A header holds its target as Bitcoin's `nBits`: 4 bytes,
 little-endian, a size in bytes and three bytes of the number, read and written as Bitcoin's `SetCompact` and
-`GetCompact` do. In full it is a 256-bit number, and a seal meets it as Bitcoin's does (step 1 above). A header
+`GetCompact` do. In full it is a 256-bit number, and an AuxPoW meets it as Bitcoin's does (step 1 above). A header
 whose target is not one of these does not decode, so it is refused where it enters, as any malformed message is:
 
 - negative, zero, or too large for 256 bits, as Bitcoin refuses them;
@@ -2408,9 +2408,9 @@ The supply changes by `R₀ − Σ gas × base_price` per block.
 makes a reward wait 100 blocks so that a reorg cannot invalidate transactions that spent it; here such a
 transaction is simply not valid on the new branch, and moves to `waiting` (5.4).
 
-### 6.5 When the template is rebuilt, and who seals it
+### 6.5 When the template is rebuilt, and who mines it
 
-A producer builds templates and seals none (item 24). A **block candidate** is a header of one of its
+A producer builds templates and mines none (item 24). A **block candidate** is a header of one of its
 templates, made for the reward address a miner names in `createauxblock` (6.8); it carries the timestamp of its
 template, fixed when the template was built. A rebuild below makes no candidate: a call makes one, from the
 template of that moment, and 6.8 ("In the code") says which candidates the producer remembers and when a
@@ -2430,13 +2430,13 @@ The search is memoryless, so restarting costs nothing. Events refer to section 5
 | A pending block arrives | nothing | no: never build on a pending block |
 | A competing block at the same height | nothing, unless fork choice switches | only on a switch |
 
-**Own block found** (a proof for a remembered candidate, 2.7): the seal is checked like any other
+**Own block found** (a proof for a remembered candidate, 2.7): the AuxPoW is checked like any other
 (6.1); the rest of stateless validation holds by construction; store it (E3), apply it (E4, E6), announce it to
 all peers (2.7), and start the next template on top of it. Its transactions were in the pool when the candidate
 was built, but one may have left it since (replaced, or aged out) and lost its `txs` row: it is written again with
 the block, from `held_for_pending`, from `waiting`, or from the bodies kept for remembered candidates (item 34: one
 a later template dropped as failing). If one is held nowhere any more, the block cannot be stored and
-the seal is dropped; the next candidate takes its place. Keep building on it until a chain with more work
+the AuxPoW is dropped; the next candidate takes its place. Keep building on it until a chain with more work
 appears.
 
 ### 6.6 Genesis and the first blocks
@@ -2452,8 +2452,8 @@ accounts from the first block.
 
 **Block 1** is valid by the ordinary rules:
 
-- its parent is the genesis hash, and its seal carries the work of the initial target (genesis itself has no
-  seal);
+- its parent is the genesis hash, and its AuxPoW carries the work of the initial target (genesis itself has no
+  AuxPoW);
 - its transaction list is empty. With an empty state it has to be: no account can pay, so any transaction fails
   the Balance rule. An empty block is valid (4.1);
 - its `gas` is 0, and its base price is computed from the genesis header like that of any other block;
@@ -2482,7 +2482,7 @@ No rule is special for the first blocks.
 ### 6.8 Mining pools: the plan, and what of it is built
 
 This subsection says where merge mining is going, so that changes to what is in the code go the same way. What
-it plans is not in the code: the change of the stored and relayed format. The two calls are built. Where it describes the seal and its check as they are today, it says so.
+it plans is not in the code: the change of the stored and relayed format. The two calls are built. Where it describes the AuxPoW and its check as they are today, it says so.
 
 **What is asked.** The requirements behind the implementation design ask that a Bitcoin pool mines this chain
 with what it already runs for other merge-mined chains: no change to ASICs, firmware or Stratum, one commitment
@@ -2492,7 +2492,7 @@ address (requirement 8).
 **What is decided.** A pool builds its own blocks: it runs a producer of this chain as a daemon
 beside its own software, talks to it by RPC, and is paid as a producer. The whole block reward goes to the
 header's `addr_reward` (6.4), which is the address the pool names. No rule pays whoever did the work apart
-from that, and a seal names nobody (6.1). This answers the requirements' open question of whether miners build
+from that, and an AuxPoW names nobody (6.1). This answers the requirements' open question of whether miners build
 blocks themselves or commit to another party's.
 
 A producer that serves these calls takes `addr_reward` from the call, not from its config. That departs from
@@ -2524,13 +2524,13 @@ on the producer:
 |---|---|---|
 | 1 | The hash the pool is handed is exactly what the proof commits to, since pool software puts it in its tree as it is | done: the leaf is the block hash (6.1) |
 | 2 | The proof is checked by the rules pool software builds it for | done for a proof with the magic bytes: 6.1 takes Namecoin's `CAuxPow::check` for the leaf, the byte orders and the slot formula, and is tested on a recorded Dogecoin block and, with its work, on a recorded Namecoin block. It is stricter in three ways: the magic bytes are required, the coinbase is parsed in full, and it must be longer than a Merkle node. A proof Namecoin accepts without the magic bytes is refused here; step 2 of the order of work shows whether pool software sends any such proof |
-| 3 | The producer reads the proof in the bytes a pool sends | done: `submitted_aux_pow::read_submitted_aux_pow` reads Namecoin's `CAuxPow` serialization as loosely as the reference chains do, with or without the coinbase's witness and whatever the parent block hash, into a seal, and is tested on the recorded Dogecoin block, on recorded Namecoin blocks whose parent header is in Bitcoin's format (one checked with its work against the block's own target) and on the proof Namecoin Core's test helper makes. It refuses a proof whose coinbase index is not 0, as Dogecoin does, and one whose transaction is not a coinbase a seal holds. The chain index is kept as written, and the check of 6.1 holds it to the chain's slot. The recorded blocks whose proof has the hash of the parent header are, byte for byte, the encoding of their seal. Nothing else converts between the two: a miner that submits its own proof hands in the encoding of its seal |
+| 3 | The producer reads the proof in the bytes a pool sends | done: `submitted_aux_pow::read_submitted_aux_pow` reads Namecoin's `CAuxPow` serialization as loosely as the reference chains do, with or without the coinbase's witness and whatever the parent block hash, into an AuxPoW, and is tested on the recorded Dogecoin block, on recorded Namecoin blocks whose parent header is in Bitcoin's format (one checked with its work against the block's own target) and on the proof Namecoin Core's test helper makes. It refuses a proof whose coinbase index is not 0, as Dogecoin does, and one whose transaction is not a coinbase an AuxPoW holds. The chain index is kept as written, and the check of 6.1 holds it to the chain's slot. The recorded blocks whose proof has the hash of the parent header are, byte for byte, the encoding of their AuxPoW. Nothing else converts between the two: a miner that submits its own proof hands in the encoding of its AuxPoW |
 | 4 | The producer offers the two calls | done: `aux_calls` in `starknet-pq-api`, on the mining port of a devnet node (see "In the code" below), tested through the miner's client |
 
 **One format, the pools'.** What a node decodes, stores and relays is the AuxPoW in the layout pools
-serialize it in, in one encoding of it (6.1). A proof as a pool hands it in is read loosely and becomes a seal:
+serialize it in, in one encoding of it (6.1). A proof as a pool hands it in is read loosely and becomes an AuxPoW:
 a proof that is already that encoding is stored byte for byte, and any other is stored as the encoding of its
-seal, with the hash of the parent header in the parent block hash and the coinbase without its witness.
+AuxPoW, with the hash of the parent header in the parent block hash and the coinbase without its witness.
 
 **Order of work.**
 
@@ -2637,10 +2637,10 @@ candidate that lists it.
 which takes a block hash and the proof in the bytes a pool sends. The hash is looked up first, among the
 candidates made for reward addresses on the current tip, as Namecoin does: one that is of none is refused
 whatever the bytes are. The bytes are then
-read loosely into a seal (`submitted_aux_pow::read_submitted_aux_pow`), and the seal is checked
+read loosely into an AuxPoW (`submitted_aux_pow::read_submitted_aux_pow`), and the AuxPoW is checked
 against the candidate's hash and target (6.1), the chain index it names included: a proof that names
 another slot than the one the coinbase and the chain ID fix is refused. A proof that passes makes the candidate's block, as in 6.5 ("own block found"):
-it is stored with that seal, and when it joins the chain it becomes the tip and is relayed, and the new tip
+it is stored with that AuxPoW, and when it joins the chain it becomes the tip and is relayed, and the new tip
 drops every candidate. A proof that does not decode or fails the check changes nothing and leaves the candidate
 held, since another proof may still complete it. The node says which of these happened, and also where a proof
 passed and made no tip: a transaction of the candidate is held nowhere any more (6.5), so that no block is
@@ -2651,7 +2651,7 @@ stored, or the block was stored and did not join the chain. It refuses a proof w
 hashing thread per core unless told otherwise (step 3 of the order of work). A task
 (`aux_work_fetcher`) calls `createauxblock` every second with the miner's reward address and gives the answer's
 work, the block hash at the target of `bits`, to a pool of hashing threads (`hashing_pool`), each on extra
-nonces of its own. A proof a thread finds is handed in with `submitauxblock` as the encoding of its seal,
+nonces of its own. A proof a thread finds is handed in with `submitauxblock` as the encoding of its AuxPoW,
 which is the AuxPoW bytes the call takes; the task then calls `createauxblock` at once. A call is given
 5 s (*policy*). A poll that fails, times out or answers what is not work is logged and counted, and the threads
 stay on the last work answered; before a first answer they are idle. A proof is handed in once: `true` counts
@@ -3064,7 +3064,7 @@ In the code:
   event loop (8.4, "The verdict comes later"), keeping the blocks and the state they reach in memory. Until
   the verdict the sync waits, with no deadline, and needs nothing more of the peer: if the peer leaves, the
   interval is still committed when its proof verifies. With the verdict, if the node's tip and proven chain
-  are still where the interval starts, one write holds every block with its seal and transaction list, each
+  are still where the interval starts, one write holds every block with its AuxPoW and transaction list, each
   covered transaction as a `txs` row of its body alone and each other with its signature, the state rows
   with each block's undo record and its `block_signer_keys`, `block_releases` and `transfer_status` rows, the tip, the ranges with their digests,
   the records, and the proof (with a

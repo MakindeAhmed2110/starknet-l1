@@ -23,7 +23,8 @@ use crate::authorization_proof::ProofOutput;
 use crate::authorization_record::{
     AuthorizationRecord, NotTheSigners, RecordSigners, check_record,
 };
-use crate::block::SealedHeader;
+use crate::aux_pow::AuxPow;
+use crate::block::HeaderWithAuxPow;
 use crate::executor::{Executor, SignedBody};
 use crate::hash::{Address, BlockHash, TxHash};
 use crate::interval_size::IntervalSize;
@@ -42,7 +43,6 @@ use crate::proof_verifier::ProofCheckId;
 use crate::proven_ranges_reply::{ProvenRangesReply, RangeListing};
 use crate::release_outcome::ReleaseListEntry;
 use crate::rules::ConsensusRules;
-use crate::seal::Seal;
 use crate::storage::{
     AccountConfig, AccountRecord, BlockStatus, ChainTip, DelayedTransfer, DelayedTransferKey,
     StateRow, StateRowKey, StateStorage, Storage, StoredHeader, WriteOp,
@@ -65,7 +65,7 @@ const MAX_TX_IDS_AWAITED: usize = 16 * MAX_TX_IDS_PER_REQUEST;
 struct IntervalBlock {
     block_hash: BlockHash,
     stored: StoredHeader,
-    seal: Seal,
+    aux_pow: AuxPow,
     /// The block's transaction list, once the peer sent it: each ID with the key hashes of
     /// the block's copy.
     tx_list: Vec<TxListEntry>,
@@ -464,7 +464,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     pub(crate) fn on_interval_headers(
         &mut self,
         peer: PeerId,
-        headers: &[SealedHeader],
+        headers: &[HeaderWithAuxPow],
         now: u64,
     ) -> bool {
         let Some(mut sync) = self.take_interval_sync(peer, Stage::Headers) else {
@@ -478,7 +478,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     fn take_interval_headers(
         &mut self,
         sync: &mut IntervalSync,
-        headers: &[SealedHeader],
+        headers: &[HeaderWithAuxPow],
         now: u64,
     ) -> Result<(), IntervalEnd> {
         let end = sync
@@ -488,7 +488,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             // The peer no longer holds the listing's end on its chain.
             return Err(IntervalEnd::NotTaken);
         }
-        for SealedHeader { header, seal } in headers {
+        for HeaderWithAuxPow { header, aux_pow } in headers {
             let parent_hash = sync.last_hash();
             if header.parent_hash != parent_hash {
                 return Err(IntervalEnd::Fault(DisconnectReason::HeadersNotLinked));
@@ -500,7 +500,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 .or_else(|| self.block_view(parent_hash))
                 .expect("an interval block held, or the block the interval starts after, which the chain index keeps wherever the tip is");
             let views = &sync.views;
-            let checked = self.check_header(header, seal, &parent, &|hash| {
+            let checked = self.check_header(header, aux_pow, &parent, &|hash| {
                 views.get(&hash).copied().or_else(|| self.block_view(hash))
             });
             match checked {
@@ -522,7 +522,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             sync.blocks.push(IntervalBlock {
                 block_hash,
                 stored,
-                seal: seal.clone(),
+                aux_pow: aux_pow.clone(),
                 tx_list: Vec::new(),
                 records: Vec::new(),
             });
@@ -1149,7 +1149,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             ops.push(WriteOp::PutBlock {
                 block_hash: block.block_hash,
                 stored: block.stored,
-                seal: Some(Box::new(block.seal.clone())),
+                aux_pow: Some(Box::new(block.aux_pow.clone())),
                 tx_list: block.tx_list.clone(),
             });
             touched.extend(writes.iter().filter_map(|write| match write {

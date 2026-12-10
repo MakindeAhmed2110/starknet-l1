@@ -1,6 +1,6 @@
 //! What a pool hands in and what the network keeps: a proof of work goes to a producer's
 //! mining port in the bytes pool software sends, and the producer and a second node, which
-//! is sent the block as a peer, both store it in the one encoding of its seal. A proof that
+//! is sent the block as a peer, both store it in the one encoding of its AuxPoW. A proof that
 //! is handed in with another parent block hash and with the coinbase's witness is stored as
 //! that encoding; a proof that is handed in as that encoding is stored byte for byte.
 
@@ -21,8 +21,8 @@ use starknet_pq_miner::aux_block::AuxBlock;
 use starknet_pq_miner::aux_rpc_client::AuxRpcClient;
 use starknet_pq_miner::aux_rpc_endpoint::AuxRpcEndpoint;
 use starknet_pq_miner::hashing_thread::{AuxWork, ExtraNonceRun, HashingThread, StepOutcome};
+use starknet_pq_p2p::aux_pow::AuxPow;
 use starknet_pq_p2p::hash::BlockHash;
-use starknet_pq_p2p::seal::Seal;
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::{Height, NetworkId};
 use tempfile::TempDir;
@@ -77,8 +77,8 @@ where
     }
 }
 
-/// A seal for `aux_block`, found as the miner's hashing thread finds one.
-fn seal_for(aux_block: &AuxBlock) -> Seal {
+/// An AuxPoW for `aux_block`, found as the miner's hashing thread finds one.
+fn aux_pow_for(aux_block: &AuxBlock) -> AuxPow {
     let work = AuxWork {
         block_hash: aux_block.block_hash,
         target: aux_block.bits,
@@ -87,17 +87,17 @@ fn seal_for(aux_block: &AuxBlock) -> Seal {
     let mut hashing_thread = HashingThread::new(work, extra_nonces, 4_096.try_into().unwrap());
     // At 16 hashes a block a batch of 4,096 misses once in 2^381.
     match hashing_thread.step().outcome {
-        StepOutcome::Found(seal) => seal,
-        outcome => panic!("no seal in the first batch: {outcome:?}"),
+        StepOutcome::Found(aux_pow) => aux_pow,
+        outcome => panic!("no AuxPoW in the first batch: {outcome:?}"),
     }
 }
 
-/// `seal` as a pool may hand it in, in two ways that are not its encoding: the coinbase
+/// `aux_pow` as a pool may hand it in, in two ways that are not its encoding: the coinbase
 /// serialized with a witness of one item (BIP 144), and zeros for the parent block hash,
 /// as Namecoin Core itself writes the field.
-fn handed_in_with_a_witness_and_a_zero_hash(seal: &Seal) -> Vec<u8> {
-    let encoded = seal.encode();
-    let coinbase_tx = seal.coinbase_tx.as_slice();
+fn handed_in_with_a_witness_and_a_zero_hash(aux_pow: &AuxPow) -> Vec<u8> {
+    let encoded = aux_pow.encode();
+    let coinbase_tx = aux_pow.coinbase_tx.as_slice();
     let (version, rest) = coinbase_tx.split_at(4);
     let (inputs_and_outputs, lock_time) = rest.split_at(rest.len() - 4);
     let mut handed_in = version.to_vec();
@@ -112,33 +112,33 @@ fn handed_in_with_a_witness_and_a_zero_hash(seal: &Seal) -> Vec<u8> {
     handed_in
 }
 
-/// Waits until `node` stores a seal of `block_hash`, and returns its encoding.
-async fn stored_seal_bytes(node: &DevnetProducer, block_hash: BlockHash, what: &str) -> Vec<u8> {
+/// Waits until `node` stores an AuxPoW of `block_hash`, and returns its encoding.
+async fn stored_aux_pow_bytes(node: &DevnetProducer, block_hash: BlockHash, what: &str) -> Vec<u8> {
     wait_for(what, || async {
-        node.handle().seal(block_hash).await.unwrap().is_some()
+        node.handle().aux_pow(block_hash).await.unwrap().is_some()
     })
     .await;
     node.handle()
-        .seal(block_hash)
+        .aux_pow(block_hash)
         .await
         .unwrap()
-        .expect("the seal was just seen")
+        .expect("the AuxPoW was just seen")
         .encode()
 }
 
-/// The row of the seal of `block_hash` in the database file of `data_dir`, which no process
+/// The row of the AuxPoW of `block_hash` in the database file of `data_dir`, which no process
 /// holds open: the bytes as they are stored, read past the storage crate's decoder. The
 /// table is the storage crate's, by its name and key.
-fn seal_row_on_disk(data_dir: &Path, block_hash: BlockHash) -> Vec<u8> {
-    const SEALS: TableDefinition<&[u8; 32], &[u8]> = TableDefinition::new("aux_pows");
+fn aux_pow_row_on_disk(data_dir: &Path, block_hash: BlockHash) -> Vec<u8> {
+    const AUX_POWS: TableDefinition<&[u8; 32], &[u8]> = TableDefinition::new("aux_pows");
     let database = Database::open(data_dir.join(STORAGE_FILE_NAME))
         .expect("the database opens once its node stopped");
     let read = database.begin_read().unwrap();
-    let seals = read.open_table(SEALS).unwrap();
-    seals
+    let aux_pows = read.open_table(AUX_POWS).unwrap();
+    aux_pows
         .get(block_hash.as_bytes())
         .unwrap()
-        .expect("the block's seal is on disk")
+        .expect("the block's AuxPoW is on disk")
         .value()
         .to_vec()
 }
@@ -179,15 +179,15 @@ async fn a_second_node_stores_the_one_encoding_of_a_proof_whatever_was_handed_in
     // Block 1: a proof handed in with a witness and a zero parent block hash.
     let first = client.create_aux_block(&pool_address).await.unwrap();
     assert_eq!(first.chain_id, CHAIN_ID);
-    let first_seal = seal_for(&first);
-    let first_canonical = first_seal.encode();
-    let first_handed_in = handed_in_with_a_witness_and_a_zero_hash(&first_seal);
+    let first_aux_pow = aux_pow_for(&first);
+    let first_canonical = first_aux_pow.encode();
+    let first_handed_in = handed_in_with_a_witness_and_a_zero_hash(&first_aux_pow);
     assert_eq!(first_handed_in.len(), first_canonical.len() + 2 + 34);
-    // What is handed in is no encoding of a seal: a node would refuse it from a peer.
+    // What is handed in is no encoding of an AuxPoW: a node would refuse it from a peer.
     assert_eq!(
-        decode_exact::<Seal>(&first_handed_in),
+        decode_exact::<AuxPow>(&first_handed_in),
         Err(DecodeError::Invalid {
-            type_name: "Seal",
+            type_name: "AuxPow",
             reason: "the coinbase transaction is serialized with a witness",
         })
     );
@@ -198,11 +198,11 @@ async fn a_second_node_stores_the_one_encoding_of_a_proof_whatever_was_handed_in
         Ok(true)
     );
     assert_eq!(
-        stored_seal_bytes(&producer, first.block_hash, "the producer to store block 1").await,
+        stored_aux_pow_bytes(&producer, first.block_hash, "the producer to store block 1").await,
         first_canonical
     );
     assert_eq!(
-        stored_seal_bytes(
+        stored_aux_pow_bytes(
             &second,
             first.block_hash,
             "the second node to store block 1"
@@ -211,10 +211,10 @@ async fn a_second_node_stores_the_one_encoding_of_a_proof_whatever_was_handed_in
         first_canonical
     );
 
-    // Block 2: a proof handed in as the encoding of its seal.
+    // Block 2: a proof handed in as the encoding of its AuxPoW.
     let next = client.create_aux_block(&pool_address).await.unwrap();
     assert_eq!(next.previous_block_hash, first.block_hash);
-    let next_canonical = seal_for(&next).encode();
+    let next_canonical = aux_pow_for(&next).encode();
     assert_eq!(
         client
             .submit_aux_block(&next.block_hash, &next_canonical)
@@ -222,11 +222,11 @@ async fn a_second_node_stores_the_one_encoding_of_a_proof_whatever_was_handed_in
         Ok(true)
     );
     assert_eq!(
-        stored_seal_bytes(&producer, next.block_hash, "the producer to store block 2").await,
+        stored_aux_pow_bytes(&producer, next.block_hash, "the producer to store block 2").await,
         next_canonical
     );
     assert_eq!(
-        stored_seal_bytes(&second, next.block_hash, "the second node to store block 2").await,
+        stored_aux_pow_bytes(&second, next.block_hash, "the second node to store block 2").await,
         next_canonical
     );
     wait_for("the second node on the producer's tip", || async {
@@ -241,9 +241,12 @@ async fn a_second_node_stores_the_one_encoding_of_a_proof_whatever_was_handed_in
     producer.shutdown().await;
     for data_dir in [producer_dir.path(), second_dir.path()] {
         assert_eq!(
-            seal_row_on_disk(data_dir, first.block_hash),
+            aux_pow_row_on_disk(data_dir, first.block_hash),
             first_canonical
         );
-        assert_eq!(seal_row_on_disk(data_dir, next.block_hash), next_canonical);
+        assert_eq!(
+            aux_pow_row_on_disk(data_dir, next.block_hash),
+            next_canonical
+        );
     }
 }

@@ -485,7 +485,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     miner.shutdown().await;
     let tip = wait_for("the tip to settle", || async {
         let before = result(api, "spq_getTip", json!({})).await;
-        // A fixed wait, to show that the tip did not move within it: a block the miner sealed
+        // A fixed wait, to show that the tip did not move within it: a block the miner mined
         // before it stopped would have arrived by then.
         tokio::time::sleep(Duration::from_millis(300)).await;
         let after = result(api, "spq_getTip", json!({})).await;

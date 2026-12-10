@@ -167,7 +167,7 @@ async fn a_miner_on_the_mining_port_mines_blocks_a_second_node_accepts_and_is_pa
     })
     .await;
 
-    // Without a miner nobody seals the producer's candidates: the chain stays at genesis,
+    // Without a miner nobody mines the producer's candidates: the chain stays at genesis,
     // over a time in which the miner below makes several blocks.
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert!(
@@ -247,7 +247,7 @@ async fn a_miner_on_the_mining_port_mines_blocks_a_second_node_accepts_and_is_pa
     );
 
     // The second node's chain, from its tip down to genesis: every block pays the miner and
-    // carries a seal with the work of the block's target.
+    // carries an AuxPoW with the work of the block's target.
     let tip = second_node.handle().tip().await.unwrap();
     let mut block_hash = tip.hash;
     let mut num_blocks = 0u64;
@@ -258,16 +258,16 @@ async fn a_miner_on_the_mining_port_mines_blocks_a_second_node_accepts_and_is_pa
             .await
             .unwrap()
             .expect("a block of the chain is stored");
-        let seal = second_node.handle().seal(block_hash).await.unwrap();
+        let aux_pow = second_node.handle().aux_pow(block_hash).await.unwrap();
         if stored.height == Height::GENESIS {
-            assert_eq!(seal, None, "genesis has no seal");
+            assert_eq!(aux_pow, None, "genesis has no AuxPoW");
             break;
         }
-        let seal = seal.expect("every block but genesis has a seal");
+        let aux_pow = aux_pow.expect("every block but genesis has an AuxPoW");
         assert_eq!(
-            seal.check(&block_hash, CHAIN_ID, stored.header.difficulty_target),
+            aux_pow.check(&block_hash, CHAIN_ID, stored.header.difficulty_target),
             Ok(()),
-            "the seal of the block at height {}",
+            "the AuxPoW of the block at height {}",
             stored.height.0
         );
         assert_eq!(

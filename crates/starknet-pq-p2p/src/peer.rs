@@ -4,9 +4,9 @@
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::net::IpAddr;
 
+use crate::aux_pow::AuxPow;
 use crate::hash::{BlockHash, Digest};
 use crate::recent::RecentSet;
-use crate::seal::Seal;
 use crate::storage::StoredHeader;
 use crate::tx_list_entry::TxListEntry;
 use crate::units::{PeerId, ProtocolVersion, Work};
@@ -52,9 +52,9 @@ pub struct Peer {
     pub header_queue: VecDeque<StoredHeader>,
     /// Headers whose transaction lists were requested with `GetBlockTxIds`, in chain order.
     pub tx_ids_in_flight: VecDeque<StoredHeader>,
-    /// The seals of the headers in `header_queue` and `tx_ids_in_flight`, by block hash: a
-    /// queued header becomes a block with the seal it came with.
-    pub queued_seals: HashMap<BlockHash, Seal>,
+    /// The AuxPoWs of the headers in `header_queue` and `tx_ids_in_flight`, by block hash: a
+    /// queued header becomes a block with the AuxPoW it came with.
+    pub queued_aux_pows: HashMap<BlockHash, AuxPow>,
     /// Seconds since the Unix epoch by which the `GetBlockTxIds` in flight must be answered.
     /// Read only while `tx_ids_in_flight` is not empty.
     pub tx_ids_deadline: u64,
@@ -87,7 +87,7 @@ impl Peer {
             last_header: None,
             header_queue: VecDeque::new(),
             tx_ids_in_flight: VecDeque::new(),
-            queued_seals: HashMap::new(),
+            queued_aux_pows: HashMap::new(),
             tx_ids_deadline: 0,
             sync_queue: VecDeque::new(),
             sync_in_flight: BTreeSet::new(),

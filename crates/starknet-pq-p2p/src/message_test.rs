@@ -1,7 +1,7 @@
 use super::*;
 use crate::authorization_proof::ProofBytes;
 use crate::authorization_record::{AuthorizationRecord, KeyBits};
-use crate::block::test_support::{header, relayed, sealed};
+use crate::block::test_support::{header, relayed, with_aux_pow};
 use crate::proven_ranges_reply::{ListedRange, RangeListing};
 use crate::transaction::test_support::transaction;
 use crate::tx_list_entry::EntryKeys;
@@ -57,7 +57,7 @@ fn every_message_round_trips() {
             locator: vec![BlockHash::from([7; 32]), BlockHash::from([8; 32])],
             stop_hash: Some(BlockHash::from([9; 32])),
         }),
-        Message::Headers(vec![sealed(block.header), sealed(block.header)]),
+        Message::Headers(vec![with_aux_pow(block.header), with_aux_pow(block.header)]),
         Message::Headers(vec![]),
         Message::GetBlockTxIds(vec![block.hash()]),
         Message::BlockTxIds(BlockTxIdsReply {
@@ -339,8 +339,8 @@ fn only_payloads_use_the_bulk_channel() {
 }
 
 #[test]
-fn the_sealed_messages_fit_a_frame_at_their_largest() {
-    assert_eq!(Seal::MAX_ENCODED_BYTES, 18_490);
+fn the_messages_with_an_aux_pow_fit_a_frame_at_their_largest() {
+    assert_eq!(AuxPow::MAX_ENCODED_BYTES, 18_490);
     assert_eq!(MAX_HEADERS_REPLY_BYTES, 1 + 4 + 2_000 * (156 + 18_490));
     assert_eq!(TxListEntry::MAX_ENCODED_BYTES, 97);
     assert_eq!(MAX_BLOCK_ANNOUNCE_BYTES, 1 + 156 + 18_490 + 4 + 16_384 * 97);
@@ -366,8 +366,9 @@ fn a_headers_reply_over_the_cap_is_rejected() {
 }
 
 #[test]
-fn a_headers_reply_cut_inside_a_seal_is_rejected() {
-    let encoded = Message::Headers(vec![sealed(header(BlockHash::from([1; 32]), 5))]).encode();
+fn a_headers_reply_cut_inside_an_aux_pow_is_rejected() {
+    let encoded =
+        Message::Headers(vec![with_aux_pow(header(BlockHash::from([1; 32]), 5))]).encode();
     assert!(matches!(
         decode_exact::<Message>(&encoded[..encoded.len() - 1]),
         Err(DecodeError::UnexpectedEnd { .. })
@@ -375,30 +376,32 @@ fn a_headers_reply_cut_inside_a_seal_is_rejected() {
 }
 
 #[test]
-fn a_message_whose_seal_is_not_in_its_one_encoding_is_rejected() {
-    let sealed_header = sealed(header(BlockHash::from([1; 32]), 5));
+fn a_message_whose_aux_pow_is_not_in_its_one_encoding_is_rejected() {
+    let header_with_aux_pow = with_aux_pow(header(BlockHash::from([1; 32]), 5));
     let block = RelayedBlock {
-        header: sealed_header.header,
-        seal: Box::new(sealed_header.seal.clone()),
+        header: header_with_aux_pow.header,
+        aux_pow: Box::new(header_with_aux_pow.aux_pow.clone()),
         tx_list: vec![],
     };
-    // The seal follows the 156-byte header, and its parent block hash its coinbase.
-    let hash_offset = |seal_offset: usize| seal_offset + 156 + sealed_header.seal.coinbase_tx.len();
-    for (message, seal_offset) in [
+    // The AuxPoW follows the 156-byte header, and its parent block hash its coinbase.
+    let hash_offset = |aux_pow_offset: usize| {
+        aux_pow_offset + 156 + header_with_aux_pow.aux_pow.coinbase_tx.len()
+    };
+    for (message, aux_pow_offset) in [
         // The tag and the count of headers come first.
-        (Message::Headers(vec![sealed_header.clone()]), 1 + 4),
+        (Message::Headers(vec![header_with_aux_pow.clone()]), 1 + 4),
         (Message::BlockAnnounce(block), 1),
     ] {
         let encoded = message.encode();
         assert_eq!(decode_exact::<Message>(&encoded), Ok(message));
         // Zeros for the parent block hash, as a pool may hand a proof in.
         let mut zero_hash = encoded.clone();
-        let hash_offset = hash_offset(seal_offset);
+        let hash_offset = hash_offset(aux_pow_offset);
         zero_hash[hash_offset..hash_offset + 32].fill(0);
         assert_eq!(
             decode_exact::<Message>(&zero_hash),
             Err(DecodeError::Invalid {
-                type_name: "Seal",
+                type_name: "AuxPow",
                 reason: "the parent block hash is not the hash of the parent header",
             })
         );
@@ -408,7 +411,7 @@ fn a_message_whose_seal_is_not_in_its_one_encoding_is_rejected() {
         assert_eq!(
             decode_exact::<Message>(&not_first),
             Err(DecodeError::Invalid {
-                type_name: "Seal",
+                type_name: "AuxPow",
                 reason: "the coinbase index is not 0",
             })
         );

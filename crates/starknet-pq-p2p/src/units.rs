@@ -142,7 +142,7 @@ impl ProtocolVersion {
     /// was a peer, `Candidate` and `CandidateSeal`, and a flag for it in the handshake.
     /// Version 2 had no form of a transaction's authorization or of a block's entry for the
     /// guardian's signatures alone, and version 3 had them and refused every recovery.
-    /// Version 4 relayed a block's seal in an encoding of this repository's own, where this
+    /// Version 4 relayed a block's AuxPoW in an encoding of this repository's own, where this
     /// one has the layout of Namecoin's `CAuxPow`. The count restarted at 1 with the
     /// connection's magic (`starknet-pq-net`'s `framing::MAGIC`), which keeps out every build
     /// before that.

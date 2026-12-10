@@ -1,8 +1,8 @@
 use super::test_support::rules;
 use super::*;
+use crate::aux_pow::ChainId;
 use crate::block::test_support::header;
 use crate::compact_target::CompactTarget;
-use crate::seal::ChainId;
 use crate::storage::BlockStatus;
 use crate::units::{Height, Work};
 

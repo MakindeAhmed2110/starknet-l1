@@ -4,12 +4,12 @@
 //! followed by its fields.
 
 use crate::authorization_proof::MAX_AUTHORIZATION_PROOF_BYTES;
-use crate::block::{BlockHeader, MAX_TXS_PER_BLOCK_WIRE, RelayedBlock, SealedHeader};
+use crate::aux_pow::AuxPow;
+use crate::block::{BlockHeader, HeaderWithAuxPow, MAX_TXS_PER_BLOCK_WIRE, RelayedBlock};
 use crate::hash::{BlockHash, TxHash};
 use crate::proven_ranges_reply::{
     MAX_PROVEN_RANGES_PER_REPLY, MAX_RECORDS_PER_REPLY, ProvenRangesReply,
 };
-use crate::seal::Seal;
 use crate::transaction::{MAX_TX_BODY_BYTES, Transaction, TransactionBody};
 use crate::tx_list_entry::TxListEntry;
 use crate::units::{NetworkId, ProtocolVersion, Work};
@@ -247,9 +247,9 @@ pub enum Message {
     Txs(TxsReply),
     BlockAnnounce(RelayedBlock),
     GetHeaders(GetHeaders),
-    /// At most [`MAX_HEADERS_PER_MESSAGE`] headers, each with its seal, without their
+    /// At most [`MAX_HEADERS_PER_MESSAGE`] headers, each with its AuxPoW, without their
     /// transaction lists.
-    Headers(Vec<SealedHeader>),
+    Headers(Vec<HeaderWithAuxPow>),
     /// At most [`MAX_BLOCKS_PER_TX_IDS_REQUEST`] block hashes.
     GetBlockTxIds(Vec<BlockHash>),
     BlockTxIds(BlockTxIdsReply),
@@ -448,10 +448,10 @@ pub const MAX_TXS_REPLY_BYTES: usize = 1
     + MAX_TX_IDS_PER_REQUEST * Transaction::MAX_ENCODED_BYTES
     + 4
     + MAX_TX_IDS_PER_REQUEST * 32;
-/// Longest encoded `Headers` reply, in bytes: every seal at its largest, about 37 MB. A seal a
+/// Longest encoded `Headers` reply, in bytes: every AuxPoW at its largest, about 37 MB. An AuxPoW a
 /// simulated miner makes is under 250 bytes.
 pub const MAX_HEADERS_REPLY_BYTES: usize =
-    1 + 4 + MAX_HEADERS_PER_MESSAGE * SealedHeader::MAX_ENCODED_BYTES;
+    1 + 4 + MAX_HEADERS_PER_MESSAGE * HeaderWithAuxPow::MAX_ENCODED_BYTES;
 /// Longest encoded `BlockTxIds` reply, in bytes.
 pub const MAX_BLOCK_TX_IDS_REPLY_BYTES: usize = 1
     + 4
@@ -462,7 +462,7 @@ pub const MAX_BLOCK_TX_IDS_REPLY_BYTES: usize = 1
 /// Longest encoded `BlockAnnounce`, in bytes.
 pub const MAX_BLOCK_ANNOUNCE_BYTES: usize = 1
     + BlockHeader::ENCODED_BYTES
-    + Seal::MAX_ENCODED_BYTES
+    + AuxPow::MAX_ENCODED_BYTES
     + 4
     + MAX_TXS_PER_BLOCK_WIRE * TxListEntry::MAX_ENCODED_BYTES;
 

@@ -1,6 +1,6 @@
 //! Producers and miners make a chain between them: producers alone make no block; once each
 //! has a miner on its mining calls, blocks of more than one of them join one chain on every
-//! node; every block carries a seal that holds the work of the block's target; and the reward
+//! node; every block carries an AuxPoW that holds the work of the block's target; and the reward
 //! goes to the address its miner named, not to the producer.
 
 use std::net::SocketAddr;
@@ -161,14 +161,14 @@ async fn producers_make_blocks_only_with_miners_which_are_paid_for_them() {
             .await
             .unwrap()
             .expect("a block of the chain is stored");
-        let seal = producer_0.handle().seal(block_hash).await.unwrap();
+        let aux_pow = producer_0.handle().aux_pow(block_hash).await.unwrap();
         if stored.height == Height::GENESIS {
-            assert_eq!(seal, None, "genesis has no seal");
+            assert_eq!(aux_pow, None, "genesis has no AuxPoW");
             break;
         }
-        let seal = seal.expect("every block but genesis has a seal");
+        let aux_pow = aux_pow.expect("every block but genesis has an AuxPoW");
         assert_eq!(
-            seal.check(&block_hash, CHAIN_ID, stored.header.difficulty_target),
+            aux_pow.check(&block_hash, CHAIN_ID, stored.header.difficulty_target),
             Ok(())
         );
         let miner_index = miner_addresses

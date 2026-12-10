@@ -1,5 +1,5 @@
 use super::*;
-use crate::block::test_support::{header, seal};
+use crate::block::test_support::{aux_pow, header};
 use crate::tx_list_entry::test_support::entry_of_id;
 use crate::tx_list_entry::{EntryKeys, listed_tx_ids};
 use ledger_core::KeyHash;
@@ -31,7 +31,7 @@ fn block_listing(
     let header = header(parent, received);
     PendingBlock {
         header,
-        seal: Box::new(seal(&header)),
+        aux_pow: Box::new(aux_pow(&header)),
         missing: tx_list.iter().map(|entry| entry.tx_id).collect(),
         tx_list,
         height: Height(1),

@@ -12,9 +12,9 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 use starknet_pq_net::service::NodeHandle;
+use starknet_pq_p2p::aux_pow::ChainId;
 use starknet_pq_p2p::hash::{Address, BlockHash, DIGEST_LEN, Digest};
 use starknet_pq_p2p::node::{AddressCandidate, AuxProofRefusal, CandidateRefusal};
-use starknet_pq_p2p::seal::ChainId;
 use starknet_pq_p2p::submitted_aux_pow::MAX_SUBMITTED_AUX_POW_BYTES;
 use tracing::warn;
 

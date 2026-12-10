@@ -6,32 +6,32 @@
 //! and its index in the aux tree, and the parent block's 80-byte header. Lists are a
 //! `CompactSize` count and then the items; the indexes are 4 bytes, little-endian.
 //!
-//! That is the layout a [`Seal`] is stored and relayed in, read here as loosely as the
-//! reference nodes read it, where a seal's own decoding takes one encoding alone (see
-//! [`crate::seal`]). Two things a pool may send differently give the same seal. The parent
-//! block's hash is not read: Namecoin itself writes zeros there, and a seal's encoding has
+//! That is the layout an [`AuxPow`] is stored and relayed in, read here as loosely as the
+//! reference nodes read it, where an AuxPoW's own decoding takes one encoding alone (see
+//! [`crate::aux_pow`]). Two things a pool may send differently give the same AuxPoW. The parent
+//! block's hash is not read: Namecoin itself writes zeros there, and an AuxPoW's encoding has
 //! the hash of the header. The coinbase may come serialized with its witness (BIP 144); the
-//! seal keeps it without, which is what its transaction ID hashes. A witness in which no
+//! AuxPoW keeps it without, which is what its transaction ID hashes. A witness in which no
 //! input has an item is refused, as Bitcoin's reader refuses it. The coinbase's index is
 //! always 0, and a proof that says otherwise is refused here, as Dogecoin refuses it. The
-//! chain's index is kept as written, for [`Seal::check`] to judge.
+//! chain's index is kept as written, for [`AuxPow::check`] to judge.
 //!
-//! A proof that is already the encoding of its seal reads as that seal, so the miner of the
-//! devnets hands in [`Seal`]'s encoding as it is.
+//! A proof that is already the encoding of its AuxPoW reads as that AuxPoW, so the miner of the
+//! devnets hands in [`AuxPow`]'s encoding as it is.
 //!
-//! Nothing is verified here beyond that the transaction is a coinbase: [`Seal::check`] does
+//! Nothing is verified here beyond that the transaction is a coinbase: [`AuxPow::check`] does
 //! that.
 
 use core::fmt;
 
 use ledger_core::{BoundedVec, DecodeError, Reader};
 
-use crate::seal::{
-    BITCOIN_HEADER_BYTES, CoinbaseError, CoinbaseTx, CompactSizeError, MAX_COINBASE_TX_BYTES, Seal,
-    Sha256dHash, read_compact_size,
+use crate::aux_pow::{
+    AuxPow, BITCOIN_HEADER_BYTES, CoinbaseError, CoinbaseTx, CompactSizeError,
+    MAX_COINBASE_TX_BYTES, Sha256dHash, read_compact_size,
 };
 
-/// Most bytes of a proof. One whose parts fit a seal is under 19 KiB without the coinbase's
+/// Most bytes of a proof. One whose parts fit an AuxPoW is under 19 KiB without the coinbase's
 /// witness; the rest is room for a witness, which is not kept.
 pub const MAX_SUBMITTED_AUX_POW_BYTES: usize = 32_768;
 
@@ -52,17 +52,17 @@ pub enum SubmittedAuxPowError {
     /// Bitcoin's and Namecoin's readers refuse that encoding, whose transaction is the one the
     /// serialization without a witness already holds.
     SuperfluousWitness,
-    /// The coinbase transaction, without its witness, is longer than a seal holds.
+    /// The coinbase transaction, without its witness, is longer than an AuxPoW holds.
     CoinbaseTooLong,
-    /// The transaction, without its witness, reads as one and is no coinbase transaction a
-    /// seal holds: it has not one input, it spends an output, or it is no longer than a
+    /// The transaction, without its witness, reads as one and is no coinbase transaction an
+    /// AuxPoW holds: it has not one input, it spends an output, or it is no longer than a
     /// Merkle node.
     NotACoinbase(CoinbaseError),
     /// The proof places the coinbase transaction elsewhere than first in the parent block.
     CoinbaseNotFirst,
-    /// The coinbase's Merkle branch is longer than a seal holds.
+    /// The coinbase's Merkle branch is longer than an AuxPoW holds.
     CoinbaseBranchTooLong,
-    /// The chain's Merkle branch is longer than a seal holds.
+    /// The chain's Merkle branch is longer than an AuxPoW holds.
     AuxBranchTooLong,
 }
 
@@ -90,15 +90,15 @@ impl From<CompactSizeError> for SubmittedAuxPowError {
     }
 }
 
-/// The seal that `aux_pow_bytes` hold, when they are exactly one proof in Namecoin's
+/// The AuxPoW that `aux_pow_bytes` hold, when they are exactly one proof in Namecoin's
 /// serialization, read loosely (see the module documentation). The parent block's hash is
 /// read and dropped, whatever it is, and a coinbase's witness is dropped.
 ///
 /// # Errors
 ///
-/// A [`SubmittedAuxPowError`] when the bytes are not one proof, or when a part is not one a seal
+/// A [`SubmittedAuxPowError`] when the bytes are not one proof, or when a part is not one an AuxPoW
 /// holds.
-pub fn read_submitted_aux_pow(aux_pow_bytes: &[u8]) -> Result<Seal, SubmittedAuxPowError> {
+pub fn read_submitted_aux_pow(aux_pow_bytes: &[u8]) -> Result<AuxPow, SubmittedAuxPowError> {
     if aux_pow_bytes.len() > MAX_SUBMITTED_AUX_POW_BYTES {
         return Err(SubmittedAuxPowError::TooLong);
     }
@@ -122,7 +122,7 @@ pub fn read_submitted_aux_pow(aux_pow_bytes: &[u8]) -> Result<Seal, SubmittedAux
     // Last, once the bytes are known to be one proof: whether its transaction is a coinbase.
     let coinbase_tx =
         CoinbaseTx::new(tx_without_witness).map_err(SubmittedAuxPowError::NotACoinbase)?;
-    Ok(Seal {
+    Ok(AuxPow {
         coinbase_tx,
         coinbase_branch,
         aux_branch,

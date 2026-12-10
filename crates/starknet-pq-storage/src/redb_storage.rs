@@ -29,11 +29,11 @@ use redb::{
     Database, Durability, MultimapTableDefinition, ReadableDatabase, ReadableTable, TableDefinition,
 };
 use starknet_pq_p2p::authorization_record::{AuthorizationRecord, RecordSigners, SignerKeys};
+use starknet_pq_p2p::aux_pow::AuxPow;
 use starknet_pq_p2p::chain_proof::ChainProof;
 use starknet_pq_p2p::hash::{Address, BlockHash, TxHash};
 use starknet_pq_p2p::proven_range::ProvenRange;
 use starknet_pq_p2p::release_outcome::ReleaseListEntry;
-use starknet_pq_p2p::seal::Seal;
 use starknet_pq_p2p::storage::{
     BlockUndo, ChainTip, StateRow, StateStorage, Storage, StoredHeader, WriteOp,
 };
@@ -54,8 +54,8 @@ type HashKey = &'static [u8; 32];
 const TXS: TableDefinition<HashKey, &[u8]> = TableDefinition::new("txs");
 const POOL_MEMBERS: TableDefinition<HashKey, u64> = TableDefinition::new("pool_members");
 const HEADERS: TableDefinition<HashKey, &[u8]> = TableDefinition::new("headers");
-/// A block's seal, in its protocol encoding. Genesis has no row.
-const SEALS: TableDefinition<HashKey, &[u8]> = TableDefinition::new("aux_pows");
+/// A block's AuxPoW, in its protocol encoding. Genesis has no row.
+const AUX_POWS: TableDefinition<HashKey, &[u8]> = TableDefinition::new("aux_pows");
 /// A block's transaction list, each ID with the key hashes of the block's copy.
 const BLOCK_TXS: TableDefinition<HashKey, &[u8]> = TableDefinition::new("block_txs");
 const TX_BLOCKS: MultimapTableDefinition<HashKey, HashKey> =
@@ -133,7 +133,7 @@ const VERSION_EARLIER_BUILDS_REFUSE: [u8; 8] = u64::MAX.to_be_bytes();
 /// The version of the tables and row encodings. A file of another version is refused, and so
 /// is a file of a build before the count restarted at 1, which holds its version under
 /// another key. Version 1 stored a transaction's authorization and a block's entries with no
-/// form for the guardian's signatures alone. Version 2 stored a block's seal in an encoding
+/// form for the guardian's signatures alone. Version 2 stored a block's AuxPoW in an encoding
 /// of this repository's own, in the table `seals`, where this one has the layout of
 /// Namecoin's `CAuxPow`, in the table `aux_pows`.
 pub const FORMAT_VERSION: u64 = 3;
@@ -280,7 +280,7 @@ impl RedbStorage {
             transaction.open_table(TXS)?;
             transaction.open_table(POOL_MEMBERS)?;
             transaction.open_table(HEADERS)?;
-            transaction.open_table(SEALS)?;
+            transaction.open_table(AUX_POWS)?;
             transaction.open_table(BLOCK_TXS)?;
             transaction.open_multimap_table(TX_BLOCKS)?;
             transaction.open_table(MAIN_CHAIN)?;
@@ -328,7 +328,7 @@ impl RedbStorage {
             let mut txs = transaction.open_table(TXS)?;
             let mut pool_members = transaction.open_table(POOL_MEMBERS)?;
             let mut headers = transaction.open_table(HEADERS)?;
-            let mut seals = transaction.open_table(SEALS)?;
+            let mut aux_pows = transaction.open_table(AUX_POWS)?;
             let mut block_txs = transaction.open_table(BLOCK_TXS)?;
             let mut tx_blocks = transaction.open_multimap_table(TX_BLOCKS)?;
             let mut main_chain = transaction.open_table(MAIN_CHAIN)?;
@@ -383,14 +383,14 @@ impl RedbStorage {
                     WriteOp::PutBlock {
                         block_hash,
                         stored,
-                        seal,
+                        aux_pow,
                         tx_list,
                     } => {
                         for entry in &tx_list {
                             tx_blocks.insert(entry.tx_id.as_bytes(), block_hash.as_bytes())?;
                         }
-                        if let Some(seal) = seal {
-                            seals.insert(block_hash.as_bytes(), seal.encode().as_slice())?;
+                        if let Some(aux_pow) = aux_pow {
+                            aux_pows.insert(block_hash.as_bytes(), aux_pow.encode().as_slice())?;
                         }
                         headers.insert(
                             block_hash.as_bytes(),
@@ -947,8 +947,13 @@ impl Storage for RedbStorage {
         )
     }
 
-    fn seal(&self, block_hash: BlockHash) -> Option<Seal> {
-        self.row(SEALS, "aux_pows", block_hash.as_bytes(), Seal::decode_from)
+    fn aux_pow(&self, block_hash: BlockHash) -> Option<AuxPow> {
+        self.row(
+            AUX_POWS,
+            "aux_pows",
+            block_hash.as_bytes(),
+            AuxPow::decode_from,
+        )
     }
 
     fn headers(&self) -> Vec<(BlockHash, StoredHeader)> {

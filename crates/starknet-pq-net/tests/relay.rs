@@ -20,6 +20,7 @@ use starknet_pq_net::service::{
 };
 use starknet_pq_net::transport::{NoSessionAuth, dial};
 use starknet_pq_p2p::authorization_proof::{AuthorizationEntry, ProofBytes, ProofOutput};
+use starknet_pq_p2p::aux_pow::{AuxPow, AuxPowError, ChainId};
 use starknet_pq_p2p::bitcoin_job::BitcoinJob;
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::candidate_book::{CandidateCap, CandidateRefreshSecs};
@@ -37,7 +38,6 @@ use starknet_pq_p2p::proof_verifier::ProofVerifier;
 use starknet_pq_p2p::proven_ranges_reply::{ListedRange, RangeListing};
 use starknet_pq_p2p::release_outcome::ReleaseListEntry;
 use starknet_pq_p2p::rules::{BasePriceRule, FixedTargetRules};
-use starknet_pq_p2p::seal::{ChainId, Seal, SealError};
 use starknet_pq_p2p::storage::{AccountRecord, MemoryStorage, Storage, WriteOp};
 use starknet_pq_p2p::transaction::{
     Action, ActionBody, Amount, Nonce, SignatureScheme, Transaction, Transfer, Transfers,
@@ -248,17 +248,17 @@ where
     }
 }
 
-/// A seal of `header` that meets the easiest target, which half of all hashes do.
-fn easiest_seal(header: &BlockHeader) -> Seal {
-    easiest_seal_of(&header.hash())
+/// An AuxPoW of `header` that meets the easiest target, which half of all hashes do.
+fn easiest_aux_pow(header: &BlockHeader) -> AuxPow {
+    easiest_aux_pow_of(&header.hash())
 }
 
-/// A seal of the block of `block_hash` that meets the easiest target.
-fn easiest_seal_of(block_hash: &BlockHash) -> Seal {
+/// An AuxPoW of the block of `block_hash` that meets the easiest target.
+fn easiest_aux_pow_of(block_hash: &BlockHash) -> AuxPow {
     BitcoinJob::new(block_hash, 0)
         .expect("a hash without the magic bytes")
         .grind(CompactTarget::EASIEST, 0, u32::MAX)
-        .seal
+        .aux_pow
         .expect("a nonce in 2^32 meets the easiest target")
 }
 
@@ -314,7 +314,7 @@ async fn transactions_and_blocks_relay_and_a_late_joiner_syncs() {
     assert_eq!(producer.waiting_size().await.unwrap(), 0);
 
     // The producer's template picks the transaction up; a proof of work for a candidate of it
-    // (every seal meets the easiest target) yields a block announced to both peers, which
+    // (every AuxPoW meets the easiest target) yields a block announced to both peers, which
     // validate and apply it.
     let template = loop {
         match producer_events.recv().await.unwrap() {
@@ -341,9 +341,9 @@ async fn transactions_and_blocks_relay_and_a_late_joiner_syncs() {
             ..template.header
         }
     );
-    let seal = easiest_seal(&mined);
+    let aux_pow = easiest_aux_pow(&mined);
     let block_hash = producer
-        .aux_proof_submitted(candidate.block_hash, aux_pow_bytes(&seal))
+        .aux_proof_submitted(candidate.block_hash, aux_pow_bytes(&aux_pow))
         .await
         .unwrap()
         .unwrap();
@@ -390,8 +390,11 @@ async fn transactions_and_blocks_relay_and_a_late_joiner_syncs() {
         assert_eq!(*payer.nonce, 1);
         let producer_account = node.account(Address::from([1; 32])).await.unwrap();
         assert_eq!(*producer_account.balance, REWARD + 2 * gas);
-        // Every node keeps the block with the seal it travelled with.
-        assert_eq!(node.seal(block_hash).await.unwrap(), Some(seal.clone()));
+        // Every node keeps the block with the AuxPoW it travelled with.
+        assert_eq!(
+            node.aux_pow(block_hash).await.unwrap(),
+            Some(aux_pow.clone())
+        );
     }
     // The block took the transaction out of the pools and used its nonce. Now the wallet sends
     // the next nonce, which is relayed like the first.
@@ -928,20 +931,23 @@ async fn the_service_goes_on_while_a_proof_is_verified_and_the_listing_s_result_
     assert_eq!((counts.num_verified, counts.num_rejected), (1, 1));
 }
 
-/// `seal` in Namecoin's `CAuxPow` serialization, as pool software sends a proof: the parent
+/// `aux_pow` in Namecoin's `CAuxPow` serialization, as pool software sends a proof: the parent
 /// block's hash as zeros, the coinbase at index 0, and this chain at index 0 of the aux tree.
 /// Each branch has fewer than 0xfd hashes.
-fn aux_pow_bytes(seal: &Seal) -> Vec<u8> {
-    let mut bytes = seal.coinbase_tx.as_slice().to_vec();
+fn aux_pow_bytes(aux_pow: &AuxPow) -> Vec<u8> {
+    let mut bytes = aux_pow.coinbase_tx.as_slice().to_vec();
     bytes.extend_from_slice(&[0; 32]);
-    for branch in [seal.coinbase_branch.as_slice(), seal.aux_branch.as_slice()] {
+    for branch in [
+        aux_pow.coinbase_branch.as_slice(),
+        aux_pow.aux_branch.as_slice(),
+    ] {
         bytes.push(u8::try_from(branch.len()).expect("a count under 0xfd"));
         for hash in branch {
             bytes.extend_from_slice(&hash.0);
         }
         bytes.extend_from_slice(&0u32.to_le_bytes());
     }
-    bytes.extend_from_slice(&seal.bitcoin_header);
+    bytes.extend_from_slice(&aux_pow.bitcoin_header);
     bytes
 }
 
@@ -985,8 +991,8 @@ async fn a_candidate_for_an_address_and_its_proof_make_a_block_that_pays_the_add
         Ok(candidate)
     );
 
-    let seal = easiest_seal_of(&candidate.block_hash);
-    let proof = aux_pow_bytes(&seal);
+    let aux_pow = easiest_aux_pow_of(&candidate.block_hash);
+    let proof = aux_pow_bytes(&aux_pow);
     // The refusals are the node's: an unknown hash, and a proof of another block.
     assert_eq!(
         producer
@@ -1002,17 +1008,17 @@ async fn a_candidate_for_an_address_and_its_proof_make_a_block_that_pays_the_add
             .unwrap(),
         Err(AuxProofRefusal::UnknownCandidate)
     );
-    let of_another_block = easiest_seal_of(&genesis_hash);
+    let of_another_block = easiest_aux_pow_of(&genesis_hash);
     assert_eq!(
         producer
             .aux_proof_submitted(candidate.block_hash, aux_pow_bytes(&of_another_block))
             .await
             .unwrap(),
-        Err(AuxProofRefusal::ProofFails(SealError::WrongAuxRoot))
+        Err(AuxProofRefusal::ProofFails(AuxPowError::WrongAuxRoot))
     );
     assert_eq!(producer.tip().await.unwrap().hash, genesis_hash);
 
-    // The proof makes the block: it is the producer's tip, stored with the proof's seal.
+    // The proof makes the block: it is the producer's tip, stored with the proof's AuxPoW.
     assert_eq!(
         producer
             .aux_proof_submitted(candidate.block_hash, proof.clone())
@@ -1022,8 +1028,8 @@ async fn a_candidate_for_an_address_and_its_proof_make_a_block_that_pays_the_add
     );
     assert_eq!(producer.tip().await.unwrap().hash, candidate.block_hash);
     assert_eq!(
-        producer.seal(candidate.block_hash).await.unwrap(),
-        Some(seal)
+        producer.aux_pow(candidate.block_hash).await.unwrap(),
+        Some(aux_pow)
     );
     // The second node takes it, and both credit the pool's address what the call said.
     wait_for("block relay", || async {
@@ -1060,9 +1066,9 @@ async fn test_a_block_of_the_current_chain_without_its_list_of_releases_is_a_bro
     let candidate = node
         .candidate_for(Address::from([7; 32]), now)
         .expect("a synced producer has a template");
-    let seal = easiest_seal_of(&candidate.block_hash);
+    let aux_pow = easiest_aux_pow_of(&candidate.block_hash);
     let block_hash = node
-        .aux_proof_submitted(candidate.block_hash, &aux_pow_bytes(&seal), now)
+        .aux_proof_submitted(candidate.block_hash, &aux_pow_bytes(&aux_pow), now)
         .unwrap();
     assert_eq!(node.storage().block_releases(block_hash), Some(vec![]));
 
@@ -1127,8 +1133,8 @@ async fn mine_a_block(node: &NodeHandle, reward_address: Address) -> BlockHash {
     })
     .await;
     let candidate = node.candidate_for(reward_address).await.unwrap().unwrap();
-    let seal = easiest_seal_of(&candidate.block_hash);
-    node.aux_proof_submitted(candidate.block_hash, aux_pow_bytes(&seal))
+    let aux_pow = easiest_aux_pow_of(&candidate.block_hash);
+    node.aux_proof_submitted(candidate.block_hash, aux_pow_bytes(&aux_pow))
         .await
         .unwrap()
         .unwrap()

@@ -38,7 +38,7 @@ proptest = "1.6.0"
 ruint = { version = "1.21", default-features = false }
 # SHAKE, for the FIPS 205 known-answer tests of the generic SLH-DSA in ledger_core. Test-only.
 sha3 = { version = "0.11", default-features = false }
-# SHA-256, for the Bitcoin-format proof of work that seals a merge-mined block. Already in the
+# SHA-256, for the Bitcoin-format proof of work of a merge-mined block. Already in the
 # tree through slh-dsa.
 sha2 = { version = "0.11", default-features = false }
 zeroize = "1.8"

@@ -33,7 +33,7 @@ for holding and moving STRK. The background and motivation for the network are a
 
 The node does not run these account rules yet: see [Status](#status).
 
-Blocks are sealed by proof of work. Nodes check signatures as transactions arrive, and STARK proofs
+Blocks are mined by proof of work. Nodes check signatures as transactions arrive, and STARK proofs
 then cover the signatures of whole ranges of blocks. A node that joins later verifies those proofs
 instead of the signatures they cover, so it does not download those signatures (fast sync, in
 section 8 of the [design notes](docs/agents/WORKING_DESIGN.md)).
@@ -45,7 +45,7 @@ once.
 
 | Area | Built | Not yet |
 |---|---|---|
-| Consensus | Proof-of-work chain with difficulty adjustment. Blocks are sealed with a Bitcoin-format header and coinbase, verified as AuxPoW. | Real mining pools (the miner uses a simulated Bitcoin job). A limit on how deep a reorg can go (an open question). |
+| Consensus | Proof-of-work chain with difficulty adjustment. Blocks are mined with a Bitcoin-format header and coinbase, verified as AuxPoW. | Real mining pools (the miner uses a simulated Bitcoin job). A limit on how deep a reorg can go (an open question). |
 | Networking | Transaction and block relay, header sync, transaction pool. One TCP connection per peer. | Peer discovery (vendored in `third_party/reth-discv5`, not yet wired in; peers are given by address). Session authentication. |
 | Transactions and fees | Transfers from one account to many. The base fee is burned, the priority fee goes to the block producer, plus a fixed block reward. | Open fee questions, such as a maximum fee. |
 | Signatures | Two hash-based schemes: SLH-DSA-SHA2-128s, and SLH-BLAKE2s-128s (our FIPS 205 implementation, checked against the official SHAKE vectors, then instantiated with BLAKE2s, which has no official vectors and is not a NIST parameter set). A network uses one. | Final choice of scheme. |

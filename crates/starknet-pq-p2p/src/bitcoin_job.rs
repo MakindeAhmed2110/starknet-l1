@@ -1,23 +1,23 @@
 //! A simulated Bitcoin mining job: the smallest Bitcoin-format block header and coinbase
 //! transaction that commit to one Starknet L1 block, and the search for a header nonce whose
-//! SHA-256d hash meets a target. It builds what [`Seal::check`] accepts, without a Bitcoin node:
+//! SHA-256d hash meets a target. It builds what [`AuxPow::check`] accepts, without a Bitcoin node:
 //! the header's previous block, time and target are zero and its only transaction is the
 //! coinbase.
 //!
 //! The job commits to its block alone, in an aux Merkle tree of one leaf. Such a tree has a
-//! single slot, so the seal does not depend on the chain ID; only a miner that works on several
+//! single slot, so the AuxPoW does not depend on the chain ID; only a miner that works on several
 //! chains at once places each in its own slot.
 
 use core::fmt;
 
 use ledger_core::BoundedVec;
 
-use crate::compact_target::CompactTarget;
-use crate::hash::BlockHash;
-use crate::seal::{
-    BITCOIN_HEADER_BYTES, CoinbaseTx, MERGED_MINING_MAGIC, MERKLE_ROOT_OFFSET, Seal, Sha256dHash,
+use crate::aux_pow::{
+    AuxPow, BITCOIN_HEADER_BYTES, CoinbaseTx, MERGED_MINING_MAGIC, MERKLE_ROOT_OFFSET, Sha256dHash,
     find_magic,
 };
+use crate::compact_target::CompactTarget;
+use crate::hash::BlockHash;
 
 /// Offset of the nonce in a Bitcoin block header: its last four bytes.
 const NONCE_OFFSET: usize = BITCOIN_HEADER_BYTES - 4;
@@ -30,7 +30,7 @@ const HEIGHT_PUSH: [u8; 4] = [0x03, 0x00, 0x00, 0x00];
 pub enum BitcoinJobError {
     /// The block hash itself contains the merged-mining magic, so the coinbase would carry it
     /// twice whatever the extra nonce. About one block hash in 2^27; the block cannot be
-    /// sealed by this job, and its producer's next template, with another timestamp, can.
+    /// mined with this job, and its producer's next template, with another timestamp, can.
     MagicInBlockHash,
     /// The extra nonce contains the merged-mining magic. Another extra nonce works.
     MagicInExtraNonce,
@@ -47,8 +47,8 @@ impl std::error::Error for BitcoinJobError {}
 /// What one call to [`BitcoinJob::grind`] did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GrindResult {
-    /// The seal with the first nonce tried whose hash meets the target, if any did.
-    pub seal: Option<Seal>,
+    /// The AuxPoW with the first nonce tried whose hash meets the target, if any did.
+    pub aux_pow: Option<AuxPow>,
     /// Hashes computed: up to and including the hit, or the whole range.
     pub num_hashes: u64,
 }
@@ -64,7 +64,7 @@ pub struct BitcoinJob {
 }
 
 impl BitcoinJob {
-    /// The job that seals the block `block_hash`. `extra_nonce`
+    /// The job that mines the block `block_hash`. `extra_nonce`
     /// goes into the coinbase, so each value gives another Merkle root and 2^32 more headers.
     ///
     /// # Errors
@@ -120,10 +120,10 @@ impl BitcoinJob {
         })
     }
 
-    /// The seal whose Bitcoin header has the nonce `nonce`. It commits to the job's block
-    /// whatever the nonce; whether it carries enough work is [`Seal::check`]'s to say.
-    pub fn seal(&self, nonce: u32) -> Seal {
-        Seal {
+    /// The AuxPoW whose Bitcoin header has the nonce `nonce`. It commits to the job's block
+    /// whatever the nonce; whether it carries enough work is [`AuxPow::check`]'s to say.
+    pub fn aux_pow(&self, nonce: u32) -> AuxPow {
+        AuxPow {
             coinbase_tx: self.coinbase_tx.clone(),
             coinbase_branch: BoundedVec::default(),
             aux_branch: BoundedVec::default(),
@@ -139,15 +139,15 @@ impl BitcoinJob {
         let target = target.full();
         for offset in 0..max_nonces {
             let nonce = first_nonce.wrapping_add(offset);
-            if target.is_met_by(&Seal::pow_digest_of(&self.header_with_nonce(nonce))) {
+            if target.is_met_by(&AuxPow::pow_digest_of(&self.header_with_nonce(nonce))) {
                 return GrindResult {
-                    seal: Some(self.seal(nonce)),
+                    aux_pow: Some(self.aux_pow(nonce)),
                     num_hashes: u64::from(offset) + 1,
                 };
             }
         }
         GrindResult {
-            seal: None,
+            aux_pow: None,
             num_hashes: u64::from(max_nonces),
         }
     }

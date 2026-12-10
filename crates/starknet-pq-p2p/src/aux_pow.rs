@@ -1,8 +1,8 @@
-//! The seal of a merge-mined block: the proof that a Bitcoin-format block header carrying enough
+//! The AuxPoW of a merge-mined block: the proof that a Bitcoin-format block header carrying enough
 //! SHA-256d work commits to one Starknet L1 block.
 //!
 //! The format is Bitcoin merged mining as Namecoin defined it (AuxPoW, `CAuxPow::check` in
-//! namecoin-core's `src/auxpow.cpp`), so that existing pool software can produce a seal: the
+//! namecoin-core's `src/auxpow.cpp`), so that existing pool software can produce an AuxPoW: the
 //! parent block's coinbase transaction carries, in its input script, the root of a Merkle tree
 //! of the blocks the miner works on, and each chain's leaf sits in a slot fixed by the chain's
 //! ID. The leaf is the block hash, as in Namecoin, and so are the byte orders and the slot
@@ -14,7 +14,7 @@
 //!
 //! # Encoding
 //!
-//! A seal is stored and relayed in the layout of Namecoin's `CAuxPow` (`src/auxpow.h` in
+//! An AuxPoW is stored and relayed in the layout of Namecoin's `CAuxPow` (`src/auxpow.h` in
 //! namecoin-core), which Dogecoin shares and tools for merge-mined chains read. In order:
 //!
 //! | Bytes | Field |
@@ -29,11 +29,11 @@
 //!
 //! The reference nodes read that layout loosely: they check nothing of the parent block's
 //! hash (Namecoin writes zeros there), and they take the coinbase with or without its witness.
-//! Here a seal has one encoding, and [`Decode`] refuses every other: a parent block hash
+//! Here an AuxPoW has one encoding, and [`Decode`] refuses every other: a parent block hash
 //! that is not the header's, a coinbase with a witness, a coinbase index other than 0, a
-//! length that is not in its shortest form. A block's hash does not cover its seal, so two
+//! length that is not in its shortest form. A block's hash does not cover its AuxPoW, so two
 //! nodes could otherwise hold different bytes for one block. The loose reading is for the
-//! bytes a pool hands in, and it gives a seal: [`crate::submitted_aux_pow::read_submitted_aux_pow`].
+//! bytes a pool hands in, and it gives an AuxPoW: [`crate::submitted_aux_pow::read_submitted_aux_pow`].
 
 use core::fmt;
 use core::ops::Range;
@@ -51,8 +51,8 @@ pub const MERGED_MINING_MAGIC: [u8; 4] = [0xfa, 0xbe, 0x6d, 0x6d];
 /// Size of a Bitcoin block header, in bytes.
 pub const BITCOIN_HEADER_BYTES: usize = 80;
 
-/// Most bytes of a seal's coinbase transaction. A coinbase that pays many outputs can be a few
-/// kilobytes; a miner whose coinbase is larger cannot seal a block.
+/// Most bytes of an AuxPoW's coinbase transaction. A coinbase that pays many outputs can be a few
+/// kilobytes; a miner whose coinbase is larger cannot mine a block.
 pub const MAX_COINBASE_TX_BYTES: usize = 16_384;
 
 /// Most hashes on the path from the coinbase transaction to the Bitcoin header's Merkle root.
@@ -179,9 +179,9 @@ pub(crate) enum CompactSizeError {
     NonCanonical,
 }
 
-/// Why a seal was refused.
+/// Why an AuxPoW was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SealError {
+pub enum AuxPowError {
     /// The Bitcoin header's hash is above the target.
     WorkNotMet,
     /// The coinbase transaction does not hash up its branch, at index 0, to the Bitcoin
@@ -196,29 +196,29 @@ pub enum SealError {
     /// The tree size in the coinbase is not two to the power of the aux branch's length.
     TreeSizeMismatch,
     /// The block hash does not hash up the aux branch, at this chain's slot, to the aux root in
-    /// the coinbase: the seal is for another block or another chain.
+    /// the coinbase: the AuxPoW is for another block or another chain.
     WrongAuxRoot,
-    /// The seal names another slot of the aux tree for this chain than the one its coinbase
+    /// The AuxPoW names another slot of the aux tree for this chain than the one its coinbase
     /// and the chain ID fix (Namecoin's "Aux POW wrong index").
     WrongChainIndex,
-    /// The transaction of a proof as it was handed in is no coinbase transaction a seal
-    /// holds. A [`Seal`] holds one, so no check of a seal answers this: the node does, for
+    /// The transaction of a proof as it was handed in is no coinbase transaction an AuxPoW
+    /// holds. An [`AuxPow`] holds one, so no check of an AuxPoW answers this: the node does, for
     /// the bytes of [`crate::submitted_aux_pow::read_submitted_aux_pow`].
     NotACoinbase(CoinbaseError),
 }
 
-impl fmt::Display for SealError {
+impl fmt::Display for AuxPowError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Debug::fmt(self, formatter)
     }
 }
 
-impl std::error::Error for SealError {}
+impl std::error::Error for AuxPowError {}
 
 /// A Bitcoin coinbase transaction, serialized without its witness: the bytes its transaction
 /// ID hashes. It is exactly one transaction with a single input that spends nothing, longer
 /// than a Merkle node and at most [`MAX_COINBASE_TX_BYTES`]; only [`Self::new`] and the
-/// decoding of a [`Seal`] build one, and both check that.
+/// decoding of an [`AuxPow`] build one, and both check that.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct CoinbaseTx {
     bytes: BoundedBytes<MAX_COINBASE_TX_BYTES>,
@@ -362,7 +362,7 @@ impl CoinbaseLayout {
 
 /// The proof of work of one block (see the module documentation).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct Seal {
+pub struct AuxPow {
     /// The Bitcoin block's coinbase transaction.
     pub coinbase_tx: CoinbaseTx,
     /// The sibling hashes from the coinbase transaction, the first leaf, up to the Bitcoin
@@ -371,14 +371,14 @@ pub struct Seal {
     /// The sibling hashes from this chain's slot up to the aux Merkle root. Empty when the
     /// miner commits to this chain alone.
     pub aux_branch: BoundedVec<Sha256dHash, MAX_AUX_BRANCH_LEN>,
-    /// The slot the seal names for this chain in the aux tree. [`Self::check`] refuses one
-    /// that is not the chain's, so a seal that passes names [`expected_slot`].
+    /// The slot the AuxPoW names for this chain in the aux tree. [`Self::check`] refuses one
+    /// that is not the chain's, so an AuxPoW that passes names [`expected_slot`].
     pub chain_index: u32,
     /// The Bitcoin-format block header the work was done on.
     pub bitcoin_header: [u8; BITCOIN_HEADER_BYTES],
 }
 
-impl Seal {
+impl AuxPow {
     /// Largest encoded size, in bytes: the coinbase transaction at its cap, the parent block's
     /// hash, each branch at its cap behind its one-byte count and before its 4-byte index, and
     /// the header.
@@ -404,15 +404,15 @@ impl Seal {
         Self::pow_digest_of(&self.bitcoin_header)
     }
 
-    /// [`Self::pow_digest`] of a seal whose Bitcoin header is `bitcoin_header`.
+    /// [`Self::pow_digest`] of an AuxPoW whose Bitcoin header is `bitcoin_header`.
     pub fn pow_digest_of(bitcoin_header: &[u8; BITCOIN_HEADER_BYTES]) -> Digest {
         Digest(Sha256dHash::of(bitcoin_header).reversed())
     }
 
-    /// Checks that this seal is `target`'s worth of work on the block `block_hash`, for the
+    /// Checks that this AuxPoW is `target`'s worth of work on the block `block_hash`, for the
     /// chain `chain_id`: the Bitcoin header meets the target and commits, through its coinbase
     /// transaction, to `block_hash` in the slot of `chain_id`, and to nothing else in that
-    /// slot, which is the slot the seal names.
+    /// slot, which is the slot the AuxPoW names.
     ///
     /// # Errors
     ///
@@ -422,9 +422,9 @@ impl Seal {
         block_hash: &BlockHash,
         chain_id: ChainId,
         target: CompactTarget,
-    ) -> Result<(), SealError> {
+    ) -> Result<(), AuxPowError> {
         if !target.full().is_met_by(&self.pow_digest()) {
-            return Err(SealError::WorkNotMet);
+            return Err(AuxPowError::WorkNotMet);
         }
         self.check_commitment(block_hash, chain_id)
     }
@@ -442,12 +442,12 @@ impl Seal {
         &self,
         block_hash: &BlockHash,
         chain_id: ChainId,
-    ) -> Result<(), SealError> {
+    ) -> Result<(), AuxPowError> {
         let merkle_root =
             merkle_root_from_branch(&self.coinbase_tx.txid(), self.coinbase_branch.as_slice(), 0);
         let header_merkle_root = &self.bitcoin_header[MERKLE_ROOT_OFFSET..MERKLE_ROOT_OFFSET + 32];
         if merkle_root.0 != header_merkle_root {
-            return Err(SealError::CoinbaseNotInHeader);
+            return Err(AuxPowError::CoinbaseNotInHeader);
         }
 
         let AuxCommitment {
@@ -459,16 +459,16 @@ impl Seal {
         // At most MAX_AUX_BRANCH_LEN = 30, so the shift does not overflow.
         let tree_height = self.aux_branch.len();
         if tree_size != 1u32 << tree_height {
-            return Err(SealError::TreeSizeMismatch);
+            return Err(AuxPowError::TreeSizeMismatch);
         }
         let slot = expected_slot(slot_nonce, chain_id, tree_height);
         let leaf = Sha256dHash(*block_hash.as_bytes());
         let aux_root = merkle_root_from_branch(&leaf, self.aux_branch.as_slice(), slot);
         if aux_root.reversed() != aux_root_reversed {
-            return Err(SealError::WrongAuxRoot);
+            return Err(AuxPowError::WrongAuxRoot);
         }
         if self.chain_index != slot {
-            return Err(SealError::WrongChainIndex);
+            return Err(AuxPowError::WrongChainIndex);
         }
         Ok(())
     }
@@ -477,7 +477,7 @@ impl Seal {
 /// The index of the coinbase transaction in the parent block: it is the first.
 const COINBASE_INDEX: u32 = 0;
 
-impl Encode for Seal {
+impl Encode for AuxPow {
     fn encode_to(&self, out: &mut Vec<u8>) {
         out.extend_from_slice(self.coinbase_tx.as_slice());
         out.extend_from_slice(&self.parent_block_hash().0);
@@ -489,45 +489,45 @@ impl Encode for Seal {
     }
 }
 
-impl Decode for Seal {
-    /// Reads the one encoding of a seal (see the module documentation) and refuses every
+impl Decode for AuxPow {
+    /// Reads the one encoding of an AuxPoW (see the module documentation) and refuses every
     /// other reading of the layout, each with its own error.
     fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let coinbase_tx =
-            CoinbaseTx::read_from(reader).map_err(|error| invalid_seal(error.reason()))?;
+            CoinbaseTx::read_from(reader).map_err(|error| invalid_aux_pow(error.reason()))?;
         let parent_block_hash = Sha256dHash::decode_from(reader)?;
-        let coinbase_branch = decode_branch(reader, "Seal.coinbase_branch")?;
+        let coinbase_branch = decode_branch(reader, "AuxPow.coinbase_branch")?;
         if reader.read_u32()? != COINBASE_INDEX {
-            return Err(invalid_seal(COINBASE_NOT_FIRST));
+            return Err(invalid_aux_pow(COINBASE_NOT_FIRST));
         }
-        let aux_branch = decode_branch(reader, "Seal.aux_branch")?;
+        let aux_branch = decode_branch(reader, "AuxPow.aux_branch")?;
         let chain_index = reader.read_u32()?;
-        let seal = Self {
+        let aux_pow = Self {
             coinbase_tx,
             coinbase_branch,
             aux_branch,
             chain_index,
             bitcoin_header: reader.take_array()?,
         };
-        if parent_block_hash != seal.parent_block_hash() {
-            return Err(invalid_seal(WRONG_PARENT_BLOCK_HASH));
+        if parent_block_hash != aux_pow.parent_block_hash() {
+            return Err(invalid_aux_pow(WRONG_PARENT_BLOCK_HASH));
         }
-        Ok(seal)
+        Ok(aux_pow)
     }
 }
 
-/// Why [`Decode`] refuses a seal whose coinbase index is not 0.
+/// Why [`Decode`] refuses an AuxPoW whose coinbase index is not 0.
 pub(crate) const COINBASE_NOT_FIRST: &str = "the coinbase index is not 0";
-/// Why [`Decode`] refuses a seal whose parent block hash field is not its header's hash.
+/// Why [`Decode`] refuses an AuxPoW whose parent block hash field is not its header's hash.
 pub(crate) const WRONG_PARENT_BLOCK_HASH: &str =
     "the parent block hash is not the hash of the parent header";
-/// Why [`Decode`] refuses a seal with a count that is not in its shortest encoding.
+/// Why [`Decode`] refuses an AuxPoW with a count that is not in its shortest encoding.
 pub(crate) const NON_CANONICAL_COUNT: &str = "a count is not in its shortest encoding";
 
-/// The error of a seal's bytes that are not its one encoding, for `reason`.
-fn invalid_seal(reason: &'static str) -> DecodeError {
+/// The error of an AuxPoW's bytes that are not its one encoding, for `reason`.
+fn invalid_aux_pow(reason: &'static str) -> DecodeError {
     DecodeError::Invalid {
-        type_name: "Seal",
+        type_name: "AuxPow",
         reason,
     }
 }
@@ -552,7 +552,7 @@ fn decode_branch<const MAX: usize>(
     // A count in a wider form than it needs is refused, as Bitcoin refuses it.
     let shortest = |count: u64, least_for_width: u64| {
         if count < least_for_width {
-            return Err(invalid_seal(NON_CANONICAL_COUNT));
+            return Err(invalid_aux_pow(NON_CANONICAL_COUNT));
         }
         Ok(count)
     };
@@ -594,15 +594,15 @@ pub(crate) struct AuxCommitment {
 ///
 /// # Errors
 ///
-/// [`SealError::NoMagic`], [`SealError::RepeatedMagic`] or [`SealError::CommitmentTruncated`].
-pub(crate) fn aux_commitment(input_script: &[u8]) -> Result<AuxCommitment, SealError> {
-    let magic_offset = find_magic(input_script).ok_or(SealError::NoMagic)?;
+/// [`AuxPowError::NoMagic`], [`AuxPowError::RepeatedMagic`] or [`AuxPowError::CommitmentTruncated`].
+pub(crate) fn aux_commitment(input_script: &[u8]) -> Result<AuxCommitment, AuxPowError> {
+    let magic_offset = find_magic(input_script).ok_or(AuxPowError::NoMagic)?;
     if find_magic(&input_script[magic_offset + 1..]).is_some() {
-        return Err(SealError::RepeatedMagic);
+        return Err(AuxPowError::RepeatedMagic);
     }
     // After the magic: the aux root, the tree size, the slot nonce.
     let mut commitment = Reader::new(&input_script[magic_offset + MERGED_MINING_MAGIC.len()..]);
-    let truncated = |_: DecodeError| SealError::CommitmentTruncated;
+    let truncated = |_: DecodeError| AuxPowError::CommitmentTruncated;
     Ok(AuxCommitment {
         aux_root_reversed: commitment.take_array().map_err(truncated)?,
         tree_size: commitment.read_u32().map_err(truncated)?,
@@ -688,5 +688,5 @@ pub(crate) fn find_magic(bytes: &[u8]) -> Option<usize> {
 }
 
 #[cfg(test)]
-#[path = "seal_test.rs"]
-pub(crate) mod seal_test;
+#[path = "aux_pow_test.rs"]
+pub(crate) mod aux_pow_test;

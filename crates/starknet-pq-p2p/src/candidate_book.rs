@@ -39,7 +39,7 @@ impl Candidate {
         self.block_hash
     }
 
-    /// The header a proof of work for this candidate seals.
+    /// The header a proof of work for this candidate is of.
     pub const fn header(&self) -> &BlockHeader {
         &self.header
     }

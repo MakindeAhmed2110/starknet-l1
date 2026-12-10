@@ -12,7 +12,7 @@
 //! and the connection manager are the `starknet-pq-net` crate.
 //!
 //! The core is a state machine: [`node::Node`] takes events (a peer connected, a message
-//! arrived, the clock ticked, a seal was found) and emits [`node::Action`]s (send,
+//! arrived, the clock ticked, an AuxPoW was found) and emits [`node::Action`]s (send,
 //! disconnect, ban, a new template) for the transport to carry out. Everything the
 //! design leaves out of scope (the difficulty, base-price and reward rules) is
 //! a trait the caller provides. Transactions, their signatures, accounts and gas are the ledger
@@ -20,6 +20,7 @@
 
 pub mod authorization_proof;
 pub mod authorization_record;
+pub mod aux_pow;
 pub mod bitcoin_job;
 pub mod block;
 mod block_state;
@@ -46,7 +47,6 @@ pub mod recent;
 pub mod release_outcome;
 mod release_phase;
 pub mod rules;
-pub mod seal;
 pub mod storage;
 pub mod submitted_aux_pow;
 #[cfg(test)]

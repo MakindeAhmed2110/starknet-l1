@@ -11,6 +11,7 @@ use ledger_core::{
 use redb::TableHandle;
 use starknet_pq_p2p::authorization_proof::{ProofBytes, ProofOutput};
 use starknet_pq_p2p::authorization_record::{AuthorizationRecord, KeyBits, SignerKeys};
+use starknet_pq_p2p::aux_pow::ChainId;
 use starknet_pq_p2p::bitcoin_job::BitcoinJob;
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::chain_proof::ChainProof;
@@ -18,7 +19,6 @@ use starknet_pq_p2p::executor::{Executor, SignedBody, StateFailure};
 use starknet_pq_p2p::proven_range::ProvenRange;
 use starknet_pq_p2p::release_outcome::{ReleaseEffect, ReleaseListEntry, ReleaseOutcome};
 use starknet_pq_p2p::rules::{BasePriceRule, FixedTargetRules};
-use starknet_pq_p2p::seal::ChainId;
 use starknet_pq_p2p::storage::{BlockStatus, MemoryStorage};
 use starknet_pq_p2p::transfer_status::{DelayedRequest, TransferStatusEntry};
 use starknet_pq_p2p::tx_execution::{ExecutionParams, Signers};
@@ -118,9 +118,11 @@ fn block(parent_hash: BlockHash, height: u64, salt: u8) -> (BlockHash, StoredHea
     (header.hash(), stored)
 }
 
-/// A seal of `stored`'s block.
-fn seal_of(stored: &StoredHeader) -> Seal {
-    BitcoinJob::new(&stored.header.hash(), 0).unwrap().seal(0)
+/// An AuxPoW of `stored`'s block.
+fn aux_pow_of(stored: &StoredHeader) -> AuxPow {
+    BitcoinJob::new(&stored.header.hash(), 0)
+        .unwrap()
+        .aux_pow(0)
 }
 
 fn tip_of(block_hash: BlockHash, stored: &StoredHeader) -> ChainTip {
@@ -161,7 +163,7 @@ fn writes() -> Vec<Vec<WriteOp>> {
             WriteOp::PutBlock {
                 block_hash: genesis_hash,
                 stored: genesis,
-                seal: None,
+                aux_pow: None,
                 tx_list: vec![],
             },
             WriteOp::ConnectTip {
@@ -215,13 +217,13 @@ fn writes() -> Vec<Vec<WriteOp>> {
             WriteOp::PutBlock {
                 block_hash: first_hash,
                 stored: first,
-                seal: Some(Box::new(seal_of(&first))),
+                aux_pow: Some(Box::new(aux_pow_of(&first))),
                 tx_list: vec![entry_a, entry_b],
             },
             WriteOp::PutBlock {
                 block_hash: side_hash,
                 stored: side,
-                seal: Some(Box::new(seal_of(&side))),
+                aux_pow: Some(Box::new(aux_pow_of(&side))),
                 tx_list: vec![entry_b, entry_c],
             },
         ],
@@ -319,7 +321,7 @@ fn writes() -> Vec<Vec<WriteOp>> {
             WriteOp::PutBlock {
                 block_hash: second_hash,
                 stored: second,
-                seal: Some(Box::new(seal_of(&second))),
+                aux_pow: Some(Box::new(aux_pow_of(&second))),
                 tx_list: vec![],
             },
             WriteOp::ConnectTip {
@@ -422,7 +424,7 @@ struct TxContents {
 struct BlockRows {
     block_hash: BlockHash,
     header: Option<StoredHeader>,
-    seal: Option<Seal>,
+    aux_pow: Option<AuxPow>,
     tx_list: Option<Vec<TxListEntry>>,
 }
 
@@ -523,7 +525,7 @@ fn contents(storage: &impl Storage) -> Contents {
             BlockRows {
                 block_hash,
                 header: storage.header(block_hash),
-                seal: storage.seal(block_hash),
+                aux_pow: storage.aux_pow(block_hash),
                 tx_list: storage.block_txs(block_hash),
             }
         })
@@ -1000,7 +1002,7 @@ fn test_a_file_of_another_format_version_is_refused() {
         )
     };
     // Version 1 is the one before the guardian's signatures alone had a form, and 2 the one
-    // before a block's seal had the layout of an auxpow; 4 is past this build's.
+    // before a block's AuxPoW had the layout of an auxpow; 4 is past this build's.
     for other_version in [0_u64, 1, 2, 4] {
         let directory = file_with_meta_row(FORMAT_VERSION_KEY, other_version);
         let path = directory.path().join("chain.redb");
@@ -1075,7 +1077,7 @@ fn test_a_file_of_this_build_holds_a_version_every_earlier_build_refuses() {
 }
 
 #[test]
-fn a_seal_is_stored_with_its_block_and_outlives_a_reopen() {
+fn an_aux_pow_is_stored_with_its_block_and_outlives_a_reopen() {
     let directory = TempDir::new().unwrap();
     let (genesis_hash, genesis) = block(BlockHash::default(), 0, 0);
     let (first_hash, first) = block(genesis_hash, 1, 0);
@@ -1084,25 +1086,25 @@ fn a_seal_is_stored_with_its_block_and_outlives_a_reopen() {
         WriteOp::PutBlock {
             block_hash: genesis_hash,
             stored: genesis,
-            seal: None,
+            aux_pow: None,
             tx_list: vec![],
         },
         WriteOp::PutBlock {
             block_hash: first_hash,
             stored: first,
-            seal: Some(Box::new(seal_of(&first))),
+            aux_pow: Some(Box::new(aux_pow_of(&first))),
             tx_list: vec![],
         },
     ]);
-    // A status change rewrites the header row and leaves the seal alone.
+    // A status change rewrites the header row and leaves the AuxPoW alone.
     storage.write(vec![WriteOp::SetBlockStatus {
         block_hash: first_hash,
         status: BlockStatus::StateInvalid,
     }]);
     let check = |storage: &RedbStorage| {
-        assert_eq!(storage.seal(first_hash), Some(seal_of(&first)));
-        assert_eq!(storage.seal(genesis_hash), None);
-        assert_eq!(storage.seal(BlockHash::from([0xee; 32])), None);
+        assert_eq!(storage.aux_pow(first_hash), Some(aux_pow_of(&first)));
+        assert_eq!(storage.aux_pow(genesis_hash), None);
+        assert_eq!(storage.aux_pow(BlockHash::from([0xee; 32])), None);
         assert_eq!(
             storage.header(first_hash).map(|stored| stored.status),
             Some(BlockStatus::StateInvalid)

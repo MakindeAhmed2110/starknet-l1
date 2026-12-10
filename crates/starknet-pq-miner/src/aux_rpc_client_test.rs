@@ -1,7 +1,7 @@
 use core::time::Duration;
 use serde_json::json;
+use starknet_pq_p2p::aux_pow::ChainId;
 use starknet_pq_p2p::hash::Digest;
-use starknet_pq_p2p::seal::ChainId;
 use starknet_pq_p2p::units::Height;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;

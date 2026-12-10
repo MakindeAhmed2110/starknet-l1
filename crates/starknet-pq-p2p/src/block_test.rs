@@ -3,7 +3,7 @@ use crate::hash::TxHash;
 use ledger_core::decode_exact;
 use proptest::prelude::*;
 
-use super::test_support::{header, seal, seal_with_extra_nonce, sealed};
+use super::test_support::{aux_pow, aux_pow_with_extra_nonce, header, with_aux_pow};
 use super::*;
 use crate::tx_list_entry::test_support::arb_entry_keys;
 
@@ -90,7 +90,7 @@ fn test_header_encoding_and_hash_are_pinned_to_exact_bytes() {
 fn relayed_block_rejects_more_transactions_than_the_wire_cap() {
     let block_header = header(BlockHash::default(), 0);
     let mut bytes = block_header.encode();
-    seal(&block_header).encode_to(&mut bytes);
+    aux_pow(&block_header).encode_to(&mut bytes);
     (MAX_TXS_PER_BLOCK_WIRE as u32 + 1).encode_to(&mut bytes);
     assert_eq!(
         decode_exact::<RelayedBlock>(&bytes),
@@ -103,49 +103,49 @@ fn relayed_block_rejects_more_transactions_than_the_wire_cap() {
 }
 
 #[test]
-fn the_block_hash_does_not_cover_the_seal() {
+fn the_block_hash_does_not_cover_the_aux_pow() {
     let block_header = header(BlockHash::default(), 0);
-    let first = sealed(block_header);
-    let second = SealedHeader {
+    let first = with_aux_pow(block_header);
+    let second = HeaderWithAuxPow {
         header: block_header,
-        seal: seal_with_extra_nonce(&block_header, 1),
+        aux_pow: aux_pow_with_extra_nonce(&block_header, 1),
     };
-    assert_ne!(first.seal, second.seal);
+    assert_ne!(first.aux_pow, second.aux_pow);
     assert_eq!(first.hash(), block_header.hash());
     assert_eq!(second.hash(), block_header.hash());
 }
 
 #[test]
-fn a_sealed_header_is_the_header_then_the_seal() {
+fn a_header_with_aux_pow_is_the_header_then_the_aux_pow() {
     let block_header = header(BlockHash::from([1; 32]), 4);
-    let sealed_header = sealed(block_header);
+    let header_with_aux_pow = with_aux_pow(block_header);
     let mut expected = block_header.encode();
-    sealed_header.seal.encode_to(&mut expected);
-    assert_eq!(sealed_header.encode(), expected);
+    header_with_aux_pow.aux_pow.encode_to(&mut expected);
+    assert_eq!(header_with_aux_pow.encode(), expected);
     assert_eq!(
-        decode_exact::<SealedHeader>(&expected),
-        Ok(sealed_header.clone())
+        decode_exact::<HeaderWithAuxPow>(&expected),
+        Ok(header_with_aux_pow.clone())
     );
     assert_eq!(
-        SealedHeader::MAX_ENCODED_BYTES,
-        BlockHeader::ENCODED_BYTES + Seal::MAX_ENCODED_BYTES
+        HeaderWithAuxPow::MAX_ENCODED_BYTES,
+        BlockHeader::ENCODED_BYTES + AuxPow::MAX_ENCODED_BYTES
     );
-    // Cut inside the header, and inside the seal after its coinbase transaction.
+    // Cut inside the header, and inside the AuxPoW after its coinbase transaction.
     for len in [0, 155, expected.len() - 1] {
         assert!(
             matches!(
-                decode_exact::<SealedHeader>(&expected[..len]),
+                decode_exact::<HeaderWithAuxPow>(&expected[..len]),
                 Err(DecodeError::UnexpectedEnd { .. })
             ),
             "cut to {len} bytes"
         );
     }
-    // Cut inside the seal's coinbase transaction, which gives its own length.
+    // Cut inside the AuxPoW's coinbase transaction, which gives its own length.
     for len in [156, 157] {
         assert_eq!(
-            decode_exact::<SealedHeader>(&expected[..len]),
+            decode_exact::<HeaderWithAuxPow>(&expected[..len]),
             Err(DecodeError::Invalid {
-                type_name: "Seal",
+                type_name: "AuxPow",
                 reason: "the bytes end before the coinbase transaction does",
             }),
             "cut to {len} bytes"
@@ -241,7 +241,7 @@ proptest! {
         let block_header = BlockHeader { gas, ..header(BlockHash::default(), salt) };
         let block = RelayedBlock {
             header: block_header,
-            seal: Box::new(seal_with_extra_nonce(&block_header, extra_nonce)),
+            aux_pow: Box::new(aux_pow_with_extra_nonce(&block_header, extra_nonce)),
             tx_list: entries
                 .into_iter()
                 .map(|(tx_id, keys)| TxListEntry {

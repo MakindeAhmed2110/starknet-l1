@@ -1,6 +1,6 @@
 //! The task of a miner that is given its work: it asks a producer for work with
 //! `createauxblock` every [`POLL_INTERVAL`], gives the answer's work to a [`HashingPool`], and
-//! hands each proof the pool finds to the producer with `submitauxblock`, as the seal's
+//! hands each proof the pool finds to the producer with `submitauxblock`, as the AuxPoW's
 //! encoding, which is the AuxPoW bytes the call takes. After a proof is handed in it asks
 //! for work at once, since an accepted block changes the work.
 //!
@@ -218,8 +218,8 @@ impl Fetcher {
             warn!(target: "miner::fetcher", %block_hash, "a proof for work no longer remembered");
             return;
         }
-        // A seal's encoding is the AuxPoW serialization the call takes.
-        let aux_pow_bytes = proof.seal.encode();
+        // An AuxPoW's encoding is the AuxPoW serialization the call takes.
+        let aux_pow_bytes = proof.aux_pow.encode();
         let call = self.client.submit_aux_block(&block_hash, &aux_pow_bytes);
         match within(self.config.call_time_limit, call).await {
             Ok(true) => {

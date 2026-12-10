@@ -10,6 +10,7 @@ use ledger_core::{
     DelayBounds, DelayParams, Encode, KIND_GAS_MAX, KeyHash, MAX_ALERT_STEPS,
     MAX_DELAY_BOUND_SECONDS, Salt, SigningKey, TipCaps, WatchtowerWhitelist,
 };
+use starknet_pq_p2p::aux_pow::ChainId;
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::candidate_book::{CandidateCap, CandidateRefreshSecs};
 use starknet_pq_p2p::compact_target::{CompactTarget, FULL_TARGET_BYTES, FullTarget};
@@ -18,7 +19,6 @@ use starknet_pq_p2p::hash::{Address, BlockHash, DomainTag, ledger_hash};
 use starknet_pq_p2p::merkle::tx_list_root;
 use starknet_pq_p2p::pool::PoolLimits;
 use starknet_pq_p2p::rules::BasePriceRule;
-use starknet_pq_p2p::seal::ChainId;
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::{NetworkId, ProtocolVersion};
 use starknet_pq_p2p::waiting::WaitingLimits;

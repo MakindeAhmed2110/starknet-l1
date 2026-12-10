@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::{io, thread};
 
-use starknet_pq_p2p::seal::Seal;
+use starknet_pq_p2p::aux_pow::AuxPow;
 use tokio::sync::mpsc::{Receiver, Sender, channel};
 
 use crate::hashing_thread::{AuxWork, ExtraNonceRun, HashingThread, StepOutcome};
@@ -37,7 +37,7 @@ pub struct HashingPoolConfig {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FoundProof {
     pub work: AuxWork,
-    pub seal: Seal,
+    pub aux_pow: AuxPow,
 }
 
 /// Counters a pool keeps.
@@ -177,8 +177,8 @@ fn hash_posted_work(
         // A counter for the status line and the metrics: it wraps.
         stats.hashes.fetch_add(step.num_hashes, Ordering::Relaxed);
         match step.outcome {
-            StepOutcome::Found(seal) => {
-                if found.blocking_send(FoundProof { work, seal }).is_err() {
+            StepOutcome::Found(aux_pow) => {
+                if found.blocking_send(FoundProof { work, aux_pow }).is_err() {
                     return;
                 }
             }

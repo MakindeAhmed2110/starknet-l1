@@ -26,8 +26,8 @@ const MANTISSA_MASK: u32 = 0x007f_ffff;
 /// Bytes of a compact target's mantissa.
 const MANTISSA_BYTES: usize = 3;
 
-/// A proof-of-work target in full: a 256-bit number. A seal's PoW digest
-/// ([`crate::seal::Seal::pow_digest`]) meets it when the digest, read as a 256-bit big-endian
+/// A proof-of-work target in full: a 256-bit number. An AuxPoW's PoW digest
+/// ([`crate::aux_pow::AuxPow::pow_digest`]) meets it when the digest, read as a 256-bit big-endian
 /// number, is at most the target. Larger targets are easier.
 ///
 /// Any 256-bit number is a `FullTarget`; the ones a header may hold are those a

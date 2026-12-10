@@ -4,7 +4,7 @@ use ledger_core::{AccountDelays, DefinitionChange, Digest, KeyHash, PendingChang
 
 use super::*;
 use crate::authorization_record::RecordSigners;
-use crate::block::test_support::{header, seal};
+use crate::block::test_support::{aux_pow, header};
 use crate::transaction::test_support::{address, transaction};
 use crate::transaction::{Amount, Nonce};
 
@@ -90,21 +90,21 @@ fn blocks_reverse_index_and_status() {
         WriteOp::PutBlock {
             block_hash: hash_a,
             stored: block_a,
-            seal: Some(Box::new(seal(&block_a.header))),
+            aux_pow: Some(Box::new(aux_pow(&block_a.header))),
             tx_list: vec![first_entry, second_entry],
         },
         WriteOp::PutBlock {
             block_hash: hash_b,
             stored: block_b,
-            seal: None,
+            aux_pow: None,
             tx_list: vec![second_entry],
         },
     ]);
     assert_eq!(storage.header(hash_a), Some(block_a));
-    // A seal is kept with its block; a block written without one, as genesis is, has none.
-    assert_eq!(storage.seal(hash_a), Some(seal(&block_a.header)));
-    assert_eq!(storage.seal(hash_b), None);
-    assert_eq!(storage.seal(BlockHash::from([9; 32])), None);
+    // An AuxPoW is kept with its block; a block written without one, as genesis is, has none.
+    assert_eq!(storage.aux_pow(hash_a), Some(aux_pow(&block_a.header)));
+    assert_eq!(storage.aux_pow(hash_b), None);
+    assert_eq!(storage.aux_pow(BlockHash::from([9; 32])), None);
     assert_eq!(
         storage.block_txs(hash_a),
         Some(vec![first_entry, second_entry])
@@ -333,7 +333,7 @@ fn test_a_blocks_copies_are_its_rows_signed_by_the_keys_its_list_names() {
         WriteOp::PutBlock {
             block_hash,
             stored: block,
-            seal: None,
+            aux_pow: None,
             tx_list: vec![
                 TxListEntry::of_transaction(&first),
                 TxListEntry::of_transaction(&second),
@@ -389,7 +389,7 @@ fn test_a_blocks_copies_are_its_rows_signed_by_the_keys_its_list_names() {
         WriteOp::PutBlock {
             block_hash: co_signed_block_hash,
             stored: co_signed_block,
-            seal: None,
+            aux_pow: None,
             tx_list: vec![TxListEntry::of_transaction(&co_signed_by_guardian)],
         },
     ]);

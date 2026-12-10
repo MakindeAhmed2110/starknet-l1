@@ -1,4 +1,4 @@
-//! Block templates (design §6): the header a miner seals with proof of work, and how its
+//! Block templates (design §6): the header a miner mines, and how its
 //! transactions are chosen.
 
 use core::cmp::Reverse;
@@ -10,7 +10,7 @@ use crate::storage::ChainTip;
 use crate::tx_list_entry::TxListEntry;
 use crate::units::Height;
 
-/// The next block a producer wants sealed: the header, and the transaction list the header's
+/// The next block a producer wants mined: the header, and the transaction list the header's
 /// commitment covers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Template {

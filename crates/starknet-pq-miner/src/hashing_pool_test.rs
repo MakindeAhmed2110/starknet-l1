@@ -1,9 +1,9 @@
 use std::time::Duration;
 
+use starknet_pq_p2p::aux_pow::ChainId;
 use starknet_pq_p2p::bitcoin_job::{BitcoinJob, BitcoinJobError};
 use starknet_pq_p2p::compact_target::CompactTarget;
 use starknet_pq_p2p::hash::{BlockHash, Digest};
-use starknet_pq_p2p::seal::ChainId;
 
 use super::*;
 
@@ -68,11 +68,15 @@ async fn next_proof(found: &mut Receiver<FoundProof>) -> Option<FoundProof> {
 fn first_proof_of(work: AuxWork, extra_nonces: ExtraNonceRun) -> FoundProof {
     let job = BitcoinJob::new(&work.block_hash, extra_nonces.first()).unwrap();
     let nonce = (0u32..)
-        .find(|&nonce| work.target.full().is_met_by(&job.seal(nonce).pow_digest()))
+        .find(|&nonce| {
+            work.target
+                .full()
+                .is_met_by(&job.aux_pow(nonce).pow_digest())
+        })
         .unwrap();
     FoundProof {
         work,
-        seal: job.seal(nonce),
+        aux_pow: job.aux_pow(nonce),
     }
 }
 
@@ -92,7 +96,7 @@ async fn every_thread_finds_the_first_proof_of_its_own_extra_nonces() {
         let proof = next_proof(&mut found).await.unwrap();
         assert_eq!(proof.work, work);
         assert_eq!(
-            proof.seal.check(&work.block_hash, CHAIN_ID, work.target),
+            proof.aux_pow.check(&work.block_hash, CHAIN_ID, work.target),
             Ok(())
         );
         expected_proofs.retain(|expected| *expected != proof);
@@ -128,7 +132,7 @@ async fn other_work_replaces_the_work_the_threads_are_on() {
     assert_eq!(proof.work, other_work);
     assert_eq!(
         proof
-            .seal
+            .aux_pow
             .check(&other_work.block_hash, CHAIN_ID, other_work.target),
         Ok(())
     );
@@ -242,7 +246,11 @@ async fn a_full_queue_of_proofs_makes_the_threads_wait_and_loses_none() {
     // room: it has hashed up to the header nonce of that proof.
     let job = BitcoinJob::new(&work.block_hash, PROCESS_START).unwrap();
     let proof_nonces: Vec<u32> = (0u32..)
-        .filter(|&nonce| work.target.full().is_met_by(&job.seal(nonce).pow_digest()))
+        .filter(|&nonce| {
+            work.target
+                .full()
+                .is_met_by(&job.aux_pow(nonce).pow_digest())
+        })
         .take(FOUND_PROOFS_CAPACITY + 1)
         .collect();
     let last_proof_nonce = *proof_nonces
@@ -269,7 +277,7 @@ async fn a_full_queue_of_proofs_makes_the_threads_wait_and_loses_none() {
             next_proof(&mut found).await,
             Some(FoundProof {
                 work,
-                seal: job.seal(nonce),
+                aux_pow: job.aux_pow(nonce),
             })
         );
     }

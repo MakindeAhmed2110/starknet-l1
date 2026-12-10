@@ -1,7 +1,7 @@
 use proptest::prelude::*;
+use starknet_pq_p2p::aux_pow::ChainId;
 use starknet_pq_p2p::compact_target::CompactTarget;
 use starknet_pq_p2p::hash::Digest;
-use starknet_pq_p2p::seal::ChainId;
 
 use super::*;
 
@@ -41,15 +41,15 @@ fn job(work: AuxWork, extra_nonce: u64) -> BitcoinJob {
 /// The first header nonce of `job` that meets `target`.
 fn first_qualifying_nonce(job: &BitcoinJob, target: CompactTarget) -> u32 {
     (0u32..)
-        .find(|&nonce| target.full().is_met_by(&job.seal(nonce).pow_digest()))
+        .find(|&nonce| target.full().is_met_by(&job.aux_pow(nonce).pow_digest()))
         .unwrap()
 }
 
-/// The seal of `work`'s job on `extra_nonce` at the first header nonce that meets the work's
+/// The AuxPoW of `work`'s job on `extra_nonce` at the first header nonce that meets the work's
 /// target.
-fn first_seal(work: AuxWork, extra_nonce: u64) -> Seal {
+fn first_aux_pow(work: AuxWork, extra_nonce: u64) -> AuxPow {
     let job = job(work, extra_nonce);
-    job.seal(first_qualifying_nonce(&job, work.target))
+    job.aux_pow(first_qualifying_nonce(&job, work.target))
 }
 
 /// Work at the easiest target, which half of all hashes meet, whose job on `extra_nonce`
@@ -58,7 +58,7 @@ fn easy_work_met_at_the_last_nonce(extra_nonce: u64) -> AuxWork {
     (16u8..)
         .map(|hash_byte| work(hash_byte, CompactTarget::EASIEST))
         .find(|work| {
-            let last = job(*work, extra_nonce).seal(u32::MAX);
+            let last = job(*work, extra_nonce).aux_pow(u32::MAX);
             work.target.full().is_met_by(&last.pow_digest())
         })
         .expect("half of all block hashes do")
@@ -77,23 +77,30 @@ fn an_easy_target_gives_a_proof_that_passes_the_check() {
     assert_eq!(
         step,
         HashingStep {
-            outcome: StepOutcome::Found(job.seal(first)),
+            outcome: StepOutcome::Found(job.aux_pow(first)),
             num_hashes: u64::from(first) + 1,
         }
     );
-    let StepOutcome::Found(seal) = step.outcome else {
+    let StepOutcome::Found(aux_pow) = step.outcome else {
         unreachable!("asserted above");
     };
-    assert_eq!(seal.check(&work.block_hash, CHAIN_ID, one_in_16()), Ok(()));
+    assert_eq!(
+        aux_pow.check(&work.block_hash, CHAIN_ID, one_in_16()),
+        Ok(())
+    );
 
     // The thread goes on after the proof, on the same extra nonce.
     let second = (first + 1..)
-        .find(|&nonce| one_in_16().full().is_met_by(&job.seal(nonce).pow_digest()))
+        .find(|&nonce| {
+            one_in_16()
+                .full()
+                .is_met_by(&job.aux_pow(nonce).pow_digest())
+        })
         .unwrap();
     assert_eq!(
         thread.step(),
         HashingStep {
-            outcome: StepOutcome::Found(job.seal(second)),
+            outcome: StepOutcome::Found(job.aux_pow(second)),
             num_hashes: u64::from(second - first),
         }
     );
@@ -130,7 +137,7 @@ fn new_work_restarts_from_its_first_nonce() {
     assert_eq!(
         thread.step(),
         HashingStep {
-            outcome: StepOutcome::Found(new_job.seal(first)),
+            outcome: StepOutcome::Found(new_job.aux_pow(first)),
             num_hashes: u64::from(first) + 1,
         }
     );
@@ -170,11 +177,11 @@ fn spent_header_nonces_move_the_thread_to_its_next_extra_nonce() {
     thread.nonces_tried_in_job = NONCES_PER_JOB - 1;
     assert_eq!(
         thread.step().outcome,
-        StepOutcome::Found(job(easy_work, PROCESS_START).seal(u32::MAX))
+        StepOutcome::Found(job(easy_work, PROCESS_START).aux_pow(u32::MAX))
     );
     assert_eq!(
         thread.step().outcome,
-        StepOutcome::Found(first_seal(easy_work, PROCESS_START + 1))
+        StepOutcome::Found(first_aux_pow(easy_work, PROCESS_START + 1))
     );
 }
 
@@ -189,7 +196,7 @@ fn new_work_keeps_the_extra_nonce_the_thread_reached() {
     assert_eq!(thread.extra_nonce(), PROCESS_START + 1);
     assert_eq!(
         thread.step().outcome,
-        StepOutcome::Found(first_seal(new_work, PROCESS_START + 1))
+        StepOutcome::Found(first_aux_pow(new_work, PROCESS_START + 1))
     );
 }
 
@@ -222,7 +229,7 @@ fn an_extra_nonce_that_holds_the_magic_is_skipped() {
     assert_eq!(thread.extra_nonce(), MAGIC_EXTRA_NONCE + 1);
     assert_eq!(
         thread.step().outcome,
-        StepOutcome::Found(first_seal(work, MAGIC_EXTRA_NONCE + 1))
+        StepOutcome::Found(first_aux_pow(work, MAGIC_EXTRA_NONCE + 1))
     );
 
     // When the extra nonce before it is spent.
@@ -238,15 +245,15 @@ fn a_block_hash_that_holds_the_magic_has_no_job_until_other_work_comes() {
     // The coinbase carries the block hash reversed, so these bytes read as the magic there.
     let mut hash_bytes = [1u8; 32];
     hash_bytes[10..14].copy_from_slice(&[0x6d, 0x6d, 0xbe, 0xfa]);
-    let unsealable_work = AuxWork {
+    let unminable_work = AuxWork {
         block_hash: BlockHash(Digest(hash_bytes)),
         target: CompactTarget::EASIEST,
     };
     assert_eq!(
-        BitcoinJob::new(&unsealable_work.block_hash, PROCESS_START),
+        BitcoinJob::new(&unminable_work.block_hash, PROCESS_START),
         Err(BitcoinJobError::MagicInBlockHash)
     );
-    let mut thread = thread(unsealable_work);
+    let mut thread = thread(unminable_work);
     let no_job = HashingStep {
         outcome: StepOutcome::NoJob,
         num_hashes: 0,
@@ -254,11 +261,11 @@ fn a_block_hash_that_holds_the_magic_has_no_job_until_other_work_comes() {
     assert_eq!(thread.step(), no_job);
     assert_eq!(thread.step(), no_job);
 
-    let sealable_work = work(1, CompactTarget::EASIEST);
-    thread.set_work(sealable_work);
+    let minable_work = work(1, CompactTarget::EASIEST);
+    thread.set_work(minable_work);
     assert_eq!(
         thread.step().outcome,
-        StepOutcome::Found(first_seal(sealable_work, PROCESS_START))
+        StepOutcome::Found(first_aux_pow(minable_work, PROCESS_START))
     );
 }
 

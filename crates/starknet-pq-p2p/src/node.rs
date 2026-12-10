@@ -14,7 +14,8 @@ use ledger_core::{ConfigInForce, ConfigRowError, PendingChangeTiming};
 
 use crate::authorization_proof::{ProofBytes, ProofOutput};
 use crate::authorization_record::RecordSigners;
-use crate::block::{BlockHeader, RelayedBlock, SealedHeader};
+use crate::aux_pow::{AuxPow, AuxPowError};
+use crate::block::{BlockHeader, HeaderWithAuxPow, RelayedBlock};
 use crate::candidate_book::{Candidate, CandidateBook};
 use crate::chain::ChainIndex;
 use crate::config::NodeConfig;
@@ -36,7 +37,6 @@ use crate::proof_verifier::{ProofCheckId, ProofVerifier};
 use crate::recent::RecentSet;
 use crate::release_outcome::{ReleaseEffect, ReleaseListEntry};
 use crate::rules::ConsensusRules;
-use crate::seal::{Seal, SealError};
 use crate::storage::{
     AccountConfig, AccountRecord, AlertLevel, BlockStatus, ChainTip, StateRow, Storage,
     StoredHeader, WriteOp,
@@ -298,7 +298,7 @@ enum NotAdmitted {
     InvalidSignature,
 }
 
-/// Why a candidate's block whose seal passed its check was not stored as the tip
+/// Why a candidate's block whose AuxPoW passed its check was not stored as the tip
 /// (`Node::store_own_block`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum NotStored {
@@ -319,9 +319,9 @@ pub enum AuxProofRefusal {
     UnknownCandidate,
     /// The bytes are not one proof in the serialization pool software sends.
     Undecodable(SubmittedAuxPowError),
-    /// The proof fails the seal check of design §6.1 for the candidate, or its transaction is
-    /// no coinbase a seal holds ([`SealError::NotACoinbase`]).
-    ProofFails(SealError),
+    /// The proof fails the AuxPoW check of design §6.1 for the candidate, or its transaction is
+    /// no coinbase an AuxPoW holds ([`AuxPowError::NotACoinbase`]).
+    ProofFails(AuxPowError),
     /// The proof passes, and a transaction of the candidate is no longer held anywhere: it
     /// left the pool, by replacement or age, after the candidate was made. The block cannot
     /// be stored.
@@ -576,7 +576,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                             total_work: tip.total_work,
                             status: BlockStatus::Stored,
                         },
-                        seal: None,
+                        aux_pow: None,
                         tx_list: vec![],
                     },
                     WriteOp::ConnectTip { tip },
@@ -1319,8 +1319,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// A proof of work came for the candidate `block_hash`, which [`Node::candidate_for`]
     /// answered with (design §6.8); `aux_pow_bytes` are the proof as pool software sends it
     /// ([`read_submitted_aux_pow`]), and `now` is in seconds since the Unix epoch. When the proof
-    /// passes the seal check of design §6.1, which includes that it names the chain's slot of
-    /// the aux tree, the candidate's block is stored with the seal the proof reads as,
+    /// passes the AuxPoW check of design §6.1, which includes that it names the chain's slot of
+    /// the aux tree, the candidate's block is stored with the AuxPoW the proof reads as,
     /// becomes the tip and is relayed (design §6.5). Returns the block's hash, which is
     /// `block_hash`.
     ///
@@ -1352,37 +1352,38 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                     .into_template(candidate.reward_address())
             })
             .ok_or(AuxProofRefusal::UnknownCandidate)?;
-        let seal = read_submitted_aux_pow(aux_pow_bytes).map_err(|error| match error {
+        let aux_pow = read_submitted_aux_pow(aux_pow_bytes).map_err(|error| match error {
             // A transaction that reads and is no coinbase is a proof that fails, as the
             // reference nodes answer one, not bytes that are no proof.
             SubmittedAuxPowError::NotACoinbase(not_a_coinbase) => {
-                AuxProofRefusal::ProofFails(SealError::NotACoinbase(not_a_coinbase))
+                AuxProofRefusal::ProofFails(AuxPowError::NotACoinbase(not_a_coinbase))
             }
             undecodable => AuxProofRefusal::Undecodable(undecodable),
         })?;
         let chain_id = self.rules.chain_id();
-        seal.check(&block_hash, chain_id, template.header.difficulty_target)
+        aux_pow
+            .check(&block_hash, chain_id, template.header.difficulty_target)
             .map_err(AuxProofRefusal::ProofFails)?;
-        self.store_own_block(template, seal, now)
+        self.store_own_block(template, aux_pow, now)
             .map_err(|not_stored| match not_stored {
                 NotStored::TransactionGone => AuxProofRefusal::TransactionGone,
                 NotStored::NotConnected => AuxProofRefusal::NotConnected,
             })
     }
 
-    /// Stores the block of `template`, a candidate on the current tip, with `seal`, which the
+    /// Stores the block of `template`, a candidate on the current tip, with `aux_pow`, which the
     /// caller checked, and makes it the tip.
     fn store_own_block(
         &mut self,
         template: Template,
-        seal: Seal,
+        aux_pow: AuxPow,
         now: u64,
     ) -> Result<BlockHash, NotStored> {
         let header = template.header;
         let block_hash = header.hash();
         let tip = self.chain.tip();
-        // A second seal of a block that is stored and did not become the tip: its state
-        // validation failed, and another seal does not change that.
+        // A second AuxPoW of a block that is stored and did not become the tip: its state
+        // validation failed, and another AuxPoW does not change that.
         if self.chain.contains(block_hash) {
             return Err(NotStored::NotConnected);
         }
@@ -1431,7 +1432,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         ops.push(WriteOp::PutBlock {
             block_hash,
             stored,
-            seal: Some(Box::new(seal)),
+            aux_pow: Some(Box::new(aux_pow)),
             tx_list: template.tx_list,
         });
         self.storage.write(ops);
@@ -2519,8 +2520,9 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             );
             return BlockOutcome::Rejected;
         }
-        let header_check =
-            self.check_header(&header, &block.seal, &parent, &|hash| self.block_view(hash));
+        let header_check = self.check_header(&header, &block.aux_pow, &parent, &|hash| {
+            self.block_view(hash)
+        });
         match header_check {
             Ok(()) => {}
             Err(HeaderRefusal::Violation(reason)) => {
@@ -2612,7 +2614,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             block_hash,
             PendingBlock {
                 header,
-                seal: block.seal,
+                aux_pow: block.aux_pow,
                 tx_list: block.tx_list,
                 height,
                 total_work,
@@ -2712,7 +2714,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         ops.push(WriteOp::PutBlock {
             block_hash,
             stored,
-            seal: Some(removed.block.seal),
+            aux_pow: Some(removed.block.aux_pow),
             tx_list,
         });
         self.storage.write(ops);
@@ -2741,10 +2743,10 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     fn relayed(&self, block_hash: BlockHash) -> RelayedBlock {
         RelayedBlock {
             header: self.chain.get(block_hash).expect("a stored block").header,
-            seal: Box::new(
+            aux_pow: Box::new(
                 self.storage
-                    .seal(block_hash)
-                    .expect("every stored block but genesis has a seal"),
+                    .aux_pow(block_hash)
+                    .expect("every stored block but genesis has an AuxPoW"),
             ),
             tx_list: self.storage.block_txs(block_hash).unwrap_or_default(),
         }
@@ -3385,8 +3387,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             self.disconnect(peer, DisconnectReason::UnknownLocator, now);
             return;
         };
-        // The blocks after a fork point: genesis, which has no seal, is never among them.
-        let headers: Vec<SealedHeader> = self
+        // The blocks after a fork point: genesis, which has no AuxPoW, is never among them.
+        let headers: Vec<HeaderWithAuxPow> = self
             .chain
             .main_chain_after(
                 fork_point,
@@ -3394,12 +3396,12 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 self.config.max_headers_per_reply,
             )
             .into_iter()
-            .map(|hash| SealedHeader {
+            .map(|hash| HeaderWithAuxPow {
                 header: self.chain.get(hash).expect("on main chain").header,
-                seal: self
+                aux_pow: self
                     .storage
-                    .seal(hash)
-                    .expect("every stored block but genesis has a seal"),
+                    .aux_pow(hash)
+                    .expect("every stored block but genesis has an AuxPoW"),
             })
             .collect();
         self.send(peer, Message::Headers(headers));
@@ -3427,9 +3429,9 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     }
 
     /// The checks of a header that need its parent and nothing of its transactions: the
-    /// target its ancestors prescribe, `seal` as that target's worth of work on the header, and
+    /// target its ancestors prescribe, `aux_pow` as that target's worth of work on the header, and
     /// the base price (design §4.5 step 3, §3.5 step 1). The block hash does not cover the
-    /// seal, so a seal that fails says nothing about the block: the caller must not mark the
+    /// AuxPoW, so an AuxPoW that fails says nothing about the block: the caller must not mark the
     /// block invalid for it. `ancestor` resolves the headers before
     /// `parent`, for a difficulty rule that looks at several blocks. A failure is a
     /// [`HeaderRefusal`]. One function for a relayed block and for a header of a sync, so that
@@ -3440,13 +3442,13 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// ([`Self::is_too_new`]).
     ///
     /// A target the rule cannot give ([`HeaderRefusal::UnknownAncestor`]) is reported last: the
-    /// seal is checked against the target the header carries, and the base price and the
+    /// AuxPoW is checked against the target the header carries, and the base price and the
     /// timestamp against the parent's, none of which needs the missing ancestor, so a header
     /// that fails any of them is a violation all the same.
     fn check_header(
         &self,
         header: &BlockHeader,
-        seal: &Seal,
+        aux_pow: &AuxPow,
         parent: &StoredHeader,
         ancestor: &dyn Fn(BlockHash) -> Option<StoredHeader>,
     ) -> Result<(), HeaderRefusal> {
@@ -3454,7 +3456,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         if let Err(HeaderRefusal::Violation(_)) = target_check {
             return target_check;
         }
-        if seal
+        if aux_pow
             .check(
                 &header.hash(),
                 self.rules.chain_id(),
@@ -3517,7 +3519,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// base price its parent prescribes and a timestamp after its parent's. They are queued
     /// until their transaction lists are fetched (step 4). A header stamped too far ahead of
     /// the clock ends the listing there, with no penalty (design §6.3).
-    fn on_headers(&mut self, peer: PeerId, headers: Vec<SealedHeader>, now: u64) {
+    fn on_headers(&mut self, peer: PeerId, headers: Vec<HeaderWithAuxPow>, now: u64) {
         if self.on_interval_headers(peer, &headers, now) {
             return;
         }
@@ -3547,7 +3549,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         let mut too_new = false;
         // Pending blocks of this listing that went back to the head of the peer's sync queue.
         let mut num_asked_again = 0;
-        for SealedHeader { header, seal } in headers {
+        for HeaderWithAuxPow { header, aux_pow } in headers {
             let parent = match previous {
                 Some(previous) => {
                     (header.parent_hash == previous.header.hash()).then_some(previous)
@@ -3567,7 +3569,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 }
                 return;
             };
-            let header_check = self.check_header(&header, &seal, &parent, &|hash| {
+            let header_check = self.check_header(&header, &aux_pow, &parent, &|hash| {
                 views.get(&hash).copied().or_else(|| self.block_view(hash))
             });
             match header_check {
@@ -3616,7 +3618,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             state.best_header_work = state.best_header_work.max(view.total_work);
             if !known {
                 state.header_queue.push_back(view);
-                state.queued_seals.insert(block_hash, seal);
+                state.queued_aux_pows.insert(block_hash, aux_pow);
             }
             last_received = Some(view);
         }
@@ -3699,11 +3701,11 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 self.request_headers(peer, now);
                 break;
             };
-            let queued_seal = self
+            let queued_aux_pow = self
                 .peers
                 .get(&peer)
-                .and_then(|state| state.queued_seals.get(&block_hash).cloned());
-            let Some(seal) = queued_seal else {
+                .and_then(|state| state.queued_aux_pows.get(&block_hash).cloned());
+            let Some(aux_pow) = queued_aux_pow else {
                 // The header was queued twice and its first copy already became a block.
                 continue;
             };
@@ -3711,7 +3713,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 peer,
                 RelayedBlock {
                     header,
-                    seal: Box::new(seal),
+                    aux_pow: Box::new(aux_pow),
                     tx_list,
                 },
                 BlockOrigin::Sync,
@@ -3720,7 +3722,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             if !matches!(outcome, BlockOutcome::PendingCapReached)
                 && let Some(state) = self.peers.get_mut(&peer)
             {
-                state.queued_seals.remove(&block_hash);
+                state.queued_aux_pows.remove(&block_hash);
             }
             match outcome {
                 BlockOutcome::Known | BlockOutcome::Accepted => {}
@@ -3767,7 +3769,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         if let Some(state) = self.peers.get_mut(&peer) {
             state.header_queue.clear();
             state.tx_ids_in_flight.clear();
-            state.queued_seals.clear();
+            state.queued_aux_pows.clear();
             state.headers_paused = false;
             state.last_header = None;
         }
