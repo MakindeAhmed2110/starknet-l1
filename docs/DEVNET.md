@@ -240,7 +240,7 @@ change that changes nothing, signed by the account's key alone. Like every chang
 account's cancel count, and the release phase that reaches the payment drops it as canceled
 (`spq_releases_total{effect="dropped_canceled"}`). A node refuses the account's transfers until
 the change is due, ten block intervals after its block, and the wallet sends nothing from the
-account until the node's tip is stamped that late.
+account while the node shows that change not yet due.
 
 The same accounts then overdraw: a payment of 1,000,000,000 and, once a block includes it and
 again ahead of the other accounts' turns, a transfer from the account to itself of all its
