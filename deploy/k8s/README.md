@@ -15,6 +15,7 @@ prover").
 | `api.yaml` | The API node: one pod that serves the JSON-RPC API inside the cluster. See "The API". |
 | `api-ingress.yaml` | An HTTPS address for the API outside the cluster, on GKE. Applied on its own. |
 | `kustomization.yaml` | Ties them together and names the image. |
+| `start-devnet-over.sh` | Builds and pushes the image of the current commit and starts the devnet over on it: "Deploy" and "Start over" in one run. |
 | `pod-monitoring.yaml` | Has Google Managed Prometheus scrape the pods' metrics. Applied on its own. |
 | `dashboard.json` | A Google Cloud Monitoring dashboard over those metrics. Created with `gcloud`. |
 | `prover/` | The prover, its proving workers and a node that syncs from genesis, the first two from their own image. Applied on their own; see "The prover". |
@@ -79,6 +80,43 @@ it does, from outside, `GET /health` answers 200, a call to `/v0` returns the ti
 answers 308, and a browser's preflight 204.
 
 ## Deploy
+
+`start-devnet-over.sh` does all of this section and "Start over" in one run, on a namespace
+that has a devnet and on one that has none:
+
+```bash
+deploy/k8s/start-devnet-over.sh --context <context> --namespace <namespace> --registry <registry>
+```
+
+It builds the image from the working tree and pushes it as `<registry>/spq-devnet:<commit>`,
+makes the Secret `spq-mining` where the namespace has none, deletes the devnet's workloads and
+the volumes of the producers, the wallet and the API node, applies the manifests with the new
+image, and waits until every pod is ready and the chain has grown by 3 blocks. A step that
+fails is named, with what the failing command printed.
+
+- It acts on the context and the namespace named on its command line, never on what `kubectl`
+  points at, and both are required.
+- Before it changes anything it prints the context, the namespace, the image that runs now and
+  every object it will delete, and goes on only when the namespace's name is typed (`--yes`
+  skips the question). Nothing is deleted before the image is pushed, and the volumes deleted
+  are the ones that were shown: if the set changed meanwhile, the run stops.
+- `--dry-run` reads the cluster, prints the same and every command that would change
+  something, and changes nothing.
+- The image is named in a temporary copy of this directory: `kustomization.yaml` in the
+  checkout is not edited.
+- `--with-prover` starts the prover over as well ("Operate the prover"), on
+  `<registry>/spq-prover:<commit>`, which it builds and pushes. Without it the prover is left
+  as it is, on a chain that is gone.
+- The image's tag is the commit, so the working tree must have no uncommitted change, or
+  `--tag` names the image. A node that has pulled a tag does not pull it again: to push
+  another image of the same commit (after a build for the wrong platform, say), give a new
+  `--tag`.
+- `--platform linux/amd64` builds for a cluster of x86-64 machines from an Apple silicon
+  laptop. `--tag`, `--blocks` and `--timeout-secs` are described at the top of the script.
+
+It does not set `config.yaml` (below), apply `pod-monitoring.yaml` or `api-ingress.yaml`, or
+remove the miners of "A devnet deployed before the miner was on the mining calls". By hand,
+the steps are:
 
 ```
 # From the repository root. The build argument is the commit the API's spq_getNetwork reports.
@@ -465,8 +503,9 @@ until then a node at genesis takes the whole proven chain in one interval.
   proven again. A worker dials the prover again within 10 seconds of losing it.
 - **More or fewer workers:** `kubectl scale -n <namespace> deployment prover-worker
   --replicas=N`.
-- **Start the prover over** (after the devnet started over, or for another `PROOFS`), from
-  the repository root:
+- **Start the prover over** (after the devnet started over, or for another `PROOFS`): with
+  the devnet, `start-devnet-over.sh --with-prover` ("Deploy"); alone, from the repository
+  root:
   ```
   kubectl delete -n <namespace> -k deploy/k8s/prover
   kubectl delete -n <namespace> pvc -l app=spq-prover
@@ -576,7 +615,8 @@ kubectl delete -n <namespace> statefulset rpc-miner --ignore-not-found
   with "the storage has format version ..., this build reads version ...". Pods that share no
   protocol version refuse each other. The same goes for a `DATA_DIR` of `scripts/devnet.sh`
   written with other parameters: the processes exit at once, with the error in
-  `devnet-logs/`. To start over, delete the volumes:
+  `devnet-logs/`. To start over, run `start-devnet-over.sh` ("Deploy"), which also
+  builds and pushes the image of the current commit, or delete the volumes by hand:
   ```
   kubectl delete -n <namespace> -k .
   kubectl delete -n <namespace> pvc -l app=spq-producer
@@ -584,7 +624,7 @@ kubectl delete -n <namespace> statefulset rpc-miner --ignore-not-found
   kubectl delete -n <namespace> pvc -l app=spq-api
   kubectl apply -n <namespace> -k .
   ```
-  With the prover, start it over too ("Operate the prover").
+  With the prover, start it over too ("Operate the prover"; the script's `--with-prover`).
 - **Check a configuration without a cluster:**
   `ROLE=producer POD_NAME=producer-2 PRODUCERS=3 NETWORK=1 BLOCK_INTERVAL_SECS=60
   SCHEME=SLH-BLAKE2s-128s SPQ_PRINT_COMMAND=1 ./entrypoint.sh` prints the command line.
