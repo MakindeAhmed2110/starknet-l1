@@ -718,6 +718,51 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_alert_from_a_watchtower_is_pooled_and_mined() {
+    let producer = launch(&config(vec![], Some(1))).await.unwrap();
+    let producer_addr = producer.handle().local_addr().unwrap();
+    let api_node = launch(&config(vec![producer_addr], None)).await.unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let api_server = api_node.serve_api(&PARAMS, listener).unwrap();
+    let api = api_server.local_addr();
+    wait_for("the API node to reach the producer", || async {
+        (api_node.handle().num_peers().await.unwrap() == 1).then_some(())
+    })
+    .await;
+
+    // A watchtower of the devnet's whitelist raises an alert, in its first action, which
+    // declares it: the node takes it, where it refuses the same alert from any other account
+    // (`a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code`).
+    let watchtower = usize::try_from(PARAMS.watchtower_indexes()[0]).unwrap();
+    let alert = signed_by(
+        &api_node,
+        watchtower,
+        ActionBody {
+            sender: api_node.accounts.address(watchtower),
+            declaration: Some(api_node.accounts.declaration(watchtower).clone()),
+            action: Action::Alert(AlertLevel::Low),
+            ..transfer_body(&api_node, 0, Address::from([0xab; 32]), AMOUNT)
+        },
+    );
+    let alert_hash = hex(alert.tx_hash().as_bytes());
+    assert_eq!(
+        submit(api, &alert).await["result"],
+        json!({"hash": alert_hash, "status": "pool"})
+    );
+
+    // A miner starts, and a block includes the alert.
+    let miner = LocalMiner::launch(&producer, reward_address(1))
+        .await
+        .unwrap();
+    wait_for("the alert to be included", || async {
+        let status = result(api, "spq_getTransactionStatus", json!({"hash": alert_hash})).await;
+        (status["status"] == "included").then_some(())
+    })
+    .await;
+    miner.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_transfer_that_waits_is_listed_in_the_releases_of_the_block_that_releases_it() {
     let producer = launch(&config(vec![], Some(1))).await.unwrap();
     let producer_addr = producer.handle().local_addr().unwrap();

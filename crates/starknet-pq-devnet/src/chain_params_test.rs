@@ -454,8 +454,49 @@ fn a_transaction_stays_in_the_pool_an_hour_or_sixty_intervals() {
 }
 
 #[test]
+fn the_watchtowers_are_up_to_three_even_accounts_below_the_last_even_one() {
+    let indexes = |num_funded_accounts: u64| {
+        ChainParams {
+            num_funded_accounts,
+            ..params(7, 10)
+        }
+        .watchtower_indexes()
+    };
+    // dev-01's 512 leaves 510 to the demo wallet's faucet; a local devnet's 256 leaves 254.
+    assert_eq!(indexes(512), [508, 506, 504]);
+    assert_eq!(indexes(511), [508, 506, 504]);
+    assert_eq!(indexes(256), [252, 250, 248]);
+    // A small devnet has as many as fit above account 0, the guardian of the odd ones.
+    assert_eq!(indexes(8), [4, 2]);
+    assert_eq!(indexes(5), [2]);
+    assert!(indexes(4).is_empty());
+    assert!(indexes(MIN_FUNDED_ACCOUNTS).is_empty());
+}
+
+#[test]
+fn the_watchtowers_are_the_funded_accounts_at_their_indexes() {
+    let params = params(7, 10);
+    let accounts = FundedAccounts::new(&params);
+    assert_eq!(
+        params.watchtowers(),
+        [accounts.address(4), accounts.address(2)]
+    );
+    // Each signs alone: its alerts need no guardian's signature.
+    for index in params.watchtower_indexes() {
+        let index = usize::try_from(index).unwrap();
+        assert_eq!(accounts.declaration(index).definition.guardian(), None);
+    }
+    let mut sorted = params.watchtowers();
+    sorted.sort();
+    assert_eq!(
+        params.delay_params().watchtower_whitelist().addresses(),
+        sorted.as_slice()
+    );
+}
+
+#[test]
 fn every_node_of_a_devnet_has_the_devnet_s_delay_parameters() {
-    let delay_params = delay_params();
+    let delay_params = params(7, 10).delay_params();
     let delay_bounds = delay_params.delay_bounds();
     assert_eq!(delay_bounds.min_transfer_delay_seconds(), 2);
     assert_eq!(delay_bounds.max_transfer_delay_seconds(), 604_800);

@@ -303,7 +303,8 @@ through them (`Executor::apply_kinds`, item 34):
     shortest transfer delay of 2 seconds, a longest of 7 days, 365 days for the owner delay and the
     recovery delay, a grid of 1 second, alert
     steps of 4, 6 and 8 seconds, where the requirements have 24 hours, 48 hours and 7 days, so that a flow
-    on a running network can wait them out, no watchtower on its whitelist yet, tip caps of 1,000 base
+    on a running network can wait them out, up to three funded accounts as its watchtowers (`docs/DEVNET.md`),
+    tip caps of 1,000 base
     units per unit of gas, and a release limit equal to the block gas limit; the last three are
     placeholders. Those steps are below `F` (section 6.3), so a devnet's producer
     can skip one by stamping its block ahead; a network with something to protect sets them well above `F`.

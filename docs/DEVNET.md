@@ -209,9 +209,17 @@ account received enough meanwhile to cover both, as when another of these accoun
 the second to the account itself. The wallet sends nothing from the account until neither waits
 or its balance covers both again.
 
+The network's watchtowers, the only accounts whose alerts it takes and the only ones a config
+may name as watchtowers (code 36 otherwise), are up to three funded accounts: those of even index
+just below the last one of even index, account 0 left out (504, 506 and 508 of 512; 248, 250 and
+252 of 256). A devnet of 5 to 8 accounts has as many as fit above account 0, and one of 2 to 4
+has none. Each signs alone, and anyone can derive its key. The devnet's wallet sends no alert;
+the accounts are at the top of the funded range so that a person can use them next to it.
+
 To use funded accounts by hand next to the devnet's wallet, start the wallet with
 `--wallet-accounts N` (`WALLET_ACCOUNTS=N scripts/devnet.sh`): it pays between the first `N`
-funded accounts only, and neither spends from the others nor pays them.
+funded accounts only, and neither spends from the others nor pays them. With `N` the funded
+count less twelve (500 of 512), that leaves the watchtowers to people too.
 
 ## Reading the logs
 

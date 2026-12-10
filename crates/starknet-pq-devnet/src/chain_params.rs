@@ -94,6 +94,9 @@ pub const FUNDED_TRANSFER_DELAY_SECS: u64 = MIN_TRANSFER_DELAY_SECS;
 /// block include the account's next transaction, a config change that cancels the account's
 /// waiting transfer, before a block releases that transfer.
 pub const LONG_DELAY_BLOCK_INTERVALS: u64 = 10;
+/// The most funded accounts that are watchtowers ([`ChainParams::watchtower_indexes`]): enough for a
+/// follower to name more than one, and for a test to raise and lower alerts of several at once.
+pub const NUM_WATCHTOWERS: u64 = 3;
 /// Accounts the genesis state funds when a network names no number, so that transactions can
 /// be sent from the first block.
 pub const DEFAULT_NUM_FUNDED_ACCOUNTS: u64 = 256;
@@ -370,6 +373,62 @@ impl ChainParams {
         }
     }
 
+    /// The funded accounts that are the network's watchtowers, the only accounts whose alerts
+    /// the network takes and the only ones a config may name as watchtowers: up to
+    /// [`NUM_WATCHTOWERS`] accounts of even index just below the last account of even index,
+    /// highest first, account 0 left out (504, 506 and 508 of 512). A devnet of 5 to 8
+    /// accounts has fewer, and one of 2 to 4 has none. An account of even index
+    /// signs alone ([`funded_definition`]), so its key alone sends its alerts, and anyone can
+    /// derive it. They are at the top of the funded range, which the network's wallet leaves
+    /// to people when it runs with `--wallet-accounts` below the funded count, so a person who
+    /// raises an alert does not race that wallet for the account's nonce. The last even one is
+    /// left out: the demo wallet's faucet.
+    pub fn watchtower_indexes(&self) -> Vec<u64> {
+        let last_even = self.num_funded_accounts.saturating_sub(1) & !1;
+        (1..=NUM_WATCHTOWERS)
+            .filter_map(|step| last_even.checked_sub(2 * step))
+            .filter(|&index| index > 0)
+            .collect()
+    }
+
+    /// The addresses of [`Self::watchtower_indexes`]: those of their declarations, which the
+    /// genesis state funds. Only those keys are derived, not every funded account's.
+    pub fn watchtowers(&self) -> Vec<Address> {
+        self.watchtower_indexes()
+            .into_iter()
+            .map(|index| {
+                let key = SigningKey::from_seed(self.scheme, &self.funded_seed(index))
+                    .expect("a funded seed has the scheme's length");
+                let definition = funded_definition(
+                    index,
+                    key.public_key().key_hash(),
+                    self.long_delay_secs(),
+                    || {
+                        unreachable!(
+                            "a watchtower's index is even, and such an account names no guardian"
+                        )
+                    },
+                );
+                AccountDeclaration {
+                    definition,
+                    salt: self.funded_salt(index),
+                }
+                .address()
+            })
+            .collect()
+    }
+
+    /// The network's rules of delayed actions ([`delay_params`]), with [`Self::watchtowers`] on
+    /// its whitelist.
+    pub fn delay_params(&self) -> DelayParams {
+        let mut watchtowers = self.watchtowers();
+        watchtowers.sort();
+        let whitelist = WatchtowerWhitelist::new(&watchtowers).expect(
+            "at most NUM_WATCHTOWERS distinct addresses, sorted, below the whitelist's capacity",
+        );
+        delay_params(whitelist)
+    }
+
     /// The key seed of funded account `index`, of the scheme's seed length.
     fn funded_seed(&self, index: u64) -> Vec<u8> {
         let mut seed = Vec::new();
@@ -441,7 +500,7 @@ impl ChainParams {
             signature_scheme: self.scheme,
             block_gas_limit: BLOCK_GAS_LIMIT,
             gas_max: KIND_GAS_MAX,
-            delay_params: delay_params(),
+            delay_params: self.delay_params(),
             max_txs_per_block: MAX_TXS_PER_BLOCK,
             max_headers_per_reply: 500,
             max_pending_headers_per_peer: 1_000,
@@ -492,9 +551,10 @@ impl ChainParams {
 /// What every devnet sets for delayed actions: the bounds on an account's delays
 /// ([`MIN_TRANSFER_DELAY_SECS`], [`MAX_TRANSFER_DELAY_SECS`],
 /// [`MAX_OWNER_DELAY_SECS`] for the owner delay and the recovery delay, [`TIME_GRID_SECS`]),
-/// [`ALERT_DELAYS_SECS`], no watchtower on the whitelist yet, the tip caps
-/// ([`MAX_CONFIG_CHANGE_TIP`], [`MAX_ALERT_TIP`]), and a release limit of [`BLOCK_GAS_LIMIT`].
-pub fn delay_params() -> DelayParams {
+/// [`ALERT_DELAYS_SECS`], `whitelist` as its watchtowers ([`ChainParams::watchtowers`] for a
+/// devnet's own), the tip caps ([`MAX_CONFIG_CHANGE_TIP`], [`MAX_ALERT_TIP`]), and a release
+/// limit of [`BLOCK_GAS_LIMIT`].
+pub fn delay_params(whitelist: WatchtowerWhitelist) -> DelayParams {
     let alert_delays = AlertDelays::new(&ALERT_DELAYS_SECS)
         .expect("three steps, each of at least a second and longer than the one before");
     let delay_bounds = DelayBounds::new(
@@ -508,7 +568,7 @@ pub fn delay_params() -> DelayParams {
     DelayParams::new(
         delay_bounds,
         alert_delays,
-        WatchtowerWhitelist::EMPTY,
+        whitelist,
         TipCaps {
             max_config_change_tip: Amount(MAX_CONFIG_CHANGE_TIP),
             max_alert_tip: Amount(MAX_ALERT_TIP),
