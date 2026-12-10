@@ -12,6 +12,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use starknet_pq_api::api_server::{ApiLimits, ApiServer};
 use starknet_pq_api::aux_calls::AuxCalls;
+use starknet_pq_api::mining_credential::MiningAuth;
 use starknet_pq_api::mining_server::serve_mining;
 use starknet_pq_api::network_info::{API_VERSION, NetworkInfo, TxFormat};
 use starknet_pq_miner::sealing_loop::{self, MinerStats, SealingConfig};
@@ -448,6 +449,22 @@ impl DevnetProducer {
         )
     }
 
+    /// Serves the mining calls (design §6.8) on `listener` to the callers `auth` admits, for
+    /// the node of this process. They are served until the returned server is stopped or
+    /// dropped. Must be called on a tokio runtime.
+    ///
+    /// # Errors
+    ///
+    /// The listener could not be handed to the server.
+    pub fn serve_mining(&self, listener: TcpListener, auth: MiningAuth) -> io::Result<ApiServer> {
+        serve_mining(
+            listener,
+            auth,
+            Arc::new(AuxCalls::new(self.handle().clone(), CHAIN_ID)),
+            ApiLimits::default(),
+        )
+    }
+
     /// The main chain as the producer reported it; held while the guard lives, so keep it short.
     pub async fn chain_watch(&self) -> MutexGuard<'_, ChainWatch> {
         self.producer.chain_watch().await
@@ -628,13 +645,9 @@ pub async fn run_with(
         Some((mining_rpc, mining_listener)) => {
             let started = mining_rpc.start_auth(config.data_dir.as_deref()).and_then(
                 |(auth, cookie_file)| {
-                    serve_mining(
-                        mining_listener,
-                        auth,
-                        Arc::new(AuxCalls::new(producer.handle().clone(), CHAIN_ID)),
-                        ApiLimits::default(),
-                    )
-                    .map(|mining_server| (mining_server, cookie_file))
+                    producer
+                        .serve_mining(mining_listener, auth)
+                        .map(|mining_server| (mining_server, cookie_file))
                 },
             );
             match started {

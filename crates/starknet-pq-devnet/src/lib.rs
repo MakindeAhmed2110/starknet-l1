@@ -25,6 +25,8 @@
 //!   mining RPC and runs no node, and where its credentials come from.
 //! - [`rpc_miner`]: that miner as a process: the hashing threads and the task that fetches their
 //!   work (the `starknet-pq-miner` library), with status lines.
+//! - [`local_miner`]: that miner beside a launched process, on its mining calls served on a
+//!   loopback port, for flows and demos that need blocks.
 //!
 //! Peers come from the command line and the storage is in memory; both are the block producer library's
 //! current limits, not devnet choices.
@@ -35,6 +37,7 @@ pub mod devnet_producer;
 pub mod devnet_rules;
 pub mod difficulty_adjustment;
 pub mod fake_payments;
+pub mod local_miner;
 pub mod metrics_endpoint;
 pub mod mining_rpc_config;
 pub mod rpc_miner;

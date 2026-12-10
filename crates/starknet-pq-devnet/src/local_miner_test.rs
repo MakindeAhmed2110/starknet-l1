@@ -1,0 +1,139 @@
+use std::time::{Duration, Instant};
+
+use starknet_pq_p2p::transaction::SignatureScheme;
+use starknet_pq_p2p::units::{Height, NetworkId};
+use tokio::net::TcpStream;
+
+use super::*;
+use crate::chain_params::{BLOCK_REWARD, ChainParams, reward_address};
+use crate::devnet_producer::{DevnetConfig, launch};
+
+const WAIT: Duration = Duration::from_secs(60);
+const TARGET_HEIGHT: Height = Height(3);
+
+/// A node in memory of a network of its own: a producer when `producer_id` is given.
+fn config(producer_id: Option<u64>) -> DevnetConfig {
+    DevnetConfig {
+        listen: SocketAddr::from(([127, 0, 0, 1], 0)),
+        peers: vec![],
+        peer_names: vec![],
+        params: ChainParams {
+            network: NetworkId(51),
+            // A block in the miner's first batch of hashes, all but surely.
+            difficulty: 16,
+            scheme: SignatureScheme::SlhBlake2s128s,
+            num_funded_accounts: 2,
+            block_interval_secs: 10,
+            difficulty_period_blocks: None,
+        },
+        relay_txs: true,
+        producer_id,
+        miner: false,
+        job_refresh: Duration::from_secs(1),
+        payment_interval: None,
+        split_accounts: false,
+        seed: 1,
+        status_interval: Duration::from_secs(1),
+        run_for: None,
+        data_dir: None,
+        metrics_listen: None,
+        api_listen: None,
+        mining_rpc: None,
+        wallet_accounts: None,
+        verbose: false,
+        proof_format: None,
+        replace_proven_signatures: false,
+    }
+}
+
+/// Polls `check` until it returns `None`, failing after [`WAIT`] with what it last saw.
+async fn wait_for<F, Fut>(step: &str, mut check: F)
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Option<String>>,
+{
+    let started = Instant::now();
+    while let Some(seen) = check().await {
+        assert!(
+            started.elapsed() < WAIT,
+            "timed out waiting for {step}; last seen: {seen}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_local_miner_makes_a_producer_s_blocks_and_is_paid_for_them() {
+    let producer = launch(&config(Some(1))).await.unwrap();
+    let miner_address = reward_address(77);
+    let miner = LocalMiner::launch(&producer, miner_address).await.unwrap();
+    assert!(miner.mining_addr().ip().is_loopback());
+
+    wait_for("the chain at the target height", || async {
+        let height = producer.handle().tip().await.unwrap().height;
+        let status = miner.status();
+        (height < TARGET_HEIGHT || status.proofs_accepted < TARGET_HEIGHT.0)
+            .then(|| format!("height {}, the miner: {status}", height.0))
+    })
+    .await;
+    let status = miner.status();
+    assert_eq!(status.proofs_refused, 0, "{status}");
+    assert_eq!(status.polls_failed, 0, "{status}");
+
+    // The port closes with the miner, and the chain then stands still: every block of it
+    // paid the miner, and none the producer.
+    let mining_addr = miner.mining_addr();
+    miner.shutdown().await;
+    assert!(TcpStream::connect(mining_addr).await.is_err());
+    let at_tip = producer
+        .handle()
+        .account_at_tip(miner_address)
+        .await
+        .unwrap();
+    assert_eq!(
+        *at_tip.record.balance,
+        BLOCK_REWARD * u128::from(at_tip.tip.height.0)
+    );
+    let producer_s_own = producer.handle().account(reward_address(1)).await.unwrap();
+    assert_eq!(*producer_s_own.balance, 0);
+    producer.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_local_miner_on_a_node_that_produces_nothing_is_given_no_work() {
+    let node = launch(&config(None)).await.unwrap();
+    let miner = LocalMiner::launch(&node, reward_address(77)).await.unwrap();
+    wait_for("the miner's first call refused", || async {
+        let status = miner.status();
+        (status.polls_failed == 0).then(|| status.to_string())
+    })
+    .await;
+    let status = miner.status();
+    assert_eq!(status.hashes, 0, "{status}");
+    assert_eq!(status.proofs_accepted, 0, "{status}");
+    assert_eq!(node.handle().tip().await.unwrap().height, Height::GENESIS);
+    miner.shutdown().await;
+    node.shutdown().await;
+}
+
+#[test]
+fn errors_say_what_did_not_start() {
+    let io_error = LocalMinerError::Io(io::Error::other("no port"));
+    assert_eq!(
+        io_error.to_string(),
+        "the mining calls could not be served: no port"
+    );
+    let endpoint_error = LocalMinerError::Endpoint(EndpointError::NoHost);
+    assert_eq!(
+        endpoint_error.to_string(),
+        format!("the mining calls' address: {}", EndpointError::NoHost)
+    );
+    let miner_error = LocalMinerError::Miner(RpcMinerError::ZeroStatusInterval);
+    assert_eq!(
+        miner_error.to_string(),
+        format!(
+            "the miner did not start: {}",
+            RpcMinerError::ZeroStatusInterval
+        )
+    );
+}
