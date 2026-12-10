@@ -447,9 +447,10 @@ step):
       touched its sender; on a node that builds no template it stays until its nonce passes or its
       TTL does. Its sender's place in the pool is then free, and a transaction of that sender in
       `waiting` (one the dropped one replaced) is placed again at once. A block candidate the
-      producer announced earlier on the same tip may list the dropped transaction and still be a
+      producer made earlier on the same tip (6.8) may list the dropped transaction and still be a
       valid block, stamped before what made it fail: its body is kept while a remembered
-      candidate lists it, so that a seal for that candidate can store the block. The first transaction whose gas would take the template's above the block's limit is
+      candidate lists it, so that a proof for that candidate can store the block. The cap on
+      remembered candidates (6.8) bounds the bodies kept. The first transaction whose gas would take the template's above the block's limit is
       left out with every one after it, and one whose priority fee would overflow the sum of the
       block's is left out too: they did not fail, and stay in the pool. A release phase that fails
       gives no template.
@@ -2376,11 +2377,9 @@ A producer builds templates and seals none (item 24). A **block candidate** is a
 templates, made for the reward address a miner names in `createauxblock` (6.8); it carries the timestamp of its
 template, fixed when the template was built. A rebuild below makes no candidate: a call makes one, from the
 template of that moment, and 6.8 ("In the code") says which candidates the producer remembers and when a
-call gets a new one in place of the one it had. The node also
-remembers the templates it emitted on the current tip themselves, the last 16 of them (*policy*), with their
-transaction lists, for a seal handed to it directly (`Node::own_block_found`): the miner that was a peer came
-in there, and since it was removed only tests do. A tip change, or a sync that stops block production,
-forgets them all.
+call gets a new one in place of the one it had. A proof for a remembered candidate is the only way a
+producer's block is made: a template that no call made a candidate of is not remembered. A tip change, or a
+sync that stops block production, forgets every candidate.
 
 The search is memoryless, so restarting costs nothing. Events refer to section 5.3.
 
@@ -2398,7 +2397,8 @@ The search is memoryless, so restarting costs nothing. Events refer to section 5
 (6.1); the rest of stateless validation holds by construction; store it (E3), apply it (E4, E6), announce it to
 all peers (2.7), and start the next template on top of it. Its transactions were in the pool when the candidate
 was built, but one may have left it since (replaced, or aged out) and lost its `txs` row: it is written again with
-the block, from `held_for_pending` or `waiting`. If one is held nowhere any more, the block cannot be stored and
+the block, from `held_for_pending`, from `waiting`, or from the bodies kept for remembered candidates (item 34: one
+a later template dropped as failing). If one is held nowhere any more, the block cannot be stored and
 the seal is dropped; the next candidate takes its place. Keep building on it until a chain with more work
 appears.
 
@@ -2577,17 +2577,18 @@ the block interval, from 1 s to an hour) and the template's transactions are no 
 candidate left the pool, evicted or replaced, whose block might then not be stored (6.5): the template is
 rebuilt at that call if it still holds the transaction, and the address gets a new candidate without waiting
 for the refresh time. In both cases the earlier candidates stay remembered. The clock alone makes none. A tip change, or a sync that stops block
-production, forgets them all, as for the candidates of 6.5. The node refuses the call while it is syncing or
+production, forgets them all. The node refuses the call while it is syncing or
 has no template, and where the block reward and the priority fees pass the largest amount together, which
 makes the block invalid (4.2). Candidates are remembered by block hash, up to a cap (*policy*, 1,000 by default, at most
-10,000): at the cap the oldest is forgotten and the answer says so, for the caller to log a warning. The
-templates of 6.5 are remembered apart, and a seal handed to `Node::own_block_found` is taken for those
-alone.
+10,000): at the cap the oldest is forgotten and the answer says so, for the caller to log a warning. The same cap
+bounds the bodies of 6.5 that the node keeps for candidates: a body is kept only while a remembered candidate
+lists it, however many templates were built since that candidate was made, and is forgotten with the last
+candidate that lists it.
 
 **In the code: a proof for a candidate.** The node's side of `submitauxblock` is `Node::aux_proof_submitted`,
 which takes a block hash and the proof in the bytes a pool sends. The hash is looked up first, among the
 candidates made for reward addresses on the current tip, as Namecoin does: one that is of none is refused
-whatever the bytes are, and the templates of 6.5 are not among them. The bytes are then
+whatever the bytes are. The bytes are then
 read into a seal (`aux_pow::seal_from_aux_pow`) and the seal is checked against the candidate's hash and
 target (6.1). A proof that passes makes the candidate's block, as in 6.5 ("own block found"):
 it is stored with that seal, and when it joins the chain it becomes the tip and is relayed, and the new tip

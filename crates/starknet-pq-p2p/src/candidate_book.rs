@@ -1,14 +1,14 @@
 //! The block candidates a producer makes per reward address (design §6.8): each a header made
 //! from a shared template for one address, kept by block hash for the proof of work that may
-//! come back for it. The templates a producer emits are remembered apart, as design §6.5 says.
+//! come back for it. A template no candidate was made of is not remembered.
 
 use core::fmt;
 use core::num::NonZeroUsize;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use crate::block::BlockHeader;
-use crate::hash::{Address, BlockHash};
+use crate::hash::{Address, BlockHash, TxHash};
 use crate::producer::SharedTemplate;
 
 /// A block candidate: the header of a shared template for one reward address, stamped at the
@@ -255,6 +255,19 @@ impl CandidateBook {
                 .get(block_hash)
                 .expect("the latest candidate of an address is held"),
         )
+    }
+
+    /// The transactions that the candidates the book holds list in their blocks, each once.
+    /// Candidates of one template share its list, which is read once: the cost is the book's
+    /// candidates and then the lists of its distinct templates.
+    pub fn listed_tx_ids(&self) -> HashSet<TxHash> {
+        let mut templates_seen = HashSet::new();
+        self.by_hash
+            .values()
+            .map(Candidate::template)
+            .filter(|template| templates_seen.insert(Arc::as_ptr(template)))
+            .flat_map(|template| template.tx_list.iter().map(|entry| entry.tx_id))
+            .collect()
     }
 
     /// Forgets every candidate, as a tip change does.

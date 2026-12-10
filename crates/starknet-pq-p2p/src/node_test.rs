@@ -1,5 +1,6 @@
 //! Scenario tests for the node state machine, one per flow of the design.
 
+use std::collections::VecDeque;
 use std::net::{IpAddr, Ipv4Addr};
 
 use super::*;
@@ -5220,10 +5221,10 @@ fn the_first_block_is_empty_and_its_reward_is_the_first_balance() {
     assert_eq!(template.header.reward_address, address(PRODUCER));
     assert_eq!(balance(&node, PRODUCER), 0);
 
-    let found = node
-        .own_block_found(template.header, seal(&template.header), NOW + 1)
-        .unwrap();
-    assert_eq!(node.tip().hash, found);
+    // The candidate that pays the configured address is the template's block.
+    let found = mine_candidate(&mut node, address(PRODUCER), NOW + 1);
+    assert_eq!(found.header, template.header);
+    assert_eq!(node.tip().hash, found.block_hash);
     assert_eq!(balance(&node, PRODUCER), REWARD);
 
     // The producer can spend its reward from the next block on: no waiting period.
@@ -5237,8 +5238,8 @@ fn the_first_block_is_empty_and_its_reward_is_the_first_balance() {
     assert_eq!(template.tx_list, vec![TxListEntry::of_transaction(&spend)]);
     // The genesis state is empty: the transfer creates account 1's record.
     assert_eq!(template.header.gas, one_transfer_gas_creating());
-    node.own_block_found(template.header, seal(&template.header), NOW + 3)
-        .unwrap();
+    let found = mine_candidate(&mut node, address(PRODUCER), NOW + 3);
+    assert_eq!(found.header, template.header);
     assert_eq!(balance(&node, 1), 400);
     assert_eq!(
         balance(&node, PRODUCER),
@@ -5279,26 +5280,11 @@ fn a_template_takes_pool_transactions_by_price_and_an_own_block_goes_to_all_peer
         tx_list_root(&template.tx_list)
     );
 
-    // A header that is not the template is refused.
-    let mut other = template.header;
-    other.gas += 1;
-    assert_eq!(
-        node.own_block_found(other, seal(&other), NOW + 1),
-        Err(OwnBlockError::NotTheTemplate)
-    );
-
-    // So is the template at another time: a candidate's timestamp is fixed when it is announced.
-    let later = BlockHeader {
-        timestamp: NOW + 2,
-        ..template.header
-    };
-    assert_eq!(
-        node.own_block_found(later, seal(&later), NOW + 2),
-        Err(OwnBlockError::NotTheTemplate)
-    );
-
-    let mined = template.header;
-    let block_hash = node.own_block_found(mined, seal(&mined), NOW + 2).unwrap();
+    // The candidate that pays the configured address is the template's block, stamped at the
+    // template's time whenever it is asked for.
+    let candidate = mine_candidate(&mut node, address(PRODUCER), NOW + 2);
+    let (mined, block_hash) = (candidate.header, candidate.block_hash);
+    assert_eq!(mined, template.header);
     let actions = node.drain_actions();
     let announced = Message::BlockAnnounce(relayed(mined, template.tx_list.clone()));
     assert!(messages_to(&actions, pool).contains(&announced));
@@ -5337,11 +5323,10 @@ fn a_transaction_enters_a_template_only_once_mature() {
 fn a_node_that_is_not_a_producer_has_no_template() {
     let mut node = new_node();
     assert!(node.template().is_none());
-    let found = header(node.tip().hash, 1);
-    assert_eq!(
-        node.own_block_found(found, seal(&found), NOW),
-        Err(OwnBlockError::NoTemplate)
-    );
+    assert_eq!(templates(&node.drain_actions()), vec![]);
+    node.tick(NOW + 1);
+    assert!(node.template().is_none());
+    assert_eq!(templates(&node.drain_actions()), vec![]);
 }
 
 // -------------------------------------------------------------------------------------------
@@ -6311,40 +6296,31 @@ fn an_own_block_needs_a_seal_of_its_header_with_the_work() {
     let mut node = Node::new(with_producer(config()), MemoryStorage::new(), rules(), NOW);
     let template = templates(&node.drain_actions()).pop().unwrap().unwrap();
     let genesis = node.tip().hash;
+    let candidate = node.candidate_for(address(PRODUCER), NOW + 1).unwrap();
+    assert_eq!(candidate.header, template.header);
 
     let of_another_block = seal(&header(genesis, 99));
     assert_eq!(
-        node.own_block_found(template.header, of_another_block, NOW + 1),
-        Err(OwnBlockError::ProofOfWorkNotMet)
+        node.aux_proof_submitted(
+            candidate.block_hash,
+            &aux_pow_bytes(&of_another_block),
+            NOW + 1
+        ),
+        Err(AuxProofRefusal::ProofFails(SealError::WrongAuxRoot))
     );
     assert_eq!(node.tip().hash, genesis);
 
-    let found = node
-        .own_block_found(template.header, seal(&template.header), NOW + 1)
-        .unwrap();
-    assert_eq!(node.tip().hash, found);
-    assert_eq!(node.storage().seal(found), Some(seal(&template.header)));
+    assert_eq!(
+        node.aux_proof_submitted(candidate.block_hash, &proof_of(&candidate), NOW + 1),
+        Ok(candidate.block_hash)
+    );
+    assert_eq!(node.tip().hash, candidate.block_hash);
+    assert_eq!(
+        node.storage().seal(candidate.block_hash),
+        Some(seal(&template.header))
+    );
     // Genesis has no seal.
     assert_eq!(node.storage().seal(genesis), None);
-}
-
-#[test]
-fn an_own_block_whose_seal_lacks_the_work_is_refused() {
-    let mut node = Node::new(
-        with_producer(config()),
-        MemoryStorage::new(),
-        FixedTargetRules {
-            target: CompactTarget::HARDEST,
-            ..rules()
-        },
-        NOW,
-    );
-    let template = templates(&node.drain_actions()).pop().unwrap().unwrap();
-    assert_eq!(template.header.difficulty_target, CompactTarget::HARDEST);
-    assert_eq!(
-        node.own_block_found(template.header, seal(&template.header), NOW + 1),
-        Err(OwnBlockError::ProofOfWorkNotMet)
-    );
 }
 
 #[test]
@@ -6378,63 +6354,6 @@ fn a_stored_block_is_relayed_and_served_with_its_seal() {
 // -------------------------------------------------------------------------------------------
 // Block candidates (design §6.5)
 // -------------------------------------------------------------------------------------------
-
-#[test]
-fn an_earlier_candidate_on_the_tip_can_still_be_sealed() {
-    let mut node = node_with(with_producer(config()));
-    let earlier = node.template().unwrap().clone();
-    node.tick(NOW + 1);
-    let later = node.template().unwrap().clone();
-    assert_eq!(later.header.timestamp, NOW + 1);
-
-    assert_eq!(
-        node.own_block_found(earlier.header, seal(&earlier.header), NOW + 2),
-        Ok(earlier.header.hash())
-    );
-    assert_eq!(node.tip().hash, earlier.header.hash());
-    // The other candidate on the tip before is forgotten with it.
-    assert_eq!(
-        node.own_block_found(later.header, seal(&later.header), NOW + 2),
-        Err(OwnBlockError::NotTheTemplate)
-    );
-}
-
-#[test]
-fn a_producer_remembers_a_bounded_number_of_candidates_on_a_tip() {
-    let mut node = node_with(with_producer(config()));
-    let mut candidates = vec![node.template().unwrap().header];
-    for second in 1..=MAX_REMEMBERED_CANDIDATES as u64 {
-        node.tick(NOW + second);
-        candidates.push(node.template().unwrap().header);
-    }
-    assert_eq!(candidates.len(), MAX_REMEMBERED_CANDIDATES + 1);
-    let genesis = node.tip().hash;
-
-    // The oldest was forgotten; the second oldest is still there.
-    assert_eq!(
-        node.own_block_found(candidates[0], seal(&candidates[0]), NOW + 20),
-        Err(OwnBlockError::NotTheTemplate)
-    );
-    assert_eq!(node.tip().hash, genesis);
-    assert_eq!(
-        node.own_block_found(candidates[1], seal(&candidates[1]), NOW + 20),
-        Ok(candidates[1].hash())
-    );
-}
-
-#[test]
-fn a_producer_that_stops_for_a_sync_forgets_its_candidates() {
-    let mut node = node_with(with_producer(config()));
-    let template = node.template().unwrap().clone();
-    // A peer with more work: the node syncs and has no template.
-    connect_with_work(&mut node, 1, true, Work::from(200));
-    assert!(node.template().is_none());
-    assert_eq!(
-        node.own_block_found(template.header, seal(&template.header), NOW + 1),
-        Err(OwnBlockError::NoTemplate)
-    );
-    assert_eq!(node.tip().height, Height::GENESIS);
-}
 
 #[test]
 fn blocks_that_share_their_held_bytes_get_no_shelter_from_the_sweep() {
@@ -6508,56 +6427,6 @@ fn a_page_in_flight_when_queued_headers_lose_their_parent_is_dropped_and_the_pee
     assert_eq!(disconnects(&actions), vec![]);
     assert!(!node.pending().contains(next.hash()));
     assert!(!node.peer(source).unwrap().is_syncing());
-}
-
-#[test]
-fn an_earlier_candidate_whose_transaction_was_replaced_is_stored_with_it() {
-    let mut node = node_with(with_producer(funded(&[(1, FUNDS), (2, FUNDS), (3, FUNDS)])));
-    node.drain_actions();
-    let (cheap, dear) = (transaction(1, 0, 10, 2, 5), transaction(1, 0, 12, 2, 5));
-    node.submit_transaction(cheap.clone(), NOW);
-    node.tick(NOW + 1);
-    let first = node.template().unwrap().clone();
-    assert_eq!(listed_tx_ids(&first.tx_list), vec![cheap.tx_hash()]);
-
-    // A dearer transaction of the same nonce replaces it in the pool: it waits, and its row
-    // goes. The miner then seals the earlier candidate.
-    node.submit_transaction(dear, NOW + 1);
-    node.drain_actions();
-    assert!(node.waiting().contains(cheap.tx_hash()));
-    assert!(!node.storage().has_tx(cheap.tx_hash()));
-    let block_hash = node
-        .own_block_found(first.header, seal(&first.header), NOW + 2)
-        .unwrap();
-
-    // The block is stored with its transaction, written again from `waiting`.
-    assert_eq!(node.tip().hash, block_hash);
-    assert_eq!(node.storage().tx(cheap.tx_hash()), Some(cheap));
-}
-
-#[test]
-fn an_earlier_candidate_whose_transaction_is_held_nowhere_is_refused() {
-    let mut config = with_producer(funded(&[(1, FUNDS), (2, FUNDS), (3, FUNDS)]));
-    config.waiting_limits.ttl_secs = 5;
-    let mut node = node_with(config);
-    node.drain_actions();
-    let (cheap, dear) = (transaction(1, 0, 10, 2, 5), transaction(1, 0, 12, 2, 5));
-    node.submit_transaction(cheap.clone(), NOW);
-    node.tick(NOW + 1);
-    let first = node.template().unwrap().clone();
-    node.submit_transaction(dear, NOW + 1);
-    // `waiting` drops the replaced one too: it is held nowhere.
-    node.tick(NOW + 10);
-    node.drain_actions();
-    assert!(!node.waiting().contains(cheap.tx_hash()));
-    let tip = node.tip().hash;
-
-    // A seal of the earlier candidate cannot be stored: the block would lack a transaction.
-    assert_eq!(
-        node.own_block_found(first.header, seal(&first.header), NOW + 10),
-        Err(OwnBlockError::TransactionGone)
-    );
-    assert_eq!(node.tip().hash, tip);
 }
 
 #[test]
@@ -7101,10 +6970,10 @@ fn two_addresses_get_two_candidates_of_one_template_that_differ_in_the_address_a
     let credit = REWARD + 3 * gas_creating() + 2 * gas();
     assert_eq!(first.credit, credit);
     assert_eq!(of_the_config.credit, credit);
-    // It is what applying the block credits: sealed through `own_block_found`, the block
-    // of the same template pays the configured address exactly that.
+    // It is what applying the block credits: the block of its candidate pays the configured
+    // address exactly that.
     assert_eq!(
-        node.own_block_found(template.header, seal(&template.header), NOW + 1),
+        node.aux_proof_submitted(of_the_config.block_hash, &proof_of(&of_the_config), NOW + 1),
         Ok(of_the_config.block_hash)
     );
     assert_eq!(*node.account(address(PRODUCER)).balance, credit);
@@ -7113,25 +6982,17 @@ fn two_addresses_get_two_candidates_of_one_template_that_differ_in_the_address_a
 #[test]
 fn a_new_tip_forgets_every_candidate_and_gives_each_address_a_new_one() {
     let mut node = node_with(with_producer(config()));
-    let template = node.template().unwrap().clone();
     let first = node.candidate_for(address(50), NOW).unwrap();
     let other = node.candidate_for(address(51), NOW).unwrap();
-    // A candidate made for an address is not a template the node emitted: the `own_block_found`
-    // path does not take a seal for it.
-    assert_eq!(
-        node.own_block_found(first.header, seal(&first.header), NOW),
-        Err(OwnBlockError::NotTheTemplate)
-    );
-    assert_eq!(
-        node.own_block_found(template.header, seal(&template.header), NOW),
-        Ok(template.header.hash())
-    );
-    assert_eq!(node.tip().hash, template.header.hash());
+    // The block of a third address's candidate becomes the tip.
+    let mined = mine_candidate(&mut node, address(PRODUCER), NOW);
+    assert_eq!(node.tip().hash, mined.block_hash);
     assert!(node.address_candidate(first.block_hash).is_none());
     assert!(node.address_candidate(other.block_hash).is_none());
+    assert!(node.address_candidate(mined.block_hash).is_none());
 
     let on_the_new_tip = node.candidate_for(address(50), NOW).unwrap();
-    assert_eq!(on_the_new_tip.header.parent_hash, template.header.hash());
+    assert_eq!(on_the_new_tip.header.parent_hash, mined.block_hash);
     assert_eq!(on_the_new_tip.height, Height(2));
     // One second after its parent, which was stamped at the clock's time.
     assert_eq!(on_the_new_tip.header.timestamp, NOW + 1);
@@ -7246,7 +7107,7 @@ fn a_candidate_whose_transaction_left_the_pool_is_replaced_at_once() {
         }
     );
     assert_ne!(second.block_hash, first.block_hash);
-    // The rebuilt template is remembered for `own_block_found` as any other.
+    // The rebuilt template is emitted as any other.
     let rebuilt = templates(&node.drain_actions());
     assert_eq!(rebuilt.len(), 1);
     assert_eq!(
@@ -7319,7 +7180,7 @@ fn a_node_with_no_template_refuses_a_candidate() {
     assert!(node.address_candidate(BlockHash::from([1; 32])).is_none());
 
     // A producer that syncs: a peer has more work, so block production stops, and the
-    // candidates made before are forgotten with the templates the node emitted.
+    // candidates made before are forgotten.
     let mut node = node_with(with_producer(config()));
     let before = node.candidate_for(address(50), NOW).unwrap();
     connect_with_work(&mut node, 1, true, Work::from(200));
@@ -7373,11 +7234,9 @@ fn a_candidate_whose_income_passes_the_largest_amount_is_refused() {
 #[test]
 fn a_candidate_is_refused_while_its_block_would_be_stamped_too_far_ahead_of_the_clock() {
     let mut node = node_with(with_producer(config()));
-    let template = node.template().unwrap().clone();
-    assert_eq!(
-        node.own_block_found(template.header, seal(&template.header), NOW),
-        Ok(template.header.hash())
-    );
+    let mined = mine_candidate(&mut node, address(PRODUCER), NOW);
+    assert_eq!(mined.header.timestamp, NOW);
+    assert_eq!(node.producer.as_ref().unwrap().candidates.len(), 0);
     // The tip is stamped NOW, so its child is stamped NOW + 1 at the earliest. A clock that
     // went back by the bound less a second still takes it; a second further back does not.
     let bound = node.config().max_future_timestamp_secs;
@@ -7443,6 +7302,21 @@ fn proof_of(candidate: &AddressCandidate) -> Vec<u8> {
     aux_pow_bytes(&seal(&candidate.header))
 }
 
+/// Makes the producer's block that pays `reward_address`, in the one way there is: asks for
+/// the address's candidate and hands in its proof of work, both at `now`. Returns the
+/// candidate, whose block the node stored as its tip.
+fn mine_candidate(node: &mut TestNode, reward_address: Address, now: u64) -> AddressCandidate {
+    let candidate = node
+        .candidate_for(reward_address, now)
+        .expect("a producer with a template answers with a candidate");
+    assert_eq!(
+        node.aux_proof_submitted(candidate.block_hash, &proof_of(&candidate), now),
+        Ok(candidate.block_hash)
+    );
+    assert_eq!(node.tip().hash, candidate.block_hash);
+    candidate
+}
+
 #[test]
 fn a_proof_for_a_candidate_stores_its_block_which_pays_the_address_of_the_call() {
     let mut node = node_with(with_producer(funded(&[(1, FUNDS), (2, FUNDS)])));
@@ -7501,8 +7375,8 @@ fn a_proof_for_a_hash_that_is_of_no_candidate_is_refused_before_it_is_read() {
     let mut node = node_with(with_producer(config()));
     let genesis = node.tip().hash;
     let held = node.candidate_for(address(50), NOW).unwrap();
-    // A header of the same template that no call answered with: the one the node
-    // emitted, which `own_block_found` would take.
+    // A header of the same template that no call answered with: the one the node emitted,
+    // which pays the configured address.
     let of_the_template = node.template().unwrap().header;
     assert_ne!(of_the_template.hash(), held.block_hash);
     assert_eq!(
@@ -8043,6 +7917,13 @@ const UNCOVERED_AFTER_RELEASE: u128 = 5_000_000;
 /// account of key 1 whose transfers wait [`WAITING_TRANSFER_DELAY_SECONDS`]. Returns the
 /// node, the pool peer the transfer came from, the transfer, and the time it is due.
 fn node_with_a_waiting_transfer() -> (TestNode, PeerId, Transaction, u64) {
+    node_with_a_waiting_transfer_and_candidate_cap(CandidateCap::DEFAULT)
+}
+
+/// [`node_with_a_waiting_transfer`], whose book of candidates holds at most `candidate_cap`.
+fn node_with_a_waiting_transfer_and_candidate_cap(
+    candidate_cap: CandidateCap,
+) -> (TestNode, PeerId, Transaction, u64) {
     use ledger_core::{AccountDeclaration, AccountDefinition, AccountDelays, Salt};
 
     use crate::transaction::test_support::key_hash;
@@ -8062,6 +7943,11 @@ fn node_with_a_waiting_transfer() -> (TestNode, PeerId, Transaction, u64) {
     let mut config = with_producer(funded(&[]));
     config.genesis_accounts = vec![(sender, FUNDS)];
     config.gas_max = 4 * one_transfer_gas_creating();
+    config
+        .producer
+        .as_mut()
+        .expect("a producer's config")
+        .candidate_cap = candidate_cap;
     let mut node = node_with(config);
     node.tick(NOW);
     node.drain_actions();
@@ -8200,6 +8086,9 @@ fn test_a_candidate_that_lists_a_transaction_a_later_template_dropped_is_still_s
         listed_tx_ids(&before_release.tx_list),
         vec![second.tx_hash()]
     );
+    // The candidate of that template for the configured address is the template's block.
+    let candidate = node.candidate_for(address(PRODUCER), due_time - 1).unwrap();
+    assert_eq!(candidate.header, before_release.header);
     // The template that releases the first transfer drops the second, which it leaves
     // uncovered.
     node.tick(due_time);
@@ -8208,34 +8097,255 @@ fn test_a_candidate_that_lists_a_transaction_a_later_template_dropped_is_still_s
     assert!(!node.storage().has_tx(second.tx_hash()));
     assert_eq!(node.metrics().txs_dropped_in_template, 1);
 
-    // The candidate stamped before the release is still a valid block, and a seal for it
-    // stores it with the dropped transaction.
-    let block_hash = node
-        .own_block_found(
-            before_release.header,
-            seal(&before_release.header),
-            due_time,
-        )
-        .unwrap();
+    // The candidate stamped before the release is still a valid block, and a proof of work
+    // for it stores it with the dropped transaction.
+    assert_eq!(
+        node.aux_proof_submitted(candidate.block_hash, &proof_of(&candidate), due_time),
+        Ok(candidate.block_hash)
+    );
     node.drain_actions();
-    assert_eq!(node.tip().hash, block_hash);
+    assert_eq!(node.tip().hash, candidate.block_hash);
     assert_eq!(node.storage().tx(second.tx_hash()), Some(second.clone()));
     assert_eq!(
         *node.account(first.action_body().sender).nonce,
         2,
         "the block holds the second transfer"
     );
-    // A template on the new tip remembers no candidate of the old one, nor its transactions.
-    node.tick(due_time + 1);
-    node.drain_actions();
+    // The new tip forgot every candidate of the old one, and their transactions.
     let producer = node.producer.as_ref().unwrap();
-    assert!(
-        producer
-            .announced
-            .iter()
-            .all(|t| t.header.parent_hash == block_hash)
-    );
+    assert_eq!(producer.candidates.len(), 0);
     assert_eq!(producer.candidate_txs.len(), 0);
+}
+
+#[test]
+fn test_a_proof_for_a_candidate_many_templates_old_stores_its_block_with_a_dropped_transaction() {
+    /// How many templates follow the one that drops the transaction. The body is kept for
+    /// the candidate however many they are.
+    const NUM_LATER_TEMPLATES: u64 = 17;
+    let (mut node, peer, first, due_time) = node_with_a_waiting_transfer();
+    let second = next_transfer(&first, 2, UNCOVERED_AFTER_RELEASE);
+    deliver(&mut node, peer, &second);
+    node.tick(due_time - 1);
+    let candidate = node.candidate_for(address(50), due_time - 1).unwrap();
+    assert_eq!(
+        candidate.header.tx_list_commitment,
+        tx_list_root(&[TxListEntry::of_transaction(&second)])
+    );
+    node.drain_actions();
+
+    // The template that releases the first transfer drops the second, and a new template
+    // follows at every second after it: none of them lists the dropped transaction.
+    let mut later_templates = Vec::new();
+    for now in due_time..=due_time + NUM_LATER_TEMPLATES {
+        node.tick(now);
+        later_templates.extend(templates(&node.drain_actions()).into_iter().flatten());
+    }
+    assert_eq!(
+        later_templates
+            .iter()
+            .map(|template| (template.header.timestamp, template.tx_list.len()))
+            .collect::<Vec<_>>(),
+        (due_time..=due_time + NUM_LATER_TEMPLATES)
+            .map(|timestamp| (timestamp, 0))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(later_templates.len(), 18);
+    assert!(!node.pool().contains(second.tx_hash()));
+    assert!(!node.waiting().contains(second.tx_hash()));
+    assert!(!node.storage().has_tx(second.tx_hash()));
+    assert_eq!(node.metrics().txs_dropped_in_template, 1);
+
+    // The book still holds the candidate, so the node still holds the transaction's body:
+    // the proof stores the block whole, and is not refused as
+    // `AuxProofRefusal::TransactionGone`.
+    let now = due_time + NUM_LATER_TEMPLATES;
+    assert_eq!(
+        node.aux_proof_submitted(candidate.block_hash, &proof_of(&candidate), now),
+        Ok(candidate.block_hash)
+    );
+    assert_eq!(node.tip().hash, candidate.block_hash);
+    assert_eq!(node.storage().tx(second.tx_hash()), Some(second.clone()));
+    assert_eq!(
+        *node.account(first.action_body().sender).nonce,
+        2,
+        "the block holds the second transfer"
+    );
+    assert_eq!(*node.account(address(50)).balance, candidate.credit);
+}
+
+/// The transactions a producer keeps for its candidates after a template dropped them from
+/// the pool, by ID.
+fn kept_candidate_txs(node: &TestNode) -> Vec<(TxHash, Transaction)> {
+    let mut kept: Vec<(TxHash, Transaction)> = node
+        .producer
+        .as_ref()
+        .expect("a producer")
+        .candidate_txs
+        .iter()
+        .map(|(tx_id, transaction)| (*tx_id, transaction.clone()))
+        .collect();
+    kept.sort_by_key(|(tx_id, _)| *tx_id);
+    kept
+}
+
+#[test]
+fn test_a_dropped_transaction_is_kept_until_the_book_forgets_the_last_candidate_listing_it() {
+    let (mut node, peer, first, due_time) =
+        node_with_a_waiting_transfer_and_candidate_cap(CandidateCap::new(2).unwrap());
+    let second = next_transfer(&first, 2, UNCOVERED_AFTER_RELEASE);
+    deliver(&mut node, peer, &second);
+    node.tick(due_time - 1);
+    // A full book: both candidates list the second transfer.
+    let listing = [50, 51].map(|seed| node.candidate_for(address(seed), due_time - 1).unwrap());
+    for candidate in &listing {
+        assert_eq!(
+            candidate.header.tx_list_commitment,
+            tx_list_root(&[TxListEntry::of_transaction(&second)])
+        );
+        assert_eq!(candidate.forgotten, None);
+    }
+    // Nothing is kept of a transaction the pool holds.
+    assert_eq!(kept_candidate_txs(&node), vec![]);
+
+    // The template that releases the first transfer drops the second: its body is kept.
+    node.tick(due_time);
+    assert!(!node.pool().contains(second.tx_hash()));
+    assert!(!node.storage().has_tx(second.tx_hash()));
+    let kept = vec![(second.tx_hash(), second.clone())];
+    assert_eq!(kept_candidate_txs(&node), kept);
+
+    // A candidate of the new template, which does not list it, takes the place of the oldest
+    // at the cap. The other that lists it is still held, and so is the body.
+    let third = node.candidate_for(address(52), due_time).unwrap();
+    assert_eq!(third.forgotten, Some(listing[0].block_hash));
+    assert_eq!(third.header.tx_list_commitment, tx_list_root(&[]));
+    assert_eq!(kept_candidate_txs(&node), kept);
+    // A later template changes nothing of that.
+    node.tick(due_time + 1);
+    assert_eq!(kept_candidate_txs(&node), kept);
+
+    // The next one forgets the last candidate that lists it, and the body goes with it.
+    let fourth = node.candidate_for(address(53), due_time + 1).unwrap();
+    assert_eq!(fourth.forgotten, Some(listing[1].block_hash));
+    assert_eq!(kept_candidate_txs(&node), vec![]);
+    assert_eq!(node.producer.as_ref().unwrap().candidates.len(), 2);
+    // A proof for the forgotten candidate finds none.
+    assert_eq!(
+        node.aux_proof_submitted(listing[1].block_hash, &proof_of(&listing[1]), due_time + 1),
+        Err(AuxProofRefusal::UnknownCandidate)
+    );
+}
+
+#[test]
+fn test_a_failed_switch_to_a_fork_keeps_the_candidates_of_the_tip_and_their_transactions() {
+    let (mut node, peer, first, due_time) = node_with_a_waiting_transfer();
+    let second = next_transfer(&first, 2, UNCOVERED_AFTER_RELEASE);
+    deliver(&mut node, peer, &second);
+    node.tick(due_time - 1);
+    let candidate = node.candidate_for(address(50), due_time - 1).unwrap();
+    node.tick(due_time);
+    node.drain_actions();
+    let kept = vec![(second.tx_hash(), second.clone())];
+    assert_eq!(kept_candidate_txs(&node), kept);
+    let tip = node.tip().hash;
+    assert_eq!(node.tip().height, Height(1), "the block of the request");
+
+    // A branch from genesis with more work than the tip, whose second block holds a
+    // transaction of an account that does not exist: the node reverts the tip, applies the
+    // first block, fails on the second and comes back.
+    let genesis_hash = node.storage().header(tip).unwrap().header.parent_hash;
+    let bad = transaction(3, 7, 2, 2, 100);
+    let side_a = block_on(genesis_hash, &[], 11);
+    let side_b = block_on(side_a.hash(), &[&bad], 12);
+    announce(&mut node, peer, &side_a);
+    assert_eq!(node.tip().hash, tip, "a tie stays");
+    announce(&mut node, peer, &side_b);
+    node.handle_message(peer, txs_reply(&[&bad]), NOW);
+    node.drain_actions();
+    assert!(node.chain().is_invalid(side_b.hash()));
+    assert_eq!(node.metrics().state_invalid_blocks, 1);
+    assert_eq!(node.tip().hash, tip);
+
+    // The tip is the one the candidate was made on, with the state it had: the candidate is
+    // still a block on it, and its proof stores it with the transaction kept for it.
+    assert_eq!(
+        node.address_candidate(candidate.block_hash)
+            .map(Candidate::block_hash),
+        Some(candidate.block_hash)
+    );
+    assert_eq!(kept_candidate_txs(&node), kept);
+    assert_eq!(
+        node.aux_proof_submitted(candidate.block_hash, &proof_of(&candidate), due_time),
+        Ok(candidate.block_hash)
+    );
+    assert_eq!(node.tip().hash, candidate.block_hash);
+    assert_eq!(node.storage().tx(second.tx_hash()), Some(second));
+    assert_eq!(kept_candidate_txs(&node), vec![]);
+}
+
+#[test]
+fn test_a_dropped_transaction_that_no_candidate_lists_is_not_kept() {
+    let (mut node, peer, first, due_time) = node_with_a_waiting_transfer();
+    let second = next_transfer(&first, 2, UNCOVERED_AFTER_RELEASE);
+    deliver(&mut node, peer, &second);
+    // A template lists the second transfer, and no candidate is made of it.
+    node.tick(due_time - 1);
+    let before_release = templates(&node.drain_actions())
+        .pop()
+        .flatten()
+        .expect("a template with the second transfer");
+    assert_eq!(
+        listed_tx_ids(&before_release.tx_list),
+        vec![second.tx_hash()]
+    );
+    assert_eq!(node.producer.as_ref().unwrap().candidates.len(), 0);
+
+    // The template that releases the first transfer drops the second: its body is kept for
+    // no candidate, so it is held nowhere.
+    node.tick(due_time);
+    node.drain_actions();
+    assert_eq!(node.metrics().txs_dropped_in_template, 1);
+    assert!(!node.pool().contains(second.tx_hash()));
+    assert!(!node.storage().has_tx(second.tx_hash()));
+    assert_eq!(kept_candidate_txs(&node), vec![]);
+
+    // Nor is it kept for a candidate made after it was dropped, which does not list it.
+    let later = node.candidate_for(address(50), due_time).unwrap();
+    assert_eq!(later.header.tx_list_commitment, tx_list_root(&[]));
+    assert_eq!(kept_candidate_txs(&node), vec![]);
+}
+
+#[test]
+fn test_a_tip_change_forgets_every_transaction_kept_for_a_candidate() {
+    let (mut node, peer, first, due_time) = node_with_a_waiting_transfer();
+    let second = next_transfer(&first, 2, UNCOVERED_AFTER_RELEASE);
+    deliver(&mut node, peer, &second);
+    node.tick(due_time - 1);
+    let candidate = node.candidate_for(address(50), due_time - 1).unwrap();
+    node.drain_actions();
+    node.tick(due_time);
+    let releasing = templates(&node.drain_actions())
+        .pop()
+        .flatten()
+        .expect("a template that releases");
+    assert_eq!(listed_tx_ids(&releasing.tx_list), vec![]);
+    assert_eq!(
+        kept_candidate_txs(&node),
+        vec![(second.tx_hash(), second.clone())]
+    );
+
+    // Another producer's block becomes the tip: the candidates of the old tip are forgotten,
+    // and the bodies kept for them with them.
+    let block = relayed(releasing.header, vec![]);
+    node.handle_message(peer, Message::BlockAnnounce(block.clone()), due_time);
+    assert_eq!(node.tip().hash, block.hash());
+    assert_eq!(node.address_candidate(candidate.block_hash), None);
+    assert_eq!(node.producer.as_ref().unwrap().candidates.len(), 0);
+    assert_eq!(kept_candidate_txs(&node), vec![]);
+    assert_eq!(
+        node.aux_proof_submitted(candidate.block_hash, &proof_of(&candidate), due_time),
+        Err(AuxProofRefusal::UnknownCandidate)
+    );
 }
 
 #[test]

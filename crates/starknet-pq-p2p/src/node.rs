@@ -6,7 +6,7 @@
 
 use core::cmp::Ordering;
 use std::collections::hash_map::Entry;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::net::IpAddr;
 use std::sync::Arc;
 
@@ -71,11 +71,6 @@ use fast_sync::{Extension, ListingOrigin, ProvenRangesRequest};
 /// Heights below `tip - FIRST_SEEN_RETENTION` leave `first_seen_at_height` (design §5.2:
 /// "heights near the tip").
 const FIRST_SEEN_RETENTION: u64 = 64;
-
-/// Most block candidates a producer remembers on one tip, the oldest forgotten first. Each
-/// template rebuild makes a new candidate, since the timestamp is part of the block hash; a seal
-/// for a forgotten one is ignored.
-pub const MAX_REMEMBERED_CANDIDATES: usize = 16;
 
 /// An account's config as the node shows it at its tip ([`Node::account_config`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -303,22 +298,6 @@ enum NotAdmitted {
     InvalidSignature,
 }
 
-/// Why a header reported by the miner was not accepted.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum OwnBlockError {
-    /// The node has no template: it is not a producer, or is syncing.
-    NoTemplate,
-    /// The header is not a block candidate this producer announced on the current tip.
-    NotTheTemplate,
-    ProofOfWorkNotMet,
-    /// The block did not join the chain: its state validation failed, which a template built
-    /// from the pool rules out.
-    NotConnected,
-    /// A transaction of the candidate is no longer held anywhere: it left the pool, by
-    /// replacement or age, after the candidate was built. The block cannot be stored.
-    TransactionGone,
-}
-
 /// Why a candidate's block whose seal passed its check was not stored as the tip
 /// (`Node::store_own_block`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -459,28 +438,28 @@ struct ProducerState {
     last_rebuild: u64,
     /// The pool changed; rebuild at the next allowed time.
     dirty: bool,
-    /// The templates emitted on the current tip, oldest first, at most
-    /// [`MAX_REMEMBERED_CANDIDATES`]: the block candidates a seal may come back for.
-    announced: VecDeque<Template>,
     /// The candidates made for reward addresses on the current tip ([`Node::candidate_for`]),
     /// each a header of a shared template this producer emitted on it.
     candidates: CandidateBook,
     /// Transactions that a later template dropped from the pool, as failing there, while a
-    /// candidate of `announced` lists them: that candidate is still a valid block, stamped
-    /// before what made them fail, and a seal for it needs their bodies. Only those some
-    /// candidate of `announced` lists are kept.
+    /// candidate of `candidates` lists them: that candidate is still a valid block, stamped
+    /// before what made them fail, and a proof of work for it needs their bodies. Only those
+    /// some candidate of `candidates` lists are kept, so the book's cap
+    /// ([`crate::candidate_book::CandidateCap`]) bounds them: at most the transactions of as
+    /// many blocks as the book holds candidates, and none once the book is cleared.
     candidate_txs: HashMap<TxHash, Transaction>,
 }
 
 impl ProducerState {
-    /// Forgets the transactions of `candidate_txs` that no remembered candidate lists.
+    /// Forgets the transactions of `candidate_txs` that no remembered candidate lists: after
+    /// the book forgot a candidate, for its cap or with all the others.
     fn forget_unlisted_candidate_txs(&mut self) {
-        let announced = &self.announced;
-        self.candidate_txs.retain(|tx_id, _| {
-            announced
-                .iter()
-                .any(|template| template.tx_list.iter().any(|entry| entry.tx_id == *tx_id))
-        });
+        if self.candidate_txs.is_empty() {
+            return;
+        }
+        let listed_tx_ids = self.candidates.listed_tx_ids();
+        self.candidate_txs
+            .retain(|tx_id, _| listed_tx_ids.contains(tx_id));
     }
 }
 
@@ -622,7 +601,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             built_block: None,
             last_rebuild: 0,
             dirty: false,
-            announced: VecDeque::new(),
             candidates: CandidateBook::new(producer_config.candidate_cap),
             candidate_txs: HashMap::new(),
         });
@@ -1207,34 +1185,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         true
     }
 
-    /// `seal` seals `header`, a block candidate this producer announced on the current tip
-    /// (design §6.5, "own block found").
-    pub fn own_block_found(
-        &mut self,
-        header: BlockHeader,
-        seal: Seal,
-        now: u64,
-    ) -> Result<BlockHash, OwnBlockError> {
-        if self.template().is_none() {
-            return Err(OwnBlockError::NoTemplate);
-        }
-        let block_hash = header.hash();
-        let template = self
-            .announced_candidate(block_hash)
-            .ok_or(OwnBlockError::NotTheTemplate)?;
-        if seal
-            .check(&block_hash, self.rules.chain_id(), header.difficulty_target)
-            .is_err()
-        {
-            return Err(OwnBlockError::ProofOfWorkNotMet);
-        }
-        self.store_own_block(template, seal, now)
-            .map_err(|not_stored| match not_stored {
-                NotStored::TransactionGone => OwnBlockError::TransactionGone,
-                NotStored::NotConnected => OwnBlockError::NotConnected,
-            })
-    }
-
     /// The block candidate that pays `reward_address`, for a caller that mines it (design
     /// §6.8); `now` is in seconds since the Unix epoch. It is a header of the producer's
     /// template for that address, stamped at the template's time, so it costs one header
@@ -1303,6 +1253,9 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         let credit = self.credit_of(&candidate)?;
         let producer = self.producer.as_mut().expect("checked above");
         let insertion = producer.candidates.insert(candidate.clone());
+        if insertion.forgotten.is_some() {
+            producer.forget_unlisted_candidate_txs();
+        }
         Ok(Self::address_candidate_of(
             &candidate,
             credit,
@@ -1409,20 +1362,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 NotStored::TransactionGone => AuxProofRefusal::TransactionGone,
                 NotStored::NotConnected => AuxProofRefusal::NotConnected,
             })
-    }
-
-    /// The template of the block candidate `block_hash`, if this producer announced it on the
-    /// current tip and still remembers it.
-    fn announced_candidate(&self, block_hash: BlockHash) -> Option<Template> {
-        let tip_hash = self.chain.tip().hash;
-        self.producer
-            .as_ref()?
-            .announced
-            .iter()
-            .find(|template| {
-                template.header.parent_hash == tip_hash && template.header.hash() == block_hash
-            })
-            .cloned()
     }
 
     /// Stores the block of `template`, a candidate on the current tip, with `seal`, which the
@@ -4144,9 +4083,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         // would rebuild a template that is not there.
         producer.dirty = !stamped_in_bound;
         if changed || force {
-            producer
-                .announced
-                .retain(|announced| announced.header.parent_hash == tip.hash);
             // The candidates made for reward addresses are of the tip they were made on, and
             // of a producer that produces (design §6.5, §6.8).
             let on_the_same_tip = producer
@@ -4159,14 +4095,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             if let Some(template) = &template {
                 producer.last_shared = shared;
                 producer.template = Some(template.clone());
-                if !producer.announced.contains(template) {
-                    if producer.announced.len() == MAX_REMEMBERED_CANDIDATES {
-                        producer.announced.pop_front();
-                    }
-                    producer.announced.push_back(template.clone());
-                }
             } else {
-                producer.announced.clear();
                 producer.template = None;
             }
             producer.forget_unlisted_candidate_txs();
@@ -4174,8 +4103,19 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             self.actions.push(Action::Template(template));
         }
         let mut freed_senders = Vec::new();
+        // Read once for all of them, and not at all in the common case of none.
+        let listed_tx_ids = if failed.is_empty() {
+            HashSet::new()
+        } else {
+            self.producer
+                .as_ref()
+                .map(|producer| producer.candidates.listed_tx_ids())
+                .unwrap_or_default()
+        };
         for failed_tx in failed {
-            self.keep_for_candidates(failed_tx);
+            if listed_tx_ids.contains(&failed_tx) {
+                self.keep_for_candidates(failed_tx);
+            }
             if let Some(entry) = self.remove_from_pool(failed_tx) {
                 self.metrics.txs_dropped_in_template += 1;
                 freed_senders.push(entry.sender);
@@ -4190,25 +4130,14 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         }
     }
 
-    /// Keeps the body of `tx_id`, which leaves the pool for failing in a template, if a block
-    /// candidate this producer remembers lists it ([`ProducerState::candidate_txs`]).
+    /// Keeps the body of `tx_id`, which leaves the pool for failing in a template and which a
+    /// block candidate this producer remembers lists ([`ProducerState::candidate_txs`]).
     fn keep_for_candidates(&mut self, tx_id: TxHash) {
-        let Some(producer) = self.producer.as_ref() else {
+        let Some(transaction) = self.storage.tx(tx_id) else {
             return;
         };
-        let listed = producer
-            .announced
-            .iter()
-            .any(|template| template.tx_list.iter().any(|entry| entry.tx_id == tx_id));
-        if !listed {
-            return;
-        }
-        if let Some(transaction) = self.storage.tx(tx_id) {
-            self.producer
-                .as_mut()
-                .expect("checked above")
-                .candidate_txs
-                .insert(tx_id, transaction);
+        if let Some(producer) = self.producer.as_mut() {
+            producer.candidate_txs.insert(tx_id, transaction);
         }
     }
 

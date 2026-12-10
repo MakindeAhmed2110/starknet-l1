@@ -285,6 +285,101 @@ fn clearing_forgets_every_candidate_and_every_latest() {
     );
 }
 
+/// The only transaction of [`template_at`]`(tx_byte, _)`.
+fn tx_id(tx_byte: u8) -> TxHash {
+    TxHash::from([tx_byte; 32])
+}
+
+/// Whether a candidate `book` holds lists the transaction `tx_id`.
+fn lists(book: &CandidateBook, tx_id: TxHash) -> bool {
+    book.listed_tx_ids().contains(&tx_id)
+}
+
+#[test]
+fn an_empty_book_lists_no_transaction() {
+    assert!(!lists(&book(2), tx_id(1)));
+}
+
+#[test]
+fn a_book_lists_the_transactions_of_its_candidates_templates_and_no_other() {
+    let mut book = book(4);
+    // Two candidates of one template, which they share, and one of another template.
+    let shared = template(1);
+    let _ = book.insert(Candidate::new(Arc::clone(&shared), address(5), MADE_AT));
+    let _ = book.insert(Candidate::new(Arc::clone(&shared), address(6), MADE_AT));
+    assert!(lists(&book, tx_id(1)));
+    assert!(!lists(&book, tx_id(2)));
+    let _ = book.insert(Candidate::new(template(2), address(5), MADE_AT));
+    assert!(lists(&book, tx_id(1)));
+    assert!(lists(&book, tx_id(2)));
+    assert!(!lists(&book, tx_id(3)));
+    // A third template: every distinct one is looked at.
+    let _ = book.insert(Candidate::new(template_at(3, 20), address(7), MADE_AT));
+    assert!(lists(&book, tx_id(3)));
+    assert!(lists(&book, tx_id(1)));
+    assert!(lists(&book, tx_id(2)));
+    assert!(!lists(&book, tx_id(4)));
+    assert_eq!(
+        book.listed_tx_ids(),
+        HashSet::from([tx_id(1), tx_id(2), tx_id(3)])
+    );
+}
+
+#[test]
+fn a_book_lists_a_transaction_until_the_last_candidate_that_lists_it_is_forgotten_at_the_cap() {
+    let mut book = book(2);
+    // The two oldest list transaction 1: one template they share.
+    let shared = template(1);
+    let (first, second) = (
+        Candidate::new(Arc::clone(&shared), address(5), MADE_AT),
+        Candidate::new(Arc::clone(&shared), address(6), MADE_AT),
+    );
+    let _ = book.insert(first.clone());
+    let _ = book.insert(second.clone());
+    // The first past the cap forgets one of them: the other still lists it.
+    assert_eq!(
+        book.insert(Candidate::new(template(2), address(7), MADE_AT)),
+        Insertion {
+            forgotten: Some(first.block_hash())
+        }
+    );
+    assert!(lists(&book, tx_id(1)));
+    assert!(lists(&book, tx_id(2)));
+    // The next forgets the last that lists it.
+    assert_eq!(
+        book.insert(Candidate::new(template(3), address(8), MADE_AT)),
+        Insertion {
+            forgotten: Some(second.block_hash())
+        }
+    );
+    assert!(!lists(&book, tx_id(1)));
+    assert!(lists(&book, tx_id(2)));
+    assert!(lists(&book, tx_id(3)));
+}
+
+#[test]
+fn a_book_of_one_lists_the_transaction_of_the_candidate_it_holds() {
+    let mut book = book(1);
+    // Two templates that are not one allocation, stamped at different times, with the same
+    // transaction: the book holds the second's candidate alone, which lists it.
+    let _ = book.insert(candidate(5, 10));
+    let _ = book.insert(candidate(5, 20));
+    assert_eq!(book.len(), 1);
+    assert!(lists(&book, tx_id(1)));
+}
+
+#[test]
+fn a_cleared_book_lists_no_transaction() {
+    let mut book = book(2);
+    let _ = book.insert(candidate(5, 10));
+    let _ = book.insert(Candidate::new(template(2), address(6), MADE_AT));
+    assert!(lists(&book, tx_id(1)));
+    assert!(lists(&book, tx_id(2)));
+    book.clear();
+    assert!(!lists(&book, tx_id(1)));
+    assert!(!lists(&book, tx_id(2)));
+}
+
 /// One step of a book's life.
 #[derive(Clone, Debug)]
 enum Step {

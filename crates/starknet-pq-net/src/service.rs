@@ -19,7 +19,7 @@ use starknet_pq_p2p::hash::{Address, BlockHash, TxHash};
 use starknet_pq_p2p::message::{Channel, Message};
 use starknet_pq_p2p::node::{
     Action, AddressCandidate, AuxProofRefusal, CandidateRefusal, ConfigAtTip,
-    ExtendProvenChainError, Node, NodeMetrics, OwnBlockError, ProvenTip, SubmitOutcome,
+    ExtendProvenChainError, Node, NodeMetrics, ProvenTip, SubmitOutcome,
 };
 use starknet_pq_p2p::peer::Direction;
 use starknet_pq_p2p::producer::Template;
@@ -254,11 +254,6 @@ enum Command {
     PoolPeers(oneshot::Sender<Vec<(PeerId, SocketAddr)>>),
     RemoveStaticPeer(SocketAddr),
     RebroadcastTransaction(TxHash, oneshot::Sender<bool>),
-    OwnBlockFound(
-        BlockHeader,
-        Box<Seal>,
-        oneshot::Sender<Result<BlockHash, OwnBlockError>>,
-    ),
     CandidateFor(
         Address,
         oneshot::Sender<Result<AddressCandidate, CandidateRefusal>>,
@@ -402,16 +397,6 @@ impl NodeHandle {
     /// not in the pool. For the transaction's originator when it is not included after a while.
     pub async fn rebroadcast_transaction(&self, tx_id: TxHash) -> Result<bool, ServiceStopped> {
         self.ask(|reply| Command::RebroadcastTransaction(tx_id, reply))
-            .await
-    }
-
-    /// Reports a seal of `header`, a block candidate this producer announced on its tip.
-    pub async fn own_block_found(
-        &self,
-        header: BlockHeader,
-        seal: Seal,
-    ) -> Result<Result<BlockHash, OwnBlockError>, ServiceStopped> {
-        self.ask(|reply| Command::OwnBlockFound(header, Box::new(seal), reply))
             .await
     }
 
@@ -1084,9 +1069,6 @@ where
             Command::RemoveStaticPeer(addr) => self.manager.remove_static_peer(addr),
             Command::RebroadcastTransaction(tx_id, reply) => {
                 let _ = reply.send(self.node.rebroadcast_transaction(tx_id));
-            }
-            Command::OwnBlockFound(header, seal, reply) => {
-                let _ = reply.send(self.node.own_block_found(header, *seal, now));
             }
             Command::CandidateFor(reward_address, reply) => {
                 let candidate = self.node.candidate_for(reward_address, now);

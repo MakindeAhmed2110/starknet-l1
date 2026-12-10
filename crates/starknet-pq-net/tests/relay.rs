@@ -316,8 +316,9 @@ async fn transactions_and_blocks_relay_and_a_late_joiner_syncs() {
     );
     assert_eq!(producer.waiting_size().await.unwrap(), 0);
 
-    // The producer's template picks the transaction up; sealing it (every seal meets the
-    // easiest target) yields a block announced to both peers, which validate and apply it.
+    // The producer's template picks the transaction up; a proof of work for a candidate of it
+    // (every seal meets the easiest target) yields a block announced to both peers, which
+    // validate and apply it.
     let template = loop {
         match producer_events.recv().await.unwrap() {
             NodeEvent::Template(Some(template))
@@ -328,13 +329,28 @@ async fn transactions_and_blocks_relay_and_a_late_joiner_syncs() {
             _ => {}
         }
     };
-    let mined = template.header;
-    let seal = easiest_seal(&mined);
-    let block_hash = producer
-        .own_block_found(mined, seal.clone())
+    // The candidate that pays the configured address is the template's block, as the template
+    // stands when the call is answered: a later second may have stamped it anew.
+    let candidate = producer
+        .candidate_for(template.header.reward_address)
         .await
         .unwrap()
         .unwrap();
+    let mined = candidate.header;
+    assert_eq!(
+        mined,
+        BlockHeader {
+            timestamp: mined.timestamp,
+            ..template.header
+        }
+    );
+    let seal = easiest_seal(&mined);
+    let block_hash = producer
+        .aux_proof_submitted(candidate.block_hash, aux_pow_bytes(&seal))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(block_hash, candidate.block_hash);
     assert_eq!(producer.tip().await.unwrap().hash, block_hash);
     let stored = producer.header(block_hash).await.unwrap().unwrap();
     assert_eq!(stored.height, Height(1));
@@ -865,16 +881,7 @@ async fn the_service_goes_on_while_a_proof_is_verified_and_the_listing_s_result_
     let node = spawn_node(true, true).await;
     let genesis_hash = genesis().hash();
     // One block on genesis, with no transaction, for a listing to end at.
-    wait_for("a template", || async {
-        node.template().await.unwrap().is_some()
-    })
-    .await;
-    let template = node.template().await.unwrap();
-    let mined = template
-        .expect("a synced producer keeps its template")
-        .header;
-    let seal = easiest_seal(&mined);
-    let block_hash = node.own_block_found(mined, seal).await.unwrap().unwrap();
+    let block_hash = mine_a_block(&node, Address::from([7; 32])).await;
 
     let (started_tx, mut started_rx) = tokio::sync::mpsc::unbounded_channel();
     let (verdicts_tx, verdicts_rx) = std::sync::mpsc::channel();
