@@ -39,7 +39,6 @@ fn errors() -> Vec<(ApiError, i32, &'static str, Option<Value>)> {
             "NONCE_AHEAD",
             Some(json!({"expected_nonce": u64::MAX})),
         ),
-        (ApiError::GasAboveMax, 6, "GAS_ABOVE_MAX", None),
         (ApiError::BalanceNotCovered, 7, "BALANCE_NOT_COVERED", None),
         (ApiError::PoolFull, 8, "POOL_FULL", None),
         (

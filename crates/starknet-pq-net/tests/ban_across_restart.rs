@@ -70,7 +70,6 @@ fn node_config() -> NodeConfig {
         genesis_accounts: Vec::new(),
         signature_scheme: SignatureScheme::SlhBlake2s128s,
         block_gas_limit: 10_000_000,
-        gas_max: 1_000_000,
         delay_params: delay_params(),
         max_txs_per_block: 64,
         max_headers_per_reply: 100,

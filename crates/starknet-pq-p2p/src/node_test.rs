@@ -873,20 +873,6 @@ fn the_same_failed_authorization_is_not_verified_twice() {
 }
 
 #[test]
-fn a_transaction_over_gas_max_disconnects_its_sender() {
-    let mut config = funded(&[(1, FUNDS)]);
-    config.gas_max = one_transfer_gas() - 1;
-    let mut node = node_with(config);
-    let peer = pool_peer(&mut node, 1);
-    let actions = deliver(&mut node, peer, &transaction(1, 0, 2, 2, 100));
-    assert_eq!(
-        disconnects(&actions),
-        vec![(peer, DisconnectReason::NeverIncludableTx)]
-    );
-    assert!(node.pool().is_empty());
-}
-
-#[test]
 fn a_transaction_outside_the_networks_limits_disconnects_its_sender() {
     use ledger_core::{
         AccountAuthorization, AccountDeclaration, AccountDefinition, NetworkId, Salt, SigningKey,
@@ -935,7 +921,6 @@ fn a_transaction_outside_the_networks_limits_disconnects_its_sender() {
         config
             .genesis_accounts
             .push((tx.action_body().sender, FUNDS));
-        config.gas_max = 2 * one_transfer_gas();
         let mut node = node_with(config);
         let peer = pool_peer(&mut node, 1);
         let actions = deliver(&mut node, peer, &tx);
@@ -8051,7 +8036,6 @@ fn test_a_delayed_transfer_is_released_by_a_later_block_that_commits_to_the_outc
     let sender = declaration.address();
     let mut config = with_producer(funded(&[]));
     config.genesis_accounts = vec![(sender, FUNDS)];
-    config.gas_max = 4 * one_transfer_gas_creating();
     let mut node = node_with(config);
     node.tick(NOW);
     node.drain_actions();
@@ -8183,7 +8167,6 @@ fn node_with_a_waiting_transfer_and_candidate_cap(
     let sender = declaration.address();
     let mut config = with_producer(funded(&[]));
     config.genesis_accounts = vec![(sender, FUNDS)];
-    config.gas_max = 4 * one_transfer_gas_creating();
     config
         .producer
         .as_mut()
@@ -8646,7 +8629,6 @@ fn test_admission_judges_a_transaction_at_the_tips_timestamp_and_not_at_the_cloc
     let sender = declaration.address();
     let mut config = with_producer(funded(&[]));
     config.genesis_accounts = vec![(sender, FUNDS)];
-    config.gas_max = 4 * one_transfer_gas_creating();
     let mut node = node_with(config);
     node.tick(NOW);
     node.drain_actions();
@@ -8719,9 +8701,7 @@ fn test_admission_judges_a_transaction_at_the_tips_timestamp_and_not_at_the_cloc
 #[test]
 fn test_a_fake_guarded_accounts_co_signed_transfer_waits_and_is_released() {
     use fakes::{FAKE_NETWORK, FakeTxGenerator};
-    use ledger_core::{
-        AccountDelays, DelayParams, KIND_GAS_MAX, RecoveryDelay, SignerSet, WatchtowerWhitelist,
-    };
+    use ledger_core::{AccountDelays, DelayParams, RecoveryDelay, SignerSet, WatchtowerWhitelist};
 
     use crate::authorization_record::{KeyBits, SignerKeys};
     use crate::release_outcome::{ReleaseEffect, ReleaseOutcome, release_commitment};
@@ -8757,7 +8737,6 @@ fn test_a_fake_guarded_accounts_co_signed_transfer_waits_and_is_released() {
         test_params.block_release_gas_limit(),
     )
     .expect("the test network's parameters, with one watchtower");
-    (config.gas_max, config.block_gas_limit) = (KIND_GAS_MAX, KIND_GAS_MAX);
     let mut node = node_with(config);
     node.tick(NOW);
     node.drain_actions();

@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use ledger_core::{
     AccountDeclaration, AccountDefinition, AccountDelays, AlertDelays, Amount, BLOCK_GAS_LIMIT,
-    DelayBounds, DelayParams, Encode, KIND_GAS_MAX, KeyHash, MAX_ALERT_STEPS,
-    MAX_DELAY_BOUND_SECONDS, RecoveryDelay, Salt, SigningKey, TipCaps, WatchtowerWhitelist,
+    DelayBounds, DelayParams, Encode, KeyHash, MAX_ALERT_STEPS, MAX_DELAY_BOUND_SECONDS,
+    RecoveryDelay, Salt, SigningKey, TipCaps, WatchtowerWhitelist,
 };
 use starknet_pq_p2p::aux_pow::ChainId;
 use starknet_pq_p2p::block::BlockHeader;
@@ -567,7 +567,6 @@ impl ChainParams {
             genesis_accounts,
             signature_scheme: self.scheme,
             block_gas_limit: BLOCK_GAS_LIMIT,
-            gas_max: KIND_GAS_MAX,
             delay_params: self.delay_params(),
             max_txs_per_block: MAX_TXS_PER_BLOCK,
             max_headers_per_reply: 500,

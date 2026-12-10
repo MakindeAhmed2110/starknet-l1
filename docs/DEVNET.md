@@ -184,7 +184,6 @@ A transaction the node refuses is an error: its code, its name as the message, a
 | 3 | `NEVER_INCLUDABLE`: no block can include it | |
 | 4 | `NONCE_EXPIRED`: the nonce is below the account's | `expected_nonce` |
 | 5 | `NONCE_AHEAD`: the nonce is above the account's, which has one live transaction | `expected_nonce` |
-| 6 | `GAS_ABOVE_MAX` | |
 | 7 | `BALANCE_NOT_COVERED`: the balance does not cover the most it can cost | |
 | 8 | `POOL_FULL` | |
 | 9 | `MARGIN_NOT_MET`: the account's pool transaction is not outbid in both price and priority | `pool_tx` |

@@ -1,8 +1,7 @@
 use ledger_core::gas::RECORD_CREATE_GAS;
 use ledger_core::{
     AccountDeclaration, AccountDelays, Action, ActionBody, BLOCK_GAS_LIMIT, Digest, GasEffect,
-    KIND_GAS_MAX, KeyHash, NetworkId, Salt, SignerSet, TransactionVersion, action_gas,
-    num_required_signatures,
+    KeyHash, NetworkId, Salt, SignerSet, TransactionVersion, action_gas, num_required_signatures,
 };
 
 use super::*;
@@ -32,7 +31,6 @@ const NOW: u64 = 1_700_000_000;
 fn params() -> ExecutionParams {
     ExecutionParams {
         network: NETWORK,
-        gas_max: KIND_GAS_MAX,
         delay_params: delay_params(),
     }
 }
@@ -606,20 +604,8 @@ fn the_gas_rule_is_checked_against_the_state() {
             })
         );
     }
-    // A transaction above `gas_max` in the state it executes against.
-    let tight = ExecutionParams {
-        gas_max: exact - 1,
-        ..params()
-    };
     let header = block(9, gas_creating(0));
     let txs = [tx.signed()];
-    assert_eq!(
-        executor.apply_kinds(&storage, &rules(), &tight, BLOCK_GAS_LIMIT, &header, &txs),
-        Err(StateFailure::Tx {
-            index: 0,
-            failure: TxFailure::GasAboveMax { gas: exact }
-        })
-    );
     // A block above the limit.
     assert_eq!(
         executor.apply_kinds(&storage, &rules(), &params(), exact - 1, &header, &txs),
@@ -782,29 +768,14 @@ fn check_kind_at_tip_names_each_outcome() {
         check(&storage, &transaction(3, 0, 1, 2, 1)),
         Err(TxFailure::Balance)
     );
-    // The gas at the tip is above `gas_max` only where the transfer creates a record.
-    let between = ExecutionParams {
-        gas_max: u64::try_from(gas_updating(0)).unwrap(),
-        ..params()
-    };
+    // The gas at the tip is the gas in the tip's state: more where the transfer creates a
+    // record.
     assert_eq!(
-        executor.check_kind_at_tip(
-            &storage,
-            &between,
-            NOW,
-            transaction(1, 0, 1, 2, 100).signed()
-        ),
-        Err(TxFailure::GasAboveMax {
-            gas: u64::try_from(gas_creating(0)).unwrap()
-        })
+        check(&storage, &transaction(1, 0, 1, 2, 100)),
+        valid_at_tip(gas_creating(0))
     );
     assert_eq!(
-        executor.check_kind_at_tip(
-            &storage,
-            &between,
-            NOW,
-            transaction(1, 0, 1, 4, 100).signed()
-        ),
+        check(&storage, &transaction(1, 0, 1, 4, 100)),
         valid_at_tip(gas_updating(0))
     );
     // The signers are checked against the definition: a body signed by a key it does not

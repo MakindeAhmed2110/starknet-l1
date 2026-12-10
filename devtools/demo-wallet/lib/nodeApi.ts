@@ -137,7 +137,6 @@ export const REFUSAL_NAMES: Readonly<Record<number, string>> = {
   3: "NEVER_INCLUDABLE",
   4: "NONCE_EXPIRED",
   5: "NONCE_AHEAD",
-  6: "GAS_ABOVE_MAX",
   7: "BALANCE_NOT_COVERED",
   8: "POOL_FULL",
   9: "MARGIN_NOT_MET",
@@ -513,8 +512,6 @@ function refusalText(code: string | undefined, message: string, data: Record<str
       return `the account already used this nonce: its next is${nonceText} (${code})`;
     case "NONCE_AHEAD":
       return `the nonce is ahead of the account's${nonceText}: an account has one transaction in flight at a time (${code})`;
-    case "GAS_ABOVE_MAX":
-      return `the transaction uses more gas than one transaction may (${code})`;
     case "BALANCE_NOT_COVERED":
       return `the balance does not cover the most this transaction can cost (${code})`;
     case "POOL_FULL":

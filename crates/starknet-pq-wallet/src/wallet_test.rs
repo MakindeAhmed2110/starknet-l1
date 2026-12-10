@@ -1,7 +1,7 @@
 use ledger_core::{
     AccountConfig, AccountDefinition, AccountDelays, AlertDelays, AlertLevel, BLOCK_GAS_LIMIT,
-    DelayBounds, DelayParams, Digest, KIND_GAS_MAX, PendingNotDue, Salt, SignerKeyHashes,
-    SignerSet, TipCaps, Transfer, WatchtowerWhitelist,
+    DelayBounds, DelayParams, Digest, PendingNotDue, Salt, SignerKeyHashes, SignerSet, TipCaps,
+    Transfer, WatchtowerWhitelist,
 };
 use starknet_pq_p2p::executor::Executor;
 use starknet_pq_p2p::hash::BlockHash;
@@ -1591,7 +1591,6 @@ fn execution_params() -> ExecutionParams {
     };
     ExecutionParams {
         network: NETWORK,
-        gas_max: KIND_GAS_MAX,
         delay_params: DelayParams::new(
             DelayBounds::new(MIN_TRANSFER_DELAY, 604_800, 31_536_000, 31_536_000, 1)
                 .expect("bounds in order"),

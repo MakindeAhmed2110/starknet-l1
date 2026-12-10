@@ -270,8 +270,8 @@ through them (`Executor::apply_kinds`, item 34):
       - an alert adds nothing.
 
       The formulas and every value are placeholders (`ledger_core::gas`: `action_gas`, the weight
-      `delayed_transfer_weight`, and `KIND_GAS_MAX`, the most an action can have, which takes the place
-      of `gas_max` when the node has these kinds). Gas charges the signatures the state asks for at one
+      `delayed_transfer_weight`, and `KIND_GAS_MAX`, the most an action can have, which every network's
+      `block_gas_limit` is at least, item 33). Gas charges the signatures the state asks for at one
       cost each, which is exact only while a network has one signature scheme and an authorization
       carries no more signatures than the threshold; both are open.
 
@@ -336,7 +336,7 @@ through them (`Executor::apply_kinds`, item 34):
        signers likewise under the guardian's own config in force, which must be in the state; under
        `owner` no custody signer comes with it, and under `guardian` no owner signer;
     5. what the kind asks, as above;
-    6. the gas, at most `gas_max`, and the price, at least the block's base price;
+    6. the price, at least the block's base price, and what the gas costs at it;
     7. the balance.
 
     Who signed is an input of the executor: the hashes of the keys the block's transaction list names
@@ -406,7 +406,9 @@ Two more rules, numbered after the account design's: one of consensus and one of
     lengths the scheme fixes. `MAX_AUTHORIZATION_BYTES`, and through it `MAX_TRANSACTION_BYTES` and the
     Txs-reply bound, is the longest over all the schemes the code supports, not the configured one (about 17 KB,
     set by SLH-BLAKE2s-128f). Anything longer does not decode and can be in no block. And a transaction's
-    gas is at most `gas_max`, a network parameter no greater than `block_gas_limit` (4.1, Gas rule). The values
+    gas is at most `KIND_GAS_MAX` in every state, since every field it charges is capped; a network's
+    `block_gas_limit` is at least that (a node refuses to start on a lower one, `ConfigError::BlockGasLimit`), so
+    every transaction fits a block of its own and no rule bounds one transaction's gas (4.1, Gas rule). The values
     are placeholders. The encoding's bounds give every length read from a peer a cap before anything is allocated
     for it.
 
@@ -431,7 +433,7 @@ step):
       refused, and its wallet offers it again a block later. A transaction that fails a rule there
       (a key that is not the account's, a signer set the action may not have) is refused with the rule
       (`Refusal::RuleNotMet`) and without a penalty for the peer, since the state it was checked
-      against is the node's own; a gas above `gas_max` keeps its own refusal (`Refusal::GasAboveMax`).
+      against is the node's own.
       A tip change that touches a pooled transaction's sender places it again, and a refusal then
       drops it; after a block is undone, every sender of the pool and of `waiting` is placed
       again. The pool holds one transaction per account, of any action. One with the pool's
@@ -827,7 +829,7 @@ validation, execution) is section 4.
 - The body, in the order it is encoded: the version, the network, the sender, the nonce, `price` (the most it
   pays per unit of gas), `priority` (the most of `price` that goes to the producer), the signer set, the
   declaration at nonce 0 and only there, and the action: transfers, a config change or an alert. A transfer is
-  `(address, amount)`, with a positive amount (4.1). `gas_max` is no field: it is the network's (item 33).
+  `(address, amount)`, with a positive amount (4.1). No field bounds its gas: the encoding's caps do (item 33).
 - What a transaction pays per unit of gas in a block with base price `base_price`: the base price, which is
   burned, and `priority_fee = min(priority, price − base_price)`, which goes to the producer. Never more than
   `price`.
@@ -1377,7 +1379,7 @@ A block is valid when every rule below holds. The rules split by what they read:
 | **Release**: the header's `release_commitment` is the root of the outcomes of the block's release phase (item 30) | account state, the queue of delayed transfers | **state** |
 | **Nonce**: each transaction's nonce equals its sender's nonce at that point of the block | account state | **state** |
 | **Balance**: each sender's balance at that point covers the transaction's debit: amounts sent + `gas × (base_price + priority_fee)` | account state | **state** |
-| **Gas**: the header's `gas` equals the sum of its transactions' gas, each computed in the state the transaction executes against and `≤ gas_max`; the total is `≤ block_gas_limit` | account state, the block's transactions | **state** |
+| **Gas**: the header's `gas` equals the sum of its transactions' gas, each computed in the state the transaction executes against; the total is `≤ block_gas_limit` | account state, the block's transactions | **state** |
 
 - **Stateless validation** needs the block, its transactions and its ancestors' headers. It runs once for every
   block, on every branch, before the block is stored (4.5 step 9).
@@ -1543,8 +1545,7 @@ answering an earlier `GetTxs` for that ID), and the request waits for its reply 
    transaction: a signature scheme other than the network's, another network (the node's check), a body invalid on its
    own (`ActionBody::check`: no declaration at nonce 0, a declaration away from nonce 0 or one that does not hash to the
    sender, the guardian alone as the signer set of anything but a recovery (item 30), an alert the guardian signs, an amount that is not positive: Amount
-   rule, 4.1), an empty list of transfers, or gas `> gas_max` even if every recipient has a record, which is the least
-   its gas can be.
+   rule, 4.1), or an empty list of transfers.
 3. **A pending block lists this copy** (`listed_by_pending`): its ID with the keys of its signatures
    (`tx_entry`, 2.0) → the block needs the copy whatever the tip's state says of it, so its authorization is
    verified now, as in step 5. Valid → it is **held for validation** whatever happens next, since a
@@ -1568,8 +1569,8 @@ answering an earlier `GetTxs` for that ID), and the request waits for its reply 
      transaction; the wallet sends the next one once this nonce is used.
    - **The keys and the signer set** against the configs in force, then **the action's own rules** (a change
      that blocks transfers, the delays, the tip caps) → refuse with the rule (`Refusal::RuleNotMet`).
-   - **Gas**, computed at the tip as the action is: it reads whether each recipient has a record (4.1). Above
-     `gas_max` → refuse (`Refusal::GasAboveMax`).
+   - **Gas**, computed at the tip as the action is: it reads whether each recipient has a record (4.1). No
+     refusal is of the gas alone: every transaction's is within `block_gas_limit` (item 33).
    - **Balance.** Below the most the transaction can cost, amounts + `gas × price` → refuse. It is not kept: the
      wallet sends it again once the account is funded.
    - **Replacement**, when the pool holds a transaction of this sender (item 34): the new one replaces it if
@@ -1817,8 +1818,8 @@ The actions:
 | Transaction list not matching the commitment, repeating an ID, or over the size bound | Disconnect | *policy* |
 | Malformed or oversized message; wrong network or no common version | Disconnect | *policy* |
 | No `Headers` or `BlockTxIds` reply within `request_timeout` of the request | Disconnect | *policy* (3.7) |
-| Transaction with an amount that is not positive, or with gas over `gas_max` whatever the state | Disconnect | *policy* |
-| Transaction not valid on our state (expired, a nonce ahead, balance not covered, gas over `gas_max` on our state), not replacing, or pool full | Ignore: no penalty | the peer may be on another tip |
+| Transaction with an amount that is not positive | Disconnect | *policy* |
+| Transaction not valid on our state (expired, a nonce ahead, balance not covered), not replacing, or pool full | Ignore: no penalty | the peer may be on another tip |
 | Block failing the Price or Amount rule on its transactions, or a state rule (Gas included) | Ignore: no penalty | the peer may have relayed it before validating (4.5) |
 | Block with an unknown parent | Ignore, and `GetHeaders` | section 3 |
 | Timestamp more than `F` ahead of the local clock | Ignore, never penalize | 6.3 |
@@ -2022,7 +2023,7 @@ while the pool is full, a new transaction that would pay less is refused. *Polic
 | Field | Value |
 |---|---|
 | `sender`, `nonce` | from the body |
-| `gas` | at the tip's state, ≤ `gas_max`, under the cost schedule in force; computed again when the transaction is placed again (E6) |
+| `gas` | at the tip's state, under the cost schedule in force; computed again when the transaction is placed again (E6) |
 | `price` | from the body; the transaction fits a block iff `base_price ≤ price` |
 | `priority` | from the body; with `price` and the next block's base price it gives the pool's order |
 | `size_bytes` | body + authorization |
@@ -2321,7 +2322,7 @@ parameter (`0x5350` on the devnets).
 | `parent_hash` | the current tip (always fully validated), never a pending or side-branch block |
 | `tx_list_commitment` | **simple Merkle root** of the ordered transaction list of the template (6.2): each leaf is a `tx_entry`, a transaction's ID with the hashes of the keys that signed the copy the block holds (item 35), under the tag `SNPQ/TX-LIST/LEAF/v1`. Hash function to be decided; leaf/node domain separation, the odd-node rule and the value for an empty list are fixed with it. Lets a light client be shown that one transaction, signed by those keys, is in a block |
 | `release_commitment` | Merkle root of the outcomes of the block's release phase, in the order the phase examined the rows (item 30): per row the ID of the transaction that requested the transfer, one byte for what became of it (0 released, 1 rescheduled, 2 dropped as canceled, 3 dropped for insufficient funds), and for a reschedule the new release time as a `u64`. Leaf, node and empty-list hashes have domain tags of their own (`SNPQ/RELEASE-LIST/...`). The body carries none of it: every node derives the outcomes from the parent's state and the timestamp. A block whose phase examines no row has the root of the empty list. A node checks the field when it applies the block (`Executor::apply_kinds`, 4.2) |
-| `gas` | sum of the gas of the block's transactions, each in the state it executes against (6.2) and ≤ `gas_max`; ≤ `block_gas_limit` |
+| `gas` | sum of the gas of the block's transactions, each in the state it executes against (6.2); ≤ `block_gas_limit` |
 | `base_price` | from the parent header: its base price and its `gas` (EIP-1559 style). Every included transaction executes, so the parent's `gas` is its paid gas; no lagged field is needed. Rounded down, and by at least one unit when the gas is off the target (item 19) |
 | `addr_reward` | the producer's reward account, from the config (6.4) |
 | `timestamp` | the local clock, or one second after the parent's timestamp if that is later (6.3) |

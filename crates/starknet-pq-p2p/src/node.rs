@@ -43,7 +43,7 @@ use crate::storage::{
 };
 use crate::submitted_aux_pow::{SubmittedAuxPowError, read_submitted_aux_pow};
 use crate::transaction::{
-    Action as TxAction, ActionBody, Amount, Nonce, Transaction, TransactionBody, action_least_gas,
+    Action as TxAction, ActionBody, Amount, Nonce, Transaction, TransactionBody,
     authorization_digest, have_positive_amounts, size_bytes,
 };
 use crate::transfer_status::{
@@ -119,8 +119,7 @@ pub enum DisconnectReason {
         count: usize,
     },
     /// A transaction no block can ever include (design §4.4 step 2): another signature scheme,
-    /// a new definition, an amount that is not positive, or more gas than `gas_max` in every
-    /// state.
+    /// a new definition, or an amount that is not positive.
     NeverIncludableTx,
     /// No locator entry on our chain, genesis included: another network (design §3.3).
     UnknownLocator,
@@ -237,8 +236,6 @@ pub enum Refusal {
     /// The nonce is above the account's. An account has a single live transaction, the one
     /// with its next nonce; its wallet sends the following one after that one is included.
     NonceAhead,
-    /// Its gas at the tip's state is above `gas_max`.
-    GasAboveMax,
     BalanceNotCovered,
     /// The pool is full and the transaction would not pay more than its lowest-paying one.
     PoolFull,
@@ -1880,14 +1877,12 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
 
     /// [`Self::is_includable`] of a body without its authorization (design §8.7): everything
     /// but the scheme, which the authorization names. The body is for this network, keeps the
-    /// rules it is held to on its own (`ActionBody::check`, the Amount rule among them), a
-    /// transfer names a recipient, and it has at most `gas_max` of gas in the state that
-    /// charges it least.
+    /// rules it is held to on its own (`ActionBody::check`, the Amount rule among them), and
+    /// a transfer names a recipient.
     fn is_body_includable(&self, action: &ActionBody) -> bool {
         action.network == self.config.network
             && action.check().is_ok()
             && !matches!(&action.action, TxAction::Transfers(transfers) if transfers.is_empty())
-            && action_least_gas(action) <= self.config.gas_max
     }
 
     /// The state checks of admission (design §4.4 step 4, `ACCOUNT_TX_DESIGN.md` 4.5) against
@@ -1912,7 +1907,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             Ok(outcome) => Ok(outcome.gas),
             Err(TxFailure::Nonce { expected, found }) if found < expected => Err(Refusal::Expired),
             Err(TxFailure::Nonce { .. }) => Err(Refusal::NonceAhead),
-            Err(TxFailure::GasAboveMax { .. }) => Err(Refusal::GasAboveMax),
             Err(TxFailure::Balance) => Err(Refusal::BalanceNotCovered),
             Err(failure) => Err(Refusal::RuleNotMet(failure)),
         }

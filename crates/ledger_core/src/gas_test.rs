@@ -532,8 +532,8 @@ fn test_the_gas_max_of_the_kinds_is_the_gas_of_the_largest_action() {
     assert_eq!(KIND_GAS_MAX, 1_209_028);
 }
 
-// The bounds a body puts on its gas, whatever the state: the least gas, which the node holds
-// a body to before it reads the state, and the most, which a sender's balance must cover.
+// The bounds a body puts on its gas, whatever the state: the least gas, and the most, which a
+// sender's balance must cover.
 
 /// An account's first action: one transfer, with the declaration of `definition`.
 fn first_transfer(definition: AccountDefinition) -> ActionBody {

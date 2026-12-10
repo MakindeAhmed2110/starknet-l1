@@ -32,9 +32,7 @@ use crate::release_outcome::{ReleaseEffect, ReleaseListEntry, ReleaseOutcome, re
 use crate::storage::{
     DelayedTransfer, DelayedTransferKey, MemoryStorage, StateRow, StateStorage, Storage, WriteOp,
 };
-use crate::transaction::test_support::{
-    address, body, key_hash, one_transfer_gas, signing_key, transaction,
-};
+use crate::transaction::test_support::{address, body, key_hash, signing_key, transaction};
 use crate::transaction::{ActionBody, Transaction};
 use crate::transfer_status::{DelayedRequest, DelayedState, DelayedStatus, TransferStatusEntry};
 use crate::units::{Height, PeerId};
@@ -1188,9 +1186,10 @@ fn an_interval_whose_start_is_no_longer_the_tip_at_the_verdict_is_synced_by_sign
 fn no_proof_is_verified_for_an_interval_with_a_transaction_that_breaks_a_rule() {
     let (mut lister, hashes, _) = lister_proven_to_block_3();
     let (mut syncer, first) = syncer_meeting(&lister);
-    // For this node no transfer is includable: the rule needs no state, and the header chain
-    // does not show that a block breaks it.
-    syncer.config.gas_max = one_transfer_gas() - 1;
+    // For this node no transaction of the lister's is includable: it is for another network.
+    // The rule needs no state, and the header chain does not show that a block breaks it.
+    syncer.config.network =
+        crate::units::NetworkId(crate::transaction::test_support::TEST_NETWORK.0 + 1);
     let exchange = exchange_draining(&mut syncer, &mut lister, first, TestNode::drain_actions);
     // The interval was fetched whole, and then not taken: no proof to verify, and the peer
     // is synced from by signatures, where the block is refused.

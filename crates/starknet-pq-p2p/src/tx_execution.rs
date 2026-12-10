@@ -88,8 +88,6 @@ pub struct ResolvedSigners {
 pub struct ExecutionParams {
     /// The network the node is on: a transaction for another is invalid.
     pub network: NetworkId,
-    /// The most gas one transaction may have, in the state it executes against.
-    pub gas_max: u64,
     /// The network's parameters of delays, alerts and releases.
     pub delay_params: DelayParams,
 }
@@ -207,8 +205,6 @@ pub enum TxFailure {
     DelayedAmountsOverflow,
     /// The price is below the block's base price.
     PriceBelowBase,
-    /// The gas, in the state the transaction executes against, is above `gas_max`.
-    GasAboveMax { gas: u64 },
     /// The sender's balance does not cover what the transaction sends and its fee. A transfer
     /// that waits must cover its amounts too, though only its fee is taken then.
     Balance,
@@ -262,18 +258,9 @@ impl Fee {
     }
 }
 
-/// Checks 6 of the module's list: the gas against `gas_max`, the price against the base price,
-/// and what the gas costs at the prices of whoever pays.
-fn fee_of(
-    params: &ExecutionParams,
-    pricing: Pricing,
-    gas: u64,
-    price: Amount,
-    priority: Amount,
-) -> Result<Fee, TxFailure> {
-    if gas > params.gas_max {
-        return Err(TxFailure::GasAboveMax { gas });
-    }
+/// Checks 6 of the module's list: the price against the base price, and what the gas costs
+/// at the prices of whoever pays.
+fn fee_of(pricing: Pricing, gas: u64, price: Amount, priority: Amount) -> Result<Fee, TxFailure> {
     match pricing {
         Pricing::InBlock { base_price } => {
             let priority_fee_per_gas = priority_fee_per_gas(price, priority, base_price)
@@ -602,8 +589,8 @@ impl CheckedAction<'_> {
     }
 
     /// The fee of the action at `gas` units, at the prices of its body.
-    fn fee(&self, params: &ExecutionParams, pricing: Pricing, gas: u64) -> Result<Fee, TxFailure> {
-        fee_of(params, pricing, gas, self.body.price, self.body.priority)
+    fn fee(&self, pricing: Pricing, gas: u64) -> Result<Fee, TxFailure> {
+        fee_of(pricing, gas, self.body.price, self.body.priority)
     }
 
     /// The tip cap of a config change and of an alert: the body's `priority` is at most
@@ -703,7 +690,7 @@ fn request_transfers(
         // Its gas is in the state it executes against: before it changes anything.
         let effect = GasEffect::pays(transfers, |address| state.account_exists(*address));
         let gas = action_gas(action.body, action.num_signatures, effect);
-        let fee = action.fee(params, pricing, gas)?;
+        let fee = action.fee(pricing, gas)?;
         action.sender.balance = balance_after(action.sender.balance, total, fee.total)?;
         state.set_account(action.address(), action.sender);
         pay(state, transfers)?;
@@ -734,7 +721,7 @@ fn request_transfers(
         action.num_signatures,
         GasEffect::delays(&delayed_transfer),
     );
-    let fee = action.fee(params, pricing, gas)?;
+    let fee = action.fee(pricing, gas)?;
     // The balance covers the fee and the amounts, and only the fee is taken: nothing is
     // reserved for the release.
     balance_after(action.sender.balance, total, fee.total)?;
@@ -783,7 +770,7 @@ fn request_change(
         action.num_signatures,
         GasEffect::writes(&changed),
     );
-    let fee = action.fee(params, pricing, gas)?;
+    let fee = action.fee(pricing, gas)?;
     action.sender.balance = balance_after(action.sender.balance, Amount(0), fee.total)?;
     let address = action.address();
     let config = action
@@ -833,7 +820,7 @@ fn request_alert(
     };
     action.check_tip_cap(delay_params.tip_caps().max_alert_tip)?;
     let gas = action_gas(action.body, action.num_signatures, GasEffect::NOTHING);
-    let fee = action.fee(params, pricing, gas)?;
+    let fee = action.fee(pricing, gas)?;
     action.sender.balance = balance_after(action.sender.balance, Amount(0), fee.total)?;
     action.sender.alert_level = level;
     action.sender.alert_raised_at = raised_at;

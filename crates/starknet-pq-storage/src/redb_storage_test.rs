@@ -4,9 +4,9 @@ use std::num::NonZeroU64;
 use ledger_core::transaction::{Transfer, Transfers};
 use ledger_core::{
     AccountAuthorization, AccountDeclaration, AccountDefinition, Action, ActionBody, AlertDelays,
-    AlertLevel, Amount, Authorization, BLOCK_GAS_LIMIT, DelayBounds, DelayParams, Digest,
-    KIND_GAS_MAX, KeyHash, NetworkId, Nonce, PublicKey, Salt, Signature, SignatureScheme,
-    SignerSet, TipCaps, TransactionBody, TransactionVersion, WatchtowerWhitelist,
+    AlertLevel, Amount, Authorization, BLOCK_GAS_LIMIT, DelayBounds, DelayParams, Digest, KeyHash,
+    NetworkId, Nonce, PublicKey, Salt, Signature, SignatureScheme, SignerSet, TipCaps,
+    TransactionBody, TransactionVersion, WatchtowerWhitelist,
 };
 use redb::TableHandle;
 use starknet_pq_p2p::authorization_proof::{ProofBytes, ProofOutput};
@@ -1481,7 +1481,6 @@ proptest::proptest! {
         let delay_bounds = DelayBounds::new(60, 604_800, 31_536_000, 31_536_000, 60).unwrap();
         let params = ExecutionParams {
             network: NetworkId(1),
-            gas_max: KIND_GAS_MAX,
             delay_params: DelayParams::new(
                 delay_bounds,
                 alert_delays,

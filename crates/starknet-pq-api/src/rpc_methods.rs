@@ -125,7 +125,6 @@ fn refusal_error(refusal: Refusal, sender_account: &AccountAtTip) -> ApiError {
         Refusal::MarginNotMet => ApiError::MarginNotMet {
             pool_tx: sender_account.pool_tx,
         },
-        Refusal::GasAboveMax => ApiError::GasAboveMax,
         Refusal::BalanceNotCovered => ApiError::BalanceNotCovered,
         Refusal::PoolFull => ApiError::PoolFull,
         Refusal::WaitingFull => ApiError::WaitingFull,

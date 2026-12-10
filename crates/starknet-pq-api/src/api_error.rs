@@ -26,8 +26,6 @@ pub enum ApiError {
     /// The transaction's nonce is above the account's, which is `expected_nonce`: an account
     /// has one live transaction, the one with its next nonce.
     NonceAhead { expected_nonce: u64 },
-    /// The transaction's gas at the tip is above the most one transaction may use.
-    GasAboveMax,
     /// The sender's balance does not cover the most the transaction can cost.
     BalanceNotCovered,
     /// The pool is full and the transaction pays no more than its lowest-paying one.
@@ -90,14 +88,13 @@ impl ApiError {
             Self::NeverIncludable => 3,
             Self::NonceExpired { .. } => 4,
             Self::NonceAhead { .. } => 5,
-            Self::GasAboveMax => 6,
             Self::BalanceNotCovered => 7,
             Self::PoolFull => 8,
             Self::MarginNotMet { .. } => 9,
             Self::WaitingFull => 10,
             Self::RuleNotMet { .. } => 11,
-            // 12, 30 and 40 were refusals that no longer exist. 20 and 21 are not refusals; 31
-            // and on are the refusals of the account design.
+            // 6, 12, 30 and 40 were refusals that no longer exist. 20 and 21 are not refusals;
+            // 31 and on are the refusals of the account design.
             Self::TransferBlocked => 31,
             Self::ChangeWeakerThanPending { .. } => 32,
             Self::ChangeInsideSpacing { .. } => 33,
@@ -122,7 +119,6 @@ impl ApiError {
             Self::NeverIncludable => "NEVER_INCLUDABLE",
             Self::NonceExpired { .. } => "NONCE_EXPIRED",
             Self::NonceAhead { .. } => "NONCE_AHEAD",
-            Self::GasAboveMax => "GAS_ABOVE_MAX",
             Self::BalanceNotCovered => "BALANCE_NOT_COVERED",
             Self::PoolFull => "POOL_FULL",
             Self::MarginNotMet { .. } => "MARGIN_NOT_MET",
@@ -183,7 +179,6 @@ impl ApiError {
             | Self::ConfigNamesItself
             | Self::RecoveryOff
             | Self::NeverIncludable
-            | Self::GasAboveMax
             | Self::BalanceNotCovered
             | Self::PoolFull
             | Self::WaitingFull

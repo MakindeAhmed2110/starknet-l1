@@ -5,8 +5,8 @@
 use ledger_core::{
     AccountDeclaration, AccountDelays, Action, ActionBody, AlertDelays, BLOCK_GAS_LIMIT,
     ConfigInForce, DefinitionChange, DelayBounds, DelayParams, DelayedTransfer, DelayedTransferKey,
-    Digest, KIND_GAS_MAX, KeyHash, NetworkId, RecoveryDelay, Salt, SignerSet, TipCaps,
-    TransactionBody, TransactionVersion, WatchtowerWhitelist,
+    Digest, KeyHash, NetworkId, RecoveryDelay, Salt, SignerSet, TipCaps, TransactionBody,
+    TransactionVersion, WatchtowerWhitelist,
 };
 
 use crate::block::BlockHeader;
@@ -68,7 +68,6 @@ pub(crate) fn params_with(step_seconds: &[u64], block_release_gas_limit: u64) ->
     whitelist.sort();
     ExecutionParams {
         network: NETWORK,
-        gas_max: KIND_GAS_MAX,
         delay_params: DelayParams::new(
             DelayBounds::new(MIN_TRANSFER_DELAY, 7 * DAY, 365 * DAY, 365 * DAY, GRID)
                 .expect("the bounds are in order, and the grid is within the shortest delay"),

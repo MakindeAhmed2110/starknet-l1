@@ -3,7 +3,7 @@
 
 use core::fmt;
 
-use ledger_core::{DelayParams, MAX_BLOCK_TIMESTAMP};
+use ledger_core::{DelayParams, KIND_GAS_MAX, MAX_BLOCK_TIMESTAMP};
 
 use crate::block::{BlockHeader, MAX_TXS_PER_BLOCK_WIRE};
 use crate::candidate_book::{CandidateCap, CandidateRefreshSecs};
@@ -52,9 +52,9 @@ pub struct NodeConfig {
     /// The signature scheme of the network's accounts. A transaction signed under another
     /// scheme is never includable.
     pub signature_scheme: SignatureScheme,
+    /// The most gas the transactions of one block may have together; at least
+    /// [`KIND_GAS_MAX`], so every transaction fits a block of its own.
     pub block_gas_limit: u64,
-    /// The most gas one transaction may have (the Gas rule); at most `block_gas_limit`.
-    pub gas_max: u64,
     /// What the network sets for delayed actions (design item 30): the bounds on the delays an
     /// account may set, and the delay of each alert level. Rules of the network, the same on
     /// every node. The executor's rules for the transaction kinds read them.
@@ -129,8 +129,9 @@ pub enum ConfigError {
     HeadersPerReply { value: usize },
     /// `min_version` is above `max_version`.
     VersionRange,
-    /// `gas_max` is zero or above `block_gas_limit`.
-    GasMax { value: u64 },
+    /// `block_gas_limit` is below [`KIND_GAS_MAX`], the most gas one transaction can have:
+    /// a transaction could fit no block.
+    BlockGasLimit { value: u64 },
     /// The genesis header's `timestamp` is above
     /// [`MAX_BLOCK_TIMESTAMP`](ledger_core::MAX_BLOCK_TIMESTAMP), the last a block may carry.
     GenesisTimestamp { timestamp: u64 },
@@ -152,9 +153,11 @@ impl fmt::Display for ConfigError {
                 )
             }
             Self::VersionRange => write!(formatter, "min_version is above max_version"),
-            Self::GasMax { value } => {
-                write!(formatter, "gas_max {value} must be 1..=block_gas_limit")
-            }
+            Self::BlockGasLimit { value } => write!(
+                formatter,
+                "block_gas_limit {value} must be at least {KIND_GAS_MAX}, the most gas of one \
+                 transaction"
+            ),
             Self::GenesisTimestamp { timestamp } => write!(
                 formatter,
                 "genesis timestamp {timestamp} is above {MAX_BLOCK_TIMESTAMP}, the last a block \
@@ -168,12 +171,10 @@ impl fmt::Display for ConfigError {
 impl std::error::Error for ConfigError {}
 
 impl NodeConfig {
-    /// What the network fixes for the execution of a transaction: `network`, `gas_max` and
-    /// `delay_params`.
+    /// What the network fixes for the execution of a transaction: `network` and `delay_params`.
     pub const fn execution_params(&self) -> ExecutionParams {
         ExecutionParams {
             network: self.network,
-            gas_max: self.gas_max,
             delay_params: self.delay_params,
         }
     }
@@ -193,9 +194,9 @@ impl NodeConfig {
         if self.min_version > self.max_version {
             return Err(ConfigError::VersionRange);
         }
-        if self.gas_max == 0 || self.gas_max > self.block_gas_limit {
-            return Err(ConfigError::GasMax {
-                value: self.gas_max,
+        if self.block_gas_limit < KIND_GAS_MAX {
+            return Err(ConfigError::BlockGasLimit {
+                value: self.block_gas_limit,
             });
         }
         if self.genesis.timestamp > MAX_BLOCK_TIMESTAMP {
@@ -225,7 +226,6 @@ impl NodeConfig {
             (self.pool_limits.max_bytes as u64, "pool_limits.max_bytes"),
             (self.pool_tx_ttl_secs, "pool_tx_ttl_secs"),
             (self.waiting_limits.ttl_secs, "waiting_limits.ttl_secs"),
-            (self.block_gas_limit, "block_gas_limit"),
         ];
         if let Some((_, what)) = positives.iter().find(|(value, _)| *value == 0) {
             return Err(ConfigError::Zero { what });
@@ -249,7 +249,6 @@ pub(crate) mod test_support {
 
     use super::*;
     use crate::block::test_support::header;
-    use crate::transaction::test_support::one_transfer_gas_creating;
 
     /// Delay parameters for tests: a transfer delay of a
     /// minute to 7 days with 365 days for the other two, the alert delays of the
@@ -287,8 +286,7 @@ pub(crate) mod test_support {
             },
             genesis_accounts: Vec::new(),
             signature_scheme: crate::transaction::test_support::TEST_SCHEME,
-            block_gas_limit: 8 * one_transfer_gas_creating(),
-            gas_max: one_transfer_gas_creating(),
+            block_gas_limit: KIND_GAS_MAX,
             delay_params: delay_params(),
             max_txs_per_block: 8,
             max_headers_per_reply: 3,

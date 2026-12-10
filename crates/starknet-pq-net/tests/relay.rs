@@ -110,7 +110,6 @@ fn node_config(relay_txs: bool, producer: bool) -> NodeConfig {
         genesis_accounts: vec![(payer_address(), PAYER_FUNDS)],
         signature_scheme: SignatureScheme::SlhBlake2s128s,
         block_gas_limit: 10_000_000,
-        gas_max: 1_000_000,
         delay_params: delay_params(),
         max_txs_per_block: 64,
         max_headers_per_reply: 100,

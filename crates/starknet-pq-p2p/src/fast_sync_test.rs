@@ -8,8 +8,8 @@
 //! extending run on blocks with transactions, with a verifier of their own.
 
 use ledger_core::{
-    AccountAuthorization, AccountDeclaration, AccountDefinition, AccountDelays, KIND_GAS_MAX,
-    RecoveryDelay, Salt, SignerSet,
+    AccountAuthorization, AccountDeclaration, AccountDefinition, AccountDelays, RecoveryDelay,
+    Salt, SignerSet,
 };
 
 use crate::authorization_proof::{
@@ -452,12 +452,11 @@ pub(crate) fn guarded_declaration() -> AccountDeclaration {
 }
 
 /// The config of [`node_on_blocks_with_a_guarded_account`]: its genesis state funds the
-/// guardian, the account it guards and their recipient, and its `gas_max` and block gas
-/// limit let through every transaction of the account design, an account's first one signed
+/// guardian, the account it guards and their recipient, and its block gas
+/// limit lets through every transaction of the account design, an account's first one signed
 /// by both included.
 pub(crate) fn config_with_a_guarded_account() -> NodeConfig {
     let mut config = funded(&[(2, FUNDS), (9, FUNDS)]);
-    (config.gas_max, config.block_gas_limit) = (KIND_GAS_MAX, KIND_GAS_MAX);
     config
         .genesis_accounts
         .push((guarded_declaration().address(), FUNDS));
@@ -583,7 +582,6 @@ pub(crate) fn two_key_declaration() -> AccountDeclaration {
 /// recipient, test account 2.
 pub(crate) fn config_with_a_two_key_account() -> NodeConfig {
     let mut config = funded(&[(2, FUNDS)]);
-    (config.gas_max, config.block_gas_limit) = (KIND_GAS_MAX, KIND_GAS_MAX);
     config
         .genesis_accounts
         .push((two_key_declaration().address(), FUNDS));

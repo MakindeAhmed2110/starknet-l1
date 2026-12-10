@@ -48,7 +48,6 @@ fn a_refusal_carries_the_nonce_and_the_pool_transaction_of_the_turn_that_refused
 fn every_other_refusal_maps_to_its_own_error() {
     let account = sender_account();
     for (refusal, error) in [
-        (Refusal::GasAboveMax, ApiError::GasAboveMax),
         (Refusal::BalanceNotCovered, ApiError::BalanceNotCovered),
         (Refusal::PoolFull, ApiError::PoolFull),
         (Refusal::WaitingFull, ApiError::WaitingFull),

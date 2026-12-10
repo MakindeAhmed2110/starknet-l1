@@ -38,7 +38,7 @@ pub const RECORD_CREATE_GAS: u64 = 20_000;
 /// State-diff gas per byte of a new definition.
 pub const DEFINITION_BYTE_GAS: u64 = 64;
 
-/// The largest gas a transaction can have, `gas_max`: the gas of a body with
+/// The largest gas the original transaction can have: the gas of a body with
 /// [`MAX_RECIPIENTS`] transfers, each creating a record, and a definition of
 /// [`MAX_DEFINITION_BYTES`]. Every body is within it in every state, since every field is capped.
 pub const GAS_MAX: u64 = SIGNATURE_VERIFICATION_GAS
@@ -133,8 +133,8 @@ const MAX_EFFECT_GAS: u64 = {
 /// an account's first action, with the longest declaration
 /// and the longest payload, signed by every key of the account and of its guardian,
 /// with the dearest effect. Every such transaction is within it in every state, since every
-/// field is capped. A node's transactions are these, so it is the `gas_max` a network
-/// sets; [`GAS_MAX`] is the original transaction's.
+/// field is capped. A network's block gas limit is at least it, so every transaction
+/// fits a block of its own; [`GAS_MAX`] is the original transaction's.
 pub const KIND_GAS_MAX: u64 = 2 * MAX_KEYS as u64 * SIGNATURE_VERIFICATION_GAS
     + MAX_ACTION_BODY_BYTES as u64 * BODY_BYTE_GAS
     + BALANCE_CHANGE_GAS
@@ -391,7 +391,7 @@ pub fn action_gas(
 }
 
 /// Lower bound on the gas of the action with body `action` in any state: no state charges
-/// less, so a body above the gas maximum is never valid. It counts the fewest signatures (the
+/// less. It counts the fewest signatures (the
 /// declared threshold or 1, plus 1 if signed with the custodian) and the action's cheapest
 /// effect. Transfers pay in the block to records that exist, which costs less than waiting;
 /// an alert has no effect. A config change counts no effect, since what it writes depends on
