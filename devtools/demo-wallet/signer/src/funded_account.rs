@@ -11,8 +11,8 @@
 //! goes.
 
 use ledger_core::{
-    AccountDefinition, AccountDelays, Address, DomainTag, KeyHash, LedgerHash, LedgerHasher, Salt,
-    SignatureScheme,
+    AccountDefinition, AccountDelays, Address, DomainTag, KeyHash, LedgerHash, LedgerHasher,
+    RecoveryDelay, Salt, SignatureScheme,
 };
 
 /// Domain tag of a funded account's key seed: the devnet's `FUNDED_KEY_TAG`.
@@ -27,6 +27,11 @@ pub const FUNDED_TRANSFER_DELAY_SECS: u64 = 2;
 /// The long delay of a funded account of index 3 modulo 4, in block intervals: the devnet's
 /// `LONG_DELAY_BLOCK_INTERVALS`.
 pub const LONG_DELAY_BLOCK_INTERVALS: u64 = 10;
+/// The one funded account with recovery on: the devnet's `RECOVERED_ACCOUNT_INDEX`.
+pub const RECOVERED_ACCOUNT_INDEX: u64 = 5;
+/// The recovery delay of [`RECOVERED_ACCOUNT_INDEX`], in seconds: the devnet's
+/// `FUNDED_RECOVERY_DELAY_SECS`, the account's owner delay.
+pub const FUNDED_RECOVERY_DELAY_SECS: u64 = FUNDED_TRANSFER_DELAY_SECS;
 /// The longest transfer delay of a devnet, in seconds: its `MAX_TRANSFER_DELAY_SECS`, 7 days.
 pub const MAX_TRANSFER_DELAY_SECS: u64 = 7 * 24 * 60 * 60;
 
@@ -43,7 +48,8 @@ pub fn long_delay_secs(block_interval_secs: u64) -> u64 {
 /// key alone, with no delay and no guardian. One of odd index has `guardian()`, account 0's
 /// address, as its guardian, and its transfers and owner's changes wait
 /// [`FUNDED_TRANSFER_DELAY_SECS`], or `long_delay_secs` at index 3 modulo 4; its guardian alone
-/// changes nothing.
+/// changes nothing, but for [`RECOVERED_ACCOUNT_INDEX`], which its guardian alone may recover
+/// after [`FUNDED_RECOVERY_DELAY_SECS`].
 pub fn funded_definition(
     index: u64,
     key_hash: KeyHash,
@@ -58,8 +64,15 @@ pub fn funded_definition(
     } else {
         FUNDED_TRANSFER_DELAY_SECS
     };
-    let delays = AccountDelays::without_recovery(delay_secs)
-        .expect("a delay of at most the longest transfer delay is within the bound");
+    let recovery_delay = if index == RECOVERED_ACCOUNT_INDEX {
+        RecoveryDelay::After(FUNDED_RECOVERY_DELAY_SECS)
+    } else {
+        RecoveryDelay::Never
+    };
+    let delays = AccountDelays::new(delay_secs, delay_secs, recovery_delay).expect(
+        "a delay of at most the longest transfer delay is within the bound, and the recovery \
+         delay, never or the owner delay, is in order",
+    );
     AccountDefinition::new(vec![key_hash], 1, delays, vec![], Some(guardian()))
         .expect("one key at a threshold of 1, no watchtower and a guardian is a valid definition")
 }

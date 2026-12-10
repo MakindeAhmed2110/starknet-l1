@@ -496,7 +496,10 @@ step):
       the turns, a transfer to the account itself of its balance but the most that transfer can cost in
       fees, which spends the payment's amount while that one waits. The release phase pays the payment and
       drops the overdraft for insufficient funds, unless the account received enough meanwhile to cover
-      both.
+      both. Account 5 alone has recovery on, after 2 seconds, its owner delay, and a recovery key anyone
+      can derive (`RECOVERY_KEY_TAG`): the wallet sends one recovery of it at nonce 1, the transaction
+      after its declaration, signed by account 0's key alone, and pays from it with the recovery key
+      once the recovery is in force. Every other account's recovery delay is "never".
     - **Wallet.** It reads each account's config in force at the node's tip with its record, in one
       turn of the node (`Node::account_config`). It signs an account's orders with the one of the
       account's keys that config lists, its declared key while the node holds no config of it; when
@@ -515,8 +518,8 @@ step):
       wallet's accounts, whose threshold the gas counts; a transfer under a config that names no
       guardian is signed by the owner alone, and the wallet sends nothing a guardian signs under a
       config naming one it holds no key of, and no recovery under a config with no guardian or a
-      recovery delay of never. The devnet's wallet sends no recovery yet (`ACCOUNT_TX_DESIGN.md`,
-      7.8).
+      recovery delay of never. The devnet's wallet sends one recovery, of one account (the
+      **Devnet** bullet).
     - **API.** `spq_getNetwork` reports the transaction format `action`; a body names its action.
       Each refusal of the account design's 4.4 has a code of its own (30 to 41, `docs/DEVNET.md`),
       and a refusal by any other rule has `RULE_NOT_MET`. A transfer with no recipient, which 4.4

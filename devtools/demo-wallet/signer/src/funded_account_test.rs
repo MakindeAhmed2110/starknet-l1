@@ -9,8 +9,8 @@ const SLH_BLAKE2S_128F: SignatureScheme = SignatureScheme::SlhBlake2s128f;
 
 /// The address of each funded account, as `(network, scheme, index, address hex)`: the address
 /// of its declaration, where the devnet's genesis state funds it, at a block interval of 10
-/// seconds. One of odd index names account 0 as its guardian, and one of index 3 modulo 4 has
-/// the long delay, which the block interval sets.
+/// seconds. One of odd index names account 0 as its guardian, one of index 3 modulo 4 has
+/// the long delay, which the block interval sets, and account 5 has recovery on.
 /// `starknet-pq-devnet`'s `chain_params_test.rs` pins the same table against the devnet's own
 /// derivation, so a change there that this copy does not follow fails one of the two.
 #[rustfmt::skip]
@@ -22,6 +22,7 @@ const PINNED_FUNDED_ADDRESSES: &[(u64, SignatureScheme, u64, &str)] = &[
     (1, SLH_BLAKE2S, 1, "6b56f04e208252b47e3c02fa768b50b7c877427dbdc36335b7b94cdd5763699b"),
     (1, SLH_BLAKE2S, 2, "4222b81c40be50033beb3f593c253768dc1a80003cac4cc850902fe5076da912"),
     (1, SLH_BLAKE2S, 3, "4f5bfa25343f669eb92afb39e7a9fc37ce6e05afd2c8035e09a280f72bb33875"),
+    (1, SLH_BLAKE2S, 5, "965ea0a8658d5aab6f713c1aa39f8f7f3f8b68df1b2933d21f157c7de016f668"),
     (1, SLH_BLAKE2S, 500, "9cee7900f6bbf150d88210eb236a9302dbae7a1986f51d8ea8537bf867e4d5b7"),
     (1, SLH_BLAKE2S, 509, "659ca1a7b3b54cfc04782e8d6ad2e6eb5c4c02f03ae9b6ac2da5de82dc2789eb"),
     (1, SLH_BLAKE2S, 511, "99141cd2b884908a1c8447abe338d4586de7f75fb73108767e03907dc0535711"),

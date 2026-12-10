@@ -8,7 +8,7 @@ use std::sync::Arc;
 use ledger_core::{
     AccountDeclaration, AccountDefinition, AccountDelays, AlertDelays, Amount, BLOCK_GAS_LIMIT,
     DelayBounds, DelayParams, Encode, KIND_GAS_MAX, KeyHash, MAX_ALERT_STEPS,
-    MAX_DELAY_BOUND_SECONDS, Salt, SigningKey, TipCaps, WatchtowerWhitelist,
+    MAX_DELAY_BOUND_SECONDS, RecoveryDelay, Salt, SigningKey, TipCaps, WatchtowerWhitelist,
 };
 use starknet_pq_p2p::aux_pow::ChainId;
 use starknet_pq_p2p::block::BlockHeader;
@@ -32,6 +32,10 @@ use crate::difficulty_adjustment::DifficultyAdjustment;
 pub const FUNDED_KEY_TAG: DomainTag = DomainTag::new("SNPQ/DEVNET-ACCOUNT/v0");
 /// Domain tag of the salt of a funded account's declaration, `H(tag, network id, index)`.
 pub const FUNDED_SALT_TAG: DomainTag = DomainTag::new("SNPQ/DEVNET-ACCOUNT-SALT/v0");
+/// Domain tag of the seed of the key a recovery of [`RECOVERED_ACCOUNT_INDEX`] installs,
+/// `H(tag, network id, index, counter)` as a funded account's key seed is under
+/// [`FUNDED_KEY_TAG`], so that anyone can derive it too.
+pub const RECOVERY_KEY_TAG: DomainTag = DomainTag::new("SNPQ/DEVNET-RECOVERY-KEY/v0");
 /// Domain tag of the digest of a network's genesis accounts in [`network_params`].
 pub const GENESIS_ACCOUNTS_TAG: DomainTag = DomainTag::new("SNPQ/DEVNET-GENESIS-ACCOUNTS/v0");
 
@@ -96,6 +100,18 @@ pub const FUNDED_TRANSFER_DELAY_SECS: u64 = MIN_TRANSFER_DELAY_SECS;
 /// block include the account's next transaction, a config change that cancels the account's
 /// waiting transfer, before a block releases that transfer.
 pub const LONG_DELAY_BLOCK_INTERVALS: u64 = 10;
+/// The one funded account with recovery on: its guardian, account 0, may replace its key alone,
+/// and the network's wallet has it do so once ([`crate::fake_payments::RECOVERY_NONCE`]). It
+/// has the short delay, so that the recovery and the payments after it fit a smoke test, and it
+/// is not account 1, whose address the demo wallet pins. A devnet of 6 accounts or more funds
+/// it; in a smaller one no account has recovery on.
+pub const RECOVERED_ACCOUNT_INDEX: u64 = 5;
+// It has a guardian, and the short delay.
+const _: () = assert!(RECOVERED_ACCOUNT_INDEX % 2 == 1 && !has_long_delay(RECOVERED_ACCOUNT_INDEX));
+/// The recovery delay of [`RECOVERED_ACCOUNT_INDEX`], in seconds: its owner delay,
+/// [`FUNDED_TRANSFER_DELAY_SECS`], the shortest recovery delay an account may set, since a
+/// recovery delay is at least the owner delay.
+pub const FUNDED_RECOVERY_DELAY_SECS: u64 = FUNDED_TRANSFER_DELAY_SECS;
 /// The most funded accounts that are watchtowers ([`ChainParams::watchtower_indexes`]): enough for a
 /// follower to name more than one, and for a test to raise and lower alerts of several at once.
 pub const NUM_WATCHTOWERS: u64 = 3;
@@ -168,18 +184,24 @@ pub struct ChainParams {
 /// derived from the network id and the index: its key signs alone, and every other account,
 /// those of odd index, has account 0 as its guardian and transfers that wait
 /// [`FUNDED_TRANSFER_DELAY_SECS`], or [`ChainParams::long_delay_secs`] for those of index 3
-/// modulo 4. The genesis state funds the declaration's address, and the account's first
-/// transaction carries the declaration.
+/// modulo 4. Account [`RECOVERED_ACCOUNT_INDEX`] alone has recovery on, and a recovery key
+/// anyone can derive too. The genesis state funds the declaration's address, and the account's
+/// first transaction carries the declaration.
 pub struct FundedAccounts {
     keys: Vec<Arc<SigningKey>>,
     /// The declaration of each account, in account order.
     declarations: Vec<AccountDeclaration>,
+    /// The key a recovery of account [`RECOVERED_ACCOUNT_INDEX`] installs; `None` when the
+    /// network does not fund that account.
+    recovery_key: Option<Arc<SigningKey>>,
 }
 
 impl FundedAccounts {
     /// The `params.num_funded_accounts` accounts of `params`' network. Account `index` is the
     /// same account whatever the number of accounts. The keys are derived on every core the
-    /// process may use: under the hash-based schemes one takes tens of milliseconds.
+    /// process may use: under the hash-based schemes one takes tens of milliseconds. The
+    /// recovery key is derived as a funded key is, from `H(RECOVERY_KEY_TAG, network id,
+    /// RECOVERED_ACCOUNT_INDEX, counter)`.
     pub fn new(params: &ChainParams) -> Self {
         let key = |index: u64| {
             let seed = params.funded_seed(index);
@@ -231,7 +253,17 @@ impl FundedAccounts {
                 salt: params.funded_salt(index),
             });
         }
-        Self { keys, declarations }
+        let recovery_key = (RECOVERED_ACCOUNT_INDEX < num_accounts).then(|| {
+            let seed = params.seed(RECOVERY_KEY_TAG, RECOVERED_ACCOUNT_INDEX);
+            let key = SigningKey::from_seed(params.scheme, &seed)
+                .expect("the seed has the scheme's length");
+            Arc::new(key)
+        });
+        Self {
+            keys,
+            declarations,
+            recovery_key,
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -247,6 +279,14 @@ impl FundedAccounts {
         &self.keys[index]
     }
 
+    /// The key a recovery of account `index` installs: `None` but for
+    /// [`RECOVERED_ACCOUNT_INDEX`] when the network funds it.
+    pub fn recovery_key(&self, index: usize) -> Option<&SigningKey> {
+        self.recovery_key
+            .as_deref()
+            .filter(|_| index as u64 == RECOVERED_ACCOUNT_INDEX)
+    }
+
     /// The address of account `index`: the address of its declaration.
     pub fn address(&self, index: usize) -> Address {
         self.declarations[index].address()
@@ -260,17 +300,28 @@ impl FundedAccounts {
 
     /// The accounts as the wallet that pays from them takes them, in account order: each
     /// key, shared, with its declaration, and for one of odd index account 0 as the guardian
-    /// whose key co-signs its payments.
+    /// whose key co-signs its payments; for [`RECOVERED_ACCOUNT_INDEX`] also its recovery key
+    /// ([`Self::recovery_key`]), which the wallet signs with once a recovery is in force.
     pub fn wallet_accounts(&self) -> Vec<WalletAccount> {
         let mut accounts: Vec<WalletAccount> = Vec::with_capacity(self.keys.len());
-        for (key, declaration) in self.keys.iter().zip(&self.declarations) {
+        for (index, (key, declaration)) in self.keys.iter().zip(&self.declarations).enumerate() {
             let account = match accounts.first() {
                 Some(guardian) if declaration.definition.guardian().is_some() => {
-                    WalletAccount::with_guardian(Arc::clone(key), declaration.clone(), guardian)
-                        .expect(
-                            "a funded account with a guardian lists its key alone, at a \
-                             threshold of 1, and names account 0",
-                        )
+                    let account = WalletAccount::with_guardian(
+                        Arc::clone(key),
+                        declaration.clone(),
+                        guardian,
+                    )
+                    .expect(
+                        "a funded account with a guardian lists its key alone, at a threshold \
+                         of 1, and names account 0",
+                    );
+                    match &self.recovery_key {
+                        Some(recovery_key) if index as u64 == RECOVERED_ACCOUNT_INDEX => account
+                            .with_recovery_key(Arc::clone(recovery_key))
+                            .expect("the recovered account has a guardian and a recovery delay"),
+                        _ => account,
+                    }
                 }
                 _ => WalletAccount::new(Arc::clone(key), declaration.clone()).expect(
                     "a funded account of even index lists its key alone, at a threshold of 1, \
@@ -301,7 +352,9 @@ pub const fn has_long_delay(index: u64) -> bool {
 /// alone, and no watchtower is named. An account of even index transfers at once and has no
 /// guardian. One of odd index has `guardian()`, account 0's address, as its guardian; its
 /// transfers and its owner's config changes wait [`FUNDED_TRANSFER_DELAY_SECS`], or
-/// `long_delay_secs` seconds if it [`has_long_delay`], and its guardian alone changes nothing.
+/// `long_delay_secs` seconds if it [`has_long_delay`], and its guardian alone changes nothing,
+/// but for [`RECOVERED_ACCOUNT_INDEX`], which its guardian alone may recover after
+/// [`FUNDED_RECOVERY_DELAY_SECS`].
 fn funded_definition(
     index: u64,
     key_hash: KeyHash,
@@ -316,8 +369,15 @@ fn funded_definition(
     } else {
         FUNDED_TRANSFER_DELAY_SECS
     };
-    let delays = AccountDelays::without_recovery(delay_secs)
-        .expect("a delay of at most the longest transfer delay is within the bound");
+    let recovery_delay = if index == RECOVERED_ACCOUNT_INDEX {
+        RecoveryDelay::After(FUNDED_RECOVERY_DELAY_SECS)
+    } else {
+        RecoveryDelay::Never
+    };
+    let delays = AccountDelays::new(delay_secs, delay_secs, recovery_delay).expect(
+        "a delay of at most the longest transfer delay is within the bound, and the recovery \
+         delay, never or the owner delay, is in order",
+    );
     AccountDefinition::new(vec![key_hash], 1, delays, vec![], Some(guardian()))
         .expect("one key at a threshold of 1, no watchtower and a guardian is a valid definition")
 }
@@ -433,11 +493,17 @@ impl ChainParams {
 
     /// The key seed of funded account `index`, of the scheme's seed length.
     fn funded_seed(&self, index: u64) -> Vec<u8> {
+        self.seed(FUNDED_KEY_TAG, index)
+    }
+
+    /// A key seed of account `index` under `tag`, of the scheme's seed length: the blocks
+    /// `H(tag, network id, index, counter)` for a counter from 0, concatenated and cut.
+    fn seed(&self, tag: DomainTag, index: u64) -> Vec<u8> {
         let mut seed = Vec::new();
         let mut counter = 0u64;
         while seed.len() < self.scheme.seed_bytes() {
             let block = ledger_hash(
-                FUNDED_KEY_TAG,
+                tag,
                 &[
                     &self.network.0.to_be_bytes(),
                     &index.to_be_bytes(),

@@ -39,7 +39,7 @@ use crate::chain_params::{
     network_params, reward_address,
 };
 use crate::difficulty_adjustment::DifficultyAdjustment;
-use crate::fake_payments::{FakePayments, MIN_PAYMENT_INTERVAL, fake_payment_gas};
+use crate::fake_payments::{FakePayments, MIN_PAYMENT_INTERVAL, RECOVERY_NONCE, fake_payment_gas};
 use crate::metrics_endpoint::{
     MAX_CONCURRENT_SCRAPES, MetricsSnapshot, ProcessInfo, Role, WalletLoad, answer_scrape, render,
     render_mining_port,
@@ -169,6 +169,20 @@ pub async fn launch(config: &DevnetConfig) -> Result<DevnetProducer, RunError> {
     let payers = with_wallet.then(|| {
         let mut payers = accounts.wallet_accounts();
         payers.truncate(num_wallet_accounts);
+        // Where a reader of the chain finds the recovery: the account's address, and the key
+        // its config in force lists once the recovery is.
+        for (account, payer) in payers.iter().enumerate() {
+            if let Some(recovery_key) = payer.recovery_key() {
+                info!(
+                    target: "devnet::wallet",
+                    account,
+                    address = %payer.declaration().address(),
+                    recovery_key_hash = %recovery_key.public_key().key_hash(),
+                    nonce = RECOVERY_NONCE,
+                    "the wallet recovers this account by its guardian"
+                );
+            }
+        }
         payers
     });
     let producer = config

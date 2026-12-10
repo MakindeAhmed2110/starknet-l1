@@ -217,6 +217,21 @@ account's key and account 0's. It holds them back until a block includes account
 payment, which declares it: until then a node has no definition of the guardian to check its
 signature against, and refuses them. The others pay in their block, signed by their own key.
 
+Account 5, one of these, is the one account with recovery on: its guardian, account 0, may
+replace its keys alone, 2 seconds (its owner delay, the shortest recovery delay it may set)
+after the block that requests it. Its recovery key is derived as the funded keys are, under
+another tag (`RECOVERY_KEY_TAG` in `crates/starknet-pq-devnet/src/chain_params.rs`), so
+anyone can derive it too. The wallet sends one recovery of it, as its transaction after the one
+that declares it (nonce 1): a config change signed by account 0's key alone that makes the
+recovery key the account's one key, at a threshold of 1. Like every change it cancels the
+account's waiting payments, and the wallet sends nothing from the account until it is due; it
+then signs the account's payments with the recovery key, with account 0's. When it starts, the
+wallet logs the account it recovers (`the wallet recovers this account by its guardian
+account=5 address=… recovery_key_hash=… nonce=1`), so that `spq_getAccount` can show the
+recovery: a `pending_change` whose `signer_set` is `guardian`, `due` once in force, and the
+recovery key alone in the config `in_force`. A devnet of fewer than 6 accounts has no account 5,
+and no recovery.
+
 Every fourth funded account, those of index 3 modulo 4, waits ten block intervals instead (at
 most 7 days, the network's longest transfer delay), for its transfers and for its owner's
 config changes, so that the wallet can cancel its payments. Once a block includes one, the
@@ -267,6 +282,7 @@ producer's mining RPC" above:
 | `peer connected` / `peer disconnected … peers=N` | a connection opened or closed, with the count after it |
 | `configured peer unreachable … attempts=N` (warning) | a `--peer` address refuses connections; it is dialed again every 5 s |
 | `no peer: payments paused` (warning) / `connected: payments running` | the wallet lost or regained its producers |
+| `the wallet recovers this account by its guardian account=5 address=… recovery_key_hash=… nonce=1` | at the wallet's start: the account it has recovered, the hash of the key the recovery installs and the nonce it is sent at (above) |
 
 `--verbose` adds the per-transaction and per-connection detail.
 

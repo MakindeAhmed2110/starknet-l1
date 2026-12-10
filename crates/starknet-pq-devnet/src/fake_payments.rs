@@ -1,8 +1,9 @@
 //! Fabricated payments for a development network's wallet: small amounts between the accounts
 //! the devnet's genesis funds ([`crate::chain_params`]), and for the accounts whose transfers
 //! wait long, config changes that cancel their payments and overdrafts that a release phase
-//! drops for insufficient funds unless the account received enough meanwhile. They exercise
-//! relay, signature verification, the pool, templates, the executor and its release phase.
+//! drops for insufficient funds unless the account received enough meanwhile, and for the
+//! account with recovery on, one recovery by its guardian. They exercise relay, signature
+//! verification, the pool, templates, the executor and its release phase.
 //! The `MAX_FAKE_*` bounds and [`OVERDRAWN_AMOUNT`] shape the fabricated payments; they are
 //! not protocol values.
 
@@ -17,14 +18,16 @@ use starknet_pq_p2p::transaction::{
 use starknet_pq_wallet::wallet::{Order, Payment};
 use starknet_pq_wallet::wallet_loop::OrderSource;
 
-use crate::chain_params::{BASE_PRICE, FundedAccounts, MAX_CONFIG_CHANGE_TIP, has_long_delay};
+use crate::chain_params::{
+    BASE_PRICE, FundedAccounts, MAX_CONFIG_CHANGE_TIP, RECOVERED_ACCOUNT_INDEX, has_long_delay,
+};
 
 /// Amounts are drawn from `1..=MAX_FAKE_AMOUNT`.
 pub const MAX_FAKE_AMOUNT: u64 = 100;
 /// Priorities per unit of gas are drawn from `1..=MAX_FAKE_PRIORITY`.
 pub const MAX_FAKE_PRIORITY: u64 = 20;
-// A change takes the priority of the payment it stands in place of, so the cap of a change
-// holds every priority drawn.
+// A change, a recovery included, takes the priority of the payment it stands in place of, so
+// the cap of a change holds every priority drawn.
 const _: () = assert!(MAX_FAKE_PRIORITY as u128 <= MAX_CONFIG_CHANGE_TIP);
 /// The highest base price a fabricated payment can be included at with its whole priority
 /// paid: twice the devnet's constant one. Its `price` is this plus its priority.
@@ -37,6 +40,9 @@ pub const FAKE_MAX_BASE_PRICE: u128 = 2 * BASE_PRICE as u128;
 pub const OVERDRAWN_AMOUNT: u128 = 1_000_000_000;
 /// The least time between two payments of a wallet: 6000 a minute.
 pub const MIN_PAYMENT_INTERVAL: Duration = Duration::from_millis(10);
+/// The nonce of the one recovery of [`RECOVERED_ACCOUNT_INDEX`] ([`Order::Recover`]): the one
+/// after its first transaction, which declares it, since a recovery carries no declaration.
+pub const RECOVERY_NONCE: u64 = 1;
 
 /// The gas of every fabricated payment after its account's first, from an account whose
 /// transfers do not wait: one transfer, signed by the account's one key, to an account the
@@ -122,8 +128,10 @@ impl FakePayments {
     }
 
     /// The order of paying account `account` at `nonce`. Every account pays at every nonce
-    /// but one whose transfers wait long ([`has_long_delay`]), which runs a cycle of four
-    /// nonces:
+    /// but two. Account [`RECOVERED_ACCOUNT_INDEX`] sends, at [`RECOVERY_NONCE`], a recovery
+    /// ([`Order::Recover`]): its guardian alone makes the account's recovery key its one key,
+    /// and the wallet signs its later payments with that key once the recovery is in force.
+    /// One whose transfers wait long ([`has_long_delay`]) runs a cycle of four nonces:
     ///
     /// 0. the payment;
     /// 1. a config change that changes nothing, which cancels that payment while it waits
@@ -135,14 +143,17 @@ impl FakePayments {
     ///    reaches the overdraft first, both being due in the same second, pays both, the
     ///    overdraft to the account itself.
     ///
-    /// A change and an overdraft take the price and the priority of the payment at their
-    /// nonce.
+    /// A recovery, a change and an overdraft take the price and the priority of the payment at
+    /// their nonce.
     pub fn order(&self, account: usize, nonce: u64) -> Order {
         let mut payment = self.payment(account, nonce);
+        let (price, priority) = (payment.price, payment.priority);
+        if account as u64 == RECOVERED_ACCOUNT_INDEX && nonce == RECOVERY_NONCE {
+            return Order::Recover { price, priority };
+        }
         if !has_long_delay(account as u64) {
             return Order::Pay(payment);
         }
-        let (price, priority) = (payment.price, payment.priority);
         match nonce % 4 {
             0 => Order::Pay(payment),
             1 => Order::Cancel { price, priority },

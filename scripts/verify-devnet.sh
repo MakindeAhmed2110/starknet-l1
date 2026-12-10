@@ -9,8 +9,9 @@
 # wallet's payments are included, its delayed ones released, and those it cancels or overdraws
 # dropped, both producers are on the same tip, and no process judged a signature or a block
 # invalid; and from the second producer's JSON-RPC API that it answers its health check and names
-# a tip at that height. Prints one line per step, so a failure names the step that failed, and
-# then the last lines of every log.
+# a tip at that height, and that the account the wallet has its guardian recover has the
+# recovery key alone in force and paid after it. Prints one line per step, so a failure names the
+# step that failed, and then the last lines of every log.
 # A process of this run that exits fails the run at once, so the figures read always come
 # from the processes started here, never from an earlier run still holding the ports.
 #
@@ -198,6 +199,38 @@ delayed_payments_released() {
     [ "${wallet:-0}" -ge 1 ] && [ "${released_0:-0}" -ge 1 ] && [ "${released_1:-0}" -ge 1 ]
 }
 
+# One funded account has recovery on: at the nonce after its declaration the wallet sends a
+# recovery its guardian signs alone, which makes the account's recovery key its one key two
+# seconds after its block, and then pays from it with that key. The wallet logs the account's
+# address, the key's hash and the recovery's nonce when it starts. The second producer's API
+# shows the key alone in force, put there by the last change, which the guardian signed alone
+# and is due, and a nonce two past the recovery's: a payment was included after it, which only
+# the recovery key could sign once the change was due, and none could while it was not.
+recovery_line=""
+account_recovered() {
+    local address key_hash recovery_nonce account nonce in_force signer_set due
+    [ -n "$recovery_line" ] \
+        || recovery_line=$(grep 'the wallet recovers this account' "$log_dir/wallet.log" || true)
+    address=$(printf '%s' "$recovery_line" | sed -n 's/.* address=\([0-9a-f]*\).*/\1/p')
+    key_hash=$(printf '%s' "$recovery_line" | sed -n 's/.* recovery_key_hash=\([0-9a-f]*\).*/\1/p')
+    recovery_nonce=$(printf '%s' "$recovery_line" | sed -n 's/.* nonce=\([0-9][0-9]*\).*/\1/p')
+    if [ -z "$address" ] || [ -z "$key_hash" ] || [ -z "$recovery_nonce" ]; then
+        seen="the wallet logged no account it recovers"
+        return 1
+    fi
+    account=$(curl --silent --max-time 2 --noproxy '*' --header 'Content-Type: application/json' \
+        --data "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"spq_getAccount\",\"params\":{\"address\":\"0x$address\"}}" \
+        "http://127.0.0.1:$api_port/v0" || true)
+    nonce=$(printf '%s' "$account" | grep -o '"nonce":[0-9]*' | head -n 1 | cut -d: -f2 || true)
+    in_force=$(printf '%s' "$account" | sed -n 's/.*"in_force":{"key_hashes":\[\([^]]*\)\].*/\1/p')
+    signer_set=$(printf '%s' "$account" | sed -n 's/.*"signer_set":"\([a-z]*\)".*/\1/p')
+    due=$(printf '%s' "$account" | sed -n 's/.*"due":\([a-z]*\).*/\1/p')
+    seen="account 0x$address, recovery key 0x$key_hash at nonce $recovery_nonce: nonce=${nonce:-?}"
+    seen+=" keys in force=${in_force:-?} last change signed by ${signer_set:-none} due=${due:-?}"
+    [ "$in_force" = "\"0x$key_hash\"" ] && [ "$signer_set" = guardian ] && [ "$due" = true ] \
+        && [ "${nonce:-0}" -ge $((recovery_nonce + 2)) ]
+}
+
 # Every fourth funded account's payments wait ten block intervals, and the wallet follows each
 # with a config change that changes nothing, which cancels it: the wallet saw one dropped, and the
 # release phase of both producers dropped at least one as canceled.
@@ -273,6 +306,8 @@ step "the miner's proofs were accepted for the chain's blocks, which pay its pro
     miner_proofs_accepted
 step "the wallet's payments are included in blocks" payments_included
 step "the wallet's delayed payments are released on both producers" delayed_payments_released
+step "the wallet's recovery is in force and the account pays with its recovery key" \
+    account_recovered
 step "the wallet's canceled payments are dropped on both producers" delayed_payments_canceled
 step "the wallet's overdrafts are dropped for funds on both producers" delayed_payments_overdrawn
 step "both producers are on the same tip" producers_agree

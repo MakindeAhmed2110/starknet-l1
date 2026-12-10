@@ -1,4 +1,5 @@
 use ledger_core::gas::{BODY_BYTE_GAS, DEFINITION_BYTE_GAS};
+use ledger_core::{AccountRecord, BoundedVec, ConfigInForce, DefinitionChange, SignerKeyHashes};
 use starknet_pq_p2p::transaction::SignatureScheme;
 
 /// The gas of a fabricated payment after its account's first: one signature verification, the
@@ -166,8 +167,8 @@ fn test_an_account_with_a_long_delay_cancels_a_payment_and_overdraws_another() {
             assert_eq!(payments.next_order(account, nonce), expected);
             assert_eq!(payments.is_urgent(account, nonce), nonce % 2 == 1);
         }
-        // The others pay at every nonce, in turn.
-        for account in [0, 1, 2, 4, 5, 6] {
+        // The others pay at every nonce, in turn, but account 5 at its recovery's.
+        for account in [0, 1, 2, 4, 6] {
             assert_eq!(
                 payments.next_order(account, nonce),
                 Order::Pay(payments.payment(account, nonce))
@@ -175,6 +176,96 @@ fn test_an_account_with_a_long_delay_cancels_a_payment_and_overdraws_another() {
             assert!(!payments.is_urgent(account, nonce));
         }
     }
+}
+
+#[test]
+fn test_account_5_is_recovered_at_nonce_1_and_pays_at_every_other_nonce() {
+    let mut payments = FakePayments::new(accounts(), 8, 3);
+    for nonce in 0..8 {
+        // The recovery takes the price and the priority of the payment at its nonce, and waits
+        // its turn like a payment.
+        let payment = payments.payment(5, nonce);
+        let (price, priority) = (payment.price, payment.priority);
+        let expected = if nonce == 1 {
+            Order::Recover { price, priority }
+        } else {
+            Order::Pay(payment)
+        };
+        assert_eq!(payments.next_order(5, nonce), expected);
+        assert!(!payments.is_urgent(5, nonce));
+    }
+}
+
+#[test]
+fn test_the_wallet_has_account_0_alone_recover_account_5_then_pays_with_its_recovery_key() {
+    let accounts = accounts();
+    let payments = FakePayments::new(Arc::clone(&accounts), accounts.len(), 3);
+    let mut wallet = Wallet::new(
+        accounts.wallet_accounts(),
+        WalletConfig {
+            network: NetworkId(7),
+            rebroadcast_after_secs: 30,
+            keep_nonces: 2,
+        },
+    );
+    let record = |nonce: u64| AccountRecord {
+        balance: Amount(FUNDED_BALANCE),
+        nonce: Nonce(nonce),
+        ..AccountRecord::default()
+    };
+    let in_force = |definition| ConfigInForce {
+        definition,
+        cancel_count: 0,
+        pending_change: None,
+    };
+    let guardian_key_hash = accounts.key(0).public_key().key_hash();
+    let recovery_key_hash = accounts.recovery_key(5).unwrap().public_key().key_hash();
+    // Account 0 and account 5 have declared themselves.
+    wallet.observe(0, record(1), 1_000);
+    wallet.observe(5, record(RECOVERY_NONCE), 1_000);
+    let declared = accounts.declaration(5).definition.clone();
+    wallet.observe_config(5, Some(in_force(declared.clone())));
+    // The recovery: account 0's key alone signs a change to the recovery key alone, at a
+    // threshold of 1.
+    let recovery = wallet
+        .send(5, payments.order(5, RECOVERY_NONCE), 1_000)
+        .unwrap();
+    let change = DefinitionChange {
+        key_hashes: Some(BoundedVec::new(vec![recovery_key_hash]).unwrap()),
+        threshold: Some(1),
+        ..DefinitionChange::default()
+    };
+    assert_eq!(recovery.action_body().signer_set, SignerSet::Guardian);
+    assert_eq!(recovery.action_body().nonce, Nonce(RECOVERY_NONCE));
+    assert_eq!(
+        recovery.action_body().action,
+        Action::ChangeDefinition(change.clone())
+    );
+    assert_eq!(
+        recovery.verify_signatures().unwrap(),
+        SignerKeyHashes {
+            owner: None,
+            custodian: Some(guardian_key_hash),
+        }
+    );
+    // Once it is in force, the payment at the next nonce is signed by the recovery key, with
+    // account 0's.
+    wallet.observe(5, record(RECOVERY_NONCE + 1), 1_010);
+    wallet.observe_config(5, Some(in_force(declared.with_change(&change).unwrap())));
+    let payment = wallet
+        .send(5, payments.order(5, RECOVERY_NONCE + 1), 1_010)
+        .unwrap();
+    assert_eq!(
+        payment.action_body().action,
+        Action::Transfers(payments.payment(5, RECOVERY_NONCE + 1).transfers)
+    );
+    assert_eq!(
+        payment.verify_signatures().unwrap(),
+        SignerKeyHashes {
+            owner: Some(recovery_key_hash),
+            custodian: Some(guardian_key_hash),
+        }
+    );
 }
 
 #[test]

@@ -105,8 +105,9 @@ const SLH_BLAKE2S_128F: SignatureScheme = SignatureScheme::SlhBlake2s128f;
 /// The address of each funded account, as `(network, scheme, index, address hex)`: the address
 /// of its declaration, where the genesis state funds it, at a block interval of 10 seconds. It
 /// pins the derivation of the key, of the salt and of the definition: one of odd index names
-/// account 0 as its guardian, and one of index 3 modulo 4 has the long delay, which the block
-/// interval sets. The demo wallet (`devtools/demo-wallet/signer/src/funded_account_test.rs`)
+/// account 0 as its guardian, one of index 3 modulo 4 has the long delay, which the block
+/// interval sets, and account 5 has recovery on. The demo wallet
+/// (`devtools/demo-wallet/signer/src/funded_account_test.rs`)
 /// keeps a copy of both derivations and pins these same addresses: a change that fails this
 /// test changes the wallet's accounts too.
 #[rustfmt::skip]
@@ -118,6 +119,7 @@ const PINNED_FUNDED_ADDRESSES: &[(u64, SignatureScheme, u64, &str)] = &[
     (1, SLH_BLAKE2S, 1, "6b56f04e208252b47e3c02fa768b50b7c877427dbdc36335b7b94cdd5763699b"),
     (1, SLH_BLAKE2S, 2, "4222b81c40be50033beb3f593c253768dc1a80003cac4cc850902fe5076da912"),
     (1, SLH_BLAKE2S, 3, "4f5bfa25343f669eb92afb39e7a9fc37ce6e05afd2c8035e09a280f72bb33875"),
+    (1, SLH_BLAKE2S, 5, "965ea0a8658d5aab6f713c1aa39f8f7f3f8b68df1b2933d21f157c7de016f668"),
     (1, SLH_BLAKE2S, 500, "9cee7900f6bbf150d88210eb236a9302dbae7a1986f51d8ea8537bf867e4d5b7"),
     (1, SLH_BLAKE2S, 509, "659ca1a7b3b54cfc04782e8d6ad2e6eb5c4c02f03ae9b6ac2da5de82dc2789eb"),
     (1, SLH_BLAKE2S, 511, "99141cd2b884908a1c8447abe338d4586de7f75fb73108767e03907dc0535711"),
@@ -218,8 +220,14 @@ fn a_funded_account_declares_its_key_alone_under_a_salt_of_its_network_and_index
     assert_eq!(definition.guardian(), None);
     // One of odd index: its key signs alone, its transfers and its owner's changes wait the
     // shortest delay, or ten block intervals at index 3 modulo 4, account 0 is its guardian,
-    // and its guardian alone changes nothing.
-    for (index, delay_secs) in [(1, 2), (3, 100), (5, 2), (7, 100)] {
+    // and its guardian alone changes nothing, but for account 5, which it may recover after 2
+    // seconds.
+    for (index, delay_secs, recovery_delay) in [
+        (1, 2, RecoveryDelay::Never),
+        (3, 100, RecoveryDelay::Never),
+        (5, 2, RecoveryDelay::After(2)),
+        (7, 100, RecoveryDelay::Never),
+    ] {
         let definition = &accounts.declaration(index).definition;
         assert_eq!(accounts.declaration(index).salt, salt(7, index as u64));
         assert_eq!(
@@ -229,7 +237,7 @@ fn a_funded_account_declares_its_key_alone_under_a_salt_of_its_network_and_index
         assert_eq!(definition.threshold(), 1);
         assert_eq!(definition.transfer_delay_seconds(), delay_secs);
         assert_eq!(definition.owner_delay_seconds(), delay_secs);
-        assert_eq!(definition.recovery_delay(), RecoveryDelay::Never);
+        assert_eq!(definition.recovery_delay(), recovery_delay);
         assert!(definition.watchtowers().is_empty());
         assert_eq!(definition.guardian(), Some(accounts.address(0)));
         assert!(accounts.wallet_accounts()[index].transfers_wait());
@@ -254,6 +262,87 @@ fn a_funded_account_declares_its_key_alone_under_a_salt_of_its_network_and_index
     assert_ne!(
         accounts.address(3).as_bytes(),
         accounts.key(3).public_key().key_hash().0.as_bytes()
+    );
+}
+
+#[test]
+fn test_account_5_alone_has_recovery_on_with_a_recovery_key_anyone_can_derive() {
+    let params = params(7, 10);
+    let accounts = FundedAccounts::new(&params);
+    // Of the 8 accounts, account 5 alone: its guardian may recover it after its owner delay,
+    // 2 seconds, which the network's bounds accept. A second shorter is below its owner delay.
+    let with_recovery: Vec<usize> = (0..accounts.len())
+        .filter(|&index| {
+            accounts.declaration(index).definition.recovery_delay() != RecoveryDelay::Never
+        })
+        .collect();
+    assert_eq!(with_recovery, [5]);
+    let definition = &accounts.declaration(5).definition;
+    assert_eq!(definition.recovery_delay(), RecoveryDelay::After(2));
+    assert_eq!(definition.owner_delay_seconds(), 2);
+    assert_eq!(definition.guardian(), Some(accounts.address(0)));
+    assert_eq!(
+        params
+            .delay_params()
+            .delay_bounds()
+            .check_definition(definition),
+        Ok(())
+    );
+    assert_eq!(
+        AccountDelays::new(2, 2, RecoveryDelay::After(1)),
+        Err(
+            ledger_core::AccountDelaysError::RecoveryDelayBelowOwnerDelay {
+                owner_delay_seconds: 2,
+                recovery_delay_seconds: 1,
+            }
+        )
+    );
+    // Its recovery key's seed: the first 48 bytes of the blocks
+    // H("SNPQ/DEVNET-RECOVERY-KEY/v0", network id, index, counter) for counters 0 and 1.
+    let block = |counter: u64| {
+        ledger_hash(
+            DomainTag::new("SNPQ/DEVNET-RECOVERY-KEY/v0"),
+            &[
+                &7u64.to_be_bytes(),
+                &5u64.to_be_bytes(),
+                &counter.to_be_bytes(),
+            ],
+        )
+    };
+    let seed = [block(0).as_bytes().as_slice(), &block(1).as_bytes()[..16]].concat();
+    assert_eq!(seed.len(), SignatureScheme::SlhBlake2s128s.seed_bytes());
+    let recovery_key = SigningKey::from_seed(SignatureScheme::SlhBlake2s128s, &seed).unwrap();
+    // Account 5 alone has one, and the wallet holds it for account 5 alone.
+    let wallet_accounts = accounts.wallet_accounts();
+    assert_eq!(wallet_accounts.len(), accounts.len());
+    for (index, wallet_account) in wallet_accounts.iter().enumerate() {
+        let expected = (index == 5).then(|| recovery_key.public_key());
+        assert_eq!(
+            accounts.recovery_key(index).map(SigningKey::public_key),
+            expected
+        );
+        assert_eq!(
+            wallet_account.recovery_key().map(SigningKey::public_key),
+            expected
+        );
+    }
+    // A devnet of 5 accounts funds no account 5, so none of its accounts has a recovery key.
+    let few = FundedAccounts::new(&ChainParams {
+        num_funded_accounts: 5,
+        ..params
+    });
+    assert_eq!(
+        (0..few.len())
+            .filter(|&index| few.recovery_key(index).is_some())
+            .count(),
+        0
+    );
+    assert_eq!(
+        few.wallet_accounts()
+            .iter()
+            .filter(|account| account.recovery_key().is_some())
+            .count(),
+        0
     );
 }
 
