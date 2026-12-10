@@ -305,7 +305,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     assert_eq!(
         result(api, "spq_getNetwork", json!({})).await,
         json!({
-            "api_version": "0.5.0",
+            "api_version": "0.6.0",
             "network_id": 45,
             "genesis_hash": genesis_hash,
             "scheme": "SLH-BLAKE2s-128s",
@@ -488,6 +488,8 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             "height": included_height,
             "position": 0,
             "depth": tip["height"].as_u64().unwrap() - included_height + 1,
+            // Paid at once: nothing waits.
+            "delayed": null,
         })
     );
 
@@ -860,6 +862,32 @@ async fn a_transfer_that_waits_is_listed_in_the_releases_of_the_block_that_relea
         before_release["timestamp"].as_u64().unwrap() < due_time,
         "released a block late, after {before_release}, due at {due_time}"
     );
+
+    // Its status shows it waiting until the block that releases it, and released from then.
+    let released_status = json!({
+        "state": "released",
+        "reason": null,
+        "release_time": due_time,
+        "block_hash": released_in["hash"],
+    });
+    let read_before_release =
+        included["tip"]["height"].as_u64().unwrap() < released_in["height"].as_u64().unwrap();
+    assert_eq!(
+        included["delayed"],
+        if read_before_release {
+            json!({"state": "waiting", "reason": null, "release_time": due_time, "block_hash": null})
+        } else {
+            released_status.clone()
+        },
+        "{included}"
+    );
+    let status = result(
+        api,
+        "spq_getTransactionStatus",
+        json!({"hash": transfer_hash}),
+    )
+    .await;
+    assert_eq!(status["delayed"], released_status, "{status}");
     api_server.stop().await;
     api_node.shutdown().await;
     producer.shutdown().await;

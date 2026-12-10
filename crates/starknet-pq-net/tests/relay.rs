@@ -623,6 +623,7 @@ async fn a_local_submission_reports_the_senders_account_of_its_own_turn() {
             placement: TxPlacement::Pool {
                 price_below_base: false
             },
+            delayed: Ok(None),
         }
     );
 

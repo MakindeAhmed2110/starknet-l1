@@ -47,6 +47,7 @@ use crate::transaction::{
     Action as TxAction, ActionBody, Amount, Nonce, Transaction, TransactionBody, action_least_gas,
     authorization_digest, have_positive_amounts, size_bytes,
 };
+use crate::transfer_status::{self, DelayedStatus, DelayedStatusError};
 use crate::tx_execution::{Signers, TxFailure};
 use crate::tx_list_entry::{TxListEntry, listed_tx_ids};
 use crate::tx_placement::TxPlacement;
@@ -831,6 +832,35 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             return TxPlacement::Waiting;
         }
         TxPlacement::Unknown
+    }
+
+    /// Where the delayed transfer requested by `tx_id` stands at the tip, from its entries in
+    /// the status index and its sender's cancel count ([`transfer_status::delayed_status`]):
+    /// `None` for a transaction that requested no delayed transfer on the current chain; else
+    /// its state, waiting, released or dropped.
+    ///
+    /// # Errors
+    ///
+    /// [`DelayedStatusError`] for entries, or a sender's config row, that the node's own
+    /// writes should not have left.
+    pub fn delayed_status(
+        &self,
+        tx_id: TxHash,
+    ) -> Result<Option<DelayedStatus>, DelayedStatusError> {
+        transfer_status::delayed_status(
+            self.storage.transfer_status(tx_id),
+            |block_hash| {
+                self.chain
+                    .get(*block_hash)
+                    .filter(|_| self.chain.is_on_main_chain(*block_hash))
+                    .map(|stored| stored.height.0)
+            },
+            |sender| {
+                self.storage
+                    .account_config(sender)
+                    .map(|row| row.cancel_count())
+            },
+        )
     }
 
     /// What the release phases of the top blocks of the current chain did with the delayed

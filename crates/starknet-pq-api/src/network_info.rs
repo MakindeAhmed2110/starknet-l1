@@ -9,7 +9,7 @@ use crate::hex_param::serialize_block_hash;
 
 /// The API's version: its first number changes with the path (`/v0`), the others with what
 /// the methods take and return. Until mainnet a release may change the API.
-pub const API_VERSION: &str = "0.5.0";
+pub const API_VERSION: &str = "0.6.0";
 
 /// The transaction format a node accepts in `spq_submitTransaction`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]

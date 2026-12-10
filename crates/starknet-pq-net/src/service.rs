@@ -31,6 +31,7 @@ use starknet_pq_p2p::rules::ConsensusRules;
 use starknet_pq_p2p::seal::Seal;
 use starknet_pq_p2p::storage::{AccountRecord, ChainTip, Storage, StoredHeader};
 use starknet_pq_p2p::transaction::{Transaction, TransactionBody};
+use starknet_pq_p2p::transfer_status::{DelayedStatus, DelayedStatusError};
 use starknet_pq_p2p::tx_list_entry::{TxListEntry, listed_tx_ids};
 use starknet_pq_p2p::tx_placement::TxPlacement;
 use starknet_pq_p2p::units::{Height, NetworkId, PeerId};
@@ -144,6 +145,10 @@ pub struct TipWithHeader {
 pub struct TxStatus {
     pub tip: ChainTip,
     pub placement: TxPlacement,
+    /// For an included transaction, where the transfer it requested stands
+    /// ([`Node::delayed_status`]); `Ok(None)` for one that requested no delayed transfer, and
+    /// for a transaction no block of the current chain includes.
+    pub delayed: Result<Option<DelayedStatus>, DelayedStatusError>,
 }
 
 /// What the node says of one delayed transfer a wallet follows
@@ -192,8 +197,8 @@ pub struct BlockContents {
     pub bodies: Option<Vec<TransactionBody>>,
     /// Each delayed transfer the block's release phase examined, in order, with its sender and
     /// its outcome (`docs/agents/ACCOUNT_TX_DESIGN.md`, 4.4): `None` when not asked for, or
-    /// when the node does not hold the list, for a block it connected before it kept lists or
-    /// one off the current chain. Empty for genesis, which has no release phase.
+    /// for a block off the current chain, whose list the node does not hold. Empty for
+    /// genesis, which has no release phase.
     pub releases: Option<Vec<ReleaseListEntry>>,
 }
 
@@ -1143,9 +1148,17 @@ where
                 }));
             }
             Command::TxStatus(tx_id, reply) => {
+                let placement = self.node.tx_placement(tx_id);
+                let delayed = match placement {
+                    TxPlacement::Included { .. } => self.node.delayed_status(tx_id),
+                    TxPlacement::Unknown | TxPlacement::Pool { .. } | TxPlacement::Waiting => {
+                        Ok(None)
+                    }
+                };
                 let _ = reply.send(TxStatus {
                     tip: self.node.tip(),
-                    placement: self.node.tx_placement(tx_id),
+                    placement,
+                    delayed,
                 });
             }
             Command::ReleaseReports(transfers, reply) => {

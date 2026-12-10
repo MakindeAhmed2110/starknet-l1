@@ -7,6 +7,7 @@ use starknet_pq_p2p::hash::{Address, TxHash};
 use starknet_pq_p2p::release_outcome::{ReleaseEffect, ReleaseListEntry};
 use starknet_pq_p2p::storage::{AccountRecord, ChainTip};
 use starknet_pq_p2p::transaction::{Action, TransactionBody};
+use starknet_pq_p2p::transfer_status::{DelayedState, DelayedStatus, DropReason};
 use starknet_pq_p2p::tx_list_entry::TxListEntry;
 use starknet_pq_p2p::tx_placement::TxPlacement;
 
@@ -129,8 +130,8 @@ impl SubmitResult {
 }
 
 /// The result of `spq_getTransactionStatus`. `price_below_base` comes with
-/// [`StatusName::Pool`] alone, and `block_hash`, `height`, `position` and `depth` with
-/// [`StatusName::Included`] alone.
+/// [`StatusName::Pool`] alone, and `block_hash`, `height`, `position`, `depth` and `delayed`
+/// with [`StatusName::Included`] alone.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct TxStatusResult {
     pub tip: TipRef,
@@ -151,10 +152,26 @@ pub struct TxStatusResult {
     /// counted: 1 for a transaction in the tip.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub depth: Option<u64>,
+    /// Where the delayed transfer it requested stands: waiting, released or dropped; `null`
+    /// for a transaction that requested no delayed transfer, such as one paid at once.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delayed: Option<Option<DelayedResult>>,
 }
 
-impl From<TxStatus> for TxStatusResult {
-    fn from(status: TxStatus) -> Self {
+impl TxStatusResult {
+    /// The status of `tx_id` as the node read it.
+    ///
+    /// # Errors
+    ///
+    /// [`ApiError::BrokenState`] for entries of the status index, or a sender's config row,
+    /// that break their rules.
+    pub fn new(tx_id: TxHash, status: TxStatus) -> Result<Self, ApiError> {
+        let delayed = status.delayed.map_err(|error| ApiError::BrokenState {
+            reason: format!(
+                "the delayed transfer of {}: {error}",
+                to_hex(tx_id.as_bytes())
+            ),
+        })?;
         let mut result = Self {
             tip: status.tip.into(),
             status: StatusName::Unknown,
@@ -163,6 +180,7 @@ impl From<TxStatus> for TxStatusResult {
             height: None,
             position: None,
             depth: None,
+            delayed: None,
         };
         match status.placement {
             TxPlacement::Unknown => {}
@@ -182,9 +200,57 @@ impl From<TxStatus> for TxStatusResult {
                 result.position = Some(position);
                 // A block of the current chain is at or below the tip.
                 result.depth = Some(status.tip.height.0.saturating_sub(height.0) + 1);
+                result.delayed = Some(delayed.map(DelayedResult::from));
             }
         }
-        result
+        Ok(result)
+    }
+}
+
+/// What became of a delayed transfer, at the tip.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DelayedStateName {
+    /// It waits for its release time.
+    Waiting,
+    /// A block released it: the sender was debited and every recipient credited.
+    Released,
+    /// It was dropped, and nothing was paid.
+    Dropped,
+}
+
+/// Where a delayed transfer stands at the tip (`docs/agents/ACCOUNT_TX_DESIGN.md`, 4.4).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DelayedResult {
+    pub state: DelayedStateName,
+    /// Why it was dropped; `null` unless `state` is `dropped`.
+    pub reason: Option<DropReasonName>,
+    /// The release time it has or last had, in seconds: the first block timestamp at which it
+    /// may be, or for a dropped transfer could have been, released; its request's, or its last
+    /// reschedule's.
+    pub release_time: u64,
+    /// The block that released or dropped it; `null` while it waits, and for a transfer a
+    /// config change canceled that no block has dropped yet.
+    pub block_hash: Option<String>,
+}
+
+impl From<DelayedStatus> for DelayedResult {
+    fn from(status: DelayedStatus) -> Self {
+        let (state, reason, block_hash) = match status.state {
+            DelayedState::Waiting => (DelayedStateName::Waiting, None, None),
+            DelayedState::Released { block_hash } => {
+                (DelayedStateName::Released, None, Some(block_hash))
+            }
+            DelayedState::Dropped { reason, block_hash } => {
+                (DelayedStateName::Dropped, Some(reason.into()), block_hash)
+            }
+        };
+        Self {
+            state,
+            reason,
+            release_time: status.release_time,
+            block_hash: block_hash.map(|hash| to_hex(hash.as_bytes())),
+        }
     }
 }
 
@@ -293,6 +359,15 @@ pub enum DropReasonName {
     Canceled,
     /// The sender's balance did not cover its amounts.
     InsufficientFunds,
+}
+
+impl From<DropReason> for DropReasonName {
+    fn from(reason: DropReason) -> Self {
+        match reason {
+            DropReason::Canceled => Self::Canceled,
+            DropReason::InsufficientFunds => Self::InsufficientFunds,
+        }
+    }
 }
 
 /// One delayed transfer a block's release phase examined

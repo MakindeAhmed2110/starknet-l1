@@ -9025,8 +9025,10 @@ fn test_a_blocks_list_of_releases_is_stored_with_it_and_deleted_when_it_leaves_t
 }
 
 #[test]
-fn test_a_transfers_entries_in_the_status_index_come_and_go_with_their_blocks() {
-    use crate::transfer_status::{DelayedRequest, TransferStatusEntry};
+fn test_a_transfers_entries_in_the_status_index_and_its_status_come_and_go_with_their_blocks() {
+    use crate::transfer_status::{
+        DelayedRequest, DelayedState, DelayedStatus, TransferStatusEntry,
+    };
 
     let (mut node, peer, transfer, due_time) = node_with_a_waiting_transfer();
     let status = |node: &TestNode| -> HashMap<BlockHash, TransferStatusEntry> {
@@ -9034,6 +9036,12 @@ fn test_a_transfers_entries_in_the_status_index_come_and_go_with_their_blocks() 
             .transfer_status(transfer.tx_hash())
             .into_iter()
             .collect()
+    };
+    let delayed = |state| {
+        Ok(Some(DelayedStatus {
+            state,
+            release_time: due_time,
+        }))
     };
     // The block that included the request holds its entry: the sender, its count, its time.
     let request_block = node.tip().hash;
@@ -9046,6 +9054,10 @@ fn test_a_transfers_entries_in_the_status_index_come_and_go_with_their_blocks() 
         }),
     );
     assert_eq!(status(&node), HashMap::from([request]));
+    assert_eq!(
+        node.delayed_status(transfer.tx_hash()),
+        delayed(DelayedState::Waiting)
+    );
 
     // The block at the due time adds the release.
     let released = TransferStatusEntry::Examined(ReleaseEffect::Released);
@@ -9054,9 +9066,15 @@ fn test_a_transfers_entries_in_the_status_index_come_and_go_with_their_blocks() 
         status(&node),
         HashMap::from([request, (release_block, released)])
     );
+    assert_eq!(
+        node.delayed_status(transfer.tx_hash()),
+        delayed(DelayedState::Released {
+            block_hash: release_block
+        })
+    );
 
     // A heavier branch stamped before the due time takes the release off the chain, and its
-    // entry with it; the request stays.
+    // entry with it; the request stays, and the transfer waits again.
     let request_time = node.chain().get(request_block).unwrap().header.timestamp;
     let first = block_on(request_block, &[], request_time + 1 - NOW);
     let second = block_on(first.hash(), &[], request_time + 2 - NOW);
@@ -9064,6 +9082,10 @@ fn test_a_transfers_entries_in_the_status_index_come_and_go_with_their_blocks() 
     announce(&mut node, peer, &second);
     assert_eq!(node.tip().hash, second.hash());
     assert_eq!(status(&node), HashMap::from([request]));
+    assert_eq!(
+        node.delayed_status(transfer.tx_hash()),
+        delayed(DelayedState::Waiting)
+    );
 
     // A block on the new tip at the due time releases it again, under its own hash.
     let release_again = release_at(&mut node, peer, due_time);
@@ -9071,8 +9093,15 @@ fn test_a_transfers_entries_in_the_status_index_come_and_go_with_their_blocks() 
         status(&node),
         HashMap::from([request, (release_again, released)])
     );
+    assert_eq!(
+        node.delayed_status(transfer.tx_hash()),
+        delayed(DelayedState::Released {
+            block_hash: release_again
+        })
+    );
 
-    // A heavier branch from genesis takes the request off the chain too: no entry is left.
+    // A heavier branch from genesis takes the request off the chain too: no entry is left,
+    // and no transfer waits.
     let genesis = node.storage().main_chain_at(Height(0)).expect("genesis");
     let mut parent = genesis;
     for offset in 1..=5 {
@@ -9082,6 +9111,62 @@ fn test_a_transfers_entries_in_the_status_index_come_and_go_with_their_blocks() 
     }
     assert_eq!(node.tip().hash, parent);
     assert_eq!(status(&node), HashMap::new());
+    assert_eq!(node.delayed_status(transfer.tx_hash()), Ok(None));
+}
+
+#[test]
+fn test_a_config_change_cancels_a_waiting_transfer_at_once_and_a_block_drops_it_later() {
+    use ledger_core::DefinitionChange;
+
+    use crate::transfer_status::{DelayedState, DelayedStatus, DropReason};
+
+    let (mut node, peer, transfer, due_time) = node_with_a_waiting_transfer();
+    let canceled = |block_hash| {
+        Ok(Some(DelayedStatus {
+            state: DelayedState::Dropped {
+                reason: DropReason::Canceled,
+                block_hash,
+            },
+            release_time: due_time,
+        }))
+    };
+    // A block before the due time includes a config change of the sender, which raises its
+    // cancel count: the transfer is canceled, though no block has dropped it yet.
+    let change = signed_by(
+        1,
+        ActionBody {
+            sender: transfer.sender(),
+            action: crate::transaction::Action::ChangeDefinition(DefinitionChange::default()),
+            ..body(1, 1, 2, 9, 1)
+        },
+    );
+    deliver(&mut node, peer, &change);
+    let change_time = node.chain().get(node.tip().hash).unwrap().header.timestamp + 1;
+    assert!(change_time < due_time);
+    node.tick(change_time);
+    let changing = templates(&node.drain_actions())
+        .pop()
+        .flatten()
+        .expect("a template with the change");
+    assert_eq!(listed_tx_ids(&changing.tx_list), vec![change.tx_hash()]);
+    let change_block = relayed(changing.header, changing.tx_list);
+    node.handle_message(
+        peer,
+        Message::BlockAnnounce(change_block.clone()),
+        change_time,
+    );
+    node.drain_actions();
+    assert_eq!(node.tip().hash, change_block.hash());
+    assert_eq!(node.delayed_status(transfer.tx_hash()), canceled(None));
+
+    // The block at the due time examines its row and drops it.
+    let drop_block = release_at(&mut node, peer, due_time);
+    assert_eq!(
+        node.delayed_status(transfer.tx_hash()),
+        canceled(Some(drop_block))
+    );
+    // The change requested no transfer that waits.
+    assert_eq!(node.delayed_status(change.tx_hash()), Ok(None));
 }
 
 /// The requests among `actions` to `peer`: the transaction requests it is sent, in order.

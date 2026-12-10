@@ -10,6 +10,7 @@ use starknet_pq_p2p::node::ConfigAtTip;
 use starknet_pq_p2p::release_outcome::ReleaseOutcome;
 use starknet_pq_p2p::storage::{BlockStatus, StoredHeader};
 use starknet_pq_p2p::transaction::{ActionBody, Amount, Nonce, Transfer, Transfers};
+use starknet_pq_p2p::transfer_status::DelayedStatusError;
 use starknet_pq_p2p::units::{Height, Work};
 
 use super::*;
@@ -157,11 +158,12 @@ fn test_an_account_shows_its_config_and_fails_on_a_row_that_gives_none() {
 #[test]
 fn a_status_carries_only_the_fields_of_its_placement() {
     let status = |placement| {
-        serde_json::to_value(TxStatusResult::from(TxStatus {
+        let status = TxStatus {
             tip: tip(10),
             placement,
-        }))
-        .unwrap()
+            delayed: Ok(None),
+        };
+        serde_json::to_value(TxStatusResult::new(TxHash(Digest([5; 32])), status).unwrap()).unwrap()
     };
     let tip_ref = json!({"hash": hex_of(0xaa), "height": 10});
     assert_eq!(
@@ -193,9 +195,89 @@ fn a_status_carries_only_the_fields_of_its_placement() {
                 "height": height,
                 "position": 2,
                 "depth": depth,
+                "delayed": null,
             })
         );
     }
+}
+
+#[test]
+fn test_an_included_transfer_that_waits_shows_where_it_stands() {
+    let delayed = |state| {
+        let status = TxStatus {
+            tip: tip(10),
+            placement: TxPlacement::Included {
+                block_hash: BlockHash(Digest([6; 32])),
+                height: Height(7),
+                position: 0,
+            },
+            delayed: Ok(Some(DelayedStatus {
+                state,
+                release_time: 1_764_750_120,
+            })),
+        };
+        let result = TxStatusResult::new(TxHash(Digest([5; 32])), status).unwrap();
+        serde_json::to_value(result).unwrap()["delayed"].clone()
+    };
+    let shown = [
+        (
+            DelayedState::Waiting,
+            json!({"state": "waiting", "reason": null, "release_time": 1_764_750_120_u64,
+                "block_hash": null}),
+        ),
+        (
+            DelayedState::Released {
+                block_hash: BlockHash(Digest([9; 32])),
+            },
+            json!({"state": "released", "reason": null, "release_time": 1_764_750_120_u64,
+                "block_hash": hex_of(9)}),
+        ),
+        (
+            DelayedState::Dropped {
+                reason: DropReason::InsufficientFunds,
+                block_hash: Some(BlockHash(Digest([9; 32]))),
+            },
+            json!({"state": "dropped", "reason": "insufficient_funds",
+                "release_time": 1_764_750_120_u64, "block_hash": hex_of(9)}),
+        ),
+        (
+            DelayedState::Dropped {
+                reason: DropReason::Canceled,
+                block_hash: None,
+            },
+            json!({"state": "dropped", "reason": "canceled", "release_time": 1_764_750_120_u64,
+                "block_hash": null}),
+        ),
+    ];
+    for (state, expected) in shown {
+        assert_eq!(delayed(state), expected, "{state:?}");
+    }
+}
+
+#[test]
+fn test_a_status_index_that_breaks_its_rules_is_a_broken_state() {
+    let status = TxStatus {
+        tip: tip(10),
+        placement: TxPlacement::Included {
+            block_hash: BlockHash(Digest([6; 32])),
+            height: Height(7),
+            position: 0,
+        },
+        delayed: Err(DelayedStatusError::SecondRequest {
+            block_hash: BlockHash(Digest([9; 32])),
+        }),
+    };
+    assert_eq!(
+        TxStatusResult::new(TxHash(Digest([5; 32])), status),
+        Err(ApiError::BrokenState {
+            reason: format!(
+                "the delayed transfer of {}: block {} has a second request of the transfer in \
+                 the status index",
+                hex_of(5),
+                hex_of(9)
+            ),
+        })
+    );
 }
 
 #[test]

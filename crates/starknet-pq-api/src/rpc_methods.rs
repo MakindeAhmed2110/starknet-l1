@@ -91,9 +91,10 @@ async fn get_transaction_status(
     context: &ApiContext,
     params: StatusParams,
 ) -> Result<TxStatusResult, ApiError> {
-    let status = context.node.tx_status(params.hash.tx_hash()).await?;
+    let tx_id = params.hash.tx_hash();
+    let status = context.node.tx_status(tx_id).await?;
     check_pinned(params.at, status.tip)?;
-    Ok(status.into())
+    TxStatusResult::new(tx_id, status)
 }
 
 async fn get_block(
