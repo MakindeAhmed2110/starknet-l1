@@ -16,12 +16,15 @@
 //! proof, so a failure is that peer's.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::hash::Hash;
 use std::iter::repeat_n;
 
 use crate::authorization_proof::ProofOutput;
-use crate::authorization_record::{AuthorizationRecord, RecordSigners, SignerKeys};
+use crate::authorization_record::{
+    AuthorizationRecord, NotTheSigners, RecordSigners, check_record,
+};
 use crate::block::SealedHeader;
-use crate::executor::{Executor, SignedBody, StateFailure};
+use crate::executor::{Executor, SignedBody};
 use crate::hash::{Address, BlockHash, TxHash};
 use crate::interval_size::IntervalSize;
 use crate::merkle::tx_list_root;
@@ -45,7 +48,6 @@ use crate::storage::{
     StateRow, StateRowKey, StateStorage, Storage, StoredHeader, WriteOp,
 };
 use crate::transaction::{Transaction, TransactionBody};
-use crate::tx_execution::{Signers, TxFailure};
 use crate::tx_list_entry::{TxListEntry, listed_tx_ids};
 use crate::units::PeerId;
 
@@ -87,15 +89,6 @@ enum Stage {
     Verdict,
 }
 
-/// The keys that signed a transaction of the interval, as the node has them before it
-/// executes the block.
-enum TxSigners {
-    /// Of a transaction fetched whole: the keys of its signatures, which the node verified.
-    Signatures(RecordSigners),
-    /// Of a body: the keys its covered record names under the configs in force.
-    Named(SignerKeys),
-}
-
 /// What the node derived of a complete interval, the blocks executed, when it asked for the
 /// listing's proof to be verified: what it writes if the proof verifies.
 struct IntervalCheck {
@@ -107,10 +100,9 @@ struct IntervalCheck {
     listed: IntervalSize,
     /// The bodies of each block's transactions, in the block's order.
     block_bodies: Vec<Vec<TransactionBody>>,
-    /// The keys that signed each block's transactions, in the block's order, as executing it
-    /// found them: of a body, those its covered record names under the configs in force,
-    /// which the proof is checked for; of a transaction fetched whole, those of the signatures
-    /// the node verified.
+    /// The keys of each block's transactions, in the block's order: those its entry names,
+    /// which every transaction executed under, a covered body and a copy fetched whole alike.
+    /// Each covered record was checked against their bits ([`check_record`]).
     block_signers: Vec<Vec<RecordSigners>>,
     /// The writes of executing each block, in order, on the state the blocks before it
     /// reached.
@@ -150,9 +142,10 @@ pub(crate) struct IntervalSync {
     /// The transactions the proof does not cover, each with its signature verified.
     transactions: HashMap<TxHash, Transaction>,
     bodies_to_ask: VecDeque<TxHash>,
-    transactions_to_ask: VecDeque<TxHash>,
+    /// The entries whose copies the node asks for, signed by the keys each names.
+    transactions_to_ask: VecDeque<TxListEntry>,
     bodies_awaited: HashSet<TxHash>,
-    transactions_awaited: HashSet<TxHash>,
+    transactions_awaited: HashSet<TxListEntry>,
     /// What was derived of the interval, while the node waits for the verdict.
     check: Option<IntervalCheck>,
 }
@@ -174,13 +167,13 @@ impl IntervalSync {
     }
 }
 
-/// The IDs of the next request, moved from `to_ask` to `awaited`: as many as one request
-/// names and the node waits for at once. `None` when nothing is left to ask for, or the node
+/// The items of the next request, IDs or entries, moved from `to_ask` to `awaited`: as many
+/// as one request names and the node waits for at once. `None` when nothing is left to ask for, or the node
 /// already waits for [`MAX_TX_IDS_AWAITED`].
-fn next_request(
-    to_ask: &mut VecDeque<TxHash>,
-    awaited: &mut HashSet<TxHash>,
-) -> Option<Vec<TxHash>> {
+fn next_request<T: Copy + Eq + Hash>(
+    to_ask: &mut VecDeque<T>,
+    awaited: &mut HashSet<T>,
+) -> Option<Vec<T>> {
     if to_ask.is_empty() || awaited.len() >= MAX_TX_IDS_AWAITED {
         return None;
     }
@@ -188,9 +181,9 @@ fn next_request(
         .len()
         .min(MAX_TX_IDS_PER_REQUEST)
         .min(MAX_TX_IDS_AWAITED - awaited.len());
-    let tx_ids: Vec<TxHash> = to_ask.drain(..num_asked).collect();
-    awaited.extend(&tx_ids);
-    Some(tx_ids)
+    let asked: Vec<T> = to_ask.drain(..num_asked).collect();
+    awaited.extend(&asked);
+    Some(asked)
 }
 
 /// How the sync of an interval ended without the interval.
@@ -657,26 +650,23 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// covered one as its body, another whole.
     fn sort_interval_transactions(&self, sync: &mut IntervalSync) {
         for block in &sync.blocks {
-            for (tx_id, record) in block
-                .tx_list
-                .iter()
-                .map(|entry| &entry.tx_id)
-                .zip(&block.records)
-            {
+            for (entry, record) in block.tx_list.iter().zip(&block.records) {
+                let tx_id = entry.tx_id;
                 if *record == AuthorizationRecord::NotCovered {
-                    // The node holds one only with a signature it verified.
-                    match self.held_tx(*tx_id) {
+                    // The node holds one only with a signature it verified, and it is the
+                    // block's copy only when signed by the keys the entry names.
+                    match self.held_copy(entry) {
                         Some(transaction) => {
-                            sync.transactions.insert(*tx_id, transaction);
+                            sync.transactions.insert(tx_id, transaction);
                         }
-                        None => sync.transactions_to_ask.push_back(*tx_id),
+                        None => sync.transactions_to_ask.push_back(*entry),
                     }
                 } else {
-                    match self.held_body(*tx_id) {
+                    match self.held_body(tx_id) {
                         Some(body) => {
-                            sync.bodies.insert(*tx_id, body);
+                            sync.bodies.insert(tx_id, body);
                         }
-                        None => sync.bodies_to_ask.push_back(*tx_id),
+                        None => sync.bodies_to_ask.push_back(tx_id),
                     }
                 }
             }
@@ -688,11 +678,11 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         while let Some(tx_ids) = next_request(&mut sync.bodies_to_ask, &mut sync.bodies_awaited) {
             self.send(sync.peer, Message::GetBodies(tx_ids));
         }
-        while let Some(tx_ids) = next_request(
+        while let Some(entries) = next_request(
             &mut sync.transactions_to_ask,
             &mut sync.transactions_awaited,
         ) {
-            self.send(sync.peer, Message::GetTxs(tx_ids));
+            self.send(sync.peer, Message::GetListedTxs(entries));
         }
         sync.deadline = self.sync_reply_deadline(now);
     }
@@ -740,19 +730,21 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     }
 
     /// A transaction of a `Txs` reply from `peer`, if the interval's sync waits for it:
-    /// `true` if it was the sync's. Its signature is verified as that of any transaction a
-    /// peer sends (design §4.4): an invalid one bans the peer.
+    /// `true` if it was the sync's. The sync waits for the copy signed by the keys its block's
+    /// entry names; a copy of other keys is not its own, and is handled as any copy a peer
+    /// sends. Its signature is verified as that of any transaction a peer sends (design §4.4):
+    /// an invalid one bans the peer.
     pub(crate) fn on_interval_transaction(
         &mut self,
         peer: PeerId,
         transaction: &Transaction,
         now: u64,
     ) -> bool {
-        let tx_id = transaction.tx_hash();
+        let entry = TxListEntry::of_transaction(transaction);
         if !self.interval_sync.as_ref().is_some_and(|sync| {
             sync.peer == peer
                 && sync.stage == Stage::Transactions
-                && sync.transactions_awaited.contains(&tx_id)
+                && sync.transactions_awaited.contains(&entry)
         }) {
             return false;
         }
@@ -774,8 +766,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         let mut sync = self
             .take_interval_sync(peer, Stage::Transactions)
             .expect("checked above");
-        sync.transactions_awaited.remove(&tx_id);
-        sync.transactions.insert(tx_id, transaction.clone());
+        sync.transactions_awaited.remove(&entry);
+        sync.transactions.insert(entry.tx_id, transaction.clone());
         self.ask_interval_transactions(&mut sync, now);
         self.finish_or_continue(sync, Ok(()), now);
         true
@@ -788,11 +780,13 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         tx_id: TxHash,
         now: u64,
     ) {
-        if self
-            .interval_sync
-            .as_ref()
-            .is_some_and(|sync| sync.peer == peer && sync.transactions_awaited.contains(&tx_id))
-        {
+        if self.interval_sync.as_ref().is_some_and(|sync| {
+            sync.peer == peer
+                && sync
+                    .transactions_awaited
+                    .iter()
+                    .any(|entry| entry.tx_id == tx_id)
+        }) {
             self.end_interval_sync(peer, IntervalEnd::NotTaken, now);
         }
     }
@@ -886,10 +880,11 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         let output = self
             .output_at_proven_end(verifier)
             .map_err(|_| IntervalEnd::NotTaken)?;
-        // Design §8.5 step 4: the blocks, executed in memory. The entries of a block are the
-        // keys its covered records name under the configs in force, which depend on the
-        // state before it, so the blocks are executed before the proof is asked for, and the
-        // state they reach is kept until the verdict. The bodies move to what is kept: the
+        // Design §8.5 step 4: the blocks, executed in memory. Each transaction executes under
+        // the keys its block's list names, which the header commits to; a covered record must
+        // name the same keys, as bits under the configs in force at its point, which depend on
+        // the state before it. So the blocks are executed before the proof is asked for, and
+        // the state they reach is kept until the verdict. The bodies move to what is kept: the
         // wait for the verdict has no deadline, and holds them once.
         let bodies = std::mem::take(&mut sync.bodies);
         let params = self.config.execution_params();
@@ -904,12 +899,9 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         let mut block_releases: Vec<Vec<ReleaseOutcome>> = Vec::with_capacity(sync.blocks.len());
         for block in &sync.blocks {
             let header = &block.stored.header;
-            // Each transaction with the keys that signed it. Those of one fetched whole are
-            // the keys of its signatures, which the node verified. Those of a body are the
-            // ones its covered record names under the configs in force at its point in the
-            // block, which executing the block reads; the proof is checked for them below.
+            // Each transaction's body: of a covered one as the interval holds it, of another
+            // the copy fetched whole, signed by the keys its entry names.
             let mut tx_bodies: Vec<TransactionBody> = Vec::with_capacity(block.tx_list.len());
-            let mut tx_signers: Vec<TxSigners> = Vec::with_capacity(block.tx_list.len());
             for (tx_id, record) in block
                 .tx_list
                 .iter()
@@ -917,31 +909,11 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 .zip(&block.records)
             {
                 match *record {
-                    // A covered transaction executes under the keys its record's bits name,
-                    // even where the node holds signatures of it: those bits are what it
-                    // stores and serves, and the keys the proof is checked for below.
-                    AuthorizationRecord::Covered {
-                        owner_keys,
-                        custody_keys,
-                    } => {
-                        let signer_keys = SignerKeys {
-                            owner_keys,
-                            custody_keys,
-                        };
-                        // Bits that no copy's signatures have are the peer's record: they
-                        // would meet a threshold that a node verifying signatures finds
-                        // unmet.
-                        signer_keys.check_one_key_per_role().map_err(|error| {
-                            fault(ExtendProvenChainError::Record {
-                                tx_id: *tx_id,
-                                error,
-                            })
-                        })?;
+                    AuthorizationRecord::Covered { .. } => {
                         let body = bodies.get(tx_id).expect(
                             "a complete interval holds the body of every covered transaction",
                         );
                         tx_bodies.push(body.clone());
-                        tx_signers.push(TxSigners::Named(signer_keys));
                     }
                     AuthorizationRecord::NotCovered => {
                         if bodies.contains_key(tx_id) {
@@ -955,9 +927,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                              covered",
                         );
                         tx_bodies.push(transaction.body());
-                        tx_signers.push(TxSigners::Signatures(RecordSigners::of_transaction(
-                            transaction,
-                        )));
                     }
                 }
             }
@@ -971,17 +940,15 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             {
                 return Err(IntervalEnd::NotTaken);
             }
+            let listed_signers: Vec<RecordSigners> =
+                block.tx_list.iter().map(TxListEntry::signers).collect();
             let signed_bodies: Vec<SignedBody<'_>> = tx_bodies
                 .iter()
-                .zip(&tx_signers)
-                .map(|(body, signers)| match signers {
-                    TxSigners::Signatures(signers) => SignedBody::new(body, signers),
-                    TxSigners::Named(signer_keys) => SignedBody {
-                        body,
-                        signers: Signers::Named(*signer_keys),
-                    },
-                })
+                .zip(&listed_signers)
+                .map(|(body, signers)| SignedBody::new(body, signers))
                 .collect();
+            // A block that fails on the state, its listed keys included, is not the peer's
+            // fault: the header chain holds it. The sync by signatures marks it invalid.
             let applied = executor
                 .apply_kinds(
                     &state,
@@ -991,22 +958,24 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                     header,
                     &signed_bodies,
                 )
-                .map_err(|failure| match failure {
-                    // Bits that cannot have authorized the transaction under the configs in
-                    // force (a key a config does not have, custodian keys where no custodian
-                    // signs, fewer than a threshold) are the peer's record, not the block
-                    // (design §8.5).
-                    StateFailure::Tx {
-                        index,
-                        failure: TxFailure::Record(error),
-                    } => fault(ExtendProvenChainError::Record {
-                        tx_id: block.tx_list[index].tx_id,
-                        error,
-                    }),
-                    // A block that fails on the state is not the peer's fault: the header
-                    // chain holds it. The sync by signatures marks it invalid.
-                    _ => IntervalEnd::NotTaken,
-                })?;
+                .map_err(|_| IntervalEnd::NotTaken)?;
+            // A covered record that does not name the listed keys is the peer's: it is not
+            // the block's (design §8.5).
+            for ((entry, record), resolved) in block
+                .tx_list
+                .iter()
+                .zip(&block.records)
+                .zip(&applied.signers)
+            {
+                check_record(*record, resolved.signer_keys).map_err(
+                    |NotTheSigners { signer_keys }| {
+                        fault(ExtendProvenChainError::NotTheListedKeys {
+                            tx_id: entry.tx_id,
+                            signer_keys,
+                        })
+                    },
+                )?;
+            }
             for write in &applied.writes {
                 if let WriteOp::PutStateRow(row) = write {
                     state.rows.insert(row.key(), row.clone());
@@ -1015,8 +984,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             block_writes.push(applied.writes);
             block_releases.push(applied.release_outcomes);
             block_bodies.push(tx_bodies);
-            // The keys execution read for each transaction: of a body, the ones its record
-            // names.
+            // The keys execution read for each transaction: the ones its entry names.
             block_signers.push(
                 applied
                     .signers
@@ -1144,10 +1112,10 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 .zip(all_signers)
             {
                 // A copy with signatures, in a row or in memory, is kept only if its keys are
-                // the ones execution read: for a covered transaction, those its record names.
-                // The `tx_id` covers the body alone, so a copy the node holds may be signed by
-                // other keys of the account, and the record's keys are the ones the node
-                // stores per block, serves and extends its proven chain over.
+                // the ones execution read: those the block's entry names. The `tx_id` covers
+                // the body alone, so a copy the node holds may be signed by other keys of the
+                // account, and the entry's keys are the ones the node stores per block, serves
+                // and extends its proven chain over.
                 let signed_by_these_keys =
                     |copy: &Transaction| RecordSigners::of_transaction(copy) == signers;
                 // A row that holds such a copy stays as it is.

@@ -42,55 +42,32 @@ use ledger_core::{
     num_required_signatures, priority_fee_per_gas, transfer_wait_seconds,
 };
 
-use crate::authorization_record::{KeyBits, RecordError, RecordSigners, SignerKeys};
+use crate::authorization_record::{KeyBits, RecordSigners, SignerKeys};
 use crate::block_state::BlockState;
 pub use crate::delayed_queue_in_block::DelayedQueueError;
 use crate::hash::{Address, TxHash};
 use crate::storage::{AccountConfig, AccountDefinition, AccountRecord, StateStorage};
 use crate::transaction::{Amount, Nonce, Transfers};
 
-/// Who signed a transaction, as execution is told: what it compares with the configs in
-/// force.
+/// Who signed a transaction, as execution is told: the hashes of the keys whose signatures on
+/// the transaction were verified, or that a proof the node verified covers, or that a block's
+/// transaction list names for its copy. What it compares with the configs in force.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Signers<'a> {
-    /// The hashes of the keys whose signatures on the transaction were verified, or that a
-    /// proof the node verified covers.
-    Keys {
-        /// The keys that signed for the account.
-        owner: &'a [KeyHash],
-        /// The keys that signed for the account's guardian: none unless the body's signer
-        /// set is `both`.
-        custodian: &'a [KeyHash],
-    },
-    /// The keys a covered record names (design §8.2), as bits under the configs in force at
-    /// the transaction's point in its block: of a transaction held as its body alone, whose
-    /// keys nothing else says. Execution reads the keys the bits name there, and the caller
-    /// has a proof cover them ([`ResolvedSigners::key_hashes`]).
-    Named(SignerKeys),
+pub struct Signers<'a> {
+    /// The keys that signed for the account.
+    pub owner: &'a [KeyHash],
+    /// The keys that signed for the account's guardian: none unless the body's signer set is
+    /// `both`.
+    pub custodian: &'a [KeyHash],
 }
 
 impl<'a> From<&'a SignerKeyHashes> for Signers<'a> {
     /// The signers of a transaction whose signatures carry `key_hashes`: none, or one key per
     /// role.
     fn from(key_hashes: &'a SignerKeyHashes) -> Self {
-        Self::Keys {
+        Self {
             owner: key_hashes.owner.as_slice(),
             custodian: key_hashes.custodian.as_slice(),
-        }
-    }
-}
-
-impl<'a> Signers<'a> {
-    /// The keys that sign in each role: the owner's, then the custodian's.
-    const fn by_role(self) -> (RoleSigners<'a>, RoleSigners<'a>) {
-        match self {
-            Self::Keys { owner, custodian } => {
-                (RoleSigners::Keys(owner), RoleSigners::Keys(custodian))
-            }
-            Self::Named(signer_keys) => (
-                RoleSigners::Named(signer_keys.owner_keys),
-                RoleSigners::Named(signer_keys.custody_keys),
-            ),
         }
     }
 }
@@ -187,10 +164,6 @@ pub enum TxFailure {
     },
     /// The body's signer set is the owner alone, and guardian signers came with it.
     UnexpectedCustodianSigners,
-    /// The bits of the covered record the transaction came with ([`Signers::Named`]) name
-    /// keys that cannot have authorized it under the configs in force: a key a config does
-    /// not have, custodian keys where no custodian signs, or fewer than a threshold.
-    Record(RecordError),
     /// The guardian set no config, so nothing says which keys sign for it.
     CustodianHasNoDefinition,
     /// A transfer of an account that has a pending config change which is not due.
@@ -324,64 +297,41 @@ fn fee_of(
     }
 }
 
-/// The keys that sign in one role, as execution is told ([`Signers`]).
-#[derive(Clone, Copy)]
-enum RoleSigners<'a> {
-    Keys(&'a [KeyHash]),
-    Named(KeyBits),
-}
-
-/// Checks that `signers` sign for the account with `definition`, its config in force: each is
-/// one of its keys, none twice, and they are as many as its threshold at least. Returns them
-/// as bits under `definition` and as hashes in its order.
+/// Checks that `key_hashes` sign for the account with `definition`, its config in force: each
+/// is one of its keys, none twice, and they are as many as its threshold at least. Returns
+/// them as bits under `definition` and as hashes in its order.
 fn check_keys(
     role: SignerRole,
-    signers: RoleSigners<'_>,
+    key_hashes: &[KeyHash],
     definition: &AccountDefinition,
 ) -> Result<(KeyBits, Vec<KeyHash>), TxFailure> {
-    let key_bits = match signers {
-        RoleSigners::Keys(key_hashes) => {
-            for (index, key_hash) in key_hashes.iter().enumerate() {
-                if !definition.key_hashes().contains(key_hash) {
-                    return Err(TxFailure::NotAKey {
-                        role,
-                        key_hash: *key_hash,
-                    });
-                }
-                if key_hashes[..index].contains(key_hash) {
-                    return Err(TxFailure::SignerTwice {
-                        role,
-                        key_hash: *key_hash,
-                    });
-                }
-            }
-            KeyBits::naming(key_hashes, definition)
-                .map_err(|key_hash| TxFailure::NotAKey { role, key_hash })?
+    for (index, key_hash) in key_hashes.iter().enumerate() {
+        if !definition.key_hashes().contains(key_hash) {
+            return Err(TxFailure::NotAKey {
+                role,
+                key_hash: *key_hash,
+            });
         }
-        RoleSigners::Named(key_bits) => key_bits,
-    };
-    let key_hashes = key_bits.key_hashes(definition).map_err(|error| {
-        TxFailure::Record(match role {
-            SignerRole::Owner => RecordError::Owner(error),
-            SignerRole::Custodian => RecordError::Custodian(error),
-        })
-    })?;
+        if key_hashes[..index].contains(key_hash) {
+            return Err(TxFailure::SignerTwice {
+                role,
+                key_hash: *key_hash,
+            });
+        }
+    }
+    let key_bits = KeyBits::naming(key_hashes, definition)
+        .map_err(|key_hash| TxFailure::NotAKey { role, key_hash })?;
     let threshold = definition.threshold();
     if key_hashes.len() < usize::from(threshold) {
-        return Err(match signers {
-            RoleSigners::Keys(_) => TxFailure::ThresholdNotMet {
-                role,
-                threshold,
-                num_signers: key_hashes.len(),
-            },
-            // Too few bits are the record's fault, not the transaction's (design §8.5).
-            RoleSigners::Named(_) => TxFailure::Record(RecordError::BelowThreshold {
-                role,
-                threshold,
-                num_keys: key_hashes.len(),
-            }),
+        return Err(TxFailure::ThresholdNotMet {
+            role,
+            threshold,
+            num_signers: key_hashes.len(),
         });
     }
+    let key_hashes = key_bits
+        .key_hashes(definition)
+        .expect("bits named from keys of the definition are bits of its keys");
     Ok((key_bits, key_hashes))
 }
 
@@ -500,19 +450,12 @@ fn check_signers(
     if !is_signer_set_allowed(definition, &body.action, signer_set) {
         return Err(TxFailure::SignerSetNotAllowed { signer_set });
     }
-    let (owner_signers, custodian_signers) = signers.by_role();
-    let (owner_keys, owner) = check_keys(SignerRole::Owner, owner_signers, definition)?;
+    let (owner_keys, owner) = check_keys(SignerRole::Owner, signers.owner, definition)?;
     let guardian = match (signer_set, definition.guardian()) {
         (SignerSet::Both, Some(guardian)) => guardian,
         (SignerSet::Owner, _) => {
-            match custodian_signers {
-                RoleSigners::Keys(key_hashes) if !key_hashes.is_empty() => {
-                    return Err(TxFailure::UnexpectedCustodianSigners);
-                }
-                RoleSigners::Named(key_bits) if !key_bits.is_empty() => {
-                    return Err(TxFailure::Record(RecordError::UnexpectedCustodianKeys));
-                }
-                RoleSigners::Keys(_) | RoleSigners::Named(_) => {}
+            if !signers.custodian.is_empty() {
+                return Err(TxFailure::UnexpectedCustodianSigners);
             }
             let resolved = ResolvedSigners {
                 signer_keys: SignerKeys {
@@ -537,7 +480,7 @@ fn check_signers(
         .definition;
     let (custody_keys, custodian) = check_keys(
         SignerRole::Custodian,
-        custodian_signers,
+        signers.custodian,
         &guardian_definition,
     )?;
     let resolved = ResolvedSigners {
@@ -548,50 +491,6 @@ fn check_signers(
         key_hashes: RecordSigners { owner, custodian },
     };
     Ok((Some(guardian_definition), resolved))
-}
-
-/// The part of check 4 of the module's list that depends on the copy of a transaction and
-/// not on its ID: whether the keys of `signers` are the keys of the configs in force at `now`,
-/// the sender's and, for the signer set `both`, its guardian's. The ID covers the body alone,
-/// so another copy of the same transaction can carry other keys; every other rule reads the
-/// body, which the ID fixes. A config that `state` does not hold yet is not judged: the
-/// account's first transaction, or its guardian's, may come earlier in the same block. The
-/// owner's keys of an action that carries a declaration are judged against it without the
-/// state ([`crate::transaction::Transaction::check_signer_keys`]); its guardian's are judged
-/// here, as any other's.
-pub(crate) fn check_keys_in_force(
-    state: &mut BlockState<'_, impl StateStorage>,
-    params: &ExecutionParams,
-    now: u64,
-    body: &ActionBody,
-    signers: Signers<'_>,
-) -> Result<(), TxFailure> {
-    let (owner_signers, custodian_signers) = signers.by_role();
-    let guardian = match &body.declaration {
-        Some(declaration) => declaration.definition.guardian(),
-        None => {
-            let Some(config) = config_in_force(state, params, now, body.sender)? else {
-                return Ok(());
-            };
-            check_keys(SignerRole::Owner, owner_signers, &config.definition)?;
-            config.definition.guardian()
-        }
-    };
-    let guardian = match (body.signer_set, guardian) {
-        (SignerSet::Both, Some(guardian)) => guardian,
-        // No guardian's keys to judge, or a signer set that execution refuses whatever the
-        // copy: the ID fixes it.
-        _ => return Ok(()),
-    };
-    let Some(guardian_config) = config_in_force(state, params, now, guardian)? else {
-        return Ok(());
-    };
-    check_keys(
-        SignerRole::Custodian,
-        custodian_signers,
-        &guardian_config.definition,
-    )
-    .map(|_| ())
 }
 
 /// The sum of the amounts of `transfers` ([`total_amount`], as the original transaction has it):

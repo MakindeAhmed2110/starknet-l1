@@ -1522,7 +1522,7 @@ proptest::proptest! {
                 .iter()
                 .map(|(body, owner)| SignedBody {
                     body,
-                    signers: Signers::Keys {
+                    signers: Signers {
                         owner,
                         custodian: &[],
                     },

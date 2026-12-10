@@ -65,7 +65,7 @@ impl Tx {
     fn signed(&self) -> SignedBody<'_> {
         SignedBody {
             body: &self.body,
-            signers: Signers::Keys {
+            signers: Signers {
                 owner: &self.owner,
                 custodian: &[],
             },

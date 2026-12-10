@@ -32,8 +32,8 @@ use crate::rules::ConsensusRules;
 use crate::storage::{AccountRecord, BlockUndo, StateRow, StateStorage, WriteOp};
 use crate::transaction::{ActionBody, Amount, TransactionBody};
 use crate::tx_execution::{
-    ExecutionParams, Pricing, ResolvedSigners, Signers, TxFailure, TxOutcome, check_keys_in_force,
-    execute_signed_tx, execute_tx,
+    ExecutionParams, Pricing, ResolvedSigners, Signers, TxFailure, TxOutcome, execute_signed_tx,
+    execute_tx,
 };
 
 /// Why a block failed state validation (design §4.1): the rule, and for a transaction's rule
@@ -293,26 +293,6 @@ impl Executor {
     ) -> Result<TxOutcome, TxFailure> {
         let mut state = BlockState::new(self, storage);
         execute_tx(&mut state, params, Pricing::AtMost, now, body, signers)
-    }
-
-    /// Whether the keys of `signers` are those the configs in force at the tip ask of the
-    /// action with `body`, in a block stamped `now` (`check_keys_in_force`): the one check
-    /// that depends on which copy of a transaction the node holds. Nothing is written.
-    ///
-    /// # Errors
-    ///
-    /// The [`TxFailure`] of a key that is not one of the config's, a key twice, or a
-    /// threshold not met.
-    pub fn check_keys_at_tip(
-        &self,
-        storage: &impl StateStorage,
-        params: &ExecutionParams,
-        now: u64,
-        body: &ActionBody,
-        signers: Signers<'_>,
-    ) -> Result<(), TxFailure> {
-        let mut state = BlockState::new(self, storage);
-        check_keys_in_force(&mut state, params, now, body, signers)
     }
 
     /// The writes of a block that passed: the rows it wrote, which also go to the cache, and

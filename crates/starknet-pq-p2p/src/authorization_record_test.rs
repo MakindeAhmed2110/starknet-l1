@@ -6,12 +6,11 @@ use proptest::prelude::*;
 
 use crate::authorization_proof::AuthorizationEntry;
 use crate::authorization_record::{
-    AuthorizationRecord, KeyBitOutOfRange, KeyBits, NotTheSigners, RecordError, RecordSigners,
-    SignerKeys, check_record, covered_entries, record_of,
+    AuthorizationRecord, KeyBitOutOfRange, KeyBits, NotTheSigners, RecordSigners, SignerKeys,
+    check_record, covered_entries, record_of,
 };
 use crate::transaction::test_support::{TEST_SCHEME, transaction};
 use crate::transaction::{SignatureScheme, Transaction};
-use crate::tx_execution::SignerRole;
 
 fn key_hash(byte: u8) -> KeyHash {
     KeyHash(Digest([byte; 32]))
@@ -288,40 +287,6 @@ fn test_a_co_signed_transaction_is_covered_when_both_signatures_are_of_a_proven_
         AuthorizationRecord::NotCovered
     );
     assert_eq!(num_asked.get(), 2);
-}
-
-#[test]
-fn test_bits_of_more_than_one_key_of_a_role_name_no_copy() {
-    // None or one key of each role: what the signatures of a copy can be.
-    for (owner_byte, custody_byte) in [(0, 0), (0b1, 0), (0b1000_0000, 0b1), (0, 0b100)] {
-        assert_eq!(
-            signer_keys(owner_byte, custody_byte).check_one_key_per_role(),
-            Ok(()),
-            "{owner_byte:#b} {custody_byte:#b}"
-        );
-    }
-    assert_eq!(
-        signer_keys(0b11, 0b1).check_one_key_per_role(),
-        Err(RecordError::MoreThanOneKey {
-            role: SignerRole::Owner,
-            num_keys: 2,
-        })
-    );
-    assert_eq!(
-        signer_keys(0b1, 0b1111_1111).check_one_key_per_role(),
-        Err(RecordError::MoreThanOneKey {
-            role: SignerRole::Custodian,
-            num_keys: 8,
-        })
-    );
-    // The owner's bits are checked first.
-    assert_eq!(
-        signer_keys(0b101, 0b11).check_one_key_per_role(),
-        Err(RecordError::MoreThanOneKey {
-            role: SignerRole::Owner,
-            num_keys: 2,
-        })
-    );
 }
 
 #[test]

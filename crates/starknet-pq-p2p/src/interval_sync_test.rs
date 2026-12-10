@@ -2,25 +2,21 @@
 //! chain with transactions and a proven chain over it, and the other, new, syncs from it.
 //! Every message one sends is handed to the other until neither has any left.
 
-use ledger_core::{
-    AccountAuthorization, AccountDeclaration, AccountDefinition, AccountDelays, KIND_GAS_MAX, Salt,
-};
+use ledger_core::AccountAuthorization;
 
 use crate::authorization_proof::{AuthorizationEntry, ProofBytes, ProofOutput};
-use crate::authorization_record::{
-    AuthorizationRecord, KeyBitOutOfRange, KeyBits, RecordError, RecordSigners,
-};
+use crate::authorization_record::{AuthorizationRecord, KeyBits, RecordSigners, SignerKeys};
 use crate::block::test_support::{header, relayed};
 use crate::block::{BlockHeader, RelayedBlock};
 use crate::chain_proof::ChainProof;
-use crate::config::NodeConfig;
 use crate::hash::BlockHash;
 use crate::message::{BodiesReply, Message, TxsReply};
 use crate::node::fast_sync::fast_sync_test::{
-    CO_SIGNED, FUNDED_ACCOUNTS, HashingVerifier, SIGNED, actions_with_proofs_checked,
-    config_with_a_guarded_account, digest, extend_by_one_range, fold, four_digests, full,
-    guarded_account_digests, listing, node_on_blocks_with_a_guarded_account,
-    node_on_blocks_with_transactions, stored_range,
+    CO_SIGNED, FIRST_KEY_SIGNED, FUNDED_ACCOUNTS, HashingVerifier, SIGNED,
+    actions_with_proofs_checked, config_with_a_guarded_account, config_with_a_two_key_account,
+    digest, extend_by_one_range, fold, four_digests, full, guarded_account_digests, listing,
+    node_on_blocks_with_a_guarded_account, node_on_blocks_with_transactions, stored_range,
+    two_key_declaration,
 };
 use crate::node::interval_sync::IntervalState;
 use crate::node::tests::{
@@ -36,10 +32,9 @@ use crate::storage::{
     DelayedTransfer, DelayedTransferKey, MemoryStorage, StateRow, StateStorage, Storage, WriteOp,
 };
 use crate::transaction::test_support::{
-    body, key_hash, one_transfer_gas, signing_key, transaction,
+    address, body, key_hash, one_transfer_gas, signing_key, transaction,
 };
 use crate::transaction::{ActionBody, Transaction};
-use crate::tx_execution::SignerRole;
 use crate::units::{Height, PeerId};
 
 /// The lister as the syncing node numbers it, and the syncing node as the lister does.
@@ -384,12 +379,12 @@ fn test_a_record_that_names_a_key_the_guardian_does_not_have_fails_the_interval(
         exchange.disconnected,
         vec![(
             LISTER,
-            DisconnectReason::InvalidProvenRanges(ExtendProvenChainError::Record {
+            DisconnectReason::InvalidProvenRanges(ExtendProvenChainError::NotTheListedKeys {
                 tx_id: txs[1].tx_hash(),
-                error: RecordError::Custodian(KeyBitOutOfRange {
-                    index: 1,
-                    num_keys: 1
-                }),
+                signer_keys: SignerKeys {
+                    owner_keys: KeyBits::from_byte(0b1),
+                    custody_keys: KeyBits::from_byte(0b1),
+                },
             })
         )]
     );
@@ -482,6 +477,64 @@ fn a_transaction_the_proof_does_not_cover_is_fetched_whole_and_its_signature_ver
     assert_eq!(syncer.metrics().signatures_verified, 3);
 }
 
+#[test]
+fn test_a_transaction_the_proof_does_not_cover_is_the_copy_its_block_lists() {
+    let declaration = two_key_declaration();
+    let account_body = ActionBody {
+        sender: declaration.address(),
+        declaration: Some(declaration),
+        ..body(5, 0, 1, 2, 10)
+    };
+    let tx_id = account_body.action_hash();
+    let signed_by = |seed: u8| Transaction::Action {
+        body: Box::new(account_body.clone()),
+        authorization: AccountAuthorization {
+            owner: signing_key(seed).authorize_tx(&tx_id).expect("a signature"),
+            custody: None,
+        },
+    };
+    let (by_first_key, by_second_key) = (signed_by(5), signed_by(6));
+    let mut config = config_with_a_two_key_account();
+    config.genesis_accounts.push((address(3), FUNDS));
+    // The lister's block 1 holds the copy the account's first key signed, which the proof
+    // does not cover, and a transaction it covers.
+    let mut lister = node_with(config.clone());
+    lister.set_proof_verifier(Box::new(HashingVerifier));
+    let announcer = pool_peer(&mut lister, 3);
+    let genesis = lister.tip().hash;
+    let other = transaction(2, 0, 1, 3, 10);
+    deliver(&mut lister, announcer, &by_first_key);
+    deliver(&mut lister, announcer, &other);
+    let block = block_on(genesis, &[&by_first_key, &other], 1);
+    announce(&mut lister, announcer, &block);
+    let hashes = vec![genesis, block.hash()];
+    assert_eq!(lister.tip().hash, hashes[1]);
+    let records = [AuthorizationRecord::NotCovered, SIGNED];
+    let listed = listing(&hashes, &[(1, &records)], digest(&[&other]));
+    assert_eq!(lister.extend_proven_chain(genesis, &listed), Ok(()));
+    pool_peer(&mut lister, SYNCER.0);
+    lister.drain_actions();
+    // The syncing node pools the copy the second key signed.
+    let mut syncer = node_with(config);
+    syncer.set_proof_verifier(Box::new(HashingVerifier));
+    let announcer = pool_peer(&mut syncer, 3);
+    deliver(&mut syncer, announcer, &by_second_key);
+
+    // It asks for the copy the block lists, and executes the block under its key.
+    let first = connect_with_work(&mut syncer, LISTER.0, true, lister.tip().total_work);
+    let exchange = exchange(&mut syncer, &mut lister, first);
+    assert_eq!(exchange.disconnected, vec![]);
+    assert_eq!(syncer.tip(), lister.tip());
+    assert_eq!(count(&exchange.asked, "GetListedTxs"), 1);
+    assert_eq!(count(&exchange.asked, "GetTxs"), 0);
+    assert_eq!(
+        syncer.storage.block_signer_keys(hashes[1]),
+        Some(vec![FIRST_KEY_SIGNED, FIRST_KEY_SIGNED])
+    );
+    assert_eq!(syncer.storage.tx(tx_id), Some(by_first_key));
+    assert_eq!(syncer.storage.proven_by(tx_id), None);
+}
+
 /// A change to one row of a lister's proven chain, given the lister and its hashes.
 type Tamper = Box<dyn Fn(&TestNode, &[BlockHash]) -> WriteOp>;
 
@@ -572,25 +625,19 @@ fn a_record_no_account_can_have_fails_the_interval_before_its_proof_is_looked_at
                 custody_keys: KeyBits::NONE,
             }],
         }));
-    let [
-        (peer, DisconnectReason::InvalidProvenRanges(ExtendProvenChainError::Record { error, .. })),
-    ] = exchange.disconnected.as_slice()
-    else {
-        panic!(
-            "one disconnect for a record, got {:?}",
-            exchange.disconnected
-        );
-    };
-    assert_eq!(*peer, LISTER);
+    let txs = lister().2;
     assert_eq!(
-        *error,
-        RecordError::Owner(KeyBitOutOfRange {
-            index: 1,
-            num_keys: 1
-        })
+        exchange.disconnected,
+        vec![(
+            LISTER,
+            DisconnectReason::InvalidProvenRanges(ExtendProvenChainError::NotTheListedKeys {
+                tx_id: txs[0].tx_hash(),
+                signer_keys: FIRST_KEY_SIGNED,
+            })
+        )]
     );
-    // The bodies were fetched, and the record failed where the entries are derived from
-    // them: no proof was to be verified, and nothing was written.
+    // The bodies were fetched, and the record failed once its block executed under the keys
+    // its list names: no proof was to be verified, and nothing was written.
     assert_eq!(count(&exchange.asked, "GetBodies"), 1);
     assert_eq!(exchange.unchecked_proofs, vec![]);
     assert_eq!(syncer.tip().height, Height(0));
@@ -601,26 +648,8 @@ fn a_record_no_account_can_have_fails_the_interval_before_its_proof_is_looked_at
 #[test]
 fn test_a_record_of_fewer_keys_than_the_threshold_or_of_more_than_one_fails_the_interval() {
     // The first block's record, changed to name none of the account's one key, and two
-    // keys: an authorization is one key, so no copy carries two, and two would meet a
-    // threshold of two that a node verifying the signatures finds unmet.
-    let cases = [
-        (
-            KeyBits::NONE,
-            RecordError::BelowThreshold {
-                role: SignerRole::Owner,
-                threshold: 1,
-                num_keys: 0,
-            },
-        ),
-        (
-            KeyBits::from_byte(0b11),
-            RecordError::MoreThanOneKey {
-                role: SignerRole::Owner,
-                num_keys: 2,
-            },
-        ),
-    ];
-    for (owner_keys, error) in cases {
+    // keys: the block lists one, and the record names other keys than it.
+    for owner_keys in [KeyBits::NONE, KeyBits::from_byte(0b11)] {
         let (mut lister, hashes, txs) = lister();
         let digests = four_digests(&txs);
         let listed = listing(
@@ -642,9 +671,9 @@ fn test_a_record_of_fewer_keys_than_the_threshold_or_of_more_than_one_fails_the_
             exchange.disconnected,
             vec![(
                 LISTER,
-                DisconnectReason::InvalidProvenRanges(ExtendProvenChainError::Record {
+                DisconnectReason::InvalidProvenRanges(ExtendProvenChainError::NotTheListedKeys {
                     tx_id: txs[0].tx_hash(),
-                    error,
+                    signer_keys: FIRST_KEY_SIGNED,
                 })
             )]
         );
@@ -1149,32 +1178,6 @@ fn no_proof_is_verified_for_an_interval_with_a_transaction_that_breaks_a_rule() 
         exchange.disconnected,
         vec![(LISTER, DisconnectReason::NeverIncludableTx)]
     );
-}
-
-/// The declaration of an account of two keys, 5 and 6, either of which signs alone.
-fn two_key_declaration() -> AccountDeclaration {
-    AccountDeclaration {
-        definition: AccountDefinition::new(
-            vec![key_hash(5), key_hash(6)],
-            1,
-            AccountDelays::NONE,
-            vec![],
-            None,
-        )
-        .expect("two keys, either of which signs"),
-        salt: Salt([5; 32]),
-    }
-}
-
-/// A node config whose genesis state funds the account of [`two_key_declaration`] and its
-/// recipient, test account 2.
-fn config_with_a_two_key_account() -> NodeConfig {
-    let mut config = funded(&[(2, FUNDS)]);
-    (config.gas_max, config.block_gas_limit) = (KIND_GAS_MAX, KIND_GAS_MAX);
-    config
-        .genesis_accounts
-        .push((two_key_declaration().address(), FUNDS));
-    config
 }
 
 #[test]
