@@ -57,7 +57,8 @@ pub use delayed_transfer::{
 };
 pub use encoding::{
     BoundedBytes, BoundedVec, Decode, DecodeError, Encode, OverCapError, Reader, decode_exact,
-    decode_list, encode_len, encode_list,
+    decode_list, decode_option, decode_option_with, encode_len, encode_list, encode_option,
+    encode_option_with,
 };
 pub use fee::{BalanceError, balance_after, fee_in_block, max_fee, priority_fee_per_gas};
 pub use gas::{

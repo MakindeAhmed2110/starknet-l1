@@ -16,7 +16,7 @@ use crate::account_definition::{
     MAX_DEFINITION_CHANGE_BYTES,
 };
 use crate::authorization::{Authorization, AuthorizationError, MAX_AUTHORIZATION_BYTES};
-use crate::encoding::{Decode, DecodeError, Encode, Reader};
+use crate::encoding::{Decode, DecodeError, Encode, Reader, decode_option, encode_option};
 use crate::hash::{DIGEST_LEN, DomainTag, LedgerHash};
 use crate::signer_set::{BySignerSet, SignerSet};
 use crate::transaction::{
@@ -200,8 +200,6 @@ impl Decode for AlertLevel {
 const ACTION_TRANSFERS: u8 = 0;
 const ACTION_CHANGE_DEFINITION: u8 = 1;
 const ACTION_ALERT: u8 = 2;
-const DECLARATION_ABSENT: u8 = 0;
-const DECLARATION_PRESENT: u8 = 1;
 
 /// What an account's transaction does when it executes: one of the three, never more.
 ///
@@ -470,13 +468,7 @@ impl Encode for ActionBody {
         self.price.encode_to(out);
         self.priority.encode_to(out);
         self.signer_set.encode_to(out);
-        match &self.declaration {
-            None => out.push(DECLARATION_ABSENT),
-            Some(declaration) => {
-                out.push(DECLARATION_PRESENT);
-                declaration.encode_to(out);
-            }
-        }
+        encode_option(self.declaration.as_ref(), out);
         self.action.encode_to(out);
     }
 }
@@ -490,16 +482,7 @@ impl Decode for ActionBody {
         let price = Amount::decode_from(reader)?;
         let priority = Amount::decode_from(reader)?;
         let signer_set = SignerSet::decode_from(reader)?;
-        let declaration = match reader.read_u8()? {
-            DECLARATION_ABSENT => None,
-            DECLARATION_PRESENT => Some(AccountDeclaration::decode_from(reader)?),
-            tag => {
-                return Err(DecodeError::UnknownTag {
-                    type_name: "ActionBody.declaration",
-                    tag,
-                });
-            }
-        };
+        let declaration = decode_option(reader, "ActionBody.declaration")?;
         if (nonce.0 == 0) != declaration.is_some() {
             return Err(DecodeError::Invalid {
                 type_name: "ActionBody",

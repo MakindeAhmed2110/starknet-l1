@@ -13,7 +13,9 @@ use crate::proven_ranges_reply::{
 use crate::transaction::{MAX_TX_BODY_BYTES, Transaction, TransactionBody};
 use crate::tx_list_entry::TxListEntry;
 use crate::units::{NetworkId, ProtocolVersion, Work};
-use ledger_core::{Decode, DecodeError, Encode, Reader, decode_list, encode_list};
+use ledger_core::{
+    Decode, DecodeError, Encode, Reader, decode_list, decode_option, encode_list, encode_option,
+};
 
 /// Most transaction IDs in one `TxAnnounce`.
 pub const MAX_TX_IDS_PER_ANNOUNCE: usize = 1_024;
@@ -209,29 +211,14 @@ pub struct GetHeaders {
 impl Encode for GetHeaders {
     fn encode_to(&self, out: &mut Vec<u8>) {
         encode_list(&self.locator, out);
-        match self.stop_hash {
-            None => out.push(0),
-            Some(hash) => {
-                out.push(1);
-                hash.encode_to(out);
-            }
-        }
+        encode_option(self.stop_hash.as_ref(), out);
     }
 }
 
 impl Decode for GetHeaders {
     fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let locator = decode_list(reader, "GetHeaders.locator", MAX_LOCATOR_HASHES)?;
-        let stop_hash = match reader.read_u8()? {
-            0 => None,
-            1 => Some(BlockHash::decode_from(reader)?),
-            tag => {
-                return Err(DecodeError::UnknownTag {
-                    type_name: "GetHeaders.stop_hash",
-                    tag,
-                });
-            }
-        };
+        let stop_hash = decode_option(reader, "GetHeaders.stop_hash")?;
         Ok(Self { locator, stop_hash })
     }
 }

@@ -237,6 +237,57 @@ pub fn decode_list<T: Decode>(
     Ok(items)
 }
 
+/// The byte before an optional field that is absent.
+const OPTION_ABSENT: u8 = 0;
+/// The byte before an optional field that is present.
+const OPTION_PRESENT: u8 = 1;
+
+/// Appends an optional field: one byte, 0 for `None` and 1 for `Some`, then the value when
+/// present.
+pub fn encode_option<T: Encode>(field: Option<&T>, out: &mut Vec<u8>) {
+    encode_option_with(field, out, T::encode_to);
+}
+
+/// [`encode_option`] for a value that `encode_value` writes, such as a list.
+pub fn encode_option_with<T>(
+    field: Option<&T>,
+    out: &mut Vec<u8>,
+    encode_value: impl FnOnce(&T, &mut Vec<u8>),
+) {
+    match field {
+        None => out.push(OPTION_ABSENT),
+        Some(value) => {
+            out.push(OPTION_PRESENT);
+            encode_value(value, out);
+        }
+    }
+}
+
+/// Reads the optional field named `field_name` as [`encode_option`] writes it. Any first byte
+/// but 0 and 1 is [`DecodeError::UnknownTag`] with `field_name`.
+pub fn decode_option<T: Decode>(
+    reader: &mut Reader<'_>,
+    field_name: &'static str,
+) -> Result<Option<T>, DecodeError> {
+    decode_option_with(reader, field_name, T::decode_from)
+}
+
+/// [`decode_option`] for a value that `decode_value` reads, such as a list with its cap.
+pub fn decode_option_with<T>(
+    reader: &mut Reader<'_>,
+    field_name: &'static str,
+    decode_value: impl FnOnce(&mut Reader<'_>) -> Result<T, DecodeError>,
+) -> Result<Option<T>, DecodeError> {
+    match reader.read_u8()? {
+        OPTION_ABSENT => Ok(None),
+        OPTION_PRESENT => decode_value(reader).map(Some),
+        tag => Err(DecodeError::UnknownTag {
+            type_name: field_name,
+            tag,
+        }),
+    }
+}
+
 macro_rules! encode_integer {
     ($($int:ty => $read:ident),* $(,)?) => {
         $(

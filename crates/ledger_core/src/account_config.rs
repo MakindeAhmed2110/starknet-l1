@@ -16,13 +16,10 @@ use crate::account_definition::{AccountDefinition, AccountDefinitionError, Defin
 use crate::action_wait::change_delay_seconds;
 use crate::active_alert::{ActiveAlert, AlertRecordError, active_alert};
 use crate::delay_params::DelayParams;
-use crate::encoding::{Decode, DecodeError, Encode, Reader};
+use crate::encoding::{Decode, DecodeError, Encode, Reader, decode_option, encode_option};
 use crate::pending_change::PendingChange;
 use crate::signer_set::SignerSet;
 use crate::transaction::Address;
-
-const PENDING_CHANGE_NONE: u8 = 0;
-const PENDING_CHANGE_SOME: u8 = 1;
 
 /// Why a config row gives no config in force: the state breaks its own rule, since each of
 /// these is refused when the row's pending change is requested, and nothing moves the stored
@@ -363,13 +360,7 @@ impl Encode for AccountConfig {
     fn encode_to(&self, out: &mut Vec<u8>) {
         self.definition.encode_to(out);
         self.cancel_count.encode_to(out);
-        match &self.pending_change {
-            None => out.push(PENDING_CHANGE_NONE),
-            Some(pending_change) => {
-                out.push(PENDING_CHANGE_SOME);
-                pending_change.encode_to(out);
-            }
-        }
+        encode_option(self.pending_change.as_ref(), out);
     }
 }
 
@@ -377,16 +368,7 @@ impl Decode for AccountConfig {
     fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let definition = AccountDefinition::decode_from(reader)?;
         let cancel_count = reader.read_u64()?;
-        let pending_change = match reader.read_u8()? {
-            PENDING_CHANGE_NONE => None,
-            PENDING_CHANGE_SOME => Some(PendingChange::decode_from(reader)?),
-            tag => {
-                return Err(DecodeError::UnknownTag {
-                    type_name: "AccountConfig.pending_change",
-                    tag,
-                });
-            }
-        };
+        let pending_change = decode_option(reader, "AccountConfig.pending_change")?;
         Ok(Self {
             definition,
             cancel_count,

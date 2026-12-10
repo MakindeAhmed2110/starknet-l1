@@ -1,6 +1,6 @@
 //! A range of the proven chain as a node keeps it (design §8.4).
 
-use ledger_core::{Decode, DecodeError, Encode, Reader};
+use ledger_core::{Decode, DecodeError, Encode, Reader, decode_option, encode_option};
 
 use crate::authorization_proof::ProofOutput;
 use crate::hash::BlockHash;
@@ -34,22 +34,13 @@ pub struct ProvenRange {
     pub digest: Option<ProofOutput>,
 }
 
-const DIGEST_ABSENT: u8 = 0;
-const DIGEST_PRESENT: u8 = 1;
-
 impl Encode for ProvenRange {
     fn encode_to(&self, out: &mut Vec<u8>) {
         self.after.encode_to(out);
         self.last.encode_to(out);
         self.last_height.encode_to(out);
         self.num_entries.encode_to(out);
-        match &self.digest {
-            None => out.push(DIGEST_ABSENT),
-            Some(digest) => {
-                out.push(DIGEST_PRESENT);
-                digest.encode_to(out);
-            }
-        }
+        encode_option(self.digest.as_ref(), out);
     }
 }
 
@@ -60,16 +51,7 @@ impl Decode for ProvenRange {
             last: BlockHash::decode_from(reader)?,
             last_height: Height::decode_from(reader)?,
             num_entries: reader.read_u64()?,
-            digest: match reader.read_u8()? {
-                DIGEST_ABSENT => None,
-                DIGEST_PRESENT => Some(ProofOutput::decode_from(reader)?),
-                tag => {
-                    return Err(DecodeError::UnknownTag {
-                        type_name: "ProvenRange.digest",
-                        tag,
-                    });
-                }
-            },
+            digest: decode_option(reader, "ProvenRange.digest")?,
         })
     }
 }
