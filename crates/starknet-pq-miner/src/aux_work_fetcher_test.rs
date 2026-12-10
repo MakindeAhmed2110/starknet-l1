@@ -2,7 +2,7 @@ use core::num::{NonZeroU16, NonZeroU32};
 use std::sync::Mutex;
 
 use serde_json::{Value, json};
-use starknet_pq_p2p::aux_pow::seal_from_aux_pow;
+use starknet_pq_p2p::aux_pow::read_aux_pow;
 use starknet_pq_p2p::compact_target::CompactTarget;
 use starknet_pq_p2p::hash::{BlockHash, Digest};
 use starknet_pq_p2p::seal::ChainId;
@@ -352,7 +352,7 @@ async fn a_proof_is_handed_in_as_aux_pow_bytes_and_work_is_asked_for_at_once() {
         .step_by(2)
         .map(|index| u8::from_str_radix(&aux_pow_hex[index..index + 2], 16).unwrap())
         .collect();
-    let seal = seal_from_aux_pow(&aux_pow).unwrap();
+    let seal = read_aux_pow(&aux_pow).unwrap();
     let easiest_work =
         work_of(&AuxBlock::from_json(&aux_block_answer(1, CompactTarget::EASIEST)).unwrap());
     assert_eq!(

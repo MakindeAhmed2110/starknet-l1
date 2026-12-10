@@ -11,8 +11,32 @@
 //!
 //! Nothing about the Bitcoin block is checked beyond that: not its previous block, its
 //! timestamp, its own target or its other transactions. The header is a container for work.
+//!
+//! # Encoding
+//!
+//! A seal is stored and relayed in the layout of Namecoin's `CAuxPow` (`src/auxpow.h` in
+//! namecoin-core), which Dogecoin shares and tools for merge-mined chains read. In order:
+//!
+//! | Bytes | Field |
+//! |---|---|
+//! | variable | the parent block's coinbase transaction, serialized without its witness |
+//! | 32 | the parent block's hash: the SHA-256d of the header below, in the order SHA-256 outputs it |
+//! | `CompactSize`, then 32 each | the coinbase's Merkle branch |
+//! | 4 | the coinbase's index in the parent block, little-endian: always 0 |
+//! | `CompactSize`, then 32 each | the chain's Merkle branch in the aux tree |
+//! | 4 | the chain's index in the aux tree, little-endian |
+//! | 80 | the parent block's header |
+//!
+//! The reference nodes read that layout loosely: they check nothing of the parent block's
+//! hash (Namecoin writes zeros there), and they take the coinbase with or without its witness.
+//! Here a seal has one encoding, and [`Decode`] refuses every other: a parent block hash
+//! that is not the header's, a coinbase with a witness, a coinbase index other than 0, a
+//! length that is not in its shortest form. A block's hash does not cover its seal, so two
+//! nodes could otherwise hold different bytes for one block. The loose reading is for the
+//! bytes a pool hands in, and it gives a seal: [`crate::aux_pow::read_aux_pow`].
 
 use core::fmt;
+use core::ops::Range;
 
 use ledger_core::{BoundedBytes, BoundedVec, Decode, DecodeError, Encode, Reader};
 use sha2::{Digest as _, Sha256};
@@ -99,6 +123,8 @@ pub struct ChainId(pub u32);
 /// Why a coinbase transaction was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CoinbaseError {
+    /// Longer than [`MAX_COINBASE_TX_BYTES`].
+    TooLong,
     /// No longer than a Merkle node, so it could be an inner node of the transaction tree.
     NotLongerThanAMerkleNode,
     /// The bytes end before the transaction does.
@@ -107,11 +133,42 @@ pub enum CoinbaseError {
     TrailingBytes,
     /// A length is not in its shortest encoding.
     NonCanonicalLength,
-    /// Not exactly one input. A transaction serialized with its witness reads as none.
+    /// The transaction is serialized with its witness (BIP 144): a zero where the number of
+    /// inputs would be, then a flag of 1.
+    SerializedWithWitness,
+    /// Not exactly one input.
     NotOneInput,
     /// The input spends an output, so the transaction is not a coinbase.
     PreviousOutputNotNull,
 }
+
+impl CoinbaseError {
+    /// The refusal in words, for a [`DecodeError::Invalid`].
+    const fn reason(self) -> &'static str {
+        match self {
+            Self::TooLong => "the coinbase transaction is over its cap",
+            Self::NotLongerThanAMerkleNode => {
+                "the coinbase transaction is no longer than a Merkle node"
+            }
+            Self::Truncated => "the bytes end before the coinbase transaction does",
+            Self::TrailingBytes => "bytes follow the coinbase transaction",
+            Self::NonCanonicalLength => {
+                "a length in the coinbase transaction is not in its shortest encoding"
+            }
+            Self::SerializedWithWitness => "the coinbase transaction is serialized with a witness",
+            Self::NotOneInput => "the coinbase transaction has not exactly one input",
+            Self::PreviousOutputNotNull => "the coinbase transaction spends an output",
+        }
+    }
+}
+
+impl fmt::Display for CoinbaseError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.reason())
+    }
+}
+
+impl std::error::Error for CoinbaseError {}
 
 /// Why one of Bitcoin's variable-length integers was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -122,22 +179,11 @@ pub(crate) enum CompactSizeError {
     NonCanonical,
 }
 
-impl From<CompactSizeError> for CoinbaseError {
-    fn from(error: CompactSizeError) -> Self {
-        match error {
-            CompactSizeError::Truncated => Self::Truncated,
-            CompactSizeError::NonCanonical => Self::NonCanonicalLength,
-        }
-    }
-}
-
 /// Why a seal was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SealError {
     /// The Bitcoin header's hash is above the target.
     WorkNotMet,
-    /// The coinbase transaction is not a well-formed coinbase.
-    Coinbase(CoinbaseError),
     /// The coinbase transaction does not hash up its branch, at index 0, to the Bitcoin
     /// header's Merkle root.
     CoinbaseNotInHeader,
@@ -152,9 +198,13 @@ pub enum SealError {
     /// The block hash does not hash up the aux branch, at this chain's slot, to the aux root in
     /// the coinbase: the seal is for another block or another chain.
     WrongAuxRoot,
-    /// A proof names another slot of the aux tree for this chain than the one its coinbase
+    /// The seal names another slot of the aux tree for this chain than the one its coinbase
     /// and the chain ID fix (Namecoin's "Aux POW wrong index").
     WrongChainIndex,
+    /// The transaction of a proof as it was handed in is no coinbase transaction a seal
+    /// holds. A [`Seal`] holds one, so no check of a seal answers this: the node does, for
+    /// the bytes of [`crate::aux_pow::read_aux_pow`].
+    NotACoinbase(CoinbaseError),
 }
 
 impl fmt::Display for SealError {
@@ -165,38 +215,188 @@ impl fmt::Display for SealError {
 
 impl std::error::Error for SealError {}
 
-impl From<CoinbaseError> for SealError {
-    fn from(error: CoinbaseError) -> Self {
-        Self::Coinbase(error)
+/// A Bitcoin coinbase transaction, serialized without its witness: the bytes its transaction
+/// ID hashes. It is exactly one transaction with a single input that spends nothing, longer
+/// than a Merkle node and at most [`MAX_COINBASE_TX_BYTES`]; only [`Self::new`] and the
+/// decoding of a [`Seal`] build one, and both check that.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct CoinbaseTx {
+    bytes: BoundedBytes<MAX_COINBASE_TX_BYTES>,
+    /// Where the input script is in `bytes`.
+    input_script: Range<usize>,
+}
+
+impl CoinbaseTx {
+    /// The coinbase transaction that `bytes` are.
+    ///
+    /// # Errors
+    ///
+    /// A [`CoinbaseError`] when `bytes` are not exactly one coinbase transaction as the type
+    /// describes it.
+    pub fn new(bytes: Vec<u8>) -> Result<Self, CoinbaseError> {
+        let layout = CoinbaseLayout::of_prefix(&bytes)?;
+        if layout.num_bytes != bytes.len() {
+            return Err(CoinbaseError::TrailingBytes);
+        }
+        Ok(Self {
+            bytes: BoundedBytes::new(bytes).expect("the layout is of at most the cap"),
+            input_script: layout.input_script,
+        })
+    }
+
+    /// Reads the coinbase transaction that the unread bytes of `reader` start with.
+    fn read_from(reader: &mut Reader<'_>) -> Result<Self, CoinbaseError> {
+        let layout = CoinbaseLayout::of_prefix(reader.peek_remaining())?;
+        let bytes = reader
+            .take(layout.num_bytes)
+            .expect("the layout is of bytes the reader holds");
+        Ok(Self {
+            bytes: BoundedBytes::new(bytes.to_vec()).expect("the layout is of at most the cap"),
+            input_script: layout.input_script,
+        })
+    }
+
+    /// The transaction's bytes.
+    pub fn as_slice(&self) -> &[u8] {
+        self.bytes.as_slice()
+    }
+
+    /// The number of bytes of the transaction.
+    #[expect(
+        clippy::len_without_is_empty,
+        reason = "a coinbase transaction is never empty"
+    )]
+    pub fn len(&self) -> usize {
+        self.bytes.len()
+    }
+
+    /// The script of the transaction's one input, where a miner commits to the aux tree.
+    pub fn input_script(&self) -> &[u8] {
+        &self.bytes.as_slice()[self.input_script.clone()]
+    }
+
+    /// The transaction's ID: the leaf of the parent block's transaction tree.
+    pub fn txid(&self) -> Sha256dHash {
+        Sha256dHash::of(self.bytes.as_slice())
+    }
+}
+
+/// Where a coinbase transaction that some bytes start with ends, and where its input script is.
+struct CoinbaseLayout {
+    /// The length of the transaction, at most [`MAX_COINBASE_TX_BYTES`].
+    num_bytes: usize,
+    /// The input script, as a range of the transaction's bytes.
+    input_script: Range<usize>,
+}
+
+impl CoinbaseLayout {
+    /// The layout of the coinbase transaction that `bytes` start with: one transaction in
+    /// Bitcoin's serialization without witness, with a single input that spends nothing,
+    /// longer than a Merkle node and at most [`MAX_COINBASE_TX_BYTES`]. Bytes may follow it.
+    fn of_prefix(bytes: &[u8]) -> Result<Self, CoinbaseError> {
+        const NULL_OUTPUT_INDEX: u32 = u32::MAX;
+        const WITNESS_FLAG: u8 = 1;
+        // A transaction ends within the cap or is refused, so no more than the cap is read.
+        let window = &bytes[..bytes.len().min(MAX_COINBASE_TX_BYTES)];
+        // Where the window is all of `bytes` the transaction is cut short; where it is not,
+        // the transaction runs past the cap.
+        let ended = || {
+            if window.len() == bytes.len() {
+                CoinbaseError::Truncated
+            } else {
+                CoinbaseError::TooLong
+            }
+        };
+        let compact_size = |reader: &mut Reader<'_>| {
+            read_compact_size(reader).map_err(|error| match error {
+                CompactSizeError::Truncated => ended(),
+                CompactSizeError::NonCanonical => CoinbaseError::NonCanonicalLength,
+            })
+        };
+        let script = |reader: &mut Reader<'_>| -> Result<Range<usize>, CoinbaseError> {
+            let len = compact_size(reader)?;
+            // A length that does not fit a `usize` is longer than any input.
+            let len = usize::try_from(len).map_err(|_| ended())?;
+            let start = window.len() - reader.remaining_len();
+            reader.take(len).map_err(|_| ended())?;
+            Ok(start..start + len)
+        };
+        let mut reader = Reader::new(window);
+
+        let _version = reader.read_u32().map_err(|_| ended())?;
+        match compact_size(&mut reader)? {
+            1 => {}
+            // BIP 144: a transaction has an input, so a zero there is the marker of a
+            // serialization with witness when the flag follows it.
+            0 if reader.peek_remaining().first() == Some(&WITNESS_FLAG) => {
+                return Err(CoinbaseError::SerializedWithWitness);
+            }
+            _ => return Err(CoinbaseError::NotOneInput),
+        }
+        let previous_tx: [u8; 32] = reader.take_array().map_err(|_| ended())?;
+        let previous_output_index = reader.read_u32().map_err(|_| ended())?;
+        if previous_tx != [0u8; 32] || previous_output_index != NULL_OUTPUT_INDEX {
+            return Err(CoinbaseError::PreviousOutputNotNull);
+        }
+        let input_script = script(&mut reader)?;
+        let _sequence = reader.read_u32().map_err(|_| ended())?;
+
+        let num_outputs = compact_size(&mut reader)?;
+        // Each pass takes bytes or fails, so the window bounds the passes whatever the count.
+        for _ in 0..num_outputs {
+            let _value = reader.read_u64().map_err(|_| ended())?;
+            script(&mut reader)?;
+        }
+        let _lock_time = reader.read_u32().map_err(|_| ended())?;
+
+        let num_bytes = window.len() - reader.remaining_len();
+        if num_bytes <= MERKLE_NODE_BYTES {
+            return Err(CoinbaseError::NotLongerThanAMerkleNode);
+        }
+        Ok(Self {
+            num_bytes,
+            input_script,
+        })
     }
 }
 
 /// The proof of work of one block (see the module documentation).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Seal {
-    /// The Bitcoin-format block header the work was done on.
-    pub bitcoin_header: [u8; BITCOIN_HEADER_BYTES],
-    /// The Bitcoin block's coinbase transaction, serialized without its witness: the bytes its
-    /// transaction ID hashes.
-    pub coinbase_tx: BoundedBytes<MAX_COINBASE_TX_BYTES>,
+    /// The Bitcoin block's coinbase transaction.
+    pub coinbase_tx: CoinbaseTx,
     /// The sibling hashes from the coinbase transaction, the first leaf, up to the Bitcoin
     /// header's Merkle root.
     pub coinbase_branch: BoundedVec<Sha256dHash, MAX_COINBASE_BRANCH_LEN>,
     /// The sibling hashes from this chain's slot up to the aux Merkle root. Empty when the
     /// miner commits to this chain alone.
     pub aux_branch: BoundedVec<Sha256dHash, MAX_AUX_BRANCH_LEN>,
+    /// The slot the seal names for this chain in the aux tree. [`Self::check`] refuses one
+    /// that is not the chain's, so a seal that passes names [`expected_slot`].
+    pub chain_index: u32,
+    /// The Bitcoin-format block header the work was done on.
+    pub bitcoin_header: [u8; BITCOIN_HEADER_BYTES],
 }
 
 impl Seal {
-    /// Largest encoded size, in bytes: the header, and each of the three variable parts at
-    /// its cap behind its 4-byte length.
-    pub const MAX_ENCODED_BYTES: usize = BITCOIN_HEADER_BYTES
-        + 4
-        + MAX_COINBASE_TX_BYTES
-        + 4
+    /// Largest encoded size, in bytes: the coinbase transaction at its cap, the parent block's
+    /// hash, each branch at its cap behind its one-byte count and before its 4-byte index, and
+    /// the header.
+    pub const MAX_ENCODED_BYTES: usize = MAX_COINBASE_TX_BYTES
+        + 32
+        + 1
         + MAX_COINBASE_BRANCH_LEN * 32
         + 4
-        + MAX_AUX_BRANCH_LEN * 32;
+        + 1
+        + MAX_AUX_BRANCH_LEN * 32
+        + 4
+        + BITCOIN_HEADER_BYTES;
+
+    /// The hash of the Bitcoin header in the order SHA-256 outputs it: the parent block's
+    /// hash of the encoding.
+    pub fn parent_block_hash(&self) -> Sha256dHash {
+        Sha256dHash::of(&self.bitcoin_header)
+    }
 
     /// The hash of the Bitcoin header as a big-endian number, the way Bitcoin compares it
     /// against a target: what [`crate::compact_target::FullTarget::is_met_by`] is given.
@@ -211,11 +411,12 @@ impl Seal {
 
     /// Checks that this seal is `target`'s worth of work on the block `block_hash`, for the
     /// chain `chain_id`: the Bitcoin header meets the target and commits, through its coinbase
-    /// transaction, to `block_hash` in the slot of `chain_id`, and to nothing else in that slot.
+    /// transaction, to `block_hash` in the slot of `chain_id`, and to nothing else in that
+    /// slot, which is the slot the seal names.
     ///
     /// # Errors
     ///
-    /// The first check that fails, in the order work, coinbase, inclusion, commitment.
+    /// The first check that fails, in the order work, inclusion, commitment, chain index.
     pub fn check(
         &self,
         block_hash: &BlockHash,
@@ -230,21 +431,20 @@ impl Seal {
 
     /// The part of [`Self::check`] that reads no target: the Bitcoin header commits, through
     /// its coinbase transaction, to `block_hash` in the slot of `chain_id`, and to nothing
-    /// else in that slot. It says nothing of the work.
+    /// else in that slot, and [`Self::chain_index`] is that slot: the last check of Namecoin's
+    /// and Dogecoin's `CAuxPow::check`, which refuse a proof that names another. It says
+    /// nothing of the work.
     ///
     /// # Errors
     ///
-    /// The first check that fails, in the order coinbase, inclusion, commitment.
+    /// The first check that fails, in the order inclusion, commitment, chain index.
     pub fn check_commitment(
         &self,
         block_hash: &BlockHash,
         chain_id: ChainId,
     ) -> Result<(), SealError> {
-        let input_script = coinbase_input_script(self.coinbase_tx.as_slice())?;
-
-        let coinbase_txid = Sha256dHash::of(self.coinbase_tx.as_slice());
         let merkle_root =
-            merkle_root_from_branch(&coinbase_txid, self.coinbase_branch.as_slice(), 0);
+            merkle_root_from_branch(&self.coinbase_tx.txid(), self.coinbase_branch.as_slice(), 0);
         let header_merkle_root = &self.bitcoin_header[MERKLE_ROOT_OFFSET..MERKLE_ROOT_OFFSET + 32];
         if merkle_root.0 != header_merkle_root {
             return Err(SealError::CoinbaseNotInHeader);
@@ -254,7 +454,7 @@ impl Seal {
             aux_root_reversed,
             tree_size,
             slot_nonce,
-        } = aux_commitment(input_script)?;
+        } = aux_commitment(self.coinbase_tx.input_script())?;
 
         // At most MAX_AUX_BRANCH_LEN = 30, so the shift does not overflow.
         let tree_height = self.aux_branch.len();
@@ -267,47 +467,116 @@ impl Seal {
         if aux_root.reversed() != aux_root_reversed {
             return Err(SealError::WrongAuxRoot);
         }
-        Ok(())
-    }
-
-    /// Checks that `chain_index`, the slot a proof names for this chain in the aux tree, is
-    /// the slot of `chain_id` there: the last check of Namecoin's and Dogecoin's
-    /// `CAuxPow::check`, which refuse any other. [`Self::check_commitment`] hashes the block
-    /// up from the slot it computes, so this check is of the proof's field alone.
-    ///
-    /// # Errors
-    ///
-    /// [`SealError::WrongChainIndex`] when the two differ, and the error of reading the
-    /// commitment when the coinbase holds none, which a seal that passed
-    /// [`Self::check_commitment`] rules out.
-    pub fn check_chain_index(&self, chain_index: u32, chain_id: ChainId) -> Result<(), SealError> {
-        let input_script = coinbase_input_script(self.coinbase_tx.as_slice())?;
-        let slot_nonce = aux_commitment(input_script)?.slot_nonce;
-        if chain_index != expected_slot(slot_nonce, chain_id, self.aux_branch.len()) {
+        if self.chain_index != slot {
             return Err(SealError::WrongChainIndex);
         }
         Ok(())
     }
 }
 
+/// The index of the coinbase transaction in the parent block: it is the first.
+const COINBASE_INDEX: u32 = 0;
+
 impl Encode for Seal {
     fn encode_to(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(self.coinbase_tx.as_slice());
+        out.extend_from_slice(&self.parent_block_hash().0);
+        encode_branch(self.coinbase_branch.as_slice(), out);
+        out.extend_from_slice(&COINBASE_INDEX.to_le_bytes());
+        encode_branch(self.aux_branch.as_slice(), out);
+        out.extend_from_slice(&self.chain_index.to_le_bytes());
         out.extend_from_slice(&self.bitcoin_header);
-        self.coinbase_tx.encode_to(out);
-        self.coinbase_branch.encode_to(out);
-        self.aux_branch.encode_to(out);
     }
 }
 
 impl Decode for Seal {
+    /// Reads the one encoding of a seal (see the module documentation) and refuses every
+    /// other reading of the layout, each with its own error.
     fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        Ok(Self {
+        let coinbase_tx =
+            CoinbaseTx::read_from(reader).map_err(|error| invalid_seal(error.reason()))?;
+        let parent_block_hash = Sha256dHash::decode_from(reader)?;
+        let coinbase_branch = decode_branch(reader, "Seal.coinbase_branch")?;
+        if reader.read_u32()? != COINBASE_INDEX {
+            return Err(invalid_seal(COINBASE_NOT_FIRST));
+        }
+        let aux_branch = decode_branch(reader, "Seal.aux_branch")?;
+        let chain_index = reader.read_u32()?;
+        let seal = Self {
+            coinbase_tx,
+            coinbase_branch,
+            aux_branch,
+            chain_index,
             bitcoin_header: reader.take_array()?,
-            coinbase_tx: BoundedBytes::decode_named(reader, "Seal.coinbase_tx")?,
-            coinbase_branch: BoundedVec::decode_named(reader, "Seal.coinbase_branch")?,
-            aux_branch: BoundedVec::decode_named(reader, "Seal.aux_branch")?,
-        })
+        };
+        if parent_block_hash != seal.parent_block_hash() {
+            return Err(invalid_seal(WRONG_PARENT_BLOCK_HASH));
+        }
+        Ok(seal)
     }
+}
+
+/// Why [`Decode`] refuses a seal whose coinbase index is not 0.
+pub(crate) const COINBASE_NOT_FIRST: &str = "the coinbase index is not 0";
+/// Why [`Decode`] refuses a seal whose parent block hash field is not its header's hash.
+pub(crate) const WRONG_PARENT_BLOCK_HASH: &str =
+    "the parent block hash is not the hash of the parent header";
+/// Why [`Decode`] refuses a seal with a count that is not in its shortest encoding.
+pub(crate) const NON_CANONICAL_COUNT: &str = "a count is not in its shortest encoding";
+
+/// The error of a seal's bytes that are not its one encoding, for `reason`.
+fn invalid_seal(reason: &'static str) -> DecodeError {
+    DecodeError::Invalid {
+        type_name: "Seal",
+        reason,
+    }
+}
+
+/// Writes a Merkle branch: a `CompactSize` count, then the hashes.
+fn encode_branch(branch: &[Sha256dHash], out: &mut Vec<u8>) {
+    write_compact_size(
+        out,
+        u64::try_from(branch.len()).expect("a length fits 64 bits"),
+    );
+    for hash in branch {
+        hash.encode_to(out);
+    }
+}
+
+/// Reads a Merkle branch of at most `MAX` hashes: a `CompactSize` count in its shortest
+/// encoding, then that many hashes. A count over `MAX` is refused before anything is allocated.
+fn decode_branch<const MAX: usize>(
+    reader: &mut Reader<'_>,
+    type_name: &'static str,
+) -> Result<BoundedVec<Sha256dHash, MAX>, DecodeError> {
+    // A count in a wider form than it needs is refused, as Bitcoin refuses it.
+    let shortest = |count: u64, least_for_width: u64| {
+        if count < least_for_width {
+            return Err(invalid_seal(NON_CANONICAL_COUNT));
+        }
+        Ok(count)
+    };
+    let num_hashes = match reader.read_u8()? {
+        0xfd => shortest(u64::from(reader.read_u16()?), 0xfd)?,
+        0xfe => shortest(u64::from(reader.read_u32()?), 0x1_0000)?,
+        0xff => shortest(reader.read_u64()?, 0x1_0000_0000)?,
+        short => u64::from(short),
+    };
+    let within_cap = usize::try_from(num_hashes)
+        .ok()
+        .filter(|num_hashes| *num_hashes <= MAX);
+    let Some(num_hashes) = within_cap else {
+        return Err(DecodeError::LengthOverCap {
+            type_name,
+            len: num_hashes,
+            cap: MAX,
+        });
+    };
+    let mut hashes = Vec::with_capacity(num_hashes);
+    for _ in 0..num_hashes {
+        hashes.push(Sha256dHash::decode_from(reader)?);
+    }
+    Ok(BoundedVec::new(hashes).expect("the count was checked against MAX"))
 }
 
 /// What a coinbase input script says after the merged-mining magic.
@@ -374,52 +643,6 @@ pub fn merkle_root_from_branch(
         node_index >>= 1;
     }
     node
-}
-
-/// The input script of the coinbase transaction `coinbase_tx`, after checking that the bytes
-/// are exactly one transaction, in Bitcoin's serialization without witness, with a single input
-/// that spends nothing.
-///
-/// # Errors
-///
-/// A [`CoinbaseError`] when they are not.
-pub fn coinbase_input_script(coinbase_tx: &[u8]) -> Result<&[u8], CoinbaseError> {
-    const NULL_OUTPUT_INDEX: u32 = u32::MAX;
-    if coinbase_tx.len() <= MERKLE_NODE_BYTES {
-        return Err(CoinbaseError::NotLongerThanAMerkleNode);
-    }
-    let truncated = |_: DecodeError| CoinbaseError::Truncated;
-    let mut reader = Reader::new(coinbase_tx);
-
-    let _version = reader.read_u32().map_err(truncated)?;
-    if read_compact_size(&mut reader)? != 1 {
-        return Err(CoinbaseError::NotOneInput);
-    }
-    let previous_tx: [u8; 32] = reader.take_array().map_err(truncated)?;
-    let previous_output_index = reader.read_u32().map_err(truncated)?;
-    if previous_tx != [0u8; 32] || previous_output_index != NULL_OUTPUT_INDEX {
-        return Err(CoinbaseError::PreviousOutputNotNull);
-    }
-    let input_script = take_script(&mut reader)?;
-    let _sequence = reader.read_u32().map_err(truncated)?;
-
-    let num_outputs = read_compact_size(&mut reader)?;
-    for _ in 0..num_outputs {
-        let _value = reader.read_u64().map_err(truncated)?;
-        take_script(&mut reader)?;
-    }
-    let _lock_time = reader.read_u32().map_err(truncated)?;
-    if reader.remaining_len() != 0 {
-        return Err(CoinbaseError::TrailingBytes);
-    }
-    Ok(input_script)
-}
-
-/// Reads a script: its length, then that many bytes.
-fn take_script<'a>(reader: &mut Reader<'a>) -> Result<&'a [u8], CoinbaseError> {
-    let len = read_compact_size(reader)?;
-    let len = usize::try_from(len).map_err(|_| CoinbaseError::Truncated)?;
-    reader.take(len).map_err(|_| CoinbaseError::Truncated)
 }
 
 /// Reads one of Bitcoin's variable-length integers (`CompactSize`), refusing an encoding longer

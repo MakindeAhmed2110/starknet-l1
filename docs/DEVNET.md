@@ -93,7 +93,12 @@ JSON object with `method`, positional `params` and `id`; its `jsonrpc` member ma
   no blocks or has stopped producing), -32603 for a candidate that pays more than
   `coinbasevalue` can say.
 - `submitauxblock(hash, auxpow)`: the proof of work for the candidate `hash`, as the hex of
-  Namecoin's `CAuxPow` serialization. `true` when the block joins the chain, as the
+  Namecoin's `CAuxPow` serialization, read as loosely as Namecoin reads it in two things:
+  whatever the parent block hash is, and with the coinbase serialized with or without its
+  witness. A coinbase index other than 0 is refused, as Dogecoin refuses it, and so is a
+  part over its cap. The node stores and
+  relays the proof in one encoding of that layout, with the hash of the parent header there
+  and the coinbase without its witness. `true` when the block joins the chain, as the
   new tip; `false` when the proof fails its check, or passes and the block does not join the
   chain (the node logs why). A candidate extends the tip: once the tip changes its hash is unknown. Errors: -10 while
   the node is syncing, -8 for a hash that is not 64 hex digits or is of no candidate the node

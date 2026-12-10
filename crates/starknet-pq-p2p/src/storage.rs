@@ -162,7 +162,7 @@ pub enum WriteOp {
     DeletePoolMember {
         tx_id: TxHash,
     },
-    /// A block that passed stateless validation: `headers`, `seals`, `block_txs` and the
+    /// A block that passed stateless validation: `headers`, `aux_pows`, `block_txs` and the
     /// `tx_blocks` reverse index.
     PutBlock {
         block_hash: BlockHash,

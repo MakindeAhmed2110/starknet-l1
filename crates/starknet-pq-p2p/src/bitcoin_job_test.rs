@@ -2,7 +2,7 @@ use crate::compact_target::CompactTarget;
 use proptest::prelude::*;
 
 use super::*;
-use crate::seal::{ChainId, SealError, coinbase_input_script};
+use crate::seal::{ChainId, SealError};
 
 const TEST_CHAIN_ID: ChainId = ChainId(0x5350);
 
@@ -42,7 +42,7 @@ fn a_tree_of_one_leaf_has_the_same_slot_for_every_chain() {
 #[test]
 fn the_coinbase_is_a_bitcoin_coinbase_with_the_block_hash_in_its_script() {
     let seal = job(0x0807_0605_0403_0201).seal(0);
-    let input_script = coinbase_input_script(seal.coinbase_tx.as_slice()).unwrap();
+    let input_script = seal.coinbase_tx.input_script();
     let mut block_hash_reversed = *block_hash().as_bytes();
     block_hash_reversed.reverse();
     let mut expected_script = vec![0x03, 0x00, 0x00, 0x00, 0xfa, 0xbe, 0x6d, 0x6d];

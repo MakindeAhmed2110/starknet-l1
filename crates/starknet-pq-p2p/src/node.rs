@@ -14,7 +14,7 @@ use ledger_core::{ConfigInForce, ConfigRowError, PendingChangeTiming};
 
 use crate::authorization_proof::{ProofBytes, ProofOutput};
 use crate::authorization_record::RecordSigners;
-use crate::aux_pow::{AuxPowError, ReadAuxPow, read_aux_pow};
+use crate::aux_pow::{AuxPowError, read_aux_pow};
 use crate::block::{BlockHeader, RelayedBlock, SealedHeader};
 use crate::candidate_book::{Candidate, CandidateBook};
 use crate::chain::ChainIndex;
@@ -319,8 +319,8 @@ pub enum AuxProofRefusal {
     UnknownCandidate,
     /// The bytes are not one proof in the serialization pool software sends.
     Undecodable(AuxPowError),
-    /// The proof fails the seal check of design §6.1 for the candidate, or passes it and
-    /// names another slot of the aux tree than the chain's ([`SealError::WrongChainIndex`]).
+    /// The proof fails the seal check of design §6.1 for the candidate, or its transaction is
+    /// no coinbase a seal holds ([`SealError::NotACoinbase`]).
     ProofFails(SealError),
     /// The proof passes, and a transaction of the candidate is no longer held anywhere: it
     /// left the pool, by replacement or age, after the candidate was made. The block cannot
@@ -1319,10 +1319,10 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// A proof of work came for the candidate `block_hash`, which [`Node::candidate_for`]
     /// answered with (design §6.8); `aux_pow_bytes` are the proof as pool software sends it
     /// ([`read_aux_pow`]), and `now` is in seconds since the Unix epoch. When the proof
-    /// passes the seal check of design §6.1 and names the chain's slot of the aux tree
-    /// ([`Seal::check_chain_index`]) the candidate's block is stored, becomes the
-    /// tip and is relayed (design §6.5). Returns the
-    /// block's hash, which is `block_hash`.
+    /// passes the seal check of design §6.1, which includes that it names the chain's slot of
+    /// the aux tree, the candidate's block is stored with the seal the proof reads as,
+    /// becomes the tip and is relayed (design §6.5). Returns the block's hash, which is
+    /// `block_hash`.
     ///
     /// The candidate is looked up before the proof is read, as Namecoin's `submitauxblock`
     /// does. A proof that fails says nothing about the candidate, which stays held: another
@@ -1352,13 +1352,16 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                     .into_template(candidate.reward_address())
             })
             .ok_or(AuxProofRefusal::UnknownCandidate)?;
-        let ReadAuxPow { seal, chain_index } =
-            read_aux_pow(aux_pow_bytes).map_err(AuxProofRefusal::Undecodable)?;
+        let seal = read_aux_pow(aux_pow_bytes).map_err(|error| match error {
+            // A transaction that reads and is no coinbase is a proof that fails, as the
+            // reference nodes answer one, not bytes that are no proof.
+            AuxPowError::NotACoinbase(not_a_coinbase) => {
+                AuxProofRefusal::ProofFails(SealError::NotACoinbase(not_a_coinbase))
+            }
+            undecodable => AuxProofRefusal::Undecodable(undecodable),
+        })?;
         let chain_id = self.rules.chain_id();
         seal.check(&block_hash, chain_id, template.header.difficulty_target)
-            .map_err(AuxProofRefusal::ProofFails)?;
-        // Last, as in Namecoin's check: the slot the proof names is the chain's.
-        seal.check_chain_index(chain_index, chain_id)
             .map_err(AuxProofRefusal::ProofFails)?;
         self.store_own_block(template, seal, now)
             .map_err(|not_stored| match not_stored {

@@ -1,5 +1,6 @@
 //! Scenario tests for the node state machine, one per flow of the design.
 
+use ledger_core::{DecodeError, Encode as _, decode_exact};
 use std::collections::VecDeque;
 use std::net::{IpAddr, Ipv4Addr};
 
@@ -87,7 +88,7 @@ fn ip(id: u64) -> IpAddr {
 
 fn handshake<S: Storage>(node: &Node<S, FixedTargetRules>, relay_txs: bool, work: Work) -> Message {
     Message::Handshake(Handshake {
-        version: ProtocolVersion::V4,
+        version: ProtocolVersion::V5,
         network: node.config().network,
         relay_txs,
         tip: node.tip().hash,
@@ -294,7 +295,7 @@ fn handshake_is_sent_first_and_mismatches_disconnect() {
     let Message::Handshake(mut expected) = handshake(&node, true, Work::from(2)) else {
         unreachable!("a handshake");
     };
-    expected.version = ProtocolVersion::V4;
+    expected.version = ProtocolVersion::V5;
     assert_eq!(sent, vec![Message::Handshake(expected)]);
 
     // A message before the handshake.
@@ -306,7 +307,7 @@ fn handshake_is_sent_first_and_mismatches_disconnect() {
 
     node.peer_connected(PeerId(2), ip(2), Direction::Inbound, NOW);
     let wrong_network = Message::Handshake(Handshake {
-        version: ProtocolVersion::V4,
+        version: ProtocolVersion::V5,
         network: NetworkId(99),
         relay_txs: true,
         tip: node.tip().hash,
@@ -362,11 +363,11 @@ fn a_peer_of_an_earlier_version_is_refused_and_a_later_one_speaks_this_one() {
     let later = PeerId(2);
     node.peer_connected(later, ip(2), Direction::Inbound, NOW);
     node.drain_actions();
-    node.handle_message(later, says(&node, ProtocolVersion::V4.0 + 1), NOW);
+    node.handle_message(later, says(&node, ProtocolVersion::V5.0 + 1), NOW);
     assert_eq!(disconnects(&node.drain_actions()), vec![]);
     assert_eq!(node.num_peers(), 1);
     // The two speak the highest version both support.
-    assert_eq!(node.peer(later).unwrap().version, Some(ProtocolVersion::V4));
+    assert_eq!(node.peer(later).unwrap().version, Some(ProtocolVersion::V5));
 }
 
 // -------------------------------------------------------------------------------------------
@@ -6149,13 +6150,25 @@ fn past_the_held_bytes_cap_blocks_holding_nothing_are_kept_while_others_release_
 // Seals (design §6.1)
 // -------------------------------------------------------------------------------------------
 
-/// Seals that do not seal `block`: one of another block, and one whose Bitcoin header no
-/// longer holds its coinbase.
+/// Seals that do not seal `block`: one of another block, one whose Bitcoin header no
+/// longer holds its coinbase, and one that names another slot of the aux tree than the
+/// chain's.
 fn bad_seals(block: &RelayedBlock) -> Vec<Seal> {
     let of_another_block = seal(&header(block.header.parent_hash, 99));
     let mut with_another_merkle_root = (*block.seal).clone();
     with_another_merkle_root.bitcoin_header[40] ^= 1;
-    vec![of_another_block, with_another_merkle_root]
+    let in_another_slot = Seal {
+        chain_index: block.seal.chain_index + 1,
+        ..(*block.seal).clone()
+    };
+    assert_eq!(
+        in_another_slot.check_commitment(
+            &block.header.hash(),
+            crate::rules::test_support::TEST_CHAIN_ID
+        ),
+        Err(SealError::WrongChainIndex)
+    );
+    vec![of_another_block, with_another_merkle_root, in_another_slot]
 }
 
 #[test]
@@ -7470,6 +7483,93 @@ fn a_proof_of_another_block_fails_the_check_and_the_candidate_stays() {
         Ok(candidate.block_hash)
     );
     assert_eq!(*node.account(address(50)).balance, REWARD);
+}
+
+#[test]
+fn a_proof_whose_transaction_is_no_coinbase_fails_and_the_candidate_stays() {
+    let mut node = node_with(with_producer(config()));
+    let genesis = node.tip().hash;
+    let candidate = node.candidate_for(address(50), NOW).unwrap();
+    node.drain_actions();
+
+    // The proof of the candidate with a transaction that spends an output: offset 5 is the
+    // first byte of the previous transaction's ID.
+    let proof = proof_of(&candidate);
+    let mut spends_an_output = proof.clone();
+    spends_an_output[5] = 1;
+    assert_eq!(
+        node.aux_proof_submitted(candidate.block_hash, &spends_an_output, NOW),
+        Err(AuxProofRefusal::ProofFails(SealError::NotACoinbase(
+            crate::seal::CoinbaseError::PreviousOutputNotNull
+        )))
+    );
+    assert_eq!(node.tip().hash, genesis);
+    assert_eq!(node.storage().seal(candidate.block_hash), None);
+    assert_eq!(node.drain_actions(), vec![]);
+    assert_eq!(
+        node.aux_proof_submitted(candidate.block_hash, &proof, NOW),
+        Ok(candidate.block_hash)
+    );
+}
+
+#[test]
+fn a_proof_is_stored_as_the_one_encoding_of_its_seal_whatever_was_handed_in() {
+    let mut node = node_with(with_producer(config()));
+    let candidate = node.candidate_for(address(50), NOW).unwrap();
+    let seal = seal(&candidate.header);
+    let canonical = seal.encode();
+
+    // As handed in: zeros for the parent block hash, and the coinbase with a witness of one
+    // item of 32 bytes (BIP 144: a marker and a flag after the version, the witness before
+    // the lock time).
+    let coinbase_tx = seal.coinbase_tx.as_slice();
+    let (before_lock_time, lock_time) = coinbase_tx.split_at(coinbase_tx.len() - 4);
+    let mut handed_in = before_lock_time[..4].to_vec();
+    handed_in.extend_from_slice(&[0, 1]);
+    handed_in.extend_from_slice(&before_lock_time[4..]);
+    handed_in.extend_from_slice(&[1, 32]);
+    handed_in.extend_from_slice(&[0xee; 32]);
+    handed_in.extend_from_slice(lock_time);
+    handed_in.extend_from_slice(&[0; 32]);
+    handed_in.extend_from_slice(&canonical[coinbase_tx.len() + 32..]);
+    assert_eq!(handed_in.len(), canonical.len() + 2 + 34);
+    assert_eq!(
+        decode_exact::<Seal>(&handed_in),
+        Err(DecodeError::Invalid {
+            type_name: "Seal",
+            reason: "the coinbase transaction is serialized with a witness",
+        })
+    );
+
+    assert_eq!(
+        node.aux_proof_submitted(candidate.block_hash, &handed_in, NOW),
+        Ok(candidate.block_hash)
+    );
+    let stored = node.storage().seal(candidate.block_hash).unwrap();
+    assert_eq!(stored, seal);
+    assert_eq!(stored.encode(), canonical);
+    // The parent block hash of what is stored is the hash of the parent header.
+    assert_eq!(
+        canonical[coinbase_tx.len()..coinbase_tx.len() + 32],
+        Sha256dHash::of(&seal.bitcoin_header).0
+    );
+}
+
+#[test]
+fn a_proof_handed_in_as_the_encoding_of_its_seal_is_stored_byte_for_byte() {
+    let mut node = node_with(with_producer(config()));
+    let candidate = node.candidate_for(address(50), NOW).unwrap();
+    let handed_in = seal(&candidate.header).encode();
+    assert_eq!(
+        node.aux_proof_submitted(candidate.block_hash, &handed_in, NOW),
+        Ok(candidate.block_hash)
+    );
+    assert_eq!(
+        node.storage()
+            .seal(candidate.block_hash)
+            .map(|stored| stored.encode()),
+        Some(handed_in)
+    );
 }
 
 #[test]

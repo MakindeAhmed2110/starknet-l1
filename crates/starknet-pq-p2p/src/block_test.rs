@@ -130,13 +130,24 @@ fn a_sealed_header_is_the_header_then_the_seal() {
         SealedHeader::MAX_ENCODED_BYTES,
         BlockHeader::ENCODED_BYTES + Seal::MAX_ENCODED_BYTES
     );
-    // Cut inside the header and inside the seal.
-    for len in [0, 155, 156, expected.len() - 1] {
+    // Cut inside the header, and inside the seal after its coinbase transaction.
+    for len in [0, 155, expected.len() - 1] {
         assert!(
             matches!(
                 decode_exact::<SealedHeader>(&expected[..len]),
                 Err(DecodeError::UnexpectedEnd { .. })
             ),
+            "cut to {len} bytes"
+        );
+    }
+    // Cut inside the seal's coinbase transaction, which gives its own length.
+    for len in [156, 157] {
+        assert_eq!(
+            decode_exact::<SealedHeader>(&expected[..len]),
+            Err(DecodeError::Invalid {
+                type_name: "Seal",
+                reason: "the bytes end before the coinbase transaction does",
+            }),
             "cut to {len} bytes"
         );
     }

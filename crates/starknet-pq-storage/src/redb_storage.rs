@@ -55,7 +55,7 @@ const TXS: TableDefinition<HashKey, &[u8]> = TableDefinition::new("txs");
 const POOL_MEMBERS: TableDefinition<HashKey, u64> = TableDefinition::new("pool_members");
 const HEADERS: TableDefinition<HashKey, &[u8]> = TableDefinition::new("headers");
 /// A block's seal, in its protocol encoding. Genesis has no row.
-const SEALS: TableDefinition<HashKey, &[u8]> = TableDefinition::new("seals");
+const SEALS: TableDefinition<HashKey, &[u8]> = TableDefinition::new("aux_pows");
 /// A block's transaction list, each ID with the key hashes of the block's copy.
 const BLOCK_TXS: TableDefinition<HashKey, &[u8]> = TableDefinition::new("block_txs");
 const TX_BLOCKS: MultimapTableDefinition<HashKey, HashKey> =
@@ -133,8 +133,10 @@ const VERSION_EARLIER_BUILDS_REFUSE: [u8; 8] = u64::MAX.to_be_bytes();
 /// The version of the tables and row encodings. A file of another version is refused, and so
 /// is a file of a build before the count restarted at 1, which holds its version under
 /// another key. Version 1 stored a transaction's authorization and a block's entries with no
-/// form for the guardian's signatures alone.
-pub const FORMAT_VERSION: u64 = 2;
+/// form for the guardian's signatures alone. Version 2 stored a block's seal in an encoding
+/// of this repository's own, in the table `seals`, where this one has the layout of
+/// Namecoin's `CAuxPow`, in the table `aux_pows`.
+pub const FORMAT_VERSION: u64 = 3;
 
 /// Why a database file could not be opened.
 #[derive(Debug)]
@@ -946,7 +948,7 @@ impl Storage for RedbStorage {
     }
 
     fn seal(&self, block_hash: BlockHash) -> Option<Seal> {
-        self.row(SEALS, "seals", block_hash.as_bytes(), Seal::decode_from)
+        self.row(SEALS, "aux_pows", block_hash.as_bytes(), Seal::decode_from)
     }
 
     fn headers(&self) -> Vec<(BlockHash, StoredHeader)> {

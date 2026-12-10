@@ -556,8 +556,8 @@ seal as merged-mining software makes it is checked only against recorded blocks 
 as implemented: the gas costs are placeholders (a signature verification is 50,000); every undo
 record of the current chain is kept, none is pruned; the wallet, which is not told which recipients have a
 record, budgets for all of them being new; a database file of a format version other than this build's, which
-is 2, is refused. Of fast sync (section 8, items 20 to 22 and 26), the opening of section 8 says what is not
-built. The protocol version is 4, the only one a node speaks. The storage format version and the protocol version
+is 3, is refused. Of fast sync (section 8, items 20 to 22 and 26), the opening of section 8 says what is not
+built. The protocol version is 5, the only one a node speaks. The storage format version and the protocol version
 restarted at 1 before the first release: a database file of a build before the restart holds its version under
 another key and is refused whatever the version, a file of this build holds under that key a version no build
 had, so that such a build refuses it in turn rather than take it for a new file, and a node of such a build sends
@@ -748,10 +748,11 @@ validation, execution) is section 4.
 
 - `Handshake(version, network, relay_txs, tip, work)`, followed by session authentication (1.2).
   - `version`: protocol version. Both sides use the highest version both support (versioned flow registry).
-    The code speaks one version, 4, and refuses a peer that offers none it speaks. Version 2 had no form of
-    an authorization or of a `tx_entry` for the guardian's signatures alone, and version 3 had them and
-    refused every recovery, which this version executes. Their handshakes are this one, so a node of
-    either is refused as offering no version this code speaks. Version 1 had a second
+    The code speaks one version, 5, and refuses a peer that offers none it speaks. Version 2 had no form of
+    an authorization or of a `tx_entry` for the guardian's signatures alone, version 3 had them and
+    refused every recovery, which later versions execute, and version 4 carried a block's seal in another
+    encoding (6.1). Their handshakes are this one, so a node of
+    any of them is refused as offering no version this code speaks. Version 1 had a second
     flag in the handshake, `seals_candidates`, and the two messages of a miner that was a peer, `Candidate`
     and `CandidateSeal` (item 24); the tags of the messages after them moved down by two. A handshake of
     version 1 is one byte longer and does not decode here, so its sender is dropped as for any malformed
@@ -1153,7 +1154,7 @@ Copied from Bitcoin's **headers-first sync** (Bitcoin Core since 0.10, 2015). On
 
 `Headers` carries each header with its seal, and no transactions. A block's transaction list can be long, so it
 is fetched separately, after the header chain's links and each header's target, proof of work and base price were
-checked (3.5 step 1). A seal is at most 18,460 bytes (a coinbase transaction of up to 16,384 bytes and two
+checked (3.5 step 1). A seal is at most 18,490 bytes (a coinbase transaction of up to 16,384 bytes and two
 Merkle branches), so a reply of 2,000 headers is at most about 37 MB; a seal from a miner that works on this
 chain alone is under 250 bytes.
 
@@ -1913,7 +1914,7 @@ this and needs a new decision.
 | `proven_signers` | `tx_id` → `(List[owner key hash], List[guardian key hash])` | For each `txs` row that holds the body alone (8.7), the keys its block's transaction list names for it, which its record covers (item 35): they say which block's copy the row stands for, since a block runs under the keys its list names, and a reorg can put that body in a block that comes with no record. On disk: the number of the owner's keys in one byte and their hashes, then the same for the guardian's. Written in the same write as the body alone, and deleted with it or when a verified copy takes its place: a copy signed by those keys, or any copy the pool takes, which takes the row whatever its keys. | With the body alone (8.5, 8.7); deleted with the row (E4, E6, E7, E9), when a verified copy signed by its keys replaces it (E1, E3, 8.5), or when the pool takes any copy (E1) |
 | `pool_members` | `tx_id` → `first_seen` | The pool's transactions, to rebuild the pool after a restart. | E1, E4, E6, E7 |
 | `headers` | `block_hash` → `(header, height, total_work, status)` | Every block that passed stateless validation, current chain and side chains. `status`: stored, or failed state validation. | E3, E8 |
-| `seals` | `block_hash` → `seal` | The seal each stored block arrived with (6.1), for relaying the block and serving its header. Genesis has none. | E3 |
+| `aux_pows` | `block_hash` → `seal` | The seal each stored block arrived with, in its one encoding (6.1), for relaying the block and serving its header. Genesis has none. | E3 |
 | `block_txs` | `block_hash` → `List[tx_entry]` | The ordered transaction list of each stored block (the block body, minus the payloads in `txs`): each ID with the key hashes of the block's copy (item 35), so the commitment can be recomputed and served once the signatures are gone. | E3 |
 | `tx_blocks` | `(tx_id, block_hash)` → `()` | Reverse index of `block_txs`: the stored blocks that include a transaction. | E3 |
 | `main_chain` | `height` → `block_hash` | The current chain. | E4, E5 |
@@ -2241,28 +2242,49 @@ entries, each an ID with the hashes of the keys that signed the block's copy (`t
 transaction body, not its signature: the PoW binds which transactions a block holds and which keys signed them, not
 which signature bytes were relayed.
 
-The work itself is done on a Bitcoin-format block header (item 23). A **seal** is what proves it:
+The work itself is done on a Bitcoin-format block header (item 23). A **seal** is what proves it. Its fields,
+in the order they are encoded:
 
 | Seal field | What it is |
 |---|---|
-| `bitcoin_header` | the 80-byte header the work was done on |
-| `coinbase_tx` | the Bitcoin block's coinbase transaction, without witness; at most 16,384 bytes |
+| `coinbase_tx` | the Bitcoin block's coinbase transaction, without witness: exactly one Bitcoin transaction with a single input that spends nothing, longer than 64 bytes, so that it cannot be an inner node of the transaction tree, and at most 16,384 bytes |
+| parent block hash | `SHA-256d(bitcoin_header)`, 32 bytes in the order SHA-256 outputs them. It is no field of its own: it is written from the header and checked against it |
 | `coinbase_branch` | the sibling hashes from the coinbase, leaf 0, up to the header's Merkle root; at most 32 |
+| coinbase index | 4 bytes, always 0 |
 | `aux_branch` | the sibling hashes from this chain's slot up to the aux Merkle root; at most 30, none for a miner that works on this chain alone |
+| `chain_index` | the slot the seal names for this chain in the aux tree, 4 bytes, little-endian |
+| `bitcoin_header` | the 80-byte header the work was done on |
+
+That is the layout of Namecoin's `CAuxPow`, the bytes merged-mining software hands in (6.8) and tools for
+merge-mined chains read: the coinbase by its own length, each branch behind a count in Bitcoin's
+`CompactSize`. It is the only encoding of a seal: what a node stores and what it relays.
+
+**One encoding (a departure from the reference chains).** Namecoin and Dogecoin read that layout loosely.
+They check nothing of the parent block hash, where Namecoin itself writes zeros, and they take the coinbase
+with or without its witness, so one proof has many serializations there. A block hash here does not cover the
+seal, so with a loose reading two nodes could hold different bytes for one block. A seal therefore has one
+encoding, and the decoding of a stored row or of a peer's message refuses every other, each with its own
+error and none of them normalized: a parent block hash that is not the hash of `bitcoin_header`, a coinbase
+serialized with its witness or that is not the transaction the table describes, a coinbase index other than
+0, a count that is not in its shortest form or is over its cap, bytes that end early or go on. The 32 bytes
+of the parent block hash stay in the layout so that outside tools read a stored proof; since they are always
+the real hash, they cannot differ between nodes. The loose reading is kept at one place, the mining port,
+where a pool hands in a proof (6.8): what is read there becomes a seal, and the seal is stored and relayed in
+its one encoding.
 
 A seal seals a header when all of these hold, checked in this order:
 
 1. `SHA-256d(bitcoin_header)`, read as a number the way Bitcoin reads it, meets the header's `difficulty_target`:
    the whole 256-bit number is at most the target in full. The Bitcoin header's own target is not read.
-2. `coinbase_tx` is exactly one Bitcoin transaction with a single input that spends nothing, and is longer than
-   64 bytes, so that it cannot be an inner node of the transaction tree.
-3. Its transaction ID, hashed up `coinbase_branch` as leaf 0, is the Merkle root in `bitcoin_header`.
-4. Its input script holds the magic bytes `fa be 6d 6d` exactly once, followed by the aux root, the tree size
+2. The transaction ID of `coinbase_tx`, hashed up `coinbase_branch` as leaf 0, is the Merkle root in
+   `bitcoin_header`.
+3. Its input script holds the magic bytes `fa be 6d 6d` exactly once, followed by the aux root, the tree size
    and a slot nonce. The tree size is two to the power of the length of `aux_branch`.
-5. The block hash, hashed up `aux_branch` from the slot that the slot nonce, the chain ID and the tree size fix,
+4. The block hash, hashed up `aux_branch` from the slot that the slot nonce, the chain ID and the tree size fix,
    is the aux root.
+5. `chain_index` is that slot, as Namecoin's and Dogecoin's `CAuxPow::check` ask last.
 
-Steps 3 to 5 leave one unit of work one block to commit to. Nothing else of the Bitcoin block is checked: not its
+Steps 2 to 4 leave one unit of work one block to commit to. Nothing else of the Bitcoin block is checked: not its
 previous block, its time or its other transactions, so it need not be a Bitcoin block at all. Byte orders and the
 slot formula are those of Namecoin's `CAuxPow::check`, so that existing merged-mining software produces a valid
 seal; magic bytes are required, where Namecoin still accepts a coinbase without them. The chain ID is a network
@@ -2502,16 +2524,13 @@ on the producer:
 |---|---|---|
 | 1 | The hash the pool is handed is exactly what the proof commits to, since pool software puts it in its tree as it is | done: the leaf is the block hash (6.1) |
 | 2 | The proof is checked by the rules pool software builds it for | done for a proof with the magic bytes: 6.1 takes Namecoin's `CAuxPow::check` for the leaf, the byte orders and the slot formula, and is tested on a recorded Dogecoin block and, with its work, on a recorded Namecoin block. It is stricter in three ways: the magic bytes are required, the coinbase is parsed in full, and it must be longer than a Merkle node. A proof Namecoin accepts without the magic bytes is refused here; step 2 of the order of work shows whether pool software sends any such proof |
-| 3 | The producer reads the proof in the bytes a pool sends | done: `aux_pow::seal_from_aux_pow` reads Namecoin's `CAuxPow` serialization, with or without the coinbase's witness, into a seal, and is tested on the recorded Dogecoin block, on recorded Namecoin blocks whose parent header is in Bitcoin's format (one checked with its work against the block's own target, and written back byte for byte) and on the proof Namecoin Core's test helper makes. It refuses a proof whose coinbase index is not 0 and drops the parent block's hash, which no check reads. `aux_pow::read_aux_pow`, which the node calls, is the same reading with the chain index the proof names beside the seal, and `Seal::check_chain_index` holds that index to the chain's slot as Namecoin and Dogecoin do. `aux_pow::aux_pow_from_seal` writes a seal as those bytes, for a miner that submits its own proof: the parent block's hash is the hash of the header, the coinbase index 0, and the chain index the slot the coinbase and the chain ID fix; on the seal of the recorded Dogecoin block it gives that block's proof, byte for byte |
+| 3 | The producer reads the proof in the bytes a pool sends | done: `aux_pow::read_aux_pow` reads Namecoin's `CAuxPow` serialization as loosely as the reference chains do, with or without the coinbase's witness and whatever the parent block hash, into a seal, and is tested on the recorded Dogecoin block, on recorded Namecoin blocks whose parent header is in Bitcoin's format (one checked with its work against the block's own target) and on the proof Namecoin Core's test helper makes. It refuses a proof whose coinbase index is not 0, as Dogecoin does, and one whose transaction is not a coinbase a seal holds. The chain index is kept as written, and the check of 6.1 holds it to the chain's slot. The recorded blocks whose proof has the hash of the parent header are, byte for byte, the encoding of their seal. `aux_pow::aux_pow_from_seal` writes a seal as those bytes, for a miner that submits its own proof, with the chain index the slot the coinbase and the chain ID fix |
 | 4 | The producer offers the two calls | done: `aux_calls` in `starknet-pq-api`, on the mining port of a devnet node (see "In the code" below), tested through the miner's client |
 
-**One format, the pools'.** A seal today holds what an AuxPoW holds in this
-repository's own encoding: it leaves out three fields of Namecoin's `CAuxPow` (the
-parent block's hash, the coinbase's index and the chain index, of which a submitted proof's chain index is
-checked before it is dropped), frames its lists with 4-byte lengths where Bitcoin uses CompactSize, and takes the
-coinbase without its witness only. The aim is one format: what a node decodes, stores and relays is the AuxPoW as
-pools serialize it, and the seal's own encoding goes. That change waits for the calls to have run against pool
-software, since only that shows which bytes pools send.
+**One format, the pools'.** What a node decodes, stores and relays is the AuxPoW in the layout pools
+serialize it in, in one encoding of it (6.1). A proof as a pool hands it in is read loosely and becomes a seal:
+a proof that is already that encoding is stored byte for byte, and any other is stored as the encoding of its
+seal, with the hash of the parent header in the parent block hash and the coinbase without its witness.
 
 **Order of work.**
 
@@ -2527,7 +2546,8 @@ software, since only that shows which bytes pools send.
 4. The miner peer and its two messages then have no use and are removed (done, with version 2 of the
    protocol: 2.0; version 3 gave the guardian's signatures alone a form, and version 4 the recovery its
    rule).
-5. The stored and relayed format becomes the one the run of step 2 used.
+5. The stored and relayed format is the layout the calls take, in its one encoding (done: 6.1, with
+   version 5 of the protocol and version 3 of the storage format).
 
 **Network identity (requirement 7).** A proof commits to a block hash, and a block hash commits to its chain
 down to genesis. Two networks differ in their genesis block, so a proof for a block of one is a proof for no
@@ -2617,10 +2637,9 @@ candidate that lists it.
 which takes a block hash and the proof in the bytes a pool sends. The hash is looked up first, among the
 candidates made for reward addresses on the current tip, as Namecoin does: one that is of none is refused
 whatever the bytes are. The bytes are then
-read into a seal and the chain index the proof names (`aux_pow::read_aux_pow`), and the seal is checked
-against the candidate's hash and target (6.1). Last, as in Namecoin's and Dogecoin's `CAuxPow::check`, the
-chain index must be the slot the coinbase and the chain ID fix: a proof that names another is refused, though
-its seal passes. A proof that passes makes the candidate's block, as in 6.5 ("own block found"):
+read loosely into a seal (`aux_pow::read_aux_pow`), and the seal is checked
+against the candidate's hash and target (6.1), the chain index it names included: a proof that names
+another slot than the one the coinbase and the chain ID fix is refused. A proof that passes makes the candidate's block, as in 6.5 ("own block found"):
 it is stored with that seal, and when it joins the chain it becomes the tip and is relayed, and the new tip
 drops every candidate. A proof that does not decode or fails the check changes nothing and leaves the candidate
 held, since another proof may still complete it. The node says which of these happened, and also where a proof

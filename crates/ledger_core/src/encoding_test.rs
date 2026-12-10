@@ -16,6 +16,17 @@ fn test_reader_reports_short_input() {
 }
 
 #[test]
+fn test_reader_shows_its_unread_bytes_without_reading_them() {
+    let mut reader = Reader::new(&[1, 2, 3, 4]);
+    assert_eq!(reader.peek_remaining(), &[1, 2, 3, 4]);
+    assert_eq!(reader.remaining_len(), 4);
+    assert_eq!(reader.take(3), Ok(&[1, 2, 3][..]));
+    assert_eq!(reader.peek_remaining(), &[4]);
+    assert_eq!(reader.read_u8(), Ok(4));
+    assert_eq!(reader.peek_remaining(), &[] as &[u8]);
+}
+
+#[test]
 fn test_reader_reads_a_flag_as_zero_or_one_and_nothing_else() {
     let mut reader = Reader::new(&[0, 1, 2, u8::MAX]);
     assert_eq!(reader.read_bool("a flag"), Ok(false));

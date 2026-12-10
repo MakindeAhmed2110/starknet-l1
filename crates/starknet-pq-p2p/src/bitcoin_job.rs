@@ -10,13 +10,13 @@
 
 use core::fmt;
 
-use ledger_core::{BoundedBytes, BoundedVec};
+use ledger_core::BoundedVec;
 
 use crate::compact_target::CompactTarget;
 use crate::hash::BlockHash;
 use crate::seal::{
-    BITCOIN_HEADER_BYTES, MAX_COINBASE_TX_BYTES, MERGED_MINING_MAGIC, MERKLE_ROOT_OFFSET, Seal,
-    Sha256dHash, find_magic,
+    BITCOIN_HEADER_BYTES, CoinbaseTx, MERGED_MINING_MAGIC, MERKLE_ROOT_OFFSET, Seal, Sha256dHash,
+    find_magic,
 };
 
 /// Offset of the nonce in a Bitcoin block header: its last four bytes.
@@ -58,7 +58,7 @@ pub struct GrindResult {
 /// 2^32 nonces are spent is followed by the job of the next extra nonce.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BitcoinJob {
-    coinbase_tx: BoundedBytes<MAX_COINBASE_TX_BYTES>,
+    coinbase_tx: CoinbaseTx,
     /// The header with a zero nonce.
     bitcoin_header: [u8; BITCOIN_HEADER_BYTES],
 }
@@ -114,7 +114,8 @@ impl BitcoinJob {
             .copy_from_slice(&Sha256dHash::of(&coinbase_tx).0);
 
         Ok(Self {
-            coinbase_tx: BoundedBytes::new(coinbase_tx).expect("the coinbase is far below the cap"),
+            coinbase_tx: CoinbaseTx::new(coinbase_tx)
+                .expect("the bytes are a coinbase transaction far below the cap"),
             bitcoin_header,
         })
     }
@@ -123,10 +124,12 @@ impl BitcoinJob {
     /// whatever the nonce; whether it carries enough work is [`Seal::check`]'s to say.
     pub fn seal(&self, nonce: u32) -> Seal {
         Seal {
-            bitcoin_header: self.header_with_nonce(nonce),
             coinbase_tx: self.coinbase_tx.clone(),
             coinbase_branch: BoundedVec::default(),
             aux_branch: BoundedVec::default(),
+            // The only slot of a tree of one.
+            chain_index: 0,
+            bitcoin_header: self.header_with_nonce(nonce),
         }
     }
 

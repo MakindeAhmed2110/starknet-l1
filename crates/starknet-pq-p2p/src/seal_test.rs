@@ -62,19 +62,20 @@ fn header_with_merkle_root(merkle_root: &Sha256dHash) -> [u8; BITCOIN_HEADER_BYT
 }
 
 /// A seal of [`block_hash`] whose coinbase has the input script
-/// `input_script`, under the transaction-tree siblings `coinbase_branch`.
+/// `input_script`, under the transaction-tree siblings `coinbase_branch`. It names slot 0.
 fn seal_from_parts(
     input_script: &[u8],
     coinbase_branch: Vec<Sha256dHash>,
     aux_branch: Vec<Sha256dHash>,
 ) -> Seal {
-    let coinbase_tx = coinbase_with_script(input_script);
-    let merkle_root = merkle_root_from_branch(&Sha256dHash::of(&coinbase_tx), &coinbase_branch, 0);
+    let coinbase_tx = CoinbaseTx::new(coinbase_with_script(input_script)).expect("a coinbase");
+    let merkle_root = merkle_root_from_branch(&coinbase_tx.txid(), &coinbase_branch, 0);
     Seal {
-        bitcoin_header: header_with_merkle_root(&merkle_root),
-        coinbase_tx: BoundedBytes::new(coinbase_tx).expect("under the cap"),
+        coinbase_tx,
         coinbase_branch: BoundedVec::new(coinbase_branch).expect("under the cap"),
         aux_branch: BoundedVec::new(aux_branch).expect("under the cap"),
+        chain_index: 0,
+        bitcoin_header: header_with_merkle_root(&merkle_root),
     }
 }
 
@@ -85,11 +86,14 @@ fn seal_in_tree(chain_id: ChainId, aux_branch: Vec<Sha256dHash>, slot_nonce: u32
     let slot = expected_slot(slot_nonce, chain_id, aux_branch.len());
     let aux_root = merkle_root_from_branch(&leaf, &aux_branch, slot);
     let tree_size = 1u32 << aux_branch.len();
-    seal_from_parts(
-        &commitment_script(&aux_root, tree_size, slot_nonce),
-        vec![Sha256dHash([0xa1; 32]), Sha256dHash([0xa2; 32])],
-        aux_branch,
-    )
+    Seal {
+        chain_index: slot,
+        ..seal_from_parts(
+            &commitment_script(&aux_root, tree_size, slot_nonce),
+            vec![Sha256dHash([0xa1; 32]), Sha256dHash([0xa2; 32])],
+            aux_branch,
+        )
+    }
 }
 
 fn valid_seal() -> Seal {
@@ -144,12 +148,13 @@ pub(crate) fn dogecoin_block_hash() -> BlockHash {
 
 pub(crate) fn dogecoin_seal() -> Seal {
     Seal {
-        bitcoin_header: hex(DOGECOIN_PARENT_HEADER).try_into().expect("80 bytes"),
-        coinbase_tx: BoundedBytes::new(hex(DOGECOIN_COINBASE_TX)).expect("under the cap"),
+        coinbase_tx: CoinbaseTx::new(hex(DOGECOIN_COINBASE_TX)).expect("a coinbase"),
         coinbase_branch: BoundedVec::new(DOGECOIN_MERKLE_BRANCH.map(hash_from_display).to_vec())
             .expect("under the cap"),
         aux_branch: BoundedVec::new(DOGECOIN_CHAIN_MERKLE_BRANCH.map(hash_from_display).to_vec())
             .expect("under the cap"),
+        chain_index: DOGECOIN_CHAIN_INDEX,
+        bitcoin_header: hex(DOGECOIN_PARENT_HEADER).try_into().expect("80 bytes"),
     }
 }
 
@@ -367,58 +372,60 @@ fn a_leaf_in_another_slot_is_refused() {
 }
 
 #[test]
-fn a_chain_index_is_the_slot_of_the_chain_and_no_other() {
+fn a_seal_names_the_slot_of_its_chain_and_no_other() {
     // A tree of four slots: the slot nonce 7 puts this chain in one of them.
     let seal = valid_seal();
-    let slot = expected_slot(7, TEST_CHAIN_ID, 2);
-    assert_eq!(slot, 1);
-    assert_eq!(seal.check_chain_index(slot, TEST_CHAIN_ID), Ok(()));
+    assert_eq!(expected_slot(7, TEST_CHAIN_ID, 2), 1);
+    assert_eq!(seal.chain_index, 1);
+    assert_eq!(check(&seal), Ok(()));
     for other in [0, 2, 3, 4, 5, u32::MAX] {
+        let named_elsewhere = Seal {
+            chain_index: other,
+            ..seal.clone()
+        };
         assert_eq!(
-            seal.check_chain_index(other, TEST_CHAIN_ID),
+            check(&named_elsewhere),
             Err(SealError::WrongChainIndex),
             "{other}"
         );
     }
-    // Another chain's slot in the same tree is another.
-    assert_eq!(expected_slot(7, DOGECOIN_CHAIN_ID, 2), 3);
-    assert_eq!(seal.check_chain_index(3, DOGECOIN_CHAIN_ID), Ok(()));
-    assert_eq!(
-        seal.check_chain_index(slot, DOGECOIN_CHAIN_ID),
-        Err(SealError::WrongChainIndex)
-    );
     // A tree of one leaf has the slot 0 alone.
     let alone = seal_in_tree(TEST_CHAIN_ID, vec![], 7);
-    assert_eq!(alone.check_chain_index(0, TEST_CHAIN_ID), Ok(()));
-    assert_eq!(
-        alone.check_chain_index(1, TEST_CHAIN_ID),
-        Err(SealError::WrongChainIndex)
-    );
+    assert_eq!(alone.chain_index, 0);
+    assert_eq!(check(&alone), Ok(()));
+    let alone_elsewhere = Seal {
+        chain_index: 1,
+        ..alone
+    };
+    assert_eq!(check(&alone_elsewhere), Err(SealError::WrongChainIndex));
 }
 
 #[test]
 fn the_real_dogecoin_auxpow_names_the_slot_of_its_chain() {
     let seal = dogecoin_seal();
     assert_eq!(
-        seal.check_chain_index(DOGECOIN_CHAIN_INDEX, DOGECOIN_CHAIN_ID),
+        seal.check_commitment(&dogecoin_block_hash(), DOGECOIN_CHAIN_ID),
         Ok(())
     );
+    let named_elsewhere = Seal {
+        chain_index: DOGECOIN_CHAIN_INDEX + 1,
+        ..seal
+    };
     assert_eq!(
-        seal.check_chain_index(DOGECOIN_CHAIN_INDEX + 1, DOGECOIN_CHAIN_ID),
-        Err(SealError::WrongChainIndex)
-    );
-    assert_eq!(
-        seal.check_chain_index(DOGECOIN_CHAIN_INDEX, TEST_CHAIN_ID),
+        named_elsewhere.check_commitment(&dogecoin_block_hash(), DOGECOIN_CHAIN_ID),
         Err(SealError::WrongChainIndex)
     );
 }
 
 #[test]
-fn a_chain_index_has_no_slot_to_match_without_a_commitment() {
-    let no_magic = seal_from_parts(&[0x51; 60], vec![], vec![]);
+fn a_commitment_to_another_block_is_refused_before_the_chain_index() {
+    let named_elsewhere = Seal {
+        chain_index: 0,
+        ..valid_seal()
+    };
     assert_eq!(
-        no_magic.check_chain_index(0, TEST_CHAIN_ID),
-        Err(SealError::NoMagic)
+        named_elsewhere.check_commitment(&BlockHash::from([0x12; 32]), TEST_CHAIN_ID),
+        Err(SealError::WrongAuxRoot)
     );
 }
 
@@ -453,11 +460,41 @@ fn merkle_root_from_branch_orders_nodes_by_the_leaf_index() {
     assert_eq!(merkle_root_from_branch(&leaf, &[], 0), leaf);
 }
 
+/// The input script of the coinbase transaction that `bytes` are.
+fn input_script_of(bytes: &[u8]) -> Result<Vec<u8>, CoinbaseError> {
+    CoinbaseTx::new(bytes.to_vec()).map(|coinbase_tx| coinbase_tx.input_script().to_vec())
+}
+
+/// A coinbase transaction of `num_bytes` bytes, at least 300: its input script takes what
+/// the rest does not.
+fn coinbase_of_len(num_bytes: usize) -> Vec<u8> {
+    // The version, the count of inputs, the outpoint, the 3-byte script length, the sequence,
+    // the count of outputs and the lock time.
+    let num_script_bytes = num_bytes - (4 + 1 + 36 + 3 + 4 + 1 + 4);
+    let mut coinbase_tx = Vec::with_capacity(num_bytes);
+    coinbase_tx.extend_from_slice(&1u32.to_le_bytes());
+    coinbase_tx.push(1);
+    coinbase_tx.extend_from_slice(&[0u8; 32]);
+    coinbase_tx.extend_from_slice(&u32::MAX.to_le_bytes());
+    coinbase_tx.push(0xfd);
+    coinbase_tx.extend_from_slice(&u16::try_from(num_script_bytes).expect("fits").to_le_bytes());
+    coinbase_tx.extend(std::iter::repeat_n(0x51, num_script_bytes));
+    coinbase_tx.extend_from_slice(&u32::MAX.to_le_bytes());
+    coinbase_tx.push(0);
+    coinbase_tx.extend_from_slice(&0u32.to_le_bytes());
+    assert_eq!(coinbase_tx.len(), num_bytes);
+    coinbase_tx
+}
+
 #[test]
-fn coinbase_input_script_returns_the_script() {
+fn a_coinbase_gives_its_bytes_its_input_script_and_its_id() {
     let input_script = [0xaa; 70];
-    let coinbase_tx = coinbase_with_script(&input_script);
-    assert_eq!(coinbase_input_script(&coinbase_tx), Ok(&input_script[..]));
+    let bytes = coinbase_with_script(&input_script);
+    let coinbase_tx = CoinbaseTx::new(bytes.clone()).unwrap();
+    assert_eq!(coinbase_tx.as_slice(), &bytes[..]);
+    assert_eq!(coinbase_tx.len(), bytes.len());
+    assert_eq!(coinbase_tx.input_script(), &input_script[..]);
+    assert_eq!(coinbase_tx.txid(), Sha256dHash::of(&bytes));
 }
 
 #[test]
@@ -467,13 +504,30 @@ fn a_coinbase_no_longer_than_a_merkle_node_is_refused() {
     let coinbase_tx = coinbase_with_script(&[0x01]);
     assert_eq!(coinbase_tx.len(), 64);
     assert_eq!(
-        coinbase_input_script(&coinbase_tx),
+        input_script_of(&coinbase_tx),
         Err(CoinbaseError::NotLongerThanAMerkleNode)
     );
     let one_byte_longer = coinbase_with_script(&[0x01, 0x02]);
+    assert_eq!(input_script_of(&one_byte_longer), Ok(vec![0x01, 0x02]));
+}
+
+#[test]
+fn a_coinbase_is_at_most_its_cap() {
+    let largest = coinbase_of_len(MAX_COINBASE_TX_BYTES);
     assert_eq!(
-        coinbase_input_script(&one_byte_longer),
-        Ok(&[0x01, 0x02][..])
+        CoinbaseTx::new(largest.clone()).map(|coinbase_tx| coinbase_tx.len()),
+        Ok(MAX_COINBASE_TX_BYTES)
+    );
+    assert_eq!(
+        input_script_of(&coinbase_of_len(MAX_COINBASE_TX_BYTES + 1)),
+        Err(CoinbaseError::TooLong)
+    );
+    // Bytes after a coinbase at the cap are not its own.
+    let mut trailing = largest;
+    trailing.push(0);
+    assert_eq!(
+        input_script_of(&trailing),
+        Err(CoinbaseError::TrailingBytes)
     );
 }
 
@@ -481,9 +535,9 @@ fn a_coinbase_no_longer_than_a_merkle_node_is_refused() {
 fn malformed_coinbases_are_refused() {
     let coinbase_tx = coinbase_with_script(&[0xaa; 70]);
 
-    for len in 65..coinbase_tx.len() {
+    for len in 0..coinbase_tx.len() {
         assert_eq!(
-            coinbase_input_script(&coinbase_tx[..len]),
+            input_script_of(&coinbase_tx[..len]),
             Err(CoinbaseError::Truncated),
             "cut to {len} bytes"
         );
@@ -492,7 +546,7 @@ fn malformed_coinbases_are_refused() {
     let mut trailing = coinbase_tx.clone();
     trailing.push(0);
     assert_eq!(
-        coinbase_input_script(&trailing),
+        input_script_of(&trailing),
         Err(CoinbaseError::TrailingBytes)
     );
 
@@ -500,28 +554,37 @@ fn malformed_coinbases_are_refused() {
     let mut two_inputs = coinbase_tx.clone();
     two_inputs[4] = 2;
     assert_eq!(
-        coinbase_input_script(&two_inputs),
+        input_script_of(&two_inputs),
         Err(CoinbaseError::NotOneInput)
     );
-    // A witness serialization puts a zero marker there.
-    let mut with_witness_marker = coinbase_tx.clone();
-    with_witness_marker[4] = 0;
+    // A zero there with no flag after it is no input.
+    let mut no_input = coinbase_tx.clone();
+    no_input[4] = 0;
+    assert_eq!(input_script_of(&no_input), Err(CoinbaseError::NotOneInput));
+    // A serialization with witness puts a zero marker there and a flag of 1 after it.
+    let mut with_witness = coinbase_tx[..4].to_vec();
+    with_witness.extend_from_slice(&[0, 1]);
+    with_witness.extend_from_slice(&coinbase_tx[4..coinbase_tx.len() - 4]);
+    // One witness item of 32 bytes for the one input, then the lock time.
+    with_witness.extend_from_slice(&[1, 32]);
+    with_witness.extend_from_slice(&[0; 32]);
+    with_witness.extend_from_slice(&coinbase_tx[coinbase_tx.len() - 4..]);
     assert_eq!(
-        coinbase_input_script(&with_witness_marker),
-        Err(CoinbaseError::NotOneInput)
+        input_script_of(&with_witness),
+        Err(CoinbaseError::SerializedWithWitness)
     );
 
     // Offsets 5..37 are the previous transaction, 37..41 the previous output index.
     let mut spends_a_tx = coinbase_tx.clone();
     spends_a_tx[5] = 1;
     assert_eq!(
-        coinbase_input_script(&spends_a_tx),
+        input_script_of(&spends_a_tx),
         Err(CoinbaseError::PreviousOutputNotNull)
     );
     let mut spends_an_output = coinbase_tx.clone();
     spends_an_output[37] = 0;
     assert_eq!(
-        coinbase_input_script(&spends_an_output),
+        input_script_of(&spends_an_output),
         Err(CoinbaseError::PreviousOutputNotNull)
     );
 
@@ -530,7 +593,7 @@ fn malformed_coinbases_are_refused() {
     long_length.extend_from_slice(&[0xfd, 70, 0]);
     long_length.extend_from_slice(&coinbase_tx[42..]);
     assert_eq!(
-        coinbase_input_script(&long_length),
+        input_script_of(&long_length),
         Err(CoinbaseError::NonCanonicalLength)
     );
 }
@@ -558,48 +621,271 @@ fn compact_sizes_are_read_at_every_width_and_only_when_canonical() {
     assert_eq!(read(&[]), Err(CompactSizeError::Truncated));
 }
 
+/// A seal's refusal by its decoding, for `reason`.
+fn invalid(reason: &'static str) -> Result<Seal, DecodeError> {
+    Err(DecodeError::Invalid {
+        type_name: "Seal",
+        reason,
+    })
+}
+
 #[test]
-fn a_seal_with_a_malformed_coinbase_is_refused() {
-    let mut seal = valid_seal();
-    let mut coinbase_tx = seal.coinbase_tx.as_slice().to_vec();
-    coinbase_tx.push(0);
-    seal.coinbase_tx = BoundedBytes::new(coinbase_tx).expect("under the cap");
+fn a_seal_is_encoded_in_the_layout_of_an_auxpow() {
+    let seal = valid_seal();
+    let mut expected = seal.coinbase_tx.as_slice().to_vec();
+    expected.extend_from_slice(&Sha256dHash::of(&seal.bitcoin_header).0);
+    expected.push(2);
+    expected.extend_from_slice(&[0xa1; 32]);
+    expected.extend_from_slice(&[0xa2; 32]);
+    expected.extend_from_slice(&[0, 0, 0, 0]);
+    expected.push(2);
+    expected.extend_from_slice(&[0xb1; 32]);
+    expected.extend_from_slice(&[0xb2; 32]);
+    expected.extend_from_slice(&[1, 0, 0, 0]);
+    expected.extend_from_slice(&seal.bitcoin_header);
+    assert_eq!(seal.encode(), expected);
+    assert_eq!(decode_exact::<Seal>(&expected), Ok(seal));
+}
+
+/// Offsets into the encoding of [`valid_seal`]: of the parent block hash, of the count of
+/// the coinbase branch, of the coinbase index, of the count of the aux branch, of the chain
+/// index and of the header.
+struct Offsets {
+    parent_block_hash: usize,
+    coinbase_branch: usize,
+    coinbase_index: usize,
+    aux_branch: usize,
+    chain_index: usize,
+    bitcoin_header: usize,
+}
+
+fn offsets_of_valid_seal() -> Offsets {
+    let parent_block_hash = valid_seal().coinbase_tx.len();
+    let coinbase_branch = parent_block_hash + 32;
+    let coinbase_index = coinbase_branch + 1 + 2 * 32;
+    let aux_branch = coinbase_index + 4;
+    let chain_index = aux_branch + 1 + 2 * 32;
+    Offsets {
+        parent_block_hash,
+        coinbase_branch,
+        coinbase_index,
+        aux_branch,
+        chain_index,
+        bitcoin_header: chain_index + 4,
+    }
+}
+
+#[test]
+fn decoding_refuses_a_parent_block_hash_that_is_not_the_headers() {
+    let encoded = valid_seal().encode();
+    let offsets = offsets_of_valid_seal();
+    // Zeros, as Namecoin writes the field.
+    let mut zeros = encoded.clone();
+    zeros[offsets.parent_block_hash..offsets.coinbase_branch].fill(0);
     assert_eq!(
-        check(&seal),
-        Err(SealError::Coinbase(CoinbaseError::TrailingBytes))
+        decode_exact::<Seal>(&zeros),
+        invalid(WRONG_PARENT_BLOCK_HASH)
+    );
+    // The hash in the order explorers print it.
+    let mut reversed = encoded.clone();
+    reversed[offsets.parent_block_hash..offsets.coinbase_branch].reverse();
+    assert_eq!(
+        decode_exact::<Seal>(&reversed),
+        invalid(WRONG_PARENT_BLOCK_HASH)
+    );
+    // Any one bit of the field, and any one bit of the header it is the hash of.
+    for byte_offset in (offsets.parent_block_hash..offsets.coinbase_branch)
+        .chain(offsets.bitcoin_header..encoded.len())
+    {
+        let mut flipped = encoded.clone();
+        flipped[byte_offset] ^= 1;
+        assert_eq!(
+            decode_exact::<Seal>(&flipped),
+            invalid(WRONG_PARENT_BLOCK_HASH),
+            "byte {byte_offset}"
+        );
+    }
+}
+
+#[test]
+fn decoding_refuses_a_coinbase_index_other_than_zero() {
+    let encoded = valid_seal().encode();
+    let offsets = offsets_of_valid_seal();
+    for byte_offset in offsets.coinbase_index..offsets.aux_branch {
+        let mut elsewhere = encoded.clone();
+        elsewhere[byte_offset] = 1;
+        assert_eq!(
+            decode_exact::<Seal>(&elsewhere),
+            invalid(COINBASE_NOT_FIRST),
+            "byte {byte_offset}"
+        );
+    }
+}
+
+#[test]
+fn decoding_keeps_any_chain_index_for_the_check_to_judge() {
+    let seal = valid_seal();
+    let offsets = offsets_of_valid_seal();
+    let mut encoded = seal.encode();
+    encoded[offsets.chain_index..offsets.bitcoin_header].copy_from_slice(&[0xfe, 0xff, 0xff, 0xff]);
+    let decoded = decode_exact::<Seal>(&encoded).unwrap();
+    assert_eq!(
+        decoded,
+        Seal {
+            chain_index: u32::MAX - 1,
+            ..seal
+        }
+    );
+    assert_eq!(check(&decoded), Err(SealError::WrongChainIndex));
+    assert_eq!(decoded.encode(), encoded);
+}
+
+#[test]
+fn decoding_refuses_a_coinbase_that_is_not_one_a_seal_holds() {
+    let seal = valid_seal();
+    let encoded = seal.encode();
+    let coinbase_len = seal.coinbase_tx.len();
+    let with_coinbase = |coinbase_tx: &[u8]| {
+        let mut bytes = coinbase_tx.to_vec();
+        bytes.extend_from_slice(&encoded[coinbase_len..]);
+        bytes
+    };
+    let coinbase_tx = seal.coinbase_tx.as_slice();
+
+    // Serialized with its witness: a marker and a flag, and one item before the lock time.
+    let mut with_witness = coinbase_tx[..4].to_vec();
+    with_witness.extend_from_slice(&[0, 1]);
+    with_witness.extend_from_slice(&coinbase_tx[4..coinbase_len - 4]);
+    with_witness.extend_from_slice(&[1, 32]);
+    with_witness.extend_from_slice(&[0; 32]);
+    with_witness.extend_from_slice(&coinbase_tx[coinbase_len - 4..]);
+    assert_eq!(
+        decode_exact::<Seal>(&with_coinbase(&with_witness)),
+        invalid("the coinbase transaction is serialized with a witness")
+    );
+
+    let mut two_inputs = coinbase_tx.to_vec();
+    two_inputs[4] = 2;
+    assert_eq!(
+        decode_exact::<Seal>(&with_coinbase(&two_inputs)),
+        invalid("the coinbase transaction has not exactly one input")
+    );
+
+    let mut spends_an_output = coinbase_tx.to_vec();
+    spends_an_output[37] = 0;
+    assert_eq!(
+        decode_exact::<Seal>(&with_coinbase(&spends_an_output)),
+        invalid("the coinbase transaction spends an output")
+    );
+
+    // Offset 41 is the script length, written here in three bytes.
+    let script_len = coinbase_tx[41];
+    let mut long_length = coinbase_tx[..41].to_vec();
+    long_length.extend_from_slice(&[0xfd, script_len, 0]);
+    long_length.extend_from_slice(&coinbase_tx[42..]);
+    assert_eq!(
+        decode_exact::<Seal>(&with_coinbase(&long_length)),
+        invalid("a length in the coinbase transaction is not in its shortest encoding")
+    );
+
+    assert_eq!(
+        decode_exact::<Seal>(&with_coinbase(&coinbase_with_script(&[0x01]))),
+        invalid("the coinbase transaction is no longer than a Merkle node")
+    );
+
+    // The largest coinbase is read, and one a byte longer is over the cap, whatever follows.
+    let largest = coinbase_of_len(MAX_COINBASE_TX_BYTES);
+    assert_eq!(
+        decode_exact::<Seal>(&with_coinbase(&largest)).map(|seal| seal.coinbase_tx.len()),
+        Ok(MAX_COINBASE_TX_BYTES)
+    );
+    assert_eq!(
+        decode_exact::<Seal>(&with_coinbase(&coinbase_of_len(MAX_COINBASE_TX_BYTES + 1))),
+        invalid("the coinbase transaction is over its cap")
+    );
+
+    // Cut inside the coinbase, the bytes end before it does.
+    for len in 0..coinbase_len {
+        assert_eq!(
+            decode_exact::<Seal>(&encoded[..len]),
+            invalid("the bytes end before the coinbase transaction does"),
+            "cut to {len} bytes"
+        );
+    }
+}
+
+#[test]
+fn decoding_refuses_a_count_that_is_not_in_its_shortest_encoding() {
+    let encoded = valid_seal().encode();
+    let offsets = offsets_of_valid_seal();
+    let wider_counts: [&[u8]; 3] = [
+        &[0xfd, 2, 0],
+        &[0xfe, 2, 0, 0, 0],
+        &[0xff, 2, 0, 0, 0, 0, 0, 0, 0],
+    ];
+    for count_offset in [offsets.coinbase_branch, offsets.aux_branch] {
+        for wider_count in wider_counts {
+            let mut bytes = encoded[..count_offset].to_vec();
+            bytes.extend_from_slice(wider_count);
+            bytes.extend_from_slice(&encoded[count_offset + 1..]);
+            assert_eq!(
+                decode_exact::<Seal>(&bytes),
+                invalid(NON_CANONICAL_COUNT),
+                "count at {count_offset} as {wider_count:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn decoding_refuses_a_branch_over_its_cap_before_reading_it() {
+    let encoded = valid_seal().encode();
+    let offsets = offsets_of_valid_seal();
+    let over_cap = |count_offset: usize, count: &[u8]| {
+        let mut bytes = encoded[..count_offset].to_vec();
+        bytes.extend_from_slice(count);
+        decode_exact::<Seal>(&bytes)
+    };
+    assert_eq!(
+        over_cap(offsets.coinbase_branch, &[33]),
+        Err(DecodeError::LengthOverCap {
+            type_name: "Seal.coinbase_branch",
+            len: 33,
+            cap: MAX_COINBASE_BRANCH_LEN,
+        })
+    );
+    assert_eq!(
+        over_cap(offsets.aux_branch, &[31]),
+        Err(DecodeError::LengthOverCap {
+            type_name: "Seal.aux_branch",
+            len: 31,
+            cap: MAX_AUX_BRANCH_LEN,
+        })
+    );
+    // The least count that takes three bytes, in its shortest encoding.
+    assert_eq!(
+        over_cap(offsets.aux_branch, &[0xfd, 0xfd, 0x00]),
+        Err(DecodeError::LengthOverCap {
+            type_name: "Seal.aux_branch",
+            len: 0xfd,
+            cap: MAX_AUX_BRANCH_LEN,
+        })
+    );
+    assert_eq!(
+        over_cap(offsets.aux_branch, &[0xff; 9]),
+        Err(DecodeError::LengthOverCap {
+            type_name: "Seal.aux_branch",
+            len: u64::MAX,
+            cap: MAX_AUX_BRANCH_LEN,
+        })
     );
 }
 
 #[test]
-fn decoding_refuses_values_over_their_caps() {
+fn decoding_refuses_a_seal_cut_short_or_followed_by_bytes() {
     let seal = valid_seal();
     let encoded = seal.encode();
-    assert_eq!(decode_exact::<Seal>(&encoded), Ok(seal));
-
-    // The coinbase length follows the 80-byte header.
-    let coinbase_len_offset = BITCOIN_HEADER_BYTES;
-    let mut long_coinbase = encoded.clone();
-    let over_cap = u32::try_from(MAX_COINBASE_TX_BYTES + 1).expect("fits");
-    long_coinbase[coinbase_len_offset..coinbase_len_offset + 4]
-        .copy_from_slice(&over_cap.to_le_bytes());
-    assert_eq!(
-        decode_exact::<Seal>(&long_coinbase),
-        Err(DecodeError::LengthOverCap {
-            type_name: "Seal.coinbase_tx",
-            len: u64::from(over_cap),
-            cap: MAX_COINBASE_TX_BYTES,
-        })
-    );
-
-    assert!(
-        BoundedVec::<Sha256dHash, MAX_AUX_BRANCH_LEN>::new(vec![
-            Sha256dHash([0; 32]);
-            MAX_AUX_BRANCH_LEN + 1
-        ])
-        .is_err()
-    );
-
-    for len in 0..encoded.len() {
+    for len in seal.coinbase_tx.len()..encoded.len() {
         assert!(
             matches!(
                 decode_exact::<Seal>(&encoded[..len]),
@@ -608,21 +894,28 @@ fn decoding_refuses_values_over_their_caps() {
             "cut to {len} bytes"
         );
     }
+    let mut trailing = encoded;
+    trailing.push(0);
+    assert_eq!(
+        decode_exact::<Seal>(&trailing),
+        Err(DecodeError::TrailingBytes { num_bytes: 1 })
+    );
 }
 
 #[test]
 fn the_largest_seal_encodes_to_the_largest_size() {
     let largest = Seal {
-        bitcoin_header: [0xff; BITCOIN_HEADER_BYTES],
-        coinbase_tx: BoundedBytes::new(vec![0xff; MAX_COINBASE_TX_BYTES]).expect("at the cap"),
+        coinbase_tx: CoinbaseTx::new(coinbase_of_len(MAX_COINBASE_TX_BYTES)).expect("at the cap"),
         coinbase_branch: BoundedVec::new(vec![Sha256dHash([0xff; 32]); MAX_COINBASE_BRANCH_LEN])
             .expect("at the cap"),
         aux_branch: BoundedVec::new(vec![Sha256dHash([0xff; 32]); MAX_AUX_BRANCH_LEN])
             .expect("at the cap"),
+        chain_index: u32::MAX,
+        bitcoin_header: [0xff; BITCOIN_HEADER_BYTES],
     };
     let encoded = largest.encode();
     assert_eq!(encoded.len(), Seal::MAX_ENCODED_BYTES);
-    assert_eq!(Seal::MAX_ENCODED_BYTES, 18_460);
+    assert_eq!(Seal::MAX_ENCODED_BYTES, 18_490);
     assert_eq!(decode_exact::<Seal>(&encoded), Ok(largest));
 }
 
@@ -630,24 +923,89 @@ pub(crate) fn arbitrary_hashes(max_len: usize) -> impl Strategy<Value = Vec<Sha2
     prop::collection::vec(any::<[u8; 32]>().prop_map(Sha256dHash), 0..=max_len)
 }
 
+/// A coinbase transaction with any input script and any outputs, longer than a Merkle node.
+pub(crate) fn arbitrary_coinbase() -> impl Strategy<Value = CoinbaseTx> {
+    let script = |max_len: usize| prop::collection::vec(any::<u8>(), 0..=max_len);
+    (
+        any::<u32>(),
+        prop::collection::vec(any::<u8>(), 14..=300),
+        any::<u32>(),
+        prop::collection::vec((any::<u64>(), script(40)), 0..4),
+        any::<u32>(),
+    )
+        .prop_map(|(version, input_script, sequence, outputs, lock_time)| {
+            let mut bytes = Vec::new();
+            bytes.extend_from_slice(&version.to_le_bytes());
+            bytes.push(1);
+            bytes.extend_from_slice(&[0u8; 32]);
+            bytes.extend_from_slice(&u32::MAX.to_le_bytes());
+            write_compact_size(&mut bytes, input_script.len() as u64);
+            bytes.extend_from_slice(&input_script);
+            bytes.extend_from_slice(&sequence.to_le_bytes());
+            write_compact_size(&mut bytes, outputs.len() as u64);
+            for (value, output_script) in outputs {
+                bytes.extend_from_slice(&value.to_le_bytes());
+                write_compact_size(&mut bytes, output_script.len() as u64);
+                bytes.extend_from_slice(&output_script);
+            }
+            bytes.extend_from_slice(&lock_time.to_le_bytes());
+            CoinbaseTx::new(bytes).expect("a coinbase longer than a Merkle node")
+        })
+}
+
+/// Any seal: whether it passes a check is not asked.
+pub(crate) fn arbitrary_seal() -> impl Strategy<Value = Seal> {
+    (
+        arbitrary_coinbase(),
+        arbitrary_hashes(MAX_COINBASE_BRANCH_LEN),
+        arbitrary_hashes(MAX_AUX_BRANCH_LEN),
+        any::<u32>(),
+        any::<[u8; 32]>(),
+    )
+        .prop_map(
+            |(coinbase_tx, coinbase_branch, aux_branch, chain_index, header_seed)| {
+                let mut bitcoin_header = [0u8; BITCOIN_HEADER_BYTES];
+                bitcoin_header[..32].copy_from_slice(&header_seed);
+                bitcoin_header[48..].copy_from_slice(&header_seed);
+                Seal {
+                    coinbase_tx,
+                    coinbase_branch: BoundedVec::new(coinbase_branch).expect("under the cap"),
+                    aux_branch: BoundedVec::new(aux_branch).expect("under the cap"),
+                    chain_index,
+                    bitcoin_header,
+                }
+            },
+        )
+}
+
 proptest! {
     #[test]
-    fn seal_encoding_round_trips(
-        header_seed in any::<[u8; 32]>(),
-        coinbase_tx in prop::collection::vec(any::<u8>(), 0..512),
-        coinbase_branch in arbitrary_hashes(MAX_COINBASE_BRANCH_LEN),
-        aux_branch in arbitrary_hashes(MAX_AUX_BRANCH_LEN),
+    fn seal_encoding_round_trips(seal in arbitrary_seal()) {
+        let encoded = seal.encode();
+        prop_assert!(encoded.len() <= Seal::MAX_ENCODED_BYTES);
+        prop_assert_eq!(decode_exact::<Seal>(&encoded), Ok(seal));
+    }
+
+    /// A seal has one encoding: bytes that decode are the encoding of what they decode to.
+    /// The bytes are a seal's encoding with one byte changed, or cut, or with a byte put in,
+    /// so that many of them still decode.
+    #[test]
+    fn bytes_that_decode_to_a_seal_are_its_encoding(
+        seal in arbitrary_seal(),
+        position in any::<prop::sample::Index>(),
+        byte in any::<u8>(),
+        change in 0..3u8,
     ) {
-        let mut bitcoin_header = [0u8; BITCOIN_HEADER_BYTES];
-        bitcoin_header[..32].copy_from_slice(&header_seed);
-        bitcoin_header[48..].copy_from_slice(&header_seed);
-        let seal = Seal {
-            bitcoin_header,
-            coinbase_tx: BoundedBytes::new(coinbase_tx).expect("under the cap"),
-            coinbase_branch: BoundedVec::new(coinbase_branch).expect("under the cap"),
-            aux_branch: BoundedVec::new(aux_branch).expect("under the cap"),
-        };
-        prop_assert_eq!(decode_exact::<Seal>(&seal.encode()), Ok(seal));
+        let mut bytes = seal.encode();
+        let position = position.index(bytes.len());
+        match change {
+            0 => bytes[position] = byte,
+            1 => bytes.truncate(position),
+            _ => bytes.insert(position, byte),
+        }
+        if let Ok(decoded) = decode_exact::<Seal>(&bytes) {
+            prop_assert_eq!(decoded.encode(), bytes);
+        }
     }
 
     #[test]

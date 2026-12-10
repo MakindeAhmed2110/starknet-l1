@@ -991,7 +991,7 @@ fn test_a_refused_file_of_an_earlier_build_keeps_every_row_it_held() {
 
 #[test]
 fn test_a_file_of_another_format_version_is_refused() {
-    assert_eq!(FORMAT_VERSION, 2);
+    assert_eq!(FORMAT_VERSION, 3);
     // A refused file keeps its one table and its one row: nothing is created or written.
     let only_row = |key: &str, version: u64| {
         (
@@ -999,9 +999,9 @@ fn test_a_file_of_another_format_version_is_refused() {
             vec![(key.to_string(), version.to_be_bytes().to_vec())],
         )
     };
-    // Version 1 is the one before the guardian's signatures alone had a form; 3 is past this
-    // build's.
-    for other_version in [0_u64, 1, 3] {
+    // Version 1 is the one before the guardian's signatures alone had a form, and 2 the one
+    // before a block's seal had the layout of an auxpow; 4 is past this build's.
+    for other_version in [0_u64, 1, 2, 4] {
         let directory = file_with_meta_row(FORMAT_VERSION_KEY, other_version);
         let path = directory.path().join("chain.redb");
         let error = RedbStorage::open(&path).unwrap_err();
@@ -1015,7 +1015,7 @@ fn test_a_file_of_another_format_version_is_refused() {
         );
     }
     // A build before the count restarted wrote versions 1 to 15 under the earlier key: each
-    // is refused, 2 included, which is not this build's version 2.
+    // is refused, 3 included, which is not this build's version 3.
     for earlier_version in 1_u64..=15 {
         let directory = file_with_meta_row(EARLIER_FORMAT_VERSION_KEY, earlier_version);
         let path = directory.path().join("chain.redb");

@@ -6,29 +6,31 @@
 //! and its index in the aux tree, and the parent block's 80-byte header. Lists are a
 //! `CompactSize` count and then the items; the indexes are 4 bytes, little-endian.
 //!
-//! A [`Seal`] holds the same proof without three of those fields. The parent block's hash is
-//! the hash of the header that follows, and Namecoin itself writes zeros there: it is not
-//! read. The chain's index is computed from the coinbase by [`crate::seal::expected_slot`];
-//! the one a proof names is handed back beside the seal ([`read_aux_pow`]) for
-//! [`Seal::check_chain_index`], since Namecoin and Dogecoin refuse a proof that names
-//! another. The coinbase's index is always 0, and a proof that says otherwise is refused
-//! here. The coinbase may come serialized with its witness (BIP 144);
-//! the seal keeps it without, which is what its transaction ID hashes.
-//! A witness in which no input has an item is refused, as Bitcoin's reader refuses it.
+//! That is the layout a [`Seal`] is stored and relayed in, read here as loosely as the
+//! reference nodes read it, where a seal's own decoding takes one encoding alone (see
+//! [`crate::seal`]). Two things a pool may send differently give the same seal. The parent
+//! block's hash is not read: Namecoin itself writes zeros there, and a seal's encoding has
+//! the hash of the header. The coinbase may come serialized with its witness (BIP 144); the
+//! seal keeps it without, which is what its transaction ID hashes. A witness in which no
+//! input has an item is refused, as Bitcoin's reader refuses it. The coinbase's index is
+//! always 0, and a proof that says otherwise is refused here, as Dogecoin refuses it. The
+//! chain's index is kept as written, for [`Seal::check`] to judge.
 //!
-//! Writing a seal as a proof ([`aux_pow_from_seal`]) puts the three fields back: the hash of
-//! the header, a coinbase index of 0, and the chain's index as the coinbase and the chain ID fix
-//! it. The coinbase goes out as the seal holds it, without a witness.
+//! Writing a seal as a proof ([`aux_pow_from_seal`]) gives the hash of the header, a coinbase
+//! index of 0, and the chain's index as the coinbase and the chain ID fix it. The coinbase
+//! goes out as the seal holds it, without a witness.
 //!
-//! Nothing is verified here: [`Seal::check`] does that.
+//! Nothing is verified here beyond that the transaction is a coinbase: [`Seal::check`] does
+//! that.
 
 use core::fmt;
 
-use ledger_core::{BoundedBytes, BoundedVec, DecodeError, Reader};
+use ledger_core::{BoundedVec, DecodeError, Reader};
 
 use crate::seal::{
-    BITCOIN_HEADER_BYTES, ChainId, CompactSizeError, Seal, SealError, Sha256dHash, aux_commitment,
-    coinbase_input_script, expected_slot, read_compact_size, write_compact_size,
+    BITCOIN_HEADER_BYTES, ChainId, CoinbaseError, CoinbaseTx, CompactSizeError,
+    MAX_COINBASE_TX_BYTES, Seal, SealError, Sha256dHash, aux_commitment, expected_slot,
+    read_compact_size, write_compact_size,
 };
 
 /// Most bytes of a proof. One whose parts fit a seal is under 19 KiB without the coinbase's
@@ -54,6 +56,10 @@ pub enum AuxPowError {
     SuperfluousWitness,
     /// The coinbase transaction, without its witness, is longer than a seal holds.
     CoinbaseTooLong,
+    /// The transaction, without its witness, reads as one and is no coinbase transaction a
+    /// seal holds: it has not one input, it spends an output, or it is no longer than a
+    /// Merkle node.
+    NotACoinbase(CoinbaseError),
     /// The proof places the coinbase transaction elsewhere than first in the parent block.
     CoinbaseNotFirst,
     /// The coinbase's Merkle branch is longer than a seal holds.
@@ -86,42 +92,24 @@ impl From<CompactSizeError> for AuxPowError {
     }
 }
 
-/// A proof as [`read_aux_pow`] reads it: the seal, and the field of the proof that a seal
-/// does not hold and a node checks.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ReadAuxPow {
-    pub seal: Seal,
-    /// The slot the proof names for the chain in the aux tree, as written:
-    /// [`Seal::check_chain_index`] says whether it is the chain's.
-    pub chain_index: u32,
-}
-
 /// The seal that `aux_pow_bytes` hold, when they are exactly one proof in Namecoin's
-/// serialization (see the module documentation): [`read_aux_pow`] without the chain's index.
+/// serialization, read loosely (see the module documentation). The parent block's hash is
+/// read and dropped, whatever it is, and a coinbase's witness is dropped.
 ///
 /// # Errors
 ///
-/// As [`read_aux_pow`].
-pub fn seal_from_aux_pow(aux_pow_bytes: &[u8]) -> Result<Seal, AuxPowError> {
-    read_aux_pow(aux_pow_bytes).map(|read| read.seal)
-}
-
-/// The seal and the chain's index that `aux_pow_bytes` hold, when they are exactly one proof
-/// in Namecoin's serialization (see the module documentation). The parent block's hash is
-/// read and dropped, whatever it is.
-///
-/// # Errors
-///
-/// An [`AuxPowError`] when the bytes are not one proof, or when a part is larger than a seal
+/// An [`AuxPowError`] when the bytes are not one proof, or when a part is not one a seal
 /// holds.
-pub fn read_aux_pow(aux_pow_bytes: &[u8]) -> Result<ReadAuxPow, AuxPowError> {
+pub fn read_aux_pow(aux_pow_bytes: &[u8]) -> Result<Seal, AuxPowError> {
     if aux_pow_bytes.len() > MAX_AUX_POW_BYTES {
         return Err(AuxPowError::TooLong);
     }
     let mut reader = Reader::new(aux_pow_bytes);
 
-    let coinbase_tx = take_tx_without_witness(aux_pow_bytes, &mut reader)?;
-    let coinbase_tx = BoundedBytes::new(coinbase_tx).map_err(|_| AuxPowError::CoinbaseTooLong)?;
+    let tx_without_witness = take_tx_without_witness(aux_pow_bytes, &mut reader)?;
+    if tx_without_witness.len() > MAX_COINBASE_TX_BYTES {
+        return Err(AuxPowError::CoinbaseTooLong);
+    }
     let _parent_block_hash: [u8; 32] = reader.take_array()?;
     let coinbase_branch = read_branch(&mut reader, AuxPowError::CoinbaseBranchTooLong)?;
     if reader.read_u32()? != 0 {
@@ -133,19 +121,20 @@ pub fn read_aux_pow(aux_pow_bytes: &[u8]) -> Result<ReadAuxPow, AuxPowError> {
     if reader.remaining_len() != 0 {
         return Err(AuxPowError::TrailingBytes);
     }
-    Ok(ReadAuxPow {
-        seal: Seal {
-            bitcoin_header,
-            coinbase_tx,
-            coinbase_branch,
-            aux_branch,
-        },
+    // Last, once the bytes are known to be one proof: whether its transaction is a coinbase.
+    let coinbase_tx = CoinbaseTx::new(tx_without_witness).map_err(AuxPowError::NotACoinbase)?;
+    Ok(Seal {
+        coinbase_tx,
+        coinbase_branch,
+        aux_branch,
         chain_index,
+        bitcoin_header,
     })
 }
 
 /// `seal` as a proof in Namecoin's serialization (see the module documentation), for the chain
-/// `chain_id`: the bytes [`seal_from_aux_pow`] reads back as `seal`. The parent block's hash is
+/// `chain_id`: the bytes [`read_aux_pow`] reads back as `seal` when its chain index is the
+/// slot of `chain_id`. The parent block's hash is
 /// the SHA-256d hash of the seal's Bitcoin header, and the chain's index is the slot of
 /// `chain_id` in the aux tree, from the slot nonce in the coinbase and the length of the aux
 /// branch. A proof is at most [`MAX_AUX_POW_BYTES`], whatever the seal.
@@ -155,12 +144,11 @@ pub fn read_aux_pow(aux_pow_bytes: &[u8]) -> Result<ReadAuxPow, AuxPowError> {
 ///
 /// # Errors
 ///
-/// A [`SealError`] when the chain's index cannot be read from the coinbase: it is not a
-/// well-formed coinbase ([`SealError::Coinbase`]), or its input script has no commitment
-/// ([`SealError::NoMagic`], [`SealError::RepeatedMagic`], [`SealError::CommitmentTruncated`]).
+/// A [`SealError`] when the chain's index cannot be read from the coinbase: its input script
+/// has no commitment ([`SealError::NoMagic`], [`SealError::RepeatedMagic`],
+/// [`SealError::CommitmentTruncated`]).
 pub fn aux_pow_from_seal(seal: &Seal, chain_id: ChainId) -> Result<Vec<u8>, SealError> {
-    let input_script = coinbase_input_script(seal.coinbase_tx.as_slice())?;
-    let slot_nonce = aux_commitment(input_script)?.slot_nonce;
+    let slot_nonce = aux_commitment(seal.coinbase_tx.input_script())?.slot_nonce;
     let chain_index = expected_slot(slot_nonce, chain_id, seal.aux_branch.len());
 
     let mut aux_pow_bytes = Vec::new();
@@ -190,7 +178,7 @@ fn write_branch(out: &mut Vec<u8>, branch: &[Sha256dHash]) {
 /// returns it serialized without: the version, the inputs and outputs, and the lock time.
 /// `reader` is a reader over `bytes` that has read nothing yet.
 ///
-/// Only the lengths are followed. Whether it is a coinbase is [`Seal::check`]'s question.
+/// Only the lengths are followed. Whether it is a coinbase is [`CoinbaseTx::new`]'s question.
 fn take_tx_without_witness(bytes: &[u8], reader: &mut Reader<'_>) -> Result<Vec<u8>, AuxPowError> {
     const VERSION_BYTES: usize = 4;
     const OUTPOINT_BYTES: usize = 32 + 4;

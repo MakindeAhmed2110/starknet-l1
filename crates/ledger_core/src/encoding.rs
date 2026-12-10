@@ -123,6 +123,12 @@ impl<'a> Reader<'a> {
         self.remaining.len()
     }
 
+    /// The unread bytes, without reading them: for a value whose length only its own bytes
+    /// give, measured here and then taken with [`Self::take`].
+    pub fn peek_remaining(&self) -> &'a [u8] {
+        self.remaining
+    }
+
     /// Takes the next `num_bytes` bytes.
     pub fn take(&mut self, num_bytes: usize) -> Result<&'a [u8], DecodeError> {
         if num_bytes > self.remaining.len() {
