@@ -10,6 +10,7 @@ The first native **post-quantum perpetual DEX** on Starknet — crypto, stocks, 
 | Docs | [docs.circuitx.trade](https://docs.circuitx.trade/) |
 | Product / PQ codebase | [github.com/MakindeAhmed2110/circuitx-pq](https://github.com/MakindeAhmed2110/circuitx-pq) |
 | Base layer we track | this repo — [Starknet L1](https://github.com/starkware-libs/starknet-l1) |
+| Architecture | [ARCHITECTURE.md](./ARCHITECTURE.md) |
 
 ## Why we build here
 
