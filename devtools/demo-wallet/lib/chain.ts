@@ -3,7 +3,7 @@
  * their pace and fill, one block's figures, and the transfers into an account.
  */
 
-import type { BlockInfo } from "./nodeApi";
+import type { BlockInfo, BlockTx } from "./nodeApi";
 
 /** How many blocks, up to the tip, the chain panel shows. */
 export const CHAIN_WINDOW = 20;
@@ -190,6 +190,21 @@ export function blockStats(block: BlockInfo, parent: BlockInfo | undefined): Blo
   };
 }
 
+/**
+ * What `tx` is, for a row of a block's transactions, when it is not a payment; `undefined` for a
+ * payment, whose row shows who pays whom.
+ */
+export function txKindLabel(tx: BlockTx): string | undefined {
+  switch (tx.action) {
+    case "change_definition":
+      return "Definition change";
+    case "alert":
+      return "Alert";
+    case "transfers":
+      return undefined;
+  }
+}
+
 /** Whether `block` holds a transaction from `address`, one paying it, or one of `hashes`. */
 export function touches(block: BlockInfo, address: string, hashes: ReadonlySet<string>): boolean {
   if (block.txHashes.some((hash) => hashes.has(hash))) return true;
@@ -243,6 +258,7 @@ export function transfersTo(
   const found: IncomingTransfer[] = [];
   for (const block of [...blocks].sort((first, second) => first.height - second.height)) {
     block.transactions?.forEach((tx, position) => {
+      // Only an action pays, and an action has a sender.
       if (excluded.has(tx.hash) || tx.sender === address) return;
       for (const transfer of tx.transfers) {
         if (transfer.recipient === address) {

@@ -12,7 +12,6 @@ import init, {
   WalletKey,
   blockGasLimit,
   decodeTransaction,
-  previewTransfer,
   seedLength,
 } from "../../signer-pkg/demo_wallet_signer.js";
 import { type KeyRef, keyName } from "../accounts";
@@ -31,7 +30,7 @@ function loadKey(ref: KeyRef): { key: WalletKey; loadMs: number } {
   const started = performance.now();
   const key =
     ref.kind === "funded"
-      ? WalletKey.funded(BigInt(ref.network), ref.index, ref.scheme)
+      ? WalletKey.funded(BigInt(ref.network), ref.index, ref.scheme, BigInt(ref.blockIntervalSecs))
       : WalletKey.fromSeed(ref.scheme, ref.seed);
   const loadMs = performance.now() - started;
   keys.set(name, key);
@@ -51,16 +50,18 @@ function handle(request: SignerRequest): unknown {
       const signed = JSON.parse(key.signTransfer(JSON.stringify(request.request)));
       return { ...signed, signingMs: performance.now() - started };
     }
-    case "previewTransfer":
+    case "previewTransfer": {
+      // The account's own key: its first payment is priced with its declaration.
+      const { key } = loadKey(request.key);
       return JSON.parse(
-        previewTransfer(
-          request.sender,
+        key.previewTransfer(
           JSON.stringify(request.request),
-          request.numCreatedRecords,
+          JSON.stringify(request.newRecipients),
           request.basePrice,
           request.balance,
         ),
       );
+    }
     case "decodeTransaction":
       return JSON.parse(decodeTransaction(request.raw));
     case "seedLength":

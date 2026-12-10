@@ -1,0 +1,98 @@
+//! A devnet's funded account, derived as `starknet-pq-devnet` derives it (`FundedAccounts`,
+//! with `ChainParams::funded_seed`, `funded_salt` and `funded_definition`, private there): the
+//! key seed is ledger-hash blocks of `(network id, index, counter)` under [`FUNDED_KEY_TAG`],
+//! concatenated and cut to the scheme's seed length; the salt of the account's declaration is
+//! the ledger hash of `(network id, index)` under [`FUNDED_SALT_TAG`]; and its definition is
+//! [`funded_definition`]'s. The genesis state funds the address of that declaration.
+//!
+//! A copy, because the devnet crate pulls in tokio, which does not build for WebAssembly. The
+//! tests check it against addresses the devnet's own tests pin too, so a change to either
+//! derivation fails one of them. Once the derivation is in a crate without tokio, this copy
+//! goes.
+
+use ledger_core::{
+    AccountDefinition, AccountDelays, Address, DomainTag, KeyHash, LedgerHash, LedgerHasher, Salt,
+    SignatureScheme,
+};
+
+/// Domain tag of a funded account's key seed: the devnet's `FUNDED_KEY_TAG`.
+pub const FUNDED_KEY_TAG: DomainTag = DomainTag::new("SNPQ/DEVNET-ACCOUNT/v0");
+/// Domain tag of the salt of a funded account's declaration: the devnet's `FUNDED_SALT_TAG`.
+pub const FUNDED_SALT_TAG: DomainTag = DomainTag::new("SNPQ/DEVNET-ACCOUNT-SALT/v0");
+
+/// How long a transfer and an owner's config change of a funded account of index 1 modulo 4
+/// wait, in seconds: the devnet's `FUNDED_TRANSFER_DELAY_SECS`, its shortest delay for an account
+/// with a guardian.
+pub const FUNDED_TRANSFER_DELAY_SECS: u64 = 2;
+/// The long delay of a funded account of index 3 modulo 4, in block intervals: the devnet's
+/// `LONG_DELAY_BLOCK_INTERVALS`.
+pub const LONG_DELAY_BLOCK_INTERVALS: u64 = 10;
+/// The longest transfer delay of a devnet, in seconds: its `MAX_TRANSFER_DELAY_SECS`, 7 days.
+pub const MAX_TRANSFER_DELAY_SECS: u64 = 7 * 24 * 60 * 60;
+
+/// The long delay of a devnet whose blocks come every `block_interval_secs` seconds:
+/// `ChainParams::long_delay_secs`.
+pub fn long_delay_secs(block_interval_secs: u64) -> u64 {
+    block_interval_secs
+        .saturating_mul(LONG_DELAY_BLOCK_INTERVALS)
+        .min(MAX_TRANSFER_DELAY_SECS)
+}
+
+/// The definition of funded account `index`, whose key hashes to `key_hash`, on a devnet whose
+/// long delay is `long_delay_secs`: the devnet's `funded_definition`. One of even index is the
+/// key alone, with no delay and no guardian. One of odd index has `guardian()`, account 0's
+/// address, as its guardian, and its transfers and owner's changes wait
+/// [`FUNDED_TRANSFER_DELAY_SECS`], or `long_delay_secs` at index 3 modulo 4; its guardian alone
+/// changes nothing.
+pub fn funded_definition(
+    index: u64,
+    key_hash: KeyHash,
+    long_delay_secs: u64,
+    guardian: impl FnOnce() -> Address,
+) -> AccountDefinition {
+    if index.is_multiple_of(2) {
+        return AccountDefinition::single_key(key_hash);
+    }
+    let delay_secs = if index % 4 == 3 {
+        long_delay_secs
+    } else {
+        FUNDED_TRANSFER_DELAY_SECS
+    };
+    let delays = AccountDelays::without_recovery(delay_secs)
+        .expect("a delay of at most the longest transfer delay is within the bound");
+    AccountDefinition::new(vec![key_hash], 1, delays, vec![], Some(guardian()))
+        .expect("one key at a threshold of 1, no watchtower and a guardian is a valid definition")
+}
+
+/// The key seed of funded account `index` of the devnet with network id `network`, of
+/// `scheme`'s seed length. Account `index` is the same account whatever the number of funded
+/// accounts.
+pub fn funded_seed(network: u64, index: u64, scheme: SignatureScheme) -> Vec<u8> {
+    let num_seed_bytes = scheme.seed_bytes();
+    let mut seed = Vec::with_capacity(num_seed_bytes);
+    let mut counter = 0u64;
+    while seed.len() < num_seed_bytes {
+        let preimage = [
+            network.to_be_bytes(),
+            index.to_be_bytes(),
+            counter.to_be_bytes(),
+        ]
+        .concat();
+        let block = LedgerHasher::hash(FUNDED_KEY_TAG, &preimage);
+        seed.extend_from_slice(block.as_bytes());
+        counter += 1;
+    }
+    seed.truncate(num_seed_bytes);
+    seed
+}
+
+/// The salt of the declaration of funded account `index` of the devnet with network id
+/// `network`. It does not depend on the scheme.
+pub fn funded_salt(network: u64, index: u64) -> Salt {
+    let preimage = [network.to_be_bytes(), index.to_be_bytes()].concat();
+    Salt(*LedgerHasher::hash(FUNDED_SALT_TAG, &preimage).as_bytes())
+}
+
+#[cfg(test)]
+#[path = "funded_account_test.rs"]
+mod funded_account_test;

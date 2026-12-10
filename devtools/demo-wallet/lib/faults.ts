@@ -63,7 +63,7 @@ export const FAULTS: readonly Fault[] = [
     label: "Replace without outbidding",
     detail: "The pool transaction's nonce at a price and tip of 0.",
   },
-  { id: "badSignature", label: "Broken signature", detail: "The last bit of the signature flipped." },
+  { id: "badSignature", label: "Broken signature", detail: "The last bit of the owner's signature flipped." },
   { id: "truncated", label: "Truncated bytes", detail: "The encoding without its last byte." },
   { id: "trailingByte", label: "A byte too many", detail: "The encoding with a zero byte after it." },
 ];
@@ -117,9 +117,13 @@ export function applyFault(id: FaultId, request: TransferRequest, context: Fault
 export function tamperRaw(id: FaultId, raw: string): string {
   switch (id) {
     case "badSignature": {
-      // The signature ends the encoding (the signer's test `the_signature_ends_the_encoding`).
-      const last = Number.parseInt(raw.slice(-2), 16);
-      return raw.slice(0, -2) + (last ^ 1).toString(16).padStart(2, "0");
+      // The owner's signature ends just before the encoding's last byte, the tag of no guardian
+      // signature (the signer's test `the_owner_s_signature_ends_before_the_custody_tag`). The
+      // wallet signs as the owner alone, so that byte is always the tag; flipping it would claim
+      // a guardian signature, which does not decode.
+      const at = raw.length - 4;
+      const byte = Number.parseInt(raw.slice(at, at + 2), 16);
+      return raw.slice(0, at) + (byte ^ 1).toString(16).padStart(2, "0") + raw.slice(at + 2);
     }
     case "truncated":
       return raw.slice(0, -2);

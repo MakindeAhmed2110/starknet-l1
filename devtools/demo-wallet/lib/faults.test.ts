@@ -16,6 +16,7 @@ import type { TransferRequest } from "./signer/protocol";
 const recipient = "0x" + "bb".repeat(32);
 const other = "0x" + "cc".repeat(32);
 const request: TransferRequest = {
+  network: 1,
   nonce: 4,
   price: "2",
   priority: "1",
@@ -65,10 +66,11 @@ describe("applyFault", () => {
 });
 
 describe("tamperRaw", () => {
-  it("flips the last bit, drops the last byte or adds one, and leaves the rest", () => {
-    expect(tamperRaw("badSignature", "0x0a0b0c")).toBe("0x0a0b0d");
-    expect(tamperRaw("badSignature", "0x0a0bff")).toBe("0x0a0bfe");
-    expect(tamperRaw("badSignature", "0x0a0b00")).toBe("0x0a0b01");
+  it("flips the last bit of the owner's signature, drops the last byte or adds one, and leaves the rest", () => {
+    // The byte before the last, which is the tag of no guardian signature.
+    expect(tamperRaw("badSignature", "0x0a0b0c00")).toBe("0x0a0b0d00");
+    expect(tamperRaw("badSignature", "0x0a0bff00")).toBe("0x0a0bfe00");
+    expect(tamperRaw("badSignature", "0x0a0b0000")).toBe("0x0a0b0100");
     expect(tamperRaw("truncated", "0x0a0b0c")).toBe("0x0a0b");
     expect(tamperRaw("trailingByte", "0x0a0b0c")).toBe("0x0a0b0c00");
     for (const id of ["none", "zeroAmount", "spentNonce", "nonceAhead"] as const) {

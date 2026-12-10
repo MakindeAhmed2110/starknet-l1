@@ -1,0 +1,140 @@
+use ledger_core::{
+    AccountDeclaration, AccountDefinition, AccountDelays, RecoveryDelay, Salt, SignatureScheme,
+    SigningKey,
+};
+
+use super::{OWN_ACCOUNT_SALT, WalletAccount};
+use crate::funded_account::{FUNDED_TRANSFER_DELAY_SECS, funded_salt, funded_seed};
+use crate::hex_bytes::{HexError, to_hex};
+use crate::seed_key::SeedKeyError;
+use crate::transfer::{TransferError, TransferLine, TransferRequest, transfer_body};
+
+const SLH_BLAKE2S: SignatureScheme = SignatureScheme::SlhBlake2s128s;
+
+#[test]
+fn an_account_is_its_key_alone_under_its_salt() {
+    let key = || SigningKey::from_seed(SignatureScheme::SlhDsaSha2_128s, &[7; 48]).unwrap();
+    let account = WalletAccount::new(key(), Salt([4; 32]));
+    let declaration = AccountDeclaration {
+        definition: AccountDefinition::single_key(key().public_key().key_hash()),
+        salt: Salt([4; 32]),
+    };
+    assert_eq!(account.declaration(), &declaration);
+    assert_eq!(account.address(), declaration.address());
+    assert_eq!(account.signing_key().public_key(), key().public_key());
+    // The key signs alone, at once, with no guardians.
+    let definition = &account.declaration().definition;
+    assert_eq!(definition.threshold(), 1);
+    assert_eq!(definition.delays(), ledger_core::AccountDelays::NONE);
+    assert!(definition.watchtowers().is_empty());
+    assert_eq!(definition.guardian(), None);
+}
+
+#[test]
+fn a_funded_account_of_even_index_is_the_devnet_s_key_alone_under_its_salt() {
+    for scheme in SignatureScheme::ALL {
+        let account = WalletAccount::funded(7, 4, scheme, 10);
+        let key = SigningKey::from_seed(scheme, &funded_seed(7, 4, scheme)).unwrap();
+        assert_eq!(
+            account.declaration(),
+            &AccountDeclaration {
+                definition: AccountDefinition::single_key(key.public_key().key_hash()),
+                salt: funded_salt(7, 4),
+            },
+            "{}",
+            scheme.name()
+        );
+        assert_eq!(account.guardian(), None);
+    }
+}
+
+#[test]
+fn a_funded_account_of_odd_index_has_account_0_as_guardian_and_waits() {
+    let account_0 = WalletAccount::funded(7, 0, SLH_BLAKE2S, 10).address();
+    // Index 1 modulo 4 waits the shortest delay; index 3 modulo 4 ten block intervals.
+    for (index, block_interval_secs, delay_secs) in [
+        (1, 10, FUNDED_TRANSFER_DELAY_SECS),
+        (3, 10, 100),
+        (3, 60, 600),
+    ] {
+        let account = WalletAccount::funded(7, index, SLH_BLAKE2S, block_interval_secs);
+        let definition = &account.declaration().definition;
+        assert_eq!(account.guardian(), Some(account_0), "account {index}");
+        assert_eq!(
+            definition.delays(),
+            AccountDelays::new(delay_secs, delay_secs, RecoveryDelay::Never).unwrap(),
+            "account {index} at a block interval of {block_interval_secs}"
+        );
+    }
+}
+
+#[test]
+fn signs_nothing_for_an_account_whose_guardian_co_signs() {
+    let request = TransferRequest {
+        network: 7,
+        nonce: 0,
+        price: "2".to_owned(),
+        priority: "1".to_owned(),
+        transfers: vec![TransferLine {
+            recipient: to_hex(&[5; 32]),
+            amount: "1".to_owned(),
+        }],
+        allow_zero_amounts: false,
+    };
+    let odd = WalletAccount::funded(7, 1, SLH_BLAKE2S, 10);
+    assert_eq!(
+        transfer_body(odd.declaration(), &request),
+        Err(TransferError::NeedsGuardian)
+    );
+    let even = WalletAccount::funded(7, 2, SLH_BLAKE2S, 10);
+    assert!(transfer_body(even.declaration(), &request).is_ok());
+}
+
+#[test]
+fn gives_the_address_the_browser_build_gives_for_a_funded_account() {
+    // Funded account 450 of network 1 under SLH-BLAKE2s-128s. The wallet's TypeScript test
+    // pins the same address for the WebAssembly build.
+    assert_eq!(
+        to_hex(
+            WalletAccount::funded(1, 450, SLH_BLAKE2S, 10)
+                .address()
+                .as_bytes()
+        ),
+        "0x9dedb80fbc738547153e7ed1fc45bc7c3d6f5745062371d578b9fc32c8ec73b6"
+    );
+}
+
+#[test]
+fn an_account_made_in_the_wallet_has_the_wallet_s_fixed_salt() {
+    assert_eq!(OWN_ACCOUNT_SALT, Salt([0; 32]));
+    let account = WalletAccount::from_seed_hex(SLH_BLAKE2S, &to_hex(&[9; 48])).unwrap();
+    let key = SigningKey::from_seed(SLH_BLAKE2S, &[9; 48]).unwrap();
+    assert_eq!(
+        account.declaration(),
+        &AccountDeclaration {
+            definition: AccountDefinition::single_key(key.public_key().key_hash()),
+            salt: Salt([0; 32]),
+        }
+    );
+    // The wallet's TypeScript test pins the same seed and address for the WebAssembly build.
+    assert_eq!(
+        to_hex(account.address().as_bytes()),
+        "0x48766a06226b09974ca1ac74c9625ec5c492c47d5d75bca05645c40d2ecd56f4"
+    );
+}
+
+#[test]
+fn refuses_a_seed_that_gives_no_key() {
+    assert_eq!(
+        WalletAccount::from_seed_hex(SLH_BLAKE2S, &to_hex(&[1; 47])).err(),
+        Some(SeedKeyError::Length {
+            scheme: "SLH-BLAKE2s-128s",
+            expected: 48,
+            found: 47
+        })
+    );
+    assert_eq!(
+        WalletAccount::from_seed_hex(SLH_BLAKE2S, "09").err(),
+        Some(SeedKeyError::Hex(HexError::MissingPrefix))
+    );
+}

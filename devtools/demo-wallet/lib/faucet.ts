@@ -41,16 +41,18 @@ export interface PeopleAccounts {
   first: number;
   /** The last of them, inclusive. */
   last: number;
-  /** The faucet's funded index, one of `first` to `last`. */
+  /** The faucet's funded index: one of `first` to `last`, and even. */
   faucet: number;
-  /** The ones a person may act as: all of them but the faucet, lowest first. */
+  /** The ones a person may act as: the even ones but the faucet, lowest first. */
   pickable: number[];
 }
 
 /**
  * The last `NUM_PEOPLE_ACCOUNTS` of the `numFundedAccounts` a devnet funds (500 to 511 of 512),
- * which its load wallet stays off. The faucet is `faucetIndex` when that is one of them, and the
- * last of them otherwise: an account the load wallet pays from would race it for nonces.
+ * which its load wallet stays off. Only those of even index sign alone: one of odd index has
+ * account 0 as its guardian, which co-signs its transfers, and the wallet does not co-sign yet.
+ * So the faucet is `faucetIndex` when that is one of them and even, and the last even one
+ * otherwise, and a person may pick the other even ones.
  */
 export function peopleAccounts(
   numFundedAccounts: number,
@@ -58,12 +60,18 @@ export function peopleAccounts(
 ): PeopleAccounts {
   const last = Math.max(numFundedAccounts - 1, 0);
   const first = Math.max(numFundedAccounts - NUM_PEOPLE_ACCOUNTS, 0);
+  const signsAlone = (index: number) => index % 2 === 0;
+  const lastEven = signsAlone(last) ? last : Math.max(last - 1, 0);
   const faucet =
-    faucetIndex !== undefined && Number.isSafeInteger(faucetIndex) && faucetIndex >= first && faucetIndex <= last
+    faucetIndex !== undefined &&
+    Number.isSafeInteger(faucetIndex) &&
+    faucetIndex >= first &&
+    faucetIndex <= last &&
+    signsAlone(faucetIndex)
       ? faucetIndex
-      : last;
+      : lastEven;
   const pickable = Array.from({ length: last - first + 1 }, (_, offset) => first + offset).filter(
-    (index) => index !== faucet,
+    (index) => signsAlone(index) && index !== faucet,
   );
   return { first, last, faucet, pickable };
 }

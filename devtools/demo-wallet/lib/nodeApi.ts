@@ -9,8 +9,12 @@
 /** The node API's URL: dev-01's endpoint in a deployment, a local devnet's by default. */
 export const NODE_API_URL = process.env.NEXT_PUBLIC_SPQ_RPC_URL ?? "http://127.0.0.1:9545/v0";
 
-/** The transaction format this wallet signs: today's transfer (`ledger_core::transaction`). */
-export const WALLET_TX_FORMAT = "transfer";
+/**
+ * The transaction format this wallet signs: the account design's action
+ * (`ledger_core::transaction_kinds`), whose first one declares its account. A node that names
+ * another format refuses what the wallet sends.
+ */
+export const WALLET_TX_FORMAT = "action";
 
 /** The most calls the node takes in one batch (the part's "Limits"); longer lists go in several. */
 export const MAX_BATCH_CALLS = 50;
@@ -24,7 +28,7 @@ export interface NetworkInfo {
   genesisHash: string | undefined;
   /** The signature scheme of the network's accounts, as its standard names it. */
   scheme: string;
-  /** The transaction format the node accepts; `transfer` today. */
+  /** The transaction format the node accepts, `action`; the wallet signs `WALLET_TX_FORMAT`. */
   txFormat: string | undefined;
   /** The block interval the network targets, in seconds. */
   blockIntervalSecs: number | undefined;
@@ -70,16 +74,29 @@ export interface BlockTransfer {
   amount: string;
 }
 
-/** A transaction's body as spq_getBlock decodes it: no authorization. */
+/** What an action does, as spq_getBlock names it. */
+export const ACTION_NAMES = ["transfers", "change_definition", "alert"] as const;
+export type ActionName = (typeof ACTION_NAMES)[number];
+
+/** A transaction's body as spq_getBlock decodes it: an action, with no authorization. */
 export interface BlockTx {
   hash: string;
+  /** The account that pays. */
   sender: string;
   nonce: number;
   /** The most it pays per unit of gas, a decimal string. */
   price: string;
   /** The most of that which goes to the producer, a decimal string. */
   priority: string;
+  /** What the action does. */
+  action: ActionName;
+  /** The transfers of an action of transfers, in order; empty for anything else. */
   transfers: BlockTransfer[];
+  /**
+   * The definition an account's first transaction declares, its encoding as `0x` hex; `null`
+   * for every later transaction.
+   */
+  definition: string | null;
 }
 
 /** What a read of several blocks found. */
@@ -125,7 +142,20 @@ export const REFUSAL_NAMES: Readonly<Record<number, string>> = {
   8: "POOL_FULL",
   9: "MARGIN_NOT_MET",
   10: "WAITING_FULL",
+  11: "RULE_NOT_MET",
+  30: "REQUEST_TOO_LATE",
+  31: "TRANSFER_BLOCKED",
+  32: "CHANGE_WEAKER_THAN_PENDING",
+  33: "CHANGE_INSIDE_SPACING",
+  34: "SIGNER_SET_NOT_ALLOWED",
+  35: "PRIORITY_ABOVE_CAP",
+  36: "WATCHTOWER_NOT_ON_WHITELIST",
+  37: "CONFIG_NAMES_ITSELF",
+  38: "ALERT_LEVEL_NAMES_NO_STEP",
+  39: "ALERT_NOT_ABOVE_ACTIVE",
+  40: "ALERT_EXPIRY_OVERFLOW",
   20: "TIP_MOVED",
+  21: "BROKEN_STATE",
 };
 
 /**
@@ -146,6 +176,11 @@ export type SubmitOutcome =
       expectedNonce?: number;
       /** The account's transaction in the pool, for MARGIN_NOT_MET. */
       poolTx?: string;
+      /**
+       * The rule of execution that refuses it, for RULE_NOT_MET, as the node names it (the
+       * executor's `TxFailure`, such as `NotAKey`).
+       */
+      rule?: string;
     };
 
 /** A transaction's status, from spq_getTransactionStatus. */
@@ -453,6 +488,10 @@ function refusal(error: NodeApiError): SubmitOutcome {
   if (typeof poolTx === "string") {
     outcome.poolTx = poolTx;
   }
+  const rule = field(data, "rule");
+  if (code === "RULE_NOT_MET" && typeof rule === "string") {
+    outcome.rule = rule;
+  }
   return outcome;
 }
 
@@ -486,6 +525,47 @@ function refusalText(code: string | undefined, message: string, data: Record<str
       return `the account already has a transaction in the pool, and this one does not outbid it (${code})`;
     case "WAITING_FULL":
       return `the node has no room to keep this transaction until it can enter the pool (${code})`;
+    case "RULE_NOT_MET": {
+      const rule = field(data, "rule");
+      return `a rule of execution refuses it at the tip${typeof rule === "string" ? `: ${rule}` : ""} (${code})`;
+    }
+    case "REQUEST_TOO_LATE":
+      return `a time this transaction needs does not fit 64 bits (${code})`;
+    case "TRANSFER_BLOCKED":
+      return `the account's pending config change is not due yet, and blocks its transfers until it is (${code})`;
+    case "CHANGE_WEAKER_THAN_PENDING": {
+      const pending = field(data, "pendingSignerSet");
+      return `a weaker signer set cannot replace the pending change${typeof pending === "string" ? `, signed by ${pending}` : ""} (${code})`;
+    }
+    case "CHANGE_INSIDE_SPACING": {
+      const end = field(data, "spacingEnd");
+      return `a change of the pending one's signer set must wait for the spacing to end${typeof end === "number" ? `, at ${end}` : ""} (${code})`;
+    }
+    case "SIGNER_SET_NOT_ALLOWED": {
+      const set = field(data, "signerSet");
+      return `the account does not allow this action signed by ${typeof set === "string" ? set : "this signer set"} (${code})`;
+    }
+    case "PRIORITY_ABOVE_CAP": {
+      const priority = field(data, "priority");
+      const cap = field(data, "cap");
+      return `the priority${typeof priority === "string" ? ` ${priority}` : ""} is above the network's cap${typeof cap === "string" ? ` of ${cap}` : ""} (${code})`;
+    }
+    case "WATCHTOWER_NOT_ON_WHITELIST":
+      return `the watchtower is not on the network's whitelist (${code})`;
+    case "CONFIG_NAMES_ITSELF":
+      return `a config cannot name its own account as its guardian or a watchtower (${code})`;
+    case "ALERT_LEVEL_NAMES_NO_STEP":
+      return `the alert's level names no step of the network's table (${code})`;
+    case "ALERT_NOT_ABOVE_ACTIVE": {
+      const active = field(data, "activeLevel");
+      return `the alert is not above the active one${typeof active === "number" ? `, at level ${active}` : ""} (${code})`;
+    }
+    case "BROKEN_STATE": {
+      const reason = field(data, "reason");
+      return `the node's state breaks one of its own rules${typeof reason === "string" ? `: ${reason}` : ""}, which is the node's fault, not this transaction's (${code})`;
+    }
+    case "ALERT_EXPIRY_OVERFLOW":
+      return `the alert's expiry does not fit 64 bits (${code})`;
     default:
       return message;
   }
@@ -620,19 +700,41 @@ function parseTransfer(value: unknown): BlockTransfer {
   };
 }
 
-function parseBlockTx(value: unknown): BlockTx {
+/** `value` as one of `names`, which are what the node may call `what`. */
+function asName<Name extends string>(value: unknown, names: readonly Name[], what: string): Name {
+  const name = names.find((each) => each === value);
+  if (name === undefined) {
+    throw new NodeApiError(-32603, `the node's ${what} is not one the wallet knows: ${String(value)}`, value);
+  }
+  return name;
+}
+
+/**
+ * An action's body as spq_getBlock gives it: its sender, nonce, two prices and what it does, with
+ * its transfers when it is a payment and the definition it declares when it is the account's
+ * first. A body that lacks a field, or holds transfers in an action that is not a payment, is
+ * malformed.
+ */
+export function parseBlockTx(value: unknown): BlockTx {
   const record = asRecord(value, "transaction");
-  const transfers = field(record, "transfers");
+  const transfers = field(record, "transfers") ?? [];
   if (!Array.isArray(transfers)) {
     throw new NodeApiError(-32603, "the node's transfers are not a list", value);
   }
+  const action = asName(field(record, "action"), ACTION_NAMES, "action");
+  if (action !== "transfers" && transfers.length > 0) {
+    throw new NodeApiError(-32603, "the node's transfers are in a transaction that is not a payment", value);
+  }
+  const definition = field(record, "definition");
   return {
     hash: asHex(field(record, "hash"), "transaction hash"),
     sender: asHex(field(record, "sender"), "sender"),
     nonce: asNumber(field(record, "nonce"), "nonce"),
     price: asDecimal(field(record, "price"), "price"),
     priority: asDecimal(field(record, "priority"), "priority"),
+    action,
     transfers: transfers.map(parseTransfer),
+    definition: definition === null || definition === undefined ? null : asHex(definition, "declared definition"),
   };
 }
 

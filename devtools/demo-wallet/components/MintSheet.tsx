@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 
-import type { ActiveAccount, KeyRef } from "@/lib/accounts";
+import { type ActiveAccount, type KeyRef, fundedKeyRef } from "@/lib/accounts";
 import { describeAmountInputError, formatAmount, parseAmountInput } from "@/lib/amounts";
 import { DEFAULT_MINT_AMOUNT, MAX_MINT_AMOUNT, MAX_MINT_ATTEMPTS, isFaucetBusy } from "@/lib/faucet";
 import type { AccountState, NodeApi } from "@/lib/nodeApi";
@@ -39,7 +39,8 @@ type Step =
  * derives, to the person's own account. The faucet pays the fee.
  */
 export function MintSheet(props: MintSheetProps) {
-  const faucetKey: KeyRef = { kind: "funded", network: props.networkId, scheme: props.scheme, index: props.faucetIndex };
+  // The faucet is of even index, whose address the block interval does not change.
+  const faucetKey: KeyRef = fundedKeyRef(props.networkId, props.scheme, props.faucetIndex, props.blockIntervalSecs);
   const [amountText, setAmountText] = useState(formatAmount(DEFAULT_MINT_AMOUNT));
   const [faucet, setFaucet] = useState<{ address: string; state: AccountState | undefined }>();
   const [step, setStep] = useState<Step>({ kind: "form", error: undefined });
@@ -110,15 +111,16 @@ export function MintSheet(props: MintSheetProps) {
           continue;
         }
         const request = {
+          network: props.networkId,
           nonce: faucetState.nonce,
           price: (BigInt(tip.nextBasePrice) * 2n || 1n).toString(),
           priority: "1",
           transfers: [{ recipient: props.me.address, amount: parsed.amount }],
         };
         const preview = await props.signer.previewTransfer(
-          faucet.address,
+          faucetKey,
           request,
-          props.meExists ? 0 : 1,
+          props.meExists ? [] : [props.me.address],
           tip.nextBasePrice,
           faucetState.balance,
         );

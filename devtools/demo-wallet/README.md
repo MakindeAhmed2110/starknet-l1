@@ -12,18 +12,38 @@ browser's storage, and must never touch anything of value.
 It signs and prices transactions with `ledger_core` itself, compiled to WebAssembly, so its
 encoding, hashes, signatures and gas are the node's.
 
+It signs the account design's transaction format, which the node API names `action`
+(`tx_format` of `spq_getNetwork`): a payment is an action of transfers, signed by the owner. Against a node that names
+another format it says it needs an update, and sends nothing the node would take.
+
 ## Accounts and Mint
 
+- **An account is a key and a declaration.** An address is the hash of a declaration: a
+  definition (here always one key that signs alone, with no delay and no guardians) and a salt.
+  The account's first transaction carries the declaration, and the node writes the definition to
+  the state then: that transaction is 91 bytes longer and costs 5,232 more gas than later ones
+  (58,408 against 53,176 for one transfer to an account that has a record).
 - **Accounts made in the browser.** A random seed of the scheme's length, drawn with
-  `crypto.getRandomValues` and kept in the browser's storage. In today's transaction format an
-  address is its key's hash, so the account needs nothing more: the first transfer into it
-  creates its record.
-- **The faucet.** One account the genesis funds, the last one by default (511 of 512), whose
+  `crypto.getRandomValues` and kept in the browser's storage. The salt is 32 zero bytes: the
+  wallet keeps one account per key, so the seed alone gives the address back. The first
+  transfer into the address creates its record, and the account's own first transaction
+  declares it. An account stored by a wallet of the earlier transaction format, under its key's
+  own address, gets its declared address when the wallet loads it; it holds nothing there until
+  it is paid again.
+- **Funded accounts.** The devnet funds each at the address of its declaration: the key it
+  derives from the network id and the index, and that index's definition, under a salt it
+  derives from the same two. The signer keeps a copy of these derivations.
+- **Even and odd funded accounts.** A funded account of even index is its key alone, with no
+  delay. One of odd index names account 0 as its guardian, which co-signs its transfers, and
+  they wait: 2 seconds, or ten block intervals for one of index 3 modulo 4, which is why the
+  signer's derivation takes the block interval the node reports. The wallet derives every
+  funded account's address, but signs only for even ones: it does not co-sign yet.
+- **The faucet.** One account the genesis funds, the last even one by default (510 of 512), whose
   key every wallet derives, as anyone can derive a devnet's funded keys. Mint is a transfer from
   the faucet to your account; the faucet pays the fee. It sends one transaction per block, since the pool holds one per
   account: when it is busy, Mint waits for the next block and tries again, up to 5 times.
 - **The last twelve funded accounts** (500 to 511 of 512) are left to people: the faucet and,
-  for people who want a funded key, the other eleven. The wallet reads how many accounts the
+  for people who want a funded key, the other even ones (500 to 508). The wallet reads how many accounts the
   devnet funds from the node. The devnet's load wallet stays off them when it runs with
   `--wallet-accounts` set to the funded count less twelve (`WALLET_ACCOUNTS=500` of 512);
   otherwise it races anyone using those accounts for their nonces, the faucet included.
@@ -62,10 +82,10 @@ when it gets a 403.
 
 | Path | What |
 | --- | --- |
-| `signer/` | A Rust crate in a Cargo workspace of its own: `ledger_core` compiled to WebAssembly with wasm-bindgen. It derives the devnet's funded keys (`funded_seed`, a copy of the devnet's, checked against addresses the devnet's tests pin too) and keys from browser-drawn seeds, builds, prices and signs transfers, and decodes transactions. |
+| `signer/` | A Rust crate in a Cargo workspace of its own: `ledger_core` compiled to WebAssembly with wasm-bindgen. It derives the devnet's funded accounts (`funded_account.rs`, a copy of the devnet's derivations, checked against addresses the devnet's tests pin too) and accounts from browser-drawn seeds, builds, prices and signs payments, and decodes transactions of every kind. |
 | `lib/` | The TypeScript side: the node API client (`nodeApi.ts`), the chain panel's figures (`chain.ts`), the faults and the answers they should get (`faults.ts`), accounts and the faucet, the signer worker (`signer/`), amounts, balance tracking and the log of sent transactions. |
 | `components/`, `app/` | The Next.js app: the wallet screen (`WalletApp`), its activity rows (`ActivityList`), the status line and chain panel (`ChainPanel`), the copy chips (`Copy`), and the Send and Mint flows. |
-| `scripts/` | `build-signer.sh` builds `signer/` into `signer-pkg/` and `public/signer/`; `vercel-build.sh` is Vercel's build. |
+| `scripts/` | `build-signer.sh` builds `signer/` into `signer-pkg/` and `public/signer/`; `vercel-build.sh` is Vercel's build; `verify-devnet.mjs` sends payments signed by the built signer to a running devnet. |
 
 ## Run it locally
 
@@ -95,7 +115,7 @@ API_PORT=9545 WALLET_ACCOUNTS=244 scripts/devnet.sh 1
 | Variable | What | Default |
 | --- | --- | --- |
 | `NEXT_PUBLIC_SPQ_RPC_URL` | The node API's URL, which the browser calls | `http://127.0.0.1:9545/v0` |
-| `NEXT_PUBLIC_FAUCET_INDEX` | The funded account Mint pays from, one of the last twelve; another is ignored | the last funded account |
+| `NEXT_PUBLIC_FAUCET_INDEX` | The funded account Mint pays from, an even one of the last twelve; another is ignored | the last even funded account |
 | `NEXT_PUBLIC_NETWORK_LABEL` | The devnet's name in the top bar | `devnet` |
 | `NEXT_PUBLIC_FUNDED_ACCOUNTS` | How many accounts the devnet funds, when the node does not say | `512`, as on dev-01 |
 | `NEXT_PUBLIC_SCHEME` | The scheme to sign with, when the node does not say | `SLH-BLAKE2s-128s` |
@@ -114,6 +134,17 @@ The TypeScript tests load the built signer in Node, so they need `pnpm run build
 The build uses webpack: Turbopack's production build copies the signer worker's TypeScript as a
 raw file instead of bundling it, and the page then has no signer. CI runs all of this
 (`.github/workflows/demo-wallet.yml`) when anything here changes.
+
+None of those checks runs a node. To check the built signer against one, start a devnet as above
+and run:
+
+```bash
+node scripts/verify-devnet.mjs
+```
+
+It pays an account made on the spot from the last funded account, sends that account's first
+payment and its second, and checks that each is included at the gas the signer previewed. It
+takes the node API's URL as its argument when that is not the default.
 
 ## Deploy on Vercel
 

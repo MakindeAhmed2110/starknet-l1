@@ -101,21 +101,27 @@ fn funded_accounts_are_distinct_reproducible_and_differ_per_network() {
 const SLH_SHA2: SignatureScheme = SignatureScheme::SlhDsaSha2_128s;
 const SLH_BLAKE2S: SignatureScheme = SignatureScheme::SlhBlake2s128s;
 
-/// Funded accounts' addresses as `(network, scheme, index, address hex)`. The demo wallet
-/// (`devtools/demo-wallet/signer/src/funded_seed_test.rs`) keeps a copy of the derivation and
-/// pins these same addresses: a change that fails this test changes the wallet's accounts too.
+/// The address of each funded account, as `(network, scheme, index, address hex)`: the address
+/// of its declaration, where the genesis state funds it, at a block interval of 10 seconds. It
+/// pins the derivation of the key, of the salt and of the definition: one of odd index names
+/// account 0 as its guardian, and one of index 3 modulo 4 has the long delay, which the block
+/// interval sets. The demo wallet (`devtools/demo-wallet/signer/src/funded_account_test.rs`)
+/// keeps a copy of both derivations and pins these same addresses: a change that fails this
+/// test changes the wallet's accounts too.
 #[rustfmt::skip]
 const PINNED_FUNDED_ADDRESSES: &[(u64, SignatureScheme, u64, &str)] = &[
-    (1, SLH_SHA2, 0, "226b2db38968ce2e5b653e8595c052f822900ef2e2a043cdf74cbda6b5798006"),
-    (1, SLH_SHA2, 1, "eb325ddd226f84374c3b4e4b8387c456e1fd5dbe125f25bf23ea4dc06596dcfc"),
-    (1, SLH_SHA2, 2, "c1da43a15d861cf6befea055fda3096ae3490367ebba19ab46f36812b41fc115"),
-    (1, SLH_BLAKE2S, 0, "117616b21a68d949f5813f8b7589c46a010a69fcf8786ae3b0fc184ad4563aef"),
-    (1, SLH_BLAKE2S, 1, "744da027e2d9fa49c926c03359a3d76fb7e436e98b929c8a9a6ab9d70d7c30cb"),
-    (1, SLH_BLAKE2S, 2, "cd6ca6f6d1f65c53d3907e638f13d46730a5d1c3557774e2bcbabc46ef605187"),
-    (1, SLH_BLAKE2S, 500, "0f9450c47841801ab60e943a4e83c59e47a5cb464eea3dd132104df8ef1492d3"),
-    (1, SLH_BLAKE2S, 511, "1a4eafcf6e443b78b953e13bab5146287aab9320f9cb070975f867b705a7315c"),
-    (7, SLH_BLAKE2S, 0, "905a3f0e9e3225e200d506acb4192011dd57020410f1fcfe2614c755bc295042"),
-    (7, SLH_BLAKE2S, 1, "0e8d933c88893aae1f551f16580c49ca3fbf4a680df3ad95f3ff0027cbf814ba"),
+    (1, SLH_SHA2, 0, "f6d2cf40c49688d4738112351a6838734907e44050fe74d0e823b5c5f039013f"),
+    (1, SLH_SHA2, 1, "ddac5d50846d552a69cd4561ed69011e54dcb813f58da974d680268415c3ddfd"),
+    (1, SLH_SHA2, 2, "a1264431ef16f46e919e2f127e53ab5e5a0e8af370a7a30bcf7f6c6722ec8c4e"),
+    (1, SLH_BLAKE2S, 0, "4296a205412632ca02b11055009e6dbe585af743d543bc0777ceb77c3bffe89d"),
+    (1, SLH_BLAKE2S, 1, "6b56f04e208252b47e3c02fa768b50b7c877427dbdc36335b7b94cdd5763699b"),
+    (1, SLH_BLAKE2S, 2, "4222b81c40be50033beb3f593c253768dc1a80003cac4cc850902fe5076da912"),
+    (1, SLH_BLAKE2S, 3, "4f5bfa25343f669eb92afb39e7a9fc37ce6e05afd2c8035e09a280f72bb33875"),
+    (1, SLH_BLAKE2S, 500, "9cee7900f6bbf150d88210eb236a9302dbae7a1986f51d8ea8537bf867e4d5b7"),
+    (1, SLH_BLAKE2S, 509, "659ca1a7b3b54cfc04782e8d6ad2e6eb5c4c02f03ae9b6ac2da5de82dc2789eb"),
+    (1, SLH_BLAKE2S, 511, "99141cd2b884908a1c8447abe338d4586de7f75fb73108767e03907dc0535711"),
+    (7, SLH_BLAKE2S, 0, "82412d62c006536513ef3b4c614969cb4600c0bbfe8e1fef40d1abc4a18b126c"),
+    (7, SLH_BLAKE2S, 1, "b4d855ab97620235869bdbda03981136924538119a942d6b28490b7e9677dc0a"),
 ];
 
 #[test]
@@ -125,11 +131,27 @@ fn funded_accounts_have_the_addresses_the_demo_wallet_pins() {
             scheme,
             ..params(network, 10)
         };
-        let address = SigningKey::from_seed(scheme, &params.funded_seed(index))
-            .expect("the seed has the scheme's length")
-            .address();
+        // The declaration `FundedAccounts` gives account `index`, without deriving the keys
+        // of the accounts between 0 and it.
+        let key = |index: u64| {
+            SigningKey::from_seed(scheme, &params.funded_seed(index))
+                .expect("the seed has the scheme's length")
+        };
+        let account_0 = AccountDeclaration {
+            definition: AccountDefinition::single_key(key(0).public_key().key_hash()),
+            salt: params.funded_salt(0),
+        };
+        let declaration = AccountDeclaration {
+            definition: funded_definition(
+                index,
+                key(index).public_key().key_hash(),
+                params.long_delay_secs(),
+                || account_0.address(),
+            ),
+            salt: params.funded_salt(index),
+        };
         // `Display`: 64 lowercase hex digits, no `0x`.
-        let hex = address.to_string();
+        let hex = declaration.address().to_string();
         assert_eq!(
             hex,
             address_hex,
@@ -137,6 +159,29 @@ fn funded_accounts_have_the_addresses_the_demo_wallet_pins() {
             scheme.name()
         );
     }
+}
+
+#[test]
+fn the_pinned_addresses_are_the_ones_the_genesis_state_funds() {
+    // `FundedAccounts` derives every key up to the last index, so this takes the pinned
+    // accounts with the lowest indexes: one of each kind, 0 and 2 alone, 1 with the short delay
+    // and 3 with the long one.
+    let accounts = FundedAccounts::new(&ChainParams {
+        scheme: SLH_BLAKE2S,
+        num_funded_accounts: 4,
+        ..params(1, 10)
+    });
+    let funded: Vec<(String, u128)> = accounts
+        .genesis_accounts()
+        .into_iter()
+        .map(|(address, balance)| (address.to_string(), balance))
+        .collect();
+    let pinned: Vec<(String, u128)> = PINNED_FUNDED_ADDRESSES
+        .iter()
+        .filter(|&&(network, scheme, index, _)| network == 1 && scheme == SLH_BLAKE2S && index < 4)
+        .map(|&(_, _, _, address_hex)| (address_hex.to_owned(), FUNDED_BALANCE))
+        .collect();
+    assert_eq!(funded, pinned);
 }
 
 #[test]

@@ -72,18 +72,22 @@ export class SignerClient {
     return this.send({ op: "signTransfer", key, request }) as Promise<SignedTransfer>;
   }
 
+  /**
+   * What `request` costs the account of `key`, holding `balance`, in a block at `basePrice`,
+   * where the recipients in `newRecipients` have no account record yet.
+   */
   previewTransfer(
-    sender: string,
+    key: KeyRef,
     request: TransferRequest,
-    numCreatedRecords: number,
+    newRecipients: string[],
     basePrice: string,
     balance: string,
   ): Promise<TransferPreview> {
     return this.send({
       op: "previewTransfer",
-      sender,
+      key,
       request,
-      numCreatedRecords,
+      newRecipients,
       basePrice,
       balance,
     }) as Promise<TransferPreview>;

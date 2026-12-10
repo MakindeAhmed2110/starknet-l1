@@ -7,6 +7,7 @@ import {
   TIMED_OUT,
   parseAccount,
   parseBlock,
+  parseBlockTx,
   parseNetwork,
   parseStatus,
   parseSubmit,
@@ -36,22 +37,22 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
   it("read the network, with null for what a node does not know", () => {
     expect(
       parseNetwork({
-        api_version: "0.1.0",
+        api_version: "0.2.0",
         network_id: 1,
         genesis_hash: hash,
         scheme: "SLH-BLAKE2s-128s",
-        tx_format: "transfer",
+        tx_format: "action",
         block_interval_secs: 60,
         max_future_timestamp_secs: 60,
         funded_accounts: 512,
         node_commit: "1697780",
       }),
     ).toEqual({
-      apiVersion: "0.1.0",
+      apiVersion: "0.2.0",
       networkId: 1,
       genesisHash: hash,
       scheme: "SLH-BLAKE2s-128s",
-      txFormat: "transfer",
+      txFormat: "action",
       blockIntervalSecs: 60,
       maxFutureTimestampSecs: 60,
       fundedAccounts: 512,
@@ -166,6 +167,60 @@ describe("NodeApi", () => {
       reason: "the account already has a transaction in the pool, and this one does not outbid it (MARGIN_NOT_MET)",
       code: "MARGIN_NOT_MET",
       poolTx: hash,
+    });
+    const rule = nodeFetch(() => ({ error: { code: 11, message: "RULE_NOT_MET", data: { rule: "NotAKey" } } }));
+    expect(await new NodeApi(endpoint, rule.fetchImpl).submit("0x00")).toEqual({
+      kind: "refused",
+      reason: "a rule of execution refuses it at the tip: NotAKey (RULE_NOT_MET)",
+      code: "RULE_NOT_MET",
+      rule: "NotAKey",
+    });
+    // No rule named is still a refusal.
+    const ruleBare = nodeFetch(() => ({ error: { code: 11, message: "RULE_NOT_MET" } }));
+    expect(await new NodeApi(endpoint, ruleBare.fetchImpl).submit("0x00")).toEqual({
+      kind: "refused",
+      reason: "a rule of execution refuses it at the tip (RULE_NOT_MET)",
+      code: "RULE_NOT_MET",
+    });
+    // The account design's refusals, each with its code and the fields it names.
+    const refusal = async (error: { code: number; message: string; data?: unknown }) =>
+      new NodeApi(endpoint, nodeFetch(() => ({ error })).fetchImpl).submit("0x00");
+    expect(await refusal({ code: 31, message: "TRANSFER_BLOCKED" })).toEqual({
+      kind: "refused",
+      reason: "the account's pending config change is not due yet, and blocks its transfers until it is (TRANSFER_BLOCKED)",
+      code: "TRANSFER_BLOCKED",
+    });
+    expect(await refusal({ code: 32, message: "CHANGE_WEAKER_THAN_PENDING", data: { pending_signer_set: "both" } })).toEqual({
+      kind: "refused",
+      reason: "a weaker signer set cannot replace the pending change, signed by both (CHANGE_WEAKER_THAN_PENDING)",
+      code: "CHANGE_WEAKER_THAN_PENDING",
+    });
+    expect(await refusal({ code: 33, message: "CHANGE_INSIDE_SPACING", data: { spacing_end: 1796900000 } })).toEqual({
+      kind: "refused",
+      reason: "a change of the pending one's signer set must wait for the spacing to end, at 1796900000 (CHANGE_INSIDE_SPACING)",
+      code: "CHANGE_INSIDE_SPACING",
+    });
+    expect(await refusal({ code: 35, message: "PRIORITY_ABOVE_CAP", data: { priority: "2000", cap: "1000" } })).toEqual({
+      kind: "refused",
+      reason: "the priority 2000 is above the network's cap of 1000 (PRIORITY_ABOVE_CAP)",
+      code: "PRIORITY_ABOVE_CAP",
+    });
+    expect(await refusal({ code: 39, message: "ALERT_NOT_ABOVE_ACTIVE", data: { active_level: 2 } })).toEqual({
+      kind: "refused",
+      reason: "the alert is not above the active one, at level 2 (ALERT_NOT_ABOVE_ACTIVE)",
+      code: "ALERT_NOT_ABOVE_ACTIVE",
+    });
+    expect(await refusal({ code: 21, message: "BROKEN_STATE", data: { reason: "a config row gives no config" } })).toEqual({
+      kind: "refused",
+      reason:
+        "the node's state breaks one of its own rules: a config row gives no config, which is the node's fault, not this transaction's (BROKEN_STATE)",
+      code: "BROKEN_STATE",
+    });
+    // Code 12 is no longer one the node gives: an answer with it keeps the node's message.
+    expect(await refusal({ code: 12, message: "SIGNED_BY_OTHER_KEYS" })).toEqual({
+      kind: "refused",
+      reason: "SIGNED_BY_OTHER_KEYS",
+      code: undefined,
     });
     const unknownCode = nodeFetch(() => ({ error: { code: 77, message: "something new" } }));
     expect(await new NodeApi(endpoint, unknownCode.fetchImpl).submit("0x00")).toEqual({
@@ -368,85 +423,124 @@ describe("NodeApi.account", () => {
   });
 });
 
-/** Block 5 of a local devnet as spq-devnet answered it with bodies, cut to the faucet's mint. */
-const BLOCK_5 = {
-  hash: "0x051f150daaef33f1f63785cbc559875eb14de7e6764ddbe43d8c6189754fd87a",
-  height: 5,
-  parent_hash: "0x9bf3702ecbd064dc122122c12613a8dcdba446fcb6f419fa488d1788de83c18e",
-  timestamp: 1796311308,
-  gas: 391336,
+/**
+ * Block 1 of a local devnet of the action format, as spq-devnet answered it with bodies: the
+ * first payment of a funded account, which declares it (`definition`).
+ */
+const PAYMENT = {
+  hash: "0xf67dd043a92e26893edc8ccff945fd19fe68800732450cfca956b32209553a45",
+  sender: "0xfb4339ff0ef353c21c54172a49d29729a6460a05c386211f3ca9c4be1f0d4aa9",
+  nonce: 0,
+  price: "2",
+  priority: "1",
+  action: "transfers",
+  transfers: [{ recipient: "0xfd3c701871f975836fd8fcfa5567c515a3cf80557a9f14fb2331aa7de19feabc", amount: "10000000" }],
+  definition: "0x010000005fffaf9bccfbf9c85217485ec5c907dc0ca36bcd4c57f9a777bf5fae4c1dc31d0100000000000000000000000000000000000000000000",
+};
+const BLOCK_1 = {
+  hash: "0xf59f2339cdf0034575f2364b4a1fb3c9b030bbcd91f640b2674398e3684a8a31",
+  height: 1,
+  parent_hash: "0xb7ef3561cd8fd4e74b8469edfe95c1d090149e9866e9d454f21f84ebe608da93",
+  timestamp: 1796841337,
+  gas: 78408,
   base_price: "1",
   reward_address: "0x0000000000000000000000000000000000000000000000000000000000000001",
-  tx_list_commitment: "0x904fc3dc26cf0da38da777819083289af6718c272aa3960e0f942f01819274c7",
-  tx_hashes: ["0x3d742f43a4336479ad0aec66a7b4b88ca7f425e92f7f0f64ed13cdc957751430"],
-  transactions: [
-    {
-      hash: "0x3d742f43a4336479ad0aec66a7b4b88ca7f425e92f7f0f64ed13cdc957751430",
-      sender: "0x1a4eafcf6e443b78b953e13bab5146287aab9320f9cb070975f867b705a7315c",
-      nonce: 0,
-      price: "2",
-      priority: "1",
-      transfers: [{ recipient: "0xeb7be699b8bf72ca295110c303c268d4205ed27f4e60457f4e82930bd4bcf17c", amount: "1000000000" }],
-      definition: null,
-    },
-  ],
+  tx_list_commitment: "0xc81dccc17ad39cd05e3b6b41b8a933dd8e56cfbe4bdcc2c5c36e83bd15858c3f",
+  tx_hashes: [PAYMENT.hash],
+  transactions: [PAYMENT],
 };
+
+describe("parseBlockTx", () => {
+  it("reads a payment as the node answers it, with the declaration of an account's first", () => {
+    expect(parseBlockTx(PAYMENT)).toEqual(PAYMENT);
+    // A later payment declares nothing, and the node may leave the field out.
+    const later = { ...PAYMENT, nonce: 1, definition: null };
+    expect(parseBlockTx(later)).toEqual(later);
+    expect(parseBlockTx({ ...later, definition: undefined })).toEqual(later);
+  });
+
+  it("reads an action that is not a payment, which has no transfers", () => {
+    const alert = { ...PAYMENT, action: "alert", transfers: [] };
+    expect(parseBlockTx(alert)).toEqual(alert);
+    const change = { ...PAYMENT, action: "change_definition", transfers: [] };
+    expect(parseBlockTx(change)).toEqual(change);
+    // The empty transfers may be left out.
+    expect(parseBlockTx({ ...change, transfers: undefined })).toEqual(change);
+  });
+
+  it("refuses an action it does not know", () => {
+    expect(() => parseBlockTx({ ...PAYMENT, action: "stake" })).toThrow(
+      "the node's action is not one the wallet knows: stake",
+    );
+    expect(() => parseBlockTx({ ...PAYMENT, action: null })).toThrow(
+      "the node's action is not one the wallet knows: null",
+    );
+  });
+
+  it("refuses a body that lacks a field or whose fields are malformed", () => {
+    expect(() => parseBlockTx({ ...PAYMENT, sender: null })).toThrow("the node's sender is not 0x hex");
+    expect(() => parseBlockTx({ ...PAYMENT, nonce: null })).toThrow("the node's nonce is not a whole number");
+    expect(() => parseBlockTx({ ...PAYMENT, price: null })).toThrow("the node's price is not a decimal amount");
+    expect(() => parseBlockTx({ ...PAYMENT, priority: "1.5" })).toThrow("the node's priority is not a decimal amount");
+    expect(() => parseBlockTx({ ...PAYMENT, definition: "zz" })).toThrow("the node's declared definition is not 0x hex");
+    expect(() => parseBlockTx({ ...PAYMENT, action: "alert" })).toThrow(
+      "the node's transfers are in a transaction that is not a payment",
+    );
+    expect(() => parseBlockTx({ ...PAYMENT, transfers: "none" })).toThrow("the node's transfers are not a list");
+  });
+});
 
 describe("NodeApi.blocks", () => {
   it("reads a block with its bodies, as the node answers it", () => {
-    expect(parseBlock(BLOCK_5)).toEqual({
-      hash: BLOCK_5.hash,
-      height: 5,
-      parentHash: BLOCK_5.parent_hash,
-      timestamp: 1796311308,
-      gas: 391336,
+    expect(parseBlock(BLOCK_1)).toEqual({
+      hash: BLOCK_1.hash,
+      height: 1,
+      parentHash: BLOCK_1.parent_hash,
+      timestamp: 1796841337,
+      // The payment's 58,408 and 20,000 for its recipient's new record.
+      gas: 78_408,
       basePrice: "1",
-      rewardAddress: BLOCK_5.reward_address,
-      txHashes: BLOCK_5.tx_hashes,
-      transactions: [
-        {
-          hash: BLOCK_5.tx_hashes[0],
-          sender: "0x1a4eafcf6e443b78b953e13bab5146287aab9320f9cb070975f867b705a7315c",
-          nonce: 0,
-          price: "2",
-          priority: "1",
-          transfers: [{ recipient: "0xeb7be699b8bf72ca295110c303c268d4205ed27f4e60457f4e82930bd4bcf17c", amount: "1000000000" }],
-        },
-      ],
+      rewardAddress: BLOCK_1.reward_address,
+      txHashes: BLOCK_1.tx_hashes,
+      transactions: [PAYMENT],
     });
+    // One body that is malformed fails the block's read.
+    expect(() => parseBlock({ ...BLOCK_1, transactions: [{ ...PAYMENT, action: "vote" }] })).toThrow(
+      "the node's action is not one the wallet knows: vote",
+    );
     // Without bodies, and with bodies the node does not hold.
-    expect(parseBlock({ ...BLOCK_5, transactions: undefined }).transactions).toBeUndefined();
-    expect(parseBlock({ ...BLOCK_5, transactions: null }).transactions).toBeUndefined();
-    expect(() => parseBlock({ ...BLOCK_5, tx_hashes: "0x01" })).toThrow("the node's transaction hashes are not a list");
+    expect(parseBlock({ ...BLOCK_1, transactions: undefined }).transactions).toBeUndefined();
+    expect(parseBlock({ ...BLOCK_1, transactions: null }).transactions).toBeUndefined();
+    expect(() => parseBlock({ ...BLOCK_1, tx_hashes: "0x01" })).toThrow("the node's transaction hashes are not a list");
   });
 
   it("asks for each height by name in one batch, and tells a missing block from a failed read", async () => {
     const { batches, fetchImpl } = nodeFetch((_method, params) => {
       switch (params?.block_id) {
-        case 5:
-          return { result: BLOCK_5 };
-        case 6:
+        case 1:
+          return { result: BLOCK_1 };
+        case 2:
           return { result: null };
-        case 7:
+        case 3:
           return { error: { code: -32603, message: "NODE_STOPPED" } };
         default:
           // An answer for another height than the one asked.
-          return { result: BLOCK_5 };
+          return { result: BLOCK_1 };
       }
     });
-    const reads = await new NodeApi(endpoint, fetchImpl).blocks([5, 6, 7, 8], true);
+    const reads = await new NodeApi(endpoint, fetchImpl).blocks([1, 2, 3, 4], true);
     expect(batches).toHaveLength(1);
     expect(batches[0]?.map((call) => call.params)).toEqual([
-      { block_id: 5, bodies: true },
-      { block_id: 6, bodies: true },
-      { block_id: 7, bodies: true },
-      { block_id: 8, bodies: true },
+      { block_id: 1, bodies: true },
+      { block_id: 2, bodies: true },
+      { block_id: 3, bodies: true },
+      { block_id: 4, bodies: true },
     ]);
-    expect([...reads.blocks.keys()]).toEqual([5]);
-    expect(reads.blocks.get(5)?.hash).toBe(BLOCK_5.hash);
+    expect([...reads.blocks.keys()]).toEqual([1]);
+    expect(reads.blocks.get(1)?.hash).toBe(BLOCK_1.hash);
     // A null answer is a block the node does not have; an error or another height is a failed read.
-    expect(reads.missing).toEqual([6]);
-    expect(reads.failed).toEqual([7, 8]);
-    expect(reads.problem).toBe("block 7: NODE_STOPPED");
+    expect(reads.missing).toEqual([2]);
+    expect(reads.failed).toEqual([3, 4]);
+    expect(reads.problem).toBe("block 3: NODE_STOPPED");
   });
 });

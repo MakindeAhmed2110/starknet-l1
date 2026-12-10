@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 
-import type { ActiveAccount } from "@/lib/accounts";
+import { type ActiveAccount, fundedKeyRef } from "@/lib/accounts";
 import { describeAmountInputError, formatAmount, parseAmountInput } from "@/lib/amounts";
 import {
   type Expectation,
@@ -32,6 +32,8 @@ interface SendSheetProps {
   signer: SignerClient;
   networkId: number;
   scheme: string;
+  /** The network's block interval, in seconds, part of some funded accounts' addresses; `undefined` if the node reports none. */
+  blockIntervalSecs: number | undefined;
   numFundedAccounts: number;
   /** The sending account. */
   me: ActiveAccount;
@@ -137,12 +139,9 @@ export function SendSheet(props: SendSheetProps) {
         let recipient: string;
         let label: string;
         if (input.kind === "index") {
-          const key = await props.signer.loadKey({
-            kind: "funded",
-            network: props.networkId,
-            scheme: props.scheme,
-            index: input.index,
-          });
+          const key = await props.signer.loadKey(
+            fundedKeyRef(props.networkId, props.scheme, input.index, props.blockIntervalSecs),
+          );
           recipient = key.address;
           label = `Account ${input.index}`;
         } else if (input.kind === "address") {
@@ -177,8 +176,10 @@ export function SendSheet(props: SendSheetProps) {
         warnings.push(text);
       }
       // Gas creates a record once per distinct recipient without one, however often it is paid.
-      const createdRecords = distinct.filter((address) => !read(address).exists).length;
+      const newRecipients = distinct.filter((address) => !read(address).exists);
+      const createdRecords = newRecipients.length;
       const built: TransferRequest = {
+        network: props.networkId,
         nonce: mine.nonce,
         price: (BigInt(props.nextBasePrice) * 2n || 1n).toString(),
         priority: "1",
@@ -194,12 +195,13 @@ export function SendSheet(props: SendSheetProps) {
       if (unavailable !== undefined) return fail(unavailable);
       const request = applyFault(fault, built, context);
       const preview = await props.signer.previewTransfer(
-        props.me.address,
+        props.me.key,
         request,
-        createdRecords,
+        newRecipients,
         props.nextBasePrice,
         mine.balance,
       );
+
       const labelOf = new Map(transfers.map((transfer) => [transfer.recipient, transfer.label]));
       // The review shows the transfers as signed, the fault's amount included.
       const reviewed = transfers.map((transfer, index) => ({
@@ -493,7 +495,7 @@ function ReviewStep(props: {
       )}
       <p className="note">
         {many ? "These transfers send" : "This transfer sends"} in the next block, in one transaction: this account
-        has no delay. The devnet has no delayed transfers yet.
+        has no delay. The wallet makes no account with a delay yet.
       </p>
       <dl className="facts">
         <dt>Fee, at most</dt>
@@ -514,6 +516,9 @@ function ReviewStep(props: {
             : review.createdRecords > 1
               ? `, ${formatAmount(String(review.createdRecords * 20_000))} of it for ${review.createdRecords} new accounts`
               : ""}
+          {/* An account's first transaction carries its declaration, which the node writes to the state. */}
+          {preview.declarationGas !== null &&
+            `, ${formatAmount(String(preview.declarationGas))} of it to declare this account, once`}
         </dd>
         <dt>Balance after</dt>
         <dd>{covered ? formatAmount(preview.balanceAfter ?? "0") : "Not enough"}</dd>

@@ -6,9 +6,14 @@ import {
   type AccountChoice,
   type ActiveAccount,
   type OwnAccount,
+  fundedKeyRef,
   mergeOwnAccounts,
   nextOwnLabel,
+  movedWatched,
   randomSeedHex,
+  staleAddresses,
+  staleWatched,
+  withWatched,
 } from "@/lib/accounts";
 import { activityOf, ownRowHashes } from "@/lib/activity";
 import { formatAmount, formatDelta } from "@/lib/amounts";
@@ -202,10 +207,18 @@ export function WalletApp() {
           if (own === undefined) return;
           const key = { kind: "seed", scheme: own.scheme, seed: own.seed } as const;
           const info = await signer.loadKey(key);
-          if (info.address !== own.address) throw new Error(`the stored key of ${own.label} gives another address`);
+          // A stored address the seed no longer gives is one of an earlier transaction format:
+          // the effect below gives the account its address, and this one runs again.
+          if (info.address !== own.address) return;
           next = { label: own.label, badge: `M${own.label.replace(/\D/g, "")}`, address: own.address, key };
         } else {
-          const key = { kind: "funded", network: network.networkId, scheme, index: choice.index } as const;
+          // An account of odd index has a guardian, which the wallet does not co-sign for: a
+          // choice of one, stored before the devnet gave them guardians, is dropped.
+          if (people !== undefined && !people.pickable.includes(choice.index)) {
+            if (!cancelled) setChoice(undefined);
+            return;
+          }
+          const key = fundedKeyRef(network.networkId, scheme, choice.index, network.blockIntervalSecs);
           const info = await signer.loadKey(key);
           next = { label: `Account ${choice.index}`, badge: String(choice.index), address: info.address, key };
         }
@@ -221,7 +234,60 @@ export function WalletApp() {
     return () => {
       cancelled = true;
     };
-  }, [signer, network, scheme, choice, ownAccounts]);
+  }, [signer, network, scheme, choice, ownAccounts, people]);
+
+  // An account's address is derived from its seed, and the stored one may be of an earlier
+  // transaction format, in which an address was its key's hash. Such an account gets the address
+  // the signer derives now, and so does the choice of it.
+  useEffect(() => {
+    if (signer === undefined || !loaded || ownAccounts.length === 0) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const derived = await staleAddresses(
+          ownAccounts,
+          async (account) => (await signer.loadKey({ kind: "seed", scheme: account.scheme, seed: account.seed })).address,
+        );
+        if (cancelled || derived.size === 0) return;
+        // The lists as they are now, not as they were before the keys were derived.
+        setOwnAccounts((previous) =>
+          previous.map((account) => ({ ...account, address: derived.get(account.address) ?? account.address })),
+        );
+        setChoice((previous) =>
+          previous?.kind === "own" ? { kind: "own", address: derived.get(previous.address) ?? previous.address } : previous,
+        );
+      } catch (error) {
+        if (!cancelled) setAppError(`The signer failed: ${errorText(error)}`);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [signer, loaded, ownAccounts]);
+
+  // A watch entry added by a funded index keeps the address it was added under; when the
+  // signer derives another for that index now, the entry follows, so nobody copies or pays an
+  // address the index no longer names. One added by address stays as it is.
+  useEffect(() => {
+    if (signer === undefined || !loaded || network === undefined) return;
+    if (!watched.some((entry) => entry.index !== undefined)) return;
+    let cancelled = false;
+    void (async () => {
+      // An index the signer cannot derive keeps its address; a signer that fails altogether
+      // says so where the account it acts as is loaded.
+      const derived = await staleWatched(
+        watched,
+        async (index) =>
+          (await signer.loadKey(fundedKeyRef(network.networkId, scheme, index, network.blockIntervalSecs))).address,
+      );
+      if (cancelled || derived.size === 0) return;
+      // The list as it is now; an entry that moves onto an address already watched is one entry.
+      setWatched((previous) => movedWatched(previous, derived));
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [signer, loaded, network, scheme, watched]);
 
   // The block the chain panel shows: none above the tip, which a devnet restart can bring below
   // a height picked before it; the panel then follows the tip.
@@ -436,12 +502,14 @@ export function WalletApp() {
     return () => clearInterval(timer);
   }, [poll]);
 
-  // A new account or a new watch entry is read at once, not at the next block. Through the
-  // poll, so its errors show like any other read's, and a failed read is tried again next tick.
+  // A new account, or a watch entry added or moved to another address, is read at once, not at
+  // the next block. Through the poll, so its errors show like any other read's, and a failed
+  // read is tried again next tick.
+  const watchedAddresses = watched.map((entry) => entry.address).join(",");
   useEffect(() => {
     readRequests.current += 1;
     void poll();
-  }, [active?.address, watched.length, poll]);
+  }, [active?.address, watchedAddresses, poll]);
 
   const myTracked = active === undefined ? undefined : tracked[active.address];
   const myAccount = myTracked?.account;
@@ -476,26 +544,18 @@ export function WalletApp() {
     const parsed = parseRecipient(input, numFunded);
     if (parsed.kind === "invalid") return parsed.reason;
     if (parsed.kind === "address") {
-      setWatched((previous) =>
-        previous.some((entry) => entry.address === parsed.address)
-          ? previous
-          : [...previous, { address: parsed.address, index: undefined }],
-      );
+      setWatched((previous) => withWatched(previous, { address: parsed.address, index: undefined }));
       return undefined;
     }
     if (signer === undefined || network === undefined) return "The signer is not ready yet.";
     let key: { address: string };
     try {
-      key = await signer.loadKey({ kind: "funded", network: network.networkId, scheme, index: parsed.index });
+      key = await signer.loadKey(fundedKeyRef(network.networkId, scheme, parsed.index, network.blockIntervalSecs));
     } catch (error) {
       return `Could not derive account ${parsed.index}: ${errorText(error)}`;
     }
     // The list as it is now, not as it was before the key was derived.
-    setWatched((previous) =>
-      previous.some((entry) => entry.address === key.address)
-        ? previous
-        : [...previous, { address: key.address, index: parsed.index }],
-    );
+    setWatched((previous) => withWatched(previous, { address: key.address, index: parsed.index }));
     return undefined;
   }
 
@@ -759,6 +819,7 @@ export function WalletApp() {
           signer={signer}
           networkId={network.networkId}
           scheme={scheme}
+          blockIntervalSecs={network.blockIntervalSecs}
           numFundedAccounts={numFunded}
           me={active}
           myAccount={myAccount}
@@ -836,7 +897,7 @@ function AccountChooser(props: {
         </optgroup>
       )}
       {props.people !== undefined && (
-        <optgroup label={`Funded at genesis (${props.people.first} to ${props.people.last}, not the faucet)`}>
+        <optgroup label={`Funded at genesis (even, ${props.people.first} to ${props.people.last}, not the faucet)`}>
           {props.people.pickable.map((index) => (
             <option key={index} value={`funded:${index}`}>
               Account {index}
@@ -871,7 +932,7 @@ function AccountChooser(props: {
             <option value="" disabled>
               {props.people === undefined
                 ? "Reading the node…"
-                : `Account ${props.people.first} to ${props.people.last}`}
+                : `Account ${props.people.first} to ${props.people.last}, even`}
             </option>
             {options}
           </select>

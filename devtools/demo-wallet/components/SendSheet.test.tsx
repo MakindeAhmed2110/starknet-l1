@@ -31,21 +31,25 @@ const polled: AccountState = {
   tipHash: undefined,
 };
 
+/** One transfer to an account that has a record, from an account past its first transaction. */
 const preview: TransferPreview = {
-  bodyBytes: 128,
-  gas: 53_048,
+  bodyBytes: 136,
+  declarationGas: null,
+  gas: 53_176,
+  leastGas: 53_176,
+  maxGas: 73_176,
   totalAmount: "1",
-  maxFee: "106096",
-  feeAtBasePrice: "106096",
-  burnedAtBasePrice: "53048",
-  tipAtBasePrice: "53048",
-  balanceAfter: "999787807",
+  maxFee: "106352",
+  feeAtBasePrice: "106352",
+  burnedAtBasePrice: "53176",
+  tipAtBasePrice: "53176",
+  balanceAfter: "999787550",
 };
 const signed: SignedTransfer = {
   hash: "0x" + "cd".repeat(32),
   raw: "0x0a0b0c",
-  bodyBytes: 128,
-  transactionBytes: 7_984,
+  bodyBytes: 136,
+  transactionBytes: 8_027,
   signingMs: 260,
 };
 
@@ -103,6 +107,7 @@ function renderSheet(
       signer={signer as SignerClient}
       networkId={1}
       scheme={scheme}
+      blockIntervalSecs={10}
       numFundedAccounts={512}
       me={me}
       myAccount={myAccount}
@@ -132,14 +137,44 @@ describe("SendSheet", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Confirm" }));
     await waitFor(() => expect(onSent).toHaveBeenCalledTimes(1));
 
-    expect(previewTransfer.mock.calls[0]?.[4]).toBe("999893903");
+    // Priced for the sending account's own key, with no new recipient, at the balance read now.
+    expect(previewTransfer.mock.calls[0]).toEqual([me.key, signTransfer.mock.calls[0]?.[1], [], "1", "999893903"]);
+    expect(signTransfer.mock.calls[0]?.[0]).toEqual(me.key);
     expect(signTransfer.mock.calls[0]?.[1]).toEqual({
+      network: 1,
       nonce: 2,
       price: "2",
       priority: "1",
       transfers: [{ recipient, amount: "1" }],
     });
     expect((onSent.mock.calls[0]?.[0] as SentTransaction).nonce).toBe(2);
+  });
+
+  it("says what declaring the account adds to the gas of its first transaction", async () => {
+    // The signer's figures for a first payment of 1 at price 2, from the balance the node has now.
+    const first: TransferPreview = {
+      bodyBytes: 227,
+      declarationGas: 5_232,
+      gas: 58_408,
+      leastGas: 58_408,
+      maxGas: 98_408,
+      totalAmount: "1",
+      maxFee: "116816",
+      feeAtBasePrice: "116816",
+      burnedAtBasePrice: "58408",
+      tipAtBasePrice: "58408",
+      balanceAfter: "999777086",
+    };
+    renderSheet({ previewTransfer: vi.fn<SignerClient["previewTransfer"]>().mockResolvedValue(first) }, node());
+    fillAndReview();
+    await screen.findByText("58,408, 5,232 of it to declare this account, once");
+  });
+
+  it("says nothing of a declaration for a later transaction", async () => {
+    renderSheet({ previewTransfer: vi.fn<SignerClient["previewTransfer"]>().mockResolvedValue(preview) }, node());
+    fillAndReview();
+    await screen.findByText("53,176");
+    expect(screen.queryByText(/to declare this account/)).toBeNull();
   });
 
   it("does not sign while the account has a transaction in the pool", async () => {
@@ -183,7 +218,8 @@ describe("SendSheet", () => {
     await screen.findByText(/appears more than once\. The chain allows it/);
     expect(screen.getByText("1,023")).toBeDefined();
     // One new account though it is paid twice.
-    expect(previewTransfer.mock.calls[0]?.[2]).toBe(1);
+    expect(previewTransfer.mock.calls[0]?.[2]).toEqual([fresh]);
+    expect(screen.getByText(/20,000 of it for a new account/)).toBeDefined();
     fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
     await waitFor(() => expect(onSent).toHaveBeenCalledTimes(1));
 
@@ -278,14 +314,16 @@ describe("SendSheet with the checks off", () => {
     fireEvent.click(screen.getByRole("button", { name: "Send unchecked" }));
 
     await screen.findByText("As expected");
-    // The signer signed the transfer as built; the last bit of its signature went out flipped.
+    // The signer signed the transfer as built; the last bit of its signature, before the tag byte
+    // (here 0x0c), went out flipped.
     expect(signTransfer.mock.calls[0]?.[1]).toEqual({
+      network: 1,
       nonce: 2,
       price: "2",
       priority: "1",
       transfers: [{ recipient, amount: "1" }],
     });
-    expect(submitted).toEqual(["0x0a0b0d"]);
+    expect(submitted).toEqual(["0x0a0a0c"]);
     expect((onSent.mock.calls[0]?.[0] as SentTransaction).fault).toBe("Broken signature");
   });
 
@@ -303,7 +341,7 @@ describe("SendSheet with the checks off", () => {
     fillAndReview();
     await screen.findByRole("button", { name: "Send unchecked" });
     // The balance read now, 999,893,903, plus 1; not the polled 1,000,000,000.
-    const faulted = { nonce: 2, price: "2", priority: "1", transfers: [{ recipient, amount: "999893904" }] };
+    const faulted = { network: 1, nonce: 2, price: "2", priority: "1", transfers: [{ recipient, amount: "999893904" }] };
     expect(previewTransfer.mock.calls[0]?.[1]).toEqual(faulted);
     expect(screen.getByText("999,893,904")).toBeDefined();
     fireEvent.click(screen.getByRole("button", { name: "Send unchecked" }));
@@ -367,6 +405,7 @@ describe("SendSheet with the checks off", () => {
         signer={{} as SignerClient}
         networkId={1}
         scheme={scheme}
+        blockIntervalSecs={10}
         numFundedAccounts={512}
         me={me}
         myAccount={polled}
