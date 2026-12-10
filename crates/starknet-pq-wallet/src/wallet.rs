@@ -535,8 +535,6 @@ struct Account {
     account: WalletAccount,
     /// The address the account pays from: the address of its declaration.
     address: Address,
-    /// The number of the account's guardian when the guardian is one of the wallet's accounts.
-    guardian_account: Option<usize>,
     record: AccountRecord,
     sent: BTreeMap<u64, Sent>,
     /// The account's config in force at the node's tip when last observed
@@ -765,11 +763,6 @@ impl Wallet {
             .zip(&addresses)
             .map(|(account, address)| Account {
                 address: *address,
-                guardian_account: account.guardian.as_ref().and_then(|guardian| {
-                    addresses
-                        .iter()
-                        .position(|address| *address == guardian.address)
-                }),
                 account,
                 record: AccountRecord::default(),
                 sent: BTreeMap::new(),
@@ -861,20 +854,26 @@ impl Wallet {
     /// force names no guardian, and of one whose guardian is not an account of the wallet: the
     /// wallet does not read its record.
     fn guardian_declared(&self, account: usize) -> bool {
-        let entry = &self.accounts[account];
-        let named = entry.config_in_force().guardian();
-        entry
-            .guardian_account
-            .filter(|guardian| named == Some(self.accounts[*guardian].address))
-            .is_none_or(|guardian| *self.accounts[guardian].record.nonce > 0)
+        self.accounts[account]
+            .config_in_force()
+            .guardian()
+            .and_then(|named| self.account_at(named))
+            .is_none_or(|guardian| *guardian.record.nonce > 0)
+    }
+
+    /// The account of the wallet at `address`, if it has one.
+    fn account_at(&self, address: Address) -> Option<&Account> {
+        self.accounts
+            .iter()
+            .find(|account| account.address == address)
     }
 
     /// The guardian that signs for account `account`, with its owner or alone: the one the
     /// account's config in force, as last observed, names; `None` when that config names none.
-    /// A guardian that is an account of the wallet signs with the key its own config in force
-    /// lists ([`Account::key_in_force`]), under that config. One that is not signs with the
-    /// key the wallet was given, under the definition it declares
-    /// ([`WalletAccount::with_guardian`]).
+    /// A guardian that is an account of the wallet, the one the account was given or another,
+    /// signs with the key its own config in force lists ([`Account::key_in_force`]), under
+    /// that config. One that is not signs with the key the wallet was given, under the
+    /// definition it declares ([`WalletAccount::with_guardian`]).
     ///
     /// # Errors
     ///
@@ -888,19 +887,18 @@ impl Wallet {
         let Some(named) = entry.config_in_force().guardian() else {
             return Ok(None);
         };
-        let guardian = entry
-            .account
-            .guardian
-            .as_ref()
-            .filter(|guardian| guardian.address == named)
-            .ok_or(OrderError::GuardianNotHeld { named })?;
-        let Some(guardian_account) = entry.guardian_account else {
+        let Some(guardian_entry) = self.account_at(named) else {
+            let guardian = entry
+                .account
+                .guardian
+                .as_ref()
+                .filter(|guardian| guardian.address == named)
+                .ok_or(OrderError::GuardianNotHeld { named })?;
             return Ok(Some(GuardianSigner {
                 key: &guardian.key,
                 definition: &guardian.definition,
             }));
         };
-        let guardian_entry = &self.accounts[guardian_account];
         let key = guardian_entry
             .key_in_force()
             .map_err(|no_sole_key| match no_sole_key {

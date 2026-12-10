@@ -2085,6 +2085,53 @@ fn test_a_config_in_force_naming_a_guardian_the_wallet_does_not_hold_refuses_wha
     );
 }
 
+#[test]
+fn test_a_config_in_force_naming_another_account_of_the_wallet_has_that_account_sign() {
+    // Account 5 of the wallet is not the guardian the recoverable account was given.
+    let recoverable = recoverable_account()
+        .with_recovery_key(key(RECOVERY_SEED))
+        .expect("a guardian and a recovery delay");
+    let mut wallet = Wallet::new(vec![account(1), recoverable, account(5)], CONFIG);
+    wallet.observe(0, record(FUNDS, 1), 1_000);
+    wallet.observe(1, record(FUNDS, 4), 1_000);
+    wallet.observe(2, record(FUNDS, 0), 1_000);
+    let named_account_5 = recoverable_changed(&DefinitionChange {
+        guardian: Some(Some(wallet.address(2))),
+        ..DefinitionChange::default()
+    });
+    wallet.observe_config(1, Some(named_account_5));
+    // Account 5 has declared nothing yet: the node has no definition to check its signature
+    // against, and the wallet holds the account it guards.
+    assert!(!wallet.may_send(1));
+    wallet.observe(2, record(FUNDS, 1), 1_000);
+    assert!(wallet.may_send(1));
+    // Its key co-signs the payment and signs the recovery, not the given guardian's.
+    assert_eq!(
+        signers_of(&wallet, 1, payment(100)),
+        SignerKeyHashes {
+            owner: Some(key_hash(3)),
+            custodian: Some(key_hash(5)),
+        }
+    );
+    assert_eq!(
+        signers_of(&wallet, 1, RECOVER),
+        SignerKeyHashes {
+            owner: None,
+            custodian: Some(key_hash(5)),
+        }
+    );
+    // Its own config in force lists another key: the order is refused for that cause.
+    let rekeyed = declaration(5)
+        .definition
+        .with_change(&recovery_change_to(9))
+        .unwrap();
+    wallet.observe_config(2, Some(after_one_change(rekeyed, None)));
+    assert_eq!(
+        wallet.prepare(1, payment(100)).err(),
+        Some(OrderError::NoGuardianKeyInForce)
+    );
+}
+
 /// The block of the tests' release phases.
 const END_BLOCK: BlockHash = BlockHash(Digest([0xe1; 32]));
 
