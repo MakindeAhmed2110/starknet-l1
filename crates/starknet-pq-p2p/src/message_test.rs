@@ -8,7 +8,7 @@ use ledger_core::{Digest, KeyHash, decode_exact};
 
 fn sample_handshake() -> Handshake {
     Handshake {
-        version: ProtocolVersion::V13,
+        version: ProtocolVersion::V14,
         network: NetworkId(7),
         relay_txs: true,
         seals_candidates: false,
@@ -74,6 +74,19 @@ fn every_message_round_trips() {
         }),
         Message::GetBodies(vec![TxHash::from([15; 32]), TxHash::from([16; 32])]),
         Message::GetBodies(vec![]),
+        Message::GetListedTxs(vec![
+            TxListEntry {
+                tx_id: TxHash::from([17; 32]),
+                owner: KeyHash(Digest([18; 32])),
+                custodian: None,
+            },
+            TxListEntry {
+                tx_id: TxHash::from([19; 32]),
+                owner: KeyHash(Digest([20; 32])),
+                custodian: Some(KeyHash(Digest([21; 32]))),
+            },
+        ]),
+        Message::GetListedTxs(vec![]),
         Message::Bodies(BodiesReply {
             bodies: vec![
                 transaction(1, 0, 5, 2, 10).body(),
@@ -108,7 +121,7 @@ fn every_message_round_trips() {
             .expect("a listing"),
         )),
     ];
-    let mut kinds_seen = [false; 15];
+    let mut kinds_seen = [false; 16];
     for message in messages {
         let encoded = message.encode();
         assert_eq!(
@@ -122,7 +135,7 @@ fn every_message_round_trips() {
         assert_eq!(message.name(), Message::KIND_NAMES[message.kind()]);
         kinds_seen[message.kind()] = true;
     }
-    assert_eq!(kinds_seen, [true; 15]);
+    assert_eq!(kinds_seen, [true; 16]);
 }
 
 #[test]
@@ -145,6 +158,7 @@ fn kinds_are_named_in_tag_order() {
             "Bodies",
             "GetProvenRanges",
             "ProvenRanges",
+            "GetListedTxs",
         ]
     );
     assert_eq!(
@@ -159,14 +173,15 @@ fn kinds_are_named_in_tag_order() {
         13
     );
     assert_eq!(Message::ProvenRanges(ProvenRangesReply::Nothing).kind(), 14);
+    assert_eq!(Message::GetListedTxs(vec![]).kind(), 15);
     assert_eq!(Message::Txs(TxsReply::default()).name(), "Txs");
     assert_eq!(Message::Txs(TxsReply::default()).kind(), 3);
 }
 
 #[test]
 fn unknown_tags_are_rejected() {
-    // 15 is the first tag with no message.
-    for tag in 15..=19 {
+    // 16 is the first tag with no message.
+    for tag in 16..=19 {
         assert_eq!(
             decode_exact::<Message>(&[tag]),
             Err(DecodeError::UnknownTag {
@@ -259,7 +274,7 @@ fn empty_input_and_truncated_handshake_fail() {
 
 #[test]
 fn list_caps_are_enforced() {
-    let cases: [(u8, &'static str, usize); 7] = [
+    let cases: [(u8, &'static str, usize); 8] = [
         (
             Message::TX_ANNOUNCE_TAG,
             "TxAnnounce",
@@ -278,6 +293,11 @@ fn list_caps_are_enforced() {
             MAX_BLOCKS_PER_TX_IDS_REQUEST,
         ),
         (Message::GET_BODIES_TAG, "GetBodies", MAX_TX_IDS_PER_REQUEST),
+        (
+            Message::GET_LISTED_TXS_TAG,
+            "GetListedTxs",
+            MAX_TX_IDS_PER_REQUEST,
+        ),
         (
             Message::BODIES_TAG,
             "BodiesReply.bodies",
@@ -338,6 +358,7 @@ fn only_payloads_use_the_bulk_channel() {
         Message::Candidate(header(BlockHash::from([1; 32]), 5)),
         Message::GetBodies(vec![]),
         Message::GetProvenRanges(BlockHash::from([1; 32])),
+        Message::GetListedTxs(vec![]),
     ] {
         assert_eq!(message.channel(), Channel::Control, "{}", message.name());
     }

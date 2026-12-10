@@ -17,8 +17,9 @@ use ledger_core::{Decode, DecodeError, Encode, Reader, decode_list, encode_list}
 
 /// Most transaction IDs in one `TxAnnounce`.
 pub const MAX_TX_IDS_PER_ANNOUNCE: usize = 1_024;
-/// Most transaction IDs in one `GetTxs`, and so most transactions in one `Txs` reply. A block
-/// with more transactions is fetched in several requests.
+/// Most transaction IDs in one `GetTxs`, and most entries in one `GetListedTxs`, and so most
+/// transactions in one `Txs` reply. A block with more transactions is fetched in several
+/// requests.
 pub const MAX_TX_IDS_PER_REQUEST: usize = 32;
 /// Most block hashes in one `GetBlockTxIds`.
 pub const MAX_BLOCKS_PER_TX_IDS_REQUEST: usize = 16;
@@ -117,8 +118,9 @@ impl Decode for CandidateSeal {
     }
 }
 
-/// The reply to `GetTxs`: the requested transactions the sender holds verified, and the IDs it
-/// does not hold.
+/// The reply to `GetTxs` or `GetListedTxs`: the requested transactions the sender holds
+/// verified, and the IDs of those it does not hold (for `GetListedTxs`, of the entries whose copy
+/// it does not hold).
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct TxsReply {
     pub txs: Vec<Transaction>,
@@ -293,6 +295,11 @@ pub enum Message {
     /// checkpoint or its latest chain proof, with that proof (design §8.5).
     GetProvenRanges(BlockHash),
     ProvenRanges(ProvenRangesReply),
+    /// The copies of these transactions signed by the keys each entry names, as a block lists
+    /// them (design §2.3): a peer answers with each such copy it holds, in a `Txs` reply, or
+    /// with its ID in `not_found`, and with no copy of other keys. At most
+    /// [`MAX_TX_IDS_PER_REQUEST`] entries.
+    GetListedTxs(Vec<TxListEntry>),
 }
 
 impl Message {
@@ -311,6 +318,7 @@ impl Message {
     const BODIES_TAG: u8 = 12;
     const GET_PROVEN_RANGES_TAG: u8 = 13;
     const PROVEN_RANGES_TAG: u8 = 14;
+    const GET_LISTED_TXS_TAG: u8 = 15;
 
     /// The connection this message travels on.
     pub const fn channel(&self) -> Channel {
@@ -323,7 +331,7 @@ impl Message {
     }
 
     /// The names of the kinds of message, at each kind's [`Self::kind`].
-    pub const KIND_NAMES: [&'static str; 15] = [
+    pub const KIND_NAMES: [&'static str; 16] = [
         "Handshake",
         "TxAnnounce",
         "GetTxs",
@@ -339,6 +347,7 @@ impl Message {
         "Bodies",
         "GetProvenRanges",
         "ProvenRanges",
+        "GetListedTxs",
     ];
 
     /// The message's kind as an index into [`Self::KIND_NAMES`]: its tag on the wire.
@@ -359,6 +368,7 @@ impl Message {
             Self::Bodies(_) => Self::BODIES_TAG,
             Self::GetProvenRanges(_) => Self::GET_PROVEN_RANGES_TAG,
             Self::ProvenRanges(_) => Self::PROVEN_RANGES_TAG,
+            Self::GetListedTxs(_) => Self::GET_LISTED_TXS_TAG,
         }) as usize
     }
 
@@ -431,6 +441,10 @@ impl Encode for Message {
                 out.push(Self::PROVEN_RANGES_TAG);
                 reply.encode_to(out);
             }
+            Self::GetListedTxs(entries) => {
+                out.push(Self::GET_LISTED_TXS_TAG);
+                encode_list(entries, out);
+            }
         }
     }
 }
@@ -465,6 +479,9 @@ impl Decode for Message {
             Self::BODIES_TAG => Self::Bodies(BodiesReply::decode_from(reader)?),
             Self::GET_PROVEN_RANGES_TAG => Self::GetProvenRanges(BlockHash::decode_from(reader)?),
             Self::PROVEN_RANGES_TAG => Self::ProvenRanges(ProvenRangesReply::decode_from(reader)?),
+            Self::GET_LISTED_TXS_TAG => {
+                Self::GetListedTxs(decode_list(reader, "GetListedTxs", MAX_TX_IDS_PER_REQUEST)?)
+            }
             tag => {
                 return Err(DecodeError::UnknownTag {
                     type_name: "Message",

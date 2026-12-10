@@ -86,7 +86,7 @@ fn ip(id: u64) -> IpAddr {
 
 fn handshake<S: Storage>(node: &Node<S, FixedTargetRules>, relay_txs: bool, work: Work) -> Message {
     Message::Handshake(Handshake {
-        version: ProtocolVersion::V13,
+        version: ProtocolVersion::V14,
         network: node.config().network,
         relay_txs,
         seals_candidates: false,
@@ -175,6 +175,24 @@ pub(super) fn txs_reply(txs: &[&Transaction]) -> Message {
         txs: txs.iter().map(|tx| (*tx).clone()).collect(),
         not_found: vec![],
     })
+}
+
+/// `peer` announces `tx`, which a pending block misses, and serves the copy the block lists
+/// when asked for it. Returns the actions of the delivery.
+pub(super) fn deliver_listed<S: Storage>(
+    node: &mut Node<S, FixedTargetRules>,
+    peer: PeerId,
+    tx: &Transaction,
+) -> Vec<Action> {
+    node.handle_message(peer, Message::TxAnnounce(vec![tx.tx_hash()]), NOW);
+    let asked = node.drain_actions();
+    assert_eq!(
+        messages_to(&asked, peer),
+        vec![listed_request(&[tx])],
+        "the node asks the announcer for the block's copy"
+    );
+    node.handle_message(peer, txs_reply(&[tx]), NOW);
+    node.drain_actions()
 }
 
 /// `peer` announces `tx` and serves it when asked. Returns the actions of the delivery.
@@ -276,7 +294,7 @@ fn handshake_is_sent_first_and_mismatches_disconnect() {
     let Message::Handshake(mut expected) = handshake(&node, true, Work::from(2)) else {
         unreachable!("a handshake");
     };
-    expected.version = ProtocolVersion::V13;
+    expected.version = ProtocolVersion::V14;
     assert_eq!(sent, vec![Message::Handshake(expected)]);
 
     // A message before the handshake.
@@ -288,7 +306,7 @@ fn handshake_is_sent_first_and_mismatches_disconnect() {
 
     node.peer_connected(PeerId(2), ip(2), Direction::Inbound, NOW);
     let wrong_network = Message::Handshake(Handshake {
-        version: ProtocolVersion::V13,
+        version: ProtocolVersion::V14,
         network: NetworkId(99),
         relay_txs: true,
         seals_candidates: false,
@@ -331,13 +349,13 @@ fn a_peer_of_an_earlier_version_is_refused_and_a_later_one_speaks_this_one() {
     let earlier = PeerId(1);
     node.peer_connected(earlier, ip(1), Direction::Inbound, NOW);
     node.drain_actions();
-    node.handle_message(earlier, says(&node, 12), NOW);
+    node.handle_message(earlier, says(&node, 13), NOW);
     assert_eq!(
         disconnects(&node.drain_actions()),
         vec![(
             earlier,
             DisconnectReason::NoCommonVersion {
-                theirs: ProtocolVersion(12)
+                theirs: ProtocolVersion(13)
             }
         )]
     );
@@ -346,7 +364,7 @@ fn a_peer_of_an_earlier_version_is_refused_and_a_later_one_speaks_this_one() {
     let later = PeerId(2);
     node.peer_connected(later, ip(2), Direction::Inbound, NOW);
     node.drain_actions();
-    node.handle_message(later, says(&node, 14), NOW);
+    node.handle_message(later, says(&node, 15), NOW);
     assert_eq!(disconnects(&node.drain_actions()), vec![]);
     assert_eq!(node.num_peers(), 1);
 }
@@ -981,10 +999,7 @@ fn a_block_that_lists_a_refused_transaction_is_fetched_and_applied() {
     // that nonce is expired.
     let block = block_on(node.tip().hash, &[&rival], 1);
     let actions = announce(&mut node, peer, &block);
-    assert_eq!(
-        messages_to(&actions, peer),
-        vec![Message::GetTxs(vec![rival.tx_hash()])]
-    );
+    assert_eq!(messages_to(&actions, peer), vec![listed_request(&[&rival])]);
     node.handle_message(peer, txs_reply(&[&rival]), NOW);
     assert_eq!(node.tip().hash, block.hash());
     assert!(node.storage().has_tx(rival.tx_hash()));
@@ -1282,6 +1297,28 @@ fn requested_ids(messages: Vec<Message>) -> Vec<Vec<TxHash>> {
         .collect()
 }
 
+/// The IDs of the entries each `GetListedTxs` among `messages` asks for, in order; panics on
+/// any other message.
+fn requested_listed_ids(messages: Vec<Message>) -> Vec<Vec<TxHash>> {
+    messages
+        .into_iter()
+        .map(|message| match message {
+            Message::GetListedTxs(entries) => entries.iter().map(|entry| entry.tx_id).collect(),
+            other => panic!("expected GetListedTxs, got {other:?}"),
+        })
+        .collect()
+}
+
+/// The request for the copies of `txs` that a pending block lists: each transaction's entry,
+/// its ID with the hashes of the keys that signed it.
+fn listed_request(txs: &[&Transaction]) -> Message {
+    Message::GetListedTxs(
+        txs.iter()
+            .map(|tx| TxListEntry::of_transaction(tx))
+            .collect(),
+    )
+}
+
 /// The transactions of `txs` with the IDs `tx_ids`, in the order of `tx_ids`.
 fn with_ids<'a>(txs: &'a [Transaction], tx_ids: &[TxHash]) -> Vec<&'a Transaction> {
     tx_ids
@@ -1313,7 +1350,7 @@ fn a_reply_that_pools_many_transactions_announces_them_to_a_peer_in_one_message(
     let (source, other) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
     let txs = payment_from_each(35);
     let block = block_on(node.tip().hash, &txs.iter().collect::<Vec<_>>(), 1);
-    let requests = requested_ids(messages_to(&announce(&mut node, source, &block), source));
+    let requests = requested_listed_ids(messages_to(&announce(&mut node, source, &block), source));
     assert_eq!(
         requests.iter().map(Vec::len).collect::<Vec<_>>(),
         vec![32, 3],
@@ -1369,6 +1406,32 @@ fn requests_handed_to_a_fallback_together_go_in_full_messages() {
     );
     let requested: HashSet<TxHash> = requests.into_iter().flatten().collect();
     assert_eq!(requested, tx_ids.into_iter().collect::<HashSet<_>>());
+}
+
+#[test]
+fn test_requests_for_listed_copies_join_up_to_the_request_limit_and_never_other_kinds() {
+    let entry = |index: u16| entry_of_id(synthetic_tx_id(index));
+    let limit = u16::try_from(MAX_TX_IDS_PER_REQUEST).expect("the limit fits a u16");
+    let mut queued = Message::GetListedTxs(vec![entry(0)]);
+    assert!(append_tx_ids(
+        &mut queued,
+        &Message::GetListedTxs(vec![entry(1)])
+    ));
+    assert_eq!(queued, Message::GetListedTxs(vec![entry(0), entry(1)]));
+    // A request for any copy does not join one for listed copies, nor the other way round.
+    let any_copy = Message::GetTxs(vec![synthetic_tx_id(2)]);
+    assert!(!append_tx_ids(&mut queued, &any_copy));
+    assert!(!append_tx_ids(&mut any_copy.clone(), &queued));
+    // Up to the limit they join; the first entry past it does not, and changes nothing.
+    let rest: Vec<TxListEntry> = (2..limit).map(entry).collect();
+    assert!(append_tx_ids(&mut queued, &Message::GetListedTxs(rest)));
+    let full = Message::GetListedTxs((0..limit).map(entry).collect());
+    assert_eq!(queued, full);
+    assert!(!append_tx_ids(
+        &mut queued,
+        &Message::GetListedTxs(vec![entry(limit)])
+    ));
+    assert_eq!(queued, full);
 }
 
 /// Connects a pool peer that opened the connection itself.
@@ -1743,7 +1806,7 @@ fn a_block_with_a_missing_transaction_is_pending_until_it_arrives() {
     // Fetched from the announcer; forwarded to pool peers before validation.
     assert_eq!(
         messages_to(&actions, announcer),
-        vec![Message::GetTxs(vec![tx.tx_hash()])]
+        vec![listed_request(&[&tx])]
     );
     assert_eq!(
         messages_to(&actions, other),
@@ -1776,7 +1839,7 @@ fn a_block_with_a_missing_transaction_is_pending_until_it_arrives() {
     );
     assert_eq!(
         messages_to(&node.drain_actions(), other),
-        vec![Message::GetTxs(vec![tx.tx_hash()])]
+        vec![listed_request(&[&tx])]
     );
 
     node.handle_message(other, txs_reply(&[&tx]), NOW);
@@ -1806,10 +1869,7 @@ fn a_later_announcer_of_a_pending_block_is_asked_once_the_first_request_was_give
     let tx = transaction(1, 0, 2, 2, 100);
     let block = block_on(node.tip().hash, &[&tx], 1);
     let actions = announce(&mut node, first, &block);
-    assert_eq!(
-        messages_to(&actions, first),
-        vec![Message::GetTxs(vec![tx.tx_hash()])]
-    );
+    assert_eq!(messages_to(&actions, first), vec![listed_request(&[&tx])]);
     // The first peer forwarded the block before it held the transaction, as peers do. No
     // other peer has announced the block yet, so the request is given up.
     node.handle_message(first, not_found(&tx), NOW);
@@ -1818,10 +1878,7 @@ fn a_later_announcer_of_a_pending_block_is_asked_once_the_first_request_was_give
 
     // The second peer announces the same block: it is asked for what is still missing.
     let actions = announce(&mut node, second, &block);
-    assert_eq!(
-        messages_to(&actions, second),
-        vec![Message::GetTxs(vec![tx.tx_hash()])]
-    );
+    assert_eq!(messages_to(&actions, second), vec![listed_request(&[&tx])]);
     node.handle_message(second, txs_reply(&[&tx]), NOW);
     assert_eq!(node.tip().hash, block.hash());
     assert!(node.pending().is_empty());
@@ -1833,7 +1890,7 @@ fn the_only_announcer_of_a_pending_block_is_asked_again_every_request_timeout() 
     let only = pool_peer(&mut node, 1);
     let tx = transaction(1, 0, 2, 2, 100);
     let block = block_on(node.tip().hash, &[&tx], 1);
-    let request = Message::GetTxs(vec![tx.tx_hash()]);
+    let request = listed_request(&[&tx]);
     let actions = announce(&mut node, only, &block);
     assert_eq!(messages_to(&actions, only), vec![request.clone()]);
     // The peer forwarded the block before it held the transaction, and no other peer will
@@ -1879,7 +1936,7 @@ fn every_connected_announcer_of_a_pending_block_is_asked_again_in_turn() {
     );
     let tx = transaction(1, 0, 2, 2, 100);
     let block = block_on(node.tip().hash, &[&tx], 1);
-    let request = Message::GetTxs(vec![tx.tx_hash()]);
+    let request = listed_request(&[&tx]);
     for peer in [first, second, third] {
         announce(&mut node, peer, &block);
     }
@@ -1930,7 +1987,7 @@ fn a_pending_block_with_a_request_in_flight_is_not_asked_for_twice() {
     );
     assert_eq!(
         messages_to(&node.drain_actions(), other),
-        vec![Message::GetTxs(vec![announced_alone.tx_hash()])]
+        vec![listed_request(&[&announced_alone])]
     );
 
     // The announcer is asked for the other one alone.
@@ -1938,7 +1995,7 @@ fn a_pending_block_with_a_request_in_flight_is_not_asked_for_twice() {
     let actions = node.drain_actions();
     assert_eq!(
         messages_to(&actions, announcer),
-        vec![Message::GetTxs(vec![held_back.tx_hash()])]
+        vec![listed_request(&[&held_back])]
     );
     assert_eq!(messages_to(&actions, other), vec![]);
 }
@@ -1949,7 +2006,7 @@ fn a_peer_that_repeats_its_announcement_does_not_put_off_asking_the_others_again
     let (honest, repeating) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
     let tx = transaction(1, 0, 2, 2, 100);
     let block = block_on(node.tip().hash, &[&tx], 1);
-    let request = Message::GetTxs(vec![tx.tx_hash()]);
+    let request = listed_request(&[&tx]);
     announce(&mut node, honest, &block);
     announce(&mut node, repeating, &block);
     // The honest peer forwarded the block before it held the transaction; the other never
@@ -2009,7 +2066,7 @@ fn one_tick_asks_again_for_at_most_a_sync_pass_of_transactions_lowest_block_firs
         node.drain_actions(),
         vec![Action::Send {
             peer: only,
-            message: Message::GetTxs(vec![txs[0].tx_hash(), txs[1].tx_hash()])
+            message: listed_request(&[&txs[0], &txs[1]])
         }]
     );
     node.tick(due);
@@ -2017,7 +2074,7 @@ fn one_tick_asks_again_for_at_most_a_sync_pass_of_transactions_lowest_block_firs
         node.drain_actions(),
         vec![Action::Send {
             peer: only,
-            message: Message::GetTxs(vec![txs[2].tx_hash()])
+            message: listed_request(&[&txs[2]])
         }]
     );
     node.tick(due);
@@ -2036,7 +2093,7 @@ fn a_block_that_came_by_a_header_sync_is_left_to_its_sync() {
     node.handle_message(source, tx_ids_reply(std::slice::from_ref(&block)), NOW);
     assert_eq!(
         messages_to(&node.drain_actions(), source).last(),
-        Some(&Message::GetTxs(vec![tx.tx_hash()]))
+        Some(&listed_request(&[&tx]))
     );
     // The peer listed the header and does not hold the transaction: the request is given up.
     node.handle_message(source, not_found(&tx), NOW);
@@ -2644,10 +2701,7 @@ fn an_announced_block_reads_each_listed_transaction_from_storage_once() {
     let actions = announce(&mut node, peer, &block);
     assert_eq!(
         messages_to(&actions, peer),
-        vec![Message::GetTxs(vec![
-            missing.tx_hash(),
-            other_missing.tx_hash()
-        ])]
+        vec![listed_request(&[&missing, &other_missing])]
     );
     assert!(node.pending().contains(block.hash()));
     // One read for each of the three: it gives the data of the one held, for the rules that
@@ -2670,7 +2724,7 @@ fn a_repeated_announcement_of_a_pending_block_reads_no_storage() {
     let actions = announce(&mut node, first, &block);
     assert_eq!(
         messages_to(&actions, first),
-        vec![Message::GetTxs(vec![tx.tx_hash(), other_tx.tx_hash()])]
+        vec![listed_request(&[&tx, &other_tx])]
     );
     let num_tx_reads = node.storage().num_tx_reads.get();
 
@@ -2694,9 +2748,10 @@ fn a_repeated_announcement_of_a_pending_block_reads_no_storage() {
     let asked_of_first = |node: &mut Node<CountingStorage, FixedTargetRules>| {
         let mut asked = messages_to(&node.drain_actions(), first);
         assert_eq!(asked.len(), 1);
-        let Some(Message::GetTxs(mut asked_tx_ids)) = asked.pop() else {
+        let Some(Message::GetListedTxs(asked_entries)) = asked.pop() else {
             panic!("the node asks the announcer for the missing transactions");
         };
+        let mut asked_tx_ids: Vec<TxHash> = asked_entries.iter().map(|entry| entry.tx_id).collect();
         asked_tx_ids.sort();
         asked_tx_ids
     };
@@ -2721,7 +2776,7 @@ fn a_later_announcer_of_a_pending_block_is_asked_once_the_first_request_timed_ou
     let tx = transaction(1, 0, 2, 2, 100);
     let block = block_on(node.tip().hash, &[&tx], 1);
     announce(&mut node, first, &block);
-    let request = Message::GetTxs(vec![tx.tx_hash()]);
+    let request = listed_request(&[&tx]);
     // The first peer never answers. The request is given up with nobody else to ask, and the
     // block's only announcer is asked again.
     node.tick(NOW + timeout);
@@ -2768,7 +2823,7 @@ fn a_header_sync_asks_for_the_missing_transactions_of_a_block_that_is_already_pe
         messages_to(&node.drain_actions(), second),
         vec![
             Message::GetBlockTxIds(vec![child.hash()]),
-            Message::GetTxs(vec![tx.tx_hash()]),
+            listed_request(&[&tx]),
         ]
     );
     node.handle_message(second, tx_ids_reply(std::slice::from_ref(&child)), NOW);
@@ -2803,7 +2858,8 @@ fn a_sync_pass_asks_for_no_more_transactions_than_its_cap_and_never_splits_a_blo
     node.handle_message(source, Message::Headers(headers), NOW);
     node.handle_message(source, Message::Headers(vec![]), NOW);
     node.drain_actions();
-    // The IDs each `GetTxs` of a pass asks for; within a request they come in no set order.
+    // The IDs each `GetListedTxs` of a pass asks for; within a request they come in no set
+    // order.
     let tx_ids = |range: std::ops::Range<usize>| -> HashSet<TxHash> {
         txs[range].iter().map(Transaction::tx_hash).collect()
     };
@@ -2811,7 +2867,9 @@ fn a_sync_pass_asks_for_no_more_transactions_than_its_cap_and_never_splits_a_blo
         messages_to(&node.drain_actions(), source)
             .into_iter()
             .filter_map(|message| match message {
-                Message::GetTxs(tx_ids) => Some(tx_ids.into_iter().collect()),
+                Message::GetListedTxs(entries) => {
+                    Some(entries.iter().map(|entry| entry.tx_id).collect())
+                }
                 _ => None,
             })
             .collect()
@@ -2873,14 +2931,14 @@ fn a_header_sync_asks_for_what_pending_blocks_lack_within_its_window_of_blocks_i
     let tx_requests = |node: &mut TestNode| -> Vec<Message> {
         messages_to(&node.drain_actions(), second)
             .into_iter()
-            .filter(|message| matches!(message, Message::GetTxs(_)))
+            .filter(|message| matches!(message, Message::GetListedTxs(_)))
             .collect()
     };
     let headers: Vec<_> = blocks.iter().map(|block| sealed(block.header)).collect();
     node.handle_message(second, Message::Headers(headers.clone()), NOW);
     assert_eq!(
         tx_requests(&mut node),
-        vec![Message::GetTxs(vec![txs[0].tx_hash(), txs[1].tx_hash()])],
+        vec![listed_request(&[&txs[0], &txs[1]])],
         "two blocks in flight, and the third waits"
     );
     // The same headers again queue nothing twice: the third block waits once, and the two in
@@ -2907,17 +2965,14 @@ fn a_header_sync_asks_for_what_pending_blocks_lack_within_its_window_of_blocks_i
     node.handle_message(second, Message::Headers(headers), NOW);
     assert_eq!(
         tx_requests(&mut node),
-        vec![Message::GetTxs(vec![txs[0].tx_hash(), txs[1].tx_hash()])]
+        vec![listed_request(&[&txs[0], &txs[1]])]
     );
     assert_eq!(waiting(&node), vec![blocks[2].hash()]);
 
     // The first block is stored: its place in the window goes to the third.
     node.handle_message(second, txs_reply(&[&txs[0]]), NOW);
     assert_eq!(node.tip().hash, blocks[0].hash());
-    assert_eq!(
-        tx_requests(&mut node),
-        vec![Message::GetTxs(vec![txs[2].tx_hash()])]
-    );
+    assert_eq!(tx_requests(&mut node), vec![listed_request(&[&txs[2]])]);
     node.handle_message(second, txs_reply(&[&txs[1], &txs[2]]), NOW);
     assert_eq!(node.tip().hash, blocks[2].hash());
     assert!(node.pending().is_empty());
@@ -2942,7 +2997,7 @@ fn an_announcer_of_a_pending_block_becomes_a_fallback_while_a_request_is_in_flig
     node.handle_message(first, not_found(&tx), NOW);
     assert_eq!(
         messages_to(&node.drain_actions(), second),
-        vec![Message::GetTxs(vec![tx.tx_hash()])]
+        vec![listed_request(&[&tx])]
     );
 }
 
@@ -2968,19 +3023,23 @@ fn test_a_pending_blocks_transaction_signed_under_keys_that_are_not_the_accounts
     announce(&mut node, first_peer, &next);
     announce(&mut node, second_peer, &next);
 
-    // The copy is refused, without a ban, and asked of the next announcer.
+    // The node asked for the copy the block lists, so this one is refused before any state is
+    // read, without a ban, and the request waits for its deadline.
     node.handle_message(first_peer, txs_reply(&[&impostor]), NOW);
-    assert_eq!(
-        messages_to(&node.drain_actions(), second_peer),
-        vec![Message::GetTxs(vec![second.tx_hash()])]
-    );
+    assert_eq!(node.drain_actions(), vec![]);
     assert!(!node.is_banned(ip(1), NOW));
     assert!(!node.pending().holds(second.tx_hash()));
     assert!(node.pending().contains(next.hash()));
     assert_eq!(node.tip().hash, block.hash());
+    let timeout = node.config().request_timeout_secs;
+    node.tick(NOW + timeout);
+    assert_eq!(
+        messages_to(&node.drain_actions(), second_peer),
+        vec![listed_request(&[&second])]
+    );
 
     // The real copy completes the block, which joins the chain.
-    node.handle_message(second_peer, txs_reply(&[&second]), NOW);
+    node.handle_message(second_peer, txs_reply(&[&second]), NOW + timeout);
     node.drain_actions();
     assert_eq!(node.tip().hash, next.hash());
     assert_eq!(balance(&node, 2), FUNDS + 200);
@@ -3001,7 +3060,7 @@ fn test_a_block_listing_other_keys_than_the_pools_copy_asks_for_its_own_and_runs
     let actions = announce(&mut node, peer, &next);
     assert_eq!(
         messages_to(&actions, peer),
-        vec![Message::GetTxs(vec![second.tx_hash()])]
+        vec![listed_request(&[&impostor])]
     );
     assert!(node.pending().contains(next.hash()));
 
@@ -3025,19 +3084,30 @@ fn test_a_copy_of_other_keys_than_a_pending_block_lists_is_pooled_and_the_next_a
     let mut node = new_node();
     let (first_peer, second_peer) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
     let (block, second) = node_past_account_1s_declaration(&mut node, first_peer);
+    // The first peer announces the transaction: any copy of it is asked for.
+    node.handle_message(first_peer, Message::TxAnnounce(vec![second.tx_hash()]), NOW);
+    assert_eq!(
+        messages_to(&node.drain_actions(), first_peer),
+        vec![Message::GetTxs(vec![second.tx_hash()])]
+    );
+    // A block lists the copy account 9's key signed. The request is in flight: the block's
+    // announcers become its fallbacks, and neither is asked for anything.
     let impostor = signed_by(9, body(1, 1, 2, 2, 100));
     let next = block_on(block.hash(), &[&impostor], 2);
-    announce(&mut node, first_peer, &next);
-    announce(&mut node, second_peer, &next);
+    let actions = announce(&mut node, first_peer, &next);
+    assert_eq!(messages_to(&actions, first_peer), vec![]);
+    let actions = announce(&mut node, second_peer, &next);
+    assert_eq!(messages_to(&actions, second_peer), vec![]);
 
-    // Account 1's own copy is pooled and announced, but it is not the block's: the block still
-    // misses it, and the next announcer is asked.
+    // Account 1's own copy answers the request for any copy: it is pooled and announced, but
+    // it is not the block's. The block still misses its copy, and the next announcer is asked
+    // for that one.
     node.handle_message(first_peer, txs_reply(&[&second]), NOW);
     assert_eq!(
         messages_to(&node.drain_actions(), second_peer),
         vec![
             Message::TxAnnounce(vec![second.tx_hash()]),
-            Message::GetTxs(vec![second.tx_hash()])
+            listed_request(&[&impostor])
         ]
     );
     assert!(node.pool().contains(second.tx_hash()));
@@ -3072,7 +3142,7 @@ fn test_a_copy_one_pending_block_awaits_moves_the_request_on_for_another_blocks_
     let actions = announce(&mut node, first_peer, &own);
     assert_eq!(
         messages_to(&actions, first_peer),
-        vec![Message::GetTxs(vec![second.tx_hash()])]
+        vec![listed_request(&[&second])]
     );
     let actions = announce(&mut node, second_peer, &other);
     assert_eq!(asked_of(&actions, second_peer), vec![]);
@@ -3084,9 +3154,104 @@ fn test_a_copy_one_pending_block_awaits_moves_the_request_on_for_another_blocks_
     assert_eq!(node.tip().hash, own.hash());
     assert_eq!(
         asked_of(&actions, second_peer),
-        vec![Message::GetTxs(vec![second.tx_hash()])]
+        vec![listed_request(&[&impostor])]
     );
     assert!(node.pending().contains(other.hash()));
+}
+
+#[test]
+fn test_a_peer_that_declines_one_blocks_copy_is_asked_for_another_blocks_copy() {
+    let mut node = new_node();
+    let (first_peer, second_peer) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
+    let (block, second) = node_past_account_1s_declaration(&mut node, first_peer);
+    let (own, other, impostor) = two_blocks_listing_one_transaction(&mut node, block, &second);
+    announce_both(
+        &mut node,
+        (first_peer, second_peer),
+        (&own, &second),
+        &other,
+    );
+
+    // The first peer holds only the other block's copy: it is asked for that one before the
+    // request moves on.
+    node.handle_message(first_peer, not_found(&second), NOW);
+    let actions = node.drain_actions();
+    assert_eq!(
+        asked_of(&actions, first_peer),
+        vec![listed_request(&[&impostor])]
+    );
+    assert_eq!(asked_of(&actions, second_peer), vec![]);
+    node.handle_message(first_peer, txs_reply(&[&impostor]), NOW);
+    node.drain_actions();
+    assert_eq!(
+        node.storage().header(other.hash()).unwrap().status,
+        BlockStatus::StateInvalid
+    );
+    assert!(node.pending().contains(own.hash()));
+}
+
+#[test]
+fn test_a_peer_that_declines_every_blocks_copy_leaves_the_request_to_the_next_announcer() {
+    let mut node = new_node();
+    let (first_peer, second_peer) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
+    let (block, second) = node_past_account_1s_declaration(&mut node, first_peer);
+    let (own, other, impostor) = two_blocks_listing_one_transaction(&mut node, block, &second);
+    announce_both(
+        &mut node,
+        (first_peer, second_peer),
+        (&own, &second),
+        &other,
+    );
+
+    node.handle_message(first_peer, not_found(&second), NOW);
+    node.drain_actions();
+    node.handle_message(first_peer, not_found(&impostor), NOW);
+    let actions = node.drain_actions();
+    assert_eq!(asked_of(&actions, first_peer), vec![]);
+    // The next announcer is asked anew, from the copy the lowest block hash lists.
+    let first_listed = if own.hash() < other.hash() {
+        &second
+    } else {
+        &impostor
+    };
+    assert_eq!(
+        asked_of(&actions, second_peer),
+        vec![listed_request(&[first_listed])]
+    );
+}
+
+#[test]
+fn test_an_id_a_reply_names_twice_as_not_found_declines_one_entry() {
+    let mut node = new_node();
+    let (first_peer, second_peer) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
+    let (block, second) = node_past_account_1s_declaration(&mut node, first_peer);
+    let (own, other, impostor) = two_blocks_listing_one_transaction(&mut node, block, &second);
+    announce_both(
+        &mut node,
+        (first_peer, second_peer),
+        (&own, &second),
+        &other,
+    );
+
+    // The reply names the transaction twice: the entry asked for is declined once, and the
+    // peer is asked for the other block's copy, which it then sends.
+    let reply = Message::Txs(TxsReply {
+        txs: vec![],
+        not_found: vec![second.tx_hash(), second.tx_hash()],
+    });
+    node.handle_message(first_peer, reply, NOW);
+    let actions = node.drain_actions();
+    assert_eq!(
+        asked_of(&actions, first_peer),
+        vec![listed_request(&[&impostor])]
+    );
+    assert_eq!(asked_of(&actions, second_peer), vec![]);
+    node.handle_message(first_peer, txs_reply(&[&impostor]), NOW);
+    node.drain_actions();
+    assert_eq!(
+        node.storage().header(other.hash()).unwrap().status,
+        BlockStatus::StateInvalid
+    );
 }
 
 #[test]
@@ -3111,7 +3276,7 @@ fn test_an_announcer_of_a_pooled_transaction_is_asked_for_the_copy_a_pending_blo
     );
     assert_eq!(
         messages_to(&node.drain_actions(), second_peer),
-        vec![Message::GetTxs(vec![second.tx_hash()])]
+        vec![listed_request(&[&impostor])]
     );
     node.handle_message(second_peer, txs_reply(&[&impostor]), NOW);
     node.drain_actions();
@@ -3294,13 +3459,77 @@ fn test_a_waiting_copy_of_other_keys_than_a_block_lists_is_not_the_blocks() {
     let actions = announce(&mut node, peer, &block);
     assert_eq!(
         messages_to(&actions, peer),
-        vec![Message::GetTxs(vec![cheap.tx_hash()])]
+        vec![listed_request(&[&by_other_key])]
     );
     assert_eq!(
         node.pending().get(block.hash()).unwrap().missing,
         BTreeSet::from([cheap.tx_hash()])
     );
     assert!(!node.pending().holds(cheap.tx_hash()));
+}
+
+#[test]
+fn test_a_request_for_listed_copies_is_served_only_the_copies_their_keys_signed() {
+    let mut node = new_node();
+    let (announcer, asker) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
+    // The pool holds account 1's own copy of its second transaction. A pending block lists the
+    // copy account 9's key signed, which is held for it, and a transaction the node does not
+    // hold yet.
+    let (block, second) = node_past_account_1s_declaration(&mut node, announcer);
+    deliver(&mut node, announcer, &second);
+    let by_other_key = signed_by(9, second.action_body().clone());
+    let next = block_on(
+        block.hash(),
+        &[&by_other_key, &transaction(1, 2, 2, 2, 100)],
+        2,
+    );
+    announce(&mut node, announcer, &next);
+    node.handle_message(announcer, txs_reply(&[&by_other_key]), NOW);
+    node.drain_actions();
+    assert!(node.pending().contains(next.hash()));
+
+    // Each entry is served the copy its keys signed, from the pool's row or from what is held
+    // for the block. No copy here is signed by account 10's key: that entry is not found,
+    // though the node holds two other copies of the transaction.
+    let unheld = signed_by(10, second.action_body().clone());
+    let request = listed_request(&[&second, &by_other_key, &unheld]);
+    node.handle_message(asker, request, NOW);
+    assert_eq!(
+        messages_to(&node.drain_actions(), asker),
+        vec![Message::Txs(TxsReply {
+            txs: vec![second.clone(), by_other_key],
+            not_found: vec![second.tx_hash()],
+        })]
+    );
+}
+
+#[test]
+fn test_a_forged_copy_signed_by_the_keys_a_block_lists_bans_its_sender_and_the_block_waits() {
+    let mut node = new_node();
+    let (liar, honest) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
+    let tx = transaction(1, 0, 2, 2, 100);
+    // Account 1's key, a signature that does not verify: the entry the block lists.
+    let forged = forged(1, tx.action_body().clone());
+    assert_eq!(
+        TxListEntry::of_transaction(&forged),
+        TxListEntry::of_transaction(&tx)
+    );
+    let block = block_on(node.tip().hash, &[&tx], 1);
+    announce(&mut node, liar, &block);
+    announce(&mut node, honest, &block);
+    node.drain_actions();
+
+    // The copy is the one asked for, so its signatures are checked: its sender is banned,
+    // nothing is held, the block waits, and the next announcer is asked.
+    node.handle_message(liar, txs_reply(&[&forged]), NOW);
+    let actions = node.drain_actions();
+    assert_eq!(bans(&actions), vec![liar]);
+    assert!(!node.pending().holds(tx.tx_hash()));
+    assert!(node.pending().contains(block.hash()));
+    assert_eq!(messages_to(&actions, honest), vec![listed_request(&[&tx])]);
+
+    node.handle_message(honest, txs_reply(&[&tx]), NOW);
+    assert_eq!(node.tip().hash, block.hash());
 }
 
 #[test]
@@ -3350,20 +3579,23 @@ fn a_wrong_key_payload_is_not_held_for_a_block_and_the_real_transaction_validate
     announce(&mut node, honest, &block);
     node.drain_actions();
 
+    // The node asked for the copy the block lists, so the wrong key's copy is not the reply:
+    // it is refused before any state is read, with no penalty, nothing is kept, and the block
+    // and the request still wait.
     node.handle_message(liar, txs_reply(&[&wrong_key]), NOW);
-    let actions = node.drain_actions();
-    // An invalid authorization: the sender is banned (this node's policy), nothing is kept,
-    // the block still waits, and the other announcer is asked.
-    assert_eq!(bans(&actions), vec![liar]);
+    assert_eq!(node.drain_actions(), vec![]);
     assert!(!node.storage().has_tx(tx.tx_hash()));
     assert!(node.pending().contains(block.hash()));
     assert_eq!(node.metrics().state_invalid_blocks, 0);
-    assert_eq!(
-        messages_to(&actions, honest),
-        vec![Message::GetTxs(vec![tx.tx_hash()])]
-    );
 
-    node.handle_message(honest, txs_reply(&[&tx]), NOW);
+    // At the request's deadline the other announcer is asked.
+    let timeout = node.config().request_timeout_secs;
+    node.tick(NOW + timeout);
+    assert_eq!(
+        messages_to(&node.drain_actions(), honest),
+        vec![listed_request(&[&tx])]
+    );
+    node.handle_message(honest, txs_reply(&[&tx]), NOW + timeout);
     assert_eq!(node.tip().hash, block.hash());
     assert_eq!(nonce(&node, 1), 1);
     assert_eq!(
@@ -4471,10 +4703,7 @@ fn a_new_node_syncs_headers_then_id_lists_then_transactions() {
     node.handle_message(source, tx_ids_reply(&blocks), NOW);
     assert_eq!(
         messages_to(&node.drain_actions(), source),
-        vec![Message::GetTxs(vec![
-            first_tx.tx_hash(),
-            third_tx.tx_hash()
-        ])]
+        vec![listed_request(&[&first_tx, &third_tx])]
     );
     assert_eq!(node.pending().len(), 3);
 
@@ -5046,10 +5275,7 @@ fn a_transaction_held_from_waiting_reaches_txs_only_with_its_block() {
     let other = transaction(2, 0, 2, 3, 5);
     let block = block_on(node.tip().hash, &[&replaced, &other], 1);
     let asked = announce(&mut node, peer, &block);
-    assert_eq!(
-        messages_to(&asked, peer),
-        vec![Message::GetTxs(vec![other.tx_hash()])]
-    );
+    assert_eq!(messages_to(&asked, peer), vec![listed_request(&[&other])]);
     assert!(node.pending().holds(replaced.tx_hash()));
     assert!(!node.storage().has_tx(replaced.tx_hash()));
     assert_eq!(node.metrics().held_bytes, size_bytes(&replaced) as u64);
@@ -5604,23 +5830,14 @@ fn forgetting_a_subtree_asks_for_no_transaction_of_a_block_in_it() {
     );
     assert_eq!(
         messages_to(&node.drain_actions(), source),
-        vec![Message::GetTxs(vec![
-            first_tx.tx_hash(),
-            second_tx.tx_hash()
-        ])]
+        vec![listed_request(&[&first_tx, &second_tx])]
     );
 
     // Forgetting the first with its descendants frees the window, but the third is gone too:
     // nothing is asked for it.
     node.drop_pending_subtree(first.hash(), false, NOW);
     assert!(node.pending().is_empty());
-    assert_eq!(
-        messages_to(&node.drain_actions(), source)
-            .into_iter()
-            .filter(|message| matches!(message, Message::GetTxs(_)))
-            .collect::<Vec<_>>(),
-        vec![]
-    );
+    assert_eq!(asked_of(&node.drain_actions(), source), vec![]);
     assert!(!node.in_flight.contains_key(&third_tx.tx_hash()));
 }
 
@@ -8602,7 +8819,7 @@ fn test_a_release_is_logged_and_counted_with_its_block_and_leaves_the_log_with_i
 fn asked_of(actions: &[Action], peer: PeerId) -> Vec<Message> {
     messages_to(actions, peer)
         .into_iter()
-        .filter(|message| matches!(message, Message::GetTxs(_)))
+        .filter(|message| matches!(message, Message::GetTxs(_) | Message::GetListedTxs(_)))
         .collect()
 }
 
@@ -8648,4 +8865,41 @@ fn txs_and_not_found(transactions: &[&Transaction], missing: &Transaction) -> Me
         txs: transactions.iter().map(|tx| (*tx).clone()).collect(),
         not_found: vec![missing.tx_hash()],
     })
+}
+
+/// Two blocks on `parent` that list `second`'s transaction: the first `second` itself, the
+/// other the copy signed by account 9's key. Returns them, with that copy. Neither is sent.
+fn two_blocks_listing_one_transaction(
+    node: &mut TestNode,
+    parent: RelayedBlock,
+    second: &Transaction,
+) -> (RelayedBlock, RelayedBlock, Transaction) {
+    assert_eq!(node.tip().hash, parent.hash());
+    let impostor = signed_by(9, second.action_body().clone());
+    let own = block_on(parent.hash(), &[second], 2);
+    let other = block_on(parent.hash(), &[&impostor], 3);
+    (own, other, impostor)
+}
+
+/// `first_peer` announces `own`, and is asked for `own_copy`, the copy it lists, then
+/// `other`; `second_peer` announces `other`, and becomes the request's fallback.
+fn announce_both(
+    node: &mut TestNode,
+    (first_peer, second_peer): (PeerId, PeerId),
+    (own, own_copy): (&RelayedBlock, &Transaction),
+    other: &RelayedBlock,
+) {
+    let actions = announce(node, first_peer, own);
+    assert_eq!(
+        asked_of(&actions, first_peer),
+        vec![listed_request(&[own_copy])]
+    );
+    assert_eq!(
+        asked_of(&announce(node, first_peer, other), first_peer),
+        vec![]
+    );
+    assert_eq!(
+        asked_of(&announce(node, second_peer, other), second_peer),
+        vec![]
+    );
 }

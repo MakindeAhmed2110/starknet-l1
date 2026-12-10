@@ -500,9 +500,10 @@ step):
     by ID are unchanged. A copy is the block's only when it is signed by the keys its entry names: a node
     holds the copies pending blocks need by entry, asks for the block's copy though it holds another, and
     executes a block under the keys its list names, whatever the keys of its `txs` rows (4.4 step 3, 4.5
-    step 5, E4). *Not built yet:* that `GetTxs` names the keys, that fast sync takes them from the list,
-    which closes the open case of 8.4, and that the API shows them. Until `GetTxs` names them, a peer answers
-    with the copy it holds, and the request moves to the next announcer while that copy is not the block's.
+    step 5, E4). A request for a block's transactions names their entries (`GetListedTxs`, protocol version
+    14), and a peer answers with the copy each entry names or not at all (2.3); a copy of other keys in
+    the reply is refused before any state is read (4.4). *Not built yet:* that fast sync takes the keys from
+    the list, which closes the open case of 8.4, and that the API shows them.
     *Open:* a `txs` row holds one copy of a transaction, so a block stored with a copy signed by other keys
     than its row's is stored without that copy (E3): the node cannot serve it.
 
@@ -539,7 +540,7 @@ as implemented: the gas costs are placeholders (a signature verification is 50,0
 record of the current chain is kept, none is pruned; the wallet, which is not told which recipients have a
 record, budgets for all of them being new; a database file of a format version other than this build's, which
 is 14, is refused. Of fast sync (section 8, items 20 to 22 and 26), the opening of section 8 says what is not
-built. The protocol version is 13, the only one a node
+built. The protocol version is 14, the only one a node
 speaks: a peer of an earlier one is refused at the handshake. The proof and its prover are in
 `prover/crates/circuit_proofs`, on the nightly toolchain, and its verifier in
 `crates/starknet-pq-proof-verifier`, on stable. The state table of item 31
@@ -559,7 +560,8 @@ transaction and body, and every one a peer sends, is in their encoding, and a ro
 the keys that signed it in the table `proven_signers`. Format version 13 is the table `block_signer_keys`
 (item 34): the bits of every transaction of each block of the current chain. Format version 14 and protocol
 version 13 are the entries of a block's transaction list (item 35): each ID with the key hashes of the block's
-copy, in `block_txs`, `BlockAnnounce` and `BlockTxIds`, and under the commitment's leaf.
+copy, in `block_txs`, `BlockAnnounce` and `BlockTxIds`, and under the commitment's leaf. Protocol version 14
+is `GetListedTxs` (item 35): a request for the copies of a block's transactions names their entries.
 
 Contents:
 1. Discovery
@@ -744,7 +746,7 @@ validation, execution) is section 4.
 
 - `Handshake(version, network, relay_txs, seals_candidates, tip, work)`, followed by session authentication (1.2).
   - `version`: protocol version. Both sides use the highest version both support (versioned flow registry).
-    The code speaks one version, 13, and refuses a peer of an earlier one.
+    The code speaks one version, 14, and refuses a peer of an earlier one.
   - `network`: network ID (testnet, mainnet…). A mismatch → disconnect.
   - `relay_txs`: whether the node wants transaction announcements, as the `relay` flag of Bitcoin's `version`
     message. It is not a permission: **any peer may send transactions to any node**, whatever its own flag.
@@ -772,7 +774,8 @@ validation, execution) is section 4.
 | RPC | Response | Use |
 |---|---|---|
 | `TxAnnounce(List[tx_id])` | (none) | transaction relay; any peer may send it, and it is sent only to pool peers |
-| `GetTxs(List[tx_id])` | `Txs(List[tx])` + `NotFound(List[tx_id])` for the ones not held | fetching announced transactions, and the transactions of a block |
+| `GetTxs(List[tx_id])` | `Txs(List[tx])` + `NotFound(List[tx_id])` for the ones not held | fetching announced transactions, any copy of each |
+| `GetListedTxs(List[tx_entry])` | `Txs(List[tx])` + `NotFound(List[tx_id])` for the entries whose copy is not held | fetching the transactions of a block: each entry names the copy the block lists, signed by its keys (item 35) |
 | `GetBodies(List[tx_id])` | `Bodies(List[body])` + `NotFound(List[tx_id])` for the ones not held | the bodies of transactions, without their authorizations: any node serves them, and a node asks for them when it syncs an interval from proofs (8.5, 8.7) |
 | `GetProvenRanges(after)` | `ProvenRanges`: the ranges of the replier's proven chain that start after `after`, up to its next checkpoint or its latest chain proof, each with its last block and its records, and that proof; or nothing | fast sync (8.5): every node serves it; a node with a verifier sends it once it is synced, and one that is behind, with its proven chain ending at its tip, sends it when a peer's handshake claims more work |
 | `BlockAnnounce(header, seal, List[tx_entry])` | (none) | a block is relayed as its header, its seal (6.1) and its transaction list, not the full block |
@@ -806,14 +809,13 @@ validation, execution) is section 4.
   accepts a transaction on its own checks, not on who sent it. What limits abuse is the check against the state,
   made before the authorization is verified, and the node's policy: rate limits, and a ban for an invalid
   authorization (2.2).
-- **One message for many IDs.** The rules below announce and request transactions one `tx_id` at a time. IDs
-  that one event announces to a peer, or asks of it, one after the other go in one `TxAnnounce` or `GetTxs`, up to
-  1,024 and 32 IDs a message. A control message of another kind to the peer in between starts a new
-  one, so the messages keep the order the rules give them. A node sends a peer's
-  messages through a queue of bounded length and drops a peer whose queue is full, so one message per transaction
-  drops peers whenever an event touches many transactions: a reply that brings a block's transactions into the pool
-  (2.2 step 4), as every reply does for a node that catches up, or a peer that goes away with many requests in flight
-  (2.2 step 7).
+- **One message for many IDs.** The rules below announce and request transactions one `tx_id` at a time. IDs that one
+  event announces to a peer, or asks of it, one after the other go in one `TxAnnounce`, `GetTxs` or `GetListedTxs`, up
+  to 1,024, 32 and 32 a message. A control message of another kind to the peer in between starts a new one, so the
+  messages keep the order the rules give them. A node sends a peer's messages through a queue of bounded length and
+  drops a peer whose queue is full, so one message per transaction drops peers whenever an event touches many
+  transactions: a reply that brings a block's transactions into the pool (2.2 step 4), as every reply does for a node
+  that catches up, or a peer that goes away with many requests in flight (2.2 step 7).
 - **Replies wait for the peer to read.** The bulk messages a node sends a peer are all replies to requests the peer
   sent, one reply a request. A node handles a peer's control messages one at a time, and the next only while less
   than 1 MiB and fewer than 64 messages are queued to that peer and not yet written (1.4, "Writing"), whatever the
@@ -847,7 +849,8 @@ Per `tx_id`:
    copy is fetched (step 3). An earlier invalid signature of the same `tx_id` does not count: the ID excludes the
    signature, so another signature of the same body may be valid (section 5).
 2. We already requested it from another peer → remember this announcer as a fallback, and wait.
-3. Otherwise → `GetTxs` to the announcer (one request for all the IDs of the announcement that reach this step).
+3. Otherwise → `GetTxs` to the announcer (one request for all the IDs of the announcement that reach this step;
+   `GetListedTxs` with the entry of the copy a pending block misses, for one a pending block misses).
    An **outbound** announcer (we dialed it) is asked at once. An **inbound** one (it dialed us) is asked only
    `inbound_tx_request_delay` after it announced, 0.3 seconds as **a placeholder** (Bitcoin waits 2 seconds);
    an outbound peer that announces the transaction meanwhile is asked at once, and the inbound announcers
@@ -868,14 +871,17 @@ Per `tx_id`:
      same set with both `price` and `priority` higher by the margin; item 34) → drop it, with its
      authorization not verified (4.4 step 4). If another producer
      puts it in a block, the node fetches it with that block (2.5 step 5).
-7. `NotFound` or timeout → `GetTxs` to the next fallback announcer.
+7. `NotFound` or timeout → `GetTxs` to the next fallback announcer, or `GetListedTxs` with the entry of the copy
+   a pending block misses, if one does (4.5 step 5). A `NotFound` for an entry first asks the same peer for any
+   other entry a pending block misses that it has not declined (2.5 step 5).
 
-### 2.3 Received `GetTxs(List[tx_id])`
+### 2.3 Received `GetTxs(List[tx_id])` or `GetListedTxs(List[tx_entry])`
 
 1. Reply `Txs` with every requested transaction we hold whose signature we verified: in the pool, in a block, in
    `held_for_pending` (5.2), or in `waiting`. We never serve a transaction whose signature we haven't verified, so a
    `txs` row that holds the body alone is not served: we hold no authorization of it. Its body is served by
-   `GetBodies` (8.7).
+   `GetBodies` (8.7). For `GetListedTxs`, each entry is served the copy signed by its keys, from the same places,
+   and never another copy: the requester would refuse it (4.4).
 2. Add `NotFound(List[tx_id])` for the rest. A pool peer forwards blocks before holding all their transactions,
    so this happens.
 
@@ -895,9 +901,11 @@ Per `tx_id`:
    transaction list doesn't match the header's commitment → drop, disconnect (no ban). A failed seal says
    nothing about the block: the block is not marked invalid, and is accepted when it comes with a good seal.
 4. A stateless rule we can already check with the transactions we hold fails (gas, base price) → drop, don't forward.
-5. Transactions missing → **send** `GetTxs(missing)` to the announcer, and **don't wait** for the reply before
-   step 6.
-   - `NotFound` for some → `GetTxs` to another peer that announced the same block. With no other announcer yet,
+5. Transactions missing → **send** `GetListedTxs` with their entries to the announcer, and **don't wait** for the
+   reply before step 6.
+   - `NotFound` for some → a transaction that pending blocks list under other keys too, with a copy of another
+     entry still missing, is asked of the same peer for that entry, one entry it has not declined at a time: it
+     may hold either copy. Then → `GetListedTxs` to another peer that announced the same block. With no other announcer yet,
      the request is dropped, and the next peer to announce the block, or to list its header in a sync, is asked
      (4.5 step 1): at once for an announced block, and within the sync's window for a listed one (3.5 step 4).
      Until then the node asks the block's announcers again by itself, every `request_timeout` (4.5 step 5): a
@@ -927,7 +935,7 @@ See section 3 (header sync and gap filling).
    tip moved, or the seal is late (6.5).
 2. The seal fails (6.1) → disconnect. The candidate stays: another seal may complete it.
 3. `BlockAnnounce(header, seal, List[tx_entry])` to **all peers**, pool and non-pool: we validated it ourselves.
-4. Serve the `GetTxs` that follow (2.3).
+4. Serve the `GetListedTxs` and `GetTxs` that follow (2.3).
 
 **Received `Candidate(header)`, on a miner:**
 
@@ -1001,7 +1009,7 @@ that signed it.
 P2 ── BlockAnnounce(B: t1, t2, t7) ──▶ P3
 P3 [PoW ok; holds t1, t2; t7 missing → B is pending]
 P3 ── BlockAnnounce(B) ──▶ its pool peers     (forwarded before validation)
-P3 ── GetTxs(t7) ──▶ P2                           (from the announcer)
+P3 ── GetListedTxs(t7) ──▶ P2                     (from the announcer)
 P2 ── Txs(t7) ─────▶ P3                           [verify t7's signature → validate B → apply B]
 P3 ── BlockAnnounce(B) ──▶ its non-pool peers
 ```
@@ -1012,9 +1020,9 @@ A pool peer forwards a block before validating it, so it may not hold all its tr
 
 ```
 P2 ── BlockAnnounce(B) ──▶ P3        (P2 itself is still fetching t7)
-P3 ── GetTxs(t7) ────────▶ P2
+P3 ── GetListedTxs(t7) ──▶ P2
 P2 ── NotFound(t7) ──────▶ P3
-P3 ── GetTxs(t7) ────────▶ P4        (P4 also announced B to P3)
+P3 ── GetListedTxs(t7) ──▶ P4        (P4 also announced B to P3)
 P4 ── Txs(t7) ───────────▶ P3
 ```
 
@@ -1023,10 +1031,10 @@ that P2 holds `t7` by then: P2 announces a transaction when it pools it, and `t7
 
 ```
 P2 ── BlockAnnounce(B) ──▶ P3        (P2 itself is still fetching t7; P3's only peer)
-P3 ── GetTxs(t7) ────────▶ P2
+P3 ── GetListedTxs(t7) ──▶ P2
 P2 ── NotFound(t7) ──────▶ P3
 P2 [t7 arrives → validate B → apply B]           (t7 is in B: not pooled, not announced)
-P3 ── GetTxs(t7) ────────▶ P2        (`request_timeout` after the first request)
+P3 ── GetListedTxs(t7) ──▶ P2        (`request_timeout` after the first request)
 P2 ── Txs(t7) ───────────▶ P3        [verify t7's signature → validate B → apply B]
 ```
 
@@ -1035,7 +1043,7 @@ P2 ── Txs(t7) ───────────▶ P3        [verify t7's si
 ```
 P1 [validated B]
 P1 ── BlockAnnounce(B: t1..t200) ──▶ N
-N  ── GetTxs(t1..t200) ───────────▶ P1     (N holds no transactions)
+N  ── GetListedTxs(t1..t200) ─────▶ P1     (N holds no transactions)
 P1 ── Txs(t1..t200) ──────────────▶ N      (P1 holds all: it validated B before announcing)
 N  [validate, apply] ── BlockAnnounce(B) ──▶ its peers (after validation)
 ```
@@ -1049,8 +1057,8 @@ P3 ── GetHeaders(locator) ──▶ P2
 P2 ── Headers(B101, B102) ──▶ P3            [check links + headers]
 P3 ── GetBlockTxIds(B101, B102) ──▶ P2
 P2 ── BlockTxIds ─────────────────▶ P3      [check each list against its header's commitment]
-P3 ── GetTxs(B101's missing) ──▶ P2         (block by block)
-P3 ── GetTxs(B102's missing) ──▶ P2
+P3 ── GetListedTxs(B101's missing) ──▶ P2   (block by block)
+P3 ── GetListedTxs(B102's missing) ──▶ P2
 ```
 
 Each block received this way is then handled like a `BlockAnnounce` (forwarding included).
@@ -1062,7 +1070,7 @@ New ── Handshake ──▶ P1                      (learns P1's tip + total 
 New ── GetHeaders(genesis) ──▶ P1
 P1  ── Headers(1..k) ────────▶ New           (repeat until P1's tip)
 New ── GetBlockTxIds(1..j) ──▶ P1
-New ── GetTxs(block 1) ──────▶ P1            (block by block)
+New ── GetListedTxs(block 1) ──▶ P1          (block by block)
 P1  ── Txs ──────────────────▶ New           [verify signatures, validate, apply block 1 to the state]
 ...  until the tip
 New [synced] → handles BlockAnnounce / TxAnnounce like any node; starts mining (if a producer)
@@ -1087,7 +1095,7 @@ Peers that never got A' and receive C fall into 2.5 step 2 (unknown parent → `
 
 ```
 P3 switches from chain …A to chain …A'–C
-P3 ── GetTxs(only transactions A'/C hold that P3 lacks) ──▶ announcer   (before the switch: a block
+P3 ── GetListedTxs(entries of A'/C that P3 lacks) ──▶ announcer         (before the switch: a block
                                                                          with a missing transaction is pending)
 P3 [revert A: from its undo record]
 P3 [apply A', then C: every nonce and balance checked]
@@ -1143,7 +1151,7 @@ Copied from Bitcoin's **headers-first sync** (Bitcoin Core since 0.10, 2015). On
 
 - `GetHeaders(locator, stop_hash?)` → `Headers(List[(header, seal)])`
 - then `GetBlockTxIds(List[block_hash])` → `BlockTxIds` + `NotFound` (2.4)
-- then `GetTxs(List[tx_id])` → `Txs` + `NotFound` (2.3)
+- then `GetListedTxs(List[tx_entry])` → `Txs` + `NotFound` (2.3)
 
 `Headers` carries each header with its seal, and no transactions. A block's transaction list can be long, so it
 is fetched separately, after the header chain's links and each header's target, proof of work and base price were
@@ -1217,7 +1225,7 @@ Our locator (heights): 100 99 98 97 96 95 94 93 92 91 | 89 85 77 61 29 | 0
    the work-claim check of 3.8 does not hold it to the work it claimed. The peer's next announcement of a block we cannot link
    lists them again.
 4. **Download the blocks' transactions block by block**, in chain order, from the same peer: `GetBlockTxIds` for
-   the transaction lists (several blocks per request), then `GetTxs(the IDs we lack)`. Each block then goes
+   the transaction lists (several blocks per request), then `GetListedTxs(the entries we lack)`. Each block then goes
    through stateless validation and is stored (section 4). Its nonces and balances are checked when it joins the
    current chain: at once if it extends the tip, otherwise when the new chain has more work and the node switches
    to it (4.6).
@@ -1249,7 +1257,7 @@ Our locator (heights): 100 99 98 97 96 95 94 93 92 91 | 89 85 77 61 29 | 0
 
 ### 3.6 Small gaps vs big gaps
 
-- **Small gap** (we missed a few blocks): one `GetHeaders` round trip, one `GetBlockTxIds`, then `GetTxs` only for
+- **Small gap** (we missed a few blocks): one `GetHeaders` round trip, one `GetBlockTxIds`, then `GetListedTxs` only for
   transactions we lack. These are usually few, since transaction relay already gave us most of them.
 - **Big gap** (offline for days, or a new node): many `GetHeaders` rounds, then nearly every transaction is missing,
   so it's
@@ -1481,7 +1489,7 @@ Per `tx_id`:
    A pending block that misses a copy of it makes this peer a source of that copy, as in step 2, whatever the
    node holds (4.5 step 1).
 2. In `in_flight` → add this peer as a fallback announcer. Otherwise, from an outbound peer, send `GetTxs` to
-   this peer and add an `in_flight` entry (E10).
+   this peer (`GetListedTxs` for a copy a pending block misses, 4.5 step 5) and add an `in_flight` entry (E10).
 3. Otherwise, from an inbound peer (2.2 step 3): in `delayed_requests` → add this peer to its announcers.
    If not, add an entry there. The new entries of one announcement form a batch, and the node emits
    `DelayTxRequests(batch, inbound_tx_request_delay_millis)`: its clock counts whole seconds, so the transport
@@ -1498,9 +1506,11 @@ too). Only then is `txs` read: once to learn
 whether the transaction is stored, once more for the blocks that include it if it is, and a third time for its
 data if no block of the current chain does.
 
-### 4.4 `Txs(List[tx])` (response to `GetTxs`)
+### 4.4 `Txs(List[tx])` (response to `GetTxs` or `GetListedTxs`)
 
-Per transaction (body + authorization):
+Per transaction (body + authorization). A copy in reply to `GetListedTxs` that is not signed by the keys of
+the entry asked for is no reply: it is refused before any of these steps, with no penalty (the peer may be
+answering an earlier `GetTxs` for that ID), and the request waits for its reply or its deadline (2.2 step 7).
 
 1. Malformed or over the size limit → protocol violation (4.8).
 2. **Never includable** → don't admit or forward; protocol violation (4.8), since an honest node never forwards such a
@@ -1517,8 +1527,9 @@ Per transaction (body + authorization):
    8.7). Invalid → E2; it is never held. Its keys are not checked against the state: the block executes
    under the keys it lists, which its commitment covers (E4), so a block whose listed keys are not the
    account's fails its state validation on every node alike. A copy signed by other keys than any pending
-   block lists is no copy of those blocks: it goes on to step 4 as any other, and while a pending block
-   misses the transaction, its request moves to the next announcer, which may hold the block's copy. The
+   block lists, in reply to a request for any copy (`GetTxs`), is no copy of those blocks: it goes on to
+   step 4 as any other, and while a pending block misses the transaction, its request moves to the next
+   announcer, asked for the block's copy, which it may hold. The
    stateless judgment of the keys comes first (`Transaction::check_signer_keys`: the signatures match the
    signer set, and the owner's keys of a transaction that carries a declaration are the declaration's). A
    copy that fails it skips the rest of this step and step 4: its authorization is invalid in step 5, with
@@ -1606,8 +1617,11 @@ Steps in the agreed order (2.5), with the local work.
 5. **Missing transactions**: those of which no copy signed by the keys the list names is in `txs`,
    `held_for_pending` or `waiting` (one in `waiting` is verified and counts as held; a `txs` row of the body
    alone counts when it was written with those keys, 8.7). A copy signed by other keys is not the block's.
-   → send `GetTxs(missing)` to the announcer and don't wait. `NotFound` → ask another
-   peer that announced the same block. An invalid authorization in the reply → E2; the block stays pending
+   → send `GetListedTxs` with their entries to the announcer and don't wait. `NotFound` → while pending
+   blocks list the transaction under other keys too and miss the copy of another entry, ask the same peer for
+   that entry, one entry it has not declined at a time (a request remembers the entries its peer declined);
+   then ask another peer that announced the same block. An ID a reply names twice in its `NotFound` counts
+   once. An invalid authorization in the reply → E2; the block stays pending
    until a valid authorization of that transaction arrives.
    - **Asking again** (*policy*). While an announced block lacks transactions, the node asks
      its announcers for them again each time `request_timeout_secs` have passed since the block arrived or
@@ -1749,12 +1763,13 @@ Notes:
 - This is the order Bitcoin Core's `ActivateBestChain` uses: disconnect to the fork point, connect the new branch,
   and on a failure mark the block invalid and pick the best remaining chain.
 
-### 4.7 Serving `GetTxs`, `GetBlockTxIds`, `GetHeaders`
+### 4.7 Serving `GetTxs`, `GetListedTxs`, `GetBlockTxIds`, `GetHeaders`
 
 `GetTxs`: every transaction the node holds with its signature verified, from table `txs`, from
 `held_for_pending` or from `waiting`; anything else, a `txs` row that holds the body alone included, →
-`NotFound` (2.3). `GetBlockTxIds`: from `block_txs` and `pending_blocks` (2.4). `GetHeaders` / `Headers`: section 3.
-`GetBodies`: 8.7. Own block found: section 6.5.
+`NotFound` (2.3). `GetListedTxs`: the same, of the copy each entry names alone (2.3). `GetBlockTxIds`: from
+`block_txs` and `pending_blocks` (2.4). `GetHeaders` / `Headers`: section 3. `GetBodies`: 8.7. Own block found:
+section 6.5.
 
 ### 4.8 Protocol violations and penalties
 
@@ -1956,7 +1971,7 @@ retention is *open*: when side-chain blocks are deleted, transactions only they 
 | `held_for_pending` | `tx_entry` → body + authorization: the authorized copies a pending block lists that `txs` does not hold, by the keys of their signatures (4.4 step 3, 4.5 step 7) | nothing (memory only; lost on restart with the blocks) | until the pool or a stored block takes it (E1, E3), or no pending block lists it (4.5 step 8); at most `max_held_bytes` once each step is handled (4.5 step 8, 4.9) |
 | `invalid_blocks` | `block_hash` → `()`: blocks that failed stateless validation (never stored) | nothing (pure cache) | LRU, size *policy* |
 | `first_seen_at_height` | height → first block hash received there by announcement, or mined here; a height the current chain has reached counts as taken without an entry (4.5 step 6) | nothing | heights near the tip |
-| `in_flight` | `tx_id` → (asked peer, fallback announcers, deadline) | nothing | request timeout |
+| `in_flight` | `tx_id` → (asked peer, fallback announcers, deadline, the entry asked for or any copy, the entries the asked peer declined) | nothing | request timeout |
 | `delayed_requests` | `tx_id` → inbound announcers not asked yet, first announcer first, by batch (4.3 step 3) | nothing | `inbound_tx_request_delay_millis` after the first of them announced |
 | `known_inventory` | peer → recent transaction/block hashes it has or was sent | nothing | small LRU per peer |
 

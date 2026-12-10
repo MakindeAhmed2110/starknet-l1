@@ -903,6 +903,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             Message::Handshake(_) => unreachable!("handled above"),
             Message::TxAnnounce(tx_ids) => self.on_tx_announce(peer, &tx_ids, now),
             Message::GetTxs(tx_ids) => self.on_get_txs(peer, &tx_ids),
+            Message::GetListedTxs(entries) => self.on_get_listed_txs(peer, &entries),
             Message::Txs(reply) => self.on_txs(peer, reply, now),
             Message::BlockAnnounce(block) => {
                 self.known(peer, block.hash().0);
@@ -1785,6 +1786,26 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         self.send(peer, Message::Txs(reply));
     }
 
+    /// Design §2.3: for each entry, the copy of its transaction signed by the entry's keys, if
+    /// the node holds that copy: held for pending blocks, in `txs` or in `waiting`. A copy
+    /// signed by other keys is never served for an entry: the requester takes only the copy
+    /// it named (design §4.4 step 3).
+    fn on_get_listed_txs(&mut self, peer: PeerId, entries: &[TxListEntry]) {
+        let mut reply = TxsReply::default();
+        for entry in entries {
+            // A transaction a proof authorized is not served, as in `on_get_txs`.
+            let served = match self.storage.proven_by(entry.tx_id) {
+                Some(_) => None,
+                None => self.held_copy(entry),
+            };
+            match served {
+                Some(transaction) => reply.txs.push(transaction),
+                None => reply.not_found.push(entry.tx_id),
+            }
+        }
+        self.send(peer, Message::Txs(reply));
+    }
+
     /// Design §8.7, serving `GetBodies`: the body of every requested transaction the node
     /// holds, with or without its authorization, in `txs`, held for pending blocks, or in
     /// `waiting`. Any node serves bodies: a body is public, and the requester checks it by its
@@ -1809,35 +1830,71 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             }
             self.on_tx_received(peer, transaction, now);
         }
+        // An ID named twice counts once: each `NotFound` of the asked peer declines the entry
+        // asked for, and moves the request on (design §4.5 step 5).
+        let mut not_found_seen: HashSet<TxHash> = HashSet::new();
         for tx_id in reply.not_found {
+            if !not_found_seen.insert(tx_id) {
+                continue;
+            }
             self.on_interval_transaction_not_found(peer, tx_id, now);
             if self
                 .in_flight
                 .get(&tx_id)
                 .is_some_and(|request| request.asked == peer)
             {
-                self.retry_from_fallback(tx_id, now);
+                self.on_asked_copy_not_found(tx_id, now);
             }
         }
+    }
+
+    /// The peer asked for `tx_id` holds no copy of the entry it was asked for. While a pending
+    /// block misses the copy of another entry of the transaction, one the peer has not
+    /// declined, the peer is asked for that one: two pending blocks may list the transaction
+    /// under other keys, and the peer may hold either copy (design §4.5 step 5). Otherwise the
+    /// request moves to its next fallback.
+    fn on_asked_copy_not_found(&mut self, tx_id: TxHash, now: u64) {
+        // A local deadline, which decides no block and no state: saturating is the safe side.
+        let deadline = now.saturating_add(self.config.request_timeout_secs);
+        let Some(request) = self.in_flight.get_mut(&tx_id) else {
+            return;
+        };
+        if let Some(declined) = request.entry {
+            request.declined.push(declined);
+            if let Some(next) = self.pending.awaited_entry(tx_id, &request.declined) {
+                request.entry = Some(next);
+                request.deadline = deadline;
+                let asked = request.asked;
+                self.send(asked, Message::GetListedTxs(vec![next]));
+                return;
+            }
+        }
+        self.retry_from_fallback(tx_id, now);
     }
 
     /// Design §4.4 steps 1–5, up to the authorization; the rest is [`Self::accept_verified`].
     fn on_tx_received(&mut self, peer: PeerId, transaction: Transaction, now: u64) {
         let tx_id = transaction.tx_hash();
-        if !self
+        let Some(request) = self
             .in_flight
             .get(&tx_id)
-            .is_some_and(|request| request.asked == peer)
-        {
+            .filter(|request| request.asked == peer)
+        else {
+            return;
+        };
+        let entry = TxListEntry::of_transaction(&transaction);
+        // A copy signed by other keys than the request named is not its reply: it is refused
+        // before any state is read, and the request waits for its reply or its deadline
+        // (design §4.4 step 3). It is no violation: the peer may be answering an earlier
+        // request for any copy of the transaction.
+        if request.entry.is_some_and(|asked| asked != entry) {
             return;
         }
         self.known(peer, tx_id.0);
         // A copy a pending block misses is checked even where the node holds another copy of
         // the transaction: only a copy signed by the keys the block lists is the block's
         // (design §4.4 step 3).
-        let is_awaited = self
-            .pending
-            .awaits(&TxListEntry::of_transaction(&transaction));
+        let is_awaited = self.pending.awaits(&entry);
         if !is_awaited && self.has_settled_copy(tx_id) {
             self.end_request(tx_id, now);
             return;
@@ -2233,6 +2290,23 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             .or_else(|| self.waiting.get(tx_id).cloned())
     }
 
+    /// The copy of `entry`'s transaction signed by its keys, where the node holds it: held for
+    /// a pending block, in `txs` or in `waiting`.
+    fn held_copy(&self, entry: &TxListEntry) -> Option<Transaction> {
+        let signed_by_entry_keys =
+            |transaction: &Transaction| TxListEntry::of_transaction(transaction) == *entry;
+        self.pending
+            .held_copy(entry)
+            .cloned()
+            .or_else(|| self.storage.tx(entry.tx_id).filter(signed_by_entry_keys))
+            .or_else(|| {
+                self.waiting
+                    .get(entry.tx_id)
+                    .filter(|copy| signed_by_entry_keys(copy))
+                    .cloned()
+            })
+    }
+
     /// The body of a transaction the node holds, with or without its authorization (design
     /// §8.7): what the stateless block rules and execution read.
     pub(crate) fn held_body(&self, tx_id: TxHash) -> Option<TransactionBody> {
@@ -2323,27 +2397,34 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// Asks `peer` for `tx_ids`, transactions of which the caller knows the node lacks the copy
     /// it wants, such as the missing set of a pending block, whose IDs the node may hold signed
     /// by other keys, registering each in `in_flight`. A transaction already in flight gets
-    /// `peer` as a fallback instead. It reads memory only, so a peer that repeats a message
-    /// cannot make the node read its storage once for every transaction of a block.
+    /// `peer` as a fallback instead. One a pending block misses is asked for by its entry, with
+    /// `GetListedTxs`, so that the peer answers with the copy the block lists or not at all;
+    /// any other with `GetTxs` (design §4.5 step 5). It reads memory only, so a peer that
+    /// repeats a message cannot make the node read its storage once for every transaction of
+    /// a block.
     fn request_txs_not_held(&mut self, peer: PeerId, tx_ids: Vec<TxHash>, now: u64) {
-        let mut fresh: Vec<TxHash> = Vec::new();
+        let mut fresh_tx_ids: Vec<TxHash> = Vec::new();
+        let mut fresh_entries: Vec<TxListEntry> = Vec::new();
+        let deadline = now.saturating_add(self.config.request_timeout_secs);
         for tx_id in tx_ids {
-            if fresh.contains(&tx_id) {
-                continue;
-            }
             if let Some(request) = self.in_flight.get_mut(&tx_id) {
+                // Asked by this call already, or before it.
                 request.add_fallback(peer);
                 continue;
             }
-            fresh.push(tx_id);
-        }
-        let deadline = now.saturating_add(self.config.request_timeout_secs);
-        for chunk in fresh.chunks(MAX_TX_IDS_PER_REQUEST) {
-            for tx_id in chunk {
-                self.in_flight
-                    .insert(*tx_id, InFlightRequest::new(peer, deadline));
+            let entry = self.pending.awaited_entry(tx_id, &[]);
+            self.in_flight
+                .insert(tx_id, InFlightRequest::new(peer, deadline, entry));
+            match entry {
+                Some(entry) => fresh_entries.push(entry),
+                None => fresh_tx_ids.push(tx_id),
             }
+        }
+        for chunk in fresh_tx_ids.chunks(MAX_TX_IDS_PER_REQUEST) {
             self.send(peer, Message::GetTxs(chunk.to_vec()));
+        }
+        for chunk in fresh_entries.chunks(MAX_TX_IDS_PER_REQUEST) {
+            self.send(peer, Message::GetListedTxs(chunk.to_vec()));
         }
     }
 
@@ -2465,7 +2546,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     }
 
     /// Moves a request to its next connected fallback announcer, or drops it (design §5.3
-    /// E10).
+    /// E10). The fallback is asked for the copy a pending block misses now, if one does, or
+    /// for any copy, as [`Self::request_txs_not_held`] asks.
     fn retry_from_fallback(&mut self, tx_id: TxHash, now: u64) {
         let Some(request) = self.in_flight.get_mut(&tx_id) else {
             return;
@@ -2474,7 +2556,13 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             if self.peers.contains_key(&next) {
                 request.asked = next;
                 request.deadline = now.saturating_add(self.config.request_timeout_secs);
-                self.send(next, Message::GetTxs(vec![tx_id]));
+                request.declined.clear();
+                request.entry = self.pending.awaited_entry(tx_id, &[]);
+                let message = match request.entry {
+                    Some(entry) => Message::GetListedTxs(vec![entry]),
+                    None => Message::GetTxs(vec![tx_id]),
+                };
+                self.send(next, message);
                 return;
             }
         }
@@ -4351,24 +4439,32 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     }
 }
 
-/// Appends the IDs of `message` to `queued` when both are transaction announcements or both
-/// transaction requests, and the IDs fit under the kind's limit ([`MAX_TX_IDS_PER_ANNOUNCE`],
-/// [`MAX_TX_IDS_PER_REQUEST`]). Returns whether they were appended; `queued` is unchanged
-/// otherwise.
+/// Appends the IDs or entries of `message` to `queued` when both are transaction
+/// announcements, both requests for any copy or both requests for listed copies, and they fit
+/// under the kind's limit ([`MAX_TX_IDS_PER_ANNOUNCE`], [`MAX_TX_IDS_PER_REQUEST`]). Returns
+/// whether they were appended; `queued` is unchanged otherwise.
 fn append_tx_ids(queued: &mut Message, message: &Message) -> bool {
-    let (queued_ids, tx_ids, limit) = match (queued, message) {
+    match (queued, message) {
         (Message::TxAnnounce(queued_ids), Message::TxAnnounce(tx_ids)) => {
-            (queued_ids, tx_ids, MAX_TX_IDS_PER_ANNOUNCE)
+            append_within(queued_ids, tx_ids, MAX_TX_IDS_PER_ANNOUNCE)
         }
         (Message::GetTxs(queued_ids), Message::GetTxs(tx_ids)) => {
-            (queued_ids, tx_ids, MAX_TX_IDS_PER_REQUEST)
+            append_within(queued_ids, tx_ids, MAX_TX_IDS_PER_REQUEST)
         }
-        _ => return false,
-    };
-    if queued_ids.len() + tx_ids.len() > limit {
+        (Message::GetListedTxs(queued_entries), Message::GetListedTxs(entries)) => {
+            append_within(queued_entries, entries, MAX_TX_IDS_PER_REQUEST)
+        }
+        _ => false,
+    }
+}
+
+/// Appends `items` to `queued` if the two fit under `limit` together. Returns whether they
+/// were appended; `queued` is unchanged otherwise.
+fn append_within<T: Clone>(queued: &mut Vec<T>, items: &[T], limit: usize) -> bool {
+    if queued.len() + items.len() > limit {
         return false;
     }
-    queued_ids.extend_from_slice(tx_ids);
+    queued.extend_from_slice(items);
     true
 }
 

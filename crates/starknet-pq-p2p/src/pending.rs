@@ -204,9 +204,19 @@ impl PendingBlocks {
 
     /// Whether a pending block misses `tx_id`, with whatever keys it lists.
     pub fn misses(&self, tx_id: TxHash) -> bool {
+        self.awaited_entry(tx_id, &[]).is_some()
+    }
+
+    /// An entry of `tx_id` that a pending block misses the copy of ([`Self::awaits`]), other
+    /// than those in `declined`: the copy a request for the transaction names (design §4.5
+    /// step 5). `None` when no pending block misses another. Of several, the one the lowest
+    /// block hash lists.
+    pub fn awaited_entry(&self, tx_id: TxHash, declined: &[TxListEntry]) -> Option<TxListEntry> {
         self.listed_by
-            .get(&tx_id)
-            .is_some_and(|listing| listing.values().any(|entry| self.awaits(entry)))
+            .get(&tx_id)?
+            .values()
+            .find(|entry| self.awaits(entry) && !declined.contains(entry))
+            .copied()
     }
 
     /// Holds a verified transaction for the pending blocks that list its entry (the keys of

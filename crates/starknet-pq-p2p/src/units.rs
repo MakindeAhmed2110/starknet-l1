@@ -139,7 +139,7 @@ pub struct ProtocolVersion(pub u16);
 
 impl ProtocolVersion {
     /// The only version this build speaks.
-    pub const V13: Self = Self(13);
+    pub const V14: Self = Self(14);
 }
 
 impl Encode for ProtocolVersion {

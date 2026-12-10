@@ -24,8 +24,8 @@ use crate::node::fast_sync::fast_sync_test::{
 };
 use crate::node::interval_sync::IntervalState;
 use crate::node::tests::{
-    FUNDS, NOW, TestNode, announce, balance, block_on, connect_with_work, deliver, disconnects,
-    funded, messages_to, node_with, pool_peer,
+    FUNDS, NOW, TestNode, announce, balance, block_on, connect_with_work, deliver, deliver_listed,
+    disconnects, funded, messages_to, node_with, pool_peer,
 };
 use crate::node::{Action, DisconnectReason, ExtendProvenChainError, PROOF_REQUEST_TIMEOUT_SECS};
 use crate::proof_verifier::{ProofCheckId, ProofVerifier};
@@ -1325,7 +1325,7 @@ fn test_a_copy_held_for_a_pending_block_does_not_replace_the_body_an_interval_wr
 
     // The rest of the block on genesis arrives and the block is stored: the row keeps the
     // body alone and its key, which the proven chain's records name.
-    deliver(&mut syncer, peer, &other);
+    deliver_listed(&mut syncer, peer, &other);
     assert!(syncer.storage.header(side.hash()).is_some());
     assert!(!syncer.pending.holds(tx_id));
     assert_eq!(syncer.storage.tx(tx_id), None);
