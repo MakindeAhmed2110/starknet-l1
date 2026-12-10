@@ -1,4 +1,4 @@
-//! SLH-DSA (FIPS 205), generic over its hash functions, at the 128s parameters.
+//! SLH-DSA (FIPS 205), generic over its hash functions and its parameter set.
 //!
 //! FIPS 205 defines SLH-DSA in terms of six tweakable hash functions (Section 4.1): `PRF`,
 //! `PRF_msg`, `H_msg`, `F`, `H` and `T_l`, and instantiates them with SHA2 or SHAKE (Section 11).
@@ -6,55 +6,141 @@
 //! standard instantiation, checked against the FIPS 205 known-answer vectors, and under the
 //! BLAKE2s instantiation of the `slh_blake2s` module, which a circuit can verify cheaply.
 //!
-//! The parameters are those of the 128s sets (FIPS 205 Table 2): n = 16, h = 63, d = 7, h' = 9,
-//! a = 12, k = 14, lg_w = 4, m = 30. Function names and numbers follow FIPS 205.
+//! The algorithm is also generic over a [`Params`] set. Two are defined, both at the 128-bit
+//! security level (`n = 16`): [`SMALL_128`] (the 128s set: a tall hypertree, small signatures,
+//! slow signing) and [`FAST_128`] (the 128f set: a short hypertree, larger signatures, fast
+//! signing), FIPS 205 Table 2. [`keygen_internal`], [`sign_internal`] and [`verify_internal`] take
+//! the set. The module-level size constants ([`LEN`], [`SIGNATURE_BYTES`], …) are the 128s values,
+//! kept for the circuit.
 //!
 //! Signing walks the trees in the same order whatever the secret key; the indices it branches on
 //! come from the message digest, which the signature reveals.
 
 use zeroize::Zeroize;
 
-/// The security parameter n: bytes of a hash value, a seed and a tree node.
+/// The security parameter n: bytes of a hash value, a seed and a tree node. The same for both sets.
 pub const N: usize = 16;
-/// The total tree height h.
-pub const FULL_HEIGHT: usize = 63;
-/// The number of hypertree layers d.
-pub const LAYERS: usize = 7;
-/// The height h' of one XMSS tree, h / d.
-pub const TREE_HEIGHT: usize = 9;
-/// The height a of one FORS tree.
-pub const FORS_HEIGHT: usize = 12;
-/// The number k of FORS trees.
-pub const FORS_TREES: usize = 14;
-/// lg_w, the bits per WOTS+ digit.
+
+/// A FIPS 205 parameter set at `n = `[`N`] bytes. Field names follow FIPS 205 Table 2; the derived
+/// quantities (digest splits, signature size) are computed from them. The WOTS+ dimensions are not
+/// here: `lg_w` is 4 in every FIPS 205 set, so [`W`], [`LEN1`], [`LEN2`] and [`LEN`] are the same
+/// for both and are module constants.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Params {
+    /// The total hypertree height h.
+    pub full_height: usize,
+    /// The number of hypertree layers d.
+    pub layers: usize,
+    /// The height a of one FORS tree.
+    pub fors_height: usize,
+    /// The number k of FORS trees.
+    pub fors_trees: usize,
+    /// m, the bytes of the message digest `H_msg` returns.
+    pub digest_bytes: usize,
+}
+
+/// The 128s parameter set (FIPS 205 Table 2): small signatures, slow signing. The set this
+/// repository ships and the signature circuit verifies.
+pub const SMALL_128: Params = Params {
+    full_height: 63,
+    layers: 7,
+    fors_height: 12,
+    fors_trees: 14,
+    digest_bytes: 30,
+};
+
+/// The 128f parameter set (FIPS 205 Table 2): larger signatures, fast signing.
+pub const FAST_128: Params = Params {
+    full_height: 66,
+    layers: 22,
+    fors_height: 6,
+    fors_trees: 33,
+    digest_bytes: 34,
+};
+
+impl Params {
+    /// The height h' = h / d of one XMSS tree.
+    pub const fn tree_height(&self) -> usize {
+        self.full_height / self.layers
+    }
+
+    /// The bytes of the digest that select the k FORS leaves: ceil(k·a / 8).
+    pub const fn md_bytes(&self) -> usize {
+        (self.fors_trees * self.fors_height).div_ceil(8)
+    }
+
+    /// The bytes of the digest that select the hypertree's bottom tree: ceil((h - h') / 8).
+    pub const fn tree_index_bytes(&self) -> usize {
+        (self.full_height - self.tree_height()).div_ceil(8)
+    }
+
+    /// The bytes of the digest that select the leaf in that tree: ceil(h / 8d).
+    pub const fn leaf_index_bytes(&self) -> usize {
+        self.full_height.div_ceil(8 * self.layers)
+    }
+
+    /// Bytes of one FORS signature: k secret values and k authentication paths of a nodes each.
+    const fn fors_signature_bytes(&self) -> usize {
+        self.fors_trees * (1 + self.fors_height) * N
+    }
+
+    /// Bytes of one XMSS signature: len WOTS+ values and an authentication path of h' nodes.
+    const fn xmss_signature_bytes(&self) -> usize {
+        (LEN + self.tree_height()) * N
+    }
+
+    /// Bytes of a signature: the randomizer R, the FORS signature and d XMSS signatures.
+    pub const fn signature_bytes(&self) -> usize {
+        N + self.fors_signature_bytes() + self.layers * self.xmss_signature_bytes()
+    }
+}
+
+/// The total tree height h, at [`SMALL_128`].
+pub const FULL_HEIGHT: usize = SMALL_128.full_height;
+/// The number of hypertree layers d, at [`SMALL_128`].
+pub const LAYERS: usize = SMALL_128.layers;
+/// The height h' of one XMSS tree, h / d, at [`SMALL_128`].
+pub const TREE_HEIGHT: usize = SMALL_128.tree_height();
+/// The height a of one FORS tree, at [`SMALL_128`].
+pub const FORS_HEIGHT: usize = SMALL_128.fors_height;
+/// The number k of FORS trees, at [`SMALL_128`].
+pub const FORS_TREES: usize = SMALL_128.fors_trees;
+/// lg_w, the bits per WOTS+ digit. 4 in every FIPS 205 parameter set.
 pub const LG_W: usize = 4;
 /// The Winternitz parameter w, 2^lg_w.
 pub const W: usize = 1 << LG_W;
-/// len1, the WOTS+ digits of an n-byte message.
+/// len1, the WOTS+ digits of an n-byte message: 8n / lg_w.
 pub const LEN1: usize = 8 * N / LG_W;
-/// len2, the WOTS+ digits of the checksum.
+/// len2, the WOTS+ digits of the checksum (FIPS 205 Table 2).
 pub const LEN2: usize = 3;
-/// len, the WOTS+ chains of one key.
+/// len, the WOTS+ chains of one key: len1 + len2.
 pub const LEN: usize = LEN1 + LEN2;
-/// m, the bytes of the message digest `H_msg` returns.
-pub const DIGEST_BYTES: usize = 30;
-/// Bytes of the digest that select the FORS leaves: ceil(k·a / 8).
-pub const MD_BYTES: usize = (FORS_TREES * FORS_HEIGHT).div_ceil(8);
-/// Bytes of the digest that select the hypertree's bottom tree: ceil((h - h/d) / 8).
-pub const TREE_INDEX_BYTES: usize = (FULL_HEIGHT - TREE_HEIGHT).div_ceil(8);
-/// Bytes of the digest that select the leaf in that tree: ceil(h / 8d).
-pub const LEAF_INDEX_BYTES: usize = FULL_HEIGHT.div_ceil(8 * LAYERS);
-/// Bytes of one FORS signature: k secret values and k authentication paths of a nodes.
-pub const FORS_SIGNATURE_BYTES: usize = FORS_TREES * (1 + FORS_HEIGHT) * N;
-/// Bytes of one XMSS signature: len WOTS+ values and an authentication path of h' nodes.
-pub const XMSS_SIGNATURE_BYTES: usize = (LEN + TREE_HEIGHT) * N;
-/// Bytes of a signature: the randomizer R, the FORS signature and d XMSS signatures.
-pub const SIGNATURE_BYTES: usize = N + FORS_SIGNATURE_BYTES + LAYERS * XMSS_SIGNATURE_BYTES;
+/// The most bytes a message digest has over the parameter sets: m of [`FAST_128`].
+pub const MAX_DIGEST_BYTES: usize = FAST_128.digest_bytes;
+/// m, the bytes of the message digest `H_msg` returns, at [`SMALL_128`].
+pub const DIGEST_BYTES: usize = SMALL_128.digest_bytes;
+/// Bytes of the digest that select the FORS leaves, at [`SMALL_128`].
+pub const MD_BYTES: usize = SMALL_128.md_bytes();
+/// Bytes of the digest that select the hypertree's bottom tree, at [`SMALL_128`].
+pub const TREE_INDEX_BYTES: usize = SMALL_128.tree_index_bytes();
+/// Bytes of the digest that select the leaf in that tree, at [`SMALL_128`].
+pub const LEAF_INDEX_BYTES: usize = SMALL_128.leaf_index_bytes();
+/// Bytes of a signature, at [`SMALL_128`].
+pub const SIGNATURE_BYTES: usize = SMALL_128.signature_bytes();
 
+const _: () = assert!(SMALL_128.digest_bytes <= MAX_DIGEST_BYTES);
 const _: () = assert!(MD_BYTES + TREE_INDEX_BYTES + LEAF_INDEX_BYTES == DIGEST_BYTES);
 const _: () = assert!(
     SIGNATURE_BYTES == 7_856,
     "the 128s signature size of FIPS 205 Table 2"
+);
+const _: () = assert!(
+    FAST_128.md_bytes() + FAST_128.tree_index_bytes() + FAST_128.leaf_index_bytes()
+        == FAST_128.digest_bytes
+);
+const _: () = assert!(
+    FAST_128.signature_bytes() == 17_088,
+    "the 128f signature size of FIPS 205 Table 2"
 );
 
 /// One hash value of n bytes.
@@ -80,7 +166,7 @@ pub enum AdrsType {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Adrs {
     pub layer: u32,
-    /// The tree address; at most 2^54 here, under FIPS 205's 96 bits.
+    /// The tree address; at most 2^63 here, under FIPS 205's 96 bits.
     pub tree: u64,
     pub kind: u32,
     pub keypair: u32,
@@ -118,13 +204,16 @@ pub trait SlhHash {
     fn prf(pk_seed: &Node, sk_seed: &Node, adrs: &Adrs) -> Node;
     /// `PRF_msg(SK.prf, opt_rand, M)`: the signature's randomizer R.
     fn prf_msg(sk_prf: &Node, opt_rand: &Node, message: &[u8]) -> Node;
-    /// `H_msg(R, PK.seed, PK.root, M)`: the m-byte message digest.
+    /// `H_msg(R, PK.seed, PK.root, M)`: the message digest, in the first `m` bytes of the
+    /// buffer, `m` being the set's `digest_bytes` (30 for 128s, 34 for 128f), at most
+    /// [`MAX_DIGEST_BYTES`]. The bytes after them are zero.
     fn h_msg(
         randomizer: &Node,
         pk_seed: &Node,
         pk_root: &Node,
         message: &[u8],
-    ) -> [u8; DIGEST_BYTES];
+        m: usize,
+    ) -> [u8; MAX_DIGEST_BYTES];
     /// `F(PK.seed, ADRS, M1)`: one chain step or one FORS leaf.
     fn f(pk_seed: &Node, adrs: &Adrs, value: &Node) -> Node;
     /// `H(PK.seed, ADRS, M2)`: a tree node from its two children.
@@ -154,7 +243,7 @@ pub fn base_2b(bytes: &[u8], b: usize, out_len: usize) -> Vec<u32> {
 }
 
 /// The len WOTS+ digits of an n-byte message: its len1 base-w digits, then the len2 digits of its
-/// checksum (FIPS 205 Algorithms 7 and 8, lines 1 to 9).
+/// checksum (FIPS 205 Algorithms 7 and 8, lines 1 to 9). The same for every set.
 pub fn wots_digits(message: &Node) -> [u32; LEN] {
     let mut digits = [0; LEN];
     let message_digits = base_2b(message, LG_W, LEN1);
@@ -274,6 +363,7 @@ fn xmss_node<Hs: SlhHash>(
 
 /// FIPS 205 Algorithm 10, `xmss_sign`.
 fn xmss_sign<Hs: SlhHash>(
+    params: &Params,
     message: &Node,
     sk_seed: &Node,
     leaf: u32,
@@ -281,16 +371,13 @@ fn xmss_sign<Hs: SlhHash>(
     adrs: &mut Adrs,
     signature: &mut Vec<u8>,
 ) {
-    let mut auth = [[0; N]; TREE_HEIGHT];
-    for (height, node) in (0u32..).zip(auth.iter_mut()) {
-        let sibling = (leaf >> height) ^ 1;
-        *node = xmss_node::<Hs>(sk_seed, sibling, height, pk_seed, adrs);
-    }
     adrs.set_type_and_clear(AdrsType::WotsHash);
     adrs.keypair = leaf;
     wots_sign::<Hs>(message, sk_seed, pk_seed, adrs, signature);
-    for node in &auth {
-        signature.extend_from_slice(node);
+    // `xmss_node` sets the address type itself, so it can run after the WOTS+ signature.
+    for height in 0..params.tree_height() as u32 {
+        let sibling = (leaf >> height) ^ 1;
+        signature.extend_from_slice(&xmss_node::<Hs>(sk_seed, sibling, height, pk_seed, adrs));
     }
 }
 
@@ -323,17 +410,18 @@ fn xmss_pk_from_sig<Hs: SlhHash>(
 
 /// The layer-`layer` tree and leaf of the hypertree path to bottom tree `tree`, leaf `leaf`
 /// (FIPS 205 Algorithms 12 and 13, lines 6 and 7).
-fn layer_position(tree: u64, leaf: u32, layer: usize) -> (u64, u32) {
+fn layer_position(params: &Params, tree: u64, leaf: u32, layer: usize) -> (u64, u32) {
     if layer == 0 {
         return (tree, leaf);
     }
-    let shift = TREE_HEIGHT * (layer - 1);
-    let layer_leaf = ((tree >> shift) & ((1 << TREE_HEIGHT) - 1)) as u32;
-    (tree >> (shift + TREE_HEIGHT), layer_leaf)
+    let shift = params.tree_height() * (layer - 1);
+    let layer_leaf = ((tree >> shift) & ((1 << params.tree_height()) - 1)) as u32;
+    (tree >> (shift + params.tree_height()), layer_leaf)
 }
 
 /// FIPS 205 Algorithm 12, `ht_sign`.
 fn ht_sign<Hs: SlhHash>(
+    params: &Params,
     message: &Node,
     sk_seed: &Node,
     pk_seed: &Node,
@@ -342,16 +430,18 @@ fn ht_sign<Hs: SlhHash>(
     signature: &mut Vec<u8>,
 ) {
     let mut root = *message;
-    for layer in 0..LAYERS {
-        let (layer_tree, layer_leaf) = layer_position(tree, leaf, layer);
+    for layer in 0..params.layers {
+        let (layer_tree, layer_leaf) = layer_position(params, tree, leaf, layer);
         let mut adrs = Adrs {
             layer: layer as u32,
             tree: layer_tree,
             ..Adrs::default()
         };
         let start = signature.len();
-        xmss_sign::<Hs>(&root, sk_seed, layer_leaf, pk_seed, &mut adrs, signature);
-        if layer < LAYERS - 1 {
+        xmss_sign::<Hs>(
+            params, &root, sk_seed, layer_leaf, pk_seed, &mut adrs, signature,
+        );
+        if layer < params.layers - 1 {
             let xmss_signature = nodes(&signature[start..]);
             root = xmss_pk_from_sig::<Hs>(layer_leaf, &xmss_signature, &root, pk_seed, &mut adrs);
         }
@@ -360,6 +450,7 @@ fn ht_sign<Hs: SlhHash>(
 
 /// FIPS 205 Algorithm 13, `ht_verify`, returning the root it computes.
 fn ht_root<Hs: SlhHash>(
+    params: &Params,
     message: &Node,
     signature: &[Node],
     pk_seed: &Node,
@@ -367,9 +458,9 @@ fn ht_root<Hs: SlhHash>(
     leaf: u32,
 ) -> Node {
     let mut node = *message;
-    let (xmss_signatures, _) = signature.as_chunks::<{ LEN + TREE_HEIGHT }>();
-    for (layer, xmss_signature) in xmss_signatures.iter().enumerate() {
-        let (layer_tree, layer_leaf) = layer_position(tree, leaf, layer);
+    let xmss_len = LEN + params.tree_height();
+    for (layer, xmss_signature) in signature.chunks_exact(xmss_len).enumerate() {
+        let (layer_tree, layer_leaf) = layer_position(params, tree, leaf, layer);
         let mut adrs = Adrs {
             layer: layer as u32,
             tree: layer_tree,
@@ -412,27 +503,30 @@ fn fors_node<Hs: SlhHash>(
     Hs::h(pk_seed, adrs, &left, &right)
 }
 
-/// The k FORS leaf indices a message digest selects (FIPS 205 Algorithms 16 and 17, line 1).
-pub fn fors_indices(md: &[u8]) -> Vec<u32> {
-    base_2b(md, FORS_HEIGHT, FORS_TREES)
+/// The k FORS leaf indices a message digest selects at `params` (FIPS 205 Algorithms 16 and 17,
+/// line 1).
+pub fn fors_indices(params: &Params, md: &[u8]) -> Vec<u32> {
+    base_2b(md, params.fors_height, params.fors_trees)
 }
 
 /// FIPS 205 Algorithm 16, `fors_sign`.
 fn fors_sign<Hs: SlhHash>(
+    params: &Params,
     md: &[u8],
     sk_seed: &Node,
     pk_seed: &Node,
     adrs: &mut Adrs,
     signature: &mut Vec<u8>,
 ) {
-    for (tree_index, leaf) in (0u32..).zip(fors_indices(md)) {
+    let fors_height = params.fors_height as u32;
+    for (tree_index, leaf) in (0u32..).zip(fors_indices(params, md)) {
         let mut secret =
-            fors_sk_gen::<Hs>(sk_seed, pk_seed, adrs, (tree_index << FORS_HEIGHT) + leaf);
+            fors_sk_gen::<Hs>(sk_seed, pk_seed, adrs, (tree_index << fors_height) + leaf);
         signature.extend_from_slice(&secret);
         secret.zeroize();
-        for height in 0..FORS_HEIGHT as u32 {
+        for height in 0..fors_height {
             let sibling = (leaf >> height) ^ 1;
-            let index = (tree_index << (FORS_HEIGHT as u32 - height)) + sibling;
+            let index = (tree_index << (fors_height - height)) + sibling;
             signature.extend_from_slice(&fors_node::<Hs>(sk_seed, index, height, pk_seed, adrs));
         }
     }
@@ -440,65 +534,67 @@ fn fors_sign<Hs: SlhHash>(
 
 /// FIPS 205 Algorithm 17, `fors_pkFromSig`.
 fn fors_pk_from_sig<Hs: SlhHash>(
+    params: &Params,
     signature: &[Node],
     md: &[u8],
     pk_seed: &Node,
     adrs: &mut Adrs,
 ) -> Node {
-    let mut roots = [[0; N]; FORS_TREES];
-    for ((tree_index, leaf), (root, tree_signature)) in (0u32..).zip(fors_indices(md)).zip(
-        roots
-            .iter_mut()
-            .zip(signature.as_chunks::<{ 1 + FORS_HEIGHT }>().0),
-    ) {
-        let (secret, auth) = tree_signature.split_at(1);
-        adrs.chain_or_height = 0;
-        adrs.hash_or_index = (tree_index << FORS_HEIGHT) + leaf;
-        let mut node = Hs::f(pk_seed, adrs, &secret[0]);
-        for (height, sibling) in (0u32..).zip(auth) {
-            adrs.chain_or_height = height + 1;
-            if (leaf >> height).is_multiple_of(2) {
-                adrs.hash_or_index /= 2;
-                node = Hs::h(pk_seed, adrs, &node, sibling);
-            } else {
-                adrs.hash_or_index = (adrs.hash_or_index - 1) / 2;
-                node = Hs::h(pk_seed, adrs, sibling, &node);
+    let fors_height = params.fors_height as u32;
+    let roots: Vec<Node> = (0u32..)
+        .zip(fors_indices(params, md))
+        .zip(signature.chunks_exact(1 + params.fors_height))
+        .map(|((tree_index, leaf), tree_signature)| {
+            let (secret, auth) = tree_signature.split_at(1);
+            adrs.chain_or_height = 0;
+            adrs.hash_or_index = (tree_index << fors_height) + leaf;
+            let mut node = Hs::f(pk_seed, adrs, &secret[0]);
+            for (height, sibling) in (0u32..).zip(auth) {
+                adrs.chain_or_height = height + 1;
+                if (leaf >> height).is_multiple_of(2) {
+                    adrs.hash_or_index /= 2;
+                    node = Hs::h(pk_seed, adrs, &node, sibling);
+                } else {
+                    adrs.hash_or_index = (adrs.hash_or_index - 1) / 2;
+                    node = Hs::h(pk_seed, adrs, sibling, &node);
+                }
             }
-        }
-        *root = node;
-    }
+            node
+        })
+        .collect();
     let mut roots_adrs = *adrs;
     roots_adrs.set_type_and_clear(AdrsType::ForsRoots);
     roots_adrs.keypair = adrs.keypair;
     Hs::t(pk_seed, &roots_adrs, &roots)
 }
 
-/// The FORS digest, the bottom tree and the leaf in it that a message digest selects (FIPS 205
-/// Algorithms 19 and 20, lines 6 to 9).
-pub fn split_digest(digest: &[u8; DIGEST_BYTES]) -> (&[u8], u64, u32) {
-    let (md, rest) = digest.split_at(MD_BYTES);
-    let (tree_bytes, leaf_bytes) = rest.split_at(TREE_INDEX_BYTES);
+/// The FORS digest, the bottom tree and the leaf in it that `digest` selects at `params` (FIPS 205
+/// Algorithms 19 and 20, lines 6 to 9). `digest` must be `params.digest_bytes` long.
+pub fn split_digest<'a>(params: &Params, digest: &'a [u8]) -> (&'a [u8], u64, u32) {
+    let (md, rest) = digest.split_at(params.md_bytes());
+    let (tree_bytes, leaf_bytes) = rest.split_at(params.tree_index_bytes());
     let tree = tree_bytes
         .iter()
         .fold(0u64, |total, byte| (total << 8) | u64::from(*byte))
-        & ((1 << (FULL_HEIGHT - TREE_HEIGHT)) - 1);
+        & ((1u64 << (params.full_height - params.tree_height())) - 1);
     let leaf = leaf_bytes
         .iter()
         .fold(0u32, |total, byte| (total << 8) | u32::from(*byte))
-        & ((1 << TREE_HEIGHT) - 1);
+        & ((1u32 << params.tree_height()) - 1);
     (md, tree, leaf)
 }
 
-/// FIPS 205 Algorithm 18, `slh_keygen_internal`: PK.root for the seeds.
-pub fn keygen_internal<Hs: SlhHash>(sk_seed: &Node, pk_seed: &Node) -> Node {
+/// FIPS 205 Algorithm 18, `slh_keygen_internal`: PK.root for the seeds at `params`.
+pub fn keygen_internal<Hs: SlhHash>(params: &Params, sk_seed: &Node, pk_seed: &Node) -> Node {
     let mut adrs = Adrs {
-        layer: LAYERS as u32 - 1,
+        layer: params.layers as u32 - 1,
         ..Adrs::default()
     };
-    xmss_node::<Hs>(sk_seed, 0, TREE_HEIGHT as u32, pk_seed, &mut adrs)
+    xmss_node::<Hs>(sk_seed, 0, params.tree_height() as u32, pk_seed, &mut adrs)
 }
 
-/// A secret key: SK.seed, SK.prf, PK.seed and PK.root. Zeroized on drop.
+/// A secret key: SK.seed, SK.prf, PK.seed and PK.root. Zeroized on drop. Independent of the set,
+/// since every part is n bytes.
 pub struct SecretKey {
     pub sk_seed: Node,
     pub sk_prf: Node,
@@ -513,14 +609,25 @@ impl Drop for SecretKey {
     }
 }
 
-/// FIPS 205 Algorithm 19, `slh_sign_internal`: the [`SIGNATURE_BYTES`]-byte signature of
+/// FIPS 205 Algorithm 19, `slh_sign_internal`: the `params.signature_bytes()`-byte signature of
 /// `message` with randomness `opt_rand`, which is PK.seed for deterministic signing.
-pub fn sign_internal<Hs: SlhHash>(message: &[u8], key: &SecretKey, opt_rand: &Node) -> Vec<u8> {
-    let mut signature = Vec::with_capacity(SIGNATURE_BYTES);
+pub fn sign_internal<Hs: SlhHash>(
+    params: &Params,
+    message: &[u8],
+    key: &SecretKey,
+    opt_rand: &Node,
+) -> Vec<u8> {
+    let mut signature = Vec::with_capacity(params.signature_bytes());
     let randomizer = Hs::prf_msg(&key.sk_prf, opt_rand, message);
     signature.extend_from_slice(&randomizer);
-    let digest = Hs::h_msg(&randomizer, &key.pk_seed, &key.pk_root, message);
-    let (md, tree, leaf) = split_digest(&digest);
+    let digest = Hs::h_msg(
+        &randomizer,
+        &key.pk_seed,
+        &key.pk_root,
+        message,
+        params.digest_bytes,
+    );
+    let (md, tree, leaf) = split_digest(params, &digest[..params.digest_bytes]);
     let mut adrs = Adrs {
         tree,
         ..Adrs::default()
@@ -528,10 +635,18 @@ pub fn sign_internal<Hs: SlhHash>(message: &[u8], key: &SecretKey, opt_rand: &No
     adrs.set_type_and_clear(AdrsType::ForsTree);
     adrs.keypair = leaf;
     let fors_start = signature.len();
-    fors_sign::<Hs>(md, &key.sk_seed, &key.pk_seed, &mut adrs, &mut signature);
+    fors_sign::<Hs>(
+        params,
+        md,
+        &key.sk_seed,
+        &key.pk_seed,
+        &mut adrs,
+        &mut signature,
+    );
     let fors_signature = nodes(&signature[fors_start..]);
-    let fors_pk = fors_pk_from_sig::<Hs>(&fors_signature, md, &key.pk_seed, &mut adrs);
+    let fors_pk = fors_pk_from_sig::<Hs>(params, &fors_signature, md, &key.pk_seed, &mut adrs);
     ht_sign::<Hs>(
+        params,
         &fors_pk,
         &key.sk_seed,
         &key.pk_seed,
@@ -539,34 +654,42 @@ pub fn sign_internal<Hs: SlhHash>(message: &[u8], key: &SecretKey, opt_rand: &No
         leaf,
         &mut signature,
     );
-    debug_assert_eq!(signature.len(), SIGNATURE_BYTES);
+    debug_assert_eq!(signature.len(), params.signature_bytes());
     signature
 }
 
 /// FIPS 205 Algorithm 20, `slh_verify_internal`: whether `signature` signs `message` for the
-/// public key PK.seed || PK.root. A signature of any other length does not.
+/// public key PK.seed || PK.root at `params`. A signature of any other length does not.
 pub fn verify_internal<Hs: SlhHash>(
+    params: &Params,
     message: &[u8],
     signature: &[u8],
     pk_seed: &Node,
     pk_root: &Node,
 ) -> bool {
-    if signature.len() != SIGNATURE_BYTES {
+    if signature.len() != params.signature_bytes() {
         return false;
     }
     let signature = nodes(signature);
     let (randomizer, rest) = signature.split_at(1);
-    let (fors_signature, ht_signature) = rest.split_at(FORS_TREES * (1 + FORS_HEIGHT));
-    let digest = Hs::h_msg(&randomizer[0], pk_seed, pk_root, message);
-    let (md, tree, leaf) = split_digest(&digest);
+    let (fors_signature, ht_signature) =
+        rest.split_at(params.fors_trees * (1 + params.fors_height));
+    let digest = Hs::h_msg(
+        &randomizer[0],
+        pk_seed,
+        pk_root,
+        message,
+        params.digest_bytes,
+    );
+    let (md, tree, leaf) = split_digest(params, &digest[..params.digest_bytes]);
     let mut adrs = Adrs {
         tree,
         ..Adrs::default()
     };
     adrs.set_type_and_clear(AdrsType::ForsTree);
     adrs.keypair = leaf;
-    let fors_pk = fors_pk_from_sig::<Hs>(fors_signature, md, pk_seed, &mut adrs);
-    ht_root::<Hs>(&fors_pk, ht_signature, pk_seed, tree, leaf) == *pk_root
+    let fors_pk = fors_pk_from_sig::<Hs>(params, fors_signature, md, pk_seed, &mut adrs);
+    ht_root::<Hs>(params, &fors_pk, ht_signature, pk_seed, tree, leaf) == *pk_root
 }
 
 /// The message pure SLH-DSA signs for `message` under `context` (FIPS 205 Algorithms 22 and 24):

@@ -5,11 +5,11 @@
 use blake2::Digest as _;
 
 use crate::slh_blake2s::{
-    Blake2sSlh, F_TAG, H_MSG_TAG, H_TAG, PRF_MSG_TAG, PRF_TAG, T_TAG, adrs_words,
+    Blake2sSlh, F_TAG, H_MSG_MGF1_TAG, H_MSG_TAG, H_TAG, PRF_MSG_TAG, PRF_TAG, T_TAG, adrs_words,
 };
 use crate::slh_dsa::{
-    Adrs, AdrsType, N, SIGNATURE_BYTES, SecretKey, SlhHash, keygen_internal, sign_internal,
-    verify_internal,
+    Adrs, AdrsType, DIGEST_BYTES, FAST_128, N, SIGNATURE_BYTES, SMALL_128, SecretKey, SlhHash,
+    keygen_internal, sign_internal, verify_internal,
 };
 
 /// BLAKE2s-256 of `parts`, concatenated, with no framing: the plain hash the instantiation is
@@ -35,12 +35,20 @@ fn sample_adrs() -> Adrs {
 
 #[test]
 fn test_tags_are_pinned_and_eight_bytes() {
-    let tags = [F_TAG, H_TAG, T_TAG, PRF_TAG, PRF_MSG_TAG, H_MSG_TAG];
+    let tags = [
+        F_TAG,
+        H_TAG,
+        T_TAG,
+        PRF_TAG,
+        PRF_MSG_TAG,
+        H_MSG_TAG,
+        H_MSG_MGF1_TAG,
+    ];
     let names: Vec<&str> = tags.iter().map(|tag| tag.as_str()).collect();
     assert_eq!(
         names,
         [
-            "SLH-F/v0", "SLH-H/v0", "SLH-T/v0", "SLH-P/v0", "SLH-R/v0", "SLH-D/v0"
+            "SLH-F/v0", "SLH-H/v0", "SLH-T/v0", "SLH-P/v0", "SLH-R/v0", "SLH-D/v0", "SLH-M/v0"
         ]
     );
 }
@@ -119,13 +127,69 @@ fn test_h_t_prf_and_prf_msg_hash_their_inputs_under_their_tags() {
 }
 
 #[test]
-fn test_h_msg_is_the_first_thirty_bytes() {
-    let digest = Blake2sSlh::h_msg(&[1; N], &[2; N], &[3; N], b"message");
+fn test_h_msg_128s_is_the_first_thirty_bytes_of_one_call() {
+    let digest = Blake2sSlh::h_msg(&[1; N], &[2; N], &[3; N], b"message", DIGEST_BYTES);
     let framing = [[8u8, 0, 0, 0].as_slice(), b"SLH-D/v0"].concat();
     assert_eq!(
-        digest.as_slice(),
+        &digest[..30],
         &blake2s(&[&framing, &[1; N], &[2; N], &[3; N], b"message"])[..30]
     );
+    // The buffer holds the longest digest of the sets; past this set's m it is zero.
+    assert_eq!(&digest[30..], &[0; 4]);
+}
+
+#[test]
+fn test_h_msg_128f_is_the_fips_sha2_shape_over_blake2s() {
+    // 128f needs m = 34 bytes; BLAKE2s outputs 32. FIPS 205's SHA-2 shape (Section 11.2.1) with
+    // BLAKE2s for SHA-256: the inputs are compressed once into a 32-byte inner digest under SLH-D,
+    // then MGF1 under SLH-M stretches the seed R || PK.seed || inner, a 4-byte big-endian counter
+    // per block. The output is BLAKE2s(seed || 0) then the first 2 bytes of BLAKE2s(seed || 1).
+    let m = FAST_128.digest_bytes;
+    assert_eq!(m, 34);
+    let (randomizer, pk_seed, pk_root) = ([1u8; N], [2u8; N], [3u8; N]);
+    let h_msg_output = Blake2sSlh::h_msg(&randomizer, &pk_seed, &pk_root, b"message", m);
+    let h_msg_framing = [[8u8, 0, 0, 0].as_slice(), b"SLH-D/v0"].concat();
+    let mgf1_framing = [[8u8, 0, 0, 0].as_slice(), b"SLH-M/v0"].concat();
+    let inner = blake2s(&[&h_msg_framing, &randomizer, &pk_seed, &pk_root, b"message"]);
+    let seed = [randomizer.as_slice(), &pk_seed, &inner].concat();
+    let block0 = blake2s(&[&mgf1_framing, &seed, &0u32.to_be_bytes()]);
+    let block1 = blake2s(&[&mgf1_framing, &seed, &1u32.to_be_bytes()]);
+    let expected: Vec<u8> = [block0.as_slice(), &block1[..2]].concat();
+    assert_eq!(h_msg_output.as_slice(), expected.as_slice());
+}
+
+#[test]
+fn test_blake2s_128f_signatures_verify_for_their_message_and_key_only() {
+    let key = SecretKey {
+        sk_seed: [4; N],
+        sk_prf: [5; N],
+        pk_seed: [6; N],
+        pk_root: keygen_internal::<Blake2sSlh>(&FAST_128, &[4; N], &[6; N]),
+    };
+    let signature = sign_internal::<Blake2sSlh>(&FAST_128, b"message", &key, &key.pk_seed);
+    assert_eq!(signature.len(), 17_088);
+    assert!(verify_internal::<Blake2sSlh>(
+        &FAST_128,
+        b"message",
+        &signature,
+        &key.pk_seed,
+        &key.pk_root
+    ));
+    assert!(!verify_internal::<Blake2sSlh>(
+        &FAST_128,
+        b"messagf",
+        &signature,
+        &key.pk_seed,
+        &key.pk_root
+    ));
+    // A 128f signature does not verify under the default 128s path (wrong length).
+    assert!(!verify_internal::<Blake2sSlh>(
+        &SMALL_128,
+        b"message",
+        &signature,
+        &key.pk_seed,
+        &key.pk_root
+    ));
 }
 
 #[test]
@@ -134,23 +198,26 @@ fn test_signatures_verify_for_their_message_and_key_only() {
         sk_seed: [1; N],
         sk_prf: [2; N],
         pk_seed: [3; N],
-        pk_root: keygen_internal::<Blake2sSlh>(&[1; N], &[3; N]),
+        pk_root: keygen_internal::<Blake2sSlh>(&SMALL_128, &[1; N], &[3; N]),
     };
-    let signature = sign_internal::<Blake2sSlh>(b"message", &key, &key.pk_seed);
+    let signature = sign_internal::<Blake2sSlh>(&SMALL_128, b"message", &key, &key.pk_seed);
     assert_eq!(signature.len(), SIGNATURE_BYTES);
     assert!(verify_internal::<Blake2sSlh>(
+        &SMALL_128,
         b"message",
         &signature,
         &key.pk_seed,
         &key.pk_root
     ));
     assert!(!verify_internal::<Blake2sSlh>(
+        &SMALL_128,
         b"messagf",
         &signature,
         &key.pk_seed,
         &key.pk_root
     ));
     assert!(!verify_internal::<Blake2sSlh>(
+        &SMALL_128,
         b"message",
         &signature,
         &key.pk_seed,
@@ -162,13 +229,19 @@ fn test_signatures_verify_for_their_message_and_key_only() {
         let mut tampered = signature.clone();
         tampered[index] ^= 1;
         assert!(
-            !verify_internal::<Blake2sSlh>(b"message", &tampered, &key.pk_seed, &key.pk_root),
+            !verify_internal::<Blake2sSlh>(
+                &SMALL_128,
+                b"message",
+                &tampered,
+                &key.pk_seed,
+                &key.pk_root
+            ),
             "byte {index}"
         );
     }
     // Deterministic: signing again gives the same bytes.
     assert_eq!(
-        sign_internal::<Blake2sSlh>(b"message", &key, &key.pk_seed),
+        sign_internal::<Blake2sSlh>(&SMALL_128, b"message", &key, &key.pk_seed),
         signature
     );
 }

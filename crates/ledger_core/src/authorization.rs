@@ -7,20 +7,24 @@
 //!
 //! The signature scheme is configurable. [`SignatureScheme`] lists the schemes an account can
 //! use; a public key names its scheme, and the address hashes the scheme's tag with the key, so an
-//! address commits to one scheme. Both schemes are hash-based, with 32-byte keys and 7,856-byte
-//! signatures. The first is a NIST standard from a RustCrypto crate, whose own known-answer tests
-//! cover it; the second is this repository's:
+//! address commits to one scheme. All three are hash-based, with 32-byte keys, and the two 128s
+//! ones have 7,856-byte signatures. The first is a NIST standard from a RustCrypto crate, whose own
+//! known-answer tests cover it; the other two are this repository's:
 //!
 //! - SLH-DSA-SHA2-128s (FIPS 205, the `slh-dsa` crate): its security rests on SHA-256 alone.
 //! - SLH-BLAKE2s-128s (the `slh_dsa` and `slh_blake2s` modules): the same algorithms and sizes with
 //!   BLAKE2s, the ledger's hash, in place of SHA-256, so a circuit can verify it cheaply. Not a
 //!   NIST parameter set: the algorithms pass the FIPS 205 vectors under SHAKE, and only the
 //!   BLAKE2s instantiation is this repository's own.
+//! - SLH-BLAKE2s-128f (the same modules): the 128f ("fast") parameters with BLAKE2s — 32-byte keys
+//!   and 17,088-byte signatures, faster to sign than 128s. Its `H_msg` is MGF1-BLAKE2s, since the
+//!   34-byte digest exceeds BLAKE2s's 32-byte output. Also not a NIST instantiation, and not yet
+//!   verified by the signature circuit.
 //!
 //! Which scheme the ledger settles on is open; another one is another variant here.
-//! Signing is deterministic in both, so a key signs a message the same way every time and needs
-//! no randomness: SLH-DSA's deterministic variant (FIPS 205 Algorithm 22 with `opt_rand` set to
-//! `PK.seed`).
+//! Signing is deterministic in all three, so a key signs a message the same way every time and
+//! needs no randomness: SLH-DSA's deterministic variant (FIPS 205 Algorithm 22 with `opt_rand` set
+//! to `PK.seed`).
 //!
 //! A signed message is a transaction hash, under its own ledger-hash tag, and the context string
 //! of every scheme names the role ([`TX_AUTHORIZATION_CONTEXT`]), so a signature made for another
@@ -43,8 +47,8 @@ pub const ADDRESS_TAG: DomainTag = DomainTag::new("SNPQ/ADDRESS/v0");
 pub const TX_AUTHORIZATION_CONTEXT: &[u8] = b"SNPQ/TX-AUTHORIZATION/v0";
 
 /// A signature scheme the default definition verifies. Encoded as a one-byte tag: 1 for
-/// SLH-DSA-SHA2-128s, 2 for SLH-BLAKE2s-128s. Tag 0 was a scheme since removed, and is not
-/// given to another: an encoding that carries it does not decode.
+/// SLH-DSA-SHA2-128s, 2 for SLH-BLAKE2s-128s, 3 for SLH-BLAKE2s-128f. Tag 0 was a scheme since
+/// removed, and is not given to another: an encoding that carries it does not decode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum SignatureScheme {
     /// SLH-DSA-SHA2-128s (FIPS 205): the SHA-256 instantiation at NIST category 1, with small
@@ -53,19 +57,28 @@ pub enum SignatureScheme {
     /// SLH-BLAKE2s-128s: SLH-DSA's algorithms at the 128s parameters with BLAKE2s (see the
     /// `slh_blake2s` module). The scheme the signature circuit verifies.
     SlhBlake2s128s,
+    /// SLH-BLAKE2s-128f: SLH-DSA's algorithms at the 128f parameters with BLAKE2s (see the
+    /// `slh_blake2s` module). Larger signatures (17,088 bytes) and faster signing than 128s; its
+    /// `H_msg` is MGF1-BLAKE2s. The signature circuit does not verify it.
+    SlhBlake2s128f,
 }
 
 impl SignatureScheme {
     /// Every scheme, in tag order.
-    pub const ALL: [Self; 2] = [Self::SlhDsaSha2_128s, Self::SlhBlake2s128s];
+    pub const ALL: [Self; 3] = [
+        Self::SlhDsaSha2_128s,
+        Self::SlhBlake2s128s,
+        Self::SlhBlake2s128f,
+    ];
 
     const SLH_DSA_SHA2_128S_TAG: u8 = 1;
     const SLH_BLAKE2S_128S_TAG: u8 = 2;
+    const SLH_BLAKE2S_128F_TAG: u8 = 3;
 
     /// Bytes of an encoded public key: SLH-DSA's `PK.seed || PK.root` (FIPS 205 Section 9.1).
     pub const fn public_key_bytes(self) -> usize {
         match self {
-            Self::SlhDsaSha2_128s | Self::SlhBlake2s128s => 32,
+            Self::SlhDsaSha2_128s | Self::SlhBlake2s128s | Self::SlhBlake2s128f => 32,
         }
     }
 
@@ -73,6 +86,7 @@ impl SignatureScheme {
     pub const fn signature_bytes(self) -> usize {
         match self {
             Self::SlhDsaSha2_128s | Self::SlhBlake2s128s => 7_856,
+            Self::SlhBlake2s128f => 17_088,
         }
     }
 
@@ -80,7 +94,7 @@ impl SignatureScheme {
     /// Algorithm 18).
     pub const fn seed_bytes(self) -> usize {
         match self {
-            Self::SlhDsaSha2_128s | Self::SlhBlake2s128s => 48,
+            Self::SlhDsaSha2_128s | Self::SlhBlake2s128s | Self::SlhBlake2s128f => 48,
         }
     }
 
@@ -89,6 +103,7 @@ impl SignatureScheme {
         match self {
             Self::SlhDsaSha2_128s => "SLH-DSA-SHA2-128s",
             Self::SlhBlake2s128s => "SLH-BLAKE2s-128s",
+            Self::SlhBlake2s128f => "SLH-BLAKE2s-128f",
         }
     }
 
@@ -96,6 +111,7 @@ impl SignatureScheme {
         match self {
             Self::SlhDsaSha2_128s => Self::SLH_DSA_SHA2_128S_TAG,
             Self::SlhBlake2s128s => Self::SLH_BLAKE2S_128S_TAG,
+            Self::SlhBlake2s128f => Self::SLH_BLAKE2S_128F_TAG,
         }
     }
 
@@ -122,6 +138,7 @@ impl Decode for SignatureScheme {
         match reader.read_u8()? {
             Self::SLH_DSA_SHA2_128S_TAG => Ok(Self::SlhDsaSha2_128s),
             Self::SLH_BLAKE2S_128S_TAG => Ok(Self::SlhBlake2s128s),
+            Self::SLH_BLAKE2S_128F_TAG => Ok(Self::SlhBlake2s128f),
             tag => Err(DecodeError::UnknownTag {
                 type_name: "SignatureScheme",
                 tag,
@@ -423,11 +440,13 @@ impl Authorization {
                     .try_verify_with_context(message, context, &signature)
                     .map_err(|_| AuthorizationError::InvalidSignature)?;
             }
-            SignatureScheme::SlhBlake2s128s => {
+            scheme @ (SignatureScheme::SlhBlake2s128s | SignatureScheme::SlhBlake2s128f) => {
+                let params = slh_blake2s_params(scheme);
                 let (pk_seed, pk_root) = key_bytes.split_at(slh::N);
                 let message =
                     slh::pure_message(context, message).expect("both contexts are under 256 bytes");
                 if !slh::verify_internal::<Blake2sSlh>(
+                    params,
                     &message,
                     signature_bytes,
                     pk_seed.try_into().expect("half of a 32-byte key"),
@@ -464,7 +483,7 @@ impl Decode for Authorization {
 }
 
 /// Signing failed. The `slh-dsa` crate refuses a context string over 255 bytes; the contexts
-/// signed here are constants under that, so no key of either scheme reports it today.
+/// signed here are constants under that, so no key of any scheme reports it today.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SigningError;
 
@@ -479,8 +498,9 @@ impl std::error::Error for SigningError {}
 /// The secret key of one scheme.
 enum SchemeSigningKey {
     SlhDsaSha2_128s(slh_dsa::SigningKey<Sha2_128s>),
-    /// The four n-byte parts, its seeds zeroized on drop.
-    SlhBlake2s128s(slh::SecretKey),
+    /// The ledger's BLAKE2s SLH-DSA at either parameter set: the four n-byte parts, its seeds
+    /// zeroized on drop. Which set is the key's scheme, held by its [`PublicKey`].
+    SlhBlake2s(slh::SecretKey),
 }
 
 /// A signing key of one of the schemes. Secret: it implements neither `Clone` nor `Display`, its
@@ -507,6 +527,10 @@ impl SigningKey {
             SignatureScheme::SlhBlake2s128s => seed
                 .try_into()
                 .map(Self::slh_blake2s_128s)
+                .map_err(|_| wrong_length),
+            SignatureScheme::SlhBlake2s128f => seed
+                .try_into()
+                .map(Self::slh_blake2s_128f)
                 .map_err(|_| wrong_length),
         }
     }
@@ -536,6 +560,17 @@ impl SigningKey {
     /// seed is the whole secret: it must come from a cryptographic RNG and stay secret; the caller
     /// zeroizes it.
     pub fn slh_blake2s_128s(seed: &[u8; 48]) -> Self {
+        Self::slh_blake2s(SignatureScheme::SlhBlake2s128s, seed)
+    }
+
+    /// The SLH-BLAKE2s-128f key derived from `seed`, as [`Self::slh_blake2s_128s`] at the 128f
+    /// parameters.
+    pub fn slh_blake2s_128f(seed: &[u8; 48]) -> Self {
+        Self::slh_blake2s(SignatureScheme::SlhBlake2s128f, seed)
+    }
+
+    /// The SLH-BLAKE2s key of `scheme` (128s or 128f) from its 48-byte seed.
+    fn slh_blake2s(scheme: SignatureScheme, seed: &[u8; 48]) -> Self {
         // Copied from the borrowed seed straight into the key, which zeroizes them on drop.
         let mut secret_key = slh::SecretKey {
             sk_seed: [0; slh::N],
@@ -546,15 +581,15 @@ impl SigningKey {
         secret_key.sk_seed.copy_from_slice(&seed[..slh::N]);
         secret_key.sk_prf.copy_from_slice(&seed[slh::N..2 * slh::N]);
         secret_key.pk_seed.copy_from_slice(&seed[2 * slh::N..]);
-        secret_key.pk_root =
-            slh::keygen_internal::<Blake2sSlh>(&secret_key.sk_seed, &secret_key.pk_seed);
-        let public_key = PublicKey::new(
-            SignatureScheme::SlhBlake2s128s,
-            &[secret_key.pk_seed, secret_key.pk_root].concat(),
-        )
-        .expect("PK.seed || PK.root is 32 bytes");
+        secret_key.pk_root = slh::keygen_internal::<Blake2sSlh>(
+            slh_blake2s_params(scheme),
+            &secret_key.sk_seed,
+            &secret_key.pk_seed,
+        );
+        let public_key = PublicKey::new(scheme, &[secret_key.pk_seed, secret_key.pk_root].concat())
+            .expect("PK.seed || PK.root is 32 bytes");
         Self {
-            secret_key: SchemeSigningKey::SlhBlake2s128s(secret_key),
+            secret_key: SchemeSigningKey::SlhBlake2s(secret_key),
             public_key,
         }
     }
@@ -588,7 +623,8 @@ impl SigningKey {
                 .to_bytes()
                 .to_vec(),
             // Deterministic: opt_rand is PK.seed (FIPS 205 Algorithm 22).
-            SchemeSigningKey::SlhBlake2s128s(secret_key) => slh::sign_internal::<Blake2sSlh>(
+            SchemeSigningKey::SlhBlake2s(secret_key) => slh::sign_internal::<Blake2sSlh>(
+                slh_blake2s_params(self.scheme()),
                 &slh::pure_message(context, message).expect("both contexts are under 256 bytes"),
                 secret_key,
                 &secret_key.pk_seed,
@@ -598,6 +634,17 @@ impl SigningKey {
             .expect("each scheme encodes signatures at its signature size");
         Ok(Authorization::new(self.public_key.clone(), signature)
             .expect("the key and the signature are of this key's scheme"))
+    }
+}
+
+/// The `slh_dsa` parameter set of an SLH-BLAKE2s scheme.
+const fn slh_blake2s_params(scheme: SignatureScheme) -> &'static slh::Params {
+    match scheme {
+        SignatureScheme::SlhBlake2s128s => &slh::SMALL_128,
+        SignatureScheme::SlhBlake2s128f => &slh::FAST_128,
+        SignatureScheme::SlhDsaSha2_128s => {
+            panic!("called for the SLH-BLAKE2s schemes only")
+        }
     }
 }
 

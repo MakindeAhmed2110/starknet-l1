@@ -403,10 +403,12 @@ Two more rules, numbered after the account design's: one of consensus and one of
     Besides the Gas rule of block validity, the encoding bounds a transaction's
     size, its definition's and its authorization's: a body holds at most 16 transfers and a definition of at most
     16,384 bytes, and an authorization is one key and one signature of a scheme the code supports, whose
-    lengths the scheme fixes (the longest is `MAX_AUTHORIZATION_BYTES`). Anything longer does not decode and can
-    be in no block. And a transaction's gas is at most `gas_max`, a network parameter no greater than
-    `block_gas_limit` (4.1, Gas rule). The values are placeholders. The encoding's bounds give every length read
-    from a peer a cap before anything is allocated for it.
+    lengths the scheme fixes. `MAX_AUTHORIZATION_BYTES`, and through it `MAX_TRANSACTION_BYTES` and the
+    Txs-reply bound, is the longest over all the schemes the code supports, not the configured one (about 17 KB,
+    set by SLH-BLAKE2s-128f). Anything longer does not decode and can be in no block. And a transaction's
+    gas is at most `gas_max`, a network parameter no greater than `block_gas_limit` (4.1, Gas rule). The values
+    are placeholders. The encoding's bounds give every length read from a peer a cap before anything is allocated
+    for it.
 
 For the node on these transactions (design part 4.5 of the transactions design, of which this is the first
 step):
@@ -1842,11 +1844,12 @@ The actions:
   definition differs: when the tip changes, when the transaction is included, and when a block holding it is
   validated.
 - **The signature scheme** (to change later). The scheme is a config value of
-  the network: SLH-BLAKE2s-128s, which the authorization proofs verify and the devnet runs by default, or
-  SLH-DSA-SHA2-128s. Both rest on a hash function alone. Their tags in the encoding are 2 and 1. Tag 0 is
-  no scheme's, and bytes that carry it do not decode. Which of the two the network keeps is open. So is
-  what session authentication (1.2) signs with, a separate question whose candidates include a lattice
-  scheme.
+  the network: SLH-BLAKE2s-128s, which the authorization proofs verify and the devnet runs by default,
+  SLH-BLAKE2s-128f, the same instantiation at the 128f parameters, which the proofs do not verify yet, or
+  SLH-DSA-SHA2-128s. All three rest on a hash function alone. Their tags in the encoding are 2, 3 and 1.
+  Tag 0 is no scheme's, and bytes that carry it do not decode. Which of them the network keeps is open.
+  So is what session authentication (1.2) signs with, a separate question whose candidates include a
+  lattice scheme.
 - `replace_bump`, and whether replacement is wanted at all.
 - `reconnect_backoff` after a disconnect; disconnect vs a misbehavior counter for the *policy* rows of 4.8.
 - Transactions held for validation are memory a peer can make the node use: at most the pending cap per peer × the

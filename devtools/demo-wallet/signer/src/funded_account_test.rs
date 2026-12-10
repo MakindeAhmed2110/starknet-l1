@@ -5,6 +5,7 @@ use crate::wallet_account::WalletAccount;
 
 const SLH_SHA2: SignatureScheme = SignatureScheme::SlhDsaSha2_128s;
 const SLH_BLAKE2S: SignatureScheme = SignatureScheme::SlhBlake2s128s;
+const SLH_BLAKE2S_128F: SignatureScheme = SignatureScheme::SlhBlake2s128f;
 
 /// The address of each funded account, as `(network, scheme, index, address hex)`: the address
 /// of its declaration, where the devnet's genesis state funds it, at a block interval of 10
@@ -26,6 +27,9 @@ const PINNED_FUNDED_ADDRESSES: &[(u64, SignatureScheme, u64, &str)] = &[
     (1, SLH_BLAKE2S, 511, "99141cd2b884908a1c8447abe338d4586de7f75fb73108767e03907dc0535711"),
     (7, SLH_BLAKE2S, 0, "82412d62c006536513ef3b4c614969cb4600c0bbfe8e1fef40d1abc4a18b126c"),
     (7, SLH_BLAKE2S, 1, "b4d855ab97620235869bdbda03981136924538119a942d6b28490b7e9677dc0a"),
+    (1, SLH_BLAKE2S_128F, 0, "e52a1133f0807bee06d00dfd9ce8760351db1ad150f12a068fee45e06c75dc48"),
+    (1, SLH_BLAKE2S_128F, 1, "eaeb4018901fdbe8fe582803106cb971e5deb8e0037148d3df92350a5696f00d"),
+    (1, SLH_BLAKE2S_128F, 2, "fe9fee59425f6e7c86c1be54f7c2038f87857dfd006179757fe04ad05eca6073"),
 ];
 
 #[test]

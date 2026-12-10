@@ -1759,7 +1759,7 @@ fn arb_transfers() -> impl Strategy<Value = Transfers> {
     })
 }
 
-/// An authorization of either scheme whose key and signature are random bytes of the scheme's
+/// An authorization of any scheme whose key and signature are random bytes of the scheme's
 /// lengths. It encodes, decodes and names its key like a signed one, and verifies for nothing:
 /// for the tests whose subject verifies no signature.
 fn arb_authorization() -> impl Strategy<Value = Authorization> {
@@ -1973,7 +1973,7 @@ proptest! {
     }
 
     /// The authorization bytes need not verify for the encoding to round-trip, so they are
-    /// random bytes of either scheme, the owner's and the guardian's as the body's signer set
+    /// random bytes of any scheme, the owner's and the guardian's as the body's signer set
     /// names them.
     #[test]
     fn transactions_round_trip(
@@ -1992,7 +1992,7 @@ proptest! {
 
     /// What a transaction's accessors read agrees with its encoding and its body, on bodies of
     /// every shape under every signer set. No accessor verifies a signature, so the
-    /// authorizations are random bytes of either scheme, the owner's and the guardian's apart.
+    /// authorizations are random bytes of any scheme, the owner's and the guardian's apart.
     #[test]
     fn the_accessors_agree_with_the_encoding_and_the_body(
         action in arb_action_body(),

@@ -5,7 +5,7 @@ use circuits::context::Context;
 use circuits::ivalue::{IValue, qm31_from_u32s};
 use circuits::ops::guess;
 use ledger_core::slh_blake2s::Blake2sSlh;
-use ledger_core::slh_dsa::{self, N, Node, SecretKey, keygen_internal, sign_internal};
+use ledger_core::slh_dsa::{self, N, Node, SMALL_128, SecretKey, keygen_internal, sign_internal};
 use stwo::core::fields::qm31::QM31;
 
 use crate::byte_wires::{constant_bytes, guess_bytes, guess_words};
@@ -92,10 +92,11 @@ fn signed(message: &[u8]) -> ([u8; 32], Vec<u32>) {
         sk_seed,
         sk_prf,
         pk_seed,
-        pk_root: keygen_internal::<Blake2sSlh>(&sk_seed, &pk_seed),
+        pk_root: keygen_internal::<Blake2sSlh>(&SMALL_128, &sk_seed, &pk_seed),
     };
-    let signature = sign_internal::<Blake2sSlh>(message, &key, &key.pk_seed);
+    let signature = sign_internal::<Blake2sSlh>(&SMALL_128, message, &key, &key.pk_seed);
     assert!(slh_dsa::verify_internal::<Blake2sSlh>(
+        &SMALL_128,
         message,
         &signature,
         &key.pk_seed,

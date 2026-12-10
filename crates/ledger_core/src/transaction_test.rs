@@ -193,7 +193,8 @@ fn test_maximum_length_is_the_longest_body_and_the_longest_authorization() {
         MAX_TRANSACTION_BYTES,
         MAX_TX_BODY_BYTES + MAX_AUTHORIZATION_BYTES
     );
-    let transaction = signed(SignatureScheme::SlhDsaSha2_128s, maximal_body());
+    // SLH-BLAKE2s-128f's authorization is the longest one.
+    let transaction = signed(SignatureScheme::SlhBlake2s128f, maximal_body());
     let bytes = transaction.encode();
     assert_eq!(bytes.len(), MAX_TRANSACTION_BYTES);
     assert_eq!(decode_exact::<Transaction>(&bytes), Ok(transaction));
