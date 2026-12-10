@@ -28,6 +28,7 @@ use crate::block::BlockHeader;
 use crate::chain_proof::ChainProof;
 use crate::hash::{Address, BlockHash, TxHash};
 use crate::proven_range::ProvenRange;
+use crate::release_outcome::ReleaseListEntry;
 use crate::seal::Seal;
 use crate::transaction::{Transaction, TransactionBody};
 use crate::tx_list_entry::{TxListEntry, listed_tx_ids};
@@ -211,6 +212,17 @@ pub enum WriteOp {
     DeleteBlockSignerKeys {
         block_hash: BlockHash,
     },
+    /// `block_releases[block_hash] = releases`, in the write that connects the block: each
+    /// delayed transfer its release phase examined, in order, with its sender and what became
+    /// of it (`docs/agents/ACCOUNT_TX_DESIGN.md`, 4.4). A local table, not state.
+    PutBlockReleases {
+        block_hash: BlockHash,
+        releases: Vec<ReleaseListEntry>,
+    },
+    /// Deletes `block_releases[block_hash]`, in the write that disconnects the block.
+    DeleteBlockReleases {
+        block_hash: BlockHash,
+    },
     /// `bans[ip] = banned_at` (seconds since the Unix epoch).
     PutBan {
         ip: IpAddr,
@@ -390,6 +402,13 @@ pub trait Storage: StateStorage {
     /// any other block.
     fn block_signer_keys(&self, block_hash: BlockHash) -> Option<Vec<SignerKeys>>;
 
+    /// Each delayed transfer the release phase of a block of the current chain above genesis
+    /// examined, in order, with its sender and what became of it: the outcomes are the list
+    /// its header's `release_commitment` is the root of (`docs/agents/ACCOUNT_TX_DESIGN.md`,
+    /// 4.4). `None` for genesis, for any other block, and for a block the node connected
+    /// before it kept the list.
+    fn block_releases(&self, block_hash: BlockHash) -> Option<Vec<ReleaseListEntry>>;
+
     fn bans(&self) -> Vec<(IpAddr, u64)>;
 
     /// The range of the proven chain that starts after the block `after` (design §8.4).
@@ -437,6 +456,7 @@ pub struct MemoryStorage {
     next_delayed_sequence_number: u64,
     block_undo: HashMap<BlockHash, BlockUndo>,
     block_signer_keys: HashMap<BlockHash, Vec<SignerKeys>>,
+    block_releases: HashMap<BlockHash, Vec<ReleaseListEntry>>,
     bans: HashMap<IpAddr, u64>,
 }
 
@@ -614,6 +634,15 @@ impl Storage for MemoryStorage {
                 WriteOp::DeleteBlockSignerKeys { block_hash } => {
                     self.block_signer_keys.remove(&block_hash);
                 }
+                WriteOp::PutBlockReleases {
+                    block_hash,
+                    releases,
+                } => {
+                    self.block_releases.insert(block_hash, releases);
+                }
+                WriteOp::DeleteBlockReleases { block_hash } => {
+                    self.block_releases.remove(&block_hash);
+                }
                 WriteOp::PutBan { ip, banned_at } => {
                     self.bans.insert(ip, banned_at);
                 }
@@ -729,6 +758,10 @@ impl Storage for MemoryStorage {
 
     fn block_signer_keys(&self, block_hash: BlockHash) -> Option<Vec<SignerKeys>> {
         self.block_signer_keys.get(&block_hash).cloned()
+    }
+
+    fn block_releases(&self, block_hash: BlockHash) -> Option<Vec<ReleaseListEntry>> {
+        self.block_releases.get(&block_hash).cloned()
     }
 
     fn bans(&self) -> Vec<(IpAddr, u64)> {

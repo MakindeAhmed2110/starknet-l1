@@ -14,7 +14,7 @@ use crate::block::test_support::header;
 use crate::block_state::BlockState;
 use crate::executor::{Executor, SignedBody, StateFailure};
 use crate::hash::{Address, BlockHash, TxHash};
-use crate::release_outcome::{ReleaseOutcome, release_commitment};
+use crate::release_outcome::{ReleaseListEntry, outcomes_of, release_commitment};
 use crate::release_phase::run_release_phase;
 use crate::rules::test_support::rules;
 use crate::storage::{
@@ -272,13 +272,13 @@ pub(crate) fn alert(sender: &TestAccount, nonce: u64, level: AlertLevel) -> Tx {
     action(sender, nonce, Action::Alert(level))
 }
 
-/// A block that was applied: its header, the gas of each of its transactions, and the
-/// outcomes of its release phase.
+/// A block that was applied: its header, the gas of each of its transactions, and the rows
+/// its release phase examined, each with its sender and its outcome.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Applied {
     pub header: BlockHeader,
     pub gas: Vec<u64>,
-    pub releases: Vec<ReleaseOutcome>,
+    pub releases: Vec<ReleaseListEntry>,
 }
 
 impl Applied {
@@ -399,15 +399,16 @@ impl World {
             .sum()
     }
 
-    /// The outcomes of the release phase of a block stamped `now` on the tip, and the gas of
-    /// each of `txs` executed in order after it, up to the first that fails: what the header
-    /// of a block of them must commit to and sum. A phase that fails gives no outcome.
-    pub(crate) fn outcomes_and_gas(
+    /// The rows the release phase of a block stamped `now` on the tip examines, each with its
+    /// sender and its outcome, and the gas of each of `txs` executed in order after it, up to
+    /// the first that fails: what the header of a block of them must commit to and sum. A
+    /// phase that fails gives no row.
+    pub(crate) fn releases_and_gas(
         &self,
         now: u64,
         base_price: u64,
         txs: &[Tx],
-    ) -> (Vec<ReleaseOutcome>, Vec<u64>) {
+    ) -> (Vec<ReleaseListEntry>, Vec<u64>) {
         let mut state = BlockState::new(&self.executor, &self.storage);
         let releases = run_release_phase(&mut state, &self.params, now).unwrap_or_default();
         let pricing = Pricing::InBlock {
@@ -435,13 +436,13 @@ impl World {
     /// The header of a block of `txs` stamped `now` at `base_price`, with the gas and the
     /// release commitment the state asks of it.
     pub(crate) fn header_of(&self, now: u64, base_price: u64, txs: &[Tx]) -> Applied {
-        let (releases, gas) = self.outcomes_and_gas(now, base_price, txs);
+        let (releases, gas) = self.releases_and_gas(now, base_price, txs);
         let header = BlockHeader {
             reward_address: PRODUCER,
             gas: gas.iter().sum(),
             base_price,
             timestamp: now,
-            release_commitment: release_commitment(&releases),
+            release_commitment: release_commitment(&outcomes_of(&releases)),
             // Tells the blocks of a test apart, so that each has its own undo record.
             ..header(BlockHash::default(), self.num_blocks)
         };

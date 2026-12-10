@@ -267,8 +267,16 @@ fn apply_moves_amounts_burns_the_base_fee_and_pays_the_producer_the_priority_fee
     let header = block(9, gas);
     let ops = apply(&mut executor, &storage, &header, &[tx]).unwrap();
     // Three account rows, the definition the sender's first action declares, the undo
-    // record, and the keys that signed: the one key of the sender's config.
-    assert_eq!(ops.len(), 6);
+    // record, the keys that signed (the one key of the sender's config), and the list of
+    // releases: none, the queue is empty.
+    assert_eq!(ops.len(), 7);
+    assert_eq!(
+        ops[6],
+        WriteOp::PutBlockReleases {
+            block_hash: header.hash(),
+            releases: Vec::new(),
+        }
+    );
     assert_eq!(
         ops[5],
         WriteOp::PutBlockSignerKeys {
@@ -954,6 +962,13 @@ fn apply_and_revert_need_the_execution_state_and_no_node_storage() {
     );
     assert_eq!(
         ops.pop(),
+        Some(WriteOp::PutBlockReleases {
+            block_hash: header.hash(),
+            releases: Vec::new(),
+        })
+    );
+    assert_eq!(
+        ops.pop(),
         Some(WriteOp::PutBlockSignerKeys {
             block_hash: header.hash(),
             signer_keys: vec![SignerKeys {
@@ -967,7 +982,7 @@ fn apply_and_revert_need_the_execution_state_and_no_node_storage() {
     };
     assert_eq!(block_hash, header.hash());
     // Reverting takes the record and reads nothing: its writes are the record's rows, then
-    // the deletion of the record and of the block's signer keys.
+    // the deletion of the record, of the block's signer keys and of its list of releases.
     let mut expected: Vec<WriteOp> = undo
         .rows_before
         .iter()
@@ -976,6 +991,7 @@ fn apply_and_revert_need_the_execution_state_and_no_node_storage() {
         .collect();
     expected.push(WriteOp::DeleteBlockUndo { block_hash });
     expected.push(WriteOp::DeleteBlockSignerKeys { block_hash });
+    expected.push(WriteOp::DeleteBlockReleases { block_hash });
     assert_eq!(executor.revert(&header, undo), expected);
     assert_eq!(executor.view(&state, address(1)), record(FUNDS, 0));
     assert_eq!(executor.view(&state, address(2)), AccountRecord::default());
@@ -1002,7 +1018,8 @@ fn the_undo_record_holds_a_row_once_however_many_times_the_block_wrote_it() {
         StateRow::AccountConfig(address(2), None),
     ];
     rows_before.sort_by_key(StateRow::key);
-    assert_eq!(ops.len(), 7);
+    // Five state rows, the undo record, the keys that signed and the list of releases.
+    assert_eq!(ops.len(), 8);
     assert_eq!(
         ops[5],
         WriteOp::PutBlockUndo {
@@ -1207,7 +1224,15 @@ proptest::proptest! {
                 prop_assert_eq!(&generated_views(&executor, &storage), &generated_rows(&storage));
                 continue;
             };
-            // The last write is the keys that signed: each generated sender's one key.
+            // The last writes are the list of releases, none on an empty queue, and the keys
+            // that signed: each generated sender's one key.
+            prop_assert_eq!(
+                ops.pop(),
+                Some(WriteOp::PutBlockReleases {
+                    block_hash: header.hash(),
+                    releases: Vec::new(),
+                })
+            );
             prop_assert_eq!(
                 ops.pop(),
                 Some(WriteOp::PutBlockSignerKeys {
@@ -1327,6 +1352,9 @@ fn revert_writes_back_the_rows_of_every_state_table() {
         block_hash: header.hash(),
     });
     expected.push(WriteOp::DeleteBlockSignerKeys {
+        block_hash: header.hash(),
+    });
+    expected.push(WriteOp::DeleteBlockReleases {
         block_hash: header.hash(),
     });
     assert_eq!(ops, expected);

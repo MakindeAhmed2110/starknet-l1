@@ -15,6 +15,7 @@ use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::chain_proof::ChainProof;
 use starknet_pq_p2p::executor::{Executor, SignedBody, StateFailure};
 use starknet_pq_p2p::proven_range::ProvenRange;
+use starknet_pq_p2p::release_outcome::{ReleaseEffect, ReleaseListEntry, ReleaseOutcome};
 use starknet_pq_p2p::rules::{BasePriceRule, FixedTargetRules};
 use starknet_pq_p2p::seal::ChainId;
 use starknet_pq_p2p::storage::{BlockStatus, MemoryStorage};
@@ -267,6 +268,23 @@ fn writes() -> Vec<Vec<WriteOp>> {
                 block_hash: first_hash,
                 signer_keys: vec![signer_keys(0b1, 0), signer_keys(0b1000_0001, 0b110)],
             },
+            // What the first block's release phase did, one outcome of each effect, of two
+            // senders: these stay too.
+            WriteOp::PutBlockReleases {
+                block_hash: first_hash,
+                releases: vec![
+                    release(1, id_a, ReleaseEffect::Released),
+                    release(
+                        2,
+                        id_b,
+                        ReleaseEffect::Rescheduled {
+                            release_time: u64::MAX,
+                        },
+                    ),
+                    release(1, id_c, ReleaseEffect::DroppedCanceled),
+                    release(2, id_a, ReleaseEffect::DroppedInsufficientFunds),
+                ],
+            },
         ],
         vec![
             WriteOp::PutBlock {
@@ -286,6 +304,10 @@ fn writes() -> Vec<Vec<WriteOp>> {
                 block_hash: second_hash,
                 signer_keys: vec![],
             },
+            WriteOp::PutBlockReleases {
+                block_hash: second_hash,
+                releases: vec![release(1, id_b, ReleaseEffect::Released)],
+            },
         ],
         vec![
             WriteOp::DisconnectTip {
@@ -295,6 +317,9 @@ fn writes() -> Vec<Vec<WriteOp>> {
                 block_hash: second_hash,
             },
             WriteOp::DeleteBlockSignerKeys {
+                block_hash: second_hash,
+            },
+            WriteOp::DeleteBlockReleases {
                 block_hash: second_hash,
             },
             WriteOp::SetBlockStatus {
@@ -357,6 +382,15 @@ struct BlockRows {
     tx_list: Option<Vec<TxListEntry>>,
 }
 
+/// What a release phase did with the transfer that `tx_id` requested.
+/// An entry of a block's list of releases: a transfer of account `sender`, and its effect.
+fn release(sender: u8, tx_id: TxHash, effect: ReleaseEffect) -> ReleaseListEntry {
+    ReleaseListEntry {
+        sender: sender_address(sender),
+        outcome: ReleaseOutcome { tx_id, effect },
+    }
+}
+
 fn signer_keys(owner_bits: u8, custody_bits: u8) -> SignerKeys {
     SignerKeys {
         owner_keys: KeyBits::from_byte(owner_bits),
@@ -379,6 +413,8 @@ struct Contents {
     /// The keys that signed the transactions of every stored block, `None` for a block that
     /// has none.
     block_signer_keys: Vec<Option<Vec<SignerKeys>>>,
+    /// The list of releases of every stored block, `None` for a block that has none.
+    block_releases: Vec<Option<Vec<ReleaseListEntry>>>,
     main_chain: Vec<Option<BlockHash>>,
     tip: Option<ChainTip>,
     accounts: Vec<AccountRecord>,
@@ -456,6 +492,10 @@ fn contents(storage: &impl Storage) -> Contents {
         .iter()
         .map(|block| storage.block_signer_keys(block.block_hash))
         .collect();
+    let block_releases = blocks
+        .iter()
+        .map(|block| storage.block_releases(block.block_hash))
+        .collect();
     let mut bans = storage.bans();
     bans.sort();
     let one_by_one: Vec<Option<TransactionBody>> =
@@ -482,6 +522,7 @@ fn contents(storage: &impl Storage) -> Contents {
         blocks,
         block_undos,
         block_signer_keys,
+        block_releases,
         main_chain: (0..4)
             .map(|height| storage.main_chain_at(Height(height)))
             .collect(),
@@ -740,6 +781,46 @@ fn a_file_written_before_the_proven_chain_tables_opens_with_them_empty_and_its_s
         in_memory.write(ops);
     }
     assert_eq!(proven_contents(&reopened), proven_contents(&in_memory));
+    assert_eq!(contents(&reopened), contents(&in_memory));
+}
+
+#[test]
+fn test_a_file_written_before_the_release_table_opens_with_it_empty_and_its_state_kept() {
+    let directory = TempDir::new().unwrap();
+    // What the file holds once the table is gone: every write but those of the table.
+    let mut in_memory = MemoryStorage::new();
+    {
+        let mut on_disk = open(&directory);
+        for ops in writes() {
+            on_disk.write(ops.clone());
+            in_memory.write(
+                ops.into_iter()
+                    .filter(|op| {
+                        !matches!(
+                            op,
+                            WriteOp::PutBlockReleases { .. } | WriteOp::DeleteBlockReleases { .. }
+                        )
+                    })
+                    .collect(),
+            );
+        }
+        // A file of this format version from before the table has none.
+        let transaction = on_disk.database.begin_write().unwrap();
+        assert!(transaction.delete_table(BLOCK_RELEASES).unwrap());
+        transaction.commit().unwrap();
+    }
+    let mut reopened = open(&directory);
+    assert_eq!(contents(&reopened), contents(&in_memory));
+    // The table it gained takes the writes.
+    let block_hash = BlockHash::from([0xab; 32]);
+    let releases = vec![release(1, TxHash::from([1; 32]), ReleaseEffect::Released)];
+    let put = vec![WriteOp::PutBlockReleases {
+        block_hash,
+        releases: releases.clone(),
+    }];
+    reopened.write(put.clone());
+    in_memory.write(put);
+    assert_eq!(reopened.block_releases(block_hash), Some(releases));
     assert_eq!(contents(&reopened), contents(&in_memory));
 }
 
@@ -1570,6 +1651,8 @@ proptest::proptest! {
                     txs.len()
                 ])
             );
+            // The generated chain queues no transfer, so no release phase examines a row.
+            proptest::prop_assert_eq!(on_disk.block_releases(header.hash()), Some(Vec::new()));
             applied.push((header, bytes_at_tip));
             parent_hash = header.hash();
         }
@@ -1583,6 +1666,7 @@ proptest::proptest! {
             proptest::prop_assert_eq!(accounts_table_bytes(&on_disk), bytes_before_block);
             proptest::prop_assert_eq!(on_disk.block_undo(header.hash()), None);
             proptest::prop_assert_eq!(on_disk.block_signer_keys(header.hash()), None);
+            proptest::prop_assert_eq!(on_disk.block_releases(header.hash()), None);
             assert_same_state_and_undo_records(&on_disk, &in_memory, &block_hashes);
         }
     }

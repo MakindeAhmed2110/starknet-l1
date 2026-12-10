@@ -87,6 +87,56 @@ fn test_a_block_signer_keys_row_is_a_count_and_two_bytes_a_transaction() {
 }
 
 #[test]
+fn test_a_block_releases_row_is_a_count_and_each_sender_and_outcome_as_the_commitment_encodes_it() {
+    use starknet_pq_p2p::release_outcome::{ReleaseEffect, ReleaseListEntry, ReleaseOutcome};
+    let releases = vec![
+        ReleaseListEntry {
+            sender: Address::from([0xa1; 32]),
+            outcome: ReleaseOutcome {
+                tx_id: TxHash::from([1; 32]),
+                effect: ReleaseEffect::Released,
+            },
+        },
+        ReleaseListEntry {
+            sender: Address::from([0xa2; 32]),
+            outcome: ReleaseOutcome {
+                tx_id: TxHash::from([2; 32]),
+                effect: ReleaseEffect::Rescheduled {
+                    release_time: 0x0102_0304_0506_0708,
+                },
+            },
+        },
+    ];
+    let bytes = encode_block_releases(&releases);
+    let mut expected = vec![2, 0, 0, 0];
+    expected.extend_from_slice(&[0xa1; 32]);
+    expected.extend_from_slice(&[1; 32]);
+    expected.push(0);
+    expected.extend_from_slice(&[0xa2; 32]);
+    expected.extend_from_slice(&[2; 32]);
+    expected.push(1);
+    expected.extend_from_slice(&0x0102_0304_0506_0708_u64.to_le_bytes());
+    assert_eq!(bytes, expected);
+    assert_eq!(
+        decode_block_releases(&mut Reader::new(&bytes)),
+        Ok(releases)
+    );
+    assert_eq!(encode_block_releases(&[]), vec![0, 0, 0, 0]);
+    assert_eq!(
+        decode_block_releases(&mut Reader::new(&[0, 0, 0, 0])),
+        Ok(vec![])
+    );
+    // A row cut short within the reschedule's time does not decode.
+    assert_eq!(
+        decode_block_releases(&mut Reader::new(&bytes[..bytes.len() - 1])),
+        Err(DecodeError::UnexpectedEnd {
+            needed: 8,
+            remaining: 7
+        })
+    );
+}
+
+#[test]
 fn a_chain_tip_and_a_transaction_id_list_round_trip() {
     let tip = ChainTip {
         hash: BlockHash::from([1; 32]),

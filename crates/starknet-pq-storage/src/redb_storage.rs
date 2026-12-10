@@ -32,6 +32,7 @@ use starknet_pq_p2p::authorization_record::{AuthorizationRecord, RecordSigners, 
 use starknet_pq_p2p::chain_proof::ChainProof;
 use starknet_pq_p2p::hash::{Address, BlockHash, TxHash};
 use starknet_pq_p2p::proven_range::ProvenRange;
+use starknet_pq_p2p::release_outcome::ReleaseListEntry;
 use starknet_pq_p2p::seal::Seal;
 use starknet_pq_p2p::storage::{
     BlockUndo, ChainTip, StateRow, StateStorage, Storage, StoredHeader, WriteOp,
@@ -41,10 +42,10 @@ use starknet_pq_p2p::units::Height;
 use tracing::error;
 
 use crate::table_rows::{
-    ban_key, decode_account, decode_block_records, decode_block_signer_keys, decode_block_undo,
-    decode_chain_tip, decode_stored_header, decode_tx_list, encode_account, encode_block_records,
-    encode_block_signer_keys, encode_block_undo, encode_chain_tip, encode_stored_header,
-    encode_tx_list,
+    ban_key, decode_account, decode_block_records, decode_block_releases, decode_block_signer_keys,
+    decode_block_undo, decode_chain_tip, decode_stored_header, decode_tx_list, encode_account,
+    encode_block_records, encode_block_releases, encode_block_signer_keys, encode_block_undo,
+    encode_chain_tip, encode_stored_header, encode_tx_list,
 };
 
 type HashKey = &'static [u8; 32];
@@ -98,6 +99,10 @@ const BLOCK_RECORDS: TableDefinition<HashKey, &[u8]> = TableDefinition::new("blo
 /// ([`encode_block_signer_keys`]), for a block of the current chain above genesis.
 const BLOCK_SIGNER_KEYS: TableDefinition<HashKey, &[u8]> =
     TableDefinition::new("block_signer_keys");
+/// Block hash → each row the block's release phase examined, with its sender and its outcome
+/// ([`encode_block_releases`]), for a block of the current chain above genesis. A local table, not state. A file written before
+/// it gains it empty: the blocks connected before then have no row.
+const BLOCK_RELEASES: TableDefinition<HashKey, &[u8]> = TableDefinition::new("block_releases");
 /// The height a checkpoint ends at → the encoded chain proof (design §8.4). A file written
 /// before it gains it empty.
 const CHECKPOINTS: TableDefinition<u64, &[u8]> = TableDefinition::new("checkpoints");
@@ -247,6 +252,7 @@ impl RedbStorage {
             transaction.open_table(DELAYED_META)?;
             transaction.open_table(BLOCK_UNDO)?;
             transaction.open_table(BLOCK_SIGNER_KEYS)?;
+            transaction.open_table(BLOCK_RELEASES)?;
             transaction.open_table(BANS)?;
             transaction.open_table(PROVEN_RANGES)?;
             transaction.open_table(BLOCK_RECORDS)?;
@@ -291,6 +297,7 @@ impl RedbStorage {
             let mut delayed_meta = transaction.open_table(DELAYED_META)?;
             let mut block_undo = transaction.open_table(BLOCK_UNDO)?;
             let mut block_signer_keys = transaction.open_table(BLOCK_SIGNER_KEYS)?;
+            let mut block_releases = transaction.open_table(BLOCK_RELEASES)?;
             let mut bans = transaction.open_table(BANS)?;
             let mut chain_meta = transaction.open_table(CHAIN_META)?;
             let mut proven_txs = transaction.open_table(PROVEN_TXS)?;
@@ -425,6 +432,18 @@ impl RedbStorage {
                     }
                     WriteOp::DeleteBlockSignerKeys { block_hash } => {
                         block_signer_keys.remove(block_hash.as_bytes())?;
+                    }
+                    WriteOp::PutBlockReleases {
+                        block_hash,
+                        releases,
+                    } => {
+                        block_releases.insert(
+                            block_hash.as_bytes(),
+                            encode_block_releases(&releases).as_slice(),
+                        )?;
+                    }
+                    WriteOp::DeleteBlockReleases { block_hash } => {
+                        block_releases.remove(block_hash.as_bytes())?;
                     }
                     WriteOp::PutBan { ip, banned_at } => {
                         bans.insert(ban_key(ip).as_str(), banned_at)?;
@@ -699,6 +718,8 @@ const fn must_survive_a_crash(op: &WriteOp) -> bool {
         | WriteOp::DeleteBlockUndo { .. }
         | WriteOp::PutBlockSignerKeys { .. }
         | WriteOp::DeleteBlockSignerKeys { .. }
+        | WriteOp::PutBlockReleases { .. }
+        | WriteOp::DeleteBlockReleases { .. }
         | WriteOp::PutProvenRange { .. }
         | WriteOp::DeleteProvenRange { .. }
         | WriteOp::PutBlockRecords { .. }
@@ -892,6 +913,15 @@ impl Storage for RedbStorage {
             "block_signer_keys",
             block_hash.as_bytes(),
             decode_block_signer_keys,
+        )
+    }
+
+    fn block_releases(&self, block_hash: BlockHash) -> Option<Vec<ReleaseListEntry>> {
+        self.row(
+            BLOCK_RELEASES,
+            "block_releases",
+            block_hash.as_bytes(),
+            decode_block_releases,
         )
     }
 

@@ -1,4 +1,5 @@
-use ledger_core::Encode;
+use ledger_core::{DecodeError, Encode, decode_exact};
+use proptest::prelude::*;
 
 use super::*;
 use crate::block::test_support::header;
@@ -75,6 +76,152 @@ fn test_an_outcome_encodes_as_the_id_the_effect_and_a_reschedule_s_time() {
         outcome(7, ReleaseEffect::DroppedInsufficientFunds).encode(),
         dropped_for_funds
     );
+}
+
+#[test]
+fn test_an_outcome_decodes_from_its_encoding_and_refuses_an_unknown_effect_or_a_cut_one() {
+    for outcome in five_outcomes() {
+        assert_eq!(
+            decode_exact::<ReleaseOutcome>(&outcome.encode()),
+            Ok(outcome)
+        );
+    }
+    // Effect 4 names no effect.
+    let mut unknown_effect = vec![7; 32];
+    unknown_effect.push(4);
+    assert_eq!(
+        decode_exact::<ReleaseOutcome>(&unknown_effect),
+        Err(DecodeError::UnknownTag {
+            type_name: "ReleaseOutcome.effect",
+            tag: 4
+        })
+    );
+    // A reschedule whose time is cut a byte short, an outcome with no effect, and no bytes.
+    let rescheduled = outcome(
+        7,
+        ReleaseEffect::Rescheduled {
+            release_time: 1_800_000_060,
+        },
+    )
+    .encode();
+    assert_eq!(
+        decode_exact::<ReleaseOutcome>(&rescheduled[..40]),
+        Err(DecodeError::UnexpectedEnd {
+            needed: 8,
+            remaining: 7
+        })
+    );
+    assert_eq!(
+        decode_exact::<ReleaseOutcome>(&[7; 32]),
+        Err(DecodeError::UnexpectedEnd {
+            needed: 1,
+            remaining: 0
+        })
+    );
+    assert_eq!(
+        decode_exact::<ReleaseOutcome>(&[]),
+        Err(DecodeError::UnexpectedEnd {
+            needed: 32,
+            remaining: 0
+        })
+    );
+}
+
+#[test]
+fn test_an_entry_encodes_as_its_sender_then_its_outcome_and_refuses_a_cut_sender() {
+    let released = ReleaseListEntry {
+        sender: Address::from([0xa1; 32]),
+        outcome: outcome(7, ReleaseEffect::Released),
+    };
+    let rescheduled = ReleaseListEntry {
+        sender: Address::from([0xa2; 32]),
+        outcome: outcome(
+            8,
+            ReleaseEffect::Rescheduled {
+                release_time: 1_800_000_060,
+            },
+        ),
+    };
+    for entry in [released, rescheduled] {
+        let mut expected = entry.sender.encode();
+        expected.extend_from_slice(&entry.outcome.encode());
+        assert_eq!(entry.encode(), expected);
+        assert_eq!(decode_exact::<ReleaseListEntry>(&expected), Ok(entry));
+    }
+    assert_eq!(released.encode().len(), 65);
+    assert_eq!(rescheduled.encode().len(), 73);
+    // The commitment covers the outcomes alone, in order.
+    assert_eq!(
+        outcomes_of(&[released, rescheduled]),
+        vec![released.outcome, rescheduled.outcome]
+    );
+    assert_eq!(outcomes_of(&[]), vec![]);
+    // A sender cut a byte short, and an entry whose outcome names no effect.
+    assert_eq!(
+        decode_exact::<ReleaseListEntry>(&[0xa1; 31]),
+        Err(DecodeError::UnexpectedEnd {
+            needed: 32,
+            remaining: 31
+        })
+    );
+    let mut unknown_effect = released.encode();
+    unknown_effect[64] = 4;
+    assert_eq!(
+        decode_exact::<ReleaseListEntry>(&unknown_effect),
+        Err(DecodeError::UnknownTag {
+            type_name: "ReleaseOutcome.effect",
+            tag: 4
+        })
+    );
+}
+
+proptest! {
+    /// Any outcome, and any entry of it, decodes back from its encoding.
+    #[test]
+    fn test_any_outcome_and_entry_round_trip(
+        sender_bytes in any::<[u8; 32]>(),
+        tx_id_bytes in any::<[u8; 32]>(),
+        effect_number in 0..4_u8,
+        release_time in any::<u64>(),
+    ) {
+        let effect = match effect_number {
+            0 => ReleaseEffect::Released,
+            1 => ReleaseEffect::Rescheduled { release_time },
+            2 => ReleaseEffect::DroppedCanceled,
+            _ => ReleaseEffect::DroppedInsufficientFunds,
+        };
+        let outcome = ReleaseOutcome {
+            tx_id: TxHash::from(tx_id_bytes),
+            effect,
+        };
+        prop_assert_eq!(decode_exact::<ReleaseOutcome>(&outcome.encode()), Ok(outcome));
+        let entry = ReleaseListEntry {
+            sender: Address::from(sender_bytes),
+            outcome,
+        };
+        prop_assert_eq!(decode_exact::<ReleaseListEntry>(&entry.encode()), Ok(entry));
+    }
+
+    /// Any byte string either is refused or decodes to an outcome that encodes to it: an
+    /// outcome has one encoding.
+    #[test]
+    fn test_any_bytes_decode_to_an_outcome_only_as_its_encoding(
+        bytes in proptest::collection::vec(any::<u8>(), 30..45),
+    ) {
+        if let Ok(outcome) = decode_exact::<ReleaseOutcome>(&bytes) {
+            prop_assert_eq!(outcome.encode(), bytes);
+        }
+    }
+
+    /// The same of an entry.
+    #[test]
+    fn test_any_bytes_decode_to_an_entry_only_as_its_encoding(
+        bytes in proptest::collection::vec(any::<u8>(), 62..77),
+    ) {
+        if let Ok(entry) = decode_exact::<ReleaseListEntry>(&bytes) {
+            prop_assert_eq!(entry.encode(), bytes);
+        }
+    }
 }
 
 #[test]

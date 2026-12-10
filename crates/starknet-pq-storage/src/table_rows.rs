@@ -15,6 +15,7 @@ use ledger_core::{
 use starknet_pq_p2p::authorization_record::{AuthorizationRecord, SignerKeys};
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::hash::{Address, BlockHash};
+use starknet_pq_p2p::release_outcome::ReleaseListEntry;
 use starknet_pq_p2p::storage::{BlockStatus, BlockUndo, ChainTip, StateRow, StoredHeader};
 use starknet_pq_p2p::tx_list_entry::TxListEntry;
 use starknet_pq_p2p::units::{Height, Work};
@@ -121,6 +122,22 @@ pub fn encode_block_signer_keys(signer_keys: &[SignerKeys]) -> Vec<u8> {
 pub fn decode_block_signer_keys(reader: &mut Reader<'_>) -> Result<Vec<SignerKeys>, DecodeError> {
     // The row was written by this process for a block it executed: the input bounds the count.
     decode_list(reader, "block signer keys", usize::MAX)
+}
+
+/// A `block_releases` row: a `u32` count, then each row the block's release phase examined,
+/// in order: its sender, then its outcome as a leaf of the release commitment encodes it (65
+/// bytes, 73 for a reschedule).
+pub fn encode_block_releases(releases: &[ReleaseListEntry]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(4 + releases.len() * 73);
+    encode_list(releases, &mut out);
+    out
+}
+
+pub fn decode_block_releases(
+    reader: &mut Reader<'_>,
+) -> Result<Vec<ReleaseListEntry>, DecodeError> {
+    // The row was written by this process for a block it executed: the input bounds the count.
+    decode_list(reader, "block releases", usize::MAX)
 }
 
 /// An `accounts` row: the balance, the nonce, the alert level and the time the alert was

@@ -26,7 +26,7 @@ use crate::authorization_record::RecordSigners;
 use crate::block::BlockHeader;
 use crate::block_state::BlockState;
 use crate::hash::{Address, Digest};
-use crate::release_outcome::{ReleaseOutcome, release_commitment};
+use crate::release_outcome::{ReleaseListEntry, outcomes_of, release_commitment};
 use crate::release_phase::run_release_phase;
 use crate::rules::ConsensusRules;
 use crate::storage::{AccountRecord, BlockUndo, StateRow, StateStorage, WriteOp};
@@ -82,13 +82,15 @@ pub struct BlockFields {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppliedBlock {
     /// Every state row the block wrote, then its undo record, then the keys that signed its
-    /// transactions ([`WriteOp::PutBlockSignerKeys`]).
+    /// transactions ([`WriteOp::PutBlockSignerKeys`]), then its list of releases
+    /// ([`WriteOp::PutBlockReleases`]).
     pub writes: Vec<WriteOp>,
     /// The keys that signed each of the block's transactions, in block order.
     pub signers: Vec<ResolvedSigners>,
-    /// What the block's release phase did with each row it examined, in the order it examined
-    /// them: the list its header's `release_commitment` is the root of.
-    pub release_outcomes: Vec<ReleaseOutcome>,
+    /// Each row the block's release phase examined, in the order it examined them: its sender
+    /// and its outcome. The outcomes are the list its header's `release_commitment` is the
+    /// root of.
+    pub releases: Vec<ReleaseListEntry>,
 }
 
 /// A transaction of the account design as a block executes it: its body, and the keys whose
@@ -141,9 +143,9 @@ impl Executor {
     /// timestamp and base price. Executing reads bodies and signers only: a signature is
     /// verified, or proven, before. On success the state is the one after the block, and the
     /// returned writes hold every state row the block wrote, then its undo record, the same
-    /// rows as they were before the block, in key order, and then the keys that signed each
-    /// transaction, as bits under the configs in force at its point. On failure the state is
-    /// unchanged.
+    /// rows as they were before the block, in key order, then the keys that signed each
+    /// transaction, as bits under the configs in force at its point, and then the block's list
+    /// of releases. On failure the state is unchanged.
     pub fn apply_kinds(
         &mut self,
         storage: &impl StateStorage,
@@ -157,9 +159,9 @@ impl Executor {
             base_price: u128::from(header.base_price),
         };
         let mut state = BlockState::new(self, storage);
-        let release_outcomes = run_release_phase(&mut state, params, header.timestamp)
+        let releases = run_release_phase(&mut state, params, header.timestamp)
             .map_err(|failure| StateFailure::Release { failure })?;
-        check_release_commitment(header, release_commitment(&release_outcomes))?;
+        check_release_commitment(header, release_commitment(&outcomes_of(&releases)))?;
         let (block_totals, signers) =
             execute_transactions(&mut state, params, pricing, header.timestamp, transactions)?;
         close_block(&mut state, rules, block_gas_limit, header, block_totals)?;
@@ -169,10 +171,14 @@ impl Executor {
             block_hash: header.hash(),
             signer_keys: signers.iter().map(|signers| signers.signer_keys).collect(),
         });
+        writes.push(WriteOp::PutBlockReleases {
+            block_hash: header.hash(),
+            releases: releases.clone(),
+        });
         Ok(AppliedBlock {
             writes,
             signers,
-            release_outcomes,
+            releases,
         })
     }
 
@@ -199,7 +205,7 @@ impl Executor {
         selection: &[SignedBody<'_>],
     ) -> Result<BlockFields, StateFailure> {
         let mut state = BlockState::new(self, storage);
-        let release_outcomes = run_release_phase(&mut state, params, now)
+        let releases = run_release_phase(&mut state, params, now)
             .map_err(|failure| StateFailure::Release { failure })?;
         let pricing = Pricing::InBlock { base_price };
         let mut gas = 0u64;
@@ -239,26 +245,26 @@ impl Executor {
         }
         Ok(BlockFields {
             gas,
-            release_commitment: release_commitment(&release_outcomes),
+            release_commitment: release_commitment(&outcomes_of(&releases)),
             priority_fees,
             left_out,
             failed,
         })
     }
 
-    /// The outcomes of the release phase of a block after the tip stamped `now`, in seconds
-    /// since the Unix epoch, in the order the phase examined the rows: what the block's
-    /// `release_commitment` commits to. Nothing is written.
+    /// The rows the release phase of a block after the tip stamped `now`, in seconds since
+    /// the Unix epoch, would examine, in order: each with its sender and its outcome. The
+    /// outcomes are what the block's `release_commitment` commits to. Nothing is written.
     ///
     /// # Errors
     ///
     /// [`StateFailure::Release`] when the phase finds the state breaking one of its rules.
-    pub fn release_outcomes(
+    pub fn releases(
         &self,
         storage: &impl StateStorage,
         params: &ExecutionParams,
         now: u64,
-    ) -> Result<Vec<ReleaseOutcome>, StateFailure> {
+    ) -> Result<Vec<ReleaseListEntry>, StateFailure> {
         let mut state = BlockState::new(self, storage);
         run_release_phase(&mut state, params, now)
             .map_err(|failure| StateFailure::Release { failure })
@@ -314,14 +320,18 @@ impl Executor {
     /// Reverts the tip block, whose header is `header`, from `undo`, its undo record: every
     /// row the block wrote is written back as it was before the block, which deletes a row
     /// that was absent. The state is then the one after the parent. The returned writes hold
-    /// the state rows and then delete the undo record and the keys that signed the block's
-    /// transactions. No transaction is read, and neither is the state.
+    /// the state rows and then delete the undo record, the keys that signed the block's
+    /// transactions and its list of releases. No transaction is read, and neither is the
+    /// state.
     pub fn revert(&mut self, header: &BlockHeader, undo: BlockUndo) -> Vec<WriteOp> {
         let mut ops = self.commit(undo.rows_before);
         ops.push(WriteOp::DeleteBlockUndo {
             block_hash: header.hash(),
         });
         ops.push(WriteOp::DeleteBlockSignerKeys {
+            block_hash: header.hash(),
+        });
+        ops.push(WriteOp::DeleteBlockReleases {
             block_hash: header.hash(),
         });
         ops

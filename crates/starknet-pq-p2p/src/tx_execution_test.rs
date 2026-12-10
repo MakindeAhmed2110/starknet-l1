@@ -1601,7 +1601,7 @@ fn valid_txs(world: &World, now: u64, actions: &[GeneratedAction]) -> Vec<Tx> {
             .count();
         let nonce = world.nonce(sender) + u64::try_from(num_kept_of_sender).unwrap();
         txs.push(generated_tx(generated, nonce, &mut num_new_addresses));
-        let (_, gas) = world.outcomes_and_gas(now, 1, &txs);
+        let (_, gas) = world.releases_and_gas(now, 1, &txs);
         if gas.len() < txs.len() {
             txs.pop();
         }

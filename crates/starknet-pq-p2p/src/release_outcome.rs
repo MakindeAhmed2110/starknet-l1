@@ -5,9 +5,9 @@
 //! parent's state and the block's timestamp. The header commits to them, so that two nodes
 //! whose release phases disagree do not diverge silently: the protocol has no state root.
 
-use ledger_core::Encode;
+use ledger_core::{Decode, DecodeError, Encode, Reader};
 
-use crate::hash::{Digest, DomainTag, TxHash};
+use crate::hash::{Address, Digest, DomainTag, TxHash};
 use crate::merkle::{ListTags, PathSibling, list_path, list_root, root_of_path};
 
 /// Domain tag of a leaf of the release commitment: `H(tag, outcome)`.
@@ -71,6 +71,60 @@ impl Encode for ReleaseOutcome {
             }
         }
     }
+}
+
+impl Decode for ReleaseOutcome {
+    fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let tx_id = TxHash::decode_from(reader)?;
+        let effect = match reader.read_u8()? {
+            EFFECT_RELEASED => ReleaseEffect::Released,
+            EFFECT_RESCHEDULED => ReleaseEffect::Rescheduled {
+                release_time: reader.read_u64()?,
+            },
+            EFFECT_DROPPED_CANCELED => ReleaseEffect::DroppedCanceled,
+            EFFECT_DROPPED_INSUFFICIENT_FUNDS => ReleaseEffect::DroppedInsufficientFunds,
+            tag => {
+                return Err(DecodeError::UnknownTag {
+                    type_name: "ReleaseOutcome.effect",
+                    tag,
+                });
+            }
+        };
+        Ok(Self { tx_id, effect })
+    }
+}
+
+/// One entry of a block's list of releases (`docs/agents/ACCOUNT_TX_DESIGN.md`, 4.4): the
+/// account that requested the transfer, and what became of it. The commitment covers the
+/// outcome alone; the sender is the one the row the phase examined names.
+///
+/// Encoded as the sender, then the outcome as a leaf of the commitment encodes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ReleaseListEntry {
+    /// The account that requested the transfer.
+    pub sender: Address,
+    pub outcome: ReleaseOutcome,
+}
+
+impl Encode for ReleaseListEntry {
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        self.sender.encode_to(out);
+        self.outcome.encode_to(out);
+    }
+}
+
+impl Decode for ReleaseListEntry {
+    fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(Self {
+            sender: Address::decode_from(reader)?,
+            outcome: ReleaseOutcome::decode_from(reader)?,
+        })
+    }
+}
+
+/// The outcome of each of `entries`, in their order: what the commitment covers.
+pub fn outcomes_of(entries: &[ReleaseListEntry]) -> Vec<ReleaseOutcome> {
+    entries.iter().map(|entry| entry.outcome).collect()
 }
 
 /// The encoded leaves of `outcomes`, in their order.

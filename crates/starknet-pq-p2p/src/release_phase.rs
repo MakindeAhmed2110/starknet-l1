@@ -11,7 +11,7 @@
 use ledger_core::{DelayedTransferKey, delayed_transfer_weight, transfer_wait_seconds};
 
 use crate::block_state::BlockState;
-use crate::release_outcome::{ReleaseEffect, ReleaseOutcome};
+use crate::release_outcome::{ReleaseEffect, ReleaseListEntry, ReleaseOutcome};
 use crate::storage::StateStorage;
 use crate::transaction::Amount;
 use crate::tx_execution::{
@@ -26,8 +26,8 @@ const LEAST_KEY: DelayedTransferKey = DelayedTransferKey {
 };
 
 /// Runs the release phase of a block stamped `now`, in seconds since the Unix epoch, on
-/// `state`, which holds what the block's parent left, and returns the outcome of each row it
-/// examined, in order.
+/// `state`, which holds what the block's parent left, and returns each row it examined, in
+/// order: its sender and its outcome.
 ///
 /// With a budget that starts at the network's `block_release_gas_limit`, it reads the head of
 /// the queue until there is none, the head's release time is above `now`, or the head's
@@ -57,10 +57,10 @@ pub(crate) fn run_release_phase(
     state: &mut BlockState<'_, impl StateStorage>,
     params: &ExecutionParams,
     now: u64,
-) -> Result<Vec<ReleaseOutcome>, TxFailure> {
+) -> Result<Vec<ReleaseListEntry>, TxFailure> {
     let time_grid = params.delay_params.delay_bounds().time_grid();
     let mut budget = params.delay_params.block_release_gas_limit();
-    let mut outcomes = Vec::new();
+    let mut releases = Vec::new();
     // The walk passes the successor of the key it read last, so it steps over the rows it
     // deleted without reading them again. A row it reschedules is written above `now`, where
     // the walk stops.
@@ -117,9 +117,12 @@ pub(crate) fn run_release_phase(
                 }
             }
         };
-        outcomes.push(ReleaseOutcome { tx_id, effect });
+        releases.push(ReleaseListEntry {
+            sender: sender_address,
+            outcome: ReleaseOutcome { tx_id, effect },
+        });
     }
-    Ok(outcomes)
+    Ok(releases)
 }
 
 #[cfg(test)]

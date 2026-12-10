@@ -2428,6 +2428,12 @@ fn leaving_a_block_whose_undo_record_is_gone_panics() {
         ) -> Option<Vec<crate::authorization_record::SignerKeys>> {
             self.0.block_signer_keys(block_hash)
         }
+        fn block_releases(
+            &self,
+            block_hash: BlockHash,
+        ) -> Option<Vec<crate::release_outcome::ReleaseListEntry>> {
+            self.0.block_releases(block_hash)
+        }
         fn bans(&self) -> Vec<(IpAddr, u64)> {
             self.0.bans()
         }
@@ -2568,6 +2574,12 @@ impl Storage for CountingStorage {
         block_hash: BlockHash,
     ) -> Option<Vec<crate::authorization_record::SignerKeys>> {
         self.inner.block_signer_keys(block_hash)
+    }
+    fn block_releases(
+        &self,
+        block_hash: BlockHash,
+    ) -> Option<Vec<crate::release_outcome::ReleaseListEntry>> {
+        self.inner.block_releases(block_hash)
     }
     fn bans(&self) -> Vec<(IpAddr, u64)> {
         self.inner.bans()
@@ -5779,6 +5791,12 @@ fn a_crash_at_any_write_of_a_restart_leaves_every_row_of_txs_in_the_pool_or_a_st
         ) -> Option<Vec<crate::authorization_record::SignerKeys>> {
             self.inner.block_signer_keys(block_hash)
         }
+        fn block_releases(
+            &self,
+            block_hash: BlockHash,
+        ) -> Option<Vec<crate::release_outcome::ReleaseListEntry>> {
+            self.inner.block_releases(block_hash)
+        }
         fn bans(&self) -> Vec<(IpAddr, u64)> {
             self.inner.bans()
         }
@@ -8889,26 +8907,9 @@ fn test_a_release_is_logged_and_counted_with_its_block_and_leaves_the_log_with_i
             metrics.releases_dropped_insufficient_funds,
         )
     };
-    let release_at_due_time = |node: &mut TestNode| {
-        node.tick(due_time);
-        let releasing = templates(&node.drain_actions())
-            .pop()
-            .flatten()
-            .expect("a template that releases");
-        let release_block = relayed(releasing.header, releasing.tx_list);
-        node.handle_message(
-            peer,
-            Message::BlockAnnounce(release_block.clone()),
-            due_time,
-        );
-        node.drain_actions();
-        assert_eq!(node.tip().hash, release_block.hash());
-        release_block.hash()
-    };
-
     // The block at the due time releases the transfer: the outcome is logged with that
     // block, and counted.
-    let release_block = release_at_due_time(&mut node);
+    let release_block = release_at(&mut node, peer, due_time);
     assert_eq!(
         node.release_outcomes(transfer.tx_hash()),
         &[LoggedRelease {
@@ -8935,7 +8936,7 @@ fn test_a_release_is_logged_and_counted_with_its_block_and_leaves_the_log_with_i
 
     // The transfer is still due: a block on the new tip at the due time releases it again,
     // logged with that block and counted once more.
-    let release_again = release_at_due_time(&mut node);
+    let release_again = release_at(&mut node, peer, due_time);
     assert_eq!(
         node.chain().get(release_again).unwrap().header.parent_hash,
         second.hash()
@@ -8949,6 +8950,60 @@ fn test_a_release_is_logged_and_counted_with_its_block_and_leaves_the_log_with_i
     );
     assert_eq!(releases(&node), (2, 0, 0, 0));
     assert_eq!(balance(&node, 9), WAITING_TRANSFER_AMOUNT);
+}
+
+#[test]
+fn test_a_blocks_list_of_releases_is_stored_with_it_and_deleted_when_it_leaves_the_chain() {
+    use crate::release_outcome::{ReleaseListEntry, ReleaseOutcome};
+
+    let (mut node, peer, transfer, due_time) = node_with_a_waiting_transfer();
+    let request_block = node.tip().hash;
+    // Genesis has no row. The block that requested the transfer has one: its release phase
+    // examined no row of the queue.
+    let genesis = node.storage().main_chain_at(Height(0)).expect("genesis");
+    assert_eq!(node.storage().block_releases(genesis), None);
+    assert_eq!(
+        node.storage().block_releases(request_block),
+        Some(Vec::new())
+    );
+
+    // The block at the due time releases the transfer: its row holds the transfer's sender
+    // and that outcome.
+    let release_block = release_at(&mut node, peer, due_time);
+    let released = ReleaseListEntry {
+        sender: transfer.sender(),
+        outcome: ReleaseOutcome {
+            tx_id: transfer.tx_hash(),
+            effect: ReleaseEffect::Released,
+        },
+    };
+    assert_eq!(
+        node.storage().block_releases(release_block),
+        Some(vec![released])
+    );
+
+    // A heavier branch stamped before the due time takes the release off the chain: its row
+    // is deleted with it, and the blocks of the branch have rows of their own.
+    let request_time = node.chain().get(request_block).unwrap().header.timestamp;
+    let first = block_on(request_block, &[], request_time + 1 - NOW);
+    let second = block_on(first.hash(), &[], request_time + 2 - NOW);
+    announce(&mut node, peer, &first);
+    announce(&mut node, peer, &second);
+    assert_eq!(node.tip().hash, second.hash());
+    assert_eq!(node.storage().block_releases(release_block), None);
+    for branch_block in [first.hash(), second.hash()] {
+        assert_eq!(
+            node.storage().block_releases(branch_block),
+            Some(Vec::new())
+        );
+    }
+
+    // A block on the new tip at the due time releases the transfer again, in a row of its own.
+    let release_again = release_at(&mut node, peer, due_time);
+    assert_eq!(
+        node.storage().block_releases(release_again),
+        Some(vec![released])
+    );
 }
 
 /// The requests among `actions` to `peer`: the transaction requests it is sent, in order.
@@ -9038,4 +9093,23 @@ fn announce_both(
         asked_of(&announce(node, second_peer, other), second_peer),
         vec![]
     );
+}
+
+/// Ticks `node` to `due_time` and announces from `peer` the block of the node's template
+/// then, which releases what is due. Returns the block's hash, which is the tip.
+fn release_at(node: &mut TestNode, peer: PeerId, due_time: u64) -> BlockHash {
+    node.tick(due_time);
+    let releasing = templates(&node.drain_actions())
+        .pop()
+        .flatten()
+        .expect("a template that releases");
+    let release_block = relayed(releasing.header, releasing.tx_list);
+    node.handle_message(
+        peer,
+        Message::BlockAnnounce(release_block.clone()),
+        due_time,
+    );
+    node.drain_actions();
+    assert_eq!(node.tip().hash, release_block.hash());
+    release_block.hash()
 }

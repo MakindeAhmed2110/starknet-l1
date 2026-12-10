@@ -36,7 +36,7 @@ use crate::producer::{
 use crate::proof_verifier::{ProofCheckId, ProofVerifier};
 use crate::recent::RecentSet;
 use crate::release_log::{LoggedRelease, ReleaseLog};
-use crate::release_outcome::{ReleaseEffect, ReleaseOutcome};
+use crate::release_outcome::{ReleaseEffect, ReleaseListEntry, outcomes_of};
 use crate::rules::ConsensusRules;
 use crate::seal::{Seal, SealError};
 use crate::storage::{
@@ -3302,20 +3302,16 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         self.storage.write(ops);
         self.metrics.blocks_connected += 1;
         self.metrics.txs_connected += tx_ids.len() as u64;
-        self.record_releases(block_hash, &applied.release_outcomes);
+        self.record_releases(block_hash, &applied.releases);
         true
     }
 
-    /// `block_hash` joined the current chain with `release_outcomes`: they are logged and
+    /// `block_hash` joined the current chain with `releases`: their outcomes are logged and
     /// counted.
-    pub(crate) fn record_releases(
-        &mut self,
-        block_hash: BlockHash,
-        release_outcomes: &[ReleaseOutcome],
-    ) {
-        for outcome in release_outcomes {
+    pub(crate) fn record_releases(&mut self, block_hash: BlockHash, releases: &[ReleaseListEntry]) {
+        for release in releases {
             // Metrics: a count of outcomes, which decides nothing.
-            let counter = match outcome.effect {
+            let counter = match release.outcome.effect {
                 ReleaseEffect::Released => &mut self.metrics.releases_released,
                 ReleaseEffect::Rescheduled { .. } => &mut self.metrics.releases_rescheduled,
                 ReleaseEffect::DroppedCanceled => &mut self.metrics.releases_dropped_canceled,
@@ -3325,7 +3321,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             };
             *counter += 1;
         }
-        self.release_log.connected(block_hash, release_outcomes);
+        self.release_log
+            .connected(block_hash, &outcomes_of(releases));
     }
 
     /// E8: a block failed state validation. The verdict is permanent: it depends only on the

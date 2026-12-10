@@ -27,7 +27,7 @@ use crate::node::{Action, DisconnectReason, ExtendProvenChainError, PROOF_REQUES
 use crate::proof_verifier::{ProofCheckId, ProofVerifier};
 use crate::proven_ranges_reply::ProvenRangesReply;
 use crate::release_log::LoggedRelease;
-use crate::release_outcome::{ReleaseEffect, ReleaseOutcome, release_commitment};
+use crate::release_outcome::{ReleaseEffect, ReleaseListEntry, ReleaseOutcome, release_commitment};
 use crate::storage::{
     DelayedTransfer, DelayedTransferKey, MemoryStorage, StateRow, StateStorage, Storage, WriteOp,
 };
@@ -348,6 +348,15 @@ fn test_a_release_in_a_synced_interval_is_logged_and_counted() {
     assert_eq!(syncer.metrics().signatures_verified, 0);
     assert_eq!(syncer.metrics().blocks_connected, 3);
     assert_eq!(syncer.release_outcomes(txs[1].tx_hash()), &logged);
+    // The synced release block's list is stored with it, as when it is executed alone: the
+    // guarded account's transfer, released.
+    assert_eq!(
+        syncer.storage().block_releases(release_block.hash()),
+        Some(vec![ReleaseListEntry {
+            sender: txs[1].sender(),
+            outcome: released[0],
+        }])
+    );
     let metrics = syncer.metrics();
     assert_eq!(
         (
