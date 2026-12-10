@@ -8,6 +8,8 @@
 //! read as the API writes one: `0x` and 64 lowercase hex digits. The hash and the proof are
 //! read in either case, as Bitcoin Core reads them.
 
+use std::sync::Arc;
+
 use serde_json::{Value, json};
 use starknet_pq_net::service::NodeHandle;
 use starknet_pq_p2p::aux_pow::MAX_AUX_POW_BYTES;
@@ -19,6 +21,7 @@ use tracing::warn;
 use crate::hex_param::digest_from_hex;
 use crate::mining_call::CallError;
 use crate::mining_call_service::{CallFuture, MiningCalls, method_not_found};
+use crate::mining_counters::{CalledMethod, MiningCounters, SubmissionOutcome};
 
 /// The call has another number of parameters than its method takes (Bitcoin Core's
 /// `RPC_MISC_ERROR`, which it answers with the method's usage).
@@ -44,12 +47,18 @@ const INTERNAL_ERROR: i32 = -32_603;
 pub struct AuxCalls {
     handle: NodeHandle,
     chain_id: ChainId,
+    counters: Arc<MiningCounters>,
 }
 
 impl AuxCalls {
-    /// The calls on the node of `handle`, whose rules have the chain ID `chain_id`.
-    pub const fn new(handle: NodeHandle, chain_id: ChainId) -> Self {
-        Self { handle, chain_id }
+    /// The calls on the node of `handle`, whose rules have the chain ID `chain_id`, counted
+    /// in `counters`: each by its method, and each `submitauxblock` by its outcome.
+    pub const fn new(handle: NodeHandle, chain_id: ChainId, counters: Arc<MiningCounters>) -> Self {
+        Self {
+            handle,
+            chain_id,
+            counters,
+        }
     }
 
     async fn create_aux_block(&self, params: &[Value]) -> Result<Value, CallError> {
@@ -63,7 +72,8 @@ impl AuxCalls {
         aux_block(&candidate, self.chain_id)
     }
 
-    async fn submit_aux_block(&self, params: &[Value]) -> Result<Value, CallError> {
+    /// What became of the proof `submitauxblock` is called with.
+    async fn submission(&self, params: &[Value]) -> Result<SubmissionOutcome, CallError> {
         let (block_hash, aux_pow_bytes) = proof_params(params)?;
         let submitted = self
             .handle
@@ -72,17 +82,50 @@ impl AuxCalls {
             .map_err(|_| service_stopped())?;
         proof_outcome(block_hash, submitted)
     }
+
+    async fn submit_aux_block(&self, params: &[Value]) -> Result<Value, CallError> {
+        let submission = self.submission(params).await;
+        let outcome = match &submission {
+            Ok(outcome) => *outcome,
+            Err(error) => refusal_outcome(error),
+        };
+        self.counters.count_submission(outcome);
+        submission.map(|outcome| Value::Bool(outcome == SubmissionOutcome::Stored))
+    }
 }
 
 impl MiningCalls for AuxCalls {
     fn call<'a>(&'a self, method: &'a str, params: Vec<Value>) -> CallFuture<'a> {
         Box::pin(async move {
             match method {
-                "createauxblock" => self.create_aux_block(&params).await,
-                "submitauxblock" => self.submit_aux_block(&params).await,
-                _ => Err(method_not_found()),
+                "createauxblock" => {
+                    self.counters.count_call(CalledMethod::CreateAuxBlock);
+                    self.create_aux_block(&params).await
+                }
+                "submitauxblock" => {
+                    self.counters.count_call(CalledMethod::SubmitAuxBlock);
+                    self.submit_aux_block(&params).await
+                }
+                _ => {
+                    self.counters.count_call(CalledMethod::Other);
+                    Err(method_not_found())
+                }
             }
         })
+    }
+}
+
+/// The outcome that counts a `submitauxblock` answered `error`.
+fn refusal_outcome(error: &CallError) -> SubmissionOutcome {
+    match error.code {
+        WRONG_PARAMS => SubmissionOutcome::WrongParams,
+        TYPE_ERROR => SubmissionOutcome::WrongType,
+        UNKNOWN_BLOCK => SubmissionOutcome::UnknownBlock,
+        NO_WORK => SubmissionOutcome::Syncing,
+        UNDECODABLE_PROOF => SubmissionOutcome::UndecodableProof,
+        // The one other code the call answers, [`INTERNAL_ERROR`]; a metric's label, which
+        // decides nothing.
+        _ => SubmissionOutcome::Internal,
     }
 }
 
@@ -220,10 +263,10 @@ fn proof_params(params: &[Value]) -> Result<(BlockHash, Vec<u8>), CallError> {
     Ok((BlockHash(Digest(hash_bytes)), aux_pow_bytes))
 }
 
-/// The answer to `submitauxblock` for the candidate `block_hash`, from what the node made of
-/// the proof: `true` when its block is the new tip, and `false` when the proof fails, or
-/// passes and the block did not become the tip, which is logged here since the caller is
-/// told no reason.
+/// What became of a `submitauxblock` for the candidate `block_hash`, from what the node made
+/// of the proof. The call answers `true` for [`SubmissionOutcome::Stored`], when the block
+/// is the new tip, and `false` for the others: the proof fails, or passes and the block did
+/// not become the tip, which is logged here since the caller is told no reason.
 ///
 /// # Errors
 ///
@@ -232,9 +275,9 @@ fn proof_params(params: &[Value]) -> Result<(BlockHash, Vec<u8>), CallError> {
 fn proof_outcome(
     block_hash: BlockHash,
     submitted: Result<BlockHash, AuxProofRefusal>,
-) -> Result<Value, CallError> {
+) -> Result<SubmissionOutcome, CallError> {
     match submitted {
-        Ok(_stored) => Ok(Value::Bool(true)),
+        Ok(_stored) => Ok(SubmissionOutcome::Stored),
         Err(AuxProofRefusal::Syncing) => Err(CallError::new(
             NO_WORK,
             "the node is syncing and takes no proof",
@@ -249,7 +292,7 @@ fn proof_outcome(
         )),
         Err(AuxProofRefusal::ProofFails(error)) => {
             warn!(target: "api", %block_hash, %error, "a submitted proof fails its check");
-            Ok(Value::Bool(false))
+            Ok(SubmissionOutcome::ProofFails)
         }
         Err(refusal @ (AuxProofRefusal::TransactionGone | AuxProofRefusal::NotConnected)) => {
             warn!(
@@ -258,7 +301,11 @@ fn proof_outcome(
                 ?refusal,
                 "a submitted proof passes, and its block did not become the tip"
             );
-            Ok(Value::Bool(false))
+            Ok(if matches!(refusal, AuxProofRefusal::TransactionGone) {
+                SubmissionOutcome::TransactionGone
+            } else {
+                SubmissionOutcome::NotConnected
+            })
         }
     }
 }

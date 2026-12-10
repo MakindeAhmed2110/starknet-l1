@@ -24,6 +24,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tower::{Layer, Service};
 
 use crate::mining_call::{CallError, METHOD_NOT_FOUND, answer, read_call};
+use crate::mining_counters::{MiningCounters, RequestRefusal};
 
 /// The future of a call's outcome.
 pub type CallFuture<'a> = Pin<Box<dyn Future<Output = Result<Value, CallError>> + Send + 'a>>;
@@ -56,23 +57,26 @@ pub struct MiningCallLayer {
     connection_slots: Arc<Semaphore>,
     max_request_bytes: usize,
     request_timeout: Duration,
+    counters: Arc<MiningCounters>,
 }
 
 impl MiningCallLayer {
     /// A layer that answers with `calls` on at most `max_connections` connections at a time,
     /// and reads bodies of `max_request_bytes` bytes at most, each within `request_timeout` of its request's
-    /// head.
+    /// head. It counts the requests it refuses in `counters`.
     pub fn new(
         calls: Arc<dyn MiningCalls>,
         max_connections: usize,
         max_request_bytes: usize,
         request_timeout: Duration,
+        counters: Arc<MiningCounters>,
     ) -> Self {
         Self {
             calls,
             connection_slots: Arc::new(Semaphore::new(max_connections)),
             max_request_bytes,
             request_timeout,
+            counters,
         }
     }
 }
@@ -129,26 +133,33 @@ impl Service<HttpRequest> for MiningCallService {
             calls,
             max_request_bytes,
             request_timeout,
+            counters,
             ..
         } = self.layer.clone();
         let has_connection_slot = self.connection_slot.is_some();
         Box::pin(async move {
             if !has_connection_slot {
+                counters.count_refusal(RequestRefusal::OverCapacity);
                 return Ok(response(StatusCode::TOO_MANY_REQUESTS, Vec::new()));
             }
             let body = Limited::new(request.into_body(), max_request_bytes).collect();
             let Ok(body) = tokio::time::timeout(request_timeout, body).await else {
                 // An error closes the connection without an answer, as the server does
                 // for a head that takes as long.
+                counters.count_refusal(RequestRefusal::TimedOut);
                 return Err(BoxError::from("the request's body did not arrive in time"));
             };
             let body = match body {
                 Ok(body) => body.to_bytes(),
                 Err(error) if error.is::<LengthLimitError>() => {
+                    counters.count_refusal(RequestRefusal::TooLarge);
                     return Ok(response(StatusCode::PAYLOAD_TOO_LARGE, Vec::new()));
                 }
                 // The caller stopped sending, or sent what is not HTTP.
-                Err(_) => return Ok(response(StatusCode::BAD_REQUEST, Vec::new())),
+                Err(_) => {
+                    counters.count_refusal(RequestRefusal::Malformed);
+                    return Ok(response(StatusCode::BAD_REQUEST, Vec::new()));
+                }
             };
             let (id, is_json_rpc_2, outcome) = match read_call(&body) {
                 Ok(call) => (
@@ -156,12 +167,15 @@ impl Service<HttpRequest> for MiningCallService {
                     call.is_json_rpc_2,
                     calls.call(&call.method, call.params).await,
                 ),
-                Err(not_a_call) => (
-                    not_a_call.id,
-                    // A request that is no call is answered as a legacy one.
-                    false,
-                    Err(not_a_call.error),
-                ),
+                Err(not_a_call) => {
+                    counters.count_refusal(RequestRefusal::Malformed);
+                    (
+                        not_a_call.id,
+                        // A request that is no call is answered as a legacy one.
+                        false,
+                        Err(not_a_call.error),
+                    )
+                }
             };
             let (status, body) = answer(id, is_json_rpc_2, outcome);
             let status = StatusCode::from_u16(status)

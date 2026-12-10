@@ -563,6 +563,56 @@ fn other_paths_methods_and_malformed_requests_get_an_error_status() {
     }
 }
 
+#[test]
+fn a_mining_port_exposes_every_count_under_its_label() {
+    let counts = MiningCounts {
+        calls: [1, 2, 3],
+        submissions: [4, 5, 6, 7, 8, 9, 10, 11, 12, 13],
+        refusals: [14, 15, 16, 17, 18],
+    };
+    let exposition = render_mining_port(&counts);
+    let samples: Vec<&str> = exposition
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .collect();
+    assert_eq!(
+        samples,
+        [
+            "spq_mining_calls_total{method=\"createauxblock\"} 1",
+            "spq_mining_calls_total{method=\"submitauxblock\"} 2",
+            "spq_mining_calls_total{method=\"other\"} 3",
+            "spq_mining_submissions_total{outcome=\"stored\"} 4",
+            "spq_mining_submissions_total{outcome=\"proof_fails\"} 5",
+            "spq_mining_submissions_total{outcome=\"transaction_gone\"} 6",
+            "spq_mining_submissions_total{outcome=\"not_connected\"} 7",
+            "spq_mining_submissions_total{outcome=\"wrong_params\"} 8",
+            "spq_mining_submissions_total{outcome=\"wrong_type\"} 9",
+            "spq_mining_submissions_total{outcome=\"unknown_block\"} 10",
+            "spq_mining_submissions_total{outcome=\"syncing\"} 11",
+            "spq_mining_submissions_total{outcome=\"undecodable_proof\"} 12",
+            "spq_mining_submissions_total{outcome=\"internal\"} 13",
+            "spq_mining_requests_refused_total{reason=\"authentication\"} 14",
+            "spq_mining_requests_refused_total{reason=\"malformed\"} 15",
+            "spq_mining_requests_refused_total{reason=\"too_large\"} 16",
+            "spq_mining_requests_refused_total{reason=\"timed_out\"} 17",
+            "spq_mining_requests_refused_total{reason=\"over_capacity\"} 18",
+        ]
+    );
+    // Each metric is declared once, as a counter, before its samples.
+    let declared: Vec<&str> = exposition
+        .lines()
+        .filter(|line| line.starts_with("# TYPE "))
+        .collect();
+    assert_eq!(
+        declared,
+        [
+            "# TYPE spq_mining_calls_total counter",
+            "# TYPE spq_mining_submissions_total counter",
+            "# TYPE spq_mining_requests_refused_total counter",
+        ]
+    );
+}
+
 /// The dashboard in `deploy/k8s/dashboard.json` queries metrics by name: every `spq_` name
 /// in it must be one a process exposes, or its panel stays empty without anyone noticing.
 #[test]
@@ -572,7 +622,8 @@ fn the_dashboard_queries_only_metrics_a_process_exposes() {
         storage_file_bytes: Some(1),
         ..snapshot(Some(wallet), Some(tip_header()))
     };
-    let exposition = render(&info(Role::Wallet), &everything);
+    let mut exposition = render(&info(Role::Wallet), &everything);
+    exposition.push_str(&render_mining_port(&MiningCounts::default()));
     let mut exposed = Vec::new();
     for line in exposition.lines() {
         let Some(declared) = line.strip_prefix("# TYPE ") else {

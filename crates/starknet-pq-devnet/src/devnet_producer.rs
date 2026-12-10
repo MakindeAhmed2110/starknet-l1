@@ -11,6 +11,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use starknet_pq_api::api_server::{ApiLimits, ApiServer};
 use starknet_pq_api::aux_calls::AuxCalls;
+use starknet_pq_api::mining_counters::MiningCounters;
 use starknet_pq_api::mining_credential::MiningAuth;
 use starknet_pq_api::mining_server::{MiningLimits, MiningServer, serve_mining};
 use starknet_pq_api::network_info::{API_VERSION, NetworkInfo, TxFormat};
@@ -40,6 +41,7 @@ use crate::difficulty_adjustment::DifficultyAdjustment;
 use crate::fake_payments::{FakePayments, MIN_PAYMENT_INTERVAL, fake_payment_gas};
 use crate::metrics_endpoint::{
     MAX_CONCURRENT_SCRAPES, MetricsSnapshot, ProcessInfo, Role, WalletLoad, answer_scrape, render,
+    render_mining_port,
 };
 use crate::mining_rpc_config::MiningRpcConfig;
 
@@ -363,7 +365,7 @@ impl DevnetProducer {
     }
 
     /// Serves the mining calls (design §6.8) on `listener` to the callers `auth` admits, for
-    /// the node of this process. They are served until the returned server is stopped or
+    /// the node of this process, counted in `counters`. They are served until the returned server is stopped or
     /// dropped. Must be called on a tokio runtime.
     ///
     /// # Errors
@@ -373,12 +375,18 @@ impl DevnetProducer {
         &self,
         listener: TcpListener,
         auth: MiningAuth,
+        counters: Arc<MiningCounters>,
     ) -> io::Result<MiningServer> {
         serve_mining(
             listener,
             auth,
-            Arc::new(AuxCalls::new(self.handle().clone(), CHAIN_ID)),
+            Arc::new(AuxCalls::new(
+                self.handle().clone(),
+                CHAIN_ID,
+                Arc::clone(&counters),
+            )),
             MiningLimits::default(),
+            counters,
         )
     }
 
@@ -550,6 +558,7 @@ pub async fn run_with(
         },
         None => None,
     };
+    let mining_counters = Arc::new(MiningCounters::default());
     // After the launch, which holds the data directory, and the bind: only the one node of
     // a data directory writes its cookie file, and removes it at the end.
     let mining = match config.mining_rpc.as_ref().zip(mining_listener) {
@@ -557,7 +566,7 @@ pub async fn run_with(
             let started = mining_rpc.start_auth(config.data_dir.as_deref()).and_then(
                 |(auth, cookie_file)| {
                     producer
-                        .serve_mining(mining_listener, auth)
+                        .serve_mining(mining_listener, auth, Arc::clone(&mining_counters))
                         .map(|mining_server| (mining_server, cookie_file))
                 },
             );
@@ -618,6 +627,9 @@ pub async fn run_with(
                         // Beyond the slots the connection is dropped: the scraper asks again.
                         if let Ok(slot) = Arc::clone(&scrape_slots).try_acquire_owned() {
                             let mut metrics = render(&info, &producer.metrics_snapshot().await?);
+                            if mining.is_some() {
+                                metrics.push_str(&render_mining_port(&mining_counters.counts()));
+                            }
                             if let Some(extra_metrics) = &extra_metrics {
                                 metrics.push_str(&extra_metrics());
                             }

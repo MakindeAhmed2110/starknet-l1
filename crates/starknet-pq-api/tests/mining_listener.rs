@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use starknet_pq_api::mining_call_service::{CallFuture, MiningCalls, method_not_found};
+use starknet_pq_api::mining_counters::{MiningCounters, RequestRefusal};
 use starknet_pq_api::mining_credential::{MiningAuth, MiningCredentials, UserPassword};
 use starknet_pq_api::mining_http_layer::WRONG_CREDENTIAL_DELAY;
 use starknet_pq_api::mining_server::{MiningLimits, MiningServer, serve_mining};
@@ -46,9 +47,20 @@ impl MiningCalls for TestCalls {
     }
 }
 
-async fn serve_with(auth: MiningAuth, calls: Arc<TestCalls>, limits: MiningLimits) -> MiningServer {
+/// A port, and the counters it counts its refusals in.
+async fn serve_counted(
+    auth: MiningAuth,
+    calls: Arc<TestCalls>,
+    limits: MiningLimits,
+) -> (MiningServer, Arc<MiningCounters>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    serve_mining(listener, auth, calls, limits).unwrap()
+    let counters = Arc::new(MiningCounters::default());
+    let server = serve_mining(listener, auth, calls, limits, Arc::clone(&counters)).unwrap();
+    (server, counters)
+}
+
+async fn serve_with(auth: MiningAuth, calls: Arc<TestCalls>, limits: MiningLimits) -> MiningServer {
+    serve_counted(auth, calls, limits).await.0
 }
 
 async fn serve(auth: MiningAuth) -> MiningServer {
@@ -379,18 +391,30 @@ async fn read_until_closed(stream: &mut TcpStream, what: &str) -> String {
     String::from_utf8(sent).unwrap()
 }
 
-async fn serve_with_request_timeout(request_timeout: Duration) -> MiningServer {
+async fn serve_with_request_timeout(
+    request_timeout: Duration,
+) -> (MiningServer, Arc<MiningCounters>) {
     let limits = MiningLimits {
         request_timeout,
         ..MiningLimits::default()
     };
-    serve_with(MiningAuth::Off, Arc::new(TestCalls::default()), limits).await
+    serve_counted(MiningAuth::Off, Arc::new(TestCalls::default()), limits).await
+}
+
+/// How many requests `counters` counts as refused for `reason`.
+fn num_refused(counters: &MiningCounters, reason: RequestRefusal) -> u64 {
+    let counts = counters.counts();
+    RequestRefusal::ALL
+        .into_iter()
+        .zip(counts.refusals)
+        .find_map(|(counted, count)| (counted == reason).then_some(count))
+        .expect("every reason has a count")
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_request_whose_body_comes_late_but_inside_the_limit_is_answered() {
     let request_timeout = Duration::from_secs(4);
-    let server = serve_with_request_timeout(request_timeout).await;
+    let (server, counters) = serve_with_request_timeout(request_timeout).await;
     let body = r#"{"id":1,"method":"echo","params":[1]}"#;
 
     let mut stream = TcpStream::connect(server.local_addr()).await.unwrap();
@@ -424,12 +448,13 @@ async fn a_request_whose_body_comes_late_but_inside_the_limit_is_answered() {
     let answer = String::from_utf8(answer).unwrap();
     assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{answer:?}");
     server.stop().await;
+    assert_eq!(counters.counts().refusals, [0; 5]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_connection_whose_request_does_not_come_is_closed_no_sooner_than_the_limit() {
     let request_timeout = Duration::from_millis(500);
-    let server = serve_with_request_timeout(request_timeout).await;
+    let (server, counters) = serve_with_request_timeout(request_timeout).await;
     let addr = server.local_addr();
 
     // No head at all, half a head, and a head whose body never comes: each is closed
@@ -448,6 +473,9 @@ async fn a_connection_whose_request_does_not_come_is_closed_no_sooner_than_the_l
         );
     }
 
+    // Each is counted once as timed out, by the time its connection is closed.
+    assert_eq!(num_refused(&counters, RequestRefusal::TimedOut), 3);
+
     // A connection is closed as well when it has been answered and sends no next request.
     let body = r#"{"id":1,"method":"echo"}"#;
     let mut stream = TcpStream::connect(addr).await.unwrap();
@@ -460,10 +488,23 @@ async fn a_connection_whose_request_does_not_come_is_closed_no_sooner_than_the_l
     assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{answer:?}");
     assert!(answered.elapsed() >= request_timeout);
 
+    // What is not an HTTP request is answered by the server itself, and counted as
+    // malformed.
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    stream.write_all(b"not http\r\n\r\n").await.unwrap();
+    let answer = read_until_closed(&mut stream, "a connection that sent no HTTP").await;
+    assert!(
+        answer.starts_with("HTTP/1.1 400 Bad Request\r\n"),
+        "{answer:?}"
+    );
+    assert_eq!(num_refused(&counters, RequestRefusal::Malformed), 1);
+
     // The closed connections hold nothing: the port still serves.
     let served = send(addr, "POST", "/", None, r#"{"id":2,"method":"echo"}"#).await;
     assert_eq!(served.status, 200);
     server.stop().await;
+    // The wait for a next request that ended refused nothing, and neither did the stop.
+    assert_eq!(counters.counts().refusals, [0, 1, 0, 3, 0]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

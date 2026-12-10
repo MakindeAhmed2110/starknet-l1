@@ -2557,7 +2557,9 @@ connection alone (30 seconds), and for no request's body. A caller has 30 second
 connection opens or the answer before it is written, and then 30 seconds for its body; a connection whose head
 or body takes longer is closed without an answer, so one that is open and sends nothing is closed after 30
 seconds. The value is the default of Bitcoin Core's `-rpcservertimeout`, which there is the longest a connection
-may be silent; here a request is bounded as a whole, at twice that. The two calls are built on it (`aux_calls`), and a devnet node's port serves them. `createauxblock`
+may be silent; here a request is bounded as a whole, at twice that. The port counts, for the process's
+metrics, its calls by method, each `submitauxblock` by its outcome (stored, or the one reason it was not), and
+the requests it refused before it read a method, by reason (`mining_counters`). The two calls are built on it (`aux_calls`), and a devnet node's port serves them. `createauxblock`
 takes one string, the address as the API writes it (`0x` and 64 lowercase hex digits; -5 otherwise), and answers
 Namecoin's seven fields, the full target under the name `target`; a node with no candidate answers -10. A
 candidate that pays more than 2^64 - 1 is answered -32603 and no value: pool software reads `coinbasevalue` into

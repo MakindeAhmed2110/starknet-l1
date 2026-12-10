@@ -139,6 +139,25 @@ async fn call(mining_addr: SocketAddr, authorization: Option<&str>) -> (String, 
     (status_line, answer)
 }
 
+/// One scrape of `metrics_addr`: the exposition, without the response's head.
+async fn scrape(metrics_addr: SocketAddr) -> String {
+    let answer = tokio::time::timeout(WAIT, async {
+        let mut stream = TcpStream::connect(metrics_addr).await.unwrap();
+        stream
+            .write_all(b"GET /metrics HTTP/1.1\r\n\r\n")
+            .await
+            .unwrap();
+        let mut answer = Vec::new();
+        stream.read_to_end(&mut answer).await.unwrap();
+        String::from_utf8(answer).unwrap()
+    })
+    .await
+    .expect("the metrics endpoint answers within the deadline");
+    let (head, exposition) = answer.split_once("\r\n\r\n").unwrap();
+    assert!(head.starts_with("HTTP/1.1 200 OK\r\n"), "{head}");
+    exposition.to_string()
+}
+
 /// The value of an `Authorization` header for `user_colon_password`.
 fn basic(user_colon_password: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -195,6 +214,7 @@ async fn a_producer_hands_out_a_candidate_and_stores_the_block_of_its_proof() {
     config.params.difficulty = 16;
     // Long enough for a slow machine: the test stops the node itself when it is done.
     config.run_for = Some(WAIT);
+    config.metrics_listen = Some(SocketAddr::from(([127, 0, 0, 1], 0)));
     let printed = Printed::default();
     let mut out = printed.clone();
     let process = tokio::spawn(async move { run(&config, &mut out).await.map(|_| ()) });
@@ -265,6 +285,26 @@ async fn a_producer_hands_out_a_candidate_and_stores_the_block_of_its_proof() {
             .submit_aux_block(&first.block_hash, &aux_pow_bytes)
             .await,
         Err(AuxRpcError::BlockHashUnknown)
+    );
+
+    // The process's metrics count each call by its method, each proof by what became of
+    // it, and no request as refused.
+    let metrics_addr: SocketAddr = printed.wait_after("metrics on ").await.parse().unwrap();
+    let metrics = scrape(metrics_addr).await;
+    let mining_samples: Vec<&str> = metrics
+        .lines()
+        .filter(|line| line.starts_with("spq_mining_") && !line.ends_with(" 0"))
+        .collect();
+    assert_eq!(
+        mining_samples,
+        [
+            "spq_mining_calls_total{method=\"createauxblock\"} 5",
+            "spq_mining_calls_total{method=\"submitauxblock\"} 5",
+            "spq_mining_submissions_total{outcome=\"stored\"} 1",
+            "spq_mining_submissions_total{outcome=\"proof_fails\"} 1",
+            "spq_mining_submissions_total{outcome=\"unknown_block\"} 2",
+            "spq_mining_submissions_total{outcome=\"undecodable_proof\"} 1",
+        ]
     );
     // The stop of a node is the other test's to check.
     process.abort();

@@ -149,7 +149,7 @@ fn a_refusal_carries_the_challenge_and_a_wrong_method_names_the_allowed_one() {
 async fn the_service_behind_the_layer_gets_an_authorized_request_without_its_credential() {
     for auth in [required(), MiningAuth::Off] {
         let inner = KeepsHeaders::default();
-        let mut service = MiningHttpLayer::new(auth).layer(inner.clone());
+        let mut service = MiningHttpLayer::new(auth, Arc::default()).layer(inner.clone());
         // A second header too: the first decides, and neither is passed on.
         let request = post(&[basic(b"pool:s3cret"), basic(b"pool:other")]);
         let answer = service.call(request).await.unwrap();
@@ -172,7 +172,8 @@ async fn the_service_behind_the_layer_gets_an_authorized_request_without_its_cre
 #[tokio::test]
 async fn a_request_that_is_not_authorized_is_not_passed_on() {
     let inner = KeepsHeaders::default();
-    let mut service = MiningHttpLayer::new(required()).layer(inner.clone());
+    let counters = Arc::new(MiningCounters::default());
+    let mut service = MiningHttpLayer::new(required(), Arc::clone(&counters)).layer(inner.clone());
     let answer = service.call(post(&[])).await.unwrap();
     assert_eq!(answer.status(), StatusCode::UNAUTHORIZED);
     // The first header decides: a wrong one refuses the call whatever follows it.
@@ -182,6 +183,30 @@ async fn a_request_that_is_not_authorized_is_not_passed_on() {
         .unwrap();
     assert_eq!(answer.status(), StatusCode::UNAUTHORIZED);
     assert!(inner.seen.lock().unwrap().is_none());
+    // Both are counted, and nothing else is.
+    assert_eq!(counters.counts().refusals, [2, 0, 0, 0, 0]);
+    assert_eq!(counters.counts().calls, [0; 3]);
+}
+
+#[tokio::test]
+async fn another_path_or_method_is_counted_as_malformed_and_an_admitted_call_is_not_counted() {
+    let inner = KeepsHeaders::default();
+    let counters = Arc::new(MiningCounters::default());
+    let mut service = MiningHttpLayer::new(MiningAuth::Off, Arc::clone(&counters)).layer(inner);
+
+    let mut other_path = post(&[]);
+    *other_path.uri_mut() = "/v0".parse().unwrap();
+    let answer = service.call(other_path).await.unwrap();
+    assert_eq!(answer.status(), StatusCode::NOT_FOUND);
+    let mut other_method = post(&[]);
+    *other_method.method_mut() = Method::GET;
+    let answer = service.call(other_method).await.unwrap();
+    assert_eq!(answer.status(), StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(counters.counts().refusals, [0, 2, 0, 0, 0]);
+
+    let answer = service.call(post(&[])).await.unwrap();
+    assert_eq!(answer.status(), StatusCode::OK);
+    assert_eq!(counters.counts().refusals, [0, 2, 0, 0, 0]);
 }
 
 #[test]

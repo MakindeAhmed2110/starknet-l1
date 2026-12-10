@@ -27,6 +27,7 @@ use jsonrpsee::server::{HttpBody, HttpRequest, HttpResponse};
 use tower::{Layer, Service};
 use zeroize::Zeroizing;
 
+use crate::mining_counters::{MiningCounters, RequestRefusal};
 use crate::mining_credential::{MAX_USER_COLON_PASSWORD_BYTES, MiningAuth};
 
 /// The path of the mining calls: the root, where pool software sends them.
@@ -130,13 +131,16 @@ fn method_not_allowed() -> HttpResponse {
 #[derive(Clone)]
 pub struct MiningHttpLayer {
     auth: Arc<MiningAuth>,
+    counters: Arc<MiningCounters>,
 }
 
 impl MiningHttpLayer {
-    /// A layer that serves the callers `auth` admits.
-    pub fn new(auth: MiningAuth) -> Self {
+    /// A layer that serves the callers `auth` admits, and counts those it refuses in
+    /// `counters`.
+    pub fn new(auth: MiningAuth, counters: Arc<MiningCounters>) -> Self {
         Self {
             auth: Arc::new(auth),
+            counters,
         }
     }
 }
@@ -148,6 +152,7 @@ impl<S> Layer<S> for MiningHttpLayer {
         MiningHttp {
             inner,
             auth: Arc::clone(&self.auth),
+            counters: Arc::clone(&self.counters),
         }
     }
 }
@@ -157,6 +162,7 @@ impl<S> Layer<S> for MiningHttpLayer {
 pub struct MiningHttp<S> {
     inner: S,
     auth: Arc<MiningAuth>,
+    counters: Arc<MiningCounters>,
 }
 
 impl<S> Service<HttpRequest> for MiningHttp<S>
@@ -174,9 +180,11 @@ where
 
     fn call(&mut self, mut request: HttpRequest) -> Self::Future {
         if request.uri().path() != MINING_RPC_PATH {
+            self.counters.count_refusal(RequestRefusal::Malformed);
             return Box::pin(async move { Ok(empty_response(StatusCode::NOT_FOUND)) });
         }
         if request.method() != Method::POST {
+            self.counters.count_refusal(RequestRefusal::Malformed);
             return Box::pin(async move { Ok(method_not_allowed()) });
         }
         match verdict(&self.auth, request.headers().get(AUTHORIZATION)) {
@@ -185,11 +193,17 @@ where
                 request.headers_mut().remove(AUTHORIZATION);
                 Box::pin(self.inner.call(request))
             }
-            Verdict::Unauthorized => Box::pin(async move { Ok(unauthorized()) }),
-            Verdict::WrongCredential => Box::pin(async move {
-                tokio::time::sleep(WRONG_CREDENTIAL_DELAY).await;
-                Ok(unauthorized())
-            }),
+            Verdict::Unauthorized => {
+                self.counters.count_refusal(RequestRefusal::Authentication);
+                Box::pin(async move { Ok(unauthorized()) })
+            }
+            Verdict::WrongCredential => {
+                self.counters.count_refusal(RequestRefusal::Authentication);
+                Box::pin(async move {
+                    tokio::time::sleep(WRONG_CREDENTIAL_DELAY).await;
+                    Ok(unauthorized())
+                })
+            }
         }
     }
 }

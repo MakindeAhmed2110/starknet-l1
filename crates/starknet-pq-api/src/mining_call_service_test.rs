@@ -41,7 +41,14 @@ async fn status_of(service: &mut MiningCallService) -> StatusCode {
 
 #[tokio::test]
 async fn a_connection_beyond_the_cap_is_answered_429_until_one_closes() {
-    let layer = MiningCallLayer::new(Arc::new(NoMiningCalls), 2, 1_024, REQUEST_TIMEOUT);
+    let counters = Arc::new(MiningCounters::default());
+    let layer = MiningCallLayer::new(
+        Arc::new(NoMiningCalls),
+        2,
+        1_024,
+        REQUEST_TIMEOUT,
+        Arc::clone(&counters),
+    );
     let mut first = layer.layer(());
     let mut second = layer.layer(());
     let mut third = layer.layer(());
@@ -61,6 +68,51 @@ async fn a_connection_beyond_the_cap_is_answered_429_until_one_closes() {
     // Once the first connection is gone, a new one is served.
     drop(first_again);
     assert_eq!(status_of(&mut layer.layer(())).await, StatusCode::NOT_FOUND);
+    // The three calls answered 429 are counted as over capacity, and the answered ones as
+    // nothing here: their methods are the calls' to count.
+    assert_eq!(counters.counts().refusals, [0, 0, 0, 0, 3]);
+}
+
+#[tokio::test]
+async fn a_body_that_is_too_long_or_is_no_call_is_counted_by_its_reason() {
+    let counters = Arc::new(MiningCounters::default());
+    let layer = MiningCallLayer::new(
+        Arc::new(NoMiningCalls),
+        1,
+        32,
+        REQUEST_TIMEOUT,
+        Arc::clone(&counters),
+    );
+    let mut service = layer.layer(());
+    let mut status_of_body = async |body: &str| {
+        let request = HttpRequest::new(HttpBody::from(body.to_string()));
+        service.call(request).await.unwrap().status()
+    };
+
+    // 33 bytes, one over the limit.
+    let too_long = format!(r#"{{"id":1,"method":"{}"}}"#, "m".repeat(13));
+    assert_eq!(too_long.len(), 33);
+    assert_eq!(
+        status_of_body(&too_long).await,
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
+    assert_eq!(counters.counts().refusals, [0, 0, 1, 0, 0]);
+
+    // Text that is not JSON, a batch, and an object with no method.
+    assert_eq!(
+        status_of_body("not json").await,
+        StatusCode::INTERNAL_SERVER_ERROR
+    );
+    assert_eq!(status_of_body("[]").await, StatusCode::BAD_REQUEST);
+    assert_eq!(status_of_body(r#"{"id":1}"#).await, StatusCode::BAD_REQUEST);
+    assert_eq!(counters.counts().refusals, [0, 3, 1, 0, 0]);
+
+    // A call is counted as no refusal, whatever its method.
+    assert_eq!(
+        status_of_body(r#"{"id":1,"method":"none"}"#).await,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(counters.counts().refusals, [0, 3, 1, 0, 0]);
 }
 
 /// A request body whose bytes arrive `delay` after it is first read.
@@ -95,7 +147,14 @@ impl Body for LateBody {
 
 #[tokio::test(start_paused = true)]
 async fn a_body_that_arrives_within_the_time_limit_is_read_and_a_later_one_is_an_error() {
-    let layer = MiningCallLayer::new(Arc::new(NoMiningCalls), 2, 1_024, REQUEST_TIMEOUT);
+    let counters = Arc::new(MiningCounters::default());
+    let layer = MiningCallLayer::new(
+        Arc::new(NoMiningCalls),
+        2,
+        1_024,
+        REQUEST_TIMEOUT,
+        Arc::clone(&counters),
+    );
     let mut service = layer.layer(());
     let last_millisecond = REQUEST_TIMEOUT - Duration::from_millis(1);
 
@@ -120,4 +179,6 @@ async fn a_body_that_arrives_within_the_time_limit_is_read_and_a_later_one_is_an
         Some("the request's body did not arrive in time".to_string())
     );
     assert_eq!(started.elapsed(), REQUEST_TIMEOUT);
+    // The late one alone is counted, as timed out.
+    assert_eq!(counters.counts().refusals, [0, 0, 0, 1, 0]);
 }

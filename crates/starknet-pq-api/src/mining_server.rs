@@ -5,6 +5,7 @@
 //! arrive: jsonrpsee, which serves the API, limits that time for the first request of a
 //! connection alone, and for no request's body.
 
+use core::sync::atomic::{AtomicBool, Ordering};
 use core::time::Duration;
 use std::io;
 use std::net::SocketAddr;
@@ -23,6 +24,7 @@ use tower::{Layer, Service};
 use tracing::{info, warn};
 
 use crate::mining_call_service::{MiningCallLayer, MiningCalls};
+use crate::mining_counters::{MiningCounters, RequestRefusal};
 use crate::mining_credential::MiningAuth;
 use crate::mining_http_layer::MiningHttpLayer;
 
@@ -83,7 +85,8 @@ impl MiningServer {
 }
 
 /// Serves the mining calls on `listener` to the callers `auth` admits, answered by `calls`,
-/// within `limits`. Must be called on a tokio runtime, which the server runs on.
+/// within `limits`, and counts in `counters` the requests it refuses before it reads a
+/// method. Must be called on a tokio runtime, which the server runs on.
 ///
 /// # Errors
 ///
@@ -93,20 +96,23 @@ pub fn serve_mining(
     auth: MiningAuth,
     calls: Arc<dyn MiningCalls>,
     limits: MiningLimits,
+    counters: Arc<MiningCounters>,
 ) -> io::Result<MiningServer> {
     let local_addr = listener.local_addr()?;
     if matches!(auth, MiningAuth::Off) {
         warn!(target: "api", %local_addr, "the mining calls are served without authentication");
     }
     let layers = PortLayers {
-        http: MiningHttpLayer::new(auth),
+        http: MiningHttpLayer::new(auth, Arc::clone(&counters)),
         call: MiningCallLayer::new(
             calls,
             limits.max_connections,
             limits.max_request_bytes,
             limits.request_timeout,
+            Arc::clone(&counters),
         ),
         request_timeout: limits.request_timeout,
+        counters,
     };
     let (stop, stopped) = watch::channel(());
     let accept_loop = tokio::spawn(accept_connections(listener, layers, stopped));
@@ -124,6 +130,7 @@ struct PortLayers {
     http: MiningHttpLayer,
     call: MiningCallLayer,
     request_timeout: Duration,
+    counters: Arc<MiningCounters>,
 }
 
 /// Accepts connections on `listener` and serves each until the sender of `stopped` is
@@ -164,11 +171,16 @@ async fn serve_connection(stream: TcpStream, layers: PortLayers, mut stopped: wa
     let _ = stream.set_nodelay(true);
     // One service a connection: the call layer counts the connections by them.
     let service = layers.http.layer(layers.call.layer(()));
-    let service = service_fn(move |request: Request<Incoming>| {
-        let mut service = service.clone();
-        let answered = service.call(request.map(HttpBody::new));
-        // The error of a body that did not arrive in time, which closes the connection.
-        async move { answered.await.map_err(io::Error::other) }
+    let has_had_a_request = Arc::new(AtomicBool::new(false));
+    let service = service_fn({
+        let has_had_a_request = Arc::clone(&has_had_a_request);
+        move |request: Request<Incoming>| {
+            has_had_a_request.store(true, Ordering::Relaxed);
+            let mut service = service.clone();
+            let answered = service.call(request.map(HttpBody::new));
+            // The error of a body that did not arrive in time, which closes the connection.
+            async move { answered.await.map_err(io::Error::other) }
+        }
     });
     let connection = http1::Builder::new()
         .timer(TokioTimer::new())
@@ -177,11 +189,23 @@ async fn serve_connection(stream: TcpStream, layers: PortLayers, mut stopped: wa
     tokio::pin!(connection);
     // An error is the caller's: it closed the connection, sent what is not HTTP, or ran
     // out of time. Either way the connection is closed.
-    tokio::select! {
-        _ = connection.as_mut() => {}
+    let served = tokio::select! {
+        served = connection.as_mut() => served,
         _ = stopped.changed() => {
             connection.as_mut().graceful_shutdown();
-            let _ = connection.await;
+            connection.await
         }
+    };
+    // The time of a head ran out. On a connection that has had a request it is the wait
+    // for a next one that ended, which refuses nothing.
+    match served {
+        Err(error) if error.is_timeout() && !has_had_a_request.load(Ordering::Relaxed) => {
+            layers.counters.count_refusal(RequestRefusal::TimedOut);
+        }
+        // What the caller sent is not an HTTP request: no service saw it.
+        Err(error) if error.is_parse() => {
+            layers.counters.count_refusal(RequestRefusal::Malformed);
+        }
+        _ => {}
     }
 }

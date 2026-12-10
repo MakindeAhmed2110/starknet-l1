@@ -7,6 +7,9 @@
 use core::fmt::{self, Write as _};
 use std::time::Duration;
 
+use starknet_pq_api::mining_counters::{
+    CalledMethod, MiningCounts, RequestRefusal, SubmissionOutcome,
+};
 use starknet_pq_metrics::histogram::Histogram;
 use starknet_pq_net::message_stats::{MessageKindStats, NUM_MESSAGE_KINDS, SEND_WAIT_BOUNDS_MS};
 use starknet_pq_net::proof_check_stats::ProofCheckCounts;
@@ -255,6 +258,43 @@ impl Exposition {
             }
         }
     }
+}
+
+/// The counts of a mining calls' port in the Prometheus text exposition format: what a
+/// process that serves the port adds to [`render`]'s text. Every label is there from the
+/// start, at zero.
+pub fn render_mining_port(counts: &MiningCounts) -> String {
+    let mut out = Exposition::new();
+    let name = "spq_mining_calls_total";
+    out.open(
+        name,
+        "counter",
+        "Calls on the mining port that reached a method, by method; other is every method \
+         the port does not serve.",
+    );
+    for (method, count) in CalledMethod::ALL.into_iter().zip(counts.calls) {
+        out.sample(name, &format!("method=\"{}\"", method.label()), count);
+    }
+    let name = "spq_mining_submissions_total";
+    out.open(
+        name,
+        "counter",
+        "Calls of submitauxblock, by outcome: stored, the block joined the chain; else the \
+         one reason it did not.",
+    );
+    for (outcome, count) in SubmissionOutcome::ALL.into_iter().zip(counts.submissions) {
+        out.sample(name, &format!("outcome=\"{}\"", outcome.label()), count);
+    }
+    let name = "spq_mining_requests_refused_total";
+    out.open(
+        name,
+        "counter",
+        "Requests the mining port refused before it read a method, by reason.",
+    );
+    for (reason, count) in RequestRefusal::ALL.into_iter().zip(counts.refusals) {
+        out.sample(name, &format!("reason=\"{}\"", reason.label()), count);
+    }
+    out.0
 }
 
 /// `snapshot` and `info` in the Prometheus text exposition format: the body of the answer to

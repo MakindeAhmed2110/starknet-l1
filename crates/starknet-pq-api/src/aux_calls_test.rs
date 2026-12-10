@@ -207,7 +207,10 @@ fn a_proof_longer_than_the_cap_is_refused_before_it_is_decoded() {
 #[test]
 fn the_answer_to_submitauxblock_is_what_the_node_made_of_the_proof() {
     let block_hash = BlockHash(counting_digest());
-    assert_eq!(proof_outcome(block_hash, Ok(block_hash)), Ok(json!(true)));
+    assert_eq!(
+        proof_outcome(block_hash, Ok(block_hash)),
+        Ok(SubmissionOutcome::Stored)
+    );
     assert_eq!(
         code(proof_outcome(block_hash, Err(AuxProofRefusal::Syncing))),
         NO_WORK
@@ -226,12 +229,40 @@ fn the_answer_to_submitauxblock_is_what_the_node_made_of_the_proof() {
         )),
         UNDECODABLE_PROOF
     );
-    // A proof that fails, and one that passes and whose block is not stored: `false`.
-    for not_stored in [
-        AuxProofRefusal::ProofFails(SealError::WorkNotMet),
-        AuxProofRefusal::TransactionGone,
-        AuxProofRefusal::NotConnected,
+    // A proof that fails, and one that passes and whose block is not stored, are answered
+    // `false`, each counted by its reason.
+    for (not_stored, outcome) in [
+        (
+            AuxProofRefusal::ProofFails(SealError::WorkNotMet),
+            SubmissionOutcome::ProofFails,
+        ),
+        (
+            AuxProofRefusal::TransactionGone,
+            SubmissionOutcome::TransactionGone,
+        ),
+        (
+            AuxProofRefusal::NotConnected,
+            SubmissionOutcome::NotConnected,
+        ),
     ] {
-        assert_eq!(proof_outcome(block_hash, Err(not_stored)), Ok(json!(false)));
+        assert_eq!(proof_outcome(block_hash, Err(not_stored)), Ok(outcome));
     }
+}
+
+#[test]
+fn a_refused_submission_is_counted_by_its_error_code() {
+    for (code, outcome) in [
+        (WRONG_PARAMS, SubmissionOutcome::WrongParams),
+        (TYPE_ERROR, SubmissionOutcome::WrongType),
+        (UNKNOWN_BLOCK, SubmissionOutcome::UnknownBlock),
+        (NO_WORK, SubmissionOutcome::Syncing),
+        (UNDECODABLE_PROOF, SubmissionOutcome::UndecodableProof),
+        (INTERNAL_ERROR, SubmissionOutcome::Internal),
+    ] {
+        assert_eq!(refusal_outcome(&CallError::new(code, "")), outcome);
+    }
+    assert_eq!(
+        refusal_outcome(&service_stopped()),
+        SubmissionOutcome::Internal
+    );
 }
