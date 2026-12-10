@@ -161,7 +161,18 @@ A transaction the node refuses is an error: its code, its name as the message, a
 | 8 | `POOL_FULL` | |
 | 9 | `MARGIN_NOT_MET`: the account's pool transaction is not outbid in both price and priority | `pool_tx` |
 | 10 | `WAITING_FULL` | |
-| 11 | `RULE_NOT_MET`: a rule of execution refuses it at the tip, such as a key that is not the account's. One that reads the state may pass later; one that reads only the transaction and the network's parameters (a priority above the tip cap) never does | `rule` |
+| 11 | `RULE_NOT_MET`: a rule of execution without a code of its own refuses it at the tip, such as a key that is not the account's. One that reads the state may pass later; one that reads only the transaction and the network's parameters never does | `rule` |
+| 30 | `REQUEST_TOO_LATE`: a transfer that waits, or a config change, in a block so late that a time it needs does not fit a `u64` | |
+| 31 | `TRANSFER_BLOCKED`: the account's pending config change is not due (`spq_getAccount` says when it is) | |
+| 32 | `CHANGE_WEAKER_THAN_PENDING`: a config change signed by a weaker signer set than the pending one, which is not due | `pending_signer_set` |
+| 33 | `CHANGE_INSIDE_SPACING`: a config change of the pending one's signer set before the spacing after it ends | `spacing_end` (a timestamp, in seconds since the Unix epoch) |
+| 34 | `SIGNER_SET_NOT_ALLOWED`: the body's signer set is not one its action may have on the account | `signer_set` |
+| 35 | `PRIORITY_ABOVE_CAP`: a config change or an alert whose priority is above the network's cap for its kind | `priority`, `cap` (each per unit of gas, in base units) |
+| 36 | `WATCHTOWER_NOT_ON_WHITELIST`: a config names it, or it sent an alert | `watchtower` |
+| 37 | `CONFIG_NAMES_ITSELF`: a config names its own account as its guardian or a watchtower | |
+| 38 | `ALERT_LEVEL_NAMES_NO_STEP`: an alert to a level that names no step of the network's table, such as level 0 | `level` |
+| 39 | `ALERT_NOT_ABOVE_ACTIVE`: the alert's step is not above the sender's active alert's | `active_level` |
+| 40 | `ALERT_EXPIRY_OVERFLOW`: the alert's expiry does not fit a `u64` | |
 | 20 | `TIP_MOVED`: a read pinned with `at`, at another tip | `tip` |
 | 21 | `BROKEN_STATE`: the node's state breaks one of its own rules, such as a config row that gives no config in force | `reason` |
 

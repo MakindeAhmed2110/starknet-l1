@@ -59,11 +59,77 @@ fn errors() -> Vec<(ApiError, i32, &'static str, Option<Value>)> {
         (ApiError::WaitingFull, 10, "WAITING_FULL", None),
         (
             ApiError::RuleNotMet {
-                rule: "NoRecipient".to_owned(),
+                rule: "NoDefinition".to_owned(),
             },
             11,
             "RULE_NOT_MET",
-            Some(json!({"rule": "NoRecipient"})),
+            Some(json!({"rule": "NoDefinition"})),
+        ),
+        (ApiError::RequestTooLate, 30, "REQUEST_TOO_LATE", None),
+        (ApiError::TransferBlocked, 31, "TRANSFER_BLOCKED", None),
+        (
+            ApiError::ChangeWeakerThanPending {
+                pending_signer_set: SignerSet::Both,
+            },
+            32,
+            "CHANGE_WEAKER_THAN_PENDING",
+            Some(json!({"pending_signer_set": "both"})),
+        ),
+        (
+            ApiError::ChangeInsideSpacing {
+                spacing_end: u64::MAX,
+            },
+            33,
+            "CHANGE_INSIDE_SPACING",
+            Some(json!({"spacing_end": u64::MAX})),
+        ),
+        (
+            ApiError::SignerSetNotAllowed {
+                signer_set: SignerSet::Owner,
+            },
+            34,
+            "SIGNER_SET_NOT_ALLOWED",
+            Some(json!({"signer_set": "owner"})),
+        ),
+        (
+            ApiError::PriorityAboveCap {
+                priority: Amount(u128::MAX),
+                cap: Amount(1_000),
+            },
+            35,
+            "PRIORITY_ABOVE_CAP",
+            Some(json!({"priority": u128::MAX.to_string(), "cap": "1000"})),
+        ),
+        (
+            ApiError::WatchtowerNotOnWhitelist {
+                watchtower: Address(Digest([0xa1; 32])),
+            },
+            36,
+            "WATCHTOWER_NOT_ON_WHITELIST",
+            Some(json!({"watchtower": format!("0x{}", "a1".repeat(32))})),
+        ),
+        (ApiError::ConfigNamesItself, 37, "CONFIG_NAMES_ITSELF", None),
+        (
+            ApiError::AlertLevelNamesNoStep {
+                level: AlertLevel::High,
+            },
+            38,
+            "ALERT_LEVEL_NAMES_NO_STEP",
+            Some(json!({"level": 3})),
+        ),
+        (
+            ApiError::AlertNotAboveActive {
+                active_level: AlertLevel::Medium,
+            },
+            39,
+            "ALERT_NOT_ABOVE_ACTIVE",
+            Some(json!({"active_level": 2})),
+        ),
+        (
+            ApiError::AlertExpiryOverflow,
+            40,
+            "ALERT_EXPIRY_OVERFLOW",
+            None,
         ),
         (
             ApiError::TipMoved { tip: tip_ref() },

@@ -488,8 +488,11 @@ step):
       fees, which spends the payment's amount while that one waits. The release phase pays the payment and
       drops the overdraft for insufficient funds, unless the account received enough meanwhile to cover
       both.
-    - **API.** `spq_getNetwork` reports the transaction format `action`; a body names its action; a
-      refusal by a rule has the code `RULE_NOT_MET`. `spq_getAccount` shows the account's config at the
+    - **API.** `spq_getNetwork` reports the transaction format `action`; a body names its action.
+      Each refusal of the account design's 4.4 has a code of its own (30 to 40, `docs/DEVNET.md`),
+      and a refusal by any other rule has `RULE_NOT_MET`. A transfer with no recipient, which 4.4
+      lists too, has no code: the node refuses it before any rule, as `NEVER_INCLUDABLE`, so no
+      rule's refusal of it reaches the API. `spq_getAccount` shows the account's config at the
       tip's timestamp, the time admission judges at: the stored config, the config in force, the cancel
       count, the pending change with its own due time, the end of an alert's hold on it and whether it is
       due, and whether transfers are blocked. The other methods of the account design are not built.

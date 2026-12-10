@@ -11,6 +11,7 @@ use starknet_pq_net::service::{AccountAtTip, NodeHandle, ServiceStopped};
 use starknet_pq_p2p::node::{Placement, Refusal, SubmitOutcome};
 use starknet_pq_p2p::storage::ChainTip;
 use starknet_pq_p2p::transaction::{MAX_TRANSACTION_BYTES, Transaction};
+use starknet_pq_p2p::tx_execution::TxFailure;
 use tokio::sync::Semaphore;
 
 use crate::api_error::ApiError;
@@ -121,8 +122,42 @@ fn refusal_error(refusal: Refusal, sender_account: &AccountAtTip) -> ApiError {
         Refusal::BalanceNotCovered => ApiError::BalanceNotCovered,
         Refusal::PoolFull => ApiError::PoolFull,
         Refusal::WaitingFull => ApiError::WaitingFull,
-        Refusal::RuleNotMet(failure) => ApiError::RuleNotMet {
-            rule: format!("{failure:?}"),
+        Refusal::RuleNotMet(failure) => rule_error(failure),
+    }
+}
+
+/// The error of a refusal by a rule of execution: a code of its own for each refusal of the
+/// account design (`docs/agents/ACCOUNT_TX_DESIGN.md`, 4.4), and `RULE_NOT_MET` with the
+/// rule's name for any other. A transfer with no recipient is among the refusals of 4.4, and
+/// no rule refuses it here: the node refuses it before any rule, as one no block can include
+/// ([`ApiError::NeverIncludable`]).
+fn rule_error(failure: TxFailure) -> ApiError {
+    match failure {
+        TxFailure::RequestTooLate => ApiError::RequestTooLate,
+        TxFailure::TransferBlockedByPendingChange => ApiError::TransferBlocked,
+        TxFailure::ChangeWeakerThanPending { pending_signer_set } => {
+            ApiError::ChangeWeakerThanPending { pending_signer_set }
+        }
+        TxFailure::ChangeInsideSpacing { spacing_end } => {
+            ApiError::ChangeInsideSpacing { spacing_end }
+        }
+        TxFailure::SignerSetNotAllowed { signer_set } => {
+            ApiError::SignerSetNotAllowed { signer_set }
+        }
+        TxFailure::PriorityFeeAboveCap { priority, cap } => {
+            ApiError::PriorityAboveCap { priority, cap }
+        }
+        TxFailure::WatchtowerNotOnWhitelist { watchtower } => {
+            ApiError::WatchtowerNotOnWhitelist { watchtower }
+        }
+        TxFailure::ConfigNamesItself => ApiError::ConfigNamesItself,
+        TxFailure::AlertLevelNamesNoStep { level } => ApiError::AlertLevelNamesNoStep { level },
+        TxFailure::AlertStepNotAboveActive { active_level } => {
+            ApiError::AlertNotAboveActive { active_level }
+        }
+        TxFailure::AlertExpiryOverflow => ApiError::AlertExpiryOverflow,
+        other => ApiError::RuleNotMet {
+            rule: format!("{other:?}"),
         },
     }
 }

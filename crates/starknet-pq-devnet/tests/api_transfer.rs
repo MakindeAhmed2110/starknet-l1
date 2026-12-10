@@ -8,7 +8,7 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use ledger_core::{AccountAuthorization, Encode, SignerSet, TransactionVersion};
+use ledger_core::{AccountAuthorization, AlertLevel, Encode, SignerSet, TransactionVersion};
 use serde_json::{Value, json};
 use starknet_pq_devnet::chain_params::{BASE_PRICE, ChainParams, FUNDED_BALANCE};
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, DevnetProducer, NODE_COMMIT, launch, run};
@@ -291,7 +291,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     assert_eq!(
         result(api, "spq_getNetwork", json!({})).await,
         json!({
-            "api_version": "0.3.0",
+            "api_version": "0.4.0",
             "network_id": 45,
             "genesis_hash": genesis_hash,
             "scheme": "SLH-BLAKE2s-128s",
@@ -382,6 +382,30 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     assert_eq!(
         refused(api, &transfer(&api_node, 0, recipient_address, 0)).await,
         (3, "NEVER_INCLUDABLE".to_string(), Value::Null)
+    );
+    // Nor can a transfer with no recipient: the node refuses it before any rule runs, so it
+    // has no code of the account design's refusals.
+    let no_recipient = ActionBody {
+        action: Action::Transfers(Transfers::new(Vec::new()).expect("no transfer is in bounds")),
+        ..transfer_body(&api_node, 0, recipient_address, AMOUNT)
+    };
+    assert_eq!(
+        refused(api, &signed(&api_node, no_recipient)).await,
+        (3, "NEVER_INCLUDABLE".to_string(), Value::Null)
+    );
+    // An alert from an account that is not on the network's whitelist of watchtowers: a rule
+    // of the account design, with its own code.
+    let alert = ActionBody {
+        action: Action::Alert(AlertLevel::Low),
+        ..transfer_body(&api_node, 0, recipient_address, AMOUNT)
+    };
+    assert_eq!(
+        refused(api, &signed(&api_node, alert)).await,
+        (
+            36,
+            "WATCHTOWER_NOT_ON_WHITELIST".to_string(),
+            json!({"watchtower": payer})
+        )
     );
     // A valid transaction with one bit of its signature changed: the signature's last byte,
     // which the byte that says there is no custody authorization follows.
