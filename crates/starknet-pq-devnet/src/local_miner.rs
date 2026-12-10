@@ -9,8 +9,8 @@ use std::net::SocketAddr;
 use std::num::NonZeroU16;
 use std::time::Duration;
 
-use starknet_pq_api::api_server::ApiServer;
 use starknet_pq_api::mining_credential::MiningAuth;
+use starknet_pq_api::mining_server::MiningServer;
 use starknet_pq_miner::aux_rpc_endpoint::{AuxRpcEndpoint, EndpointError};
 use starknet_pq_p2p::hash::Address;
 use tokio::net::TcpListener;
@@ -47,7 +47,7 @@ impl std::error::Error for LocalMinerError {}
 pub struct LocalMiner {
     // Before the server: the miner stops calling a port that still answers.
     miner: RpcMiner,
-    mining_server: ApiServer,
+    mining_server: MiningServer,
 }
 
 impl LocalMiner {

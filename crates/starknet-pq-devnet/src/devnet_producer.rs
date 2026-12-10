@@ -12,7 +12,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use starknet_pq_api::api_server::{ApiLimits, ApiServer};
 use starknet_pq_api::aux_calls::AuxCalls;
 use starknet_pq_api::mining_credential::MiningAuth;
-use starknet_pq_api::mining_server::serve_mining;
+use starknet_pq_api::mining_server::{MiningLimits, MiningServer, serve_mining};
 use starknet_pq_api::network_info::{API_VERSION, NetworkInfo, TxFormat};
 use starknet_pq_net::service::{NodeHandle, ServiceStopped};
 use starknet_pq_p2p::config::NodeConfig;
@@ -368,13 +368,17 @@ impl DevnetProducer {
     ///
     /// # Errors
     ///
-    /// The listener could not be handed to the server.
-    pub fn serve_mining(&self, listener: TcpListener, auth: MiningAuth) -> io::Result<ApiServer> {
+    /// The listener has no local address.
+    pub fn serve_mining(
+        &self,
+        listener: TcpListener,
+        auth: MiningAuth,
+    ) -> io::Result<MiningServer> {
         serve_mining(
             listener,
             auth,
             Arc::new(AuxCalls::new(self.handle().clone(), CHAIN_ID)),
-            ApiLimits::default(),
+            MiningLimits::default(),
         )
     }
 

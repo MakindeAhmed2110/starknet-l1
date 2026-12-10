@@ -1,16 +1,17 @@
 //! The HTTP service that answers the mining port's calls (design §6.8), behind
 //! [`crate::mining_http_layer`], which admits the caller. It reads one call from a request's
 //! body ([`crate::mining_call`]), hands it to the port's [`MiningCalls`] and writes the
-//! answer. The JSON-RPC service behind it is never reached.
+//! answer.
 //!
 //! It bounds what callers cost: a body longer than the limit is answered 413 before it is
-//! read whole, and the calls of a connection beyond those open at once, or a call beyond
-//! as many being answered at once, are answered 429. The cap on connections is kept here:
-//! jsonrpsee counts connections in its JSON-RPC service, which no request reaches.
+//! read whole, one that has not arrived whole within the time limit closes its connection
+//! unanswered, and the calls of a connection beyond those open at once are answered 429.
+//! A connection carries one call at a time, so that bounds the calls answered at once too.
 
 use core::future::Future;
 use core::pin::Pin;
 use core::task::{Context, Poll};
+use core::time::Duration;
 use std::sync::Arc;
 
 use http::header::CONTENT_TYPE;
@@ -47,29 +48,31 @@ pub fn method_not_found() -> CallError {
     CallError::new(METHOD_NOT_FOUND, "Method not found")
 }
 
-/// The layer that puts [`MiningCallService`] in front of the JSON-RPC service.
+/// The layer that makes the [`MiningCallService`] of each connection; what it is put in
+/// front of is never reached.
 #[derive(Clone)]
 pub struct MiningCallLayer {
     calls: Arc<dyn MiningCalls>,
     connection_slots: Arc<Semaphore>,
-    call_slots: Arc<Semaphore>,
     max_request_bytes: usize,
+    request_timeout: Duration,
 }
 
 impl MiningCallLayer {
     /// A layer that answers with `calls` on at most `max_connections` connections at a time,
-    /// as many calls at a time (a connection may carry several at once), and reads bodies of
-    /// `max_request_bytes` bytes at most.
+    /// and reads bodies of `max_request_bytes` bytes at most, each within `request_timeout` of its request's
+    /// head.
     pub fn new(
         calls: Arc<dyn MiningCalls>,
         max_connections: usize,
         max_request_bytes: usize,
+        request_timeout: Duration,
     ) -> Self {
         Self {
             calls,
             connection_slots: Arc::new(Semaphore::new(max_connections)),
-            call_slots: Arc::new(Semaphore::new(max_connections)),
             max_request_bytes,
+            request_timeout,
         }
     }
 }
@@ -124,8 +127,8 @@ impl Service<HttpRequest> for MiningCallService {
     fn call(&mut self, request: HttpRequest) -> Self::Future {
         let MiningCallLayer {
             calls,
-            call_slots,
             max_request_bytes,
+            request_timeout,
             ..
         } = self.layer.clone();
         let has_connection_slot = self.connection_slot.is_some();
@@ -133,15 +136,13 @@ impl Service<HttpRequest> for MiningCallService {
             if !has_connection_slot {
                 return Ok(response(StatusCode::TOO_MANY_REQUESTS, Vec::new()));
             }
-            // Held until the answer is made. A closed semaphore is not a case: nothing
-            // closes it.
-            let Ok(_call_slot) = call_slots.try_acquire() else {
-                return Ok(response(StatusCode::TOO_MANY_REQUESTS, Vec::new()));
+            let body = Limited::new(request.into_body(), max_request_bytes).collect();
+            let Ok(body) = tokio::time::timeout(request_timeout, body).await else {
+                // An error closes the connection without an answer, as the server does
+                // for a head that takes as long.
+                return Err(BoxError::from("the request's body did not arrive in time"));
             };
-            let body = match Limited::new(request.into_body(), max_request_bytes)
-                .collect()
-                .await
-            {
+            let body = match body {
                 Ok(body) => body.to_bytes(),
                 Err(error) if error.is::<LengthLimitError>() => {
                     return Ok(response(StatusCode::PAYLOAD_TOO_LARGE, Vec::new()));

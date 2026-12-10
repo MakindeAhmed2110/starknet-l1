@@ -9,7 +9,7 @@
 //!   made in parallel: the port belongs where only the pool's own machines reach it.
 //!
 //! There are no CORS headers: the port takes credentials, so no web page calls it. The
-//! `Authorization` header goes no further than this layer: the JSON-RPC service behind it
+//! `Authorization` header goes no further than this layer: the service behind it
 //! gets the request without it, so that nothing there can log a credential.
 
 use core::future::Future;
@@ -126,7 +126,7 @@ fn method_not_allowed() -> HttpResponse {
     response
 }
 
-/// The layer that puts [`MiningHttp`] in front of the JSON-RPC service.
+/// The layer that puts [`MiningHttp`] in front of the service that answers the calls.
 #[derive(Clone)]
 pub struct MiningHttpLayer {
     auth: Arc<MiningAuth>,

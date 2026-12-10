@@ -99,8 +99,10 @@ JSON object with `method`, positional `params` and `id`; its `jsonrpc` member ma
 Either call is answered -1 with its usage for another number of parameters, -3 for a
 parameter that is not a string and -32603 by a node that is stopping; another method is
 answered -32601. A request body over 256 KiB is answered 413, and a
-connection beyond the 256 served at once, or a call beyond the 256 answered at once, 429,
-all without a body. An error's HTTP status is
+connection beyond the 256 served at once 429, both without a body. A connection is closed without an answer when a request's head has not
+come within 30 seconds of its opening or of the answer before, or the body within 30 seconds
+of the head, so pool software that keeps a connection open and calls less often than that
+connects again. The port speaks HTTP/1.1. An error's HTTP status is
 Bitcoin Core's (404 for an unknown method, 400 for a batch or an object that is no call, 500 otherwise),
 and 200 for the error of a call that says it is JSON-RPC 2.0, whose answer also has `"jsonrpc":"2.0"`.
 

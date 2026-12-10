@@ -6,11 +6,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
-use starknet_pq_api::api_server::{ApiLimits, ApiServer};
 use starknet_pq_api::mining_call_service::{CallFuture, MiningCalls, method_not_found};
 use starknet_pq_api::mining_credential::{MiningAuth, MiningCredentials, UserPassword};
 use starknet_pq_api::mining_http_layer::WRONG_CREDENTIAL_DELAY;
-use starknet_pq_api::mining_server::serve_mining;
+use starknet_pq_api::mining_server::{MiningLimits, MiningServer, serve_mining};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -47,13 +46,18 @@ impl MiningCalls for TestCalls {
     }
 }
 
-async fn serve_with(auth: MiningAuth, calls: Arc<TestCalls>, limits: ApiLimits) -> ApiServer {
+async fn serve_with(auth: MiningAuth, calls: Arc<TestCalls>, limits: MiningLimits) -> MiningServer {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     serve_mining(listener, auth, calls, limits).unwrap()
 }
 
-async fn serve(auth: MiningAuth) -> ApiServer {
-    serve_with(auth, Arc::new(TestCalls::default()), ApiLimits::default()).await
+async fn serve(auth: MiningAuth) -> MiningServer {
+    serve_with(
+        auth,
+        Arc::new(TestCalls::default()),
+        MiningLimits::default(),
+    )
+    .await
 }
 
 /// The JSON of an answer's body.
@@ -277,9 +281,9 @@ async fn a_call_is_answered_in_the_form_it_was_sent_in() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_body_longer_than_the_limit_is_refused_unread() {
-    let limits = ApiLimits {
+    let limits = MiningLimits {
         max_request_bytes: 64,
-        ..ApiLimits::default()
+        ..MiningLimits::default()
     };
     let server = serve_with(MiningAuth::Off, Arc::new(TestCalls::default()), limits).await;
     let addr = server.local_addr();
@@ -303,9 +307,9 @@ async fn a_body_longer_than_the_limit_is_refused_unread() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_connection_beyond_those_served_at_once_is_refused() {
-    let limits = ApiLimits {
+    let limits = MiningLimits {
         max_connections: 1,
-        ..ApiLimits::default()
+        ..MiningLimits::default()
     };
     let calls = Arc::new(TestCalls::default());
     let server = serve_with(MiningAuth::Off, Arc::clone(&calls), limits).await;
@@ -355,4 +359,135 @@ async fn a_connection_beyond_those_served_at_once_is_refused() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     server.stop().await;
+}
+
+/// The head of a call whose body is `num_body_bytes` long, on a connection that stays open.
+fn head_of_call(num_body_bytes: usize) -> String {
+    format!(
+        "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n\
+         Content-Length: {num_body_bytes}\r\n\r\n"
+    )
+}
+
+/// Reads `stream` until the server closes it, and gives what it sent.
+async fn read_until_closed(stream: &mut TcpStream, what: &str) -> String {
+    let mut sent = Vec::new();
+    tokio::time::timeout(ANSWER_DEADLINE, stream.read_to_end(&mut sent))
+        .await
+        .unwrap_or_else(|_| panic!("{what} was not closed within {ANSWER_DEADLINE:?}"))
+        .unwrap();
+    String::from_utf8(sent).unwrap()
+}
+
+async fn serve_with_request_timeout(request_timeout: Duration) -> MiningServer {
+    let limits = MiningLimits {
+        request_timeout,
+        ..MiningLimits::default()
+    };
+    serve_with(MiningAuth::Off, Arc::new(TestCalls::default()), limits).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_request_whose_body_comes_late_but_inside_the_limit_is_answered() {
+    let request_timeout = Duration::from_secs(4);
+    let server = serve_with_request_timeout(request_timeout).await;
+    let body = r#"{"id":1,"method":"echo","params":[1]}"#;
+
+    let mut stream = TcpStream::connect(server.local_addr()).await.unwrap();
+    // The head comes a quarter of the limit after the connection opens, and the body a
+    // quarter of the limit after the head: each inside its own limit.
+    tokio::time::sleep(request_timeout / 4).await;
+    stream
+        .write_all(head_of_call(body.len()).as_bytes())
+        .await
+        .unwrap();
+    tokio::time::sleep(request_timeout / 4).await;
+    stream.write_all(body.as_bytes()).await.unwrap();
+    // The connection stays open after the answer: read up to the answer's end.
+    let expected_body = r#"{"error":null,"id":1,"result":[1]}"#;
+    let mut answer = Vec::new();
+    tokio::time::timeout(ANSWER_DEADLINE, async {
+        while !answer.ends_with(expected_body.as_bytes()) {
+            let mut bytes = [0_u8; 1024];
+            let num_read = stream.read(&mut bytes).await.unwrap();
+            assert_ne!(
+                num_read,
+                0,
+                "closed after {:?}",
+                String::from_utf8_lossy(&answer)
+            );
+            answer.extend_from_slice(&bytes[..num_read]);
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("no answer within {ANSWER_DEADLINE:?}"));
+    let answer = String::from_utf8(answer).unwrap();
+    assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{answer:?}");
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_connection_whose_request_does_not_come_is_closed_no_sooner_than_the_limit() {
+    let request_timeout = Duration::from_millis(500);
+    let server = serve_with_request_timeout(request_timeout).await;
+    let addr = server.local_addr();
+
+    // No head at all, half a head, and a head whose body never comes: each is closed
+    // without an answer, no sooner than the limit.
+    for sent in ["", "POST / HTTP/1.1\r\nHost: loc", &head_of_call(10)] {
+        let started = Instant::now();
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        stream.write_all(sent.as_bytes()).await.unwrap();
+        let answer =
+            read_until_closed(&mut stream, &format!("a connection that sent {sent:?}")).await;
+        assert_eq!(answer, "", "after {sent:?}");
+        assert!(
+            started.elapsed() >= request_timeout,
+            "closed {:?} after {sent:?}, before the limit",
+            started.elapsed()
+        );
+    }
+
+    // A connection is closed as well when it has been answered and sends no next request.
+    let body = r#"{"id":1,"method":"echo"}"#;
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    stream
+        .write_all(format!("{}{body}", head_of_call(body.len())).as_bytes())
+        .await
+        .unwrap();
+    let answered = Instant::now();
+    let answer = read_until_closed(&mut stream, "a connection with no next request").await;
+    assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{answer:?}");
+    assert!(answered.elapsed() >= request_timeout);
+
+    // The closed connections hold nothing: the port still serves.
+    let served = send(addr, "POST", "/", None, r#"{"id":2,"method":"echo"}"#).await;
+    assert_eq!(served.status, 200);
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stopping_closes_an_idle_connection_without_waiting_for_its_limit() {
+    // The default limit is longer than the deadline, so a stop that waited for it fails.
+    assert!(MiningLimits::default().request_timeout > ANSWER_DEADLINE);
+    let server = serve(MiningAuth::Off).await;
+    let addr = server.local_addr();
+    let mut idle = TcpStream::connect(addr).await.unwrap();
+    // The server has the connection once it has answered a request on it.
+    let body = r#"{"id":1,"method":"echo"}"#;
+    idle.write_all(format!("{}{body}", head_of_call(body.len())).as_bytes())
+        .await
+        .unwrap();
+    let mut first_bytes = [0_u8; 15];
+    tokio::time::timeout(ANSWER_DEADLINE, idle.read_exact(&mut first_bytes))
+        .await
+        .expect("the first request is answered")
+        .unwrap();
+    assert_eq!(&first_bytes, b"HTTP/1.1 200 OK");
+
+    tokio::time::timeout(ANSWER_DEADLINE, server.stop())
+        .await
+        .expect("the server stops while a connection is idle");
+    read_until_closed(&mut idle, "an idle connection of a stopped server").await;
+    assert!(TcpStream::connect(addr).await.is_err());
 }

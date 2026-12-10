@@ -2550,8 +2550,14 @@ array is a parse error (-32700), as in Bitcoin Core. A call without an `id` is a
 Core's: 404 for a method that is not found, 400 for an invalid request and 500 otherwise, and 200 for the error of a call
 that says it is JSON-RPC 2.0; a request that is no call gets 400 or 500 whatever it says. The port answers its calls with it (`mining_call_service`): a request body longer
 than the limit (256 KiB by default) is answered 413, and the calls of a connection beyond those served at once
-(256 by default), or a call beyond as many answered at once, are answered 429; the call layer counts the
-connections itself, since jsonrpsee would count them in its JSON-RPC service, which no request reaches. The two calls are built on it (`aux_calls`), and a devnet node's port serves them. `createauxblock`
+(256 by default) are answered 429; a connection carries one call at a time, so as many calls are answered at
+once. The port accepts its connections itself and serves each as HTTP/1.1 (`mining_server`), not through
+jsonrpsee as the API does, which limits the time a request takes to arrive for the first request of a
+connection alone (30 seconds), and for no request's body. A caller has 30 seconds to send a request's head, counted from when the
+connection opens or the answer before it is written, and then 30 seconds for its body; a connection whose head
+or body takes longer is closed without an answer, so one that is open and sends nothing is closed after 30
+seconds. The value is the default of Bitcoin Core's `-rpcservertimeout`, which there is the longest a connection
+may be silent; here a request is bounded as a whole, at twice that. The two calls are built on it (`aux_calls`), and a devnet node's port serves them. `createauxblock`
 takes one string, the address as the API writes it (`0x` and 64 lowercase hex digits; -5 otherwise), and answers
 Namecoin's seven fields, the full target under the name `target`; a node with no candidate answers -10. A
 candidate that pays more than 2^64 - 1 is answered -32603 and no value: pool software reads `coinbasevalue` into

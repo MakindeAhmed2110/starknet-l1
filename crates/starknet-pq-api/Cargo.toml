@@ -24,6 +24,11 @@ tower = { version = "0.5.2", default-features = false }
 # Reads a request body of the mining calls within a size limit. Already in the tree through
 # jsonrpsee.
 http-body-util = { version = "0.1.5", default-features = false }
+# The mining port's connections, which jsonrpsee would serve without a limit on the time a
+# request after a connection's first, or any body, takes to arrive. Both are jsonrpsee's own
+# dependencies.
+hyper = { version = "1.13.0", default-features = false, features = ["server", "http1"] }
+hyper-util = { version = "0.1.21", default-features = false, features = ["tokio"] }
 serde = { version = "1.0.219", default-features = false, features = ["derive", "std"] }
 serde_json = { version = "1.0.140", default-features = false, features = ["std"] }
 tokio = { version = "1.52.3", default-features = false, features = ["rt", "net", "sync", "time"] }
@@ -46,4 +51,4 @@ tracing = { version = "0.1.0", default-features = false, features = ["std"] }
 [dev-dependencies]
 proptest = { workspace = true }
 tempfile = "3.27.0"
-tokio = { version = "1.52.3", default-features = false, features = ["rt-multi-thread", "macros", "io-util", "time"] }
+tokio = { version = "1.52.3", default-features = false, features = ["rt-multi-thread", "macros", "io-util", "time", "test-util"] }
