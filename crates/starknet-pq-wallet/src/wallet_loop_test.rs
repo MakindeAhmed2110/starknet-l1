@@ -107,7 +107,7 @@ async fn test_a_change_holds_its_account_by_the_tip_read_after_its_record() {
         price: Amount(3),
         priority: Amount(1),
     };
-    wallet.pay(0, cancel, 1_000).unwrap();
+    wallet.send(0, cancel, 1_000).unwrap();
     let wallet = Arc::new(Mutex::new(wallet));
     let node = ScriptedNode {
         tip_timestamp: Cell::new(1_000),
@@ -121,9 +121,9 @@ async fn test_a_change_holds_its_account_by_the_tip_read_after_its_record() {
     // until its tip is stamped that late.
     let mut wallet = lock(&wallet);
     wallet.observe_tip(1_011);
-    assert!(!wallet.may_pay(0));
+    assert!(!wallet.may_send(0));
     wallet.observe_tip(1_012);
-    assert!(wallet.may_pay(0));
+    assert!(wallet.may_send(0));
 }
 
 #[test]
@@ -167,8 +167,8 @@ fn test_an_urgent_order_goes_first_until_it_fails_and_the_others_take_turns() {
         next_sender(&wallet, &none_urgent, 2, &NONE_FAILED),
         in_turn(2)
     );
-    // An account that may not pay is passed over, wrapping around.
-    wallet.pay(2, payment(), 1_000).unwrap();
+    // An account that may not send is passed over, wrapping around.
+    wallet.send(2, payment(), 1_000).unwrap();
     assert_eq!(
         next_sender(&wallet, &none_urgent, 2, &NONE_FAILED),
         in_turn(0)
@@ -186,7 +186,7 @@ fn test_an_urgent_order_goes_first_until_it_fails_and_the_others_take_turns() {
             urgent: true,
         })
     );
-    // An urgent order at another nonce, or of an account that may not pay, waits its turn.
+    // An urgent order at another nonce, or of an account that may not send, waits its turn.
     let other_nonce = UrgentAt {
         account: 1,
         nonce: 6,
@@ -214,9 +214,9 @@ fn test_an_urgent_order_goes_first_until_it_fails_and_the_others_take_turns() {
         })
     );
 
-    // None may pay: no sender.
-    wallet.pay(0, payment(), 1_000).unwrap();
-    wallet.pay(1, payment(), 1_000).unwrap();
+    // None may send: no sender.
+    wallet.send(0, payment(), 1_000).unwrap();
+    wallet.send(1, payment(), 1_000).unwrap();
     assert_eq!(next_sender(&wallet, &urgent, 0, &NONE_FAILED), None);
 }
 
@@ -276,7 +276,7 @@ fn wallet_with_two_delayed_transfers() -> (SharedWallet, [TxHash; 2]) {
     let mut transfers = [TxHash::default(); 2];
     for (nonce, transfer) in (0u64..).zip(&mut transfers) {
         wallet.observe(0, record(nonce), 1_000);
-        *transfer = wallet.pay(0, payment(), 1_000).unwrap().tx_hash();
+        *transfer = wallet.send(0, payment(), 1_000).unwrap().tx_hash();
     }
     wallet.observe(0, record(2), 1_001);
     (Arc::new(Mutex::new(wallet)), transfers)

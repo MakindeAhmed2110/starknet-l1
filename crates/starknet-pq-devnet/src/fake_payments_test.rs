@@ -200,7 +200,7 @@ fn test_the_overdrawn_amount_is_far_above_the_most_a_fake_payment_costs_in_fees(
     wallet.observe(3, balance, 1_000);
     let highest_price = FAKE_MAX_BASE_PRICE + u128::from(MAX_FAKE_PRIORITY);
     let overdraft = wallet
-        .pay(
+        .send(
             3,
             Order::Overdraw {
                 price: Amount(highest_price),

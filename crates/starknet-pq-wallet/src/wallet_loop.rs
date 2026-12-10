@@ -1,5 +1,5 @@
 //! The task that drives a [`Wallet`] against a running node: it reads the accounts from the
-//! node's state, sends payments and changes at a steady rate, and announces again what is not
+//! node's state, sends orders at a steady rate, and announces again what is not
 //! included.
 
 use std::net::SocketAddr;
@@ -16,7 +16,7 @@ use starknet_pq_p2p::units::PeerId;
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 
-use crate::wallet::{Order, PayError, TransferEnd, Wallet, WalletStats, WalletTimings};
+use crate::wallet::{Order, OrderError, TransferEnd, Wallet, WalletStats, WalletTimings};
 
 /// What the wallet sends next from an account.
 pub trait OrderSource: Send + 'static {
@@ -24,7 +24,7 @@ pub trait OrderSource: Send + 'static {
     fn next_order(&mut self, account: usize, nonce: u64) -> Order;
 
     /// Whether the order of account `account` at `nonce` is sent as soon as the account may
-    /// pay, ahead of the accounts whose turn comes first: one that must reach a block soon
+    /// send one, ahead of the accounts whose turn comes first: one that must reach a block soon
     /// after the account's previous transaction, such as a change that cancels the delayed
     /// transfer before it. None is, unless the source says so. An urgent order that was not
     /// sent at its nonce waits its turn there like any other.
@@ -102,7 +102,7 @@ fn now_secs() -> u64 {
 
 /// Every `interval`, check the chain tip and refresh account records if it changed.
 /// With peers connected, reannounce transactions that are due and send at most one
-/// new order from an account that may pay ([`next_sender`]). `routing` selects the recipients
+/// new order from an account that may send one ([`next_sender`]). `routing` selects the recipients
 /// of each announcement.
 ///
 /// An increase in peer count makes all pending transactions due for reannouncement.
@@ -176,7 +176,7 @@ pub fn spawn(
             let order = orders.next_order(account, nonce);
             let unsigned = match lock(&wallet).prepare(account, order) {
                 Ok(unsigned) => unsigned,
-                Err(PayError::Busy) => continue,
+                Err(OrderError::Busy) => continue,
                 Err(error) => {
                     failed_at[account] = Some(nonce);
                     warn!(target: "wallet", account, %error, "order not sent");
@@ -233,9 +233,9 @@ struct Sender {
     urgent: bool,
 }
 
-/// The account that sends the next order, of those that may pay ([`Wallet::may_pay`]): the
+/// The account that sends the next order, of those that may send one ([`Wallet::may_send`]): the
 /// first, by number, whose order is urgent, or else the first from `next_account` on, in
-/// turn, wrapping around. `None` when none may pay.
+/// turn, wrapping around. `None` when none may send one.
 ///
 /// `failed_at[account]` is the nonce at which the last order of account `account` was not
 /// sent, if one was not: the wallet or the node refused it. At that nonce its order is not
@@ -248,8 +248,8 @@ fn next_sender(
     failed_at: &[Option<u64>],
 ) -> Option<Sender> {
     let num_accounts = wallet.num_accounts();
-    let may_pay = |account: &usize| wallet.may_pay(*account);
-    let urgent = (0..num_accounts).filter(may_pay).find(|account| {
+    let may_send = |account: &usize| wallet.may_send(*account);
+    let urgent = (0..num_accounts).filter(may_send).find(|account| {
         let nonce = *wallet.record(*account).nonce;
         failed_at[*account] != Some(nonce) && orders.is_urgent(*account, nonce)
     });
@@ -261,7 +261,7 @@ fn next_sender(
     }
     (0..num_accounts)
         .map(|offset| (next_account + offset) % num_accounts)
-        .find(may_pay)
+        .find(may_send)
         .map(|account| Sender {
             account,
             urgent: false,

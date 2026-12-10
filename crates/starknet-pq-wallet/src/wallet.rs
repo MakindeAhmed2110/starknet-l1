@@ -3,7 +3,7 @@
 //! The caller feeds it the timestamp of the node's tip ([`Wallet::observe_tip`]), what the
 //! node's state says about each account ([`Wallet::observe`]) and where the node's status
 //! index says each delayed transfer it follows stands ([`Wallet::observe_release`]), and asks
-//! it to pay, to cancel an account's delayed transfers or to overdraw it ([`Wallet::pay`] with
+//! it to pay, to cancel an account's delayed transfers or to overdraw it ([`Wallet::send`] with
 //! an [`Order`]), and which transactions to announce again ([`Wallet::due_rebroadcasts`]).
 //! Time is passed in as seconds, so it is deterministic.
 
@@ -88,9 +88,9 @@ impl From<Payment> for Order {
     }
 }
 
-/// Why the wallet did not send a payment or a change.
+/// Why the wallet did not send an order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PayError {
+pub enum OrderError {
     /// The account's transaction at its current nonce is not included yet: an account has a
     /// single live transaction.
     Busy,
@@ -108,7 +108,7 @@ pub enum PayError {
     Signing,
 }
 
-impl fmt::Display for PayError {
+impl fmt::Display for OrderError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Busy => write!(
@@ -128,9 +128,9 @@ impl fmt::Display for PayError {
     }
 }
 
-impl std::error::Error for PayError {}
+impl std::error::Error for OrderError {}
 
-impl From<SigningError> for PayError {
+impl From<SigningError> for OrderError {
     fn from(_: SigningError) -> Self {
         Self::Signing
     }
@@ -224,7 +224,7 @@ pub enum TransferEnd {
     Dropped,
 }
 
-/// Why a key and a declaration do not make an account the wallet can pay from.
+/// Why a key and a declaration do not make an account the wallet can send from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WalletAccountError {
     /// The declaration's definition does not list the hash of the key, `key_hash`.
@@ -276,7 +276,7 @@ impl fmt::Display for WalletAccountError {
 
 impl std::error::Error for WalletAccountError {}
 
-/// An account the wallet pays from: a signing key, the declaration of the account of the
+/// An account the wallet sends from: a signing key, the declaration of the account of the
 /// account design that the key signs for alone, and the guardian that co-signs its transfers
 /// if the declaration names one.
 pub struct WalletAccount {
@@ -413,34 +413,34 @@ struct IncludedChange {
     due: u64,
 }
 
-/// A payment or a change the wallet agreed to send, before its signature. Signing takes long
+/// An order the wallet agreed to send, before its signature. Signing takes long
 /// under the hash-based schemes, so it is done on this value, away from the wallet.
-pub struct UnsignedPayment {
+pub struct UnsignedOrder {
     body: ActionBody,
-    /// The sum of the payment's amounts; zero for a change.
+    /// The sum of the order's transfer amounts; zero for a change.
     amounts: Amount,
     key: Arc<SigningKey>,
     /// The guardian's key, which co-signs a body signed by `both`.
     guardian_key: Option<Arc<SigningKey>>,
 }
 
-/// A signed payment or change, with the nonce of its account that it was signed at.
+/// A signed order, with the nonce of its account that it was signed at.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SignedPayment {
+pub struct SignedOrder {
     pub transaction: Transaction,
     pub nonce: Nonce,
-    /// The sum of the payment's amounts; zero for a change.
+    /// The sum of the order's transfer amounts; zero for a change.
     amounts: Amount,
 }
 
-impl UnsignedPayment {
-    /// Signs the payment or the change with its account's key, and with its guardian's when
+impl UnsignedOrder {
+    /// Signs the order with its account's key, and with its guardian's when
     /// the guardian co-signs it: a transfer of an account that has one.
     ///
     /// # Errors
     ///
     /// The scheme's signing failed.
-    pub fn sign(self) -> Result<SignedPayment, PayError> {
+    pub fn sign(self) -> Result<SignedOrder, OrderError> {
         let tx_id = self.body.action_hash();
         let owner = self.key.authorize_tx(&tx_id)?;
         let custody = self
@@ -448,7 +448,7 @@ impl UnsignedPayment {
             .map(|guardian_key| guardian_key.authorize_tx(&tx_id))
             .transpose()?;
         let nonce = self.body.nonce;
-        Ok(SignedPayment {
+        Ok(SignedOrder {
             transaction: Transaction::Action {
                 body: Box::new(self.body),
                 authorization: AccountAuthorization { owner, custody },
@@ -580,10 +580,10 @@ impl Wallet {
         !account.sent.contains_key(&*account.record.nonce)
     }
 
-    /// Whether account `account` can pay now: it is idle, its guardian, if it has one, has
-    /// declared its definition, no change the wallet sent from it is pending, and it is not
-    /// overdrawn.
-    pub fn may_pay(&self, account: usize) -> bool {
+    /// Whether account `account` may send an order now: it is idle, its guardian, if it has
+    /// one, has declared its definition, no change the wallet sent from it is pending, and it
+    /// is not overdrawn.
+    pub fn may_send(&self, account: usize) -> bool {
         self.is_idle(account)
             && self.guardian_declared(account)
             && !self.change_pending(account)
@@ -699,18 +699,18 @@ impl Wallet {
     }
 
     /// Signs `order` from account `account` at its current nonce and records it as sent at
-    /// `now`: [`Self::prepare`], [`UnsignedPayment::sign`] and [`Self::record_sent`] in one
+    /// `now`: [`Self::prepare`], [`UnsignedOrder::sign`] and [`Self::record_sent`] in one
     /// call. The caller hands the transaction to the node.
     ///
     /// # Errors
     ///
     /// As [`Self::prepare`], or signing failed.
-    pub fn pay(
+    pub fn send(
         &mut self,
         account: usize,
         order: impl Into<Order>,
         now: u64,
-    ) -> Result<Transaction, PayError> {
+    ) -> Result<Transaction, OrderError> {
         let signed = self.prepare(account, order)?.sign()?;
         let transaction = signed.transaction.clone();
         self.record_sent(account, signed, now);
@@ -730,15 +730,15 @@ impl Wallet {
         &self,
         account: usize,
         order: impl Into<Order>,
-    ) -> Result<UnsignedPayment, PayError> {
+    ) -> Result<UnsignedOrder, OrderError> {
         if !self.is_idle(account) {
-            return Err(PayError::Busy);
+            return Err(OrderError::Busy);
         }
         if !self.guardian_declared(account) {
-            return Err(PayError::GuardianUndeclared);
+            return Err(OrderError::GuardianUndeclared);
         }
         if self.change_pending(account) {
-            return Err(PayError::ChangePending);
+            return Err(OrderError::ChangePending);
         }
         let entry = &self.accounts[account];
         let nonce = entry.record.nonce;
@@ -750,7 +750,7 @@ impl Wallet {
         let (action, amounts, price, priority, co_signer) = match order {
             Order::Pay(payment) => {
                 let amounts = total_amount(payment.transfers.as_slice())
-                    .ok_or(PayError::BalanceNotCovered)?;
+                    .ok_or(OrderError::BalanceNotCovered)?;
                 (
                     Action::Transfers(payment.transfers),
                     amounts,
@@ -807,13 +807,13 @@ impl Wallet {
             // The body's encoding is fixed-width, so its gas does not depend on the amount:
             // the stand-in's most is the transfer's. The overdraft is meant to spend the
             // amounts promised to the account's waiting transfers.
-            let most_fees = max_fee(max_gas, price).ok_or(PayError::BalanceNotCovered)?;
+            let most_fees = max_fee(max_gas, price).ok_or(OrderError::BalanceNotCovered)?;
             let amount = entry
                 .record
                 .balance
                 .checked_sub(*most_fees)
                 .filter(|amount| *amount > 0)
-                .ok_or(PayError::BalanceNotCovered)?;
+                .ok_or(OrderError::BalanceNotCovered)?;
             body.action = Action::Transfers(one_transfer(entry.address, Amount(amount)));
             (Amount(amount), Some(0))
         } else {
@@ -826,9 +826,9 @@ impl Wallet {
             .and_then(|(max_cost, promised)| max_cost.checked_add(promised));
         match needed {
             Some(needed) if needed <= *entry.record.balance => {}
-            _ => return Err(PayError::BalanceNotCovered),
+            _ => return Err(OrderError::BalanceNotCovered),
         }
-        Ok(UnsignedPayment {
+        Ok(UnsignedOrder {
             body,
             amounts,
             key: Arc::clone(&entry.account.key),
@@ -837,7 +837,7 @@ impl Wallet {
     }
 
     /// Records `signed`, signed from a [`Self::prepare`] of `account`, as sent at `now`.
-    pub fn record_sent(&mut self, account: usize, signed: SignedPayment, now: u64) {
+    pub fn record_sent(&mut self, account: usize, signed: SignedOrder, now: u64) {
         let nonce = *signed.nonce;
         let is_transfer = matches!(
             signed.transaction.action_body().action,
