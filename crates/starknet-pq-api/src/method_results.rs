@@ -9,6 +9,8 @@ use starknet_pq_p2p::transaction::{Action, TransactionBody};
 use starknet_pq_p2p::tx_list_entry::TxListEntry;
 use starknet_pq_p2p::tx_placement::TxPlacement;
 
+use crate::api_error::ApiError;
+use crate::config_result::ConfigResult;
 use crate::hex_param::to_hex;
 
 /// The tip a read was made at.
@@ -59,22 +61,37 @@ pub struct AccountResult {
     pub exists: bool,
     pub balance: String,
     pub nonce: u64,
+    /// The account's config row with the config in force at the tip; `null` for an account
+    /// that set no definition.
+    pub config: Option<ConfigResult>,
     /// The account's transaction in the pool; `null` when it has none.
     pub pool_tx: Option<String>,
 }
 
 impl AccountResult {
     /// The account at `address` as the node read it.
-    pub fn new(address: Address, account: &AccountAtTip) -> Self {
-        Self {
+    ///
+    /// # Errors
+    ///
+    /// [`ApiError::BrokenState`] for a config row that gives no config in force.
+    pub fn new(address: Address, account: &AccountAtTip) -> Result<Self, ApiError> {
+        let address = to_hex(address.as_bytes());
+        let config = account
+            .config
+            .as_ref()
+            .map_err(|error| ApiError::BrokenState {
+                reason: format!("the config row of {address}: {error}"),
+            })?;
+        Ok(Self {
             tip: account.tip.into(),
-            address: to_hex(address.as_bytes()),
+            address,
             // A record exists exactly when it is not the empty one (design §4.2).
             exists: account.record != AccountRecord::default(),
             balance: account.record.balance.to_string(),
             nonce: account.record.nonce.0,
+            config: config.as_ref().map(ConfigResult::from),
             pool_tx: account.pool_tx.map(|tx_id| to_hex(tx_id.as_bytes())),
-        }
+        })
     }
 }
 

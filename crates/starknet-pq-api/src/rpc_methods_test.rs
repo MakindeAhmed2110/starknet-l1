@@ -20,6 +20,7 @@ fn sender_account() -> AccountAtTip {
             nonce: Nonce(7),
             ..AccountRecord::default()
         },
+        config: Ok(None),
         pool_tx: Some(TxHash(Digest([2; 32]))),
     }
 }

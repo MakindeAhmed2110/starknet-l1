@@ -1,11 +1,12 @@
 use ledger_core::{
-    AccountDeclaration, AccountDefinition, AlertLevel, Encode, KeyHash, NetworkId, Salt, SignerSet,
-    TransactionVersion,
+    AccountConfig, AccountDeclaration, AccountDefinition, AlertLevel, ConfigInForce,
+    ConfigRowError, Encode, KeyHash, NetworkId, Salt, SignerSet, TransactionVersion,
 };
 use serde_json::json;
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::compact_target::CompactTarget;
 use starknet_pq_p2p::hash::{BlockHash, Digest};
+use starknet_pq_p2p::node::ConfigAtTip;
 use starknet_pq_p2p::storage::{BlockStatus, StoredHeader};
 use starknet_pq_p2p::transaction::{ActionBody, Amount, Nonce, Transfer, Transfers};
 use starknet_pq_p2p::units::{Height, Work};
@@ -46,16 +47,19 @@ fn amounts_and_prices_are_decimal_strings_up_to_the_largest() {
             nonce: Nonce(u64::MAX),
             ..AccountRecord::default()
         },
+        config: Ok(None),
         pool_tx: Some(TxHash(Digest([5; 32]))),
     };
     assert_eq!(
-        serde_json::to_value(AccountResult::new(Address(Digest([4; 32])), &account)).unwrap(),
+        serde_json::to_value(AccountResult::new(Address(Digest([4; 32])), &account).unwrap())
+            .unwrap(),
         json!({
             "tip": {"hash": hex_of(0xaa), "height": 7},
             "address": hex_of(4),
             "exists": true,
             "balance": "340282366920938463463374607431768211455",
             "nonce": u64::MAX,
+            "config": null,
             "pool_tx": hex_of(5),
         })
     );
@@ -80,9 +84,11 @@ fn an_address_without_a_record_does_not_exist() {
     let account = AccountAtTip {
         tip: tip(0),
         record: AccountRecord::default(),
+        config: Ok(None),
         pool_tx: None,
     };
-    let result = serde_json::to_value(AccountResult::new(Address::default(), &account)).unwrap();
+    let result =
+        serde_json::to_value(AccountResult::new(Address::default(), &account).unwrap()).unwrap();
     assert_eq!(result["exists"], json!(false));
     assert_eq!(result["balance"], json!("0"));
     assert_eq!(result["nonce"], json!(0));
@@ -95,7 +101,56 @@ fn an_address_without_a_record_does_not_exist() {
         },
         ..account
     };
-    assert!(AccountResult::new(Address::default(), &spent).exists);
+    assert!(
+        AccountResult::new(Address::default(), &spent)
+            .unwrap()
+            .exists
+    );
+}
+
+#[test]
+fn test_an_account_shows_its_config_and_fails_on_a_row_that_gives_none() {
+    let definition = AccountDefinition::single_key(KeyHash(Digest([0xc1; 32])));
+    let row = AccountConfig::new(definition.clone());
+    let config = ConfigAtTip {
+        row: row.clone(),
+        timestamp: 1_764_750_000,
+        in_force: ConfigInForce {
+            definition,
+            cancel_count: 0,
+            pending_change: None,
+        },
+        pending_change_timing: None,
+    };
+    let account = AccountAtTip {
+        tip: tip(3),
+        record: AccountRecord {
+            nonce: Nonce(1),
+            ..AccountRecord::default()
+        },
+        config: Ok(Some(config.clone())),
+        pool_tx: None,
+    };
+    let result = AccountResult::new(Address(Digest([4; 32])), &account).unwrap();
+    assert_eq!(result.config, Some(ConfigResult::from(&config)));
+    assert_eq!(
+        serde_json::to_value(&result).unwrap()["config"]["stored"]["key_hashes"],
+        json!([hex_of(0xc1)])
+    );
+    let broken = AccountAtTip {
+        config: Err(ConfigRowError::GuardianChangeWithoutRecoveryDelay),
+        ..account
+    };
+    assert_eq!(
+        AccountResult::new(Address(Digest([4; 32])), &broken),
+        Err(ApiError::BrokenState {
+            reason: format!(
+                "the config row of {}: a pending change of the guardian on a config that has \
+                 no recovery delay",
+                hex_of(4)
+            ),
+        })
+    );
 }
 
 #[test]

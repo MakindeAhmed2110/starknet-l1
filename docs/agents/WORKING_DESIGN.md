@@ -489,7 +489,10 @@ step):
       drops the overdraft for insufficient funds, unless the account received enough meanwhile to cover
       both.
     - **API.** `spq_getNetwork` reports the transaction format `action`; a body names its action; a
-      refusal by a rule has the code `RULE_NOT_MET`. The methods of the account design are not built.
+      refusal by a rule has the code `RULE_NOT_MET`. `spq_getAccount` shows the account's config at the
+      tip's timestamp, the time admission judges at: the stored config, the config in force, the cancel
+      count, the pending change with its own due time, the end of an alert's hold on it and whether it is
+      due, and whether transfers are blocked. The other methods of the account design are not built.
 
 35. **A block commits to the copy of each transaction it holds.** A transaction's ID is the hash of its body
     alone, so it does not say which signed copy a block holds. Each entry of a block's transaction list is the

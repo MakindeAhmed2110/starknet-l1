@@ -15,7 +15,8 @@
 //! block. A block is read by its own hash or height, and takes no `at`.
 //!
 //! - [`rpc_methods`]: the methods, on a node's [`starknet_pq_net::service::NodeHandle`].
-//! - [`method_params`] and [`method_results`]: what they take and return, as JSON.
+//! - [`method_params`] and [`method_results`]: what they take and return, as JSON; an
+//!   account's config is [`config_result`]'s.
 //! - [`api_error`]: the errors, one code per reason the node refuses a transaction.
 //! - [`network_info`]: what `spq_getNetwork` answers, which the process supplies.
 //! - [`http_layer`]: the paths, the health check and the CORS headers in front of the methods.
@@ -40,6 +41,7 @@
 pub mod api_error;
 pub mod api_server;
 pub mod aux_calls;
+pub mod config_result;
 pub mod hex_param;
 pub mod http_layer;
 pub mod method_params;

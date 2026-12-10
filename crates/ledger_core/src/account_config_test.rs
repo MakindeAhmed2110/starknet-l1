@@ -1,7 +1,9 @@
 use proptest::prelude::*;
 
 use crate::account::AccountRecord;
-use crate::account_config::{AccountConfig, ConfigInForce, ConfigRowError, PendingNotDue};
+use crate::account_config::{
+    AccountConfig, ConfigInForce, ConfigRowError, PendingChangeTiming, PendingNotDue,
+};
 use crate::account_definition::{
     AccountDefinition, AccountDefinitionError, DefinitionChange, MAX_KEYS, MAX_WATCHTOWERS,
 };
@@ -529,6 +531,92 @@ fn test_watchtower_records_are_read_only_while_an_alert_could_hold_the_change() 
 }
 
 #[test]
+fn test_a_changes_timing_is_its_own_due_time_and_the_latest_end_of_the_alerts_holding_it() {
+    let config = row(SignerSet::Both);
+    let timing = |alert_hold_end| {
+        Ok(Some(PendingChangeTiming {
+            own_due_time: DUE_OF_BOTH,
+            alert_hold_end,
+        }))
+    };
+    // Before its own due time, with no alert, nothing holds it.
+    assert_eq!(
+        config.pending_change_timing_for_display(DUE_OF_BOTH - 1, &params(), |_| {
+            AccountRecord::default()
+        }),
+        timing(None)
+    );
+    // An alert active before the own due time holds it as well, though its hold ends before
+    // that time: a low alert raised three days before it expires a day later.
+    let early_alert = |watchtower: Address| {
+        if watchtower == WATCHTOWER {
+            alerting(AlertLevel::Low, DUE_OF_BOTH - 3 * DAY)
+        } else {
+            AccountRecord::default()
+        }
+    };
+    assert_eq!(
+        config.pending_change_timing_for_display(DUE_OF_BOTH - 3 * DAY, &params(), early_alert),
+        timing(Some(DUE_OF_BOTH - 2 * DAY))
+    );
+    assert_eq!(
+        config.pending_change_timing_for_display(DUE_OF_BOTH - 2 * DAY, &params(), early_alert),
+        timing(None)
+    );
+    // A low alert and a medium one, each raised a second before the due time, hold it: the
+    // first for a day, the second for two, each rounded up to the grid. Seen from the second
+    // they were raised, the hold is the same as from the due time on.
+    let records = |watchtower: Address| {
+        if watchtower == WATCHTOWER {
+            alerting(AlertLevel::Low, DUE_OF_BOTH - 1)
+        } else {
+            alerting(AlertLevel::Medium, DUE_OF_BOTH - 1)
+        }
+    };
+    let hold_end = DUE_OF_BOTH + 2 * DAY;
+    for timestamp in [
+        DUE_OF_BOTH - 1,
+        DUE_OF_BOTH,
+        DUE_OF_BOTH + DAY,
+        hold_end - 1,
+    ] {
+        assert_eq!(
+            config.pending_change_timing_for_display(timestamp, &params(), records),
+            timing(Some(hold_end)),
+            "at {timestamp}"
+        );
+        assert_eq!(
+            config.in_force(timestamp, &params(), records),
+            Ok(not_due(SignerSet::Both, DUE_OF_BOTH)),
+            "at {timestamp}"
+        );
+    }
+    // At the end of the hold no alert holds it, and it is due.
+    assert_eq!(
+        config.pending_change_timing_for_display(hold_end, &params(), records),
+        timing(None)
+    );
+    assert_eq!(config.in_force(hold_end, &params(), records), Ok(due()));
+    // An empty slot has no timing; a broken record is the typed error of `in_force`.
+    assert_eq!(
+        AccountConfig::new(stored()).pending_change_timing_for_display(
+            DUE_OF_BOTH,
+            &params(),
+            no_record_is_read
+        ),
+        Ok(None)
+    );
+    let broken = |_| alerting(AlertLevel::High, u64::MAX);
+    assert_eq!(
+        config
+            .pending_change_timing_for_display(DUE_OF_BOTH, &params(), broken)
+            .map(|_| ()),
+        config.in_force(DUE_OF_BOTH, &params(), broken).map(|_| ())
+    );
+    assert!(config.in_force(DUE_OF_BOTH, &params(), broken).is_err());
+}
+
+#[test]
 fn test_a_row_no_rule_writes_gives_a_typed_error() {
     // A guardian's change on a config with no recovery delay.
     let without_recovery = AccountConfig::from_parts(
@@ -713,6 +801,47 @@ proptest! {
             let expected = if in_force.pending_change.is_none() { changed() } else { stored() };
             prop_assert_eq!(&in_force.definition, &expected);
             prop_assert_eq!(in_force.cancel_count, 4);
+        }
+    }
+
+    /// The timing the API shows says a change is due exactly when the config in force has it
+    /// due: at its own due time or later, with no alert holding it.
+    #[test]
+    fn test_a_changes_timing_agrees_with_the_config_in_force(
+        signer_set in proptest::sample::select(SignerSet::ALL.to_vec()),
+        seconds_after_request in 0..=20 * DAY,
+        records in proptest::collection::vec(arbitrary_alert_record(REQUESTED_AT + 20 * DAY), 2),
+    ) {
+        let config = row(signer_set);
+        let record_of = |watchtower: Address| {
+            records[usize::from(watchtower == OTHER_WATCHTOWER)].clone()
+        };
+        let timestamp = REQUESTED_AT + seconds_after_request;
+        let in_force = config.in_force(timestamp, &params(), record_of).unwrap();
+        let timing = config
+            .pending_change_timing_for_display(timestamp, &params(), record_of)
+            .unwrap()
+            .expect("the row has a pending change");
+        let own_due_time = match signer_set {
+            SignerSet::Both => DUE_OF_BOTH,
+            SignerSet::Owner => DUE_OF_OWNER,
+            // The recovery delay of two days, rounded up to the grid.
+            SignerSet::Guardian => 1_700_172_840,
+        };
+        prop_assert_eq!(timing.own_due_time, own_due_time);
+        let due = timestamp >= timing.own_due_time && timing.alert_hold_end.is_none();
+        prop_assert_eq!(in_force.pending_change.is_none(), due);
+        // A hold ends after the timestamp it is seen from, and the change is not due before
+        // it ends, from that timestamp or the own due time, whichever is later.
+        if let Some(alert_hold_end) = timing.alert_hold_end {
+            prop_assert!(alert_hold_end > timestamp);
+            let first_timestamp_it_could_be_due = timestamp.max(own_due_time);
+            if first_timestamp_it_could_be_due < alert_hold_end {
+                for later in [first_timestamp_it_could_be_due, alert_hold_end - 1] {
+                    let in_force_later = config.in_force(later, &params(), record_of).unwrap();
+                    prop_assert!(in_force_later.pending_change.is_some(), "due at {}", later);
+                }
+            }
         }
     }
 

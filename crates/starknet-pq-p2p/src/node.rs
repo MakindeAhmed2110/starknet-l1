@@ -10,6 +10,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::net::IpAddr;
 use std::sync::Arc;
 
+use ledger_core::{ConfigInForce, ConfigRowError, PendingChangeTiming};
+
 use crate::authorization_proof::{ProofBytes, ProofOutput};
 use crate::authorization_record::RecordSigners;
 use crate::aux_pow::{AuxPowError, seal_from_aux_pow};
@@ -38,7 +40,8 @@ use crate::release_outcome::{ReleaseEffect, ReleaseOutcome};
 use crate::rules::ConsensusRules;
 use crate::seal::{Seal, SealError};
 use crate::storage::{
-    AccountRecord, AlertLevel, BlockStatus, ChainTip, StateRow, Storage, StoredHeader, WriteOp,
+    AccountConfig, AccountRecord, AlertLevel, BlockStatus, ChainTip, StateRow, Storage,
+    StoredHeader, WriteOp,
 };
 use crate::transaction::{
     Action as TxAction, ActionBody, Amount, Nonce, Transaction, TransactionBody, action_least_gas,
@@ -71,6 +74,21 @@ const FIRST_SEEN_RETENTION: u64 = 64;
 /// template rebuild makes a new candidate, since the timestamp is part of the block hash; a seal
 /// for a forgotten one is ignored.
 pub const MAX_REMEMBERED_CANDIDATES: usize = 16;
+
+/// An account's config as the node shows it at its tip ([`Node::account_config`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConfigAtTip {
+    /// The account's config row: the stored config, the cancel count, and the change in its
+    /// slot, due or not.
+    pub row: AccountConfig,
+    /// The tip's timestamp, in seconds since the Unix epoch: the time `in_force` is at.
+    pub timestamp: u64,
+    /// The config in force at `timestamp`. Its pending change is the row's when that change is
+    /// not due then, and such a change blocks the account's transfers.
+    pub in_force: ConfigInForce,
+    /// When the row's pending change is due, seen from `timestamp`; `None` for an empty slot.
+    pub pending_change_timing: Option<PendingChangeTiming>,
+}
 
 /// Why the node closed a connection (design §4.8).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -745,6 +763,34 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// The account's record at the tip (design §4.2, `view`).
     pub fn account(&self, address: Address) -> AccountRecord {
         self.executor.view(&self.storage, address)
+    }
+
+    /// The config row of the account at `address` at the tip, with its config in force at the
+    /// tip's timestamp, the time admission judges a transaction at; `None` for an account
+    /// that set no definition. For display: a rule reads a config through
+    /// [`crate::tx_execution`].
+    ///
+    /// # Errors
+    ///
+    /// [`ConfigRowError`] for a row that gives no config in force: the state breaks its own
+    /// rule.
+    pub fn account_config(&self, address: Address) -> Result<Option<ConfigAtTip>, ConfigRowError> {
+        let Some(row) = self.storage.account_config(address) else {
+            return Ok(None);
+        };
+        let timestamp = self.tip_timestamp();
+        let params = &self.config.delay_params;
+        let in_force = row.in_force(timestamp, params, |watchtower| self.account(watchtower))?;
+        let pending_change_timing =
+            row.pending_change_timing_for_display(timestamp, params, |watchtower| {
+                self.account(watchtower)
+            })?;
+        Ok(Some(ConfigAtTip {
+            row,
+            timestamp,
+            in_force,
+            pending_change_timing,
+        }))
     }
 
     /// Whether the tip is the best block the node stores (design §4.5 step 10), so that its

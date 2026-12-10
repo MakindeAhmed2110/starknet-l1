@@ -46,6 +46,9 @@ pub enum ApiError {
     TipMoved { tip: TipRef },
     /// The node's service stopped.
     NodeStopped,
+    /// The node's state breaks one of its own rules, such as an account's config row that
+    /// gives no config in force. `reason` says which, for a person to read.
+    BrokenState { reason: String },
 }
 
 impl ApiError {
@@ -64,6 +67,7 @@ impl ApiError {
             Self::WaitingFull => 10,
             Self::RuleNotMet { .. } => 11,
             Self::TipMoved { .. } => 20,
+            Self::BrokenState { .. } => 21,
             Self::NodeStopped => INTERNAL_ERROR_CODE,
         }
     }
@@ -84,13 +88,16 @@ impl ApiError {
             Self::RuleNotMet { .. } => "RULE_NOT_MET",
             Self::TipMoved { .. } => "TIP_MOVED",
             Self::NodeStopped => "NODE_STOPPED",
+            Self::BrokenState { .. } => "BROKEN_STATE",
         }
     }
 
     /// The error's `data`: the fields a client acts on, or `None` for an error without any.
     pub fn data(&self) -> Option<Value> {
         match self {
-            Self::MalformedTransaction { reason } => Some(json!({ "reason": reason })),
+            Self::MalformedTransaction { reason } | Self::BrokenState { reason } => {
+                Some(json!({ "reason": reason }))
+            }
             Self::NonceExpired { expected_nonce } | Self::NonceAhead { expected_nonce } => {
                 Some(json!({ "expected_nonce": expected_nonce }))
             }

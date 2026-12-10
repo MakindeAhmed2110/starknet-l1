@@ -291,7 +291,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     assert_eq!(
         result(api, "spq_getNetwork", json!({})).await,
         json!({
-            "api_version": "0.2.0",
+            "api_version": "0.3.0",
             "network_id": 45,
             "genesis_hash": genesis_hash,
             "scheme": "SLH-BLAKE2s-128s",
@@ -320,6 +320,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             "exists": true,
             "balance": FUNDED_BALANCE.to_string(),
             "nonce": 0,
+            "config": null,
             "pool_tx": null,
         })
     );
@@ -331,6 +332,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             "exists": false,
             "balance": "0",
             "nonce": 0,
+            "config": null,
             "pool_tx": null,
         })
     );
@@ -517,6 +519,15 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     // transaction's.
     let gas = u128::from(block["gas"].as_u64().unwrap());
     let fee = gas * (u128::from(BASE_PRICE) + PRIORITY);
+    let single_key = json!({
+        "key_hashes": [hex(payer_key_hash.as_bytes())],
+        "threshold": 1,
+        "transfer_delay_seconds": 0,
+        "owner_delay_seconds": 0,
+        "recovery_delay_seconds": null,
+        "watchtowers": [],
+        "guardian": null,
+    });
     assert_eq!(
         result(api, "spq_getAccount", json!({"address": payer})).await,
         json!({
@@ -525,6 +536,15 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             "exists": true,
             "balance": (FUNDED_BALANCE - AMOUNT - fee).to_string(),
             "nonce": 1,
+            // Its first transaction declared the definition of its key alone.
+            "config": {
+                "timestamp": tip["timestamp"],
+                "stored": single_key,
+                "in_force": single_key,
+                "cancel_count": 0,
+                "pending_change": null,
+                "transfers_blocked": false,
+            },
             "pool_tx": null,
         })
     );
@@ -536,6 +556,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             "exists": true,
             "balance": AMOUNT.to_string(),
             "nonce": 0,
+            "config": null,
             "pool_tx": null,
         })
     );

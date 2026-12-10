@@ -72,6 +72,14 @@ fn errors() -> Vec<(ApiError, i32, &'static str, Option<Value>)> {
             Some(json!({"tip": {"hash": format!("0x{}", "aa".repeat(32)), "height": 9}})),
         ),
         (ApiError::NodeStopped, -32603, "NODE_STOPPED", None),
+        (
+            ApiError::BrokenState {
+                reason: "a config row".to_owned(),
+            },
+            21,
+            "BROKEN_STATE",
+            Some(json!({"reason": "a config row"})),
+        ),
     ]
 }
 

@@ -11,14 +11,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use ledger_core::ConfigRowError;
 use starknet_pq_p2p::authorization_record::SignerKeys;
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::chain_proof::ChainProof;
 use starknet_pq_p2p::hash::{Address, BlockHash, TxHash};
 use starknet_pq_p2p::message::{Channel, Message};
 use starknet_pq_p2p::node::{
-    Action, AddressCandidate, AuxProofRefusal, CandidateRefusal, ExtendProvenChainError, Node,
-    NodeMetrics, OwnBlockError, ProvenTip, SubmitOutcome,
+    Action, AddressCandidate, AuxProofRefusal, CandidateRefusal, ConfigAtTip,
+    ExtendProvenChainError, Node, NodeMetrics, OwnBlockError, ProvenTip, SubmitOutcome,
 };
 use starknet_pq_p2p::peer::Direction;
 use starknet_pq_p2p::producer::Template;
@@ -112,12 +113,16 @@ pub enum NodeEvent {
     BlockCandidates(Vec<(PeerId, BlockHeader)>),
 }
 
-/// An account as the node holds it at its tip, read in one turn of the service: the record and
-/// the pool transaction belong to `tip`.
+/// An account as the node holds it at its tip, read in one turn of the service: the record,
+/// the config and the pool transaction belong to `tip`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AccountAtTip {
     pub tip: ChainTip,
     pub record: AccountRecord,
+    /// The account's config row with its config in force at the tip ([`Node::account_config`]):
+    /// `None` for an account that set no definition, and an error for a row that gives no
+    /// config in force.
+    pub config: Result<Option<ConfigAtTip>, ConfigRowError>,
     /// The account's transaction in the pool, if it has one: the pool holds at most one per
     /// account.
     pub pool_tx: Option<TxHash>,
@@ -975,6 +980,7 @@ where
         AccountAtTip {
             tip: self.node.tip(),
             record: self.node.account(address),
+            config: self.node.account_config(address),
             pool_tx: self.node.pool().of_sender(address),
         }
     }

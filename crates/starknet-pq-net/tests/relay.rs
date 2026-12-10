@@ -580,6 +580,7 @@ async fn a_local_submission_reports_the_senders_account_of_its_own_turn() {
             balance: Amount(PAYER_FUNDS),
             ..AccountRecord::default()
         },
+        config: Ok(None),
         pool_tx: None,
     };
     assert_eq!(node.account_at_tip(payer).await.unwrap(), funded);

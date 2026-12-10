@@ -502,6 +502,142 @@ fn test_a_copy_signed_by_other_keys_than_a_row_of_its_body_alone_is_pooled_in_it
 }
 
 #[test]
+fn test_an_accounts_config_is_its_row_with_the_config_in_force_at_the_tips_timestamp() {
+    use ledger_core::{
+        AccountDefinition, AccountDelays, ConfigInForce, ConfigRowError, DefinitionChange,
+        PendingChange, PendingChangeTiming, PendingNotDue, RecoveryDelay, SignerSet,
+    };
+
+    // The genesis block is the tip, stamped at 1_600_000_000 on a time grid of a minute.
+    let config = config();
+    let timestamp = config.genesis.timestamp;
+    assert_eq!(timestamp, 1_600_000_000);
+    let delays = AccountDelays::new(60, 3_600, RecoveryDelay::Never)
+        .expect("a transfer delay below the owner delay, and no recovery");
+    let definition = AccountDefinition::new(vec![key_hash(1)], 1, delays, vec![], None)
+        .expect("one key at threshold 1");
+    let change = DefinitionChange {
+        transfer_delay_seconds: Some(120),
+        ..DefinitionChange::default()
+    };
+    let row = |cancel_count, signer_set, requested_at| {
+        AccountConfig::from_parts(
+            definition.clone(),
+            cancel_count,
+            Some(PendingChange {
+                change: change.clone(),
+                signer_set,
+                requested_at,
+            }),
+        )
+    };
+    // The owner's change waits an hour: requested at the tip's timestamp it is not due there,
+    // and requested an hour and a minute before it is.
+    let not_due = row(2, SignerSet::Owner, timestamp);
+    let due = row(3, SignerSet::Owner, timestamp - 3_660);
+    // The guardian alone changes nothing on this config, so no rule writes this row.
+    let broken = row(0, SignerSet::Guardian, timestamp);
+    // The same change as account 2's, on a config that names account 6 as its watchtower,
+    // whose low alert of a day was raised before the change's own due time: it holds it.
+    let watched_definition =
+        AccountDefinition::new(vec![key_hash(1)], 1, delays, vec![address(6)], None)
+            .expect("one key at threshold 1 and one watchtower");
+    let held = AccountConfig::from_parts(
+        watched_definition.clone(),
+        3,
+        Some(PendingChange {
+            change: change.clone(),
+            signer_set: SignerSet::Owner,
+            requested_at: timestamp - 3_660,
+        }),
+    );
+    let mut storage = MemoryStorage::new();
+    let mut rows: Vec<WriteOp> = [(1, &not_due), (2, &due), (3, &broken), (5, &held)]
+        .into_iter()
+        .map(|(seed, row)| {
+            WriteOp::PutStateRow(StateRow::AccountConfig(address(seed), Some(row.clone())))
+        })
+        .collect();
+    rows.push(WriteOp::PutStateRow(StateRow::Account(
+        address(6),
+        AccountRecord {
+            alert_level: AlertLevel::Low,
+            alert_raised_at: 1_599_999_900,
+            ..AccountRecord::default()
+        },
+    )));
+    storage.write(rows);
+    let node = Node::new(config, storage, rules(), NOW);
+
+    assert_eq!(
+        node.account_config(address(1)),
+        Ok(Some(ConfigAtTip {
+            row: not_due,
+            timestamp,
+            in_force: ConfigInForce {
+                definition: definition.clone(),
+                cancel_count: 2,
+                pending_change: Some(PendingNotDue {
+                    signer_set: SignerSet::Owner,
+                    // An hour after the request, and a minute after it for the spacing, each
+                    // rounded up to the grid.
+                    own_due_time: 1_600_003_620,
+                    spacing_end: 1_600_000_080,
+                }),
+            },
+            pending_change_timing: Some(PendingChangeTiming {
+                own_due_time: 1_600_003_620,
+                alert_hold_end: None,
+            }),
+        }))
+    );
+    assert_eq!(
+        node.account_config(address(2)),
+        Ok(Some(ConfigAtTip {
+            row: due,
+            timestamp,
+            in_force: ConfigInForce {
+                definition: definition
+                    .with_change(&change)
+                    .expect("120 is within an hour"),
+                cancel_count: 3,
+                pending_change: None,
+            },
+            pending_change_timing: Some(PendingChangeTiming {
+                own_due_time: 1_599_999_960,
+                alert_hold_end: None,
+            }),
+        }))
+    );
+    assert_eq!(
+        node.account_config(address(5)),
+        Ok(Some(ConfigAtTip {
+            row: held,
+            timestamp,
+            in_force: ConfigInForce {
+                definition: watched_definition,
+                cancel_count: 3,
+                pending_change: Some(PendingNotDue {
+                    signer_set: SignerSet::Owner,
+                    own_due_time: 1_599_999_960,
+                    spacing_end: 1_599_996_420,
+                }),
+            },
+            pending_change_timing: Some(PendingChangeTiming {
+                own_due_time: 1_599_999_960,
+                // A day after the alert was raised, on the grid.
+                alert_hold_end: Some(1_600_086_300),
+            }),
+        }))
+    );
+    assert_eq!(
+        node.account_config(address(3)),
+        Err(ConfigRowError::GuardianChangeWithoutRecoveryDelay)
+    );
+    assert_eq!(node.account_config(address(4)), Ok(None));
+}
+
+#[test]
 fn a_row_held_as_its_body_alone_is_served_as_a_body_until_a_verified_copy_replaces_it() {
     let tx = transaction(1, 0, 2, 2, 100);
     let tx_id = tx.tx_hash();
