@@ -14,7 +14,7 @@ use starknet_pq_api::aux_calls::{AuxCalls, TargetName};
 use starknet_pq_api::mining_counters::MiningCounters;
 use starknet_pq_api::mining_credential::MiningAuth;
 use starknet_pq_api::mining_server::{MiningLimits, MiningServer, serve_mining};
-use starknet_pq_api::network_info::{API_VERSION, NetworkInfo, TxFormat};
+use starknet_pq_api::network_info::{API_VERSION, DelayParamsInfo, NetworkInfo, TxFormat};
 use starknet_pq_net::service::{NodeHandle, ServiceStopped};
 use starknet_pq_p2p::config::NodeConfig;
 use starknet_pq_p2p::storage::{MemoryStorage, Storage};
@@ -424,6 +424,7 @@ pub fn api_network_info(params: &ChainParams) -> NetworkInfo {
         funded_accounts: Some(params.num_funded_accounts),
         // An empty value is a build that was given no commit.
         node_commit: NODE_COMMIT.filter(|commit| !commit.is_empty()),
+        delay_params: DelayParamsInfo::new(&params.delay_params()),
     }
 }
 

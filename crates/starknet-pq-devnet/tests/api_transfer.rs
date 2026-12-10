@@ -9,7 +9,9 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use ledger_core::{AccountAuthorization, AlertLevel, Encode, SignerSet, TransactionVersion};
+use ledger_core::{
+    AccountAuthorization, AlertLevel, BLOCK_GAS_LIMIT, Encode, SignerSet, TransactionVersion,
+};
 use serde_json::{Value, json};
 use starknet_pq_devnet::chain_params::{
     BASE_PRICE, ChainParams, FUNDED_BALANCE, FUNDED_TRANSFER_DELAY_SECS, reward_address,
@@ -299,6 +301,13 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     let recipient_address = Address::from([0xab; 32]);
     let recipient = hex(recipient_address.as_bytes());
 
+    let mut watchtower_addresses = [api_node.accounts.address(2), api_node.accounts.address(4)];
+    watchtower_addresses.sort();
+    let watchtowers: Vec<String> = watchtower_addresses
+        .iter()
+        .map(|address| hex(address.as_bytes()))
+        .collect();
+
     // --- The network, the tip and the accounts before anything is sent. No miner runs yet,
     // so the chain stands at genesis and the pool keeps what it is given.
     assert_eq!(
@@ -313,6 +322,19 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             "max_future_timestamp_secs": 60,
             "funded_accounts": 8,
             "node_commit": NODE_COMMIT.filter(|commit| !commit.is_empty()),
+            "delay_params": {
+                "min_transfer_delay_seconds": 2,
+                "max_transfer_delay_seconds": 604_800,
+                "max_owner_delay_seconds": 31_536_000,
+                "max_recovery_delay_seconds": 31_536_000,
+                "time_grid_seconds": 1,
+                "alert_delays_seconds": [4, 6, 8],
+                // Funded accounts 2 and 4 of 8, in increasing order of address.
+                "watchtowers": watchtowers,
+                "max_config_change_tip": "1000",
+                "max_alert_tip": "1000",
+                "block_release_gas_limit": BLOCK_GAS_LIMIT,
+            },
         })
     );
     assert_eq!(
