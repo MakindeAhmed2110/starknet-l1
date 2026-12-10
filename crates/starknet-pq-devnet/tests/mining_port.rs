@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use ledger_core::Encode as _;
 use starknet_pq_api::aux_calls::TargetName;
 use starknet_pq_devnet::chain_params::{BLOCK_REWARD, CHAIN_ID, ChainParams, reward_address};
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, run};
@@ -19,7 +20,6 @@ use starknet_pq_miner::aux_rpc_client::{AuxRpcClient, AuxRpcError};
 use starknet_pq_miner::aux_rpc_credentials::AuxRpcCredentials;
 use starknet_pq_miner::aux_rpc_endpoint::AuxRpcEndpoint;
 use starknet_pq_miner::hashing_thread::{AuxWork, ExtraNonceRun, HashingThread, StepOutcome};
-use starknet_pq_p2p::aux_pow::aux_pow_from_seal;
 use starknet_pq_p2p::seal::Seal;
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::NetworkId;
@@ -254,7 +254,7 @@ async fn a_producer_hands_out_a_candidate_and_stores_the_block_of_its_proof() {
     assert_eq!(other.previous_block_hash, first.previous_block_hash);
 
     let seal = seal_for(&first);
-    let aux_pow_bytes = aux_pow_from_seal(&seal, CHAIN_ID).unwrap();
+    let aux_pow_bytes = seal.encode();
     // A proof for one candidate is no proof for another: `false`, and nothing is stored.
     assert_eq!(
         client

@@ -2524,7 +2524,7 @@ on the producer:
 |---|---|---|
 | 1 | The hash the pool is handed is exactly what the proof commits to, since pool software puts it in its tree as it is | done: the leaf is the block hash (6.1) |
 | 2 | The proof is checked by the rules pool software builds it for | done for a proof with the magic bytes: 6.1 takes Namecoin's `CAuxPow::check` for the leaf, the byte orders and the slot formula, and is tested on a recorded Dogecoin block and, with its work, on a recorded Namecoin block. It is stricter in three ways: the magic bytes are required, the coinbase is parsed in full, and it must be longer than a Merkle node. A proof Namecoin accepts without the magic bytes is refused here; step 2 of the order of work shows whether pool software sends any such proof |
-| 3 | The producer reads the proof in the bytes a pool sends | done: `aux_pow::read_aux_pow` reads Namecoin's `CAuxPow` serialization as loosely as the reference chains do, with or without the coinbase's witness and whatever the parent block hash, into a seal, and is tested on the recorded Dogecoin block, on recorded Namecoin blocks whose parent header is in Bitcoin's format (one checked with its work against the block's own target) and on the proof Namecoin Core's test helper makes. It refuses a proof whose coinbase index is not 0, as Dogecoin does, and one whose transaction is not a coinbase a seal holds. The chain index is kept as written, and the check of 6.1 holds it to the chain's slot. The recorded blocks whose proof has the hash of the parent header are, byte for byte, the encoding of their seal. `aux_pow::aux_pow_from_seal` writes a seal as those bytes, for a miner that submits its own proof, with the chain index the slot the coinbase and the chain ID fix |
+| 3 | The producer reads the proof in the bytes a pool sends | done: `submitted_aux_pow::read_submitted_aux_pow` reads Namecoin's `CAuxPow` serialization as loosely as the reference chains do, with or without the coinbase's witness and whatever the parent block hash, into a seal, and is tested on the recorded Dogecoin block, on recorded Namecoin blocks whose parent header is in Bitcoin's format (one checked with its work against the block's own target) and on the proof Namecoin Core's test helper makes. It refuses a proof whose coinbase index is not 0, as Dogecoin does, and one whose transaction is not a coinbase a seal holds. The chain index is kept as written, and the check of 6.1 holds it to the chain's slot. The recorded blocks whose proof has the hash of the parent header are, byte for byte, the encoding of their seal. Nothing else converts between the two: a miner that submits its own proof hands in the encoding of its seal |
 | 4 | The producer offers the two calls | done: `aux_calls` in `starknet-pq-api`, on the mining port of a devnet node (see "In the code" below), tested through the miner's client |
 
 **One format, the pools'.** What a node decodes, stores and relays is the AuxPoW in the layout pools
@@ -2637,7 +2637,7 @@ candidate that lists it.
 which takes a block hash and the proof in the bytes a pool sends. The hash is looked up first, among the
 candidates made for reward addresses on the current tip, as Namecoin does: one that is of none is refused
 whatever the bytes are. The bytes are then
-read loosely into a seal (`aux_pow::read_aux_pow`), and the seal is checked
+read loosely into a seal (`submitted_aux_pow::read_submitted_aux_pow`), and the seal is checked
 against the candidate's hash and target (6.1), the chain index it names included: a proof that names
 another slot than the one the coinbase and the chain ID fix is refused. A proof that passes makes the candidate's block, as in 6.5 ("own block found"):
 it is stored with that seal, and when it joins the chain it becomes the tip and is relayed, and the new tip
@@ -2651,12 +2651,12 @@ stored, or the block was stored and did not join the chain. It refuses a proof w
 hashing thread per core unless told otherwise (step 3 of the order of work). A task
 (`aux_work_fetcher`) calls `createauxblock` every second with the miner's reward address and gives the answer's
 work, the block hash at the target of `bits`, to a pool of hashing threads (`hashing_pool`), each on extra
-nonces of its own. A proof a thread finds is written as AuxPoW bytes and handed in with `submitauxblock`, with
-the chain ID of the answer the block came in; the task then calls `createauxblock` at once. A call is given
+nonces of its own. A proof a thread finds is handed in with `submitauxblock` as the encoding of its seal,
+which is the AuxPoW bytes the call takes; the task then calls `createauxblock` at once. A call is given
 5 s (*policy*). A poll that fails, times out or answers what is not work is logged and counted, and the threads
 stay on the last work answered; before a first answer they are idle. A proof is handed in once: `true` counts
 as accepted, `false` as refused, a failure as failed, and none is tried again. The threads go on hashing the
-same work while a proof is handed in. The task remembers its last 8 answers for the chain ID; a proof for a
+same work while a proof is handed in. The task remembers its last 8 answers; a proof for a
 block that is none of theirs is counted as failed and not handed in.
 
 ## 7. Open: reorgs, sync without a state root, chain proofs, block interval

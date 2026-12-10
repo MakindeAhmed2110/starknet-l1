@@ -7442,9 +7442,9 @@ fn bytes_that_are_no_proof_are_refused_and_the_candidate_stays() {
     let mut with_a_byte_more = proof.clone();
     with_a_byte_more.push(0);
     for (bytes, error) in [
-        (&[][..], AuxPowError::Truncated),
-        (&proof[..proof.len() - 1], AuxPowError::Truncated),
-        (&with_a_byte_more[..], AuxPowError::TrailingBytes),
+        (&[][..], SubmittedAuxPowError::Truncated),
+        (&proof[..proof.len() - 1], SubmittedAuxPowError::Truncated),
+        (&with_a_byte_more[..], SubmittedAuxPowError::TrailingBytes),
     ] {
         assert_eq!(
             node.aux_proof_submitted(candidate.block_hash, bytes, NOW),

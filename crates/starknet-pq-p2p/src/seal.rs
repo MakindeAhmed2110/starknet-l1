@@ -33,7 +33,7 @@
 //! that is not the header's, a coinbase with a witness, a coinbase index other than 0, a
 //! length that is not in its shortest form. A block's hash does not cover its seal, so two
 //! nodes could otherwise hold different bytes for one block. The loose reading is for the
-//! bytes a pool hands in, and it gives a seal: [`crate::aux_pow::read_aux_pow`].
+//! bytes a pool hands in, and it gives a seal: [`crate::submitted_aux_pow::read_submitted_aux_pow`].
 
 use core::fmt;
 use core::ops::Range;
@@ -203,7 +203,7 @@ pub enum SealError {
     WrongChainIndex,
     /// The transaction of a proof as it was handed in is no coinbase transaction a seal
     /// holds. A [`Seal`] holds one, so no check of a seal answers this: the node does, for
-    /// the bytes of [`crate::aux_pow::read_aux_pow`].
+    /// the bytes of [`crate::submitted_aux_pow::read_submitted_aux_pow`].
     NotACoinbase(CoinbaseError),
 }
 

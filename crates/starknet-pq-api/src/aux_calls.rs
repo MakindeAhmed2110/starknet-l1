@@ -12,10 +12,10 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 use starknet_pq_net::service::NodeHandle;
-use starknet_pq_p2p::aux_pow::MAX_AUX_POW_BYTES;
 use starknet_pq_p2p::hash::{Address, BlockHash, DIGEST_LEN, Digest};
 use starknet_pq_p2p::node::{AddressCandidate, AuxProofRefusal, CandidateRefusal};
 use starknet_pq_p2p::seal::ChainId;
+use starknet_pq_p2p::submitted_aux_pow::MAX_SUBMITTED_AUX_POW_BYTES;
 use tracing::warn;
 
 use crate::hex_param::digest_from_hex;
@@ -294,19 +294,20 @@ fn aux_block(
 /// [`WRONG_PARAMS`] for another number of parameters than two, [`TYPE_ERROR`] for one that
 /// is not a string, [`UNKNOWN_BLOCK`] for a hash that is not 64 hex digits, and
 /// [`UNDECODABLE_PROOF`] for a proof that is not hex or is longer than
-/// [`MAX_AUX_POW_BYTES`].
+/// [`MAX_SUBMITTED_AUX_POW_BYTES`].
 fn proof_params(params: &[Value]) -> Result<(BlockHash, Vec<u8>), CallError> {
     let [hash, aux_pow] = string_params::<2>(params, "submitauxblock \"hash\" \"auxpow\"")?;
     let mut hash_bytes: [u8; DIGEST_LEN] = bytes_from_bare_hex(hash, DIGEST_LEN)
         .and_then(|bytes| bytes.try_into().ok())
         .ok_or_else(|| CallError::new(UNKNOWN_BLOCK, "the hash is not 64 hex digits"))?;
     hash_bytes.reverse();
-    let aux_pow_bytes = bytes_from_bare_hex(aux_pow, MAX_AUX_POW_BYTES).ok_or_else(|| {
-        CallError::new(
-            UNDECODABLE_PROOF,
-            format!("the proof is not hex of at most {MAX_AUX_POW_BYTES} bytes"),
-        )
-    })?;
+    let aux_pow_bytes =
+        bytes_from_bare_hex(aux_pow, MAX_SUBMITTED_AUX_POW_BYTES).ok_or_else(|| {
+            CallError::new(
+                UNDECODABLE_PROOF,
+                format!("the proof is not hex of at most {MAX_SUBMITTED_AUX_POW_BYTES} bytes"),
+            )
+        })?;
     Ok((BlockHash(Digest(hash_bytes)), aux_pow_bytes))
 }
 

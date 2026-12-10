@@ -1,8 +1,8 @@
 use serde_json::json;
-use starknet_pq_p2p::aux_pow::AuxPowError;
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::compact_target::CompactTarget;
 use starknet_pq_p2p::seal::SealError;
+use starknet_pq_p2p::submitted_aux_pow::SubmittedAuxPowError;
 use starknet_pq_p2p::units::Height;
 
 use super::*;
@@ -245,10 +245,10 @@ fn submitauxblock_refuses_parameters_that_are_not_a_hash_and_hex() {
 #[test]
 fn a_proof_longer_than_the_cap_is_refused_before_it_is_decoded() {
     let hash = json!(COUNTING_GET_HEX);
-    let longest = "00".repeat(MAX_AUX_POW_BYTES);
+    let longest = "00".repeat(MAX_SUBMITTED_AUX_POW_BYTES);
     assert_eq!(
         proof_params(&[hash.clone(), json!(longest)]).map(|(_, bytes)| bytes.len()),
-        Ok(MAX_AUX_POW_BYTES)
+        Ok(MAX_SUBMITTED_AUX_POW_BYTES)
     );
     assert_eq!(
         code(proof_params(&[hash, json!(format!("{longest}00"))])),
@@ -277,7 +277,7 @@ fn the_answer_to_submitauxblock_is_what_the_node_made_of_the_proof() {
     assert_eq!(
         code(proof_outcome(
             block_hash,
-            Err(AuxProofRefusal::Undecodable(AuxPowError::TooLong))
+            Err(AuxProofRefusal::Undecodable(SubmittedAuxPowError::TooLong))
         )),
         UNDECODABLE_PROOF
     );

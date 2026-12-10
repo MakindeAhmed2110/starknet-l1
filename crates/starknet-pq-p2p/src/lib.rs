@@ -20,7 +20,6 @@
 
 pub mod authorization_proof;
 pub mod authorization_record;
-pub mod aux_pow;
 pub mod bitcoin_job;
 pub mod block;
 mod block_state;
@@ -49,6 +48,7 @@ mod release_phase;
 pub mod rules;
 pub mod seal;
 pub mod storage;
+pub mod submitted_aux_pow;
 #[cfg(test)]
 mod test_world;
 pub mod transaction;

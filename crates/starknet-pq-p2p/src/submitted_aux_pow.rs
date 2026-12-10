@@ -1,4 +1,4 @@
-//! Reading and writing a merge-mining proof in the bytes pool software sends it: Namecoin's
+//! Reading a merge-mining proof in the bytes pool software sends it: Namecoin's
 //! `CAuxPow` (`src/auxpow.h` in namecoin-core), the argument of `submitauxblock`.
 //!
 //! The bytes are, in order: the parent block's coinbase transaction, the parent block's hash,
@@ -16,9 +16,8 @@
 //! always 0, and a proof that says otherwise is refused here, as Dogecoin refuses it. The
 //! chain's index is kept as written, for [`Seal::check`] to judge.
 //!
-//! Writing a seal as a proof ([`aux_pow_from_seal`]) gives the hash of the header, a coinbase
-//! index of 0, and the chain's index as the coinbase and the chain ID fix it. The coinbase
-//! goes out as the seal holds it, without a witness.
+//! A proof that is already the encoding of its seal reads as that seal, so the miner of the
+//! devnets hands in [`Seal`]'s encoding as it is.
 //!
 //! Nothing is verified here beyond that the transaction is a coinbase: [`Seal::check`] does
 //! that.
@@ -28,19 +27,18 @@ use core::fmt;
 use ledger_core::{BoundedVec, DecodeError, Reader};
 
 use crate::seal::{
-    BITCOIN_HEADER_BYTES, ChainId, CoinbaseError, CoinbaseTx, CompactSizeError,
-    MAX_COINBASE_TX_BYTES, Seal, SealError, Sha256dHash, aux_commitment, expected_slot,
-    read_compact_size, write_compact_size,
+    BITCOIN_HEADER_BYTES, CoinbaseError, CoinbaseTx, CompactSizeError, MAX_COINBASE_TX_BYTES, Seal,
+    Sha256dHash, read_compact_size,
 };
 
 /// Most bytes of a proof. One whose parts fit a seal is under 19 KiB without the coinbase's
 /// witness; the rest is room for a witness, which is not kept.
-pub const MAX_AUX_POW_BYTES: usize = 32_768;
+pub const MAX_SUBMITTED_AUX_POW_BYTES: usize = 32_768;
 
 /// Why the bytes of a proof were refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AuxPowError {
-    /// More than [`MAX_AUX_POW_BYTES`].
+pub enum SubmittedAuxPowError {
+    /// More than [`MAX_SUBMITTED_AUX_POW_BYTES`].
     TooLong,
     /// The bytes end before the proof does.
     Truncated,
@@ -68,22 +66,22 @@ pub enum AuxPowError {
     AuxBranchTooLong,
 }
 
-impl fmt::Display for AuxPowError {
+impl fmt::Display for SubmittedAuxPowError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Debug::fmt(self, formatter)
     }
 }
 
-impl std::error::Error for AuxPowError {}
+impl std::error::Error for SubmittedAuxPowError {}
 
-impl From<DecodeError> for AuxPowError {
+impl From<DecodeError> for SubmittedAuxPowError {
     /// The reads here take fixed numbers of bytes, so the only way one fails is by running out.
     fn from(_: DecodeError) -> Self {
         Self::Truncated
     }
 }
 
-impl From<CompactSizeError> for AuxPowError {
+impl From<CompactSizeError> for SubmittedAuxPowError {
     fn from(error: CompactSizeError) -> Self {
         match error {
             CompactSizeError::Truncated => Self::Truncated,
@@ -98,31 +96,32 @@ impl From<CompactSizeError> for AuxPowError {
 ///
 /// # Errors
 ///
-/// An [`AuxPowError`] when the bytes are not one proof, or when a part is not one a seal
+/// A [`SubmittedAuxPowError`] when the bytes are not one proof, or when a part is not one a seal
 /// holds.
-pub fn read_aux_pow(aux_pow_bytes: &[u8]) -> Result<Seal, AuxPowError> {
-    if aux_pow_bytes.len() > MAX_AUX_POW_BYTES {
-        return Err(AuxPowError::TooLong);
+pub fn read_submitted_aux_pow(aux_pow_bytes: &[u8]) -> Result<Seal, SubmittedAuxPowError> {
+    if aux_pow_bytes.len() > MAX_SUBMITTED_AUX_POW_BYTES {
+        return Err(SubmittedAuxPowError::TooLong);
     }
     let mut reader = Reader::new(aux_pow_bytes);
 
     let tx_without_witness = take_tx_without_witness(aux_pow_bytes, &mut reader)?;
     if tx_without_witness.len() > MAX_COINBASE_TX_BYTES {
-        return Err(AuxPowError::CoinbaseTooLong);
+        return Err(SubmittedAuxPowError::CoinbaseTooLong);
     }
     let _parent_block_hash: [u8; 32] = reader.take_array()?;
-    let coinbase_branch = read_branch(&mut reader, AuxPowError::CoinbaseBranchTooLong)?;
+    let coinbase_branch = read_branch(&mut reader, SubmittedAuxPowError::CoinbaseBranchTooLong)?;
     if reader.read_u32()? != 0 {
-        return Err(AuxPowError::CoinbaseNotFirst);
+        return Err(SubmittedAuxPowError::CoinbaseNotFirst);
     }
-    let aux_branch = read_branch(&mut reader, AuxPowError::AuxBranchTooLong)?;
+    let aux_branch = read_branch(&mut reader, SubmittedAuxPowError::AuxBranchTooLong)?;
     let chain_index = reader.read_u32()?;
     let bitcoin_header: [u8; BITCOIN_HEADER_BYTES] = reader.take_array()?;
     if reader.remaining_len() != 0 {
-        return Err(AuxPowError::TrailingBytes);
+        return Err(SubmittedAuxPowError::TrailingBytes);
     }
     // Last, once the bytes are known to be one proof: whether its transaction is a coinbase.
-    let coinbase_tx = CoinbaseTx::new(tx_without_witness).map_err(AuxPowError::NotACoinbase)?;
+    let coinbase_tx =
+        CoinbaseTx::new(tx_without_witness).map_err(SubmittedAuxPowError::NotACoinbase)?;
     Ok(Seal {
         coinbase_tx,
         coinbase_branch,
@@ -132,54 +131,15 @@ pub fn read_aux_pow(aux_pow_bytes: &[u8]) -> Result<Seal, AuxPowError> {
     })
 }
 
-/// `seal` as a proof in Namecoin's serialization (see the module documentation), for the chain
-/// `chain_id`: the bytes [`read_aux_pow`] reads back as `seal` when its chain index is the
-/// slot of `chain_id`. The parent block's hash is
-/// the SHA-256d hash of the seal's Bitcoin header, and the chain's index is the slot of
-/// `chain_id` in the aux tree, from the slot nonce in the coinbase and the length of the aux
-/// branch. A proof is at most [`MAX_AUX_POW_BYTES`], whatever the seal.
-///
-/// Nothing is verified: a seal that fails [`Seal::check`] is written all the same, if its
-/// coinbase can be read.
-///
-/// # Errors
-///
-/// A [`SealError`] when the chain's index cannot be read from the coinbase: its input script
-/// has no commitment ([`SealError::NoMagic`], [`SealError::RepeatedMagic`],
-/// [`SealError::CommitmentTruncated`]).
-pub fn aux_pow_from_seal(seal: &Seal, chain_id: ChainId) -> Result<Vec<u8>, SealError> {
-    let slot_nonce = aux_commitment(seal.coinbase_tx.input_script())?.slot_nonce;
-    let chain_index = expected_slot(slot_nonce, chain_id, seal.aux_branch.len());
-
-    let mut aux_pow_bytes = Vec::new();
-    aux_pow_bytes.extend_from_slice(seal.coinbase_tx.as_slice());
-    aux_pow_bytes.extend_from_slice(&Sha256dHash::of(&seal.bitcoin_header).0);
-    write_branch(&mut aux_pow_bytes, seal.coinbase_branch.as_slice());
-    // The coinbase is the first transaction of the parent block.
-    aux_pow_bytes.extend_from_slice(&0u32.to_le_bytes());
-    write_branch(&mut aux_pow_bytes, seal.aux_branch.as_slice());
-    aux_pow_bytes.extend_from_slice(&chain_index.to_le_bytes());
-    aux_pow_bytes.extend_from_slice(&seal.bitcoin_header);
-    Ok(aux_pow_bytes)
-}
-
-/// Writes a Merkle branch: a `CompactSize` count, then the hashes.
-fn write_branch(out: &mut Vec<u8>, branch: &[Sha256dHash]) {
-    write_compact_size(
-        out,
-        u64::try_from(branch.len()).expect("a length fits 64 bits"),
-    );
-    for hash in branch {
-        out.extend_from_slice(&hash.0);
-    }
-}
-
 /// Reads the Bitcoin transaction that `bytes` start with, with or without its witness, and
 /// returns it serialized without: the version, the inputs and outputs, and the lock time.
 /// `reader` is a reader over `bytes` that has read nothing yet.
 ///
 /// Only the lengths are followed. Whether it is a coinbase is [`CoinbaseTx::new`]'s question.
-fn take_tx_without_witness(bytes: &[u8], reader: &mut Reader<'_>) -> Result<Vec<u8>, AuxPowError> {
+fn take_tx_without_witness(
+    bytes: &[u8],
+    reader: &mut Reader<'_>,
+) -> Result<Vec<u8>, SubmittedAuxPowError> {
     const VERSION_BYTES: usize = 4;
     const OUTPOINT_BYTES: usize = 32 + 4;
     // The reader started at the first of `bytes`, so what it has read is what is not left.
@@ -192,7 +152,7 @@ fn take_tx_without_witness(bytes: &[u8], reader: &mut Reader<'_>) -> Result<Vec<
     if has_witness {
         reader.take(1)?;
         if reader.read_u8()? != 1 {
-            return Err(AuxPowError::WitnessFlag);
+            return Err(SubmittedAuxPowError::WitnessFlag);
         }
     }
 
@@ -221,7 +181,7 @@ fn take_tx_without_witness(bytes: &[u8], reader: &mut Reader<'_>) -> Result<Vec<
             }
         }
         if !some_input_has_an_item {
-            return Err(AuxPowError::SuperfluousWitness);
+            return Err(SubmittedAuxPowError::SuperfluousWitness);
         }
     }
     let lock_time = reader.take(4)?;
@@ -234,10 +194,10 @@ fn take_tx_without_witness(bytes: &[u8], reader: &mut Reader<'_>) -> Result<Vec<
 }
 
 /// Skips a `CompactSize` length and that many bytes: a script, or an item of a witness.
-fn skip_bytes_with_length(reader: &mut Reader<'_>) -> Result<(), AuxPowError> {
+fn skip_bytes_with_length(reader: &mut Reader<'_>) -> Result<(), SubmittedAuxPowError> {
     let len = read_compact_size(reader)?;
     // A length that does not fit a `usize` is longer than any input.
-    let len = usize::try_from(len).map_err(|_| AuxPowError::Truncated)?;
+    let len = usize::try_from(len).map_err(|_| SubmittedAuxPowError::Truncated)?;
     reader.take(len)?;
     Ok(())
 }
@@ -246,8 +206,8 @@ fn skip_bytes_with_length(reader: &mut Reader<'_>) -> Result<(), AuxPowError> {
 /// refused with `too_long` before anything is allocated.
 fn read_branch<const MAX: usize>(
     reader: &mut Reader<'_>,
-    too_long: AuxPowError,
-) -> Result<BoundedVec<Sha256dHash, MAX>, AuxPowError> {
+    too_long: SubmittedAuxPowError,
+) -> Result<BoundedVec<Sha256dHash, MAX>, SubmittedAuxPowError> {
     let num_hashes = read_compact_size(reader)?;
     let num_hashes = usize::try_from(num_hashes)
         .ok()
@@ -262,5 +222,5 @@ fn read_branch<const MAX: usize>(
 }
 
 #[cfg(test)]
-#[path = "aux_pow_test.rs"]
-mod aux_pow_test;
+#[path = "submitted_aux_pow_test.rs"]
+mod submitted_aux_pow_test;

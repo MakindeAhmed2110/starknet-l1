@@ -1,7 +1,7 @@
 //! The task of a miner that is given its work: it asks a producer for work with
 //! `createauxblock` every [`POLL_INTERVAL`], gives the answer's work to a [`HashingPool`], and
-//! hands each proof the pool finds to the producer with `submitauxblock`, written as the
-//! AuxPoW bytes the call takes ([`aux_pow_from_seal`]). After a proof is handed in it asks
+//! hands each proof the pool finds to the producer with `submitauxblock`, as the seal's
+//! encoding, which is the AuxPoW bytes the call takes. After a proof is handed in it asks
 //! for work at once, since an accepted block changes the work.
 //!
 //! A call that fails, or does not answer within [`CALL_TIME_LIMIT`], is logged and counted,
@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use starknet_pq_p2p::aux_pow::aux_pow_from_seal;
+use ledger_core::Encode as _;
 use starknet_pq_p2p::hash::Address;
 use tokio::sync::mpsc::Receiver;
 use tokio::task::JoinHandle;
@@ -33,9 +33,9 @@ pub const POLL_INTERVAL: Duration = Duration::from_secs(1);
 /// How long a miner waits for the answer to one call.
 pub const CALL_TIME_LIMIT: Duration = Duration::from_secs(5);
 
-/// Answers remembered, the latest last, for the chain ID of a proof's block. A thread takes
-/// up new work within a batch, so a proof that is handed in as it is found is for one of the
-/// last answers. A proof that waited behind others is handed in after the polls that follow
+/// Answers remembered, the latest last: a proof is handed in for a block of one of them. A
+/// thread takes up new work within a batch, so a proof that is handed in as it is found is
+/// for one of the last answers. A proof that waited behind others is handed in after the polls that follow
 /// theirs, and is for none of them once those polls gave this many other answers.
 const NUM_ANSWERS_REMEMBERED: usize = 8;
 
@@ -207,21 +207,20 @@ impl Fetcher {
     /// Hands `proof` to the producer.
     async fn submit(&self, proof: &FoundProof) {
         let block_hash = proof.work.block_hash;
-        let Some(aux_block) = self
+        let is_remembered = self
             .answers
             .iter()
-            .rev()
-            .find(|aux_block| aux_block.block_hash == block_hash)
-        else {
+            .any(|aux_block| aux_block.block_hash == block_hash);
+        if !is_remembered {
             // `NUM_ANSWERS_REMEMBERED` other answers came since the proof's work was answered:
             // while its batch was hashed, or while it waited behind other proofs.
             self.stats.submits_failed.fetch_add(1, Ordering::Relaxed);
             warn!(target: "miner::fetcher", %block_hash, "a proof for work no longer remembered");
             return;
-        };
-        let aux_pow = aux_pow_from_seal(&proof.seal, aux_block.chain_id)
-            .expect("a hashing thread's seal is a Bitcoin job's, whose coinbase commits once");
-        let call = self.client.submit_aux_block(&block_hash, &aux_pow);
+        }
+        // A seal's encoding is the AuxPoW serialization the call takes.
+        let aux_pow_bytes = proof.seal.encode();
+        let call = self.client.submit_aux_block(&block_hash, &aux_pow_bytes);
         match within(self.config.call_time_limit, call).await {
             Ok(true) => {
                 self.stats.proofs_accepted.fetch_add(1, Ordering::Relaxed);

@@ -3229,6 +3229,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "ledger_core",
  "proptest",
  "serde_json",
  "starknet-pq-p2p",
