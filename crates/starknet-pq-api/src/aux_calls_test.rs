@@ -47,7 +47,11 @@ fn the_answer_to_createauxblock_has_namecoins_seven_fields_in_its_byte_orders() 
     // Bitcoin's genesis target, 0x1d00ffff: 0x00000000ffff followed by 26 zero bytes.
     let bitcoin_genesis = CompactTarget::from_bits(0x1d00_ffff).unwrap();
     assert_eq!(
-        aux_block(&candidate(5_000_000_123, bitcoin_genesis), ChainId(0x5350)),
+        aux_block(
+            &candidate(5_000_000_123, bitcoin_genesis),
+            ChainId(0x5350),
+            TargetName::Target
+        ),
         Ok(json!({
             "hash": COUNTING_GET_HEX,
             "chainid": 0x5350,
@@ -60,10 +64,56 @@ fn the_answer_to_createauxblock_has_namecoins_seven_fields_in_its_byte_orders() 
         }))
     );
     // The easiest target, whose first byte is its most significant.
-    let answer = aux_block(&candidate(0, CompactTarget::EASIEST), ChainId(1)).unwrap();
+    let answer = aux_block(
+        &candidate(0, CompactTarget::EASIEST),
+        ChainId(1),
+        TargetName::Target,
+    )
+    .unwrap();
     assert_eq!(answer["bits"], "207fffff");
     assert_eq!(answer["target"], format!("{}ffff7f", "00".repeat(29)));
     assert_eq!(answer["coinbasevalue"], 0);
+}
+
+#[test]
+fn the_full_target_is_answered_under_the_name_the_port_is_given_and_no_other() {
+    let bitcoin_genesis = CompactTarget::from_bits(0x1d00_ffff).unwrap();
+    let answer_bytes = |target_name| {
+        let answer = aux_block(
+            &candidate(5_000_000_123, bitcoin_genesis),
+            ChainId(0x5350),
+            target_name,
+        );
+        serde_json::to_string(&answer.unwrap()).unwrap()
+    };
+    let full_target = format!("{}ffff00000000", "00".repeat(26));
+    let other_fields = format!(
+        r#""bits":"1d00ffff","chainid":21328,"coinbasevalue":5000000123,"hash":"{COUNTING_GET_HEX}","height":812345,"previousblockhash":"{}""#,
+        "ab".repeat(32)
+    );
+    // The answer's bytes: the same six fields, and the target under one name.
+    assert_eq!(
+        answer_bytes(TargetName::Target),
+        format!(r#"{{{other_fields},"target":"{full_target}"}}"#)
+    );
+    assert_eq!(
+        answer_bytes(TargetName::UnderscoreTarget),
+        format!(r#"{{"_target":"{full_target}",{other_fields}}}"#)
+    );
+    // A port that is told no name answers `target`.
+    assert_eq!(TargetName::default(), TargetName::Target);
+}
+
+#[test]
+fn a_target_name_is_read_from_its_field_and_from_nothing_else() {
+    assert_eq!(TargetName::from_field("target"), Some(TargetName::Target));
+    assert_eq!(
+        TargetName::from_field("_target"),
+        Some(TargetName::UnderscoreTarget)
+    );
+    for other in ["", "Target", "_TARGET", "__target", "target ", "bits"] {
+        assert_eq!(TargetName::from_field(other), None, "{other:?}");
+    }
 }
 
 #[test]
@@ -71,12 +121,14 @@ fn a_candidate_that_pays_more_than_64_bits_hold_is_not_answered_with_another_val
     let largest = aux_block(
         &candidate(u128::from(u64::MAX), CompactTarget::EASIEST),
         ChainId(1),
+        TargetName::Target,
     );
     assert_eq!(largest.unwrap()["coinbasevalue"], u64::MAX);
     assert_eq!(
         code(aux_block(
             &candidate(u128::from(u64::MAX) + 1, CompactTarget::EASIEST),
-            ChainId(1)
+            ChainId(1),
+            TargetName::Target
         )),
         INTERNAL_ERROR
     );

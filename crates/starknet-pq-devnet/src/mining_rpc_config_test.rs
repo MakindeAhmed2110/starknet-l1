@@ -74,6 +74,13 @@ fn every_other_mining_flag_needs_the_listen_address() {
             },
             "--mining-no-auth",
         ),
+        (
+            MiningFlags {
+                target_name: Some("_target".to_string()),
+                ..MiningFlags::default()
+            },
+            "--mining-target-name",
+        ),
     ];
     for (flags, flag) in without_listen {
         assert_eq!(
@@ -101,13 +108,14 @@ fn the_flags_of_a_port_are_its_configuration() {
             user_password: Some(("pool".to_string(), MiningPassword::new("s3cret"))),
             salted_hashes: vec![POOL_SALTED.to_string()],
             cookie_file: Some(PathBuf::from("/run/spq/cookie")),
+            target_name: TargetName::default(),
         }))
     );
     // Neither the password nor a salted hash is formatted.
     assert_eq!(
         format!("{:?}", config.unwrap().unwrap()),
         "MiningRpcConfig { listen: 127.0.0.1:9332, auth: true, user: Some(\"pool\"), \
-         num_salted_hashes: 1, cookie_file: Some(\"/run/spq/cookie\") }"
+         num_salted_hashes: 1, cookie_file: Some(\"/run/spq/cookie\"), target_name: Target }"
     );
     assert_eq!(format!("{:?}", MiningPassword::new("s3cret")), "<password>");
 
@@ -123,7 +131,47 @@ fn the_flags_of_a_port_are_its_configuration() {
             user_password: None,
             salted_hashes: vec![],
             cookie_file: None,
+            target_name: TargetName::default(),
         }))
+    );
+}
+
+#[test]
+fn the_target_name_is_one_of_the_two_and_target_when_none_is_given() {
+    let target_name_of = |value: Option<&str>| {
+        MiningFlags {
+            no_auth: true,
+            target_name: value.map(str::to_string),
+            ..flags()
+        }
+        .into_config(None)
+        .map(|config| {
+            config
+                .expect("a listen address makes a configuration")
+                .target_name
+        })
+    };
+    assert_eq!(target_name_of(None), Ok(TargetName::Target));
+    assert_eq!(target_name_of(Some("target")), Ok(TargetName::Target));
+    assert_eq!(
+        target_name_of(Some("_target")),
+        Ok(TargetName::UnderscoreTarget)
+    );
+    for other in ["", "Target", "_TARGET", "bits"] {
+        let refused = target_name_of(Some(other));
+        assert_eq!(
+            refused,
+            Err(MiningFlagsError::NotATargetName {
+                value: other.to_string()
+            })
+        );
+    }
+    assert_eq!(
+        MiningFlagsError::NotATargetName {
+            value: "bits".to_string()
+        }
+        .to_string(),
+        "`--mining-target-name` takes `target` or `_target`, not `bits`"
     );
 }
 
@@ -327,6 +375,7 @@ fn a_port_without_authentication_that_holds_a_credential_does_not_start() {
         user_password: None,
         salted_hashes: vec![],
         cookie_file: None,
+        target_name: TargetName::default(),
     };
     for with_credential in [
         MiningRpcConfig {
@@ -413,6 +462,7 @@ fn a_credential_that_is_none_is_refused_at_the_start_too() {
         user_password: None,
         salted_hashes: vec![],
         cookie_file: None,
+        target_name: TargetName::default(),
     };
     let data_dir = TempDir::new().unwrap();
     for not_a_credential in [

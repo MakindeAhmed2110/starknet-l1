@@ -85,7 +85,10 @@ JSON object with `method`, positional `params` and `id`; its `jsonrpc` member ma
 - `createauxblock(address)`: a block candidate that pays `address`, written `0x` and 64
   lowercase hex digits. The result has `hash`, `chainid`, `previousblockhash`, `coinbasevalue`,
   `bits`, `height` and `target`. A hash is the hex of its bytes in reversed order and `target`
-  the hex of the full target, least significant byte first, both without a prefix. Errors: -5
+  the hex of the full target, least significant byte first, both without a prefix. With
+  `--mining-target-name _target` the target is answered under the name `_target` in place of
+  `target`: Namecoin Core answers that name and some pool software reads no other (Dogecoin
+  Core answers `target` by default, as this port does). Errors: -5
   for a string that is no address, -10 when the node has no candidate (it is syncing, produces
   no blocks or has stopped producing), -32603 for a candidate that pays more than
   `coinbasevalue` can say.

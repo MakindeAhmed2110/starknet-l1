@@ -1,4 +1,6 @@
 use super::*;
+use starknet_pq_api::aux_calls::TargetName;
+
 use crate::mining_rpc_config::MiningRpcConfig;
 
 fn parse(args: &[&str]) -> Result<Command, CliError> {
@@ -394,6 +396,11 @@ fn usage_names_the_default_difficulty() {
     assert!(USAGE.contains(&format!("(default {DEFAULT_BLOCK_INTERVAL_SECS})")));
     assert!(USAGE.contains(&format!("Every {DIFFICULTY_PERIOD_BLOCKS} blocks")));
     assert!(USAGE.contains(&format!("(default {DEFAULT_WALLET_TXS_PER_BLOCK})")));
+    // The name the mining port answers the full target under when it is told none.
+    assert!(USAGE.contains(&format!(
+        "answers the full target under: {}\n                        (default)",
+        TargetName::default().field()
+    )));
 }
 
 #[test]
@@ -695,6 +702,8 @@ fn run_takes_the_flags_of_the_mining_port() {
         salted,
         "--mining-cookie-file",
         "/run/spq/cookie",
+        "--mining-target-name",
+        "_target",
     ]) else {
         panic!("run takes the mining flags");
     };
@@ -706,6 +715,7 @@ fn run_takes_the_flags_of_the_mining_port() {
             user_password: Some(("operator".to_string(), MiningPassword::new("hunter2"))),
             salted_hashes: vec![salted.to_string(), salted.to_string()],
             cookie_file: Some(PathBuf::from("/run/spq/cookie")),
+            target_name: TargetName::UnderscoreTarget,
         })
     );
 
@@ -764,6 +774,7 @@ fn mining_flags_that_make_no_port_are_refused() {
             "--mining-auth",
             "--mining-cookie-file",
             "--mining-no-auth",
+            "--mining-target-name",
         ] {
             assert_eq!(
                 parse(&[command, flag, "x"]),

@@ -14,6 +14,7 @@ use std::num::NonZeroU16;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use starknet_pq_api::aux_calls::TargetName;
 use starknet_pq_devnet::chain_params::{ChainParams, GENESIS_TIMESTAMP, reward_address};
 use starknet_pq_devnet::devnet_producer::{
     DevnetConfig, RunExtras, STORAGE_FILE_NAME, TaskStopped, run, run_with,
@@ -546,6 +547,7 @@ async fn a_mining_producer_on_disk_reports_its_blocks_and_its_storage() {
             user_password: None,
             salted_hashes: vec![],
             cookie_file: None,
+            target_name: TargetName::default(),
         }),
         ..relay_config()
     };

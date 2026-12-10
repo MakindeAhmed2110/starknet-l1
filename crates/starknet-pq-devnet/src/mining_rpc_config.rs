@@ -12,6 +12,7 @@ use std::io;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
+use starknet_pq_api::aux_calls::TargetName;
 use starknet_pq_api::mining_cookie::CookieFile;
 use starknet_pq_api::mining_credential::{
     CredentialError, MiningAuth, MiningCredentials, SaltedHash, UserPassword,
@@ -53,6 +54,8 @@ pub struct MiningRpcConfig {
     /// Where the cookie file is written; `None` writes it in the data directory, and only
     /// when there is no other credential.
     pub cookie_file: Option<PathBuf>,
+    /// The name `createauxblock` answers the full target under.
+    pub target_name: TargetName,
 }
 
 impl fmt::Debug for MiningRpcConfig {
@@ -65,6 +68,7 @@ impl fmt::Debug for MiningRpcConfig {
             .field("user", &self.user_password.as_ref().map(|(user, _)| user))
             .field("num_salted_hashes", &self.salted_hashes.len())
             .field("cookie_file", &self.cookie_file)
+            .field("target_name", &self.target_name)
             .finish()
     }
 }
@@ -85,6 +89,8 @@ pub enum MiningFlagsError {
     /// Authentication is on with no credential, no cookie file and no data directory to
     /// write one in.
     NoCredential,
+    /// The value of `--mining-target-name` is neither `target` nor `_target`.
+    NotATargetName { value: String },
 }
 
 impl fmt::Display for MiningFlagsError {
@@ -102,6 +108,10 @@ impl fmt::Display for MiningFlagsError {
                 "`--mining-no-auth` goes with no credential and no cookie file"
             ),
             Self::Credential(error) => write!(formatter, "not a mining credential: {error}"),
+            Self::NotATargetName { value } => write!(
+                formatter,
+                "`--mining-target-name` takes `target` or `_target`, not `{value}`"
+            ),
             Self::NoCredential => write!(
                 formatter,
                 "`--mining-listen` needs a credential (`--mining-user` and `--mining-password`, \
@@ -132,6 +142,8 @@ pub struct MiningFlags {
     pub salted_hashes: Vec<String>,
     pub cookie_file: Option<PathBuf>,
     pub no_auth: bool,
+    /// The value of `--mining-target-name`; checked by [`Self::into_config`].
+    pub target_name: Option<String>,
 }
 
 impl MiningFlags {
@@ -156,6 +168,8 @@ impl MiningFlags {
                 "--mining-cookie-file"
             } else if self.no_auth {
                 "--mining-no-auth"
+            } else if self.target_name.is_some() {
+                "--mining-target-name"
             } else {
                 return Ok(None);
             };
@@ -181,12 +195,20 @@ impl MiningFlags {
         if !self.no_auth && !has_credential && self.cookie_file.is_none() && data_dir.is_none() {
             return Err(MiningFlagsError::NoCredential);
         }
+        let target_name = match self.target_name {
+            Some(value) => {
+                TargetName::from_field(&value).ok_or(MiningFlagsError::NotATargetName { value })?
+            }
+            // A port that is told no name answers the default one.
+            None => TargetName::default(),
+        };
         Ok(Some(MiningRpcConfig {
             listen,
             auth: !self.no_auth,
             user_password,
             salted_hashes: self.salted_hashes,
             cookie_file: self.cookie_file,
+            target_name,
         }))
     }
 }

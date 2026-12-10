@@ -43,20 +43,58 @@ const UNDECODABLE_PROOF: i32 = -22;
 /// can say (`RPC_INTERNAL_ERROR`).
 const INTERNAL_ERROR: i32 = -32_603;
 
-/// What answers the two calls: a node, and the chain ID the answer names.
+/// The name the answer to `createauxblock` gives the field of the full target. Pool
+/// software reads one or the other: Dogecoin Core answers `target` unless it is told to
+/// answer as Namecoin does, and Namecoin Core answers `_target`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TargetName {
+    /// `target`, the name a port answers with unless it is told another.
+    #[default]
+    Target,
+    /// `_target`.
+    UnderscoreTarget,
+}
+
+impl TargetName {
+    /// The field's name in the answer.
+    pub const fn field(self) -> &'static str {
+        match self {
+            Self::Target => "target",
+            Self::UnderscoreTarget => "_target",
+        }
+    }
+
+    /// The name whose field is `field`; `None` for any other text.
+    pub fn from_field(field: &str) -> Option<Self> {
+        [Self::Target, Self::UnderscoreTarget]
+            .into_iter()
+            .find(|name| name.field() == field)
+    }
+}
+
+/// What answers the two calls: a node, the chain ID the answer names, and the name the
+/// answer gives the full target.
 pub struct AuxCalls {
     handle: NodeHandle,
     chain_id: ChainId,
+    target_name: TargetName,
     counters: Arc<MiningCounters>,
 }
 
 impl AuxCalls {
-    /// The calls on the node of `handle`, whose rules have the chain ID `chain_id`, counted
-    /// in `counters`: each by its method, and each `submitauxblock` by its outcome.
-    pub const fn new(handle: NodeHandle, chain_id: ChainId, counters: Arc<MiningCounters>) -> Self {
+    /// The calls on the node of `handle`, whose rules have the chain ID `chain_id`, with
+    /// the full target of a candidate under `target_name`, counted in `counters`: each by
+    /// its method, and each `submitauxblock` by its outcome.
+    pub const fn new(
+        handle: NodeHandle,
+        chain_id: ChainId,
+        target_name: TargetName,
+        counters: Arc<MiningCounters>,
+    ) -> Self {
         Self {
             handle,
             chain_id,
+            target_name,
             counters,
         }
     }
@@ -69,7 +107,7 @@ impl AuxCalls {
             .await
             .map_err(|_| service_stopped())?
             .map_err(candidate_refusal)?;
-        aux_block(&candidate, self.chain_id)
+        aux_block(&candidate, self.chain_id, self.target_name)
     }
 
     /// What became of the proof `submitauxblock` is called with.
@@ -214,13 +252,17 @@ fn get_hex(digest: &Digest) -> String {
 }
 
 /// The answer to `createauxblock` for `candidate` on the chain of `chain_id`: Namecoin's
-/// seven fields.
+/// seven fields, the full target under `target_name`.
 ///
 /// # Errors
 ///
 /// [`INTERNAL_ERROR`] when the candidate credits its address more than a `u64` holds: the
 /// answer's `coinbasevalue` is a whole number that pool software reads into 64 bits.
-fn aux_block(candidate: &AddressCandidate, chain_id: ChainId) -> Result<Value, CallError> {
+fn aux_block(
+    candidate: &AddressCandidate,
+    chain_id: ChainId,
+    target_name: TargetName,
+) -> Result<Value, CallError> {
     let coinbase_value = u64::try_from(candidate.credit).map_err(|_| {
         CallError::new(
             INTERNAL_ERROR,
@@ -228,16 +270,21 @@ fn aux_block(candidate: &AddressCandidate, chain_id: ChainId) -> Result<Value, C
         )
     })?;
     let difficulty_target = candidate.header.difficulty_target;
-    Ok(json!({
+    let mut answer = json!({
         "hash": get_hex(&candidate.block_hash.0),
         "chainid": chain_id.0,
         "previousblockhash": get_hex(&candidate.header.parent_hash.0),
         "coinbasevalue": coinbase_value,
         "bits": difficulty_target.to_string(),
         "height": candidate.height.0,
-        // Least significant byte first, as a hash is written.
-        "target": get_hex(&Digest(difficulty_target.full().to_be_bytes())),
-    }))
+    });
+    // Least significant byte first, as a hash is written.
+    let full_target = get_hex(&Digest(difficulty_target.full().to_be_bytes()));
+    answer
+        .as_object_mut()
+        .expect("the answer is written as an object above")
+        .insert(target_name.field().to_string(), Value::String(full_target));
+    Ok(answer)
 }
 
 /// The block hash and the proof `submitauxblock` is called with.

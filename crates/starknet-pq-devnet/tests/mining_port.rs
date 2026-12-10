@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use starknet_pq_api::aux_calls::TargetName;
 use starknet_pq_devnet::chain_params::{BLOCK_REWARD, CHAIN_ID, ChainParams, reward_address};
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, run};
 use starknet_pq_devnet::mining_rpc_config::MiningRpcConfig;
@@ -69,6 +70,7 @@ fn cookie_port() -> MiningRpcConfig {
         user_password: None,
         salted_hashes: vec![],
         cookie_file: None,
+        target_name: TargetName::default(),
     }
 }
 
@@ -116,6 +118,16 @@ impl Printed {
 /// as a header line, and the whole answer.
 async fn call(mining_addr: SocketAddr, authorization: Option<&str>) -> (String, String) {
     let body = r#"{"jsonrpc":"2.0","id":1,"method":"createauxblock","params":[]}"#;
+    call_with(mining_addr, authorization, body).await
+}
+
+/// The first line of the answer to the request body `body` on `mining_addr` with
+/// `authorization` as a header line, and the whole answer.
+async fn call_with(
+    mining_addr: SocketAddr,
+    authorization: Option<&str>,
+    body: &str,
+) -> (String, String) {
     let authorization = authorization
         .map(|value| format!("Authorization: {value}\r\n"))
         .unwrap_or_default();
@@ -306,6 +318,60 @@ async fn a_producer_hands_out_a_candidate_and_stores_the_block_of_its_proof() {
             "spq_mining_submissions_total{outcome=\"undecodable_proof\"} 1",
         ]
     );
+    // The stop of a node is the other test's to check.
+    process.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_port_told_the_name_answers_the_full_target_as_underscore_target() {
+    let mut config = config(
+        None,
+        MiningRpcConfig {
+            auth: false,
+            target_name: TargetName::UnderscoreTarget,
+            ..cookie_port()
+        },
+    );
+    config.producer_id = Some(1);
+    config.run_for = Some(WAIT);
+    let printed = Printed::default();
+    let mut out = printed.clone();
+    let process = tokio::spawn(async move { run(&config, &mut out).await.map(|_| ()) });
+    let mining_addr: SocketAddr = printed
+        .wait_after("mining calls on ")
+        .await
+        .parse()
+        .unwrap();
+
+    let body = format!(
+        r#"{{"id":1,"method":"createauxblock","params":["0x{}"]}}"#,
+        "07".repeat(32)
+    );
+    let (status_line, answer) = call_with(mining_addr, None, &body).await;
+    assert_eq!(status_line, "HTTP/1.1 200 OK", "{answer}");
+    let (_, answer_body) = answer.split_once("\r\n\r\n").unwrap();
+    let answer: serde_json::Value = serde_json::from_str(answer_body).unwrap();
+    let mut fields: Vec<&str> = answer["result"]
+        .as_object()
+        .expect("the result is an object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    fields.sort_unstable();
+    // Namecoin's seven fields, with `_target` where the default answer has `target`.
+    assert_eq!(
+        fields,
+        [
+            "_target",
+            "bits",
+            "chainid",
+            "coinbasevalue",
+            "hash",
+            "height",
+            "previousblockhash"
+        ]
+    );
+    assert_eq!(answer["result"]["_target"].as_str().map(str::len), Some(64));
     // The stop of a node is the other test's to check.
     process.abort();
 }

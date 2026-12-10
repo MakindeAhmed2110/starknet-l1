@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use starknet_pq_api::api_server::{ApiLimits, ApiServer};
-use starknet_pq_api::aux_calls::AuxCalls;
+use starknet_pq_api::aux_calls::{AuxCalls, TargetName};
 use starknet_pq_api::mining_counters::MiningCounters;
 use starknet_pq_api::mining_credential::MiningAuth;
 use starknet_pq_api::mining_server::{MiningLimits, MiningServer, serve_mining};
@@ -365,7 +365,8 @@ impl DevnetProducer {
     }
 
     /// Serves the mining calls (design §6.8) on `listener` to the callers `auth` admits, for
-    /// the node of this process, counted in `counters`. They are served until the returned server is stopped or
+    /// the node of this process, the full target of a candidate under `target_name`, counted
+    /// in `counters`. They are served until the returned server is stopped or
     /// dropped. Must be called on a tokio runtime.
     ///
     /// # Errors
@@ -375,6 +376,7 @@ impl DevnetProducer {
         &self,
         listener: TcpListener,
         auth: MiningAuth,
+        target_name: TargetName,
         counters: Arc<MiningCounters>,
     ) -> io::Result<MiningServer> {
         serve_mining(
@@ -383,6 +385,7 @@ impl DevnetProducer {
             Arc::new(AuxCalls::new(
                 self.handle().clone(),
                 CHAIN_ID,
+                target_name,
                 Arc::clone(&counters),
             )),
             MiningLimits::default(),
@@ -566,7 +569,12 @@ pub async fn run_with(
             let started = mining_rpc.start_auth(config.data_dir.as_deref()).and_then(
                 |(auth, cookie_file)| {
                     producer
-                        .serve_mining(mining_listener, auth, Arc::clone(&mining_counters))
+                        .serve_mining(
+                            mining_listener,
+                            auth,
+                            mining_rpc.target_name,
+                            Arc::clone(&mining_counters),
+                        )
                         .map(|mining_server| (mining_server, cookie_file))
                 },
             );

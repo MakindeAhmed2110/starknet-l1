@@ -10,6 +10,7 @@ use std::num::NonZeroU16;
 use std::sync::Arc;
 use std::time::Duration;
 
+use starknet_pq_api::aux_calls::TargetName;
 use starknet_pq_api::mining_credential::MiningAuth;
 use starknet_pq_api::mining_server::MiningServer;
 use starknet_pq_miner::aux_rpc_endpoint::{AuxRpcEndpoint, EndpointError};
@@ -69,7 +70,12 @@ impl LocalMiner {
             .map_err(LocalMinerError::Io)?;
         let mining_server = process
             // The process's own miner is this port's one caller: its counts are not exposed.
-            .serve_mining(listener, MiningAuth::Off, Arc::default())
+            .serve_mining(
+                listener,
+                MiningAuth::Off,
+                TargetName::default(),
+                Arc::default(),
+            )
             .map_err(LocalMinerError::Io)?;
         let url = format!("http://{}/", mining_server.local_addr());
         let endpoint = match AuxRpcEndpoint::from_url(&url) {

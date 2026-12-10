@@ -42,6 +42,7 @@ usage: spq-devnet run [--listen ADDR] [--peer ADDR]... [--producer N] [--data-di
                       [--metrics-listen ADDR] [--api-listen ADDR] [--status-secs N]
                       [--mining-listen ADDR] [--mining-user USER --mining-password PW]
                       [--mining-auth ENTRY]... [--mining-cookie-file PATH] [--mining-no-auth]
+                      [--mining-target-name NAME]
                       [--run-secs N] [--verbose] [--insecure-test-proofs | --no-proofs]
                       [--replace-signatures]
        spq-devnet wallet [--listen ADDR] [--peer ADDR]... [--txs-per-block N] [--seed N]
@@ -147,6 +148,10 @@ Logs go to stderr, status lines to stdout. Ctrl-C or SIGTERM stops the process.
                         and removed at exit (default: .cookie in the data directory, when
                         there is no other credential). The path is this process's own:
                         two processes on one path replace each other's cookie
+  --mining-target-name NAME
+                        (run) the name createauxblock answers the full target under: target
+                        (default), or _target, the name Namecoin Core answers and some pool
+                        software reads in its place
   --mining-no-auth      (run) serve the mining calls to every caller, with no credential
   --status-secs N       seconds between status lines, 1 to 3600 (default 5)
   --run-secs N          stop after N seconds; 0 runs until Ctrl-C (default 0). With
@@ -405,6 +410,7 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Command, C
             "--mining-password" if producer => RunFlag::MiningPassword,
             "--mining-auth" if producer => RunFlag::MiningAuth,
             "--mining-cookie-file" if producer => RunFlag::MiningCookieFile,
+            "--mining-target-name" if producer => RunFlag::MiningTargetName,
             "--status-secs" => RunFlag::StatusSecs,
             "--run-secs" => RunFlag::RunSecs,
             other => return Err(CliError::UnknownFlag(other.to_string())),
@@ -467,6 +473,7 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Command, C
             RunFlag::MiningPassword => mining_flags.password = Some(MiningPassword::new(value)),
             RunFlag::MiningAuth => mining_flags.salted_hashes.push(value.to_string()),
             RunFlag::MiningCookieFile => mining_flags.cookie_file = Some(PathBuf::from(value)),
+            RunFlag::MiningTargetName => mining_flags.target_name = Some(value.to_string()),
             RunFlag::StatusSecs => {
                 config.status_interval =
                     Duration::from_secs(parse_in_range(flag, value, 1, MAX_STATUS_SECS)?);
@@ -584,6 +591,7 @@ enum RunFlag {
     MiningPassword,
     MiningAuth,
     MiningCookieFile,
+    MiningTargetName,
     StatusSecs,
     RunSecs,
 }

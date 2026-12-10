@@ -2561,7 +2561,10 @@ may be silent; here a request is bounded as a whole, at twice that. The port cou
 metrics, its calls by method, each `submitauxblock` by its outcome (stored, or the one reason it was not), and
 the requests it refused before it read a method, by reason (`mining_counters`). The two calls are built on it (`aux_calls`), and a devnet node's port serves them. `createauxblock`
 takes one string, the address as the API writes it (`0x` and 64 lowercase hex digits; -5 otherwise), and answers
-Namecoin's seven fields, the full target under the name `target`; a node with no candidate answers -10. A
+Namecoin's seven fields, the full target under the name `target`, or under `_target` on a port told so
+(`aux_calls::TargetName`; `--mining-target-name` on a devnet node): Namecoin Core answers `_target`, and Dogecoin
+Core `target` unless it is told to answer as Namecoin does, so pool software reads one or the other. A node with
+no candidate answers -10. A
 candidate that pays more than 2^64 - 1 is answered -32603 and no value: pool software reads `coinbasevalue` into
 64 bits. `submitauxblock` takes two strings, the hash as `GetHex` writes it and the proof as hex, both read in
 either case: a hash that is not 64 hex digits is answered -8, and a proof that is not hex, or longer than 32,768
