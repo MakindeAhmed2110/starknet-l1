@@ -52,8 +52,6 @@ fn config(params: ChainParams, peers: Vec<SocketAddr>, producer_id: Option<u64>)
         params,
         relay_txs: true,
         producer_id,
-        miner: false,
-        job_refresh: Duration::from_secs(1),
         payment_interval: None,
         split_accounts: false,
         seed: 1,

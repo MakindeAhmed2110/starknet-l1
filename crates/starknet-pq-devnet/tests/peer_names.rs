@@ -28,8 +28,6 @@ fn config(producer_id: Option<u64>, peer_names: Vec<String>) -> DevnetConfig {
         },
         relay_txs: true,
         producer_id,
-        miner: false,
-        job_refresh: Duration::from_secs(1),
         payment_interval: None,
         split_accounts: false,
         seed: 1,

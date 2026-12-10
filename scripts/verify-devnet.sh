@@ -5,7 +5,7 @@
 #
 # Starts two block producers, a miner on the first one's mining calls and a wallet on localhost,
 # in memory, and checks from the nodes' metrics endpoints and the miner's status lines that the
-# chain grows, the miner's proofs made its blocks, the
+# chain grows, the miner's proofs made its blocks and they pay its producer, the
 # wallet's payments are included, its delayed ones released, and those it cancels or overdraws
 # dropped, both producers are on the same tip, and no process judged a signature or a block
 # invalid; and from the second producer's JSON-RPC API that it answers its health check and names
@@ -166,16 +166,17 @@ chain_grows() {
 
 # The miner on the mining calls, by the last status line it printed:
 # `miner: hashes H | proofs accepted A refused R failed F | polls failed P`. Every block
-# needed one of its proofs, and none was refused.
+# needed one of its proofs, and none was refused; the blocks pay the first producer's reward
+# address, which the miner named, so that producer counts them as its own.
 miner_proofs_accepted() {
-    local status accepted refused producer_hashes
+    local status accepted refused own_blocks
     status=$(grep '^miner: hashes ' "$log_dir/miner.log" | tail -n 1 || true)
     accepted=$(printf '%s' "$status" | sed -n 's/.* proofs accepted \([0-9][0-9]*\) .*/\1/p')
     refused=$(printf '%s' "$status" | sed -n 's/.* refused \([0-9][0-9]*\) .*/\1/p')
-    producer_hashes=$(metric 0 spq_miner_hashes_total)
-    seen="${status:-no status line yet}, producer-0 hashes=${producer_hashes:-?}"
+    own_blocks=$(metric 0 spq_chain_own_blocks)
+    seen="${status:-no status line yet}, producer-0 own blocks=${own_blocks:-?}"
     [ "${accepted:-0}" -ge "$target_height" ] && [ "${refused:-1}" -eq 0 ] \
-        && [ "${producer_hashes:-1}" -eq 0 ]
+        && [ "${own_blocks:-0}" -ge "$target_height" ]
 }
 
 payments_included() {
@@ -268,7 +269,7 @@ api_answers() {
 step "every process answers on its metrics endpoint" all_answer
 step "the chain reaches height $target_height on every process" chain_grows
 step "the second producer's API passes its health check and names the tip" api_answers
-step "the miner's proofs were accepted for the chain's blocks and the producers hashed nothing" \
+step "the miner's proofs were accepted for the chain's blocks, which pay its producer" \
     miner_proofs_accepted
 step "the wallet's payments are included in blocks" payments_included
 step "the wallet's delayed payments are released on both producers" delayed_payments_released

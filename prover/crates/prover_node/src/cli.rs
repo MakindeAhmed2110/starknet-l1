@@ -221,7 +221,7 @@ fn parse_prove_args(
     if devnet.params.scheme != PROVEN_SCHEME {
         return Err(ProverCliError::SchemeNotProven(devnet.params.scheme));
     }
-    if devnet.producer_id.is_some() || devnet.miner {
+    if devnet.producer_id.is_some() {
         return Err(ProverCliError::ProverMines);
     }
     // A prover keeps no pool: it proves blocks, not the transactions waiting for one.

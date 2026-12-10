@@ -107,16 +107,14 @@ To mine with Bitcoin's hash rate:
     seal: a block is the same block under any seal, and a seal that fails is held against the peer that sent it,
     never against the block. A seal names nobody: whoever does the work is paid only by being the producer, whose
     reward address the header carries (6.4). So the hash a pool is given to mine on is the block hash itself.
-24. A producer does no proof of work: a **miner** seals its blocks. A producer sends the header of each template, a
-    **block candidate**, to the miners among its peers, and has a block once one of them sends back a seal
-    (2.0, 6.5). A miner says it is one in its `Handshake`. A candidate carries no work, so it is sent only to
-    directly connected miners and never relayed; a seal goes back only to the peer the candidate came from,
-    which is the only one that holds the block's transactions. The miner follows the chain like any node and
-    checks of a candidate what a header shows without its seal and its transactions: that it extends the
-    miner's tip, with the target and the base price the rules give. Among the candidates on its tip it seals
-    one drawn uniformly at random, and draws again when they change and at every job refresh. The protocol pays
-    a miner nothing: the reward goes to the producer's address. A pool that wants the reward runs a producer
-    of its own (6.8); the miner peer is how the devnets get their work.
+24. A producer does no proof of work: a **miner** does it for its blocks. A miner is no node. By the two
+    calls of 6.8 it asks a producer for a **block candidate** that pays the address it names, searches for a
+    proof of work for the candidate's block hash, and hands the proof in; the producer has a block once a
+    proof passes (6.5). A candidate carries no work and is never relayed. The protocol pays a miner nothing
+    apart from that: the reward goes to the address the candidate's header names, which is the one the miner
+    gave. A node still speaks the two messages of a miner that is a peer, which a producer sends its
+    candidates and which answers with seals (2.0, 6.5), but no program is such a miner any more (6.8, order
+    of work).
 
 For the memory a node holds for pending blocks:
 
@@ -2392,11 +2390,8 @@ producer remembers the candidates it sent on the current tip, the last 16 of the
 transaction lists: a seal may come back for any of them, not only the newest. A tip change, or a sync that
 stops block production, forgets them all.
 
-A miner holds at most one candidate per peer, the newest that extends its tip, and seals one at a time, drawn
-uniformly at random among them. It draws again whenever the set changes and at every job refresh (*policy*, 5 s
-on the devnets), so that no producer is favoured while a tip stands. After it found a seal it waits for the set
-to change or for the refresh: a second candidate sealed on the same tip would only make a fork. It never draws
-a candidate it sealed again.
+A node that says it is a miner holds at most one candidate per peer, the newest that extends its tip. The
+program that drew one of them and sealed it is removed (6.8, order of work).
 
 The search is memoryless, so restarting costs nothing. Events refer to section 5.3.
 
@@ -2527,10 +2522,10 @@ software, since only that shows which bytes pools send.
    would be in both and no test of ours would show it; software written elsewhere can. It is run by hand, not
    in CI, and of the steps below only the last waits for it. Not run yet.
 3. The devnets' miner becomes a client of the same two calls, so that a devnet runs what a pool runs (built,
-   see "In the code" below; the devnet's scripts and flows start this miner, and the miner that is a
-   peer is still a command of the binary).
-4. The miner peer and its two messages (6.5) then have no use and are removed. Until then a producer serves
-   both, so that every step leaves a network that mines.
+   see "In the code" below; it is the only miner the devnet's binary, scripts and flows have).
+4. The miner peer and its two messages (6.5) then have no use and are removed. The program that was a
+   miner peer is removed; a node still takes the two messages and a producer still sends its candidates to a
+   peer that asks for them, until they are removed too.
 5. The stored and relayed format becomes the one the run of step 2 used.
 
 **Network identity (requirement 7).** A proof commits to a block hash, and a block hash commits to its chain

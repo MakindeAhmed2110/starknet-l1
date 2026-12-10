@@ -18,7 +18,6 @@ fn run_without_flags_is_the_default_relay_node() {
     let config = default_config();
     assert_eq!(config.listen, addr("127.0.0.1:0"));
     assert_eq!(config.producer_id, None);
-    assert!(!config.miner);
     assert_eq!(config.params.difficulty, DEFAULT_DIFFICULTY);
     assert_eq!(config.params.network, DEFAULT_NETWORK);
     assert_eq!(config.params.scheme, SignatureScheme::SlhBlake2s128s);
@@ -37,7 +36,7 @@ fn run_without_flags_is_the_default_relay_node() {
 }
 
 #[test]
-fn a_node_takes_another_proof_format_or_none_and_a_miner_has_none() {
+fn a_node_takes_another_proof_format_or_none() {
     let proof_format = |args: &[&str]| match parse(args) {
         Ok(Command::Run(config)) => config.proof_format,
         other => panic!("a config, got {other:?}"),
@@ -49,14 +48,6 @@ fn a_node_takes_another_proof_format_or_none_and_a_miner_has_none() {
             Some(ProofFormat::InsecureTest)
         );
         assert_eq!(proof_format(&[process, "--no-proofs"]), None);
-    }
-    // A miner serves no chain: it has no verifier, and the flags are not its own.
-    assert_eq!(proof_format(&["miner"]), None);
-    for flag in ["--insecure-test-proofs", "--no-proofs"] {
-        assert_eq!(
-            parse(&["miner", flag]),
-            Err(CliError::UnknownFlag(flag.to_string()))
-        );
     }
 }
 
@@ -82,11 +73,6 @@ fn a_node_with_a_verifier_may_replace_the_signatures_its_proofs_cover() {
             assert_eq!(parse(&args), Err(CliError::ReplaceSignaturesWithoutProofs));
         }
     }
-    // A miner has no verifier, and the flag is not its own.
-    assert_eq!(
-        parse(&["miner", "--replace-signatures"]),
-        Err(CliError::UnknownFlag("--replace-signatures".to_string()))
-    );
 }
 
 #[test]
@@ -142,8 +128,6 @@ fn every_flag_applies() {
             },
             relay_txs: true,
             producer_id: Some(3),
-            miner: false,
-            job_refresh: Duration::from_secs(5),
             payment_interval: None,
             split_accounts: false,
             seed: DEFAULT_SEED,
@@ -465,62 +449,27 @@ fn wallet_is_a_node_without_a_pool_that_sends_payments() {
     ));
 }
 
+/// The `miner` command is the miner on a mining RPC, which another parser reads
+/// (`rpc_miner_config`): this one, a node's, does not know it.
 #[test]
-fn miner_is_a_node_without_a_pool_that_seals() {
-    let Ok(Command::Run(config)) = parse(&["miner", "--peer", "127.0.0.1:9000"]) else {
-        panic!("not a miner");
-    };
-    assert!(!config.relay_txs);
-    assert_eq!(config.producer_id, None);
-    assert_eq!(config.payment_interval, None);
-    assert!(config.miner);
-    assert_eq!(config.job_refresh, Duration::from_secs(5));
-    assert_eq!(config.seed, DEFAULT_SEED);
-    assert_eq!(config.peers, vec![addr("127.0.0.1:9000")]);
-
-    let Ok(Command::Run(config)) = parse(&["miner", "--job-refresh-secs", "30", "--seed", "7"])
-    else {
-        panic!("not a miner");
-    };
-    assert!(config.miner);
-    assert_eq!(config.job_refresh, Duration::from_secs(30));
-    assert_eq!(config.seed, 7);
-}
-
-#[test]
-fn the_miner_flags_are_a_miners_and_the_other_roles_flags_are_not() {
+fn the_miner_command_is_not_a_node_s() {
+    for args in [
+        &["miner"][..],
+        &["miner", "--peer", "127.0.0.1:9000"],
+        &["miner", "--mining-rpc", "http://127.0.0.1:9332/"],
+    ] {
+        assert_eq!(
+            parse(args),
+            Err(CliError::UnknownCommand("miner".to_string())),
+            "{args:?}"
+        );
+    }
+    // The flags the miner that was a node took are no command's.
     for command in ["run", "wallet"] {
         assert_eq!(
             parse(&[command, "--job-refresh-secs", "1"]),
             Err(CliError::UnknownFlag("--job-refresh-secs".to_string())),
             "{command}"
-        );
-    }
-    for flag in ["--producer", "--txs-per-block"] {
-        assert_eq!(
-            parse(&["miner", flag, "1"]),
-            Err(CliError::UnknownFlag(flag.to_string())),
-            "miner {flag}"
-        );
-    }
-    assert_eq!(
-        parse(&["miner", "--split-accounts"]),
-        Err(CliError::UnknownFlag("--split-accounts".to_string()))
-    );
-    // A miner has no number: its seals name nobody.
-    assert_eq!(
-        parse(&["miner", "--miner", "1"]),
-        Err(CliError::UnknownFlag("--miner".to_string()))
-    );
-    for out_of_range in ["0", "3601"] {
-        assert_eq!(
-            parse(&["miner", "--job-refresh-secs", out_of_range]),
-            Err(CliError::OutOfRange {
-                flag: "--job-refresh-secs".to_string(),
-                min: 1,
-                max: 3_600,
-                value: out_of_range.to_string(),
-            })
         );
     }
 }
@@ -620,7 +569,7 @@ fn the_difficulty_is_fixed_only_when_asked() {
 
 #[test]
 fn there_is_no_api_unless_an_address_is_given_and_every_process_takes_one() {
-    for command in ["run", "wallet", "miner"] {
+    for command in ["run", "wallet"] {
         let Ok(Command::Run(config)) = parse(&[command]) else {
             panic!("{command} parses");
         };
@@ -670,12 +619,10 @@ fn a_wallet_pays_between_all_funded_accounts_unless_told_how_many() {
         assert_eq!(config.wallet_accounts, wallet_accounts.parse().ok());
     }
     // Only a wallet has accounts to pay from.
-    for command in ["run", "miner"] {
-        assert_eq!(
-            parse(&[command, "--wallet-accounts", "4"]),
-            Err(CliError::UnknownFlag("--wallet-accounts".to_string()))
-        );
-    }
+    assert_eq!(
+        parse(&["run", "--wallet-accounts", "4"]),
+        Err(CliError::UnknownFlag("--wallet-accounts".to_string()))
+    );
 }
 
 #[test]
@@ -808,8 +755,8 @@ fn mining_flags_that_make_no_port_are_refused() {
         CliError::Mining(MiningFlagsError::UserWithoutPassword).to_string(),
         "`--mining-user` needs `--mining-password`"
     );
-    // Neither a wallet nor a miner serves the mining calls.
-    for command in ["wallet", "miner"] {
+    // A wallet does not serve the mining calls.
+    for command in ["wallet"] {
         for flag in [
             "--mining-listen",
             "--mining-user",

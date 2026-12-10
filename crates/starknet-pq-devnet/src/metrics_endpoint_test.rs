@@ -6,7 +6,6 @@ use starknet_pq_producer::runner::Status;
 use starknet_pq_wallet::wallet::{INCLUSION_BOUNDS_MS, SIGNING_BOUNDS_MS, WalletStats};
 
 use super::*;
-use crate::devnet_producer::MinerStatus;
 
 fn tip() -> BlockHash {
     let mut bytes = [0xff; 32];
@@ -47,7 +46,6 @@ fn snapshot(wallet: Option<WalletStats>, tip_header: Option<BlockHeader>) -> Met
                 proven_height: Height(24),
             },
             wallet,
-            miner: None,
         },
         node: NodeMetrics {
             signatures_verified: 61,
@@ -299,10 +297,6 @@ fn a_producer_exposes_every_figure_under_its_own_name() {
         "spq_chain_blocks_dropped_total 14",
         "spq_chain_reorg_max_depth 5",
         "spq_proven_height 24",
-        "spq_miner_seals_sent_total 0",
-        "spq_miner_seals_stale_total 0",
-        "spq_miner_jobs_started_total 0",
-        "spq_miner_hashes_total 0",
         "spq_peers 3",
         "spq_pool_txs 4",
         "spq_waiting_txs 13",
@@ -348,32 +342,6 @@ fn a_producer_exposes_every_figure_under_its_own_name() {
     .to_vec();
     expected.extend(message_samples());
     assert_eq!(samples(&exposition), expected);
-}
-
-#[test]
-fn a_miner_exposes_its_seals_its_jobs_and_its_hashes() {
-    let mut snapshot = snapshot(None, Some(tip_header()));
-    snapshot.status.miner = Some(MinerStatus {
-        seals_sent: 11,
-        seals_stale: 17,
-        jobs_started: 19,
-        hashes: 123_456_789,
-    });
-    let exposition = render(&info(Role::Miner), &snapshot);
-    let samples = samples(&exposition);
-    for expected in [
-        "spq_info{network=\"7\",scheme=\"SLH-BLAKE2s-128s\",role=\"miner\"} 1",
-        "spq_miner_seals_sent_total 11",
-        "spq_miner_seals_stale_total 17",
-        "spq_miner_jobs_started_total 19",
-        "spq_miner_hashes_total 123456789",
-    ] {
-        assert!(samples.contains(&expected), "{expected} in {samples:?}");
-    }
-    assert_eq!(
-        snapshot.status.to_string().rsplit_once(" | ").unwrap().1,
-        "miner: sealed=11 stale=17 jobs=19 hashes=123456789"
-    );
 }
 
 #[test]
@@ -452,9 +420,9 @@ fn every_metric_has_a_help_and_a_type_line_before_its_samples() {
         assert!(index > first_sample, "{name} has no sample");
         num_metrics += 1;
     }
-    // 32 of every process, 9 new with the chain's and the messages', 3 of the proofs, and 12 and
+    // 28 of every process, 9 new with the chain's and the messages', 3 of the proofs, and 12 and
     // 2 of the wallet.
-    assert_eq!(num_metrics, 32 + 9 + 3 + 12 + 2);
+    assert_eq!(num_metrics, 28 + 9 + 3 + 12 + 2);
 }
 
 #[test]
@@ -529,7 +497,6 @@ fn a_wallet_adds_its_figures_and_a_missing_tip_header_drops_its_three() {
 #[test]
 fn roles_are_named_in_the_info_metric() {
     assert_eq!(Role::Producer.name(), "producer");
-    assert_eq!(Role::Miner.name(), "miner");
     assert_eq!(Role::Relay.name(), "relay");
     assert_eq!(Role::Wallet.name(), "wallet");
 }

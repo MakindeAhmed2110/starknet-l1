@@ -49,46 +49,41 @@ fn credentials_in_file(contents: &[u8]) -> Result<String, CookieFileError> {
 }
 
 #[test]
-fn only_miner_with_the_mining_rpc_flag_or_a_password_is_this_miner() {
-    for (args, is_rpc_miner) in [
+fn every_miner_command_line_is_this_miner_s_and_no_other() {
+    for (args, is_miner) in [
         (&["miner", "--mining-rpc", "http://h:1"][..], true),
-        (&["miner", "--threads", "2", "--mining-rpc"], true),
-        // A password without the flag is this miner's to refuse, so that it is not shown.
+        (&["miner"], true),
+        // The flags of the miner that was a node: this parser's to refuse.
+        (&["miner", "--peer", "127.0.0.1:9000"], true),
         (&["miner", "--mining-password", "s3cret"], true),
-        (
-            &[
-                "miner",
-                "--peer",
-                "127.0.0.1:9000",
-                "--mining-password=s3cret",
-            ],
-            true,
-        ),
-        (&["run", "--mining-password=s3cret"], false),
-        // So is a URL joined to its flag, which may hold a password, and one dash for two.
-        (&["miner", "--mining-rpc=http://pool:s3cret@h:1"], true),
-        (&["miner", "-mining-rpc=http://pool:s3cret@h:1"], true),
-        (&["miner", "-mining-password=s3cret"], true),
-        (&["miner", "-mining-password", "s3cret"], true),
-        (&["miner", "mining-password=s3cret"], false),
-        (&["miner", "-mining-rpc"], false),
-        (&["miner", "--mining-user", "pool"], false),
-        // And a URL with a user, wherever it stands.
-        (&["miner", "--peer", "http://pool:s3cret@h:1"], true),
-        (&["miner", "--peer", "http://h:1"], false),
-        (&["miner"], false),
-        (&["miner", "--peer", "127.0.0.1:9000"], false),
         (&["run", "--mining-rpc", "http://h:1"], false),
         (&["wallet", "--mining-rpc", "http://h:1"], false),
-        (&["miner", "--mining-rpc", "http://h:1", "--help"], true),
         (&["--mining-rpc"], false),
+        (&["miner-0"], false),
         (&[], false),
     ] {
-        assert_eq!(
-            is_rpc_miner_command(&os_args(args)),
-            is_rpc_miner,
-            "{args:?}"
-        );
+        assert_eq!(is_miner_command(&os_args(args)), is_miner, "{args:?}");
+    }
+}
+
+/// A `miner` command line as the miner that was a node took it is refused, and its
+/// arguments are shown only when none may hold a secret.
+#[test]
+fn a_miner_command_line_without_the_mining_rpc_is_refused() {
+    assert_eq!(
+        parse_rpc_miner_args(&os_args(&["miner"])).unwrap_err(),
+        RpcMinerCliError::MissingMiningRpc
+    );
+    assert_eq!(
+        parse_rpc_miner_args(&os_args(&["miner", "--peer", "127.0.0.1:9000"])).unwrap_err(),
+        RpcMinerCliError::Cli(CliError::UnknownFlag("--peer".to_string()))
+    );
+    for args in [
+        &["miner", "--peer", "http://pool:s3cret@h:1"][..],
+        &["miner", "--seed", "-mining-password=s3cret"],
+    ] {
+        let error = parse_rpc_miner_args(&os_args(args)).unwrap_err();
+        assert!(!error.to_string().contains("s3cret"), "{error}");
     }
 }
 

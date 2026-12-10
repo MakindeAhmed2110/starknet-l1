@@ -47,8 +47,6 @@ fn config(peers: Vec<SocketAddr>, producer_id: Option<u64>) -> DevnetConfig {
         params: PARAMS,
         relay_txs: true,
         producer_id,
-        miner: false,
-        job_refresh: Duration::from_secs(1),
         payment_interval: None,
         split_accounts: false,
         seed: 2,

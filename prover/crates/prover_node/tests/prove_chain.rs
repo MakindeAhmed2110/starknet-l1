@@ -76,8 +76,6 @@ fn config(
         params: PARAMS,
         relay_txs: producer_id.is_some(),
         producer_id,
-        miner: false,
-        job_refresh: Duration::from_secs(1),
         payment_interval,
         split_accounts: false,
         seed: 3,

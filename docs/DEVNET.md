@@ -51,8 +51,8 @@ section 8.7). It does so a range at a time, about 8,000 transactions a second, a
 the flag was set, so it can be turned on by restarting a node with it. The newest blocks, which no
 proof covers yet, keep their signatures.
 
-Such a node cannot serve the signatures it dropped, so a node that syncs by signatures, as a miner
-does, needs a peer that kept them: leave the flag off on at least one producer. `spq-prover prove`
+Such a node cannot serve the signatures it dropped, so a node that syncs by signatures
+needs a peer that kept them: leave the flag off on at least one producer. `spq-prover prove`
 refuses it. The database file does not shrink; later rows reuse the space.
 
 ## The mining calls' port
@@ -218,7 +218,8 @@ funded accounts only, and neither spends from the others nor pays them.
 Each process prints a status line every few seconds (`h=… tip=… peers=… pool=…`, and
 `proven=…`, the height where its proven chain ends; for the wallet also `sent`, `confirmed`,
 `pending`, and `waiting`, `released`, `dropped` for the payments of accounts whose transfers
-wait; for a miner `sealed`, `stale`, `jobs`, `hashes`) and logs these events:
+wait) and logs these events; a miner, which is no node, prints the status line of "A miner on a
+producer's mining RPC" above:
 
 | Line | Meaning |
 |---|---|
@@ -226,7 +227,6 @@ wait; for a miner `sealed`, `stale`, `jobs`, `hashes`) and logs these events:
 | `new tip height=H added=N txs=T producer=…` | the chain grew by `N` blocks (more than 1 after a sync); `producer=own` for its own block |
 | `reorg … dropped=D added=N` | `D` blocks left the chain for a branch with more work |
 | `block production paused: no template` / `block production resumed` | the producer is catching up, then announcing candidates again |
-| `miner started` / `sealed a candidate block_hash=… peer=…` | a miner is up; it found a seal and sent it to the producer whose candidate it is |
 | `peer connected` / `peer disconnected … peers=N` | a connection opened or closed, with the count after it |
 | `configured peer unreachable … attempts=N` (warning) | a `--peer` address refuses connections; it is dialed again every 5 s |
 | `no peer: payments paused` (warning) / `connected: payments running` | the wallet lost or regained its producers |
@@ -243,15 +243,14 @@ The others are gauges.
 
 | Metric | Meaning |
 |---|---|
-| `spq_info{network, scheme, role}` | always 1; `role` is `producer`, `miner`, `relay`, `wallet` or `prover` |
+| `spq_info{network, scheme, role}` | always 1; `role` is `producer`, `relay`, `wallet` or `prover` |
 | `spq_process_start_time_seconds` | when the process started |
 | `spq_difficulty_hashes`, `spq_block_interval_target_seconds` | expected hashes per block at the tip's target; the network's block interval, which the difficulty adjustment holds and the timeouts are multiples of |
 | `spq_chain_height`, `spq_chain_tip_hash_prefix` | the tip: its height, and the first six bytes of its hash as a number, equal on processes with the same tip |
 | `spq_chain_tip_timestamp_seconds`, `spq_chain_tip_base_price`, `spq_chain_tip_gas` | the tip's header |
-| `spq_chain_gas`, `spq_chain_blocks_with_txs`, `spq_chain_own_blocks` | the main chain above genesis: its gas, its blocks with transactions, its blocks made by this producer |
+| `spq_chain_gas`, `spq_chain_blocks_with_txs`, `spq_chain_own_blocks` | the main chain above genesis: its gas, its blocks with transactions, its blocks that pay this producer's reward address (those a miner mined for another address are not among them) |
 | `spq_chain_reorgs_total`, `spq_chain_blocks_dropped_total`, `spq_chain_reorg_max_depth` | reorgs, the blocks they took out of the chain, and the deepest one |
 | `spq_proven_height` | the height of the last block of the node's proven chain (design section 8.4), 0 while it has none: a chain proof the node verified attests which keys signed the transactions of the blocks up to it, and nothing of their headers, state or execution |
-| `spq_miner_seals_sent_total`, `spq_miner_seals_stale_total`, `spq_miner_jobs_started_total`, `spq_miner_hashes_total` | a miner's: seals sent to the producer whose candidate they seal; seals found after the candidate was gone; draws of a candidate to seal; proof-of-work hashes computed. Zero on any other process |
 | `spq_peers` | connected peers |
 | `spq_pool_txs`, `spq_waiting_txs` | transactions in the pool and in the waiting cache |
 | `spq_pending_held_bytes` | bytes of the transactions held in memory for pending blocks alone |

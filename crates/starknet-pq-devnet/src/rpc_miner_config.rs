@@ -1,6 +1,6 @@
-//! What `spq-devnet miner --mining-rpc URL` is started with: a miner that is given its work
+//! What `spq-devnet miner` is started with: a miner that is given its work
 //! over one producer's mining RPC (design §6.8) and runs no node. The command line is read
-//! here, apart from [`crate::cli`], whose `miner` is the miner that is a peer.
+//! here, apart from [`crate::cli`], which reads a node's.
 //!
 //! The credential is named as on the port that serves the calls: `--mining-user` with
 //! `--mining-password`, or `--mining-cookie-file`, a file of one line, `user:password`, as
@@ -21,7 +21,7 @@ use zeroize::Zeroizing;
 
 use crate::cli::{CliError, DEFAULT_STATUS_SECS, MAX_STATUS_SECS, parse_in_range};
 
-/// The flag that makes `miner` this miner.
+/// The flag that names the mining RPC the miner is given its work by. Required.
 pub const MINING_RPC_FLAG: &str = "--mining-rpc";
 
 /// The longest `--run-secs`: a year. It keeps the time the run ends within what a clock holds.
@@ -254,17 +254,9 @@ impl From<CliError> for RpcMinerCliError {
 }
 
 /// Whether `args`, the arguments after the program name, are this miner's: the command is
-/// `miner` and `--mining-rpc` is among what follows it. So is a `miner` command line with an
-/// argument that may hold a secret ([`may_hold_a_secret`]), which this parser refuses without
-/// showing it.
-pub fn is_rpc_miner_command(args: &[OsString]) -> bool {
-    let Some((command, flags)) = args.split_first() else {
-        return false;
-    };
-    command == MINER_COMMAND
-        && flags
-            .iter()
-            .any(|flag| flag == MINING_RPC_FLAG || may_hold_a_secret(flag))
+/// `miner`, the only miner the binary has.
+pub fn is_miner_command(args: &[OsString]) -> bool {
+    args.first().is_some_and(|command| command == MINER_COMMAND)
 }
 
 /// Whether `arg` tells that the command line may hold a password where another argument is

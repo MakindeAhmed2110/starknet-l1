@@ -83,8 +83,6 @@ fn relay_config() -> DevnetConfig {
         },
         relay_txs: true,
         producer_id: None,
-        miner: false,
-        job_refresh: Duration::from_secs(1),
         payment_interval: None,
         split_accounts: false,
         seed: 1,
@@ -157,7 +155,6 @@ async fn scrape_a_relay_at_genesis(printed: Printed) {
     assert_eq!(sample(exposition, "spq_chain_gas"), "0");
     assert_eq!(sample(exposition, "spq_peers"), "0");
     assert_eq!(sample(exposition, "spq_pool_txs"), "0");
-    assert_eq!(sample(exposition, "spq_miner_hashes_total"), "0");
     assert_eq!(sample(exposition, "spq_signatures_verified_total"), "0");
     // The process started within this test.
     let start_time: u64 = sample(exposition, "spq_process_start_time_seconds")
@@ -508,10 +505,7 @@ async fn scrape_a_producer_on_disk(printed: Printed, storage_file: std::path::Pa
     );
     // Read together with the height.
     assert_eq!(number("spq_chain_own_blocks"), height);
-    // The producer hashed nothing: the miner mined its blocks.
-    assert_eq!(number("spq_miner_hashes_total"), 0);
-    assert_eq!(number("spq_miner_seals_sent_total"), 0);
-    // It counts a proof once the producer's answer reaches it, after the block is stored.
+    // The miner mined its blocks. It counts a proof once the producer's answer reaches it, after the block is stored.
     let started = Instant::now();
     let mining = loop {
         let mining = miner.status();

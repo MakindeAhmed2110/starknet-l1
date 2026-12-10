@@ -13,9 +13,9 @@
 //! - [`devnet_rules`]: the consensus rules made of the above.
 //! - [`fake_payments`]: fabricated payments between the funded accounts, which the devnet's
 //!   wallet signs and sends in place of real users.
-//! - [`devnet_producer`]: the block producer library composed with the above, or a miner's
-//!   node or a wallet's (the `starknet-pq-miner` or the `starknet-pq-wallet` library on a node
-//!   that produces no blocks), and the run loop of the binary.
+//! - [`devnet_producer`]: the block producer library composed with the above, or a wallet's
+//!   node (the `starknet-pq-wallet` library on a node that produces no blocks), and the run
+//!   loop of the binary.
 //! - [`metrics_endpoint`]: the process's figures in the Prometheus text format, served over
 //!   HTTP for a monitoring system.
 //! - [`mining_rpc_config`]: the mining calls' port as the command line asks for it, and the

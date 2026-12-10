@@ -7,14 +7,14 @@ use starknet_pq_devnet::cli::{Command, USAGE, parse_args};
 use starknet_pq_devnet::devnet_producer::run;
 use starknet_pq_devnet::rpc_miner;
 use starknet_pq_devnet::rpc_miner_config::{
-    RpcMinerCommand, is_rpc_miner_command, parse_rpc_miner_args,
+    RpcMinerCommand, is_miner_command, parse_rpc_miner_args,
 };
 use tokio::runtime::Runtime;
 use tracing::Level;
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    if is_rpc_miner_command(&args) {
+    if is_miner_command(&args) {
         return match parse_rpc_miner_args(&args) {
             Ok(RpcMinerCommand::Help) => {
                 println!("{USAGE}");

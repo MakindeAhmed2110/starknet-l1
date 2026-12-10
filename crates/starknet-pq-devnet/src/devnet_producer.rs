@@ -1,12 +1,11 @@
 //! A development-network process: the real producer composed with the devnet's parameters and
-//! funded accounts; or, in place of producing blocks, a miner that seals the producers'
-//! candidates or a wallet that pays from those accounts; and the run loop of the binary.
+//! funded accounts; or, in place of producing blocks, a wallet that pays from those accounts;
+//! and the run loop of the binary.
 
 use core::fmt;
 use std::io::{self, Write};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -15,7 +14,6 @@ use starknet_pq_api::aux_calls::AuxCalls;
 use starknet_pq_api::mining_credential::MiningAuth;
 use starknet_pq_api::mining_server::serve_mining;
 use starknet_pq_api::network_info::{API_VERSION, NetworkInfo, TxFormat};
-use starknet_pq_miner::sealing_loop::{self, MinerStats, SealingConfig};
 use starknet_pq_net::service::{NodeHandle, ServiceStopped};
 use starknet_pq_p2p::config::NodeConfig;
 use starknet_pq_p2p::storage::{MemoryStorage, Storage};
@@ -69,17 +67,13 @@ pub struct DevnetConfig {
     /// The producer's number, which its reward address is made from; `None` to not produce
     /// blocks.
     pub producer_id: Option<u64>,
-    /// Whether the process is a miner: it seals the block candidates its peers send it.
-    pub miner: bool,
-    /// How often a miner draws the candidate it seals again while the tip stands.
-    pub job_refresh: Duration,
     /// The time between two payments the process's wallet sends, from the accounts the genesis
     /// funds, [`MIN_PAYMENT_INTERVAL`] at least; `None` for no wallet.
     pub payment_interval: Option<Duration>,
     /// Whether the wallet announces each account's payments to one producer only, the accounts
     /// dealt out over the producers it is connected to; otherwise to all of them.
     pub split_accounts: bool,
-    /// The seed of the wallet's fabricated payments and of a miner's draws.
+    /// The seed of the wallet's fabricated payments.
     pub seed: u64,
     /// Where the node keeps its chain, state and pool across runs; `None` keeps them in
     /// memory, so every run starts from genesis.
@@ -111,74 +105,21 @@ pub struct DevnetConfig {
     pub replace_proven_signatures: bool,
 }
 
-impl DevnetConfig {
-    /// The configuration of a miner of this configuration's network that dials `peers`, on a
-    /// port the operating system picks, with its chain in memory and nothing else of this
-    /// process (no pool, producer, wallet or metrics).
-    pub fn miner_of_network(&self, peers: Vec<SocketAddr>) -> Self {
-        Self {
-            listen: SocketAddr::from(([127, 0, 0, 1], 0)),
-            peers,
-            peer_names: Vec::new(),
-            relay_txs: false,
-            producer_id: None,
-            miner: true,
-            payment_interval: None,
-            split_accounts: false,
-            data_dir: None,
-            metrics_listen: None,
-            api_listen: None,
-            mining_rpc: None,
-            wallet_accounts: None,
-            // A miner seals candidates; it serves no chain.
-            proof_format: None,
-            replace_proven_signatures: false,
-            ..self.clone()
-        }
-    }
-}
-
-/// A launched devnet process: the real producer's node, and the wallet or the miner if it has
-/// one.
+/// A launched devnet process: the real producer's node, and the wallet if it has one.
 pub struct DevnetProducer {
     pub producer: RunningProducer,
     /// The accounts the network's genesis funds, with their keys.
     pub accounts: Arc<FundedAccounts>,
     wallet: Option<(SharedWallet, JoinHandle<()>)>,
-    miner: Option<(Arc<MinerStats>, JoinHandle<()>)>,
     /// The database file, for a process that keeps its chain on disk.
     storage_path: Option<PathBuf>,
 }
 
-/// A miner's figures at one moment, counted since it started.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct MinerStatus {
-    /// Seals found and sent to the producer whose candidate they seal.
-    pub seals_sent: u64,
-    /// Seals found too late: the node no longer held the candidate.
-    pub seals_stale: u64,
-    /// Draws of a candidate to seal.
-    pub jobs_started: u64,
-    /// Proof-of-work hashes computed.
-    pub hashes: u64,
-}
-
-impl fmt::Display for MinerStatus {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            formatter,
-            "sealed={} stale={} jobs={} hashes={}",
-            self.seals_sent, self.seals_stale, self.jobs_started, self.hashes,
-        )
-    }
-}
-
-/// The node's status, and the wallet's or the miner's if the process has one.
+/// The node's status, and the wallet's if the process has one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DevnetStatus {
     pub producer: Status,
     pub wallet: Option<WalletStats>,
-    pub miner: Option<MinerStatus>,
 }
 
 impl fmt::Display for DevnetStatus {
@@ -187,15 +128,12 @@ impl fmt::Display for DevnetStatus {
         if let Some(wallet) = &self.wallet {
             write!(formatter, " | wallet: {wallet}")?;
         }
-        if let Some(miner) = &self.miner {
-            write!(formatter, " | miner: {miner}")?;
-        }
         Ok(())
     }
 }
 
 /// Launches the real producer's node with the devnet's configuration, rules and funded
-/// accounts, the wallet when payments are asked for, and the sealing loop for a miner.
+/// accounts, and the wallet when payments are asked for.
 ///
 /// # Errors
 ///
@@ -237,12 +175,7 @@ pub async fn launch(config: &DevnetConfig) -> Result<DevnetProducer, RunError> {
         config
             .params
             .node_config(accounts.genesis_accounts(), config.relay_txs, producer);
-    node_config.seals_candidates = config.miner;
     node_config.replace_proven_signatures = config.replace_proven_signatures;
-    let sealing = config.miner.then_some(SealingConfig {
-        job_refresh: config.job_refresh,
-        seed: config.seed,
-    });
     let rules = config.params.rules();
     let run = RunConfig {
         listen: config.listen,
@@ -290,24 +223,10 @@ pub async fn launch(config: &DevnetConfig) -> Result<DevnetProducer, RunError> {
             );
             (wallet, task)
         });
-    let miner = match sealing {
-        Some(sealing) => {
-            let stats = Arc::new(MinerStats::default());
-            let task = sealing_loop::spawn(producer.handle.clone(), sealing, Arc::clone(&stats))?;
-            info!(
-                target: "devnet::miner",
-                job_refresh_secs = sealing.job_refresh.as_secs_f64(),
-                "miner started"
-            );
-            Some((stats, task))
-        }
-        None => None,
-    };
     Ok(DevnetProducer {
         producer,
         accounts,
         wallet,
-        miner,
         storage_path: config
             .data_dir
             .as_ref()
@@ -385,12 +304,6 @@ impl DevnetProducer {
                 .wallet
                 .as_ref()
                 .map(|(wallet, _)| wallet_loop::stats(wallet)),
-            miner: self.miner.as_ref().map(|(stats, _)| MinerStatus {
-                seals_sent: stats.seals_sent.load(Ordering::Relaxed),
-                seals_stale: stats.seals_stale.load(Ordering::Relaxed),
-                jobs_started: stats.jobs_started.load(Ordering::Relaxed),
-                hashes: stats.hashes.load(Ordering::Relaxed),
-            }),
         })
     }
 
@@ -470,14 +383,10 @@ impl DevnetProducer {
         self.producer.chain_watch().await
     }
 
-    /// Stops the wallet, the miner and the node.
+    /// Stops the wallet and the node.
     pub async fn shutdown(self) {
         if let Some((_, wallet_task)) = self.wallet {
             wallet_task.abort();
-        }
-        if let Some((_, miner_task)) = self.miner {
-            // The sealing thread ends with the task: its channel closes.
-            miner_task.abort();
         }
         self.producer.shutdown().await;
     }
@@ -528,8 +437,6 @@ pub struct RunExtras {
 fn process_info(config: &DevnetConfig) -> ProcessInfo {
     let role = if config.payment_interval.is_some() {
         Role::Wallet
-    } else if config.miner {
-        Role::Miner
     } else if config.producer_id.is_some() {
         Role::Producer
     } else {

@@ -3229,7 +3229,6 @@ dependencies = [
  "hyper-util",
  "proptest",
  "serde_json",
- "starknet-pq-net",
  "starknet-pq-p2p",
  "tokio",
  "tracing",

@@ -44,8 +44,6 @@ fn config(peers: Vec<SocketAddr>, producer_id: Option<u64>) -> DevnetConfig {
         params: PARAMS,
         relay_txs: producer_id.is_some(),
         producer_id,
-        miner: false,
-        job_refresh: Duration::from_secs(1),
         payment_interval: producer_id.is_none().then_some(Duration::from_millis(100)),
         // Each account's payments go to one of the wallet's two producers only.
         split_accounts: producer_id.is_none(),
@@ -227,7 +225,6 @@ async fn three_producers_converge_on_one_chain_and_one_state() {
         "{wallet_status}"
     );
     assert!(wallet_stats.balance > 0, "{wallet_status}");
-    assert_eq!(wallet_status.miner, None, "a wallet does not mine");
     assert!(wallet_status.to_string().contains("| wallet: accounts="));
     // Every producer pooled the wallet's transactions, the one it is not connected to included.
     for producer in &producers {
@@ -235,12 +232,11 @@ async fn three_producers_converge_on_one_chain_and_one_state() {
         assert_eq!(status.wallet, None);
         assert!(status.producer.txs_pooled > 0, "{status}");
     }
-    // The producers hashed nothing; the miners mined every block of the chain, and more when
-    // two candidates were mined on one tip.
+    // The miners mined every block of the chain, and more when two candidates were mined on
+    // one tip.
     let mut own_blocks = 0;
     for producer in &producers {
         let status = producer.status().await.unwrap();
-        assert_eq!(status.miner, None, "{status}");
         own_blocks += status.producer.own_in_chain;
     }
     assert!(own_blocks >= TARGET_HEIGHT.0, "{own_blocks}");

@@ -159,10 +159,9 @@ fn the_wallet_pod_leaves_the_accounts_above_its_own_to_people() {
 fn an_api_pod_serves_the_api_relays_and_produces_nothing() {
     let api = parsed(&[("ROLE", "api")]);
     assert_eq!(api.api_listen, Some("0.0.0.0:9545".parse().unwrap()));
-    // Not a producer, a miner or the wallet: a node that follows the chain and relays the
+    // Not a producer or the wallet: a node that follows the chain and relays the
     // transactions it is sent.
     assert_eq!(api.producer_id, None);
-    assert!(!api.miner);
     assert!(api.relay_txs && api.payment_interval.is_none());
     assert_eq!(
         api.peer_names,
@@ -476,7 +475,6 @@ fn a_pod_outside_the_network_is_refused() {
 fn a_sync_pod_follows_every_producer_and_serves_nothing() {
     let sync = parsed(&[("ROLE", "sync")]);
     assert_eq!(sync.producer_id, None);
-    assert!(!sync.miner);
     assert_eq!(sync.api_listen, None);
     assert!(sync.payment_interval.is_none());
     assert_eq!(

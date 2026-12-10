@@ -21,7 +21,7 @@ payments and overdrafts, whose transfers wait ten block intervals. A pass looks 
 ok    every process answers on its metrics endpoint (...)
 ok    the chain reaches height 10 on every process (...)
 ok    the second producer's API passes its health check and names the tip (...)
-ok    the miner's proofs were accepted for the chain's blocks and the producers hashed nothing (...)
+ok    the miner's proofs were accepted for the chain's blocks, which pay its producer (...)
 ok    the wallet's payments are included in blocks (...)
 ok    the wallet's delayed payments are released on both producers (...)
 ok    the wallet's canceled payments are dropped on both producers (...)
@@ -40,9 +40,9 @@ process's log and the directory where the full logs are kept.
 |---|---|
 | any step, ending in `(<name> exited)` | That process's log, which ends with the error. `Address already in use` means another run holds the ports; set `BASE_PORT`. |
 | every process answers | A process that started but does not serve its metrics endpoint. |
-| the chain reaches height | The miner's status lines in its log (see the miner's step below), block relay or validation. `new tip` lines show whose block each is; `spq_blocks_invalid_total` shows a rejected block. |
+| the chain reaches height | The miner's status lines in its log (see the miner's step below), block relay or validation. `new tip` lines in the producers' logs show whose block each is; `spq_blocks_invalid_total` shows a rejected block. |
 | the second producer's API | The second producer's log. The step's line shows the HTTP status of `/health` and the answer to `spq_getTip`: status `000` and `no answer` mean nothing answered on the API port. |
-| the miner's proofs were accepted | The miner's status lines in its log: `polls failed` rising means the first producer's mining port is not reached or refuses the cookie; `refused` means a proof the producer judged wrong. A producer that hashes fails this step too. |
+| the miner's proofs were accepted | The miner's status lines in its log: `polls failed` rising means the first producer's mining port is not reached or refuses the cookie; `refused` means a proof the producer judged wrong. `own blocks` below the height means blocks that pay another address than the one the miner named. |
 | payments are included | The wallet, transaction relay or the pool. The wallet's status line reports `sent`, `confirmed` and `pending`. |
 | delayed payments are released | The release phase (`spq_releases_total{effect="released"}` on each producer), or the wallet's following of its transfers through the node's status index (`spq_wallet_transfers_released`). `docs/DEVNET.md` says which accounts wait and for how long. |
 | canceled payments are dropped | The config change that cancels an account's waiting transfers and the release phase that drops them (`effect="dropped_canceled"`); the wallet counts the drops it saw in `spq_wallet_transfers_dropped`. |

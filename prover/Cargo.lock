@@ -3175,7 +3175,6 @@ dependencies = [
  "hyper",
  "hyper-util",
  "serde_json",
- "starknet-pq-net",
  "starknet-pq-p2p",
  "tokio",
  "tracing",

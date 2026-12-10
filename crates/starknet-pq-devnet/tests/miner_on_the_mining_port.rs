@@ -47,9 +47,7 @@ fn config(peers: Vec<SocketAddr>, producer_dir: Option<PathBuf>) -> DevnetConfig
         },
         relay_txs: true,
         producer_id: producer_dir.is_some().then_some(PRODUCER_ID),
-        miner: false,
         // Of a node that mines, which neither of these is.
-        job_refresh: Duration::from_secs(1),
         payment_interval: None,
         split_accounts: false,
         seed: 5,

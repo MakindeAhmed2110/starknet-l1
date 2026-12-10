@@ -30,10 +30,6 @@ pub const DEFAULT_SCHEME: SignatureScheme = SignatureScheme::SlhBlake2s128s;
 pub const DEFAULT_SEED: u64 = 2026;
 pub const DEFAULT_STATUS_SECS: u64 = 5;
 pub const MAX_STATUS_SECS: u64 = 3_600;
-/// Half the default block interval: a miner changes candidate about once more per block than
-/// the candidates themselves make it.
-pub const DEFAULT_JOB_REFRESH_SECS: u64 = 5;
-pub const MAX_JOB_REFRESH_SECS: u64 = 3_600;
 
 /// Payments a wallet sends per block interval when `--txs-per-block` is not given.
 pub const DEFAULT_WALLET_TXS_PER_BLOCK: u64 = 5;
@@ -55,11 +51,6 @@ usage: spq-devnet run [--listen ADDR] [--peer ADDR]... [--producer N] [--data-di
                       [--metrics-listen ADDR] [--api-listen ADDR] [--status-secs N]
                       [--run-secs N] [--verbose] [--insecure-test-proofs | --no-proofs]
                       [--replace-signatures]
-       spq-devnet miner [--listen ADDR] [--peer ADDR]... [--job-refresh-secs N]
-                      [--seed N] [--data-dir DIR] [--block-interval-secs N] [--difficulty N]
-                      [--fixed-difficulty] [--scheme NAME] [--network N] [--funded-accounts N]
-                      [--metrics-listen ADDR] [--api-listen ADDR] [--status-secs N]
-                      [--run-secs N] [--verbose]
        spq-devnet miner --mining-rpc URL --reward-address HEX [--threads N]
                       [--mining-user NAME --mining-password PASSWORD
                       | --mining-cookie-file FILE] [--status-secs N] [--run-secs N]
@@ -67,17 +58,14 @@ usage: spq-devnet run [--listen ADDR] [--peer ADDR]... [--producer N] [--data-di
 
 `run` runs one block producer of a Starknet L1 development network: the real producer (relay,
 sync, templates, signature verification, execution) with the devnet's parameters. A producer
-does no proof of work: it sends its block candidates to the miners it is connected to, and has
-a block once one of them sends back a seal. A network without a miner makes no blocks.
+does no proof of work: with --mining-listen it hands block candidates to the miners that call
+its mining RPC, and has a block once one of them hands in a proof of work for one. A network
+without a miner makes no blocks.
 
-`miner` runs a miner: a node that follows the chain, takes the block candidates of the
-producers it is connected to, and seals one of them at a time, drawn at random, with SHA-256d
-work on a simulated Bitcoin block header. It is paid nothing. Connect it to every producer:
-candidates are not relayed.
-
-`miner --mining-rpc URL` runs a miner that is no node: it asks the producer whose mining RPC
-is at URL for work every second, hashes it, and hands in each proof it finds. Its blocks pay
---reward-address. It takes the flags of its usage line above and no other.
+`miner` runs a miner, which is no node: it asks the producer whose mining RPC is at
+--mining-rpc for work every second, does SHA-256d work for it on a simulated Bitcoin block
+header, and hands in each proof it finds. Its blocks pay --reward-address. It takes the flags
+of its usage line above and no other.
 
 `wallet` runs the network's wallet: a node that follows the chain without producing blocks,
 holds the keys of the accounts the genesis state funds, sends signed payments between them to
@@ -93,20 +81,17 @@ Logs go to stderr, status lines to stdout. Ctrl-C or SIGTERM stops the process.
                         repeatable. A peer that is not up yet is dialed again until it is
   --producer N          (run) produce blocks, with the reward address made from N (1 or more);
                         without it the process only relays
-  --job-refresh-secs N  (miner) seconds after which the candidate to seal is drawn again while
-                        the candidates stand, 1 to 3600 (default 5)
-  --mining-rpc URL      (miner) take work from the mining RPC at URL, an http URL, in place
-                        of block candidates from peers
-  --reward-address HEX  (miner, with --mining-rpc) the address the miner's blocks pay: 64 hex
+  --mining-rpc URL      (miner) take work from the mining RPC at URL, an http URL. Required
+  --reward-address HEX  (miner) the address the miner's blocks pay: 64 hex
                         digits, with or without 0x. Required
-  --threads N           (miner, with --mining-rpc) threads that hash, 1 to 65535 (default: one
+  --threads N           (miner) threads that hash, 1 to 65535 (default: one
                         per core of the machine)
   --mining-user NAME, --mining-password PASSWORD
-                        (miner, with --mining-rpc) what to authenticate with at the mining
+                        (miner) what to authenticate with at the mining
                         RPC, both or neither. Other users of the machine can read a command
                         line
   --mining-cookie-file FILE
-                        (miner, with --mining-rpc) authenticate with the user and password in
+                        (miner) authenticate with the user and password in
                         FILE, one line of user:password, such as the cookie file the server
                         of a mining RPC writes. Read once, at the start: start the miner
                         after that server. Not with --mining-user
@@ -120,8 +105,7 @@ Logs go to stderr, status lines to stdout. Ctrl-C or SIGTERM stops the process.
                         --funded-accounts (default: all of them). The others are left to
                         people: the wallet neither spends from them nor pays them, so their
                         nonces and balances move only by what their users send
-  --seed N              (wallet) seed of the fabricated payments; (miner) seed of the draws
-                        (default 2026)
+  --seed N              (wallet) seed of the fabricated payments (default 2026)
   --data-dir DIR        keep the chain, the state and the pool in DIR and continue from them
                         on the next run; without it they are in memory and every run starts
                         from genesis. One directory per process
@@ -179,12 +163,12 @@ Logs go to stderr, status lines to stdout. Ctrl-C or SIGTERM stops the process.
   --replace-signatures  (run, wallet) drop the signatures of the transactions a verified chain
                         proof covers, about 7.9 KB each, and keep their records (design
                         section 8.7). The node then cannot serve them to a node that syncs by
-                        signatures, such as a miner. Not with --no-proofs";
+                        signatures. Not with --no-proofs";
 
 /// A parsed command line.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
-    /// Run a block producer, a miner or a wallet.
+    /// Run a block producer or a wallet.
     Run(Box<DevnetConfig>),
     /// Print the usage text.
     Help,
@@ -313,8 +297,6 @@ pub fn default_config() -> DevnetConfig {
         },
         relay_txs: true,
         producer_id: None,
-        miner: false,
-        job_refresh: Duration::from_secs(DEFAULT_JOB_REFRESH_SECS),
         payment_interval: None,
         split_accounts: false,
         seed: DEFAULT_SEED,
@@ -331,7 +313,8 @@ pub fn default_config() -> DevnetConfig {
     }
 }
 
-/// Parses the arguments after the program name, as the operating system passed them.
+/// Parses the arguments after the program name, as the operating system passed them. The
+/// `miner` command is not read here: [`crate::rpc_miner_config::parse_rpc_miner_args`] reads it.
 ///
 /// # Errors
 ///
@@ -355,19 +338,14 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Command, C
     let process = match command.as_str() {
         "run" => Process::Producer,
         "wallet" => Process::Wallet,
-        "miner" => Process::Miner,
         "help" | "--help" | "-h" => return Ok(Command::Help),
         other => return Err(CliError::UnknownCommand(other.to_string())),
     };
-    let (wallet, miner) = (process == Process::Wallet, process == Process::Miner);
+    let wallet = process == Process::Wallet;
     let mut config = default_config();
-    if wallet || miner {
-        // Neither a wallet's node nor a miner's keeps a pool of other people's transactions.
+    if wallet {
+        // A wallet's node keeps no pool of other people's transactions.
         config.relay_txs = false;
-    }
-    if miner {
-        config.miner = true;
-        config.proof_format = None;
     }
     let mut txs_per_block = DEFAULT_WALLET_TXS_PER_BLOCK;
     let mut mining_flags = MiningFlags::default();
@@ -381,15 +359,15 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Command, C
             config.verbose = true;
             continue;
         }
-        if !miner && flag == "--insecure-test-proofs" {
+        if flag == "--insecure-test-proofs" {
             config.proof_format = Some(ProofFormat::InsecureTest);
             continue;
         }
-        if !miner && flag == "--no-proofs" {
+        if flag == "--no-proofs" {
             config.proof_format = None;
             continue;
         }
-        if !miner && flag == "--replace-signatures" {
+        if flag == "--replace-signatures" {
             config.replace_proven_signatures = true;
             continue;
         }
@@ -411,7 +389,6 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Command, C
             "--listen" => RunFlag::Listen,
             "--peer" => RunFlag::Peer,
             "--producer" if process == Process::Producer => RunFlag::Producer,
-            "--job-refresh-secs" if miner => RunFlag::JobRefreshSecs,
             "--data-dir" => RunFlag::DataDir,
             "--difficulty" => RunFlag::Difficulty,
             "--scheme" => RunFlag::Scheme,
@@ -421,7 +398,7 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Command, C
             "--network" => RunFlag::Network,
             "--funded-accounts" => RunFlag::FundedAccounts,
             "--block-interval-secs" => RunFlag::BlockIntervalSecs,
-            "--seed" if wallet || miner => RunFlag::Seed,
+            "--seed" if wallet => RunFlag::Seed,
             "--metrics-listen" => RunFlag::MetricsListen,
             "--mining-listen" if producer => RunFlag::MiningListen,
             "--mining-user" if producer => RunFlag::MiningUser,
@@ -449,10 +426,6 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Command, C
             },
             RunFlag::Producer => {
                 config.producer_id = Some(parse_in_range(flag, value, 1, u64::MAX)?)
-            }
-            RunFlag::JobRefreshSecs => {
-                config.job_refresh =
-                    Duration::from_secs(parse_in_range(flag, value, 1, MAX_JOB_REFRESH_SECS)?);
             }
             RunFlag::DataDir => config.data_dir = Some(PathBuf::from(value)),
             RunFlag::Difficulty => {
@@ -548,7 +521,6 @@ pub fn payment_interval(txs_per_block: u64, block_interval_secs: u64) -> Duratio
 enum Process {
     Producer,
     Wallet,
-    Miner,
 }
 
 /// The start of a password written in one argument with its flag.
@@ -596,7 +568,6 @@ enum RunFlag {
     Listen,
     Peer,
     Producer,
-    JobRefreshSecs,
     DataDir,
     Difficulty,
     Scheme,
