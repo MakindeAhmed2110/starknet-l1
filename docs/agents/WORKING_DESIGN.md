@@ -506,9 +506,11 @@ step):
     the reply is refused before any state is read (4.4). Fast sync takes the keys from the list too (8.4,
     8.5): a covered record must name the keys its block's entry names, a record that names others is the
     listing's fault, and a node that holds a copy of other keys extends its proven chain all the same.
-    *Not built yet:* that the API shows them.
+    `spq_getBlock` shows each transaction's key hashes beside its ID (`tx_key_hashes`), and a prover proves
+    a block only from the copies its list names (8.9).
     *Open:* a `txs` row holds one copy of a transaction, so a block stored with a copy signed by other keys
-    than its row's is stored without that copy (E3): the node cannot serve it.
+    than its row's is stored without that copy (E3): the node cannot serve it, and a prover on it cannot prove
+    past that block (8.9).
 
 For the implementation: storage is behind a general `Storage` trait, with an in-memory implementation
 and one on disk; the hash function is a placeholder (BLAKE2s-256); transactions, signatures, account records
@@ -3274,8 +3276,10 @@ protocol role: it is trusted by no one, and any node may run one.
     from where the node's proven chain then ends: from the proof it holds there, or the one its node holds
     there, and otherwise from the node's last checkpoint, or from genesis without one (8.6).
   - **What it needs of its node.** The verifier of the prover's format (the prover gives it one), and every
-    signature of the blocks it proves: a node that took a block on another prover's proof cannot prove past
-    it. A chain proof the node already holds must be of the prover's format: one of another format, kept
+    signature of the blocks it proves, of the copies their lists name (`Storage::block_copies`): a node that
+    took a block on another prover's proof cannot prove past it, nor can one whose row of a transaction holds
+    a copy signed by other keys than its block lists (item 35, *Open*), since a proof of that copy's
+    signatures would not be of the block's entries. A chain proof the node already holds must be of the prover's format: one of another format, kept
     from a run under it, stops the prover with an error, since it cannot fold onto that proof. The network's scheme must be the one the circuit verifies; `spq-prover prove` refuses another.
   - The process: `spq-prover prove --workers-listen ADDR`, with `spq-devnet run`'s flags for its node. It
     proves nothing itself, so without a worker nothing is proven.

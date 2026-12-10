@@ -314,6 +314,96 @@ fn a_txs_row_without_an_authorization_holds_the_body_alone() {
 }
 
 #[test]
+fn test_a_blocks_copies_are_its_rows_signed_by_the_keys_its_list_names() {
+    use crate::transaction::test_support::{body, signed_by};
+
+    let mut storage = MemoryStorage::new();
+    let first = transaction(1, 0, 5, 2, 10);
+    // The same body, so the same ID, signed by another key than the sender's.
+    let first_of_other_keys = signed_by(3, body(1, 0, 5, 2, 10));
+    assert_eq!(first_of_other_keys.tx_hash(), first.tx_hash());
+    let second = transaction(4, 0, 5, 2, 10);
+    let block = stored(BlockHash::default(), 1, 2);
+    let block_hash = block.header.hash();
+    assert_eq!(storage.block_copies(block_hash), None, "no block stored");
+    storage.write(vec![
+        WriteOp::PutTx {
+            transaction: first.clone(),
+        },
+        WriteOp::PutBlock {
+            block_hash,
+            stored: block,
+            seal: None,
+            tx_list: vec![
+                TxListEntry::of_transaction(&first),
+                TxListEntry::of_transaction(&second),
+            ],
+        },
+    ]);
+    assert_eq!(
+        storage.block_copies(block_hash),
+        None,
+        "no row of the second"
+    );
+    storage.write(vec![WriteOp::PutTx {
+        transaction: second.clone(),
+    }]);
+    assert_eq!(
+        storage.block_copies(block_hash),
+        Some(vec![first.clone(), second.clone()])
+    );
+    // A row of a copy signed by other keys than the entry names is not the block's.
+    storage.write(vec![WriteOp::PutTx {
+        transaction: first_of_other_keys.clone(),
+    }]);
+    assert_eq!(storage.block_copies(block_hash), None);
+    // Nor is a row of the body alone, though it was written with the entry's keys.
+    storage.write(vec![WriteOp::PutProvenBody {
+        body: first.body(),
+        signers: TxListEntry::of_transaction(&first).signers(),
+        after: BlockHash::default(),
+    }]);
+    assert_eq!(storage.block_copies(block_hash), None);
+    // The entry's copy back in the row makes the block's copies whole again.
+    storage.write(vec![WriteOp::PutTx {
+        transaction: first.clone(),
+    }]);
+    assert_eq!(
+        storage.block_copies(block_hash),
+        Some(vec![first.clone(), second])
+    );
+    // A transaction the owner and a guardian co-signed: the block's copy is the row whose
+    // guardian is the one its entry names, and no row whose guardian is another key.
+    let co_signed_by_guardian = co_signed(9);
+    let co_signed_by_other_guardian = co_signed(3);
+    assert_eq!(
+        co_signed_by_other_guardian.tx_hash(),
+        co_signed_by_guardian.tx_hash()
+    );
+    let co_signed_block = stored(block_hash, 2, 3);
+    let co_signed_block_hash = co_signed_block.header.hash();
+    storage.write(vec![
+        WriteOp::PutTx {
+            transaction: co_signed_by_guardian.clone(),
+        },
+        WriteOp::PutBlock {
+            block_hash: co_signed_block_hash,
+            stored: co_signed_block,
+            seal: None,
+            tx_list: vec![TxListEntry::of_transaction(&co_signed_by_guardian)],
+        },
+    ]);
+    assert_eq!(
+        storage.block_copies(co_signed_block_hash),
+        Some(vec![co_signed_by_guardian])
+    );
+    storage.write(vec![WriteOp::PutTx {
+        transaction: co_signed_by_other_guardian,
+    }]);
+    assert_eq!(storage.block_copies(co_signed_block_hash), None);
+}
+
+#[test]
 fn account_configs_are_rows_of_their_own_table() {
     let mut storage = MemoryStorage::new();
     // Named in address order, the order the rows of a table read back in.
@@ -617,4 +707,28 @@ fn the_proven_chain_is_kept_by_range_start_block_and_checkpoint_height() {
     assert_eq!(storage.block_records(first_hash), None);
     storage.write(vec![WriteOp::DeleteChainProof]);
     assert_eq!(storage.chain_proof(), None);
+}
+
+/// A transfer of test account 5 that the account's key and test account `guardian`'s key
+/// co-signed ([`SignerSet::Both`]). Its ID does not depend on `guardian`.
+fn co_signed(guardian: u8) -> Transaction {
+    use crate::transaction::ActionBody;
+    use crate::transaction::test_support::{body, signing_key};
+
+    let co_signed_body = ActionBody {
+        signer_set: SignerSet::Both,
+        ..body(5, 0, 5, 2, 10)
+    };
+    let tx_id = co_signed_body.action_hash();
+    Transaction::Action {
+        body: Box::new(co_signed_body),
+        authorization: ledger_core::AccountAuthorization {
+            owner: signing_key(5).authorize_tx(&tx_id).expect("a signature"),
+            custody: Some(
+                signing_key(guardian)
+                    .authorize_tx(&tx_id)
+                    .expect("a signature"),
+            ),
+        },
+    }
 }

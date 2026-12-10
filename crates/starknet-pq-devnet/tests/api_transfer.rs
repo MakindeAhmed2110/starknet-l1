@@ -291,7 +291,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     assert_eq!(
         result(api, "spq_getNetwork", json!({})).await,
         json!({
-            "api_version": "0.1.0",
+            "api_version": "0.2.0",
             "network_id": 45,
             "genesis_hash": genesis_hash,
             "scheme": "SLH-BLAKE2s-128s",
@@ -461,6 +461,12 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     assert_eq!(block["hash"], included["block_hash"]);
     assert_eq!(block["height"], json!(included_height));
     assert_eq!(block["tx_hashes"], json!([paid_hash]));
+    // The key that signed it: the payer's own, and no guardian's.
+    let payer_key_hash = api_node.accounts.key(PAYER).public_key().key_hash();
+    assert_eq!(
+        block["tx_key_hashes"],
+        json!([{"owner": hex(payer_key_hash.as_bytes()), "guardian": null}])
+    );
     assert_eq!(block["base_price"], json!(BASE_PRICE.to_string()));
     assert_eq!(block.get("transactions"), None);
     let with_bodies = result(

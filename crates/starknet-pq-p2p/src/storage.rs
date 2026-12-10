@@ -30,7 +30,7 @@ use crate::hash::{Address, BlockHash, TxHash};
 use crate::proven_range::ProvenRange;
 use crate::seal::Seal;
 use crate::transaction::{Transaction, TransactionBody};
-use crate::tx_list_entry::TxListEntry;
+use crate::tx_list_entry::{TxListEntry, listed_tx_ids};
 use crate::units::{Height, Work};
 
 /// What is known about a stored block's validity (design §5.1, `headers.status`).
@@ -358,6 +358,21 @@ pub trait Storage: StateStorage {
     /// The ordered transaction list of a stored block, each ID with the key hashes of the
     /// block's copy.
     fn block_txs(&self, block_hash: BlockHash) -> Option<Vec<TxListEntry>>;
+
+    /// A stored block's transactions, in block order, each the copy its entry names, with its
+    /// authorization: what a prover proves the block from. `None` for a block not stored, or
+    /// one of whose transactions no row holds that copy: the row holds the body alone (design
+    /// §8.7), or a copy signed by other keys than the entry names (item 35, E3).
+    fn block_copies(&self, block_hash: BlockHash) -> Option<Vec<Transaction>> {
+        let tx_list = self.block_txs(block_hash)?;
+        self.txs(&listed_tx_ids(&tx_list))
+            .into_iter()
+            .zip(&tx_list)
+            .map(|(copy, entry)| {
+                copy.filter(|copy| RecordSigners::of_transaction(copy) == entry.signers())
+            })
+            .collect()
+    }
 
     /// The stored blocks that include `tx_id`, in no particular order.
     fn blocks_including(&self, tx_id: TxHash) -> Vec<BlockHash>;

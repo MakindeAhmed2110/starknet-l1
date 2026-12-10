@@ -656,7 +656,7 @@ async fn a_local_submission_reports_the_senders_account_of_its_own_turn() {
     let genesis_block = BlockContents {
         hash: genesis_tip.hash,
         stored: node.header(genesis_tip.hash).await.unwrap().unwrap(),
-        tx_ids: vec![],
+        tx_list: vec![],
         bodies: None,
     };
     for selector in [

@@ -218,6 +218,27 @@ fn test_a_body_names_its_action_and_the_definition_it_declares() {
 }
 
 #[test]
+fn test_a_transactions_key_hashes_name_a_guardian_only_when_one_signed() {
+    let owner_alone = TxListEntry {
+        tx_id: TxHash::from([1; 32]),
+        owner: KeyHash::from([0xc1; 32]),
+        custodian: None,
+    };
+    assert_eq!(
+        serde_json::to_value(TxKeyHashesResult::from(&owner_alone)).unwrap(),
+        json!({"owner": hex_of(0xc1), "guardian": null})
+    );
+    let co_signed = TxListEntry {
+        custodian: Some(KeyHash::from([0xc2; 32])),
+        ..owner_alone
+    };
+    assert_eq!(
+        serde_json::to_value(TxKeyHashesResult::from(&co_signed)).unwrap(),
+        json!({"owner": hex_of(0xc1), "guardian": hex_of(0xc2)})
+    );
+}
+
+#[test]
 fn a_block_lists_its_hashes_and_its_bodies_only_when_asked() {
     let body = body();
     let contents = |bodies| BlockContents {
@@ -228,7 +249,11 @@ fn a_block_lists_its_hashes_and_its_bodies_only_when_asked() {
             total_work: Work::from(13),
             status: BlockStatus::Stored,
         },
-        tx_ids: vec![body.tx_hash()],
+        tx_list: vec![TxListEntry {
+            tx_id: body.tx_hash(),
+            owner: KeyHash::from([0xc1; 32]),
+            custodian: Some(KeyHash::from([0xc2; 32])),
+        }],
         bodies,
     };
     let tx_hash = to_hex(body.tx_hash().as_bytes());
@@ -242,6 +267,7 @@ fn a_block_lists_its_hashes_and_its_bodies_only_when_asked() {
         "reward_address": hex_of(3),
         "tx_list_commitment": hex_of(2),
         "tx_hashes": [tx_hash],
+        "tx_key_hashes": [{"owner": hex_of(0xc1), "guardian": hex_of(0xc2)}],
     });
     assert_eq!(
         serde_json::to_value(BlockResult::new(&contents(None), false)).unwrap(),

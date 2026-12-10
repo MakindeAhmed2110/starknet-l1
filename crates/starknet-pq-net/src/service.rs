@@ -29,7 +29,7 @@ use starknet_pq_p2p::rules::ConsensusRules;
 use starknet_pq_p2p::seal::Seal;
 use starknet_pq_p2p::storage::{AccountRecord, ChainTip, Storage, StoredHeader};
 use starknet_pq_p2p::transaction::{Transaction, TransactionBody};
-use starknet_pq_p2p::tx_list_entry::listed_tx_ids;
+use starknet_pq_p2p::tx_list_entry::{TxListEntry, listed_tx_ids};
 use starknet_pq_p2p::tx_placement::TxPlacement;
 use starknet_pq_p2p::units::{Height, NetworkId, PeerId};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
@@ -170,7 +170,8 @@ pub enum BlockSelector {
 pub struct BlockContents {
     pub hash: BlockHash,
     pub stored: StoredHeader,
-    pub tx_ids: Vec<TxHash>,
+    /// The block's transaction list: each ID with the key hashes of the copy the block holds.
+    pub tx_list: Vec<TxListEntry>,
     /// The bodies, in block order: `None` when not asked for, or when the node does not hold
     /// them all.
     pub bodies: Option<Vec<TransactionBody>>,
@@ -550,9 +551,10 @@ impl NodeHandle {
         self.ask(|reply| Command::MainChainAt(height, reply)).await
     }
 
-    /// A stored block's transactions, in block order, each with the authorization the node
-    /// holds; `None` for a block not stored, or one whose transactions are not all held with
-    /// their authorization (a row may hold the body alone: design §8.7).
+    /// A stored block's transactions, in block order, each the copy its entry in the block's
+    /// list names, with its authorization ([`Storage::block_copies`]); `None` for a block not
+    /// stored, or one of whose transactions the node holds no such copy: a row may hold the
+    /// body alone (design §8.7), or a copy signed by other keys (item 35).
     pub async fn block_transactions(
         &self,
         block_hash: BlockHash,
@@ -987,10 +989,10 @@ where
         };
         let stored = *chain.get(hash)?;
         let storage = self.node.storage();
-        let tx_ids = listed_tx_ids(&storage.block_txs(hash)?);
+        let tx_list = storage.block_txs(hash)?;
         let bodies = if with_bodies {
             storage
-                .tx_bodies(&tx_ids)
+                .tx_bodies(&listed_tx_ids(&tx_list))
                 .into_iter()
                 .collect::<Option<Vec<_>>>()
         } else {
@@ -999,7 +1001,7 @@ where
         Some(BlockContents {
             hash,
             stored,
-            tx_ids,
+            tx_list,
             bodies,
         })
     }
@@ -1155,14 +1157,7 @@ where
             }
             Command::BlockTransactions(block_hash, reply) => {
                 // One read of all of a block's rows, which may be thousands, on the service task.
-                let storage = self.node.storage();
-                let transactions = storage.block_txs(block_hash).and_then(|tx_list| {
-                    storage
-                        .txs(&listed_tx_ids(&tx_list))
-                        .into_iter()
-                        .collect::<Option<Vec<_>>>()
-                });
-                let _ = reply.send(transactions);
+                let _ = reply.send(self.node.storage().block_copies(block_hash));
             }
             Command::BlockSignerKeys(block_hash, reply) => {
                 let _ = reply.send(self.node.storage().block_signer_keys(block_hash));
@@ -1612,7 +1607,6 @@ async fn writer_task<W: AsyncWrite + Unpin>(
 mod tests {
     use ledger_core::{Digest, KeyHash};
     use starknet_pq_p2p::message::{BlockTxIds, BlockTxIdsReply, TxsReply};
-    use starknet_pq_p2p::tx_list_entry::TxListEntry;
     use tokio::io::AsyncWriteExt;
 
     use super::*;

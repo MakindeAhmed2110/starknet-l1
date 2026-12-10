@@ -431,14 +431,16 @@ impl ChainProver {
                 return Ok(Pace::Poll);
             }
             let Some(transactions) = self.handle.block_transactions(block_hash).await? else {
-                // A prover proves from signatures, and its node holds this block without all
-                // of them: it synced the block from another prover's proof.
+                // A prover proves from the signatures of the copies a block's list names, and
+                // its node holds this block without all of them: it synced the block from
+                // another prover's proof, or its row of a transaction holds a copy signed by
+                // other keys (design item 35).
                 if work.reported_stuck_at != Some(block_hash) {
                     work.reported_stuck_at = Some(block_hash);
                     error!(
                         target: "prover",
                         height = next_height.0,
-                        "the node holds a block without the signatures of its transactions; \
+                        "the node holds a block without the signed copies its list names; \
                          the prover cannot prove past it"
                     );
                 }

@@ -6,6 +6,7 @@ use starknet_pq_net::service::{AccountAtTip, BlockContents, TipWithHeader, TxSta
 use starknet_pq_p2p::hash::{Address, TxHash};
 use starknet_pq_p2p::storage::{AccountRecord, ChainTip};
 use starknet_pq_p2p::transaction::{Action, TransactionBody};
+use starknet_pq_p2p::tx_list_entry::TxListEntry;
 use starknet_pq_p2p::tx_placement::TxPlacement;
 
 use crate::hex_param::to_hex;
@@ -234,6 +235,25 @@ impl From<&TransactionBody> for BodyResult {
     }
 }
 
+/// The hashes of the keys that signed a block's copy of a transaction, as the block's
+/// transaction list names them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct TxKeyHashesResult {
+    /// The hash of the owner's key that signed.
+    pub owner: String,
+    /// The hash of the guardian's key that co-signed; `null` when the guardian did not sign.
+    pub guardian: Option<String>,
+}
+
+impl From<&TxListEntry> for TxKeyHashesResult {
+    fn from(entry: &TxListEntry) -> Self {
+        Self {
+            owner: to_hex(entry.owner.as_bytes()),
+            guardian: entry.custodian.map(|key_hash| to_hex(key_hash.as_bytes())),
+        }
+    }
+}
+
 /// The result of `spq_getBlock`: the header and the transaction list.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct BlockResult {
@@ -250,6 +270,9 @@ pub struct BlockResult {
     pub tx_list_commitment: String,
     /// The block's transactions, in block order.
     pub tx_hashes: Vec<String>,
+    /// The keys that signed each, in the same order: those the block's transaction list names
+    /// with its ID, which `tx_list_commitment` commits to.
+    pub tx_key_hashes: Vec<TxKeyHashesResult>,
     /// Their bodies, in the same order: present when `bodies` was asked for, and `null` if the
     /// node does not hold them all.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -270,10 +293,11 @@ impl BlockResult {
             reward_address: to_hex(header.reward_address.as_bytes()),
             tx_list_commitment: to_hex(header.tx_list_commitment.as_bytes()),
             tx_hashes: block
-                .tx_ids
+                .tx_list
                 .iter()
-                .map(|tx_id| to_hex(tx_id.as_bytes()))
+                .map(|entry| to_hex(entry.tx_id.as_bytes()))
                 .collect(),
+            tx_key_hashes: block.tx_list.iter().map(TxKeyHashesResult::from).collect(),
             transactions: with_bodies.then(|| {
                 block
                     .bodies
