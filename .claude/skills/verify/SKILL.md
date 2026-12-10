@@ -13,14 +13,19 @@ scripts/verify-devnet.sh
 ```
 
 It builds `spq-devnet`, starts two block producers, a miner and a wallet on localhost, and prints one line
-per step. It takes 10 to 15 seconds after the build, most of it the wait for ten blocks at about
-one a second. A pass looks like this:
+per step. It takes 40 to 60 seconds after the build. Most of that is waiting on the chain, which makes
+about a block a second: first ten blocks, then the release phases that drop the wallet's canceled
+payments and overdrafts, whose transfers wait ten block intervals. A pass looks like this:
 
 ```
 ok    every process answers on its metrics endpoint (...)
 ok    the chain reaches height 10 on every process (...)
+ok    the second producer's API passes its health check and names the tip (...)
 ok    the miner sealed the chain's blocks and the producers hashed nothing (...)
 ok    the wallet's payments are included in blocks (...)
+ok    the wallet's delayed payments are released on both producers (...)
+ok    the wallet's canceled payments are dropped on both producers (...)
+ok    the wallet's overdrafts are dropped for funds on both producers (...)
 ok    both producers are on the same tip (...)
 ok    no signature or block was judged invalid (...)
 PASS
@@ -42,14 +47,18 @@ process's log and the directory where the full logs are kept.
 | any step, ending in `(<name> exited)` | That process's log, which ends with the error. `Address already in use` means another run holds the ports; set `BASE_PORT`. |
 | every process answers | A process that started but does not serve its metrics endpoint. |
 | the chain reaches height | The miner (its log has a `sealed a candidate` line per seal; without one, the candidates do not reach it or it finds no seal), block relay or validation. `new tip` lines show whose block each is; `spq_blocks_invalid_total` shows a rejected block. |
+| the second producer's API | The second producer's log. The step's line shows the HTTP status of `/health` and the answer to `spq_getTip`: status `000` and `no answer` mean nothing answered on the API port. |
 | the miner sealed | The miner's counters, or a producer that hashes. |
 | the miner's proofs were accepted (`MINING_RPC=1`) | The miner's status lines in its log: `polls failed` rising means the first producer's mining port is not reached or refuses the cookie; `refused` means a proof the producer judged wrong. With `MINING_RPC=1` this log has no `sealed a candidate` lines, and a chain that does not grow is read here first too. |
 | payments are included | The wallet, transaction relay or the pool. The wallet's status line reports `sent`, `confirmed` and `pending`. |
+| delayed payments are released | The release phase (`spq_releases_total{effect="released"}` on each producer), or the wallet's following of its transfers through the node's status index (`spq_wallet_transfers_released`). `docs/DEVNET.md` says which accounts wait and for how long. |
+| canceled payments are dropped | The config change that cancels an account's waiting transfers and the release phase that drops them (`effect="dropped_canceled"`); the wallet counts the drops it saw in `spq_wallet_transfers_dropped`. |
+| overdrafts are dropped for funds | The release phase's check that the sender can still pay a transfer when it is due (`effect="dropped_insufficient_funds"`). |
 | both producers are on the same tip | Block relay or fork choice. Compare the `new tip` lines of the two producers. |
 | no signature or block was judged invalid | Signature verification or the validation rules. An honest network never produces either. |
 
 Fix the cause and run it again. Do not raise `STEP_TIMEOUT_SECS` to get a pass: on a development
-machine the whole run takes 10 to 15 seconds.
+machine the whole run takes 40 to 60 seconds.
 
 ## What it does not cover
 

@@ -73,7 +73,7 @@ node). Logs go to `devnet-logs/`; stop it with Ctrl-C:
 scripts/devnet.sh 3
 ```
 
-Run an end-to-end check on a small network (about 15 seconds after the build):
+Run an end-to-end check on a small network (under a minute after the build):
 
 ```bash
 scripts/verify-devnet.sh

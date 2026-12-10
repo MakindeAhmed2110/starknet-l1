@@ -90,8 +90,8 @@ minutes on a CI runner, so a pull request's CI skips them and only the merge que
 On a laptop the whole suite takes about two minutes.
 
 When a change touches a crate a running node is made of, or `scripts/`, also run the node:
-`scripts/verify-devnet.sh` (the `verify` skill, `.claude/skills/verify/SKILL.md`). It takes 10 to
-15 seconds after the build and reports the step that failed.
+`scripts/verify-devnet.sh` (the `verify` skill, `.claude/skills/verify/SKILL.md`). It takes under a
+minute after the build and reports the step that failed.
 
 Then read `docs/agents/RELIABILITY_CHECKLIST.md` against your diff and run the checks whose trigger
 matches.
