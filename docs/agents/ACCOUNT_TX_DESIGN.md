@@ -1,14 +1,13 @@
 # Account transactions: implementation design
 
 **A working document of the coding agents, not a specification.** It turns the account security proposal
-(owner, guardian and watchtowers, with delays) into rules to implement. Nothing in it is implemented yet. The
-rules of `docs/agents/WORKING_DESIGN.md` are cited here by item and section as **today**.
+(owner, guardian and watchtowers, with delays) into rules to implement. It was written against the rules of
+`docs/agents/WORKING_DESIGN.md` before step 1, which it cites by item and section as **today**.
 
-**Where the code is today.** The transaction kinds of items 28 to 31 exist in `ledger_core` and in the
-executor (`Executor::apply_kinds`, `starknet-pq-p2p/src/tx_execution.rs`), with their rows in storage. No
-node runs them: the pool, the relay, templates, block application, the prover, the wallet and the devnet
-still carry the original transfer. So the rules that stages 1 to 4 change are out of a node's reach, and
-stage 5 puts the new transactions on a node for the first time, on the final rules (5.3).
+**Where the code is.** Step 1 is built: stages 1 to 6 have merged, a node carries, applies and serves the
+transactions of part 1 on the rules of parts 2 to 4 and 6, recovery apart, and `WORKING_DESIGN.md`
+describes them (items 28 to 35). Step 2, recovery, is stage 7 (5.3), and no `guardian` action is valid
+until it lands.
 
 - Parts 1 to 4 and 6 are the rules. Part 5 is the work plan and its tests. Part 7 is what is still open.
 - A rule marked **(open)** follows the recommendation of its question in part 7. Every other rule is settled.
@@ -56,7 +55,7 @@ today's flag "signed with the custodian" (item 30).
 | Action | `owner` | `both` | `guardian` |
 |---|---|---|---|
 | Transfer | Invalid | Valid; waits `transfer_delay`, longer under an alert | Invalid |
-| Config change | Valid; due after `owner_delay` | Valid; due after `transfer_delay` | From step 2 (5.2): valid if recovery is on; due after `recovery_delay`; changes the owner's keys only (open) |
+| Config change | Valid; due after `owner_delay` | Valid; due after `transfer_delay` | From step 2 (5.2): valid if recovery is on; due after `recovery_delay`; changes the owner's key hashes and threshold only (6.2) |
 | Alert | Valid: the sender's own keys | Invalid | Invalid |
 
 An account with no guardian has one signer set, `owner`, for everything (6.1).
@@ -254,11 +253,13 @@ The checks of item 30 stay in their order, and its payer and nonce checks are un
 change checks, and where it differs from today:
 
 1. **Body.** It names its signer set and the fields it changes. A change that names no field is valid: the
-   **trivial change** (3.7). So is one that sets a field to the value it already has.
+   **trivial change** (3.7). So is one that sets a field to the value it already has. A `guardian` change,
+   a **recovery**, may name the owner's key hashes and threshold and no other field (6.2), and carries no
+   declaration: what it may do is checked on the body alone.
 2. **The sender's config in force is computed** (3.6). Everything below uses it.
 3. **Signers.** They are the signer set's (part 1). `both` and `guardian` are invalid on an account with no
    guardian. `guardian` is invalid until step 2 (5.2); from then it is invalid when `recovery_delay` is
-   "never", and when the change touches anything but the owner's key hashes and threshold (open, question 9).
+   "never".
 4. **The config it gives** is the config in force with the change's fields replaced. It must be one a
    declaration would accept (3.1).
 5. **Against a pending change that is not due** (3.4): invalid when its signer set is weaker than the pending
@@ -287,7 +288,7 @@ raised in an earlier block and is active holds it, like any change, until the al
 
 | Pending change signed by | New change signed by | Result |
 |---|---|---|
-| `guardian` | `guardian` | Replaced, once the spacing has passed (open, question 4) |
+| `guardian` | `guardian` | Replaced, once the spacing has passed |
 | `guardian` | `owner` or `both` | Replaced |
 | `owner` | `guardian` | Invalid |
 | `owner` | `owner` | Replaced, once the spacing has passed |
@@ -540,8 +541,8 @@ above the active one; an alert whose expiry does not fit a `u64`.
 
 ### 4.5 The pool, admission and templates
 
-These are a node's own policy, not consensus rules. Today's pool and templates carry the original transfer
-only; stage 5 builds these for the new transactions.
+These are a node's own policy, not consensus rules. Before stage 5 the pool and templates carried the original
+transfer only; stage 5 built these for the new transactions.
 
 - **The pool takes all three actions**, transfers that wait included, one transaction per account.
 - **Admission checks a transaction against the tip's state, with no release phase**, before it verifies the
@@ -619,9 +620,13 @@ alone.
 
 - An authorization that carries the guardian's signatures and none of the owner's. Today every authorization
   has the owner's.
-- Its form in the authorization record, which says which keys of a definition signed a transaction, and in
-  the entries an authorization proof is of.
-- What a recovery change may alter (question 9), and whether the guardian may replace its own (question 4).
+- Its form in a block's transaction list, whose entries name the keys of each copy (`WORKING_DESIGN.md`,
+  item 35), and in the authorization record, which says which keys of a definition signed a transaction.
+  The entries an authorization proof is of name a key and no role, so a proof is the same for a key of the
+  guardian's as for one of the owner's.
+- What a recovery may alter: the owner's key hashes and threshold, and nothing else (6.2). The guardian
+  may replace its own pending recovery once the spacing has passed, as the owner may replace its own
+  pending change (3.4).
 
 ### 5.3 The stages
 
@@ -635,10 +640,10 @@ alone.
 | 6. API | No | No |
 | 7. Recovery (step 2) | Yes | Yes |
 
-- A node applies its blocks with `Executor::apply`, the original transfer's path, and never calls
-  `Executor::apply_kinds`. So the rules of the new transactions stay out of a node's reach until stage 5.
-  What reaches a node before that is the storage format (stages 1 and 4), any stored or hashed encoding
-  stage 2 changes, and the header field of stage 3: each is a restart from genesis, as the table says.
+- Until stage 5 a node applied its blocks with `Executor::apply`, the original transfer's path, and never
+  called `Executor::apply_kinds`, so the rules of the new transactions stayed out of a node's reach. What
+  reached a node before that was the storage format (stages 1 and 4), any stored or hashed encoding stage 2
+  changed, and the header field of stage 3: each a restart from genesis, as the table says.
 - Stage 1 adds new rows and extends two existing ones, the config row and the account record (tasks 1.2 and
   1.3). Stage 2 changes forms and encodings, checks a config against the bounds of 3.1, and leaves today's
   other rules in force (task 2.5). The two are independent of each other. Stage 3 needs both; stage 4 needs
@@ -774,8 +779,46 @@ transfer's handling is kept beside it. After it a delayed transfer works end to 
 - The API version rises, and `docs/DEVNET.md` lists the new fields.
 - The demo wallet shows a transfer as waiting, released or dropped.
 
-**Stage 7: recovery.** Step 2 (5.2), planned in detail once step 1 has merged. Questions 4 and 9 are
-settled first.
+**Stage 7: recovery.** Step 2 (5.2). It changes a rule, the encoding of a transaction's authorization and
+the entries of a block's transaction list, so the network restarts from genesis.
+
+| # | Task | Where |
+|---|---|---|
+| 7.1 | The body: a `guardian` action is a config change that names the owner's key hashes, the threshold, both or neither, and carries no declaration. Every other `guardian` body is invalid on its own, with a typed error for each rule, in place of today's refusal of every `guardian` body | `ActionBody::check` in `ledger_core/src/transaction_kinds.rs` |
+| 7.2 | An authorization holds exactly the signatures its body's signer set names: the owner's, the owner's and the guardian's, or the guardian's alone. Its encoding says which, and a transaction whose authorization is not of its body's signer set does not decode, as today for the guardian's beside the owner's. The signature checks and the signer key hashes take the guardian's alone | `AccountAuthorization`, `Transaction::verify`, `check_signer_keys`, `signer_key_hashes`, same file |
+| 7.3 | A block's entry names the keys of its copy in the same three forms. The leaf of `tx_list_commitment`, the messages that carry entries and the table `block_txs` change with it, so the protocol version and the storage format version rise | `TxListEntry`, `merkle.rs`, the messages of `starknet-pq-p2p`, `starknet-pq-storage` |
+| 7.4 | The authorization record of a recovery names no owner key. The entries a proof covers for it are the guardian's keys; nothing of the proof's format or of the circuits changes | `authorization_record.rs`, `RecordSigners` |
+| 7.5 | Execution: a `guardian` change is allowed when the sender's config in force names a guardian and has a `recovery_delay` that is not "never", with a new typed failure for recovery off. The guardian's keys are checked under the guardian's own config in force, at its threshold, and no key of the owner's signs. The rest is the config change as it stands: the delay, the hold of an alert, the replacement and the spacing of 3.4, the cancel count, the block on transfers and the fee from the sender. The protocol version rises again, so that a node of 7.2 to 7.4 and a node of this rule, which disagree on a block with a recovery, do not connect. The storage format version does not: every chain the earlier rule accepts, this one accepts too | `is_signer_set_allowed` and `check_signers` in `starknet-pq-p2p/src/tx_execution.rs` |
+| 7.6 | Admission takes a recovery as any change. One API error code for each new refusal, and `docs/DEVNET.md` lists them | `starknet-pq-api`, `docs/DEVNET.md` |
+| 7.7 | Fakes and the wallet: a recovery signed by the guardian's keys, and an account's orders signed with the key its config in force names once a recovery is in force | `fakes`, `starknet-pq-wallet` |
+| 7.8 | Devnet: one funded account with recovery on, under the devnet's short delays. The wallet sends one recovery for it that replaces its key, and pays from it with the new key once the recovery is in force; the smoke test checks both | `starknet-pq-devnet`, `scripts/verify-devnet.sh` |
+| 7.9 | The working design, in each pull request that changes what it describes: items 28, 30, 31, 34 and 35, and the record of section 8 | `docs/agents/WORKING_DESIGN.md` |
+
+- Order: the body (7.1); the authorization, the entry and the record (7.2 to 7.4), one change of
+  encodings with every caller that builds one, the demo wallet's signer included, and one rise of the
+  protocol version and of the storage format version; the rule (7.5, 7.6), with a second rise of the
+  protocol version; the flow (7.7, 7.8). Until 7.5 execution refuses a `guardian` action as a signer set
+  not allowed, so the pull requests before it change formats and no rule.
+- Tests.
+  - The body: a `guardian` transfer, alert and declaration refused, each with its typed error; a `guardian`
+    change that names any other field refused, a field at a time; the key hashes alone, the threshold
+    alone, both, and the trivial change accepted.
+  - The authorization: a property-based round trip of each form; an authorization of another form than the
+    body's signer set refused at decode, in each direction.
+  - The entries: a round trip of each form; the commitment of a list with an entry of the guardian's alone
+    against exact values.
+  - Execution, each at its boundary: recovery off refused; a `guardian` change on an account with no
+    guardian refused; the guardian's keys read under a due change of the guardian's own config; fewer
+    signatures than the guardian's threshold refused; a recovery not in force at `T - 1` and in force at
+    `T`, after which the replaced owner key signs nothing and the new one signs; each row of 3.4 with
+    `guardian` on either side, the spacing at its last second and at its end; the cancel count raised and
+    transfers blocked; an alert that holds a recovery; a reorg that removes a recovery's block restores the
+    config row.
+  - Fast sync: a listing with a recovery's record extends the proven chain, and a record that names an
+    owner key for an entry of the guardian's alone is the listing's fault.
+  - The devnet flow of 7.8.
+- Done when the full suite, the prover workspace's suite with its ignored tests, the demo wallet's checks
+  and the devnet smoke test all pass.
 
 ### 5.4 Tests step 1 needs
 
@@ -857,12 +900,19 @@ By `.claude/rules/testing.md`:
 Step 2 (5.2).
 
 - A `guardian` change is valid only when `recovery_delay` is not "never", and may replace the owner's key
-  hashes and threshold and nothing else (open, question 9). It cannot change the guardian, the delays or the
-  watchtowers.
+  hashes and threshold and nothing else. It cannot change the guardian, the delays or the watchtowers, so
+  these stay as the owner set them: a guardian acting alone cannot name another guardian, shorten the
+  delay of its next recovery, or drop the watchtowers whose alerts hold a change. Recovery is for the
+  owner's keys, and only they move.
+- It carries no declaration: a recovery is of an account that exists.
 - It cancels the account's delayed transfers and blocks new ones, like every change (3.5).
 - The account pays its fee. The spacing holds a guardian to one recovery change per `MIN_TRANSFER_DELAY`
   (3.4); the owner ends it with an `owner` change, which the guardian cannot replace, and should name the
   new guardian in that same change.
+- **The guardian may replace its own pending recovery** once the spacing has passed, as the owner may
+  replace its own pending change: a guardian that named a wrong key corrects it without waiting for the
+  owner. The replacement starts its own `recovery_delay` (3.4). The trivial change withdraws a pending
+  recovery the same way, and blocks transfers for its own delay like every change.
 
 ### 6.3 Watchtowers and alerts
 
@@ -923,9 +973,7 @@ they have gaps: the questions decided since are rules above.
 
 | # | Question | Recommendation, followed above | Where |
 |---|---|---|---|
-| 4 | May the guardian alone replace its own pending recovery? | Yes, after the spacing, like the owner | 3.4 |
 | 8 | Is there a "maintenance" change that cancels nothing? | Defer: it is a second kind of change, with its own risks. Not designed here | |
-| 9 | What may a `guardian` change alter? | The owner's keys and threshold only | 3.3, 6.2 |
 | 12 | Delays of an account with no guardian | No lower bound | 6.1 |
 | 15 | The values of the two tip caps; the default delays a wallet offers; who maintains the watchtower whitelist; several owner keys in one transaction; every key stolen | None blocks step 1 | Part 1, 6.3, 6.4 |
 | 34 | Is there a cap on the whole queue? | None: gas and `MAX_TRANSFER_DELAY` bound the rows that are not due, and the rows that are due come on top until the release budget reaches them (2.5). One can be added later as one more check at a request | 2.5 |
