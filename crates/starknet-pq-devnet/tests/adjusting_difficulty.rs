@@ -12,9 +12,10 @@ use std::net::SocketAddr;
 use std::num::NonZeroU64;
 use std::time::{Duration, Instant};
 
-use starknet_pq_devnet::chain_params::ChainParams;
+use starknet_pq_devnet::chain_params::{ChainParams, reward_address};
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, DevnetProducer, launch};
 use starknet_pq_devnet::difficulty_adjustment::DifficultyAdjustment;
+use starknet_pq_devnet::local_miner::LocalMiner;
 use starknet_pq_net::service::NodeEvent;
 use starknet_pq_p2p::hash::BlockHash;
 use starknet_pq_p2p::storage::StoredHeader;
@@ -155,9 +156,7 @@ async fn the_difficulty_follows_the_rule_and_every_node_of_the_network_agrees() 
         ..config(PARAMS, vec![], Some(1))
     };
     let producer = launch(&producer_config).await.unwrap();
-    // The miner checks every candidate's target under the same rule before it seals it.
-    let miner_config = |producer_addr| producer_config.miner_of_network(vec![producer_addr]);
-    let miner = launch(&miner_config(producer.handle().local_addr().unwrap()))
+    let miner = LocalMiner::launch(&producer, reward_address(1))
         .await
         .unwrap();
     wait_for("four periods", || async {
@@ -238,7 +237,9 @@ async fn the_difficulty_follows_the_rule_and_every_node_of_the_network_agrees() 
     producer.shutdown().await;
     let producer = launch(&producer_config).await.unwrap();
     let producer_addr = producer.handle().local_addr().unwrap();
-    let miner = launch(&miner_config(producer_addr)).await.unwrap();
+    let miner = LocalMiner::launch(&producer, reward_address(1))
+        .await
+        .unwrap();
     let stored_tip = producer.handle().tip().await.unwrap();
     assert!(stored_tip.height >= TARGET_HEIGHT);
     assert_eq!(

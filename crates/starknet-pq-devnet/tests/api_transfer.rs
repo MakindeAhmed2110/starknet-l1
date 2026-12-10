@@ -12,9 +12,10 @@ use std::time::{Duration, Instant};
 use ledger_core::{AccountAuthorization, AlertLevel, Encode, SignerSet, TransactionVersion};
 use serde_json::{Value, json};
 use starknet_pq_devnet::chain_params::{
-    BASE_PRICE, ChainParams, FUNDED_BALANCE, FUNDED_TRANSFER_DELAY_SECS,
+    BASE_PRICE, ChainParams, FUNDED_BALANCE, FUNDED_TRANSFER_DELAY_SECS, reward_address,
 };
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, DevnetProducer, NODE_COMMIT, launch, run};
+use starknet_pq_devnet::local_miner::LocalMiner;
 use starknet_pq_p2p::hash::Address;
 use starknet_pq_p2p::release_outcome::{ReleaseEffect, ReleaseOutcome, release_commitment};
 use starknet_pq_p2p::transaction::{
@@ -455,7 +456,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     );
 
     // --- A miner starts: the transfer is included, by the producer the API node relayed it to.
-    let miner = launch(&config(vec![], Some(1)).miner_of_network(vec![producer_addr]))
+    let miner = LocalMiner::launch(&producer, reward_address(1))
         .await
         .unwrap();
     let included = wait_for("the transfer to be included", || async {
@@ -730,7 +731,7 @@ async fn a_transfer_that_waits_is_listed_in_the_releases_of_the_block_that_relea
         (api_node.handle().num_peers().await.unwrap() == 1).then_some(())
     })
     .await;
-    let miner = launch(&config(vec![], Some(1)).miner_of_network(vec![producer_addr]))
+    let miner = LocalMiner::launch(&producer, reward_address(1))
         .await
         .unwrap();
 

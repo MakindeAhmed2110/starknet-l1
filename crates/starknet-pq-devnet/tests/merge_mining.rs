@@ -1,14 +1,14 @@
-//! Producers and a miner make a chain between them: producers alone make no block; once a
-//! miner is connected to all three, blocks of more than one producer join one chain on every
+//! Producers and miners make a chain between them: producers alone make no block; once each
+//! has a miner on its mining calls, blocks of more than one of them join one chain on every
 //! node; every block carries a seal that holds the work of the block's target; and the reward
-//! goes to the producers.
+//! goes to the address its miner named, not to the producer.
 
-use std::collections::BTreeSet;
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use starknet_pq_devnet::chain_params::{BLOCK_REWARD, CHAIN_ID, ChainParams, reward_address};
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, DevnetProducer, launch};
+use starknet_pq_devnet::local_miner::LocalMiner;
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::{Height, NetworkId};
 
@@ -18,6 +18,8 @@ const TEST_DIFFICULTY: u64 = 100_000;
 /// for all of them is about `3 · 3^-12`.
 const TARGET_HEIGHT: Height = Height(12);
 const WAIT: Duration = Duration::from_secs(120);
+/// The reward addresses the miners name, one per producer: none is a producer's own.
+const MINER_IDS: [u64; 3] = [71, 72, 73];
 
 const PARAMS: ChainParams = ChainParams {
     network: NetworkId(48),
@@ -80,7 +82,7 @@ async fn all_tips_agree_at(nodes: &[&DevnetProducer], height: Height) -> bool {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn producers_make_blocks_only_with_a_miner_which_seals_for_all_of_them_unpaid() {
+async fn producers_make_blocks_only_with_miners_which_are_paid_for_them() {
     let producer_0 = launch(&config(vec![], Some(1))).await.unwrap();
     let addr_0 = producer_0.handle().local_addr().unwrap();
     let producer_1 = launch(&config(vec![addr_0], Some(2))).await.unwrap();
@@ -88,7 +90,6 @@ async fn producers_make_blocks_only_with_a_miner_which_seals_for_all_of_them_unp
     let producer_2 = launch(&config(vec![addr_0, addr_1], Some(3)))
         .await
         .unwrap();
-    let addr_2 = producer_2.handle().local_addr().unwrap();
     let wallet = launch(&config(vec![addr_0, addr_1], None)).await.unwrap();
     wait_for("the producers and the wallet connected", || async {
         producer_0.handle().num_peers().await.unwrap() == 3
@@ -97,8 +98,8 @@ async fn producers_make_blocks_only_with_a_miner_which_seals_for_all_of_them_unp
     })
     .await;
 
-    // Without a miner the producers have candidates and nobody to seal them: the chain stays
-    // at genesis, over a time in which a miner would have sealed several blocks.
+    // Without a miner the producers have candidates and nobody to mine them: the chain stays
+    // at genesis, over a time in which a miner would have made several blocks.
     tokio::time::sleep(Duration::from_secs(2)).await;
     for producer in [&producer_0, &producer_1, &producer_2] {
         assert!(producer.handle().template().await.unwrap().is_some());
@@ -108,20 +109,53 @@ async fn producers_make_blocks_only_with_a_miner_which_seals_for_all_of_them_unp
         );
     }
 
-    let miner = launch(&config(vec![], Some(1)).miner_of_network(vec![addr_0, addr_1, addr_2]))
-        .await
-        .unwrap();
-    let nodes = [&producer_0, &producer_1, &producer_2, &wallet, &miner];
+    // A miner on each producer's mining calls, each paid at an address of its own.
+    let mut miners = Vec::new();
+    for (producer, miner_id) in [&producer_0, &producer_1, &producer_2]
+        .into_iter()
+        .zip(MINER_IDS)
+    {
+        let miner = LocalMiner::launch(producer, reward_address(miner_id))
+            .await
+            .unwrap();
+        miners.push(miner);
+    }
+    let nodes = [&producer_0, &producer_1, &producer_2, &wallet];
     wait_for("every node on one tip at the target height", || {
         all_tips_agree_at(&nodes, TARGET_HEIGHT)
     })
     .await;
 
+    // A miner counts a proof once the producer's answer reaches it, after the block is stored.
+    wait_for(
+        "the miners to count the proofs of the chain's blocks",
+        || async {
+            let proofs_accepted: u64 = miners
+                .iter()
+                .map(|miner| miner.status().proofs_accepted)
+                .sum();
+            proofs_accepted >= TARGET_HEIGHT.0
+        },
+    )
+    .await;
+    // The miners stop, so the chain stands still.
+    let mut proofs_accepted = 0;
+    for miner in miners {
+        let status = miner.status();
+        assert_eq!(status.proofs_refused, 0, "{status}");
+        proofs_accepted += status.proofs_accepted;
+        miner.shutdown().await;
+    }
+    assert!(proofs_accepted >= TARGET_HEIGHT.0, "{proofs_accepted}");
+    wait_for("every node on one tip once the miners stopped", || {
+        all_tips_agree_at(&nodes, TARGET_HEIGHT)
+    })
+    .await;
+
     // The chain, from the first producer's tip down to genesis.
-    let reward_addresses: BTreeSet<_> = (1..=3).map(reward_address).collect();
-    let mut producers_on_chain = BTreeSet::new();
+    let miner_addresses = MINER_IDS.map(reward_address);
+    let mut num_blocks_of = [0u64; 3];
     let mut block_hash = producer_0.handle().tip().await.unwrap().hash;
-    let mut num_blocks = 0u64;
     loop {
         let stored = producer_0
             .handle()
@@ -139,33 +173,36 @@ async fn producers_make_blocks_only_with_a_miner_which_seals_for_all_of_them_unp
             seal.check(&block_hash, CHAIN_ID, stored.header.difficulty_target),
             Ok(())
         );
-        assert!(reward_addresses.contains(&stored.header.reward_address));
-        producers_on_chain.insert(stored.header.reward_address);
-        num_blocks += 1;
+        let miner_index = miner_addresses
+            .iter()
+            .position(|address| *address == stored.header.reward_address)
+            .expect("every block pays the address a miner named");
+        num_blocks_of[miner_index] += 1;
         block_hash = stored.header.parent_hash;
     }
-    assert!(num_blocks >= TARGET_HEIGHT.0);
+    assert!(num_blocks_of.iter().sum::<u64>() >= TARGET_HEIGHT.0);
     assert!(
-        producers_on_chain.len() >= 2,
-        "all {num_blocks} blocks are one producer's"
+        num_blocks_of.iter().filter(|blocks| **blocks > 0).count() >= 2,
+        "the blocks are one miner's: {num_blocks_of:?}"
     );
 
-    // The rewards went to the producers.
-    let mut rewards = 0;
+    // Each miner was paid the reward of its blocks, and the tips of the wallet's payments in
+    // them on top; the producers, whose candidates these were, nothing.
+    for (address, num_blocks) in miner_addresses.into_iter().zip(num_blocks_of) {
+        let record = producer_0.handle().account(address).await.unwrap();
+        assert!(*record.balance >= BLOCK_REWARD * u128::from(num_blocks));
+        assert_eq!(*record.balance == 0, num_blocks == 0);
+    }
     for producer_id in 1..=3 {
         let record = producer_0
             .handle()
             .account(reward_address(producer_id))
             .await
             .unwrap();
-        rewards += *record.balance;
+        assert_eq!(*record.balance, 0);
     }
-    assert!(rewards >= BLOCK_REWARD * u128::from(TARGET_HEIGHT.0));
-    let sealing = miner.status().await.unwrap().miner.unwrap();
-    assert!(sealing.seals_sent >= TARGET_HEIGHT.0, "{sealing}");
 
     wallet.shutdown().await;
-    miner.shutdown().await;
     producer_2.shutdown().await;
     producer_1.shutdown().await;
     producer_0.shutdown().await;

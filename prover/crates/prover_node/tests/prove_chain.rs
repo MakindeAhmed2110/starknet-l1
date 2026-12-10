@@ -29,8 +29,9 @@ use prover_node::worker_protocol::{
     JobId, MAX_PROVER_MESSAGE_BYTES, NotProvenReason, ProverMessage, WorkerMessage, read_message,
     write_message,
 };
-use starknet_pq_devnet::chain_params::ChainParams;
+use starknet_pq_devnet::chain_params::{ChainParams, reward_address};
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, launch};
+use starknet_pq_devnet::local_miner::LocalMiner;
 use starknet_pq_net::service::NodeHandle;
 use starknet_pq_p2p::authorization_proof::AuthorizationEntry;
 use starknet_pq_p2p::hash::BlockHash;
@@ -158,7 +159,7 @@ async fn blocks_with_txs(handle: &NodeHandle) -> Vec<BlockWithTxs> {
 async fn a_prover_proves_its_node_s_chain_into_one_chain_proof() {
     let producer = launch(&config(vec![], Some(1), None)).await.unwrap();
     let producer_addr = producer.handle().local_addr().unwrap();
-    let miner = launch(&config(vec![], Some(1), None).miner_of_network(vec![producer_addr]))
+    let miner = LocalMiner::launch(&producer, reward_address(1))
         .await
         .unwrap();
     let wallet = launch(&config(vec![producer_addr], None, Some(PAYMENT_INTERVAL)))

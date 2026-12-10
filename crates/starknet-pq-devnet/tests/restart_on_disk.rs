@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use starknet_pq_devnet::chain_params::{ChainParams, reward_address};
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, DevnetProducer, launch};
+use starknet_pq_devnet::local_miner::LocalMiner;
 use starknet_pq_p2p::storage::{AccountRecord, ChainTip};
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::{Height, NetworkId};
@@ -122,10 +123,10 @@ async fn a_restarted_producer_continues_from_its_stored_tip_and_state() {
     let producer_dir = directory.path().join("producer");
     let wallet_dir = directory.path().join("wallet");
 
-    // First run: the producer's blocks, sealed by a miner, hold the wallet's payments.
+    // First run: the producer's blocks, which a miner mines, hold the wallet's payments.
     let producer = launch(&producer_config(&producer_dir)).await.unwrap();
     let producer_addr = producer.handle().local_addr().unwrap();
-    let miner = launch(&config(vec![], None).miner_of_network(vec![producer_addr]))
+    let miner = LocalMiner::launch(&producer, reward_address(PRODUCER))
         .await
         .unwrap();
     let wallet = launch(&wallet_config(producer_addr, &wallet_dir))
@@ -189,11 +190,10 @@ async fn a_restarted_producer_continues_from_its_stored_tip_and_state() {
     verifier.shutdown().await;
     restarted.shutdown().await;
 
-    // Third run: the same again from the disk, then the producer and the wallet continue. The
-    // miner starts from genesis and syncs the chain from the producer before it seals.
+    // Third run: the same again from the disk, then the producer and the wallet continue.
     let producer = launch(&producer_config(&producer_dir)).await.unwrap();
     let producer_addr = producer.handle().local_addr().unwrap();
-    let miner = launch(&config(vec![], None).miner_of_network(vec![producer_addr]))
+    let miner = LocalMiner::launch(&producer, reward_address(PRODUCER))
         .await
         .unwrap();
     let wallet = launch(&wallet_config(producer_addr, &wallet_dir))
@@ -339,9 +339,11 @@ async fn a_producer_restarted_while_another_mines_catches_up_and_mines_again() {
         ..producer_config(&restarted_dir)
     };
     let first_run = launch(&on_disk).await.unwrap();
-    // One miner seals for both producers.
-    let first_run_addr = first_run.handle().local_addr().unwrap();
-    let miner = launch(&config(vec![], None).miner_of_network(vec![running_addr, first_run_addr]))
+    // Each producer has a miner on its mining calls.
+    let running_miner = LocalMiner::launch(&running, reward_address(OTHER_PRODUCER))
+        .await
+        .unwrap();
+    let first_run_miner = LocalMiner::launch(&first_run, reward_address(PRODUCER))
         .await
         .unwrap();
     wait_for("both producers mining payments", || async {
@@ -350,6 +352,7 @@ async fn a_producer_restarted_while_another_mines_catches_up_and_mines_again() {
     })
     .await;
     let stopped_at = first_run.handle().tip().await.unwrap();
+    first_run_miner.shutdown().await;
     first_run.shutdown().await;
 
     // The chain goes on without it.
@@ -362,11 +365,8 @@ async fn a_producer_restarted_while_another_mines_catches_up_and_mines_again() {
     // Before anything else, it stands at least where it stopped.
     assert!(second_run.handle().tip().await.unwrap().height >= stopped_at.height);
     let own_blocks_stored = second_run.status().await.unwrap().producer.own_in_chain;
-    // It listens on a new port: the miner is told where.
-    let second_run_addr = second_run.handle().local_addr().unwrap();
-    miner
-        .handle()
-        .add_static_peer(second_run_addr)
+    // It is a new process: its miner starts with it.
+    let second_run_miner = LocalMiner::launch(&second_run, reward_address(PRODUCER))
         .await
         .unwrap();
     let rejoined_at = running.handle().tip().await.unwrap().height;
@@ -392,7 +392,8 @@ async fn a_producer_restarted_while_another_mines_catches_up_and_mines_again() {
             .is_some()
     );
     wallet.shutdown().await;
-    miner.shutdown().await;
+    second_run_miner.shutdown().await;
+    running_miner.shutdown().await;
     second_run.shutdown().await;
     running.shutdown().await;
 }
