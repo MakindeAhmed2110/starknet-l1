@@ -3183,6 +3183,7 @@ name = "starknet-pq-devnet"
 version = "0.1.0"
 dependencies = [
  "ledger_core",
+ "redb",
  "serde_json",
  "starknet-pq-api",
  "starknet-pq-metrics",

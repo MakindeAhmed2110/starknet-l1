@@ -1,0 +1,249 @@
+//! What a pool hands in and what the network keeps: a proof of work goes to a producer's
+//! mining port in the bytes pool software sends, and the producer and a second node, which
+//! is sent the block as a peer, both store it in the one encoding of its seal. A proof that
+//! is handed in with another parent block hash and with the coinbase's witness is stored as
+//! that encoding; a proof that is handed in as that encoding is stored byte for byte.
+
+use std::net::SocketAddr;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use ledger_core::{DecodeError, Encode as _, decode_exact};
+use redb::{Database, ReadableDatabase as _, TableDefinition};
+use starknet_pq_api::aux_calls::TargetName;
+use starknet_pq_api::mining_credential::MiningAuth;
+use starknet_pq_devnet::chain_params::{CHAIN_ID, ChainParams, reward_address};
+use starknet_pq_devnet::devnet_producer::{
+    DevnetConfig, DevnetProducer, STORAGE_FILE_NAME, launch,
+};
+use starknet_pq_miner::aux_block::AuxBlock;
+use starknet_pq_miner::aux_rpc_client::AuxRpcClient;
+use starknet_pq_miner::aux_rpc_endpoint::AuxRpcEndpoint;
+use starknet_pq_miner::hashing_thread::{AuxWork, ExtraNonceRun, HashingThread, StepOutcome};
+use starknet_pq_p2p::hash::BlockHash;
+use starknet_pq_p2p::seal::Seal;
+use starknet_pq_p2p::transaction::SignatureScheme;
+use starknet_pq_p2p::units::{Height, NetworkId};
+use tempfile::TempDir;
+use tokio::net::TcpListener;
+
+const WAIT: Duration = Duration::from_secs(60);
+
+/// A node that keeps its chain in `data_dir`: a producer when `producer_id` is given, with no
+/// miner but the test.
+fn config(peers: Vec<SocketAddr>, producer_id: Option<u64>, data_dir: &Path) -> DevnetConfig {
+    DevnetConfig {
+        listen: SocketAddr::from(([127, 0, 0, 1], 0)),
+        peers,
+        peer_names: vec![],
+        params: ChainParams {
+            network: NetworkId(53),
+            // 16 hashes a block, so the test finds a proof in one batch.
+            difficulty: 16,
+            scheme: SignatureScheme::SlhBlake2s128s,
+            num_funded_accounts: 2,
+            block_interval_secs: 10,
+            difficulty_period_blocks: None,
+        },
+        relay_txs: true,
+        producer_id,
+        payment_interval: None,
+        split_accounts: false,
+        seed: 1,
+        status_interval: Duration::from_secs(1),
+        run_for: None,
+        data_dir: Some(data_dir.to_path_buf()),
+        metrics_listen: None,
+        api_listen: None,
+        mining_rpc: None,
+        wallet_accounts: None,
+        verbose: false,
+        proof_format: None,
+        replace_proven_signatures: false,
+    }
+}
+
+/// Polls `check` until it returns `true`, failing after [`WAIT`].
+async fn wait_for<F, Fut>(what: &str, mut check: F)
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = bool>,
+{
+    let started = Instant::now();
+    while !check().await {
+        assert!(started.elapsed() < WAIT, "timed out waiting for {what}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// A seal for `aux_block`, found as the miner's hashing thread finds one.
+fn seal_for(aux_block: &AuxBlock) -> Seal {
+    let work = AuxWork {
+        block_hash: aux_block.block_hash,
+        target: aux_block.bits,
+    };
+    let extra_nonces = ExtraNonceRun::split(1, 1.try_into().unwrap())[0];
+    let mut hashing_thread = HashingThread::new(work, extra_nonces, 4_096.try_into().unwrap());
+    // At 16 hashes a block a batch of 4,096 misses once in 2^381.
+    match hashing_thread.step().outcome {
+        StepOutcome::Found(seal) => seal,
+        outcome => panic!("no seal in the first batch: {outcome:?}"),
+    }
+}
+
+/// `seal` as a pool may hand it in, in two ways that are not its encoding: the coinbase
+/// serialized with a witness of one item (BIP 144), and zeros for the parent block hash,
+/// as Namecoin Core itself writes the field.
+fn handed_in_with_a_witness_and_a_zero_hash(seal: &Seal) -> Vec<u8> {
+    let encoded = seal.encode();
+    let coinbase_tx = seal.coinbase_tx.as_slice();
+    let (version, rest) = coinbase_tx.split_at(4);
+    let (inputs_and_outputs, lock_time) = rest.split_at(rest.len() - 4);
+    let mut handed_in = version.to_vec();
+    // The marker and the flag, and before the lock time one item of 32 bytes.
+    handed_in.extend_from_slice(&[0x00, 0x01]);
+    handed_in.extend_from_slice(inputs_and_outputs);
+    handed_in.extend_from_slice(&[1, 32]);
+    handed_in.extend_from_slice(&[0xee; 32]);
+    handed_in.extend_from_slice(lock_time);
+    handed_in.extend_from_slice(&[0; 32]);
+    handed_in.extend_from_slice(&encoded[coinbase_tx.len() + 32..]);
+    handed_in
+}
+
+/// Waits until `node` stores a seal of `block_hash`, and returns its encoding.
+async fn stored_seal_bytes(node: &DevnetProducer, block_hash: BlockHash, what: &str) -> Vec<u8> {
+    wait_for(what, || async {
+        node.handle().seal(block_hash).await.unwrap().is_some()
+    })
+    .await;
+    node.handle()
+        .seal(block_hash)
+        .await
+        .unwrap()
+        .expect("the seal was just seen")
+        .encode()
+}
+
+/// The row of the seal of `block_hash` in the database file of `data_dir`, which no process
+/// holds open: the bytes as they are stored, read past the storage crate's decoder. The
+/// table is the storage crate's, by its name and key.
+fn seal_row_on_disk(data_dir: &Path, block_hash: BlockHash) -> Vec<u8> {
+    const SEALS: TableDefinition<&[u8; 32], &[u8]> = TableDefinition::new("aux_pows");
+    let database = Database::open(data_dir.join(STORAGE_FILE_NAME))
+        .expect("the database opens once its node stopped");
+    let read = database.begin_read().unwrap();
+    let seals = read.open_table(SEALS).unwrap();
+    seals
+        .get(block_hash.as_bytes())
+        .unwrap()
+        .expect("the block's seal is on disk")
+        .value()
+        .to_vec()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_second_node_stores_the_one_encoding_of_a_proof_whatever_was_handed_in() {
+    let producer_dir = TempDir::new().unwrap();
+    let second_dir = TempDir::new().unwrap();
+    let producer = launch(&config(vec![], Some(1), producer_dir.path()))
+        .await
+        .unwrap();
+    let producer_addr = producer.handle().local_addr().unwrap();
+    let second = launch(&config(vec![producer_addr], None, second_dir.path()))
+        .await
+        .unwrap();
+    wait_for("the two nodes connected", || async {
+        producer.handle().num_peers().await.unwrap() == 1
+            && second.handle().num_peers().await.unwrap() == 1
+    })
+    .await;
+
+    let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
+        .await
+        .unwrap();
+    let mining_server = producer
+        .serve_mining(
+            listener,
+            MiningAuth::Off,
+            TargetName::default(),
+            Arc::default(),
+        )
+        .unwrap();
+    let endpoint =
+        AuxRpcEndpoint::from_url(&format!("http://{}/", mining_server.local_addr())).unwrap();
+    let client = AuxRpcClient::new(endpoint, None);
+    let pool_address = reward_address(7);
+
+    // Block 1: a proof handed in with a witness and a zero parent block hash.
+    let first = client.create_aux_block(&pool_address).await.unwrap();
+    assert_eq!(first.chain_id, CHAIN_ID);
+    let first_seal = seal_for(&first);
+    let first_canonical = first_seal.encode();
+    let first_handed_in = handed_in_with_a_witness_and_a_zero_hash(&first_seal);
+    assert_eq!(first_handed_in.len(), first_canonical.len() + 2 + 34);
+    // What is handed in is no encoding of a seal: a node would refuse it from a peer.
+    assert_eq!(
+        decode_exact::<Seal>(&first_handed_in),
+        Err(DecodeError::Invalid {
+            type_name: "Seal",
+            reason: "the coinbase transaction is serialized with a witness",
+        })
+    );
+    assert_eq!(
+        client
+            .submit_aux_block(&first.block_hash, &first_handed_in)
+            .await,
+        Ok(true)
+    );
+    assert_eq!(
+        stored_seal_bytes(&producer, first.block_hash, "the producer to store block 1").await,
+        first_canonical
+    );
+    assert_eq!(
+        stored_seal_bytes(
+            &second,
+            first.block_hash,
+            "the second node to store block 1"
+        )
+        .await,
+        first_canonical
+    );
+
+    // Block 2: a proof handed in as the encoding of its seal.
+    let next = client.create_aux_block(&pool_address).await.unwrap();
+    assert_eq!(next.previous_block_hash, first.block_hash);
+    let next_canonical = seal_for(&next).encode();
+    assert_eq!(
+        client
+            .submit_aux_block(&next.block_hash, &next_canonical)
+            .await,
+        Ok(true)
+    );
+    assert_eq!(
+        stored_seal_bytes(&producer, next.block_hash, "the producer to store block 2").await,
+        next_canonical
+    );
+    assert_eq!(
+        stored_seal_bytes(&second, next.block_hash, "the second node to store block 2").await,
+        next_canonical
+    );
+    wait_for("the second node on the producer's tip", || async {
+        let tip = second.handle().tip().await.unwrap();
+        tip.hash == next.block_hash && tip.height == Height(2)
+    })
+    .await;
+
+    // Once the nodes stopped, the rows of their database files hold the same bytes.
+    mining_server.stop().await;
+    second.shutdown().await;
+    producer.shutdown().await;
+    for data_dir in [producer_dir.path(), second_dir.path()] {
+        assert_eq!(
+            seal_row_on_disk(data_dir, first.block_hash),
+            first_canonical
+        );
+        assert_eq!(seal_row_on_disk(data_dir, next.block_hash), next_canonical);
+    }
+}

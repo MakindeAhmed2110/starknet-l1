@@ -32,5 +32,7 @@ tracing = { version = "0.1.0", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std"] }
 
 [dev-dependencies]
+# The stored row of a proof of work is read as bytes, past the storage crate's decoder.
+redb = { version = "4.5.0", default-features = false, features = ["std"] }
 serde_json = { version = "1.0.140", default-features = false, features = ["std"] }
 tempfile = "3.27.0"
