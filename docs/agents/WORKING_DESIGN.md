@@ -2610,7 +2610,11 @@ it is gone, so it is not stored, or its state validation fails, which leaves it 
 the reason logged as a warning, and `true` when the block joins the chain, as the new tip: a candidate extends
 the tip, and one of an earlier tip is no candidate any more (-8), so no valid block of a proof lands on a side
 branch. Either call is answered -1 for another number of parameters and -3 for one that is not a string,
-as Bitcoin Core does. A producer keeps what the
+as Bitcoin Core does. The port also answers `help` (`help_call`), since pool software asks a node which calls it
+has and searches the answer for the two names: without a command the usage line of every method the port serves,
+under a line per category as Bitcoin Core's `help` lists its own; with a method's name its usage and a sentence;
+with another name the text `help: unknown command: NAME`, which is Bitcoin Core's answer and no error. It is behind
+the same credential and counted by method like the other calls. A producer keeps what the
 candidates of its template share, and the candidate of a reward address is that with the address: one header
 hash, with no transaction chosen or executed again. Every candidate of a template carries the template's
 timestamp, not the time it was made: what a block releases and what its transactions do depend on its time

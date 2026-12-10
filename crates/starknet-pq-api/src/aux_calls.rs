@@ -1,6 +1,7 @@
-//! The two calls of the mining port (design §6.8): `createauxblock(address)` hands pool
+//! The calls of the mining port (design §6.8): `createauxblock(address)` hands pool
 //! software a block candidate that pays its address, and `submitauxblock(hash, auxpow)` takes
-//! the proof of work for it. Their fields, byte orders and error codes are Namecoin's.
+//! the proof of work for it. Their fields, byte orders and error codes are Namecoin's. Beside
+//! them `help` ([`crate::help_call`]) tells a caller which methods the port serves.
 //!
 //! A hash is written and read as `uint256::GetHex` writes one: 64 hex digits of its bytes in
 //! reversed order, without a prefix. The full target is the hex of its bytes, least
@@ -18,6 +19,7 @@ use starknet_pq_p2p::node::{AddressCandidate, AuxProofRefusal, CandidateRefusal}
 use starknet_pq_p2p::submitted_aux_pow::MAX_SUBMITTED_AUX_POW_BYTES;
 use tracing::warn;
 
+use crate::help_call::{SERVED_METHODS, help};
 use crate::hex_param::digest_from_hex;
 use crate::mining_call::CallError;
 use crate::mining_call_service::{CallFuture, MiningCalls, method_not_found};
@@ -143,6 +145,10 @@ impl MiningCalls for AuxCalls {
                 "submitauxblock" => {
                     self.counters.count_call(CalledMethod::SubmitAuxBlock);
                     self.submit_aux_block(&params).await
+                }
+                "help" => {
+                    self.counters.count_call(CalledMethod::Help);
+                    help(&SERVED_METHODS, &params)
                 }
                 _ => {
                     self.counters.count_call(CalledMethod::Other);

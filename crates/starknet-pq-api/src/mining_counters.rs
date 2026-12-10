@@ -9,6 +9,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 pub enum CalledMethod {
     CreateAuxBlock,
     SubmitAuxBlock,
+    Help,
     /// A method the port does not serve. One label for all of them: a caller chooses the
     /// name, and a label for each would let it grow the metrics without bound.
     Other,
@@ -16,13 +17,19 @@ pub enum CalledMethod {
 
 impl CalledMethod {
     /// Every method, in the order of the counts.
-    pub const ALL: [Self; 3] = [Self::CreateAuxBlock, Self::SubmitAuxBlock, Self::Other];
+    pub const ALL: [Self; 4] = [
+        Self::CreateAuxBlock,
+        Self::SubmitAuxBlock,
+        Self::Help,
+        Self::Other,
+    ];
 
     /// The value of the metric's `method` label.
     pub const fn label(self) -> &'static str {
         match self {
             Self::CreateAuxBlock => "createauxblock",
             Self::SubmitAuxBlock => "submitauxblock",
+            Self::Help => "help",
             Self::Other => "other",
         }
     }

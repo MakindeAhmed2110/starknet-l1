@@ -405,6 +405,18 @@ async fn a_node_writes_its_cookie_and_serves_the_mining_port_to_who_presents_it(
             .await,
         Err(AuxRpcError::Syncing)
     );
+    // `help`, as pool software asks which calls a node has: the answer names both.
+    let help = r#"{"jsonrpc":"1.0","id":"1","method":"help","params":[]}"#;
+    let (status_line, answer) = call_with(mining_addr, Some(&basic(&cookie)), help).await;
+    assert_eq!(status_line, "HTTP/1.1 200 OK", "{answer}");
+    let (_, answer_body) = answer.split_once("\r\n\r\n").unwrap();
+    assert_eq!(
+        answer_body,
+        r#"{"error":null,"id":"1","result":"== Control ==\nhelp ( \"command\" )\n\n== Mining ==\ncreateauxblock \"address\"\nsubmitauxblock \"hash\" \"auxpow\""}"#
+    );
+    // It is behind the credential as the other calls are.
+    let (status_line, answer) = call_with(mining_addr, None, help).await;
+    assert_eq!(status_line, "HTTP/1.1 401 Unauthorized", "{answer}");
     // Without it, and with another password, the caller is refused.
     let (status_line, answer) = call(mining_addr, None).await;
     assert_eq!(status_line, "HTTP/1.1 401 Unauthorized", "{answer}");

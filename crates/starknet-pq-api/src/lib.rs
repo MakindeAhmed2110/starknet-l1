@@ -27,6 +27,7 @@
 //!
 //! - [`mining_credential`]: what a caller presents, and whether it is asked to.
 //! - [`aux_calls`]: the two calls of the mining port, `createauxblock` and `submitauxblock`.
+//! - [`help_call`]: `help`, which tells a caller the methods the port serves.
 //! - [`mining_call`]: one call on the mining port and its answer, as pool software writes
 //!   and reads them.
 //! - [`mining_call_service`]: the HTTP service that reads a call, hands it to what answers
@@ -43,6 +44,7 @@ pub mod api_error;
 pub mod api_server;
 pub mod aux_calls;
 pub mod config_result;
+pub mod help_call;
 pub mod hex_param;
 pub mod http_layer;
 pub mod method_params;

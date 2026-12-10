@@ -78,7 +78,7 @@ A caller without a credential is answered 401, and one with a wrong one is answe
 no credential, no cookie path and no data directory does not start. `spq-prover prove` passes
 these flags on to its node, which then serves the port as well.
 
-The port serves two calls, in Namecoin's fields, byte orders and error codes. A request is one
+The port serves the two mining calls, in Namecoin's fields, byte orders and error codes, and `help`. A request is one
 JSON object with `method`, positional `params` and `id`; its `jsonrpc` member may be `"2.0"`,
 `"1.0"`, anything else or absent, and a batch is refused. The answer always has `result`, `error` and `id`.
 
@@ -104,9 +104,16 @@ JSON object with `method`, positional `params` and `id`; its `jsonrpc` member ma
   the node is syncing, -8 for a hash that is not 64 hex digits or is of no candidate the node
   holds, -22 for a proof that is not hex, is longer than 32,768 bytes or does not decode.
 
-Either call is answered -1 with its usage for another number of parameters, -3 for a
-parameter that is not a string and -32603 by a node that is stopping; another method is
-answered -32601. A request body over 256 KiB is answered 413, and a
+- `help` or `help(command)`: the methods the port serves, as text, for pool software that asks
+  a node which calls it has. Without a command (or with an empty one) the usage line of every
+  method, one per line, under a `== Category ==` line as Bitcoin Core lists its own; with a
+  method's name, its usage line, an empty line and a sentence on what it does; with any other
+  name the text `help: unknown command: ` and the name, which is no error (Bitcoin Core's
+  answer). Errors: -1 for more than one parameter, -3 for a parameter that is not a string.
+
+The two mining calls are answered -1 with their usage for another number of parameters, -3 for
+a parameter that is not a string and -32603 by a node that is stopping; a method the port
+does not serve is answered -32601. A request body over 256 KiB is answered 413, and a
 connection beyond the 256 served at once 429, both without a body. A connection is closed without an answer when a request's head has not
 come within 30 seconds of its opening or of the answer before, or the body within 30 seconds
 of the head, so pool software that keeps a connection open and calls less often than that
@@ -286,7 +293,7 @@ The others are gauges.
 | `spq_message_send_wait_seconds{message}` | histogram: the time a message written to a peer took from being queued to it to being written to its connection, by kind. It is the wait behind the messages queued to that peer before, so a `BlockAnnounce` in the buckets of 100 ms and more means announcements wait behind replies (P2P design 1.4) |
 | `spq_proofs_verified_total`, `spq_proofs_rejected_total`, `spq_proof_verification_seconds_total` | authorization proofs of listings that verified and that did not, and the time spent verifying them. A proof is verified on a thread of its own, so this time is not in `spq_message_handling_seconds_total` |
 | `spq_storage_file_bytes` | (with `--data-dir`) size of the database file |
-| `spq_mining_calls_total{method}` | (with `--mining-listen`) calls on the mining port that reached a method: `createauxblock`, `submitauxblock`, and `other` for every method the port does not serve |
+| `spq_mining_calls_total{method}` | (with `--mining-listen`) calls on the mining port that reached a method: `createauxblock`, `submitauxblock`, `help`, and `other` for every method the port does not serve |
 | `spq_mining_submissions_total{outcome}` | (with `--mining-listen`) calls of `submitauxblock` that were answered (one whose caller hangs up first is counted by its method alone), by what became of them: `stored` (answered `true`, the block joined the chain); `proof_fails`, `transaction_gone` and `not_connected` (answered `false`: the proof fails, or passes and a transaction of the block is gone, or its state validation fails); and by error code `wrong_params` (-1), `wrong_type` (-3), `unknown_block` (-8), `syncing` (-10), `undecodable_proof` (-22) and `internal` (-32603) |
 | `spq_mining_requests_refused_total{reason}` | (with `--mining-listen`) requests the mining port refused before it read a method: `authentication` (401), `malformed` (what is not an HTTP request, another path or HTTP method, a body that broke off, or a body that is not one call), `too_large` (413), `timed_out` (a body that did not arrive in time, or a connection closed before its first request's head did) and `over_capacity` (429) |
 | `spq_wallet_accounts`, `spq_wallet_balance` | (wallet) its accounts and the sum of their balances |
