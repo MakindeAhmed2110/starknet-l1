@@ -7,7 +7,7 @@ use starknet_pq_p2p::executor::Executor;
 use starknet_pq_p2p::hash::BlockHash;
 use starknet_pq_p2p::storage::{MemoryStorage, StateRow, Storage, WriteOp};
 use starknet_pq_p2p::transfer_status::DropReason;
-use starknet_pq_p2p::tx_execution::{ExecutionParams, SignerRole, Signers, TxFailure};
+use starknet_pq_p2p::tx_execution::{ExecutionParams, SignerRole, TxFailure};
 
 use super::*;
 
@@ -1577,7 +1577,9 @@ fn node_check(
             &execution_params(),
             timestamp,
             transaction.action_body(),
-            Signers::from(&signers),
+            starknet_pq_p2p::authorization_record::RecordSigners::of_signatures(signers)
+                .as_signers()
+                .expect("one key per signer"),
         )
         .map(|_| ())
 }

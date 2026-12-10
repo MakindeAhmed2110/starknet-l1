@@ -49,7 +49,7 @@ use crate::transaction::{
 use crate::transfer_status::{
     self, DelayedStatus, DelayedStatusError, TransferEffect, TransferStatusEntry,
 };
-use crate::tx_execution::{Signers, TxFailure};
+use crate::tx_execution::TxFailure;
 use crate::tx_list_entry::{TxListEntry, listed_tx_ids};
 use crate::tx_placement::TxPlacement;
 use crate::units::{Height, NetworkId, PeerId, ProtocolVersion, Work};
@@ -1896,13 +1896,12 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// few rows, so they come before the authorization. Returns the transaction's gas at the
     /// tip's state.
     fn check_state(&self, transaction: &Transaction) -> Result<u64, Refusal> {
-        let key_hashes = transaction.signer_key_hashes();
         match self.executor.check_action_at_tip(
             &self.storage,
             &self.config.execution_params(),
             self.tip_timestamp(),
             transaction.action_body(),
-            Signers::from(&key_hashes),
+            TxListEntry::of_transaction(transaction).keys,
         ) {
             Ok(outcome) => Ok(outcome.gas),
             Err(TxFailure::Nonce { expected, found }) if found < expected => Err(Refusal::Expired),
@@ -3145,11 +3144,13 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             .into_iter()
             .map(|body| body.expect("the transactions of a stored block are stored"))
             .collect();
-        let signers: Vec<RecordSigners> = tx_list.iter().map(TxListEntry::signers).collect();
         let signed_bodies: Vec<SignedBody<'_>> = bodies
             .iter()
-            .zip(&signers)
-            .map(|(body, signers)| SignedBody::new(body, signers))
+            .zip(&tx_list)
+            .map(|(body, entry)| SignedBody {
+                body,
+                signers: entry.keys,
+            })
             .collect();
         let applied = self.executor.apply_kinds(
             &self.storage,
@@ -3963,7 +3964,13 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         let signed = self.stored_signed_bodies(&selected);
         let signed_bodies: Vec<SignedBody<'_>> = signed
             .iter()
-            .map(|(body, signers)| SignedBody::new(body, signers))
+            .map(|(body, signers)| SignedBody {
+                body,
+                signers: signers.as_signers().expect(
+                    "a stored transaction's signers are one key per signer: its row is written \
+                     from its signatures or from a block's list entry",
+                ),
+            })
             .collect();
         // The one failure is the release phase's: no block on this tip at this time.
         let fields = self

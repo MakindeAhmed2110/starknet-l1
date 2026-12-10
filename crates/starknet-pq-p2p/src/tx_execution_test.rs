@@ -1,7 +1,7 @@
 use ledger_core::{
     AccountDefinitionError, AccountDelays, ActionBodyError, BoundedVec, DefinitionChange,
-    DefinitionDelayError, DelayedTransfer, DelayedTransferKey, KeyHash, MAX_BLOCK_TIMESTAMP,
-    PendingChange, PendingNotDue, RecoveryDelay, SignerSet,
+    DefinitionDelayError, DelayedTransfer, DelayedTransferKey, MAX_BLOCK_TIMESTAMP, PendingChange,
+    PendingNotDue, RecoveryDelay, SignerSet,
 };
 
 use proptest::prelude::*;
@@ -17,7 +17,7 @@ use crate::test_world::{
 };
 use crate::transaction::{Amount, Nonce};
 use crate::transfer_status::DelayedRequest;
-use crate::tx_execution::{ResolvedSigners, SignerRole, TxFailure};
+use crate::tx_execution::{ResolvedSigners, SignerRole, Signers, TxFailure};
 
 // The gas of the test transactions, by the gas table: a signature is 50,000, a body byte 16,
 // a balance change 500, a new record 20,000, the row of a delayed transfer 20,000, a
@@ -306,48 +306,61 @@ fn two_key_account(threshold: u8) -> TestAccount {
 }
 
 #[test]
-fn test_the_signers_are_keys_of_the_config_and_as_many_as_its_threshold() {
-    let alice = two_key_account(2);
+fn test_the_signer_is_a_key_of_the_config_and_one_signature_meets_its_threshold() {
+    // Either key of an account of two keys that asks for one signs for it.
+    let alice = two_key_account(1);
     let mut world = World::new();
     world.declare(&alice);
     let tx = transfer(&alice, 1, &[(fresh(0x51), 5)]);
-    let signed_by = |owner: &[KeyHash]| tx.clone().with_owner_signers(owner);
     assert_eq!(
-        world.failure(START, &signed_by(&[key_hash(1), key_hash(7)])),
+        world.failure(START, &tx.clone().with_owner_signer(key_hash(7))),
         TxFailure::NotAKey {
             role: SignerRole::Owner,
             key_hash: key_hash(7)
         }
     );
-    assert_eq!(
-        world.failure(START, &signed_by(&[key_hash(1), key_hash(1)])),
-        TxFailure::SignerTwice {
-            role: SignerRole::Owner,
-            key_hash: key_hash(1)
-        }
-    );
-    assert_eq!(
-        world.failure(START, &signed_by(&[key_hash(2)])),
-        TxFailure::ThresholdNotMet {
-            role: SignerRole::Owner,
-            threshold: 2,
-            num_signers: 1
-        }
-    );
-    // Guardian signers on a body the owner signs alone.
+    // The keys said to have signed are those of the body's signer set, and of no other.
     assert_eq!(
         world.failure(
             START,
-            &signed_by(&[key_hash(1), key_hash(2)]).with_custodian_signers(&[key_hash(9)])
+            &tx.clone().signed_as(Signers::Both {
+                owner: key_hash(1),
+                custodian: key_hash(9)
+            })
         ),
-        TxFailure::UnexpectedCustodianSigners
+        TxFailure::SignersNotOfSignerSet {
+            signer_set: SignerSet::Owner,
+            signers_signer_set: SignerSet::Both
+        }
     );
-    // Two signatures are paid for.
-    let both_keys = signed_by(&[key_hash(1), key_hash(2)]);
+    let by_second_key = tx.with_owner_signer(key_hash(2));
     let applied = world
-        .apply(START, core::slice::from_ref(&both_keys))
+        .apply(START, core::slice::from_ref(&by_second_key))
         .unwrap();
-    assert_eq!(applied.gas, vec![base_gas(&both_keys, 2) + 500 + 20_000]);
+    // One signature is paid for.
+    assert_eq!(
+        applied.gas,
+        vec![base_gas(&by_second_key, 1) + 500 + 20_000]
+    );
+
+    // A transaction carries one signature per signer, so an account that asks for two has
+    // no transaction that meets its threshold.
+    let bob = two_key_account(2);
+    let mut world = World::new();
+    world.declare(&bob);
+    for key in [key_hash(1), key_hash(2)] {
+        assert_eq!(
+            world.failure(
+                START,
+                &transfer(&bob, 1, &[(fresh(0x51), 5)]).with_owner_signer(key)
+            ),
+            TxFailure::ThresholdNotMet {
+                role: SignerRole::Owner,
+                threshold: 2,
+                num_signers: 1
+            }
+        );
+    }
 }
 
 #[test]
@@ -424,18 +437,10 @@ fn test_a_guardian_signs_under_its_own_config_in_force() {
     );
     world.declare(&guardian);
     assert_eq!(
-        world.failure(START, &tx.clone().with_custodian_signers(&[key_hash(7)])),
+        world.failure(START, &tx.clone().with_custodian_signer(key_hash(7))),
         TxFailure::NotAKey {
             role: SignerRole::Custodian,
             key_hash: key_hash(7)
-        }
-    );
-    assert_eq!(
-        world.failure(START, &tx.clone().with_custodian_signers(&[])),
-        TxFailure::ThresholdNotMet {
-            role: SignerRole::Custodian,
-            threshold: 1,
-            num_signers: 0
         }
     );
 
@@ -445,7 +450,7 @@ fn test_a_guardian_signs_under_its_own_config_in_force() {
         .unwrap();
     let guardian_row = world.config(guardian.address);
     let due_time = START + HOUR;
-    let by_new_key = tx.clone().with_custodian_signers(&[key_hash(0x99)]);
+    let by_new_key = tx.clone().with_custodian_signer(key_hash(0x99));
     // A second before, the old key signs and the new one does not.
     world.check(due_time - 1, &tx).unwrap();
     assert_eq!(
@@ -502,13 +507,23 @@ fn recovery_world() -> (World, TestAccount, TestAccount) {
 }
 
 #[test]
-fn test_a_recovery_carries_no_signer_of_the_owners() {
+fn test_a_recovery_is_signed_by_the_guardians_key_alone() {
     let (mut world, guardian, alice) = recovery_world();
     let recovery = change(&alice, 1, key_change(0x11)).by_guardian(&guardian);
     world.check(START, &recovery).unwrap();
+    // The owner's key beside the guardian's is the signers of another set than the body's.
     assert_eq!(
-        world.failure(START, &recovery.with_owner_signers(&[alice.key_hash])),
-        TxFailure::UnexpectedOwnerSigners
+        world.failure(
+            START,
+            &recovery.signed_as(Signers::Both {
+                owner: alice.key_hash,
+                custodian: guardian.key_hash
+            })
+        ),
+        TxFailure::SignersNotOfSignerSet {
+            signer_set: SignerSet::Guardian,
+            signers_signer_set: SignerSet::Both
+        }
     );
 }
 
@@ -569,21 +584,18 @@ fn test_a_recovery_waits_the_recovery_delay_and_then_its_keys_sign() {
         }
     );
     world
-        .apply(
-            due_time,
-            &[by_old_key.with_owner_signers(&[key_hash(0x11)])],
-        )
+        .apply(due_time, &[by_old_key.with_owner_signer(key_hash(0x11))])
         .unwrap();
 }
 
 #[test]
-fn test_a_recovery_is_signed_at_the_guardians_threshold_under_its_config_in_force() {
-    // A guardian of two of three keys, whose own changes wait nothing.
+fn test_a_recovery_is_signed_by_a_key_of_the_guardians_config_in_force_at_its_threshold() {
+    // A guardian of three keys that asks for one, whose own changes wait nothing.
     let guardian = account_of(
         0x21,
         AccountDefinition::new(
             vec![key_hash(0x21), key_hash(0x22), key_hash(0x23)],
-            2,
+            1,
             AccountDelays::NONE,
             vec![],
             None,
@@ -595,24 +607,15 @@ fn test_a_recovery_is_signed_at_the_guardians_threshold_under_its_config_in_forc
     world.declare(&guardian);
     world.declare(&alice);
     let recovery = trivial_change(&alice, 1).by_guardian(&guardian);
-    assert_eq!(
-        world.failure(START, &recovery),
-        TxFailure::ThresholdNotMet {
-            role: SignerRole::Custodian,
-            threshold: 2,
-            num_signers: 1
-        }
-    );
-    // Two of the guardian's keys: the gas counts the guardian's threshold and not the
+    // Any key of the guardian's signs: the gas counts the guardian's threshold and not the
     // account's beside it.
-    let two_keys = recovery
-        .clone()
-        .with_custodian_signers(&[key_hash(0x21), key_hash(0x23)]);
+    let by_third_key = recovery.clone().with_custodian_signer(key_hash(0x23));
     assert_eq!(
-        world.check(START, &two_keys),
-        Ok(base_gas(&two_keys, 2) + alice.definition().encoded_len() as u64 * 64)
+        world.check(START, &by_third_key),
+        Ok(base_gas(&by_third_key, 1) + alice.definition().encoded_len() as u64 * 64)
     );
-    // The guardian lowers its threshold to one, in force at once: one key then signs.
+    // The guardian raises its threshold to two, in force at once: one signature, which is
+    // what a transaction carries, no longer meets it.
     world
         .apply(
             START,
@@ -620,14 +623,20 @@ fn test_a_recovery_is_signed_at_the_guardians_threshold_under_its_config_in_forc
                 &guardian,
                 1,
                 DefinitionChange {
-                    threshold: Some(1),
+                    threshold: Some(2),
                     ..DefinitionChange::default()
                 },
-            )
-            .with_owner_signers(&[key_hash(0x21), key_hash(0x22)])],
+            )],
         )
         .unwrap();
-    world.apply(START + GRID, &[recovery]).unwrap();
+    assert_eq!(
+        world.failure(START + GRID, &recovery),
+        TxFailure::ThresholdNotMet {
+            role: SignerRole::Custodian,
+            threshold: 2,
+            num_signers: 1
+        }
+    );
 }
 
 #[test]
@@ -958,7 +967,7 @@ fn test_a_transfer_is_blocked_until_the_pending_change_is_due() {
     let row = world.config(alice.address);
     let due_time = START + 2 * HOUR;
     let by_old_key = transfer(&alice, 2, &[(fresh(0x51), 5)]).by_both(&guardian);
-    let by_new_key = by_old_key.clone().with_owner_signers(&[key_hash(0x11)]);
+    let by_new_key = by_old_key.clone().with_owner_signer(key_hash(0x11));
     // In the block after the change, and in the last second before it is due.
     for now in [START + 1, due_time - 1] {
         assert_eq!(
@@ -1160,10 +1169,7 @@ fn test_a_change_on_a_due_change_is_checked_under_it_and_folds_it_in() {
         }
     );
     world
-        .apply(
-            due_time,
-            &[by_old_key.with_owner_signers(&[key_hash(0x11)])],
-        )
+        .apply(due_time, &[by_old_key.with_owner_signer(key_hash(0x11))])
         .unwrap();
     // The due change is folded into the stored config, and the new one is pending.
     assert_eq!(
@@ -1189,7 +1195,7 @@ fn test_two_changes_with_no_delay_in_one_block_each_take_effect_in_turn() {
     let second = change(&carol, 2, key_change(0x32));
     // The first is in force for the second: the second is signed by the key the first set.
     let by_old_key = second.clone();
-    let by_new_key = second.with_owner_signers(&[key_hash(0x31)]);
+    let by_new_key = second.with_owner_signer(key_hash(0x31));
     assert_eq!(
         world.apply(START + 7, &[first.clone(), by_old_key]),
         Err(crate::executor::StateFailure::Tx {
@@ -1388,10 +1394,7 @@ fn test_an_alert_raised_before_a_change_is_due_holds_it_until_it_expires() {
         TxFailure::TransferBlockedByPendingChange
     );
     world
-        .apply(
-            longer_expiry,
-            &[blocked.with_owner_signers(&[key_hash(0x11)])],
-        )
+        .apply(longer_expiry, &[blocked.with_owner_signer(key_hash(0x11))])
         .unwrap();
 }
 
@@ -1420,7 +1423,7 @@ fn test_an_alert_raised_at_the_due_time_of_a_change_or_after_it_holds_nothing() 
                 raised_at,
                 &[transfer(&alice, 2, &[(fresh(0x51), 5)])
                     .by_both(&guardian)
-                    .with_owner_signers(&[key_hash(0x11)])],
+                    .with_owner_signer(key_hash(0x11))],
             )
             .unwrap();
         assert_eq!(
@@ -1472,7 +1475,7 @@ fn test_a_change_with_no_delay_is_held_by_an_alert_raised_in_an_earlier_block() 
     );
     // At the expiry the change is due, and the transfer pays in its block.
     world
-        .apply(expiry, &[tx.with_owner_signers(&[key_hash(0x21)])])
+        .apply(expiry, &[tx.with_owner_signer(key_hash(0x21))])
         .unwrap();
     assert_eq!(world.balance(fresh(0x51)), 5);
 }
@@ -1496,7 +1499,7 @@ fn test_against_a_held_change_the_spacing_runs_until_the_hold_or_the_spacing_end
     // From the expiry the held change is due, so the slot counts as empty: the next change
     // is checked under it.
     world
-        .apply(expiry, &[second.with_owner_signers(&[key_hash(0x21)])])
+        .apply(expiry, &[second.with_owner_signer(key_hash(0x21))])
         .unwrap();
     assert_eq!(
         world
@@ -1975,7 +1978,7 @@ fn world_of_several_keys() -> (World, TestAccount, Tx) {
         1,
         AccountDefinition::new(
             keys([1, 2, 3]),
-            2,
+            1,
             AccountDelays::new(MIN_TRANSFER_DELAY, DAY, RecoveryDelay::Never).unwrap(),
             vec![],
             Some(guardian.address),
@@ -1987,8 +1990,10 @@ fn world_of_several_keys() -> (World, TestAccount, Tx) {
     world.declare(&alice);
     let tx = transfer(&alice, 1, &[(fresh(0x51), 5)])
         .with_body(|body| body.signer_set = SignerSet::Both)
-        .with_owner_signers(&[key_hash(3), key_hash(1)])
-        .with_custodian_signers(&[key_hash(8)]);
+        .signed_as(Signers::Both {
+            owner: key_hash(3),
+            custodian: key_hash(8),
+        });
     (world, alice, tx)
 }
 
@@ -1999,12 +2004,11 @@ fn test_execution_names_each_signer_by_its_place_in_the_config_in_force() {
     let resolved = world
         .apply_signed_under(&applied.header, &[tx.signed()])
         .unwrap();
-    // The owner's first and third keys and the guardian's second, each role's hashes in its
-    // definition's order whatever order they came in.
+    // The owner's third key and the guardian's second.
     let expected = vec![ResolvedSigners {
-        signer_keys: signer_keys(0b101, 0b010),
+        signer_keys: signer_keys(0b100, 0b010),
         key_hashes: RecordSigners {
-            owner: vec![key_hash(1), key_hash(3)],
+            owner: vec![key_hash(3)],
             custodian: vec![key_hash(8)],
         },
     }];
@@ -2013,7 +2017,7 @@ fn test_execution_names_each_signer_by_its_place_in_the_config_in_force() {
     let block_hash = applied.header.hash();
     assert_eq!(
         world.storage.block_signer_keys(block_hash),
-        Some(vec![signer_keys(0b101, 0b010)])
+        Some(vec![signer_keys(0b100, 0b010)])
     );
     world.revert(&applied);
     assert_eq!(world.storage.block_signer_keys(block_hash), None);

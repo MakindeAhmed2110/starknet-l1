@@ -155,18 +155,14 @@ pub(crate) fn guarded(seed: u8, guardian: &TestAccount, watchtowers: Vec<Address
 #[derive(Clone, Debug)]
 pub(crate) struct Tx {
     pub body: TransactionBody,
-    pub owner: Vec<KeyHash>,
-    pub custodian: Vec<KeyHash>,
+    pub signers: Signers,
 }
 
 impl Tx {
     pub(crate) fn signed(&self) -> SignedBody<'_> {
         SignedBody {
             body: &self.body,
-            signers: Signers {
-                owner: &self.owner,
-                custodian: &self.custodian,
-            },
+            signers: self.signers,
         }
     }
 
@@ -202,28 +198,49 @@ impl Tx {
     /// The same transaction signed by both: its body says so, and the key of `guardian`
     /// signs beside the owner's.
     pub(crate) fn by_both(self, guardian: &TestAccount) -> Self {
+        let owner = *self
+            .signers
+            .owner()
+            .expect("a transaction the owner signs, alone or beside the guardian");
         self.with_body(|body| body.signer_set = SignerSet::Both)
-            .with_custodian_signers(&[guardian.key_hash])
+            .signed_as(Signers::Both {
+                owner,
+                custodian: guardian.key_hash,
+            })
     }
 
     /// The same transaction as a recovery: its body names the guardian alone, which signs it
     /// with the one key of `guardian`, and no key of the owner's signs.
     pub(crate) fn by_guardian(self, guardian: &TestAccount) -> Self {
         self.with_body(|body| body.signer_set = SignerSet::Guardian)
-            .with_owner_signers(&[])
-            .with_custodian_signers(&[guardian.key_hash])
+            .signed_as(Signers::Guardian(guardian.key_hash))
     }
 
-    /// The same transaction, said to be signed by `custodian` too. The body is not changed.
-    pub(crate) fn with_custodian_signers(mut self, custodian: &[KeyHash]) -> Self {
-        self.custodian = custodian.to_vec();
+    /// The same transaction, said to be signed by `signers`. The body is not changed.
+    pub(crate) fn signed_as(mut self, signers: Signers) -> Self {
+        self.signers = signers;
         self
+    }
+
+    /// The same transaction, said to be signed for the guardian by `custodian` in place of
+    /// the key that did. The body is not changed.
+    pub(crate) fn with_custodian_signer(self, custodian: KeyHash) -> Self {
+        let signers = match self.signers {
+            Signers::Both { owner, .. } => Signers::Both { owner, custodian },
+            Signers::Guardian(_) => Signers::Guardian(custodian),
+            Signers::Owner(_) => panic!("a transaction the guardian does not sign"),
+        };
+        self.signed_as(signers)
     }
 
     /// The same transaction, said to be signed by `owner` in place of its sender's key.
-    pub(crate) fn with_owner_signers(mut self, owner: &[KeyHash]) -> Self {
-        self.owner = owner.to_vec();
-        self
+    pub(crate) fn with_owner_signer(self, owner: KeyHash) -> Self {
+        let signers = match self.signers {
+            Signers::Owner(_) => Signers::Owner(owner),
+            Signers::Both { custodian, .. } => Signers::Both { owner, custodian },
+            Signers::Guardian(_) => panic!("a transaction the owner does not sign"),
+        };
+        self.signed_as(signers)
     }
 }
 
@@ -254,8 +271,7 @@ pub(crate) fn action(sender: &TestAccount, nonce: u64, action: Action) -> Tx {
             declaration: None,
             action,
         })),
-        owner: vec![sender.key_hash],
-        custodian: Vec::new(),
+        signers: Signers::Owner(sender.key_hash),
     }
 }
 

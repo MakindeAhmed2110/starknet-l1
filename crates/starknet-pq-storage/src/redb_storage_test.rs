@@ -1526,10 +1526,7 @@ proptest::proptest! {
                 .iter()
                 .map(|(body, owner)| SignedBody {
                     body,
-                    signers: Signers {
-                        owner,
-                        custodian: &[],
-                    },
+                    signers: Signers::Owner(owner[0]),
                 })
                 .collect();
             let mut header = BlockHeader {

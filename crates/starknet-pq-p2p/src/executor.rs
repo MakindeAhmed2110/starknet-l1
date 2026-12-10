@@ -22,7 +22,6 @@
 
 use std::collections::HashMap;
 
-use crate::authorization_record::RecordSigners;
 use crate::block::BlockHeader;
 use crate::block_state::BlockState;
 use crate::hash::{Address, Digest, TxHash};
@@ -99,17 +98,7 @@ pub struct AppliedBlock {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SignedBody<'a> {
     pub body: &'a TransactionBody,
-    pub signers: Signers<'a>,
-}
-
-impl<'a> SignedBody<'a> {
-    /// `body` as a block executes it, signed by the keys of `signers`.
-    pub fn new(body: &'a TransactionBody, signers: &'a RecordSigners) -> Self {
-        Self {
-            body,
-            signers: signers.as_signers(),
-        }
-    }
+    pub signers: Signers,
 }
 
 /// The account state after the tip, as a cache over the `accounts` table.
@@ -320,7 +309,7 @@ impl Executor {
         params: &ExecutionParams,
         now: u64,
         body: &ActionBody,
-        signers: Signers<'_>,
+        signers: Signers,
     ) -> Result<TxOutcome, TxFailure> {
         let mut state = BlockState::new(self, storage);
         execute_tx(&mut state, params, Pricing::AtMost, now, body, signers)

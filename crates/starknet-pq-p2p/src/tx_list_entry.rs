@@ -51,15 +51,7 @@ impl TxListEntry {
     /// The entry of the transaction `tx_id` signed by `signers`, or `None` where they are not
     /// at most one key of each role and at least one key, as no transaction's signatures are.
     pub fn of_signers(tx_id: TxHash, signers: &RecordSigners) -> Option<Self> {
-        let keys = match (signers.owner.as_slice(), signers.custodian.as_slice()) {
-            ([owner], []) => EntryKeys::Owner(*owner),
-            ([owner], [custodian]) => EntryKeys::Both {
-                owner: *owner,
-                custodian: *custodian,
-            },
-            ([], [custodian]) => EntryKeys::Guardian(*custodian),
-            _ => return None,
-        };
+        let keys = signers.as_signers()?;
         Some(Self { tx_id, keys })
     }
 

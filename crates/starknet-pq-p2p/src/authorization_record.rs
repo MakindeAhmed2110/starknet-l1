@@ -300,12 +300,19 @@ impl RecordSigners {
         Self::of_signatures(transaction.signer_key_hashes())
     }
 
-    /// The keys as execution takes them.
-    pub fn as_signers(&self) -> Signers<'_> {
-        Signers {
-            owner: &self.owner,
-            custodian: &self.custodian,
-        }
+    /// The keys as execution takes them, one per signer of a signer set; `None` where they
+    /// are not at most one key of each role and at least one key, as no transaction's
+    /// signatures are.
+    pub fn as_signers(&self) -> Option<Signers> {
+        Some(match (self.owner.as_slice(), self.custodian.as_slice()) {
+            ([owner], []) => Signers::Owner(*owner),
+            ([owner], [custodian]) => Signers::Both {
+                owner: *owner,
+                custodian: *custodian,
+            },
+            ([], [custodian]) => Signers::Guardian(*custodian),
+            _ => return None,
+        })
     }
 
     /// The entries the proof must cover for the transaction `tx_id`: one per key, the

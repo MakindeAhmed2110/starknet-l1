@@ -940,12 +940,13 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             {
                 return Err(IntervalEnd::NotTaken);
             }
-            let listed_signers: Vec<RecordSigners> =
-                block.tx_list.iter().map(TxListEntry::signers).collect();
             let signed_bodies: Vec<SignedBody<'_>> = tx_bodies
                 .iter()
-                .zip(&listed_signers)
-                .map(|(body, signers)| SignedBody::new(body, signers))
+                .zip(&block.tx_list)
+                .map(|(body, entry)| SignedBody {
+                    body,
+                    signers: entry.keys,
+                })
                 .collect();
             // A block that fails on the state, its listed keys included, is not the peer's
             // fault: the header chain holds it. The sync by signatures marks it invalid.

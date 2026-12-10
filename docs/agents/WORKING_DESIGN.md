@@ -330,11 +330,12 @@ through them (`Executor::apply_kinds`, item 34):
     3. the sender's config in force at the block's timestamp: the config its first action declares, which
        is held to what the network allows and written whatever the action then does, or the one its row
        gives. An account past its first action with no row is invalid;
-    4. the signers: the signer set is one the action may have on this account, and for `guardian` its
-       config in force has a recovery delay that is not "never"; each owner signer is a key of the config
-       in force, none twice, at least its threshold of them; for `both` and `guardian`, the guardian's
-       signers likewise under the guardian's own config in force, which must be in the state; under
-       `owner` no custody signer comes with it, and under `guardian` no owner signer;
+    4. the signers, one key per signer of the body's signer set, as a transaction carries one signature
+       per signer: the keys are those of that set and of no other; the set is one the action may have on
+       this account, and for `guardian` its config in force has a recovery delay that is not "never"; the
+       owner's key is a key of the config in force, whose threshold one signature meets; for `both` and
+       `guardian`, the guardian's key likewise under the guardian's own config in force, which must be in
+       the state. A config with a threshold above one has no transaction that meets it;
     5. what the kind asks, as above;
     6. the price, at least the block's base price, and what the gas costs at it;
     7. the balance.

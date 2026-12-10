@@ -509,7 +509,10 @@ pub(crate) fn node_on_blocks_with_a_guarded_account() -> (TestNode, Vec<BlockHas
     let signed: Vec<SignedBody<'_>> = bodies
         .iter()
         .zip(&signers)
-        .map(|(body, signers)| SignedBody::new(body, signers))
+        .map(|(body, signers)| SignedBody {
+            body,
+            signers: signers.as_signers().expect("one key per signer"),
+        })
         .collect();
     let fields = Executor::new(0)
         .block_fields(
