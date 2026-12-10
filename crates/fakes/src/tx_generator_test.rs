@@ -203,7 +203,6 @@ fn test_generated_transactions_are_authorized_and_funded_exactly_kinds() {
                 custodian: None,
             })
         );
-        assert_eq!(fake.transaction.verify(&fake.sender_definition), Ok(()));
         assert_eq!(fake.sender_record.nonce, body.nonce);
         let max_gas = action_max_gas(
             body,
@@ -473,7 +472,7 @@ fn test_an_action_body_with_a_chosen_action_keeps_it_and_draws_the_rest_in_range
     }
     assert_eq!(prices, (1..=10).collect());
     assert_eq!(priorities, (0..=9).collect());
-    // Signed by its sender, the alert is authorized under the watchtower's own definition.
+    // Signed by its sender, the alert carries the signature of the watchtower's own key.
     let alert = generator.action_body_with(
         &watchtower,
         Nonce(1),
@@ -481,7 +480,13 @@ fn test_an_action_body_with_a_chosen_action_keeps_it_and_draws_the_rest_in_range
         Action::Alert(AlertLevel::Low),
     );
     let signed = watchtower.sign_action(alert).expect("signs");
-    assert_eq!(signed.verify(watchtower.definition()), Ok(()));
+    assert_eq!(
+        signed.verify_signatures(),
+        Ok(SignerKeyHashes {
+            owner: Some(watchtower.definition().key_hashes()[0]),
+            custodian: None,
+        })
+    );
 }
 
 #[test]

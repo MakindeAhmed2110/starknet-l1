@@ -37,18 +37,6 @@ fn definition_of(signer: &SigningKey) -> AccountDefinition {
     .expect("valid")
 }
 
-/// The definition of a single-key account of `signer` whose guardian is `guardian`.
-fn definition_with_custodian(signer: &SigningKey, guardian: Address) -> AccountDefinition {
-    AccountDefinition::new(
-        vec![signer.public_key().key_hash()],
-        1,
-        AccountDelays::without_recovery(0).unwrap(),
-        vec![],
-        Some(guardian),
-    )
-    .expect("valid")
-}
-
 /// The declaration of a single-key account of `signer`, with no delay, no
 /// watchtowers and no guardian.
 fn declaration_of(signer: &SigningKey) -> AccountDeclaration {
@@ -547,7 +535,7 @@ fn an_action_authorization_is_its_signer_set_then_the_owners_then_the_guardians(
 }
 
 #[test]
-fn the_custody_authorization_verifies_against_the_definitions_custodian() {
+fn a_co_signed_action_carries_the_signatures_its_body_names() {
     let signer = key(1);
     let guardian = key(2);
     let body = ActionBody {
@@ -572,44 +560,34 @@ fn the_custody_authorization_verifies_against_the_definitions_custodian() {
         authorization: authorization.clone(),
     };
     assert_eq!(
-        transaction.verify(&definition_with_custodian(&signer, guardian.address())),
-        Ok(())
+        transaction.verify_signatures(),
+        Ok(SignerKeyHashes {
+            owner: Some(signer.public_key().key_hash()),
+            custodian: Some(guardian.public_key().key_hash()),
+        })
     );
     assert_eq!(
         decode_exact::<Transaction>(&transaction.encode()),
         Ok(transaction.clone())
     );
 
-    // The definition names another custodian.
-    let other = key(3);
-    assert_eq!(
-        transaction.verify(&definition_with_custodian(&signer, other.address())),
-        Err(VerifyError::Authorization(
-            AuthorizationError::KeyMismatch {
-                key_address: guardian.address()
-            }
-        ))
-    );
-    // The definition names no custodian.
-    assert_eq!(
-        transaction.verify(&definition_of(&signer)),
-        Err(VerifyError::NoGuardian)
-    );
-    // Not signed with the custodian: the custodian, if any, plays no part.
+    // Not signed with the custodian.
     let alone_body = sample_action_body(signer.address());
     let alone = Transaction::Action {
         authorization: owner_only(&signer, &alone_body),
         body: Box::new(alone_body.clone()),
     };
     assert_eq!(
-        alone.verify(&definition_with_custodian(&signer, guardian.address())),
-        Ok(())
+        alone.verify_signatures(),
+        Ok(SignerKeyHashes {
+            owner: Some(signer.public_key().key_hash()),
+            custodian: None,
+        })
     );
-    assert_eq!(alone.verify(&definition_of(&signer)), Ok(()));
 
     // The body and the authorization disagree: the custody authorization stripped from a
     // body that says it is there, and one added to a body that says it is not. Neither
-    // verifies, and neither decodes.
+    // passes the check of its signer keys, and neither decodes.
     let mismatch = Err(DecodeError::Invalid {
         type_name: "Transaction",
         reason: "an action's authorization carries the signatures of the signer set its body \
@@ -620,7 +598,7 @@ fn the_custody_authorization_verifies_against_the_definitions_custodian() {
         authorization: owner_only(&signer, &body),
     };
     assert_eq!(
-        stripped.verify(&definition_with_custodian(&signer, guardian.address())),
+        stripped.check_signer_keys(),
         Err(VerifyError::SignerSetMismatch {
             signer_set: SignerSet::Both,
             authorization_signer_set: SignerSet::Owner,
@@ -632,7 +610,7 @@ fn the_custody_authorization_verifies_against_the_definitions_custodian() {
         body: Box::new(alone_body),
     };
     assert_eq!(
-        added.verify(&definition_with_custodian(&signer, guardian.address())),
+        added.check_signer_keys(),
         Err(VerifyError::SignerSetMismatch {
             signer_set: SignerSet::Owner,
             authorization_signer_set: SignerSet::Both,
@@ -640,7 +618,9 @@ fn the_custody_authorization_verifies_against_the_definitions_custodian() {
     );
     assert_eq!(decode_exact::<Transaction>(&added.encode()), mismatch);
 
-    // The owner's authorization by the guardian's key, with the guardian's right.
+    // The owner's authorization by the guardian's key, with the guardian's right: the
+    // signatures are good, and the owner's key they give is the guardian's, for execution to
+    // refuse.
     let mut forged_authorization = authorization;
     *owner_mut(&mut forged_authorization) =
         guardian.authorize_tx(&body.action_hash()).expect("signs");
@@ -649,24 +629,10 @@ fn the_custody_authorization_verifies_against_the_definitions_custodian() {
         authorization: forged_authorization,
     };
     assert_eq!(
-        forged.verify(&definition_with_custodian(&signer, guardian.address())),
-        Err(VerifyError::NotAnAccountKey {
-            key_address: guardian.address()
-        })
-    );
-}
-
-#[test]
-fn test_an_action_verifies_its_signer_and_refuses_another_key() {
-    let signer = key(1);
-    let action = sample_action();
-    assert_eq!(action.verify(&definition_of(&signer)), Ok(()));
-    // Under the definition of another account, the signer's key is not one of its keys.
-    let other = key(2);
-    assert_eq!(
-        action.verify(&definition_of(&other)),
-        Err(VerifyError::NotAnAccountKey {
-            key_address: signer.address()
+        forged.verify_signatures(),
+        Ok(SignerKeyHashes {
+            owner: Some(guardian.public_key().key_hash()),
+            custodian: Some(guardian.public_key().key_hash()),
         })
     );
 }
@@ -922,46 +888,6 @@ fn a_body_is_held_to_its_own_rules_before_any_state_or_signature() {
 }
 
 #[test]
-fn an_action_whose_body_is_invalid_is_authorized_by_nobody() {
-    // Signed by the account's key and by its guardian, as the body says: every
-    // signature is good, and the body is an alert, which the custodian has no part in.
-    let signer = key(1);
-    let guardian = key(2);
-    let body = ActionBody {
-        signer_set: SignerSet::Both,
-        action: Action::Alert(AlertLevel::Low),
-        ..sample_action_body(signer.address())
-    };
-    let alert = Transaction::Action {
-        authorization: with_custody_authorization(&signer, &body, &guardian),
-        body: Box::new(body),
-    };
-    assert_eq!(
-        alert.verify(&definition_with_custodian(&signer, guardian.address())),
-        Err(VerifyError::Body(ActionBodyError::AlertSignedWithCustodian))
-    );
-    // A transfer of no amount, signed by the account's key.
-    let body = ActionBody {
-        action: Action::Transfers(
-            Transfers::new(vec![Transfer {
-                recipient: Address(digest(0x33)),
-                amount: Amount(0),
-            }])
-            .expect("one transfer"),
-        ),
-        ..sample_action_body(signer.address())
-    };
-    let empty_handed = Transaction::Action {
-        authorization: owner_only(&signer, &body),
-        body: Box::new(body),
-    };
-    assert_eq!(
-        empty_handed.verify(&definition_of(&signer)),
-        Err(VerifyError::Body(ActionBodyError::NonPositiveAmount))
-    );
-}
-
-#[test]
 fn body_errors_display_their_cause() {
     let account = Address(digest(0x11));
     assert_eq!(
@@ -999,7 +925,7 @@ fn body_errors_display_their_cause() {
 }
 
 #[test]
-fn a_declared_account_verifies_under_its_definition() {
+fn a_first_action_is_signed_by_its_declared_key_and_a_later_one_declares_nothing() {
     // The account's address is its declaration's hash, never its key's.
     let signer = key(1);
     let declaration = declaration_of(&signer);
@@ -1016,73 +942,33 @@ fn a_declared_account_verifies_under_its_definition() {
         authorization: owner_only(&signer, &first_body),
         body: Box::new(first_body.clone()),
     };
-    assert_eq!(first.verify(&declaration.definition), Ok(()));
+    let signed_by_the_signer = Ok(SignerKeyHashes {
+        owner: Some(signer.public_key().key_hash()),
+        custodian: None,
+    });
+    assert_eq!(first.verify_signatures(), signed_by_the_signer);
     assert_eq!(
         decode_exact::<Transaction>(&first.encode()),
         Ok(first.clone())
-    );
-    // Under another definition than the declared one.
-    assert_eq!(
-        first.verify(&definition_of(&key(2))),
-        Err(VerifyError::DefinitionNotDeclared)
     );
     // The same declaration for a sender it does not hash to.
     let stolen_body = ActionBody {
         sender: Address(digest(0x11)),
         ..first_body
     };
-    let stolen = Transaction::Action {
-        authorization: owner_only(&signer, &stolen_body),
-        body: Box::new(stolen_body),
-    };
     assert_eq!(
-        stolen.verify(&declaration.definition),
-        Err(VerifyError::Body(ActionBodyError::DeclarationNotSenders {
-            declared: account
-        }))
+        stolen_body.check(),
+        Err(ActionBodyError::DeclarationNotSenders { declared: account })
     );
 
-    // A later action, under the definition the state holds.
+    // A later action declares nothing: which definition its key must be of is the state's
+    // to say.
     let later_body = sample_action_body(account);
     let later = Transaction::Action {
         authorization: owner_only(&signer, &later_body),
-        body: Box::new(later_body.clone()),
-    };
-    assert_eq!(later.verify(&declaration.definition), Ok(()));
-    // By a key the definition does not hold.
-    let forger = key(2);
-    let forged = Transaction::Action {
-        authorization: owner_only(&forger, &later_body),
         body: Box::new(later_body),
     };
-    assert_eq!(
-        forged.verify(&declaration.definition),
-        Err(VerifyError::NotAnAccountKey {
-            key_address: forger.address()
-        })
-    );
-}
-
-#[test]
-fn a_definition_that_asks_for_two_signatures_is_refused() {
-    let signer = key(1);
-    let mut key_hashes = vec![
-        signer.public_key().key_hash(),
-        key(2).public_key().key_hash(),
-    ];
-    key_hashes.sort();
-    let two_of_two = AccountDefinition::new(
-        key_hashes,
-        2,
-        AccountDelays::without_recovery(0).unwrap(),
-        vec![],
-        None,
-    )
-    .expect("valid");
-    assert_eq!(
-        sample_action().verify(&two_of_two),
-        Err(VerifyError::ThresholdNotMet { threshold: 2 })
-    );
+    assert_eq!(later.verify_signatures(), signed_by_the_signer);
 }
 
 #[test]
@@ -1123,7 +1009,7 @@ fn a_signature_for_one_network_is_invalid_on_another() {
         body: Box::new(replayed_body),
     };
     assert_eq!(
-        replayed.verify(&definition_of(&signer)),
+        replayed.verify_signatures(),
         Err(VerifyError::Authorization(
             AuthorizationError::InvalidSignature
         ))
@@ -1415,11 +1301,6 @@ fn test_an_authorization_is_of_the_signer_set_its_body_names() {
                 "{transaction:?}"
             );
             assert_eq!(
-                transaction.verify(&definition_with_custodian(&signer, guardian.address())),
-                expected,
-                "{transaction:?}"
-            );
-            assert_eq!(
                 decode_exact::<Transaction>(&transaction.encode()),
                 Err(DecodeError::Invalid {
                     type_name: "Transaction",
@@ -1482,14 +1363,6 @@ fn test_a_body_names_any_signer_set_and_a_transaction_carries_its_signatures() {
             custodian: Some(guardian.public_key().key_hash()),
         })
     );
-    assert_eq!(
-        recovery.verify(&definition_with_custodian(&signer, guardian.address())),
-        Ok(())
-    );
-    assert_eq!(
-        recovery.verify(&definition_of(&signer)),
-        Err(VerifyError::NoGuardian)
-    );
 }
 
 #[test]
@@ -1511,11 +1384,6 @@ fn a_first_action_is_signed_by_a_key_its_declaration_lists() {
     assert_eq!(
         forged.verify_signatures(),
         not_a_key.map(|()| SignerKeyHashes::default())
-    );
-    // The same as verifying it under its own declaration.
-    assert_eq!(
-        forged.verify(&declaration_of(&signer).definition),
-        not_a_key
     );
     // A forger's tampered signature is refused for the key first: the key needs no
     // cryptography.
@@ -1596,13 +1464,6 @@ fn a_later_action_by_any_key_has_good_signatures() {
         Ok(SignerKeyHashes {
             owner: Some(forger.public_key().key_hash()),
             custodian: None
-        })
-    );
-    // Under the signer's definition, it is refused.
-    assert_eq!(
-        forged.verify(&definition_of(&signer)),
-        Err(VerifyError::NotAnAccountKey {
-            key_address: forger.address()
         })
     );
 }
@@ -1695,10 +1556,6 @@ fn truncated_and_padded_encodings_are_rejected() {
 #[test]
 fn verify_errors_display_their_cause() {
     assert_eq!(
-        VerifyError::NoGuardian.to_string(),
-        "a custody authorization for an account with no guardian"
-    );
-    assert_eq!(
         VerifyError::from(AuthorizationError::InvalidSignature).to_string(),
         AuthorizationError::InvalidSignature.to_string()
     );
@@ -1711,12 +1568,8 @@ fn verify_errors_display_their_cause() {
         format!("the key of {account} is not a key of the account's definition")
     );
     assert_eq!(
-        VerifyError::ThresholdNotMet { threshold: 2 }.to_string(),
-        "the definition asks for 2 signatures and an authorization carries one"
-    );
-    assert_eq!(
-        VerifyError::from(ActionBodyError::DeclarationNotSenders { declared: account }).to_string(),
-        format!("the declaration is the one of {account}, not of the sender")
+        VerifyError::Body(ActionBodyError::RecoveryWithDeclaration).to_string(),
+        ActionBodyError::RecoveryWithDeclaration.to_string()
     );
     assert_eq!(
         VerifyError::SignerSetMismatch {
@@ -1733,10 +1586,6 @@ fn verify_errors_display_their_cause() {
         }
         .to_string(),
         "the body names the signer set guardian, and the authorization is of the signer set both"
-    );
-    assert_eq!(
-        VerifyError::DefinitionNotDeclared.to_string(),
-        "the definition is not the one the action declares"
     );
 }
 

@@ -316,10 +316,13 @@ fn a_payment_is_signed_by_the_account_at_its_nonce() {
             action: Action::Transfers(payment(100).transfers),
         }
     );
-    assert_eq!(tx.verify(&declaration(1).definition), Ok(()));
     assert_eq!(
-        tx.signer_key_hashes().owner,
-        Some(key(1).public_key().key_hash())
+        tx.verify_signatures().map(|key_hashes| key_hashes.owner),
+        Ok(Some(key(1).public_key().key_hash()))
+    );
+    assert_eq!(
+        declaration(1).definition.key_hashes(),
+        [key(1).public_key().key_hash()]
     );
     assert_eq!(wallet.record(0), &record(FUNDS, 7));
 }
@@ -330,13 +333,11 @@ fn test_an_accounts_first_payment_carries_its_declaration() {
     let first = wallet.send(0, payment(100), 1_000).unwrap();
     assert_eq!(body_of(&first).nonce, Nonce(0));
     assert_eq!(body_of(&first).declaration, Some(declaration(1)));
-    // The signature verifies under the declared definition, and under no other.
-    assert_eq!(first.verify(&declaration(1).definition), Ok(()));
+    // The signature is by the key the declared definition lists.
     assert_eq!(
-        first.verify(&declaration(2).definition),
-        Err(ledger_core::VerifyError::DefinitionNotDeclared)
+        first.verify_signatures().map(|key_hashes| key_hashes.owner),
+        Ok(Some(key(1).public_key().key_hash()))
     );
-    assert_eq!(first.verify_signatures(), Ok(first.signer_key_hashes()));
     // The next one, once the first is included, carries none.
     wallet.observe(0, record(FUNDS - 500, 1), 1_000);
     let second = wallet.send(0, payment(100), 1_010).unwrap();
@@ -441,8 +442,11 @@ fn a_payment_prepared_and_signed_apart_is_recorded_only_when_handed_back() {
     assert_eq!(signed.nonce, Nonce(0));
     assert_eq!(body_of(&signed.transaction).nonce, Nonce(0));
     assert_eq!(
-        signed.transaction.verify(&declaration(1).definition),
-        Ok(())
+        signed
+            .transaction
+            .verify_signatures()
+            .map(|key_hashes| key_hashes.owner),
+        Ok(Some(key(1).public_key().key_hash()))
     );
     wallet.record_sent(0, signed.clone(), 1_000);
     assert!(!wallet.is_idle(0));

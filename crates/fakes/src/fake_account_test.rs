@@ -99,7 +99,10 @@ fn test_signed_action_is_authorized_for_its_sender() {
                 custodian: None,
             })
         );
-        assert_eq!(transaction.verify(account.definition()), Ok(()));
+        assert_eq!(
+            account.definition().key_hashes(),
+            [account.signing_key().public_key().key_hash()]
+        );
     }
 }
 
@@ -117,9 +120,9 @@ fn test_action_of_another_sender_is_signed_but_not_authorized() {
         .sign_action(action_body(&other, other.declaration().address(), 0))
         .expect("signs");
     assert_eq!(first.verify_signatures(), Err(not_a_key));
-    assert_eq!(first.verify(other.definition()), Err(not_a_key));
     // A later action of the other account: the signature is this account's key's, and only
-    // the other account's definition says the key is not one of its own.
+    // the other account's definition, which lists its own key alone, says the key is not one
+    // of its own.
     let later = account
         .sign_action(action_body(&other, other.declaration().address(), 1))
         .expect("signs");
@@ -127,7 +130,10 @@ fn test_action_of_another_sender_is_signed_but_not_authorized() {
         later.verify_signatures().map(|signers| signers.owner),
         Ok(Some(account.signing_key().public_key().key_hash()))
     );
-    assert_eq!(later.verify(other.definition()), Err(not_a_key));
+    assert_eq!(
+        other.definition().key_hashes(),
+        [other.signing_key().public_key().key_hash()]
+    );
 }
 
 #[test]

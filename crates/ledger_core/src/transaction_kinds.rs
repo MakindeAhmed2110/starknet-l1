@@ -302,7 +302,7 @@ pub struct ActionBody {
     /// which signs a recovery and nothing else ([`Self::check`]). It is part of the hash every
     /// signer signs, so nobody can strip a signature from a transaction, or add one, and keep
     /// it valid: an action's authorization carries the signatures of this set
-    /// ([`AccountAuthorization::signer_set`]), which a decoder, [`Transaction::verify`] and
+    /// ([`AccountAuthorization::signer_set`]), which a decoder and
     /// [`Transaction::check_signer_keys`] check. An [`Action::Alert`] is signed by the owner
     /// alone.
     pub signer_set: SignerSet,
@@ -608,20 +608,13 @@ impl Decode for AccountAuthorization {
 pub enum VerifyError {
     /// An authorization fails for the account it must come from.
     Authorization(AuthorizationError),
-    /// An action carries a custody authorization, but the sender's definition names no
-    /// guardian.
-    NoGuardian,
     /// The hash of the owner's key, the key of `key_address`, is not one of the definition's
     /// key hashes.
     NotAnAccountKey { key_address: Address },
-    /// The definition asks for `threshold` of its keys, and an authorization carries one
-    /// signature.
-    ThresholdNotMet { threshold: u8 },
-    /// An action's body is invalid on its own ([`ActionBody::check`]), so nothing authorizes
-    /// it: a declaration that does not hash to the sender is the case that matters here.
+    /// An action carries a declaration and no owner's signature
+    /// ([`ActionBodyError::RecoveryWithDeclaration`]): the guardian alone declares nothing,
+    /// so no key of the declaration signed.
     Body(ActionBodyError),
-    /// An action carries a declaration, and the definition it is verified under is another.
-    DefinitionNotDeclared,
     /// An action's body names `signer_set`, and its authorization carries the signatures of
     /// `authorization_signer_set`, another set. Only an authorization built in memory can:
     /// one of another set does not decode.
@@ -635,21 +628,11 @@ impl fmt::Display for VerifyError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Authorization(error) => error.fmt(formatter),
-            Self::NoGuardian => {
-                formatter.write_str("a custody authorization for an account with no guardian")
-            }
             Self::NotAnAccountKey { key_address } => write!(
                 formatter,
                 "the key of {key_address} is not a key of the account's definition"
             ),
-            Self::ThresholdNotMet { threshold } => write!(
-                formatter,
-                "the definition asks for {threshold} signatures and an authorization carries one"
-            ),
             Self::Body(error) => error.fmt(formatter),
-            Self::DefinitionNotDeclared => {
-                formatter.write_str("the definition is not the one the action declares")
-            }
             Self::SignerSetMismatch {
                 signer_set,
                 authorization_signer_set,
@@ -667,12 +650,6 @@ impl std::error::Error for VerifyError {}
 impl From<AuthorizationError> for VerifyError {
     fn from(error: AuthorizationError) -> Self {
         Self::Authorization(error)
-    }
-}
-
-impl From<ActionBodyError> for VerifyError {
-    fn from(error: ActionBodyError) -> Self {
-        Self::Body(error)
     }
 }
 
@@ -935,10 +912,6 @@ impl Transaction {
     /// definitions at the transaction's point in its block: whether each is one of the keys
     /// it signs for, and whether they meet the threshold.
     ///
-    /// This, not [`Self::verify`], is how a node checks a transaction before it executes it:
-    /// `verify` needs the definition of the account that authorizes the transaction, which
-    /// for a later action only the state at its point holds.
-    ///
     /// # Errors
     ///
     /// The first rule broken, in the order above: [`Self::check_signer_keys`]'s errors, then
@@ -952,67 +925,10 @@ impl Transaction {
         Ok(self.signer_key_hashes())
     }
 
-    /// Whether the authorizations authorize the transaction under `definition`, the definition
-    /// of the account that must authorize it: the one the state holds for [`Self::sender`].
-    /// An account's first action carries its
-    /// declaration, and the state holds nothing yet: `definition` is then the declaration's, and
-    /// this checks that it is. For any other action the caller answers for `definition` being
-    /// the sender's, since a definition does not name its account. An action whose body is
-    /// invalid on its own ([`ActionBody::check`]) is not authorized, which covers a
-    /// declaration that does not hash to the sender.
-    ///
-    /// The authorizations are those of the signer set the body names. The owner's, present
-    /// unless the set is `guardian`, is a signature on [`Self::tx_hash`] by a key whose hash is
-    /// one of the definition's key hashes: the definition holds no key, and the authorization
-    /// carries the one that signs. The custody authorization of an action is present exactly
-    /// when its body names the signer set `both` or `guardian`; it is checked against the
-    /// definition's guardian, whose address is its key's.
-    ///
-    /// TODO: a definition whose threshold is above 1 is refused, since an [`Authorization`]
-    /// carries one signature; it must carry at least `threshold` of them (AS-N-01, AS-N-12).
-    /// The guardian is to be checked under its own definition (AS-N-09).
-    pub fn verify(&self, definition: &AccountDefinition) -> Result<(), VerifyError> {
-        let tx_hash = self.tx_hash();
-        match self {
-            Self::Action {
-                body,
-                authorization,
-            } => {
-                body.check()?;
-                if let Some(declaration) = &body.declaration
-                    && declaration.definition != *definition
-                {
-                    return Err(VerifyError::DefinitionNotDeclared);
-                }
-                check_signer_set(authorization, body.signer_set)?;
-                verify_account(authorization, definition, &tx_hash)
-            }
-        }
-    }
-
     const fn kind_byte(&self) -> u8 {
         match self {
             Self::Action { .. } => KIND_ACTION,
         }
-    }
-}
-
-/// Whether `authorization` authorizes `tx_hash` for the account with `definition`: the
-/// owner's authorization, when it carries one, is the account's own ([`verify_owner`]), and
-/// the custody authorization, when it carries one, is the one of the definition's guardian.
-/// Whether it carries the ones its body names is the caller's check ([`check_signer_set`]).
-fn verify_account(
-    authorization: &AccountAuthorization,
-    definition: &AccountDefinition,
-    tx_hash: &TxHash,
-) -> Result<(), VerifyError> {
-    if let Some(owner) = authorization.owner() {
-        verify_owner(owner, definition, tx_hash)?;
-    }
-    match (authorization.custody(), definition.guardian()) {
-        (None, _) => Ok(()),
-        (Some(custody), Some(guardian)) => Ok(custody.verify_tx(&guardian, tx_hash)?),
-        (Some(_), None) => Err(VerifyError::NoGuardian),
     }
 }
 
@@ -1045,22 +961,6 @@ fn check_owner_key(
         });
     }
     Ok(())
-}
-
-/// Whether `authorization` is the account's own on `tx_hash` under `definition`: a signature by
-/// a key whose hash is one of the definition's key hashes, where one signature meets its
-/// threshold.
-fn verify_owner(
-    authorization: &Authorization,
-    definition: &AccountDefinition,
-    tx_hash: &TxHash,
-) -> Result<(), VerifyError> {
-    let threshold = definition.threshold();
-    if threshold > 1 {
-        return Err(VerifyError::ThresholdNotMet { threshold });
-    }
-    check_owner_key(authorization, definition)?;
-    Ok(authorization.verify_tx_signature(tx_hash)?)
 }
 
 impl Encode for Transaction {

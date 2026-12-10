@@ -326,8 +326,8 @@ fn signs_a_first_payment_the_node_decodes_and_verifies() {
     assert_eq!(transaction.sender(), account.address());
     assert_eq!(transaction.action_body().network, NetworkId(NETWORK));
     assert_eq!(transaction.num_signatures(), 1);
-    // What the node checks before it reads any state, and what it checks against the
-    // definition the first action declares.
+    // What the node checks before it reads any state: the key that signed is the one the
+    // declared definition lists.
     assert_eq!(
         transaction.verify_signatures(),
         Ok(SignerKeyHashes {
@@ -336,13 +336,13 @@ fn signs_a_first_payment_the_node_decodes_and_verifies() {
         })
     );
     assert_eq!(
-        transaction.verify(&account.declaration().definition),
-        Ok(())
+        account.declaration().definition.key_hashes(),
+        [account.signing_key().public_key().key_hash()]
     );
 }
 
 #[test]
-fn signs_a_later_payment_that_verifies_under_the_account_s_definition() {
+fn signs_a_later_payment_with_the_key_the_account_s_definition_lists() {
     let account = slh_sha2_account();
     let body = transfer_body(
         account.declaration(),
@@ -354,8 +354,11 @@ fn signs_a_later_payment_that_verifies_under_the_account_s_definition() {
     let transaction = decoded(&signed.raw);
     assert_eq!(transaction.action_body(), &body);
     assert_eq!(
-        transaction.verify(&account.declaration().definition),
-        Ok(())
+        transaction.verify_signatures(),
+        Ok(SignerKeyHashes {
+            owner: Some(account.declaration().definition.key_hashes()[0]),
+            custodian: None,
+        })
     );
 }
 
@@ -368,8 +371,11 @@ fn signs_under_the_devnet_scheme() {
     let signed = sign_transfer(account.signing_key(), body).unwrap();
     let transaction = decoded(&signed.raw);
     assert_eq!(
-        transaction.verify(&account.declaration().definition),
-        Ok(())
+        transaction.verify_signatures(),
+        Ok(SignerKeyHashes {
+            owner: Some(account.declaration().definition.key_hashes()[0]),
+            custodian: None,
+        })
     );
     let signature = transaction
         .sole_signature()
@@ -393,8 +399,8 @@ fn a_payment_signed_by_a_key_the_account_does_not_list_does_not_verify() {
     let first = transfer_body(account.declaration(), &request(0, &[(2, "1")])).unwrap();
     let transaction = decoded(&sign_transfer(&other_key, first).unwrap().raw);
     assert_eq!(transaction.verify_signatures().map(|_| ()), not_a_key);
-    // A later one does not: the signature is good under its own key, and the definition the
-    // state holds for the sender refuses it.
+    // A later one does not: the signature is good under its own key, which the definition
+    // the state holds for the sender does not list.
     let later = transfer_body(account.declaration(), &request(LATER_NONCE, &[(2, "1")])).unwrap();
     let transaction = decoded(&sign_transfer(&other_key, later).unwrap().raw);
     assert_eq!(
@@ -405,8 +411,8 @@ fn a_payment_signed_by_a_key_the_account_does_not_list_does_not_verify() {
         })
     );
     assert_eq!(
-        transaction.verify(&account.declaration().definition),
-        not_a_key
+        account.declaration().definition.key_hashes(),
+        [account.signing_key().public_key().key_hash()]
     );
 }
 
