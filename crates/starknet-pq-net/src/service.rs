@@ -187,11 +187,31 @@ pub struct BlockContents {
     /// the status index does not cover.
     pub transfer_effects: Option<Vec<Option<TransferEffect>>>,
     /// Each delayed transfer the block's release phase examined, in order, with its sender and
-    /// its outcome (`docs/agents/ACCOUNT_TX_DESIGN.md`, 4.4): `None` when not asked for, or
-    /// for a block off the current chain, whose list the node does not hold. Empty for
-    /// genesis, which has no release phase.
-    pub releases: Option<Vec<ReleaseListEntry>>,
+    /// its outcome (`docs/agents/ACCOUNT_TX_DESIGN.md`, 4.4): `Ok(None)` when not asked for,
+    /// or for a block off the current chain, whose list the node does not hold. Empty for
+    /// genesis, which has no release phase. [`MissingReleaseList`] for a block of the current
+    /// chain above genesis whose list is not stored.
+    pub releases: Result<Option<Vec<ReleaseListEntry>>, MissingReleaseList>,
 }
+
+/// A block of the current chain above genesis whose list of releases is not stored: a broken
+/// invariant of what the node wrote, since the write that connects a block stores its list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MissingReleaseList {
+    pub block_hash: BlockHash,
+}
+
+impl fmt::Display for MissingReleaseList {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "block 0x{} of the current chain has no stored list of releases",
+            self.block_hash
+        )
+    }
+}
+
+impl std::error::Error for MissingReleaseList {}
 
 /// Whether the node has caught up with its peers, for a health check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1033,13 +1053,20 @@ where
                     .collect()
             });
         let releases = if !parts.releases {
-            None
+            Ok(None)
         } else if stored.height == Height::GENESIS {
             // The rule, not a substitute: genesis has no release phase, and its header commits
             // to the empty list.
-            Some(Vec::new())
+            Ok(Some(Vec::new()))
+        } else if !chain.is_on_main_chain(hash) {
+            // The node keeps the list of a block of the current chain alone: the write that
+            // disconnects a block deletes it.
+            Ok(None)
         } else {
-            storage.block_releases(hash)
+            storage
+                .block_releases(hash)
+                .map(Some)
+                .ok_or(MissingReleaseList { block_hash: hash })
         };
         Some(BlockContents {
             hash,

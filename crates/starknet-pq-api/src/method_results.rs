@@ -469,16 +469,28 @@ pub struct BlockResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub transactions: Option<Option<Vec<BodyResult>>>,
     /// Each delayed transfer the block's release phase examined, in order: present when
-    /// `releases` was asked for, and `null` if the node does not hold the list.
+    /// `releases` was asked for, and `null` for a block off the current chain, whose list the
+    /// node does not hold.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub releases: Option<Option<Vec<ReleaseResult>>>,
 }
 
 impl BlockResult {
     /// `block` as the node read it, with the `parts` that were asked for.
-    pub fn new(block: &BlockContents, parts: BlockParts) -> Self {
+    ///
+    /// # Errors
+    ///
+    /// [`ApiError::BrokenState`] for a block of the current chain whose list of releases,
+    /// which was asked for, is not stored.
+    pub fn new(block: &BlockContents, parts: BlockParts) -> Result<Self, ApiError> {
+        let releases = block
+            .releases
+            .as_ref()
+            .map_err(|error| ApiError::BrokenState {
+                reason: error.to_string(),
+            })?;
         let header = &block.stored.header;
-        Self {
+        Ok(Self {
             hash: to_hex(block.hash.as_bytes()),
             height: block.stored.height.0,
             parent_hash: to_hex(header.parent_hash.as_bytes()),
@@ -511,12 +523,11 @@ impl BlockResult {
                     })
             }),
             releases: parts.releases.then(|| {
-                block
-                    .releases
+                releases
                     .as_ref()
                     .map(|releases| releases.iter().map(ReleaseResult::from).collect())
             }),
-        }
+        })
     }
 }
 

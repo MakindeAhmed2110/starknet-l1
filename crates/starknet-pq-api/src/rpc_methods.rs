@@ -109,7 +109,9 @@ async fn get_block(
         .node
         .block_contents(params.block_id.0, parts)
         .await?;
-    Ok(block.map(|block| BlockResult::new(&block, parts)))
+    block
+        .map(|block| BlockResult::new(&block, parts))
+        .transpose()
 }
 
 /// The error of a refused transaction. `sender_account` is the sender's account as the node

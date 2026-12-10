@@ -15,8 +15,8 @@ use ledger_core::{
 };
 use starknet_pq_net::framing::{read_message, write_message};
 use starknet_pq_net::service::{
-    AccountAtTip, BlockContents, BlockParts, BlockSelector, NodeEvent, NodeHandle, ServiceConfig,
-    SubmitReport, SyncState, TipWithHeader, TxStatus, start,
+    AccountAtTip, BlockContents, BlockParts, BlockSelector, MissingReleaseList, NodeEvent,
+    NodeHandle, ServiceConfig, SubmitReport, SyncState, TipWithHeader, TxStatus, start,
 };
 use starknet_pq_net::transport::{NoSessionAuth, dial};
 use starknet_pq_p2p::authorization_proof::{AuthorizationEntry, ProofBytes, ProofOutput};
@@ -35,9 +35,10 @@ use starknet_pq_p2p::node::{
 use starknet_pq_p2p::pool::PoolLimits;
 use starknet_pq_p2p::proof_verifier::ProofVerifier;
 use starknet_pq_p2p::proven_ranges_reply::{ListedRange, RangeListing};
+use starknet_pq_p2p::release_outcome::ReleaseListEntry;
 use starknet_pq_p2p::rules::{BasePriceRule, FixedTargetRules};
 use starknet_pq_p2p::seal::{ChainId, Seal, SealError};
-use starknet_pq_p2p::storage::{AccountRecord, MemoryStorage};
+use starknet_pq_p2p::storage::{AccountRecord, MemoryStorage, Storage, WriteOp};
 use starknet_pq_p2p::transaction::{
     Action, ActionBody, Amount, Nonce, SignatureScheme, Transaction, Transfer, Transfers,
 };
@@ -158,16 +159,25 @@ fn rules() -> FixedTargetRules {
 }
 
 async fn spawn_node(relay_txs: bool, producer: bool) -> NodeHandle {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
     let node = Node::new(
         node_config(relay_txs, producer),
         MemoryStorage::new(),
         rules(),
-        now,
+        now_secs(),
     );
+    serve(node).await
+}
+
+/// The clock, in seconds since the Unix epoch.
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+/// Starts the service of `node`, listening on a free port of localhost.
+async fn serve(node: Node<MemoryStorage, FixedTargetRules>) -> NodeHandle {
     let listen: SocketAddr = "127.0.0.1:0".parse().unwrap();
     let mut config = ServiceConfig::new(NETWORK, Some(listen));
     config.tick_interval = Duration::from_millis(50);
@@ -662,7 +672,7 @@ async fn a_local_submission_reports_the_senders_account_of_its_own_turn() {
         tx_list: vec![],
         bodies: None,
         transfer_effects: None,
-        releases: None,
+        releases: Ok(None),
     };
     for selector in [
         BlockSelector::Tip,
@@ -704,7 +714,7 @@ async fn a_local_submission_reports_the_senders_account_of_its_own_turn() {
             .await
             .unwrap(),
             Some(BlockContents {
-                releases: Some(vec![]),
+                releases: Ok(Some(vec![])),
                 ..genesis_block.clone()
             }),
             "{selector:?} with releases"
@@ -1036,4 +1046,106 @@ async fn a_candidate_for_an_address_and_its_proof_make_a_block_that_pays_the_add
             .unwrap(),
         Err(AuxProofRefusal::UnknownCandidate)
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_a_block_of_the_current_chain_without_its_list_of_releases_is_a_broken_state() {
+    // A producer makes a block on genesis without its service, and stores the block's list
+    // of releases, which is empty.
+    let now = now_secs();
+    let mut node = Node::new(node_config(true, true), MemoryStorage::new(), rules(), now);
+    node.tick(now);
+    let candidate = node
+        .candidate_for(Address::from([7; 32]), now)
+        .expect("a synced producer has a template");
+    let seal = easiest_seal_of(&candidate.block_hash);
+    let block_hash = node
+        .aux_proof_submitted(candidate.block_hash, &aux_pow_bytes(&seal), now)
+        .unwrap();
+    assert_eq!(node.storage().block_releases(block_hash), Some(vec![]));
+
+    // The seeded break: the list's row goes, and the block stays the tip of a node restarted
+    // on the storage.
+    let mut storage = node.into_storage();
+    storage.write(vec![WriteOp::DeleteBlockReleases { block_hash }]);
+    let node = serve(Node::new(node_config(true, true), storage, rules(), now)).await;
+    assert_eq!(node.tip().await.unwrap().hash, block_hash);
+
+    // Not asked for, the list is not read; asked for, its absence is the typed error.
+    let without = node
+        .block_contents(BlockSelector::Tip, BlockParts::default())
+        .await
+        .unwrap()
+        .expect("the tip is stored");
+    assert_eq!(without.releases, Ok(None));
+    assert_eq!(
+        releases_of(&node, block_hash).await,
+        Err(MissingReleaseList { block_hash })
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn test_a_block_that_leaves_the_current_chain_lists_no_releases() {
+    // Two producers that do not know each other make rival chains: one block, and two.
+    let loser = spawn_node(true, true).await;
+    let winner = spawn_node(true, true).await;
+    let left_block = mine_a_block(&loser, Address::from([1; 32])).await;
+    let first_block = mine_a_block(&winner, Address::from([2; 32])).await;
+    let second_block = mine_a_block(&winner, Address::from([2; 32])).await;
+    assert_eq!(releases_of(&loser, left_block).await, Ok(Some(vec![])));
+
+    // The loser takes the chain with more work, and keeps its own block off it.
+    loser
+        .add_candidate(winner.local_addr().unwrap())
+        .await
+        .unwrap();
+    wait_for("the reorg to the winner's chain", || async {
+        loser.tip().await.unwrap().hash == second_block
+    })
+    .await;
+    for block_hash in [first_block, second_block] {
+        assert_eq!(
+            releases_of(&loser, block_hash).await,
+            Ok(Some(vec![])),
+            "{block_hash}"
+        );
+    }
+    assert_eq!(releases_of(&loser, left_block).await, Ok(None));
+}
+
+/// Makes a block on `node`'s tip that pays `reward_address`, as a pool does: a candidate for
+/// the address, and its proof of work.
+async fn mine_a_block(node: &NodeHandle, reward_address: Address) -> BlockHash {
+    let tip_hash = node.tip().await.unwrap().hash;
+    wait_for("a template on the tip", || async {
+        node.template()
+            .await
+            .unwrap()
+            .is_some_and(|template| template.header.parent_hash == tip_hash)
+    })
+    .await;
+    let candidate = node.candidate_for(reward_address).await.unwrap().unwrap();
+    let seal = easiest_seal_of(&candidate.block_hash);
+    node.aux_proof_submitted(candidate.block_hash, aux_pow_bytes(&seal))
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+/// The list of releases `node` gives for its stored block `block_hash`.
+async fn releases_of(
+    node: &NodeHandle,
+    block_hash: BlockHash,
+) -> Result<Option<Vec<ReleaseListEntry>>, MissingReleaseList> {
+    node.block_contents(
+        BlockSelector::Hash(block_hash),
+        BlockParts {
+            bodies: false,
+            releases: true,
+        },
+    )
+    .await
+    .unwrap()
+    .expect("a stored block")
+    .releases
 }

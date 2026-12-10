@@ -3,6 +3,7 @@ use ledger_core::{
     ConfigRowError, Encode, KeyHash, NetworkId, Salt, SignerSet, TransactionVersion,
 };
 use serde_json::json;
+use starknet_pq_net::service::MissingReleaseList;
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::compact_target::CompactTarget;
 use starknet_pq_p2p::hash::{BlockHash, Digest};
@@ -402,7 +403,8 @@ fn a_block_lists_its_hashes_and_its_bodies_only_when_asked() {
         "tx_key_hashes": [{"owner": hex_of(0xc1), "guardian": hex_of(0xc2)}],
     });
     assert_eq!(
-        serde_json::to_value(BlockResult::new(&contents(None), BlockParts::default())).unwrap(),
+        serde_json::to_value(BlockResult::new(&contents(None), BlockParts::default()).unwrap())
+            .unwrap(),
         without
     );
     // Asked for, and held.
@@ -424,10 +426,9 @@ fn a_block_lists_its_hashes_and_its_bodies_only_when_asked() {
         "release_time": null,
     }]);
     assert_eq!(
-        serde_json::to_value(BlockResult::new(
-            &contents(Some(vec![body.clone()])),
-            BODIES
-        ))
+        serde_json::to_value(
+            BlockResult::new(&contents(Some(vec![body.clone()])), BODIES).unwrap()
+        )
         .unwrap(),
         with
     );
@@ -435,7 +436,7 @@ fn a_block_lists_its_hashes_and_its_bodies_only_when_asked() {
     let mut not_held = without;
     not_held["transactions"] = json!(null);
     assert_eq!(
-        serde_json::to_value(BlockResult::new(&contents(None), BODIES)).unwrap(),
+        serde_json::to_value(BlockResult::new(&contents(None), BODIES).unwrap()).unwrap(),
         not_held
     );
 }
@@ -470,7 +471,7 @@ fn test_each_transfer_of_a_block_on_the_chain_shows_whether_it_was_paid_or_queue
                 .collect(),
         )
     };
-    let result = serde_json::to_value(BlockResult::new(&contents, BODIES)).unwrap();
+    let result = serde_json::to_value(BlockResult::new(&contents, BODIES).unwrap()).unwrap();
     let effects: Vec<_> = result["transactions"]
         .as_array()
         .unwrap()
@@ -522,10 +523,9 @@ fn a_block_lists_its_releases_only_when_asked_each_with_its_sender_and_outcome()
         releases,
         ..block_contents(Vec::new())
     };
-    let without = serde_json::to_value(BlockResult::new(
-        &contents(Some(releases.clone())),
-        BlockParts::default(),
-    ))
+    let without = serde_json::to_value(
+        BlockResult::new(&contents(Ok(Some(releases.clone()))), BlockParts::default()).unwrap(),
+    )
     .unwrap();
     assert_eq!(without.get("releases"), None);
     // Asked for, and held: each in order, with what became of it.
@@ -541,21 +541,23 @@ fn a_block_lists_its_releases_only_when_asked_each_with_its_sender_and_outcome()
             "reason": "insufficient_funds", "release_time": null},
     ]);
     assert_eq!(
-        serde_json::to_value(BlockResult::new(&contents(Some(releases)), RELEASES)).unwrap(),
+        serde_json::to_value(BlockResult::new(&contents(Ok(Some(releases))), RELEASES).unwrap())
+            .unwrap(),
         with
     );
     // A block that examined no row has an empty list.
     let mut empty = without.clone();
     empty["releases"] = json!([]);
     assert_eq!(
-        serde_json::to_value(BlockResult::new(&contents(Some(Vec::new())), RELEASES)).unwrap(),
+        serde_json::to_value(BlockResult::new(&contents(Ok(Some(Vec::new()))), RELEASES).unwrap())
+            .unwrap(),
         empty
     );
     // Asked for, and not held: the field is there, and null.
     let mut not_held = without.clone();
     not_held["releases"] = json!(null);
     assert_eq!(
-        serde_json::to_value(BlockResult::new(&contents(None), RELEASES)).unwrap(),
+        serde_json::to_value(BlockResult::new(&contents(Ok(None)), RELEASES).unwrap()).unwrap(),
         not_held
     );
     // Both parts asked for: each has its field.
@@ -563,18 +565,41 @@ fn a_block_lists_its_releases_only_when_asked_each_with_its_sender_and_outcome()
     both["transactions"] = json!([]);
     both["releases"] = json!([]);
     assert_eq!(
-        serde_json::to_value(BlockResult::new(
-            &BlockContents {
-                bodies: Some(Vec::new()),
-                ..contents(Some(Vec::new()))
-            },
-            BlockParts {
-                bodies: true,
-                releases: true,
-            },
-        ))
+        serde_json::to_value(
+            BlockResult::new(
+                &BlockContents {
+                    bodies: Some(Vec::new()),
+                    ..contents(Ok(Some(Vec::new())))
+                },
+                BlockParts {
+                    bodies: true,
+                    releases: true,
+                },
+            )
+            .unwrap()
+        )
         .unwrap(),
         both
+    );
+}
+
+#[test]
+fn test_a_block_of_the_current_chain_without_its_list_of_releases_is_a_broken_state() {
+    let block_hash = BlockHash(Digest([0xbb; 32]));
+    assert_eq!(
+        BlockResult::new(
+            &BlockContents {
+                releases: Err(MissingReleaseList { block_hash }),
+                ..block_contents(Vec::new())
+            },
+            RELEASES,
+        ),
+        Err(ApiError::BrokenState {
+            reason: format!(
+                "block {} of the current chain has no stored list of releases",
+                hex_of(0xbb)
+            ),
+        })
     );
 }
 
@@ -607,6 +632,6 @@ fn block_contents(tx_list: Vec<TxListEntry>) -> BlockContents {
         tx_list,
         bodies: None,
         transfer_effects: None,
-        releases: None,
+        releases: Ok(None),
     }
 }
