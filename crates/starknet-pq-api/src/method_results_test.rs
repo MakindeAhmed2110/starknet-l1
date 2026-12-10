@@ -7,6 +7,7 @@ use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::compact_target::CompactTarget;
 use starknet_pq_p2p::hash::{BlockHash, Digest};
 use starknet_pq_p2p::node::ConfigAtTip;
+use starknet_pq_p2p::release_outcome::ReleaseOutcome;
 use starknet_pq_p2p::storage::{BlockStatus, StoredHeader};
 use starknet_pq_p2p::transaction::{ActionBody, Amount, Nonce, Transfer, Transfers};
 use starknet_pq_p2p::units::{Height, Work};
@@ -297,19 +298,12 @@ fn test_a_transactions_key_hashes_name_a_guardian_only_when_one_signed() {
 fn a_block_lists_its_hashes_and_its_bodies_only_when_asked() {
     let body = body();
     let contents = |bodies| BlockContents {
-        hash: BlockHash(Digest([0xbb; 32])),
-        stored: StoredHeader {
-            header: header(),
-            height: Height(12),
-            total_work: Work::from(13),
-            status: BlockStatus::Stored,
-        },
-        tx_list: vec![TxListEntry {
+        bodies,
+        ..block_contents(vec![TxListEntry {
             tx_id: body.tx_hash(),
             owner: KeyHash::from([0xc1; 32]),
             custodian: Some(KeyHash::from([0xc2; 32])),
-        }],
-        bodies,
+        }])
     };
     let tx_hash = to_hex(body.tx_hash().as_bytes());
     let without = json!({
@@ -321,11 +315,12 @@ fn a_block_lists_its_hashes_and_its_bodies_only_when_asked() {
         "base_price": u64::MAX.to_string(),
         "reward_address": hex_of(3),
         "tx_list_commitment": hex_of(2),
+        "release_commitment": hex_of(4),
         "tx_hashes": [tx_hash],
         "tx_key_hashes": [{"owner": hex_of(0xc1), "guardian": hex_of(0xc2)}],
     });
     assert_eq!(
-        serde_json::to_value(BlockResult::new(&contents(None), false)).unwrap(),
+        serde_json::to_value(BlockResult::new(&contents(None), BlockParts::default())).unwrap(),
         without
     );
     // Asked for, and held.
@@ -344,14 +339,131 @@ fn a_block_lists_its_hashes_and_its_bodies_only_when_asked() {
         "definition": null,
     }]);
     assert_eq!(
-        serde_json::to_value(BlockResult::new(&contents(Some(vec![body.clone()])), true)).unwrap(),
+        serde_json::to_value(BlockResult::new(
+            &contents(Some(vec![body.clone()])),
+            BODIES
+        ))
+        .unwrap(),
         with
     );
     // Asked for, and not all held: the field is there, and null.
     let mut not_held = without;
     not_held["transactions"] = json!(null);
     assert_eq!(
-        serde_json::to_value(BlockResult::new(&contents(None), true)).unwrap(),
+        serde_json::to_value(BlockResult::new(&contents(None), BODIES)).unwrap(),
         not_held
     );
+}
+
+#[test]
+fn a_block_lists_its_releases_only_when_asked_each_with_its_sender_and_outcome() {
+    let release = |sender: u8, tx_id: u8, effect| ReleaseListEntry {
+        sender: Address(Digest([sender; 32])),
+        outcome: ReleaseOutcome {
+            tx_id: TxHash(Digest([tx_id; 32])),
+            effect,
+        },
+    };
+    let releases = vec![
+        release(0xa1, 0xd1, ReleaseEffect::Released),
+        release(
+            0xa2,
+            0xd2,
+            ReleaseEffect::Rescheduled {
+                release_time: u64::MAX,
+            },
+        ),
+        release(0xa1, 0xd3, ReleaseEffect::DroppedCanceled),
+        release(0xa3, 0xd4, ReleaseEffect::DroppedInsufficientFunds),
+    ];
+    let contents = |releases| BlockContents {
+        releases,
+        ..block_contents(Vec::new())
+    };
+    let without = serde_json::to_value(BlockResult::new(
+        &contents(Some(releases.clone())),
+        BlockParts::default(),
+    ))
+    .unwrap();
+    assert_eq!(without.get("releases"), None);
+    // Asked for, and held: each in order, with what became of it.
+    let mut with = without.clone();
+    with["releases"] = json!([
+        {"hash": hex_of(0xd1), "sender": hex_of(0xa1), "outcome": "released",
+            "reason": null, "release_time": null},
+        {"hash": hex_of(0xd2), "sender": hex_of(0xa2), "outcome": "rescheduled",
+            "reason": null, "release_time": u64::MAX},
+        {"hash": hex_of(0xd3), "sender": hex_of(0xa1), "outcome": "dropped",
+            "reason": "canceled", "release_time": null},
+        {"hash": hex_of(0xd4), "sender": hex_of(0xa3), "outcome": "dropped",
+            "reason": "insufficient_funds", "release_time": null},
+    ]);
+    assert_eq!(
+        serde_json::to_value(BlockResult::new(&contents(Some(releases)), RELEASES)).unwrap(),
+        with
+    );
+    // A block that examined no row has an empty list.
+    let mut empty = without.clone();
+    empty["releases"] = json!([]);
+    assert_eq!(
+        serde_json::to_value(BlockResult::new(&contents(Some(Vec::new())), RELEASES)).unwrap(),
+        empty
+    );
+    // Asked for, and not held: the field is there, and null.
+    let mut not_held = without.clone();
+    not_held["releases"] = json!(null);
+    assert_eq!(
+        serde_json::to_value(BlockResult::new(&contents(None), RELEASES)).unwrap(),
+        not_held
+    );
+    // Both parts asked for: each has its field.
+    let mut both = without;
+    both["transactions"] = json!([]);
+    both["releases"] = json!([]);
+    assert_eq!(
+        serde_json::to_value(BlockResult::new(
+            &BlockContents {
+                bodies: Some(Vec::new()),
+                ..contents(Some(Vec::new()))
+            },
+            BlockParts {
+                bodies: true,
+                releases: true,
+            },
+        ))
+        .unwrap(),
+        both
+    );
+}
+
+/// What `spq_getBlock` asks for with `bodies` alone.
+const BODIES: BlockParts = BlockParts {
+    bodies: true,
+    releases: false,
+};
+
+/// What `spq_getBlock` asks for with `releases` alone.
+const RELEASES: BlockParts = BlockParts {
+    bodies: false,
+    releases: true,
+};
+
+/// A stored block at height 12 whose header commits to the release list `[4; 32]`, with
+/// `tx_list` and neither part read.
+fn block_contents(tx_list: Vec<TxListEntry>) -> BlockContents {
+    BlockContents {
+        hash: BlockHash(Digest([0xbb; 32])),
+        stored: StoredHeader {
+            header: BlockHeader {
+                release_commitment: Digest([4; 32]),
+                ..header()
+            },
+            height: Height(12),
+            total_work: Work::from(13),
+            status: BlockStatus::Stored,
+        },
+        tx_list,
+        bodies: None,
+        releases: None,
+    }
 }

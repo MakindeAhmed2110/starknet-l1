@@ -15,8 +15,8 @@ use ledger_core::{
 };
 use starknet_pq_net::framing::{read_message, write_message};
 use starknet_pq_net::service::{
-    AccountAtTip, BlockContents, BlockSelector, NodeEvent, NodeHandle, ServiceConfig, SubmitReport,
-    SyncState, TipWithHeader, TxStatus, start,
+    AccountAtTip, BlockContents, BlockParts, BlockSelector, NodeEvent, NodeHandle, ServiceConfig,
+    SubmitReport, SyncState, TipWithHeader, TxStatus, start,
 };
 use starknet_pq_net::transport::{NoSessionAuth, dial};
 use starknet_pq_p2p::authorization_proof::{AuthorizationEntry, ProofBytes, ProofOutput};
@@ -652,13 +652,15 @@ async fn a_local_submission_reports_the_senders_account_of_its_own_turn() {
         TxPlacement::Unknown
     );
 
-    // Blocks: the genesis block by each way of naming it, with and without its bodies, and
-    // nothing above the tip or under an unknown hash.
+    // Blocks: the genesis block by each way of naming it, with and without its bodies and its
+    // list of releases, which is empty: genesis has no release phase. Nothing above the tip
+    // or under an unknown hash.
     let genesis_block = BlockContents {
         hash: genesis_tip.hash,
         stored: node.header(genesis_tip.hash).await.unwrap().unwrap(),
         tx_list: vec![],
         bodies: None,
+        releases: None,
     };
     for selector in [
         BlockSelector::Tip,
@@ -666,17 +668,43 @@ async fn a_local_submission_reports_the_senders_account_of_its_own_turn() {
         BlockSelector::Height(Height::GENESIS),
     ] {
         assert_eq!(
-            node.block_contents(selector, false).await.unwrap(),
+            node.block_contents(selector, BlockParts::default())
+                .await
+                .unwrap(),
             Some(genesis_block.clone()),
             "{selector:?}"
         );
         assert_eq!(
-            node.block_contents(selector, true).await.unwrap(),
+            node.block_contents(
+                selector,
+                BlockParts {
+                    bodies: true,
+                    releases: false,
+                }
+            )
+            .await
+            .unwrap(),
             Some(BlockContents {
                 bodies: Some(vec![]),
                 ..genesis_block.clone()
             }),
             "{selector:?} with bodies"
+        );
+        assert_eq!(
+            node.block_contents(
+                selector,
+                BlockParts {
+                    bodies: false,
+                    releases: true,
+                }
+            )
+            .await
+            .unwrap(),
+            Some(BlockContents {
+                releases: Some(vec![]),
+                ..genesis_block.clone()
+            }),
+            "{selector:?} with releases"
         );
     }
     for selector in [
@@ -684,7 +712,15 @@ async fn a_local_submission_reports_the_senders_account_of_its_own_turn() {
         BlockSelector::Hash(BlockHash(Digest([9; 32]))),
     ] {
         assert_eq!(
-            node.block_contents(selector, true).await.unwrap(),
+            node.block_contents(
+                selector,
+                BlockParts {
+                    bodies: true,
+                    releases: true,
+                }
+            )
+            .await
+            .unwrap(),
             None,
             "{selector:?}"
         );

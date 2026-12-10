@@ -26,6 +26,7 @@ use starknet_pq_p2p::producer::Template;
 use starknet_pq_p2p::proof_verifier::{ProofCheckId, ProofVerifier};
 use starknet_pq_p2p::proven_ranges_reply::RangeListing;
 use starknet_pq_p2p::release_log::LoggedRelease;
+use starknet_pq_p2p::release_outcome::ReleaseListEntry;
 use starknet_pq_p2p::rules::ConsensusRules;
 use starknet_pq_p2p::seal::Seal;
 use starknet_pq_p2p::storage::{AccountRecord, ChainTip, Storage, StoredHeader};
@@ -169,8 +170,17 @@ pub enum BlockSelector {
     Height(Height),
 }
 
-/// A stored block: its header and transaction list, and its transactions' bodies when they
-/// were asked for.
+/// What a read of a stored block asks for beside its header and transaction list.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BlockParts {
+    /// The bodies of its transactions.
+    pub bodies: bool,
+    /// The list of its releases.
+    pub releases: bool,
+}
+
+/// A stored block: its header and transaction list, and its transactions' bodies and its
+/// list of releases when they were asked for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BlockContents {
     pub hash: BlockHash,
@@ -180,6 +190,11 @@ pub struct BlockContents {
     /// The bodies, in block order: `None` when not asked for, or when the node does not hold
     /// them all.
     pub bodies: Option<Vec<TransactionBody>>,
+    /// Each delayed transfer the block's release phase examined, in order, with its sender and
+    /// its outcome (`docs/agents/ACCOUNT_TX_DESIGN.md`, 4.4): `None` when not asked for, or
+    /// when the node does not hold the list, for a block it connected before it kept lists or
+    /// one off the current chain. Empty for genesis, which has no release phase.
+    pub releases: Option<Vec<ReleaseListEntry>>,
 }
 
 /// Whether the node has caught up with its peers, for a health check.
@@ -258,7 +273,11 @@ enum Command {
         Vec<(TxHash, Option<BlockHash>)>,
         oneshot::Sender<Vec<ReleaseReport>>,
     ),
-    BlockContents(BlockSelector, bool, oneshot::Sender<Option<BlockContents>>),
+    BlockContents(
+        BlockSelector,
+        BlockParts,
+        oneshot::Sender<Option<BlockContents>>,
+    ),
     SyncState(oneshot::Sender<SyncState>),
     Template(oneshot::Sender<Option<Template>>),
     Header(BlockHash, oneshot::Sender<Option<StoredHeader>>),
@@ -504,14 +523,14 @@ impl NodeHandle {
             .await
     }
 
-    /// The selected stored block with its transaction list, and the bodies if `with_bodies`;
+    /// The selected stored block with its transaction list, and the `parts` asked for;
     /// `None` for a block the node does not store, or a height above the tip.
     pub async fn block_contents(
         &self,
         selector: BlockSelector,
-        with_bodies: bool,
+        parts: BlockParts,
     ) -> Result<Option<BlockContents>, ServiceStopped> {
-        self.ask(|reply| Command::BlockContents(selector, with_bodies, reply))
+        self.ask(|reply| Command::BlockContents(selector, parts, reply))
             .await
     }
 
@@ -986,7 +1005,7 @@ where
     }
 
     /// The stored block `selector` names, for [`NodeHandle::block_contents`].
-    fn block_contents(&self, selector: BlockSelector, with_bodies: bool) -> Option<BlockContents> {
+    fn block_contents(&self, selector: BlockSelector, parts: BlockParts) -> Option<BlockContents> {
         let chain = self.node.chain();
         let hash = match selector {
             BlockSelector::Tip => chain.tip().hash,
@@ -996,7 +1015,7 @@ where
         let stored = *chain.get(hash)?;
         let storage = self.node.storage();
         let tx_list = storage.block_txs(hash)?;
-        let bodies = if with_bodies {
+        let bodies = if parts.bodies {
             storage
                 .tx_bodies(&listed_tx_ids(&tx_list))
                 .into_iter()
@@ -1004,11 +1023,21 @@ where
         } else {
             None
         };
+        let releases = if !parts.releases {
+            None
+        } else if stored.height == Height::GENESIS {
+            // The rule, not a substitute: genesis has no release phase, and its header commits
+            // to the empty list.
+            Some(Vec::new())
+        } else {
+            storage.block_releases(hash)
+        };
         Some(BlockContents {
             hash,
             stored,
             tx_list,
             bodies,
+            releases,
         })
     }
 
@@ -1131,8 +1160,8 @@ where
                     .collect();
                 let _ = reply.send(reports);
             }
-            Command::BlockContents(selector, with_bodies, reply) => {
-                let _ = reply.send(self.block_contents(selector, with_bodies));
+            Command::BlockContents(selector, parts, reply) => {
+                let _ = reply.send(self.block_contents(selector, parts));
             }
             Command::SyncState(reply) => {
                 let _ = reply.send(SyncState {

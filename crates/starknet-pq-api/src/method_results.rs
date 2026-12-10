@@ -2,8 +2,9 @@
 //! amounts and prices as decimal strings.
 
 use serde::Serialize;
-use starknet_pq_net::service::{AccountAtTip, BlockContents, TipWithHeader, TxStatus};
+use starknet_pq_net::service::{AccountAtTip, BlockContents, BlockParts, TipWithHeader, TxStatus};
 use starknet_pq_p2p::hash::{Address, TxHash};
+use starknet_pq_p2p::release_outcome::{ReleaseEffect, ReleaseListEntry};
 use starknet_pq_p2p::storage::{AccountRecord, ChainTip};
 use starknet_pq_p2p::transaction::{Action, TransactionBody};
 use starknet_pq_p2p::tx_list_entry::TxListEntry;
@@ -271,6 +272,74 @@ impl From<&TxListEntry> for TxKeyHashesResult {
     }
 }
 
+/// What the release phase did with a delayed transfer, as `spq_getBlock` names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReleaseOutcomeName {
+    /// The sender was debited and every recipient credited.
+    Released,
+    /// An active alert of one of the sender's watchtowers moved the transfer to a later
+    /// release time.
+    Rescheduled,
+    /// The transfer was deleted and nothing was paid.
+    Dropped,
+}
+
+/// Why the release phase dropped a delayed transfer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DropReasonName {
+    /// A config change of the sender canceled it.
+    Canceled,
+    /// The sender's balance did not cover its amounts.
+    InsufficientFunds,
+}
+
+/// One delayed transfer a block's release phase examined
+/// (`docs/agents/ACCOUNT_TX_DESIGN.md`, 4.4).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ReleaseResult {
+    /// The ID of the transaction that requested the transfer.
+    pub hash: String,
+    /// The account that requested it.
+    pub sender: String,
+    /// What became of it.
+    pub outcome: ReleaseOutcomeName,
+    /// Why it was dropped; `null` unless `outcome` is `dropped`.
+    pub reason: Option<DropReasonName>,
+    /// Its new release time, the first block timestamp at which it may be released, in
+    /// seconds; `null` unless `outcome` is `rescheduled`.
+    pub release_time: Option<u64>,
+}
+
+impl From<&ReleaseListEntry> for ReleaseResult {
+    fn from(entry: &ReleaseListEntry) -> Self {
+        let (outcome, reason, release_time) = match entry.outcome.effect {
+            ReleaseEffect::Released => (ReleaseOutcomeName::Released, None, None),
+            ReleaseEffect::Rescheduled { release_time } => {
+                (ReleaseOutcomeName::Rescheduled, None, Some(release_time))
+            }
+            ReleaseEffect::DroppedCanceled => (
+                ReleaseOutcomeName::Dropped,
+                Some(DropReasonName::Canceled),
+                None,
+            ),
+            ReleaseEffect::DroppedInsufficientFunds => (
+                ReleaseOutcomeName::Dropped,
+                Some(DropReasonName::InsufficientFunds),
+                None,
+            ),
+        };
+        Self {
+            hash: to_hex(entry.outcome.tx_id.as_bytes()),
+            sender: to_hex(entry.sender.as_bytes()),
+            outcome,
+            reason,
+            release_time,
+        }
+    }
+}
+
 /// The result of `spq_getBlock`: the header and the transaction list.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct BlockResult {
@@ -285,6 +354,10 @@ pub struct BlockResult {
     pub base_price: String,
     pub reward_address: String,
     pub tx_list_commitment: String,
+    /// The root of the list of the block's releases, as the header carries it: over each
+    /// entry's outcome alone (`hash`, `outcome`, `reason`, `release_time`), without its
+    /// `sender`.
+    pub release_commitment: String,
     /// The block's transactions, in block order.
     pub tx_hashes: Vec<String>,
     /// The keys that signed each, in the same order: those the block's transaction list names
@@ -294,11 +367,15 @@ pub struct BlockResult {
     /// node does not hold them all.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub transactions: Option<Option<Vec<BodyResult>>>,
+    /// Each delayed transfer the block's release phase examined, in order: present when
+    /// `releases` was asked for, and `null` if the node does not hold the list.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub releases: Option<Option<Vec<ReleaseResult>>>,
 }
 
 impl BlockResult {
-    /// `block` as the node read it; `with_bodies` is whether the bodies were asked for.
-    pub fn new(block: &BlockContents, with_bodies: bool) -> Self {
+    /// `block` as the node read it, with the `parts` that were asked for.
+    pub fn new(block: &BlockContents, parts: BlockParts) -> Self {
         let header = &block.stored.header;
         Self {
             hash: to_hex(block.hash.as_bytes()),
@@ -309,17 +386,24 @@ impl BlockResult {
             base_price: header.base_price.to_string(),
             reward_address: to_hex(header.reward_address.as_bytes()),
             tx_list_commitment: to_hex(header.tx_list_commitment.as_bytes()),
+            release_commitment: to_hex(header.release_commitment.as_bytes()),
             tx_hashes: block
                 .tx_list
                 .iter()
                 .map(|entry| to_hex(entry.tx_id.as_bytes()))
                 .collect(),
             tx_key_hashes: block.tx_list.iter().map(TxKeyHashesResult::from).collect(),
-            transactions: with_bodies.then(|| {
+            transactions: parts.bodies.then(|| {
                 block
                     .bodies
                     .as_ref()
                     .map(|bodies| bodies.iter().map(BodyResult::from).collect())
+            }),
+            releases: parts.releases.then(|| {
+                block
+                    .releases
+                    .as_ref()
+                    .map(|releases| releases.iter().map(ReleaseResult::from).collect())
             }),
         }
     }

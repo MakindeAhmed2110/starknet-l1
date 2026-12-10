@@ -7,7 +7,7 @@ use jsonrpsee::core::RegisterMethodError;
 use jsonrpsee::types::error::{INVALID_PARAMS_CODE, INVALID_PARAMS_MSG};
 use jsonrpsee::types::{ErrorObjectOwned, Params};
 use ledger_core::decode_exact;
-use starknet_pq_net::service::{AccountAtTip, NodeHandle, ServiceStopped};
+use starknet_pq_net::service::{AccountAtTip, BlockParts, NodeHandle, ServiceStopped};
 use starknet_pq_p2p::node::{Placement, Refusal, SubmitOutcome};
 use starknet_pq_p2p::storage::ChainTip;
 use starknet_pq_p2p::transaction::{MAX_TRANSACTION_BYTES, Transaction};
@@ -100,11 +100,15 @@ async fn get_block(
     context: &ApiContext,
     params: BlockParams,
 ) -> Result<Option<BlockResult>, ApiError> {
+    let parts = BlockParts {
+        bodies: params.bodies,
+        releases: params.releases,
+    };
     let block = context
         .node
-        .block_contents(params.block_id.0, params.bodies)
+        .block_contents(params.block_id.0, parts)
         .await?;
-    Ok(block.map(|block| BlockResult::new(&block, params.bodies)))
+    Ok(block.map(|block| BlockResult::new(&block, parts)))
 }
 
 /// The error of a refused transaction. `sender_account` is the sender's account as the node

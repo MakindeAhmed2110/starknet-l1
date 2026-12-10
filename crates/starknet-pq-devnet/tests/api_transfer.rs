@@ -1,7 +1,8 @@
 //! The JSON-RPC API of a node that produces no blocks, as dev-01's API node is: a transfer
 //! submitted over HTTP is pooled, reaches the producer, and is included; the account reads
-//! follow it; every refusal comes back under its code; and the port answers the health check,
-//! a browser's preflight, and nothing else.
+//! follow it; every refusal comes back under its code; a transfer that waits is listed in the
+//! releases of the block that releases it; and the port answers the health check, a browser's
+//! preflight, and nothing else.
 
 use std::io::{self, Write};
 use std::net::SocketAddr;
@@ -10,9 +11,12 @@ use std::time::{Duration, Instant};
 
 use ledger_core::{AccountAuthorization, AlertLevel, Encode, SignerSet, TransactionVersion};
 use serde_json::{Value, json};
-use starknet_pq_devnet::chain_params::{BASE_PRICE, ChainParams, FUNDED_BALANCE};
+use starknet_pq_devnet::chain_params::{
+    BASE_PRICE, ChainParams, FUNDED_BALANCE, FUNDED_TRANSFER_DELAY_SECS,
+};
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, DevnetProducer, NODE_COMMIT, launch, run};
 use starknet_pq_p2p::hash::Address;
+use starknet_pq_p2p::release_outcome::{ReleaseEffect, ReleaseOutcome, release_commitment};
 use starknet_pq_p2p::transaction::{
     Action, ActionBody, Amount, Nonce, SignatureScheme, Transaction, Transfer, Transfers,
 };
@@ -35,6 +39,11 @@ const PARAMS: ChainParams = ChainParams {
 };
 /// The funded account the test pays from, and the priority fee it offers per unit of gas.
 const PAYER: usize = 6;
+/// A funded account of index 1 modulo 4: its transfers, which its guardian co-signs, wait
+/// [`FUNDED_TRANSFER_DELAY_SECS`].
+const DELAYED_PAYER: usize = 5;
+/// The guardian of every funded account of odd index.
+const GUARDIAN: usize = 0;
 const PRIORITY: u128 = 3;
 const AMOUNT: u128 = 1_234;
 
@@ -230,9 +239,14 @@ fn transfer_body(
 
 /// `body` signed with the payer's key.
 fn signed(node: &DevnetProducer, body: ActionBody) -> Transaction {
+    signed_by(node, PAYER, body)
+}
+
+/// `body` signed with the key of funded account `account` alone.
+fn signed_by(node: &DevnetProducer, account: usize, body: ActionBody) -> Transaction {
     let owner = node
         .accounts
-        .key(PAYER)
+        .key(account)
         .authorize_tx(&body.action_hash())
         .unwrap();
     Transaction::Action {
@@ -291,7 +305,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     assert_eq!(
         result(api, "spq_getNetwork", json!({})).await,
         json!({
-            "api_version": "0.4.0",
+            "api_version": "0.5.0",
             "network_id": 45,
             "genesis_hash": genesis_hash,
             "scheme": "SLH-BLAKE2s-128s",
@@ -695,6 +709,158 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     api_server.stop().await;
     // A stopped server answers nothing more.
     assert!(TcpStream::connect(api).await.is_err());
+    api_node.shutdown().await;
+    producer.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_transfer_that_waits_is_listed_in_the_releases_of_the_block_that_releases_it() {
+    let producer = launch(&config(vec![], Some(1))).await.unwrap();
+    let producer_addr = producer.handle().local_addr().unwrap();
+    let api_node = launch(&config(vec![producer_addr], None)).await.unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let api_server = api_node.serve_api(&PARAMS, listener).unwrap();
+    let api = api_server.local_addr();
+    wait_for("the API node to reach the producer", || async {
+        (api_node.handle().num_peers().await.unwrap() == 1).then_some(())
+    })
+    .await;
+    let miner = launch(&config(vec![], Some(1)).miner_of_network(vec![producer_addr]))
+        .await
+        .unwrap();
+
+    // The guardian's first transaction declares its account, which a co-signature needs.
+    let guardian_transfer = signed_by(
+        &api_node,
+        GUARDIAN,
+        ActionBody {
+            sender: api_node.accounts.address(GUARDIAN),
+            declaration: Some(api_node.accounts.declaration(GUARDIAN).clone()),
+            ..transfer_body(&api_node, 0, Address::from([0xad; 32]), AMOUNT)
+        },
+    );
+    let guardian_hash = hex(guardian_transfer.tx_hash().as_bytes());
+    let submitted = submit(api, &guardian_transfer).await;
+    assert_eq!(submitted["result"]["hash"], guardian_hash, "{submitted}");
+    wait_for("the guardian's transfer to be included", || async {
+        let status = result(
+            api,
+            "spq_getTransactionStatus",
+            json!({"hash": guardian_hash}),
+        )
+        .await;
+        (status["status"] == "included").then_some(())
+    })
+    .await;
+
+    // The guarded account's first transaction, signed by its key and its guardian's: the
+    // transfer waits.
+    let sender = hex(api_node.accounts.address(DELAYED_PAYER).as_bytes());
+    let body = ActionBody {
+        sender: api_node.accounts.address(DELAYED_PAYER),
+        signer_set: SignerSet::Both,
+        declaration: Some(api_node.accounts.declaration(DELAYED_PAYER).clone()),
+        ..transfer_body(&api_node, 0, Address::from([0xac; 32]), AMOUNT)
+    };
+    let transfer_id = body.action_hash();
+    let sign = |account: usize| {
+        api_node
+            .accounts
+            .key(account)
+            .authorize_tx(&transfer_id)
+            .unwrap()
+    };
+    let transfer = Transaction::Action {
+        authorization: AccountAuthorization {
+            owner: sign(DELAYED_PAYER),
+            custody: Some(sign(GUARDIAN)),
+        },
+        body: Box::new(body),
+    };
+    let transfer_hash = hex(transfer_id.as_bytes());
+    let submitted = submit(api, &transfer).await;
+    assert_eq!(submitted["result"]["hash"], transfer_hash, "{submitted}");
+    let included = wait_for("the transfer to be included", || async {
+        let status = result(
+            api,
+            "spq_getTransactionStatus",
+            json!({"hash": transfer_hash}),
+        )
+        .await;
+        (status["status"] == "included").then_some(status)
+    })
+    .await;
+
+    // The block that requests it releases nothing: no transfer waited before it.
+    let requested = result(
+        api,
+        "spq_getBlock",
+        json!({"block_id": included["block_hash"], "releases": true}),
+    )
+    .await;
+    let empty_root = hex(release_commitment(&[]).as_bytes());
+    assert_eq!(
+        (&requested["release_commitment"], &requested["releases"]),
+        (&json!(empty_root), &json!([]))
+    );
+
+    // The first block stamped at its due time or after releases it, no later: the list names
+    // it, its sender and its outcome, and the header commits to the root a client computes
+    // from it.
+    let included_height = included["height"].as_u64().unwrap();
+    let released_in = wait_for("a block to release the transfer", || async {
+        let tip_height = result(api, "spq_getTip", json!({})).await["height"]
+            .as_u64()
+            .unwrap();
+        for height in included_height + 1..=tip_height {
+            let block = result(
+                api,
+                "spq_getBlock",
+                json!({"block_id": height, "releases": true}),
+            )
+            .await;
+            if block["releases"] != json!([]) {
+                return Some(block);
+            }
+        }
+        None
+    })
+    .await;
+    miner.shutdown().await;
+    assert_eq!(
+        released_in["releases"],
+        json!([{
+            "hash": transfer_hash,
+            "sender": sender,
+            "outcome": "released",
+            "reason": null,
+            "release_time": null,
+        }])
+    );
+    let released = ReleaseOutcome {
+        tx_id: transfer_id,
+        effect: ReleaseEffect::Released,
+    };
+    assert_eq!(
+        released_in["release_commitment"],
+        json!(hex(release_commitment(&[released]).as_bytes()))
+    );
+    let due_time = requested["timestamp"].as_u64().unwrap() + FUNDED_TRANSFER_DELAY_SECS;
+    assert!(
+        released_in["timestamp"].as_u64().unwrap() >= due_time,
+        "released before its due time {due_time}: {released_in}"
+    );
+    let before_release = result(
+        api,
+        "spq_getBlock",
+        json!({"block_id": released_in["height"].as_u64().unwrap() - 1}),
+    )
+    .await;
+    assert!(
+        before_release["timestamp"].as_u64().unwrap() < due_time,
+        "released a block late, after {before_release}, due at {due_time}"
+    );
+    api_server.stop().await;
     api_node.shutdown().await;
     producer.shutdown().await;
 }
