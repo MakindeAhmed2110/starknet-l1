@@ -15,7 +15,7 @@ wallet (`spq-devnet wallet`: a node that produces no blocks, holds the keys of
 those accounts, sends signed payments to the producers and tracks the balances and nonces) and a
 late joiner; logs go to `devnet-logs/`. With `DATA_DIR=<dir>` every node keeps its chain and state on disk (`--data-dir`, a redb database file) and continues from them on the next run. A database file of another format version than the build's is refused when it opens, and so is one written by a build before the format version restarted at 1: remove the directory, and the devnet starts over from its genesis. A build that changes the network's constants, such as the delay parameters (`delay_params` in `crates/starknet-pq-devnet/src/chain_params.rs`), restarts the whole devnet the same way, every process's directory removed: a database is not bound to those constants, so one written under others still opens, and nodes of the two builds take each other as peers.
 
-To run a network on Kubernetes, one producer, miner or wallet per pod with its own volume, see
+To run a network on Kubernetes, one producer, miner or wallet per pod, see
 [`deploy/k8s`](../deploy/k8s/README.md).
 
 ## A miner on a producer's mining RPC
@@ -41,8 +41,7 @@ producer's status line and metrics count the blocks as its own. A producer nobod
 mines on makes no block of its own and follows the others. A proof for a block another miner's
 block came before is counted under `failed`. `scripts/verify-devnet.sh` is the
 smoke test on the same setup, with one such miner on the first producer. On Kubernetes the
-miners are `deploy/k8s/rpc-miner` ([`deploy/k8s`](../deploy/k8s/README.md), "Mine on the mining
-calls").
+miners are `deploy/k8s/miner.yaml` ([`deploy/k8s`](../deploy/k8s/README.md), "The miner").
 
 ## Replacing signatures with proofs
 

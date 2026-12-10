@@ -67,14 +67,13 @@ spec:
                 fieldRef:
                   fieldPath: metadata.name
             # Who may call the mining port: `user:salt$hash`, from a Secret the operator
-            # makes (README, "Mine on the mining calls"). Without the Secret the producer
-            # serves no mining port.
+            # makes before the first apply (README, "The mining credential"). Without the
+            # Secret the pod does not start: a producer nobody can mine on makes no blocks.
             - name: MINING_AUTH
               valueFrom:
                 secretKeyRef:
                   name: spq-mining
                   key: auth
-                  optional: true
           envFrom:
             - configMapRef:
                 name: spq-network
