@@ -86,7 +86,7 @@ fn ip(id: u64) -> IpAddr {
 
 fn handshake<S: Storage>(node: &Node<S, FixedTargetRules>, relay_txs: bool, work: Work) -> Message {
     Message::Handshake(Handshake {
-        version: ProtocolVersion::V14,
+        version: ProtocolVersion::V1,
         network: node.config().network,
         relay_txs,
         seals_candidates: false,
@@ -294,7 +294,7 @@ fn handshake_is_sent_first_and_mismatches_disconnect() {
     let Message::Handshake(mut expected) = handshake(&node, true, Work::from(2)) else {
         unreachable!("a handshake");
     };
-    expected.version = ProtocolVersion::V14;
+    expected.version = ProtocolVersion::V1;
     assert_eq!(sent, vec![Message::Handshake(expected)]);
 
     // A message before the handshake.
@@ -306,7 +306,7 @@ fn handshake_is_sent_first_and_mismatches_disconnect() {
 
     node.peer_connected(PeerId(2), ip(2), Direction::Inbound, NOW);
     let wrong_network = Message::Handshake(Handshake {
-        version: ProtocolVersion::V14,
+        version: ProtocolVersion::V1,
         network: NetworkId(99),
         relay_txs: true,
         seals_candidates: false,
@@ -349,13 +349,13 @@ fn a_peer_of_an_earlier_version_is_refused_and_a_later_one_speaks_this_one() {
     let earlier = PeerId(1);
     node.peer_connected(earlier, ip(1), Direction::Inbound, NOW);
     node.drain_actions();
-    node.handle_message(earlier, says(&node, 13), NOW);
+    node.handle_message(earlier, says(&node, 0), NOW);
     assert_eq!(
         disconnects(&node.drain_actions()),
         vec![(
             earlier,
             DisconnectReason::NoCommonVersion {
-                theirs: ProtocolVersion(13)
+                theirs: ProtocolVersion(0)
             }
         )]
     );
@@ -364,7 +364,7 @@ fn a_peer_of_an_earlier_version_is_refused_and_a_later_one_speaks_this_one() {
     let later = PeerId(2);
     node.peer_connected(later, ip(2), Direction::Inbound, NOW);
     node.drain_actions();
-    node.handle_message(later, says(&node, 15), NOW);
+    node.handle_message(later, says(&node, 2), NOW);
     assert_eq!(disconnects(&node.drain_actions()), vec![]);
     assert_eq!(node.num_peers(), 1);
 }

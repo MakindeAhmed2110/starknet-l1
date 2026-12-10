@@ -879,8 +879,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 TransferStatusEntry::Requested(_) | TransferStatusEntry::Examined(_) => None,
             })
             // The rule, not a substitute: every block of the current chain holds the request
-            // of each transfer it queued (format version 15), so a transfer without one was
-            // paid.
+            // of each transfer it queued, so a transfer without one was paid.
             .unwrap_or(TransferEffect::Paid)
     }
 

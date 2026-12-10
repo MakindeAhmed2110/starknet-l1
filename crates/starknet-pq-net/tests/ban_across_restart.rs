@@ -55,8 +55,8 @@ fn node_config() -> NodeConfig {
     NodeConfig {
         network: NETWORK,
         relay_txs: true,
-        min_version: ProtocolVersion::V14,
-        max_version: ProtocolVersion::V14,
+        min_version: ProtocolVersion::V1,
+        max_version: ProtocolVersion::V1,
         genesis: BlockHeader {
             parent_hash: BlockHash::default(),
             tx_list_commitment: tx_list_root(&[]),

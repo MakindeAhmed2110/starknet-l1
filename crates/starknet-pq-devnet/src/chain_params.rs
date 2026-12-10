@@ -434,8 +434,8 @@ impl ChainParams {
         NodeConfig {
             network: self.network,
             relay_txs,
-            min_version: ProtocolVersion::V14,
-            max_version: ProtocolVersion::V14,
+            min_version: ProtocolVersion::V1,
+            max_version: ProtocolVersion::V1,
             genesis: self.genesis(),
             genesis_accounts,
             signature_scheme: self.scheme,

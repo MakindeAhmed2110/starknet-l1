@@ -138,8 +138,9 @@ pub use ledger_core::NetworkId;
 pub struct ProtocolVersion(pub u16);
 
 impl ProtocolVersion {
-    /// The only version this build speaks.
-    pub const V14: Self = Self(14);
+    /// The only version this build speaks. The count restarted at 1 with the connection's
+    /// magic (`starknet-pq-net`'s `framing::MAGIC`), which keeps out every build before it.
+    pub const V1: Self = Self(1);
 }
 
 impl Encode for ProtocolVersion {

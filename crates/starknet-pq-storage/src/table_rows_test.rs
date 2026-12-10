@@ -199,7 +199,7 @@ fn test_an_account_row_is_the_balance_the_nonce_the_alert_level_and_its_time_in_
 
 #[test]
 fn test_an_account_row_written_before_the_alert_time_is_refused() {
-    // A row of format version 5 and before ends with the alert level, in 25 bytes.
+    // A row of a build before the alert time ends with the alert level, in 25 bytes.
     let mut bytes = 500_u128.to_le_bytes().to_vec();
     bytes.extend_from_slice(&4_u64.to_le_bytes());
     bytes.push(0);

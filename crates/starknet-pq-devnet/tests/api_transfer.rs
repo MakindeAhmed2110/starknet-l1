@@ -305,7 +305,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     assert_eq!(
         result(api, "spq_getNetwork", json!({})).await,
         json!({
-            "api_version": "0.7.0",
+            "api_version": "0.1.0",
             "network_id": 45,
             "genesis_hash": genesis_hash,
             "scheme": "SLH-BLAKE2s-128s",

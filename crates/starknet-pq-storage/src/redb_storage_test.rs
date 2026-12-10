@@ -8,6 +8,7 @@ use ledger_core::{
     KIND_GAS_MAX, KeyHash, NetworkId, Nonce, PublicKey, Salt, Signature, SignatureScheme,
     SignerSet, TipCaps, TransactionBody, TransactionVersion, WatchtowerWhitelist,
 };
+use redb::TableHandle;
 use starknet_pq_p2p::authorization_proof::{ProofBytes, ProofOutput};
 use starknet_pq_p2p::authorization_record::{AuthorizationRecord, KeyBits, SignerKeys};
 use starknet_pq_p2p::bitcoin_job::BitcoinJob;
@@ -804,36 +805,6 @@ fn every_write_of_the_proven_chain_is_synced() {
     }
 }
 
-#[test]
-fn a_file_written_before_the_proven_chain_tables_opens_with_them_empty_and_its_state_kept() {
-    let directory = TempDir::new().unwrap();
-    let mut in_memory = MemoryStorage::new();
-    {
-        let mut on_disk = open(&directory);
-        for ops in writes() {
-            on_disk.write(ops.clone());
-            in_memory.write(ops);
-        }
-        // A file of this format version from before these tables has none of them.
-        let transaction = on_disk.database.begin_write().unwrap();
-        assert!(transaction.delete_table(PROVEN_RANGES).unwrap());
-        assert!(transaction.delete_table(BLOCK_RECORDS).unwrap());
-        assert!(transaction.delete_table(CHECKPOINTS).unwrap());
-        transaction.commit().unwrap();
-    }
-    let mut reopened = open(&directory);
-    assert_eq!(contents(&reopened), contents(&in_memory));
-    assert_eq!(proven_contents(&reopened), proven_contents(&in_memory));
-    assert_eq!(reopened.chain_proof(), None);
-    // The tables it gained take the writes.
-    for ops in proven_chain_writes() {
-        reopened.write(ops.clone());
-        in_memory.write(ops);
-    }
-    assert_eq!(proven_contents(&reopened), proven_contents(&in_memory));
-    assert_eq!(contents(&reopened), contents(&in_memory));
-}
-
 fn open(directory: &TempDir) -> RedbStorage {
     RedbStorage::open(directory.path().join("chain.redb")).unwrap()
 }
@@ -952,10 +923,11 @@ fn a_file_another_process_holds_open_is_refused() {
 }
 
 #[test]
-fn a_refused_file_of_another_format_version_keeps_every_row_it_held() {
-    // A file of version 3 with what its build stored: a transaction marked as taken on a
-    // proof and held whole. This build refuses the file, so it must not migrate the
-    // transaction on the way.
+fn test_a_refused_file_of_an_earlier_build_keeps_every_row_it_held() {
+    // A file of a build before the format version restarted at 1, with what that build
+    // stored: a transaction marked as taken on a proof and held whole. This build refuses
+    // the file, so it must not migrate the transaction on the way, nor mark the file as its
+    // own.
     let directory = TempDir::new().unwrap();
     let path = directory.path().join("chain.redb");
     let whole = transaction(1, 0);
@@ -966,7 +938,7 @@ fn a_refused_file_of_another_format_version_keeps_every_row_it_held() {
         {
             let mut chain_meta = write.open_table(CHAIN_META).unwrap();
             chain_meta
-                .insert(FORMAT_VERSION_KEY, 3_u64.to_be_bytes().as_slice())
+                .insert(EARLIER_FORMAT_VERSION_KEY, 15_u64.to_be_bytes().as_slice())
                 .unwrap();
             write
                 .open_table(TXS)
@@ -983,7 +955,7 @@ fn a_refused_file_of_another_format_version_keeps_every_row_it_held() {
     }
     let error = RedbStorage::open(&path).unwrap_err();
     assert!(
-        matches!(&error, OpenError::FormatVersion { found } if *found == 3_u64.to_be_bytes()),
+        matches!(&error, OpenError::EarlierBuild { found } if *found == 15_u64.to_be_bytes()),
         "{error}"
     );
 
@@ -1006,49 +978,99 @@ fn a_refused_file_of_another_format_version_keeps_every_row_it_held() {
         &[9; 32]
     );
     assert_eq!(
-        chain_meta.get(FORMAT_VERSION_KEY).unwrap().unwrap().value(),
-        3_u64.to_be_bytes().as_slice()
+        chain_meta
+            .get(EARLIER_FORMAT_VERSION_KEY)
+            .unwrap()
+            .unwrap()
+            .value(),
+        15_u64.to_be_bytes().as_slice()
     );
+    assert!(chain_meta.get(FORMAT_VERSION_KEY).unwrap().is_none());
     assert!(read.open_table(TX_BODIES).is_err());
     assert!(read.open_table(HEADERS).is_err());
 }
 
 #[test]
-fn a_file_of_another_format_version_is_refused() {
-    assert_eq!(FORMAT_VERSION, 15);
-    // Version 2 had the proof of work in the header row and no `seals` table. Version 3 had
-    // undo records of overwritten records and created addresses, which do not decode as the
-    // rows of version 4. Version 4 had a miner address in each seal. Version 5 had rows of
-    // `accounts` that end with the alert level, without the time the alert was raised.
-    // Version 6 had no queue of delayed transfers: neither its tables nor its rows in an undo
-    // record. Version 7 had headers of 136 bytes, without the release commitment. Version 8
-    // had the tables of delayed actions and of an account's slots, and gave the queue and
-    // its counter the tags 4 and 5 in an undo record. Version 9 had a chain's work in 16
-    // bytes. Version 10 had headers of 168 bytes, with a target of 16. Version 11 held the
-    // original transfer in `txs` and `tx_bodies`, and no `proven_signers`. Version 12 had no
-    // `block_signer_keys`, which every block of the current chain above genesis has a row of.
-    // Version 13 held a block's transaction IDs alone in `block_txs`. Version 14 had no
-    // `transfer_status`, and no `block_releases` row for a block connected before that table
-    // was added: every block of the current chain above genesis has its rows of both.
-    for other_version in [1_u64, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16] {
-        let directory = TempDir::new().unwrap();
+fn test_a_file_of_another_format_version_is_refused() {
+    assert_eq!(FORMAT_VERSION, 1);
+    // A refused file keeps its one table and its one row: nothing is created or written.
+    let only_row = |key: &str, version: u64| {
+        (
+            vec![CHAIN_META.name().to_string()],
+            vec![(key.to_string(), version.to_be_bytes().to_vec())],
+        )
+    };
+    for other_version in [0_u64, 2] {
+        let directory = file_with_meta_row(FORMAT_VERSION_KEY, other_version);
         let path = directory.path().join("chain.redb");
-        {
-            let database = Database::create(&path).unwrap();
-            let transaction = database.begin_write().unwrap();
-            transaction
-                .open_table(CHAIN_META)
-                .unwrap()
-                .insert(FORMAT_VERSION_KEY, other_version.to_be_bytes().as_slice())
-                .unwrap();
-            transaction.commit().unwrap();
-        }
         let error = RedbStorage::open(&path).unwrap_err();
         assert!(
             matches!(&error, OpenError::FormatVersion { found } if *found == other_version.to_be_bytes()),
             "{error}"
         );
+        assert_eq!(
+            tables_and_meta_rows(&path),
+            only_row(FORMAT_VERSION_KEY, other_version)
+        );
     }
+    // A build before the count restarted wrote versions 1 to 15 under the earlier key: each
+    // is refused, 1 included, which is not this build's version 1.
+    for earlier_version in 1_u64..=15 {
+        let directory = file_with_meta_row(EARLIER_FORMAT_VERSION_KEY, earlier_version);
+        let path = directory.path().join("chain.redb");
+        let error = RedbStorage::open(&path).unwrap_err();
+        assert!(
+            matches!(&error, OpenError::EarlierBuild { found } if *found == earlier_version.to_be_bytes()),
+            "{error}"
+        );
+        assert_eq!(
+            tables_and_meta_rows(&path),
+            only_row(EARLIER_FORMAT_VERSION_KEY, earlier_version)
+        );
+    }
+    // A file of this build's version without the earlier key's row opens, and gains the row.
+    let directory = file_with_meta_row(FORMAT_VERSION_KEY, FORMAT_VERSION);
+    let path = directory.path().join("chain.redb");
+    drop(RedbStorage::open(&path).unwrap());
+    assert_eq!(
+        tables_and_meta_rows(&path).1,
+        vec![
+            (
+                EARLIER_FORMAT_VERSION_KEY.to_string(),
+                u64::MAX.to_be_bytes().to_vec()
+            ),
+            (
+                FORMAT_VERSION_KEY.to_string(),
+                FORMAT_VERSION.to_be_bytes().to_vec()
+            ),
+        ]
+    );
+}
+
+#[test]
+fn test_a_file_of_this_build_holds_a_version_every_earlier_build_refuses() {
+    // A build before the restart reads only the earlier key, takes a file without it for a
+    // new one and refuses any version but its own, 1 to 15. This build's file holds there a
+    // version no build had, so an earlier build refuses the file instead of writing its own
+    // version beside this build's rows; this build opens the file again.
+    let directory = TempDir::new().unwrap();
+    let path = directory.path().join("chain.redb");
+    drop(RedbStorage::open(&path).unwrap());
+    let read_versions = || {
+        let database = Database::create(&path).unwrap();
+        let read = database.begin_read().unwrap();
+        let chain_meta = read.open_table(CHAIN_META).unwrap();
+        let row = |key| chain_meta.get(key).unwrap().unwrap().value().to_vec();
+        (row(FORMAT_VERSION_KEY), row(EARLIER_FORMAT_VERSION_KEY))
+    };
+    let expected = (
+        FORMAT_VERSION.to_be_bytes().to_vec(),
+        u64::MAX.to_be_bytes().to_vec(),
+    );
+    assert_eq!(read_versions(), expected);
+
+    drop(RedbStorage::open(&path).unwrap());
+    assert_eq!(read_versions(), expected);
 }
 
 #[test]
@@ -1118,119 +1140,6 @@ fn a_file_that_is_not_a_database_is_refused() {
     .unwrap();
     let error = RedbStorage::open(&path).unwrap_err();
     assert!(matches!(error, OpenError::Database(_)), "{error}");
-}
-
-#[test]
-fn a_file_written_before_the_body_tables_opens_with_them_empty_and_its_state_kept() {
-    let directory = TempDir::new().unwrap();
-    let mut all_writes = writes();
-    // The last two writes are the ones about rows that hold a body alone.
-    let body_writes = all_writes.split_off(all_writes.len() - 2);
-    let mut in_memory = MemoryStorage::new();
-    {
-        let mut on_disk = open(&directory);
-        for ops in &all_writes {
-            on_disk.write(ops.clone());
-            in_memory.write(ops.clone());
-        }
-        // A file of this format version from before these tables has neither of them.
-        let transaction = on_disk.database.begin_write().unwrap();
-        assert!(transaction.delete_table(PROVEN_TXS).unwrap());
-        assert!(transaction.delete_table(TX_BODIES).unwrap());
-        transaction.commit().unwrap();
-    }
-    let mut reopened = open(&directory);
-    assert_eq!(contents(&reopened), contents(&in_memory));
-    // The tables it gained take the body writes.
-    for ops in body_writes {
-        reopened.write(ops.clone());
-        in_memory.write(ops);
-    }
-    assert_eq!(contents(&reopened), contents(&in_memory));
-    assert_eq!(
-        reopened.proven_by(transaction(1, 0).tx_hash()),
-        in_memory.proven_by(transaction(1, 0).tx_hash())
-    );
-    assert!(reopened.proven_by(transaction(1, 0).tx_hash()).is_some());
-}
-
-#[test]
-fn test_a_file_written_before_the_queue_s_tables_opens_with_them_empty_and_its_state_kept() {
-    let directory = TempDir::new().unwrap();
-    let address = Address::from([0xa1; 32]);
-    {
-        let mut on_disk = open(&directory);
-        on_disk.write(vec![WriteOp::PutStateRow(StateRow::Account(
-            address,
-            account(1_000, 3),
-        ))]);
-        // A file of this format version from before the queue has neither of its tables.
-        let transaction = on_disk.database.begin_write().unwrap();
-        assert!(transaction.delete_table(DELAYED_TRANSFERS).unwrap());
-        assert!(transaction.delete_table(DELAYED_META).unwrap());
-        transaction.commit().unwrap();
-    }
-    let mut reopened = open(&directory);
-    assert_eq!(reopened.account(address), account(1_000, 3));
-    assert_eq!(reopened.first_delayed_transfer(queue_key(0, 0)), None);
-    assert_eq!(reopened.next_delayed_sequence_number(), 0);
-    // The tables it gained take writes.
-    reopened.write(vec![
-        WriteOp::PutStateRow(StateRow::DelayedTransfer(
-            queue_key(120, 0),
-            Some(queued_transfer(1)),
-        )),
-        WriteOp::PutStateRow(StateRow::DelayedSequence(1)),
-    ]);
-    drop(reopened);
-    let reopened = open(&directory);
-    assert_eq!(
-        reopened.first_delayed_transfer(queue_key(0, 0)),
-        Some((queue_key(120, 0), queued_transfer(1)))
-    );
-    assert_eq!(reopened.next_delayed_sequence_number(), 1);
-    assert_eq!(reopened.account(address), account(1_000, 3));
-}
-
-#[test]
-fn a_file_written_before_the_account_configs_table_opens_with_it_empty_and_its_state_kept() {
-    let directory = TempDir::new().unwrap();
-    let (address_a, address_b) = (Address::from([0xa1; 32]), Address::from([0xa2; 32]));
-    {
-        let mut on_disk = open(&directory);
-        on_disk.write(vec![
-            WriteOp::PutStateRow(StateRow::Account(address_a, account(1_000, 3))),
-            WriteOp::PutStateRow(StateRow::Account(address_b, account(2_000, 0))),
-            WriteOp::PutStateRow(StateRow::DelayedTransfer(
-                queue_key(120, 0),
-                Some(queued_transfer(1)),
-            )),
-            WriteOp::PutStateRow(StateRow::DelayedSequence(1)),
-        ]);
-        // A file of this format version from before the table does not have it.
-        let transaction = on_disk.database.begin_write().unwrap();
-        assert!(transaction.delete_table(ACCOUNT_CONFIGS).unwrap());
-        transaction.commit().unwrap();
-    }
-    let queue_head = Some((queue_key(120, 0), queued_transfer(1)));
-    let mut reopened = open(&directory);
-    assert_eq!(reopened.account(address_a), account(1_000, 3));
-    assert_eq!(reopened.account(address_b), account(2_000, 0));
-    assert_eq!(reopened.first_delayed_transfer(queue_key(0, 0)), queue_head);
-    assert_eq!(reopened.next_delayed_sequence_number(), 1);
-    assert_eq!(reopened.account_config(address_a), None);
-    assert_eq!(reopened.account_config(address_b), None);
-    // The table it gained takes writes.
-    reopened.write(vec![WriteOp::PutStateRow(StateRow::AccountConfig(
-        address_a,
-        Some(account_config(1)),
-    ))]);
-    drop(reopened);
-    let reopened = open(&directory);
-    assert_eq!(reopened.account_config(address_a), Some(account_config(1)));
-    assert_eq!(reopened.account_config(address_b), None);
-    assert_eq!(reopened.account(address_a), account(1_000, 3));
-    assert_eq!(reopened.first_delayed_transfer(queue_key(0, 0)), queue_head);
 }
 
 /// The address of generated account `index`.
@@ -1684,4 +1593,42 @@ proptest::proptest! {
             assert_same_state_and_undo_records(&on_disk, &in_memory, &block_hashes);
         }
     }
+}
+
+/// A directory holding `chain.redb`, a file whose one row is the `chain_meta` row `key` with
+/// `version` in eight big-endian bytes.
+fn file_with_meta_row(key: &str, version: u64) -> TempDir {
+    let directory = TempDir::new().unwrap();
+    let database = Database::create(directory.path().join("chain.redb")).unwrap();
+    let transaction = database.begin_write().unwrap();
+    transaction
+        .open_table(CHAIN_META)
+        .unwrap()
+        .insert(key, version.to_be_bytes().as_slice())
+        .unwrap();
+    transaction.commit().unwrap();
+    directory
+}
+
+/// The names of the tables of the file at `path`, sorted, and its `chain_meta` rows, by key.
+fn tables_and_meta_rows(path: &Path) -> (Vec<String>, Vec<(String, Vec<u8>)>) {
+    let database = Database::create(path).unwrap();
+    let read = database.begin_read().unwrap();
+    let mut table_names: Vec<String> = read
+        .list_tables()
+        .unwrap()
+        .map(|table| table.name().to_string())
+        .collect();
+    table_names.sort();
+    let meta_rows = read
+        .open_table(CHAIN_META)
+        .unwrap()
+        .iter()
+        .unwrap()
+        .map(|row| {
+            let (key, value) = row.unwrap();
+            (key.value().to_string(), value.value().to_vec())
+        })
+        .collect();
+    (table_names, meta_rows)
 }

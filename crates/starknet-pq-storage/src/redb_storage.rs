@@ -64,7 +64,7 @@ const MAIN_CHAIN: TableDefinition<u64, HashKey> = TableDefinition::new("main_cha
 const ACCOUNTS: TableDefinition<HashKey, &[u8]> = TableDefinition::new("accounts");
 /// Address → the encoded config row of an account that set a definition: the definition, with
 /// each of its keys as the hash of the key (design §4.2), the cancel count and the pending
-/// change; no row for an account that set none. A file written before it gains it empty.
+/// change; no row for an account that set none.
 const ACCOUNT_CONFIGS: TableDefinition<HashKey, &[u8]> = TableDefinition::new("account_configs");
 /// The key of a delayed transfer, its release time then its sequence number, each big-endian →
 /// the encoded transfer that waits in the queue (`docs/agents/ACCOUNT_TX_DESIGN.md`, 2.1). The
@@ -86,35 +86,31 @@ const PROVEN_TXS: TableDefinition<HashKey, HashKey> = TableDefinition::new("prov
 /// row for each row of `proven_txs`, written and deleted with it.
 const PROVEN_SIGNERS: TableDefinition<HashKey, &[u8]> = TableDefinition::new("proven_signers");
 /// `tx_id` → the encoded body of a `txs` row without an authorization (design §8.7): `txs`
-/// holds the rows with one. Every file of this build's format version has the table: the
-/// builds before it wrote earlier versions, which are refused as they are.
+/// holds the rows with one.
 const TX_BODIES: TableDefinition<HashKey, &[u8]> = TableDefinition::new("tx_bodies");
 
-/// `after` → the encoded range of the proven chain that starts after that block (design
-/// §8.4). A file written before it gains it empty.
+/// `after` → the encoded range of the proven chain that starts after that block (design §8.4).
 const PROVEN_RANGES: TableDefinition<HashKey, &[u8]> = TableDefinition::new("proven_ranges");
-/// Block hash → the records of the block's transactions, in block order (design §8.2). A file
-/// written before it gains it empty.
+/// Block hash → the records of the block's transactions, in block order (design §8.2).
 const BLOCK_RECORDS: TableDefinition<HashKey, &[u8]> = TableDefinition::new("block_records");
 /// Block hash → the keys that signed each of the block's transactions
 /// ([`encode_block_signer_keys`]), for a block of the current chain above genesis.
 const BLOCK_SIGNER_KEYS: TableDefinition<HashKey, &[u8]> =
     TableDefinition::new("block_signer_keys");
 /// Block hash → each row the block's release phase examined, with its sender and its outcome
-/// ([`encode_block_releases`]), for every block of the current chain above genesis (format
-/// version 15). A local table, not state.
+/// ([`encode_block_releases`]), for every block of the current chain above genesis. A local
+/// table, not state.
 const BLOCK_RELEASES: TableDefinition<HashKey, &[u8]> = TableDefinition::new("block_releases");
 /// The ID of the transaction that requested a delayed transfer, then the hash of a block of
 /// the current chain → what the block did with the transfer, encoded as
 /// [`TransferStatusEntry`] encodes, for every transfer that waits a block of the current chain
-/// requested or examined (format version 15). The status index
+/// requested or examined. The status index
 /// (`docs/agents/ACCOUNT_TX_DESIGN.md`, 4.4): a local table, not state.
 const TRANSFER_STATUS: TableDefinition<&[u8; TRANSFER_STATUS_KEY_BYTES], &[u8]> =
     TableDefinition::new("transfer_status");
 /// The bytes of a `transfer_status` key: a transaction ID and a block hash.
 const TRANSFER_STATUS_KEY_BYTES: usize = 64;
-/// The height a checkpoint ends at → the encoded chain proof (design §8.4). A file written
-/// before it gains it empty.
+/// The height a checkpoint ends at → the encoded chain proof (design §8.4).
 const CHECKPOINTS: TableDefinition<u64, &[u8]> = TableDefinition::new("checkpoints");
 
 const TIP_KEY: &str = "tip";
@@ -122,29 +118,22 @@ const TIP_KEY: &str = "tip";
 /// none.
 const LATEST_CHAIN_PROOF_KEY: &str = "latest_chain_proof";
 const NETWORK_PARAMS_KEY: &str = "network_params";
-const FORMAT_VERSION_KEY: &str = "format_version";
-/// The version of the tables and row encodings. A file of another version is refused.
-/// Version 15 holds the table `transfer_status`, and every block of the current chain above
-/// genesis has its rows of it and of `block_releases`: a file of version 14 has no
-/// `transfer_status`, and has no `block_releases` row for a block connected before that
-/// table was added.
-/// Version 14 holds each transaction of a `block_txs` row with the key hashes of the block's
-/// copy, where version 13 held the IDs alone.
-/// Version 13 holds the table `block_signer_keys`, which every block of the current chain
-/// above genesis has a row of: a file of version 12 has none for its blocks.
-/// Version 12 holds the transactions of the account design in `txs` and `tx_bodies`, in an
-/// encoding a build of version 11 does not decode, and the table `proven_signers`.
-/// Version 11 holds headers of 156 bytes, their target in the 4 bytes of its compact form,
-/// where version 10 held headers of 168 bytes with a target of 16.
-/// Version 10 holds a chain's work in 32 bytes, in the rows of `headers` and in the tip, where
-/// version 9 held it in 16.
-/// Version 9 has no tables `delayed_actions` and `delayed_by_account`, and its undo records
-/// number the state tables without them, which a build of version 8 decodes as other tables.
-/// Version 8 holds headers of 168 bytes, with the `release_commitment` a build of version 7
-/// does not decode. Version 7 holds the queue of delayed transfers: the tables `delayed_transfers` and
-/// `delayed_meta`, and their rows in the undo records, which a build of version 6 does not
-/// decode. Version 6 put the time an alert was raised at the end of a row of `accounts`.
-pub const FORMAT_VERSION: u64 = 15;
+/// The `chain_meta` row of the file's format version, [`FORMAT_VERSION`] in a file of this
+/// build.
+const FORMAT_VERSION_KEY: &str = "storage_format";
+/// The `chain_meta` row under which every build before the format version restarted at 1
+/// stored its version: a file that holds one of their versions there is refused, whatever the
+/// version. A file of this build holds [`VERSION_EARLIER_BUILDS_REFUSE`] there.
+const EARLIER_FORMAT_VERSION_KEY: &str = "format_version";
+/// What a file of this build holds under [`EARLIER_FORMAT_VERSION_KEY`]: a version no build
+/// had. A build before the restart reads only that row and refuses a version other than its
+/// own, so it refuses a file of this build, where without the row it would take the file for
+/// a new one and write its own version beside this build's rows.
+const VERSION_EARLIER_BUILDS_REFUSE: [u8; 8] = u64::MAX.to_be_bytes();
+/// The version of the tables and row encodings. A file of another version is refused, and so
+/// is a file of a build before the count restarted at 1, which holds its version under
+/// another key.
+pub const FORMAT_VERSION: u64 = 1;
 
 /// Why a database file could not be opened.
 #[derive(Debug)]
@@ -156,6 +145,9 @@ pub enum OpenError {
     Tables(redb::Error),
     /// The file was written with another version of the tables.
     FormatVersion { found: Vec<u8> },
+    /// The file was written by a build before the format version restarted at 1, under the
+    /// version `found`.
+    EarlierBuild { found: Vec<u8> },
 }
 
 impl fmt::Display for OpenError {
@@ -168,6 +160,11 @@ impl fmt::Display for OpenError {
                 "the storage has format version {found:?}, this build reads version \
                  {FORMAT_VERSION}"
             ),
+            Self::EarlierBuild { found } => write!(
+                formatter,
+                "the storage was written by a build before the format version restarted at 1, \
+                 under version {found:?}: start it afresh"
+            ),
         }
     }
 }
@@ -179,6 +176,16 @@ impl std::error::Error for OpenError {}
 pub struct OtherNetwork {
     /// The parameters the file was first bound to.
     pub stored: Vec<u8>,
+}
+
+/// Whose format a database file is in, as its `chain_meta` rows say.
+enum StoredFormat {
+    /// This build's: [`FORMAT_VERSION`], or a new file.
+    ThisBuild,
+    /// Another version, `found`.
+    Other { found: Vec<u8> },
+    /// A build's before the format version restarted at 1, under the version `found`.
+    EarlierBuild { found: Vec<u8> },
 }
 
 /// The tables in a redb database file.
@@ -198,11 +205,11 @@ impl RedbStorage {
     /// See [`OpenError`].
     pub fn open(path: impl AsRef<Path>) -> Result<Self, OpenError> {
         let database = Database::create(path).map_err(OpenError::Database)?;
-        let found = Self::create_tables(&database).map_err(OpenError::Tables)?;
-        if found != FORMAT_VERSION.to_be_bytes() {
-            return Err(OpenError::FormatVersion { found });
+        match Self::create_tables(&database).map_err(OpenError::Tables)? {
+            StoredFormat::ThisBuild => Ok(Self { database }),
+            StoredFormat::Other { found } => Err(OpenError::FormatVersion { found }),
+            StoredFormat::EarlierBuild { found } => Err(OpenError::EarlierBuild { found }),
         }
-        Ok(Self { database })
     }
 
     /// Binds the file to a network: the first call stores `params`, the caller's description
@@ -237,22 +244,36 @@ impl RedbStorage {
     }
 
     /// Creates the tables a new file lacks, so that reads never meet a missing table, and
-    /// returns the file's format version, which a new file gets from this build. A file of
-    /// another format version is returned as it is: nothing is created, migrated or deleted in
-    /// a file this build refuses.
-    fn create_tables(database: &Database) -> Result<Vec<u8>, redb::Error> {
+    /// says whose format the file is in; a new file gets this build's. A file of another
+    /// format is left as it is: nothing is created, migrated or deleted in a file this build
+    /// refuses.
+    fn create_tables(database: &Database) -> Result<StoredFormat, redb::Error> {
         let transaction = database.begin_write()?;
-        let stored_version = transaction
-            .open_table(CHAIN_META)?
-            .get(FORMAT_VERSION_KEY)?
-            .map(|row| row.value().to_vec());
+        let (stored_version, earlier_version) = {
+            let chain_meta = transaction.open_table(CHAIN_META)?;
+            let row = |key| {
+                chain_meta
+                    .get(key)
+                    .map(|row| row.map(|row| row.value().to_vec()))
+            };
+            (row(FORMAT_VERSION_KEY)?, row(EARLIER_FORMAT_VERSION_KEY)?)
+        };
+        // Each return before the commit drops the transaction: the file stays as it was found.
+        if let Some(found) = &earlier_version
+            && found != &VERSION_EARLIER_BUILDS_REFUSE
+        {
+            return Ok(StoredFormat::EarlierBuild {
+                found: found.clone(),
+            });
+        }
         if let Some(found) = &stored_version
             && found != &FORMAT_VERSION.to_be_bytes()
         {
-            // Dropped without a commit: the file stays as it was found.
-            return Ok(found.clone());
+            return Ok(StoredFormat::Other {
+                found: found.clone(),
+            });
         }
-        let version = {
+        {
             transaction.open_table(TXS)?;
             transaction.open_table(POOL_MEMBERS)?;
             transaction.open_table(HEADERS)?;
@@ -275,19 +296,21 @@ impl RedbStorage {
             transaction.open_table(PROVEN_TXS)?;
             transaction.open_table(PROVEN_SIGNERS)?;
             transaction.open_table(TX_BODIES)?;
+            // Each row read above holds this build's value or is absent, as both are in a new
+            // file; an absent one is written with this build's value.
             let mut chain_meta = transaction.open_table(CHAIN_META)?;
-            // The version read above: this build's, or none in a file that is new.
-            match stored_version {
-                Some(stored) => stored,
-                None => {
-                    let version = FORMAT_VERSION.to_be_bytes();
-                    chain_meta.insert(FORMAT_VERSION_KEY, version.as_slice())?;
-                    version.to_vec()
-                }
+            if stored_version.is_none() {
+                chain_meta.insert(FORMAT_VERSION_KEY, FORMAT_VERSION.to_be_bytes().as_slice())?;
             }
-        };
+            if earlier_version.is_none() {
+                chain_meta.insert(
+                    EARLIER_FORMAT_VERSION_KEY,
+                    VERSION_EARLIER_BUILDS_REFUSE.as_slice(),
+                )?;
+            }
+        }
         transaction.commit()?;
-        Ok(version)
+        Ok(StoredFormat::ThisBuild)
     }
 
     fn try_write(&self, ops: Vec<WriteOp>) -> Result<(), redb::Error> {

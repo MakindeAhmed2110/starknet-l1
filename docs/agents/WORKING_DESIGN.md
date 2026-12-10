@@ -176,8 +176,7 @@ For the state of the account design (sections 4.2 and 5.1; the node storage layo
     transfers. The release time in a key is the time the row is next examined, not a promise: the release
     phase (item 30) computes the release point again when it examines the row. Nothing is reserved: the
     amounts stay in the sender's balance until a block releases the row. The change that moved
-    the time of an alert into the row of `accounts` raised the storage format version to 6, and the queue
-    raised it to 7.
+    the time of an alert into the row of `accounts` changed the storage format, and so did the queue.
 
 For the rules of the account design, which the state of item 29 is laid out for
 (`docs/agents/ACCOUNT_TX_DESIGN.md` has the reasons and the cases; the node storage layout design). The
@@ -406,8 +405,7 @@ step):
 
 34. **A node carries, stores and applies the transactions of the account design, and no other.** Every
     message that carries a transaction or a body, every stored transaction and body, the pool, the
-    templates, the API and the wallet are on `ledger_core::transaction_kinds::Transaction` (protocol
-    version 12, storage format version 13). The original transfer stays in `ledger_core` for the
+    templates, the API and the wallet are on `ledger_core::transaction_kinds::Transaction`. The original transfer stays in `ledger_core` for the
     authorization circuit and the demo wallet's signer; no node accepts it. What the node does with the new
     transactions:
     - **Arrival.** A transaction's signatures are verified once, without the state
@@ -469,8 +467,8 @@ step):
       bits, and returns both for each transaction (`ResolvedSigners`). Executing a block under the
       hashes of the keys its list names gives their bits, and a covered record of the block must have
       those bits (`check_record`): the proof covers the keys the list names. A node keeps
-      the bits of every transaction of each block of its current chain (table `block_signer_keys`, storage
-      format version 13, written and deleted with the block's undo record). A prover makes a block's
+      the bits of every transaction of each block of its current chain (table `block_signer_keys`,
+      written and deleted with the block's undo record). A prover makes a block's
       records from them; extending the proven chain over held blocks checks a listed covered record
       against them (`check_record`). A prover covers any transaction whose signatures are all of the
       proven scheme, a later one and one the guardian co-signs included: the owner's entries first, then
@@ -501,14 +499,13 @@ step):
     alone, so it does not say which signed copy a block holds. Each entry of a block's transaction list is the
     ID with the hash of the owner's key that signed the block's copy and, when the guardian co-signed, the
     guardian's (`tx_entry`, 2.0), and the leaf of `tx_list_commitment` is the entry (6.1). `BlockAnnounce`,
-    `BlockTxIds` and the table `block_txs` carry the entries (protocol version 13, storage format version 14),
+    `BlockTxIds` and the table `block_txs` carry the entries,
     so a node that holds a body without its signatures can still recompute and serve a block's commitment.
     A producer lists each transaction with the keys of the copy it executed. The ID, the pool and every lookup
     by ID are unchanged. A copy is the block's only when it is signed by the keys its entry names: a node
     holds the copies pending blocks need by entry, asks for the block's copy though it holds another, and
     executes a block under the keys its list names, whatever the keys of its `txs` rows (4.4 step 3, 4.5
-    step 5, E4). A request for a block's transactions names their entries (`GetListedTxs`, protocol version
-    14), and a peer answers with the copy each entry names or not at all (2.3); a copy of other keys in
+    step 5, E4). A request for a block's transactions names their entries (`GetListedTxs`), and a peer answers with the copy each entry names or not at all (2.3); a copy of other keys in
     the reply is refused before any state is read (4.4). Fast sync takes the keys from the list too (8.4,
     8.5): a covered record must name the keys its block's entry names, a record that names others is the
     listing's fault, and a node that holds a copy of other keys extends its proven chain all the same.
@@ -550,32 +547,14 @@ candidates a producer may send a miner; a difficulty adjustment in the protocol 
 as implemented: the gas costs are placeholders (a signature verification is 50,000); every undo
 record of the current chain is kept, none is pruned; the wallet, which is not told which recipients have a
 record, budgets for all of them being new; a database file of a format version other than this build's, which
-is 15, is refused. Of fast sync (section 8, items 20 to 22 and 26), the opening of section 8 says what is not
-built. The protocol version is 14, the only one a node
-speaks: a peer of an earlier one is refused at the handshake. The proof and its prover are in
-`prover/crates/circuit_proofs`, on the nightly toolchain, and its verifier in
-`crates/starknet-pq-proof-verifier`, on stable. The state table of item 31
-(`account_configs`) is not part of the format version: a file without
-it gains it empty. The layout of a row of `accounts` is part of it: format version 6 put the time an
-alert was raised at the end of the row and of its copies in the undo records, and a file of version 5, whose
-rows end with the alert level, is refused. Format version 7 added the queue of delayed
-transfers: the tables `delayed_transfers` and `delayed_meta`, and their rows in the undo records. Format
-version 8 and protocol version 9 are the header's `release_commitment` (6.1), which changes every stored
-header and every header a peer sends. Format version 9 removed the tables `delayed_actions` and
-`delayed_by_account` of the rules the account design replaced, and numbers the state tables of an undo
-record without them. Format version 10 and protocol version 10 are a chain's work in 32 bytes (2.0), in the
-rows of `headers`, in the tip and in the `Handshake`. Format version 11 and protocol version 11 are the header's
-target in its compact form (6.1): a header of 156 bytes where it was 168, and another hash for every block.
-Format version 12 and protocol version 12 are the transactions of the account design (item 34): every stored
-transaction and body, and every one a peer sends, is in their encoding, and a row that holds a body alone has
-the keys that signed it in the table `proven_signers`. Format version 13 is the table `block_signer_keys`
-(item 34): the bits of every transaction of each block of the current chain. Format version 14 and protocol
-version 13 are the entries of a block's transaction list (item 35): each ID with the key hashes of the block's
-copy, in `block_txs`, `BlockAnnounce` and `BlockTxIds`, and under the commitment's leaf. Protocol version 14
-is `GetListedTxs` (item 35): a request for the copies of a block's transactions names their entries.
-Format version 15 is the local table `transfer_status` (item 30), and the rule that every block of the
-current chain above genesis has its rows of it and of `block_releases`: a file of version 14 has no
-`transfer_status`, and no `block_releases` row for a block connected before that table was added.
+is 1, is refused. Of fast sync (section 8, items 20 to 22 and 26), the opening of section 8 says what is not
+built. The protocol version is 1, the only one a node speaks. The storage format version and the protocol version
+restarted at 1 before the first release: a database file of a build before the restart holds its version under
+another key and is refused whatever the version, a file of this build holds under that key a version no build
+had, so that such a build refuses it in turn rather than take it for a new file, and a node of such a build sends
+another magic and gets no further than the preamble (1.4). The proof and its prover are in
+`prover/crates/circuit_proofs`, on the nightly toolchain, and its verifier in `crates/starknet-pq-proof-verifier`,
+on stable.
 
 Contents:
 1. Discovery
@@ -667,7 +646,7 @@ Open:
 
 **On the wire.**
 
-- The dialer opens one TCP connection and sends the preamble: the magic `SPQ2` and its network ID, 12 bytes. The
+- The dialer opens one TCP connection and sends the preamble: the magic `SPQ3` and its network ID, 12 bytes. The
   acceptor reads it within `preamble_timeout` (5 s). Another network, another protocol, or silence closes the
   connection without a reply.
 - Everything after the preamble is messages, in both directions, each in a frame: a `u32` little-endian length and
@@ -760,7 +739,8 @@ validation, execution) is section 4.
 
 - `Handshake(version, network, relay_txs, seals_candidates, tip, work)`, followed by session authentication (1.2).
   - `version`: protocol version. Both sides use the highest version both support (versioned flow registry).
-    The code speaks one version, 14, and refuses a peer of an earlier one.
+    The code speaks one version, 1, and refuses a peer that offers none it speaks. A node of a build before the
+    version restarted at 1 sends another magic and is refused at the preamble (1.4).
   - `network`: network ID (testnet, mainnet…). A mismatch → disconnect.
   - `relay_txs`: whether the node wants transaction announcements, as the `relay` flag of Bitcoin's `version`
     message. It is not a permission: **any peer may send transactions to any node**, whatever its own flag.
@@ -1936,13 +1916,13 @@ this and needs a new decision.
 | `main_chain` | `height` → `block_hash` | The current chain. | E4, E5 |
 | `chain_meta` | key → value | `tip` (hash, height, total work). `latest_chain_proof`: the node's latest chain proof (8.4). | E4, E5; the chain proof when the proven chain changes (8.4 to 8.6) |
 | `accounts` | address → `(balance, nonce, alert level, time the alert was raised)` | The account state after `chain_meta.tip`. Changed only together with the tip, in the same write batch. No row = no record: balance 0, nonce 0, no alert (4.1). On disk: 33 bytes, the balance, the nonce, the level as one byte and the time as a `u64`, which is 0 in every row until a rule writes it. | E4, E5 |
-| `account_configs` | address → `((List[key hash], threshold, transfer delay, owner delay, recovery delay or never, List[watchtower], guardian or none), cancel count, pending change or none)` | The config row of an account that set a definition (4.2, item 31). First the definition, as a transaction carries it, with each key as its hash: 1 to 8 key hashes, the number of them that sign (1 to their number), the three delays in seconds (the transfer delay at most the owner delay, the owner delay at most 365 days, the recovery delay never or from the owner delay to 365 days, and never when there is no guardian; the network's bounds on the three delays, item 30, are parameters and no bound of the row: the shortest transfer delay, which holds only an account with a guardian, and the longest transfer, owner and recovery delays), at most 8 watchtower addresses and at most one guardian address. On disk: a `u32` count and the key hashes, the threshold as one byte, the transfer delay and the owner delay as a `u64` each, the recovery delay as one byte that is 0 for never or 1 followed by a `u64`, a `u32` count and the watchtowers, then one byte that is 0 for no guardian or 1 followed by its address: 27 bytes, 8 more with a recovery delay, and 32 per key hash or address, so 155 for two of three keys with one watchtower, and at most 579. Each list is sorted with no entry twice, and a row that breaks a bound or the order does not decode. Then the cancel count as a `u64`, and one byte that is 0 for no pending change or 1 followed by it: the change as a transaction carries it, the signer set as one byte (0 the owner, 1 the owner and the guardian, 2 the guardian) and the time of the request as a `u64`. The executor's rules for the transaction kinds write them (item 30) when the node connects a block (`Executor::apply_kinds`), and read the row only as the config in force at a block's timestamp (item 31). The row gained them, and the definition its three delays in place of one, before any node wrote a row, so without a new format version. No row = the account declared no config. State after `chain_meta.tip`, changed only together with the tip. A file written before the table gains it empty. | E4, E5 |
+| `account_configs` | address → `((List[key hash], threshold, transfer delay, owner delay, recovery delay or never, List[watchtower], guardian or none), cancel count, pending change or none)` | The config row of an account that set a definition (4.2, item 31). First the definition, as a transaction carries it, with each key as its hash: 1 to 8 key hashes, the number of them that sign (1 to their number), the three delays in seconds (the transfer delay at most the owner delay, the owner delay at most 365 days, the recovery delay never or from the owner delay to 365 days, and never when there is no guardian; the network's bounds on the three delays, item 30, are parameters and no bound of the row: the shortest transfer delay, which holds only an account with a guardian, and the longest transfer, owner and recovery delays), at most 8 watchtower addresses and at most one guardian address. On disk: a `u32` count and the key hashes, the threshold as one byte, the transfer delay and the owner delay as a `u64` each, the recovery delay as one byte that is 0 for never or 1 followed by a `u64`, a `u32` count and the watchtowers, then one byte that is 0 for no guardian or 1 followed by its address: 27 bytes, 8 more with a recovery delay, and 32 per key hash or address, so 155 for two of three keys with one watchtower, and at most 579. Each list is sorted with no entry twice, and a row that breaks a bound or the order does not decode. Then the cancel count as a `u64`, and one byte that is 0 for no pending change or 1 followed by it: the change as a transaction carries it, the signer set as one byte (0 the owner, 1 the owner and the guardian, 2 the guardian) and the time of the request as a `u64`. The executor's rules for the transaction kinds write them (item 30) when the node connects a block (`Executor::apply_kinds`), and read the row only as the config in force at a block's timestamp (item 31). The row gained them, and the definition its three delays in place of one, before any node wrote a row, so without a new format version. No row = the account declared no config. State after `chain_meta.tip`, changed only together with the tip. | E4, E5 |
 | `delayed_transfers` | `(release time, sequence number)` → `(tx ID, sender, requested at, cancel count, records paid for, List[transfer])` | The queue of delayed transfers (4.2), written when a transfer comes to wait and read, deleted and rewritten by the release phase of a block (item 30), both when the node connects a block (`Executor::apply_kinds`). The key is 16 bytes, the release time then the sequence number, each a big-endian `u64`, so the order of the table is the order of the queue: by release time, then by the order the transfers were queued in. The row: the ID of the transaction that requested the transfer, its sender, the timestamp of the block that included the request and the sender's cancel count at the request as `u64`s, the number of recipient records the request paid to create in one byte, then the transfers as a transaction carries them (133 bytes for one recipient). More records paid for than transfers does not decode. Read in key order: the first row at or after a key. State after `chain_meta.tip`, changed only together with the tip. | E4, E5 |
 | `delayed_meta` | `"next_sequence_number"` → `u64` | The sequence number the next queued transfer takes (4.2), the one row of the table. No row = 0, where the counter starts. State after `chain_meta.tip`, changed only together with the tip. | E4, E5 |
 | `block_undo` | `block_hash` → `List[(state table, key, value before the block or absent)]`, in key order, one entry per row | The undo record of each block of the current chain (4.2): the state rows the block wrote, each as it was before the block. The state tables are `accounts`, `account_configs`, `delayed_transfers` and `delayed_meta`, so a key is an address, the 16 bytes of a queued transfer's key, or nothing for the one row of `delayed_meta`. On disk: a `u32` count, then per entry the table's tag byte (0 for `accounts`, 1 for `account_configs`, 2 for `delayed_transfers`, 3 for `delayed_meta`), the key, and a byte that is 0 for a row that was absent or 1 followed by the length-prefixed row, which for `delayed_meta` is the counter as 8 little-endian bytes. An unknown tag, entries out of key order, a repeated entry and an entry marked as a row that existed whose value is the one an absent row reads as (the empty record, or the counter at 0; no definition and no queued transfer have no value to carry) do not decode. Written when the block is connected, deleted when it is disconnected; a side-chain block has none. How far back they are kept: *open* (4.9). | E4, E5 |
 | `block_signer_keys` | `block_hash` → `List[(owner bits, custody bits)]`, in block order | The keys that signed each transaction of a block of the current chain, as bits under the configs in force at the transaction's point in the block (8.2, 8.3, item 34): what a prover makes the block's records of, and what a listed record is checked against. On disk: a `u32` count, then two bytes a transaction. Written when the block is connected, deleted when it is disconnected, with the undo record; genesis, which holds no transaction, has none. | E4, E5 |
-| `block_releases` | `block_hash` → `List[(sender, tx_id, effect, release time if rescheduled)]`, in the order the release phase examined the rows | Each delayed transfer the release phase of a block of the current chain examined (item 30), with the account that requested it and what became of it: the block's `releases` in the API (`ACCOUNT_TX_DESIGN.md`, 4.4). The outcomes, without the senders, are the list its header's `release_commitment` is the root of. A local table, not state. On disk: a `u32` count, then for each the sender, then the outcome as a leaf of the commitment encodes it. Written when the block is connected, deleted when it is disconnected, with the undo record; genesis has none, and every other block of the current chain has one (format version 15). | E4, E5 |
-| `transfer_status` | `(tx_id, block_hash)` → `requested(sender, cancel count, release time)` or `examined(effect, release time if rescheduled)` | The status index (`ACCOUNT_TX_DESIGN.md`, 4.4): what each block of the current chain did with the delayed transfer `tx_id` requested. The block that included the request holds the account, the account's cancel count at the request and the release time; each block whose release phase examined the transfer's row holds the effect. The status is the entry of the latest of the blocks, which the reader orders by their heights on the chain. A local table, not state. On disk the key is the ID then the hash, so that one transfer's entries are one range. Written when the block is connected, deleted when it is disconnected, with the undo record: the revert deletes the entry of each of the block's transactions and of each transfer its `block_releases` row names, and an ID the block has none for deletes nothing. Every block of the current chain above genesis has its entries (format version 15). | E4, E5 |
+| `block_releases` | `block_hash` → `List[(sender, tx_id, effect, release time if rescheduled)]`, in the order the release phase examined the rows | Each delayed transfer the release phase of a block of the current chain examined (item 30), with the account that requested it and what became of it: the block's `releases` in the API (`ACCOUNT_TX_DESIGN.md`, 4.4). The outcomes, without the senders, are the list its header's `release_commitment` is the root of. A local table, not state. On disk: a `u32` count, then for each the sender, then the outcome as a leaf of the commitment encodes it. Written when the block is connected, deleted when it is disconnected, with the undo record; genesis has none, and every other block of the current chain has one. | E4, E5 |
+| `transfer_status` | `(tx_id, block_hash)` → `requested(sender, cancel count, release time)` or `examined(effect, release time if rescheduled)` | The status index (`ACCOUNT_TX_DESIGN.md`, 4.4): what each block of the current chain did with the delayed transfer `tx_id` requested. The block that included the request holds the account, the account's cancel count at the request and the release time; each block whose release phase examined the transfer's row holds the effect. The status is the entry of the latest of the blocks, which the reader orders by their heights on the chain. A local table, not state. On disk the key is the ID then the hash, so that one transfer's entries are one range. Written when the block is connected, deleted when it is disconnected, with the undo record: the revert deletes the entry of each of the block's transactions and of each transfer its `block_releases` row names, and an ID the block has none for deletes nothing. Every block of the current chain above genesis has its entries. | E4, E5 |
 | `bans` | IP → `banned_at` | Bans for invalid signatures. The ban ends at `banned_at + ban_duration`, with `ban_duration` from the config, so a config change applies to existing bans too. | E2 |
 | `proven_ranges` | `after` (block hash) → `(last, last_height, num_entries, digest or none)` | Fast sync (8.4): each range of the proven chain, keyed by the block before it. Ranges chain from genesis. | when the proven chain changes (8.4 to 8.6) |
 | `block_records` | `block_hash` → `List[record]`, in block order | Fast sync (8.2): which keys signed each transaction of a block of a proven range. | when the proven chain changes (8.4 to 8.6) |
