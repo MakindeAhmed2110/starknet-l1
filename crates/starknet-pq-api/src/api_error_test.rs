@@ -66,12 +66,6 @@ fn errors() -> Vec<(ApiError, i32, &'static str, Option<Value>)> {
             Some(json!({"rule": "NoRecipient"})),
         ),
         (
-            ApiError::SignedByOtherKeys,
-            12,
-            "SIGNED_BY_OTHER_KEYS",
-            None,
-        ),
-        (
             ApiError::TipMoved { tip: tip_ref() },
             20,
             "TIP_MOVED",

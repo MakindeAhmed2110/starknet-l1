@@ -57,7 +57,6 @@ fn every_other_refusal_maps_to_its_own_error() {
                 rule: "NoRecipient".to_owned(),
             },
         ),
-        (Refusal::SignedByOtherKeys, ApiError::SignedByOtherKeys),
     ] {
         assert_eq!(refusal_error(refusal, &account), error, "{refusal:?}");
     }

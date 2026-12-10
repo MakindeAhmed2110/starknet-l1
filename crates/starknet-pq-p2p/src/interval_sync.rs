@@ -1161,15 +1161,14 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 // So does such a copy held in memory, for a pending block or waiting for its
                 // turn: the transaction is written with it. Without one, the body is written
                 // alone with the keys, in place of any row with other keys.
-                let signed = [
-                    sync.transactions.get(tx_id),
-                    self.pending.held(*tx_id),
-                    self.waiting.get(*tx_id),
-                ]
-                .into_iter()
-                .flatten()
-                .find(|copy| signed_by_these_keys(copy))
-                .cloned();
+                let signed = sync
+                    .transactions
+                    .get(tx_id)
+                    .into_iter()
+                    .chain(self.pending.held_copies(*tx_id))
+                    .chain(self.waiting.get(*tx_id))
+                    .find(|copy| signed_by_these_keys(copy))
+                    .cloned();
                 match signed {
                     Some(transaction) => ops.push(WriteOp::PutTx { transaction }),
                     None => ops.push(WriteOp::PutProvenBody {

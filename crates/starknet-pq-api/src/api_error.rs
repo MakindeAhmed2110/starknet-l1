@@ -42,9 +42,6 @@ pub enum ApiError {
     /// one that reads only the transaction and the network's parameters, such as a priority
     /// above the tip cap, never does, so a client does not retry on this code alone.
     RuleNotMet { rule: String },
-    /// The node holds this transaction's body signed by, or proven with, other keys of the
-    /// account than this copy's, and keeps that copy.
-    SignedByOtherKeys,
     /// A read pinned with `at`, and the tip is another block.
     TipMoved { tip: TipRef },
     /// The node's service stopped.
@@ -66,7 +63,6 @@ impl ApiError {
             Self::MarginNotMet { .. } => 9,
             Self::WaitingFull => 10,
             Self::RuleNotMet { .. } => 11,
-            Self::SignedByOtherKeys => 12,
             Self::TipMoved { .. } => 20,
             Self::NodeStopped => INTERNAL_ERROR_CODE,
         }
@@ -86,7 +82,6 @@ impl ApiError {
             Self::MarginNotMet { .. } => "MARGIN_NOT_MET",
             Self::WaitingFull => "WAITING_FULL",
             Self::RuleNotMet { .. } => "RULE_NOT_MET",
-            Self::SignedByOtherKeys => "SIGNED_BY_OTHER_KEYS",
             Self::TipMoved { .. } => "TIP_MOVED",
             Self::NodeStopped => "NODE_STOPPED",
         }
@@ -110,7 +105,6 @@ impl ApiError {
             | Self::BalanceNotCovered
             | Self::PoolFull
             | Self::WaitingFull
-            | Self::SignedByOtherKeys
             | Self::NodeStopped => None,
         }
     }

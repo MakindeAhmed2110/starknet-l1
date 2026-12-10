@@ -162,7 +162,6 @@ A transaction the node refuses is an error: its code, its name as the message, a
 | 9 | `MARGIN_NOT_MET`: the account's pool transaction is not outbid in both price and priority | `pool_tx` |
 | 10 | `WAITING_FULL` | |
 | 11 | `RULE_NOT_MET`: a rule of execution refuses it at the tip, such as a key that is not the account's. One that reads the state may pass later; one that reads only the transaction and the network's parameters (a priority above the tip cap) never does | `rule` |
-| 12 | `SIGNED_BY_OTHER_KEYS`: the node holds this transaction's body signed by, or proven with, other keys of the account, and keeps that copy | |
 | 20 | `TIP_MOVED`: a read pinned with `at`, at another tip | `tip` |
 
 The signature is checked once the bytes decode and before the node's own checks, so a

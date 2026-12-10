@@ -423,7 +423,7 @@ fn any_node_serves_the_bodies_it_holds_and_ignores_a_bodies_reply() {
 }
 
 #[test]
-fn test_a_copy_signed_by_other_keys_than_a_row_of_its_body_alone_is_refused_and_kept_nowhere() {
+fn test_a_copy_signed_by_other_keys_than_a_row_of_its_body_alone_is_pooled_in_its_place() {
     use ledger_core::{AccountDefinition, AccountDelays};
 
     // Account 1 is signed for by either of two keys alone, so its body has two valid copies.
@@ -451,7 +451,7 @@ fn test_a_copy_signed_by_other_keys_than_a_row_of_its_body_alone_is_refused_and_
         )),
         WriteOp::PutProvenBody {
             body: tx.body(),
-            signers: signers.clone(),
+            signers,
             after,
         },
     ]);
@@ -459,34 +459,28 @@ fn test_a_copy_signed_by_other_keys_than_a_row_of_its_body_alone_is_refused_and_
     node.drain_actions();
     let (first, second) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
 
-    // The copy signed by the other key verifies and is valid at the tip. The row keeps its
-    // keys, which a reorg that applies the row's block again executes it with, and the pool's
-    // copy is the row: the copy is refused, kept nowhere, and not announced.
+    // The copy signed by the other key verifies and is valid at the tip. The row is the body
+    // of a block off the current chain, which a block executes under the keys its list names:
+    // the copy is pooled and announced, and becomes the row.
     let other_copy = signed_by(9, body(1, 1, 2, 2, 100));
     assert_eq!(other_copy.tx_hash(), tx_id);
     let actions = deliver(&mut node, first, &other_copy);
     assert_eq!(node.metrics().signatures_verified, 1);
-    assert_eq!(node.storage().proven_by(tx_id), Some(after));
-    assert_eq!(node.storage().proven_signers(tx_id), Some(signers.clone()));
-    assert_eq!(node.storage().tx(tx_id), None);
-    assert!(!node.pool().contains(tx_id));
-    assert!(!node.waiting().contains(tx_id));
-    assert!(messages_to(&actions, second).is_empty());
-
-    // Submitted locally, the same copy is refused for the same reason.
-    assert_eq!(
-        node.submit_transaction(other_copy, NOW),
-        SubmitOutcome::Placed(Placement::Refused(Refusal::SignedByOtherKeys))
-    );
-    assert_eq!(node.storage().proven_signers(tx_id), Some(signers));
-    assert!(!node.waiting().contains(tx_id));
-
-    // Nothing holds its `tx_id`, so a copy signed by the row's key is still fetched when
-    // another peer announces it: it replaces the row and is pooled.
-    deliver(&mut node, second, &tx);
     assert_eq!(node.storage().proven_by(tx_id), None);
-    assert_eq!(node.storage().tx(tx_id), Some(tx));
+    assert_eq!(node.storage().proven_signers(tx_id), None);
+    assert_eq!(node.storage().tx(tx_id), Some(other_copy.clone()));
     assert!(node.pool().contains(tx_id));
+    assert_eq!(
+        messages_to(&actions, second),
+        vec![Message::TxAnnounce(vec![tx_id])]
+    );
+
+    // Submitted locally, either copy finds it in the pool.
+    assert_eq!(
+        node.submit_transaction(tx, NOW),
+        SubmitOutcome::Placed(Placement::Pool)
+    );
+    assert_eq!(node.storage().tx(tx_id), Some(other_copy));
 }
 
 #[test]
@@ -2337,6 +2331,14 @@ impl Storage for CountingStorage {
     fn proven_signers(&self, tx_id: TxHash) -> Option<crate::authorization_record::RecordSigners> {
         self.inner.proven_signers(tx_id)
     }
+    /// One read for each transaction, as the storage on disk reads each row once.
+    fn signed_bodies(
+        &self,
+        tx_ids: &[TxHash],
+    ) -> Vec<Option<(TransactionBody, crate::authorization_record::RecordSigners)>> {
+        tx_ids.iter().for_each(|_| self.count_tx_read());
+        self.inner.signed_bodies(tx_ids)
+    }
     fn seal(&self, block_hash: BlockHash) -> Option<Seal> {
         self.inner.seal(block_hash)
     }
@@ -2517,6 +2519,27 @@ fn applying_a_block_reads_each_account_it_touches_once() {
         *node.account(address(2)).balance,
         FUNDS + 100 - 5 - 3 * gas_creating()
     );
+}
+
+#[test]
+fn test_an_announcement_of_a_transaction_a_pending_block_misses_reads_its_inclusion_once() {
+    let mut node = Node::new(
+        funded(&[(1, FUNDS), (2, FUNDS), (3, FUNDS)]),
+        CountingStorage::default(),
+        rules(),
+        NOW,
+    );
+    let (first_peer, second_peer) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
+    let tx = transaction(1, 0, 2, 2, 100);
+    let block = block_on(node.tip().hash, &[&tx], 1);
+    announce(&mut node, first_peer, &block);
+    assert!(node.pending().contains(block.hash()));
+
+    // The node holds the transaction nowhere: whether the current chain includes it is read
+    // once, and so is its row.
+    let num_tx_reads = node.storage().num_tx_reads.get();
+    node.handle_message(second_peer, Message::TxAnnounce(vec![tx.tx_hash()]), NOW);
+    assert_eq!(node.storage().num_tx_reads.get(), num_tx_reads + 2);
 }
 
 #[test]
@@ -2964,6 +2987,276 @@ fn test_a_pending_blocks_transaction_signed_under_keys_that_are_not_the_accounts
 }
 
 #[test]
+fn test_a_block_listing_other_keys_than_the_pools_copy_asks_for_its_own_and_runs_under_them() {
+    let mut node = new_node();
+    let peer = pool_peer(&mut node, 1);
+    let (block, second) = node_past_account_1s_declaration(&mut node, peer);
+    deliver(&mut node, peer, &second);
+    assert!(node.pool().contains(second.tx_hash()));
+
+    // A block lists the copy signed by account 9's key. The pool's copy is not the block's,
+    // so the block waits and asks for its own.
+    let impostor = signed_by(9, body(1, 1, 2, 2, 100));
+    let next = block_on(block.hash(), &[&impostor], 2);
+    let actions = announce(&mut node, peer, &next);
+    assert_eq!(
+        messages_to(&actions, peer),
+        vec![Message::GetTxs(vec![second.tx_hash()])]
+    );
+    assert!(node.pending().contains(next.hash()));
+
+    // The block's copy is held though its keys are no account's: the block executes under the
+    // keys it lists, and fails on them, as on every node. The pool keeps its own copy.
+    node.handle_message(peer, txs_reply(&[&impostor]), NOW);
+    node.drain_actions();
+    assert_eq!(
+        node.storage().header(next.hash()).unwrap().status,
+        BlockStatus::StateInvalid
+    );
+    assert_eq!(node.tip().hash, block.hash());
+    assert_eq!(node.metrics().state_invalid_blocks, 1);
+    assert!(node.pool().contains(second.tx_hash()));
+    assert_eq!(node.storage().tx(second.tx_hash()), Some(second));
+    assert!(!node.is_banned(ip(1), NOW));
+}
+
+#[test]
+fn test_a_copy_of_other_keys_than_a_pending_block_lists_is_pooled_and_the_next_announcer_asked() {
+    let mut node = new_node();
+    let (first_peer, second_peer) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
+    let (block, second) = node_past_account_1s_declaration(&mut node, first_peer);
+    let impostor = signed_by(9, body(1, 1, 2, 2, 100));
+    let next = block_on(block.hash(), &[&impostor], 2);
+    announce(&mut node, first_peer, &next);
+    announce(&mut node, second_peer, &next);
+
+    // Account 1's own copy is pooled and announced, but it is not the block's: the block still
+    // misses it, and the next announcer is asked.
+    node.handle_message(first_peer, txs_reply(&[&second]), NOW);
+    assert_eq!(
+        messages_to(&node.drain_actions(), second_peer),
+        vec![
+            Message::TxAnnounce(vec![second.tx_hash()]),
+            Message::GetTxs(vec![second.tx_hash()])
+        ]
+    );
+    assert!(node.pool().contains(second.tx_hash()));
+    assert_eq!(
+        node.pending().get(next.hash()).unwrap().missing,
+        BTreeSet::from([second.tx_hash()])
+    );
+    assert!(
+        node.pending()
+            .held_copy(&TxListEntry::of_transaction(&second))
+            .is_none()
+    );
+
+    node.handle_message(second_peer, txs_reply(&[&impostor]), NOW);
+    node.drain_actions();
+    assert!(!node.pending().contains(next.hash()));
+    assert_eq!(
+        node.storage().header(next.hash()).unwrap().status,
+        BlockStatus::StateInvalid
+    );
+}
+
+#[test]
+fn test_a_copy_one_pending_block_awaits_moves_the_request_on_for_another_blocks_copy() {
+    let mut node = new_node();
+    let (first_peer, second_peer) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
+    let (block, second) = node_past_account_1s_declaration(&mut node, first_peer);
+    // Two blocks on the tip list the transaction, the second signed by account 9's key.
+    let impostor = signed_by(9, body(1, 1, 2, 2, 100));
+    let own = block_on(block.hash(), &[&second], 2);
+    let other = block_on(block.hash(), &[&impostor], 3);
+    let actions = announce(&mut node, first_peer, &own);
+    assert_eq!(
+        messages_to(&actions, first_peer),
+        vec![Message::GetTxs(vec![second.tx_hash()])]
+    );
+    let actions = announce(&mut node, second_peer, &other);
+    assert_eq!(asked_of(&actions, second_peer), vec![]);
+
+    // The first block's copy completes it, and the request moves on to the other block's
+    // announcer, which may hold the copy that block lists.
+    node.handle_message(first_peer, txs_reply(&[&second]), NOW);
+    let actions = node.drain_actions();
+    assert_eq!(node.tip().hash, own.hash());
+    assert_eq!(
+        asked_of(&actions, second_peer),
+        vec![Message::GetTxs(vec![second.tx_hash()])]
+    );
+    assert!(node.pending().contains(other.hash()));
+}
+
+#[test]
+fn test_an_announcer_of_a_pooled_transaction_is_asked_for_the_copy_a_pending_block_misses() {
+    let mut node = new_node();
+    let (first_peer, second_peer) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
+    let (block, second) = node_past_account_1s_declaration(&mut node, first_peer);
+    deliver(&mut node, first_peer, &second);
+    let impostor = signed_by(9, body(1, 1, 2, 2, 100));
+    let next = block_on(block.hash(), &[&impostor], 2);
+    announce(&mut node, first_peer, &next);
+    // The only announcer does not hold the block's copy: the request is given up.
+    node.handle_message(first_peer, not_found(&impostor), NOW);
+    node.drain_actions();
+
+    // Another peer announces the transaction the pool holds: it is asked, since the block
+    // still misses its copy.
+    node.handle_message(
+        second_peer,
+        Message::TxAnnounce(vec![second.tx_hash()]),
+        NOW,
+    );
+    assert_eq!(
+        messages_to(&node.drain_actions(), second_peer),
+        vec![Message::GetTxs(vec![second.tx_hash()])]
+    );
+    node.handle_message(second_peer, txs_reply(&[&impostor]), NOW);
+    node.drain_actions();
+    assert_eq!(
+        node.storage().header(next.hash()).unwrap().status,
+        BlockStatus::StateInvalid
+    );
+    assert!(node.pool().contains(second.tx_hash()));
+}
+
+#[test]
+fn test_an_unauthorized_copy_stored_with_an_invalid_block_gives_way_to_an_announced_copy() {
+    let mut node = new_node();
+    let (first_peer, second_peer) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
+    let second = node_holding_an_unauthorized_copy(&mut node, first_peer);
+    let num_refused = node.metrics().txs_refused;
+
+    // The held copy is refused for its keys, so the announced copy is fetched, and the pool
+    // takes it, with the row.
+    node.handle_message(
+        second_peer,
+        Message::TxAnnounce(vec![second.tx_hash()]),
+        NOW,
+    );
+    assert_eq!(
+        messages_to(&node.drain_actions(), second_peer),
+        vec![Message::GetTxs(vec![second.tx_hash()])]
+    );
+    node.handle_message(second_peer, txs_reply(&[&second]), NOW);
+    node.drain_actions();
+    assert!(node.pool().contains(second.tx_hash()));
+    assert_eq!(node.storage().tx(second.tx_hash()), Some(second));
+    // The held copy gave way: only the copy that arrived is counted, and it was pooled.
+    assert_eq!(node.metrics().txs_refused, num_refused);
+}
+
+#[test]
+fn test_an_unauthorized_copy_stored_with_an_invalid_block_gives_way_to_a_submitted_copy() {
+    let mut node = new_node();
+    let peer = pool_peer(&mut node, 1);
+    let second = node_holding_an_unauthorized_copy(&mut node, peer);
+    let num_refused = node.metrics().txs_refused;
+    assert_eq!(
+        node.submit_transaction(second.clone(), NOW),
+        SubmitOutcome::Placed(Placement::Pool)
+    );
+    assert_eq!(node.storage().tx(second.tx_hash()), Some(second));
+    // The held copy gave way: one submission, counted once, as pooled.
+    assert_eq!(node.metrics().txs_refused, num_refused);
+}
+
+#[test]
+fn test_a_peer_is_served_the_pools_copy_while_a_pending_block_holds_one_of_other_keys() {
+    let mut node = new_node();
+    let (first_peer, second_peer) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
+    let (block, second) = node_past_account_1s_declaration(&mut node, first_peer);
+    deliver(&mut node, first_peer, &second);
+    // A block lists the copy signed by account 9's key and a transaction no peer holds: that
+    // copy is held for it, and it waits.
+    let impostor = signed_by(9, body(1, 1, 2, 2, 100));
+    let stranger = transaction(3, 0, 2, 2, 100);
+    let next = block_on(block.hash(), &[&impostor, &stranger], 2);
+    announce(&mut node, first_peer, &next);
+    node.handle_message(first_peer, txs_and_not_found(&[&impostor], &stranger), NOW);
+    node.drain_actions();
+    assert!(node.pending().contains(next.hash()));
+    assert_eq!(
+        node.pending()
+            .held_copy(&TxListEntry::of_transaction(&impostor)),
+        Some(&impostor)
+    );
+
+    // A peer that asks for the transaction gets the copy the node announced: the pool's.
+    node.handle_message(second_peer, Message::GetTxs(vec![second.tx_hash()]), NOW);
+    assert_eq!(
+        messages_to(&node.drain_actions(), second_peer),
+        vec![txs_reply(&[&second])]
+    );
+}
+
+#[test]
+fn test_a_held_copy_is_offered_to_the_pool_when_announced_while_a_block_misses_another() {
+    let mut node = new_node();
+    let (first_peer, second_peer) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
+    let (block, second) = node_past_account_1s_declaration(&mut node, first_peer);
+    // A block lists the account's transaction after `second`, and one no peer holds: that
+    // copy is held for the block, and the pool refuses it, the account being at `second`.
+    let third = transaction(1, 2, 2, 2, 100);
+    let stranger = transaction(3, 0, 2, 2, 100);
+    let waiting_block = block_on(block.hash(), &[&third, &stranger], 2);
+    announce(&mut node, first_peer, &waiting_block);
+    node.handle_message(first_peer, txs_and_not_found(&[&third], &stranger), NOW);
+    node.drain_actions();
+    assert!(node.pending().holds(third.tx_hash()));
+    assert!(!node.pool().contains(third.tx_hash()));
+
+    // `second` joins the chain, which takes the account to the nonce of `third`.
+    let next = block_on(block.hash(), &[&second], 3);
+    announce(&mut node, first_peer, &next);
+    node.handle_message(first_peer, txs_reply(&[&second]), NOW);
+    node.drain_actions();
+    assert_eq!(node.tip().hash, next.hash());
+    assert!(!node.pool().contains(third.tx_hash()));
+
+    // Another block lists `third` signed by account 9's key, and misses that copy.
+    let impostor = signed_by(9, third.action_body().clone());
+    let other_block = block_on(next.hash(), &[&impostor], 4);
+    announce(&mut node, first_peer, &other_block);
+    node.drain_actions();
+
+    // Another peer announces `third`: it is a source of the copy the block misses, and the
+    // copy held for the first block is pooled meanwhile.
+    node.handle_message(second_peer, Message::TxAnnounce(vec![third.tx_hash()]), NOW);
+    node.drain_actions();
+    assert!(node.pool().contains(third.tx_hash()));
+    assert_eq!(node.storage().tx(third.tx_hash()), Some(third));
+}
+
+#[test]
+fn test_a_submitted_copy_of_other_keys_leaves_the_request_for_a_pending_blocks_copy() {
+    let mut node = new_node();
+    let peer = pool_peer(&mut node, 1);
+    let (block, second) = node_past_account_1s_declaration(&mut node, peer);
+    let impostor = signed_by(9, body(1, 1, 2, 2, 100));
+    let next = block_on(block.hash(), &[&impostor], 2);
+    announce(&mut node, peer, &next);
+
+    // The account's own copy is submitted while the peer is asked for the block's.
+    assert_eq!(
+        node.submit_transaction(second.clone(), NOW),
+        SubmitOutcome::Placed(Placement::Pool)
+    );
+    node.drain_actions();
+
+    // The peer's answer is the block's copy, which completes the block.
+    node.handle_message(peer, txs_reply(&[&impostor]), NOW);
+    node.drain_actions();
+    assert_eq!(
+        node.storage().header(next.hash()).unwrap().status,
+        BlockStatus::StateInvalid
+    );
+    assert!(node.pool().contains(second.tx_hash()));
+}
+
+#[test]
 fn a_waiting_transaction_counts_as_held_for_a_block() {
     let mut node = new_node();
     let peer = pool_peer(&mut node, 1);
@@ -2983,6 +3276,31 @@ fn a_waiting_transaction_counts_as_held_for_a_block() {
     assert!(node.pool().is_empty());
     assert!(node.waiting().is_empty());
     assert!(!node.storage().has_tx(dear.tx_hash()));
+}
+
+#[test]
+fn test_a_waiting_copy_of_other_keys_than_a_block_lists_is_not_the_blocks() {
+    let mut node = new_node();
+    let peer = pool_peer(&mut node, 1);
+    let (cheap, dear) = (transaction(1, 0, 5, 2, 100), transaction(1, 0, 11, 2, 100));
+    deliver(&mut node, peer, &cheap);
+    deliver(&mut node, peer, &dear);
+    assert!(node.waiting().contains(cheap.tx_hash()));
+
+    // The block lists the cheaper one signed by account 9's key: the copy in `waiting` is not
+    // the block's, so the block waits for its own.
+    let by_other_key = signed_by(9, cheap.action_body().clone());
+    let block = block_on(node.tip().hash, &[&by_other_key], 1);
+    let actions = announce(&mut node, peer, &block);
+    assert_eq!(
+        messages_to(&actions, peer),
+        vec![Message::GetTxs(vec![cheap.tx_hash()])]
+    );
+    assert_eq!(
+        node.pending().get(block.hash()).unwrap().missing,
+        BTreeSet::from([cheap.tx_hash()])
+    );
+    assert!(!node.pending().holds(cheap.tx_hash()));
 }
 
 #[test]
@@ -8278,4 +8596,56 @@ fn test_a_release_is_logged_and_counted_with_its_block_and_leaves_the_log_with_i
     );
     assert_eq!(releases(&node), (2, 0, 0, 0));
     assert_eq!(balance(&node, 9), WAITING_TRANSFER_AMOUNT);
+}
+
+/// The requests among `actions` to `peer`: the transaction requests it is sent, in order.
+fn asked_of(actions: &[Action], peer: PeerId) -> Vec<Message> {
+    messages_to(actions, peer)
+        .into_iter()
+        .filter(|message| matches!(message, Message::GetTxs(_)))
+        .collect()
+}
+
+/// Takes `node` past account 1's declaration, then stores a block, from `peer`, that lists
+/// the account's next transaction signed by account 9's key, which is not the account's: the
+/// block fails its state validation, and that copy is the transaction's `txs` row. Returns
+/// the account's own copy of the transaction.
+fn node_holding_an_unauthorized_copy(node: &mut TestNode, peer: PeerId) -> Transaction {
+    let (block, second) = node_past_account_1s_declaration(node, peer);
+    let impostor = signed_by(9, body(1, 1, 2, 2, 100));
+    let next = block_on(block.hash(), &[&impostor], 2);
+    announce(node, peer, &next);
+    node.handle_message(peer, txs_reply(&[&impostor]), NOW);
+    node.drain_actions();
+    assert_eq!(
+        node.storage().header(next.hash()).unwrap().status,
+        BlockStatus::StateInvalid
+    );
+    assert_eq!(node.storage().tx(second.tx_hash()), Some(impostor));
+    assert!(!node.pool().contains(second.tx_hash()));
+    second
+}
+
+/// Connects a block from `peer` holding account 1's first transaction, which declares its key,
+/// and returns that block with the account's second transaction, unsent: a transaction with
+/// no declaration, so that only the state says whose keys may sign it.
+fn node_past_account_1s_declaration(
+    node: &mut TestNode,
+    peer: PeerId,
+) -> (RelayedBlock, Transaction) {
+    let first = transaction(1, 0, 2, 2, 100);
+    let block = block_on(node.tip().hash, &[&first], 1);
+    announce(node, peer, &block);
+    node.handle_message(peer, txs_reply(&[&first]), NOW);
+    node.drain_actions();
+    assert_eq!(node.tip().hash, block.hash());
+    (block, transaction(1, 1, 2, 2, 100))
+}
+
+/// A reply to a `GetTxs` that holds `transactions` and not `missing`.
+fn txs_and_not_found(transactions: &[&Transaction], missing: &Transaction) -> Message {
+    Message::Txs(TxsReply {
+        txs: transactions.iter().map(|tx| (*tx).clone()).collect(),
+        not_found: vec![missing.tx_hash()],
+    })
 }

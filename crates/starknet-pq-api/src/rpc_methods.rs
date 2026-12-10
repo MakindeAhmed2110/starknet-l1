@@ -124,7 +124,6 @@ fn refusal_error(refusal: Refusal, sender_account: &AccountAtTip) -> ApiError {
         Refusal::RuleNotMet(failure) => ApiError::RuleNotMet {
             rule: format!("{failure:?}"),
         },
-        Refusal::SignedByOtherKeys => ApiError::SignedByOtherKeys,
     }
 }
 

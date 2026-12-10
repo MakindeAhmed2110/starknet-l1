@@ -7,7 +7,7 @@
 
 use std::cmp::Reverse;
 use std::collections::hash_map::Entry;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::block::BlockHeader;
 use crate::hash::{BlockHash, TxHash};
@@ -36,7 +36,8 @@ pub struct PendingBlock {
     pub height: Height,
     /// Work of the chain ending at this block, from its ancestors' targets.
     pub total_work: Work,
-    /// Transactions not yet held verified.
+    /// Transactions of which the node holds no verified copy signed by the keys `tx_list`
+    /// names: a copy signed by other keys is no copy of the block's (design §4.4 step 3).
     pub missing: BTreeSet<TxHash>,
     /// Peers that announced it, first announcer first: the sources for its transactions.
     pub announcers: Vec<PeerId>,
@@ -57,8 +58,9 @@ pub struct PendingBlock {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RemovedBlock {
     pub block: PendingBlock,
-    /// Transactions of `block` that were held for pending blocks alone and that no other
-    /// pending block lists, in the order of `block.tx_list`. They are no longer held.
+    /// Copies of `block`'s transactions that were held for pending blocks alone and that no
+    /// other pending block lists with the same keys, in the order of `block.tx_list`. They are
+    /// no longer held.
     pub released: Vec<Transaction>,
 }
 
@@ -66,14 +68,18 @@ pub struct RemovedBlock {
 #[derive(Debug, Default)]
 pub struct PendingBlocks {
     blocks: HashMap<BlockHash, PendingBlock>,
-    waiting_on_tx: HashMap<TxHash, BTreeSet<BlockHash>>,
+    /// The blocks that miss each copy: a block waits on the entry it lists for each
+    /// transaction of its `missing` set.
+    waiting_on_tx: HashMap<TxListEntry, BTreeSet<BlockHash>>,
     waiting_on_parent: HashMap<BlockHash, BTreeSet<BlockHash>>,
-    /// Every transaction a pending block lists, missing or held (design §5.2, `listed_by_pending`).
-    listed_by: HashMap<TxHash, BTreeSet<BlockHash>>,
-    /// Transactions that a pending block lists and that the tables do not hold, in neither the
-    /// pool nor a stored block (design §5.2, `held_for_pending`), each verified. A key of
-    /// `held` is always a key of `listed_by`.
-    held: HashMap<TxHash, Transaction>,
+    /// Every transaction a pending block lists, missing or held, with the entry each of those
+    /// blocks lists for it (design §5.2, `listed_by_pending`). Two blocks may list one ID with
+    /// other keys.
+    listed_by: HashMap<TxHash, BTreeMap<BlockHash, TxListEntry>>,
+    /// Copies that a pending block lists and that the tables do not hold (design §5.2,
+    /// `held_for_pending`), each verified, by the entry of its keys: a block needs the copy
+    /// signed by the keys it lists. A key of `held` is always an entry of `listed_by`.
+    held: HashMap<TxListEntry, Transaction>,
     /// The encoded sizes of the transactions in `held`, summed.
     held_bytes: usize,
     /// How many pending blocks each peer was the first to announce. A block's first announcer
@@ -116,12 +122,6 @@ impl PendingBlocks {
         if self.blocks.contains_key(&block_hash) {
             return;
         }
-        for tx_id in &block.missing {
-            self.waiting_on_tx
-                .entry(*tx_id)
-                .or_default()
-                .insert(block_hash);
-        }
         if parent_pending {
             self.waiting_on_parent
                 .entry(block.header.parent_hash)
@@ -129,10 +129,16 @@ impl PendingBlocks {
                 .insert(block_hash);
         }
         for entry in &block.tx_list {
+            if block.missing.contains(&entry.tx_id) {
+                self.waiting_on_tx
+                    .entry(*entry)
+                    .or_default()
+                    .insert(block_hash);
+            }
             self.listed_by
                 .entry(entry.tx_id)
                 .or_default()
-                .insert(block_hash);
+                .insert(block_hash, *entry);
         }
         if let Some(first_announcer) = block.announcers.first() {
             *self
@@ -146,9 +152,6 @@ impl PendingBlocks {
     /// Unregisters a block and returns it, with the held transactions it alone listed.
     pub fn remove(&mut self, block_hash: BlockHash) -> Option<RemovedBlock> {
         let block = self.blocks.remove(&block_hash)?;
-        for tx_id in &block.missing {
-            Self::unregister(&mut self.waiting_on_tx, *tx_id, block_hash);
-        }
         Self::unregister(
             &mut self.waiting_on_parent,
             block.header.parent_hash,
@@ -156,9 +159,15 @@ impl PendingBlocks {
         );
         let mut released = Vec::new();
         for entry in &block.tx_list {
-            Self::unregister(&mut self.listed_by, entry.tx_id, block_hash);
-            if !self.listed_by.contains_key(&entry.tx_id)
-                && let Some(held) = self.unhold(entry.tx_id)
+            Self::unregister(&mut self.waiting_on_tx, *entry, block_hash);
+            if let Some(listing) = self.listed_by.get_mut(&entry.tx_id) {
+                listing.remove(&block_hash);
+                if listing.is_empty() {
+                    self.listed_by.remove(&entry.tx_id);
+                }
+            }
+            if !self.lists_entry(entry)
+                && let Some(held) = self.unhold(entry)
             {
                 released.push(held);
             }
@@ -174,48 +183,85 @@ impl PendingBlocks {
         Some(RemovedBlock { block, released })
     }
 
-    /// Whether a pending block lists `tx_id`, so that its data is held for validation
-    /// whatever the pool decides (design §5.1).
+    /// Whether a pending block lists `tx_id`, with whatever keys, so that its data is held for
+    /// validation whatever the pool decides (design §5.1).
     pub fn lists(&self, tx_id: TxHash) -> bool {
         self.listed_by.contains_key(&tx_id)
     }
 
-    /// Holds a verified transaction for the pending blocks that list it, until it enters the
-    /// pool or a stored block ([`Self::unhold`]) or no pending block lists it any more
-    /// ([`Self::remove`]). The caller holds only what the tables do not. Returns whether it
-    /// is held after the call: `false` when no pending block lists it.
+    /// Whether a pending block lists `entry`: its transaction signed by its keys.
+    pub fn lists_entry(&self, entry: &TxListEntry) -> bool {
+        self.listed_by
+            .get(&entry.tx_id)
+            .is_some_and(|listing| listing.values().any(|listed| listed == entry))
+    }
+
+    /// Whether a pending block misses the copy of `entry`: it lists `entry`, and the node
+    /// holds no copy signed by its keys.
+    pub fn awaits(&self, entry: &TxListEntry) -> bool {
+        self.waiting_on_tx.contains_key(entry)
+    }
+
+    /// Whether a pending block misses `tx_id`, with whatever keys it lists.
+    pub fn misses(&self, tx_id: TxHash) -> bool {
+        self.listed_by
+            .get(&tx_id)
+            .is_some_and(|listing| listing.values().any(|entry| self.awaits(entry)))
+    }
+
+    /// Holds a verified transaction for the pending blocks that list its entry (the keys of
+    /// its signatures), until it enters the pool or a stored block ([`Self::unhold`]) or no
+    /// pending block lists that entry any more ([`Self::remove`]). The caller holds only what
+    /// the tables do not. Returns whether it is held after the call: `false` when no pending
+    /// block lists its entry, as for a copy signed by other keys than a block lists.
     pub fn hold(&mut self, transaction: Transaction) -> bool {
-        let tx_id = transaction.tx_hash();
-        if !self.listed_by.contains_key(&tx_id) {
+        let entry = TxListEntry::of_transaction(&transaction);
+        if !self.lists_entry(&entry) {
             return false;
         }
-        if let Entry::Vacant(entry) = self.held.entry(tx_id) {
+        if let Entry::Vacant(slot) = self.held.entry(entry) {
             self.held_bytes += size_bytes(&transaction);
-            entry.insert(transaction);
+            slot.insert(transaction);
         }
         true
     }
 
-    /// Stops holding `tx_id` and returns it. The caller keeps it or loses it: it is the only
-    /// copy unless the transaction entered the pool or a stored block, whose tables hold it
+    /// Stops holding the copy of `entry` and returns it. The caller keeps it or loses it: it
+    /// is the only copy unless it entered the pool or a stored block, whose tables hold it
     /// from then on, or is also in `waiting`, from which step 7 of block handling copied it
     /// (design §4.5). [`Self::remove`] calls it for what it releases, whose caller offers each
     /// to the pool once and drops the ones refused.
-    pub fn unhold(&mut self, tx_id: TxHash) -> Option<Transaction> {
-        let held = self.held.remove(&tx_id)?;
+    pub fn unhold(&mut self, entry: &TxListEntry) -> Option<Transaction> {
+        let held = self.held.remove(entry)?;
         self.held_bytes -= size_bytes(&held);
         Some(held)
     }
 
-    /// A transaction held for pending blocks alone, its signature verified.
-    pub fn held(&self, tx_id: TxHash) -> Option<&Transaction> {
-        self.held.get(&tx_id)
+    /// The copy of `entry` held for pending blocks alone, its signature verified.
+    pub fn held_copy(&self, entry: &TxListEntry) -> Option<&Transaction> {
+        self.held.get(entry)
     }
 
-    /// Whether `tx_id` is held for pending blocks alone, in `held`: not whether the node
-    /// holds it anywhere (`txs`, `waiting`).
+    /// The copies of `tx_id` held for pending blocks alone, each verified, in the hash order of
+    /// the blocks that list them; a copy two blocks list comes twice.
+    pub fn held_copies(&self, tx_id: TxHash) -> impl Iterator<Item = &Transaction> {
+        self.listed_by
+            .get(&tx_id)
+            .into_iter()
+            .flat_map(BTreeMap::values)
+            .filter_map(|entry| self.held.get(entry))
+    }
+
+    /// A copy of `tx_id` held for pending blocks alone, whatever its keys: the first of
+    /// [`Self::held_copies`].
+    pub fn held(&self, tx_id: TxHash) -> Option<&Transaction> {
+        self.held_copies(tx_id).next()
+    }
+
+    /// Whether a copy of `tx_id` is held for pending blocks alone, in `held`: not whether the
+    /// node holds it anywhere (`txs`, `waiting`).
     pub fn holds(&self, tx_id: TxHash) -> bool {
-        self.held.contains_key(&tx_id)
+        self.held(tx_id).is_some()
     }
 
     /// The encoded sizes of the held transactions, summed, in bytes.
@@ -261,7 +307,7 @@ impl PendingBlocks {
             block
                 .tx_list
                 .iter()
-                .any(|entry| self.held.contains_key(&entry.tx_id))
+                .any(|entry| self.held.contains_key(entry))
         })
     }
 
@@ -288,16 +334,17 @@ impl PendingBlocks {
         }
     }
 
-    /// Marks `tx_id` held: it leaves every missing set. Returns the blocks that now miss
-    /// nothing, in hash order.
-    pub fn tx_arrived(&mut self, tx_id: TxHash) -> Vec<BlockHash> {
-        let Some(waiting) = self.waiting_on_tx.remove(&tx_id) else {
+    /// Marks the copy of `entry` held: its transaction leaves the missing set of every block
+    /// that lists `entry`, and of no block that lists it with other keys. Returns the blocks
+    /// that now miss nothing, in hash order.
+    pub fn tx_arrived(&mut self, entry: &TxListEntry) -> Vec<BlockHash> {
+        let Some(waiting) = self.waiting_on_tx.remove(entry) else {
             return Vec::new();
         };
         let mut complete = Vec::new();
         for block_hash in waiting {
             if let Some(block) = self.blocks.get_mut(&block_hash) {
-                block.missing.remove(&tx_id);
+                block.missing.remove(&entry.tx_id);
                 if block.missing.is_empty() {
                     complete.push(block_hash);
                 }
@@ -306,10 +353,10 @@ impl PendingBlocks {
         complete
     }
 
-    /// The pending blocks waiting for `tx_id`, in hash order.
-    pub fn waiting_on_tx(&self, tx_id: TxHash) -> Vec<BlockHash> {
+    /// The pending blocks waiting for the copy of `entry`, in hash order.
+    pub fn waiting_on_tx(&self, entry: &TxListEntry) -> Vec<BlockHash> {
         self.waiting_on_tx
-            .get(&tx_id)
+            .get(entry)
             .map(|waiting| waiting.iter().copied().collect())
             .unwrap_or_default()
     }
