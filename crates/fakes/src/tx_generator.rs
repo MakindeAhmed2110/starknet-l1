@@ -76,7 +76,7 @@ pub fn funded_guarded_action_record(
 ) -> Option<AccountRecord> {
     let max_gas = action_max_gas(
         body,
-        num_required_signatures(definition, guardian_definition),
+        num_required_signatures(Some(definition), guardian_definition),
     );
     Some(AccountRecord {
         balance: action_max_cost(body, max_gas)?,

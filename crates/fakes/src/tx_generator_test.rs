@@ -205,7 +205,10 @@ fn test_generated_transactions_are_authorized_and_funded_exactly_kinds() {
         );
         assert_eq!(fake.transaction.verify(&fake.sender_definition), Ok(()));
         assert_eq!(fake.sender_record.nonce, body.nonce);
-        let max_gas = action_max_gas(body, num_required_signatures(&fake.sender_definition, None));
+        let max_gas = action_max_gas(
+            body,
+            num_required_signatures(Some(&fake.sender_definition), None),
+        );
         assert_eq!(
             Some(fake.sender_record.balance),
             action_max_cost(body, max_gas)
@@ -408,7 +411,7 @@ fn test_a_guarded_account_with_watchtowers_sends_a_co_signed_transfer_funded_exa
         .expect("small amounts");
     let max_gas = action_max_gas(
         &body,
-        num_required_signatures(definition, Some(guardian.definition())),
+        num_required_signatures(Some(definition), Some(guardian.definition())),
     );
     assert_eq!(Some(co_signed.balance), action_max_cost(&body, max_gas));
     assert_eq!(co_signed.nonce, Nonce(0));

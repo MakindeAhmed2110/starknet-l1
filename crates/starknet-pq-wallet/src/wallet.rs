@@ -802,7 +802,7 @@ impl Wallet {
         let max_gas = action_max_gas(
             &body,
             num_required_signatures(
-                &declaration.definition,
+                Some(&declaration.definition),
                 co_signer.map(|guardian| &guardian.definition),
             ),
         );

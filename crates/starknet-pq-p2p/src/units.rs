@@ -141,9 +141,10 @@ impl ProtocolVersion {
     /// The only version this build speaks. Version 1 had the two messages of a miner that
     /// was a peer, `Candidate` and `CandidateSeal`, and a flag for it in the handshake.
     /// Version 2 had no form of a transaction's authorization or of a block's entry for the
-    /// guardian's signatures alone. The count restarted at 1 with the connection's magic
-    /// (`starknet-pq-net`'s `framing::MAGIC`), which keeps out every build before that.
-    pub const V3: Self = Self(3);
+    /// guardian's signatures alone, and version 3 had them and refused every recovery. The
+    /// count restarted at 1 with the connection's magic (`starknet-pq-net`'s
+    /// `framing::MAGIC`), which keeps out every build before that.
+    pub const V4: Self = Self(4);
 }
 
 impl Encode for ProtocolVersion {

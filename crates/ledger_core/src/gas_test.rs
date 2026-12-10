@@ -443,21 +443,26 @@ fn test_the_signatures_paid_for_are_the_ones_the_state_asks_for() {
     let two_of_three = definition(3, 2);
     let eight_of_eight = definition(8, 8);
     assert_eq!(
-        num_required_signatures(&one_of_one, None),
+        num_required_signatures(Some(&one_of_one), None),
         NumRequiredSignatures(1)
     );
     assert_eq!(
-        num_required_signatures(&two_of_three, None),
+        num_required_signatures(Some(&two_of_three), None),
         NumRequiredSignatures(2)
     );
     // Signed with the custodian: the custodian's own threshold beside the account's.
     assert_eq!(
-        num_required_signatures(&one_of_one, Some(&two_of_three)),
+        num_required_signatures(Some(&one_of_one), Some(&two_of_three)),
         NumRequiredSignatures(3)
     );
     assert_eq!(
-        num_required_signatures(&eight_of_eight, Some(&eight_of_eight)),
+        num_required_signatures(Some(&eight_of_eight), Some(&eight_of_eight)),
         NumRequiredSignatures(16)
+    );
+    // A recovery, the guardian's alone: the custodian's threshold and no other.
+    assert_eq!(
+        num_required_signatures(None, Some(&two_of_three)),
+        NumRequiredSignatures(2)
     );
     // Each costs one verification.
     let alert = action_body(Action::Alert(AlertLevel::Low));

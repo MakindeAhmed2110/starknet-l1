@@ -37,8 +37,8 @@ use ledger_core::{
     AccountDefinitionError, Action, ActionBody, ActionBodyError, AlertLevel, AlertRecordError,
     BalanceError, ConfigInForce, ConfigRowError, DefinitionChange, DefinitionDelayError,
     DelayParams, DelayedTransfer, GasEffect, KeyHash, NetworkId, NumRequiredSignatures,
-    SignerKeyHashes, SignerSet, action_gas, active_alert, balance_after, change_delay_seconds,
-    fee_in_block, longest_transfer_wait_seconds, max_fee, num_new_recipients,
+    RecoveryDelay, SignerKeyHashes, SignerSet, action_gas, active_alert, balance_after,
+    change_delay_seconds, fee_in_block, longest_transfer_wait_seconds, max_fee, num_new_recipients,
     num_required_signatures, priority_fee_per_gas, transfer_wait_seconds,
 };
 
@@ -149,10 +149,13 @@ pub enum TxFailure {
         error: AlertRecordError,
     },
     /// The body's `signer_set` is not one this action may have on the sender's account: on an
-    /// account with a guardian a transfer is signed by both, a config change by the owner or
-    /// by both, and an alert by the owner; on an account with none everything is signed by
-    /// the owner.
+    /// account with a guardian a transfer is signed by both, a config change by the owner, by
+    /// both or, as a recovery, by the guardian alone, and an alert by the owner; on an account
+    /// with none everything is signed by the owner.
     SignerSetNotAllowed { signer_set: SignerSet },
+    /// A recovery, a config change the guardian signs alone, on an account whose config in
+    /// force has a recovery delay of "never".
+    RecoveryOff,
     /// A signer is not a key of the config it signs under.
     NotAKey { role: SignerRole, key_hash: KeyHash },
     /// A key is among the signers twice.
@@ -165,6 +168,8 @@ pub enum TxFailure {
     },
     /// The body's signer set is the owner alone, and guardian signers came with it.
     UnexpectedCustodianSigners,
+    /// The body's signer set is the guardian alone, and owner signers came with it.
+    UnexpectedOwnerSigners,
     /// The guardian set no config, so nothing says which keys sign for it.
     CustodianHasNoDefinition,
     /// A transfer of an account that has a pending config change which is not due.
@@ -429,16 +434,16 @@ fn is_signer_set_allowed(
     }
     match action {
         Action::Transfers(_) => signer_set == SignerSet::Both,
-        Action::ChangeDefinition(_) => {
-            matches!(signer_set, SignerSet::Owner | SignerSet::Both)
-        }
+        Action::ChangeDefinition(_) => true,
         Action::Alert(_) => signer_set == SignerSet::Owner,
     }
 }
 
 /// Check 4 of the module's list for an action whose sender has the config in force
-/// `definition`. Returns the guardian's config in force for an action signed by both, which
-/// the gas counts the threshold of, and the keys that signed.
+/// `definition`. Returns the guardian's config in force for an action the guardian signs, by
+/// both or alone, which the gas counts the threshold of, and the keys that signed. The owner's
+/// keys are checked under `definition` unless the guardian signs alone, and then none signs;
+/// the guardian's under its own config in force.
 fn check_signers(
     state: &mut BlockState<'_, impl StateStorage>,
     params: &ExecutionParams,
@@ -451,9 +456,22 @@ fn check_signers(
     if !is_signer_set_allowed(definition, &body.action, signer_set) {
         return Err(TxFailure::SignerSetNotAllowed { signer_set });
     }
-    let (owner_keys, owner) = check_keys(SignerRole::Owner, signers.owner, definition)?;
+    let (owner_keys, owner) = match signer_set {
+        SignerSet::Owner | SignerSet::Both => {
+            check_keys(SignerRole::Owner, signers.owner, definition)?
+        }
+        SignerSet::Guardian => {
+            if matches!(definition.recovery_delay(), RecoveryDelay::Never) {
+                return Err(TxFailure::RecoveryOff);
+            }
+            if !signers.owner.is_empty() {
+                return Err(TxFailure::UnexpectedOwnerSigners);
+            }
+            (KeyBits::NONE, Vec::new())
+        }
+    };
     let guardian = match (signer_set, definition.guardian()) {
-        (SignerSet::Both, Some(guardian)) => guardian,
+        (SignerSet::Both | SignerSet::Guardian, Some(guardian)) => guardian,
         (SignerSet::Owner, _) => {
             if !signers.custodian.is_empty() {
                 return Err(TxFailure::UnexpectedCustodianSigners);
@@ -470,9 +488,9 @@ fn check_signers(
             };
             return Ok((None, resolved));
         }
-        // `is_signer_set_allowed` let neither through: both on an account with no guardian,
-        // and the guardian alone.
-        (SignerSet::Both, None) | (SignerSet::Guardian, _) => {
+        // `is_signer_set_allowed` let none through on an account with no guardian but the
+        // owner alone.
+        (SignerSet::Both | SignerSet::Guardian, None) => {
             return Err(TxFailure::SignerSetNotAllowed { signer_set });
         }
     };
@@ -635,7 +653,9 @@ fn execute_action(
     };
     let (guardian_definition, resolved_signers) =
         check_signers(state, params, now, &config.definition, body, signers)?;
-    let num_signatures = num_required_signatures(&config.definition, guardian_definition.as_ref());
+    // The guardian alone signs a recovery, and the account's threshold counts for no key.
+    let owner_definition = (body.signer_set != SignerSet::Guardian).then_some(&config.definition);
+    let num_signatures = num_required_signatures(owner_definition, guardian_definition.as_ref());
     sender.nonce = Nonce(sender.nonce.checked_add(1).ok_or(TxFailure::Overflow)?);
     let action = CheckedAction {
         body,
@@ -767,7 +787,7 @@ fn request_change(
     // The time the change is due and the end of the spacing after it both fit a `u64`, so
     // every later read of the row computes them.
     let delay_seconds = change_delay_seconds(definition, signer_set)
-        .expect("the signers were checked: a change is signed by the owner or by both, and each has a delay");
+        .expect("the signers were checked: a change signed by the owner or by both has a delay, and a recovery is refused on a config whose recovery delay is never");
     let delay_bounds = delay_params.delay_bounds();
     let time_grid = delay_bounds.time_grid();
     for seconds in [delay_seconds, delay_bounds.min_transfer_delay_seconds()] {

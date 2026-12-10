@@ -87,7 +87,7 @@ fn ip(id: u64) -> IpAddr {
 
 fn handshake<S: Storage>(node: &Node<S, FixedTargetRules>, relay_txs: bool, work: Work) -> Message {
     Message::Handshake(Handshake {
-        version: ProtocolVersion::V3,
+        version: ProtocolVersion::V4,
         network: node.config().network,
         relay_txs,
         tip: node.tip().hash,
@@ -294,7 +294,7 @@ fn handshake_is_sent_first_and_mismatches_disconnect() {
     let Message::Handshake(mut expected) = handshake(&node, true, Work::from(2)) else {
         unreachable!("a handshake");
     };
-    expected.version = ProtocolVersion::V3;
+    expected.version = ProtocolVersion::V4;
     assert_eq!(sent, vec![Message::Handshake(expected)]);
 
     // A message before the handshake.
@@ -306,7 +306,7 @@ fn handshake_is_sent_first_and_mismatches_disconnect() {
 
     node.peer_connected(PeerId(2), ip(2), Direction::Inbound, NOW);
     let wrong_network = Message::Handshake(Handshake {
-        version: ProtocolVersion::V3,
+        version: ProtocolVersion::V4,
         network: NetworkId(99),
         relay_txs: true,
         tip: node.tip().hash,
@@ -362,11 +362,11 @@ fn a_peer_of_an_earlier_version_is_refused_and_a_later_one_speaks_this_one() {
     let later = PeerId(2);
     node.peer_connected(later, ip(2), Direction::Inbound, NOW);
     node.drain_actions();
-    node.handle_message(later, says(&node, ProtocolVersion::V3.0 + 1), NOW);
+    node.handle_message(later, says(&node, ProtocolVersion::V4.0 + 1), NOW);
     assert_eq!(disconnects(&node.drain_actions()), vec![]);
     assert_eq!(node.num_peers(), 1);
     // The two speak the highest version both support.
-    assert_eq!(node.peer(later).unwrap().version, Some(ProtocolVersion::V3));
+    assert_eq!(node.peer(later).unwrap().version, Some(ProtocolVersion::V4));
 }
 
 // -------------------------------------------------------------------------------------------

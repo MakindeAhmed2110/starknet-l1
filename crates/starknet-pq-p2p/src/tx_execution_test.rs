@@ -7,6 +7,7 @@ use ledger_core::{
 use proptest::prelude::*;
 
 use crate::authorization_record::{KeyBits, RecordSigners, SignerKeys};
+use crate::hash::Address;
 use crate::storage::{AccountConfig, AccountDefinition, AccountRecord, AlertLevel, Storage};
 use crate::test_world::{
     DAY, FUNDS, GRID, HOUR, MIN_TRANSFER_DELAY, PRIORITY, PRODUCER, REWARD, START, STEPS, TIP_CAP,
@@ -375,15 +376,10 @@ fn test_each_action_has_the_signer_sets_its_account_allows() {
             .check(START, &trivial_change(&alice, 1).by_both(&guardian))
             .is_ok()
     );
-    // A recovery, the guardian's alone, passes the body's rules and is not allowed until stage 7
-    // builds its rule (`docs/agents/ACCOUNT_TX_DESIGN.md`, 5.3).
-    let recovery = trivial_change(&alice, 1)
-        .with_body(|body| body.signer_set = SignerSet::Guardian)
-        .with_owner_signers(&[])
-        .with_custodian_signers(&[guardian.key_hash]);
+    // A recovery, the guardian's alone, on an account whose recovery delay is never.
     assert_eq!(
-        world.failure(START, &recovery),
-        not_allowed(SignerSet::Guardian)
+        world.failure(START, &trivial_change(&alice, 1).by_guardian(&guardian)),
+        TxFailure::RecoveryOff
     );
     // An alert is the owner's alone, by the body's own check.
     assert_eq!(
@@ -397,6 +393,10 @@ fn test_each_action_has_the_signer_sets_its_account_allows() {
     ] {
         assert_eq!(world.failure(START, &by_both), not_allowed(SignerSet::Both));
     }
+    assert_eq!(
+        world.failure(START, &trivial_change(&carol, 1).by_guardian(&guardian)),
+        not_allowed(SignerSet::Guardian)
+    );
     assert!(
         world
             .check(START, &transfer(&carol, 1, &[(fresh(0x51), 5)]))
@@ -468,6 +468,258 @@ fn test_a_guardian_signs_under_its_own_config_in_force() {
     world.apply(due_time, &[by_new_key]).unwrap();
     // The guardian's row is not written by the transaction that found its change due.
     assert_eq!(world.config(guardian.address), guardian_row);
+}
+
+// Recovery.
+
+/// The recovery delay of [`recoverable`] accounts: two days.
+const RECOVERY_DELAY: u64 = 2 * DAY;
+
+/// An account with the guardian `guardian`, these watchtowers and recovery on: its transfers
+/// wait 2 hours, its owner's changes a day, and its guardian's recoveries [`RECOVERY_DELAY`].
+fn recoverable(seed: u8, guardian: &TestAccount, watchtowers: Vec<Address>) -> TestAccount {
+    account(
+        seed,
+        AccountDelays::new(
+            MIN_TRANSFER_DELAY,
+            DAY,
+            RecoveryDelay::After(RECOVERY_DELAY),
+        )
+        .expect("two hours, a day, two days"),
+        watchtowers,
+        Some(guardian.address),
+    )
+}
+
+/// A chain on which these have sent their first action: a guardian, an account it may
+/// recover whose watchtower is tower 1, and tower 1.
+fn recovery_world() -> (World, TestAccount, TestAccount) {
+    let guardian = plain(9);
+    let alice = recoverable(1, &guardian, vec![tower(1).address]);
+    let mut world = World::new();
+    for declared in [&guardian, &alice, &tower(1)] {
+        world.declare(declared);
+    }
+    (world, guardian, alice)
+}
+
+#[test]
+fn test_a_recovery_carries_no_signer_of_the_owners() {
+    let (mut world, guardian, alice) = recovery_world();
+    let recovery = change(&alice, 1, key_change(0x11)).by_guardian(&guardian);
+    world.check(START, &recovery).unwrap();
+    assert_eq!(
+        world.failure(START, &recovery.with_owner_signers(&[alice.key_hash])),
+        TxFailure::UnexpectedOwnerSigners
+    );
+}
+
+#[test]
+fn test_a_recovery_waits_the_recovery_delay_and_then_its_keys_sign() {
+    let (mut world, guardian, alice) = recovery_world();
+    let rows_before = world.storage.state_rows();
+    let recovery = change(&alice, 1, key_change(0x11)).by_guardian(&guardian);
+    let applied = world
+        .apply(START, core::slice::from_ref(&recovery))
+        .unwrap();
+    // The guardian's one signature, and the bytes of the config it gives: a key, a guardian, a
+    // watchtower and a recovery delay, 131 bytes.
+    let recovered = with_key(&alice, 0x11);
+    assert_eq!(recovered.encoded_len(), 131);
+    assert_eq!(applied.gas, vec![base_gas(&recovery, 1) + 131 * 64]);
+    // The sender pays.
+    assert_eq!(world.balance(alice.address), FUNDS - fee(applied.gas[0]));
+    assert_eq!(world.balance(guardian.address), FUNDS);
+    assert_eq!(
+        world.config(alice.address),
+        Some(AccountConfig::from_parts(
+            alice.definition().clone(),
+            1,
+            Some(PendingChange {
+                change: key_change(0x11),
+                signer_set: SignerSet::Guardian,
+                requested_at: START,
+            }),
+        ))
+    );
+    // Undone, the row is as it was.
+    world.revert(&applied);
+    assert_eq!(world.storage.state_rows(), rows_before);
+    world
+        .apply(START, core::slice::from_ref(&recovery))
+        .unwrap();
+
+    // Transfers are blocked until it is due, two days later.
+    let due_time = START + RECOVERY_DELAY;
+    let by_old_key = transfer(&alice, 2, &[(fresh(0x51), 5)]).by_both(&guardian);
+    let not_due = world.in_force(alice.address, due_time - 1);
+    assert_eq!(&not_due.definition, alice.definition());
+    assert_eq!(
+        world.failure(due_time - 1, &by_old_key),
+        TxFailure::TransferBlockedByPendingChange
+    );
+    // At the time it is due, the replaced key signs nothing and the new key signs.
+    assert_eq!(
+        world.in_force(alice.address, due_time).definition,
+        recovered
+    );
+    assert_eq!(
+        world.failure(due_time, &by_old_key),
+        TxFailure::NotAKey {
+            role: SignerRole::Owner,
+            key_hash: key_hash(1)
+        }
+    );
+    world
+        .apply(
+            due_time,
+            &[by_old_key.with_owner_signers(&[key_hash(0x11)])],
+        )
+        .unwrap();
+}
+
+#[test]
+fn test_a_recovery_is_signed_at_the_guardians_threshold_under_its_config_in_force() {
+    // A guardian of two of three keys, whose own changes wait nothing.
+    let guardian = account_of(
+        0x21,
+        AccountDefinition::new(
+            vec![key_hash(0x21), key_hash(0x22), key_hash(0x23)],
+            2,
+            AccountDelays::NONE,
+            vec![],
+            None,
+        )
+        .unwrap(),
+    );
+    let alice = recoverable(1, &guardian, vec![]);
+    let mut world = World::new();
+    world.declare(&guardian);
+    world.declare(&alice);
+    let recovery = trivial_change(&alice, 1).by_guardian(&guardian);
+    assert_eq!(
+        world.failure(START, &recovery),
+        TxFailure::ThresholdNotMet {
+            role: SignerRole::Custodian,
+            threshold: 2,
+            num_signers: 1
+        }
+    );
+    // Two of the guardian's keys: the gas counts the guardian's threshold and not the
+    // account's beside it.
+    let two_keys = recovery
+        .clone()
+        .with_custodian_signers(&[key_hash(0x21), key_hash(0x23)]);
+    assert_eq!(
+        world.check(START, &two_keys),
+        Ok(base_gas(&two_keys, 2) + alice.definition().encoded_len() as u64 * 64)
+    );
+    // The guardian lowers its threshold to one, in force at once: one key then signs.
+    world
+        .apply(
+            START,
+            &[change(
+                &guardian,
+                1,
+                DefinitionChange {
+                    threshold: Some(1),
+                    ..DefinitionChange::default()
+                },
+            )
+            .with_owner_signers(&[key_hash(0x21), key_hash(0x22)])],
+        )
+        .unwrap();
+    world.apply(START + GRID, &[recovery]).unwrap();
+}
+
+#[test]
+fn test_a_recovery_replaces_its_own_after_the_spacing() {
+    let (mut world, guardian, alice) = recovery_world();
+    world
+        .apply(START, &[trivial_change(&alice, 1).by_guardian(&guardian)])
+        .unwrap();
+    let second = change(&alice, 2, key_change(0x11)).by_guardian(&guardian);
+    let spacing_end = START + MIN_TRANSFER_DELAY;
+    assert_eq!(
+        world.failure(spacing_end - 1, &second),
+        TxFailure::ChangeInsideSpacing { spacing_end }
+    );
+    world.apply(spacing_end, &[second]).unwrap();
+    assert_eq!(world.config(alice.address).unwrap().cancel_count(), 2);
+    // Its delay starts from its own block.
+    assert!(
+        world
+            .in_force(alice.address, START + RECOVERY_DELAY)
+            .pending_change
+            .is_some()
+    );
+    assert_eq!(
+        world
+            .in_force(alice.address, spacing_end + RECOVERY_DELAY)
+            .definition,
+        with_key(&alice, 0x11)
+    );
+}
+
+#[test]
+fn test_a_recovery_is_the_weakest_change() {
+    // The owner, alone or with the guardian, replaces a pending recovery at once, and a
+    // recovery does not replace their change while it is not due.
+    let guardian = plain(9);
+    for signer_set in [SignerSet::Owner, SignerSet::Both] {
+        let (mut world, _, alice) = recovery_world();
+        world
+            .apply(START, &[trivial_change(&alice, 1).by_guardian(&guardian)])
+            .unwrap();
+        let owner_change = match signer_set {
+            SignerSet::Both => trivial_change(&alice, 2).by_both(&guardian),
+            _ => trivial_change(&alice, 2),
+        };
+        world.apply(START + 1, &[owner_change]).unwrap();
+        let row = world.config(alice.address).unwrap();
+        assert_eq!(row.cancel_count(), 2);
+        assert_eq!(
+            row.pending_change().map(|pending| pending.signer_set),
+            Some(signer_set)
+        );
+        // After the spacing, and while the change is not due.
+        assert_eq!(
+            world.failure(
+                START + 1 + MIN_TRANSFER_DELAY,
+                &trivial_change(&alice, 3).by_guardian(&guardian)
+            ),
+            TxFailure::ChangeWeakerThanPending {
+                pending_signer_set: signer_set
+            }
+        );
+    }
+}
+
+#[test]
+fn test_an_alert_raised_before_a_recovery_is_due_holds_it_until_it_expires() {
+    let (mut world, guardian, alice) = recovery_world();
+    world
+        .apply(
+            START,
+            &[change(&alice, 1, key_change(0x11)).by_guardian(&guardian)],
+        )
+        .unwrap();
+    let due_time = START + RECOVERY_DELAY;
+    let raised_at = due_time - GRID;
+    world
+        .apply(raised_at, &[alert(&tower(1), 1, AlertLevel::Low)])
+        .unwrap();
+    let expiry = raised_at + DAY;
+    for now in [due_time, expiry - 1] {
+        assert_eq!(
+            &world.in_force(alice.address, now).definition,
+            alice.definition()
+        );
+    }
+    assert_eq!(
+        world.in_force(alice.address, expiry).definition,
+        with_key(&alice, 0x11)
+    );
 }
 
 // Transfers.

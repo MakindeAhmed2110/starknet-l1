@@ -156,8 +156,9 @@ item 34 says, with what of it is provisional):
     the rules. An action is the one kind of transaction: its encoding starts with the kind byte 0, and no
     other kind byte decodes. Unlike item 8, an account may have several transfers waiting.
     An action is authorized by the account's keys at its threshold and, when its body names the signer
-    set `both`, by its guardian's keys at the guardian's threshold (the signed body names the set, so the
-    guardian's signature can be neither stripped nor added). One signature per authorization
+    set `both`, by its guardian's keys at the guardian's threshold; a recovery, whose body names
+    `guardian`, by the guardian's keys alone (the signed body names the set, so the guardian's signature
+    can be neither stripped nor added). One signature per authorization
     is what the code carries until the k-of-n authorization lands (item 17 then changes with it).
 
 For the state of the account design (sections 4.2 and 5.1; the node storage layout design):
@@ -186,12 +187,15 @@ through them (`Executor::apply_kinds`, item 34):
       is part of the hash every signer signs. An action's authorization names a set too, and carries
       exactly its signatures: the owner's, the owner's and then the guardian's, or the guardian's; an
       action whose authorization names another set than its body does not decode. On an account with a
-      guardian a transfer is signed by `both`, a config change by `owner` or by `both`, and an alert by
-      `owner`; on an account with no guardian everything is signed by `owner`. A body may also name
-      `guardian` for a **recovery** (`ACCOUNT_TX_DESIGN.md`, 6.2): a config change with no declaration
-      whose only fields are the owner's key hashes and the threshold, either, both or neither. Any other
-      set, and `guardian` on any other body, is invalid. Execution still refuses the set `guardian`, so
-      the guardian does not act alone until stage 7 of that document (5.3) builds its rule. A body's
+      guardian a transfer is signed by `both`, a config change by `owner`, by `both` or, as a **recovery**
+      (`ACCOUNT_TX_DESIGN.md`, 6.2), by `guardian`, and an alert by `owner`; on an account with no
+      guardian everything is signed by `owner`. Any other set is invalid. A recovery carries no
+      declaration, and its only fields are the owner's key hashes and the threshold, either, both or
+      neither. It is refused on an account whose config in force has a recovery delay of "never"
+      (`RecoveryOff`), and is otherwise the config change it is, due after the recovery delay, with the
+      replacement and spacing of `ACCOUNT_TX_DESIGN.md` 3.4: the weakest set, a recovery replaces none of
+      the owner's or of both, either of which replaces it, and replaces the guardian's own once the
+      spacing has passed. A body's
       version is 1. Version 0 was the format whose action body had a flag where this one names its signer
       set: a body of version 0 does not decode, as one of any version this code does not know.
     - **Time is on a grid.** Every time a rule computes from a request is `due(t, d)`: `t` itself when
@@ -207,20 +211,20 @@ through them (`Executor::apply_kinds`, item 34):
       longest possible wait (the longer of the transfer delay and the network's longest alert step) does
       not fit a `u64` is invalid, so no release point of a row of the queue overflows.
     - **A config change** goes to the one slot of its account's config row and waits there: the transfer
-      delay when `both` signed it, the owner delay when `owner` did. There is no special case for a delay
-      of zero or for a change that changes nothing. It is checked at its request: applied to the config
-      in force it must give a config (a list in order with no entry twice, a threshold within the number
-      of key hashes, delays in order) that the network allows: delays within the bounds, every watchtower
-      on the whitelist, and its own account neither its guardian nor one of its watchtowers. While a
-      change is pending and not due, a new one of a weaker signer set is invalid, one of a stronger set
-      replaces it at once, and one of the same set replaces it only from the end of the **spacing**,
-      `due(requested at, MIN_TRANSFER_DELAY)` of the pending one. A request writes the row: the stored
-      config becomes the config in force (which folds in a change that was due), the cancel count rises
-      by one, and the slot holds the new change with its signer set and the block's timestamp. Raising
-      the count **cancels every delayed transfer of the account**: a row of the queue carries the count
-      it was requested under and is dead once the two differ. A request whose due time, or whose
-      spacing end, does not fit a `u64` is invalid. The body's `priority` is at most
-      `MAX_CONFIG_CHANGE_TIP`.
+      delay when `both` signed it, the owner delay when `owner` did, and the recovery delay when the
+      `guardian` did. There is no special case for a delay of zero or for a change that changes nothing.
+      It is checked at its request: applied to the config in force it must give a config (a list in order
+      with no entry twice, a threshold within the number of key hashes, delays in order) that the network
+      allows: delays within the bounds, every watchtower on the whitelist, and its own account neither
+      its guardian nor one of its watchtowers. While a change is pending and not due, a new one of a
+      weaker signer set is invalid, one of a stronger set replaces it at once, and one of the same set
+      replaces it only from the end of the **spacing**, `due(requested at, MIN_TRANSFER_DELAY)` of the
+      pending one. A request writes the row: the stored config becomes the config in force (which folds
+      in a change that was due), the cancel count rises by one, and the slot holds the new change with
+      its signer set and the block's timestamp. Raising the count **cancels every delayed transfer of the
+      account**: a row of the queue carries the count it was requested under and is dead once the two
+      differ. A request whose due time, or whose spacing end, does not fit a `u64` is invalid. The body's
+      `priority` is at most `MAX_CONFIG_CHANGE_TIP`.
     - **Alerts.** An alert is an action of a watchtower on its own account: its sender is on the
       network's whitelist, and its level names a step of the network's table of alert steps
       (`ledger_core::alert_delays`: at most three steps, each at least a second and longer than the one
@@ -254,7 +258,8 @@ through them (`Executor::apply_kinds`, item 34):
       signatures that were relayed. Every action pays for `S` signature verifications, the bytes of
       its encoded body and one balance change, that of its sender. `S` is the number of
       signatures the state asks for: the account's threshold, plus the guardian's own threshold
-      when the signer set is `both`, both under the configs in force. To that:
+      when the signer set is `both`, both under the configs in force; for a recovery, the guardian's
+      threshold alone. To that:
       - a transfer that pays in its block adds a balance change per transfer and a record creation per
         record it creates;
       - a transfer that waits adds the **weight** of its row: a delayed row, a balance change per
@@ -326,10 +331,11 @@ through them (`Executor::apply_kinds`, item 34):
     3. the sender's config in force at the block's timestamp: the config its first action declares, which
        is held to what the network allows and written whatever the action then does, or the one its row
        gives. An account past its first action with no row is invalid;
-    4. the signers: the signer set is one the action may have on this account; each owner signer is a key
-       of the config in force, none twice, at least its threshold of them; for `both`, the guardian's
+    4. the signers: the signer set is one the action may have on this account, and for `guardian` its
+       config in force has a recovery delay that is not "never"; each owner signer is a key of the config
+       in force, none twice, at least its threshold of them; for `both` and `guardian`, the guardian's
        signers likewise under the guardian's own config in force, which must be in the state; under
-       `owner` no custody signer comes with it;
+       `owner` no custody signer comes with it, and under `guardian` no owner signer;
     5. what the kind asks, as above;
     6. the gas, at most `gas_max`, and the price, at least the block's base price;
     7. the balance.
@@ -354,7 +360,7 @@ For the config in the state (sections 4.2 and 5.1; the node storage layout desig
     least the owner delay and at most 365 days, and is "never" for an account with no guardian. The
     transfer delay is how long a transfer waits and how long a config change signed by both waits; the
     owner delay is how long a change signed by the owner alone waits; the recovery delay is for a change
-    signed by the guardian alone, which execution refuses until its rule is built (item 30). The bounds a network sets on the
+    signed by the guardian alone, a recovery (item 30). The bounds a network sets on the
     three delays (`ledger_core::DelayBounds`, item 30) are enforced where a config enters the state.
     The keys themselves are carried by the authorizations they sign: an authorization is valid under a
     config when its key hashes to one of the config's key hashes and its signature verifies under
@@ -490,7 +496,7 @@ step):
       drops the overdraft for insufficient funds, unless the account received enough meanwhile to cover
       both.
     - **API.** `spq_getNetwork` reports the transaction format `action`; a body names its action.
-      Each refusal of the account design's 4.4 has a code of its own (30 to 40, `docs/DEVNET.md`),
+      Each refusal of the account design's 4.4 has a code of its own (30 to 41, `docs/DEVNET.md`),
       and a refusal by any other rule has `RULE_NOT_MET`. A transfer with no recipient, which 4.4
       lists too, has no code: the node refuses it before any rule, as `NEVER_INCLUDABLE`, so no
       rule's refusal of it reaches the API. `spq_getAccount` shows the account's config at the
@@ -551,7 +557,7 @@ as implemented: the gas costs are placeholders (a signature verification is 50,0
 record of the current chain is kept, none is pruned; the wallet, which is not told which recipients have a
 record, budgets for all of them being new; a database file of a format version other than this build's, which
 is 2, is refused. Of fast sync (section 8, items 20 to 22 and 26), the opening of section 8 says what is not
-built. The protocol version is 3, the only one a node speaks. The storage format version and the protocol version
+built. The protocol version is 4, the only one a node speaks. The storage format version and the protocol version
 restarted at 1 before the first release: a database file of a build before the restart holds its version under
 another key and is refused whatever the version, a file of this build holds under that key a version no build
 had, so that such a build refuses it in turn rather than take it for a new file, and a node of such a build sends
@@ -742,9 +748,10 @@ validation, execution) is section 4.
 
 - `Handshake(version, network, relay_txs, tip, work)`, followed by session authentication (1.2).
   - `version`: protocol version. Both sides use the highest version both support (versioned flow registry).
-    The code speaks one version, 3, and refuses a peer that offers none it speaks. Version 2 had no form of
-    an authorization or of a `tx_entry` for the guardian's signatures alone, and its handshake is this one,
-    so a node of version 2 is refused as offering no version this code speaks. Version 1 had a second
+    The code speaks one version, 4, and refuses a peer that offers none it speaks. Version 2 had no form of
+    an authorization or of a `tx_entry` for the guardian's signatures alone, and version 3 had them and
+    refused every recovery, which this version executes. Their handshakes are this one, so a node of
+    either is refused as offering no version this code speaks. Version 1 had a second
     flag in the handshake, `seals_candidates`, and the two messages of a miner that was a peer, `Candidate`
     and `CandidateSeal` (item 24); the tags of the messages after them moved down by two. A handshake of
     version 1 is one byte longer and does not decode here, so its sender is dropped as for any malformed
@@ -2518,7 +2525,8 @@ software, since only that shows which bytes pools send.
 3. The devnets' miner becomes a client of the same two calls, so that a devnet runs what a pool runs (built,
    see "In the code" below; it is the only miner the devnet's binary, scripts and flows have).
 4. The miner peer and its two messages then have no use and are removed (done, with version 2 of the
-   protocol: 2.0; version 3 gave the guardian's signatures alone a form).
+   protocol: 2.0; version 3 gave the guardian's signatures alone a form, and version 4 the recovery its
+   rule).
 5. The stored and relayed format becomes the one the run of step 2 used.
 
 **Network identity (requirement 7).** A proof commits to a block hash, and a block hash commits to its chain
@@ -2791,9 +2799,7 @@ record   one per transaction, in block order
 
 ### 8.3 Authorization, by account definition
 
-For each covered transaction, as it executes under the keys its block's transaction list names (item 35).
-Until stage 7 of `ACCOUNT_TX_DESIGN.md` (5.3) builds the recovery's rule, execution refuses the signer set
-`guardian` (item 30), so no valid block holds a recovery:
+For each covered transaction, as it executes under the keys its block's transaction list names (item 35):
 
 1. Find the account (table below) and take its config in force at the block's timestamp from the state
    (item 31).

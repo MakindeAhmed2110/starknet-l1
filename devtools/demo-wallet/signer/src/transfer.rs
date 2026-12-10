@@ -224,7 +224,7 @@ pub fn preview_transfer(
     let Action::Transfers(transfers) = &body.action else {
         return Err(TransferError::NotTransfers);
     };
-    let num_signatures = num_required_signatures(definition, None);
+    let num_signatures = num_required_signatures(Some(definition), None);
     let effect = GasEffect::pays(transfers, |recipient| !new_recipients.contains(recipient));
     let gas = action_gas(body, num_signatures, effect);
     let most_fee = max_fee(gas, body.price).ok_or(TransferError::Overflow)?;

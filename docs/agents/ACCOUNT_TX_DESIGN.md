@@ -5,9 +5,9 @@
 `docs/agents/WORKING_DESIGN.md` before step 1, which it cites by item and section as **today**.
 
 **Where the code is.** Step 1 is built: stages 1 to 6 have merged, a node carries, applies and serves the
-transactions of part 1 on the rules of parts 2 to 4 and 6, recovery apart, and `WORKING_DESIGN.md`
-describes them (items 28 to 35). Step 2, recovery, is stage 7 (5.3), and no `guardian` action is valid
-until it lands.
+transactions of part 1 on the rules of parts 2 to 4 and 6, and `WORKING_DESIGN.md` describes them
+(items 28 to 35). Step 2, recovery, is stage 7 (5.3): a node carries and applies a recovery (tasks 7.1
+to 7.6), and the fakes, the wallet and the devnet's flow of it (tasks 7.7 and 7.8) are still to come.
 
 - Parts 1 to 4 and 6 are the rules. Part 5 is the work plan and its tests. Part 7 is what is still open.
 - A rule marked **(open)** follows the recommendation of its question in part 7. Every other rule is settled.
@@ -537,7 +537,8 @@ whose due time does not fit a `u64`; a transfer while a config change is pending
 change weaker than the pending one; a config change inside the spacing; a signer set the account does not
 allow; a priority fee above its cap; a watchtower that is not on the whitelist; a config that names the
 account itself as its guardian or among its watchtowers; an alert whose level names no step or is not
-above the active one; an alert whose expiry does not fit a `u64`.
+above the active one; an alert whose expiry does not fit a `u64`; a recovery on an account whose recovery
+delay is "never" (stage 7).
 
 ### 4.5 The pool, admission and templates
 
@@ -689,7 +690,7 @@ alone.
 
 | # | Task | Where |
 |---|---|---|
-| 2.1 | The action body names its signer set, `both`, `owner` or `guardian`, in place of the flag `signed_with_custodian`. The field is covered by the hash every signer signs. `guardian` is encoded now and refused by the checks until stage 7, so the format changes once | `ActionBody` in `ledger_core/src/transaction_kinds.rs` |
+| 2.1 | The action body names its signer set, `both`, `owner` or `guardian`, in place of the flag `signed_with_custodian`. The field is covered by the hash every signer signs. `guardian` is encoded now, so the format changes once, and was refused by the checks until stage 7 built its rule | `ActionBody` in `ledger_core/src/transaction_kinds.rs` |
 | 2.2 | A new transaction version, `V1`, for the new body. A body of version `V0` is refused | `TransactionVersion`, same file |
 | 2.3 | The signature checks read the signer set: `owner` carries the sender's authorization alone, `both` carries the guardian's beside it | `Transaction::verify`, `check_signer_keys`, the decoder |
 | 2.4 | The definition takes its final layout: `transfer_delay`, `owner_delay`, `recovery_delay` (a `u64` or "never"), `guardian`, `watchtowers`, with the bounds of 3.1. `custody_guardian` and `ai_guardians` are renamed everywhere: the code, the API and the docs | `ledger_core/src/account_definition.rs` and every reader |

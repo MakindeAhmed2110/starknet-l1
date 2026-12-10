@@ -216,7 +216,7 @@ fn test_the_balance_of_an_account_with_a_guardian_covers_both_signatures() {
     let max_gas = action_max_gas(
         &unsigned.body,
         num_required_signatures(
-            &guarded.definition,
+            Some(&guarded.definition),
             Some(&guardian.declaration().definition),
         ),
     );
@@ -226,7 +226,7 @@ fn test_the_balance_of_an_account_with_a_guardian_covers_both_signatures() {
         &unsigned.body,
         action_max_gas(
             &unsigned.body,
-            num_required_signatures(&guarded.definition, None),
+            num_required_signatures(Some(&guarded.definition), None),
         ),
     )
     .unwrap()
@@ -371,7 +371,7 @@ fn the_balance_must_cover_the_most_the_payment_can_cost() {
     // The wallet budgets for the recipient being a new record, under its one signature.
     let max_gas = action_max_gas(
         &draft,
-        num_required_signatures(&declaration(1).definition, None),
+        num_required_signatures(Some(&declaration(1).definition), None),
     );
     let max_cost = 100 + 3 * u128::from(max_gas);
     wallet.observe(0, record(max_cost - 1, 0), 1_000);
@@ -1095,7 +1095,10 @@ fn test_an_overdraft_sends_the_account_all_its_balance_but_its_most_fees() {
         (SignerSet::Owner, Amount(3), Amount(1))
     );
     let definition = &wallet.accounts[0].account.declaration.definition;
-    let max_gas = action_max_gas(&unsigned.body, num_required_signatures(definition, None));
+    let max_gas = action_max_gas(
+        &unsigned.body,
+        num_required_signatures(Some(definition), None),
+    );
     assert_eq!(
         action_max_cost(&unsigned.body, max_gas),
         Some(Amount(balance))
@@ -1200,7 +1203,10 @@ fn dropped(reason: DropReason) -> Option<DelayedStatus> {
 fn max_cost_of(wallet: &Wallet, account: usize, order: impl Into<Order>) -> u128 {
     let unsigned = wallet.prepare(account, order).unwrap();
     let definition = &wallet.accounts[account].account.declaration.definition;
-    let max_gas = action_max_gas(&unsigned.body, num_required_signatures(definition, None));
+    let max_gas = action_max_gas(
+        &unsigned.body,
+        num_required_signatures(Some(definition), None),
+    );
     action_max_cost(&unsigned.body, max_gas).unwrap().0
 }
 
@@ -1220,6 +1226,6 @@ const OVERDRAW: Order = Order::Overdraw {
 /// its price.
 fn most_fees(wallet: &Wallet, account: usize, body: &ActionBody) -> u128 {
     let definition = &wallet.accounts[account].account.declaration.definition;
-    let max_gas = action_max_gas(body, num_required_signatures(definition, None));
+    let max_gas = action_max_gas(body, num_required_signatures(Some(definition), None));
     max_fee(max_gas, body.price).unwrap().0
 }

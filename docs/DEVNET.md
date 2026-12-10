@@ -178,6 +178,7 @@ A transaction the node refuses is an error: its code, its name as the message, a
 | 38 | `ALERT_LEVEL_NAMES_NO_STEP`: an alert to a level that names no step of the network's table, such as level 0 | `level` |
 | 39 | `ALERT_NOT_ABOVE_ACTIVE`: the alert's step is not above the sender's active alert's | `active_level` |
 | 40 | `ALERT_EXPIRY_OVERFLOW`: the alert's expiry does not fit a `u64` | |
+| 41 | `RECOVERY_OFF`: a recovery, a config change the guardian signs alone, on an account whose recovery delay is never | |
 | 20 | `TIP_MOVED`: a read pinned with `at`, at another tip | `tip` |
 | 21 | `BROKEN_STATE`: the node's state breaks one of its own rules, such as a config row that gives no config in force, a transfer's entries in the status index that do not follow its rules, or a block of the current chain without its stored list of releases | `reason` |
 

@@ -163,6 +163,7 @@ fn rule_error(failure: TxFailure) -> ApiError {
             ApiError::AlertNotAboveActive { active_level }
         }
         TxFailure::AlertExpiryOverflow => ApiError::AlertExpiryOverflow,
+        TxFailure::RecoveryOff => ApiError::RecoveryOff,
         other => ApiError::RuleNotMet {
             rule: format!("{other:?}"),
         },

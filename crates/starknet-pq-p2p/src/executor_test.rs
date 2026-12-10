@@ -135,7 +135,7 @@ fn gas_with(body: &ActionBody, record_exists: impl FnMut(&Address) -> bool) -> u
     let Action::Transfers(transfers) = &body.action else {
         unreachable!("a test body is a transfer");
     };
-    let one_key = num_required_signatures(&declaration(1).definition, None);
+    let one_key = num_required_signatures(Some(&declaration(1).definition), None);
     u128::from(action_gas(
         body,
         one_key,

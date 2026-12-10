@@ -332,9 +332,8 @@ impl AccountDefinition {
     }
 
     /// The recovery delay: never, or at least the owner delay, and never without a guardian.
-    /// How long a config change signed by the guardian alone, a recovery, waits. Such a body
-    /// decodes and passes the body's rules; execution refuses its signer set until stage 7 of
-    /// `docs/agents/ACCOUNT_TX_DESIGN.md` (5.3) builds its rule.
+    /// How long a config change signed by the guardian alone, a recovery, waits; with
+    /// "never", execution refuses every recovery.
     pub fn recovery_delay(&self) -> RecoveryDelay {
         self.delays.recovery_delay()
     }

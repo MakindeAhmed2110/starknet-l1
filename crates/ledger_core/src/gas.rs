@@ -201,17 +201,18 @@ pub fn num_new_recipients(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NumRequiredSignatures(u16);
 
-/// Signature count for an action (gas table, item 30). Add the account's threshold
-/// to the guardian's threshold when `custodian_definition` is present.
+/// Signature count for an action (gas table, item 30): the threshold of each config whose
+/// keys sign it, the account's `owner_definition` unless the guardian signs alone, and the
+/// guardian's `custodian_definition` when the guardian signs, with the owner or alone.
 pub fn num_required_signatures(
-    definition: &AccountDefinition,
+    owner_definition: Option<&AccountDefinition>,
     custodian_definition: Option<&AccountDefinition>,
 ) -> NumRequiredSignatures {
+    let threshold = |definition: Option<&AccountDefinition>| {
+        definition.map_or(0, |definition| u16::from(definition.threshold()))
+    };
     // Two `u8` thresholds sum to at most 510, which a `u16` holds.
-    NumRequiredSignatures(
-        u16::from(definition.threshold())
-            + custodian_definition.map_or(0, |custodian| u16::from(custodian.threshold())),
-    )
+    NumRequiredSignatures(threshold(owner_definition) + threshold(custodian_definition))
 }
 
 const _: () = assert!(
@@ -222,8 +223,9 @@ const _: () = assert!(
 impl NumRequiredSignatures {
     /// Fewest signatures any state can require of an action whose body declares
     /// `declared` (`None` if it declares none): the declared threshold or 1, plus 1 when
-    /// `signed_with_custodian`, since every threshold is at least 1. At most `MAX_KEYS + 1`,
-    /// within the cap.
+    /// `signed_with_custodian`, since every threshold is at least 1. A recovery declares
+    /// nothing and is not signed with the custodian beside the owner: 1, the least of the
+    /// guardian's threshold. At most `MAX_KEYS + 1`, within the cap.
     fn fewest(declared: Option<&AccountDefinition>, signed_with_custodian: bool) -> Self {
         // A `u8` threshold and one more fit a `u16`.
         Self(

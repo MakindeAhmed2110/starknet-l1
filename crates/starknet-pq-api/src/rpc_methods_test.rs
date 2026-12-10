@@ -122,6 +122,7 @@ fn test_each_refusal_of_the_account_design_has_its_own_error_and_any_other_rule_
             TxFailure::AlertExpiryOverflow,
             ApiError::AlertExpiryOverflow,
         ),
+        (TxFailure::RecoveryOff, ApiError::RecoveryOff),
         // A rule without a code of its own is named.
         (
             TxFailure::NoDefinition,

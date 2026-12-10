@@ -207,6 +207,14 @@ impl Tx {
             .with_custodian_signers(&[guardian.key_hash])
     }
 
+    /// The same transaction as a recovery: its body names the guardian alone, which signs it
+    /// with the one key of `guardian`, and no key of the owner's signs.
+    pub(crate) fn by_guardian(self, guardian: &TestAccount) -> Self {
+        self.with_body(|body| body.signer_set = SignerSet::Guardian)
+            .with_owner_signers(&[])
+            .with_custodian_signers(&[guardian.key_hash])
+    }
+
     /// The same transaction, said to be signed by `custodian` too. The body is not changed.
     pub(crate) fn with_custodian_signers(mut self, custodian: &[KeyHash]) -> Self {
         self.custodian = custodian.to_vec();

@@ -248,7 +248,11 @@ pub(crate) mod test_support {
             exists
         });
         let definition = declaration(1).definition;
-        action_gas(body, num_required_signatures(&definition, None), effect)
+        action_gas(
+            body,
+            num_required_signatures(Some(&definition), None),
+            effect,
+        )
     }
 
     /// The gas of a test account's first transaction, one transfer and its declaration, where

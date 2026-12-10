@@ -9,7 +9,7 @@ use ledger_core::{Digest, KeyHash, decode_exact};
 
 fn sample_handshake() -> Handshake {
     Handshake {
-        version: ProtocolVersion::V3,
+        version: ProtocolVersion::V4,
         network: NetworkId(7),
         relay_txs: true,
         tip: BlockHash::from([3; 32]),

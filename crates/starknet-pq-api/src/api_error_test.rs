@@ -131,6 +131,7 @@ fn errors() -> Vec<(ApiError, i32, &'static str, Option<Value>)> {
             "ALERT_EXPIRY_OVERFLOW",
             None,
         ),
+        (ApiError::RecoveryOff, 41, "RECOVERY_OFF", None),
         (
             ApiError::TipMoved { tip: tip_ref() },
             20,

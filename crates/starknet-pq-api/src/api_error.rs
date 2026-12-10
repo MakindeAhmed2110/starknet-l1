@@ -74,6 +74,9 @@ pub enum ApiError {
     AlertNotAboveActive { active_level: AlertLevel },
     /// An alert whose expiry does not fit a `u64`.
     AlertExpiryOverflow,
+    /// A recovery, a config change the guardian signs alone, on an account whose recovery
+    /// delay is "never".
+    RecoveryOff,
     /// A read pinned with `at`, and the tip is another block.
     TipMoved { tip: TipRef },
     /// The node's service stopped.
@@ -111,6 +114,7 @@ impl ApiError {
             Self::AlertLevelNamesNoStep { .. } => 38,
             Self::AlertNotAboveActive { .. } => 39,
             Self::AlertExpiryOverflow => 40,
+            Self::RecoveryOff => 41,
             Self::TipMoved { .. } => 20,
             Self::BrokenState { .. } => 21,
             Self::NodeStopped => INTERNAL_ERROR_CODE,
@@ -142,6 +146,7 @@ impl ApiError {
             Self::AlertLevelNamesNoStep { .. } => "ALERT_LEVEL_NAMES_NO_STEP",
             Self::AlertNotAboveActive { .. } => "ALERT_NOT_ABOVE_ACTIVE",
             Self::AlertExpiryOverflow => "ALERT_EXPIRY_OVERFLOW",
+            Self::RecoveryOff => "RECOVERY_OFF",
             Self::TipMoved { .. } => "TIP_MOVED",
             Self::NodeStopped => "NODE_STOPPED",
             Self::BrokenState { .. } => "BROKEN_STATE",
@@ -187,6 +192,7 @@ impl ApiError {
             | Self::TransferBlocked
             | Self::ConfigNamesItself
             | Self::AlertExpiryOverflow
+            | Self::RecoveryOff
             | Self::NeverIncludable
             | Self::GasAboveMax
             | Self::BalanceNotCovered
