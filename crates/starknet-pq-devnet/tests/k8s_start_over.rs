@@ -252,7 +252,7 @@ fn named_word(word: &str, tmp_dir: &Path) -> String {
     else {
         return word.to_string();
     };
-    if let Some(file) = in_work_dir.strip_prefix("secret/") {
+    if let Some(file) = in_work_dir.strip_prefix("private/") {
         format!("{option}<private directory>/{file}")
     } else if let Some(rest) = in_work_dir.strip_prefix("k8s") {
         format!("{option}{COPY}{rest}")
