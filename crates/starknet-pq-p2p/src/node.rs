@@ -1873,7 +1873,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         let Transaction::Action { authorization, .. } = transaction;
         let scheme = self.config.signature_scheme;
         authorization
-            .authorizations()
+            .iter()
             .all(|signature| signature.scheme() == scheme)
             && self.is_body_includable(transaction.action_body())
     }

@@ -94,7 +94,7 @@ fn test_the_entry_of_a_transaction_names_the_keys_of_its_signatures() {
         body: body.clone(),
         authorization: AccountAuthorization::Both {
             owner: authorization.owner().expect("the owner's").clone(),
-            custody: guardians.clone(),
+            custodian: guardians.clone(),
         },
     };
     assert_eq!(

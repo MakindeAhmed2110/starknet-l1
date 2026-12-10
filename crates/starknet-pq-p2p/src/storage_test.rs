@@ -724,7 +724,7 @@ fn co_signed(guardian: u8) -> Transaction {
         body: Box::new(co_signed_body),
         authorization: ledger_core::AccountAuthorization::Both {
             owner: signing_key(5).authorize_tx(&tx_id).expect("a signature"),
-            custody: signing_key(guardian)
+            custodian: signing_key(guardian)
                 .authorize_tx(&tx_id)
                 .expect("a signature"),
         },

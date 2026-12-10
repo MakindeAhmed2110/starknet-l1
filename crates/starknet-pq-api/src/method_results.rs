@@ -359,7 +359,7 @@ pub struct TxKeyHashesResult {
 
 impl From<&TxListEntry> for TxKeyHashesResult {
     fn from(entry: &TxListEntry) -> Self {
-        let hex = |key_hash: KeyHash| to_hex(key_hash.as_bytes());
+        let hex = |key_hash: &KeyHash| to_hex(key_hash.as_bytes());
         Self {
             owner: entry.keys.owner().map(hex),
             guardian: entry.keys.custodian().map(hex),

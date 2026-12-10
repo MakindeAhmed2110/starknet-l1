@@ -6,10 +6,7 @@
 //! does not say which copy a block holds. The block's commitment is over the entries
 //! ([`crate::merkle::tx_list_root`]), so it names the keys of each copy as well.
 
-use ledger_core::{
-    AccountAuthorization, DIGEST_LEN, Decode, DecodeError, Encode, KeyHash, Reader, SignerSet,
-    TxHash,
-};
+use ledger_core::{BySignerSet, DIGEST_LEN, Decode, DecodeError, Encode, KeyHash, Reader, TxHash};
 
 use crate::authorization_record::RecordSigners;
 use crate::transaction::Transaction;
@@ -28,44 +25,9 @@ pub struct TxListEntry {
 /// The hashes of the keys whose signatures a copy carries, in the form of its signer set
 /// (`docs/agents/ACCOUNT_TX_DESIGN.md`, part 1): one key per role that signs.
 ///
-/// Encoded as the signer set's byte ([`SignerSet`]), then the owner's key hash when the set has
+/// Encoded as the signer set's byte ([`ledger_core::SignerSet`]), then the owner's key hash when the set has
 /// the owner's, then the guardian's when it has the guardian's.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum EntryKeys {
-    /// The owner's key alone.
-    Owner(KeyHash),
-    /// The owner's key, and the guardian's beside it.
-    Both { owner: KeyHash, custodian: KeyHash },
-    /// The guardian's key alone: a recovery.
-    Guardian(KeyHash),
-}
-
-impl EntryKeys {
-    /// The signer set whose keys these are.
-    pub const fn signer_set(&self) -> SignerSet {
-        match self {
-            Self::Owner(_) => SignerSet::Owner,
-            Self::Both { .. } => SignerSet::Both,
-            Self::Guardian(_) => SignerSet::Guardian,
-        }
-    }
-
-    /// The hash of the owner's key; `None` for the guardian's alone.
-    pub const fn owner(&self) -> Option<KeyHash> {
-        match self {
-            Self::Owner(owner) | Self::Both { owner, .. } => Some(*owner),
-            Self::Guardian(_) => None,
-        }
-    }
-
-    /// The hash of the guardian's key; `None` for the owner's alone.
-    pub const fn custodian(&self) -> Option<KeyHash> {
-        match self {
-            Self::Both { custodian, .. } | Self::Guardian(custodian) => Some(*custodian),
-            Self::Owner(_) => None,
-        }
-    }
-}
+pub type EntryKeys = BySignerSet<KeyHash>;
 
 impl TxListEntry {
     /// Encoded size of an entry with one key hash, in bytes.
@@ -76,16 +38,10 @@ impl TxListEntry {
     /// The entry of `transaction` as signed: the keys of the signatures it carries, which this
     /// does not verify.
     pub fn of_transaction(transaction: &Transaction) -> Self {
-        let key_hash =
-            |authorization: &ledger_core::Authorization| authorization.public_key().key_hash();
-        let keys = match transaction.account_authorization() {
-            AccountAuthorization::Owner(owner) => EntryKeys::Owner(key_hash(owner)),
-            AccountAuthorization::Both { owner, custody } => EntryKeys::Both {
-                owner: key_hash(owner),
-                custodian: key_hash(custody),
-            },
-            AccountAuthorization::Guardian(custody) => EntryKeys::Guardian(key_hash(custody)),
-        };
+        let keys = transaction
+            .account_authorization()
+            .as_ref()
+            .map(|authorization| authorization.public_key().key_hash());
         Self {
             tx_id: transaction.tx_hash(),
             keys,
@@ -110,31 +66,9 @@ impl TxListEntry {
     /// The entry's keys as execution and the records take them.
     pub fn signers(&self) -> RecordSigners {
         RecordSigners {
-            owner: self.keys.owner().into_iter().collect(),
-            custodian: self.keys.custodian().into_iter().collect(),
+            owner: self.keys.owner().copied().into_iter().collect(),
+            custodian: self.keys.custodian().copied().into_iter().collect(),
         }
-    }
-}
-
-impl Encode for EntryKeys {
-    fn encode_to(&self, out: &mut Vec<u8>) {
-        self.signer_set().encode_to(out);
-        for key_hash in self.owner().iter().chain(&self.custodian()) {
-            key_hash.encode_to(out);
-        }
-    }
-}
-
-impl Decode for EntryKeys {
-    fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        Ok(match SignerSet::decode_from(reader)? {
-            SignerSet::Owner => Self::Owner(KeyHash::decode_from(reader)?),
-            SignerSet::Both => Self::Both {
-                owner: KeyHash::decode_from(reader)?,
-                custodian: KeyHash::decode_from(reader)?,
-            },
-            SignerSet::Guardian => Self::Guardian(KeyHash::decode_from(reader)?),
-        })
     }
 }
 

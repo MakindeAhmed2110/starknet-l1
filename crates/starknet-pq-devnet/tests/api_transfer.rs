@@ -841,7 +841,7 @@ async fn a_transfer_that_waits_is_listed_in_the_releases_of_the_block_that_relea
     let transfer = Transaction::Action {
         authorization: AccountAuthorization::Both {
             owner: sign(DELAYED_PAYER),
-            custody: sign(GUARDIAN),
+            custodian: sign(GUARDIAN),
         },
         body: Box::new(body),
     };

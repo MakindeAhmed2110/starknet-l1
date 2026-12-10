@@ -18,10 +18,10 @@ use std::time::Duration;
 use ledger_core::transaction::total_amount;
 use ledger_core::transaction_kinds::Transaction;
 use ledger_core::{
-    AccountAuthorization, AccountDeclaration, AccountDefinition, AccountRecord, Action, ActionBody,
-    Address, Amount, BoundedVec, ConfigInForce, DefinitionChange, KeyHash, NetworkId, Nonce,
-    NumRequiredSignatures, RecoveryDelay, SignerSet, SigningError, SigningKey, TransactionVersion,
-    Transfer, Transfers, TxHash, action_max_cost, action_max_gas, max_fee, num_required_signatures,
+    AccountDeclaration, AccountDefinition, AccountRecord, Action, ActionBody, Address, Amount,
+    BoundedVec, BySignerSet, ConfigInForce, DefinitionChange, KeyHash, NetworkId, Nonce,
+    NumRequiredSignatures, RecoveryDelay, SigningError, SigningKey, TransactionVersion, Transfer,
+    Transfers, TxHash, action_max_cost, action_max_gas, max_fee, num_required_signatures,
 };
 use starknet_pq_metrics::histogram::Histogram;
 use starknet_pq_p2p::transfer_status::{DelayedState, DelayedStatus};
@@ -627,29 +627,9 @@ pub struct UnsignedOrder {
     signers: OrderSigners,
 }
 
-/// The keys that sign an order, one per signature of its body's signer set.
-enum OrderSigners {
-    /// [`SignerSet::Owner`]: the account's key that its config in force lists.
-    Owner(Arc<SigningKey>),
-    /// [`SignerSet::Both`]: that key, and the guardian's.
-    Both {
-        owner: Arc<SigningKey>,
-        guardian: Arc<SigningKey>,
-    },
-    /// [`SignerSet::Guardian`]: the guardian's key alone, for a recovery.
-    Guardian(Arc<SigningKey>),
-}
-
-impl OrderSigners {
-    /// The signer set whose signatures these keys make.
-    const fn signer_set(&self) -> SignerSet {
-        match self {
-            Self::Owner(_) => SignerSet::Owner,
-            Self::Both { .. } => SignerSet::Both,
-            Self::Guardian(_) => SignerSet::Guardian,
-        }
-    }
-}
+/// The keys that sign an order, one per signature of its body's signer set: the account's key
+/// that its config in force lists, the guardian's, or both.
+type OrderSigners = BySignerSet<Arc<SigningKey>>;
 
 /// A signed order, with the nonce of its account that it was signed at.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -670,16 +650,7 @@ impl UnsignedOrder {
     /// The scheme's signing failed.
     pub fn sign(self) -> Result<SignedOrder, OrderError> {
         let tx_id = self.body.action_hash();
-        let authorization = match self.signers {
-            OrderSigners::Owner(owner) => AccountAuthorization::Owner(owner.authorize_tx(&tx_id)?),
-            OrderSigners::Both { owner, guardian } => AccountAuthorization::Both {
-                owner: owner.authorize_tx(&tx_id)?,
-                custody: guardian.authorize_tx(&tx_id)?,
-            },
-            OrderSigners::Guardian(guardian) => {
-                AccountAuthorization::Guardian(guardian.authorize_tx(&tx_id)?)
-            }
-        };
+        let authorization = self.signers.try_map(|key| key.authorize_tx(&tx_id))?;
         let nonce = self.body.nonce;
         Ok(SignedOrder {
             transaction: Transaction::Action {
@@ -1048,7 +1019,7 @@ impl Wallet {
             Some(guardian) => Ok((
                 OrderSigners::Both {
                     owner: Arc::clone(entry.owner_key()?),
-                    guardian: Arc::clone(guardian.key),
+                    custodian: Arc::clone(guardian.key),
                 },
                 num_required_signatures(Some(in_force), Some(guardian.definition)),
             )),

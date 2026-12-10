@@ -83,7 +83,7 @@ fn co_signed_by(
 ) -> AccountAuthorization {
     AccountAuthorization::Both {
         owner: signer.authorize_tx(tx_hash).expect("signs"),
-        custody: guardian.authorize_tx(tx_hash).expect("signs"),
+        custodian: guardian.authorize_tx(tx_hash).expect("signs"),
     }
 }
 
@@ -96,7 +96,10 @@ fn authorization_of(
 ) -> AccountAuthorization {
     match signer_set {
         SignerSet::Owner => AccountAuthorization::Owner(owner),
-        SignerSet::Both => AccountAuthorization::Both { owner, custody },
+        SignerSet::Both => AccountAuthorization::Both {
+            owner,
+            custodian: custody,
+        },
         SignerSet::Guardian => AccountAuthorization::Guardian(custody),
     }
 }
@@ -112,9 +115,8 @@ fn owner_mut(authorization: &mut AccountAuthorization) -> &mut Authorization {
 /// The guardian's authorization in `authorization`, to tamper with.
 fn custody_mut(authorization: &mut AccountAuthorization) -> &mut Authorization {
     match authorization {
-        AccountAuthorization::Both { custody, .. } | AccountAuthorization::Guardian(custody) => {
-            custody
-        }
+        AccountAuthorization::Both { custodian, .. }
+        | AccountAuthorization::Guardian(custodian) => custodian,
         AccountAuthorization::Owner(_) => panic!("the owner's alone carries no guardian's"),
     }
 }
@@ -484,7 +486,7 @@ fn an_action_authorization_is_its_signer_set_then_the_owners_then_the_guardians(
         (
             AccountAuthorization::Both {
                 owner: owners.clone(),
-                custody: guardians.clone(),
+                custodian: guardians.clone(),
             },
             [vec![1], owners.encode(), guardians.encode()].concat(),
         ),
@@ -503,7 +505,7 @@ fn an_action_authorization_is_its_signer_set_then_the_owners_then_the_guardians(
         // Cut short by a byte, which the last signature's read does not fit, and one byte past
         // it.
         let signature_len = authorization
-            .authorizations()
+            .iter()
             .last()
             .expect("one or two")
             .signature()
@@ -1113,7 +1115,7 @@ fn test_the_signatures_a_transaction_carries_are_named() {
     let authorization = action.account_authorization();
     let owners = authorization.owner().expect("the owner's");
     assert_eq!(owners.public_key().key_hash(), owner_key_hash);
-    assert_eq!(authorization.custody(), None);
+    assert_eq!(authorization.custodian(), None);
     assert_eq!(action.num_signatures(), 1);
     assert_eq!(action.sole_signature(), Some(owners));
     assert_eq!(
@@ -1128,7 +1130,7 @@ fn test_the_signatures_a_transaction_carries_are_named() {
     let authorization = co_signed.account_authorization();
     assert_eq!(
         authorization
-            .custody()
+            .custodian()
             .map(|custody| custody.public_key().key_hash()),
         Some(guardian_key_hash)
     );
@@ -1229,7 +1231,7 @@ fn a_signature_that_does_not_verify_is_refused_whichever_it_is() {
             owner: signer
                 .authorize_tx(&crossed_body.action_hash())
                 .expect("signs"),
-            custody: guardian
+            custodian: guardian
                 .authorize_tx(&alone_body.action_hash())
                 .expect("signs"),
         },

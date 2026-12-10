@@ -124,10 +124,10 @@ impl FakeAccount {
     ) -> Result<transaction_kinds::Transaction, SigningError> {
         let tx_id = body.action_hash();
         let owner = self.signing_key.authorize_tx(&tx_id)?;
-        let custody = guardian.signing_key.authorize_tx(&tx_id)?;
+        let custodian = guardian.signing_key.authorize_tx(&tx_id)?;
         Ok(transaction_kinds::Transaction::Action {
             body: Box::new(body),
-            authorization: AccountAuthorization::Both { owner, custody },
+            authorization: AccountAuthorization::Both { owner, custodian },
         })
     }
 

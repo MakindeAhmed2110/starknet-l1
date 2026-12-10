@@ -355,7 +355,7 @@ pub fn record_of(
 ) -> AuthorizationRecord {
     let Transaction::Action { authorization, .. } = transaction;
     let is_covered = authorization
-        .authorizations()
+        .iter()
         .all(|signature| is_proven_scheme(signature.scheme()));
     if !is_covered {
         return AuthorizationRecord::NotCovered;

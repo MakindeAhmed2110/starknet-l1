@@ -486,7 +486,7 @@ pub(crate) fn node_on_blocks_with_a_guarded_account() -> (TestNode, Vec<BlockHas
         body: Box::new(guarded_body),
         authorization: AccountAuthorization::Both {
             owner: signing_key(8).authorize_tx(&tx_id).expect("a signature"),
-            custody: signing_key(9).authorize_tx(&tx_id).expect("a signature"),
+            custodian: signing_key(9).authorize_tx(&tx_id).expect("a signature"),
         },
     };
     let txs = vec![

@@ -1,7 +1,7 @@
 use ledger_core::{
     AccountConfig, AccountDefinition, AccountDelays, AlertDelays, AlertLevel, BLOCK_GAS_LIMIT,
-    DelayBounds, DelayParams, Digest, KIND_GAS_MAX, PendingNotDue, Salt, SignerKeyHashes, TipCaps,
-    Transfer, WatchtowerWhitelist,
+    DelayBounds, DelayParams, Digest, KIND_GAS_MAX, PendingNotDue, Salt, SignerKeyHashes,
+    SignerSet, TipCaps, Transfer, WatchtowerWhitelist,
 };
 use starknet_pq_p2p::executor::Executor;
 use starknet_pq_p2p::hash::BlockHash;

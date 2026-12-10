@@ -206,7 +206,7 @@ pub fn view_transaction(raw: &[u8]) -> Result<TransactionView, DecodeError> {
         alert_level,
         declaration: body.declaration.as_ref().map(declaration_view),
         owner: authorization.owner().map(signer_view),
-        custody: authorization.custody().map(signer_view),
+        custody: authorization.custodian().map(signer_view),
         signatures_verify,
         body_bytes,
         transaction_bytes: raw.len(),

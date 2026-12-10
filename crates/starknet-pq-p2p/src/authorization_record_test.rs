@@ -285,7 +285,7 @@ fn test_a_co_signed_transaction_is_covered_when_both_signatures_are_of_a_proven_
     let co_signed = Transaction::Action {
         body: signed_body.clone(),
         authorization: AccountAuthorization::Both {
-            custody: owner.clone(),
+            custodian: owner.clone(),
             owner: owner.clone(),
         },
     };

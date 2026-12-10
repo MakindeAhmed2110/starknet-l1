@@ -480,12 +480,10 @@ impl ChainProver {
                 .flat_map(|(transaction, _)| {
                     let Transaction::Action { authorization, .. } = transaction;
                     let tx_id = transaction.tx_hash();
-                    authorization
-                        .authorizations()
-                        .map(move |signature| TxSignature {
-                            tx_id,
-                            authorization: signature.clone(),
-                        })
+                    authorization.iter().map(move |signature| TxSignature {
+                        tx_id,
+                        authorization: signature.clone(),
+                    })
                 })
                 .collect();
             match records_room(

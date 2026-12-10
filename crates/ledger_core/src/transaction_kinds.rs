@@ -18,7 +18,7 @@ use crate::account_definition::{
 use crate::authorization::{Authorization, AuthorizationError, MAX_AUTHORIZATION_BYTES};
 use crate::encoding::{Decode, DecodeError, Encode, Reader};
 use crate::hash::{DIGEST_LEN, DomainTag, LedgerHash};
-use crate::signer_set::SignerSet;
+use crate::signer_set::{BySignerSet, SignerSet};
 use crate::transaction::{
     AMOUNT_BYTES, Address, Amount, KeyHash, MAX_RECIPIENTS, NONCE_BYTES, Nonce, TRANSFER_BYTES,
     Transfers, TxHash, have_positive_amounts,
@@ -527,79 +527,13 @@ impl Decode for ActionBody {
 /// Encoded as the signer set's byte ([`SignerSet`]), then the owner's authorization when the
 /// set has the owner's, then the guardian's when it has the guardian's. A transaction whose
 /// authorization is not of its body's signer set does not decode.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum AccountAuthorization {
-    /// The owner's alone: [`SignerSet::Owner`].
-    Owner(Authorization),
-    /// The owner's, and the guardian's beside it: [`SignerSet::Both`].
-    Both {
-        owner: Authorization,
-        custody: Authorization,
-    },
-    /// The guardian's alone: [`SignerSet::Guardian`], which signs a recovery.
-    Guardian(Authorization),
-}
+pub type AccountAuthorization = BySignerSet<Authorization>;
 
 impl AccountAuthorization {
-    /// The signer set whose signatures this carries.
-    pub const fn signer_set(&self) -> SignerSet {
-        match self {
-            Self::Owner(_) => SignerSet::Owner,
-            Self::Both { .. } => SignerSet::Both,
-            Self::Guardian(_) => SignerSet::Guardian,
-        }
-    }
-
-    /// The owner's authorization; `None` for the guardian's alone.
-    pub const fn owner(&self) -> Option<&Authorization> {
-        match self {
-            Self::Owner(owner) | Self::Both { owner, .. } => Some(owner),
-            Self::Guardian(_) => None,
-        }
-    }
-
-    /// The guardian's authorization; `None` for the owner's alone.
-    pub const fn custody(&self) -> Option<&Authorization> {
-        match self {
-            Self::Both { custody, .. } | Self::Guardian(custody) => Some(custody),
-            Self::Owner(_) => None,
-        }
-    }
-
-    /// The authorizations it carries, the owner's first: one or two.
-    pub fn authorizations(&self) -> impl Iterator<Item = &Authorization> {
-        self.owner().into_iter().chain(self.custody())
-    }
-
     /// The length of the encoding, in bytes, computed without encoding it: the signer set's
     /// byte and each authorization. At most [`MAX_ACCOUNT_AUTHORIZATION_BYTES`].
     pub fn encoded_len(&self) -> usize {
-        1 + self
-            .authorizations()
-            .map(Authorization::encoded_len)
-            .sum::<usize>()
-    }
-}
-
-impl Encode for AccountAuthorization {
-    fn encode_to(&self, out: &mut Vec<u8>) {
-        self.signer_set().encode_to(out);
-        for authorization in self.authorizations() {
-            authorization.encode_to(out);
-        }
-    }
-}
-
-impl Decode for AccountAuthorization {
-    fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        Ok(match SignerSet::decode_from(reader)? {
-            SignerSet::Owner => Self::Owner(Authorization::decode_from(reader)?),
-            SignerSet::Both => Self::Both {
-                owner: Authorization::decode_from(reader)?,
-                custody: Authorization::decode_from(reader)?,
-            },
-            SignerSet::Guardian => Self::Guardian(Authorization::decode_from(reader)?),
-        })
+        1 + self.iter().map(Authorization::encoded_len).sum::<usize>()
     }
 }
 
@@ -837,7 +771,7 @@ impl Transaction {
     /// signs alone, 2 for one both sign. Not how many the state asks for, which is what gas
     /// charges ([`num_required_signatures`](crate::num_required_signatures)).
     pub fn num_signatures(&self) -> usize {
-        self.account_authorization().authorizations().count()
+        self.account_authorization().iter().count()
     }
 
     /// The authorization, when it is the only signature the transaction carries: the owner's
@@ -860,8 +794,8 @@ impl Transaction {
                 .owner()
                 .map(|owner| owner.public_key().key_hash()),
             custodian: authorization
-                .custody()
-                .map(|custody| custody.public_key().key_hash()),
+                .custodian()
+                .map(|custodian| custodian.public_key().key_hash()),
         }
     }
 
@@ -919,7 +853,7 @@ impl Transaction {
     pub fn verify_signatures(&self) -> Result<SignerKeyHashes, VerifyError> {
         self.check_signer_keys()?;
         let tx_hash = self.tx_hash();
-        for authorization in self.account_authorization().authorizations() {
+        for authorization in self.account_authorization().iter() {
             authorization.verify_tx_signature(&tx_hash)?;
         }
         Ok(self.signer_key_hashes())

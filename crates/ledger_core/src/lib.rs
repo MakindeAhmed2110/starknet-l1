@@ -70,7 +70,7 @@ pub use hash::{
     Blake2s256, DIGEST_LEN, Digest, DomainTag, LedgerHash, LedgerHasher, MAX_DOMAIN_TAG_LEN,
 };
 pub use pending_change::PendingChange;
-pub use signer_set::SignerSet;
+pub use signer_set::{BySignerSet, SignerSet};
 pub use time_grid::{MAX_BLOCK_TIMESTAMP, TimeGrid, ZeroTimeGrid, read_block_timestamp};
 pub use transaction::{
     Address, Amount, Definition, DefinitionError, KeyHash, MAX_TRANSACTION_BYTES,
