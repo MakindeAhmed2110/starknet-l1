@@ -19,6 +19,7 @@ use starknet_pq_p2p::release_outcome::{ReleaseEffect, ReleaseListEntry, ReleaseO
 use starknet_pq_p2p::rules::{BasePriceRule, FixedTargetRules};
 use starknet_pq_p2p::seal::ChainId;
 use starknet_pq_p2p::storage::{BlockStatus, MemoryStorage};
+use starknet_pq_p2p::transfer_status::{DelayedRequest, TransferStatusEntry};
 use starknet_pq_p2p::tx_execution::{ExecutionParams, Signers};
 use starknet_pq_p2p::tx_list_entry::TxListEntry;
 use starknet_pq_p2p::units::Work;
@@ -285,6 +286,34 @@ fn writes() -> Vec<Vec<WriteOp>> {
                     release(2, id_a, ReleaseEffect::DroppedInsufficientFunds),
                 ],
             },
+            // The first block's entries in the status index: a request, and an examination of
+            // each effect. These stay too.
+            WriteOp::PutTransferStatus {
+                tx_id: id_a,
+                block_hash: first_hash,
+                entry: TransferStatusEntry::Requested(DelayedRequest {
+                    sender: address_a,
+                    cancel_count: u64::MAX,
+                    release_time: u64::MAX,
+                }),
+            },
+            WriteOp::PutTransferStatus {
+                tx_id: id_b,
+                block_hash: first_hash,
+                entry: TransferStatusEntry::Examined(ReleaseEffect::Rescheduled {
+                    release_time: u64::MAX,
+                }),
+            },
+            WriteOp::PutTransferStatus {
+                tx_id: id_c,
+                block_hash: first_hash,
+                entry: TransferStatusEntry::Examined(ReleaseEffect::DroppedCanceled),
+            },
+            WriteOp::PutTransferStatus {
+                tx_id: id_c,
+                block_hash: side_hash,
+                entry: TransferStatusEntry::Examined(ReleaseEffect::DroppedInsufficientFunds),
+            },
         ],
         vec![
             WriteOp::PutBlock {
@@ -308,6 +337,11 @@ fn writes() -> Vec<Vec<WriteOp>> {
                 block_hash: second_hash,
                 releases: vec![release(1, id_b, ReleaseEffect::Released)],
             },
+            WriteOp::PutTransferStatus {
+                tx_id: id_b,
+                block_hash: second_hash,
+                entry: TransferStatusEntry::Examined(ReleaseEffect::Released),
+            },
         ],
         vec![
             WriteOp::DisconnectTip {
@@ -320,6 +354,16 @@ fn writes() -> Vec<Vec<WriteOp>> {
                 block_hash: second_hash,
             },
             WriteOp::DeleteBlockReleases {
+                block_hash: second_hash,
+            },
+            // The second block's entry goes, the first block's of the same transfer stays, and
+            // an entry the block does not have deletes nothing.
+            WriteOp::DeleteTransferStatus {
+                tx_id: id_b,
+                block_hash: second_hash,
+            },
+            WriteOp::DeleteTransferStatus {
+                tx_id: id_a,
                 block_hash: second_hash,
             },
             WriteOp::SetBlockStatus {
@@ -382,7 +426,6 @@ struct BlockRows {
     tx_list: Option<Vec<TxListEntry>>,
 }
 
-/// What a release phase did with the transfer that `tx_id` requested.
 /// An entry of a block's list of releases: a transfer of account `sender`, and its effect.
 fn release(sender: u8, tx_id: TxHash, effect: ReleaseEffect) -> ReleaseListEntry {
     ReleaseListEntry {
@@ -415,6 +458,8 @@ struct Contents {
     block_signer_keys: Vec<Option<Vec<SignerKeys>>>,
     /// The list of releases of every stored block, `None` for a block that has none.
     block_releases: Vec<Option<Vec<ReleaseListEntry>>>,
+    /// The entries of the status index of each transaction of the script.
+    transfer_status: Vec<Vec<(BlockHash, TransferStatusEntry)>>,
     main_chain: Vec<Option<BlockHash>>,
     tip: Option<ChainTip>,
     accounts: Vec<AccountRecord>,
@@ -496,6 +541,10 @@ fn contents(storage: &impl Storage) -> Contents {
         .iter()
         .map(|block| storage.block_releases(block.block_hash))
         .collect();
+    let transfer_status = [transaction(1, 0), transaction(2, 0), transaction(3, 0)]
+        .iter()
+        .map(|tx| storage.transfer_status(tx.tx_hash()))
+        .collect();
     let mut bans = storage.bans();
     bans.sort();
     let one_by_one: Vec<Option<TransactionBody>> =
@@ -523,6 +572,7 @@ fn contents(storage: &impl Storage) -> Contents {
         block_undos,
         block_signer_keys,
         block_releases,
+        transfer_status,
         main_chain: (0..4)
             .map(|height| storage.main_chain_at(Height(height)))
             .collect(),
@@ -784,46 +834,6 @@ fn a_file_written_before_the_proven_chain_tables_opens_with_them_empty_and_its_s
     assert_eq!(contents(&reopened), contents(&in_memory));
 }
 
-#[test]
-fn test_a_file_written_before_the_release_table_opens_with_it_empty_and_its_state_kept() {
-    let directory = TempDir::new().unwrap();
-    // What the file holds once the table is gone: every write but those of the table.
-    let mut in_memory = MemoryStorage::new();
-    {
-        let mut on_disk = open(&directory);
-        for ops in writes() {
-            on_disk.write(ops.clone());
-            in_memory.write(
-                ops.into_iter()
-                    .filter(|op| {
-                        !matches!(
-                            op,
-                            WriteOp::PutBlockReleases { .. } | WriteOp::DeleteBlockReleases { .. }
-                        )
-                    })
-                    .collect(),
-            );
-        }
-        // A file of this format version from before the table has none.
-        let transaction = on_disk.database.begin_write().unwrap();
-        assert!(transaction.delete_table(BLOCK_RELEASES).unwrap());
-        transaction.commit().unwrap();
-    }
-    let mut reopened = open(&directory);
-    assert_eq!(contents(&reopened), contents(&in_memory));
-    // The table it gained takes the writes.
-    let block_hash = BlockHash::from([0xab; 32]);
-    let releases = vec![release(1, TxHash::from([1; 32]), ReleaseEffect::Released)];
-    let put = vec![WriteOp::PutBlockReleases {
-        block_hash,
-        releases: releases.clone(),
-    }];
-    reopened.write(put.clone());
-    in_memory.write(put);
-    assert_eq!(reopened.block_releases(block_hash), Some(releases));
-    assert_eq!(contents(&reopened), contents(&in_memory));
-}
-
 fn open(directory: &TempDir) -> RedbStorage {
     RedbStorage::open(directory.path().join("chain.redb")).unwrap()
 }
@@ -1005,7 +1015,7 @@ fn a_refused_file_of_another_format_version_keeps_every_row_it_held() {
 
 #[test]
 fn a_file_of_another_format_version_is_refused() {
-    assert_eq!(FORMAT_VERSION, 14);
+    assert_eq!(FORMAT_VERSION, 15);
     // Version 2 had the proof of work in the header row and no `seals` table. Version 3 had
     // undo records of overwritten records and created addresses, which do not decode as the
     // rows of version 4. Version 4 had a miner address in each seal. Version 5 had rows of
@@ -1017,8 +1027,10 @@ fn a_file_of_another_format_version_is_refused() {
     // bytes. Version 10 had headers of 168 bytes, with a target of 16. Version 11 held the
     // original transfer in `txs` and `tx_bodies`, and no `proven_signers`. Version 12 had no
     // `block_signer_keys`, which every block of the current chain above genesis has a row of.
-    // Version 13 held a block's transaction IDs alone in `block_txs`.
-    for other_version in [1_u64, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15] {
+    // Version 13 held a block's transaction IDs alone in `block_txs`. Version 14 had no
+    // `transfer_status`, and no `block_releases` row for a block connected before that table
+    // was added: every block of the current chain above genesis has its rows of both.
+    for other_version in [1_u64, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16] {
         let directory = TempDir::new().unwrap();
         let path = directory.path().join("chain.redb");
         {
@@ -1660,7 +1672,9 @@ proptest::proptest! {
             let undo = on_disk
                 .block_undo(header.hash())
                 .expect("an applied block has an undo record");
-            let ops = executor.revert(&header, undo);
+            // No transfer of the generated chain waits and no row is examined: its blocks
+            // have no entry in the status index.
+            let ops = executor.revert(&header, undo, &[]);
             on_disk.write(ops.clone());
             in_memory.write(ops);
             proptest::prop_assert_eq!(accounts_table_bytes(&on_disk), bytes_before_block);

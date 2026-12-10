@@ -2434,6 +2434,12 @@ fn leaving_a_block_whose_undo_record_is_gone_panics() {
         ) -> Option<Vec<crate::release_outcome::ReleaseListEntry>> {
             self.0.block_releases(block_hash)
         }
+        fn transfer_status(
+            &self,
+            tx_id: TxHash,
+        ) -> Vec<(BlockHash, crate::transfer_status::TransferStatusEntry)> {
+            self.0.transfer_status(tx_id)
+        }
         fn bans(&self) -> Vec<(IpAddr, u64)> {
             self.0.bans()
         }
@@ -2580,6 +2586,12 @@ impl Storage for CountingStorage {
         block_hash: BlockHash,
     ) -> Option<Vec<crate::release_outcome::ReleaseListEntry>> {
         self.inner.block_releases(block_hash)
+    }
+    fn transfer_status(
+        &self,
+        tx_id: TxHash,
+    ) -> Vec<(BlockHash, crate::transfer_status::TransferStatusEntry)> {
+        self.inner.transfer_status(tx_id)
     }
     fn bans(&self) -> Vec<(IpAddr, u64)> {
         self.inner.bans()
@@ -5797,6 +5809,12 @@ fn a_crash_at_any_write_of_a_restart_leaves_every_row_of_txs_in_the_pool_or_a_st
         ) -> Option<Vec<crate::release_outcome::ReleaseListEntry>> {
             self.inner.block_releases(block_hash)
         }
+        fn transfer_status(
+            &self,
+            tx_id: TxHash,
+        ) -> Vec<(BlockHash, crate::transfer_status::TransferStatusEntry)> {
+            self.inner.transfer_status(tx_id)
+        }
         fn bans(&self) -> Vec<(IpAddr, u64)> {
             self.inner.bans()
         }
@@ -9004,6 +9022,66 @@ fn test_a_blocks_list_of_releases_is_stored_with_it_and_deleted_when_it_leaves_t
         node.storage().block_releases(release_again),
         Some(vec![released])
     );
+}
+
+#[test]
+fn test_a_transfers_entries_in_the_status_index_come_and_go_with_their_blocks() {
+    use crate::transfer_status::{DelayedRequest, TransferStatusEntry};
+
+    let (mut node, peer, transfer, due_time) = node_with_a_waiting_transfer();
+    let status = |node: &TestNode| -> HashMap<BlockHash, TransferStatusEntry> {
+        node.storage()
+            .transfer_status(transfer.tx_hash())
+            .into_iter()
+            .collect()
+    };
+    // The block that included the request holds its entry: the sender, its count, its time.
+    let request_block = node.tip().hash;
+    let request = (
+        request_block,
+        TransferStatusEntry::Requested(DelayedRequest {
+            sender: transfer.sender(),
+            cancel_count: 0,
+            release_time: due_time,
+        }),
+    );
+    assert_eq!(status(&node), HashMap::from([request]));
+
+    // The block at the due time adds the release.
+    let released = TransferStatusEntry::Examined(ReleaseEffect::Released);
+    let release_block = release_at(&mut node, peer, due_time);
+    assert_eq!(
+        status(&node),
+        HashMap::from([request, (release_block, released)])
+    );
+
+    // A heavier branch stamped before the due time takes the release off the chain, and its
+    // entry with it; the request stays.
+    let request_time = node.chain().get(request_block).unwrap().header.timestamp;
+    let first = block_on(request_block, &[], request_time + 1 - NOW);
+    let second = block_on(first.hash(), &[], request_time + 2 - NOW);
+    announce(&mut node, peer, &first);
+    announce(&mut node, peer, &second);
+    assert_eq!(node.tip().hash, second.hash());
+    assert_eq!(status(&node), HashMap::from([request]));
+
+    // A block on the new tip at the due time releases it again, under its own hash.
+    let release_again = release_at(&mut node, peer, due_time);
+    assert_eq!(
+        status(&node),
+        HashMap::from([request, (release_again, released)])
+    );
+
+    // A heavier branch from genesis takes the request off the chain too: no entry is left.
+    let genesis = node.storage().main_chain_at(Height(0)).expect("genesis");
+    let mut parent = genesis;
+    for offset in 1..=5 {
+        let branch_block = block_on(parent, &[], offset);
+        announce(&mut node, peer, &branch_block);
+        parent = branch_block.hash();
+    }
+    assert_eq!(node.tip().hash, parent);
+    assert_eq!(status(&node), HashMap::new());
 }
 
 /// The requests among `actions` to `peer`: the transaction requests it is sent, in order.

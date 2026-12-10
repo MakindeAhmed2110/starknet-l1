@@ -92,7 +92,7 @@ fn test_an_outcome_decodes_from_its_encoding_and_refuses_an_unknown_effect_or_a_
     assert_eq!(
         decode_exact::<ReleaseOutcome>(&unknown_effect),
         Err(DecodeError::UnknownTag {
-            type_name: "ReleaseOutcome.effect",
+            type_name: "ReleaseEffect",
             tag: 4
         })
     );
@@ -169,7 +169,7 @@ fn test_an_entry_encodes_as_its_sender_then_its_outcome_and_refuses_a_cut_sender
     assert_eq!(
         decode_exact::<ReleaseListEntry>(&unknown_effect),
         Err(DecodeError::UnknownTag {
-            type_name: "ReleaseOutcome.effect",
+            type_name: "ReleaseEffect",
             tag: 4
         })
     );

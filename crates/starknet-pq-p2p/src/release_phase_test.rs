@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use ledger_core::{
     DefinitionChange, DelayedTransfer, DelayedTransferKey, Digest, MAX_DELAYED_TRANSFER_WEIGHT,
     delayed_transfer_weight,
@@ -5,15 +7,16 @@ use ledger_core::{
 use proptest::prelude::*;
 
 use crate::executor::StateFailure;
-use crate::hash::{Address, TxHash};
+use crate::hash::{Address, BlockHash, TxHash};
 use crate::release_outcome::{
     ReleaseEffect, ReleaseListEntry, ReleaseOutcome, outcomes_of, release_commitment,
 };
-use crate::storage::{AccountConfig, AccountRecord, AlertLevel, StateRow};
+use crate::storage::{AccountConfig, AccountRecord, AlertLevel, StateRow, Storage};
 use crate::test_world::{
     DAY, FUNDS, GRID, HOUR, PRODUCER, REWARD, START, STEPS, TestAccount, Tx, World, alert, change,
     fee, fresh, guarded, params_with, plain, record, tower, transfer, transfers, trivial_change,
 };
+use crate::transfer_status::{DelayedRequest, TransferStatusEntry};
 use crate::tx_execution::TxFailure;
 
 /// A chain on which these have sent their first action: the guardian, an account it guards
@@ -30,6 +33,15 @@ fn guarded_world() -> (World, TestAccount, TestAccount) {
 
 /// The time a transfer of the guarded account requested at [`START`] is due, with no alert.
 const DUE_TIME: u64 = START + 2 * HOUR;
+
+/// What the status index holds for the transfer `tx` requested, by block.
+fn status(world: &World, tx: &Tx) -> HashMap<BlockHash, TransferStatusEntry> {
+    world
+        .storage
+        .transfer_status(tx.tx_id())
+        .into_iter()
+        .collect()
+}
 
 fn release(tx: &Tx, effect: ReleaseEffect) -> ReleaseListEntry {
     ReleaseListEntry {
@@ -48,6 +60,16 @@ fn test_a_row_is_released_by_the_first_block_stamped_at_its_release_time() {
     let tx = transfer(&alice, 1, &[(recipient, 700)]).by_both(&guardian);
     let requested = world.apply(START, core::slice::from_ref(&tx)).unwrap();
     let balance_after_request = FUNDS - fee(requested.gas[0]);
+    // The status index holds the request, with its sender, its count and its time.
+    let request_entry = (
+        requested.header.hash(),
+        TransferStatusEntry::Requested(DelayedRequest {
+            sender: alice.address,
+            cancel_count: 0,
+            release_time: DUE_TIME,
+        }),
+    );
+    assert_eq!(status(&world, &tx), HashMap::from([request_entry]));
 
     // A second before its release time the row is not examined: the header commits to no
     // outcome.
@@ -74,6 +96,16 @@ fn test_a_row_is_released_by_the_first_block_stamped_at_its_release_time() {
     );
     assert_eq!(world.storage.state_rows(), rows_before);
     world.apply_under(&at_due_time.header, &[]).unwrap();
+    assert_eq!(
+        status(&world, &tx),
+        HashMap::from([
+            request_entry,
+            (
+                at_due_time.header.hash(),
+                TransferStatusEntry::Examined(ReleaseEffect::Released)
+            ),
+        ])
+    );
     assert_eq!(world.balance(alice.address), balance_after_request - 700);
     assert_eq!(world.record(recipient), record(700, 0));
     assert_eq!(world.queue(), vec![]);
@@ -88,6 +120,7 @@ fn test_a_row_is_released_by_the_first_block_stamped_at_its_release_time() {
     // The reads that a producer makes of the phase agree with the block.
     world.revert(&at_due_time);
     assert_eq!(world.storage.state_rows(), rows_before);
+    assert_eq!(status(&world, &tx), HashMap::from([request_entry]));
     assert_eq!(
         world
             .executor
@@ -148,6 +181,13 @@ fn test_a_transfer_is_dropped_as_canceled_whatever_became_of_the_change_that_can
             vec![release(&tx, ReleaseEffect::DroppedCanceled)],
             "{case}"
         );
+        assert_eq!(
+            status(&world, &tx).get(&applied.header.hash()),
+            Some(&TransferStatusEntry::Examined(
+                ReleaseEffect::DroppedCanceled
+            )),
+            "{case}"
+        );
         assert_eq!(world.queue(), vec![], "{case}");
         assert_eq!(world.balance(alice.address), balance_before, "{case}");
         assert_eq!(world.record(recipient), AccountRecord::default(), "{case}");
@@ -160,9 +200,21 @@ fn test_a_transfer_requested_after_a_change_is_not_canceled_by_it() {
     world
         .apply(START, &[trivial_change(&alice, 1).by_both(&guardian)])
         .unwrap();
-    // Requested once the change is due: the row carries the count the change left.
+    // Requested once the change is due: the row carries the count the change left, and so
+    // does the request in the status index.
     let tx = transfer(&alice, 2, &[(fresh(0x51), 700)]).by_both(&guardian);
-    world.apply(DUE_TIME, core::slice::from_ref(&tx)).unwrap();
+    let requested = world.apply(DUE_TIME, core::slice::from_ref(&tx)).unwrap();
+    assert_eq!(
+        status(&world, &tx),
+        HashMap::from([(
+            requested.header.hash(),
+            TransferStatusEntry::Requested(DelayedRequest {
+                sender: alice.address,
+                cancel_count: 1,
+                release_time: DUE_TIME + 2 * HOUR,
+            })
+        )])
+    );
     let applied = world.apply(DUE_TIME + 2 * HOUR, &[]).unwrap();
     assert_eq!(
         applied.releases,

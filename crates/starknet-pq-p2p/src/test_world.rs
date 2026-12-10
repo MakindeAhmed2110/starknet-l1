@@ -272,11 +272,12 @@ pub(crate) fn alert(sender: &TestAccount, nonce: u64, level: AlertLevel) -> Tx {
     action(sender, nonce, Action::Alert(level))
 }
 
-/// A block that was applied: its header, the gas of each of its transactions, and the rows
-/// its release phase examined, each with its sender and its outcome.
+/// A block that was applied: its header, the ID and the gas of each of its transactions, and
+/// the rows its release phase examined, each with its sender and its outcome.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Applied {
     pub header: BlockHeader,
+    pub tx_ids: Vec<TxHash>,
     pub gas: Vec<u64>,
     pub releases: Vec<ReleaseListEntry>,
 }
@@ -448,6 +449,7 @@ impl World {
         };
         Applied {
             header,
+            tx_ids: txs.iter().map(Tx::tx_id).collect(),
             gas,
             releases,
         }
@@ -518,7 +520,13 @@ impl World {
             .storage
             .block_undo(applied.header.hash())
             .expect("the block was applied: it has an undo record");
-        let ops = self.executor.revert(&applied.header, undo);
+        let transfer_ids: Vec<TxHash> = applied
+            .tx_ids
+            .iter()
+            .copied()
+            .chain(applied.releases.iter().map(|release| release.outcome.tx_id))
+            .collect();
+        let ops = self.executor.revert(&applied.header, undo, &transfer_ids);
         self.storage.write(ops);
     }
 

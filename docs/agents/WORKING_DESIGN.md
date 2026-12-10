@@ -550,7 +550,7 @@ candidates a producer may send a miner; a difficulty adjustment in the protocol 
 as implemented: the gas costs are placeholders (a signature verification is 50,000); every undo
 record of the current chain is kept, none is pruned; the wallet, which is not told which recipients have a
 record, budgets for all of them being new; a database file of a format version other than this build's, which
-is 14, is refused. Of fast sync (section 8, items 20 to 22 and 26), the opening of section 8 says what is not
+is 15, is refused. Of fast sync (section 8, items 20 to 22 and 26), the opening of section 8 says what is not
 built. The protocol version is 14, the only one a node
 speaks: a peer of an earlier one is refused at the handshake. The proof and its prover are in
 `prover/crates/circuit_proofs`, on the nightly toolchain, and its verifier in
@@ -573,6 +573,9 @@ the keys that signed it in the table `proven_signers`. Format version 13 is the 
 version 13 are the entries of a block's transaction list (item 35): each ID with the key hashes of the block's
 copy, in `block_txs`, `BlockAnnounce` and `BlockTxIds`, and under the commitment's leaf. Protocol version 14
 is `GetListedTxs` (item 35): a request for the copies of a block's transactions names their entries.
+Format version 15 is the local table `transfer_status` (item 30), and the rule that every block of the
+current chain above genesis has its rows of it and of `block_releases`: a file of version 14 has no
+`transfer_status`, and no `block_releases` row for a block connected before that table was added.
 
 Contents:
 1. Discovery
@@ -1938,7 +1941,8 @@ this and needs a new decision.
 | `delayed_meta` | `"next_sequence_number"` → `u64` | The sequence number the next queued transfer takes (4.2), the one row of the table. No row = 0, where the counter starts. State after `chain_meta.tip`, changed only together with the tip. | E4, E5 |
 | `block_undo` | `block_hash` → `List[(state table, key, value before the block or absent)]`, in key order, one entry per row | The undo record of each block of the current chain (4.2): the state rows the block wrote, each as it was before the block. The state tables are `accounts`, `account_configs`, `delayed_transfers` and `delayed_meta`, so a key is an address, the 16 bytes of a queued transfer's key, or nothing for the one row of `delayed_meta`. On disk: a `u32` count, then per entry the table's tag byte (0 for `accounts`, 1 for `account_configs`, 2 for `delayed_transfers`, 3 for `delayed_meta`), the key, and a byte that is 0 for a row that was absent or 1 followed by the length-prefixed row, which for `delayed_meta` is the counter as 8 little-endian bytes. An unknown tag, entries out of key order, a repeated entry and an entry marked as a row that existed whose value is the one an absent row reads as (the empty record, or the counter at 0; no definition and no queued transfer have no value to carry) do not decode. Written when the block is connected, deleted when it is disconnected; a side-chain block has none. How far back they are kept: *open* (4.9). | E4, E5 |
 | `block_signer_keys` | `block_hash` → `List[(owner bits, custody bits)]`, in block order | The keys that signed each transaction of a block of the current chain, as bits under the configs in force at the transaction's point in the block (8.2, 8.3, item 34): what a prover makes the block's records of, and what a listed record is checked against. On disk: a `u32` count, then two bytes a transaction. Written when the block is connected, deleted when it is disconnected, with the undo record; genesis, which holds no transaction, has none. | E4, E5 |
-| `block_releases` | `block_hash` → `List[(sender, tx_id, effect, release time if rescheduled)]`, in the order the release phase examined the rows | Each delayed transfer the release phase of a block of the current chain examined (item 30), with the account that requested it and what became of it: the block's `releases` in the API (`ACCOUNT_TX_DESIGN.md`, 4.4). The outcomes, without the senders, are the list its header's `release_commitment` is the root of. A local table, not state. On disk: a `u32` count, then for each the sender, then the outcome as a leaf of the commitment encodes it. Written when the block is connected, deleted when it is disconnected, with the undo record; genesis has none, and neither has a block connected by a build that did not keep it, which gained the table empty. | E4, E5 |
+| `block_releases` | `block_hash` → `List[(sender, tx_id, effect, release time if rescheduled)]`, in the order the release phase examined the rows | Each delayed transfer the release phase of a block of the current chain examined (item 30), with the account that requested it and what became of it: the block's `releases` in the API (`ACCOUNT_TX_DESIGN.md`, 4.4). The outcomes, without the senders, are the list its header's `release_commitment` is the root of. A local table, not state. On disk: a `u32` count, then for each the sender, then the outcome as a leaf of the commitment encodes it. Written when the block is connected, deleted when it is disconnected, with the undo record; genesis has none, and every other block of the current chain has one (format version 15). | E4, E5 |
+| `transfer_status` | `(tx_id, block_hash)` → `requested(sender, cancel count, release time)` or `examined(effect, release time if rescheduled)` | The status index (`ACCOUNT_TX_DESIGN.md`, 4.4): what each block of the current chain did with the delayed transfer `tx_id` requested. The block that included the request holds the account, the account's cancel count at the request and the release time; each block whose release phase examined the transfer's row holds the effect. The status is the entry of the latest of the blocks, which the reader orders by their heights on the chain. A local table, not state. On disk the key is the ID then the hash, so that one transfer's entries are one range. Written when the block is connected, deleted when it is disconnected, with the undo record: the revert deletes the entry of each of the block's transactions and of each transfer its `block_releases` row names, and an ID the block has none for deletes nothing. Every block of the current chain above genesis has its entries (format version 15). | E4, E5 |
 | `bans` | IP → `banned_at` | Bans for invalid signatures. The ban ends at `banned_at + ban_duration`, with `ban_duration` from the config, so a config change applies to existing bans too. | E2 |
 | `proven_ranges` | `after` (block hash) → `(last, last_height, num_entries, digest or none)` | Fast sync (8.4): each range of the proven chain, keyed by the block before it. Ranges chain from genesis. | when the proven chain changes (8.4 to 8.6) |
 | `block_records` | `block_hash` → `List[record]`, in block order | Fast sync (8.2): which keys signed each transaction of a block of a proven range. | when the proven chain changes (8.4 to 8.6) |
@@ -2087,7 +2091,8 @@ of the new branch, oldest first).
    block's list names for it (4.4 step 3), whatever the keys of its `txs` row. Invalid → E8 instead; nothing
    below happens.
 2. DB, one write batch: `main_chain[h] = block_hash`; `chain_meta.tip`; the state rows the block changed, of every state table (4.2); `block_undo[block_hash]`;
-   `block_signer_keys[block_hash]`; `block_releases[block_hash]`, the rows its release phase examined, with their senders and outcomes; delete
+   `block_signer_keys[block_hash]`; `block_releases[block_hash]`, the rows its release phase examined, with their senders and outcomes;
+   `transfer_status[(tx_id, block_hash)]` for each transfer that waits it requested and each row its release phase examined; delete
    `pool_members[tx_id]` for each of its
    transactions that is in `pool`.
 3. Memory: remove those transactions from `pool`, `by_sender`, `by_priority_fee`. Their data stays in `txs`: the block
@@ -2104,7 +2109,8 @@ newest first).
 
 1. Executor: `revert(block, block_undo[block_hash])` (4.2).
 2. DB, one write batch: delete `main_chain[h]`; `chain_meta.tip`; the state rows the revert changed, of every state table; delete `block_undo[block_hash]`,
-   `block_signer_keys[block_hash]` and `block_releases[block_hash]`. The block
+   `block_signer_keys[block_hash]`, `block_releases[block_hash]`, and `transfer_status[(tx_id, block_hash)]` of
+   each of its transactions and of each transfer that row names. The block
    stays in `headers` / `block_txs` /
    `tx_blocks` as a side-chain block.
 3. `returning`: add its transactions. `touched`: add its senders, recipients and reward address.
@@ -3053,7 +3059,7 @@ In the code:
   interval is still committed when its proof verifies. With the verdict, if the node's tip and proven chain
   are still where the interval starts, one write holds every block with its seal and transaction list, each
   covered transaction as a `txs` row of its body alone and each other with its signature, the state rows
-  with each block's undo record and its `block_signer_keys` and `block_releases` rows, the tip, the ranges with their digests,
+  with each block's undo record and its `block_signer_keys`, `block_releases` and `transfer_status` rows, the tip, the ranges with their digests,
   the records, and the proof (with a
   checkpoint by the rule of 8.4). A transaction the node already held with signatures, in a row or in memory,
   is written with them if they are of the keys execution read, those its block's entry names.

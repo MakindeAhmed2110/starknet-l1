@@ -2,6 +2,8 @@
 //! chain with transactions and a proven chain over it, and the other, new, syncs from it.
 //! Every message one sends is handed to the other until neither has any left.
 
+use std::collections::HashMap;
+
 use ledger_core::AccountAuthorization;
 
 use crate::authorization_proof::{AuthorizationEntry, ProofBytes, ProofOutput};
@@ -35,6 +37,7 @@ use crate::transaction::test_support::{
     address, body, key_hash, one_transfer_gas, signing_key, transaction,
 };
 use crate::transaction::{ActionBody, Transaction};
+use crate::transfer_status::{DelayedRequest, TransferStatusEntry};
 use crate::units::{Height, PeerId};
 
 /// The lister as the syncing node numbers it, and the syncing node as the lister does.
@@ -356,6 +359,29 @@ fn test_a_release_in_a_synced_interval_is_logged_and_counted() {
             sender: txs[1].sender(),
             outcome: released[0],
         }])
+    );
+    // And so are its entries in the status index: the request, and the release.
+    let status: HashMap<BlockHash, TransferStatusEntry> = syncer
+        .storage()
+        .transfer_status(txs[1].tx_hash())
+        .into_iter()
+        .collect();
+    assert_eq!(
+        status,
+        HashMap::from([
+            (
+                hashes[2],
+                TransferStatusEntry::Requested(DelayedRequest {
+                    sender: txs[1].sender(),
+                    cancel_count: 0,
+                    release_time: due_time,
+                })
+            ),
+            (
+                release_block.hash(),
+                TransferStatusEntry::Examined(ReleaseEffect::Released)
+            ),
+        ])
     );
     let metrics = syncer.metrics();
     assert_eq!(

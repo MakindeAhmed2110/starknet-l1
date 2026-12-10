@@ -48,6 +48,7 @@ pub use crate::delayed_queue_in_block::DelayedQueueError;
 use crate::hash::{Address, TxHash};
 use crate::storage::{AccountConfig, AccountDefinition, AccountRecord, StateStorage};
 use crate::transaction::{Amount, Nonce, Transfers};
+use crate::transfer_status::DelayedRequest;
 
 /// Who signed a transaction, as execution is told: the hashes of the keys whose signatures on
 /// the transaction were verified, or that a proof the node verified covers, or that a block's
@@ -241,9 +242,9 @@ pub struct TxOutcome {
     /// The part of its fee that is the block producer's: its gas at its priority fee. Zero
     /// under [`Pricing::AtMost`], where no block gives a priority fee.
     pub priority_fee: u128,
-    /// Whether it is a transfer that waits: it became a row of the queue of delayed
-    /// transfers. A block's validity does not read it.
-    pub waits: bool,
+    /// For a transfer that waits, the row of the queue of delayed transfers it became: `None`
+    /// for any other transaction. A block's validity does not read it.
+    pub delayed_request: Option<DelayedRequest>,
 }
 
 /// The fee of a transaction of `gas` units under `pricing`, and the producer's part of it.
@@ -253,13 +254,13 @@ struct Fee {
 }
 
 impl Fee {
-    /// What a transaction of `gas` units that pays this fee took, where `waits` says whether
-    /// it became a row of the queue.
-    const fn outcome(&self, gas: u64, waits: bool) -> TxOutcome {
+    /// What a transaction of `gas` units that pays this fee took, where `delayed_request` is
+    /// the row of the queue it became, if any.
+    const fn outcome(&self, gas: u64, delayed_request: Option<DelayedRequest>) -> TxOutcome {
         TxOutcome {
             gas,
             priority_fee: self.priority_fee,
-            waits,
+            delayed_request,
         }
     }
 }
@@ -683,7 +684,7 @@ fn request_transfers(
         action.sender.balance = balance_after(action.sender.balance, total, fee.total)?;
         state.set_account(action.address(), action.sender);
         pay(state, transfers)?;
-        return Ok(fee.outcome(gas, false));
+        return Ok(fee.outcome(gas, None));
     }
     let delay_params = &params.delay_params;
     let time_grid = delay_params.delay_bounds().time_grid();
@@ -710,6 +711,11 @@ fn request_transfers(
         transfers.clone(),
     )
     .expect("the new recipients of a list of transfers are no more than its transfers");
+    let delayed_request = DelayedRequest {
+        sender: action.address(),
+        cancel_count: action.config.cancel_count,
+        release_time,
+    };
     let gas = action_gas(
         action.body,
         action.num_signatures,
@@ -724,7 +730,7 @@ fn request_transfers(
     state
         .push_delayed_transfer(release_time, delayed_transfer)
         .map_err(TxFailure::DelayedQueue)?;
-    Ok(fee.outcome(gas, true))
+    Ok(fee.outcome(gas, Some(delayed_request)))
 }
 
 /// A config change is written to the one slot of the account's row, in place of a change
@@ -784,7 +790,7 @@ fn request_change(
         .ok_or(TxFailure::Overflow)?;
     state.set_account(address, action.sender);
     state.set_account_config(address, Some(config));
-    Ok(fee.outcome(gas, false))
+    Ok(fee.outcome(gas, None))
 }
 
 /// An alert is raised by an address on the network's whitelist, at a level that names a step
@@ -833,7 +839,7 @@ fn request_alert(
     action.sender.alert_level = level;
     action.sender.alert_raised_at = raised_at;
     state.set_account(watchtower, action.sender);
-    Ok(fee.outcome(gas, false))
+    Ok(fee.outcome(gas, None))
 }
 
 #[cfg(test)]

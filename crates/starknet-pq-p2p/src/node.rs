@@ -3225,7 +3225,20 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         // The accounts the reversal changes are those of the rows it writes back.
         self.touched
             .extend(undo.rows_before.iter().filter_map(touched_address));
-        let mut ops = self.executor.revert(&header, undo);
+        // The block's entries in the status index are of its transactions and of the
+        // transfers its release phase examined, which its list of releases names.
+        let mut transfer_ids = tx_ids.clone();
+        transfer_ids.extend(
+            self.storage
+                .block_releases(block_hash)
+                .expect(
+                    "disconnect: a block of the current chain above genesis has its list of \
+                     releases",
+                )
+                .iter()
+                .map(|release| release.outcome.tx_id),
+        );
+        let mut ops = self.executor.revert(&header, undo, &transfer_ids);
         self.undone_since_tip_change = true;
         // What the block takes with it of the proven chain (design §8.6), in the same write.
         let proven_drops = self.proven_drops_at_disconnect(tip.height);

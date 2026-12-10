@@ -14,6 +14,7 @@ use crate::test_world::{
     params_with, plain, record, tower, transfer, transfers, trivial_change,
 };
 use crate::transaction::{Amount, Nonce};
+use crate::transfer_status::DelayedRequest;
 use crate::tx_execution::{ResolvedSigners, SignerRole, TxFailure};
 
 // The gas of the test transactions, by the gas table: a signature is 50,000, a body byte 16,
@@ -473,8 +474,20 @@ fn test_a_transfer_that_waits_is_queued_under_its_due_time_and_pays_its_weight()
     // the row: the row, one credit and one new record.
     let gas = 2 * 50_000 + 136 * 16 + 500 + 20_000 + 500 + 20_000;
     assert_eq!(gas, 143_176);
+    // Due two hours after the request, rounded up to the grid.
+    let release_time = START + 2 * HOUR + GRID;
     let at_tip = world.outcome_at_tip(now, &tx).unwrap();
-    assert_eq!((at_tip.gas, at_tip.waits), (gas, true));
+    assert_eq!(
+        (at_tip.gas, at_tip.delayed_request),
+        (
+            gas,
+            Some(DelayedRequest {
+                sender: alice.address,
+                cancel_count: 0,
+                release_time,
+            })
+        )
+    );
     let applied = world.apply(now, core::slice::from_ref(&tx)).unwrap();
     assert_eq!(applied.gas, vec![gas]);
     assert_eq!(applied.releases, vec![]);
@@ -482,12 +495,11 @@ fn test_a_transfer_that_waits_is_queued_under_its_due_time_and_pays_its_weight()
     assert_eq!(world.balance(alice.address), FUNDS - fee(gas));
     assert_eq!(world.nonce(alice.address), 2);
     assert_eq!(world.record(recipient), AccountRecord::default());
-    // Due two hours after the request, rounded up to the grid.
     assert_eq!(
         world.queue(),
         vec![(
             DelayedTransferKey {
-                release_time: START + 2 * HOUR + GRID,
+                release_time,
                 sequence_number: 0,
             },
             DelayedTransfer::new(

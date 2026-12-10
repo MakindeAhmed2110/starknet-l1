@@ -25,12 +25,13 @@ use std::collections::HashMap;
 use crate::authorization_record::RecordSigners;
 use crate::block::BlockHeader;
 use crate::block_state::BlockState;
-use crate::hash::{Address, Digest};
+use crate::hash::{Address, Digest, TxHash};
 use crate::release_outcome::{ReleaseListEntry, outcomes_of, release_commitment};
 use crate::release_phase::run_release_phase;
 use crate::rules::ConsensusRules;
 use crate::storage::{AccountRecord, BlockUndo, StateRow, StateStorage, WriteOp};
 use crate::transaction::{ActionBody, Amount, TransactionBody};
+use crate::transfer_status::{DelayedRequest, TransferStatusEntry};
 use crate::tx_execution::{
     ExecutionParams, Pricing, ResolvedSigners, Signers, TxFailure, TxOutcome, execute_signed_tx,
     execute_tx,
@@ -144,8 +145,10 @@ impl Executor {
     /// verified, or proven, before. On success the state is the one after the block, and the
     /// returned writes hold every state row the block wrote, then its undo record, the same
     /// rows as they were before the block, in key order, then the keys that signed each
-    /// transaction, as bits under the configs in force at its point, and then the block's list
-    /// of releases. On failure the state is unchanged.
+    /// transaction, as bits under the configs in force at its point, the block's list of
+    /// releases, and its entries in the status index: one for each transfer it requested that
+    /// waits, and one for each row its release phase examined. On failure the state is
+    /// unchanged.
     pub fn apply_kinds(
         &mut self,
         storage: &impl StateStorage,
@@ -162,19 +165,41 @@ impl Executor {
         let releases = run_release_phase(&mut state, params, header.timestamp)
             .map_err(|failure| StateFailure::Release { failure })?;
         check_release_commitment(header, release_commitment(&outcomes_of(&releases)))?;
-        let (block_totals, signers) =
-            execute_transactions(&mut state, params, pricing, header.timestamp, transactions)?;
+        let ExecutedTransactions {
+            block_totals,
+            signers,
+            delayed_requests,
+        } = execute_transactions(&mut state, params, pricing, header.timestamp, transactions)?;
         close_block(&mut state, rules, block_gas_limit, header, block_totals)?;
         let (rows, rows_before) = state.into_rows();
+        let block_hash = header.hash();
         let mut writes = self.write_block(header, rows, rows_before);
         writes.push(WriteOp::PutBlockSignerKeys {
-            block_hash: header.hash(),
+            block_hash,
             signer_keys: signers.iter().map(|signers| signers.signer_keys).collect(),
         });
         writes.push(WriteOp::PutBlockReleases {
-            block_hash: header.hash(),
+            block_hash,
             releases: releases.clone(),
         });
+        let requested = delayed_requests
+            .into_iter()
+            .map(|(tx_id, request)| (tx_id, TransferStatusEntry::Requested(request)));
+        let examined = releases.iter().map(|release| {
+            (
+                release.outcome.tx_id,
+                TransferStatusEntry::Examined(release.outcome.effect),
+            )
+        });
+        writes.extend(
+            requested
+                .chain(examined)
+                .map(|(tx_id, entry)| WriteOp::PutTransferStatus {
+                    tx_id,
+                    block_hash,
+                    entry,
+                }),
+        );
         Ok(AppliedBlock {
             writes,
             signers,
@@ -321,19 +346,26 @@ impl Executor {
     /// row the block wrote is written back as it was before the block, which deletes a row
     /// that was absent. The state is then the one after the parent. The returned writes hold
     /// the state rows and then delete the undo record, the keys that signed the block's
-    /// transactions and its list of releases. No transaction is read, and neither is the
-    /// state.
-    pub fn revert(&mut self, header: &BlockHeader, undo: BlockUndo) -> Vec<WriteOp> {
+    /// transactions, its list of releases, and its entry in the status index for each of
+    /// `transfer_ids`: the IDs of its transactions and of the transfers its release phase
+    /// examined, which an entry of the block can only be of. An ID the block has no entry for
+    /// deletes nothing. No transaction is read, and neither is the state.
+    pub fn revert(
+        &mut self,
+        header: &BlockHeader,
+        undo: BlockUndo,
+        transfer_ids: &[TxHash],
+    ) -> Vec<WriteOp> {
+        let block_hash = header.hash();
         let mut ops = self.commit(undo.rows_before);
-        ops.push(WriteOp::DeleteBlockUndo {
-            block_hash: header.hash(),
-        });
-        ops.push(WriteOp::DeleteBlockSignerKeys {
-            block_hash: header.hash(),
-        });
-        ops.push(WriteOp::DeleteBlockReleases {
-            block_hash: header.hash(),
-        });
+        ops.push(WriteOp::DeleteBlockUndo { block_hash });
+        ops.push(WriteOp::DeleteBlockSignerKeys { block_hash });
+        ops.push(WriteOp::DeleteBlockReleases { block_hash });
+        ops.extend(
+            transfer_ids
+                .iter()
+                .map(|&tx_id| WriteOp::DeleteTransferStatus { tx_id, block_hash }),
+        );
         ops
     }
 
@@ -378,19 +410,27 @@ struct BlockTotals {
     priority_fees: u128,
 }
 
+/// What the transactions of a block came to: their totals, the keys that signed each, and
+/// each transfer that waits, with its ID, in block order.
+struct ExecutedTransactions {
+    block_totals: BlockTotals,
+    signers: Vec<ResolvedSigners>,
+    delayed_requests: Vec<(TxHash, DelayedRequest)>,
+}
+
 /// Executes `transactions` in order against `state`, in a block stamped `now` under `pricing`,
-/// and returns what they came to and the keys that signed each, or the failure of the first
-/// that fails.
+/// and returns what they came to, or the failure of the first that fails.
 fn execute_transactions(
     state: &mut BlockState<'_, impl StateStorage>,
     params: &ExecutionParams,
     pricing: Pricing,
     now: u64,
     transactions: &[SignedBody<'_>],
-) -> Result<(BlockTotals, Vec<ResolvedSigners>), StateFailure> {
+) -> Result<ExecutedTransactions, StateFailure> {
     let mut gas_sum = 0u128;
     let mut priority_fees = 0u128;
     let mut signers = Vec::with_capacity(transactions.len());
+    let mut delayed_requests = Vec::new();
     for (index, transaction) in transactions.iter().enumerate() {
         let (outcome, tx_signers) = execute_signed_tx(
             state,
@@ -406,13 +446,20 @@ fn execute_transactions(
             .checked_add(outcome.priority_fee)
             .ok_or(StateFailure::Overflow { index })?;
         signers.push(tx_signers);
+        if let Some(request) = outcome.delayed_request {
+            delayed_requests.push((transaction.body.tx_hash(), request));
+        }
     }
     let block_totals = BlockTotals {
         num_txs: transactions.len(),
         gas_sum,
         priority_fees,
     };
-    Ok((block_totals, signers))
+    Ok(ExecutedTransactions {
+        block_totals,
+        signers,
+        delayed_requests,
+    })
 }
 
 /// The rule of the header's `release_commitment`: it is `expected`, the commitment to what

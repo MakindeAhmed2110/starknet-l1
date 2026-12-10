@@ -37,6 +37,7 @@ use starknet_pq_p2p::seal::Seal;
 use starknet_pq_p2p::storage::{
     BlockUndo, ChainTip, StateRow, StateStorage, Storage, StoredHeader, WriteOp,
 };
+use starknet_pq_p2p::transfer_status::TransferStatusEntry;
 use starknet_pq_p2p::tx_list_entry::TxListEntry;
 use starknet_pq_p2p::units::Height;
 use tracing::error;
@@ -100,9 +101,18 @@ const BLOCK_RECORDS: TableDefinition<HashKey, &[u8]> = TableDefinition::new("blo
 const BLOCK_SIGNER_KEYS: TableDefinition<HashKey, &[u8]> =
     TableDefinition::new("block_signer_keys");
 /// Block hash → each row the block's release phase examined, with its sender and its outcome
-/// ([`encode_block_releases`]), for a block of the current chain above genesis. A local table, not state. A file written before
-/// it gains it empty: the blocks connected before then have no row.
+/// ([`encode_block_releases`]), for every block of the current chain above genesis (format
+/// version 15). A local table, not state.
 const BLOCK_RELEASES: TableDefinition<HashKey, &[u8]> = TableDefinition::new("block_releases");
+/// The ID of the transaction that requested a delayed transfer, then the hash of a block of
+/// the current chain → what the block did with the transfer, encoded as
+/// [`TransferStatusEntry`] encodes, for every transfer that waits a block of the current chain
+/// requested or examined (format version 15). The status index
+/// (`docs/agents/ACCOUNT_TX_DESIGN.md`, 4.4): a local table, not state.
+const TRANSFER_STATUS: TableDefinition<&[u8; TRANSFER_STATUS_KEY_BYTES], &[u8]> =
+    TableDefinition::new("transfer_status");
+/// The bytes of a `transfer_status` key: a transaction ID and a block hash.
+const TRANSFER_STATUS_KEY_BYTES: usize = 64;
 /// The height a checkpoint ends at → the encoded chain proof (design §8.4). A file written
 /// before it gains it empty.
 const CHECKPOINTS: TableDefinition<u64, &[u8]> = TableDefinition::new("checkpoints");
@@ -114,6 +124,10 @@ const LATEST_CHAIN_PROOF_KEY: &str = "latest_chain_proof";
 const NETWORK_PARAMS_KEY: &str = "network_params";
 const FORMAT_VERSION_KEY: &str = "format_version";
 /// The version of the tables and row encodings. A file of another version is refused.
+/// Version 15 holds the table `transfer_status`, and every block of the current chain above
+/// genesis has its rows of it and of `block_releases`: a file of version 14 has no
+/// `transfer_status`, and has no `block_releases` row for a block connected before that
+/// table was added.
 /// Version 14 holds each transaction of a `block_txs` row with the key hashes of the block's
 /// copy, where version 13 held the IDs alone.
 /// Version 13 holds the table `block_signer_keys`, which every block of the current chain
@@ -130,7 +144,7 @@ const FORMAT_VERSION_KEY: &str = "format_version";
 /// does not decode. Version 7 holds the queue of delayed transfers: the tables `delayed_transfers` and
 /// `delayed_meta`, and their rows in the undo records, which a build of version 6 does not
 /// decode. Version 6 put the time an alert was raised at the end of a row of `accounts`.
-pub const FORMAT_VERSION: u64 = 14;
+pub const FORMAT_VERSION: u64 = 15;
 
 /// Why a database file could not be opened.
 #[derive(Debug)]
@@ -253,6 +267,7 @@ impl RedbStorage {
             transaction.open_table(BLOCK_UNDO)?;
             transaction.open_table(BLOCK_SIGNER_KEYS)?;
             transaction.open_table(BLOCK_RELEASES)?;
+            transaction.open_table(TRANSFER_STATUS)?;
             transaction.open_table(BANS)?;
             transaction.open_table(PROVEN_RANGES)?;
             transaction.open_table(BLOCK_RECORDS)?;
@@ -298,6 +313,7 @@ impl RedbStorage {
             let mut block_undo = transaction.open_table(BLOCK_UNDO)?;
             let mut block_signer_keys = transaction.open_table(BLOCK_SIGNER_KEYS)?;
             let mut block_releases = transaction.open_table(BLOCK_RELEASES)?;
+            let mut transfer_status = transaction.open_table(TRANSFER_STATUS)?;
             let mut bans = transaction.open_table(BANS)?;
             let mut chain_meta = transaction.open_table(CHAIN_META)?;
             let mut proven_txs = transaction.open_table(PROVEN_TXS)?;
@@ -444,6 +460,19 @@ impl RedbStorage {
                     }
                     WriteOp::DeleteBlockReleases { block_hash } => {
                         block_releases.remove(block_hash.as_bytes())?;
+                    }
+                    WriteOp::PutTransferStatus {
+                        tx_id,
+                        block_hash,
+                        entry,
+                    } => {
+                        transfer_status.insert(
+                            &transfer_status_key(tx_id, block_hash),
+                            entry.encode().as_slice(),
+                        )?;
+                    }
+                    WriteOp::DeleteTransferStatus { tx_id, block_hash } => {
+                        transfer_status.remove(&transfer_status_key(tx_id, block_hash))?;
                     }
                     WriteOp::PutBan { ip, banned_at } => {
                         bans.insert(ban_key(ip).as_str(), banned_at)?;
@@ -636,6 +665,24 @@ impl RedbStorage {
         Ok(members)
     }
 
+    /// Each entry of `transfer_status` of `tx_id`, with its block's hash and its bytes, in
+    /// the order of the hashes.
+    fn try_transfer_status(&self, tx_id: TxHash) -> Result<Vec<(BlockHash, Vec<u8>)>, redb::Error> {
+        let table = self.database.begin_read()?.open_table(TRANSFER_STATUS)?;
+        let first = transfer_status_key(tx_id, BlockHash::from([0; 32]));
+        let last = transfer_status_key(tx_id, BlockHash::from([0xff; 32]));
+        let mut entries = Vec::new();
+        for row in table.range::<&[u8; TRANSFER_STATUS_KEY_BYTES]>(&first..=&last)? {
+            let (key, entry) = row?;
+            let (_, block_hash) = key.value().split_at(32);
+            let block_hash: [u8; 32] = block_hash
+                .try_into()
+                .expect("a key of 64 bytes ends with a block hash of 32");
+            entries.push((BlockHash::from(block_hash), entry.value().to_vec()));
+        }
+        Ok(entries)
+    }
+
     fn try_blocks_including(&self, tx_id: TxHash) -> Result<Vec<BlockHash>, redb::Error> {
         let table = self.database.begin_read()?.open_multimap_table(TX_BLOCKS)?;
         let mut blocks = Vec::new();
@@ -720,6 +767,8 @@ const fn must_survive_a_crash(op: &WriteOp) -> bool {
         | WriteOp::DeleteBlockSignerKeys { .. }
         | WriteOp::PutBlockReleases { .. }
         | WriteOp::DeleteBlockReleases { .. }
+        | WriteOp::PutTransferStatus { .. }
+        | WriteOp::DeleteTransferStatus { .. }
         | WriteOp::PutProvenRange { .. }
         | WriteOp::DeleteProvenRange { .. }
         | WriteOp::PutBlockRecords { .. }
@@ -739,6 +788,15 @@ fn or_abort<T, E: fmt::Display>(doing: &str, result: Result<T, E>) -> T {
             std::process::abort()
         }
     }
+}
+
+/// The `transfer_status` key of the entry of block `block_hash` for the transfer `tx_id`
+/// requested: the ID, then the hash, so that one transfer's entries are one range.
+fn transfer_status_key(tx_id: TxHash, block_hash: BlockHash) -> [u8; TRANSFER_STATUS_KEY_BYTES] {
+    let mut key = [0; TRANSFER_STATUS_KEY_BYTES];
+    key[..32].copy_from_slice(tx_id.as_bytes());
+    key[32..].copy_from_slice(block_hash.as_bytes());
+    key
 }
 
 /// A whole row, decoded.
@@ -923,6 +981,18 @@ impl Storage for RedbStorage {
             block_hash.as_bytes(),
             decode_block_releases,
         )
+    }
+
+    fn transfer_status(&self, tx_id: TxHash) -> Vec<(BlockHash, TransferStatusEntry)> {
+        or_abort("transfer_status", self.try_transfer_status(tx_id))
+            .into_iter()
+            .map(|(block_hash, bytes)| {
+                (
+                    block_hash,
+                    decoded("transfer_status", &bytes, TransferStatusEntry::decode_from),
+                )
+            })
+            .collect()
     }
 
     fn bans(&self) -> Vec<(IpAddr, u64)> {

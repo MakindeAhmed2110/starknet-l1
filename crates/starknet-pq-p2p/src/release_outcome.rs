@@ -44,6 +44,41 @@ pub enum ReleaseEffect {
     DroppedInsufficientFunds,
 }
 
+/// Encoded as one byte (0 released, 1 rescheduled, 2 dropped as canceled, 3 dropped for
+/// insufficient funds), then for a reschedule the new release time as a `u64`.
+impl Encode for ReleaseEffect {
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        match self {
+            Self::Released => out.push(EFFECT_RELEASED),
+            Self::Rescheduled { release_time } => {
+                out.push(EFFECT_RESCHEDULED);
+                release_time.encode_to(out);
+            }
+            Self::DroppedCanceled => out.push(EFFECT_DROPPED_CANCELED),
+            Self::DroppedInsufficientFunds => out.push(EFFECT_DROPPED_INSUFFICIENT_FUNDS),
+        }
+    }
+}
+
+impl Decode for ReleaseEffect {
+    fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(match reader.read_u8()? {
+            EFFECT_RELEASED => Self::Released,
+            EFFECT_RESCHEDULED => Self::Rescheduled {
+                release_time: reader.read_u64()?,
+            },
+            EFFECT_DROPPED_CANCELED => Self::DroppedCanceled,
+            EFFECT_DROPPED_INSUFFICIENT_FUNDS => Self::DroppedInsufficientFunds,
+            tag => {
+                return Err(DecodeError::UnknownTag {
+                    type_name: "ReleaseEffect",
+                    tag,
+                });
+            }
+        })
+    }
+}
+
 /// One row the release phase examined: the transfer, and what became of it.
 ///
 /// Encoded as a leaf of the release commitment: the ID of the transaction that requested the
@@ -59,38 +94,16 @@ pub struct ReleaseOutcome {
 impl Encode for ReleaseOutcome {
     fn encode_to(&self, out: &mut Vec<u8>) {
         self.tx_id.encode_to(out);
-        match self.effect {
-            ReleaseEffect::Released => out.push(EFFECT_RELEASED),
-            ReleaseEffect::Rescheduled { release_time } => {
-                out.push(EFFECT_RESCHEDULED);
-                release_time.encode_to(out);
-            }
-            ReleaseEffect::DroppedCanceled => out.push(EFFECT_DROPPED_CANCELED),
-            ReleaseEffect::DroppedInsufficientFunds => {
-                out.push(EFFECT_DROPPED_INSUFFICIENT_FUNDS);
-            }
-        }
+        self.effect.encode_to(out);
     }
 }
 
 impl Decode for ReleaseOutcome {
     fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let tx_id = TxHash::decode_from(reader)?;
-        let effect = match reader.read_u8()? {
-            EFFECT_RELEASED => ReleaseEffect::Released,
-            EFFECT_RESCHEDULED => ReleaseEffect::Rescheduled {
-                release_time: reader.read_u64()?,
-            },
-            EFFECT_DROPPED_CANCELED => ReleaseEffect::DroppedCanceled,
-            EFFECT_DROPPED_INSUFFICIENT_FUNDS => ReleaseEffect::DroppedInsufficientFunds,
-            tag => {
-                return Err(DecodeError::UnknownTag {
-                    type_name: "ReleaseOutcome.effect",
-                    tag,
-                });
-            }
-        };
-        Ok(Self { tx_id, effect })
+        Ok(Self {
+            tx_id: TxHash::decode_from(reader)?,
+            effect: ReleaseEffect::decode_from(reader)?,
+        })
     }
 }
 

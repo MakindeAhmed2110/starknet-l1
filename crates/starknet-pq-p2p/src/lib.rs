@@ -53,6 +53,7 @@ pub mod storage;
 #[cfg(test)]
 mod test_world;
 pub mod transaction;
+pub mod transfer_status;
 pub mod tx_execution;
 pub mod tx_list_entry;
 pub mod tx_placement;

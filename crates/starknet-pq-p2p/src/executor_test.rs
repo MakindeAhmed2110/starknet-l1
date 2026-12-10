@@ -17,6 +17,7 @@ use crate::storage::{
     MemoryStorage, Storage,
 };
 use crate::transaction::{Amount, Nonce, Transfer, Transfers};
+use crate::transfer_status::{DelayedRequest, TransferStatusEntry};
 use crate::tx_execution::{ExecutionParams, SignerRole, Signers, TxFailure, TxOutcome};
 
 const FUNDS: u128 = 10_000_000;
@@ -166,7 +167,7 @@ fn valid_at_tip(gas: u128) -> Result<TxOutcome, TxFailure> {
     Ok(TxOutcome {
         gas: u64::try_from(gas).unwrap(),
         priority_fee: 0,
-        waits: false,
+        delayed_request: None,
     })
 }
 
@@ -248,12 +249,13 @@ fn block_fields(
 
 /// The writes that revert the block of `header`, the tip, from the undo record `storage`
 /// holds for it: the executor reads no node storage, so the record is read here, as the node
-/// does.
+/// does. The blocks of these tests request no transfer that waits and release none, so they
+/// have no entry in the status index.
 fn revert(executor: &mut Executor, storage: &MemoryStorage, header: &BlockHeader) -> Vec<WriteOp> {
     let undo = storage
         .block_undo(header.hash())
         .expect("the block was applied: it has an undo record");
-    executor.revert(header, undo)
+    executor.revert(header, undo, &[])
 }
 
 #[test]
@@ -888,6 +890,7 @@ fn rows_the_cache_does_not_hold_take_no_room_in_it() {
         BlockUndo {
             rows_before: vec![StateRow::Account(address(1), record(700, 3))],
         },
+        &[],
     );
     assert_eq!(executor.view(&storage, address(1)), record(700, 3));
     executor.revert(
@@ -906,6 +909,7 @@ fn rows_the_cache_does_not_hold_take_no_room_in_it() {
                 StateRow::DelayedSequence(0),
             ],
         },
+        &[],
     );
     assert_eq!(executor.view(&storage, address(1)), record(700, 3));
     assert_eq!(executor.view(&storage, address(2)), record(500, 1));
@@ -915,6 +919,7 @@ fn rows_the_cache_does_not_hold_take_no_room_in_it() {
         BlockUndo {
             rows_before: vec![StateRow::Account(address(3), record(100, 0))],
         },
+        &[],
     );
     assert_eq!(
         executor.view(&storage, address(1)),
@@ -992,7 +997,11 @@ fn apply_and_revert_need_the_execution_state_and_no_node_storage() {
     expected.push(WriteOp::DeleteBlockUndo { block_hash });
     expected.push(WriteOp::DeleteBlockSignerKeys { block_hash });
     expected.push(WriteOp::DeleteBlockReleases { block_hash });
-    assert_eq!(executor.revert(&header, undo), expected);
+    // The block's one transaction has no entry in the status index: deleting it deletes
+    // nothing, and the executor need not know.
+    let tx_id = txs[0].body.tx_hash();
+    expected.push(WriteOp::DeleteTransferStatus { tx_id, block_hash });
+    assert_eq!(executor.revert(&header, undo, &[tx_id]), expected);
     assert_eq!(executor.view(&state, address(1)), record(FUNDS, 0));
     assert_eq!(executor.view(&state, address(2)), AccountRecord::default());
 }
@@ -1340,26 +1349,40 @@ fn revert_writes_back_the_rows_of_every_state_table() {
         StateRow::DelayedSequence(4),
     ];
     rows_before.sort_by_key(StateRow::key);
+    // The block's transaction requested the transfer it delayed; the other is the one its
+    // release phase examined.
+    let block_hash = header.hash();
+    let (delayed_id, released_id) = (TxHash::from([6; 32]), queued.tx_id());
 
     let ops = executor.revert(
         &header,
         BlockUndo {
             rows_before: rows_before.clone(),
         },
+        &[delayed_id, released_id],
     );
     let mut expected: Vec<WriteOp> = rows_before.into_iter().map(WriteOp::PutStateRow).collect();
-    expected.push(WriteOp::DeleteBlockUndo {
-        block_hash: header.hash(),
+    expected.push(WriteOp::DeleteBlockUndo { block_hash });
+    expected.push(WriteOp::DeleteBlockSignerKeys { block_hash });
+    expected.push(WriteOp::DeleteBlockReleases { block_hash });
+    expected.push(WriteOp::DeleteTransferStatus {
+        tx_id: delayed_id,
+        block_hash,
     });
-    expected.push(WriteOp::DeleteBlockSignerKeys {
-        block_hash: header.hash(),
-    });
-    expected.push(WriteOp::DeleteBlockReleases {
-        block_hash: header.hash(),
+    expected.push(WriteOp::DeleteTransferStatus {
+        tx_id: released_id,
+        block_hash,
     });
     assert_eq!(ops, expected);
 
-    // On a state where the block's own rows stand, the writes put every table back.
+    // On a state where the block's own rows stand, the writes put every table back, and
+    // leave the entry of the released transfer's request, which an earlier block wrote.
+    let request_block = BlockHash::from([0xe1; 32]);
+    let request = TransferStatusEntry::Requested(DelayedRequest {
+        sender: address(1),
+        cancel_count: 0,
+        release_time: 5,
+    });
     let mut storage = MemoryStorage::new();
     storage.write(vec![
         WriteOp::PutStateRow(StateRow::Account(address(1), record(1, 3))),
@@ -1367,8 +1390,32 @@ fn revert_writes_back_the_rows_of_every_state_table() {
         WriteOp::PutStateRow(StateRow::AccountConfig(address(2), Some(config.clone()))),
         WriteOp::PutStateRow(StateRow::DelayedTransfer(created_key, Some(queued.clone()))),
         WriteOp::PutStateRow(StateRow::DelayedSequence(5)),
+        WriteOp::PutTransferStatus {
+            tx_id: released_id,
+            block_hash: request_block,
+            entry: request,
+        },
+        WriteOp::PutTransferStatus {
+            tx_id: released_id,
+            block_hash,
+            entry: TransferStatusEntry::Examined(ReleaseEffect::Released),
+        },
+        WriteOp::PutTransferStatus {
+            tx_id: delayed_id,
+            block_hash,
+            entry: TransferStatusEntry::Requested(DelayedRequest {
+                sender: address(1),
+                cancel_count: 0,
+                release_time: 9,
+            }),
+        },
     ]);
     storage.write(ops);
+    assert_eq!(
+        storage.transfer_status(released_id),
+        vec![(request_block, request)]
+    );
+    assert_eq!(storage.transfer_status(delayed_id), vec![]);
     assert_eq!(executor.view(&storage, address(1)), record(FUNDS, 2));
     assert_eq!(storage.account(address(1)), record(FUNDS, 2));
     assert_eq!(storage.account_config(address(1)), Some(config));
