@@ -140,7 +140,6 @@ fn refusal_error(refusal: Refusal, sender_account: &AccountAtTip) -> ApiError {
 /// ([`ApiError::NeverIncludable`]).
 fn rule_error(failure: TxFailure) -> ApiError {
     match failure {
-        TxFailure::RequestTooLate => ApiError::RequestTooLate,
         TxFailure::TransferBlockedByPendingChange => ApiError::TransferBlocked,
         TxFailure::ChangeWeakerThanPending { pending_signer_set } => {
             ApiError::ChangeWeakerThanPending { pending_signer_set }
@@ -162,7 +161,6 @@ fn rule_error(failure: TxFailure) -> ApiError {
         TxFailure::AlertStepNotAboveActive { active_level } => {
             ApiError::AlertNotAboveActive { active_level }
         }
-        TxFailure::AlertExpiryOverflow => ApiError::AlertExpiryOverflow,
         TxFailure::RecoveryOff => ApiError::RecoveryOff,
         other => ApiError::RuleNotMet {
             rule: format!("{other:?}"),

@@ -41,7 +41,7 @@ pub use account_delays::{
     AccountDelays, AccountDelaysError, MAX_ACCOUNT_DELAYS_BYTES, MAX_RECOVERY_DELAY_BYTES,
     RecoveryDelay,
 };
-pub use action_wait::{change_delay_seconds, longest_transfer_wait_seconds, transfer_wait_seconds};
+pub use action_wait::{change_delay_seconds, transfer_wait_seconds};
 pub use active_alert::{ActiveAlert, AlertRecordError, active_alert};
 pub use alert_delays::{AlertDelays, AlertDelaysError, MAX_ALERT_STEPS};
 pub use authorization::{
@@ -71,7 +71,7 @@ pub use hash::{
 };
 pub use pending_change::PendingChange;
 pub use signer_set::SignerSet;
-pub use time_grid::{DueTimeOverflow, TimeGrid, ZeroTimeGrid};
+pub use time_grid::{MAX_BLOCK_TIMESTAMP, TimeGrid, ZeroTimeGrid, read_block_timestamp};
 pub use transaction::{
     Address, Amount, Definition, DefinitionError, KeyHash, MAX_TRANSACTION_BYTES,
     MAX_TX_BODY_BYTES, Nonce, Transaction, Transfer, Transfers, TxBody, TxHash,

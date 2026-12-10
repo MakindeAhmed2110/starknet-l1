@@ -15,7 +15,7 @@ use crate::release_outcome::{ReleaseEffect, ReleaseListEntry, ReleaseOutcome};
 use crate::storage::StateStorage;
 use crate::transaction::Amount;
 use crate::tx_execution::{
-    ExecutionParams, TxFailure, config_in_force, delayed_total_of,
+    ExecutionParams, TxFailure, check_block_timestamp, config_in_force, delayed_total_of,
     longest_active_alert_step_seconds, pay,
 };
 
@@ -49,15 +49,17 @@ const LEAST_KEY: DelayedTransferKey = DelayedTransferKey {
 ///
 /// A [`TxFailure`] that names a broken invariant of the state: a row whose sender has no
 /// config row ([`TxFailure::DelayedTransferSenderHasNoConfig`]), a config row or a
-/// watchtower's record no rule writes, amounts or a release point that do not fit their
-/// type, a write the queue refuses. So is a credit that overflows a balance
-/// ([`TxFailure::Overflow`]). The block is then invalid and `state` is to be dropped: the
-/// phase may have written part of its rows.
+/// watchtower's record no rule writes, amounts that do not fit their type, a write the
+/// queue refuses. So is a credit that overflows a balance ([`TxFailure::Overflow`]). The
+/// block is then invalid and `state` is to be dropped: the phase may have written part of
+/// its rows. [`TxFailure::TimestampPastBound`] for a `now` no block may be stamped, before
+/// anything is read.
 pub(crate) fn run_release_phase(
     state: &mut BlockState<'_, impl StateStorage>,
     params: &ExecutionParams,
     now: u64,
 ) -> Result<Vec<ReleaseListEntry>, TxFailure> {
+    check_block_timestamp(now)?;
     let time_grid = params.delay_params.delay_bounds().time_grid();
     let mut budget = params.delay_params.block_release_gas_limit();
     let mut releases = Vec::new();
@@ -89,12 +91,10 @@ pub(crate) fn run_release_phase(
         } else {
             let active_alert_step_seconds =
                 longest_active_alert_step_seconds(state, params, now, &config.definition)?;
-            let release_point = time_grid
-                .due(
-                    delayed_transfer.requested_at(),
-                    transfer_wait_seconds(&config.definition, active_alert_step_seconds),
-                )
-                .map_err(|_| TxFailure::ReleasePointOverflow)?;
+            let release_point = time_grid.due(
+                delayed_transfer.requested_at(),
+                transfer_wait_seconds(&config.definition, active_alert_step_seconds),
+            );
             if release_point > now {
                 state
                     .push_delayed_transfer(release_point, delayed_transfer)

@@ -69,7 +69,9 @@ An account with no guardian has one signer set, `owner`, for everything (6.1).
 - **The grid.** `due(t, d)` is `t` when the delay `d` is zero, and otherwise `t + d` rounded up to a multiple
   of `TIME_GRID`. Every time at which something becomes due is a `due`: a transfer's release time (at its
   request and at each reschedule), the time a pending config change is due, the expiry of an alert, the end
-  of the spacing between two changes (3.4). A transaction for which `due` does not fit a `u64` is invalid.
+  of the spacing between two changes (3.4). Every `due` fits a `u64`: a block's timestamp is at most
+  `MAX_BLOCK_TIMESTAMP`, two of the longest delay (365 days) below `u64::MAX`, and a header stamped later is
+  invalid (`WORKING_DESIGN.md`, 6.3), while a delay and the grid are each at most 365 days.
 - **What the grid gives.** On one parent state, what a block holds and what its header commits to (the valid
   transactions, the outcomes of the release phase, `gas`, `release_commitment`) is the same for every
   timestamp of one grid cell: the times from one multiple of `TIME_GRID` up to the next, the first included.
@@ -266,7 +268,7 @@ change checks, and where it differs from today:
    declaration would accept (3.1).
 5. **Against a pending change that is not due** (3.4): invalid when its signer set is weaker than the pending
    change's, and when it is the same and the block is stamped before the end of the spacing.
-6. **Limits and fee.** Invalid when the time the change would be due does not fit a `u64`, and when its
+6. **Limits and fee.** Invalid when its
    priority fee per unit of gas is above `MAX_CONFIG_CHANGE_TIP` (6.4). The fee is the sender's, whoever
    signed, and the transaction is invalid when the sender's balance does not cover it, as today. Its gas
    is the base and the bytes of the config it gives, at the cost of a definition byte.
@@ -442,8 +444,6 @@ A block's execution starts with it, before the block's first transaction, on the
   nothing (2.1);
 - it writes its row under `due(timestamp, wait)`, with `wait` as in step 4: an alert that is active at the
   request counts at the request;
-- it is invalid, as today's `RequestTooLate`, when `due` of its timestamp and the longest wait it could get,
-  the longer of its `transfer_delay` and the network's longest alert step, does not fit a `u64`;
 - it pays its whole fee in this block, the weight of its release included (4.2).
 
 A transfer whose wait is zero pays in its block, as today, and never enters the queue; only an account with
@@ -534,12 +534,12 @@ reverted. It is not state. A node that does not hold it for a block answers `nul
 its signer set, `requested_at`, its own due time, whether an alert holds it and until when, whether it is
 due), the config in force at the tip, and whether transfers are blocked: whether a pending change is not due.
 
-**Refusals**, each with a code of its own: a transfer with no recipient; a transfer or a config change
-whose due time does not fit a `u64`; a transfer while a config change is pending and not due; a config
+**Refusals**, each with a code of its own: a transfer with no recipient; a transfer while a config change
+is pending and not due; a config
 change weaker than the pending one; a config change inside the spacing; a signer set the account does not
 allow; a priority fee above its cap; a watchtower that is not on the whitelist; a config that names the
 account itself as its guardian or among its watchtowers; an alert whose level names no step or is not
-above the active one; an alert whose expiry does not fit a `u64`; a recovery on an account whose recovery
+above the active one; a recovery on an account whose recovery
 delay is "never" (stage 7).
 
 ### 4.5 The pool, admission and templates
@@ -698,7 +698,7 @@ alone.
 | 2.4 | The definition takes its final layout: `transfer_delay`, `owner_delay`, `recovery_delay` (a `u64` or "never"), `guardian`, `watchtowers`, with the bounds of 3.1. `custody_guardian` and `ai_guardians` are renamed everywhere: the code, the API and the docs | `ledger_core/src/account_definition.rs` and every reader |
 | 2.5 | Until stage 3, today's rules read `transfer_delay` where they read `delay_seconds` and the signer set `both` where they read the flag. `owner_delay` and `recovery_delay` are checked, held to the network's bounds (2.6) and stored, and no rule of how long an action waits reads them yet | `ledger_core/src/action_wait.rs` |
 | 2.6 | The network parameters of part 1, built and checked together. The bounds of the three delays and the grid come first, as a type of their own (`DelayBounds`); `DelayParams` takes it with the definition's new layout (2.4). The whitelist, the tip caps, the bound on the alert steps and the release limit join `DelayParams` in stage 3, each with the rule that reads it | `ledger_core/src/delay_bounds.rs`, `delay_params.rs`, the node's config |
-| 2.7 | `due(t, d)`: the rounding to the grid, the zero delay, the overflow as a typed error | `ledger_core/src/time_grid.rs` |
+| 2.7 | `due(t, d)`: the rounding to the grid, the zero delay; no overflow, by the bound on a block's timestamp (`MAX_BLOCK_TIMESTAMP`) | `ledger_core/src/time_grid.rs` |
 | 2.8 | The weight of a delayed transfer as a function of its recipients and of the records it creates. Defined and tested here, charged from stage 3 | `ledger_core/src/gas.rs` |
 | 2.9 | Everything that builds a transaction or a definition moves to the new forms | `fakes`, `starknet-pq-wallet`, `starknet-pq-devnet`, the demo wallet's signer, the tests of `starknet-pq-p2p` and `starknet-pq-storage`, and whatever else the compiler finds, the prover workspace included |
 
@@ -728,12 +728,12 @@ alone.
 |---|---|---|
 | 3.1 | The config in force as a function of a config row, its watchtowers' records and a timestamp, with the hold of an active alert; every read of a config through it; the stored config unreachable outside its module | `check_signers` and the reads of `starknet-pq-p2p/src/tx_execution.rs` |
 | 3.2 | The release phase runs first in a block's execution | `Executor::apply_kinds` in `executor.rs` |
-| 3.3 | A transfer that waits: the balance covers fee and amounts; the row is written under `due(timestamp, wait)` with an active alert counted; it pays its weight; `RequestTooLate` on overflow. A transfer with no recipient is refused. A transfer is refused while its account has a pending change that is not due | `request_transfers` in `tx_execution.rs` |
-| 3.4 | The config change: one slot of three fields, replacement by signer-set strength, the spacing, the cancel count raised, the due change folded in, the trivial change valid, no special case for a zero delay, `RequestTooLate` when its due time does not fit a `u64`, the tip cap | `request_change`, same file |
+| 3.3 | A transfer that waits: the balance covers fee and amounts; the row is written under `due(timestamp, wait)` with an active alert counted; it pays its weight. A transfer with no recipient is refused. A transfer is refused while its account has a pending change that is not due | `request_transfers` in `tx_execution.rs` |
+| 3.4 | The config change: one slot of three fields, replacement by signer-set strength, the spacing, the cancel count raised, the due change folded in, the trivial change valid, no special case for a zero delay, the tip cap | `request_change`, same file |
 | 3.5 | `cancel` and `execute` are refused as unknown kinds. Their execution paths go: `execute_cancel`, `execute_release`, the slot bookkeeping | Same file |
 | 3.6 | An alert's level names a step of the table. An alert only rises and expires at `due(raised at, step)`, and keeps the time it was raised when it rises while active. Only an address on the whitelist raises one, and a config names only such addresses. The tip cap. The delayed lowering goes | `request_alert` in `tx_execution.rs`; the lowering's wait in `ledger_core/src/action_wait.rs` |
 | 3.7 | The header gains `release_commitment`, a Merkle root over the release outcomes. The encoded header grows from 136 to 168 bytes, and a block whose field differs from the node's own release phase is invalid. Every producer sets it: until stage 5 a node's blocks go through `Executor::apply`, which examines no row, so its templates carry the root of the empty list and a block with any other value is refused | `BlockHeader` in `block.rs`, `merkle.rs` |
-| 3.8 | New typed failures: a transfer with no recipient; a transfer blocked by a pending change; a change weaker than the pending one; a change inside the spacing; a signer set not allowed; a priority fee above its cap; a watchtower not on the whitelist; an alert whose level names no step; an alert whose step is not above the active one; an alert whose expiry does not fit a `u64`; a config that names the account itself as its guardian or among its watchtowers; the broken invariant of a queue row whose sender has no config row | `TxFailure` |
+| 3.8 | New typed failures: a transfer with no recipient; a transfer blocked by a pending change; a change weaker than the pending one; a change inside the spacing; a signer set not allowed; a priority fee above its cap; a watchtower not on the whitelist; an alert whose level names no step; an alert whose step is not above the active one; a config that names the account itself as its guardian or among its watchtowers; the broken invariant of a queue row whose sender has no config row | `TxFailure` |
 | 3.9 | The working design document is updated in the same pull request: items 28 to 31, section 6, the tables of section 5, the executor of section 4.2, and the `Cancel` and `Execute` rows of section 8.3 | `docs/agents/WORKING_DESIGN.md` |
 
 - Tests: 5.4.

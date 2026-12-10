@@ -19,7 +19,6 @@ use crate::delay_params::DelayParams;
 use crate::encoding::{Decode, DecodeError, Encode, Reader};
 use crate::pending_change::PendingChange;
 use crate::signer_set::SignerSet;
-use crate::time_grid::DueTimeOverflow;
 use crate::transaction::Address;
 
 const PENDING_CHANGE_NONE: u8 = 0;
@@ -33,10 +32,6 @@ pub enum ConfigRowError {
     /// The pending change was signed by the guardian alone, and the stored config has no
     /// recovery delay.
     GuardianChangeWithoutRecoveryDelay,
-    /// The time the pending change is due does not fit a `u64`.
-    OwnDueTimeOverflow(DueTimeOverflow),
-    /// The end of the spacing after the pending change does not fit a `u64`.
-    SpacingEndOverflow(DueTimeOverflow),
     /// The pending change does not apply to the stored config.
     ChangeDoesNotApply(AccountDefinitionError),
     /// The record of `watchtower`, which the stored config names, holds an alert that no
@@ -53,12 +48,6 @@ impl fmt::Display for ConfigRowError {
             Self::GuardianChangeWithoutRecoveryDelay => formatter.write_str(
                 "a pending change of the guardian on a config that has no recovery delay",
             ),
-            Self::OwnDueTimeOverflow(overflow) => {
-                write!(formatter, "a pending change: {overflow}")
-            }
-            Self::SpacingEndOverflow(overflow) => {
-                write!(formatter, "the spacing after a pending change: {overflow}")
-            }
             Self::ChangeDoesNotApply(error) => {
                 write!(formatter, "a pending change does not apply: {error}")
             }
@@ -249,12 +238,10 @@ impl AccountConfig {
                 pending_change: None,
             });
         }
-        let spacing_end = time_grid
-            .due(
-                pending_change.requested_at,
-                delay_bounds.min_transfer_delay_seconds(),
-            )
-            .map_err(ConfigRowError::SpacingEndOverflow)?;
+        let spacing_end = time_grid.due(
+            pending_change.requested_at,
+            delay_bounds.min_transfer_delay_seconds(),
+        );
         Ok(stored(Some(PendingNotDue {
             signer_set: pending_change.signer_set,
             own_due_time,
@@ -338,11 +325,10 @@ impl AccountConfig {
     ) -> Result<u64, ConfigRowError> {
         let delay_seconds = change_delay_seconds(&self.definition, pending_change.signer_set)
             .ok_or(ConfigRowError::GuardianChangeWithoutRecoveryDelay)?;
-        params
+        Ok(params
             .delay_bounds()
             .time_grid()
-            .due(pending_change.requested_at, delay_seconds)
-            .map_err(ConfigRowError::OwnDueTimeOverflow)
+            .due(pending_change.requested_at, delay_seconds))
     }
 
     /// The alerts that hold the row's pending change, whose own due time is `own_due_time`,

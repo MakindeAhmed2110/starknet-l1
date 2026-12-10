@@ -207,9 +207,8 @@ through them (`Executor::apply_kinds`, item 34):
       (`ledger_core::action_wait`). With a wait of zero it pays in its block. With a longer one it
       becomes a row of the queue under `due(now, wait)`: its balance must cover its fee and its amounts,
       the fee alone is taken, and nothing is reserved. A transfer is invalid while its account has a
-      pending config change that is not due. A request in a block so late that the due time of its
-      longest possible wait (the longer of the transfer delay and the network's longest alert step) does
-      not fit a `u64` is invalid, so no release point of a row of the queue overflows.
+      pending config change that is not due. No release point of a row of the queue overflows: a
+      block's timestamp is at most `MAX_BLOCK_TIMESTAMP` (6.3).
     - **A config change** goes to the one slot of its account's config row and waits there: the transfer
       delay when `both` signed it, the owner delay when `owner` did, and the recovery delay when the
       `guardian` did. There is no special case for a delay of zero or for a change that changes nothing.
@@ -223,8 +222,8 @@ through them (`Executor::apply_kinds`, item 34):
       in a change that was due), the cancel count rises by one, and the slot holds the new change with
       its signer set and the block's timestamp. Raising the count **cancels every delayed transfer of the
       account**: a row of the queue carries the count it was requested under and is dead once the two
-      differ. A request whose due time, or whose spacing end, does not fit a `u64` is invalid. The body's
-      `priority` is at most `MAX_CONFIG_CHANGE_TIP`.
+      differ. Its due time and its spacing end fit a `u64` by the bound on a block's timestamp (6.3). The
+      body's `priority` is at most `MAX_CONFIG_CHANGE_TIP`.
     - **Alerts.** An alert is an action of a watchtower on its own account: its sender is on the
       network's whitelist, and its level names a step of the network's table of alert steps
       (`ledger_core::alert_delays`: at most three steps, each at least a second and longer than the one
@@ -250,7 +249,7 @@ through them (`Executor::apply_kinds`, item 34):
       otherwise: the sender is debited and each recipient credited. The phase charges nothing. The
       header's `release_commitment` is the Merkle root of the outcomes in order (6.1), and a block whose
       field is not what the node's own phase gives is invalid. A state that breaks its own rules under
-      the phase (a row whose sender has no config row, amounts or a release point that do not fit), or a
+      the phase (a row whose sender has no config row, amounts that do not fit), or a
       credit that overflows a recipient's balance, makes the block invalid with a typed failure; no
       substitute is used.
     - **Gas.** A block's header commits to the sum of its transactions' gas, so each case has one formula,
@@ -385,7 +384,7 @@ For the config in the state (sections 4.2 and 5.1; the node storage layout desig
     only from the own due time to less than the longest alert step plus the grid after it. Nothing is
     written when a change becomes due: the row changes only when the account's next change request
     folds the due change into the stored config. A change that is due counts as an empty slot. A row
-    whose pending change gives no config in force (it does not apply, a time does not fit a `u64`, a
+    whose pending change gives no config in force (it does not apply, a
     watchtower's record holds an alert no action writes) is the state breaking its own rule, reported
     with a typed error (`ConfigRowError`). Which accounts have a row is decided only provisionally:
     every account declares a config at nonce 0 (the transactions design, question 9), and an account
@@ -395,7 +394,8 @@ Two more rules, numbered after the account design's: one of consensus and one of
 
 32. **Timestamp rules** (6.3). The difficulty adjustment reads header timestamps, so they
     need rules. A header's timestamp is greater than its parent's, where Bitcoin
-    asks for more than the median of the previous 11, and a node does not accept a block stamped more than `F`
+    asks for more than the median of the previous 11, and at most `MAX_BLOCK_TIMESTAMP`, so that no time a
+    rule computes from it overflows; and a node does not accept a block stamped more than `F`
     ahead of its clock, 60 seconds as a placeholder where Bitcoin has two hours.
 33. **Bounds on a transaction** (the original transaction, which no node accepts since item 34; an action has the
     same 16 transfers at most, and its own bounds `KIND_GAS_MAX`, `MAX_ACCOUNT_AUTHORIZATION_BYTES` and
@@ -1239,7 +1239,7 @@ Our locator (heights): 100 99 98 97 96 95 94 93 92 91 | 89 85 77 61 29 | 0
 1. The first header must link to a block we know (the fork point), and each next header to the previous one. Each
    must pass the header checks of a relayed block (4.5 step 3): the target its ancestors prescribe, its AuxPoW as
    that target's worth of work (6.1), the base price its parent prescribes, and a timestamp after its parent's
-   (6.3). Otherwise → drop, disconnect.
+   and within the bound (6.3). Otherwise → drop, disconnect.
    The AuxPoW is kept with the queued header and becomes the block's.
 2. Store the headers. We now know the peer's chain and its total work, before downloading any transaction.
 3. The reply was full (= maximum count) → `GetHeaders` again, with a locator built from the **last header received**,
@@ -1372,7 +1372,7 @@ A block is valid when every rule below holds. The rules split by what they read:
 | **Commitment**: the Merkle root of the transaction list (each ID with its key hashes, item 35) equals the header's `tx_list_commitment`; no ID twice | header + list | stateless |
 | **Amount**: every transfer has a positive amount | the block's transactions | stateless |
 | **Price**: `base_price` is the value computed from the parent header's base price and gas; every transaction has `price ≥ base_price` | parent header, the block's transactions | stateless |
-| **Timestamp**: `timestamp` is greater than the parent header's. A timestamp more than `F` ahead of the local clock is not a rule of the block but of when a node accepts it (6.3) | parent header | stateless |
+| **Timestamp**: `timestamp` is greater than the parent header's and at most `MAX_BLOCK_TIMESTAMP`. A timestamp more than `F` ahead of the local clock is not a rule of the block but of when a node accepts it (6.3) | parent header | stateless |
 | **Authorization**: every signature of the transaction verifies on the body's hash under its key, in the network's signature scheme (verified once, on arrival, 4.4), and the hashes of those keys are signers the sender's config in force accepts for the action (item 30) | account state, the transaction | the signatures stateless; the signers **state** |
 | **Release**: the header's `release_commitment` is the root of the outcomes of the block's release phase (item 30) | account state, the queue of delayed transfers | **state** |
 | **Nonce**: each transaction's nonce equals its sender's nonce at that point of the block | account state | **state** |
@@ -1629,7 +1629,7 @@ Steps in the agreed order (2.5), with the local work.
    - **Work** rule: the target its ancestors prescribe, and the AuxPoW as that target's worth of work on this
      header (6.1). A block is never marked invalid for its AuxPoW: the hash does not cover it (item 23);
    - **base price**: equals the value computed from the parent header (Price rule, first half);
-   - **timestamp**: greater than the parent header's (6.3);
+   - **timestamp**: greater than the parent header's and at most `MAX_BLOCK_TIMESTAMP` (6.3);
    - **Commitment** rule, including no ID twice. It is the last of these: it hashes the whole list, and none
      of the checks before it reads the entries (the size check takes only their count), so a peer pays for the
      proof of work before the node hashes its list.
@@ -2372,7 +2372,7 @@ block validates without a fetch. Value *open*.
 
 ### 6.3 Timestamp rules
 
-A header's timestamp is its producer's claim: no node can check it against the time the block was made. Two rules
+A header's timestamp is its producer's claim: no node can check it against the time the block was made. Three rules
 bound it. They matter because the difficulty adjustment reads header timestamps, and because a delay counted in
 block timestamps is only as long as those timestamps are honest.
 
@@ -2381,6 +2381,12 @@ block timestamps is only as long as those timestamps are honest.
   Bitcoin's "time-warp" (old timestamps after a period's last block) is not possible. Bitcoin's own rule, above the
   median of the previous 11 blocks, is not taken: it lets one producer stamp a block several
   intervals in the past.
+- **Validity:** `timestamp ≤ MAX_BLOCK_TIMESTAMP`, which is `u64::MAX` less two of the longest delay any network
+  allows (365 days). A failure is a protocol violation, and a genesis header stamped later is a configuration no
+  node starts with. A delay and a network's time grid are each at most 365 days, so every time a rule computes
+  from a block's timestamp, or from one a row stores, fits a `u64`: no rule handles a due time that overflows.
+  Execution refuses a later time itself (`TxFailure::TimestampPastBound`), for a caller that names its own, and a
+  stored row that holds a later time (of a request, or of an alert) does not decode.
 - **Local acceptance, not validity:** a node does not accept a block stamped more than `F` seconds ahead of its own
   clock (`max_future_timestamp_secs`). The answer depends on when it is asked, so the block is not marked invalid
   and its sender is not penalized: an announced block is dropped, and a header sync stops at such a header without

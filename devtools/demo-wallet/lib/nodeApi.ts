@@ -143,7 +143,6 @@ export const REFUSAL_NAMES: Readonly<Record<number, string>> = {
   9: "MARGIN_NOT_MET",
   10: "WAITING_FULL",
   11: "RULE_NOT_MET",
-  30: "REQUEST_TOO_LATE",
   31: "TRANSFER_BLOCKED",
   32: "CHANGE_WEAKER_THAN_PENDING",
   33: "CHANGE_INSIDE_SPACING",
@@ -153,7 +152,6 @@ export const REFUSAL_NAMES: Readonly<Record<number, string>> = {
   37: "CONFIG_NAMES_ITSELF",
   38: "ALERT_LEVEL_NAMES_NO_STEP",
   39: "ALERT_NOT_ABOVE_ACTIVE",
-  40: "ALERT_EXPIRY_OVERFLOW",
   20: "TIP_MOVED",
   21: "BROKEN_STATE",
 };
@@ -529,8 +527,6 @@ function refusalText(code: string | undefined, message: string, data: Record<str
       const rule = field(data, "rule");
       return `a rule of execution refuses it at the tip${typeof rule === "string" ? `: ${rule}` : ""} (${code})`;
     }
-    case "REQUEST_TOO_LATE":
-      return `a time this transaction needs does not fit 64 bits (${code})`;
     case "TRANSFER_BLOCKED":
       return `the account's pending config change is not due yet, and blocks its transfers until it is (${code})`;
     case "CHANGE_WEAKER_THAN_PENDING": {
@@ -564,8 +560,6 @@ function refusalText(code: string | undefined, message: string, data: Record<str
       const reason = field(data, "reason");
       return `the node's state breaks one of its own rules${typeof reason === "string" ? `: ${reason}` : ""}, which is the node's fault, not this transaction's (${code})`;
     }
-    case "ALERT_EXPIRY_OVERFLOW":
-      return `the alert's expiry does not fit 64 bits (${code})`;
     default:
       return message;
   }

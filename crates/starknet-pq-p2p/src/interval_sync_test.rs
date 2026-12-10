@@ -305,8 +305,7 @@ fn test_a_release_in_a_synced_interval_is_logged_and_counted() {
         .delay_params
         .delay_bounds()
         .time_grid()
-        .due(requested_at, hour)
-        .unwrap();
+        .due(requested_at, hour);
     let released = [ReleaseOutcome {
         tx_id: txs[1].tx_hash(),
         effect: ReleaseEffect::Released,

@@ -1,4 +1,5 @@
 use super::*;
+use crate::time_grid::MAX_BLOCK_TIMESTAMP;
 use crate::transaction::{Amount, Nonce};
 
 const START: u64 = 1_800_000_000;
@@ -100,9 +101,10 @@ fn test_a_record_whose_level_names_no_step_breaks_the_state_s_rule() {
 }
 
 #[test]
-fn test_a_record_whose_expiry_does_not_fit_breaks_the_state_s_rule() {
-    // The last time raised whose expiry fits, and the first whose expiry does not.
-    let last = u64::MAX - 100;
+fn test_a_record_raised_at_the_last_block_timestamp_expires_within_a_u64() {
+    // The last time an alert can be raised at: its expiry fits, by the bound on a block's
+    // timestamp.
+    let last = MAX_BLOCK_TIMESTAMP;
     assert_eq!(
         active_alert(
             &record(AlertLevel::Low, last),
@@ -113,23 +115,6 @@ fn test_a_record_whose_expiry_does_not_fit_breaks_the_state_s_rule() {
         .unwrap()
         .unwrap()
         .expires_at,
-        u64::MAX
-    );
-    let overflow = DueTimeOverflow {
-        time: last + 1,
-        delay_seconds: 100,
-    };
-    assert_eq!(
-        active_alert(
-            &record(AlertLevel::Low, last + 1),
-            &alert_delays(),
-            grid(1),
-            last + 1
-        ),
-        Err(AlertRecordError::ExpiryOverflow(overflow))
-    );
-    assert_eq!(
-        AlertRecordError::ExpiryOverflow(overflow).to_string(),
-        format!("the alert of a record: {overflow}")
+        MAX_BLOCK_TIMESTAMP + 100
     );
 }

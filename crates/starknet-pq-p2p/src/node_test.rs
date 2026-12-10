@@ -3888,6 +3888,16 @@ fn header_violations_disconnect_the_relayer() {
             }),
             DisconnectReason::TimestampNotAfterParent,
         ),
+        (
+            mined_again(RelayedBlock {
+                header: BlockHeader {
+                    timestamp: MAX_BLOCK_TIMESTAMP + 1,
+                    ..good.header
+                },
+                ..good.clone()
+            }),
+            DisconnectReason::TimestampPastBound,
+        ),
     ];
     for (block, reason) in cases {
         let mut node = new_node();
@@ -8084,8 +8094,7 @@ fn test_a_delayed_transfer_is_released_by_a_later_block_that_commits_to_the_outc
         .delay_params
         .delay_bounds()
         .time_grid()
-        .due(requested_at, DELAY_SECONDS)
-        .unwrap();
+        .due(requested_at, DELAY_SECONDS);
     assert_eq!(due_time % 60, 0);
     assert!((requested_at + DELAY_SECONDS..requested_at + 2 * DELAY_SECONDS).contains(&due_time));
     // A block a second before it releases nothing.
@@ -8208,8 +8217,7 @@ fn node_with_a_waiting_transfer_and_candidate_cap(
         .delay_params
         .delay_bounds()
         .time_grid()
-        .due(requested_at, WAITING_TRANSFER_DELAY_SECONDS)
-        .unwrap();
+        .due(requested_at, WAITING_TRANSFER_DELAY_SECONDS);
     (node, peer, first, due_time)
 }
 
@@ -8669,8 +8677,7 @@ fn test_admission_judges_a_transaction_at_the_tips_timestamp_and_not_at_the_cloc
         .delay_params
         .delay_bounds()
         .time_grid()
-        .due(requested_at, DELAY_SECONDS)
-        .unwrap();
+        .due(requested_at, DELAY_SECONDS);
 
     // The clock has passed the time the change is due, and the tip has not: on the tip the
     // change is pending, and a transfer of the account is refused by that rule, although
@@ -8839,8 +8846,7 @@ fn test_a_fake_guarded_accounts_co_signed_transfer_waits_and_is_released() {
         .delay_params
         .delay_bounds()
         .time_grid()
-        .due(requested_at, DELAY_SECONDS)
-        .unwrap();
+        .due(requested_at, DELAY_SECONDS);
     node.tick(due_time - 1);
     let early = templates(&node.drain_actions())
         .pop()
@@ -9252,4 +9258,35 @@ fn release_at(node: &mut TestNode, peer: PeerId, due_time: u64) -> BlockHash {
     node.drain_actions();
     assert_eq!(node.tip().hash, release_block.hash());
     release_block.hash()
+}
+
+#[test]
+fn test_a_header_is_stamped_after_its_parent_and_at_most_the_last_block_timestamp() {
+    let node = new_node();
+    let parent = *node.chain().get(node.tip().hash).unwrap();
+    let stamped = |timestamp| BlockHeader {
+        timestamp,
+        ..parent.header
+    };
+    assert_eq!(
+        check_timestamp(&stamped(parent.header.timestamp), &parent),
+        Err(HeaderRefusal::Violation(
+            DisconnectReason::TimestampNotAfterParent
+        ))
+    );
+    assert_eq!(
+        check_timestamp(&stamped(parent.header.timestamp + 1), &parent),
+        Ok(())
+    );
+    // The last timestamp a block may carry passes, and the next second does not.
+    assert_eq!(
+        check_timestamp(&stamped(MAX_BLOCK_TIMESTAMP), &parent),
+        Ok(())
+    );
+    assert_eq!(
+        check_timestamp(&stamped(MAX_BLOCK_TIMESTAMP + 1), &parent),
+        Err(HeaderRefusal::Violation(
+            DisconnectReason::TimestampPastBound
+        ))
+    );
 }

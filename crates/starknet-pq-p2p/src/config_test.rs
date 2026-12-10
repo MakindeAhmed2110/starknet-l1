@@ -69,6 +69,17 @@ fn invalid_configs_are_named() {
             value: gas_max.block_gas_limit + 1
         })
     );
+    // The last timestamp a block may carry is a genesis's too; the next second is not.
+    let mut genesis = config();
+    genesis.genesis.timestamp = MAX_BLOCK_TIMESTAMP;
+    assert_eq!(genesis.validate(), Ok(()));
+    genesis.genesis.timestamp = MAX_BLOCK_TIMESTAMP + 1;
+    assert_eq!(
+        genesis.validate(),
+        Err(ConfigError::GenesisTimestamp {
+            timestamp: MAX_BLOCK_TIMESTAMP + 1
+        })
+    );
     let mut zero = config();
     zero.request_timeout_secs = 0;
     assert_eq!(

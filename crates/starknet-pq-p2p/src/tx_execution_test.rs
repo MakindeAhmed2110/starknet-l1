@@ -1,12 +1,13 @@
 use ledger_core::{
     AccountDefinitionError, AccountDelays, ActionBodyError, BoundedVec, DefinitionChange,
-    DefinitionDelayError, DelayedTransfer, DelayedTransferKey, KeyHash, PendingChange,
-    PendingNotDue, RecoveryDelay, SignerSet,
+    DefinitionDelayError, DelayedTransfer, DelayedTransferKey, KeyHash, MAX_BLOCK_TIMESTAMP,
+    PendingChange, PendingNotDue, RecoveryDelay, SignerSet,
 };
 
 use proptest::prelude::*;
 
 use crate::authorization_record::{KeyBits, RecordSigners, SignerKeys};
+use crate::executor::StateFailure;
 use crate::hash::Address;
 use crate::storage::{AccountConfig, AccountDefinition, AccountRecord, AlertLevel, Storage};
 use crate::test_world::{
@@ -32,9 +33,6 @@ fn base_gas(tx: &Tx, num_signatures: u64) -> u64 {
         .map_or(0, |declaration| declaration.definition.encoded_len());
     num_signatures * 50_000 + body.encoded_len() as u64 * 16 + 500 + num_declared_bytes as u64 * 64
 }
-
-/// The last timestamp on the grid: no due time is above it.
-const LAST_GRID_TIME: u64 = u64::MAX - u64::MAX % GRID;
 
 /// A chain on which these have sent their first action: the guardian, an account it guards
 /// that names tower 1, and towers 1 and 2. Returns the guardian and the guarded account.
@@ -820,17 +818,6 @@ fn test_a_transfer_that_waits_needs_a_balance_that_covers_its_fee_and_its_amount
 }
 
 #[test]
-fn test_a_transfer_whose_latest_release_point_does_not_fit_is_refused_at_its_request() {
-    let (world, guardian, alice) = guarded_world();
-    let tx = transfer(&alice, 1, &[(fresh(0x51), 700)]).by_both(&guardian);
-    // The longest it can wait is the network's longest alert step, 7 days. The last request
-    // time whose due time under it fits, and the first whose does not.
-    let latest = LAST_GRID_TIME - STEPS[2];
-    world.check(latest, &tx).unwrap();
-    assert_eq!(world.check(latest + 1, &tx), Err(TxFailure::RequestTooLate));
-}
-
-#[test]
 fn test_an_alert_active_at_the_request_counts_in_the_release_time() {
     let (mut world, guardian, alice) = guarded_world();
     world
@@ -1321,37 +1308,6 @@ fn test_a_change_gives_a_config_a_declaration_would_accept() {
 }
 
 #[test]
-fn test_a_change_whose_times_do_not_fit_is_refused_at_its_request() {
-    let (world, guardian, alice) = guarded_world();
-    // The owner's change is due after a day, which is the later of its two times.
-    let by_owner = trivial_change(&alice, 1);
-    let latest = LAST_GRID_TIME - DAY;
-    world.check(latest, &by_owner).unwrap();
-    assert_eq!(
-        world.check(latest + 1, &by_owner),
-        Err(TxFailure::RequestTooLate)
-    );
-    // A change of both is due after two hours, which is also the spacing.
-    let by_both = trivial_change(&alice, 1).by_both(&guardian);
-    let latest = LAST_GRID_TIME - 2 * HOUR;
-    world.check(latest, &by_both).unwrap();
-    assert_eq!(
-        world.check(latest + 1, &by_both),
-        Err(TxFailure::RequestTooLate)
-    );
-    // A change with no delay still has a spacing after it, whose end must fit.
-    let carol = plain(3);
-    let mut world = World::new();
-    world.declare(&carol);
-    let no_delay = trivial_change(&carol, 1);
-    world.check(latest, &no_delay).unwrap();
-    assert_eq!(
-        world.check(latest + 1, &no_delay),
-        Err(TxFailure::RequestTooLate)
-    );
-}
-
-#[test]
 fn test_the_tip_of_a_change_and_of_an_alert_is_at_most_its_cap() {
     let (mut world, _guardian, alice) = guarded_world();
     let with_tip = |tx: Tx, priority: u128| {
@@ -1688,15 +1644,43 @@ fn test_an_alert_only_rises_while_it_is_active_and_keeps_the_time_it_was_raised(
 }
 
 #[test]
-fn test_an_alert_whose_expiry_does_not_fit_is_refused() {
-    let mut world = World::new();
-    world.declare(&tower(1));
+fn test_nothing_executes_past_the_last_timestamp_a_block_may_carry() {
+    let past_bound = TxFailure::TimestampPastBound {
+        timestamp: MAX_BLOCK_TIMESTAMP + 1,
+    };
+    // Each action that computes a due time: at the last timestamp it is judged as at any
+    // other, and one second later it is refused before any rule reads the state.
+    let (mut world, guardian, alice) = guarded_world();
+    let waits = transfer(&alice, 1, &[(fresh(0x51), 700)]).by_both(&guardian);
+    let by_owner = trivial_change(&alice, 1);
+    let by_both = trivial_change(&alice, 1).by_both(&guardian);
+    for tx in [&waits, &by_owner, &by_both] {
+        world.check(MAX_BLOCK_TIMESTAMP, tx).unwrap();
+        assert_eq!(world.check(MAX_BLOCK_TIMESTAMP + 1, tx), Err(past_bound));
+    }
+    let mut watchtowers = World::new();
+    watchtowers.declare(&tower(1));
     let raise = alert(&tower(1), 1, AlertLevel::High);
-    let latest = LAST_GRID_TIME - STEPS[2];
-    world.check(latest, &raise).unwrap();
+    watchtowers.check(MAX_BLOCK_TIMESTAMP, &raise).unwrap();
     assert_eq!(
-        world.check(latest + 1, &raise),
-        Err(TxFailure::AlertExpiryOverflow)
+        watchtowers.check(MAX_BLOCK_TIMESTAMP + 1, &raise),
+        Err(past_bound)
+    );
+    // A block stamped past the bound fails in its release phase, the first thing it runs,
+    // and writes nothing; one stamped at the bound applies, and its transfer is due in a
+    // `u64`.
+    let rows_before = world.storage.state_rows();
+    assert_eq!(
+        world.apply(MAX_BLOCK_TIMESTAMP + 1, &[]).map(|_| ()),
+        Err(StateFailure::Release {
+            failure: past_bound
+        })
+    );
+    assert_eq!(world.storage.state_rows(), rows_before);
+    world.apply(MAX_BLOCK_TIMESTAMP, &[waits]).unwrap();
+    assert_eq!(
+        world.queue()[0].0.release_time,
+        (MAX_BLOCK_TIMESTAMP + 2 * HOUR).next_multiple_of(GRID)
     );
 }
 

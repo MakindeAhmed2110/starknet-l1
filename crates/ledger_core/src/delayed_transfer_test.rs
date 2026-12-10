@@ -3,6 +3,7 @@ use proptest::prelude::*;
 use crate::delayed_transfer::{DelayedTransfer, DelayedTransferError, DelayedTransferKey};
 use crate::encoding::{DecodeError, Encode, decode_exact};
 use crate::hash::{DIGEST_LEN, Digest};
+use crate::time_grid::MAX_BLOCK_TIMESTAMP;
 use crate::transaction::{Address, Amount, MAX_RECIPIENTS, Transfer, Transfers, TxHash};
 
 fn address(byte: u8) -> Address {
@@ -110,6 +111,33 @@ fn test_a_delayed_transfer_encodes_as_its_fields_then_the_transfers() {
     // The size the design gives for a transfer to one recipient (2.1).
     assert_eq!(bytes.len(), 133);
     assert_eq!(decode_exact::<DelayedTransfer>(&bytes), Ok(delayed));
+}
+
+#[test]
+fn test_a_transfer_requested_at_the_last_block_timestamp_decodes_and_one_past_it_does_not() {
+    let requested_at = |requested_at| {
+        DelayedTransfer::new(
+            TxHash(Digest([3; DIGEST_LEN])),
+            address(1),
+            requested_at,
+            4,
+            1,
+            transfers_to(2),
+        )
+        .unwrap()
+    };
+    let latest = requested_at(MAX_BLOCK_TIMESTAMP);
+    assert_eq!(
+        decode_exact::<DelayedTransfer>(&latest.encode()),
+        Ok(latest)
+    );
+    assert_eq!(
+        decode_exact::<DelayedTransfer>(&requested_at(MAX_BLOCK_TIMESTAMP + 1).encode()),
+        Err(DecodeError::Invalid {
+            type_name: "DelayedTransfer",
+            reason: "a stored time is at most the last timestamp a block may carry",
+        })
+    );
 }
 
 #[test]

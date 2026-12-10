@@ -44,9 +44,6 @@ pub enum ApiError {
     /// one that reads only the transaction and the network's parameters never does, so a
     /// client does not retry on this code alone.
     RuleNotMet { rule: String },
-    /// A transfer that waits, or a config change, in a block so late that a time it needs
-    /// does not fit a `u64`.
-    RequestTooLate,
     /// A transfer of an account whose pending config change is not due: `spq_getAccount`
     /// says when it is.
     TransferBlocked,
@@ -72,8 +69,6 @@ pub enum ApiError {
     /// An alert whose step is not above the step of the sender's active alert, at
     /// `active_level`.
     AlertNotAboveActive { active_level: AlertLevel },
-    /// An alert whose expiry does not fit a `u64`.
-    AlertExpiryOverflow,
     /// A recovery, a config change the guardian signs alone, on an account whose recovery
     /// delay is "never".
     RecoveryOff,
@@ -101,9 +96,8 @@ impl ApiError {
             Self::MarginNotMet { .. } => 9,
             Self::WaitingFull => 10,
             Self::RuleNotMet { .. } => 11,
-            // 12 was a refusal that no longer exists. 20 and 21 are not refusals; 30 and on are
-            // the refusals of the account design.
-            Self::RequestTooLate => 30,
+            // 12, 30 and 40 were refusals that no longer exist. 20 and 21 are not refusals; 31
+            // and on are the refusals of the account design.
             Self::TransferBlocked => 31,
             Self::ChangeWeakerThanPending { .. } => 32,
             Self::ChangeInsideSpacing { .. } => 33,
@@ -113,7 +107,6 @@ impl ApiError {
             Self::ConfigNamesItself => 37,
             Self::AlertLevelNamesNoStep { .. } => 38,
             Self::AlertNotAboveActive { .. } => 39,
-            Self::AlertExpiryOverflow => 40,
             Self::RecoveryOff => 41,
             Self::TipMoved { .. } => 20,
             Self::BrokenState { .. } => 21,
@@ -135,7 +128,6 @@ impl ApiError {
             Self::MarginNotMet { .. } => "MARGIN_NOT_MET",
             Self::WaitingFull => "WAITING_FULL",
             Self::RuleNotMet { .. } => "RULE_NOT_MET",
-            Self::RequestTooLate => "REQUEST_TOO_LATE",
             Self::TransferBlocked => "TRANSFER_BLOCKED",
             Self::ChangeWeakerThanPending { .. } => "CHANGE_WEAKER_THAN_PENDING",
             Self::ChangeInsideSpacing { .. } => "CHANGE_INSIDE_SPACING",
@@ -145,7 +137,6 @@ impl ApiError {
             Self::ConfigNamesItself => "CONFIG_NAMES_ITSELF",
             Self::AlertLevelNamesNoStep { .. } => "ALERT_LEVEL_NAMES_NO_STEP",
             Self::AlertNotAboveActive { .. } => "ALERT_NOT_ABOVE_ACTIVE",
-            Self::AlertExpiryOverflow => "ALERT_EXPIRY_OVERFLOW",
             Self::RecoveryOff => "RECOVERY_OFF",
             Self::TipMoved { .. } => "TIP_MOVED",
             Self::NodeStopped => "NODE_STOPPED",
@@ -188,10 +179,8 @@ impl ApiError {
             }
             Self::TipMoved { tip } => Some(json!({ "tip": tip })),
             Self::InvalidSignature
-            | Self::RequestTooLate
             | Self::TransferBlocked
             | Self::ConfigNamesItself
-            | Self::AlertExpiryOverflow
             | Self::RecoveryOff
             | Self::NeverIncludable
             | Self::GasAboveMax

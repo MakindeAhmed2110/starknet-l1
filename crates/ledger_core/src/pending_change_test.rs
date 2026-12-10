@@ -6,6 +6,7 @@ use crate::encoding::{BoundedVec, DecodeError, Encode, decode_exact};
 use crate::hash::{DIGEST_LEN, Digest};
 use crate::pending_change::PendingChange;
 use crate::signer_set::SignerSet;
+use crate::time_grid::MAX_BLOCK_TIMESTAMP;
 use crate::transaction::{Address, KeyHash};
 
 fn address(byte: u8) -> Address {
@@ -36,6 +37,29 @@ fn test_a_pending_change_encodes_as_the_change_the_signer_set_and_the_time() {
     // Seven presence bytes and the two delays, then the signer set and the time.
     assert_eq!(bytes.len(), 7 + 2 * 8 + 1 + 8);
     assert_eq!(decode_exact::<PendingChange>(&bytes), Ok(pending_change));
+}
+
+#[test]
+fn test_a_change_requested_at_the_last_block_timestamp_decodes_and_one_past_it_does_not() {
+    let latest = PendingChange {
+        requested_at: MAX_BLOCK_TIMESTAMP,
+        ..delay_change()
+    };
+    assert_eq!(
+        decode_exact::<PendingChange>(&latest.encode()),
+        Ok(latest.clone())
+    );
+    let past_bound = PendingChange {
+        requested_at: MAX_BLOCK_TIMESTAMP + 1,
+        ..latest
+    };
+    assert_eq!(
+        decode_exact::<PendingChange>(&past_bound.encode()),
+        Err(DecodeError::Invalid {
+            type_name: "PendingChange",
+            reason: "a stored time is at most the last timestamp a block may carry",
+        })
+    );
 }
 
 #[test]

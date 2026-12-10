@@ -1,4 +1,4 @@
-use ledger_core::{Digest, KeyHash, MAX_ALERT_LEVEL, MAX_DELAY_BOUND_SECONDS};
+use ledger_core::{Digest, KeyHash, MAX_ALERT_LEVEL, MAX_BLOCK_TIMESTAMP, MAX_DELAY_BOUND_SECONDS};
 use starknet_pq_p2p::compact_target::CompactTarget;
 use starknet_pq_p2p::hash::{Address, TxHash};
 use starknet_pq_p2p::tx_list_entry::{EntryKeys, TxListEntry};
@@ -185,7 +185,7 @@ fn test_an_account_row_is_the_balance_the_nonce_the_alert_level_and_its_time_in_
     assert_eq!(bytes, expected);
     assert_eq!(bytes.len(), 33);
     for alert_level in AlertLevel::ALL {
-        for alert_raised_at in [0, 1, u64::MAX] {
+        for alert_raised_at in [0, 1, MAX_BLOCK_TIMESTAMP] {
             let record = AccountRecord {
                 alert_raised_at,
                 ..account(u128::MAX, 77, alert_level)
@@ -196,6 +196,18 @@ fn test_an_account_row_is_the_balance_the_nonce_the_alert_level_and_its_time_in_
             assert_eq!(reader.remaining_len(), 0);
         }
     }
+    // An alert raised past the last timestamp a block may carry is no block's.
+    let past_bound = AccountRecord {
+        alert_raised_at: MAX_BLOCK_TIMESTAMP + 1,
+        ..account(0x0102, 3, AlertLevel::Medium)
+    };
+    assert_eq!(
+        decode_account(&mut Reader::new(&encode_account(&past_bound))),
+        Err(DecodeError::Invalid {
+            type_name: "AccountRecord",
+            reason: "a stored time is at most the last timestamp a block may carry",
+        })
+    );
 }
 
 #[test]

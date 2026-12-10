@@ -3,7 +3,7 @@
 
 use core::fmt;
 
-use ledger_core::DelayParams;
+use ledger_core::{DelayParams, MAX_BLOCK_TIMESTAMP};
 
 use crate::block::{BlockHeader, MAX_TXS_PER_BLOCK_WIRE};
 use crate::candidate_book::{CandidateCap, CandidateRefreshSecs};
@@ -131,6 +131,9 @@ pub enum ConfigError {
     VersionRange,
     /// `gas_max` is zero or above `block_gas_limit`.
     GasMax { value: u64 },
+    /// The genesis header's `timestamp` is above
+    /// [`MAX_BLOCK_TIMESTAMP`](ledger_core::MAX_BLOCK_TIMESTAMP), the last a block may carry.
+    GenesisTimestamp { timestamp: u64 },
     /// A value that must be positive is zero (`what` names it).
     Zero { what: &'static str },
 }
@@ -152,6 +155,11 @@ impl fmt::Display for ConfigError {
             Self::GasMax { value } => {
                 write!(formatter, "gas_max {value} must be 1..=block_gas_limit")
             }
+            Self::GenesisTimestamp { timestamp } => write!(
+                formatter,
+                "genesis timestamp {timestamp} is above {MAX_BLOCK_TIMESTAMP}, the last a block \
+                 may carry"
+            ),
             Self::Zero { what } => write!(formatter, "{what} must be positive"),
         }
     }
@@ -188,6 +196,11 @@ impl NodeConfig {
         if self.gas_max == 0 || self.gas_max > self.block_gas_limit {
             return Err(ConfigError::GasMax {
                 value: self.gas_max,
+            });
+        }
+        if self.genesis.timestamp > MAX_BLOCK_TIMESTAMP {
+            return Err(ConfigError::GenesisTimestamp {
+                timestamp: self.genesis.timestamp,
             });
         }
         let positives = [

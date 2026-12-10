@@ -17,7 +17,6 @@ use crate::gas::BLOCK_GAS_LIMIT;
 use crate::hash::{DIGEST_LEN, Digest};
 use crate::pending_change::PendingChange;
 use crate::signer_set::SignerSet;
-use crate::time_grid::DueTimeOverflow;
 use crate::transaction::{Address, Amount, KeyHash};
 use crate::transaction_kinds::AlertLevel;
 use crate::watchtower_whitelist::WatchtowerWhitelist;
@@ -606,14 +605,32 @@ fn test_a_changes_timing_is_its_own_due_time_and_the_latest_end_of_the_alerts_ho
         ),
         Ok(None)
     );
-    let broken = |_| alerting(AlertLevel::High, u64::MAX);
+    // A record at a level that names no step of a network with two.
+    let two_steps = DelayParams::new(
+        *params().delay_bounds(),
+        AlertDelays::new(&STEPS[..2]).unwrap(),
+        WatchtowerWhitelist::EMPTY,
+        params().tip_caps(),
+        BLOCK_GAS_LIMIT,
+    )
+    .unwrap();
+    let broken = |_| alerting(AlertLevel::High, REQUESTED_AT);
+    let level_names_no_step = Err(ConfigRowError::WatchtowerAlert {
+        watchtower: WATCHTOWER,
+        error: AlertRecordError::LevelNamesNoStep {
+            level: AlertLevel::High,
+        },
+    });
     assert_eq!(
         config
-            .pending_change_timing_for_display(DUE_OF_BOTH, &params(), broken)
+            .pending_change_timing_for_display(DUE_OF_BOTH, &two_steps, broken)
             .map(|_| ()),
-        config.in_force(DUE_OF_BOTH, &params(), broken).map(|_| ())
+        level_names_no_step
     );
-    assert!(config.in_force(DUE_OF_BOTH, &params(), broken).is_err());
+    assert_eq!(
+        config.in_force(DUE_OF_BOTH, &two_steps, broken).map(|_| ()),
+        level_names_no_step
+    );
 }
 
 #[test]
@@ -631,24 +648,6 @@ fn test_a_row_no_rule_writes_gives_a_typed_error() {
     assert_eq!(
         without_recovery.in_force(REQUESTED_AT, &params(), no_record_is_read),
         Err(ConfigRowError::GuardianChangeWithoutRecoveryDelay)
-    );
-    // A due time past the last timestamp.
-    let requested_at = u64::MAX - 2 * HOUR + 1;
-    let too_late = AccountConfig::from_parts(
-        stored(),
-        0,
-        Some(PendingChange {
-            change: threshold_to_one(),
-            signer_set: SignerSet::Both,
-            requested_at,
-        }),
-    );
-    assert_eq!(
-        too_late.in_force(u64::MAX, &params(), no_record_is_read),
-        Err(ConfigRowError::OwnDueTimeOverflow(DueTimeOverflow {
-            time: requested_at,
-            delay_seconds: 2 * HOUR,
-        }))
     );
     // A change that does not apply to the stored config: a threshold above its two keys.
     let does_not_apply = AccountConfig::from_parts(
@@ -692,25 +691,6 @@ fn test_a_row_no_rule_writes_gives_a_typed_error() {
                 level: AlertLevel::High
             },
         })
-    );
-    // A change with no delay, read before its request, whose spacing end is past the last
-    // timestamp.
-    let requested_at = u64::MAX - HOUR;
-    let no_spacing_end = AccountConfig::from_parts(
-        AccountDefinition::single_key(key_hash(1)),
-        0,
-        Some(PendingChange {
-            change: DefinitionChange::default(),
-            signer_set: SignerSet::Owner,
-            requested_at,
-        }),
-    );
-    assert_eq!(
-        no_spacing_end.in_force(requested_at - 1, &params(), no_record_is_read),
-        Err(ConfigRowError::SpacingEndOverflow(DueTimeOverflow {
-            time: requested_at,
-            delay_seconds: 2 * HOUR,
-        }))
     );
 }
 

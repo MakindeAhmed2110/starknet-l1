@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::net::IpAddr;
 use std::sync::Arc;
 
-use ledger_core::{ConfigInForce, ConfigRowError, PendingChangeTiming};
+use ledger_core::{ConfigInForce, ConfigRowError, MAX_BLOCK_TIMESTAMP, PendingChangeTiming};
 
 use crate::authorization_proof::{ProofBytes, ProofOutput};
 use crate::authorization_record::RecordSigners;
@@ -108,6 +108,8 @@ pub enum DisconnectReason {
     WrongBasePrice,
     /// A header whose timestamp is not after its parent's.
     TimestampNotAfterParent,
+    /// A header whose timestamp is above `MAX_BLOCK_TIMESTAMP`.
+    TimestampPastBound,
     /// The announced transaction list does not match the header's commitment.
     CommitmentMismatch,
     /// A transaction ID twice in a block's list.
@@ -3923,9 +3925,11 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             .get(self.chain.tip().hash)
             .expect("tip is stored")
             .header;
-        // A tip stamped `u64::MAX` has no later second: the result is then the tip's own
-        // timestamp, far past the bound on a block's timestamp, so nothing is built on it.
-        now.max(tip_header.timestamp.saturating_add(1))
+        // One second after a tip stamped `MAX_BLOCK_TIMESTAMP` is past what a block may be
+        // stamped: execution refuses it, so nothing is built on that tip.
+        now.max(tip_header.timestamp.checked_add(1).expect(
+            "a stored header's timestamp is at most MAX_BLOCK_TIMESTAMP, which is below u64::MAX",
+        ))
     }
 
     /// The block on the tip stamped `timestamp` at `base_price` that is selected from
@@ -4360,11 +4364,17 @@ fn touched_address(row: &StateRow) -> Option<Address> {
 }
 
 /// Timestamps strictly increase along a chain, so the chain's time never goes back and a
-/// difficulty period never measures a negative time.
+/// difficulty period never measures a negative time. None is above [`MAX_BLOCK_TIMESTAMP`],
+/// so every time a rule computes from one fits a `u64`.
 fn check_timestamp(header: &BlockHeader, parent: &StoredHeader) -> Result<(), HeaderRefusal> {
     if header.timestamp <= parent.header.timestamp {
         return Err(HeaderRefusal::Violation(
             DisconnectReason::TimestampNotAfterParent,
+        ));
+    }
+    if header.timestamp > MAX_BLOCK_TIMESTAMP {
+        return Err(HeaderRefusal::Violation(
+            DisconnectReason::TimestampPastBound,
         ));
     }
     Ok(())

@@ -10,7 +10,7 @@ use ledger_core::encoding::{
 };
 use ledger_core::{
     AccountConfig, AccountRecord, AlertLevel, Amount, DELAYED_TRANSFER_KEY_BYTES, DelayedTransfer,
-    DelayedTransferKey, Nonce,
+    DelayedTransferKey, Nonce, read_block_timestamp,
 };
 use starknet_pq_p2p::authorization_record::{AuthorizationRecord, SignerKeys};
 use starknet_pq_p2p::block::BlockHeader;
@@ -155,7 +155,7 @@ pub fn decode_account(reader: &mut Reader<'_>) -> Result<AccountRecord, DecodeEr
         balance: Amount::decode_from(reader)?,
         nonce: Nonce::decode_from(reader)?,
         alert_level: AlertLevel::decode_from(reader)?,
-        alert_raised_at: reader.read_u64()?,
+        alert_raised_at: read_block_timestamp(reader, "AccountRecord")?,
     })
 }
 

@@ -5,9 +5,44 @@
 //! Every such time is rounded up to a multiple of a network's `TIME_GRID`, so that a block's
 //! result is the same for every timestamp inside one grid cell. Times are block timestamps, in
 //! seconds since the Unix epoch, and delays are in seconds.
+//!
+//! A block's timestamp is at most [`MAX_BLOCK_TIMESTAMP`], which leaves room above it for the
+//! longest delay and the widest grid: no due time overflows.
 
 use core::fmt;
 use core::num::NonZeroU64;
+
+use crate::delay_bounds::MAX_DELAY_BOUND_SECONDS;
+use crate::encoding::{DecodeError, Reader};
+
+/// The last timestamp a block may carry, in seconds since the Unix epoch. A header stamped
+/// later is invalid, and nothing executes at a later time.
+///
+/// It is two of the longest delay below `u64::MAX`: a delay and a network's time grid are
+/// each at most [`MAX_DELAY_BOUND_SECONDS`], so a time delayed from a block's timestamp and
+/// rounded up to the grid fits a `u64` ([`TimeGrid::due`]).
+pub const MAX_BLOCK_TIMESTAMP: u64 = u64::MAX - 2 * MAX_DELAY_BOUND_SECONDS;
+
+/// Reads the timestamp of a block that a stored row of `type_name` holds: the time of a
+/// request or of an alert, which a rule later delays ([`TimeGrid::due`]).
+///
+/// # Errors
+///
+/// [`DecodeError::Invalid`] for a time above [`MAX_BLOCK_TIMESTAMP`], which no block wrote,
+/// and the reader's error for bytes that end early.
+pub fn read_block_timestamp(
+    reader: &mut Reader<'_>,
+    type_name: &'static str,
+) -> Result<u64, DecodeError> {
+    let timestamp = reader.read_u64()?;
+    if timestamp > MAX_BLOCK_TIMESTAMP {
+        return Err(DecodeError::Invalid {
+            type_name,
+            reason: "a stored time is at most the last timestamp a block may carry",
+        });
+    }
+    Ok(timestamp)
+}
 
 /// A grid of zero seconds, which is no grid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,27 +55,6 @@ impl fmt::Display for ZeroTimeGrid {
 }
 
 impl std::error::Error for ZeroTimeGrid {}
-
-/// The time at which something requested at `time` with a delay of `delay_seconds` becomes
-/// due does not fit a `u64`. A transaction that asks for such a time is invalid; it does not
-/// wait for a time that never comes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct DueTimeOverflow {
-    pub time: u64,
-    pub delay_seconds: u64,
-}
-
-impl fmt::Display for DueTimeOverflow {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            formatter,
-            "what is delayed {} s from second {} is due past the last time",
-            self.delay_seconds, self.time
-        )
-    }
-}
-
-impl std::error::Error for DueTimeOverflow {}
 
 /// A network's `TIME_GRID`: the number of seconds, at least 1, that every due time is a
 /// multiple of. A grid of 1 rounds nothing.
@@ -81,26 +95,27 @@ impl TimeGrid {
     /// `time + delay_seconds` rounded up to a multiple of the grid, so it is never early and
     /// is late by less than one cell.
     ///
-    /// # Errors
+    /// `time` is a block's timestamp, at most [`MAX_BLOCK_TIMESTAMP`]; `delay_seconds` is a
+    /// delay of a config or a step of a network's alerts, and the grid is a network's, each
+    /// at most [`MAX_DELAY_BOUND_SECONDS`].
     ///
-    /// [`DueTimeOverflow`] when the rounded time does not fit a `u64`.
-    pub const fn due(self, time: u64, delay_seconds: u64) -> Result<u64, DueTimeOverflow> {
+    /// # Panics
+    ///
+    /// When the rounded time does not fit a `u64`, which those bounds rule out.
+    pub const fn due(self, time: u64, delay_seconds: u64) -> u64 {
         if delay_seconds == 0 {
-            return Ok(time);
+            return time;
         }
-        let Some(unrounded) = time.checked_add(delay_seconds) else {
-            return Err(DueTimeOverflow {
-                time,
-                delay_seconds,
-            });
-        };
-        match unrounded.checked_next_multiple_of(self.seconds.get()) {
-            Some(due) => Ok(due),
-            None => Err(DueTimeOverflow {
-                time,
-                delay_seconds,
-            }),
-        }
+        time.checked_add(delay_seconds)
+            .expect(
+                "a block's timestamp is at most MAX_BLOCK_TIMESTAMP and a delay at most \
+                 MAX_DELAY_BOUND_SECONDS",
+            )
+            .checked_next_multiple_of(self.seconds.get())
+            .expect(
+                "a block's timestamp is at most MAX_BLOCK_TIMESTAMP, and a delay and the grid \
+                 are each at most MAX_DELAY_BOUND_SECONDS",
+            )
     }
 }
 

@@ -65,7 +65,6 @@ fn errors() -> Vec<(ApiError, i32, &'static str, Option<Value>)> {
             "RULE_NOT_MET",
             Some(json!({"rule": "NoDefinition"})),
         ),
-        (ApiError::RequestTooLate, 30, "REQUEST_TOO_LATE", None),
         (ApiError::TransferBlocked, 31, "TRANSFER_BLOCKED", None),
         (
             ApiError::ChangeWeakerThanPending {
@@ -124,12 +123,6 @@ fn errors() -> Vec<(ApiError, i32, &'static str, Option<Value>)> {
             39,
             "ALERT_NOT_ABOVE_ACTIVE",
             Some(json!({"active_level": 2})),
-        ),
-        (
-            ApiError::AlertExpiryOverflow,
-            40,
-            "ALERT_EXPIRY_OVERFLOW",
-            None,
         ),
         (ApiError::RecoveryOff, 41, "RECOVERY_OFF", None),
         (

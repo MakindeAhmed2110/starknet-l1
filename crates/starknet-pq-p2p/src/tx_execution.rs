@@ -36,10 +36,10 @@ use ledger_core::transaction::total_amount;
 use ledger_core::{
     AccountDefinitionError, Action, ActionBody, ActionBodyError, AlertLevel, AlertRecordError,
     BalanceError, ConfigInForce, ConfigRowError, DefinitionChange, DefinitionDelayError,
-    DelayParams, DelayedTransfer, GasEffect, KeyHash, NetworkId, NumRequiredSignatures,
-    RecoveryDelay, SignerKeyHashes, SignerSet, action_gas, active_alert, balance_after,
-    change_delay_seconds, fee_in_block, longest_transfer_wait_seconds, max_fee, num_new_recipients,
-    num_required_signatures, priority_fee_per_gas, transfer_wait_seconds,
+    DelayParams, DelayedTransfer, GasEffect, KeyHash, MAX_BLOCK_TIMESTAMP, NetworkId,
+    NumRequiredSignatures, RecoveryDelay, SignerKeyHashes, SignerSet, action_gas, active_alert,
+    balance_after, fee_in_block, max_fee, num_new_recipients, num_required_signatures,
+    priority_fee_per_gas, transfer_wait_seconds,
 };
 
 use crate::authorization_record::{KeyBits, RecordSigners, SignerKeys};
@@ -191,15 +191,11 @@ pub enum TxFailure {
     /// An alert whose step is not above the step of the sender's active alert, which is at
     /// `active_level`.
     AlertStepNotAboveActive { active_level: AlertLevel },
-    /// An alert whose expiry does not fit a `u64`.
-    AlertExpiryOverflow,
-    /// A transfer that waits or a config change, in a block so late that a time it needs does
-    /// not fit a `u64`. For a transfer: the due time of its timestamp and the longest wait it
-    /// can get, whatever alerts are raised meanwhile ([`longest_transfer_wait_seconds`]).
-    /// For a config change: the time it is due, or the end of the spacing after it. Refusing
-    /// the request is what keeps every release point of a row of the queue, and every time
-    /// computed from a config row, within a `u64`.
-    RequestTooLate,
+    /// The block's timestamp is above [`MAX_BLOCK_TIMESTAMP`]: nothing executes that late.
+    /// No valid header is stamped so, so only a caller that names its own time gets this.
+    /// Refusing it here is what keeps every time computed from a block's timestamp, and from
+    /// a time a row stores, within a `u64`.
+    TimestampPastBound { timestamp: u64 },
     /// The queue of delayed transfers refused a write.
     DelayedQueue(DelayedQueueError),
     /// The release phase read the delayed transfer `tx_id`, whose sender has no config row:
@@ -209,10 +205,6 @@ pub enum TxFailure {
     /// rule, since a transfer whose amounts do not is refused at its request
     /// ([`Self::Overflow`]).
     DelayedAmountsOverflow,
-    /// The release point of a delayed transfer does not fit a `u64`: the state breaks its own
-    /// rule, since a request whose latest release point does not fit is refused
-    /// ([`Self::RequestTooLate`]).
-    ReleasePointOverflow,
     /// The price is below the block's base price.
     PriceBelowBase,
     /// The gas, in the state the transaction executes against, is above `gas_max`.
@@ -543,6 +535,16 @@ pub(crate) fn pay(
     Ok(())
 }
 
+/// Whether a block may be stamped `now`, in seconds since the Unix epoch: at most
+/// [`MAX_BLOCK_TIMESTAMP`]. Checked where a timestamp enters execution, the release phase
+/// and a transaction checked at the tip, so that every `due` of it fits a `u64`.
+pub(crate) const fn check_block_timestamp(now: u64) -> Result<(), TxFailure> {
+    if now > MAX_BLOCK_TIMESTAMP {
+        return Err(TxFailure::TimestampPastBound { timestamp: now });
+    }
+    Ok(())
+}
+
 /// Executes the action with `body`, signed by `signers`, against `state` in a block whose
 /// timestamp is `now`, in seconds since the Unix epoch, and returns what it took. On a failure
 /// `state` is as it was before.
@@ -554,6 +556,7 @@ pub(crate) fn execute_tx(
     body: &ActionBody,
     signers: Signers<'_>,
 ) -> Result<TxOutcome, TxFailure> {
+    check_block_timestamp(now)?;
     execute_signed_tx(state, params, pricing, now, body, signers).map(|(outcome, _)| outcome)
 }
 
@@ -708,17 +711,7 @@ fn request_transfers(
     }
     let delay_params = &params.delay_params;
     let time_grid = delay_params.delay_bounds().time_grid();
-    // The latest release point the row can get, whatever alerts are raised while it waits.
-    time_grid
-        .due(
-            now,
-            longest_transfer_wait_seconds(definition, delay_params.alert_delays()),
-        )
-        .map_err(|_| TxFailure::RequestTooLate)?;
-    let release_time = time_grid.due(now, wait_seconds).expect(
-        "the wait is at most the longest wait of the transfer, whose due time was just found \
-         to fit a u64",
-    );
+    let release_time = time_grid.due(now, wait_seconds);
     let num_records_paid_for = num_new_recipients(transfers.as_slice(), |address| {
         state.account_exists(*address)
     });
@@ -784,17 +777,6 @@ fn request_change(
             });
         }
     }
-    // The time the change is due and the end of the spacing after it both fit a `u64`, so
-    // every later read of the row computes them.
-    let delay_seconds = change_delay_seconds(definition, signer_set)
-        .expect("the signers were checked: a change signed by the owner or by both has a delay, and a recovery is refused on a config whose recovery delay is never");
-    let delay_bounds = delay_params.delay_bounds();
-    let time_grid = delay_bounds.time_grid();
-    for seconds in [delay_seconds, delay_bounds.min_transfer_delay_seconds()] {
-        time_grid
-            .due(now, seconds)
-            .map_err(|_| TxFailure::RequestTooLate)?;
-    }
     action.check_tip_cap(delay_params.tip_caps().max_config_change_tip)?;
     let gas = action_gas(
         action.body,
@@ -849,9 +831,6 @@ fn request_alert(
         }
         None => now,
     };
-    time_grid
-        .due(raised_at, step_seconds)
-        .map_err(|_| TxFailure::AlertExpiryOverflow)?;
     action.check_tip_cap(delay_params.tip_caps().max_alert_tip)?;
     let gas = action_gas(action.body, action.num_signatures, GasEffect::NOTHING);
     let fee = action.fee(params, pricing, gas)?;

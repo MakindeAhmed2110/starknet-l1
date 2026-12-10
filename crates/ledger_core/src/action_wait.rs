@@ -7,7 +7,6 @@
 
 use crate::account_definition::AccountDefinition;
 use crate::account_delays::RecoveryDelay;
-use crate::alert_delays::AlertDelays;
 use crate::signer_set::SignerSet;
 
 /// How long a transfer of the account with `definition`, its config in force, waits from its
@@ -25,20 +24,6 @@ pub fn transfer_wait_seconds(
     definition
         .transfer_delay_seconds()
         .max(active_alert_step_seconds)
-}
-
-/// The longest a transfer of the account with `definition` can wait from its request, in
-/// seconds, whatever alerts its watchtowers raise meanwhile: the longer of the account's
-/// transfer delay and the longest step of `alert_delays`. A transfer whose due time under
-/// this wait does not fit a `u64` is refused at its request, so every release point it can
-/// get fits one.
-pub fn longest_transfer_wait_seconds(
-    definition: &AccountDefinition,
-    alert_delays: &AlertDelays,
-) -> u64 {
-    definition
-        .transfer_delay_seconds()
-        .max(alert_delays.longest_step_seconds())
 }
 
 /// The delay of a config change that `signer_set` signed, on the account with `definition`,

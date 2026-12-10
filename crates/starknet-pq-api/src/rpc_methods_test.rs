@@ -62,7 +62,6 @@ fn test_each_refusal_of_the_account_design_has_its_own_error_and_any_other_rule_
     let account = sender_account();
     let watchtower = Address(Digest([0xa1; 32]));
     for (failure, error) in [
-        (TxFailure::RequestTooLate, ApiError::RequestTooLate),
         (
             TxFailure::TransferBlockedByPendingChange,
             ApiError::TransferBlocked,
@@ -117,10 +116,6 @@ fn test_each_refusal_of_the_account_design_has_its_own_error_and_any_other_rule_
             ApiError::AlertNotAboveActive {
                 active_level: AlertLevel::Low,
             },
-        ),
-        (
-            TxFailure::AlertExpiryOverflow,
-            ApiError::AlertExpiryOverflow,
         ),
         (TxFailure::RecoveryOff, ApiError::RecoveryOff),
         // A rule without a code of its own is named.
