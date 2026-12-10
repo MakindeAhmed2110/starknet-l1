@@ -1,6 +1,6 @@
 //! One block producer as a process: the service with its peers and the chain watch, with the
 //! status that sums them up. The consensus rules and the `NodeConfig` (genesis included) are the
-//! caller's. A producer seals nothing: its block candidates go to the miners among its peers.
+//! caller's. A producer seals nothing: its block candidates go to the miners that ask for them.
 
 use core::fmt;
 use std::collections::BTreeSet;
@@ -340,8 +340,6 @@ fn spawn_event_log(
                 Ok(NodeEvent::Template(template)) => {
                     log_template(template.as_ref(), &mut producing);
                 }
-                // A miner's candidates are its sealing loop's to log.
-                Ok(NodeEvent::BlockCandidates(_)) => {}
                 Ok(NodeEvent::PeerConnected {
                     peer,
                     addr,

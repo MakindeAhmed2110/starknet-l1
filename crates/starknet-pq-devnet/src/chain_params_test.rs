@@ -454,13 +454,6 @@ fn a_transaction_stays_in_the_pool_an_hour_or_sixty_intervals() {
 }
 
 #[test]
-fn a_node_of_a_devnet_seals_no_candidates_until_it_is_made_a_miner() {
-    let accounts = FundedAccounts::new(&params(7, 10));
-    let config = params(7, 10).node_config(accounts.genesis_accounts(), false, None);
-    assert!(!config.seals_candidates);
-}
-
-#[test]
 fn every_node_of_a_devnet_has_the_devnet_s_delay_parameters() {
     let delay_params = delay_params();
     let delay_bounds = delay_params.delay_bounds();

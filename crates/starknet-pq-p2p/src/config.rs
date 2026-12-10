@@ -114,10 +114,6 @@ pub struct NodeConfig {
     /// Capacity of each peer's `known_inventory`.
     pub known_inventory_size: usize,
     pub producer: Option<ProducerConfig>,
-    /// Set on a miner: the node tells its peers so in its `Handshake`, and keeps the block
-    /// candidates they send it. A node may be both a producer and a miner; its own candidates
-    /// then still reach it only through another miner peer, never directly.
-    pub seals_candidates: bool,
     /// Whether the node replaces the signatures of the transactions its proven chain covers
     /// with their records (design §8.7), after which it cannot serve them. Off on a prover's
     /// node, which proves from them.
@@ -269,8 +265,8 @@ pub(crate) mod test_support {
         NodeConfig {
             network: NetworkId(1),
             relay_txs: true,
-            min_version: ProtocolVersion::V1,
-            max_version: ProtocolVersion::V1,
+            min_version: ProtocolVersion::V2,
+            max_version: ProtocolVersion::V2,
             // Stamped before the clock of the tests, so that a block stamped at it is valid.
             genesis: BlockHeader {
                 timestamp: 1_600_000_000,
@@ -308,7 +304,6 @@ pub(crate) mod test_support {
             invalid_cache_size: 16,
             known_inventory_size: 64,
             producer: None,
-            seals_candidates: false,
             replace_proven_signatures: false,
         }
     }

@@ -5,7 +5,7 @@
 //! headers-first sync with a block locator, the executor that holds the account state,
 //! stateless validation of every block and state validation of the blocks that join the
 //! current chain, fork choice by most work, block templates for a producer, the block
-//! candidates and seals a producer and a miner exchange. Of fast sync (section 8) it has the
+//! candidates a producer makes for the miners that call it. Of fast sync (section 8) it has the
 //! node's side: the proven chain a node keeps, extends, serves and asks its peers for, and
 //! the sync of an interval of blocks from proofs. Discovery
 //! (section 1) is the `starknet-pq-discv5` crate; sockets, the one TCP connection per peer
@@ -13,7 +13,7 @@
 //!
 //! The core is a state machine: [`node::Node`] takes events (a peer connected, a message
 //! arrived, the clock ticked, a seal was found) and emits [`node::Action`]s (send,
-//! disconnect, ban, a new template, a miner's candidates) for the transport to carry out. Everything the
+//! disconnect, ban, a new template) for the transport to carry out. Everything the
 //! design leaves out of scope (the difficulty, base-price and reward rules) is
 //! a trait the caller provides. Transactions, their signatures, accounts and gas are the ledger
 //! crate's (`ledger_core`).

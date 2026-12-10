@@ -4,7 +4,6 @@
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::net::IpAddr;
 
-use crate::block::BlockHeader;
 use crate::hash::{BlockHash, Digest};
 use crate::recent::RecentSet;
 use crate::seal::Seal;
@@ -27,12 +26,6 @@ pub struct Peer {
     /// Whether the peer wants transaction announcements (a pool peer). Set by its `Handshake`;
     /// `None` until then.
     pub relay_txs: Option<bool>,
-    /// Whether the peer is a miner: it is sent this node's block candidates. Set by its
-    /// `Handshake`.
-    pub seals_candidates: bool,
-    /// The newest block candidate the peer sent that extends this node's tip. Kept only by a
-    /// miner.
-    pub candidate: Option<BlockHeader>,
     /// The protocol version agreed with the peer.
     pub version: Option<ProtocolVersion>,
     pub claimed_tip: Option<BlockHash>,
@@ -82,8 +75,6 @@ impl Peer {
             ip,
             direction,
             relay_txs: None,
-            seals_candidates: false,
-            candidate: None,
             version: None,
             claimed_tip: None,
             claimed_work: Work::ZERO,

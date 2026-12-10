@@ -1,7 +1,6 @@
 //! The block candidates a producer makes per reward address (design §6.8): each a header made
 //! from a shared template for one address, kept by block hash for the proof of work that may
-//! come back for it. The candidates a producer sends its miner peers are remembered apart, as
-//! design §6.5 says.
+//! come back for it. The templates a producer emits are remembered apart, as design §6.5 says.
 
 use core::fmt;
 use core::num::NonZeroUsize;

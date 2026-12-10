@@ -112,9 +112,8 @@ To mine with Bitcoin's hash rate:
     proof of work for the candidate's block hash, and hands the proof in; the producer has a block once a
     proof passes (6.5). A candidate carries no work and is never relayed. The protocol pays a miner nothing
     apart from that: the reward goes to the address the candidate's header names, which is the one the miner
-    gave. A node still speaks the two messages of a miner that is a peer, which a producer sends its
-    candidates and which answers with seals (2.0, 6.5), but no program is such a miner any more (6.8, order
-    of work).
+    gave. Under version 1 of the protocol a miner was a peer, which a producer sent its candidates and which
+    answered with seals; it went with its two messages (2.0; 6.8, order of work).
 
 For the memory a node holds for pending blocks:
 
@@ -539,14 +538,13 @@ are not built. Not implemented yet: a slot
 class for wallet connections (1.2); TLS and session authentication, and discovery wiring (section 1), so a
 node's peers are a configured list of addresses or names; a miner on real Bitcoin mining software: the miner
 (`starknet-pq-miner`, item 24) works on a simulated Bitcoin mining job that commits to this chain alone, and a
-seal as merged-mining software makes it is checked only against one recorded Dogecoin block; any limit on the
-candidates a producer may send a miner; a difficulty adjustment in the protocol crates (it is the devnet's:
+seal as merged-mining software makes it is checked only against one recorded Dogecoin block; a difficulty adjustment in the protocol crates (it is the devnet's:
 6.3); a network configuration file. Of items 13 to 18,
 as implemented: the gas costs are placeholders (a signature verification is 50,000); every undo
 record of the current chain is kept, none is pruned; the wallet, which is not told which recipients have a
 record, budgets for all of them being new; a database file of a format version other than this build's, which
 is 1, is refused. Of fast sync (section 8, items 20 to 22 and 26), the opening of section 8 says what is not
-built. The protocol version is 1, the only one a node speaks. The storage format version and the protocol version
+built. The protocol version is 2, the only one a node speaks. The storage format version and the protocol version
 restarted at 1 before the first release: a database file of a build before the restart holds its version under
 another key and is refused whatever the version, a file of this build holds under that key a version no build
 had, so that such a build refuses it in turn rather than take it for a new file, and a node of such a build sends
@@ -665,7 +663,7 @@ request ("Reading"). The requests a peer sent wait as requests, which are small,
 - It is a threshold, not a size limit. A reply of any size is queued when the queue is under it, and then nothing
   more is answered until the peer has read the queue down. So a message can wait for 1 MiB and one whole reply, and
   a reply can be large: up to `MAX_MESSAGE_BYTES` at the protocol's worst. Nothing interrupts a message once begun.
-- It holds back the peer's requests, not the node's own messages. Announcements, candidates, seals and the node's
+- It holds back the peer's requests, not the node's own messages. Announcements and the node's
   requests are queued whatever the load, and the queue takes 256 messages in all; a peer whose queue is full is
   dropped as stalled.
 - It bounds memory too: without it a peer that asks for much and reads slowly makes the node hold every reply.
@@ -715,7 +713,7 @@ a block announcement was 33.5 ms at 100 Mbit/s and 239 ms at 10 Mbit/s with 16 K
 194 ms and 1,803 ms with whole messages, no priority and default kernel buffers, and 12.8 ms with no load. What is
 built, whole messages with the kernel limit and the 1 MiB limit, is not measured; by the arithmetic above an
 announcement waits for up to about a megabyte. The wait is a metric, `spq_message_send_wait_seconds`
-(`docs/DEVNET.md`): if it shows `BlockAnnounce`, `Candidate` or `CandidateSeal` waiting on a stressed network, add
+(`docs/DEVNET.md`): if it shows `BlockAnnounce` waiting on a stressed network, add
 the priority.
 
 ---
@@ -735,9 +733,13 @@ validation, execution) is section 4.
 
 **Connection side**, ours, on our transport (one TCP connection, 1.4), once per peer:
 
-- `Handshake(version, network, relay_txs, seals_candidates, tip, work)`, followed by session authentication (1.2).
+- `Handshake(version, network, relay_txs, tip, work)`, followed by session authentication (1.2).
   - `version`: protocol version. Both sides use the highest version both support (versioned flow registry).
-    The code speaks one version, 1, and refuses a peer that offers none it speaks. A node of a build before the
+    The code speaks one version, 2, and refuses a peer that offers none it speaks. Version 1 had a second
+    flag in the handshake, `seals_candidates`, and the two messages of a miner that was a peer, `Candidate`
+    and `CandidateSeal` (item 24); the tags of the messages after them moved down by two. A handshake of
+    version 1 is one byte longer and does not decode here, so its sender is dropped as for any malformed
+    message (4.8). A node of a build before the
     version restarted at 1 sends another magic and is refused at the preamble (1.4).
   - `network`: network ID (testnet, mainnet…). A mismatch → disconnect.
   - `relay_txs`: whether the node wants transaction announcements, as the `relay` flag of Bitcoin's `version`
@@ -747,8 +749,6 @@ validation, execution) is section 4.
     - Not set (a **non-pool peer**): wallets, explorers, observers. We send it no transaction announcements, and
       blocks only after we validated them.
     - Whether a node *produces blocks* doesn't matter to its peers, so it isn't in the handshake.
-  - `seals_candidates`: whether the node is a **miner** (item 24). A producer sends its block candidates to the
-    peers that set it (a **miner peer**) and to no other. Independent of `relay_txs`: a miner needs no pool.
   - `tip`: hash of the peer's best block.
   - `work`: the peer's **total accumulated proof of work** up to its tip, i.e. the sum over its chain of the expected
     number of hash attempts per block (from each block's difficulty target). A 256-bit number, as Bitcoin's
@@ -773,7 +773,6 @@ validation, execution) is section 4.
 | `BlockAnnounce(header, seal, List[tx_entry])` | (none) | a block is relayed as its header, its seal (6.1) and its transaction list, not the full block |
 | `GetHeaders(locator, stop_hash?)` | `Headers(List[(header, seal)])` | unknown parent, sync (section 3) |
 | `GetBlockTxIds(List[block_hash])` | `BlockTxIds(List[(block_hash, List[tx_entry])])` + `NotFound(List[block_hash])` | the transaction list of a block known only by its header (section 3) |
-| `Candidate(header)` | `CandidateSeal(block_hash, seal)`, if the miner finds a seal while it holds the candidate | a producer's block candidate, to its miner peers only; the seal goes back to that producer only (6.5) |
 
 - `tx_entry` = an entry of a block's transaction list (item 35): the `tx_id`, the hash of the owner's key that
   signed the block's copy, then one byte, 1 if the guardian co-signed and 0 if not, and the guardian's key hash
@@ -823,10 +822,8 @@ validation, execution) is section 4.
 ### 2.1 Received `Handshake`
 
 1. Wrong `network`, or no common `version` → disconnect.
-2. Otherwise reply with our own `Handshake` and run session authentication. Remember the peer's `relay_txs` and
-   `seals_candidates`.
+2. Otherwise reply with our own `Handshake` and run session authentication. Remember the peer's `relay_txs`.
 3. Peer's `work` > ours → `GetHeaders(locator)` to it (sync, section 3).
-4. A producer with a template sends a miner peer `Candidate(header)` of it (6.5).
 
 ### 2.2 Received `TxAnnounce(List[tx_id])` (from any peer)
 
@@ -921,22 +918,15 @@ Per `tx_id`:
 
 See section 3 (header sync and gap filling).
 
-### 2.7 Own block found: received `CandidateSeal(block_hash, seal)`
+### 2.7 Own block found: a proof of work for a candidate
 
-1. `block_hash` is not a candidate we announced on the current tip and still remember → ignore, no penalty: the
-   tip moved, or the seal is late (6.5).
-2. The seal fails (6.1) → disconnect. The candidate stays: another seal may complete it.
+A miner hands the proof in with `submitauxblock` (6.8); nothing of it comes from a peer.
+
+1. The block hash is not a candidate the producer remembers on the current tip → the call is refused: the
+   tip moved, or the proof is late (6.5).
+2. The proof fails (6.1) → the call is refused. The candidate stays: another proof may complete it.
 3. `BlockAnnounce(header, seal, List[tx_entry])` to **all peers**, pool and non-pool: we validated it ourselves.
 4. Serve the `GetListedTxs` and `GetTxs` that follow (2.3).
-
-**Received `Candidate(header)`, on a miner:**
-
-1. Not a miner, or syncing → ignore.
-2. Its parent is not our tip → ignore, no penalty: a block is on its way to one of us.
-3. Its target or base price is not what the rules give on that parent → disconnect, as for a block's header.
-4. It replaces the candidate we held from this peer: one per peer. A tip change drops them all.
-5. When the sealing loop finds a seal for a candidate still held: `CandidateSeal(block_hash, seal)` to the peer it
-   came from, and to nobody else.
 
 ### 2.8 End-to-end examples
 
@@ -981,11 +971,11 @@ pool, which means it is valid on the node's own tip.
 #### A producer finds a block, peers already hold its transactions (the common case)
 
 ```
-P1 ── Candidate(header of B) ──▶ M     (M = a miner peer of P1; it holds candidates of P2, P3 too)
-M  [draws B among its candidates, finds a seal]
-M  ── CandidateSeal(B, seal) ──▶ P1     (to P1 alone)
-P1 [seal ok → block B]
-P1 ── BlockAnnounce(B) ──▶ P2, P3, N, M     (P1 validated B, so it goes to all its peers)
+M  ── createauxblock(address) ──▶ P1     (M = a miner on P1's mining calls, 6.8; it is no peer)
+M  [finds a proof of work for the hash of the candidate B]
+M  ── submitauxblock(B, proof) ──▶ P1
+P1 [proof ok → block B]
+P1 ── BlockAnnounce(B) ──▶ P2, P3, N     (P1 validated B, so it goes to all its peers)
 P2 [PoW ok, holds all transactions]
 P2 ── BlockAnnounce(B) ──▶ its pool peers     (right after the cheap checks)
 P2 [B extends the tip → apply to the state: nonces and balances ok]
@@ -1781,8 +1771,7 @@ The actions:
 | Event | Action | Source |
 |---|---|---|
 | Invalid authorization, on a transaction that passed the state checks or that a pending block lists | **Ban** | *policy* |
-| Header failing PoW or its target, or carrying the wrong base price; a block candidate on our tip with the wrong target or base price; a `CandidateSeal` that fails for a candidate we remember | Disconnect | *policy* (open: or a misbehavior counter) |
-| `Candidate` on another parent than our tip; `CandidateSeal` for a candidate we do not remember | Ignore: no penalty | a race with a tip change |
+| Header failing PoW or its target, or carrying the wrong base price | Disconnect | *policy* (open: or a misbehavior counter) |
 | Transaction list not matching the commitment, repeating an ID, or over the size bound | Disconnect | *policy* |
 | Malformed or oversized message; wrong network or no common version | Disconnect | *policy* |
 | No `Headers` or `BlockTxIds` reply within `request_timeout` of the request | Disconnect | *policy* (3.7) |
@@ -2344,7 +2333,7 @@ block timestamps is only as long as those timestamps are honest.
   so a network's block interval must be well above one.
 - Clocks are not synchronized by the protocol: a node uses its system clock, which its operator keeps right (NTP).
   A producer whose clock runs more than `F` ahead has its blocks ignored until their time comes.
-- Not checked: a block candidate a producer sends a miner is held to the validity rule and not to `F`.
+- Not checked: a block candidate a producer gives a miner is held to the validity rule and not to `F`.
 - *Implemented on the devnet, as its own rule and not a decision of this design:* the difficulty
   adjustment, as in Bitcoin. The target is set again once per period of 60 blocks (Bitcoin's 2016 are two
   weeks of its blocks), to the period's target times the time the period took over the time
@@ -2383,15 +2372,15 @@ transaction is simply not valid on the new branch, and moves to `waiting` (5.4).
 
 ### 6.5 When the template is rebuilt, and who seals it
 
-A producer builds templates and seals none (item 24). Each template it emits is a **block candidate**: its
-header goes as `Candidate(header)` to every miner peer, and to a miner peer that connects later. A candidate's
-timestamp is fixed when it is sent, so every rebuild below makes a new candidate with a new block hash. The
-producer remembers the candidates it sent on the current tip, the last 16 of them (*policy*), with their
-transaction lists: a seal may come back for any of them, not only the newest. A tip change, or a sync that
-stops block production, forgets them all.
-
-A node that says it is a miner holds at most one candidate per peer, the newest that extends its tip. The
-program that drew one of them and sealed it is removed (6.8, order of work).
+A producer builds templates and seals none (item 24). A **block candidate** is a header of one of its
+templates, made for the reward address a miner names in `createauxblock` (6.8); it carries the timestamp of its
+template, fixed when the template was built. A rebuild below makes no candidate: a call makes one, from the
+template of that moment, and 6.8 ("In the code") says which candidates the producer remembers and when a
+call gets a new one in place of the one it had. The node also
+remembers the templates it emitted on the current tip themselves, the last 16 of them (*policy*), with their
+transaction lists, for a seal handed to it directly (`Node::own_block_found`): the miner that was a peer came
+in there, and since it was removed only tests do. A tip change, or a sync that stops block production,
+forgets them all.
 
 The search is memoryless, so restarting costs nothing. Events refer to section 5.3.
 
@@ -2405,7 +2394,7 @@ The search is memoryless, so restarting costs nothing. Events refer to section 5
 | A pending block arrives | nothing | no: never build on a pending block |
 | A competing block at the same height | nothing, unless fork choice switches | only on a switch |
 
-**Own block found** (a `CandidateSeal` for a remembered candidate, 2.7): the seal is checked like any other
+**Own block found** (a proof for a remembered candidate, 2.7): the seal is checked like any other
 (6.1); the rest of stateless validation holds by construction; store it (E3), apply it (E4, E6), announce it to
 all peers (2.7), and start the next template on top of it. Its transactions were in the pool when the candidate
 was built, but one may have left it since (replaced, or aged out) and lost its `txs` row: it is written again with
@@ -2449,10 +2438,6 @@ No rule is special for the first blocks.
   (6.8, step 2), to be checked against the pool software they are tested with and confirmed with miners before
   they are frozen (requirement 3); whether the producer tells the pool that a new candidate is ready, where the two calls leave the pool to
   ask again; how long a producer keeps a candidate a pool may still submit a proof for.
-- Miners (item 24): how a producer finds miners, which
-  are configured peers today; a bound on the candidates a peer may send a miner, which keeps one per peer but
-  takes any number in a row; whether a miner should prefer some candidates (a tip, a producer it trusts to
-  publish) over a uniform draw.
 - The value of `F`, the bound on a timestamp ahead of the local clock (6.3).
 
 ---
@@ -2476,8 +2461,8 @@ blocks themselves or commit to another party's.
 A producer that serves these calls takes `addr_reward` from the call, not from its config. That departs from
 6.4, where the producer configures the address once, and it is what pool software expects: the pool, not the
 daemon's operator, says where each candidate pays. Consensus is the same either way, since a block pays the
-address its header names whatever chose it. A producer that mines through its miner peers keeps the configured
-address until the miner peer is removed, step 4 of the order of work below.
+address its header names whatever chose it. The configured address is still in the templates a producer
+emits (6.5), which no miner is given: every block a miner makes pays the address of its call.
 
 **How a pool and its producer talk.** Through the two calls merge-mined chains since Namecoin offer, as JSON-RPC
 on the producer:
@@ -2505,7 +2490,7 @@ on the producer:
 | 3 | The producer reads the proof in the bytes a pool sends | done: `aux_pow::seal_from_aux_pow` reads Namecoin's `CAuxPow` serialization, with or without the coinbase's witness, into a seal, and is tested on the recorded Dogecoin block. It refuses a proof whose coinbase index is not 0, and drops the parent block's hash and the chain index, which the check does not read. `aux_pow::aux_pow_from_seal` writes a seal as those bytes, for a miner that submits its own proof: the parent block's hash is the hash of the header, the coinbase index 0, and the chain index the slot the coinbase and the chain ID fix; on the seal of the recorded Dogecoin block it gives that block's proof, byte for byte |
 | 4 | The producer offers the two calls | done: `aux_calls` in `starknet-pq-api`, on the mining port of a devnet node (see "In the code" below), tested through the miner's client |
 
-**One format, the pools'.** A seal today, which a miner peer sends (6.5), holds what an AuxPoW holds in this
+**One format, the pools'.** A seal today holds what an AuxPoW holds in this
 repository's own encoding: it leaves out three fields of Namecoin's `CAuxPow` that the check does not read (the
 parent block's hash, the coinbase's index and the chain index), frames its lists with 4-byte lengths where Bitcoin uses CompactSize, and takes the
 coinbase without its witness only. The aim is one format: what a node decodes, stores and relays is the AuxPoW as
@@ -2523,9 +2508,8 @@ software, since only that shows which bytes pools send.
    in CI, and of the steps below only the last waits for it. Not run yet.
 3. The devnets' miner becomes a client of the same two calls, so that a devnet runs what a pool runs (built,
    see "In the code" below; it is the only miner the devnet's binary, scripts and flows have).
-4. The miner peer and its two messages (6.5) then have no use and are removed. The program that was a
-   miner peer is removed; a node still takes the two messages and a producer still sends its candidates to a
-   peer that asks for them, until they are removed too.
+4. The miner peer and its two messages then have no use and are removed (done, with version 2 of the
+   protocol: 2.0).
 5. The stored and relayed format becomes the one the run of step 2 used.
 
 **Network identity (requirement 7).** A proof commits to a block hash, and a block hash commits to its chain
@@ -2597,15 +2581,15 @@ production, forgets them all, as for the candidates of 6.5. The node refuses the
 has no template, and where the block reward and the priority fees pass the largest amount together, which
 makes the block invalid (4.2). Candidates are remembered by block hash, up to a cap (*policy*, 1,000 by default, at most
 10,000): at the cap the oldest is forgotten and the answer says so, for the caller to log a warning. The
-candidates sent to miner peers (6.5) are remembered apart, and a seal from a miner peer is taken for those
+templates of 6.5 are remembered apart, and a seal handed to `Node::own_block_found` is taken for those
 alone.
 
 **In the code: a proof for a candidate.** The node's side of `submitauxblock` is `Node::aux_proof_submitted`,
 which takes a block hash and the proof in the bytes a pool sends. The hash is looked up first, among the
 candidates made for reward addresses on the current tip, as Namecoin does: one that is of none is refused
-whatever the bytes are, and the candidates sent to miner peers (6.5) are not among them. The bytes are then
+whatever the bytes are, and the templates of 6.5 are not among them. The bytes are then
 read into a seal (`aux_pow::seal_from_aux_pow`) and the seal is checked against the candidate's hash and
-target (6.1). A proof that passes makes the candidate's block, exactly as a seal from a miner peer does (6.5):
+target (6.1). A proof that passes makes the candidate's block, as in 6.5 ("own block found"):
 it is stored with that seal, and when it joins the chain it becomes the tip and is relayed, and the new tip
 drops every candidate. A proof that does not decode or fails the check changes nothing and leaves the candidate
 held, since another proof may still complete it. The node says which of these happened, and also where a proof
@@ -3141,7 +3125,7 @@ proofs.
   replaced. The node does not return it to its pool (a row of a body alone is never pooled); a peer that kept
   the signature, or its sender, announces it again, and a copy whose signature verifies replaces the row.
 - A node that syncs by signatures (section 3) is answered `NotFound` for such a transaction and asks the
-  block's other announcers, if it has any. A node with no verifier, a miner among them, needs a peer that
+  block's other announcers, if it has any. A node with no verifier needs a peer that
   kept the signatures (8.11).
 - On disk the signatures' pages are reused by the rows written after them; the database file does not
   shrink.

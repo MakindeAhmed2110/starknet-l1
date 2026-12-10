@@ -97,8 +97,7 @@ impl ServiceConfig {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NodeEvent {
     TipChanged(ChainTip),
-    /// The producer's template changed: its header went to the miner peers as a block
-    /// candidate. `None` when block production stopped.
+    /// The producer's template changed. `None` when block production stopped.
     Template(Option<Template>),
     PeerConnected {
         peer: PeerId,
@@ -109,9 +108,6 @@ pub enum NodeEvent {
         peer: PeerId,
         addr: SocketAddr,
     },
-    /// A miner's block candidates changed: all it may seal now, one per peer, in peer-ID
-    /// order. Empty when the tip changed.
-    BlockCandidates(Vec<(PeerId, BlockHeader)>),
 }
 
 /// An account as the node holds it at its tip, read in one turn of the service: the record,
@@ -272,8 +268,6 @@ enum Command {
         Vec<u8>,
         oneshot::Sender<Result<BlockHash, AuxProofRefusal>>,
     ),
-    BlockCandidates(oneshot::Sender<Vec<(PeerId, BlockHeader)>>),
-    SubmitSeal(PeerId, BlockHash, Box<Seal>, oneshot::Sender<bool>),
     Seal(BlockHash, oneshot::Sender<Option<Seal>>),
     AddCandidate(SocketAddr),
     AddStaticPeer(SocketAddr),
@@ -411,8 +405,7 @@ impl NodeHandle {
             .await
     }
 
-    /// Reports a seal of `header`, a block candidate this producer announced on its tip: what
-    /// a miner peer's `CandidateSeal` does, from the process itself.
+    /// Reports a seal of `header`, a block candidate this producer announced on its tip.
     pub async fn own_block_found(
         &self,
         header: BlockHeader,
@@ -443,24 +436,6 @@ impl NodeHandle {
         aux_pow_bytes: Vec<u8>,
     ) -> Result<Result<BlockHash, AuxProofRefusal>, ServiceStopped> {
         self.ask(|reply| Command::AuxProofSubmitted(block_hash, aux_pow_bytes, reply))
-            .await
-    }
-
-    /// The block candidates a miner may seal now, one per peer, in peer-ID order. Empty on a
-    /// node that is not a miner.
-    pub async fn block_candidates(&self) -> Result<Vec<(PeerId, BlockHeader)>, ServiceStopped> {
-        self.ask(Command::BlockCandidates).await
-    }
-
-    /// Sends `seal` for the block `block_hash` to `peer`, and to nobody else, if the miner
-    /// still holds that candidate from it. Returns whether it was sent.
-    pub async fn submit_seal(
-        &self,
-        peer: PeerId,
-        block_hash: BlockHash,
-        seal: Seal,
-    ) -> Result<bool, ServiceStopped> {
-        self.ask(|reply| Command::SubmitSeal(peer, block_hash, Box::new(seal), reply))
             .await
     }
 
@@ -1136,12 +1111,6 @@ where
                         .aux_proof_submitted(block_hash, &aux_pow_bytes, now),
                 );
             }
-            Command::BlockCandidates(reply) => {
-                let _ = reply.send(self.node.block_candidates());
-            }
-            Command::SubmitSeal(peer, block_hash, seal, reply) => {
-                let _ = reply.send(self.node.submit_seal(peer, block_hash, *seal));
-            }
             Command::Seal(block_hash, reply) => {
                 let _ = reply.send(self.node.storage().seal(block_hash));
             }
@@ -1464,9 +1433,6 @@ where
                 }
                 Action::TipChanged(tip) => {
                     let _ = self.events.send(NodeEvent::TipChanged(tip));
-                }
-                Action::BlockCandidates(candidates) => {
-                    let _ = self.events.send(NodeEvent::BlockCandidates(candidates));
                 }
                 Action::DelayTxRequests {
                     batch,

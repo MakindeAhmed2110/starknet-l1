@@ -8,10 +8,9 @@ use ledger_core::{Digest, KeyHash, decode_exact};
 
 fn sample_handshake() -> Handshake {
     Handshake {
-        version: ProtocolVersion::V1,
+        version: ProtocolVersion::V2,
         network: NetworkId(7),
         relay_txs: true,
-        seals_candidates: false,
         tip: BlockHash::from([3; 32]),
         work: Work::from(1234),
     }
@@ -38,7 +37,6 @@ fn every_message_round_trips() {
         Message::Handshake(sample_handshake()),
         Message::Handshake(Handshake {
             relay_txs: false,
-            seals_candidates: true,
             ..sample_handshake()
         }),
         Message::TxAnnounce(vec![TxHash::from([4; 32]), TxHash::from([5; 32])]),
@@ -66,11 +64,6 @@ fn every_message_round_trips() {
                 tx_list: block.tx_list.clone(),
             }],
             not_found: vec![BlockHash::from([9; 32])],
-        }),
-        Message::Candidate(block.header),
-        Message::CandidateSeal(CandidateSeal {
-            block_hash: block.hash(),
-            seal: block.seal.clone(),
         }),
         Message::GetBodies(vec![TxHash::from([15; 32]), TxHash::from([16; 32])]),
         Message::GetBodies(vec![]),
@@ -121,7 +114,7 @@ fn every_message_round_trips() {
             .expect("a listing"),
         )),
     ];
-    let mut kinds_seen = [false; 16];
+    let mut kinds_seen = [false; 14];
     for message in messages {
         let encoded = message.encode();
         assert_eq!(
@@ -135,7 +128,7 @@ fn every_message_round_trips() {
         assert_eq!(message.name(), Message::KIND_NAMES[message.kind()]);
         kinds_seen[message.kind()] = true;
     }
-    assert_eq!(kinds_seen, [true; 16]);
+    assert_eq!(kinds_seen, [true; 14]);
 }
 
 #[test]
@@ -152,8 +145,6 @@ fn kinds_are_named_in_tag_order() {
             "Headers",
             "GetBlockTxIds",
             "BlockTxIds",
-            "Candidate",
-            "CandidateSeal",
             "GetBodies",
             "Bodies",
             "GetProvenRanges",
@@ -161,27 +152,25 @@ fn kinds_are_named_in_tag_order() {
             "GetListedTxs",
         ]
     );
-    assert_eq!(
-        Message::Candidate(header(BlockHash::from([1; 32]), 5)).kind(),
-        9
-    );
-    // The tags the proof messages of earlier versions had went to the messages after them.
-    assert_eq!(Message::GetBodies(vec![]).kind(), 11);
-    assert_eq!(Message::Bodies(BodiesReply::default()).kind(), 12);
+    assert_eq!(Message::GetBlockTxIds(vec![]).kind(), 7);
+    // The tags of the two messages of a miner that was a peer, 9 and 10 in version 1, went
+    // to the messages after them.
+    assert_eq!(Message::GetBodies(vec![]).kind(), 9);
+    assert_eq!(Message::Bodies(BodiesReply::default()).kind(), 10);
     assert_eq!(
         Message::GetProvenRanges(BlockHash::from([1; 32])).kind(),
-        13
+        11
     );
-    assert_eq!(Message::ProvenRanges(ProvenRangesReply::Nothing).kind(), 14);
-    assert_eq!(Message::GetListedTxs(vec![]).kind(), 15);
+    assert_eq!(Message::ProvenRanges(ProvenRangesReply::Nothing).kind(), 12);
+    assert_eq!(Message::GetListedTxs(vec![]).kind(), 13);
     assert_eq!(Message::Txs(TxsReply::default()).name(), "Txs");
     assert_eq!(Message::Txs(TxsReply::default()).kind(), 3);
 }
 
 #[test]
 fn unknown_tags_are_rejected() {
-    // 16 is the first tag with no message.
-    for tag in 16..=19 {
+    // 14 is the first tag with no message.
+    for tag in 14..=19 {
         assert_eq!(
             decode_exact::<Message>(&[tag]),
             Err(DecodeError::UnknownTag {
@@ -210,52 +199,35 @@ fn unknown_tags_are_rejected() {
             tag: 2
         })
     );
-    let mut bytes = Message::Handshake(sample_handshake()).encode();
-    bytes[1 + 2 + 8 + 1] = 2;
-    assert_eq!(
-        decode_exact::<Message>(&bytes),
-        Err(DecodeError::UnknownTag {
-            type_name: "Handshake.seals_candidates",
-            tag: 2
-        })
-    );
 }
 
 #[test]
-fn the_handshake_flags_are_one_byte_each_after_the_network() {
+fn the_handshake_flag_is_one_byte_after_the_network() {
     let bytes = Message::Handshake(Handshake {
-        relay_txs: false,
-        seals_candidates: true,
+        relay_txs: true,
         ..sample_handshake()
     })
     .encode();
-    assert_eq!(bytes[1 + 2 + 8..1 + 2 + 8 + 2], [0, 1]);
-    assert_eq!(bytes.len(), 1 + 2 + 8 + 2 + 32 + 32);
+    assert_eq!(bytes[1 + 2 + 8], 1);
+    assert_eq!(bytes.len(), 1 + 2 + 8 + 1 + 32 + 32);
 }
 
+/// A handshake of version 1 had a second flag, which said the sender was a miner: it is one
+/// byte longer and does not decode, whatever the flag was.
 #[test]
-fn the_candidate_messages_have_fixed_bounds_and_fail_when_cut() {
-    let block = relayed(header(BlockHash::from([1; 32]), 5), vec![]);
-    let candidate = Message::Candidate(block.header).encode();
-    assert_eq!(candidate.len(), CANDIDATE_BYTES);
-    assert_eq!(CANDIDATE_BYTES, 1 + 156);
-    assert_eq!(MAX_CANDIDATE_SEAL_BYTES, 1 + 32 + 18_460);
-    let candidate_seal = Message::CandidateSeal(CandidateSeal {
-        block_hash: block.hash(),
-        seal: block.seal.clone(),
-    })
-    .encode();
-    assert!(candidate_seal.len() <= MAX_CANDIDATE_SEAL_BYTES);
-    for encoded in [candidate, candidate_seal] {
-        for len in 1..encoded.len() {
-            assert!(
-                matches!(
-                    decode_exact::<Message>(&encoded[..len]),
-                    Err(DecodeError::UnexpectedEnd { .. })
-                ),
-                "cut to {len} bytes"
-            );
-        }
+fn a_handshake_of_version_1_does_not_decode() {
+    let handshake = Handshake {
+        version: ProtocolVersion(1),
+        ..sample_handshake()
+    };
+    let bytes = Message::Handshake(handshake).encode();
+    for seals_candidates in [0, 1] {
+        let mut of_version_1 = bytes.clone();
+        of_version_1.insert(1 + 2 + 8 + 1, seals_candidates);
+        assert_eq!(
+            decode_exact::<Message>(&of_version_1),
+            Err(DecodeError::TrailingBytes { num_bytes: 1 })
+        );
     }
 }
 
@@ -355,7 +327,6 @@ fn only_payloads_use_the_bulk_channel() {
         Message::GetTxs(vec![]),
         Message::Headers(vec![]),
         Message::GetBlockTxIds(vec![]),
-        Message::Candidate(header(BlockHash::from([1; 32]), 5)),
         Message::GetBodies(vec![]),
         Message::GetProvenRanges(BlockHash::from([1; 32])),
         Message::GetListedTxs(vec![]),
@@ -404,14 +375,14 @@ fn a_headers_reply_cut_inside_a_seal_is_rejected() {
 fn a_proven_ranges_request_is_its_tag_and_a_block_hash_and_the_reply_fits_a_frame() {
     let request = Message::GetProvenRanges(BlockHash::from([7; 32])).encode();
     assert_eq!(request.len(), 33);
-    assert_eq!(request[0], 13);
+    assert_eq!(request[0], 11);
     assert!(matches!(
         decode_exact::<Message>(&request[..32]),
         Err(DecodeError::UnexpectedEnd { .. })
     ));
     assert_eq!(
         Message::ProvenRanges(ProvenRangesReply::Nothing).encode(),
-        vec![14, 0, 0, 0, 0]
+        vec![12, 0, 0, 0, 0]
     );
     assert_eq!(
         MAX_PROVEN_RANGES_REPLY_BYTES,

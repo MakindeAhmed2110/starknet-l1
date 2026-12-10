@@ -103,8 +103,8 @@ fn node_config(relay_txs: bool, producer: bool) -> NodeConfig {
     NodeConfig {
         network: NETWORK,
         relay_txs,
-        min_version: ProtocolVersion::V1,
-        max_version: ProtocolVersion::V1,
+        min_version: ProtocolVersion::V2,
+        max_version: ProtocolVersion::V2,
         genesis: genesis(),
         genesis_accounts: vec![(payer_address(), PAYER_FUNDS)],
         signature_scheme: SignatureScheme::SlhBlake2s128s,
@@ -144,7 +144,6 @@ fn node_config(relay_txs: bool, producer: bool) -> NodeConfig {
             candidate_refresh: CandidateRefreshSecs::new(30).unwrap(),
             candidate_cap: CandidateCap::DEFAULT,
         }),
-        seals_candidates: false,
         replace_proven_signatures: false,
     }
 }
@@ -510,10 +509,9 @@ async fn a_burst_of_requests_larger_than_the_send_queue_is_answered_in_full() {
     let (mut replies, mut control) = link.stream.into_split();
     let genesis_hash = genesis().hash();
     let handshake = Message::Handshake(Handshake {
-        version: ProtocolVersion::V1,
+        version: ProtocolVersion::V2,
         network: NETWORK,
         relay_txs: false,
-        seals_candidates: false,
         tip: genesis_hash,
         work: Work::default(),
     });

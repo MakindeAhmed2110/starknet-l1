@@ -16,7 +16,7 @@ data:
   # are multiples of it.
   BLOCK_INTERVAL_SECS: "60"
   # Expected hashes per block at the start: about (hashes per second of all the miners
-  # together) × BLOCK_INTERVAL_SECS. It only decides the pace of the first hour: the
+  # together) × BLOCK_INTERVAL_SECS. It only decides the pace of the first period of 60 blocks: the
   # adjustment corrects it, four times per period at most. Only the miners hash (miner.yaml),
   # one thread of SHA-256d each. On a GKE core expect about 564,000 hashes a second: with one
   # miner the first blocks take about 64 seconds at this value, and with the three shipped

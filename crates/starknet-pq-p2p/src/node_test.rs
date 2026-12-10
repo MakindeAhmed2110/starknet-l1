@@ -86,10 +86,9 @@ fn ip(id: u64) -> IpAddr {
 
 fn handshake<S: Storage>(node: &Node<S, FixedTargetRules>, relay_txs: bool, work: Work) -> Message {
     Message::Handshake(Handshake {
-        version: ProtocolVersion::V1,
+        version: ProtocolVersion::V2,
         network: node.config().network,
         relay_txs,
-        seals_candidates: false,
         tip: node.tip().hash,
         work,
     })
@@ -294,7 +293,7 @@ fn handshake_is_sent_first_and_mismatches_disconnect() {
     let Message::Handshake(mut expected) = handshake(&node, true, Work::from(2)) else {
         unreachable!("a handshake");
     };
-    expected.version = ProtocolVersion::V1;
+    expected.version = ProtocolVersion::V2;
     assert_eq!(sent, vec![Message::Handshake(expected)]);
 
     // A message before the handshake.
@@ -306,10 +305,9 @@ fn handshake_is_sent_first_and_mismatches_disconnect() {
 
     node.peer_connected(PeerId(2), ip(2), Direction::Inbound, NOW);
     let wrong_network = Message::Handshake(Handshake {
-        version: ProtocolVersion::V1,
+        version: ProtocolVersion::V2,
         network: NetworkId(99),
         relay_txs: true,
-        seals_candidates: false,
         tip: node.tip().hash,
         work: Work::from(2),
     });
@@ -341,7 +339,6 @@ fn a_peer_of_an_earlier_version_is_refused_and_a_later_one_speaks_this_one() {
             version: ProtocolVersion(version),
             network: node.config().network,
             relay_txs: true,
-            seals_candidates: false,
             tip: node.tip().hash,
             work: Work::from(2),
         })
@@ -364,9 +361,11 @@ fn a_peer_of_an_earlier_version_is_refused_and_a_later_one_speaks_this_one() {
     let later = PeerId(2);
     node.peer_connected(later, ip(2), Direction::Inbound, NOW);
     node.drain_actions();
-    node.handle_message(later, says(&node, 2), NOW);
+    node.handle_message(later, says(&node, 3), NOW);
     assert_eq!(disconnects(&node.drain_actions()), vec![]);
     assert_eq!(node.num_peers(), 1);
+    // The two speak the highest version both support.
+    assert_eq!(node.peer(later).unwrap().version, Some(ProtocolVersion::V2));
 }
 
 // -------------------------------------------------------------------------------------------
@@ -6377,188 +6376,27 @@ fn a_stored_block_is_relayed_and_served_with_its_seal() {
 }
 
 // -------------------------------------------------------------------------------------------
-// Block candidates and miner peers (design §6.5)
+// Block candidates (design §6.5)
 // -------------------------------------------------------------------------------------------
-
-fn with_miner(mut config: NodeConfig) -> NodeConfig {
-    config.seals_candidates = true;
-    config
-}
-
-/// Connects a miner peer claiming genesis work, returning the actions that followed.
-fn connect_miner_peer(node: &mut TestNode, id: u64) -> Vec<Action> {
-    let peer = PeerId(id);
-    node.peer_connected(peer, ip(id), Direction::Inbound, NOW);
-    let Message::Handshake(handshake) = handshake(node, false, Work::from(2)) else {
-        unreachable!("a handshake");
-    };
-    node.handle_message(
-        peer,
-        Message::Handshake(Handshake {
-            seals_candidates: true,
-            ..handshake
-        }),
-        NOW,
-    );
-    node.drain_actions()
-}
-
-fn candidates_to(actions: &[Action], peer: PeerId) -> Vec<BlockHeader> {
-    messages_to(actions, peer)
-        .into_iter()
-        .filter_map(|message| match message {
-            Message::Candidate(header) => Some(header),
-            _ => None,
-        })
-        .collect()
-}
-
-fn candidate_lists(actions: &[Action]) -> Vec<Vec<(PeerId, BlockHeader)>> {
-    actions
-        .iter()
-        .filter_map(|action| match action {
-            Action::BlockCandidates(candidates) => Some(candidates.clone()),
-            _ => None,
-        })
-        .collect()
-}
-
-fn candidate_seal(header: &BlockHeader) -> Message {
-    Message::CandidateSeal(CandidateSeal {
-        block_hash: header.hash(),
-        seal: Box::new(seal(header)),
-    })
-}
-
-#[test]
-fn a_handshake_says_whether_the_node_is_a_miner() {
-    for (config, is_miner) in [(config(), false), (with_miner(config()), true)] {
-        let mut node = node_with(config);
-        node.peer_connected(PeerId(1), ip(1), Direction::Outbound, NOW);
-        let sent = messages_to(&node.drain_actions(), PeerId(1));
-        let [Message::Handshake(handshake)] = sent.as_slice() else {
-            panic!("a handshake, got {sent:?}");
-        };
-        assert_eq!(handshake.seals_candidates, is_miner);
-    }
-}
-
-#[test]
-fn a_producer_sends_each_candidate_to_its_miner_peers_and_to_nobody_else() {
-    let mut node = node_with(with_producer(config()));
-    let (pool, observer) = (pool_peer(&mut node, 1), plain_peer(&mut node, 2));
-    let first = templates(&node.drain_actions());
-    assert_eq!(first, vec![]);
-    let template = node.template().unwrap().clone();
-
-    // A miner peer is sent the current candidate when its handshake arrives.
-    let miner = PeerId(3);
-    let actions = connect_miner_peer(&mut node, 3);
-    assert_eq!(candidates_to(&actions, miner), vec![template.header]);
-
-    // A rebuild that refreshes the timestamp makes a new candidate.
-    node.tick(NOW + 1);
-    let actions = node.drain_actions();
-    let refreshed = templates(&actions).pop().unwrap().unwrap();
-    assert_eq!(refreshed.header.timestamp, NOW + 1);
-    assert_eq!(candidates_to(&actions, miner), vec![refreshed.header]);
-    assert_eq!(candidates_to(&actions, pool), vec![]);
-    assert_eq!(candidates_to(&actions, observer), vec![]);
-
-    // The same template again is not a new candidate.
-    node.tick(NOW + 1);
-    assert_eq!(candidates_to(&node.drain_actions(), miner), vec![]);
-}
-
-#[test]
-fn a_node_that_is_not_a_producer_sends_no_candidate() {
-    let mut node = new_node();
-    let actions = connect_miner_peer(&mut node, 1);
-    assert_eq!(candidates_to(&actions, PeerId(1)), vec![]);
-}
-
-#[test]
-fn a_candidate_seal_makes_the_block_which_goes_to_all_peers() {
-    let mut node = node_with(with_producer(config()));
-    let observer = plain_peer(&mut node, 1);
-    connect_miner_peer(&mut node, 2);
-    let template = node.template().unwrap().clone();
-    let genesis = node.tip().hash;
-
-    node.handle_message(PeerId(2), candidate_seal(&template.header), NOW + 1);
-    let actions = node.drain_actions();
-    assert_eq!(disconnects(&actions), vec![]);
-    assert_eq!(node.tip().hash, template.header.hash());
-    let announced = Message::BlockAnnounce(relayed(template.header, vec![]));
-    assert!(messages_to(&actions, observer).contains(&announced));
-    assert!(messages_to(&actions, PeerId(2)).contains(&announced));
-    assert_eq!(
-        node.storage().seal(template.header.hash()),
-        Some(seal(&template.header))
-    );
-    // The miner peer is sent the candidate on the new tip.
-    let next = candidates_to(&actions, PeerId(2));
-    assert_eq!(next.len(), 1);
-    assert_eq!(next[0].parent_hash, template.header.hash());
-
-    // A second seal of the block, and a seal of a block on the tip before, are late: ignored.
-    node.handle_message(PeerId(2), candidate_seal(&template.header), NOW + 1);
-    let stale = header(genesis, 7);
-    node.handle_message(PeerId(2), candidate_seal(&stale), NOW + 1);
-    let actions = node.drain_actions();
-    assert_eq!(actions, vec![]);
-    assert_eq!(node.tip().hash, template.header.hash());
-    assert_eq!(node.metrics().invalid_blocks, 0);
-}
 
 #[test]
 fn an_earlier_candidate_on_the_tip_can_still_be_sealed() {
     let mut node = node_with(with_producer(config()));
-    connect_miner_peer(&mut node, 1);
     let earlier = node.template().unwrap().clone();
     node.tick(NOW + 1);
     let later = node.template().unwrap().clone();
     assert_eq!(later.header.timestamp, NOW + 1);
-    node.drain_actions();
 
-    node.handle_message(PeerId(1), candidate_seal(&earlier.header), NOW + 2);
+    assert_eq!(
+        node.own_block_found(earlier.header, seal(&earlier.header), NOW + 2),
+        Ok(earlier.header.hash())
+    );
     assert_eq!(node.tip().hash, earlier.header.hash());
     // The other candidate on the tip before is forgotten with it.
     assert_eq!(
         node.own_block_found(later.header, seal(&later.header), NOW + 2),
         Err(OwnBlockError::NotTheTemplate)
     );
-}
-
-#[test]
-fn a_seal_that_fails_disconnects_its_sender_and_leaves_the_candidate_sealable() {
-    let mut node = node_with(with_producer(config()));
-    connect_miner_peer(&mut node, 1);
-    let honest = pool_peer(&mut node, 2);
-    let template = node.template().unwrap().clone();
-    let genesis = node.tip().hash;
-    node.drain_actions();
-
-    // A seal of another block, named as this candidate's.
-    node.handle_message(
-        PeerId(1),
-        Message::CandidateSeal(CandidateSeal {
-            block_hash: template.header.hash(),
-            seal: Box::new(seal(&header(genesis, 99))),
-        }),
-        NOW + 1,
-    );
-    assert_eq!(
-        disconnects(&node.drain_actions()),
-        vec![(PeerId(1), DisconnectReason::InvalidProofOfWork)]
-    );
-    assert_eq!(node.tip().hash, genesis);
-    assert_eq!(node.metrics().invalid_blocks, 0);
-
-    // The seal verifies itself: it is taken from a peer that is not a miner peer.
-    node.handle_message(honest, candidate_seal(&template.header), NOW + 1);
-    assert_eq!(disconnects(&node.drain_actions()), vec![]);
-    assert_eq!(node.tip().hash, template.header.hash());
 }
 
 #[test]
@@ -6591,222 +6429,11 @@ fn a_producer_that_stops_for_a_sync_forgets_its_candidates() {
     // A peer with more work: the node syncs and has no template.
     connect_with_work(&mut node, 1, true, Work::from(200));
     assert!(node.template().is_none());
-    node.handle_message(PeerId(1), candidate_seal(&template.header), NOW + 1);
-    assert_eq!(disconnects(&node.drain_actions()), vec![]);
+    assert_eq!(
+        node.own_block_found(template.header, seal(&template.header), NOW + 1),
+        Err(OwnBlockError::NoTemplate)
+    );
     assert_eq!(node.tip().height, Height::GENESIS);
-}
-
-#[test]
-fn a_miner_keeps_the_newest_candidate_of_each_peer_on_its_tip() {
-    let mut node = node_with(with_miner(config()));
-    let (first_producer, second_producer) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
-    let genesis = node.tip().hash;
-    assert_eq!(node.block_candidates(), vec![]);
-
-    let first = block_on(genesis, &[], 1).header;
-    node.handle_message(first_producer, Message::Candidate(first), NOW);
-    assert_eq!(
-        candidate_lists(&node.drain_actions()),
-        vec![vec![(first_producer, first)]]
-    );
-
-    let second = block_on(genesis, &[], 2).header;
-    node.handle_message(second_producer, Message::Candidate(second), NOW);
-    assert_eq!(
-        candidate_lists(&node.drain_actions()),
-        vec![vec![(first_producer, first), (second_producer, second)]]
-    );
-
-    // A newer candidate of a peer replaces its previous one; the same one again changes nothing.
-    let newer = BlockHeader {
-        timestamp: first.timestamp + 1,
-        ..first
-    };
-    node.handle_message(first_producer, Message::Candidate(newer), NOW);
-    node.handle_message(first_producer, Message::Candidate(newer), NOW);
-    assert_eq!(
-        candidate_lists(&node.drain_actions()),
-        vec![vec![(first_producer, newer), (second_producer, second)]]
-    );
-    assert_eq!(
-        node.block_candidates(),
-        vec![(first_producer, newer), (second_producer, second)]
-    );
-
-    // A candidate on another parent is a race, not a fault: ignored.
-    let elsewhere = header(BlockHash::from([9; 32]), 1);
-    node.handle_message(second_producer, Message::Candidate(elsewhere), NOW);
-    let actions = node.drain_actions();
-    assert_eq!(disconnects(&actions), vec![]);
-    assert_eq!(
-        candidate_lists(&actions),
-        Vec::<Vec<(PeerId, BlockHeader)>>::new()
-    );
-}
-
-#[test]
-fn a_node_that_is_not_a_miner_ignores_candidates() {
-    let mut node = new_node();
-    let peer = pool_peer(&mut node, 1);
-    let candidate = block_on(node.tip().hash, &[], 1).header;
-    node.handle_message(peer, Message::Candidate(candidate), NOW);
-    assert_eq!(node.drain_actions(), vec![]);
-    assert_eq!(node.block_candidates(), vec![]);
-    assert!(!node.submit_seal(peer, candidate.hash(), seal(&candidate)));
-}
-
-#[test]
-fn a_candidate_that_breaks_a_header_rule_disconnects_its_sender() {
-    for reason in [
-        DisconnectReason::WrongTarget,
-        DisconnectReason::WrongBasePrice,
-        DisconnectReason::TimestampNotAfterParent,
-    ] {
-        let mut node = node_with(with_miner(config()));
-        let peer = pool_peer(&mut node, 1);
-        let valid = block_on(node.tip().hash, &[], 1).header;
-        let candidate = match reason {
-            DisconnectReason::WrongTarget => BlockHeader {
-                difficulty_target: CompactTarget::from_bits(0x1d00_ffff).unwrap(),
-                ..valid
-            },
-            DisconnectReason::WrongBasePrice => BlockHeader {
-                base_price: valid.base_price + 1,
-                ..valid
-            },
-            _ => BlockHeader {
-                timestamp: config().genesis.timestamp,
-                ..valid
-            },
-        };
-        node.handle_message(peer, Message::Candidate(candidate), NOW);
-        let actions = node.drain_actions();
-        assert_eq!(disconnects(&actions), vec![(peer, reason)]);
-        assert_eq!(
-            candidate_lists(&actions),
-            Vec::<Vec<(PeerId, BlockHeader)>>::new()
-        );
-        assert_eq!(node.block_candidates(), vec![]);
-    }
-}
-
-#[test]
-fn a_miner_sends_a_seal_only_to_the_peer_that_holds_the_candidate() {
-    let mut node = node_with(with_miner(config()));
-    let (producer, other) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
-    let candidate = block_on(node.tip().hash, &[], 1).header;
-    node.handle_message(producer, Message::Candidate(candidate), NOW);
-    node.drain_actions();
-
-    // Not to a peer that did not send it, and not for another block.
-    assert!(!node.submit_seal(other, candidate.hash(), seal(&candidate)));
-    assert!(!node.submit_seal(producer, BlockHash::from([7; 32]), seal(&candidate)));
-    assert_eq!(node.drain_actions(), vec![]);
-
-    assert!(node.submit_seal(producer, candidate.hash(), seal(&candidate)));
-    assert_eq!(
-        node.drain_actions(),
-        vec![Action::Send {
-            peer: producer,
-            message: candidate_seal(&candidate),
-        }]
-    );
-}
-
-#[test]
-fn a_tip_change_drops_a_miners_candidates() {
-    let mut node = node_with(with_miner(config()));
-    let producer = pool_peer(&mut node, 1);
-    let genesis = node.tip().hash;
-    let candidate = block_on(genesis, &[], 1).header;
-    node.handle_message(producer, Message::Candidate(candidate), NOW);
-    node.drain_actions();
-
-    let block = block_on(genesis, &[], 2);
-    let actions = announce(&mut node, producer, &block);
-    assert_eq!(node.tip().hash, block.hash());
-    assert_eq!(candidate_lists(&actions), vec![vec![]]);
-    assert_eq!(node.block_candidates(), vec![]);
-    assert!(!node.submit_seal(producer, candidate.hash(), seal(&candidate)));
-}
-
-#[test]
-fn a_peers_candidate_goes_with_the_peer() {
-    let mut node = node_with(with_miner(config()));
-    let (first_producer, second_producer) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
-    let genesis = node.tip().hash;
-    let (first, second) = (
-        block_on(genesis, &[], 1).header,
-        block_on(genesis, &[], 2).header,
-    );
-    node.handle_message(first_producer, Message::Candidate(first), NOW);
-    node.handle_message(second_producer, Message::Candidate(second), NOW);
-    node.drain_actions();
-
-    node.peer_disconnected(first_producer, NOW);
-    assert_eq!(
-        candidate_lists(&node.drain_actions()),
-        vec![vec![(second_producer, second)]]
-    );
-    // A peer without a candidate leaves the list as it is.
-    let idle = pool_peer(&mut node, 3);
-    node.peer_disconnected(idle, NOW);
-    assert_eq!(
-        candidate_lists(&node.drain_actions()),
-        Vec::<Vec<(PeerId, BlockHeader)>>::new()
-    );
-}
-
-#[test]
-fn a_syncing_miner_keeps_no_candidate() {
-    let mut node = node_with(with_miner(config()));
-    // A peer with more work: the node syncs.
-    connect_with_work(&mut node, 1, true, Work::from(200));
-    assert!(!node.is_synced());
-    let candidate = block_on(node.tip().hash, &[], 1).header;
-    node.handle_message(PeerId(1), Message::Candidate(candidate), NOW);
-    let actions = node.drain_actions();
-    assert_eq!(disconnects(&actions), vec![]);
-    assert_eq!(node.block_candidates(), vec![]);
-}
-
-#[test]
-fn a_producer_and_a_miner_make_a_block_between_them() {
-    let mut producer = node_with(with_producer(config()));
-    let mut miner = node_with(with_miner(config()));
-    let (miner_id, producer_id) = (PeerId(1), PeerId(2));
-
-    // The two connect: each handles the other's handshake.
-    producer.peer_connected(miner_id, ip(1), Direction::Inbound, NOW);
-    miner.peer_connected(producer_id, ip(2), Direction::Outbound, NOW);
-    let mut to_miner = messages_to(&producer.drain_actions(), miner_id);
-    let mut to_producer = messages_to(&miner.drain_actions(), producer_id);
-    // Messages go back and forth until both are quiet.
-    let mut sealed_by_miner = false;
-    for _ in 0..10 {
-        for message in std::mem::take(&mut to_miner) {
-            miner.handle_message(producer_id, message, NOW);
-        }
-        if !sealed_by_miner && let Some((peer, candidate)) = miner.block_candidates().pop() {
-            assert!(miner.submit_seal(peer, candidate.hash(), seal(&candidate)));
-            sealed_by_miner = true;
-        }
-        to_producer.extend(messages_to(&miner.drain_actions(), producer_id));
-        for message in std::mem::take(&mut to_producer) {
-            producer.handle_message(miner_id, message, NOW);
-        }
-        to_miner.extend(messages_to(&producer.drain_actions(), miner_id));
-    }
-
-    assert!(sealed_by_miner);
-    assert_eq!(producer.tip().height, Height(1));
-    assert_eq!(miner.tip(), producer.tip());
-    let block_hash = producer.tip().hash;
-    // Both hold the block with its seal, and the reward went to the producer.
-    for node in [&producer, &miner] {
-        assert!(node.storage().seal(block_hash).is_some());
-        assert_eq!(balance(node, PRODUCER), REWARD);
-    }
 }
 
 #[test]
@@ -7071,7 +6698,6 @@ fn node_resuming_a_sync_past_forgotten_headers() -> (
             version: config.max_version,
             network: config.network,
             relay_txs: true,
-            seals_candidates: false,
             tip: genesis,
             work: Work::from(u128::MAX),
         }),
@@ -7405,12 +7031,12 @@ fn an_address_is_answered_with_the_same_candidate_while_the_tip_and_the_transact
     );
     assert_eq!(first.header.parent_hash, genesis);
     assert_eq!(first.header.timestamp, NOW);
-    // Asking makes no action: nothing is sent to a miner peer, and the template stands.
+    // Asking makes no action: nothing is sent to a peer, and the template stands.
     assert_eq!(node.drain_actions(), vec![]);
     assert_eq!(node.candidate_for(address(50), NOW), Ok(first));
 
-    // The clock alone makes no new candidate, however long: the template the miner peers
-    // get is stamped anew at every tick, the address's candidate is not.
+    // The clock alone makes no new candidate, however long: the template the node
+    // emits is stamped anew at every tick, the address's candidate is not.
     for seconds in [1, REFRESH_SECS - 1, REFRESH_SECS, 10 * REFRESH_SECS] {
         node.tick(NOW + seconds);
         assert_eq!(node.template().unwrap().header.timestamp, NOW + seconds);
@@ -7467,7 +7093,7 @@ fn two_addresses_get_two_candidates_of_one_template_that_differ_in_the_address_a
         }
     );
     assert_ne!(second.block_hash, first.block_hash);
-    // The candidate of the configured address is the block the miner peers were sent.
+    // The candidate of the configured address is the block of the template the node emitted.
     assert_eq!(of_the_config.header, template.header);
 
     // The credit is the reward and the priority fees: the transaction at priority 3 goes
@@ -7475,7 +7101,7 @@ fn two_addresses_get_two_candidates_of_one_template_that_differ_in_the_address_a
     let credit = REWARD + 3 * gas_creating() + 2 * gas();
     assert_eq!(first.credit, credit);
     assert_eq!(of_the_config.credit, credit);
-    // It is what applying the block credits: sealed through the miner-peer path, the block
+    // It is what applying the block credits: sealed through `own_block_found`, the block
     // of the same template pays the configured address exactly that.
     assert_eq!(
         node.own_block_found(template.header, seal(&template.header), NOW + 1),
@@ -7490,7 +7116,7 @@ fn a_new_tip_forgets_every_candidate_and_gives_each_address_a_new_one() {
     let template = node.template().unwrap().clone();
     let first = node.candidate_for(address(50), NOW).unwrap();
     let other = node.candidate_for(address(51), NOW).unwrap();
-    // A candidate made for an address is not one the miner peers were sent: the miner-peer
+    // A candidate made for an address is not a template the node emitted: the `own_block_found`
     // path does not take a seal for it.
     assert_eq!(
         node.own_block_found(first.header, seal(&first.header), NOW),
@@ -7620,7 +7246,7 @@ fn a_candidate_whose_transaction_left_the_pool_is_replaced_at_once() {
         }
     );
     assert_ne!(second.block_hash, first.block_hash);
-    // The rebuilt template went to the miner-peer path as any other.
+    // The rebuilt template is remembered for `own_block_found` as any other.
     let rebuilt = templates(&node.drain_actions());
     assert_eq!(rebuilt.len(), 1);
     assert_eq!(
@@ -7693,7 +7319,7 @@ fn a_node_with_no_template_refuses_a_candidate() {
     assert!(node.address_candidate(BlockHash::from([1; 32])).is_none());
 
     // A producer that syncs: a peer has more work, so block production stops, and the
-    // candidates made before are forgotten with those of the miner peers.
+    // candidates made before are forgotten with the templates the node emitted.
     let mut node = node_with(with_producer(config()));
     let before = node.candidate_for(address(50), NOW).unwrap();
     connect_with_work(&mut node, 1, true, Work::from(200));
@@ -7845,7 +7471,7 @@ fn a_proof_for_a_candidate_stores_its_block_which_pays_the_address_of_the_call()
     assert_eq!(*node.account(address(51)).balance, second.credit);
     assert_eq!(*node.account(address(50)).balance, 0);
     assert_eq!(*node.account(address(PRODUCER)).balance, 0);
-    // It is announced to the peer, as a block a miner peer sealed is.
+    // It is announced to the peer, as any block the node made is.
     let announced = Message::BlockAnnounce(relayed(
         second.header,
         vec![TxListEntry::of_transaction(&payment)],
@@ -7875,14 +7501,14 @@ fn a_proof_for_a_hash_that_is_of_no_candidate_is_refused_before_it_is_read() {
     let mut node = node_with(with_producer(config()));
     let genesis = node.tip().hash;
     let held = node.candidate_for(address(50), NOW).unwrap();
-    // A header of the same template that no call answered with: the one the miner peers
-    // were sent, which the old path would take.
-    let of_the_miner_peers = node.template().unwrap().header;
-    assert_ne!(of_the_miner_peers.hash(), held.block_hash);
+    // A header of the same template that no call answered with: the one the node
+    // emitted, which `own_block_found` would take.
+    let of_the_template = node.template().unwrap().header;
+    assert_ne!(of_the_template.hash(), held.block_hash);
     assert_eq!(
         node.aux_proof_submitted(
-            of_the_miner_peers.hash(),
-            &aux_pow_bytes(&seal(&of_the_miner_peers)),
+            of_the_template.hash(),
+            &aux_pow_bytes(&seal(&of_the_template)),
             NOW
         ),
         Err(AuxProofRefusal::UnknownCandidate)

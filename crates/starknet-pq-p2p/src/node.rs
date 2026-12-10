@@ -23,7 +23,7 @@ use crate::executor::{Executor, SignedBody};
 use crate::hash::{Address, AuthorizationDigest, BlockHash, Digest, TxHash};
 use crate::merkle::tx_list_root;
 use crate::message::{
-    BlockTxIds, BlockTxIdsReply, BodiesReply, CandidateSeal, Channel, GetHeaders, Handshake,
+    BlockTxIds, BlockTxIdsReply, BodiesReply, Channel, GetHeaders, Handshake,
     MAX_BLOCKS_PER_TX_IDS_REQUEST, MAX_TX_IDS_PER_ANNOUNCE, MAX_TX_IDS_PER_REQUEST, Message,
     TxsReply,
 };
@@ -162,13 +162,9 @@ pub enum Action {
         ip: IpAddr,
         until: u64,
     },
-    /// The producer's template changed; a new one was sent to the miner peers as a block
-    /// candidate. `None` when block production stops.
+    /// The producer's template changed. `None` when block production stops.
     Template(Option<Template>),
     TipChanged(ChainTip),
-    /// A miner's block candidates changed: these are all it may seal now, one per peer, in
-    /// peer-ID order. Empty when the tip changed.
-    BlockCandidates(Vec<(PeerId, BlockHeader)>),
     /// Call [`Node::delayed_tx_requests_due`] with `batch` once `delay_millis` have passed.
     /// The node's clock counts whole seconds, so the transport keeps this time.
     DelayTxRequests {
@@ -962,7 +958,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 version: self.config.max_version,
                 network: self.config.network,
                 relay_txs: self.config.relay_txs,
-                seals_candidates: self.config.seals_candidates,
                 tip: tip.hash,
                 work: tip.total_work,
             }),
@@ -1001,10 +996,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             Message::Headers(headers) => self.on_headers(peer, headers, now),
             Message::GetBlockTxIds(block_hashes) => self.on_get_block_tx_ids(peer, &block_hashes),
             Message::BlockTxIds(reply) => self.on_block_tx_ids(peer, reply, now),
-            Message::Candidate(header) => self.on_candidate(peer, header, now),
-            Message::CandidateSeal(candidate_seal) => {
-                self.on_candidate_seal(peer, candidate_seal, now);
-            }
             Message::GetBodies(tx_ids) => self.on_get_bodies(peer, &tx_ids),
             Message::Bodies(reply) => self.on_bodies(peer, reply, now),
             Message::GetProvenRanges(after) => self.on_get_proven_ranges(peer, after),
@@ -1217,8 +1208,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     }
 
     /// `seal` seals `header`, a block candidate this producer announced on the current tip
-    /// (design §6.5, "own block found"): the local entry of what a miner peer's `CandidateSeal`
-    /// does.
+    /// (design §6.5, "own block found").
     pub fn own_block_found(
         &mut self,
         header: BlockHeader,
@@ -1376,7 +1366,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// answered with (design §6.8); `aux_pow_bytes` are the proof as pool software sends it
     /// ([`seal_from_aux_pow`]), and `now` is in seconds since the Unix epoch. When the proof
     /// passes the seal check of design §6.1 the candidate's block is stored, becomes the
-    /// tip and is relayed, as a block a miner peer sealed is (design §6.5). Returns the
+    /// tip and is relayed (design §6.5). Returns the
     /// block's hash, which is `block_hash`.
     ///
     /// The candidate is looked up before the proof is read, as Namecoin's `submitauxblock`
@@ -1516,122 +1506,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         }
     }
 
-    /// A miner peer sealed a block candidate (design §6.5). A candidate this producer no longer
-    /// remembers is ignored: the tip moved since, or the seal is late. The seal verifies
-    /// itself, so it is taken from any peer.
-    fn on_candidate_seal(&mut self, peer: PeerId, candidate_seal: CandidateSeal, now: u64) {
-        let CandidateSeal { block_hash, seal } = candidate_seal;
-        let Some(template) = self.announced_candidate(block_hash) else {
-            return;
-        };
-        // The block hash does not cover the seal: a seal that fails says nothing about the
-        // candidate, which another seal may still complete.
-        if seal
-            .check(
-                &block_hash,
-                self.rules.chain_id(),
-                template.header.difficulty_target,
-            )
-            .is_err()
-        {
-            self.disconnect(peer, DisconnectReason::InvalidProofOfWork, now);
-            return;
-        }
-        // A failure here is the node's own: its template did not pass state validation.
-        let _ = self.store_own_block(template, *seal, now);
-    }
-
-    // ---------------------------------------------------------------------------------------
-    // A miner's block candidates (design §6.5)
-    // ---------------------------------------------------------------------------------------
-
-    /// The block candidates this miner may seal: the newest of each peer that extends the tip,
-    /// in peer-ID order.
-    pub fn block_candidates(&self) -> Vec<(PeerId, BlockHeader)> {
-        let mut candidates: Vec<(PeerId, BlockHeader)> = self
-            .peers
-            .iter()
-            .filter_map(|(peer, state)| state.candidate.map(|header| (*peer, header)))
-            .collect();
-        candidates.sort_by_key(|(peer, _)| *peer);
-        candidates
-    }
-
-    /// Sends `seal` for the block `block_hash` to `peer`, and to nobody else, if that is still
-    /// the candidate the miner holds from it. Returns whether it was sent.
-    pub fn submit_seal(&mut self, peer: PeerId, block_hash: BlockHash, seal: Seal) -> bool {
-        let holds_candidate = self
-            .peers
-            .get(&peer)
-            .and_then(|state| state.candidate)
-            .is_some_and(|header| header.hash() == block_hash);
-        if holds_candidate {
-            self.send(
-                peer,
-                Message::CandidateSeal(CandidateSeal {
-                    block_hash,
-                    seal: Box::new(seal),
-                }),
-            );
-        }
-        holds_candidate
-    }
-
-    /// A producer's block candidate. Only a miner that is not syncing keeps it, and only if it
-    /// extends the tip; one for another parent is a race with a block on its way, not a fault.
-    /// The checks are a header's without its seal: the miner never sees the transactions.
-    fn on_candidate(&mut self, peer: PeerId, header: BlockHeader, now: u64) {
-        if !self.config.seals_candidates || !self.is_synced() {
-            return;
-        }
-        let tip = self.chain.tip();
-        if header.parent_hash != tip.hash {
-            return;
-        }
-        let parent = *self.chain.get(tip.hash).expect("tip is stored");
-        let header_check =
-            self.check_header_without_seal(&header, &parent, &|hash| self.block_view(hash));
-        match header_check {
-            Ok(()) => {}
-            Err(HeaderRefusal::Violation(reason)) => {
-                self.disconnect(peer, reason, now);
-                return;
-            }
-            // The tip's ancestors are all stored, so only a rule that reads further than
-            // genesis gives no target here. A candidate that cannot be judged is not kept.
-            Err(HeaderRefusal::UnknownAncestor) => return,
-        }
-        let state = self.peers.get_mut(&peer).expect("a handshaken peer");
-        if state.candidate != Some(header) {
-            state.candidate = Some(header);
-            self.emit_candidates();
-        }
-    }
-
-    fn emit_candidates(&mut self) {
-        let candidates = self.block_candidates();
-        self.actions.push(Action::BlockCandidates(candidates));
-    }
-
-    /// Sends the block candidate `header` to `peers`.
-    fn send_candidate(&mut self, peers: Vec<PeerId>, header: BlockHeader) {
-        for peer in peers {
-            self.send(peer, Message::Candidate(header));
-        }
-    }
-
-    /// Handshaken miner peers, in id order.
-    fn miner_peers(&self) -> Vec<PeerId> {
-        let mut peers: Vec<PeerId> = self
-            .peers
-            .iter()
-            .filter(|(_, peer)| peer.is_handshaken() && peer.seals_candidates)
-            .map(|(id, _)| *id)
-            .collect();
-        peers.sort();
-        peers
-    }
-
     // ---------------------------------------------------------------------------------------
     // Handshake (design §2.1)
     // ---------------------------------------------------------------------------------------
@@ -1664,7 +1538,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         }
         let state = self.peers.get_mut(&peer).expect("checked above");
         state.relay_txs = Some(handshake.relay_txs);
-        state.seals_candidates = handshake.seals_candidates;
         state.version = Some(agreed);
         state.claimed_tip = Some(handshake.tip);
         state.claimed_work = handshake.work;
@@ -1672,12 +1545,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             self.start_sync_with(peer, now);
             // Mining stops while a sync is under way (design §3.7).
             self.rebuild_template(now, false);
-        }
-        if handshake.seals_candidates
-            && let Some(template) = self.template()
-        {
-            let header = template.header;
-            self.send_candidate(vec![peer], header);
         }
     }
 
@@ -3453,14 +3320,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         if new_tip {
             self.actions.push(Action::TipChanged(tip));
         }
-        // A miner's candidates were for the tip before.
-        let mut candidate_dropped = false;
-        for state in self.peers.values_mut() {
-            candidate_dropped |= state.candidate.take().is_some();
-        }
-        if candidate_dropped {
-            self.emit_candidates();
-        }
         self.rebuild_template(now, true);
     }
 
@@ -3662,23 +3521,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             return Err(HeaderRefusal::Violation(
                 DisconnectReason::InvalidProofOfWork,
             ));
-        }
-        self.check_base_price(header, parent)?;
-        check_timestamp(header, parent)?;
-        target_check
-    }
-
-    /// [`Self::check_header`] for a block candidate, which has no seal yet: the same checks in
-    /// the same order, but for the work.
-    fn check_header_without_seal(
-        &self,
-        header: &BlockHeader,
-        parent: &StoredHeader,
-        ancestor: &dyn Fn(BlockHash) -> Option<StoredHeader>,
-    ) -> Result<(), HeaderRefusal> {
-        let target_check = self.check_target(header, parent, ancestor);
-        if let Err(HeaderRefusal::Violation(_)) = target_check {
-            return target_check;
         }
         self.check_base_price(header, parent)?;
         check_timestamp(header, parent)?;
@@ -4314,7 +4156,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             if template.is_none() || !on_the_same_tip {
                 producer.candidates.clear();
             }
-            let mut candidate = None;
             if let Some(template) = &template {
                 producer.last_shared = shared;
                 producer.template = Some(template.clone());
@@ -4323,7 +4164,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                         producer.announced.pop_front();
                     }
                     producer.announced.push_back(template.clone());
-                    candidate = Some(template.header);
                 }
             } else {
                 producer.announced.clear();
@@ -4332,10 +4172,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             producer.forget_unlisted_candidate_txs();
             producer.last_rebuild = now;
             self.actions.push(Action::Template(template));
-            if let Some(header) = candidate {
-                let miner_peers = self.miner_peers();
-                self.send_candidate(miner_peers, header);
-            }
         }
         let mut freed_senders = Vec::new();
         for failed_tx in failed {
@@ -4509,11 +4345,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
 
     /// Forgets a peer: its in-flight requests move to their fallbacks.
     fn remove_peer(&mut self, peer: PeerId, now: u64) {
-        let Some(removed) = self.peers.remove(&peer) else {
+        if self.peers.remove(&peer).is_none() {
             return;
-        };
-        if removed.candidate.is_some() {
-            self.emit_candidates();
         }
         let mut to_retry = Vec::new();
         for (tx_id, request) in &mut self.in_flight {
