@@ -35,8 +35,7 @@ use crate::producer::{
 };
 use crate::proof_verifier::{ProofCheckId, ProofVerifier};
 use crate::recent::RecentSet;
-use crate::release_log::{LoggedRelease, ReleaseLog};
-use crate::release_outcome::{ReleaseEffect, ReleaseListEntry, outcomes_of};
+use crate::release_outcome::{ReleaseEffect, ReleaseListEntry};
 use crate::rules::ConsensusRules;
 use crate::seal::{Seal, SealError};
 use crate::storage::{
@@ -537,8 +536,6 @@ pub struct Node<S, R> {
     /// choice does not read this, and searches in its first run either way.
     tip_was_best_stored_block_at_start: bool,
     metrics: NodeMetrics,
-    /// The release outcomes of the blocks connected last, by the transfer each is of.
-    release_log: ReleaseLog,
     actions: Vec<Action>,
     /// For each peer, the index in `actions` of the last message queued to its control
     /// connection since the actions were last drained: an announcement or a request of
@@ -669,7 +666,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             tip_is_best_stored_block: false,
             tip_was_best_stored_block_at_start,
             metrics: NodeMetrics::default(),
-            release_log: ReleaseLog::default(),
             actions: Vec::new(),
             last_control_send: HashMap::new(),
             proof_verifier: None,
@@ -886,14 +882,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             // of each transfer it queued (format version 15), so a transfer without one was
             // paid.
             .unwrap_or(TransferEffect::Paid)
-    }
-
-    /// What the release phases of the top blocks of the current chain did with the delayed
-    /// transfer requested by `tx_id`, oldest first ([`ReleaseLog::outcomes`]): empty when
-    /// none of them examined it, or when the outcome is deeper than the log answers for or
-    /// older than the node's start.
-    pub fn release_outcomes(&self, tx_id: TxHash) -> &[LoggedRelease] {
-        self.release_log.outcomes(tx_id)
     }
 
     pub fn peer(&self, peer: PeerId) -> Option<&Peer> {
@@ -3309,7 +3297,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         }
         self.metrics.blocks_disconnected += 1;
         self.metrics.txs_disconnected += tx_ids.len() as u64;
-        self.release_log.disconnected(block_hash);
         self.returning.extend(tx_ids);
     }
 
@@ -3370,13 +3357,12 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         self.storage.write(ops);
         self.metrics.blocks_connected += 1;
         self.metrics.txs_connected += tx_ids.len() as u64;
-        self.record_releases(block_hash, &applied.releases);
+        self.count_releases(&applied.releases);
         true
     }
 
-    /// `block_hash` joined the current chain with `releases`: their outcomes are logged and
-    /// counted.
-    pub(crate) fn record_releases(&mut self, block_hash: BlockHash, releases: &[ReleaseListEntry]) {
+    /// A block joined the current chain with `releases`: their outcomes are counted.
+    pub(crate) fn count_releases(&mut self, releases: &[ReleaseListEntry]) {
         for release in releases {
             // Metrics: a count of outcomes, which decides nothing.
             let counter = match release.outcome.effect {
@@ -3389,8 +3375,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             };
             *counter += 1;
         }
-        self.release_log
-            .connected(block_hash, &outcomes_of(releases));
     }
 
     /// E8: a block failed state validation. The verdict is permanent: it depends only on the

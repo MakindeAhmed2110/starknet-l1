@@ -8,9 +8,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ledger_core::transaction_kinds::Transaction;
 use ledger_core::{AccountRecord, Address, TxHash};
-use starknet_pq_net::service::{NodeHandle, ReleaseReport, ServiceStopped};
+use starknet_pq_net::service::{NodeHandle, ServiceStopped};
 use starknet_pq_p2p::hash::BlockHash;
 use starknet_pq_p2p::node::{Placement, SubmitOutcome};
+use starknet_pq_p2p::transfer_status::{DelayedStatus, DelayedStatusError};
 use starknet_pq_p2p::units::PeerId;
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
@@ -342,12 +343,12 @@ pub(crate) trait NodeReads {
     /// The record of `address` at the node's tip ([`NodeHandle::account`]).
     async fn account(&self, address: Address) -> Result<AccountRecord, ServiceStopped>;
 
-    /// [`NodeHandle::release_reports`]: a report on each of `transfers`, in their order, in one
-    /// round trip.
-    async fn release_reports(
+    /// [`NodeHandle::delayed_statuses`]: where the delayed transfer requested by each of
+    /// `tx_ids` stands, in their order, in one round trip.
+    async fn delayed_statuses(
         &self,
-        transfers: Vec<(TxHash, Option<BlockHash>)>,
-    ) -> Result<Vec<ReleaseReport>, ServiceStopped>;
+        tx_ids: Vec<TxHash>,
+    ) -> Result<Vec<Result<Option<DelayedStatus>, DelayedStatusError>>, ServiceStopped>;
 }
 
 impl NodeReads for NodeHandle {
@@ -366,54 +367,48 @@ impl NodeReads for NodeHandle {
         NodeHandle::account(self, address).await
     }
 
-    async fn release_reports(
+    async fn delayed_statuses(
         &self,
-        transfers: Vec<(TxHash, Option<BlockHash>)>,
-    ) -> Result<Vec<ReleaseReport>, ServiceStopped> {
-        NodeHandle::release_reports(self, transfers).await
+        tx_ids: Vec<TxHash>,
+    ) -> Result<Vec<Result<Option<DelayedStatus>, DelayedStatusError>>, ServiceStopped> {
+        NodeHandle::delayed_statuses(self, tx_ids).await
     }
 }
 
 /// Asks `node` what became of every delayed transfer `wallet` follows, and has the wallet take
-/// the answers in: one round trip a refresh, however many it follows. With each transfer goes
-/// the block the wallet saw it end in, so that an end the release log no longer holds stands
-/// while that block is on the chain.
+/// the answers in: one round trip a refresh, however many it follows. A transfer whose status
+/// the node cannot give, because its status index breaks its own rules, stays as the wallet
+/// last saw it, and a warning says why.
 async fn follow_releases(
     node: &impl NodeReads,
     wallet: &SharedWallet,
 ) -> Result<(), ServiceStopped> {
-    let (followed, transfers): (Vec<_>, Vec<_>) = {
-        let wallet = lock(wallet);
-        wallet
-            .followed_transfers()
-            .into_iter()
-            .map(|(account, nonce, tx_id)| {
-                let end_block = wallet.end_block(account, nonce);
-                ((account, nonce, tx_id), (tx_id, end_block))
-            })
-            .unzip()
-    };
+    let followed = lock(wallet).followed_transfers();
     if followed.is_empty() {
         return Ok(());
     }
-    let reports = node.release_reports(transfers).await?;
+    let tx_ids = followed.iter().map(|(_, _, tx_id)| *tx_id).collect();
+    let statuses = node.delayed_statuses(tx_ids).await?;
     assert_eq!(
-        reports.len(),
+        statuses.len(),
         followed.len(),
         "the node answers for every transfer it is asked about"
     );
-    for ((account, nonce, tx_id), report) in followed.into_iter().zip(reports) {
-        let ReleaseReport {
-            last_release,
-            end_on_chain,
-        } = report;
-        let last_effect = last_release.map(|release| release.effect);
-        match lock(wallet).observe_release(account, nonce, last_release, end_on_chain) {
+    for ((account, nonce, tx_id), status) in followed.into_iter().zip(statuses) {
+        let status = match status {
+            Ok(status) => status,
+            Err(error) => {
+                warn!(target: "wallet", account, tx = %tx_id, %error, "no status of a delayed transfer");
+                continue;
+            }
+        };
+        match lock(wallet).observe_release(account, nonce, status) {
             Some(TransferEnd::Released) => {
                 debug!(target: "wallet", account, tx = %tx_id, "delayed transfer released");
             }
             Some(TransferEnd::Dropped) => {
-                info!(target: "wallet", account, tx = %tx_id, effect = ?last_effect, "delayed transfer dropped");
+                let state = status.map(|status| status.state);
+                info!(target: "wallet", account, tx = %tx_id, state = ?state, "delayed transfer dropped");
             }
             None => {}
         }

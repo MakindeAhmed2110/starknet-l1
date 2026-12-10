@@ -8912,10 +8912,9 @@ fn test_a_fake_guarded_accounts_co_signed_transfer_waits_and_is_released() {
 }
 
 #[test]
-fn test_a_release_is_logged_and_counted_with_its_block_and_leaves_the_log_with_it() {
-    let (mut node, peer, transfer, due_time) = node_with_a_waiting_transfer();
+fn test_a_release_is_counted_with_its_block_and_stays_counted_when_the_block_leaves() {
+    let (mut node, peer, _, due_time) = node_with_a_waiting_transfer();
     let request_block = node.tip().hash;
-    assert_eq!(node.release_outcomes(transfer.tx_hash()), &[]);
     let releases = |node: &TestNode| {
         let metrics = node.metrics();
         (
@@ -8925,21 +8924,13 @@ fn test_a_release_is_logged_and_counted_with_its_block_and_leaves_the_log_with_i
             metrics.releases_dropped_insufficient_funds,
         )
     };
-    // The block at the due time releases the transfer: the outcome is logged with that
-    // block, and counted.
-    let release_block = release_at(&mut node, peer, due_time);
-    assert_eq!(
-        node.release_outcomes(transfer.tx_hash()),
-        &[LoggedRelease {
-            block_hash: release_block,
-            effect: ReleaseEffect::Released,
-        }]
-    );
+    // The block at the due time releases the transfer: the outcome is counted.
+    release_at(&mut node, peer, due_time);
     assert_eq!(releases(&node), (1, 0, 0, 0));
     assert_eq!(balance(&node, 9), WAITING_TRANSFER_AMOUNT);
 
     // A heavier branch of two blocks stamped before the due time takes the release off the
-    // chain: the outcome leaves the log, and the count stays, as `blocks_connected` does.
+    // chain: the count stays, as `blocks_connected` does.
     let request_time = node.chain().get(request_block).unwrap().header.timestamp;
     let first = block_on(request_block, &[], request_time + 1 - NOW);
     let second = block_on(first.hash(), &[], request_time + 2 - NOW);
@@ -8948,23 +8939,15 @@ fn test_a_release_is_logged_and_counted_with_its_block_and_leaves_the_log_with_i
     announce(&mut node, peer, &second);
     assert_eq!(node.tip().hash, second.hash());
     assert_eq!(node.metrics().blocks_disconnected, 1);
-    assert_eq!(node.release_outcomes(transfer.tx_hash()), &[]);
     assert_eq!(releases(&node), (1, 0, 0, 0));
     assert_eq!(balance(&node, 9), 0);
 
     // The transfer is still due: a block on the new tip at the due time releases it again,
-    // logged with that block and counted once more.
+    // counted once more.
     let release_again = release_at(&mut node, peer, due_time);
     assert_eq!(
         node.chain().get(release_again).unwrap().header.parent_hash,
         second.hash()
-    );
-    assert_eq!(
-        node.release_outcomes(transfer.tx_hash()),
-        &[LoggedRelease {
-            block_hash: release_again,
-            effect: ReleaseEffect::Released,
-        }]
     );
     assert_eq!(releases(&node), (2, 0, 0, 0));
     assert_eq!(balance(&node, 9), WAITING_TRANSFER_AMOUNT);

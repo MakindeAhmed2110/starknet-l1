@@ -1,12 +1,11 @@
 //! The wallet's accounts and the transactions it sent, without I/O.
 //!
 //! The caller feeds it the timestamp of the node's tip ([`Wallet::observe_tip`]), what the
-//! node's state says about each account ([`Wallet::observe`]) and what the node's release log
-//! says about each delayed transfer it follows ([`Wallet::observe_release`]), and asks it to
-//! pay, to cancel an account's delayed transfers or to overdraw it ([`Wallet::pay`] with an
-//! [`Order`]), and
-//! which transactions to announce again ([`Wallet::due_rebroadcasts`]). Time is passed in as
-//! seconds, so it is deterministic.
+//! node's state says about each account ([`Wallet::observe`]) and where the node's status
+//! index says each delayed transfer it follows stands ([`Wallet::observe_release`]), and asks
+//! it to pay, to cancel an account's delayed transfers or to overdraw it ([`Wallet::pay`] with
+//! an [`Order`]), and which transactions to announce again ([`Wallet::due_rebroadcasts`]).
+//! Time is passed in as seconds, so it is deterministic.
 
 use core::fmt;
 use std::collections::BTreeMap;
@@ -22,9 +21,7 @@ use ledger_core::{
     max_fee, num_required_signatures,
 };
 use starknet_pq_metrics::histogram::Histogram;
-use starknet_pq_p2p::hash::BlockHash;
-use starknet_pq_p2p::release_log::LoggedRelease;
-use starknet_pq_p2p::release_outcome::ReleaseEffect;
+use starknet_pq_p2p::transfer_status::{DelayedState, DelayedStatus};
 
 /// The buckets of [`WalletTimings::inclusion`], in milliseconds: 1 second to 10 minutes.
 pub const INCLUSION_BOUNDS_MS: &[u64] = &[
@@ -173,9 +170,10 @@ struct Sent {
     /// Whether it is a delayed transfer: a transfer of an account whose transfers wait, so its
     /// block requests it and a later block's release phase releases or drops it.
     waits: bool,
-    /// While it is confirmed and `waits`: what the last release phase that examined it did,
-    /// with that phase's block, by the node's release log. `None` while none has.
-    last_release: Option<LoggedRelease>,
+    /// While it is confirmed and `waits`: where it stands at the tip, as the node last said.
+    /// `None` while the node has said nothing of it, or that the current chain holds no
+    /// request of it.
+    delayed_state: Option<DelayedState>,
     /// While it has ended: its account's nonce when the wallet saw the block that ended it
     /// end it, set again when a reorg has another block end it. Its account may have used
     /// many nonces while it waited, so `keep_nonces` counts from here: a reorg that takes out
@@ -198,21 +196,21 @@ impl Sent {
     }
 
     /// What became of the delayed transfer in the end, once a release phase released or
-    /// dropped it.
+    /// dropped it. One a config change canceled has not ended until a release phase drops it:
+    /// a reorg that takes out the change before then can still pay it, so its amounts stay
+    /// promised.
     fn end(&self) -> Option<TransferEnd> {
-        match self.last_release?.effect {
-            ReleaseEffect::Released => Some(TransferEnd::Released),
-            ReleaseEffect::DroppedCanceled | ReleaseEffect::DroppedInsufficientFunds => {
-                Some(TransferEnd::Dropped)
-            }
-            ReleaseEffect::Rescheduled { .. } => None,
+        match self.delayed_state? {
+            DelayedState::Waiting
+            | DelayedState::Dropped {
+                block_hash: None, ..
+            } => None,
+            DelayedState::Released { .. } => Some(TransferEnd::Released),
+            DelayedState::Dropped {
+                block_hash: Some(_),
+                ..
+            } => Some(TransferEnd::Dropped),
         }
-    }
-
-    /// The block whose release phase released or dropped it, once one did.
-    fn end_block(&self) -> Option<BlockHash> {
-        self.end()?;
-        self.last_release.map(|release| release.block_hash)
     }
 }
 
@@ -689,7 +687,7 @@ impl Wallet {
                     Some(TransferEnd::Dropped) => self.dropped -= 1,
                     None => {}
                 }
-                sent.last_release = None;
+                sent.delayed_state = None;
                 sent.ended_at_nonce = None;
             }
         }
@@ -853,7 +851,7 @@ impl Wallet {
             confirmed: false,
             inclusion_timed: false,
             waits: is_transfer && self.accounts[account].account.transfers_wait(),
-            last_release: None,
+            delayed_state: None,
             ended_at_nonce: None,
         };
         if self.accounts[account].sent.insert(nonce, sent).is_none() {
@@ -861,9 +859,9 @@ impl Wallet {
         }
     }
 
-    /// The delayed transfers to ask the node's release log about, each with its account and
-    /// nonce: every one the chain includes that the wallet remembers, released or dropped
-    /// ones too, since a reorg can take out the block that released or dropped one.
+    /// The delayed transfers to ask the node about ([`Self::observe_release`]), each with its
+    /// account and nonce: every one the chain includes that the wallet remembers, released or
+    /// dropped ones too, since a reorg can take out the block that released or dropped one.
     pub fn followed_transfers(&self) -> Vec<(usize, Nonce, TxHash)> {
         self.accounts
             .iter()
@@ -879,33 +877,27 @@ impl Wallet {
     }
 
     /// Takes in what the node says of the delayed transfer sent from `account` at `nonce`:
-    /// `last_release`, the last outcome of a release phase that examined it by the node's
-    /// release log, and `end_on_chain`, whether the block the wallet saw it released or
-    /// dropped in is still on the node's current chain ([`Self::end_block`]). With no outcome
-    /// logged, the transfer waits again, unless that block is on the chain: the log answers
-    /// for the top blocks of the chain only, and the end stands below them. Returns how the
-    /// transfer ended if it just did: released or dropped now, and not when the wallet last
-    /// looked. Nothing changes for a transaction that is not a confirmed delayed transfer.
+    /// `status`, where it stands at the tip by the node's status index (`Node::delayed_status`).
+    /// With `None`, the current chain holds no request of it, as for a moment after a reorg,
+    /// and it waits again. Returns how the transfer ended if it just did: released or dropped
+    /// now, and not when the wallet last looked. Nothing changes for a transaction that is not
+    /// a confirmed delayed transfer.
     pub fn observe_release(
         &mut self,
         account: usize,
         nonce: Nonce,
-        last_release: Option<LoggedRelease>,
-        end_on_chain: bool,
+        status: Option<DelayedStatus>,
     ) -> Option<TransferEnd> {
         let state_nonce = *self.accounts[account].record.nonce;
         let sent = self.accounts[account].sent.get_mut(&*nonce)?;
         if !(sent.confirmed && sent.waits) {
             return None;
         }
-        if last_release.is_none() && end_on_chain && sent.end().is_some() {
-            return None;
-        }
         let end_before = sent.end();
-        let end_block_before = sent.end_block();
-        sent.last_release = last_release;
+        let state_before = sent.delayed_state;
+        sent.delayed_state = status.map(|status| status.state);
         let end_now = sent.end();
-        if sent.end_block() != end_block_before {
+        if sent.delayed_state != state_before {
             // It ended, waits again, or ended again in another block once a reorg took out the
             // one that ended it: `keep_nonces` counts from the account's nonce now.
             sent.ended_at_nonce = end_now.map(|_| state_nonce);
@@ -924,13 +916,6 @@ impl Wallet {
             None => {}
         }
         end_now
-    }
-
-    /// The block whose release phase released or dropped the delayed transfer sent from
-    /// `account` at `nonce`, as the wallet last saw: `None` while it waits, and for a
-    /// transaction that is not a confirmed delayed transfer.
-    pub fn end_block(&self, account: usize, nonce: Nonce) -> Option<BlockHash> {
-        self.accounts[account].sent.get(&*nonce)?.end_block()
     }
 
     /// Forgets the transaction sent from `account` at `nonce`: the node did not take it.

@@ -28,7 +28,6 @@ use crate::node::tests::{
 use crate::node::{Action, DisconnectReason, ExtendProvenChainError, PROOF_REQUEST_TIMEOUT_SECS};
 use crate::proof_verifier::{ProofCheckId, ProofVerifier};
 use crate::proven_ranges_reply::ProvenRangesReply;
-use crate::release_log::LoggedRelease;
 use crate::release_outcome::{ReleaseEffect, ReleaseListEntry, ReleaseOutcome, release_commitment};
 use crate::storage::{
     DelayedTransfer, DelayedTransferKey, MemoryStorage, StateRow, StateStorage, Storage, WriteOp,
@@ -37,7 +36,7 @@ use crate::transaction::test_support::{
     address, body, key_hash, one_transfer_gas, signing_key, transaction,
 };
 use crate::transaction::{ActionBody, Transaction};
-use crate::transfer_status::{DelayedRequest, TransferStatusEntry};
+use crate::transfer_status::{DelayedRequest, DelayedState, DelayedStatus, TransferStatusEntry};
 use crate::units::{Height, PeerId};
 
 /// The lister as the syncing node numbers it, and the syncing node as the lister does.
@@ -323,11 +322,13 @@ fn test_a_release_in_a_synced_interval_is_logged_and_counted() {
     announce(&mut lister, PeerId(1), &release_block);
     assert_eq!(lister.tip().hash, release_block.hash());
     hashes.push(release_block.hash());
-    let logged = [LoggedRelease {
-        block_hash: release_block.hash(),
-        effect: ReleaseEffect::Released,
-    }];
-    assert_eq!(lister.release_outcomes(txs[1].tx_hash()), &logged);
+    let released_status = Ok(Some(DelayedStatus {
+        state: DelayedState::Released {
+            block_hash: release_block.hash(),
+        },
+        release_time: due_time,
+    }));
+    assert_eq!(lister.delayed_status(txs[1].tx_hash()), released_status);
     pool_peer(&mut lister, SYNCER.0);
     lister.drain_actions();
     // The second range ends at the release block, which holds no transaction.
@@ -350,7 +351,7 @@ fn test_a_release_in_a_synced_interval_is_logged_and_counted() {
     // Synced from the proof: no signature verified.
     assert_eq!(syncer.metrics().signatures_verified, 0);
     assert_eq!(syncer.metrics().blocks_connected, 3);
-    assert_eq!(syncer.release_outcomes(txs[1].tx_hash()), &logged);
+    assert_eq!(syncer.delayed_status(txs[1].tx_hash()), released_status);
     // The synced release block's list is stored with it, as when it is executed alone: the
     // guarded account's transfer, released.
     assert_eq!(

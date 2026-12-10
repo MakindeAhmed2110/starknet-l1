@@ -1180,7 +1180,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         for (block, releases) in sync.blocks.iter().zip(&block_releases) {
             self.chain.insert(block.block_hash, block.stored);
             self.chain.connect(block.block_hash);
-            self.record_releases(block.block_hash, releases);
+            self.count_releases(releases);
         }
         // The state after the interval is the one the copy reached: its cache of account
         // records is the node's from here.

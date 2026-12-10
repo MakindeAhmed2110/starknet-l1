@@ -25,7 +25,6 @@ use starknet_pq_p2p::peer::Direction;
 use starknet_pq_p2p::producer::Template;
 use starknet_pq_p2p::proof_verifier::{ProofCheckId, ProofVerifier};
 use starknet_pq_p2p::proven_ranges_reply::RangeListing;
-use starknet_pq_p2p::release_log::LoggedRelease;
 use starknet_pq_p2p::release_outcome::ReleaseListEntry;
 use starknet_pq_p2p::rules::ConsensusRules;
 use starknet_pq_p2p::seal::Seal;
@@ -151,19 +150,6 @@ pub struct TxStatus {
     pub delayed: Result<Option<DelayedStatus>, DelayedStatusError>,
 }
 
-/// What the node says of one delayed transfer a wallet follows
-/// ([`NodeHandle::release_reports`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ReleaseReport {
-    /// What the release phase of the newest block that examined the transfer did with it: the
-    /// last of [`Node::release_outcomes`]; `None` where the node's release log holds nothing
-    /// of it.
-    pub last_release: Option<LoggedRelease>,
-    /// Whether the block asked about with the transfer is on the node's current chain;
-    /// `false` when none was.
-    pub end_on_chain: bool,
-}
-
 /// Which stored block a read is about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BlockSelector {
@@ -279,9 +265,9 @@ enum Command {
     AccountAtTip(Address, oneshot::Sender<AccountAtTip>),
     TipWithHeader(oneshot::Sender<Option<TipWithHeader>>),
     TxStatus(TxHash, oneshot::Sender<TxStatus>),
-    ReleaseReports(
-        Vec<(TxHash, Option<BlockHash>)>,
-        oneshot::Sender<Vec<ReleaseReport>>,
+    DelayedStatuses(
+        Vec<TxHash>,
+        oneshot::Sender<Vec<Result<Option<DelayedStatus>, DelayedStatusError>>>,
     ),
     BlockContents(
         BlockSelector,
@@ -522,14 +508,14 @@ impl NodeHandle {
         self.ask(|reply| Command::TxStatus(tx_id, reply)).await
     }
 
-    /// A report on each of `transfers`, in their order: each is the ID of a delayed transfer,
-    /// with the block a wallet saw it released or dropped in, if any. One round trip answers
-    /// for all of them, on one view of the chain.
-    pub async fn release_reports(
+    /// Where the delayed transfer requested by each of `tx_ids` stands at the tip, in their
+    /// order ([`Node::delayed_status`]). One round trip answers for all of them, on one view
+    /// of the chain.
+    pub async fn delayed_statuses(
         &self,
-        transfers: Vec<(TxHash, Option<BlockHash>)>,
-    ) -> Result<Vec<ReleaseReport>, ServiceStopped> {
-        self.ask(|reply| Command::ReleaseReports(transfers, reply))
+        tx_ids: Vec<TxHash>,
+    ) -> Result<Vec<Result<Option<DelayedStatus>, DelayedStatusError>>, ServiceStopped> {
+        self.ask(|reply| Command::DelayedStatuses(tx_ids, reply))
             .await
     }
 
@@ -1180,17 +1166,12 @@ where
                     delayed,
                 });
             }
-            Command::ReleaseReports(transfers, reply) => {
-                let reports = transfers
+            Command::DelayedStatuses(tx_ids, reply) => {
+                let statuses = tx_ids
                     .iter()
-                    .map(|(tx_id, end_block)| ReleaseReport {
-                        last_release: self.node.release_outcomes(*tx_id).last().copied(),
-                        end_on_chain: end_block.is_some_and(|block_hash| {
-                            self.node.chain().is_on_main_chain(block_hash)
-                        }),
-                    })
+                    .map(|tx_id| self.node.delayed_status(*tx_id))
                     .collect();
-                let _ = reply.send(reports);
+                let _ = reply.send(statuses);
             }
             Command::BlockContents(selector, parts, reply) => {
                 let _ = reply.send(self.block_contents(selector, parts));

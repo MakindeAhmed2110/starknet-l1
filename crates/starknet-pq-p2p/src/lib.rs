@@ -44,7 +44,6 @@ pub mod proof_verifier;
 pub mod proven_range;
 pub mod proven_ranges_reply;
 pub mod recent;
-pub mod release_log;
 pub mod release_outcome;
 mod release_phase;
 pub mod rules;

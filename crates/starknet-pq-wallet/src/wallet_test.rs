@@ -1,6 +1,8 @@
 use ledger_core::{
     AccountDefinition, AccountDelays, AlertLevel, Digest, Salt, SignerKeyHashes, Transfer,
 };
+use starknet_pq_p2p::hash::BlockHash;
+use starknet_pq_p2p::transfer_status::DropReason;
 
 use super::*;
 
@@ -646,26 +648,19 @@ fn test_an_included_delayed_transfer_waits_until_a_release_phase_releases_it() {
     assert_eq!(wallet.followed_transfers(), vec![(0, Nonce(0), delayed_tx)]);
     assert_eq!(ends(&wallet), (1, 0, 0));
 
-    // No phase examined it, then one moved it later: it still waits.
-    assert_eq!(wallet.observe_release(0, Nonce(0), None, false), None);
-    let rescheduled = ReleaseEffect::Rescheduled {
-        release_time: 1_010,
-    };
-    assert_eq!(
-        wallet.observe_release(0, Nonce(0), Some(logged(rescheduled)), false),
-        None
-    );
+    // The node holds no request of it yet, then it waits, then a phase moved it later: it
+    // still waits.
+    assert_eq!(wallet.observe_release(0, Nonce(0), None), None);
+    assert_eq!(wallet.observe_release(0, Nonce(0), waiting(1_005)), None);
+    assert_eq!(wallet.observe_release(0, Nonce(0), waiting(1_010)), None);
     assert_eq!(ends(&wallet), (1, 0, 0));
 
     // Released: reported once, counted once, and still followed.
     assert_eq!(
-        wallet.observe_release(0, Nonce(0), Some(logged(ReleaseEffect::Released)), false),
+        wallet.observe_release(0, Nonce(0), released()),
         Some(TransferEnd::Released)
     );
-    assert_eq!(
-        wallet.observe_release(0, Nonce(0), Some(logged(ReleaseEffect::Released)), false),
-        None
-    );
+    assert_eq!(wallet.observe_release(0, Nonce(0), released()), None);
     assert_eq!(ends(&wallet), (0, 1, 0));
     assert_eq!(wallet.followed_transfers(), vec![(0, Nonce(0), delayed_tx)]);
     assert!(
@@ -678,36 +673,61 @@ fn test_an_included_delayed_transfer_waits_until_a_release_phase_releases_it() {
 
 #[test]
 fn test_a_delayed_transfer_dropped_either_way_is_dropped() {
-    for effect in [
-        ReleaseEffect::DroppedCanceled,
-        ReleaseEffect::DroppedInsufficientFunds,
+    for state in [
+        dropped_state(DropReason::Canceled),
+        dropped_state(DropReason::InsufficientFunds),
     ] {
         let (mut wallet, _) = wallet_with_a_delayed_transfer();
         assert_eq!(
-            wallet.observe_release(0, Nonce(0), Some(logged(effect)), false),
+            wallet.observe_release(0, Nonce(0), status_of(state)),
             Some(TransferEnd::Dropped),
-            "{effect:?}"
+            "{state:?}"
         );
-        assert_eq!(ends(&wallet), (0, 0, 1), "{effect:?}");
+        assert_eq!(ends(&wallet), (0, 0, 1), "{state:?}");
     }
+}
+
+#[test]
+fn test_a_canceled_transfer_awaits_its_release_until_a_block_drops_it() {
+    let (mut wallet, _) = wallet_with_a_delayed_transfer();
+    let max_cost = max_cost_of(&wallet, 0, payment(100));
+    // A config change canceled it, and no block has dropped it yet: a reorg that takes out
+    // the change can still pay it, so it waits and its 100 stay promised.
+    let canceled = DelayedState::Dropped {
+        reason: DropReason::Canceled,
+        block_hash: None,
+    };
+    assert_eq!(
+        wallet.observe_release(0, Nonce(0), status_of(canceled)),
+        None
+    );
+    assert_eq!(ends(&wallet), (1, 0, 0));
+    wallet.observe(0, record(max_cost + 99, 1), 1_002);
+    assert_eq!(
+        wallet.prepare(0, payment(100)).err(),
+        Some(PayError::BalanceNotCovered)
+    );
+
+    // The release phase of `END_BLOCK` drops it: it ended, and its 100 are promised no more.
+    assert_eq!(
+        wallet.observe_release(0, Nonce(0), status_of(dropped_state(DropReason::Canceled))),
+        Some(TransferEnd::Dropped)
+    );
+    assert_eq!(ends(&wallet), (0, 0, 1));
+    assert!(wallet.prepare(0, payment(100)).is_ok());
 }
 
 #[test]
 fn test_a_reorg_takes_back_how_a_delayed_transfer_ended() {
     let (mut wallet, delayed_tx) = wallet_with_a_delayed_transfer();
-    wallet.observe_release(0, Nonce(0), Some(logged(ReleaseEffect::Released)), false);
+    wallet.observe_release(0, Nonce(0), released());
 
     // A reorg took out the block that released it: it waits again, and a phase on the new
     // branch drops it.
-    assert_eq!(wallet.observe_release(0, Nonce(0), None, false), None);
+    assert_eq!(wallet.observe_release(0, Nonce(0), waiting(1_005)), None);
     assert_eq!(ends(&wallet), (1, 0, 0));
     assert_eq!(
-        wallet.observe_release(
-            0,
-            Nonce(0),
-            Some(logged(ReleaseEffect::DroppedInsufficientFunds)),
-            false
-        ),
+        wallet.observe_release(0, Nonce(0), dropped(DropReason::InsufficientFunds)),
         Some(TransferEnd::Dropped)
     );
     assert_eq!(ends(&wallet), (0, 0, 1));
@@ -717,11 +737,8 @@ fn test_a_reorg_takes_back_how_a_delayed_transfer_ended() {
     assert_eq!(wallet.stats().reverted, 1);
     assert_eq!(wallet.followed_transfers(), vec![]);
     assert_eq!(ends(&wallet), (0, 0, 0));
-    // What the release log says of it then changes nothing.
-    assert_eq!(
-        wallet.observe_release(0, Nonce(0), Some(logged(ReleaseEffect::Released)), false),
-        None
-    );
+    // What the node says of it then changes nothing.
+    assert_eq!(wallet.observe_release(0, Nonce(0), released()), None);
     assert_eq!(ends(&wallet), (0, 0, 0));
 
     // Included again, it waits again.
@@ -731,60 +748,23 @@ fn test_a_reorg_takes_back_how_a_delayed_transfer_ended() {
 }
 
 #[test]
-fn test_an_end_the_release_log_no_longer_holds_stands_while_its_block_is_on_the_chain() {
-    let (mut wallet, _) = wallet_with_a_delayed_transfer();
-    let rescheduled = logged(ReleaseEffect::Rescheduled {
-        release_time: 1_010,
-    });
-    assert_eq!(
-        wallet.observe_release(0, Nonce(0), Some(rescheduled), false),
-        None
-    );
-    // A reschedule is no end: there is no block to look for.
-    assert_eq!(wallet.end_block(0, Nonce(0)), None);
-    assert_eq!(
-        wallet.observe_release(0, Nonce(0), Some(logged(ReleaseEffect::Released)), false),
-        Some(TransferEnd::Released)
-    );
-    assert_eq!(wallet.end_block(0, Nonce(0)), Some(END_BLOCK));
-
-    // The log holds no outcome of it any more, and the block that released it is still on the
-    // chain, below the top blocks the log answers for: it stays released.
-    assert_eq!(wallet.observe_release(0, Nonce(0), None, true), None);
-    assert_eq!(ends(&wallet), (0, 1, 0));
-    assert_eq!(wallet.end_block(0, Nonce(0)), Some(END_BLOCK));
-
-    // A reorg took that block out: it waits again, and with no end, the chain changes
-    // nothing.
-    assert_eq!(wallet.observe_release(0, Nonce(0), None, false), None);
-    assert_eq!(ends(&wallet), (1, 0, 0));
-    assert_eq!(wallet.end_block(0, Nonce(0)), None);
-    assert_eq!(wallet.observe_release(0, Nonce(0), None, true), None);
-    assert_eq!(ends(&wallet), (1, 0, 0));
-}
-
-#[test]
 fn test_a_transfer_that_paid_in_its_block_or_is_unknown_has_no_release_to_observe() {
     let (mut wallet, _) = wallet_with_a_delayed_transfer();
-    assert_eq!(
-        wallet.observe_release(1, Nonce(0), Some(logged(ReleaseEffect::Released)), false),
-        None
-    );
-    assert_eq!(
-        wallet.observe_release(0, Nonce(5), Some(logged(ReleaseEffect::Released)), false),
-        None
-    );
+    assert_eq!(wallet.observe_release(1, Nonce(0), released()), None);
+    assert_eq!(wallet.observe_release(0, Nonce(5), released()), None);
     assert_eq!(ends(&wallet), (1, 0, 0));
 }
 
 #[test]
 fn test_a_payment_may_not_spend_the_amounts_of_a_transfer_awaiting_its_release() {
     let ends_of_the_wait = [
-        ReleaseEffect::Released,
-        ReleaseEffect::DroppedCanceled,
-        ReleaseEffect::DroppedInsufficientFunds,
+        DelayedState::Released {
+            block_hash: END_BLOCK,
+        },
+        dropped_state(DropReason::Canceled),
+        dropped_state(DropReason::InsufficientFunds),
     ];
-    for effect in ends_of_the_wait {
+    for state in ends_of_the_wait {
         // Account 0's transfer of 100 at nonce 0 awaits its release: its 100 are still in the
         // balance.
         let (mut wallet, _) = wallet_with_a_delayed_transfer();
@@ -793,32 +773,29 @@ fn test_a_payment_may_not_spend_the_amounts_of_a_transfer_awaiting_its_release()
         assert_eq!(
             wallet.prepare(0, payment(100)).err(),
             Some(PayError::BalanceNotCovered),
-            "{effect:?}"
+            "{state:?}"
         );
         wallet.observe(0, record(max_cost + 100, 1), 1_002);
-        assert!(wallet.prepare(0, payment(100)).is_ok(), "{effect:?}");
+        assert!(wallet.prepare(0, payment(100)).is_ok(), "{state:?}");
 
         // Moved later, it still awaits its release.
-        let rescheduled = ReleaseEffect::Rescheduled {
-            release_time: 1_010,
-        };
-        wallet.observe_release(0, Nonce(0), Some(logged(rescheduled)), false);
+        wallet.observe_release(0, Nonce(0), waiting(1_010));
         wallet.observe(0, record(max_cost + 99, 1), 1_003);
         assert_eq!(
             wallet.prepare(0, payment(100)).err(),
             Some(PayError::BalanceNotCovered),
-            "{effect:?}"
+            "{state:?}"
         );
 
         // Released or dropped, its amounts are promised no more.
-        wallet.observe_release(0, Nonce(0), Some(logged(effect)), false);
+        wallet.observe_release(0, Nonce(0), status_of(state));
         wallet.observe(0, record(max_cost, 1), 1_004);
-        assert!(wallet.prepare(0, payment(100)).is_ok(), "{effect:?}");
+        assert!(wallet.prepare(0, payment(100)).is_ok(), "{state:?}");
         wallet.observe(0, record(max_cost - 1, 1), 1_004);
         assert_eq!(
             wallet.prepare(0, payment(100)).err(),
             Some(PayError::BalanceNotCovered),
-            "{effect:?}"
+            "{state:?}"
         );
     }
 }
@@ -839,12 +816,7 @@ fn test_a_transfer_awaiting_its_release_is_remembered_past_keep_nonces() {
 
     // Released at nonce 4, they are forgotten once the account's nonce is past 4 + 2.
     for nonce in 0..2 {
-        wallet.observe_release(
-            0,
-            Nonce(nonce),
-            Some(logged(ReleaseEffect::Released)),
-            false,
-        );
+        wallet.observe_release(0, Nonce(nonce), released());
     }
     wallet.observe(0, record(FUNDS - 300, 6), 1_012);
     assert_eq!(wallet.followed_transfers(), followed);
@@ -870,7 +842,7 @@ fn test_an_ended_transfer_is_remembered_keep_nonces_past_its_end() {
     };
     // Released at nonce 4: `keep_nonces`, 2, counts from there, not from nonce 0.
     assert_eq!(
-        wallet.observe_release(0, Nonce(0), Some(logged(ReleaseEffect::Released)), false),
+        wallet.observe_release(0, Nonce(0), released()),
         Some(TransferEnd::Released)
     );
     wallet.observe(0, record(FUNDS - 400, 4), 1_012);
@@ -881,7 +853,7 @@ fn test_an_ended_transfer_is_remembered_keep_nonces_past_its_end() {
 
     // A reorg took out the block that released it alone: it waits again, and its amounts
     // are promised again.
-    assert_eq!(wallet.observe_release(0, Nonce(0), None, false), None);
+    assert_eq!(wallet.observe_release(0, Nonce(0), waiting(1_005)), None);
     assert_eq!(ends(&wallet), (4, 0, 0));
     let max_cost = max_cost_of(&wallet, 0, payment(100));
     wallet.observe(0, record(max_cost + 102, 4), 1_013);
@@ -893,7 +865,7 @@ fn test_an_ended_transfer_is_remembered_keep_nonces_past_its_end() {
     assert!(wallet.prepare(0, payment(100)).is_ok());
 
     // Released again, it is forgotten once the account has used two nonces past 4.
-    wallet.observe_release(0, Nonce(0), Some(logged(ReleaseEffect::Released)), false);
+    wallet.observe_release(0, Nonce(0), released());
     for nonce in 4..7u64 {
         wallet.observe(0, record(FUNDS - 400, nonce), 1_014);
         let transaction = wallet.pay(0, payment(1), 1_014).unwrap();
@@ -914,7 +886,7 @@ fn test_a_transfer_ended_again_in_another_block_is_remembered_keep_nonces_past_t
     let (mut wallet, delayed_tx) = wallet_with_a_delayed_transfer();
     // Released at nonce 1, then the account pays at nonces 1 and 2.
     assert_eq!(
-        wallet.observe_release(0, Nonce(0), Some(logged(ReleaseEffect::Released)), false),
+        wallet.observe_release(0, Nonce(0), released()),
         Some(TransferEnd::Released)
     );
     let mut later = Vec::new();
@@ -926,15 +898,13 @@ fn test_a_transfer_ended_again_in_another_block_is_remembered_keep_nonces_past_t
 
     // At nonce 3, a reorg replaced the block that released it with one that releases it too:
     // the end is the same, and `keep_nonces`, 2, now counts from 3.
-    let released_again = LoggedRelease {
+    let released_again = DelayedState::Released {
         block_hash: OTHER_END_BLOCK,
-        effect: ReleaseEffect::Released,
     };
     assert_eq!(
-        wallet.observe_release(0, Nonce(0), Some(released_again), false),
+        wallet.observe_release(0, Nonce(0), status_of(released_again)),
         None
     );
-    assert_eq!(wallet.end_block(0, Nonce(0)), Some(OTHER_END_BLOCK));
     assert_eq!(ends(&wallet), (2, 1, 0));
     for nonce in 3..5u64 {
         let transaction = wallet.pay(0, payment(1), 1_012).unwrap();
@@ -1163,7 +1133,7 @@ fn test_an_overdrawn_account_pays_again_once_its_promised_amounts_are_within_its
     );
 
     // The transfer of 100 is released: the overdraft alone is above the balance.
-    wallet.observe_release(0, Nonce(0), Some(logged(ReleaseEffect::Released)), false);
+    wallet.observe_release(0, Nonce(0), released());
     wallet.observe(0, record(overdrawn_amount - 1, 2), 1_004);
     assert!(!wallet.may_pay(0));
     // Promised amounts that equal the balance are within it.
@@ -1172,12 +1142,7 @@ fn test_an_overdrawn_account_pays_again_once_its_promised_amounts_are_within_its
 
     // The overdraft is dropped: nothing is promised.
     wallet.observe(0, record(overdrawn_amount - 1, 2), 1_005);
-    wallet.observe_release(
-        0,
-        Nonce(1),
-        Some(logged(ReleaseEffect::DroppedInsufficientFunds)),
-        false,
-    );
+    wallet.observe_release(0, Nonce(1), dropped(DropReason::InsufficientFunds));
     assert_eq!(ends(&wallet), (0, 1, 1));
     assert!(wallet.may_pay(0));
 }
@@ -1188,12 +1153,41 @@ const END_BLOCK: BlockHash = BlockHash(Digest([0xe1; 32]));
 /// The block of a release phase on another branch than [`END_BLOCK`]'s.
 const OTHER_END_BLOCK: BlockHash = BlockHash(Digest([0xe2; 32]));
 
-/// `effect`, logged with the release phase of [`END_BLOCK`].
-fn logged(effect: ReleaseEffect) -> LoggedRelease {
-    LoggedRelease {
+/// What the status index says of a transfer in `state`, with the release time of its request.
+fn status_of(state: DelayedState) -> Option<DelayedStatus> {
+    Some(DelayedStatus {
+        state,
+        release_time: 1_005,
+    })
+}
+
+/// What the status index says of a transfer that waits until `release_time`.
+fn waiting(release_time: u64) -> Option<DelayedStatus> {
+    Some(DelayedStatus {
+        state: DelayedState::Waiting,
+        release_time,
+    })
+}
+
+/// What the status index says of a transfer the release phase of [`END_BLOCK`] released.
+fn released() -> Option<DelayedStatus> {
+    status_of(DelayedState::Released {
         block_hash: END_BLOCK,
-        effect,
+    })
+}
+
+/// A transfer the release phase of [`END_BLOCK`] dropped for `reason`.
+fn dropped_state(reason: DropReason) -> DelayedState {
+    DelayedState::Dropped {
+        reason,
+        block_hash: Some(END_BLOCK),
     }
+}
+
+/// What the status index says of a transfer the release phase of [`END_BLOCK`] dropped for
+/// `reason`.
+fn dropped(reason: DropReason) -> Option<DelayedStatus> {
+    status_of(dropped_state(reason))
 }
 
 /// The most `order` from `account`, which has no guardian, can cost at its next nonce.

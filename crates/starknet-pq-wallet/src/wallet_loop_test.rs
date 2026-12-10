@@ -1,13 +1,12 @@
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use ledger_core::{
     AccountDeclaration, AccountDefinition, AccountDelays, AccountRecord, Amount, Digest, NetworkId,
     Nonce, Salt, SigningKey, Transfer, Transfers,
 };
 use starknet_pq_p2p::node::Refusal;
-use starknet_pq_p2p::release_log::LoggedRelease;
-use starknet_pq_p2p::release_outcome::ReleaseEffect;
+use starknet_pq_p2p::transfer_status::{DelayedState, DropReason};
 
 use super::*;
 use crate::wallet::{Order, Payment, WalletAccount, WalletConfig};
@@ -52,39 +51,49 @@ async fn test_the_loop_follows_its_delayed_transfers_in_one_round_trip_a_refresh
     let (wallet, transfers) = wallet_with_two_delayed_transfers();
     let mut node = ScriptedNode::default();
 
-    // Neither ended: both wait.
+    // Neither ended: the first waits, and the node holds no request of the second yet.
+    node.statuses
+        .insert(transfers[0], Ok(status_of(DelayedState::Waiting)));
     follow_releases(&node, &wallet).await.unwrap();
     assert_eq!(ends(&wallet), (2, 0, 0));
 
-    // The first is released in `END_BLOCK`.
-    let released = LoggedRelease {
+    // The first is released in `END_BLOCK`. A config change canceled the second, which no
+    // block has dropped yet: it still waits.
+    let released = DelayedState::Released {
         block_hash: END_BLOCK,
-        effect: ReleaseEffect::Released,
     };
-    node.last_releases.insert(transfers[0], released);
+    let canceled = DelayedState::Dropped {
+        reason: DropReason::Canceled,
+        block_hash: None,
+    };
+    node.statuses.insert(transfers[0], Ok(status_of(released)));
+    node.statuses.insert(transfers[1], Ok(status_of(canceled)));
     follow_releases(&node, &wallet).await.unwrap();
     assert_eq!(ends(&wallet), (1, 1, 0));
 
-    // The release log holds no outcome of it any more, and `END_BLOCK` is on the chain: it
-    // stays released.
-    node.last_releases.clear();
-    node.chain.insert(END_BLOCK);
+    // The release phase of `END_BLOCK` drops the second.
+    let dropped = DelayedState::Dropped {
+        reason: DropReason::Canceled,
+        block_hash: Some(END_BLOCK),
+    };
+    node.statuses.insert(transfers[1], Ok(status_of(dropped)));
     follow_releases(&node, &wallet).await.unwrap();
-    assert_eq!(ends(&wallet), (1, 1, 0));
+    assert_eq!(ends(&wallet), (0, 1, 1));
 
-    // A reorg took `END_BLOCK` out: it waits again.
-    node.chain.clear();
+    // The node's status index breaks its rules for the second: it stays as the wallet saw it.
+    node.statuses
+        .insert(transfers[1], Err(DelayedStatusError::NoRequest));
     follow_releases(&node, &wallet).await.unwrap();
-    assert_eq!(ends(&wallet), (2, 0, 0));
+    assert_eq!(ends(&wallet), (0, 1, 1));
 
-    // Each refresh asked about both transfers in one call, with the block the first ended in
-    // once the wallet saw it end.
-    let waiting = vec![(transfers[0], None), (transfers[1], None)];
-    let ended = vec![(transfers[0], Some(END_BLOCK)), (transfers[1], None)];
-    assert_eq!(
-        node.asked.into_inner(),
-        vec![waiting.clone(), waiting, ended.clone(), ended]
-    );
+    // A reorg took `END_BLOCK` out: the first waits again.
+    node.statuses
+        .insert(transfers[0], Ok(status_of(DelayedState::Waiting)));
+    follow_releases(&node, &wallet).await.unwrap();
+    assert_eq!(ends(&wallet), (1, 0, 1));
+
+    // Each refresh asked about both transfers in one call.
+    assert_eq!(node.asked.into_inner(), vec![transfers.to_vec(); 5]);
 }
 
 #[tokio::test]
@@ -223,16 +232,13 @@ struct ScriptedNode {
     record: AccountRecord,
     /// The timestamp of a block that connects as the wallet reads a record, if one does.
     connects_on_read: Option<u64>,
-    /// The last outcome the release log holds of each transfer.
-    last_releases: HashMap<TxHash, LoggedRelease>,
-    /// The blocks of the current chain.
-    chain: HashSet<BlockHash>,
-    /// The transfers of each `release_reports` call, in order.
-    asked: RefCell<Vec<AskedTransfers>>,
+    /// What the node's status index says of each transfer, or the error of an index that
+    /// breaks its rules; a transfer not here is one whose request the current chain does not
+    /// hold.
+    statuses: HashMap<TxHash, Result<DelayedStatus, DelayedStatusError>>,
+    /// The transfers of each `delayed_statuses` call, in order.
+    asked: RefCell<Vec<Vec<TxHash>>>,
 }
-
-/// The transfers of one `release_reports` call, each with the block the wallet saw it end in.
-type AskedTransfers = Vec<(TxHash, Option<BlockHash>)>;
 
 impl NodeReads for ScriptedNode {
     async fn tip_hash(&self) -> Result<BlockHash, ServiceStopped> {
@@ -250,19 +256,16 @@ impl NodeReads for ScriptedNode {
         Ok(self.record.clone())
     }
 
-    async fn release_reports(
+    async fn delayed_statuses(
         &self,
-        transfers: Vec<(TxHash, Option<BlockHash>)>,
-    ) -> Result<Vec<ReleaseReport>, ServiceStopped> {
-        let reports = transfers
+        tx_ids: Vec<TxHash>,
+    ) -> Result<Vec<Result<Option<DelayedStatus>, DelayedStatusError>>, ServiceStopped> {
+        let statuses = tx_ids
             .iter()
-            .map(|(tx_id, end_block)| ReleaseReport {
-                last_release: self.last_releases.get(tx_id).copied(),
-                end_on_chain: end_block.is_some_and(|block_hash| self.chain.contains(&block_hash)),
-            })
+            .map(|tx_id| self.statuses.get(tx_id).copied().transpose())
             .collect();
-        self.asked.borrow_mut().push(transfers);
-        Ok(reports)
+        self.asked.borrow_mut().push(tx_ids);
+        Ok(statuses)
     }
 }
 
@@ -310,6 +313,14 @@ fn record(nonce: u64) -> AccountRecord {
 fn ends(wallet: &SharedWallet) -> (u64, u64, u64) {
     let stats = stats(wallet);
     (stats.waiting, stats.released, stats.dropped)
+}
+
+/// What the status index says of a transfer in `state`, with the release time of its request.
+fn status_of(state: DelayedState) -> DelayedStatus {
+    DelayedStatus {
+        state,
+        release_time: 1_005,
+    }
 }
 
 /// No order of the test's three accounts failed.
