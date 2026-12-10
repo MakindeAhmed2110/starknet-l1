@@ -186,9 +186,12 @@ through them (`Executor::apply_kinds`, item 34):
       is part of the hash every signer signs, and an action that carries a custody authorization under
       `owner`, or none under `both`, does not decode. On an account with a guardian a transfer is signed by
       `both`, a config change by `owner` or by `both`, and an alert by `owner`; on an account with no
-      guardian everything is signed by `owner`. Any other set is invalid. The guardian never acts alone
-      yet: `guardian` has its byte in the encoding and its place in the rules of the config in force
-      (item 31), and a body that names it is invalid on its own until recovery is built. A body's
+      guardian everything is signed by `owner`. Any other set is invalid. `guardian` is for a
+      **recovery** (`ACCOUNT_TX_DESIGN.md`, 6.2): a body that names it is valid on its own only as a
+      config change with no declaration that names the owner's key hashes, the threshold, both or neither,
+      and no other field. No authorization carries the guardian's signatures alone yet, so no transaction
+      of a `guardian` body decodes, and the guardian does not act alone until stage 7 of that document
+      builds it. A body's
       version is 1. Version 0 was the format whose action body had a flag where this one names its signer
       set: a body of version 0 does not decode, as one of any version this code does not know.
     - **Time is on a grid.** Every time a rule computes from a request is `due(t, d)`: `t` itself when
@@ -277,9 +280,10 @@ through them (`Executor::apply_kinds`, item 34):
 
     An action's body is held to five rules on its own (`ActionBody::check`), before any state is read or any
     signature verified: a declaration is present exactly at nonce 0; the declaration hashes to the sender;
-    the signer set is not the guardian alone; an alert is not signed with the custodian; and every transfer
-    moves a positive amount (the Amount rule of section 4.1). The second is not left to verifying the authorization: a
-    declaration is the first config the state holds for its account, so without it anyone could declare
+    a body the guardian alone signs is a recovery, a config change with no declaration that names no field
+    but the owner's key hashes and threshold (item 30); an alert is not signed with the custodian; and
+    every transfer moves a positive amount (the Amount rule of section 4.1). The second is not left to
+    verifying the authorization: a declaration is the first config the state holds for its account, so without it anyone could declare
     their own keys for an address that holds coins, and a node that takes a transaction on a proof (fast sync,
     section 8) verifies no authorization. A transaction whose body breaks one of the five is authorized by nobody.
 
@@ -1502,7 +1506,7 @@ answering an earlier `GetTxs` for that ID), and the request waits for its reply 
 2. **Never includable** → don't admit or forward; protocol violation (4.8), since an honest node never forwards such a
    transaction: a signature scheme other than the network's, another network (the node's check), a body invalid on its
    own (`ActionBody::check`: no declaration at nonce 0, a declaration away from nonce 0 or one that does not hash to the
-   sender, the guardian alone as the signer set, an alert the guardian signs, an amount that is not positive: Amount
+   sender, the guardian alone as the signer set of anything but a recovery (item 30), an alert the guardian signs, an amount that is not positive: Amount
    rule, 4.1), an empty list of transfers, or gas `> gas_max` even if every recipient has a record, which is the least
    its gas can be.
 3. **A pending block lists this copy** (`listed_by_pending`): its ID with the keys of its signatures

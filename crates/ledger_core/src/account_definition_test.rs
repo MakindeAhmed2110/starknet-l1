@@ -1049,3 +1049,71 @@ proptest! {
         prop_assert_eq!(changed.with_change(&back), Ok(definition));
     }
 }
+
+#[test]
+fn test_a_change_names_the_owner_keys_alone_when_it_names_no_other_field() {
+    let new_key_hashes = || Some(bounded(sorted_key_hashes(&[7])));
+    for owner_keys_alone in [
+        DefinitionChange::default(),
+        DefinitionChange {
+            key_hashes: new_key_hashes(),
+            ..DefinitionChange::default()
+        },
+        DefinitionChange {
+            threshold: Some(2),
+            ..DefinitionChange::default()
+        },
+        DefinitionChange {
+            key_hashes: new_key_hashes(),
+            threshold: Some(1),
+            ..DefinitionChange::default()
+        },
+    ] {
+        assert!(
+            owner_keys_alone.names_owner_keys_alone(),
+            "{owner_keys_alone:?}"
+        );
+    }
+    // Each other field, set to any value, alone and beside the owner's keys.
+    for other_field in [
+        DefinitionChange {
+            transfer_delay_seconds: Some(0),
+            ..DefinitionChange::default()
+        },
+        DefinitionChange {
+            owner_delay_seconds: Some(0),
+            ..DefinitionChange::default()
+        },
+        DefinitionChange {
+            recovery_delay: Some(RecoveryDelay::Never),
+            ..DefinitionChange::default()
+        },
+        DefinitionChange {
+            recovery_delay: Some(RecoveryDelay::After(0)),
+            ..DefinitionChange::default()
+        },
+        DefinitionChange {
+            watchtowers: Some(bounded(Vec::new())),
+            ..DefinitionChange::default()
+        },
+        DefinitionChange {
+            guardian: Some(None),
+            ..DefinitionChange::default()
+        },
+        DefinitionChange {
+            guardian: Some(Some(address(9))),
+            ..DefinitionChange::default()
+        },
+    ] {
+        assert!(!other_field.names_owner_keys_alone(), "{other_field:?}");
+        let beside_owner_keys = DefinitionChange {
+            key_hashes: new_key_hashes(),
+            threshold: Some(1),
+            ..other_field
+        };
+        assert!(
+            !beside_owner_keys.names_owner_keys_alone(),
+            "{beside_owner_keys:?}"
+        );
+    }
+}

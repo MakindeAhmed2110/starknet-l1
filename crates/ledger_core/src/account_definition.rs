@@ -503,6 +503,26 @@ pub struct DefinitionChange {
 }
 
 impl DefinitionChange {
+    /// Whether the change names no field but the owner's key hashes and threshold, one of them,
+    /// both or neither: what a recovery may change (`docs/agents/ACCOUNT_TX_DESIGN.md`, 6.2).
+    pub fn names_owner_keys_alone(&self) -> bool {
+        // Every field is named, so a field added to the change is one this must place.
+        let Self {
+            key_hashes: _,
+            threshold: _,
+            transfer_delay_seconds,
+            owner_delay_seconds,
+            recovery_delay,
+            watchtowers,
+            guardian,
+        } = self;
+        transfer_delay_seconds.is_none()
+            && owner_delay_seconds.is_none()
+            && recovery_delay.is_none()
+            && watchtowers.is_none()
+            && guardian.is_none()
+    }
+
     /// The length of the encoding, in bytes, computed without encoding it.
     pub fn encoded_len(&self) -> usize {
         1 + self

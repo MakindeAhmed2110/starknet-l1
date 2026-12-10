@@ -302,8 +302,9 @@ pub struct ActionBody {
     /// signer signs, so nobody can strip the custody authorization from a transaction, or add
     /// one, and keep it valid: an action carries a custody authorization exactly when this is
     /// `both`, which a decoder, [`Transaction::verify`] and [`Transaction::check_signer_keys`]
-    /// check. An [`Action::Alert`] is signed by the owner alone. [`SignerSet::Guardian`] has
-    /// its byte in the encoding and no rule yet: [`Self::check`] refuses it.
+    /// check. An [`Action::Alert`] is signed by the owner alone. [`SignerSet::Guardian`] signs
+    /// a recovery alone, which [`Self::check`] holds to its own rules; no authorization
+    /// carries the guardian's signatures alone yet, so no such transaction decodes.
     pub signer_set: SignerSet,
     /// The sender's definition with its salt, present exactly when `nonce` is 0: the account's
     /// first transaction declares the account, and may act in the same transaction.
@@ -324,9 +325,15 @@ pub enum ActionBodyError {
     DeclarationAfterNonceZero { nonce: Nonce },
     /// The declaration hashes to `declared`, not to the body's sender.
     DeclarationNotSenders { declared: Address },
-    /// The body's signer set is the guardian alone, which no rule allows yet: it is for the
-    /// recovery of `docs/agents/ACCOUNT_TX_DESIGN.md`, 5.2.
-    GuardianSignerSet,
+    /// The guardian alone signs a body that is not a config change: it signs only a recovery
+    /// (`docs/agents/ACCOUNT_TX_DESIGN.md`, 6.2).
+    GuardianSignsOnlyChanges,
+    /// A recovery, a config change the guardian alone signs, carries a declaration: a recovery
+    /// is of an account that exists.
+    RecoveryWithDeclaration,
+    /// A recovery names a field of the config other than the owner's key hashes and
+    /// threshold: the guardian, a delay or the watchtowers, which only the owner changes.
+    RecoveryChangesOtherFields,
     /// An alert whose body says it is signed with the custodian. The guardian has no
     /// part in an alert: the account's keys alone send one.
     AlertSignedWithCustodian,
@@ -350,9 +357,14 @@ impl fmt::Display for ActionBodyError {
                 formatter,
                 "the declaration is the one of {declared}, not of the sender"
             ),
-            Self::GuardianSignerSet => {
-                formatter.write_str("an action that the guardian alone signs")
+            Self::GuardianSignsOnlyChanges => formatter
+                .write_str("an action other than a config change that the guardian alone signs"),
+            Self::RecoveryWithDeclaration => {
+                formatter.write_str("a recovery that carries a declaration")
             }
+            Self::RecoveryChangesOtherFields => formatter.write_str(
+                "a recovery that changes more than the owner's key hashes and threshold",
+            ),
             Self::AlertSignedWithCustodian => {
                 formatter.write_str("an alert that is signed with the custodian")
             }
@@ -377,7 +389,9 @@ impl ActionBody {
     /// - the declaration hashes to `sender`. Without this anyone could declare their own keys
     ///   for an address that holds coins, since a declaration is the first definition the
     ///   state holds for its account;
-    /// - the signer set is not the guardian alone;
+    /// - a body the guardian alone signs is a recovery: a config change, with no declaration,
+    ///   that names the owner's key hashes, the threshold, both or neither, and no other field
+    ///   (`docs/agents/ACCOUNT_TX_DESIGN.md`, 6.2);
     /// - an alert is not signed with the custodian;
     /// - every transfer moves a positive amount (the Amount rule).
     ///
@@ -402,7 +416,7 @@ impl ActionBody {
             (None, _) => {}
         }
         if self.signer_set == SignerSet::Guardian {
-            return Err(ActionBodyError::GuardianSignerSet);
+            check_recovery(self)?;
         }
         match &self.action {
             Action::Alert(_) if self.signed_with_custodian() => {
@@ -430,6 +444,21 @@ impl ActionBody {
                 .map_or(0, AccountDeclaration::encoded_len)
             + self.action.payload_encoded_len()
     }
+}
+
+/// The rules of a body that `body.signer_set` says the guardian alone signs, in the order
+/// [`ActionBody::check`] lists them.
+fn check_recovery(body: &ActionBody) -> Result<(), ActionBodyError> {
+    let Action::ChangeDefinition(change) = &body.action else {
+        return Err(ActionBodyError::GuardianSignsOnlyChanges);
+    };
+    if body.declaration.is_some() {
+        return Err(ActionBodyError::RecoveryWithDeclaration);
+    }
+    if !change.names_owner_keys_alone() {
+        return Err(ActionBodyError::RecoveryChangesOtherFields);
+    }
+    Ok(())
 }
 
 impl Encode for ActionBody {
@@ -839,7 +868,8 @@ impl Transaction {
     /// transaction alone: no state is read and no signature is verified.
     ///
     /// - An action carries the signatures of the signer set its body names: a custody
-    ///   authorization exactly when the set is `both`. The guardian alone signs nothing yet.
+    ///   authorization exactly when the set is `both`. No authorization is the guardian's
+    ///   alone yet, so an action whose body names `guardian` carries none of its set.
     /// - An account's first action carries its declaration, which is the definition its
     ///   signers are checked against when it executes, since the state holds none for the
     ///   account yet. The owner's key is one of the declaration's keys.
@@ -851,8 +881,7 @@ impl Transaction {
     ///
     /// # Errors
     ///
-    /// For the first rule [`VerifyError::SignerSetMismatch`] for an action, or
-    /// [`VerifyError::Body`] with [`ActionBodyError::GuardianSignerSet`]; then
+    /// For the first rule [`VerifyError::SignerSetMismatch`]; then
     /// [`VerifyError::NotAnAccountKey`] for the second.
     pub fn check_signer_keys(&self) -> Result<(), VerifyError> {
         match self {
@@ -960,20 +989,19 @@ fn verify_account(
 
 /// Whether `authorization` carries the signatures of `signer_set`, the set an action's body
 /// names: the owner's alone for [`SignerSet::Owner`], and the guardian's beside it for
-/// [`SignerSet::Both`]. No authorization is the guardian's alone yet.
+/// [`SignerSet::Both`]. No authorization is the guardian's alone yet: every one carries the
+/// owner's, so none is of [`SignerSet::Guardian`].
 fn check_signer_set_presence(
     authorization: &AccountAuthorization,
     signer_set: SignerSet,
 ) -> Result<(), VerifyError> {
     let custody_authorization_present = authorization.custody.is_some();
-    let custody_authorization_expected = match signer_set {
-        SignerSet::Owner => false,
-        SignerSet::Both => true,
-        SignerSet::Guardian => {
-            return Err(VerifyError::Body(ActionBodyError::GuardianSignerSet));
-        }
+    let is_of_signer_set = match signer_set {
+        SignerSet::Owner => !custody_authorization_present,
+        SignerSet::Both => custody_authorization_present,
+        SignerSet::Guardian => false,
     };
-    if custody_authorization_expected != custody_authorization_present {
+    if !is_of_signer_set {
         return Err(VerifyError::SignerSetMismatch {
             signer_set,
             custody_authorization_present,

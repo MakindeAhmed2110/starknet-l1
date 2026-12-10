@@ -126,13 +126,13 @@ fn test_a_body_is_checked_on_its_own_before_the_state_is_read() {
         world.failure(START, &no_declaration),
         TxFailure::Body(ActionBodyError::NoDeclarationAtNonceZero)
     );
-    // The guardian alone signs nothing yet.
+    // The guardian alone signs a recovery and nothing else, on any account.
     let by_guardian = valid
         .clone()
         .with_body(|body| body.signer_set = SignerSet::Guardian);
     assert_eq!(
         world.failure(START, &by_guardian),
-        TxFailure::Body(ActionBodyError::GuardianSignerSet)
+        TxFailure::Body(ActionBodyError::GuardianSignsOnlyChanges)
     );
     let zero_amount = transfer(&alice, 1, &[(fresh(0x51), 0)]);
     assert_eq!(
@@ -374,6 +374,16 @@ fn test_each_action_has_the_signer_sets_its_account_allows() {
         world
             .check(START, &trivial_change(&alice, 1).by_both(&guardian))
             .is_ok()
+    );
+    // A recovery, the guardian's alone, passes the body's rules and is not allowed until stage 7
+    // builds its rule (`docs/agents/ACCOUNT_TX_DESIGN.md`, 5.3).
+    let recovery = trivial_change(&alice, 1)
+        .with_body(|body| body.signer_set = SignerSet::Guardian)
+        .with_owner_signers(&[])
+        .with_custodian_signers(&[guardian.key_hash]);
+    assert_eq!(
+        world.failure(START, &recovery),
+        not_allowed(SignerSet::Guardian)
     );
     // An alert is the owner's alone, by the body's own check.
     assert_eq!(

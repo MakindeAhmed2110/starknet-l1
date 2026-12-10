@@ -4,9 +4,9 @@ use super::*;
 use crate::account_definition::{
     AccountDeclaration, AccountDefinition, DefinitionChange, SALT_BYTES, Salt,
 };
-use crate::account_delays::AccountDelays;
+use crate::account_delays::{AccountDelays, RecoveryDelay};
 use crate::authorization::{PublicKey, Signature, SignatureScheme, SigningKey};
-use crate::encoding::decode_exact;
+use crate::encoding::{BoundedVec, decode_exact};
 use crate::hash::{Digest, DomainTag};
 use crate::transaction::Transfer;
 
@@ -700,10 +700,9 @@ fn a_body_is_held_to_its_own_rules_before_any_state_or_signature() {
             Err(ActionBodyError::AlertSignedWithCustodian)
         );
     }
-    // No action is the guardian's alone yet, whatever it does.
+    // The guardian alone signs a recovery and nothing else.
     for action in [
         Action::Transfers(one_transfer()),
-        Action::ChangeDefinition(DefinitionChange::default()),
         Action::Alert(AlertLevel::Low),
     ] {
         assert_eq!(
@@ -713,9 +712,99 @@ fn a_body_is_held_to_its_own_rules_before_any_state_or_signature() {
                 ..sample_action_body(sender)
             }
             .check(),
-            Err(ActionBodyError::GuardianSignerSet)
+            Err(ActionBodyError::GuardianSignsOnlyChanges)
         );
     }
+    let recovery_of = |change: DefinitionChange| ActionBody {
+        signer_set: SignerSet::Guardian,
+        action: Action::ChangeDefinition(change),
+        ..sample_action_body(sender)
+    };
+    let new_key_hashes =
+        || Some(BoundedVec::new(vec![key(5).public_key().key_hash()]).expect("one key"));
+    // A recovery may name the owner's key hashes, the threshold, both or neither.
+    for change in [
+        DefinitionChange::default(),
+        DefinitionChange {
+            key_hashes: new_key_hashes(),
+            ..DefinitionChange::default()
+        },
+        DefinitionChange {
+            threshold: Some(1),
+            ..DefinitionChange::default()
+        },
+        DefinitionChange {
+            key_hashes: new_key_hashes(),
+            threshold: Some(1),
+            ..DefinitionChange::default()
+        },
+    ] {
+        assert_eq!(recovery_of(change.clone()).check(), Ok(()), "{change:?}");
+    }
+    // A recovery that names any other field is refused, a field at a time, and beside the
+    // owner's keys as well.
+    for other_field in [
+        DefinitionChange {
+            transfer_delay_seconds: Some(3_600),
+            ..DefinitionChange::default()
+        },
+        DefinitionChange {
+            owner_delay_seconds: Some(86_400),
+            ..DefinitionChange::default()
+        },
+        DefinitionChange {
+            recovery_delay: Some(RecoveryDelay::Never),
+            ..DefinitionChange::default()
+        },
+        DefinitionChange {
+            watchtowers: Some(BoundedVec::default()),
+            ..DefinitionChange::default()
+        },
+        DefinitionChange {
+            guardian: Some(None),
+            ..DefinitionChange::default()
+        },
+        DefinitionChange {
+            guardian: Some(Some(Address(digest(0x44)))),
+            ..DefinitionChange::default()
+        },
+    ] {
+        assert_eq!(
+            recovery_of(other_field.clone()).check(),
+            Err(ActionBodyError::RecoveryChangesOtherFields),
+            "{other_field:?}"
+        );
+        assert_eq!(
+            recovery_of(DefinitionChange {
+                key_hashes: new_key_hashes(),
+                threshold: Some(1),
+                ..other_field.clone()
+            })
+            .check(),
+            Err(ActionBodyError::RecoveryChangesOtherFields),
+            "{other_field:?}"
+        );
+    }
+    // A recovery is of an account that exists: one that carries the account's declaration,
+    // at nonce 0 and for its own account, is refused. The same body signed by the owner is
+    // accepted, so the refusal is the recovery's own.
+    let first_recovery = ActionBody {
+        signer_set: SignerSet::Guardian,
+        action: Action::ChangeDefinition(DefinitionChange::default()),
+        ..first.clone()
+    };
+    assert_eq!(
+        first_recovery.check(),
+        Err(ActionBodyError::RecoveryWithDeclaration)
+    );
+    assert_eq!(
+        ActionBody {
+            signer_set: SignerSet::Owner,
+            ..first_recovery
+        }
+        .check(),
+        Ok(())
+    );
     // A transfer and a definition change may be signed with the custodian.
     for action in [
         Action::Transfers(one_transfer()),
@@ -839,8 +928,16 @@ fn body_errors_display_their_cause() {
         "an alert that is signed with the custodian"
     );
     assert_eq!(
-        ActionBodyError::GuardianSignerSet.to_string(),
-        "an action that the guardian alone signs"
+        ActionBodyError::GuardianSignsOnlyChanges.to_string(),
+        "an action other than a config change that the guardian alone signs"
+    );
+    assert_eq!(
+        ActionBodyError::RecoveryWithDeclaration.to_string(),
+        "a recovery that carries a declaration"
+    );
+    assert_eq!(
+        ActionBodyError::RecoveryChangesOtherFields.to_string(),
+        "a recovery that changes more than the owner's key hashes and threshold"
     );
     assert_eq!(
         ActionBodyError::NonPositiveAmount.to_string(),
@@ -1236,7 +1333,13 @@ fn a_custody_authorization_is_carried_exactly_when_the_body_says_so() {
         signer_set: SignerSet::Both,
         custody_authorization_present: false,
     });
-    let guardian_alone = Err(VerifyError::Body(ActionBodyError::GuardianSignerSet));
+    // Every authorization carries the owner's, so none is the guardian's alone.
+    let guardian_alone = |custody_authorization_present| {
+        Err(VerifyError::SignerSetMismatch {
+            signer_set: SignerSet::Guardian,
+            custody_authorization_present,
+        })
+    };
     // Built in memory, since neither decodes: a custody authorization the body does not
     // announce, and one the body announces and the authorization lacks. Every signature on
     // each is good.
@@ -1271,14 +1374,14 @@ fn a_custody_authorization_is_carried_exactly_when_the_body_says_so() {
                 authorization: owner_only(&signer, &guardian_body),
                 body: Box::new(guardian_body.clone()),
             },
-            guardian_alone,
+            guardian_alone(false),
         ),
         (
             Transaction::Action {
                 authorization: with_custody_authorization(&signer, &guardian_body, &guardian),
                 body: Box::new(guardian_body),
             },
-            guardian_alone,
+            guardian_alone(true),
         ),
     ];
     for (transaction, expected) in cases {
@@ -1313,18 +1416,25 @@ fn test_a_body_names_any_signer_set_and_a_transaction_carries_the_owners_or_both
         assert_eq!(body.signed_with_custodian(), signer_set == SignerSet::Both);
     }
 
-    // The guardian's alone is a body and no transaction: with the owner's authorization
-    // alone or with a custody authorization beside it, it does not decode.
-    let guardian_body = ActionBody {
+    // A recovery, the guardian's alone, is a body that keeps its rules and no transaction:
+    // with the owner's authorization alone or with a custody authorization beside it, it
+    // does not decode, and in memory it is not authorized, since neither authorization is of
+    // its signer set.
+    let recovery_body = ActionBody {
         signer_set: SignerSet::Guardian,
+        action: Action::ChangeDefinition(DefinitionChange::default()),
         ..owner_body
     };
-    for authorization in [
-        owner_only(&signer, &guardian_body),
-        with_custody_authorization(&signer, &guardian_body, &guardian),
+    assert_eq!(recovery_body.check(), Ok(()));
+    for (authorization, custody_authorization_present) in [
+        (owner_only(&signer, &recovery_body), false),
+        (
+            with_custody_authorization(&signer, &recovery_body, &guardian),
+            true,
+        ),
     ] {
         let transaction = Transaction::Action {
-            body: Box::new(guardian_body.clone()),
+            body: Box::new(recovery_body.clone()),
             authorization,
         };
         assert_eq!(
@@ -1336,7 +1446,10 @@ fn test_a_body_names_any_signer_set_and_a_transaction_carries_the_owners_or_both
         );
         assert_eq!(
             transaction.verify(&definition_with_custodian(&signer, guardian.address())),
-            Err(VerifyError::Body(ActionBodyError::GuardianSignerSet))
+            Err(VerifyError::SignerSetMismatch {
+                signer_set: SignerSet::Guardian,
+                custody_authorization_present,
+            })
         );
     }
 }
@@ -1788,7 +1901,26 @@ proptest! {
         let expected = if let Some(declared) = declared_for_another {
             Err(ActionBodyError::DeclarationNotSenders { declared })
         } else if body.signer_set == SignerSet::Guardian {
-            Err(ActionBodyError::GuardianSignerSet)
+            match &body.action {
+                Action::Transfers(_) | Action::Alert(_) => {
+                    Err(ActionBodyError::GuardianSignsOnlyChanges)
+                }
+                Action::ChangeDefinition(_) if body.declaration.is_some() => {
+                    Err(ActionBodyError::RecoveryWithDeclaration)
+                }
+                Action::ChangeDefinition(change) => {
+                    let names_another_field = change.transfer_delay_seconds.is_some()
+                        || change.owner_delay_seconds.is_some()
+                        || change.recovery_delay.is_some()
+                        || change.watchtowers.is_some()
+                        || change.guardian.is_some();
+                    if names_another_field {
+                        Err(ActionBodyError::RecoveryChangesOtherFields)
+                    } else {
+                        Ok(())
+                    }
+                }
+            }
         } else {
             match &body.action {
                 Action::Alert(_) if body.signer_set == SignerSet::Both => {
