@@ -484,9 +484,9 @@ pub(crate) fn node_on_blocks_with_a_guarded_account() -> (TestNode, Vec<BlockHas
     let tx_id = guarded_body.action_hash();
     let co_signed = Transaction::Action {
         body: Box::new(guarded_body),
-        authorization: AccountAuthorization {
+        authorization: AccountAuthorization::Both {
             owner: signing_key(8).authorize_tx(&tx_id).expect("a signature"),
-            custody: Some(signing_key(9).authorize_tx(&tx_id).expect("a signature")),
+            custody: signing_key(9).authorize_tx(&tx_id).expect("a signature"),
         },
     };
     let txs = vec![
@@ -1967,10 +1967,9 @@ fn test_a_range_covers_the_keys_its_block_lists_whatever_copy_the_node_holds() {
     let tx_id = account_body.action_hash();
     let signed_by = |seed: u8| Transaction::Action {
         body: Box::new(account_body.clone()),
-        authorization: AccountAuthorization {
-            owner: signing_key(seed).authorize_tx(&tx_id).expect("a signature"),
-            custody: None,
-        },
+        authorization: AccountAuthorization::Owner(
+            signing_key(seed).authorize_tx(&tx_id).expect("a signature"),
+        ),
     };
     let (by_first_key, by_second_key) = (signed_by(5), signed_by(6));
     // The node pools the copy the account's first key signed, and a block lists the one its

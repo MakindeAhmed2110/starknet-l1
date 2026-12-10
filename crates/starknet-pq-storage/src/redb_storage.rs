@@ -132,8 +132,9 @@ const EARLIER_FORMAT_VERSION_KEY: &str = "format_version";
 const VERSION_EARLIER_BUILDS_REFUSE: [u8; 8] = u64::MAX.to_be_bytes();
 /// The version of the tables and row encodings. A file of another version is refused, and so
 /// is a file of a build before the count restarted at 1, which holds its version under
-/// another key.
-pub const FORMAT_VERSION: u64 = 1;
+/// another key. Version 1 stored a transaction's authorization and a block's entries with no
+/// form for the guardian's signatures alone.
+pub const FORMAT_VERSION: u64 = 2;
 
 /// Why a database file could not be opened.
 #[derive(Debug)]

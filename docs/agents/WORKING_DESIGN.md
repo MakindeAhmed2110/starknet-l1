@@ -183,15 +183,15 @@ through them (`Executor::apply_kinds`, item 34):
 30. **Who signs, what waits, and what a block does with the queue.**
     - **Signer sets.** An action's body names its signer set (`ACCOUNT_TX_DESIGN.md`, part 1): `owner`, the
       account's keys alone, `both`, those and the guardian's, or `guardian`, the guardian's alone. The set
-      is part of the hash every signer signs, and an action that carries a custody authorization under
-      `owner`, or none under `both`, does not decode. On an account with a guardian a transfer is signed by
-      `both`, a config change by `owner` or by `both`, and an alert by `owner`; on an account with no
-      guardian everything is signed by `owner`. Any other set is invalid. `guardian` is for a
-      **recovery** (`ACCOUNT_TX_DESIGN.md`, 6.2): a body that names it is valid on its own only as a
-      config change with no declaration that names the owner's key hashes, the threshold, both or neither,
-      and no other field. No authorization carries the guardian's signatures alone yet, so no transaction
-      of a `guardian` body decodes, and the guardian does not act alone until stage 7 of that document
-      builds it. A body's
+      is part of the hash every signer signs. An action's authorization names a set too, and carries
+      exactly its signatures: the owner's, the owner's and then the guardian's, or the guardian's; an
+      action whose authorization names another set than its body does not decode. On an account with a
+      guardian a transfer is signed by `both`, a config change by `owner` or by `both`, and an alert by
+      `owner`; on an account with no guardian everything is signed by `owner`. A body may also name
+      `guardian` for a **recovery** (`ACCOUNT_TX_DESIGN.md`, 6.2): a config change with no declaration
+      whose only fields are the owner's key hashes and the threshold, either, both or neither. Any other
+      set, and `guardian` on any other body, is invalid. Execution still refuses the set `guardian`, so
+      the guardian does not act alone until stage 7 of that document (5.3) builds its rule. A body's
       version is 1. Version 0 was the format whose action body had a flag where this one names its signer
       set: a body of version 0 does not decode, as one of any version this code does not know.
     - **Time is on a grid.** Every time a rule computes from a request is `due(t, d)`: `t` itself when
@@ -354,7 +354,7 @@ For the config in the state (sections 4.2 and 5.1; the node storage layout desig
     least the owner delay and at most 365 days, and is "never" for an account with no guardian. The
     transfer delay is how long a transfer waits and how long a config change signed by both waits; the
     owner delay is how long a change signed by the owner alone waits; the recovery delay is for a change
-    signed by the guardian alone, which no transaction carries yet (item 30). The bounds a network sets on the
+    signed by the guardian alone, which execution refuses until its rule is built (item 30). The bounds a network sets on the
     three delays (`ledger_core::DelayBounds`, item 30) are enforced where a config enters the state.
     The keys themselves are carried by the authorizations they sign: an authorization is valid under a
     config when its key hashes to one of the config's key hashes and its signature verifies under
@@ -500,8 +500,9 @@ step):
 
 35. **A block commits to the copy of each transaction it holds.** A transaction's ID is the hash of its body
     alone, so it does not say which signed copy a block holds. Each entry of a block's transaction list is the
-    ID with the hash of the owner's key that signed the block's copy and, when the guardian co-signed, the
-    guardian's (`tx_entry`, 2.0), and the leaf of `tx_list_commitment` is the entry (6.1). `BlockAnnounce`,
+    ID with the signer set of the block's copy and the hashes of the keys that signed it, the owner's, the
+    owner's and the guardian's, or the guardian's (`tx_entry`, 2.0), and the leaf of `tx_list_commitment` is
+    the entry (6.1). `BlockAnnounce`,
     `BlockTxIds` and the table `block_txs` carry the entries,
     so a node that holds a body without its signatures can still recompute and serve a block's commitment.
     A producer lists each transaction with the keys of the copy it executed. The ID, the pool and every lookup
@@ -549,8 +550,8 @@ seal as merged-mining software makes it is checked only against one recorded Dog
 as implemented: the gas costs are placeholders (a signature verification is 50,000); every undo
 record of the current chain is kept, none is pruned; the wallet, which is not told which recipients have a
 record, budgets for all of them being new; a database file of a format version other than this build's, which
-is 1, is refused. Of fast sync (section 8, items 20 to 22 and 26), the opening of section 8 says what is not
-built. The protocol version is 2, the only one a node speaks. The storage format version and the protocol version
+is 2, is refused. Of fast sync (section 8, items 20 to 22 and 26), the opening of section 8 says what is not
+built. The protocol version is 3, the only one a node speaks. The storage format version and the protocol version
 restarted at 1 before the first release: a database file of a build before the restart holds its version under
 another key and is refused whatever the version, a file of this build holds under that key a version no build
 had, so that such a build refuses it in turn rather than take it for a new file, and a node of such a build sends
@@ -741,7 +742,9 @@ validation, execution) is section 4.
 
 - `Handshake(version, network, relay_txs, tip, work)`, followed by session authentication (1.2).
   - `version`: protocol version. Both sides use the highest version both support (versioned flow registry).
-    The code speaks one version, 2, and refuses a peer that offers none it speaks. Version 1 had a second
+    The code speaks one version, 3, and refuses a peer that offers none it speaks. Version 2 had no form of
+    an authorization or of a `tx_entry` for the guardian's signatures alone, and its handshake is this one,
+    so a node of version 2 is refused as offering no version this code speaks. Version 1 had a second
     flag in the handshake, `seals_candidates`, and the two messages of a miner that was a peer, `Candidate`
     and `CandidateSeal` (item 24); the tags of the messages after them moved down by two. A handshake of
     version 1 is one byte longer and does not decode here, so its sender is dropped as for any malformed
@@ -780,12 +783,12 @@ validation, execution) is section 4.
 | `GetHeaders(locator, stop_hash?)` | `Headers(List[(header, seal)])` | unknown parent, sync (section 3) |
 | `GetBlockTxIds(List[block_hash])` | `BlockTxIds(List[(block_hash, List[tx_entry])])` + `NotFound(List[block_hash])` | the transaction list of a block known only by its header (section 3) |
 
-- `tx_entry` = an entry of a block's transaction list (item 35): the `tx_id`, the hash of the owner's key that
-  signed the block's copy, then one byte, 1 if the guardian co-signed and 0 if not, and the guardian's key hash
-  after a 1: 65 or 97 bytes. Any other byte there does not decode.
+- `tx_entry` = an entry of a block's transaction list (item 35): the `tx_id`, the byte of the signer set of the
+  block's copy (0 the owner, 1 the owner and the guardian, 2 the guardian), then the hashes of the keys that
+  signed it, the owner's first: 65 or 97 bytes. Any other byte there does not decode.
 - `tx` = body + authorization, in the encoding of the account design (items 28 to 31 and 34): the authorization is
-  the owner's signatures, each a public key and a signature over the body's hash under it, and the
-  guardian's when the action is signed by both. The signatures are verified once, on arrival, and not again
+  the byte of its signer set, as in `tx_entry`, then the signatures of that set, the owner's first, each a
+  public key and a signature over the body's hash under it. The signatures are verified once, on arrival, and not again
   (4.4); that their keys are the ones the **sender's config** in force asks for is a state rule the executor
   checks with the hashes of those keys (item 30).
 - The body, in the order it is encoded: the version, the network, the sender, the nonce, `price` (the most it
@@ -2515,7 +2518,7 @@ software, since only that shows which bytes pools send.
 3. The devnets' miner becomes a client of the same two calls, so that a devnet runs what a pool runs (built,
    see "In the code" below; it is the only miner the devnet's binary, scripts and flows have).
 4. The miner peer and its two messages then have no use and are removed (done, with version 2 of the
-   protocol: 2.0).
+   protocol: 2.0; version 3 gave the guardian's signatures alone a form).
 5. The stored and relayed format becomes the one the run of step 2 used.
 
 **Network identity (requirement 7).** A proof commits to a block hash, and a block hash commits to its chain
@@ -2764,11 +2767,12 @@ A **record** is what a node needs beyond the block and its own state: which keys
 ```
 record   one per transaction, in block order
          covered        whether the proof covers this transaction
-         owner_keys     one bit per key of the account's config in force, set if that key signed
-         custody_keys   the same for the guardian's config in force; empty unless co-signed
+         owner_keys     one bit per key of the account's config in force, set if that key signed;
+                        empty for a recovery, which the guardian signs alone
+         custody_keys   the same for the guardian's config in force; empty when the owner signs alone
 ```
 
-- A record is a byte or two, three when co-signed. It replaces about 7.9 KB per signature, and it is all a
+- A record is a byte or two, three when the guardian signs. It replaces about 7.9 KB per signature, and it is all a
   node keeps per transaction for authorization.
 - **Encoding.** One byte, then the key bits it says follow, a byte each, bit `i` for the key at index `i` of
   the definition's key hashes (a definition has at most 8 keys):
@@ -2777,23 +2781,26 @@ record   one per transaction, in block order
   |---|---|---|
   | 0 | nothing | not covered |
   | 1 | `owner_keys` | covered, signed by the account's keys alone |
-  | 2 | `owner_keys`, `custody_keys` | covered, co-signed |
+  | 2 | `owner_keys`, `custody_keys` | covered, signed with the guardian: co-signed, or by the guardian alone, a recovery, whose `owner_keys` are empty |
 
-  Any other first byte is refused, and so is a co-signed record with no custody bit, which is the record of
-  one not co-signed. A bit past the definition's last key names no key: such a record is invalid, and its
+  Any other first byte is refused, and so is a record of tag 2 with no custody bit, which is the record of
+  one the owner signs alone. A bit past the definition's last key names no key: such a record is invalid, and its
   checkpoint fails.
 - A transaction is **covered** only if every one of its signatures is of a scheme the circuit verifies.
   Otherwise it is fetched whole and its signatures verified.
 
 ### 8.3 Authorization, by account definition
 
-For each covered transaction, as it executes under the keys its block's transaction list names (item 35):
+For each covered transaction, as it executes under the keys its block's transaction list names (item 35).
+Until stage 7 of `ACCOUNT_TX_DESIGN.md` (5.3) builds the recovery's rule, execution refuses the signer set
+`guardian` (item 30), so no valid block holds a recovery:
 
 1. Find the account (table below) and take its config in force at the block's timestamp from the state
    (item 31).
-2. Each listed owner key is a key of that config, and at least `threshold` are listed.
-3. If an action's body names the signer set `both`, the listed custody keys meet the threshold of the
-   account at `guardian`. If it does not, none is listed.
+2. If an action's body names the signer set `owner` or `both`, each listed owner key is a key of that config,
+   and at least `threshold` are listed. If it names `guardian`, a recovery, none is listed.
+3. If the body names `both` or `guardian`, the listed custody keys meet the threshold of the account at
+   `guardian`. If it names `owner`, none is listed.
 4. The record must have the bits of the listed keys under those configs (`check_record`); one with other
    bits is `NotTheListedKeys`, the listing's fault (8.4).
 5. Emit one entry per listed key: the transaction ID with that key's hash, owner keys first, in the
@@ -2801,7 +2808,7 @@ For each covered transaction, as it executes under the keys its block's transact
 
 | Kind | Account | Bits expected |
 |---|---|---|
-| Action | The body's `sender` | Owner, and custody when the signer set is `both` |
+| Action | The body's `sender` | Owner when the signer set is `owner` or `both`, custody when it is `both` or `guardian` |
 | Action with nonce 0 | `sender`; the definition is the body's declaration, which must hash to it | The same |
 
 - The entries are what the proof must cover: the keys the list names. A record that names other keys is
@@ -2908,7 +2915,7 @@ the signatures were there.
 | 262,144 | 262,144 | About 3 |
 | 1,048,576 | 1,048,576 | About 2 |
 
-Records are a byte or two, so the data in an interval is not what limits it. A small interval costs storage: at
+Records are one to three bytes, so the data in an interval is not what limits it. A small interval costs storage: at
 16,384 the checkpoint proofs are most of what a node keeps. A large one costs memory and work: a node
 executes the whole interval and holds it, with the state it reaches, in memory until its proof verifies, and
 loses it to a bad reply or a crash. The design takes 262,144, to
@@ -3116,7 +3123,7 @@ holds the proof the prover last read from its node, and those it made since.
 
 ### 8.7 What a node keeps and serves
 
-- Per covered transaction, a record of a byte or two. Per signature, under a byte of checkpoint proof. That is
+- Per covered transaction, a record of two or three bytes. Per signature, under a byte of checkpoint proof. That is
   in place of about 7.9 KB of signature: the body of a one-payment transaction is 128 bytes.
 - It serves bodies, records and checkpoints, so every node can serve a full sync of the proven chain.
 - It cannot serve signatures it never held or has replaced. Uncovered transactions and the newest blocks need a

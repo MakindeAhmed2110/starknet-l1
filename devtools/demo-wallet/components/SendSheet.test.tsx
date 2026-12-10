@@ -314,8 +314,8 @@ describe("SendSheet with the checks off", () => {
     fireEvent.click(screen.getByRole("button", { name: "Send unchecked" }));
 
     await screen.findByText("As expected");
-    // The signer signed the transfer as built; the last bit of its signature, before the tag byte
-    // (here 0x0c), went out flipped.
+    // The signer signed the transfer as built; the last bit of its signature, the encoding's last
+    // byte (here 0x0c), went out flipped.
     expect(signTransfer.mock.calls[0]?.[1]).toEqual({
       network: 1,
       nonce: 2,
@@ -323,7 +323,7 @@ describe("SendSheet with the checks off", () => {
       priority: "1",
       transfers: [{ recipient, amount: "1" }],
     });
-    expect(submitted).toEqual(["0x0a0a0c"]);
+    expect(submitted).toEqual(["0x0a0b0d"]);
     expect((onSent.mock.calls[0]?.[0] as SentTransaction).fault).toBe("Broken signature");
   });
 

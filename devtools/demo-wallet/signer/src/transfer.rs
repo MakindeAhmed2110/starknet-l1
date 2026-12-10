@@ -295,10 +295,7 @@ pub fn sign_transfer(
     let body_bytes = body.encoded_len();
     let transaction = Transaction::Action {
         body: Box::new(body),
-        authorization: AccountAuthorization {
-            owner,
-            custody: None,
-        },
+        authorization: AccountAuthorization::Owner(owner),
     };
     let raw = transaction.encode();
     Ok(SignedTransfer {

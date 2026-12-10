@@ -212,10 +212,7 @@ pub(crate) mod test_support {
         let owner = authorization_by(signer, body.action_hash());
         Transaction::Action {
             body: Box::new(body),
-            authorization: AccountAuthorization {
-                owner,
-                custody: None,
-            },
+            authorization: AccountAuthorization::Owner(owner),
         }
     }
 
@@ -234,10 +231,7 @@ pub(crate) mod test_support {
         let owner = authorization_by(from, other.action_hash());
         Transaction::Action {
             body: Box::new(body),
-            authorization: AccountAuthorization {
-                owner,
-                custody: None,
-            },
+            authorization: AccountAuthorization::Owner(owner),
         }
     }
 

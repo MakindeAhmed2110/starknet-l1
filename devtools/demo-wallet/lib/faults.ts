@@ -117,11 +117,9 @@ export function applyFault(id: FaultId, request: TransferRequest, context: Fault
 export function tamperRaw(id: FaultId, raw: string): string {
   switch (id) {
     case "badSignature": {
-      // The owner's signature ends just before the encoding's last byte, the tag of no guardian
-      // signature (the signer's test `the_owner_s_signature_ends_before_the_custody_tag`). The
-      // wallet signs as the owner alone, so that byte is always the tag; flipping it would claim
-      // a guardian signature, which does not decode.
-      const at = raw.length - 4;
+      // The wallet signs as the owner alone, and the owner's signature then ends the encoding
+      // (the signer's test `the_owner_s_signature_ends_the_encoding`).
+      const at = raw.length - 2;
       const byte = Number.parseInt(raw.slice(at, at + 2), 16);
       return raw.slice(0, at) + (byte ^ 1).toString(16).padStart(2, "0") + raw.slice(at + 2);
     }

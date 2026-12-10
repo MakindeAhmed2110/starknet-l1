@@ -103,8 +103,8 @@ fn node_config(relay_txs: bool, producer: bool) -> NodeConfig {
     NodeConfig {
         network: NETWORK,
         relay_txs,
-        min_version: ProtocolVersion::V2,
-        max_version: ProtocolVersion::V2,
+        min_version: ProtocolVersion::V3,
+        max_version: ProtocolVersion::V3,
         genesis: genesis(),
         genesis_accounts: vec![(payer_address(), PAYER_FUNDS)],
         signature_scheme: SignatureScheme::SlhBlake2s128s,
@@ -212,10 +212,7 @@ fn signed(body: ActionBody) -> Transaction {
     let owner = PAYER.authorize_tx(&body.action_hash()).unwrap();
     Transaction::Action {
         body: Box::new(body),
-        authorization: AccountAuthorization {
-            owner,
-            custody: None,
-        },
+        authorization: AccountAuthorization::Owner(owner),
     }
 }
 
@@ -525,7 +522,7 @@ async fn a_burst_of_requests_larger_than_the_send_queue_is_answered_in_full() {
     let (mut replies, mut control) = link.stream.into_split();
     let genesis_hash = genesis().hash();
     let handshake = Message::Handshake(Handshake {
-        version: ProtocolVersion::V2,
+        version: ProtocolVersion::V3,
         network: NETWORK,
         relay_txs: false,
         tip: genesis_hash,

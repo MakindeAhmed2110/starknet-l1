@@ -43,8 +43,8 @@ pub struct TransactionView {
     pub alert_level: Option<u8>,
     /// The declaration an account's first action carries; `None` at any later nonce.
     pub declaration: Option<DeclarationView>,
-    /// The owner's signature.
-    pub owner: SignerView,
+    /// The owner's signature; `None` for a recovery, which the guardian signs alone.
+    pub owner: Option<SignerView>,
     /// The guardian's signature; `None` where the transaction carries none.
     pub custody: Option<SignerView>,
     /// Whether the signatures are good as far as the transaction alone says
@@ -205,8 +205,8 @@ pub fn view_transaction(raw: &[u8]) -> Result<TransactionView, DecodeError> {
         change,
         alert_level,
         declaration: body.declaration.as_ref().map(declaration_view),
-        owner: signer_view(&authorization.owner),
-        custody: authorization.custody.as_ref().map(signer_view),
+        owner: authorization.owner().map(signer_view),
+        custody: authorization.custody().map(signer_view),
         signatures_verify,
         body_bytes,
         transaction_bytes: raw.len(),

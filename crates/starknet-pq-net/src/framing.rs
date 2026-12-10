@@ -167,7 +167,7 @@ mod tests {
     use ledger_core::KeyHash;
     use starknet_pq_p2p::hash::{BlockHash, Digest, TxHash};
     use starknet_pq_p2p::message::{BlockTxIds, BlockTxIdsReply};
-    use starknet_pq_p2p::tx_list_entry::TxListEntry;
+    use starknet_pq_p2p::tx_list_entry::{EntryKeys, TxListEntry};
 
     use super::*;
 
@@ -190,8 +190,7 @@ mod tests {
                 tx_list: (0..8_192)
                     .map(|i| TxListEntry {
                         tx_id: TxHash::from([i as u8; 32]),
-                        owner: KeyHash(Digest([0; 32])),
-                        custodian: None,
+                        keys: EntryKeys::Owner(KeyHash(Digest([0; 32]))),
                     })
                     .collect(),
             }],

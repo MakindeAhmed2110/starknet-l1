@@ -24,7 +24,7 @@ use crate::transaction::test_support::{
 };
 use crate::transaction::{ActionBody, TransactionBody};
 use crate::tx_list_entry::test_support::entry_of_id;
-use crate::tx_list_entry::{TxListEntry, listed_tx_ids};
+use crate::tx_list_entry::{EntryKeys, TxListEntry, listed_tx_ids};
 
 pub(super) type TestNode = Node<MemoryStorage, FixedTargetRules>;
 
@@ -87,7 +87,7 @@ fn ip(id: u64) -> IpAddr {
 
 fn handshake<S: Storage>(node: &Node<S, FixedTargetRules>, relay_txs: bool, work: Work) -> Message {
     Message::Handshake(Handshake {
-        version: ProtocolVersion::V2,
+        version: ProtocolVersion::V3,
         network: node.config().network,
         relay_txs,
         tip: node.tip().hash,
@@ -294,7 +294,7 @@ fn handshake_is_sent_first_and_mismatches_disconnect() {
     let Message::Handshake(mut expected) = handshake(&node, true, Work::from(2)) else {
         unreachable!("a handshake");
     };
-    expected.version = ProtocolVersion::V2;
+    expected.version = ProtocolVersion::V3;
     assert_eq!(sent, vec![Message::Handshake(expected)]);
 
     // A message before the handshake.
@@ -306,7 +306,7 @@ fn handshake_is_sent_first_and_mismatches_disconnect() {
 
     node.peer_connected(PeerId(2), ip(2), Direction::Inbound, NOW);
     let wrong_network = Message::Handshake(Handshake {
-        version: ProtocolVersion::V2,
+        version: ProtocolVersion::V3,
         network: NetworkId(99),
         relay_txs: true,
         tip: node.tip().hash,
@@ -362,11 +362,11 @@ fn a_peer_of_an_earlier_version_is_refused_and_a_later_one_speaks_this_one() {
     let later = PeerId(2);
     node.peer_connected(later, ip(2), Direction::Inbound, NOW);
     node.drain_actions();
-    node.handle_message(later, says(&node, 3), NOW);
+    node.handle_message(later, says(&node, ProtocolVersion::V3.0 + 1), NOW);
     assert_eq!(disconnects(&node.drain_actions()), vec![]);
     assert_eq!(node.num_peers(), 1);
     // The two speak the highest version both support.
-    assert_eq!(node.peer(later).unwrap().version, Some(ProtocolVersion::V2));
+    assert_eq!(node.peer(later).unwrap().version, Some(ProtocolVersion::V3));
 }
 
 // -------------------------------------------------------------------------------------------
@@ -884,10 +884,7 @@ fn a_transaction_outside_the_networks_limits_disconnects_its_sender() {
     let owner = key.authorize_tx(&other_scheme_body.action_hash()).unwrap();
     let other_scheme = Transaction::Action {
         body: Box::new(other_scheme_body),
-        authorization: AccountAuthorization {
-            owner,
-            custody: None,
-        },
+        authorization: AccountAuthorization::Owner(owner),
     };
     assert_eq!(
         other_scheme.verify_signatures(),
@@ -3807,7 +3804,7 @@ fn header_violations_disconnect_the_relayer() {
         (
             RelayedBlock {
                 tx_list: vec![TxListEntry {
-                    owner: key_hash(2),
+                    keys: EntryKeys::Owner(key_hash(2)),
                     ..TxListEntry::of_transaction(&tx)
                 }],
                 ..good.clone()

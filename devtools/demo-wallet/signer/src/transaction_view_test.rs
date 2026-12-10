@@ -52,10 +52,7 @@ fn signed_body(body: ActionBody) -> (Vec<u8>, String) {
     let hash = to_hex(body.action_hash().as_bytes());
     let raw = Transaction::Action {
         body: Box::new(body),
-        authorization: AccountAuthorization {
-            owner,
-            custody: None,
-        },
+        authorization: AccountAuthorization::Owner(owner),
     }
     .encode();
     (raw, hash)
@@ -90,7 +87,7 @@ fn later_payment_view(raw: &[u8], hash: String) -> TransactionView {
         change: None,
         alert_level: None,
         declaration: None,
-        owner: owner_view(),
+        owner: Some(owner_view()),
         custody: None,
         signatures_verify: true,
         body_bytes: raw.len() - 1 - account_authorization_bytes(raw),
@@ -98,8 +95,8 @@ fn later_payment_view(raw: &[u8], hash: String) -> TransactionView {
     }
 }
 
-/// The bytes of `raw`'s authorization: the owner's key and signature, and the tag of no
-/// custody authorization.
+/// The bytes of `raw`'s authorization: the byte of its signer set, and the owner's key and
+/// signature.
 fn account_authorization_bytes(raw: &[u8]) -> usize {
     let Transaction::Action { authorization, .. } = ledger_core::decode_exact(raw).unwrap();
     authorization.encode().len()
@@ -202,9 +199,8 @@ fn shows_the_fields_a_definition_change_sets_and_only_those() {
 #[test]
 fn says_a_tampered_signature_does_not_verify() {
     let (mut raw, hash) = signed_payment(7);
-    // The last byte is the tag of no custody authorization; the one before it ends the
-    // owner's signature.
-    let last_of_signature = raw.len() - 2;
+    // The last byte ends the owner's signature.
+    let last_of_signature = raw.len() - 1;
     raw[last_of_signature] ^= 0x01;
     assert_eq!(
         view_transaction(&raw).unwrap(),
@@ -222,7 +218,9 @@ fn says_a_first_payment_signed_by_another_key_does_not_verify() {
     let view = view_transaction(&from_hex(&signed.raw).unwrap()).unwrap();
     assert!(!view.signatures_verify);
     assert_eq!(
-        view.owner.public_key,
+        view.owner
+            .expect("a payment is signed by its owner")
+            .public_key,
         to_hex(other_key.public_key().as_bytes())
     );
 }

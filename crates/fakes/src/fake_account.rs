@@ -110,10 +110,7 @@ impl FakeAccount {
         let owner = self.signing_key.authorize_tx(&body.action_hash())?;
         Ok(transaction_kinds::Transaction::Action {
             body: Box::new(body),
-            authorization: AccountAuthorization {
-                owner,
-                custody: None,
-            },
+            authorization: AccountAuthorization::Owner(owner),
         })
     }
 
@@ -130,10 +127,7 @@ impl FakeAccount {
         let custody = guardian.signing_key.authorize_tx(&tx_id)?;
         Ok(transaction_kinds::Transaction::Action {
             body: Box::new(body),
-            authorization: AccountAuthorization {
-                owner,
-                custody: Some(custody),
-            },
+            authorization: AccountAuthorization::Both { owner, custody },
         })
     }
 }

@@ -132,7 +132,8 @@ export interface TransactionView {
   /** The level an alert sets, 0 to 3. */
   alertLevel: number | null;
   declaration: DeclarationView | null;
-  owner: SignerView;
+  /** The owner's signature; null for a recovery, which the guardian signs alone. */
+  owner: SignerView | null;
   custody: SignerView | null;
   /** Whether the signatures are good as far as the transaction alone says. */
   signaturesVerify: boolean;

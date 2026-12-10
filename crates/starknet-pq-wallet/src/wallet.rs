@@ -443,15 +443,18 @@ impl UnsignedOrder {
     pub fn sign(self) -> Result<SignedOrder, OrderError> {
         let tx_id = self.body.action_hash();
         let owner = self.key.authorize_tx(&tx_id)?;
-        let custody = self
-            .guardian_key
-            .map(|guardian_key| guardian_key.authorize_tx(&tx_id))
-            .transpose()?;
+        let authorization = match self.guardian_key {
+            None => AccountAuthorization::Owner(owner),
+            Some(guardian_key) => AccountAuthorization::Both {
+                owner,
+                custody: guardian_key.authorize_tx(&tx_id)?,
+            },
+        };
         let nonce = self.body.nonce;
         Ok(SignedOrder {
             transaction: Transaction::Action {
                 body: Box::new(self.body),
-                authorization: AccountAuthorization { owner, custody },
+                authorization,
             },
             nonce,
             amounts: self.amounts,

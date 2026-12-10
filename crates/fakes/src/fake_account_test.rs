@@ -212,7 +212,7 @@ fn test_a_co_signed_action_carries_the_owners_signature_and_the_guardians() {
         mismatched.verify_signatures().map(|_| ()),
         Err(VerifyError::SignerSetMismatch {
             signer_set: SignerSet::Owner,
-            custody_authorization_present: true,
+            authorization_signer_set: SignerSet::Both,
         })
     );
 }

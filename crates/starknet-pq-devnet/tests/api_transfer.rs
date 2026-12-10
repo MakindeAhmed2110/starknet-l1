@@ -252,10 +252,7 @@ fn signed_by(node: &DevnetProducer, account: usize, body: ActionBody) -> Transac
         .unwrap();
     Transaction::Action {
         body: Box::new(body),
-        authorization: AccountAuthorization {
-            owner,
-            custody: None,
-        },
+        authorization: AccountAuthorization::Owner(owner),
     }
 }
 
@@ -842,9 +839,9 @@ async fn a_transfer_that_waits_is_listed_in_the_releases_of_the_block_that_relea
             .unwrap()
     };
     let transfer = Transaction::Action {
-        authorization: AccountAuthorization {
+        authorization: AccountAuthorization::Both {
             owner: sign(DELAYED_PAYER),
-            custody: Some(sign(GUARDIAN)),
+            custody: sign(GUARDIAN),
         },
         body: Box::new(body),
     };

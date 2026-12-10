@@ -12,6 +12,7 @@ use starknet_pq_p2p::release_outcome::ReleaseOutcome;
 use starknet_pq_p2p::storage::{BlockStatus, StoredHeader};
 use starknet_pq_p2p::transaction::{ActionBody, Amount, Nonce, Transfer, Transfers};
 use starknet_pq_p2p::transfer_status::{DelayedStatusError, TransferEffect};
+use starknet_pq_p2p::tx_list_entry::EntryKeys;
 use starknet_pq_p2p::units::{Height, Work};
 
 use super::*;
@@ -357,23 +358,33 @@ fn test_a_body_names_its_action_and_the_definition_it_declares() {
 }
 
 #[test]
-fn test_a_transactions_key_hashes_name_a_guardian_only_when_one_signed() {
+fn test_a_transactions_key_hashes_name_the_keys_of_its_signer_set() {
     let owner_alone = TxListEntry {
         tx_id: TxHash::from([1; 32]),
-        owner: KeyHash::from([0xc1; 32]),
-        custodian: None,
+        keys: EntryKeys::Owner(KeyHash::from([0xc1; 32])),
     };
     assert_eq!(
         serde_json::to_value(TxKeyHashesResult::from(&owner_alone)).unwrap(),
         json!({"owner": hex_of(0xc1), "guardian": null})
     );
     let co_signed = TxListEntry {
-        custodian: Some(KeyHash::from([0xc2; 32])),
+        keys: EntryKeys::Both {
+            owner: KeyHash::from([0xc1; 32]),
+            custodian: KeyHash::from([0xc2; 32]),
+        },
         ..owner_alone
     };
     assert_eq!(
         serde_json::to_value(TxKeyHashesResult::from(&co_signed)).unwrap(),
         json!({"owner": hex_of(0xc1), "guardian": hex_of(0xc2)})
+    );
+    let recovery = TxListEntry {
+        keys: EntryKeys::Guardian(KeyHash::from([0xc2; 32])),
+        ..owner_alone
+    };
+    assert_eq!(
+        serde_json::to_value(TxKeyHashesResult::from(&recovery)).unwrap(),
+        json!({"owner": null, "guardian": hex_of(0xc2)})
     );
 }
 
@@ -384,8 +395,10 @@ fn a_block_lists_its_hashes_and_its_bodies_only_when_asked() {
         bodies,
         ..block_contents(vec![TxListEntry {
             tx_id: body.tx_hash(),
-            owner: KeyHash::from([0xc1; 32]),
-            custodian: Some(KeyHash::from([0xc2; 32])),
+            keys: EntryKeys::Both {
+                owner: KeyHash::from([0xc1; 32]),
+                custodian: KeyHash::from([0xc2; 32]),
+            },
         }])
     };
     let tx_hash = to_hex(body.tx_hash().as_bytes());
@@ -465,8 +478,7 @@ fn test_each_transfer_of_a_block_on_the_chain_shows_whether_it_was_paid_or_queue
                 .iter()
                 .map(|body| TxListEntry {
                     tx_id: body.tx_hash(),
-                    owner: KeyHash::from([0xc1; 32]),
-                    custodian: None,
+                    keys: EntryKeys::Owner(KeyHash::from([0xc1; 32])),
                 })
                 .collect(),
         )

@@ -58,7 +58,8 @@ fn invalid_configs_are_named() {
         Err(ConfigError::HeadersPerReply { value: 0 })
     );
     let mut versions = config();
-    versions.min_version = ProtocolVersion(3);
+    // A lowest version above the highest.
+    versions.min_version = ProtocolVersion(versions.max_version.0 + 1);
     assert_eq!(versions.validate(), Err(ConfigError::VersionRange));
     let mut gas_max = config();
     gas_max.gas_max = gas_max.block_gas_limit + 1;

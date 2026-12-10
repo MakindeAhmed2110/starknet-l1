@@ -55,10 +55,10 @@ use crate::transfer_status::DelayedRequest;
 /// transaction list names for its copy. What it compares with the configs in force.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Signers<'a> {
-    /// The keys that signed for the account.
+    /// The keys that signed for the account: none when the body's signer set is `guardian`.
     pub owner: &'a [KeyHash],
-    /// The keys that signed for the account's guardian: none unless the body's signer set is
-    /// `both`.
+    /// The keys that signed for the account's guardian: none when the body's signer set is
+    /// `owner`.
     pub custodian: &'a [KeyHash],
 }
 

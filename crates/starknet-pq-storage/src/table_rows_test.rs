@@ -1,7 +1,7 @@
 use ledger_core::{Digest, KeyHash, MAX_ALERT_LEVEL, MAX_DELAY_BOUND_SECONDS};
 use starknet_pq_p2p::compact_target::CompactTarget;
 use starknet_pq_p2p::hash::{Address, TxHash};
-use starknet_pq_p2p::tx_list_entry::TxListEntry;
+use starknet_pq_p2p::tx_list_entry::{EntryKeys, TxListEntry};
 
 use super::*;
 use crate::generated_state_rows::{
@@ -149,13 +149,14 @@ fn a_chain_tip_and_a_transaction_id_list_round_trip() {
     );
     let owner_only = TxListEntry {
         tx_id: TxHash::from([4; 32]),
-        owner: KeyHash(Digest([6; 32])),
-        custodian: None,
+        keys: EntryKeys::Owner(KeyHash(Digest([6; 32]))),
     };
     let co_signed = TxListEntry {
         tx_id: TxHash::from([5; 32]),
-        owner: KeyHash(Digest([7; 32])),
-        custodian: Some(KeyHash(Digest([8; 32]))),
+        keys: EntryKeys::Both {
+            owner: KeyHash(Digest([7; 32])),
+            custodian: KeyHash(Digest([8; 32])),
+        },
     };
     for tx_list in [vec![], vec![owner_only, co_signed]] {
         let row = encode_tx_list(&tx_list);

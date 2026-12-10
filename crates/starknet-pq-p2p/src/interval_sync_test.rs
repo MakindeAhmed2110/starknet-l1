@@ -524,10 +524,9 @@ fn test_a_transaction_the_proof_does_not_cover_is_the_copy_its_block_lists() {
     let tx_id = account_body.action_hash();
     let signed_by = |seed: u8| Transaction::Action {
         body: Box::new(account_body.clone()),
-        authorization: AccountAuthorization {
-            owner: signing_key(seed).authorize_tx(&tx_id).expect("a signature"),
-            custody: None,
-        },
+        authorization: AccountAuthorization::Owner(
+            signing_key(seed).authorize_tx(&tx_id).expect("a signature"),
+        ),
     };
     let (by_first_key, by_second_key) = (signed_by(5), signed_by(6));
     let mut config = config_with_a_two_key_account();
@@ -1227,10 +1226,9 @@ fn test_a_held_copy_signed_by_other_keys_than_its_record_names_gives_way_to_the_
     let tx_id = account_body.action_hash();
     let signed_by = |seed: u8| Transaction::Action {
         body: Box::new(account_body.clone()),
-        authorization: AccountAuthorization {
-            owner: signing_key(seed).authorize_tx(&tx_id).expect("a signature"),
-            custody: None,
-        },
+        authorization: AccountAuthorization::Owner(
+            signing_key(seed).authorize_tx(&tx_id).expect("a signature"),
+        ),
     };
     let (by_first_key, by_second_key) = (signed_by(5), signed_by(6));
     // The lister holds the copy the account's first key signed, in block 1, and a proven
@@ -1293,12 +1291,11 @@ fn test_a_copy_held_for_a_pending_block_does_not_replace_the_body_an_interval_wr
     };
     let signed = |body: &ActionBody, seed: u8| Transaction::Action {
         body: Box::new(body.clone()),
-        authorization: AccountAuthorization {
-            owner: signing_key(seed)
+        authorization: AccountAuthorization::Owner(
+            signing_key(seed)
                 .authorize_tx(&body.action_hash())
                 .expect("a signature"),
-            custody: None,
-        },
+        ),
     };
     let included = account_body(1);
     let tx_id = included.action_hash();

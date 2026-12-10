@@ -67,10 +67,10 @@ describe("applyFault", () => {
 
 describe("tamperRaw", () => {
   it("flips the last bit of the owner's signature, drops the last byte or adds one, and leaves the rest", () => {
-    // The byte before the last, which is the tag of no guardian signature.
-    expect(tamperRaw("badSignature", "0x0a0b0c00")).toBe("0x0a0b0d00");
-    expect(tamperRaw("badSignature", "0x0a0bff00")).toBe("0x0a0bfe00");
-    expect(tamperRaw("badSignature", "0x0a0b0000")).toBe("0x0a0b0100");
+    // The last byte, the end of the owner's signature.
+    expect(tamperRaw("badSignature", "0x0a0b0c")).toBe("0x0a0b0d");
+    expect(tamperRaw("badSignature", "0x0a0bff")).toBe("0x0a0bfe");
+    expect(tamperRaw("badSignature", "0x0a0b00")).toBe("0x0a0b01");
     expect(tamperRaw("truncated", "0x0a0b0c")).toBe("0x0a0b");
     expect(tamperRaw("trailingByte", "0x0a0b0c")).toBe("0x0a0b0c00");
     for (const id of ["none", "zeroAmount", "spentNonce", "nonceAhead"] as const) {

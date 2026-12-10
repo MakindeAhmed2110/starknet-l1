@@ -129,10 +129,11 @@ impl KeyBits {
 /// Encoded as two bytes: the owner's bits, then the guardian's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub struct SignerKeys {
-    /// The keys of the account's config in force that signed.
+    /// The keys of the account's config in force that signed; empty for a recovery, which the
+    /// guardian signs alone.
     pub owner_keys: KeyBits,
-    /// The keys of the config in force of the account's guardian that signed; empty unless
-    /// the transaction's signer set is `both`.
+    /// The keys of the config in force of the account's guardian that signed; empty when the
+    /// transaction's signer set is `owner`.
     pub custody_keys: KeyBits,
 }
 
@@ -159,10 +160,10 @@ impl Decode for SignerKeys {
 /// |---|---|---|
 /// | 0 | nothing | not covered |
 /// | 1 | the owner's bits, one byte | covered, signed by the account's keys alone |
-/// | 2 | the owner's bits, then the custodian's, one byte each | covered, co-signed |
+/// | 2 | the owner's bits, then the custodian's, one byte each | covered, signed with the guardian: co-signed, or by the guardian alone, a recovery, whose owner's bits are empty |
 ///
-/// A co-signed record whose custodian bits are empty is refused: that is the record of one not
-/// co-signed, which has its own encoding.
+/// A record of tag 2 whose custodian bits are empty is refused: that is the record of one the
+/// owner signs alone, which has its own encoding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum AuthorizationRecord {
     /// The proof does not cover the transaction: one of its signatures is of a scheme the
@@ -170,10 +171,11 @@ pub enum AuthorizationRecord {
     NotCovered,
     /// The proof covers every signature of the transaction.
     Covered {
-        /// The keys of the account's config in force that signed.
+        /// The keys of the account's config in force that signed; empty for a recovery,
+        /// which the guardian signs alone.
         owner_keys: KeyBits,
         /// The keys of the config in force of the account's guardian that signed; empty
-        /// unless the transaction is signed with the custodian.
+        /// when the owner signs alone.
         custody_keys: KeyBits,
     },
 }
@@ -352,11 +354,9 @@ pub fn record_of(
     is_proven_scheme: impl Fn(SignatureScheme) -> bool,
 ) -> AuthorizationRecord {
     let Transaction::Action { authorization, .. } = transaction;
-    let is_covered = is_proven_scheme(authorization.owner.scheme())
-        && authorization
-            .custody
-            .as_ref()
-            .is_none_or(|custody| is_proven_scheme(custody.scheme()));
+    let is_covered = authorization
+        .authorizations()
+        .all(|signature| is_proven_scheme(signature.scheme()));
     if !is_covered {
         return AuthorizationRecord::NotCovered;
     }

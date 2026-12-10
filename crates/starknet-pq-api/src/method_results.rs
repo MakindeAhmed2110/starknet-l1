@@ -1,6 +1,7 @@
 //! What the methods return, as JSON: field names in snake case, hashes and addresses as hex,
 //! amounts and prices as decimal strings.
 
+use ledger_core::KeyHash;
 use serde::Serialize;
 use starknet_pq_net::service::{AccountAtTip, BlockContents, BlockParts, TipWithHeader, TxStatus};
 use starknet_pq_p2p::hash::{Address, TxHash};
@@ -349,17 +350,19 @@ impl BodyResult {
 /// transaction list names them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct TxKeyHashesResult {
-    /// The hash of the owner's key that signed.
-    pub owner: String,
-    /// The hash of the guardian's key that co-signed; `null` when the guardian did not sign.
+    /// The hash of the owner's key that signed; `null` for a recovery, which the guardian
+    /// signs alone.
+    pub owner: Option<String>,
+    /// The hash of the guardian's key that signed; `null` when the guardian did not sign.
     pub guardian: Option<String>,
 }
 
 impl From<&TxListEntry> for TxKeyHashesResult {
     fn from(entry: &TxListEntry) -> Self {
+        let hex = |key_hash: KeyHash| to_hex(key_hash.as_bytes());
         Self {
-            owner: to_hex(entry.owner.as_bytes()),
-            guardian: entry.custodian.map(|key_hash| to_hex(key_hash.as_bytes())),
+            owner: entry.keys.owner().map(hex),
+            guardian: entry.keys.custodian().map(hex),
         }
     }
 }

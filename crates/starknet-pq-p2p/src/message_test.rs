@@ -4,11 +4,12 @@ use crate::authorization_record::{AuthorizationRecord, KeyBits};
 use crate::block::test_support::{header, relayed, sealed};
 use crate::proven_ranges_reply::{ListedRange, RangeListing};
 use crate::transaction::test_support::transaction;
+use crate::tx_list_entry::EntryKeys;
 use ledger_core::{Digest, KeyHash, decode_exact};
 
 fn sample_handshake() -> Handshake {
     Handshake {
-        version: ProtocolVersion::V2,
+        version: ProtocolVersion::V3,
         network: NetworkId(7),
         relay_txs: true,
         tip: BlockHash::from([3; 32]),
@@ -23,13 +24,14 @@ fn every_message_round_trips() {
         vec![
             TxListEntry {
                 tx_id: TxHash::from([2; 32]),
-                owner: KeyHash(Digest([12; 32])),
-                custodian: None,
+                keys: EntryKeys::Owner(KeyHash(Digest([12; 32]))),
             },
             TxListEntry {
                 tx_id: TxHash::from([3; 32]),
-                owner: KeyHash(Digest([13; 32])),
-                custodian: Some(KeyHash(Digest([14; 32]))),
+                keys: EntryKeys::Both {
+                    owner: KeyHash(Digest([13; 32])),
+                    custodian: KeyHash(Digest([14; 32])),
+                },
             },
         ],
     );
@@ -70,13 +72,14 @@ fn every_message_round_trips() {
         Message::GetListedTxs(vec![
             TxListEntry {
                 tx_id: TxHash::from([17; 32]),
-                owner: KeyHash(Digest([18; 32])),
-                custodian: None,
+                keys: EntryKeys::Owner(KeyHash(Digest([18; 32]))),
             },
             TxListEntry {
                 tx_id: TxHash::from([19; 32]),
-                owner: KeyHash(Digest([20; 32])),
-                custodian: Some(KeyHash(Digest([21; 32]))),
+                keys: EntryKeys::Both {
+                    owner: KeyHash(Digest([20; 32])),
+                    custodian: KeyHash(Digest([21; 32])),
+                },
             },
         ]),
         Message::GetListedTxs(vec![]),

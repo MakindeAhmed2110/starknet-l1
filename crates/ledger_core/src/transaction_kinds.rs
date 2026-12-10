@@ -128,9 +128,9 @@ const MAX_ACTION_PAYLOAD_BYTES: usize = if MAX_TRANSFERS_BYTES > MAX_DEFINITION_
 /// is capped, so no body encodes longer.
 pub const MAX_ACTION_BODY_BYTES: usize =
     ACTION_BODY_FIXED_BYTES + MAX_ACCOUNT_DECLARATION_BYTES + MAX_ACTION_PAYLOAD_BYTES;
-/// Longest encoded [`AccountAuthorization`], in bytes: the owner's authorization, the custody
-/// authorization's tag and the custody authorization.
-pub const MAX_ACCOUNT_AUTHORIZATION_BYTES: usize = 2 * MAX_AUTHORIZATION_BYTES + 1;
+/// Longest encoded [`AccountAuthorization`], in bytes: the signer set's byte and the owner's and
+/// the guardian's authorizations.
+pub const MAX_ACCOUNT_AUTHORIZATION_BYTES: usize = 1 + 2 * MAX_AUTHORIZATION_BYTES;
 
 /// Highest alert level (requirements parameter `MAX_ALERT_LEVEL`): the number of levels above
 /// [`AlertLevel::None`].
@@ -297,14 +297,14 @@ pub struct ActionBody {
     /// The most of `price`, per unit of gas, that goes to the block's producer.
     pub priority: Amount,
     /// Who signs this action (`docs/agents/ACCOUNT_TX_DESIGN.md`, part 1): the sender's own
-    /// keys ([`SignerSet::Owner`]), or those and the guardian of the sender's
-    /// definition beside them ([`SignerSet::Both`], AS-N-09). It is part of the hash every
-    /// signer signs, so nobody can strip the custody authorization from a transaction, or add
-    /// one, and keep it valid: an action carries a custody authorization exactly when this is
-    /// `both`, which a decoder, [`Transaction::verify`] and [`Transaction::check_signer_keys`]
-    /// check. An [`Action::Alert`] is signed by the owner alone. [`SignerSet::Guardian`] signs
-    /// a recovery alone, which [`Self::check`] holds to its own rules; no authorization
-    /// carries the guardian's signatures alone yet, so no such transaction decodes.
+    /// keys ([`SignerSet::Owner`]), those and the guardian of the sender's definition beside
+    /// them ([`SignerSet::Both`], AS-N-09), or the guardian alone ([`SignerSet::Guardian`]),
+    /// which signs a recovery and nothing else ([`Self::check`]). It is part of the hash every
+    /// signer signs, so nobody can strip a signature from a transaction, or add one, and keep
+    /// it valid: an action's authorization carries the signatures of this set
+    /// ([`AccountAuthorization::signer_set`]), which a decoder, [`Transaction::verify`] and
+    /// [`Transaction::check_signer_keys`] check. An [`Action::Alert`] is signed by the owner
+    /// alone.
     pub signer_set: SignerSet,
     /// The sender's definition with its salt, present exactly when `nonce` is 0: the account's
     /// first transaction declares the account, and may act in the same transaction.
@@ -520,60 +520,86 @@ impl Decode for ActionBody {
     }
 }
 
-const CUSTODY_ABSENT: u8 = 0;
-const CUSTODY_PRESENT: u8 = 1;
-
-/// Who authorizes an action: the account's keys, and the guardian of the
-/// account's definition when it co-signs (AS-N-09). Every signature is on the
-/// body's hash. The guardian is not named here: the account's definition names it.
+/// Who authorizes an action: the signatures of the signer set its body names
+/// (`docs/agents/ACCOUNT_TX_DESIGN.md`, part 1), each on the body's hash. The guardian is not
+/// named here: the account's config names it.
 ///
-/// Encoded as the owner's authorization, then the custody authorization as one byte (0 absent,
-/// 1 present) and the authorization when present.
+/// Encoded as the signer set's byte ([`SignerSet`]), then the owner's authorization when the
+/// set has the owner's, then the guardian's when it has the guardian's. A transaction whose
+/// authorization is not of its body's signer set does not decode.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct AccountAuthorization {
-    /// The account's own authorization.
-    pub owner: Authorization,
-    /// The guardian's authorization, present exactly when an action's body names the
-    /// signer set `both`.
-    pub custody: Option<Authorization>,
+pub enum AccountAuthorization {
+    /// The owner's alone: [`SignerSet::Owner`].
+    Owner(Authorization),
+    /// The owner's, and the guardian's beside it: [`SignerSet::Both`].
+    Both {
+        owner: Authorization,
+        custody: Authorization,
+    },
+    /// The guardian's alone: [`SignerSet::Guardian`], which signs a recovery.
+    Guardian(Authorization),
 }
 
 impl AccountAuthorization {
-    /// The length of the encoding, in bytes, computed without encoding it: the owner's
-    /// authorization, the custody tag and the custody authorization when present. At most
-    /// [`MAX_ACCOUNT_AUTHORIZATION_BYTES`].
+    /// The signer set whose signatures this carries.
+    pub const fn signer_set(&self) -> SignerSet {
+        match self {
+            Self::Owner(_) => SignerSet::Owner,
+            Self::Both { .. } => SignerSet::Both,
+            Self::Guardian(_) => SignerSet::Guardian,
+        }
+    }
+
+    /// The owner's authorization; `None` for the guardian's alone.
+    pub const fn owner(&self) -> Option<&Authorization> {
+        match self {
+            Self::Owner(owner) | Self::Both { owner, .. } => Some(owner),
+            Self::Guardian(_) => None,
+        }
+    }
+
+    /// The guardian's authorization; `None` for the owner's alone.
+    pub const fn custody(&self) -> Option<&Authorization> {
+        match self {
+            Self::Both { custody, .. } | Self::Guardian(custody) => Some(custody),
+            Self::Owner(_) => None,
+        }
+    }
+
+    /// The authorizations it carries, the owner's first: one or two.
+    pub fn authorizations(&self) -> impl Iterator<Item = &Authorization> {
+        self.owner().into_iter().chain(self.custody())
+    }
+
+    /// The length of the encoding, in bytes, computed without encoding it: the signer set's
+    /// byte and each authorization. At most [`MAX_ACCOUNT_AUTHORIZATION_BYTES`].
     pub fn encoded_len(&self) -> usize {
-        self.owner.encoded_len() + 1 + self.custody.as_ref().map_or(0, Authorization::encoded_len)
+        1 + self
+            .authorizations()
+            .map(Authorization::encoded_len)
+            .sum::<usize>()
     }
 }
 
 impl Encode for AccountAuthorization {
     fn encode_to(&self, out: &mut Vec<u8>) {
-        self.owner.encode_to(out);
-        match &self.custody {
-            None => out.push(CUSTODY_ABSENT),
-            Some(custody) => {
-                out.push(CUSTODY_PRESENT);
-                custody.encode_to(out);
-            }
+        self.signer_set().encode_to(out);
+        for authorization in self.authorizations() {
+            authorization.encode_to(out);
         }
     }
 }
 
 impl Decode for AccountAuthorization {
     fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let owner = Authorization::decode_from(reader)?;
-        let custody = match reader.read_u8()? {
-            CUSTODY_ABSENT => None,
-            CUSTODY_PRESENT => Some(Authorization::decode_from(reader)?),
-            tag => {
-                return Err(DecodeError::UnknownTag {
-                    type_name: "AccountAuthorization.custody",
-                    tag,
-                });
-            }
-        };
-        Ok(Self { owner, custody })
+        Ok(match SignerSet::decode_from(reader)? {
+            SignerSet::Owner => Self::Owner(Authorization::decode_from(reader)?),
+            SignerSet::Both => Self::Both {
+                owner: Authorization::decode_from(reader)?,
+                custody: Authorization::decode_from(reader)?,
+            },
+            SignerSet::Guardian => Self::Guardian(Authorization::decode_from(reader)?),
+        })
     }
 }
 
@@ -596,12 +622,12 @@ pub enum VerifyError {
     Body(ActionBodyError),
     /// An action carries a declaration, and the definition it is verified under is another.
     DefinitionNotDeclared,
-    /// An action's body names `signer_set`, and the authorization does not carry the
-    /// signatures of that set: a custody authorization is there exactly when
-    /// `custody_authorization_present`, and belongs with `both` alone.
+    /// An action's body names `signer_set`, and its authorization carries the signatures of
+    /// `authorization_signer_set`, another set. Only an authorization built in memory can:
+    /// one of another set does not decode.
     SignerSetMismatch {
         signer_set: SignerSet,
-        custody_authorization_present: bool,
+        authorization_signer_set: SignerSet,
     },
 }
 
@@ -626,11 +652,11 @@ impl fmt::Display for VerifyError {
             }
             Self::SignerSetMismatch {
                 signer_set,
-                custody_authorization_present,
+                authorization_signer_set,
             } => write!(
                 formatter,
-                "the body names the signer set {signer_set}, and a custody authorization is \
-                 present: {custody_authorization_present}"
+                "the body names the signer set {signer_set}, and the authorization is of the \
+                 signer set {authorization_signer_set}"
             ),
         }
     }
@@ -733,8 +759,8 @@ impl Decode for TransactionBody {
 /// whole value: key maps and deduplication on the hash.
 ///
 /// Encoded as one kind byte (0, an action; no other kind decodes), then the body, then the
-/// authorization, with no framing between them. An action whose body and authorization
-/// disagree on the custodian's signature does not decode.
+/// authorization, with no framing between them. An action whose authorization is of another
+/// signer set than its body names does not decode.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Transaction {
     /// An account's action. The body is boxed: with a declaration it is large.
@@ -751,13 +777,11 @@ pub enum Transaction {
 /// value, with neither, is no transaction's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct SignerKeyHashes {
-    /// The hash of the owner authorization's key. Every transaction carries one; the field
-    /// becomes a [`KeyHash`] when the original transfer's
-    /// [`Transaction`](crate::transaction::Transaction), whose stand-ins build this type too,
-    /// is removed.
+    /// The hash of the owner authorization's key; `None` for a recovery, which the guardian
+    /// signs alone.
     pub owner: Option<KeyHash>,
-    /// The hash of the custody authorization's key; `None` for a transaction that carries no
-    /// custody authorization.
+    /// The hash of the custody authorization's key; `None` for a transaction the owner signs
+    /// alone.
     pub custodian: Option<KeyHash>,
 }
 
@@ -825,28 +849,27 @@ impl Transaction {
         }
     }
 
-    /// The authorization of the action: the owner's, and the guardian's when it co-signs.
+    /// The authorization of the action: the signatures of the signer set its body names.
     pub fn account_authorization(&self) -> &AccountAuthorization {
         match self {
             Self::Action { authorization, .. } => authorization,
         }
     }
 
-    /// How many signatures the transaction carries: 1 for an action the owner signs alone, 2
-    /// for one the guardian co-signs. Not how many the state asks for, which is what gas charges
-    /// ([`num_required_signatures`](crate::num_required_signatures)).
+    /// How many signatures the transaction carries: 1 for an action the owner or the guardian
+    /// signs alone, 2 for one both sign. Not how many the state asks for, which is what gas
+    /// charges ([`num_required_signatures`](crate::num_required_signatures)).
     pub fn num_signatures(&self) -> usize {
-        1 + usize::from(self.account_authorization().custody.is_some())
+        self.account_authorization().authorizations().count()
     }
 
-    /// The owner's authorization, when it is the only signature the transaction carries: an
-    /// action with no custody authorization. `None` for one the guardian co-signs. This is
-    /// the one definition of a transaction that carries exactly one signature.
+    /// The authorization, when it is the only signature the transaction carries: the owner's
+    /// alone or the guardian's alone. `None` for an action both sign. This is the one
+    /// definition of a transaction that carries exactly one signature.
     pub fn sole_signature(&self) -> Option<&Authorization> {
-        let authorization = self.account_authorization();
-        match authorization.custody {
-            None => Some(&authorization.owner),
-            Some(_) => None,
+        match self.account_authorization() {
+            AccountAuthorization::Owner(sole) | AccountAuthorization::Guardian(sole) => Some(sole),
+            AccountAuthorization::Both { .. } => None,
         }
     }
 
@@ -856,10 +879,11 @@ impl Transaction {
     pub fn signer_key_hashes(&self) -> SignerKeyHashes {
         let authorization = self.account_authorization();
         SignerKeyHashes {
-            owner: Some(authorization.owner.public_key().key_hash()),
+            owner: authorization
+                .owner()
+                .map(|owner| owner.public_key().key_hash()),
             custodian: authorization
-                .custody
-                .as_ref()
+                .custody()
                 .map(|custody| custody.public_key().key_hash()),
         }
     }
@@ -867,12 +891,12 @@ impl Transaction {
     /// Whether the signers' keys can authorize the transaction in some state, on the
     /// transaction alone: no state is read and no signature is verified.
     ///
-    /// - An action carries the signatures of the signer set its body names: a custody
-    ///   authorization exactly when the set is `both`. No authorization is the guardian's
-    ///   alone yet, so an action whose body names `guardian` carries none of its set.
+    /// - An action carries the signatures of the signer set its body names, which only an
+    ///   authorization built in memory can break: one of another set does not decode.
     /// - An account's first action carries its declaration, which is the definition its
     ///   signers are checked against when it executes, since the state holds none for the
-    ///   account yet. The owner's key is one of the declaration's keys.
+    ///   account yet. The owner's key is one of the declaration's keys, and the owner signs:
+    ///   a recovery, the guardian's alone, carries no declaration.
     ///
     /// The owner's key of any later action is checked against the
     /// definition the state holds when the transaction executes, and so is the
@@ -881,20 +905,24 @@ impl Transaction {
     ///
     /// # Errors
     ///
-    /// For the first rule [`VerifyError::SignerSetMismatch`]; then
-    /// [`VerifyError::NotAnAccountKey`] for the second.
+    /// For the first rule [`VerifyError::SignerSetMismatch`]; then for the second
+    /// [`VerifyError::Body`] with [`ActionBodyError::RecoveryWithDeclaration`] for a declaration
+    /// the owner does not sign, or [`VerifyError::NotAnAccountKey`].
     pub fn check_signer_keys(&self) -> Result<(), VerifyError> {
         match self {
             Self::Action {
                 body,
                 authorization,
             } => {
-                check_signer_set_presence(authorization, body.signer_set)?;
-                match &body.declaration {
-                    Some(declaration) => {
-                        check_owner_key(&authorization.owner, &declaration.definition)
+                check_signer_set(authorization, body.signer_set)?;
+                match (&body.declaration, authorization.owner()) {
+                    (Some(declaration), Some(owner)) => {
+                        check_owner_key(owner, &declaration.definition)
                     }
-                    None => Ok(()),
+                    (Some(_), None) => {
+                        Err(VerifyError::Body(ActionBodyError::RecoveryWithDeclaration))
+                    }
+                    (None, _) => Ok(()),
                 }
             }
         }
@@ -917,11 +945,9 @@ impl Transaction {
     /// [`VerifyError::Authorization`] for a signature that does not verify, the owner's first.
     pub fn verify_signatures(&self) -> Result<SignerKeyHashes, VerifyError> {
         self.check_signer_keys()?;
-        let authorization = self.account_authorization();
         let tx_hash = self.tx_hash();
-        authorization.owner.verify_tx_signature(&tx_hash)?;
-        if let Some(custody) = &authorization.custody {
-            custody.verify_tx_signature(&tx_hash)?;
+        for authorization in self.account_authorization().authorizations() {
+            authorization.verify_tx_signature(&tx_hash)?;
         }
         Ok(self.signer_key_hashes())
     }
@@ -935,11 +961,12 @@ impl Transaction {
     /// invalid on its own ([`ActionBody::check`]) is not authorized, which covers a
     /// declaration that does not hash to the sender.
     ///
-    /// The owner's authorization is a signature on [`Self::tx_hash`] by a key whose hash is
+    /// The authorizations are those of the signer set the body names. The owner's, present
+    /// unless the set is `guardian`, is a signature on [`Self::tx_hash`] by a key whose hash is
     /// one of the definition's key hashes: the definition holds no key, and the authorization
     /// carries the one that signs. The custody authorization of an action is present exactly
-    /// when its body names the signer set `both`; it is checked against the definition's
-    /// guardian, whose address is its key's.
+    /// when its body names the signer set `both` or `guardian`; it is checked against the
+    /// definition's guardian, whose address is its key's.
     ///
     /// TODO: a definition whose threshold is above 1 is refused, since an [`Authorization`]
     /// carries one signature; it must carry at least `threshold` of them (AS-N-01, AS-N-12).
@@ -957,7 +984,7 @@ impl Transaction {
                 {
                     return Err(VerifyError::DefinitionNotDeclared);
                 }
-                check_signer_set_presence(authorization, body.signer_set)?;
+                check_signer_set(authorization, body.signer_set)?;
                 verify_account(authorization, definition, &tx_hash)
             }
         }
@@ -971,16 +998,18 @@ impl Transaction {
 }
 
 /// Whether `authorization` authorizes `tx_hash` for the account with `definition`: the
-/// owner's authorization is the account's own ([`verify_owner`]), and the custody
-/// authorization, when it carries one, is the one of the definition's guardian. Whether it
-/// carries one is the caller's check ([`check_signer_set_presence`]).
+/// owner's authorization, when it carries one, is the account's own ([`verify_owner`]), and
+/// the custody authorization, when it carries one, is the one of the definition's guardian.
+/// Whether it carries the ones its body names is the caller's check ([`check_signer_set`]).
 fn verify_account(
     authorization: &AccountAuthorization,
     definition: &AccountDefinition,
     tx_hash: &TxHash,
 ) -> Result<(), VerifyError> {
-    verify_owner(&authorization.owner, definition, tx_hash)?;
-    match (&authorization.custody, definition.guardian()) {
+    if let Some(owner) = authorization.owner() {
+        verify_owner(owner, definition, tx_hash)?;
+    }
+    match (authorization.custody(), definition.guardian()) {
         (None, _) => Ok(()),
         (Some(custody), Some(guardian)) => Ok(custody.verify_tx(&guardian, tx_hash)?),
         (Some(_), None) => Err(VerifyError::NoGuardian),
@@ -988,23 +1017,16 @@ fn verify_account(
 }
 
 /// Whether `authorization` carries the signatures of `signer_set`, the set an action's body
-/// names: the owner's alone for [`SignerSet::Owner`], and the guardian's beside it for
-/// [`SignerSet::Both`]. No authorization is the guardian's alone yet: every one carries the
-/// owner's, so none is of [`SignerSet::Guardian`].
-fn check_signer_set_presence(
+/// names.
+fn check_signer_set(
     authorization: &AccountAuthorization,
     signer_set: SignerSet,
 ) -> Result<(), VerifyError> {
-    let custody_authorization_present = authorization.custody.is_some();
-    let is_of_signer_set = match signer_set {
-        SignerSet::Owner => !custody_authorization_present,
-        SignerSet::Both => custody_authorization_present,
-        SignerSet::Guardian => false,
-    };
-    if !is_of_signer_set {
+    let authorization_signer_set = authorization.signer_set();
+    if authorization_signer_set != signer_set {
         return Err(VerifyError::SignerSetMismatch {
             signer_set,
-            custody_authorization_present,
+            authorization_signer_set,
         });
     }
     Ok(())
@@ -1062,22 +1084,12 @@ impl Decode for Transaction {
             KIND_ACTION => {
                 let body = Box::new(ActionBody::decode_from(reader)?);
                 let authorization = AccountAuthorization::decode_from(reader)?;
-                match body.signer_set {
-                    SignerSet::Owner | SignerSet::Both
-                        if body.signed_with_custodian() == authorization.custody.is_some() => {}
-                    SignerSet::Owner | SignerSet::Both => {
-                        return Err(DecodeError::Invalid {
-                            type_name: "Transaction",
-                            reason: "an action carries a custody authorization exactly when its \
-                                     signer set is both",
-                        });
-                    }
-                    SignerSet::Guardian => {
-                        return Err(DecodeError::Invalid {
-                            type_name: "Transaction",
-                            reason: "no action is signed by the guardian alone",
-                        });
-                    }
+                if authorization.signer_set() != body.signer_set {
+                    return Err(DecodeError::Invalid {
+                        type_name: "Transaction",
+                        reason: "an action's authorization carries the signatures of the signer \
+                                 set its body names",
+                    });
                 }
                 Self::Action {
                     body,

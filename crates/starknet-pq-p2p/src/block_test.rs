@@ -1,10 +1,11 @@
 use crate::compact_target::CompactTarget;
 use crate::hash::TxHash;
-use ledger_core::{KeyHash, decode_exact};
+use ledger_core::decode_exact;
 use proptest::prelude::*;
 
 use super::test_support::{header, seal, seal_with_extra_nonce, sealed};
 use super::*;
+use crate::tx_list_entry::test_support::arb_entry_keys;
 
 #[test]
 fn header_encoding_has_fixed_size_and_hash_covers_every_field() {
@@ -222,7 +223,7 @@ proptest! {
         gas in any::<u64>(),
         extra_nonce in 0u64..1_000,
         entries in proptest::collection::vec(
-            (any::<[u8; 32]>(), any::<[u8; 32]>(), proptest::option::of(any::<[u8; 32]>())),
+            (any::<[u8; 32]>(), arb_entry_keys()),
             0..8,
         ),
     ) {
@@ -232,10 +233,9 @@ proptest! {
             seal: Box::new(seal_with_extra_nonce(&block_header, extra_nonce)),
             tx_list: entries
                 .into_iter()
-                .map(|(tx_id, owner, custodian)| TxListEntry {
+                .map(|(tx_id, keys)| TxListEntry {
                     tx_id: TxHash::from(tx_id),
-                    owner: KeyHash(Digest(owner)),
-                    custodian: custodian.map(|bytes| KeyHash(Digest(bytes))),
+                    keys,
                 })
                 .collect(),
         };

@@ -145,13 +145,13 @@ mod tests {
 
     use super::*;
     use crate::hash::TxHash;
+    use crate::tx_list_entry::EntryKeys;
 
     /// The entry of ID `[byte; 32]` signed by the owner's key with hash `[0xaa; 32]` alone.
     fn id(byte: u8) -> TxListEntry {
         TxListEntry {
             tx_id: TxHash::from([byte; 32]),
-            owner: KeyHash(Digest([0xaa; 32])),
-            custodian: None,
+            keys: EntryKeys::Owner(KeyHash(Digest([0xaa; 32]))),
         }
     }
 
@@ -163,17 +163,37 @@ mod tests {
 
     #[test]
     fn single_leaf_root_is_the_hash_of_the_whole_entry() {
-        let co_signed = TxListEntry {
-            custodian: Some(KeyHash(Digest([0xbb; 32]))),
-            ..id(1)
-        };
-        let mut entry_bytes = [[1; 32], [0xaa; 32]].concat();
-        entry_bytes.push(1);
-        entry_bytes.extend([0xbb; 32]);
-        assert_eq!(
-            tx_list_root(&[co_signed]),
-            ledger_hash(LEAF_TAG, &[&entry_bytes])
-        );
+        // The ID, the signer set's byte, then the key hashes of its form.
+        let cases = [
+            (
+                EntryKeys::Owner(KeyHash(Digest([0xaa; 32]))),
+                0,
+                vec![[0xaa; 32]],
+            ),
+            (
+                EntryKeys::Both {
+                    owner: KeyHash(Digest([0xaa; 32])),
+                    custodian: KeyHash(Digest([0xbb; 32])),
+                },
+                1,
+                vec![[0xaa; 32], [0xbb; 32]],
+            ),
+            (
+                EntryKeys::Guardian(KeyHash(Digest([0xbb; 32]))),
+                2,
+                vec![[0xbb; 32]],
+            ),
+        ];
+        for (keys, signer_set_byte, key_hashes) in cases {
+            let mut entry_bytes = vec![1; 32];
+            entry_bytes.push(signer_set_byte);
+            entry_bytes.extend(key_hashes.concat());
+            assert_eq!(
+                tx_list_root(&[TxListEntry { keys, ..id(1) }]),
+                ledger_hash(LEAF_TAG, &[&entry_bytes]),
+                "{keys:?}"
+            );
+        }
     }
 
     #[test]

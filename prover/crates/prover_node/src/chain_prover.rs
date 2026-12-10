@@ -480,8 +480,8 @@ impl ChainProver {
                 .flat_map(|(transaction, _)| {
                     let Transaction::Action { authorization, .. } = transaction;
                     let tx_id = transaction.tx_hash();
-                    core::iter::once(&authorization.owner)
-                        .chain(&authorization.custody)
+                    authorization
+                        .authorizations()
                         .map(move |signature| TxSignature {
                             tx_id,
                             authorization: signature.clone(),

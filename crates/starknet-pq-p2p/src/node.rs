@@ -1848,11 +1848,9 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     fn is_includable(&self, transaction: &Transaction) -> bool {
         let Transaction::Action { authorization, .. } = transaction;
         let scheme = self.config.signature_scheme;
-        authorization.owner.scheme() == scheme
-            && authorization
-                .custody
-                .as_ref()
-                .is_none_or(|custody| custody.scheme() == scheme)
+        authorization
+            .authorizations()
+            .all(|signature| signature.scheme() == scheme)
             && self.is_body_includable(transaction.action_body())
     }
 
@@ -1972,8 +1970,9 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     }
 
     /// The part of the Authorization rule (design §4.1) that reads no state: every signature
-    /// the transaction carries, the owner's and the guardian's when it co-signs, verifies on
-    /// the transaction hash under the key it comes with ([`Transaction::verify_signatures`]).
+    /// the transaction carries, the owner's, the guardian's or both as its signer set says,
+    /// verifies on the transaction hash under the key it comes with
+    /// ([`Transaction::verify_signatures`]).
     /// Whether those keys are the ones the configs in force ask for is execution's check.
     /// Checked once, on arrival; an invalid verdict is kept (across a reorg: design §4.9,
     /// open). `metrics.signatures_verified` counts each signature checked, whether or not it
@@ -3975,8 +3974,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             selection.push(tx_id);
             if is_held {
                 tx_list.push(TxListEntry::of_signers(tx_id, signers).expect(
-                    "a pool transaction is stored with its authorization, which carries one \
-                     owner signature and at most one guardian signature",
+                    "a pool transaction is stored with its authorization, which carries the \
+                     signatures of one signer set: the owner's, the guardian's, or one of each",
                 ));
             }
         }

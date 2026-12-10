@@ -43,6 +43,12 @@ fn a_record_is_one_to_three_bytes_by_what_it_says() {
     assert_eq!(covered(0b110, 0).encode(), vec![1, 0b110]);
     // With the custodian's first key.
     assert_eq!(covered(0b110, 0b1).encode(), vec![2, 0b110, 0b1]);
+    // A recovery: the custodian's first key alone, and no key of the account's.
+    assert_eq!(covered(0, 0b1).encode(), vec![2, 0, 0b1]);
+    assert_eq!(
+        decode_exact::<AuthorizationRecord>(&[2, 0, 0b1]),
+        Ok(covered(0, 0b1))
+    );
     // Covered, with no key named: the encoding allows it, and no transaction has it.
     assert_eq!(covered(0, 0).encode(), vec![1, 0]);
 }
@@ -129,6 +135,18 @@ fn test_signers_give_the_proof_its_entries_owner_first() {
         vec![]
     );
     assert_eq!(RecordSigners::default().entries(tx_id).count(), 0);
+    // A recovery's are the guardian's alone.
+    let guardian_alone = RecordSigners {
+        owner: vec![],
+        custodian: vec![key_hash(5)],
+    };
+    assert_eq!(
+        covered_entries(tx_id, covered(0, 0b1), &guardian_alone),
+        vec![AuthorizationEntry {
+            tx_id,
+            key_hash: key_hash(5)
+        }]
+    );
 }
 
 #[test]
@@ -263,11 +281,12 @@ fn test_a_co_signed_transaction_is_covered_when_both_signatures_are_of_a_proven_
         body: signed_body,
         authorization,
     } = transaction(1, 0, 1, 2, 10);
+    let owner = authorization.owner().expect("the owner's").clone();
     let co_signed = Transaction::Action {
-        body: signed_body,
-        authorization: AccountAuthorization {
-            custody: Some(authorization.owner.clone()),
-            ..authorization
+        body: signed_body.clone(),
+        authorization: AccountAuthorization::Both {
+            custody: owner.clone(),
+            owner: owner.clone(),
         },
     };
     assert_eq!(
@@ -275,6 +294,24 @@ fn test_a_co_signed_transaction_is_covered_when_both_signatures_are_of_a_proven_
             scheme == TEST_SCHEME
         }),
         covered(0b1, 0b10)
+    );
+    // The guardian's alone, a recovery: covered with the guardian's bits and none of the
+    // account's.
+    let guardian_alone = Transaction::Action {
+        body: signed_body,
+        authorization: AccountAuthorization::Guardian(owner),
+    };
+    assert_eq!(
+        record_of(&guardian_alone, signer_keys(0, 0b10), |scheme| {
+            scheme == TEST_SCHEME
+        }),
+        covered(0, 0b10)
+    );
+    assert_eq!(
+        record_of(&guardian_alone, signer_keys(0, 0b10), |scheme| {
+            scheme == SignatureScheme::SlhDsaSha2_128s
+        }),
+        AuthorizationRecord::NotCovered
     );
     // A proof that covers the owner's signature and not the custodian's does not cover the
     // transaction: the scheme is asked of each signature, and the second answer is no.

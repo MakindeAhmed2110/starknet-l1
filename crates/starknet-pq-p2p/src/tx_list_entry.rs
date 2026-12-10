@@ -6,98 +6,150 @@
 //! does not say which copy a block holds. The block's commitment is over the entries
 //! ([`crate::merkle::tx_list_root`]), so it names the keys of each copy as well.
 
-use ledger_core::{DIGEST_LEN, Decode, DecodeError, Encode, KeyHash, Reader, TxHash};
+use ledger_core::{
+    AccountAuthorization, DIGEST_LEN, Decode, DecodeError, Encode, KeyHash, Reader, SignerSet,
+    TxHash,
+};
 
 use crate::authorization_record::RecordSigners;
 use crate::transaction::Transaction;
 
-/// A transaction of a block's list: its ID, the hash of the owner's key that signed it, and
-/// the hash of the guardian's key when the guardian co-signed.
+/// A transaction of a block's list: its ID, and the hashes of the keys whose signatures the
+/// block's copy carries.
 ///
-/// Encoded as the ID, the owner's key hash, then one presence byte (0 or 1; no other decodes)
-/// followed, when it is 1, by the guardian's key hash: [`Self::MIN_ENCODED_BYTES`] or
+/// Encoded as the ID, then the keys ([`EntryKeys`]): [`Self::MIN_ENCODED_BYTES`] or
 /// [`Self::MAX_ENCODED_BYTES`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TxListEntry {
     pub tx_id: TxHash,
-    /// The hash of the key of the owner's signature.
-    pub owner: KeyHash,
-    /// The hash of the key of the guardian's signature; `None` for a copy the guardian did not
-    /// co-sign.
-    pub custodian: Option<KeyHash>,
+    pub keys: EntryKeys,
+}
+
+/// The hashes of the keys whose signatures a copy carries, in the form of its signer set
+/// (`docs/agents/ACCOUNT_TX_DESIGN.md`, part 1): one key per role that signs.
+///
+/// Encoded as the signer set's byte ([`SignerSet`]), then the owner's key hash when the set has
+/// the owner's, then the guardian's when it has the guardian's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum EntryKeys {
+    /// The owner's key alone.
+    Owner(KeyHash),
+    /// The owner's key, and the guardian's beside it.
+    Both { owner: KeyHash, custodian: KeyHash },
+    /// The guardian's key alone: a recovery.
+    Guardian(KeyHash),
+}
+
+impl EntryKeys {
+    /// The signer set whose keys these are.
+    pub const fn signer_set(&self) -> SignerSet {
+        match self {
+            Self::Owner(_) => SignerSet::Owner,
+            Self::Both { .. } => SignerSet::Both,
+            Self::Guardian(_) => SignerSet::Guardian,
+        }
+    }
+
+    /// The hash of the owner's key; `None` for the guardian's alone.
+    pub const fn owner(&self) -> Option<KeyHash> {
+        match self {
+            Self::Owner(owner) | Self::Both { owner, .. } => Some(*owner),
+            Self::Guardian(_) => None,
+        }
+    }
+
+    /// The hash of the guardian's key; `None` for the owner's alone.
+    pub const fn custodian(&self) -> Option<KeyHash> {
+        match self {
+            Self::Both { custodian, .. } | Self::Guardian(custodian) => Some(*custodian),
+            Self::Owner(_) => None,
+        }
+    }
 }
 
 impl TxListEntry {
-    /// Encoded size of an entry without the guardian's key hash, in bytes.
+    /// Encoded size of an entry with one key hash, in bytes.
     pub const MIN_ENCODED_BYTES: usize = 2 * DIGEST_LEN + 1;
-    /// Encoded size of an entry with the guardian's key hash, in bytes.
+    /// Encoded size of an entry with both key hashes, in bytes.
     pub const MAX_ENCODED_BYTES: usize = Self::MIN_ENCODED_BYTES + DIGEST_LEN;
 
     /// The entry of `transaction` as signed: the keys of the signatures it carries, which this
     /// does not verify.
     pub fn of_transaction(transaction: &Transaction) -> Self {
-        let authorization = transaction.account_authorization();
+        let key_hash =
+            |authorization: &ledger_core::Authorization| authorization.public_key().key_hash();
+        let keys = match transaction.account_authorization() {
+            AccountAuthorization::Owner(owner) => EntryKeys::Owner(key_hash(owner)),
+            AccountAuthorization::Both { owner, custody } => EntryKeys::Both {
+                owner: key_hash(owner),
+                custodian: key_hash(custody),
+            },
+            AccountAuthorization::Guardian(custody) => EntryKeys::Guardian(key_hash(custody)),
+        };
         Self {
             tx_id: transaction.tx_hash(),
-            owner: authorization.owner.public_key().key_hash(),
-            custodian: authorization
-                .custody
-                .as_ref()
-                .map(|custody| custody.public_key().key_hash()),
+            keys,
         }
     }
 
     /// The entry of the transaction `tx_id` signed by `signers`, or `None` where they are not
-    /// one owner key and at most one guardian key, as no transaction's signatures are.
+    /// at most one key of each role and at least one key, as no transaction's signatures are.
     pub fn of_signers(tx_id: TxHash, signers: &RecordSigners) -> Option<Self> {
-        let [owner] = signers.owner.as_slice() else {
-            return None;
-        };
-        let custodian = match signers.custodian.as_slice() {
-            [] => None,
-            [custodian] => Some(*custodian),
+        let keys = match (signers.owner.as_slice(), signers.custodian.as_slice()) {
+            ([owner], []) => EntryKeys::Owner(*owner),
+            ([owner], [custodian]) => EntryKeys::Both {
+                owner: *owner,
+                custodian: *custodian,
+            },
+            ([], [custodian]) => EntryKeys::Guardian(*custodian),
             _ => return None,
         };
-        Some(Self {
-            tx_id,
-            owner: *owner,
-            custodian,
-        })
+        Some(Self { tx_id, keys })
     }
 
     /// The entry's keys as execution and the records take them.
     pub fn signers(&self) -> RecordSigners {
         RecordSigners {
-            owner: vec![self.owner],
-            custodian: self.custodian.into_iter().collect(),
+            owner: self.keys.owner().into_iter().collect(),
+            custodian: self.keys.custodian().into_iter().collect(),
         }
+    }
+}
+
+impl Encode for EntryKeys {
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        self.signer_set().encode_to(out);
+        for key_hash in self.owner().iter().chain(&self.custodian()) {
+            key_hash.encode_to(out);
+        }
+    }
+}
+
+impl Decode for EntryKeys {
+    fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(match SignerSet::decode_from(reader)? {
+            SignerSet::Owner => Self::Owner(KeyHash::decode_from(reader)?),
+            SignerSet::Both => Self::Both {
+                owner: KeyHash::decode_from(reader)?,
+                custodian: KeyHash::decode_from(reader)?,
+            },
+            SignerSet::Guardian => Self::Guardian(KeyHash::decode_from(reader)?),
+        })
     }
 }
 
 impl Encode for TxListEntry {
     fn encode_to(&self, out: &mut Vec<u8>) {
         self.tx_id.encode_to(out);
-        self.owner.encode_to(out);
-        out.push(u8::from(self.custodian.is_some()));
-        if let Some(custodian) = &self.custodian {
-            custodian.encode_to(out);
-        }
+        self.keys.encode_to(out);
     }
 }
 
 impl Decode for TxListEntry {
     fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let tx_id = TxHash::decode_from(reader)?;
-        let owner = KeyHash::decode_from(reader)?;
-        let custodian = if reader.read_bool("TxListEntry.custodian")? {
-            Some(KeyHash::decode_from(reader)?)
-        } else {
-            None
-        };
         Ok(Self {
-            tx_id,
-            owner,
-            custodian,
+            tx_id: TxHash::decode_from(reader)?,
+            keys: EntryKeys::decode_from(reader)?,
         })
     }
 }
@@ -110,16 +162,27 @@ pub fn listed_tx_ids(tx_list: &[TxListEntry]) -> Vec<TxHash> {
 #[cfg(test)]
 pub(crate) mod test_support {
     use ledger_core::{Digest, KeyHash, TxHash};
+    use proptest::prelude::*;
 
-    use super::TxListEntry;
+    use super::{EntryKeys, TxListEntry};
+
+    /// The keys of a copy of any form, with any key hashes.
+    pub fn arb_entry_keys() -> impl Strategy<Value = EntryKeys> {
+        let key_hash = || any::<[u8; 32]>().prop_map(|bytes| KeyHash(Digest(bytes)));
+        prop_oneof![
+            key_hash().prop_map(EntryKeys::Owner),
+            (key_hash(), key_hash())
+                .prop_map(|(owner, custodian)| EntryKeys::Both { owner, custodian }),
+            key_hash().prop_map(EntryKeys::Guardian),
+        ]
+    }
 
     /// The entry of `tx_id` signed by the owner's key with hash `[0xaa; 32]` alone: for a test
     /// of a transaction it does not build.
     pub fn entry_of_id(tx_id: TxHash) -> TxListEntry {
         TxListEntry {
             tx_id,
-            owner: KeyHash(Digest([0xaa; 32])),
-            custodian: None,
+            keys: EntryKeys::Owner(KeyHash(Digest([0xaa; 32]))),
         }
     }
 }

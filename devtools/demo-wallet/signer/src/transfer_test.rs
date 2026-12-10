@@ -313,13 +313,13 @@ fn signs_a_first_payment_the_node_decodes_and_verifies() {
     let raw = from_hex(&signed.raw).unwrap();
     assert_eq!(raw.len(), signed.transaction_bytes);
     assert_eq!(signed.body_bytes, 227);
-    // The kind byte of an action, the body, the owner's authorization (the scheme's tag, the
-    // key and the signature) and the tag of no custody authorization.
+    // The kind byte of an action, the body, the byte of the owner's signer set and the owner's
+    // authorization (the scheme's tag, the key and the signature).
     assert_eq!(raw[0], 0);
     let scheme = SignatureScheme::SlhDsaSha2_128s;
     assert_eq!(
         signed.transaction_bytes,
-        1 + 227 + 1 + scheme.public_key_bytes() + scheme.signature_bytes() + 1
+        1 + 227 + 1 + 1 + scheme.public_key_bytes() + scheme.signature_bytes()
     );
     let transaction = decoded(&signed.raw);
     assert_eq!(transaction.action_body(), &body);
@@ -440,26 +440,28 @@ fn reads_allow_zero_amounts_from_json_and_takes_its_absence_as_false() {
     );
 }
 
-/// What the wallet's faults rely on (`lib/faults.ts`): an action the owner signs alone ends with
-/// the tag of no guardian signature, after the owner's signature. Flipping the bit before that
-/// tag leaves a transaction that decodes and does not verify; flipping the tag, or a byte fewer
-/// or more, does not decode.
+/// What the wallet's faults rely on (`lib/faults.ts`): an action the owner signs alone has an
+/// authorization that starts with the owner's signer set byte and ends with the owner's
+/// signature, the last bytes of the encoding. Flipping the last bit leaves a transaction that
+/// decodes and does not verify; flipping the signer set byte, or a byte fewer or more, does not
+/// decode.
 #[test]
-fn the_owner_s_signature_ends_before_the_custody_tag() {
+fn the_owner_s_signature_ends_the_encoding() {
     let account = slh_sha2_account();
     let body = transfer_body(account.declaration(), &request(LATER_NONCE, &[(2, "1")])).unwrap();
     let raw = from_hex(&sign_transfer(account.signing_key(), body).unwrap().raw).unwrap();
-    assert_eq!(raw.last(), Some(&0));
+    let Transaction::Action { authorization, .. } = decode_exact(&raw).unwrap();
+    let signer_set_at = raw.len() - authorization.encoded_len();
+    assert_eq!(raw[signer_set_at], 0, "the byte of the owner's signer set");
 
     let mut flipped = raw.clone();
-    let before_tag = flipped.len() - 2;
-    flipped[before_tag] ^= 1;
+    *flipped.last_mut().unwrap() ^= 1;
     let transaction: Transaction = decode_exact(&flipped).unwrap();
     assert!(transaction.verify_signatures().is_err());
 
-    let mut tag_flipped = raw.clone();
-    *tag_flipped.last_mut().unwrap() ^= 1;
-    assert!(decode_exact::<Transaction>(&tag_flipped).is_err());
+    let mut signer_set_flipped = raw.clone();
+    signer_set_flipped[signer_set_at] ^= 1;
+    assert!(decode_exact::<Transaction>(&signer_set_flipped).is_err());
     assert!(decode_exact::<Transaction>(&raw[..raw.len() - 1]).is_err());
     let mut longer = raw;
     longer.push(0);

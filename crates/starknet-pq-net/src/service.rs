@@ -1630,6 +1630,7 @@ async fn writer_task<W: AsyncWrite + Unpin>(
 mod tests {
     use ledger_core::{Digest, KeyHash};
     use starknet_pq_p2p::message::{BlockTxIds, BlockTxIdsReply, TxsReply};
+    use starknet_pq_p2p::tx_list_entry::EntryKeys;
     use tokio::io::AsyncWriteExt;
 
     use super::*;
@@ -1665,8 +1666,7 @@ mod tests {
                 tx_list: (0..8_192)
                     .map(|i| TxListEntry {
                         tx_id: tx_id(i as u8),
-                        owner: KeyHash(Digest([0; 32])),
-                        custodian: None,
+                        keys: EntryKeys::Owner(KeyHash(Digest([0; 32]))),
                     })
                     .collect(),
             }],
