@@ -2,6 +2,11 @@
 //! that holds a ban does not dial the banned address while the ban lasts, even when the
 //! address is one of its configured peers, and refuses a connection from it at accept.
 
+#![expect(
+    clippy::unwrap_used,
+    reason = "a helper of a flow test fails the test by panicking"
+)]
+
 use starknet_pq_p2p::compact_target::CompactTarget;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::num::NonZeroU64;

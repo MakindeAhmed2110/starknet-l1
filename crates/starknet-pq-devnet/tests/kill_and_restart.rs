@@ -8,6 +8,11 @@
 //! on` lines and the status lines on stdout, and the `block producer started` log line on
 //! stderr.
 
+#![expect(
+    clippy::unwrap_used,
+    reason = "a helper of a flow test fails the test by panicking"
+)]
+
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::net::SocketAddr;

@@ -1,6 +1,11 @@
 //! The mining calls' port over localhost (design §6.8): who is served, and what the others
 //! are answered.
 
+#![expect(
+    clippy::unwrap_used,
+    reason = "a helper of a flow test fails the test by panicking"
+)]
+
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};

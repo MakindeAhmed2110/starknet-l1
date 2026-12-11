@@ -3,6 +3,11 @@
 //! node; every block carries an AuxPoW that holds the work of the block's target; and the reward
 //! goes to the address its miner named, not to the producer.
 
+#![expect(
+    clippy::unwrap_used,
+    reason = "a helper of a flow test fails the test by panicking"
+)]
+
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 

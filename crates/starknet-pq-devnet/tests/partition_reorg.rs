@@ -7,6 +7,11 @@
 //! second one is started, so the follower's chain stands still while the heavier one grows.
 //! Each side has its own miner, on the mining calls of that side's producer.
 
+#![expect(
+    clippy::unwrap_used,
+    reason = "a helper of a flow test fails the test by panicking"
+)]
+
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 

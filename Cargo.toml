@@ -14,6 +14,11 @@ license = "Apache-2.0"
 [workspace.lints.rust]
 unsafe_code = "forbid"
 
+# Tests may unwrap (`clippy.toml`); other code returns a typed error or names the guarantee in
+# an `expect`.
+[workspace.lints.clippy]
+unwrap_used = "deny"
+
 [workspace.dependencies]
 blake2 = "0.10.6"
 # The verifier crates of the public proving repo, pinned to the revision the prover workspace

@@ -14,13 +14,22 @@
 - `lib.rs` holds the crate doc, `mod` declarations and re-exports only; code goes in modules.
 - A module file is named after the main thing it defines (`batch_prover.rs` for `BatchProver`),
   not a generic word like `types.rs` or `mock.rs`.
+- Public entry points come first in a module, before the private helpers they call, so a
+  reader meets the flow before its details. A file that mirrors a spec keeps the spec's order.
+- `use` statements sit at the top of the module, or of the sibling `*_test.rs` file, never
+  inside a function body. Signatures and bodies use the imported short name, not an inline
+  path such as `crate::block::Header`, unless two items of one name meet in the file.
+- No separator comments (`// -----`, `// =====`): blank lines and modules divide a file.
+- `map_or(default, f)`, not `map(f).unwrap_or(default)`.
 
 ## Types and errors
 
 - Encode invariants in types: fixed-size arrays or newtypes for keys, signatures, and seeds, not
   `Vec<u8>`.
-- Library code returns `Result` with a typed error. No `unwrap` or `expect` on input-derived data;
-  `expect` is allowed only for invariants the code itself guarantees, with the reason in the message.
+- Library code returns `Result` with a typed error. `unwrap` is for tests alone: in the root and
+  the prover workspace clippy refuses it elsewhere (`unwrap_used`). No `expect` on input-derived
+  data; it is allowed only for invariants the code itself guarantees, with the reason in the
+  message.
 - Secret-holding types do not derive `Debug`, `Display`, or `Clone` without a reason, and are
   zeroized on drop.
 

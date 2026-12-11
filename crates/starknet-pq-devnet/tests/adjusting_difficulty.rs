@@ -7,6 +7,11 @@
 //! follows it, and a node that takes the difficulty for fixed refuses the chain and drops the
 //! peer that offers it.
 
+#![expect(
+    clippy::unwrap_used,
+    reason = "a helper of a flow test fails the test by panicking"
+)]
+
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::num::NonZeroU64;

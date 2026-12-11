@@ -4,6 +4,11 @@
 //! worker dials the prover alone. A producer given who may call it serves the mining calls,
 //! and a miner is no node: it is given one producer's mining port and a credential.
 
+#![expect(
+    clippy::unwrap_used,
+    reason = "a helper of a flow test fails the test by panicking"
+)]
+
 use std::path::PathBuf;
 use std::process::Command as Process;
 use std::time::Duration;

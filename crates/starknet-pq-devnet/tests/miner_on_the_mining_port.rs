@@ -3,6 +3,11 @@
 //! cookie file, mines blocks that pay the miner's address; and a second node, connected to
 //! the producer as a peer, accepts every one of them and holds the rewards at that address.
 
+#![expect(
+    clippy::unwrap_used,
+    reason = "a helper of a flow test fails the test by panicking"
+)]
+
 use std::io::{self, Write};
 use std::net::SocketAddr;
 use std::path::PathBuf;

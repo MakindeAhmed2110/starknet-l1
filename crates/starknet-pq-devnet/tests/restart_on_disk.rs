@@ -4,6 +4,11 @@
 //! the two continue the chain. A data directory of another network is refused. And the order
 //! in which processes start does not matter.
 
+#![expect(
+    clippy::unwrap_used,
+    reason = "a helper of a flow test fails the test by panicking"
+)]
+
 use std::net::SocketAddr;
 use std::path::Path;
 use std::time::{Duration, Instant};

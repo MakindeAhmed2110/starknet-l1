@@ -4,6 +4,11 @@
 //! releases of the block that releases it; and the port answers the health check, a browser's
 //! preflight, and nothing else.
 
+#![expect(
+    clippy::unwrap_used,
+    reason = "a helper of a flow test fails the test by panicking"
+)]
+
 use std::io::{self, Write};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};

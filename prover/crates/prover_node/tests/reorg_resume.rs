@@ -14,6 +14,11 @@
 //! proving the first stretch again; had it none, it would take its node's proven chain back
 //! to genesis, which the test watches for.
 
+#![expect(
+    clippy::unwrap_used,
+    reason = "a helper of a flow test fails the test by panicking"
+)]
+
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};

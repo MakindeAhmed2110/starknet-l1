@@ -8,6 +8,11 @@
 //! scrape, and runs a task on the node's handle that stops with the process, however the
 //! process ends; a task that stops first ends the process with its reason.
 
+#![expect(
+    clippy::unwrap_used,
+    reason = "a helper of a flow test fails the test by panicking"
+)]
+
 use std::io::{self, Write};
 use std::net::SocketAddr;
 use std::num::NonZeroU16;

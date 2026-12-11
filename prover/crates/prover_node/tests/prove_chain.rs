@@ -17,6 +17,11 @@
 //! that starts once the chain is proven syncs it from the proof, with no signature of the
 //! proven blocks, and ends in the same state.
 
+#![expect(
+    clippy::unwrap_used,
+    reason = "a helper of a flow test fails the test by panicking"
+)]
+
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 

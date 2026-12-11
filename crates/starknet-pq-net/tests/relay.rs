@@ -2,6 +2,11 @@
 //! but not an observer, a producer's block reaches everyone and changes the state the same way
 //! everywhere, and a late joiner syncs the chain headers-first.
 
+#![expect(
+    clippy::unwrap_used,
+    reason = "a helper of a flow test fails the test by panicking"
+)]
+
 use starknet_pq_p2p::compact_target::CompactTarget;
 use starknet_pq_p2p::peer::PeerCounts;
 use std::net::SocketAddr;

@@ -4,6 +4,11 @@
 //! is handed in with another parent block hash and with the coinbase's witness is stored as
 //! that encoding; a proof that is handed in as that encoding is stored byte for byte.
 
+#![expect(
+    clippy::unwrap_used,
+    reason = "a helper of a flow test fails the test by panicking"
+)]
+
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;

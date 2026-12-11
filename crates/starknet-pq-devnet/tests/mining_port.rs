@@ -4,6 +4,11 @@
 //! port hands the miner crate's client a candidate and stores the block of the proof it
 //! brings back.
 
+#![expect(
+    clippy::unwrap_used,
+    reason = "a helper of a flow test fails the test by panicking"
+)]
+
 use std::io::{self, Write};
 use std::net::SocketAddr;
 use std::path::PathBuf;

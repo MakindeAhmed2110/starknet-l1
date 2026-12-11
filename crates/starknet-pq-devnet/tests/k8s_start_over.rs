@@ -4,6 +4,11 @@
 //! makes the mining Secret without its password on a command line, deletes only after the
 //! image is pushed, and names the step that failed. No cluster is involved.
 
+#![expect(
+    clippy::unwrap_used,
+    reason = "a helper of a flow test fails the test by panicking"
+)]
+
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;

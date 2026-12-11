@@ -5,6 +5,11 @@
 //! delayed ones to their release, and applying those blocks leaves all of them with the same
 //! account state.
 
+#![expect(
+    clippy::unwrap_used,
+    reason = "a helper of a flow test fails the test by panicking"
+)]
+
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
