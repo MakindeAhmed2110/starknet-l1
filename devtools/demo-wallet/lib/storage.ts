@@ -35,3 +35,12 @@ export function saveJson(key: string, value: unknown): void {
     // Storage is full or refused: the wallet goes on with what it holds in memory.
   }
 }
+
+/** Removes what `key` holds, so a later load gives its fallback. */
+export function removeStored(key: string): void {
+  try {
+    window.localStorage.removeItem(key);
+  } catch {
+    // Storage is refused: there is nothing to remove.
+  }
+}

@@ -45,7 +45,7 @@ import {
 import { parseRecipient } from "@/lib/recipient";
 import { type SentTransaction, isOpen, mergeSentLogs, normalizeSentLog, withSent, withStatuses } from "@/lib/sentLog";
 import { SignerClient } from "@/lib/signer/signerClient";
-import { globalKey, loadJson, networkKey, saveJson } from "@/lib/storage";
+import { globalKey, loadJson, networkKey, removeStored, saveJson } from "@/lib/storage";
 
 import { ActivityList } from "./ActivityList";
 import { ChainPanel, StatusStrip } from "./ChainPanel";
@@ -213,8 +213,11 @@ export function WalletApp() {
           next = { label: own.label, badge: `M${own.label.replace(/\D/g, "")}`, address: own.address, key };
         } else {
           // An account of odd index has a guardian, which the wallet does not co-sign for: a
-          // choice of one, stored before the devnet gave them guardians, is dropped.
+          // choice of one, stored before the devnet gave them guardians, is dropped, from storage
+          // too, or the next load of what the wallet kept would choose it again.
           if (people !== undefined && !people.pickable.includes(choice.index)) {
+            const choiceKey = storeKey("choice");
+            if (choiceKey !== undefined) removeStored(choiceKey);
             if (!cancelled) setChoice(undefined);
             return;
           }
@@ -234,7 +237,7 @@ export function WalletApp() {
     return () => {
       cancelled = true;
     };
-  }, [signer, network, scheme, choice, ownAccounts, people]);
+  }, [signer, network, scheme, choice, ownAccounts, people, storeKey]);
 
   // An account's address is derived from its seed, and the stored one may be of an earlier
   // transaction format, in which an address was its key's hash. Such an account gets the address

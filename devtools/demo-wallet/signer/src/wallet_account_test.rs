@@ -1,14 +1,17 @@
+use ledger_core::transaction_kinds::Transaction;
 use ledger_core::{
     AccountDeclaration, AccountDefinition, AccountDelays, RecoveryDelay, Salt, SignatureScheme,
-    SigningKey,
+    SignerKeyHashes, SigningKey, decode_exact,
 };
 
 use super::{OWN_ACCOUNT_SALT, WalletAccount};
+use crate::action::{
+    ActionKindRequest, ActionRequest, SignerSetName, TransferLine, action_body, sign_action,
+};
 use crate::funded_account::funded_account_test::devnet_delays;
 use crate::funded_account::{FundedDelays, funded_salt, funded_seed};
-use crate::hex_bytes::{HexError, to_hex};
+use crate::hex_bytes::{HexError, from_hex, to_hex};
 use crate::seed_key::SeedKeyError;
-use crate::transfer::{TransferError, TransferLine, TransferRequest, transfer_body};
 
 const SLH_BLAKE2S: SignatureScheme = SignatureScheme::SlhBlake2s128s;
 
@@ -79,25 +82,43 @@ fn a_funded_account_of_odd_index_has_account_0_as_guardian_and_waits() {
 }
 
 #[test]
-fn signs_nothing_for_an_account_whose_guardian_co_signs() {
-    let request = TransferRequest {
+fn signs_a_transfer_of_an_odd_account_with_account_0_as_its_guardian() {
+    let request = ActionRequest {
         network: 7,
         nonce: 0,
         price: "2".to_owned(),
         priority: "1".to_owned(),
-        transfers: vec![TransferLine {
-            recipient: to_hex(&[5; 32]),
-            amount: "1".to_owned(),
-        }],
-        allow_zero_amounts: false,
+        signer_set: SignerSetName::Both,
+        sender: None,
+        action: ActionKindRequest::Transfers {
+            transfers: vec![TransferLine {
+                recipient: to_hex(&[5; 32]),
+                amount: "1".to_owned(),
+            }],
+            allow_zero_amounts: false,
+        },
     };
     let odd = WalletAccount::funded(7, 1, SLH_BLAKE2S, devnet_delays(10));
+    let account_0 = WalletAccount::funded(7, 0, SLH_BLAKE2S, devnet_delays(10));
+    assert_eq!(odd.guardian(), Some(account_0.address()));
+    let body = action_body(odd.declaration(), &request).unwrap();
+    assert_eq!(body.check(), Ok(()));
+    let signed = sign_action(body, Some(odd.signing_key()), Some(account_0.signing_key())).unwrap();
+    let transaction: Transaction = decode_exact(&from_hex(&signed.raw).unwrap()).unwrap();
+    // The node's check before it reads the state: the owner's key is one the declaration
+    // lists, and the guardian's is the key the guardian's own config lists, which the state
+    // holds.
     assert_eq!(
-        transfer_body(odd.declaration(), &request),
-        Err(TransferError::NeedsGuardian)
+        transaction.verify_signatures(),
+        Ok(SignerKeyHashes {
+            owner: Some(odd.signing_key().public_key().key_hash()),
+            custodian: Some(account_0.signing_key().public_key().key_hash()),
+        })
     );
-    let even = WalletAccount::funded(7, 2, SLH_BLAKE2S, devnet_delays(10));
-    assert!(transfer_body(even.declaration(), &request).is_ok());
+    assert_eq!(
+        account_0.declaration().definition.key_hashes(),
+        [account_0.signing_key().public_key().key_hash()]
+    );
 }
 
 #[test]

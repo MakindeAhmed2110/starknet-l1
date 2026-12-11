@@ -6,7 +6,7 @@
 
 import type { KeyRef } from "../accounts";
 
-/** What the wallet asks to send, in the signer crate's `TransferRequest` shape. */
+/** What the wallet asks to send: a payment the owner signs from the key's own account. */
 export interface TransferRequest {
   /** The id of the network the transaction is for, from spq_getNetwork: it is part of what is signed. */
   network: number;
@@ -22,6 +22,65 @@ export interface TransferRequest {
   allowZeroAmounts?: boolean;
 }
 
+/** Who signs an action, as the node API names it. */
+export type SignerSetName = "owner" | "both" | "guardian";
+
+/** What an action does (the signer crate's `ActionKindRequest`). */
+export type ActionKindRequest =
+  | {
+      kind: "transfers";
+      transfers: { recipient: string; amount: string }[];
+      /** Whether a transfer may move nothing; absent means no. */
+      allowZeroAmounts?: boolean;
+    }
+  | { kind: "changeDefinition"; change: Partial<ChangeView> }
+  /** Sets the sender's alert level, 0 to 3: what a watchtower sends. */
+  | { kind: "alert"; level: number };
+
+/** What the wallet asks an account to do (the signer crate's `ActionRequest`). */
+export interface ActionRequest {
+  network: number;
+  /** The sender's nonce. At 0 the action carries the declaration, unless the guardian signs alone. */
+  nonce: number;
+  price: string;
+  priority: string;
+  signerSet: SignerSetName;
+  /**
+   * The account that sends; absent for the key's own account. A recovery, which the guardian
+   * signs alone, names the account it recovers.
+   */
+  sender?: string;
+  action: ActionKindRequest;
+}
+
+/** What an action's gas depends on beyond its body (the signer crate's `PreviewContext`). */
+export interface PreviewContext {
+  /** The sender's config in force; absent for an account not declared yet. */
+  definition?: DefinitionView;
+  /** The guardian's own config in force: needed when the guardian signs. */
+  guardianDefinition?: DefinitionView;
+  /** The recipients with no account record yet: each costs gas to create. */
+  newRecipients?: string[];
+  /** Whether the transfers wait, and pay for their row of the queue. */
+  waits?: boolean;
+  basePrice: string;
+  balance: string;
+}
+
+/** The action of `request`: a payment the owner signs from the key's own account. */
+export function paymentAction(request: TransferRequest): ActionRequest {
+  const { transfers, allowZeroAmounts, ...rest } = request;
+  return {
+    ...rest,
+    signerSet: "owner",
+    action: {
+      kind: "transfers",
+      transfers,
+      ...(allowZeroAmounts === undefined ? {} : { allowZeroAmounts }),
+    },
+  };
+}
+
 /** A key the worker now holds, with the account it signs for. */
 export interface KeyInfo {
   /** The account's address: the address of its declaration, not of the key. */
@@ -32,8 +91,8 @@ export interface KeyInfo {
   loadMs: number;
 }
 
-/** A signed transfer, ready to submit (the signer crate's `SignedTransfer`). */
-export interface SignedTransfer {
+/** A signed action, ready to submit (the signer crate's `SignedAction`). */
+export interface SignedAction {
   hash: string;
   raw: string;
   bodyBytes: number;
@@ -42,20 +101,21 @@ export interface SignedTransfer {
   signingMs: number;
 }
 
-/** What a transfer costs (the signer crate's `TransferPreview`). */
-export interface TransferPreview {
+/** What an action costs (the signer crate's `ActionPreview`). */
+export interface ActionPreview {
   bodyBytes: number;
   /**
    * The part of `gas` that declaring the account costs, for the account's first transaction,
    * which carries its declaration; `null` for a later one.
    */
   declarationGas: number | null;
-  /** The gas where the recipients named as new have no record and every other one has. */
+  /** The gas in the state the context describes. */
   gas: number;
-  /** The least gas any state charges: every recipient has a record. */
+  /** The least gas any state charges. */
   leastGas: number;
-  /** The most gas any state charges: every distinct recipient is a new record. */
+  /** The most gas any state charges, at the signatures the signer set counts. */
   maxGas: number;
+  /** The sum of the amounts; "0" for an action that is not one of transfers. */
   totalAmount: string;
   maxFee: string;
   feeAtBasePrice: string | null;
@@ -63,6 +123,12 @@ export interface TransferPreview {
   tipAtBasePrice: string | null;
   balanceAfter: string | null;
 }
+
+/** A signed payment. */
+export type SignedTransfer = SignedAction;
+
+/** What a payment costs. */
+export type TransferPreview = ActionPreview;
 
 /** One signature of a decoded transaction (the signer crate's `SignerView`). */
 export interface SignerView {
@@ -143,17 +209,15 @@ export interface TransactionView {
 
 export type SignerRequest =
   | { id: number; op: "loadKey"; key: KeyRef }
-  | { id: number; op: "signTransfer"; key: KeyRef; request: TransferRequest }
   | {
       id: number;
-      op: "previewTransfer";
+      op: "signAction";
       key: KeyRef;
-      request: TransferRequest;
-      /** The recipients that have no account record yet: each costs gas to create. */
-      newRecipients: string[];
-      basePrice: string;
-      balance: string;
+      request: ActionRequest;
+      /** The guardian's key, which signs beside the owner's for the signer set `both`. */
+      guardian?: KeyRef;
     }
+  | { id: number; op: "previewAction"; key: KeyRef; request: ActionRequest; context: PreviewContext }
   | { id: number; op: "decodeTransaction"; raw: string }
   | { id: number; op: "seedLength"; scheme: string }
   | { id: number; op: "blockGasLimit" };

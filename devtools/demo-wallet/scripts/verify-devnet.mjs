@@ -67,12 +67,18 @@ async function pay(what, network, key, recipient, amount) {
     priority: "1",
     transfers: [{ recipient, amount: amount.toString() }],
   };
+  // The owner signs a payment from the key's own account.
+  const { transfers, ...prices } = request;
+  const payment = { ...prices, signerSet: "owner", action: { kind: "transfers", transfers } };
   const newRecipients = receiver.exists ? [] : [recipient];
   const preview = JSON.parse(
-    key.previewTransfer(JSON.stringify(request), JSON.stringify(newRecipients), tip.next_base_price, sender.balance),
+    key.previewAction(
+      JSON.stringify(payment),
+      JSON.stringify({ newRecipients, basePrice: tip.next_base_price, balance: sender.balance }),
+    ),
   );
   check(preview.balanceAfter !== null, `${what}: the balance ${sender.balance} does not cover the payment`);
-  const signed = JSON.parse(key.signTransfer(JSON.stringify(request)));
+  const signed = JSON.parse(key.signAction(JSON.stringify(payment)));
   const submitted = await call("spq_submitTransaction", { transaction: signed.raw });
   check(submitted.hash === signed.hash, `${what}: the node names the transaction ${submitted.hash}, the signer ${signed.hash}`);
   const status = await included(signed.hash);
@@ -108,7 +114,8 @@ const network = await call("spq_getNetwork");
 check(network.tx_format === "action", `the node takes the "${network.tx_format}" transaction format`);
 console.log(`network ${network.network_id}, ${network.scheme}, ${network.funded_accounts} funded accounts, API ${network.api_version}`);
 
-// One of odd index has a guardian, which co-signs its transfers: the signer does not co-sign.
+// One of odd index has a guardian, which co-signs its transfers; the faucet is even, so its
+// owner signs alone.
 const faucetIndex = (network.funded_accounts - 1) & ~1;
 const delays = network.delay_params;
 const faucet = WalletKey.funded(

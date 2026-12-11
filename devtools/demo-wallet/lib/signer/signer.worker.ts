@@ -51,23 +51,18 @@ function handle(request: SignerRequest): unknown {
       const info: KeyInfo = { address: key.address, publicKey: key.publicKey, scheme: key.scheme, loadMs };
       return info;
     }
-    case "signTransfer": {
+    case "signAction": {
       const { key } = loadKey(request.key);
+      const guardian = request.guardian === undefined ? undefined : loadKey(request.guardian).key;
+      const json = JSON.stringify(request.request);
       const started = performance.now();
-      const signed = JSON.parse(key.signTransfer(JSON.stringify(request.request)));
+      const signed = JSON.parse(guardian === undefined ? key.signAction(json) : key.coSignAction(json, guardian));
       return { ...signed, signingMs: performance.now() - started };
     }
-    case "previewTransfer": {
-      // The account's own key: its first payment is priced with its declaration.
+    case "previewAction": {
+      // The account's own key: its first action is priced with its declaration.
       const { key } = loadKey(request.key);
-      return JSON.parse(
-        key.previewTransfer(
-          JSON.stringify(request.request),
-          JSON.stringify(request.newRecipients),
-          request.basePrice,
-          request.balance,
-        ),
-      );
+      return JSON.parse(key.previewAction(JSON.stringify(request.request), JSON.stringify(request.context)));
     }
     case "decodeTransaction":
       return JSON.parse(decodeTransaction(request.raw));

@@ -1,15 +1,15 @@
 //! What JavaScript calls: a key type, and free functions that take and return JSON strings.
 //! Each is a thin wrapper over the crate's Rust functions, which the native tests cover.
 
-use ledger_core::transaction::MAX_RECIPIENTS;
-use ledger_core::{Address, MAX_DELAY_BOUND_SECONDS, SignatureScheme, Transaction};
+use ledger_core::{MAX_DELAY_BOUND_SECONDS, SignatureScheme, Transaction};
 use wasm_bindgen::prelude::*;
 
-use crate::decimal_amount::parse_amount;
+use crate::action::{
+    ActionRequest, PreviewContext, SignerSetName, action_body, preview_action, sign_action,
+};
 use crate::funded_account::FundedDelays;
-use crate::hex_bytes::{from_hex_capped, parse_address, to_hex};
+use crate::hex_bytes::{from_hex_capped, to_hex};
 use crate::transaction_view::view_transaction;
-use crate::transfer::{TransferRequest, preview_transfer, sign_transfer, transfer_body};
 use crate::wallet_account::WalletAccount;
 
 /// A devnet account's signing key with the account it signs for, held in the browser's memory.
@@ -29,8 +29,8 @@ impl WalletKey {
     /// scheme its standard names `scheme_name` (for example `SLH-BLAKE2s-128s`), whose blocks
     /// come every `block_interval_secs` seconds and whose transfer delays run from
     /// `min_transfer_delay_secs` to `max_transfer_delay_secs`: its key, and the declaration
-    /// whose address the devnet's genesis state funds. One of odd index has a guardian, and
-    /// signs nothing here.
+    /// whose address the devnet's genesis state funds. One of odd index names funded account 0
+    /// as its guardian.
     ///
     /// # Errors
     ///
@@ -104,43 +104,60 @@ impl WalletKey {
         self.account.signing_key().scheme().name().to_owned()
     }
 
-    /// The payment `request_json` (a `TransferRequest`) asks for, from this key's account,
-    /// signed: a `SignedTransfer` as JSON.
-    #[wasm_bindgen(js_name = signTransfer)]
-    pub fn sign_transfer(&self, request_json: &str) -> Result<String, JsError> {
-        let request = parse_request(request_json)?;
-        let body = transfer_body(self.account.declaration(), &request).map_err(to_js_error)?;
-        let signed = sign_transfer(self.account.signing_key(), body).map_err(to_js_error)?;
-        to_json(&signed)
+    /// The action `request_json` (an `ActionRequest`) asks for, signed by this key alone: a
+    /// `SignedAction` as JSON. The key signs as the owner of its own account for the signer
+    /// set `owner`, and as the guardian of the request's `sender` for `guardian`, a recovery.
+    /// The set `both` needs the guardian's key too ([`Self::co_sign_action`]).
+    #[wasm_bindgen(js_name = signAction)]
+    pub fn sign_action(&self, request_json: &str) -> Result<String, JsError> {
+        self.signed(request_json, None)
     }
 
-    /// The cost of the payment `request_json` asks for from this key's account, holding
-    /// `balance`, in a block at `base_price`, where the recipients in `new_recipients_json` (a
-    /// JSON list of addresses) have no account record yet: a `TransferPreview` as JSON.
-    /// Amounts are decimal strings.
-    #[wasm_bindgen(js_name = previewTransfer)]
-    pub fn preview_transfer(
+    /// The action `request_json` asks for, signed by this key as the owner of its own account
+    /// and by `guardian`'s as its guardian: what the signer set `both` carries. A request of
+    /// another set is signed as [`Self::sign_action`] signs it, without `guardian`.
+    #[wasm_bindgen(js_name = coSignAction)]
+    pub fn co_sign_action(
         &self,
         request_json: &str,
-        new_recipients_json: &str,
-        base_price: &str,
-        balance: &str,
+        guardian: &WalletKey,
     ) -> Result<String, JsError> {
-        let request = parse_request(request_json)?;
-        let new_recipients = parse_addresses(new_recipients_json)?;
-        let base_price = parse_amount(base_price).map_err(to_js_error)?;
-        let balance = parse_amount(balance).map_err(to_js_error)?;
+        self.signed(request_json, Some(guardian))
+    }
+
+    /// The cost of the action `request_json` (an `ActionRequest`) asks for, in the state
+    /// `context_json` (a `PreviewContext`) describes: an `ActionPreview` as JSON. Amounts are
+    /// decimal strings.
+    #[wasm_bindgen(js_name = previewAction)]
+    pub fn preview_action(
+        &self,
+        request_json: &str,
+        context_json: &str,
+    ) -> Result<String, JsError> {
+        let request = parse_json::<ActionRequest>(request_json)?;
+        let context = parse_json::<PreviewContext>(context_json)?;
         let declaration = self.account.declaration();
-        let body = transfer_body(declaration, &request).map_err(to_js_error)?;
-        let preview = preview_transfer(
-            &declaration.definition,
-            &body,
-            &new_recipients,
-            base_price,
-            balance,
-        )
-        .map_err(to_js_error)?;
+        let body = action_body(declaration, &request).map_err(to_js_error)?;
+        let preview = preview_action(declaration, &body, &context).map_err(to_js_error)?;
         to_json(&preview)
+    }
+}
+
+impl WalletKey {
+    fn signed(&self, request_json: &str, guardian: Option<&WalletKey>) -> Result<String, JsError> {
+        let request = parse_json::<ActionRequest>(request_json)?;
+        let body = action_body(self.account.declaration(), &request).map_err(to_js_error)?;
+        let own_key = self.account.signing_key();
+        let (owner_key, guardian_key) = match request.signer_set {
+            SignerSetName::Owner => (Some(own_key), None),
+            SignerSetName::Both => (
+                Some(own_key),
+                guardian.map(|guardian| guardian.account.signing_key()),
+            ),
+            SignerSetName::Guardian => (None, Some(own_key)),
+        };
+        let signed = sign_action(body, owner_key, guardian_key).map_err(to_js_error)?;
+        to_json(&signed)
     }
 }
 
@@ -173,25 +190,8 @@ fn scheme_named(name: &str) -> Result<SignatureScheme, JsError> {
         .ok_or_else(|| JsError::new(&format!("no signature scheme is named {name}")))
 }
 
-fn parse_request(request_json: &str) -> Result<TransferRequest, JsError> {
-    serde_json::from_str(request_json).map_err(|error| JsError::new(&error.to_string()))
-}
-
-/// The addresses of a JSON list of `0x` hex strings. A payment names at most 16 recipients, so
-/// a longer list is refused before any address is parsed.
-fn parse_addresses(addresses_json: &str) -> Result<Vec<Address>, JsError> {
-    let addresses: Vec<String> =
-        serde_json::from_str(addresses_json).map_err(|error| JsError::new(&error.to_string()))?;
-    if addresses.len() > MAX_RECIPIENTS {
-        return Err(JsError::new(&format!(
-            "{} new recipients, above the {MAX_RECIPIENTS} a transaction pays",
-            addresses.len()
-        )));
-    }
-    addresses
-        .iter()
-        .map(|address| parse_address(address).map_err(to_js_error))
-        .collect()
+fn parse_json<T: serde::de::DeserializeOwned>(json: &str) -> Result<T, JsError> {
+    serde_json::from_str(json).map_err(|error| JsError::new(&error.to_string()))
 }
 
 fn to_json(value: &impl serde::Serialize) -> Result<String, JsError> {

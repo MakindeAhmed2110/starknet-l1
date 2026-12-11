@@ -99,8 +99,17 @@ pub fn from_hex_capped(text: &str, max_bytes: usize) -> Result<Vec<u8>, HexError
 ///
 /// # Errors
 ///
-/// What [`from_hex`] refuses, and [`HexError::WrongLength`] for other than 32 bytes.
+/// What [`parse_digest`] refuses.
 pub fn parse_address(text: &str) -> Result<Address, HexError> {
+    parse_digest(text).map(Address)
+}
+
+/// The 32 bytes `text` writes as `0x` and 64 hex digits: an address or a key hash.
+///
+/// # Errors
+///
+/// What [`from_hex`] refuses, and [`HexError::WrongLength`] for other than 32 bytes.
+pub fn parse_digest(text: &str) -> Result<Digest, HexError> {
     let bytes = from_hex_capped(text, DIGEST_LEN)?;
     let digest: [u8; DIGEST_LEN] =
         bytes
@@ -110,7 +119,7 @@ pub fn parse_address(text: &str) -> Result<Address, HexError> {
                 expected: DIGEST_LEN,
                 found: bytes.len(),
             })?;
-    Ok(Address(Digest(digest)))
+    Ok(Digest(digest))
 }
 
 /// The value of one ASCII hex digit, which the caller has checked.

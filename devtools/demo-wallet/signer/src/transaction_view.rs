@@ -9,7 +9,7 @@ use ledger_core::{
     AccountDeclaration, AccountDefinition, Action, Authorization, DecodeError, DefinitionChange,
     RecoveryDelay, TransactionBody, decode_exact,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::hex_bytes::to_hex;
 
@@ -70,9 +70,10 @@ pub struct TransferView {
 }
 
 /// The fields of a definition: the keys and their threshold, the three delays, the
-/// watchtowers and the guardian.
-#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+/// watchtowers and the guardian. The page sends one back, as the node API's
+/// `config.in_force` gives it in camel case, to price a config change against it.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DefinitionView {
     /// The hashes of the keys that may sign for the account, in increasing order.
     pub key_hashes: Vec<String>,
@@ -105,9 +106,10 @@ pub struct DeclarationView {
     pub declaration_bytes: usize,
 }
 
-/// The fields a definition change sets; each `None` is a field the change leaves as it is.
-#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+/// The fields a definition change sets; each `None` is a field the change leaves as it is. A
+/// field the page leaves out of the JSON it sends is `None` too.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ChangeView {
     pub key_hashes: Option<Vec<String>>,
     pub threshold: Option<u8>,
@@ -120,8 +122,8 @@ pub struct ChangeView {
 
 /// The recovery delay a change sets: `{"after": seconds}`, or `"never"`, which turns recovery
 /// off. A plain `null` could not tell "never" from a field the change leaves as it is.
-#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub enum RecoveryChange {
     After(u64),
     Never,
@@ -129,8 +131,8 @@ pub enum RecoveryChange {
 
 /// What a change does to the guardian: `{"set": address}`, or `"clear"`. A plain `null` could
 /// not tell a cleared guardian from a field the change leaves as it is.
-#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub enum GuardianChange {
     Set(String),
     Clear,
@@ -252,7 +254,7 @@ fn declaration_view(declaration: &AccountDeclaration) -> DeclarationView {
     }
 }
 
-fn change_view(change: &DefinitionChange) -> ChangeView {
+pub fn change_view(change: &DefinitionChange) -> ChangeView {
     ChangeView {
         key_hashes: change.key_hashes.as_ref().map(|key_hashes| {
             key_hashes

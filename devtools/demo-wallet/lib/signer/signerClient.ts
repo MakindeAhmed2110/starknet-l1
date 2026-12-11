@@ -4,14 +4,19 @@
  */
 
 import type { KeyRef } from "../accounts";
-import type {
-  KeyInfo,
-  SignedTransfer,
-  SignerRequest,
-  SignerResponse,
-  TransactionView,
-  TransferPreview,
-  TransferRequest,
+import {
+  type ActionPreview,
+  type ActionRequest,
+  type KeyInfo,
+  type PreviewContext,
+  type SignedAction,
+  type SignedTransfer,
+  type SignerRequest,
+  type SignerResponse,
+  type TransactionView,
+  type TransferPreview,
+  type TransferRequest,
+  paymentAction,
 } from "./protocol";
 
 type Pending = { resolve: (value: unknown) => void; reject: (error: Error) => void };
@@ -68,8 +73,28 @@ export class SignerClient {
     return this.send({ op: "loadKey", key }) as Promise<KeyInfo>;
   }
 
+  /**
+   * `request` signed with the key `key` names, in the role its signer set gives it (the owner
+   * of its own account, or for `guardian` the guardian of the request's sender), and for
+   * `both` with `guardian`'s key beside it.
+   */
+  signAction(key: KeyRef, request: ActionRequest, guardian?: KeyRef): Promise<SignedAction> {
+    return this.send({
+      op: "signAction",
+      key,
+      request,
+      ...(guardian === undefined ? {} : { guardian }),
+    }) as Promise<SignedAction>;
+  }
+
+  /** What `request` costs from the account of `key` in the state `context` describes. */
+  previewAction(key: KeyRef, request: ActionRequest, context: PreviewContext): Promise<ActionPreview> {
+    return this.send({ op: "previewAction", key, request, context }) as Promise<ActionPreview>;
+  }
+
+  /** A payment the owner signs from the account of `key`. */
   signTransfer(key: KeyRef, request: TransferRequest): Promise<SignedTransfer> {
-    return this.send({ op: "signTransfer", key, request }) as Promise<SignedTransfer>;
+    return this.signAction(key, paymentAction(request));
   }
 
   /**
@@ -83,14 +108,7 @@ export class SignerClient {
     basePrice: string,
     balance: string,
   ): Promise<TransferPreview> {
-    return this.send({
-      op: "previewTransfer",
-      key,
-      request,
-      newRecipients,
-      basePrice,
-      balance,
-    }) as Promise<TransferPreview>;
+    return this.previewAction(key, paymentAction(request), { newRecipients, basePrice, balance });
   }
 
   decodeTransaction(raw: string): Promise<TransactionView> {

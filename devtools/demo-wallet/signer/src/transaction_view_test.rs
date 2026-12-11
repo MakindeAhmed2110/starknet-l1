@@ -8,8 +8,10 @@ use super::{
     ChangeView, DeclarationView, DefinitionView, GuardianChange, RecoveryChange, SignerView,
     TransactionView, TransferView, view_transaction,
 };
+use crate::action::{
+    ActionKindRequest, ActionRequest, SignerSetName, TransferLine, action_body, sign_action,
+};
 use crate::hex_bytes::{from_hex, to_hex};
-use crate::transfer::{TransferLine, TransferRequest, sign_transfer, transfer_body};
 use crate::wallet_account::WalletAccount;
 
 const SCHEME: SignatureScheme = SignatureScheme::SlhDsaSha2_128s;
@@ -19,27 +21,31 @@ fn account() -> WalletAccount {
     WalletAccount::new(key, Salt([6; 32]))
 }
 
-fn request(nonce: u64) -> TransferRequest {
-    TransferRequest {
+fn request(nonce: u64) -> ActionRequest {
+    ActionRequest {
         network: 45,
         nonce,
         price: "3".to_owned(),
         priority: "2".to_owned(),
-        transfers: vec![TransferLine {
-            recipient: to_hex(&[5; 32]),
-            amount: "1200000".to_owned(),
-        }],
-        allow_zero_amounts: false,
+        signer_set: SignerSetName::Owner,
+        sender: None,
+        action: ActionKindRequest::Transfers {
+            transfers: vec![TransferLine {
+                recipient: to_hex(&[5; 32]),
+                amount: "1200000".to_owned(),
+            }],
+            allow_zero_amounts: false,
+        },
     }
 }
 
 fn payment_body(nonce: u64) -> ActionBody {
-    transfer_body(account().declaration(), &request(nonce)).unwrap()
+    action_body(account().declaration(), &request(nonce)).unwrap()
 }
 
 /// A signed payment of [`account`] at `nonce`: its raw bytes and its hash.
 fn signed_payment(nonce: u64) -> (Vec<u8>, String) {
-    let signed = sign_transfer(account().signing_key(), payment_body(nonce)).unwrap();
+    let signed = sign_action(payment_body(nonce), Some(account().signing_key()), None).unwrap();
     (from_hex(&signed.raw).unwrap(), signed.hash)
 }
 
@@ -214,7 +220,7 @@ fn says_a_tampered_signature_does_not_verify() {
 #[test]
 fn says_a_first_payment_signed_by_another_key_does_not_verify() {
     let other_key = SigningKey::from_seed(SCHEME, &[4; 48]).expect("48 bytes is SLH-DSA's seed");
-    let signed = sign_transfer(&other_key, payment_body(0)).unwrap();
+    let signed = sign_action(payment_body(0), Some(&other_key), None).unwrap();
     let view = view_transaction(&from_hex(&signed.raw).unwrap()).unwrap();
     assert!(!view.signatures_verify);
     assert_eq!(

@@ -273,14 +273,14 @@ describe("WalletApp", () => {
   });
 
   it("drops a stored account of odd index, whose guardian the wallet does not co-sign for", async () => {
-    window.localStorage.setItem(
-      `spq-demo-wallet:1:${"0x" + "11".repeat(32)}:choice`,
-      JSON.stringify({ kind: "funded", index: 503 }),
-    );
+    const choiceKey = `spq-demo-wallet:1:${"0x" + "11".repeat(32)}:choice`;
+    window.localStorage.setItem(choiceKey, JSON.stringify({ kind: "funded", index: 503 }));
     vi.stubGlobal("fetch", fakeNode().fetchImpl);
     render(<WalletApp />);
 
     await screen.findByRole("button", { name: /Block 10/ });
+    // Dropped from storage as well, so the next read of the network does not choose it again.
+    await vi.waitFor(() => expect(window.localStorage.getItem(choiceKey)).toBeNull());
     await screen.findByText("Start with an account");
     expect(screen.queryByLabelText("Switch account")).toBeNull();
   });

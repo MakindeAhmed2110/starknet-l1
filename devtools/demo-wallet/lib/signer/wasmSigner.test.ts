@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 
 import { beforeAll, describe, expect, it } from "vitest";
 
-import type { DeclarationView, TransactionView } from "./protocol";
+import { type DeclarationView, type TransactionView, type TransferRequest, paymentAction } from "./protocol";
 
 const pkgDir = fileURLToPath(new URL("../../signer-pkg/", import.meta.url));
 const wasmPath = `${pkgDir}demo_wallet_signer_bg.wasm`;
@@ -23,6 +23,18 @@ beforeAll(async () => {
   signer = await import("../../signer-pkg/demo_wallet_signer.js");
   await signer.default({ module_or_path: readFileSync(wasmPath) });
 });
+
+type Key = import("../../signer-pkg/demo_wallet_signer.js").WalletKey;
+
+/** `request`, a payment the owner signs, signed by `key`. */
+function signPayment(key: Key, request: Partial<TransferRequest>): string {
+  return key.signAction(JSON.stringify(paymentAction(request as TransferRequest)));
+}
+
+/** What `request`, a payment the owner signs, costs `key`'s account. */
+function previewPayment(key: Key, request: TransferRequest, newRecipients: string[], basePrice: string, balance: string): string {
+  return key.previewAction(JSON.stringify(paymentAction(request)), JSON.stringify({ newRecipients, basePrice, balance }));
+}
 
 /** Funded account 450 of network 1 under SLH-BLAKE2s-128s, as the Rust tests pin it too. */
 const FUNDED_450 = "0x9dedb80fbc738547153e7ed1fc45bc7c3d6f5745062371d578b9fc32c8ec73b6";
@@ -49,7 +61,7 @@ describe("the signer in WebAssembly", () => {
       priority: "1",
       transfers: [{ recipient, amount: "250000" }],
     };
-    const signed = JSON.parse(key.signTransfer(JSON.stringify(request)));
+    const signed = JSON.parse(signPayment(key, request));
     // 84 fixed bytes, the list's count and one transfer of 48.
     expect(signed.bodyBytes).toBe(136);
     expect(signed.transactionBytes).toBe(signed.raw.length / 2 - 1);
@@ -94,7 +106,7 @@ describe("the signer in WebAssembly", () => {
       priority: "1",
       transfers: [{ recipient: "0x" + "5a".repeat(32), amount: "250000" }],
     };
-    const signed = JSON.parse(key.signTransfer(JSON.stringify(request)));
+    const signed = JSON.parse(signPayment(key, request));
     // The declaration of a single-key account is 91 bytes: a definition of 59 and the salt.
     expect(signed.bodyBytes).toBe(136 + 91);
     const view = JSON.parse(signer.decodeTransaction(signed.raw));
@@ -120,12 +132,12 @@ describe("the signer in WebAssembly", () => {
   it("signs for the network the request names", () => {
     const key = signer.WalletKey.funded(1n, 450, "SLH-BLAKE2s-128s", 10n, 2n, 172_800n);
     const request = { network: 1, nonce: 3, price: "2", priority: "1", transfers: [{ recipient: "0x" + "5a".repeat(32), amount: "1" }] };
-    const onNetwork1 = JSON.parse(key.signTransfer(JSON.stringify(request)));
-    const onNetwork7 = JSON.parse(key.signTransfer(JSON.stringify({ ...request, network: 7 })));
+    const onNetwork1 = JSON.parse(signPayment(key, request));
+    const onNetwork7 = JSON.parse(signPayment(key, { ...request, network: 7 }));
     expect(JSON.parse(signer.decodeTransaction(onNetwork7.raw)).network).toBe(7);
     // The network is part of what is signed, so it changes the hash.
     expect(onNetwork7.hash).not.toBe(onNetwork1.hash);
-    expect(() => key.signTransfer(JSON.stringify({ ...request, network: undefined }))).toThrow("missing field `network`");
+    expect(() => signPayment(key, { ...request, network: undefined })).toThrow("missing field `network`");
     key.free();
   });
 
@@ -139,14 +151,14 @@ describe("the signer in WebAssembly", () => {
       { recipient: first, amount: "3" },
     ];
     const request = { network: 1, nonce: 4, price: "2", priority: "1", transfers };
-    const signed = JSON.parse(key.signTransfer(JSON.stringify(request)));
+    const signed = JSON.parse(signPayment(key, request));
     // 136 bytes for one transfer, and 48 for each more: a 32-byte recipient and a 16-byte amount.
     expect(signed.bodyBytes).toBe(232);
     const view = JSON.parse(signer.decodeTransaction(signed.raw));
     expect(view).toMatchObject({ hash: signed.hash, sender: key.address, nonce: 4, transfers, signaturesVerify: true });
     // The gas of one transfer (53,176) with two more balance changes (500 each), 96 more body
     // bytes (16 each) and one new account (20,000), counted once though it is paid twice.
-    const preview = JSON.parse(key.previewTransfer(JSON.stringify(request), JSON.stringify([first]), "1", "1000000"));
+    const preview = JSON.parse(previewPayment(key, request, [first], "1", "1000000"));
     expect(preview.gas).toBe(53_176 + 2 * 500 + 96 * 16 + 20_000);
     expect(preview.totalAmount).toBe("1023");
     key.free();
@@ -157,7 +169,7 @@ describe("the signer in WebAssembly", () => {
     const recipient = "0x" + "22".repeat(32);
     const request = { network: 1, nonce: 5, price: "2", priority: "1", transfers: [{ recipient, amount: "1000" }] };
     // 50,000 for the signature, 136 x 16 for the body and 2 x 500 for the balance changes.
-    expect(JSON.parse(key.previewTransfer(JSON.stringify(request), "[]", "1", "1000000"))).toEqual({
+    expect(JSON.parse(previewPayment(key, request, [], "1", "1000000"))).toEqual({
       bodyBytes: 136,
       declarationGas: null,
       gas: 53_176,
@@ -174,31 +186,106 @@ describe("the signer in WebAssembly", () => {
       balanceAfter: "892648",
     });
     // And 20,000 for the recipient's new record.
-    const creating = JSON.parse(key.previewTransfer(JSON.stringify(request), JSON.stringify([recipient]), "1", "1000000"));
+    const creating = JSON.parse(previewPayment(key, request, [recipient], "1", "1000000"));
     expect(creating.gas).toBe(73_176);
     expect(creating.maxFee).toBe("146352");
     expect(creating.balanceAfter).toBe("852648");
     // At nonce 0 the 91 bytes of the declaration (16 each) and the 59 of its definition, written
     // to the state (64 each).
-    const first = JSON.parse(key.previewTransfer(JSON.stringify({ ...request, nonce: 0 }), "[]", "1", "1000000"));
+    const first = JSON.parse(previewPayment(key, { ...request, nonce: 0 }, [], "1", "1000000"));
     expect(first).toMatchObject({ bodyBytes: 227, declarationGas: 5_232, gas: 58_408, leastGas: 58_408, maxGas: 98_408 });
     key.free();
   });
 
-  it("names the guardian of a funded account of odd index, and signs nothing for it", () => {
+  it("co-signs a transfer of a funded account of odd index with its guardian, account 0", () => {
     const even = signer.WalletKey.funded(1n, 450, "SLH-BLAKE2s-128s", 10n, 2n, 172_800n);
     const odd = signer.WalletKey.funded(1n, 451, "SLH-BLAKE2s-128s", 10n, 2n, 172_800n);
     const account0 = signer.WalletKey.funded(1n, 0, "SLH-BLAKE2s-128s", 10n, 2n, 172_800n);
     expect(even.guardian).toBeUndefined();
     expect(odd.guardian).toBe(account0.address);
-    const request = { network: 1, nonce: 0, price: "2", priority: "1", transfers: [{ recipient: "0x" + "22".repeat(32), amount: "5" }] };
-    expect(() => odd.signTransfer(JSON.stringify(request))).toThrow(
-      "the account's guardian signs its transfers too, and this wallet does not co-sign yet",
-    );
-    expect(() => odd.previewTransfer(JSON.stringify(request), "[]", "1", "10")).toThrow(
-      "the account's guardian signs its transfers too, and this wallet does not co-sign yet",
-    );
+    const request = {
+      network: 1,
+      nonce: 0,
+      price: "2",
+      priority: "1",
+      signerSet: "both",
+      action: { kind: "transfers", transfers: [{ recipient: "0x" + "22".repeat(32), amount: "5" }] },
+    };
+    expect(() => odd.signAction(JSON.stringify(request))).toThrow("the signer set needs the guardian's key");
+    const signed = JSON.parse(odd.coSignAction(JSON.stringify(request), account0));
+    const view: TransactionView = JSON.parse(signer.decodeTransaction(signed.raw));
+    expect(view).toMatchObject({ sender: odd.address, signerSet: "both", signaturesVerify: true });
+    expect(view.owner?.publicKey).toBe(odd.publicKey);
+    expect(view.custody?.publicKey).toBe(account0.publicKey);
+    // The guardian's key stays usable: coSignAction borrows it.
+    expect(account0.address).toMatch(/^0x[0-9a-f]{64}$/);
     for (const key of [even, odd, account0]) key.free();
+  });
+
+  it("signs a config change, a recovery and an alert that decode back as such", () => {
+    const owner = signer.WalletKey.funded(1n, 451, "SLH-BLAKE2s-128s", 10n, 2n, 172_800n);
+    const account0 = signer.WalletKey.funded(1n, 0, "SLH-BLAKE2s-128s", 10n, 2n, 172_800n);
+    const base = { network: 1, nonce: 3, price: "2", priority: "1" };
+    const newKey = "0x" + "44".repeat(32);
+    const change = JSON.parse(
+      owner.signAction(
+        JSON.stringify({ ...base, signerSet: "owner", action: { kind: "changeDefinition", change: { transferDelaySeconds: 600, ownerDelaySeconds: 600 } } }),
+      ),
+    );
+    expect(JSON.parse(signer.decodeTransaction(change.raw))).toMatchObject({
+      action: "change_definition",
+      signerSet: "owner",
+      change: { transferDelaySeconds: 600, ownerDelaySeconds: 600, keyHashes: null, guardian: null },
+      signaturesVerify: true,
+    });
+    // The guardian signs a recovery alone, for the account it names.
+    const recovery = JSON.parse(
+      account0.signAction(
+        JSON.stringify({ ...base, signerSet: "guardian", sender: owner.address, action: { kind: "changeDefinition", change: { keyHashes: [newKey] } } }),
+      ),
+    );
+    expect(JSON.parse(signer.decodeTransaction(recovery.raw))).toMatchObject({
+      sender: owner.address,
+      signerSet: "guardian",
+      change: { keyHashes: [newKey] },
+      owner: null,
+      custody: { publicKey: account0.publicKey },
+      signaturesVerify: true,
+    });
+    const alert = JSON.parse(account0.signAction(JSON.stringify({ ...base, signerSet: "owner", action: { kind: "alert", level: 2 } })));
+    expect(JSON.parse(signer.decodeTransaction(alert.raw))).toMatchObject({ sender: account0.address, action: "alert", alertLevel: 2 });
+    expect(() => account0.signAction(JSON.stringify({ ...base, signerSet: "owner", action: { kind: "alert", level: 4 } }))).toThrow(
+      "alert level 4, above the highest, 3",
+    );
+    for (const key of [owner, account0]) key.free();
+  });
+
+  it("prices a co-signed transfer with the guardian's signature, and one that waits with its row", () => {
+    const odd = signer.WalletKey.funded(1n, 451, "SLH-BLAKE2s-128s", 10n, 2n, 172_800n);
+    const guardianDefinition = {
+      keyHashes: ["0x" + "11".repeat(32)],
+      threshold: 1,
+      transferDelaySeconds: 0,
+      ownerDelaySeconds: 0,
+      recoveryDelaySeconds: null,
+      watchtowers: [],
+      guardian: null,
+    };
+    const request = {
+      network: 1,
+      nonce: 5,
+      price: "2",
+      priority: "1",
+      signerSet: "both",
+      action: { kind: "transfers", transfers: [{ recipient: "0x" + "22".repeat(32), amount: "1000" }] },
+    };
+    const gas = (context: object) => JSON.parse(odd.previewAction(JSON.stringify(request), JSON.stringify(context))).gas;
+    const paysNow = gas({ guardianDefinition, basePrice: "1", balance: "1000000" });
+    // A payment of one transfer (53,176) and a second signature (50,000).
+    expect(paysNow).toBe(103_176);
+    expect(gas({ guardianDefinition, waits: true, basePrice: "1", balance: "1000000" })).toBeGreaterThan(paysNow);
+    expect(() => gas({ basePrice: "1", balance: "1000000" })).toThrow("the guardian's definition is needed to count its signatures");
+    odd.free();
   });
 
   it("derives an account of odd index from the network's transfer delays", () => {
@@ -220,18 +307,18 @@ describe("the signer in WebAssembly", () => {
   it("refuses a malformed request with the reason", () => {
     const key = signer.WalletKey.funded(1n, 450, "SLH-BLAKE2s-128s", 10n, 2n, 172_800n);
     const request = { network: 1, nonce: 0, price: "2", priority: "1", transfers: [{ recipient: "0x12", amount: "5" }] };
-    expect(() => key.signTransfer(JSON.stringify(request))).toThrow(
+    expect(() => signPayment(key, request)).toThrow(
       "recipient of transfer 0: the hex is 1 bytes long, not 32",
     );
-    expect(() => key.previewTransfer(JSON.stringify(request), "[]", "1", "10")).toThrow(
+    expect(() => previewPayment(key, request, [], "1", "10")).toThrow(
       "recipient of transfer 0: the hex is 1 bytes long, not 32",
     );
     const valid = { ...request, transfers: [{ recipient: "0x" + "22".repeat(32), amount: "5" }] };
-    expect(() => key.previewTransfer(JSON.stringify(valid), JSON.stringify(["0x12"]), "1", "10")).toThrow(
+    expect(() => previewPayment(key, valid, ["0x12"], "1", "10")).toThrow(
       "the hex is 1 bytes long, not 32",
     );
     const seventeen = Array.from({ length: 17 }, () => "0x" + "22".repeat(32));
-    expect(() => key.previewTransfer(JSON.stringify(valid), JSON.stringify(seventeen), "1", "10")).toThrow(
+    expect(() => previewPayment(key, valid, seventeen, "1", "10")).toThrow(
       "17 new recipients, above the 16 a transaction pays",
     );
     expect(() => signer.WalletKey.funded(1n, 450, "RSA-2048", 10n, 2n, 172_800n)).toThrow("no signature scheme is named RSA-2048");
