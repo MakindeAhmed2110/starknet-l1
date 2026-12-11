@@ -1,9 +1,8 @@
 use ledger_core::{
     AccountDeclaration, AccountDefinition, AccountDefinitionError, AccountDelays, Action,
-    ActionBody, Address, Amount, AuthorizationError, BoundedVec, DefinitionChange, Digest, KeyHash,
-    LedgerHash, LedgerHasher, NetworkId, Nonce, RecoveryDelay, Salt, SchemeLengthError,
-    SignatureScheme, SignerKeyHashes, SignerSet, SigningKey, TransactionVersion, Transfers, TxBody,
-    VerifyError,
+    ActionBody, Address, Amount, BoundedVec, DefinitionChange, Digest, KeyHash, LedgerHash,
+    LedgerHasher, NetworkId, Nonce, RecoveryDelay, Salt, SchemeLengthError, SignatureScheme,
+    SignerKeyHashes, SignerSet, SigningKey, TransactionVersion, Transfers, VerifyError,
 };
 
 use crate::{FAKE_SALT_TAG, FakeAccount};
@@ -52,34 +51,6 @@ fn test_seed_of_the_wrong_length_is_rejected() {
             scheme: SignatureScheme::SlhDsaSha2_128s,
             expected: 48,
             len: 32
-        })
-    );
-}
-
-#[test]
-fn test_signed_body_is_authorized_for_its_sender() {
-    let account = account();
-    let transaction = account.sign(body(account.address())).expect("signs");
-    assert_eq!(transaction.body, body(account.address()));
-    assert_eq!(
-        transaction
-            .authorization
-            .verify_tx(&account.address(), &transaction.body.tx_hash()),
-        Ok(())
-    );
-}
-
-#[test]
-fn test_body_of_another_sender_is_signed_but_not_authorized() {
-    let account = account();
-    let other = Address(Digest([0x77; 32]));
-    let transaction = account.sign(body(other)).expect("signs");
-    assert_eq!(
-        transaction
-            .authorization
-            .verify_tx(&other, &transaction.body.tx_hash()),
-        Err(AuthorizationError::KeyMismatch {
-            key_address: account.address()
         })
     );
 }
@@ -283,17 +254,6 @@ fn test_debug_shows_only_the_address() {
             account.address()
         )
     );
-}
-
-fn body(sender: Address) -> TxBody {
-    TxBody {
-        sender,
-        nonce: Nonce(0),
-        price: Amount(1),
-        priority: Amount(0),
-        transfers: Transfers::new(Vec::new()).expect("empty"),
-        definition: None,
-    }
 }
 
 fn account() -> FakeAccount {

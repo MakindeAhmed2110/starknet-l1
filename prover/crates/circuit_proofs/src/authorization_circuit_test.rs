@@ -79,9 +79,10 @@ fn test_any_key_s_signature_holds_under_its_own_hash_and_under_no_other() {
     let mut generator = FakeTxGenerator::with_scheme(9, SignatureScheme::SlhBlake2s128s);
     let sender = generator.account();
     let signer = generator.account();
-    let body = generator.body(sender.address());
-    let transaction = signer.sign(body).expect("signs");
-    let witness = AuthorizationWitness::of(&TxSignature::of_transaction(&transaction));
+    let transaction = signer
+        .sign_action(generator.action_body(&sender))
+        .expect("signs");
+    let witness = AuthorizationWitness::of(&signature_of(&transaction));
     assert_eq!(
         witness.key_hash,
         signer.signing_key().public_key().key_hash().0.0
@@ -100,9 +101,8 @@ fn test_a_signature_on_another_transaction_fails_the_circuit() {
     let account = generator.account();
     let first = sign(&account, &mut generator);
     let second = sign(&account, &mut generator);
-    let mut witness = AuthorizationWitness::of(&TxSignature::of_transaction(&first));
-    witness.signature_words =
-        AuthorizationWitness::of(&TxSignature::of_transaction(&second)).signature_words;
+    let mut witness = AuthorizationWitness::of(&signature_of(&first));
+    witness.signature_words = AuthorizationWitness::of(&signature_of(&second)).signature_words;
     assert!(!holds(&[witness]).is_circuit_valid());
 }
 
@@ -172,14 +172,19 @@ fn signed_witnesses(count: usize) -> Vec<AuthorizationWitness> {
     let mut generator = FakeTxGenerator::with_scheme(5, SignatureScheme::SlhBlake2s128s);
     (0..count)
         .map(|_| {
-            let fake = generator.transaction().expect("signs");
-            AuthorizationWitness::of(&TxSignature::of_transaction(&fake.transaction))
+            let fake = generator.action_transaction().expect("signs");
+            AuthorizationWitness::of(&signature_of(&fake.transaction))
         })
         .collect()
 }
 
-/// A random body from `account`, signed by it.
+/// A random action of `account`, signed by it.
 fn sign(account: &FakeAccount, generator: &mut FakeTxGenerator) -> Transaction {
-    let body = generator.body(account.address());
-    account.sign(body).expect("signs")
+    let body = generator.action_body(account);
+    account.sign_action(body).expect("signs")
+}
+
+/// The one signature of `transaction`, which its owner signs alone.
+fn signature_of(transaction: &Transaction) -> TxSignature {
+    TxSignature::of_transaction(transaction).expect("the owner signs alone")
 }

@@ -146,8 +146,8 @@ For the account design (`docs/agents/ACCOUNT_TX_DESIGN.md`; the types are `ledge
 and `ledger_core::account_definition`; a node carries and applies these transactions and no other, as
 item 34 says, with what of it is provisional):
 
-28. **Accounts with configs, delayed transfers and alerts.** The original transaction is one
-    immediate tuple; the account design replaces it. An account is declared by its first transaction, which
+28. **Accounts with configs, delayed transfers and alerts.** A transaction is one of the account
+    design's. An account is declared by its first transaction, which
     carries its config (the hashes of its keys, item 31; a threshold; three delays; watchtowers; at most
     one guardian) with a salt, and the hash of that declaration is the account's address. The code calls a
     config an account definition (`AccountDefinition`) and a guardian's signers the custodian's. A
@@ -275,7 +275,7 @@ through them (`Executor::apply_kinds`, item 34):
       cost each, which is exact only while a network has one signature scheme and an authorization
       carries no more signatures than the threshold; both are open.
 
-      Unlike the original transaction's, a pending transaction's gas, and whether it is valid at all, can
+      A pending transaction's gas, and whether it is valid at all, can
       change along one chain without a transaction of its account, which the bound checked at admission
       rests on (see *Pool rules and block rules*): a watchtower's alert turns a transfer that pays now
       into one that waits, an alert's expiry turns it back, and a pending change becomes due with the
@@ -399,15 +399,14 @@ Two more rules, numbered after the account design's: one of consensus and one of
     asks for more than the median of the previous 11, and at most `MAX_BLOCK_TIMESTAMP`, so that no time a
     rule computes from it overflows; and a node does not accept a block stamped more than `F`
     ahead of its clock, 60 seconds as a placeholder where Bitcoin has two hours.
-33. **Bounds on a transaction** (the original transaction, which no node accepts since item 34; an action has the
-    same 16 transfers at most, and its own bounds `KIND_GAS_MAX`, `MAX_ACCOUNT_AUTHORIZATION_BYTES` and
-    `MAX_ACCOUNT_DEFINITION_BYTES`, item 30).
+33. **Bounds on a transaction** (item 30 has an action's gas).
     Besides the Gas rule of block validity, the encoding bounds a transaction's
-    size, its definition's and its authorization's: a body holds at most 16 transfers and a definition of at most
-    16,384 bytes, and an authorization is one key and one signature of a scheme the code supports, whose
+    size, its declaration's and its authorization's: a body holds at most 16 transfers and a declaration whose
+    definition is at most `MAX_ACCOUNT_DEFINITION_BYTES`, and an authorization is the owner's, the guardian's or
+    both (`MAX_ACCOUNT_AUTHORIZATION_BYTES`), each one key and one signature of a scheme the code supports, whose
     lengths the scheme fixes. `MAX_AUTHORIZATION_BYTES`, and through it `MAX_TRANSACTION_BYTES` and the
-    Txs-reply bound, is the longest over all the schemes the code supports, not the configured one (about 17 KB,
-    set by SLH-BLAKE2s-128f). Anything longer does not decode and can be in no block. And a transaction's
+    Txs-reply bound, is the longest over all the schemes the code supports, not the configured one (about 17 KB
+    for one signature, set by SLH-BLAKE2s-128f). Anything longer does not decode and can be in no block. And a transaction's
     gas is at most `KIND_GAS_MAX` in every state, since every field it charges is capped; a network's
     `block_gas_limit` is at least that (a node refuses to start on a lower one, `ConfigError::BlockGasLimit`), so
     every transaction fits a block of its own and no rule bounds one transaction's gas (4.1, Gas rule). The values
@@ -419,9 +418,8 @@ step):
 
 34. **A node carries, stores and applies the transactions of the account design, and no other.** Every
     message that carries a transaction or a body, every stored transaction and body, the pool, the
-    templates, the API and the wallet are on `ledger_core::transaction_kinds::Transaction`. The original transfer stays in `ledger_core` for the
-    authorization circuit and the demo wallet's signer; no node accepts it. What the node does with the new
-    transactions:
+    templates, the API and the wallet are on `ledger_core::transaction_kinds::Transaction`, the only
+    transaction the code has. What the node does with them:
     - **Arrival.** A transaction's signatures are verified once, without the state
       (`Transaction::verify_signatures`); a failure is an invalid signature of the peer. The body-alone
       rules of item 30 run there too.
@@ -1848,7 +1846,7 @@ The actions:
   change with definitions: the Authorization rule becomes a check at the
   transaction's point in the block (4.1), and a payload held for a pending block was verified under the
   definition at the tip, which may not be the definition at that block (4.4 step 3).
-- **A pending transaction under the transaction kinds of item 30** (for the switch to them). Along one chain its
+- **A pending transaction under the transaction kinds of item 30.** Along one chain its
   gas, and whether it is valid at all, can change without a transaction of its account (4.1, *Pool rules and
   block rules*). How the pool and the template follow that is open. Recommended:
   - E6 places again the transactions of every account whose record or definition a block wrote, found from the

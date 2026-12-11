@@ -11,19 +11,12 @@
 //! item 30). Without the state, [`action_least_gas`] and [`action_max_gas`] bound that gas from below
 //! and above, and [`KIND_GAS_MAX`] bounds every action's.
 //!
-//! [`tx_gas`] is the gas of the original transfer, a [`TxBody`], which no node takes: one
-//! signature, and the account records it creates. It stays for code outside the node that
-//! still builds that body.
-//!
 //! Gas costs and limits are provisional.
 
 use crate::account_definition::{AccountDefinition, MAX_ACCOUNT_DEFINITION_BYTES, MAX_KEYS};
 use crate::delayed_transfer::DelayedTransfer;
 use crate::fee::max_fee;
-use crate::transaction::{
-    Address, Amount, MAX_DEFINITION_BYTES, MAX_RECIPIENTS, MAX_TX_BODY_BYTES, Transfer, Transfers,
-    TxBody, total_amount,
-};
+use crate::transaction::{Address, Amount, MAX_RECIPIENTS, Transfer, Transfers, total_amount};
 use crate::transaction_kinds::{Action, ActionBody, MAX_ACTION_BODY_BYTES};
 
 /// Authorization gas per signature the sender's definition requires: one under the default
@@ -38,59 +31,8 @@ pub const RECORD_CREATE_GAS: u64 = 20_000;
 /// State-diff gas per byte of a new definition.
 pub const DEFINITION_BYTE_GAS: u64 = 64;
 
-/// The largest gas the original transaction can have: the gas of a body with
-/// [`MAX_RECIPIENTS`] transfers, each creating a record, and a definition of
-/// [`MAX_DEFINITION_BYTES`]. Every body is within it in every state, since every field is capped.
-pub const GAS_MAX: u64 = SIGNATURE_VERIFICATION_GAS
-    + (1 + MAX_RECIPIENTS as u64) * BALANCE_CHANGE_GAS
-    + MAX_TX_BODY_BYTES as u64 * BODY_BYTE_GAS
-    + MAX_RECIPIENTS as u64 * RECORD_CREATE_GAS
-    + MAX_DEFINITION_BYTES as u64 * DEFINITION_BYTE_GAS;
-
 /// The most gas one block holds, `block_gas_limit`.
 pub const BLOCK_GAS_LIMIT: u64 = 30_000_000;
-const _: () = assert!(
-    GAS_MAX <= BLOCK_GAS_LIMIT,
-    "a maximal transaction fits a block"
-);
-
-/// Counts new records for `body` using [`num_new_recipients`].
-pub fn num_created_records(body: &TxBody, record_exists: impl FnMut(&Address) -> bool) -> usize {
-    num_new_recipients(body.transfers.as_slice(), record_exists)
-}
-
-/// Gas for `body` when it creates `num_created_records` account records.
-/// Pass the count from [`num_created_records`], which keeps the result within [`GAS_MAX`].
-pub fn tx_gas(body: &TxBody, num_created_records: usize) -> u64 {
-    // Lengths are capped far below u64::MAX, so these casts and sums cannot overflow.
-    let num_transfers = body.transfers.len() as u64;
-    let num_definition_bytes = body
-        .definition
-        .as_ref()
-        .map_or(0, |definition| definition.len());
-    let execution = (1 + num_transfers) * BALANCE_CHANGE_GAS;
-    let data = body.encoded_len() as u64 * BODY_BYTE_GAS;
-    let state_diff = (num_created_records as u64).saturating_mul(RECORD_CREATE_GAS)
-        + num_definition_bytes as u64 * DEFINITION_BYTE_GAS;
-    SIGNATURE_VERIFICATION_GAS
-        .saturating_add(execution)
-        .saturating_add(data)
-        .saturating_add(state_diff)
-}
-
-/// The most gas the transaction with `body` can have: its gas where every distinct recipient
-/// is a new record.
-pub fn tx_max_gas(body: &TxBody) -> u64 {
-    tx_gas(body, num_created_records(body, |_| false))
-}
-
-/// The most the transaction with `body` can cost its sender where its gas is `gas`: the
-/// transfers, plus the gas at `price`. A producer admits it only if the sender's
-/// balance covers this. `None` if that overflows a `u128`, which no balance covers.
-pub fn tx_max_cost(body: &TxBody, gas: u64) -> Option<Amount> {
-    let fees = max_fee(gas, body.price)?;
-    body.total_transferred()?.checked_add(*fees).map(Amount)
-}
 
 /// State-diff gas of the row a transfer that waits adds to the queue of delayed transfers
 /// (`docs/agents/WORKING_DESIGN.md`, item 30). Set to the gas of creating an account record.
@@ -134,7 +76,7 @@ const MAX_EFFECT_GAS: u64 = {
 /// and the longest payload, signed by every key of the account and of its guardian,
 /// with the dearest effect. Every such transaction is within it in every state, since every
 /// field is capped. A network's block gas limit is at least it, so every transaction
-/// fits a block of its own; [`GAS_MAX`] is the original transaction's.
+/// fits a block of its own.
 pub const KIND_GAS_MAX: u64 = 2 * MAX_KEYS as u64 * SIGNATURE_VERIFICATION_GAS
     + MAX_ACTION_BODY_BYTES as u64 * BODY_BYTE_GAS
     + BALANCE_CHANGE_GAS
@@ -415,7 +357,7 @@ pub fn action_least_gas(action: &ActionBody) -> u64 {
 /// ([`num_required_signatures`]). Counts the dearest effect: transfers that wait and pay for a
 /// record for every distinct recipient; for a change, a definition of
 /// [`MAX_ACCOUNT_DEFINITION_BYTES`]; for an alert, nothing. Pass the result to
-/// [`action_max_cost`]. Replaces [`tx_max_gas`] once the node runs the account design.
+/// [`action_max_cost`].
 pub fn action_max_gas(body: &ActionBody, num_signatures: NumRequiredSignatures) -> u64 {
     let effect = match &body.action {
         Action::Transfers(transfers) => GasEffect::delays_every_new_recipient(transfers),
@@ -429,8 +371,7 @@ pub fn action_max_gas(body: &ActionBody, num_signatures: NumRequiredSignatures) 
 /// transfers, whether they pay in the block or wait, plus `gas` at its `price`. A transfer
 /// that waits is debited the fee alone, and its amounts when it is released. A change or an
 /// alert transfers nothing.
-/// `None` if the sum overflows a `u128`, which no balance covers. Replaces [`tx_max_cost`]
-/// once the node runs the account design.
+/// `None` if the sum overflows a `u128`, which no balance covers.
 pub fn action_max_cost(body: &ActionBody, gas: u64) -> Option<Amount> {
     let fees = max_fee(gas, body.price)?;
     let transferred = match &body.action {

@@ -442,8 +442,7 @@ fn check_signers(
     Ok((Some(guardian_definition), resolved))
 }
 
-/// The sum of the amounts of `transfers` ([`total_amount`], as the original transaction has it):
-/// a sum that overflows is invalid.
+/// The sum of the amounts of `transfers` ([`total_amount`]): a sum that overflows is invalid.
 fn total_of(transfers: &Transfers) -> Result<Amount, TxFailure> {
     total_amount(transfers.as_slice()).ok_or(TxFailure::Overflow)
 }

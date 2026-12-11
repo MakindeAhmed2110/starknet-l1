@@ -17,14 +17,16 @@ use starknet_pq_proof_verifier::{AuthorizationVerifier, FormatVerifier, ProofFor
 const VECTOR_SEED: u64 = 41;
 const VECTOR: &[u8] = include_bytes!("vectors/insecure_test_two_signatures.proof");
 
-/// The entries of the vector's two signatures: each a fresh account's key on a body of its own.
+/// The entries of the vector's two signatures: each a fresh account's key on an action of its
+/// own. The generator is drawn from as `FakeTxGenerator::action_transaction` draws, which the
+/// prover workspace's test calls: the account, then its action.
 fn vector_entries() -> Vec<AuthorizationEntry> {
     let mut generator = FakeTxGenerator::with_scheme(VECTOR_SEED, SignatureScheme::SlhBlake2s128s);
     (0..2)
         .map(|_| {
             let account = generator.account();
             AuthorizationEntry {
-                tx_id: generator.body(account.address()).tx_hash(),
+                tx_id: generator.action_body(&account).action_hash(),
                 key_hash: account.signing_key().public_key().key_hash(),
             }
         })

@@ -2,11 +2,10 @@
 
 use core::fmt;
 
-use ledger_core::transaction_kinds;
 use ledger_core::{
     AccountAuthorization, AccountDeclaration, AccountDefinition, AccountDefinitionError,
     AccountDelays, ActionBody, Address, DomainTag, LedgerHash, LedgerHasher, Salt,
-    SchemeLengthError, SignatureScheme, SigningError, SigningKey, Transaction, TxBody,
+    SchemeLengthError, SignatureScheme, SigningError, SigningKey, Transaction,
 };
 
 /// Domain tag of a fake account's salt: the salt is `H(FAKE_SALT_TAG, seed)`.
@@ -89,26 +88,12 @@ impl FakeAccount {
         &self.signing_key
     }
 
-    /// `body` with this account's authorization. It signs whatever body it is given, even one
-    /// whose sender is another account, so tests can build mismatched transactions.
-    pub fn sign(&self, body: TxBody) -> Result<Transaction, SigningError> {
-        let authorization = self.signing_key.authorize_tx(&body.tx_hash())?;
-        Ok(Transaction {
-            body,
-            authorization,
-        })
-    }
-
     /// `body` as a transaction of the account design with this account's authorization as
-    /// the owner's, and no custody authorization. Like [`Self::sign`], it signs whatever body
-    /// it is given, even one whose sender is another account or one that says it is signed
+    /// the owner's, and no custody authorization. It signs whatever body it is given, even one whose sender is another account or one that says it is signed
     /// with the custodian, so tests can build mismatched transactions.
-    pub fn sign_action(
-        &self,
-        body: ActionBody,
-    ) -> Result<transaction_kinds::Transaction, SigningError> {
+    pub fn sign_action(&self, body: ActionBody) -> Result<Transaction, SigningError> {
         let owner = self.signing_key.authorize_tx(&body.action_hash())?;
-        Ok(transaction_kinds::Transaction::Action {
+        Ok(Transaction::Action {
             body: Box::new(body),
             authorization: AccountAuthorization::Owner(owner),
         })
@@ -116,16 +101,16 @@ impl FakeAccount {
 
     /// `body` as a transaction of the account design with this account's authorization as the
     /// owner's and `guardian`'s as the custodian's: what a body whose signer set is `both`
-    /// carries. Like [`Self::sign`], it signs whatever body it is given.
+    /// carries. Like [`Self::sign_action`], it signs whatever body it is given.
     pub fn co_sign_action(
         &self,
         body: ActionBody,
         guardian: &FakeAccount,
-    ) -> Result<transaction_kinds::Transaction, SigningError> {
+    ) -> Result<Transaction, SigningError> {
         let tx_id = body.action_hash();
         let owner = self.signing_key.authorize_tx(&tx_id)?;
         let custodian = guardian.signing_key.authorize_tx(&tx_id)?;
-        Ok(transaction_kinds::Transaction::Action {
+        Ok(Transaction::Action {
             body: Box::new(body),
             authorization: AccountAuthorization::Both { owner, custodian },
         })
@@ -133,15 +118,12 @@ impl FakeAccount {
 
     /// `body` as a transaction of the account design with this account's authorization as the
     /// guardian's alone: what a body whose signer set is `guardian`, a recovery of an account
-    /// this one guards, carries. Like [`Self::sign`], it signs whatever body it is given, so
+    /// this one guards, carries. Like [`Self::sign_action`], it signs whatever body it is given, so
     /// tests can build mismatched transactions: verifying the signatures of one whose signer
     /// set is not `guardian` fails with [`ledger_core::VerifyError::SignerSetMismatch`].
-    pub fn sign_as_guardian(
-        &self,
-        body: ActionBody,
-    ) -> Result<transaction_kinds::Transaction, SigningError> {
+    pub fn sign_as_guardian(&self, body: ActionBody) -> Result<Transaction, SigningError> {
         let guardian = self.signing_key.authorize_tx(&body.action_hash())?;
-        Ok(transaction_kinds::Transaction::Action {
+        Ok(Transaction::Action {
             body: Box::new(body),
             authorization: AccountAuthorization::Guardian(guardian),
         })

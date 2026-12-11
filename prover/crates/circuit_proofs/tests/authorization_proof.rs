@@ -150,10 +150,11 @@ fn test_a_proof_pushed_as_transactions_arrive_is_the_same_proof_and_another_conf
     proof.push(&signatures[0]).expect("authorized");
     let slh_dsa_sha2 = TxSignature::of_transaction(
         &FakeTxGenerator::with_scheme(12, SignatureScheme::SlhDsaSha2_128s)
-            .transaction()
+            .action_transaction()
             .expect("signs")
             .transaction,
-    );
+    )
+    .expect("the owner signs alone");
     assert_eq!(
         proof.push(&slh_dsa_sha2),
         Err(ProveError::UnsupportedScheme {
@@ -331,7 +332,10 @@ fn small_config(leaf_signatures: usize, max_rows: usize) -> AuthorizationProofCo
 fn signed(count: usize) -> Vec<TxSignature> {
     let mut generator = FakeTxGenerator::with_scheme(11, SignatureScheme::SlhBlake2s128s);
     (0..count)
-        .map(|_| TxSignature::of_transaction(&generator.transaction().expect("signs").transaction))
+        .map(|_| {
+            TxSignature::of_transaction(&generator.action_transaction().expect("signs").transaction)
+                .expect("the owner signs alone")
+        })
         .collect()
 }
 
@@ -355,7 +359,10 @@ fn test_the_committed_proof_vector_is_the_proof_of_its_signatures() {
     let format = ProofFormat::InsecureTest;
     let mut generator = FakeTxGenerator::with_scheme(VECTOR_SEED, SignatureScheme::SlhBlake2s128s);
     let signatures: Vec<TxSignature> = (0..2)
-        .map(|_| TxSignature::of_transaction(&generator.transaction().expect("signs").transaction))
+        .map(|_| {
+            TxSignature::of_transaction(&generator.action_transaction().expect("signs").transaction)
+                .expect("the owner signs alone")
+        })
         .collect();
     let proof = AuthorizationProver::new(&format.config())
         .expect("the format's config fits")

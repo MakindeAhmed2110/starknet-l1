@@ -267,6 +267,46 @@ fn an_action_body_encodes_its_fields_then_its_declaration_and_action() {
 }
 
 #[test]
+fn test_a_body_of_more_transfers_than_the_cap_is_refused_before_they_are_read() {
+    let transfer = Transfer {
+        recipient: Address(digest(0x33)),
+        amount: Amount(1_000),
+    };
+    // The most a body holds decodes.
+    let at_the_cap = ActionBody {
+        action: Action::Transfers(
+            Transfers::new(vec![transfer; MAX_RECIPIENTS]).expect("at the cap"),
+        ),
+        ..sample_action_body(Address(digest(0x11)))
+    };
+    let encoded = at_the_cap.encode();
+    assert_eq!(decode_exact::<ActionBody>(&encoded), Ok(at_the_cap));
+    // One more: the transfers end the body, so their count is the four bytes before them.
+    let count_at = encoded.len() - MAX_RECIPIENTS * TRANSFER_BYTES - 4;
+    let num_transfers = u32::try_from(MAX_RECIPIENTS + 1).expect("far below a u32");
+    let mut one_more = encoded;
+    one_more[count_at..count_at + 4].copy_from_slice(&num_transfers.to_le_bytes());
+    transfer.encode_to(&mut one_more);
+    assert_eq!(
+        decode_exact::<ActionBody>(&one_more),
+        Err(DecodeError::LengthOverCap {
+            type_name: "ActionBody.transfers",
+            len: 17,
+            cap: MAX_RECIPIENTS,
+        })
+    );
+    // The count alone is enough: nothing of the list is read first.
+    assert_eq!(
+        decode_exact::<ActionBody>(&one_more[..count_at + 4]),
+        Err(DecodeError::LengthOverCap {
+            type_name: "ActionBody.transfers",
+            len: 17,
+            cap: MAX_RECIPIENTS,
+        })
+    );
+}
+
+#[test]
 fn an_action_is_one_of_three_and_the_declaration_is_optional() {
     let body = sample_action_body(Address(digest(0x11)));
     let signer_set_byte_at = 1 + 8 + DIGEST_LEN + NONCE_BYTES + 2 * AMOUNT_BYTES;

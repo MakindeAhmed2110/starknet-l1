@@ -659,9 +659,9 @@ pub fn reward_address(producer_id: u64) -> Address {
 /// blocks follow, if it has one. A data directory is bound to it, so a later run with other
 /// parameters is refused instead of continuing a chain it cannot extend.
 ///
-/// `config.delay_params` are not in the line yet: no rule a node runs reads them, so no stored
-/// chain depends on them. They join it when the node moves to the transaction kinds, where the
-/// stored format changes and every data directory starts over anyway.
+/// `config.delay_params` are not in the line, though the executor's rules read them: a later
+/// run with other delay parameters is not refused. Adding them changes the line of every
+/// network, so every data directory then starts over.
 pub fn network_params(
     config: &NodeConfig,
     difficulty_adjustment: Option<DifficultyAdjustment>,

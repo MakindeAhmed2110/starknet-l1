@@ -62,10 +62,9 @@ pub use encoding::{
 };
 pub use fee::{BalanceError, balance_after, fee_in_block, max_fee, priority_fee_per_gas};
 pub use gas::{
-    BLOCK_GAS_LIMIT, DELAYED_ROW_GAS, GAS_MAX, GasEffect, KIND_GAS_MAX,
-    MAX_DELAYED_TRANSFER_WEIGHT, NumRequiredSignatures, action_gas, action_least_gas,
-    action_max_cost, action_max_gas, delayed_transfer_weight, num_created_records,
-    num_new_recipients, num_required_signatures, tx_gas, tx_max_cost, tx_max_gas,
+    BLOCK_GAS_LIMIT, DELAYED_ROW_GAS, GasEffect, KIND_GAS_MAX, MAX_DELAYED_TRANSFER_WEIGHT,
+    NumRequiredSignatures, action_gas, action_least_gas, action_max_cost, action_max_gas,
+    delayed_transfer_weight, num_new_recipients, num_required_signatures,
 };
 pub use hash::{
     Blake2s256, DIGEST_LEN, Digest, DomainTag, LedgerHash, LedgerHasher, MAX_DOMAIN_TAG_LEN,
@@ -73,13 +72,10 @@ pub use hash::{
 pub use pending_change::PendingChange;
 pub use signer_set::{BySignerSet, SignerSet};
 pub use time_grid::{MAX_BLOCK_TIMESTAMP, TimeGrid, ZeroTimeGrid, read_block_timestamp};
-pub use transaction::{
-    Address, Amount, Definition, DefinitionError, KeyHash, MAX_TRANSACTION_BYTES,
-    MAX_TX_BODY_BYTES, Nonce, Transaction, Transfer, Transfers, TxBody, TxHash,
-};
+pub use transaction::{Address, Amount, KeyHash, Nonce, Transfer, Transfers, TxHash};
 pub use transaction_kinds::{
     AccountAuthorization, Action, ActionBody, ActionBodyError, AlertLevel, MAX_ALERT_LEVEL,
-    NetworkId, SignerKeyHashes, TransactionBody, TransactionVersion, VerifyError,
+    NetworkId, SignerKeyHashes, Transaction, TransactionBody, TransactionVersion, VerifyError,
 };
 pub use watchtower_whitelist::{
     MAX_WHITELISTED_WATCHTOWERS, WatchtowerWhitelist, WatchtowerWhitelistError,

@@ -4,9 +4,8 @@
 //! ledger hash of its body under the kind's tag. What waits, for how long and what cancels it
 //! is item 30 there.
 //!
-//! [`Transaction`] here is what the storage trait of the account design stores. It replaces
-//! [`crate::transaction::Transaction`] once the block producer moves to the account design;
-//! until then both exist and the node uses only the old one.
+//! [`Transaction`] here is the only transaction there is: what a node carries, stores and
+//! applies.
 
 use core::fmt;
 
@@ -649,8 +648,9 @@ impl Decode for TransactionBody {
 /// A transaction of the account design: an action, the one kind there is.
 ///
 /// Identified by [`Self::tx_hash`], the hash of its body under its kind's tag, never by the
-/// authorization. As for [`crate::transaction::Transaction`], the derived equality compares the
-/// whole value: key maps and deduplication on the hash.
+/// authorization. The derived equality compares the whole value, authorization included, so
+/// two authorizations of one body are unequal values of the same transaction: key maps and
+/// deduplication on the hash.
 ///
 /// Encoded as one kind byte (0, an action; no other kind decodes), then the body, then the
 /// authorization, with no framing between them. An action whose authorization is of another
