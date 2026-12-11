@@ -354,6 +354,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             "nonce": 0,
             "config": null,
             "pool_tx": null,
+            "alert": null,
         })
     );
     assert_eq!(
@@ -366,6 +367,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             "nonce": 0,
             "config": null,
             "pool_tx": null,
+            "alert": null,
         })
     );
 
@@ -607,6 +609,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
                 "transfers_blocked": false,
             },
             "pool_tx": null,
+            "alert": null,
         })
     );
     assert_eq!(
@@ -619,6 +622,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             "nonce": 0,
             "config": null,
             "pool_tx": null,
+            "alert": null,
         })
     );
 
@@ -773,12 +777,35 @@ async fn an_alert_from_a_watchtower_is_pooled_and_mined() {
     let miner = LocalMiner::launch(&producer, reward_address(1))
         .await
         .unwrap();
-    wait_for("the alert to be included", || async {
+    let block_hash = wait_for("the alert to be included", || async {
         let status = result(api, "spq_getTransactionStatus", json!({"hash": alert_hash})).await;
-        (status["status"] == "included").then_some(())
+        (status["status"] == "included").then(|| status["block_hash"].clone())
     })
     .await;
     miner.shutdown().await;
+
+    // The watchtower's account shows the alert: raised at its block's timestamp, and ending
+    // at that time plus level 1's step, rounded up to the network's grid.
+    let raised_at = result(api, "spq_getBlock", json!({"block_id": block_hash})).await["timestamp"]
+        .as_u64()
+        .unwrap();
+    let delay_params = &result(api, "spq_getNetwork", json!({})).await["delay_params"];
+    let step = delay_params["alert_delays_seconds"][0].as_u64().unwrap();
+    let grid = delay_params["time_grid_seconds"].as_u64().unwrap();
+    let account = result(
+        api,
+        "spq_getAccount",
+        json!({"address": hex(api_node.accounts.address(watchtower).as_bytes())}),
+    )
+    .await;
+    assert_eq!(
+        account["alert"],
+        json!({
+            "level": 1,
+            "raised_at": raised_at,
+            "expires_at": (raised_at + step).next_multiple_of(grid),
+        })
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

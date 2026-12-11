@@ -1,7 +1,7 @@
 //! What the methods return, as JSON: field names in snake case, hashes and addresses as hex,
 //! amounts and prices as decimal strings.
 
-use ledger_core::KeyHash;
+use ledger_core::{AlertDelays, AlertLevel, KeyHash, TimeGrid};
 use serde::Serialize;
 use starknet_pq_net::service::{AccountAtTip, BlockContents, BlockParts, TipWithHeader, TxStatus};
 use starknet_pq_p2p::hash::{Address, TxHash};
@@ -15,6 +15,7 @@ use starknet_pq_p2p::tx_placement::TxPlacement;
 use crate::api_error::ApiError;
 use crate::config_result::ConfigResult;
 use crate::hex_param::to_hex;
+use crate::network_info::DelayParamsInfo;
 
 /// The tip a read was made at.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -69,15 +70,74 @@ pub struct AccountResult {
     pub config: Option<ConfigResult>,
     /// The account's transaction in the pool; `null` when it has none.
     pub pool_tx: Option<String>,
+    /// The account's last alert, active or expired; `null` for an account that never raised
+    /// one. Only a watchtower of the network raises one.
+    pub alert: Option<AlertResult>,
 }
 
-impl AccountResult {
-    /// The account at `address` as the node read it.
+/// An account's alert as its record holds it (`docs/agents/ACCOUNT_TX_DESIGN.md`, 6.3). The
+/// record keeps an alert after it expires, since nothing lowers one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AlertResult {
+    /// Its level, 1 to the number of the network's alert steps (`spq_getNetwork`'s
+    /// `delay_params.alert_delays_seconds`).
+    pub level: u8,
+    /// The timestamp, in seconds, of the block that first raised it. An alert that rose while
+    /// it was active keeps this time.
+    pub raised_at: u64,
+    /// The first block timestamp, in seconds, at which it is not active: `raised_at` plus its
+    /// level's step, rounded up to the network's time grid. It is active in a block stamped
+    /// before this time. While it is active, a transfer that an account naming it as a
+    /// watchtower requests waits at least the step from its own request, and that account's
+    /// pending change is held until this time if the alert was raised before the change's own
+    /// due time (`docs/agents/ACCOUNT_TX_DESIGN.md`, 6.3).
+    pub expires_at: u64,
+}
+
+impl AlertResult {
+    /// The alert `record` holds, on a network with `delay_params`; `None` for a record that
+    /// never raised one.
     ///
     /// # Errors
     ///
-    /// [`ApiError::BrokenState`] for a config row that gives no config in force.
-    pub fn new(address: Address, account: &AccountAtTip) -> Result<Self, ApiError> {
+    /// [`ApiError::BrokenState`] for a record whose level names no step of the network, or a
+    /// network whose parameters are not ones the node runs with.
+    fn new(
+        record: &AccountRecord,
+        delay_params: &DelayParamsInfo,
+    ) -> Result<Option<Self>, ApiError> {
+        let level = record.alert_level;
+        if level == AlertLevel::None {
+            return Ok(None);
+        }
+        let broken = |reason: String| ApiError::BrokenState { reason };
+        let alert_delays = AlertDelays::new(&delay_params.alert_delays_seconds)
+            .map_err(|error| broken(format!("the network's alert steps: {error}")))?;
+        let time_grid = TimeGrid::new(delay_params.time_grid_seconds)
+            .map_err(|error| broken(format!("the network's time grid: {error}")))?;
+        let step_seconds = alert_delays
+            .step_seconds(level)
+            .ok_or_else(|| broken(format!("an alert at level {level}, which names no step")))?;
+        Ok(Some(Self {
+            level: level.number(),
+            raised_at: record.alert_raised_at,
+            expires_at: time_grid.due(record.alert_raised_at, step_seconds),
+        }))
+    }
+}
+
+impl AccountResult {
+    /// The account at `address` as the node read it, on a network with `delay_params`.
+    ///
+    /// # Errors
+    ///
+    /// [`ApiError::BrokenState`] for a config row that gives no config in force, or a record
+    /// whose alert names no step of the network.
+    pub fn new(
+        address: Address,
+        account: &AccountAtTip,
+        delay_params: &DelayParamsInfo,
+    ) -> Result<Self, ApiError> {
         let address = to_hex(address.as_bytes());
         let config = account
             .config
@@ -94,6 +154,7 @@ impl AccountResult {
             nonce: account.record.nonce.0,
             config: config.as_ref().map(ConfigResult::from),
             pool_tx: account.pool_tx.map(|tx_id| to_hex(tx_id.as_bytes())),
+            alert: AlertResult::new(&account.record, delay_params)?,
         })
     }
 }

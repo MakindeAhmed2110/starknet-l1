@@ -535,7 +535,11 @@ reverted. It is not state. A node that does not hold it for a block answers `nul
 
 **`spq_getAccount`** gains the stored config, the cancel count, the pending change (the fields it changes,
 its signer set, `requested_at`, its own due time, whether an alert holds it and until when, whether it is
-due), the config in force at the tip, and whether transfers are blocked: whether a pending change is not due.
+due), the config in force at the tip, whether transfers are blocked: whether a pending change is not due,
+and the account's own last alert (its level, when it was raised and when it expires), for a wallet to show a
+watchtower's alert and when it expires. While it is active, a transfer of an account that names the
+watchtower waits at least the alert's step from its own request, and the account's pending change is held
+until it expires when the alert was raised before the change's own due time (6.3).
 
 **Refusals**, each with a code of its own: a transfer with no recipient; a transfer while a config change
 is pending and not due; a config
@@ -780,7 +784,7 @@ transfer's handling is kept beside it. After it a delayed transfer works end to 
 - The status index, keyed by transfer ID and block; `spq_getTransactionStatus` with the `delayed` field, a
   canceled transfer reported at once by two point reads.
 - `spq_getAccount`: the stored config, the pending change with the time it is due, the config in force, and
-  whether transfers are blocked, with the hold of an alert shown (4.4).
+  whether transfers are blocked, with the hold of an alert shown (4.4); and the account's own last alert.
 - One error code per refusal of 4.4.
 - The API version rises, and `docs/DEVNET.md` lists the new fields.
 - The demo wallet shows a transfer as waiting, released or dropped.

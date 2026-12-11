@@ -16,9 +16,27 @@ use starknet_pq_p2p::tx_list_entry::EntryKeys;
 use starknet_pq_p2p::units::{Height, Work};
 
 use super::*;
+use crate::network_info::DelayParamsInfo;
 
 fn hex_of(byte: u8) -> String {
     format!("0x{}", format!("{byte:02x}").repeat(32))
+}
+
+/// A network's delay parameters with alert steps of 5, 10 and 20 minutes on a grid of a
+/// minute.
+fn delay_params() -> DelayParamsInfo {
+    DelayParamsInfo {
+        min_transfer_delay_seconds: 180,
+        max_transfer_delay_seconds: 172_800,
+        max_owner_delay_seconds: 31_536_000,
+        max_recovery_delay_seconds: 31_536_000,
+        time_grid_seconds: 60,
+        alert_delays_seconds: vec![300, 600, 1_200],
+        watchtowers: vec![hex_of(9)],
+        max_config_change_tip: "1000".to_owned(),
+        max_alert_tip: "1000".to_owned(),
+        block_release_gas_limit: 30_000_000,
+    }
 }
 
 fn tip(height: u64) -> ChainTip {
@@ -55,8 +73,10 @@ fn amounts_and_prices_are_decimal_strings_up_to_the_largest() {
         pool_tx: Some(TxHash(Digest([5; 32]))),
     };
     assert_eq!(
-        serde_json::to_value(AccountResult::new(Address(Digest([4; 32])), &account).unwrap())
-            .unwrap(),
+        serde_json::to_value(
+            AccountResult::new(Address(Digest([4; 32])), &account, &delay_params()).unwrap()
+        )
+        .unwrap(),
         json!({
             "tip": {"hash": hex_of(0xaa), "height": 7},
             "address": hex_of(4),
@@ -65,6 +85,7 @@ fn amounts_and_prices_are_decimal_strings_up_to_the_largest() {
             "nonce": u64::MAX,
             "config": null,
             "pool_tx": hex_of(5),
+            "alert": null,
         })
     );
     let tip_result = TipResult::from(TipWithHeader {
@@ -91,8 +112,10 @@ fn an_address_without_a_record_does_not_exist() {
         config: Ok(None),
         pool_tx: None,
     };
-    let result =
-        serde_json::to_value(AccountResult::new(Address::default(), &account).unwrap()).unwrap();
+    let result = serde_json::to_value(
+        AccountResult::new(Address::default(), &account, &delay_params()).unwrap(),
+    )
+    .unwrap();
     assert_eq!(result["exists"], json!(false));
     assert_eq!(result["balance"], json!("0"));
     assert_eq!(result["nonce"], json!(0));
@@ -106,9 +129,60 @@ fn an_address_without_a_record_does_not_exist() {
         ..account
     };
     assert!(
-        AccountResult::new(Address::default(), &spent)
+        AccountResult::new(Address::default(), &spent, &delay_params())
             .unwrap()
             .exists
+    );
+}
+
+#[test]
+fn test_an_account_shows_its_last_alert_and_when_it_expires_on_the_grid() {
+    let watchtower = |alert_level, alert_raised_at| AccountAtTip {
+        tip: tip(4),
+        record: AccountRecord {
+            balance: Amount(1),
+            alert_level,
+            alert_raised_at,
+            ..AccountRecord::default()
+        },
+        config: Ok(None),
+        pool_tx: None,
+    };
+    let alert_of = |account: &AccountAtTip| {
+        AccountResult::new(Address(Digest([9; 32])), account, &delay_params())
+            .map(|result| serde_json::to_value(result).unwrap()["alert"].clone())
+    };
+    // Never raised: no alert.
+    assert_eq!(alert_of(&watchtower(AlertLevel::None, 0)), Ok(json!(null)));
+    // Level 2 is the second step, 600 s; raised at 1_000_030, it ends at 1_000_630 rounded up
+    // to the minute.
+    assert_eq!(
+        alert_of(&watchtower(AlertLevel::Medium, 1_000_030)),
+        Ok(json!({"level": 2, "raised_at": 1_000_030, "expires_at": 1_000_680}))
+    );
+    // On the grid already, the expiry is the step's end itself.
+    assert_eq!(
+        alert_of(&watchtower(AlertLevel::Low, 1_000_020)),
+        Ok(json!({"level": 1, "raised_at": 1_000_020, "expires_at": 1_000_320}))
+    );
+    assert_eq!(
+        alert_of(&watchtower(AlertLevel::High, 1_000_020)),
+        Ok(json!({"level": 3, "raised_at": 1_000_020, "expires_at": 1_001_220}))
+    );
+    // A level with no step on the network: the state breaks a rule the node holds it to.
+    let two_steps = DelayParamsInfo {
+        alert_delays_seconds: vec![300, 600],
+        ..delay_params()
+    };
+    assert_eq!(
+        AccountResult::new(
+            Address(Digest([9; 32])),
+            &watchtower(AlertLevel::High, 1_000_020),
+            &two_steps
+        ),
+        Err(ApiError::BrokenState {
+            reason: "an alert at level 3, which names no step".to_owned(),
+        })
     );
 }
 
@@ -135,7 +209,7 @@ fn test_an_account_shows_its_config_and_fails_on_a_row_that_gives_none() {
         config: Ok(Some(config.clone())),
         pool_tx: None,
     };
-    let result = AccountResult::new(Address(Digest([4; 32])), &account).unwrap();
+    let result = AccountResult::new(Address(Digest([4; 32])), &account, &delay_params()).unwrap();
     assert_eq!(result.config, Some(ConfigResult::from(&config)));
     assert_eq!(
         serde_json::to_value(&result).unwrap()["config"]["stored"]["key_hashes"],
@@ -146,7 +220,7 @@ fn test_an_account_shows_its_config_and_fails_on_a_row_that_gives_none() {
         ..account
     };
     assert_eq!(
-        AccountResult::new(Address(Digest([4; 32])), &broken),
+        AccountResult::new(Address(Digest([4; 32])), &broken, &delay_params()),
         Err(ApiError::BrokenState {
             reason: format!(
                 "the config row of {}: a pending change of the guardian on a config that has \

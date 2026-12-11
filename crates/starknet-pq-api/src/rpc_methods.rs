@@ -84,7 +84,7 @@ async fn get_account(
     let address = params.address.address();
     let account = context.node.account_at_tip(address).await?;
     check_pinned(params.at, account.tip)?;
-    AccountResult::new(address, &account)
+    AccountResult::new(address, &account, &context.network.delay_params)
 }
 
 async fn get_transaction_status(
