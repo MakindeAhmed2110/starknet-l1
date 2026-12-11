@@ -44,7 +44,7 @@ const PINNED_FUNDED_ADDRESSES: &[(u64, SignatureScheme, u64, &str)] = &[
 ];
 
 #[test]
-fn gives_the_devnet_s_pinned_addresses() {
+fn test_gives_the_devnet_s_pinned_addresses() {
     for &(network, scheme, index, address_hex) in PINNED_FUNDED_ADDRESSES {
         // `Display`: 64 lowercase hex digits, no `0x`.
         let hex = WalletAccount::funded(network, index, scheme, devnet_delays(10))
@@ -60,7 +60,7 @@ fn gives_the_devnet_s_pinned_addresses() {
 }
 
 #[test]
-fn the_long_delay_is_ten_block_intervals_within_the_transfer_delays() {
+fn test_the_long_delay_is_ten_block_intervals_within_the_transfer_delays() {
     let long_delay = |block_interval_secs, min_transfer_delay_secs| {
         FundedDelays {
             block_interval_secs,
@@ -77,7 +77,7 @@ fn the_long_delay_is_ten_block_intervals_within_the_transfer_delays() {
 }
 
 #[test]
-fn the_salt_is_the_hash_of_the_network_and_the_index() {
+fn test_the_salt_is_the_hash_of_the_network_and_the_index() {
     // `H("SNPQ/DEVNET-ACCOUNT-SALT/v0", network id, index)`, both as eight big-endian bytes.
     let mut preimage = Vec::new();
     preimage.extend_from_slice(&7u64.to_be_bytes());
@@ -87,7 +87,7 @@ fn the_salt_is_the_hash_of_the_network_and_the_index() {
 }
 
 #[test]
-fn pins_every_scheme() {
+fn test_pins_every_scheme() {
     for scheme in SignatureScheme::ALL {
         assert!(
             PINNED_FUNDED_ADDRESSES
@@ -100,7 +100,7 @@ fn pins_every_scheme() {
 }
 
 #[test]
-fn has_the_scheme_s_seed_length() {
+fn test_has_the_scheme_s_seed_length() {
     for scheme in SignatureScheme::ALL {
         assert_eq!(funded_seed(1, 448, scheme).len(), scheme.seed_bytes());
     }

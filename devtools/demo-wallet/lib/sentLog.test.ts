@@ -4,7 +4,9 @@ import {
   MAX_SENT_KEPT,
   type SentTransaction,
   describeSent,
+  holdsNonce,
   isOpen,
+  utcTime,
   mergeSentLogs,
   normalizeSentLog,
   recipientsOf,
@@ -49,6 +51,30 @@ describe("isOpen", () => {
     ).toBe(false);
   });
 
+  it("asks about a delayed transfer until its release or drop, and its block's height, are read", () => {
+    const included = (delayed: object) =>
+      sent("0x1", {
+        status: {
+          kind: "included",
+          blockHash: "0xff",
+          height: 12,
+          position: 0,
+          depth: 1,
+          delayed: { state: "released", reason: undefined, releaseTime: 1_000, blockHash: "0xee", ...delayed },
+        },
+      });
+    expect(isOpen(included({ state: "waiting", blockHash: undefined }))).toBe(true);
+    // Released, and the read of its block's height failed: asked again.
+    expect(isOpen(included({}))).toBe(true);
+    expect(isOpen(included({ blockHeight: 30 }))).toBe(false);
+    expect(isOpen(included({ state: "dropped", reason: "canceled", blockHeight: 30 }))).toBe(false);
+  });
+
+  it("gives a time past the range of a date as its seconds, rather than throwing", () => {
+    expect(utcTime(1_000)).toBe("00:16:40 UTC");
+    expect(utcTime(9e12)).toBe("9000000000000 s");
+  });
+
   it("asks about a transaction whose answer was lost, as about an accepted one", () => {
     const lost = { kind: "unconfirmed", hash: "0x1", reason: "Failed to fetch" } as const;
     expect(isOpen(sent("0x1", { answer: lost }))).toBe(true);
@@ -56,6 +82,21 @@ describe("isOpen", () => {
       "Sent, but the node's answer was lost (Failed to fetch). Asking for its status",
     );
     expect(isOpen(sent("0x1", { answer: lost, status: { kind: "unknown" } }))).toBe(false);
+  });
+
+  it("keeps asking about a transaction in a block while its transfers wait, and no longer holds the nonce", () => {
+    const included = { kind: "included", blockHash: "0xff", height: 12, position: 0, depth: 1 } as const;
+    const delayed = (state: "waiting" | "released" | "dropped") =>
+      sent("0x1", {
+        status: { ...included, delayed: { state, reason: undefined, releaseTime: 1_000, blockHash: undefined } },
+      });
+    expect(isOpen(delayed("waiting"))).toBe(true);
+    expect(holdsNonce(delayed("waiting"))).toBe(false);
+    expect(isOpen(delayed("released"))).toBe(false);
+    expect(isOpen(delayed("dropped"))).toBe(false);
+    // Not in a block yet: it holds the next transaction back.
+    expect(holdsNonce(sent("0x1"))).toBe(true);
+    expect(holdsNonce(sent("0x1", { status: { kind: "unknown" } }))).toBe(false);
   });
 
   it("never asks about a refused transaction", () => {
@@ -90,11 +131,15 @@ describe("withSent", () => {
     const other = sent("0x2", { sentAt: 20 });
     // The same transfer at the same nonce, signed again: the node answers with where it is.
     const again = sent("0x1", { sentAt: 30, answer: { kind: "accepted", hash: "0x1", where: "included" } });
-    // The newer answer wins, with its status: the poll reads where the transaction is again.
-    expect(withSent([other, first], again)).toEqual([
-      other,
-      { ...first, answer: { kind: "accepted", hash: "0x1", where: "included" }, status: undefined },
-    ]);
+    // The newer answer wins. The resend has no status yet, so the block's stays: the entry keeps
+    // its height and holds no nonce.
+    const merged = withSent([other, first], again);
+    expect(merged).toEqual([other, { ...first, answer: { kind: "accepted", hash: "0x1", where: "included" } }]);
+    expect(holdsNonce(merged[1] as SentTransaction)).toBe(false);
+    expect(isOpen(merged[1] as SentTransaction)).toBe(false);
+    // A status the resend brings wins over the stored one.
+    const pool = { kind: "pool", priceBelowBase: false } as const;
+    expect(withSent([first], { ...again, status: pool })[0]?.status).toEqual(pool);
   });
 
   it("keeps an accepted send's answer and status when its second send is lost", () => {
@@ -246,6 +291,29 @@ describe("sentState", () => {
       where: "in a block",
       note: undefined,
     });
+  });
+
+  it("names a delayed transfer's state: waiting for its release, released, or dropped and why", () => {
+    // 1_796_972_178 is 2026-12-11 06:56:18 UTC.
+    const delayed = (state: "waiting" | "released" | "dropped", reason?: "canceled" | "insufficient_funds") =>
+      sent("0x1", {
+        status: { ...included, delayed: { state, reason, releaseTime: 1_796_972_178, blockHash: undefined } },
+      });
+    expect(sentState(delayed("waiting"), 4)).toEqual({
+      pill: "Delayed",
+      inFlight: true,
+      where: "block 18,442, releases at 06:56:18 UTC",
+      note: "The fee is paid. Its transfers wait for their release: the first block stamped 06:56:18 UTC or later pays them. A config change of this account before then cancels them.",
+    });
+    expect(sentState(delayed("released"), 4)).toMatchObject({ pill: "Released", inFlight: false, where: "block 18,442" });
+    expect(sentState(delayed("dropped", "canceled"), 4)).toMatchObject({
+      pill: "Dropped",
+      inFlight: false,
+      note: "A config change of this account canceled its transfers. The fee was paid; the amounts never left.",
+    });
+    expect(sentState(delayed("dropped", "insufficient_funds"), 4).note).toBe(
+      "At its release the balance did not cover the amounts, so the transfers were dropped. The fee was paid; the amounts never left.",
+    );
   });
 
   it("is Replaced once the sender's nonce passed it, and Unknown before", () => {

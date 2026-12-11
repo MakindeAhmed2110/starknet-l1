@@ -16,7 +16,7 @@ use crate::seed_key::SeedKeyError;
 const SLH_BLAKE2S: SignatureScheme = SignatureScheme::SlhBlake2s128s;
 
 #[test]
-fn an_account_is_its_key_alone_under_its_salt() {
+fn test_an_account_is_its_key_alone_under_its_salt() {
     let key = || SigningKey::from_seed(SignatureScheme::SlhDsaSha2_128s, &[7; 48]).unwrap();
     let account = WalletAccount::new(key(), Salt([4; 32]));
     let declaration = AccountDeclaration {
@@ -35,7 +35,7 @@ fn an_account_is_its_key_alone_under_its_salt() {
 }
 
 #[test]
-fn a_funded_account_of_even_index_is_the_devnet_s_key_alone_under_its_salt() {
+fn test_a_funded_account_of_even_index_is_the_devnet_s_key_alone_under_its_salt() {
     for scheme in SignatureScheme::ALL {
         let account = WalletAccount::funded(7, 4, scheme, devnet_delays(10));
         let key = SigningKey::from_seed(scheme, &funded_seed(7, 4, scheme)).unwrap();
@@ -53,7 +53,7 @@ fn a_funded_account_of_even_index_is_the_devnet_s_key_alone_under_its_salt() {
 }
 
 #[test]
-fn a_funded_account_of_odd_index_has_account_0_as_guardian_and_waits() {
+fn test_a_funded_account_of_odd_index_has_account_0_as_guardian_and_waits() {
     let account_0 = WalletAccount::funded(7, 0, SLH_BLAKE2S, devnet_delays(10)).address();
     // Index 1 modulo 4 waits the shortest delay; index 3 modulo 4 ten block intervals, at
     // least the shortest delay. A node built when the delays were 2 seconds to 7 days gives
@@ -82,7 +82,7 @@ fn a_funded_account_of_odd_index_has_account_0_as_guardian_and_waits() {
 }
 
 #[test]
-fn signs_a_transfer_of_an_odd_account_with_account_0_as_its_guardian() {
+fn test_signs_a_transfer_of_an_odd_account_with_account_0_as_its_guardian() {
     let request = ActionRequest {
         network: 7,
         nonce: 0,
@@ -122,7 +122,7 @@ fn signs_a_transfer_of_an_odd_account_with_account_0_as_its_guardian() {
 }
 
 #[test]
-fn gives_the_address_the_browser_build_gives_for_a_funded_account() {
+fn test_gives_the_address_the_browser_build_gives_for_a_funded_account() {
     // Funded account 450 of network 1 under SLH-BLAKE2s-128s. The wallet's TypeScript test
     // pins the same address for the WebAssembly build.
     assert_eq!(
@@ -136,7 +136,7 @@ fn gives_the_address_the_browser_build_gives_for_a_funded_account() {
 }
 
 #[test]
-fn an_account_made_in_the_wallet_has_the_wallet_s_fixed_salt() {
+fn test_an_account_made_in_the_wallet_has_the_wallet_s_fixed_salt() {
     assert_eq!(OWN_ACCOUNT_SALT, Salt([0; 32]));
     let account = WalletAccount::from_seed_hex(SLH_BLAKE2S, &to_hex(&[9; 48])).unwrap();
     let key = SigningKey::from_seed(SLH_BLAKE2S, &[9; 48]).unwrap();
@@ -155,7 +155,7 @@ fn an_account_made_in_the_wallet_has_the_wallet_s_fixed_salt() {
 }
 
 #[test]
-fn refuses_a_seed_that_gives_no_key() {
+fn test_refuses_a_seed_that_gives_no_key() {
     assert_eq!(
         WalletAccount::from_seed_hex(SLH_BLAKE2S, &to_hex(&[1; 47])).err(),
         Some(SeedKeyError::Length {

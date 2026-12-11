@@ -48,7 +48,13 @@ function handle(request: SignerRequest): unknown {
   switch (request.op) {
     case "loadKey": {
       const { key, loadMs } = loadKey(request.key);
-      const info: KeyInfo = { address: key.address, publicKey: key.publicKey, scheme: key.scheme, loadMs };
+      const info: KeyInfo = {
+        address: key.address,
+        publicKey: key.publicKey,
+        scheme: key.scheme,
+        guardian: key.guardian ?? null,
+        loadMs,
+      };
       return info;
     }
     case "signAction": {

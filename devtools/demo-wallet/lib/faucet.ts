@@ -43,16 +43,17 @@ export interface PeopleAccounts {
   last: number;
   /** The faucet's funded index: one of `first` to `last`, and even. */
   faucet: number;
-  /** The ones a person may act as: the even ones but the faucet, lowest first. */
+  /** The ones a person may act as: all but the faucet, lowest first. */
   pickable: number[];
 }
 
 /**
  * The last `NUM_PEOPLE_ACCOUNTS` of the `numFundedAccounts` a devnet funds (500 to 511 of 512),
  * which its load wallet stays off. Only those of even index sign alone: one of odd index has
- * account 0 as its guardian, which co-signs its transfers, and the wallet does not co-sign yet.
- * So the faucet is `faucetIndex` when that is one of them and even, and the last even one
- * otherwise, and a person may pick the other even ones.
+ * account 0 as its guardian, which co-signs its transfers, and its transfers wait. So the
+ * faucet, which mints at once, is `faucetIndex` when that is one of them and even, and the last
+ * even one otherwise, and a person may pick any of the others: the wallet co-signs for an odd
+ * one with account 0's key, which anyone can derive.
  */
 export function peopleAccounts(
   numFundedAccounts: number,
@@ -71,7 +72,7 @@ export function peopleAccounts(
       ? faucetIndex
       : lastEven;
   const pickable = Array.from({ length: last - first + 1 }, (_, offset) => first + offset).filter(
-    (index) => signsAlone(index) && index !== faucet,
+    (index) => index !== faucet,
   );
   return { first, last, faucet, pickable };
 }

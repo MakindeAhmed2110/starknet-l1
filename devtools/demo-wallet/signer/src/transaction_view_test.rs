@@ -109,7 +109,7 @@ fn account_authorization_bytes(raw: &[u8]) -> usize {
 }
 
 #[test]
-fn shows_every_field_of_a_signed_payment() {
+fn test_shows_every_field_of_a_signed_payment() {
     let (raw, hash) = signed_payment(7);
     let view = view_transaction(&raw).unwrap();
     assert_eq!(view, later_payment_view(&raw, hash));
@@ -117,7 +117,7 @@ fn shows_every_field_of_a_signed_payment() {
 }
 
 #[test]
-fn shows_the_declaration_an_account_s_first_payment_carries() {
+fn test_shows_the_declaration_an_account_s_first_payment_carries() {
     let (raw, hash) = signed_payment(0);
     let account = account();
     let key_hash = account.signing_key().public_key().key_hash();
@@ -151,7 +151,7 @@ fn shows_the_declaration_an_account_s_first_payment_carries() {
 }
 
 #[test]
-fn names_an_alert_and_its_level() {
+fn test_names_an_alert_and_its_level() {
     let (raw, hash) = signed_body(ActionBody {
         action: Action::Alert(AlertLevel::High),
         ..payment_body(7)
@@ -169,7 +169,7 @@ fn names_an_alert_and_its_level() {
 }
 
 #[test]
-fn shows_the_fields_a_definition_change_sets_and_only_those() {
+fn test_shows_the_fields_a_definition_change_sets_and_only_those() {
     let watchtower = ledger_core::Address(ledger_core::Digest([9; 32]));
     let change = DefinitionChange {
         transfer_delay_seconds: Some(120),
@@ -203,7 +203,7 @@ fn shows_the_fields_a_definition_change_sets_and_only_those() {
 }
 
 #[test]
-fn says_a_tampered_signature_does_not_verify() {
+fn test_says_a_tampered_signature_does_not_verify() {
     let (mut raw, hash) = signed_payment(7);
     // The last byte ends the owner's signature.
     let last_of_signature = raw.len() - 1;
@@ -218,7 +218,7 @@ fn says_a_tampered_signature_does_not_verify() {
 }
 
 #[test]
-fn says_a_first_payment_signed_by_another_key_does_not_verify() {
+fn test_says_a_first_payment_signed_by_another_key_does_not_verify() {
     let other_key = SigningKey::from_seed(SCHEME, &[4; 48]).expect("48 bytes is SLH-DSA's seed");
     let signed = sign_action(payment_body(0), Some(&other_key), None).unwrap();
     let view = view_transaction(&from_hex(&signed.raw).unwrap()).unwrap();
@@ -232,7 +232,7 @@ fn says_a_first_payment_signed_by_another_key_does_not_verify() {
 }
 
 #[test]
-fn refuses_bytes_that_are_not_one_transaction() {
+fn test_refuses_bytes_that_are_not_one_transaction() {
     let (raw, _) = signed_payment(7);
     assert!(view_transaction(&raw[..raw.len() - 1]).is_err());
     let mut longer = raw.clone();
@@ -248,7 +248,7 @@ fn refuses_bytes_that_are_not_one_transaction() {
 /// A change's guardian and recovery delay keep "left as it is" apart from "cleared" and
 /// "never" in JSON, where `null` would make them one.
 #[test]
-fn tells_a_cleared_guardian_and_a_recovery_of_never_from_an_unchanged_field() {
+fn test_tells_a_cleared_guardian_and_a_recovery_of_never_from_an_unchanged_field() {
     let unchanged = ChangeView {
         key_hashes: None,
         threshold: None,

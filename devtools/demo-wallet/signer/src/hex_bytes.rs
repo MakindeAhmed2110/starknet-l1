@@ -108,7 +108,8 @@ pub fn parse_address(text: &str) -> Result<Address, HexError> {
 ///
 /// # Errors
 ///
-/// What [`from_hex`] refuses, and [`HexError::WrongLength`] for other than 32 bytes.
+/// [`HexError::TooLong`] for more than 32 bytes, checked first, then what [`from_hex`]
+/// refuses, and [`HexError::WrongLength`] for fewer than 32 bytes.
 pub fn parse_digest(text: &str) -> Result<Digest, HexError> {
     let bytes = from_hex_capped(text, DIGEST_LEN)?;
     let digest: [u8; DIGEST_LEN] =

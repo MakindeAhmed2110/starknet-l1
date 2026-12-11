@@ -25,7 +25,14 @@ const request: TransferRequest = {
     { recipient: other, amount: "5" },
   ],
 };
-const context: FaultContext = { nonce: 4, balance: "1000", nextBasePrice: "1", hasPoolTx: false };
+const context: FaultContext = {
+  nonce: 4,
+  balance: "1000",
+  nextBasePrice: "1",
+  hasPoolTx: false,
+  hasGuardian: false,
+  transfersBlocked: false,
+};
 
 describe("applyFault", () => {
   it("changes only what the fault names", () => {
@@ -50,7 +57,8 @@ describe("applyFault", () => {
       priority: "0",
     });
     expect(applyFault("replaceNotOutbid", request, context)).toEqual({ ...request, price: "0", priority: "0" });
-    for (const id of ["badSignature", "truncated", "trailingByte"] as const) {
+    // Without the guardian changes who signs, which the send sheet picks, and not the body.
+    for (const id of ["withoutGuardian", "badSignature", "truncated", "trailingByte"] as const) {
       expect(applyFault(id, request, context)).toEqual(request);
     }
   });
@@ -92,6 +100,10 @@ describe("faultUnavailable", () => {
       "Needs a transaction of this account in the pool: send one, then this before a block includes it.",
     );
     expect(faultUnavailable("replaceNotOutbid", { ...context, hasPoolTx: true })).toBeUndefined();
+    expect(faultUnavailable("withoutGuardian", context)).toBe(
+      "Needs an account with a guardian: one of odd index funded at genesis.",
+    );
+    expect(faultUnavailable("withoutGuardian", { ...context, hasGuardian: true })).toBeUndefined();
   });
 });
 
@@ -113,6 +125,16 @@ describe("expectAnswer", () => {
     expect(expected("truncated")).toBe("MALFORMED_TRANSACTION");
     expect(expected("trailingByte")).toBe("MALFORMED_TRANSACTION");
     expect(expected("replaceNotOutbid", { ...context, hasPoolTx: true })).toBe("MARGIN_NOT_MET");
+    expect(expected("withoutGuardian", { ...context, hasGuardian: true })).toBe("SIGNER_SET_NOT_ALLOWED");
+    expect(expected("none", { ...context, transfersBlocked: true })).toBe("TRANSFER_BLOCKED");
+  });
+
+  it("puts the rules of execution after the nonce and before the balance, as the executor does", () => {
+    const guarded = { ...context, hasGuardian: true, transfersBlocked: true };
+    // The signer set comes first among them, then the pending change.
+    expect(expected("withoutGuardian", guarded, false)).toBe("SIGNER_SET_NOT_ALLOWED");
+    expect(expected("none", guarded, false)).toBe("TRANSFER_BLOCKED");
+    expect(expectAnswer("withoutGuardian", { ...request, nonce: 5 }, guarded, false).refusals).toEqual(["NONCE_AHEAD"]);
   });
 
   it("takes a price below the base price into the pool, where it waits", () => {

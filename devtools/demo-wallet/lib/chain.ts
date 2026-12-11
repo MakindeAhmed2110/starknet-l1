@@ -244,11 +244,17 @@ export interface IncomingTransfer {
   height: number;
   /** The transaction's position in its block, from 0. */
   position: number;
+  /**
+   * For a transfer that waited, the height of the block that released it, where its amount
+   * moved; `undefined` for one paid in the block that includes it, at `height`.
+   */
+  releasedAt?: number;
 }
 
 /**
- * The transfers to `address` in `blocks`, oldest first, leaving out the transactions in
- * `excluded` (the ones this browser sent, which Activity shows as its own rows).
+ * The transfers to `address` in `blocks` whose amounts moved there, oldest first, leaving out the
+ * transactions in `excluded` (the ones this browser sent, which Activity shows as its own rows).
+ * A transfer that waits moves nothing in the block that includes it: its release does.
  */
 export function transfersTo(
   blocks: readonly BlockInfo[],
@@ -259,7 +265,7 @@ export function transfersTo(
   for (const block of [...blocks].sort((first, second) => first.height - second.height)) {
     block.transactions?.forEach((tx, position) => {
       // Only an action pays, and an action has a sender.
-      if (excluded.has(tx.hash) || tx.sender === address) return;
+      if (excluded.has(tx.hash) || tx.sender === address || tx.delayed) return;
       for (const transfer of tx.transfers) {
         if (transfer.recipient === address) {
           found.push({ txHash: tx.hash, sender: tx.sender, amount: transfer.amount, height: block.height, position });
@@ -275,6 +281,13 @@ export const TIP_LAG_BLOCKS = 2;
 
 /** How many of the newest received changes the wallet reads blocks for, to name their senders. */
 export const RECEIVED_LOOKUPS = 20;
+
+/**
+ * How many released transactions, newest change first, the wallet follows to the block that
+ * includes them: one batch of status reads. Past it a release is given up, as one no block
+ * includes is: a node cannot make the wallet read without end.
+ */
+export const RELEASED_LOOKUPS = 50;
 
 /**
  * The most blocks one change may hold for the wallet to look for its senders. A change over more
@@ -316,8 +329,57 @@ export type IncomingLookup =
   | "too old";
 
 /**
+ * The hashes of the transactions whose delayed transfers `blocks` released, other than those
+ * `address` sent: one may have paid `address`, and its body is in the block that includes it.
+ */
+export function releasedHashes(blocks: readonly (BlockInfo | undefined)[], address: string): string[] {
+  return blocks.flatMap(
+    (block) =>
+      block?.releases?.filter((release) => release.outcome === "released" && release.sender !== address).map((release) => release.hash) ??
+      [],
+  );
+}
+
+/**
+ * The transfers to `address` that `releaseBlock` released, from the bodies of the blocks that
+ * include them: `origins` gives each released transaction's height, and `held` the blocks. A
+ * transaction whose height or block is not yet read gives "reading". One the node says no block
+ * includes (its origin is `null`, as after a restart), or that the block at its height does not
+ * hold (as after a reorganization since its height was read), is left out: the wallet gives up
+ * on it, and the change's other transfers still show.
+ */
+function releasedTo(
+  releaseBlock: BlockInfo,
+  held: ReadonlyMap<number, BlockInfo>,
+  origins: ReadonlyMap<string, number | null>,
+  address: string,
+  excluded: ReadonlySet<string>,
+): IncomingTransfer[] | "reading" | "no bodies" {
+  const found: IncomingTransfer[] = [];
+  for (const hash of releasedHashes([releaseBlock], address)) {
+    if (excluded.has(hash)) continue;
+    const height = origins.get(hash);
+    if (height === null) continue;
+    const origin = height === undefined ? undefined : held.get(height);
+    if (height === undefined || origin === undefined) return "reading";
+    if (origin.transactions === undefined) return "no bodies";
+    const position = origin.transactions.findIndex((tx) => tx.hash === hash);
+    const tx = origin.transactions[position];
+    if (tx === undefined) continue;
+    for (const transfer of tx.transfers) {
+      if (transfer.recipient === address) {
+        found.push({ txHash: hash, sender: tx.sender, amount: transfer.amount, height, position, releasedAt: releaseBlock.height });
+      }
+    }
+  }
+  return found;
+}
+
+/**
  * The lookup of `change`'s senders for `address` in `held`, at a tip of height `tipHeight`, with
  * `unavailable` the heights a read found no block at, leaving out the transactions in `excluded`.
+ * A transfer its blocks released is read from the block that includes it, at the height
+ * `origins` gives for its transaction.
  */
 export function lookupIncoming(
   change: { height: number; heightBefore: number; blockHash?: string },
@@ -326,6 +388,7 @@ export function lookupIncoming(
   unavailable: ReadonlySet<number>,
   address: string,
   excluded: ReadonlySet<string>,
+  origins: ReadonlyMap<string, number | null> = new Map(),
 ): IncomingLookup {
   if (change.height - change.heightBefore > BLOCKS_PER_LOOKUP) return "too wide";
   const heights = changeHeights(change);
@@ -344,5 +407,11 @@ export function lookupIncoming(
     if (blocks[index]?.hash !== blocks[index - 1]?.parentHash) return "reading";
   }
   if (blocks.some((block) => block?.transactions === undefined)) return "no bodies";
-  return transfersTo(blocks as BlockInfo[], address, excluded);
+  const found = transfersTo(blocks as BlockInfo[], address, excluded);
+  for (const block of [...(blocks as BlockInfo[])].sort((first, second) => first.height - second.height)) {
+    const released = releasedTo(block, held, origins, address, excluded);
+    if (!Array.isArray(released)) return released;
+    found.push(...released);
+  }
+  return found;
 }

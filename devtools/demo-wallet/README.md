@@ -13,13 +13,15 @@ It signs and prices transactions with `ledger_core` itself, compiled to WebAssem
 encoding, hashes, signatures and gas are the node's.
 
 It signs the account design's transaction format, which the node API names `action`
-(`tx_format` of `spq_getNetwork`): a payment is an action of transfers, signed by the owner. Against a node that names
+(`tx_format` of `spq_getNetwork`): a payment is an action of transfers, signed by the owner, or
+on an account with a guardian by the owner and the guardian together. Against a node that names
 another format it says it needs an update, and sends nothing the node would take.
 
 ## Accounts and Mint
 
 - **An account is a key and a declaration.** An address is the hash of a declaration: a
-  definition (here always one key that signs alone, with no delay and no guardians) and a salt.
+  definition (one key, with its delays, watchtowers and guardian) and a salt. An account made in
+  the browser is one key that signs alone, with no delay and no guardian.
   The account's first transaction carries the declaration, and the node writes the definition to
   the state then: that transaction is 91 bytes longer and costs 5,232 more gas than later ones
   (58,408 against 53,176 for one transfer to an account that has a record).
@@ -39,14 +41,21 @@ another format it says it needs an update, and sends nothing the node would take
   transfer delays for one of index 3 modulo
   4, which is why the signer's derivation takes the block interval and the transfer delays the
   node reports (`spq_getNetwork`'s `delay_params`; a node that reports none was built when they
-  were 2 seconds to 7 days). The wallet derives every
-  funded account's address, but signs only for even ones: it does not co-sign yet.
+  were 2 seconds to 7 days). For an odd one the wallet derives account 0's key too and signs
+  with both: Send says so and its button reads "Sign with both keys". Account 0 must have
+  declared its config, which names its key, with a transaction of its own; the devnet's load
+  wallet sends from it. The block that includes the transfer takes its fee; a later block, the
+  first stamped at or after its release time, pays the amounts. Activity shows it as Delayed,
+  then Released, or Dropped when a config change canceled it or the balance no longer covered
+  it. A recipient's Activity shows the amount as received in the block that released it, and
+  names its sender from the block that included it: the release block lists the transaction
+  (`spq_getBlock` with `releases`), and its status gives that block's height.
 - **The faucet.** One account the genesis funds, the last even one by default (510 of 512), whose
   key every wallet derives, as anyone can derive a devnet's funded keys. Mint is a transfer from
   the faucet to your account; the faucet pays the fee. It sends one transaction per block, since the pool holds one per
   account: when it is busy, Mint waits for the next block and tries again, up to 5 times.
 - **The last twelve funded accounts** (500 to 511 of 512) are left to people: the faucet and,
-  for people who want a funded key, the other even ones (500 to 508). The wallet reads how many accounts the
+  for people who want a funded key, the other eleven. The wallet reads how many accounts the
   devnet funds from the node. The devnet's load wallet stays off them when it runs with
   `--wallet-accounts` set to the funded count less twelve (`WALLET_ACCOUNTS=500` of 512);
   otherwise it races anyone using those accounts for their nonces, the faucet included.
@@ -61,12 +70,12 @@ refuses it when it is submitted, so the refusal is what there is to see.
   account itself, or one while the account has a transaction in the pool; it says so and sends it.
   A **Break it** list puts one fault in the transfer on purpose: an amount above the balance or of
   0, a spent nonce or one ahead, a price below the base price, a replacement that does not
-  outbid the pool transaction, a broken signature, or bytes one short or one too many
-  (`lib/faults.ts`).
+  outbid the pool transaction, a transfer of an account with a guardian signed by the owner
+  alone, a broken signature, or bytes one short or one too many (`lib/faults.ts`).
 - **What it expects.** The review gives the answer the node's rules give the transfer, in the
   order `spq_submitTransaction` checks: the bytes, the signature, whether the node already holds
-  this very transaction (the same body), the Amount rule, the nonce, the balance, the replacement
-  margin. After sending, the sheet shows the node's answer against it, and Activity keeps the fault
+  this very transaction (the same body), the Amount rule, the nonce, the signer set, a pending
+  config change that blocks transfers, the balance, the replacement margin. After sending, the sheet shows the node's answer against it, and Activity keeps the fault
   with the transaction. An answer the rules do not give is worth a look: the bug is in the node or
   in the wallet.
 - **What stays.** Mint is always checked: the faucet is shared, and a broken nonce there would
@@ -146,8 +155,10 @@ node scripts/verify-devnet.mjs
 ```
 
 It pays an account made on the spot from the last funded account, sends that account's first
-payment and its second, and checks that each is included at the gas the signer previewed. It
-takes the node API's URL as its argument when that is not the default.
+payment and its second, then a payment of the odd funded account beside the faucet, co-signed by
+account 0, and checks that each is included at the gas the signer previewed and that the
+co-signed one waits for its release. It takes the node API's URL as its argument when that is
+not the default.
 
 ## Deploy on Vercel
 

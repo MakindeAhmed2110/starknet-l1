@@ -51,6 +51,83 @@ describe("activityOf", () => {
     expect(items.map((item) => item.kind)).toEqual(["elsewhere", "sent"]);
   });
 
+  it("takes only the fee of a transfer that waits out of the block that includes it", () => {
+    // The block took a fee of 500 and none of the 1,000, which leave at the release.
+    const waiting = sent({ waits: true });
+    expect(activityOf(me, [waiting], [change({ delta: "-500" })]).map((item) => item.kind)).toEqual(["sent"]);
+    // Paid in its block, the same change would hold 1,000 out beside the fee, so 500 came in
+    // from someone else.
+    const items = activityOf(me, [sent({})], [change({ delta: "-500" })]);
+    expect(items.map((item) => item.kind)).toEqual(["received", "sent"]);
+    expect(items[0]?.kind === "received" && items[0].amount).toBe("500");
+    // The release moves no nonce and only takes: nothing reads as received.
+    expect(
+      activityOf(me, [waiting], [change({ delta: "-1000", nonceBefore: 4, nonceAfter: 4, height: 30, heightBefore: 29 })]).map(
+        (item) => item.kind,
+      ),
+    ).toEqual(["sent"]);
+  });
+
+  it("adds a released transfer back in the change that holds its release block, so what came in beside it shows", () => {
+    // Included at 12 (fee 500), released at 30 (1,000 out); 2,000 came in from someone else.
+    const released = sent({
+      waits: true,
+      status: {
+        kind: "included",
+        blockHash: "0xff",
+        height: 12,
+        position: 0,
+        depth: 20,
+        delayed: { state: "released", reason: undefined, releaseTime: 1_000, blockHash: "0xee", blockHeight: 30 },
+      },
+    });
+    // One read spans both blocks: -500 - 1,000 + 2,000. A change that moves the nonce shows what
+    // came in net of the fees, which the API does not report one by one: 1,500.
+    const spanning = activityOf(me, [released], [change({ delta: "500", heightBefore: 11, height: 31 })]);
+    expect(spanning.map((item) => item.kind)).toEqual(["received", "sent"]);
+    expect(spanning[0]?.kind === "received" && spanning[0].amount).toBe("1500");
+    // The release block alone, which moves no nonce: -1,000 + 2,000.
+    const releaseBlock = activityOf(me, [released], [
+      change({ delta: "1000", nonceBefore: 4, nonceAfter: 4, heightBefore: 29, height: 30 }),
+    ]);
+    expect(releaseBlock[0]?.kind === "received" && releaseBlock[0].amount).toBe("2000");
+    // The release alone shows nothing received.
+    expect(
+      activityOf(me, [released], [change({ delta: "-1000", nonceBefore: 4, nonceAfter: 4, heightBefore: 29, height: 30 })]).map(
+        (item) => item.kind,
+      ),
+    ).toEqual(["sent"]);
+    // Two kept changes that overlap at the release block, as after a restart: the oldest takes
+    // it, and the later one shows what it says came in.
+    const overlapping = activityOf(me, [released], [
+      change({ delta: "1000", nonceBefore: 4, nonceAfter: 4, heightBefore: 29, height: 30, seenAt: 300 }),
+      change({ delta: "1000", nonceBefore: 4, nonceAfter: 4, heightBefore: 28, height: 31, seenAt: 400 }),
+    ]);
+    expect(overlapping.filter((item) => item.kind === "received").map((item) => item.kind === "received" && item.amount)).toEqual([
+      "1000",
+      "2000",
+    ]);
+    // A change that does not hold the release block is not credited with it.
+    expect(
+      activityOf(me, [released], [change({ delta: "2000", nonceBefore: 4, nonceAfter: 4, heightBefore: 30, height: 31 })])[0],
+    ).toMatchObject({ kind: "received", amount: "2000" });
+    // Dropped amounts never left.
+    const dropped = sent({
+      waits: true,
+      status: {
+        kind: "included",
+        blockHash: "0xff",
+        height: 12,
+        position: 0,
+        depth: 20,
+        delayed: { state: "dropped", reason: "canceled", releaseTime: 1_000, blockHash: "0xee", blockHeight: 30 },
+      },
+    });
+    expect(
+      activityOf(me, [dropped], [change({ delta: "2000", nonceBefore: 4, nonceAfter: 4, heightBefore: 29, height: 30 })])[0],
+    ).toMatchObject({ kind: "received", amount: "2000" });
+  });
+
   it("counts a send whose answer was lost as this browser's", () => {
     const lost = sent({ answer: { kind: "unconfirmed", hash: "0x01", reason: "Failed to fetch" } });
     expect(activityOf(me, [lost], [change({})]).map((item) => item.kind)).toEqual(["sent"]);

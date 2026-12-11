@@ -34,7 +34,11 @@ export type ActivityItem =
  *   nonces.
  * - What else a change paid in shows as received. Beside this browser's transfers, the change is
  *   their amounts out, their fees out, and the rest in, so what shows is the rest net of the fees,
- *   when it is above zero: the API reports no fee per transaction to take it apart further.
+ *   when it is above zero: the API reports no fee per transaction to take it apart further. A
+ *   transfer that waits pays only its fee in the block that includes it, and its amounts in the
+ *   block that releases it, which moves no nonce: the change that holds that block, by the
+ *   height the wallet read for it, took them, and what else it paid in shows beside them. Until
+ *   that height is read, what the change paid in is netted against the release.
  * - A change that moved the nonce back, as undoing a block does, is none of these.
  * - A change from a block that replaced the tip block at the same height shows as such, with no
  *   reading of what it holds: balances alone cannot tell what the old block and the new one each
@@ -69,6 +73,19 @@ export function activityOf(address: string, sent: SentTransaction[], changes: Ba
       mintedIn.set(change, (mintedIn.get(change) ?? 0n) + BigInt(entry.amount));
     }
   }
+  // A transfer that waited moved its amounts in the block that released it, which moves no
+  // nonce: the change that holds that block took them, beside whatever else it paid in. One
+  // change only, as for a mint: after a restart, kept changes may overlap at that height.
+  const releasedIn = new Map<BalanceChange, bigint>();
+  for (const entry of mine) {
+    const delayed = entry.status?.kind === "included" ? entry.status.delayed : undefined;
+    if (entry.waits !== true || delayed?.state !== "released" || delayed.blockHeight === undefined) continue;
+    const height = delayed.blockHeight;
+    const change = oldestFirst.find((candidate) => candidate.seenAt >= entry.sentAt && holdsBlock(candidate, height));
+    if (change !== undefined) {
+      releasedIn.set(change, (releasedIn.get(change) ?? 0n) + BigInt(entry.amount));
+    }
+  }
   const items: ActivityItem[] = [
     ...mine.map((entry): ActivityItem => ({ kind: "sent", at: entry.sentAt, entry })),
     ...mints.map((entry): ActivityItem => ({ kind: "minted", at: entry.sentAt, entry })),
@@ -78,7 +95,7 @@ export function activityOf(address: string, sent: SentTransaction[], changes: Ba
       items.push({ kind: "replaced", at: change.seenAt, change });
       continue;
     }
-    const othersIn = BigInt(change.delta) - (mintedIn.get(change) ?? 0n);
+    const othersIn = BigInt(change.delta) - (mintedIn.get(change) ?? 0n) + (releasedIn.get(change) ?? 0n);
     if (change.nonceAfter > change.nonceBefore) {
       // A change moves the nonce once per transaction it holds, several when reads skipped
       // blocks. It is this browser's only when every one of them is: otherwise the whole change
@@ -88,7 +105,9 @@ export function activityOf(address: string, sent: SentTransaction[], changes: Ba
         items.push({ kind: "elsewhere", at: change.seenAt, change });
         continue;
       }
-      const netIn = othersIn + transfers.reduce((total, transfer) => total + BigInt(transfer.amount), 0n);
+      const netIn =
+        othersIn +
+        transfers.reduce((total, transfer) => total + (transfer.waits === true ? 0n : BigInt(transfer.amount)), 0n);
       if (netIn > 0n) {
         items.push({ kind: "received", at: change.seenAt, change, amount: netIn.toString(), besideMyTransfer: true });
       }

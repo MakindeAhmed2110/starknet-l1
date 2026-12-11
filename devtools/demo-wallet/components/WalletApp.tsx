@@ -20,12 +20,14 @@ import { formatAmount, formatDelta } from "@/lib/amounts";
 import { type BalanceChange, type BalanceSnapshot, withSnapshot } from "@/lib/balanceHistory";
 import {
   RECEIVED_LOOKUPS,
+  RELEASED_LOOKUPS,
   changeHeights,
   chainWindow,
   type IncomingLookup,
   heightsToRead,
   inWindow,
   lookupIncoming,
+  releasedHashes,
   replacesHeld,
   summarize,
   tipHealth,
@@ -42,8 +44,16 @@ import {
   type TxStatus,
   WALLET_TX_FORMAT,
 } from "@/lib/nodeApi";
-import { parseRecipient } from "@/lib/recipient";
-import { type SentTransaction, isOpen, mergeSentLogs, normalizeSentLog, withSent, withStatuses } from "@/lib/sentLog";
+import { parseRecipient, shortAddress } from "@/lib/recipient";
+import {
+  type SentTransaction,
+  holdsNonce,
+  isOpen,
+  mergeSentLogs,
+  normalizeSentLog,
+  withSent,
+  withStatuses,
+} from "@/lib/sentLog";
 import { SignerClient } from "@/lib/signer/signerClient";
 import { globalKey, loadJson, networkKey, removeStored, saveJson } from "@/lib/storage";
 
@@ -108,6 +118,13 @@ export function WalletApp() {
   const [loaded, setLoaded] = useState(false);
   // The blocks the wallet read, by height: the window up to the tip and any read on demand.
   const [held, setHeld] = useState<Map<number, BlockInfo>>(() => new Map());
+  // The height of the block that includes each transaction whose delayed transfers a looked-up
+  // change's blocks released, by hash: the transfers' recipients and amounts are in its body.
+  // `null` for one the node says no block includes, which the wallet gives up on.
+  const [releaseOrigins, setReleaseOrigins] = useState<ReadonlyMap<string, number | null>>(() => new Map());
+  // Counts the reads of those heights that ended, so the effect that asks for them runs again
+  // after each, for what was found missing while one ran.
+  const [originReadsDone, setOriginReadsDone] = useState(0);
   const [blockGasLimit, setBlockGasLimit] = useState<number>();
   const [chainOpen, setChainOpen] = useState(false);
   // The block the chain panel shows; `undefined` follows the tip.
@@ -212,18 +229,29 @@ export function WalletApp() {
           if (info.address !== own.address) return;
           next = { label: own.label, badge: `M${own.label.replace(/\D/g, "")}`, address: own.address, key };
         } else {
-          // An account of odd index has a guardian, which the wallet does not co-sign for: a
-          // choice of one, stored before the devnet gave them guardians, is dropped, from storage
-          // too, or the next load of what the wallet kept would choose it again.
+          // A stored choice the devnet no longer offers (the faucet, or an index past the
+          // accounts it funds) is dropped, from storage too, or the next load of what the wallet
+          // kept would choose it again.
           if (people !== undefined && !people.pickable.includes(choice.index)) {
             const choiceKey = storeKey("choice");
             if (choiceKey !== undefined) removeStored(choiceKey);
             if (!cancelled) setChoice(undefined);
             return;
           }
-          const key = fundedKeyRef(network.networkId, scheme, choice.index, network.blockIntervalSecs, network.transferDelays);
+          const keyOf = (index: number) =>
+            fundedKeyRef(network.networkId, scheme, index, network.blockIntervalSecs, network.transferDelays);
+          const key = keyOf(choice.index);
           const info = await signer.loadKey(key);
           next = { label: `Account ${choice.index}`, badge: String(choice.index), address: info.address, key };
+          if (typeof info.guardian === "string") {
+            // A devnet's funded account names funded account 0, whose key anyone can derive.
+            const guardianKey = keyOf(0);
+            const guardianInfo = await signer.loadKey(guardianKey);
+            next.guardian =
+              guardianInfo.address === info.guardian
+                ? { address: info.guardian, label: "Account 0", key: guardianKey }
+                : { address: info.guardian, label: shortAddress(info.guardian), key: undefined };
+          }
         }
         if (!cancelled) {
           setActive(next);
@@ -314,18 +342,99 @@ export function WalletApp() {
     [activity],
   );
 
+  // The transactions whose delayed transfers the looked-up changes' blocks released, as far as
+  // the wallet holds those blocks, newest change first: the first `RELEASED_LOOKUPS` are
+  // followed, and the rest given up. Each list keeps its identity while its contents do, so a
+  // read that stores no new block starts no other read.
+  const releasedRef = useRef<{ followed: string[]; skipped: string[] }>({ followed: [], skipped: [] });
+  const released = useMemo(() => {
+    const hashes =
+      active === undefined
+        ? []
+        : [
+            ...new Set(
+              lookedUpChanges.flatMap((change) =>
+                releasedHashes(
+                  changeHeights(change).map((height) => held.get(height)),
+                  active.address,
+                ),
+              ),
+            ),
+          ];
+    const previous = releasedRef.current;
+    const next = {
+      followed: sameItems(previous.followed, hashes.slice(0, RELEASED_LOOKUPS)),
+      skipped: sameItems(previous.skipped, hashes.slice(RELEASED_LOOKUPS)),
+    };
+    if (next.followed !== previous.followed || next.skipped !== previous.skipped) releasedRef.current = next;
+    return releasedRef.current;
+  }, [active, lookedUpChanges, held]);
+  const releasedInLookups = released.followed;
+  // The origins the lookup reads: a release past the ones followed is given up, unless its
+  // height was read while it was followed, which it keeps.
+  const lookupOrigins = useMemo(() => {
+    const unresolved = released.skipped.filter((hash) => !releaseOrigins.has(hash));
+    return unresolved.length === 0
+      ? releaseOrigins
+      : new Map([...releaseOrigins, ...unresolved.map((hash) => [hash, null] as const)]);
+  }, [releaseOrigins, released]);
+
   // The blocks Activity and the chain panel ask for beyond the window: the ones a received
-  // change holds, to name who sent it, and the block the panel shows.
+  // change holds, and the ones that include what they released, to name who sent it, and the
+  // block the panel shows. The list keeps its identity while its heights do.
+  const wantedRef = useRef<number[]>([]);
   const wantedHeights = useMemo(() => {
     const heights = new Set<number>();
     lookedUpChanges.forEach((change) => changeHeights(change).forEach((height) => heights.add(height)));
+    // Every height read stays wanted while its release is in the looked-up changes, followed or
+    // not: at most the RELEASED_LOOKUPS asked for at each tip.
+    for (const hash of [...released.followed, ...released.skipped]) {
+      const origin = releaseOrigins.get(hash);
+      if (origin !== undefined && origin !== null) heights.add(origin);
+    }
     // The panel's block, and its parent for the time between them.
     if (selection !== undefined) {
       heights.add(selection);
       if (selection > 0) heights.add(selection - 1);
     }
-    return [...heights];
-  }, [lookedUpChanges, selection]);
+    wantedRef.current = sameItems(wantedRef.current, [...heights].sort((first, second) => first - second));
+    return wantedRef.current;
+  }, [lookedUpChanges, released, releaseOrigins, selection]);
+
+  // The heights of the transactions released in the looked-up changes, asked for the ones
+  // followed; the ones no longer released there, followed or not, are dropped. Each is asked for at most once per tip: one whose read failed
+  // leaves its sender "reading" and is asked again at the next tip, not in a loop. One the node
+  // gives another status than included is given up. A read that ends runs the effect again, for
+  // a hash that appeared while it ran.
+  const resolvingOrigins = useRef(false);
+  const askedOrigins = useRef(new Map<string, number>());
+  const tipHeight = tip?.height;
+  useEffect(() => {
+    if (tipHeight === undefined || resolvingOrigins.current) return;
+    const wanted = new Set([...released.followed, ...released.skipped]);
+    for (const hash of askedOrigins.current.keys()) if (!wanted.has(hash)) askedOrigins.current.delete(hash);
+    const missing = releasedInLookups.filter(
+      (hash) => !releaseOrigins.has(hash) && askedOrigins.current.get(hash) !== tipHeight,
+    );
+    if (missing.length === 0) return;
+    for (const hash of missing) askedOrigins.current.set(hash, tipHeight);
+    resolvingOrigins.current = true;
+    void api
+      .includedHeights(missing)
+      .then((found) => {
+        setReleaseOrigins((before) => {
+          const kept = [...before].filter(([hash]) => wanted.has(hash));
+          // Nothing new and nothing dropped: the same map, so the effect does not run again.
+          if (found.size === 0 && kept.length === before.size) return before;
+          return new Map([...kept, ...found]);
+        });
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        resolvingOrigins.current = false;
+        setOriginReadsDone((count) => count + 1);
+      });
+  }, [api, released, releasedInLookups, releaseOrigins, tipHeight, originReadsDone]);
 
   // The poll reads the latest state through a ref, so the interval never sees stale values.
   const latest = useRef({ network, tip, active, watched, sent, held, wantedHeights });
@@ -517,7 +626,7 @@ export function WalletApp() {
   const myTracked = active === undefined ? undefined : tracked[active.address];
   const myAccount = myTracked?.account;
   const openFromMe = sent.find(
-    (entry) => active !== undefined && entry.kind === "transfer" && entry.from === active.address && isOpen(entry),
+    (entry) => active !== undefined && entry.kind === "transfer" && entry.from === active.address && holdsNonce(entry),
   );
 
   async function createAccount() {
@@ -582,7 +691,7 @@ export function WalletApp() {
     if (active === undefined || !lookedUp.has(`${change.height}:${change.seenAt}`)) return "too old";
     // Until the first tip read, a change the wallet will look up is still being read.
     if (tip === undefined) return "reading";
-    return lookupIncoming(change, held, tip.height, unavailable, active.address, ownRows);
+    return lookupIncoming(change, held, tip.height, unavailable, active.address, ownRows, lookupOrigins);
   };
   const openBlock = (height: number) => {
     setSelectedHeight(height);
@@ -902,10 +1011,11 @@ function AccountChooser(props: {
         </optgroup>
       )}
       {props.people !== undefined && (
-        <optgroup label={`Funded at genesis (even, ${props.people.first} to ${props.people.last}, not the faucet)`}>
+        <optgroup label={`Funded at genesis (${props.people.first} to ${props.people.last}, not the faucet)`}>
           {props.people.pickable.map((index) => (
             <option key={index} value={`funded:${index}`}>
               Account {index}
+              {index % 2 === 1 ? " (guardian: account 0)" : ""}
             </option>
           ))}
         </optgroup>
@@ -937,12 +1047,14 @@ function AccountChooser(props: {
             <option value="" disabled>
               {props.people === undefined
                 ? "Reading the node…"
-                : `Account ${props.people.first} to ${props.people.last}, even`}
+                : `Account ${props.people.first} to ${props.people.last}`}
             </option>
             {options}
           </select>
           <span className="hint">
-            Pick one nobody else uses: two people on one account race each other&apos;s nonces.
+            Pick one nobody else uses: two people on one account race each other&apos;s nonces. One of odd
+            index has account 0 as its guardian: the wallet co-signs its transfers with account 0&apos;s key,
+            and they wait out the account&apos;s transfer delay before they are paid.
           </span>
         </div>
       </div>
@@ -960,6 +1072,9 @@ function AccountChooser(props: {
           <span className="label">Loading the key…</span>
         ) : (
           <CopyChip value={props.active.address} what="my address" />
+        )}
+        {props.active?.guardian !== undefined && (
+          <span className="label">Guardian: {props.active.guardian.label}, which co-signs its transfers</span>
         )}
       </div>
       <span className="spacer" />
@@ -1073,4 +1188,9 @@ function ReceiveSheet(props: { me: ActiveAccount; onClose: () => void }) {
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/** `previous` when `next` holds the same items in the same order, else `next`. */
+function sameItems<Item>(previous: Item[], next: Item[]): Item[] {
+  return previous.length === next.length && previous.every((item, index) => item === next[index]) ? previous : next;
 }

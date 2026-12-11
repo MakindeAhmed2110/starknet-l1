@@ -4,7 +4,7 @@ use super::{SeedKeyError, key_from_seed_hex};
 use crate::hex_bytes::{HexError, to_hex};
 
 #[test]
-fn gives_the_key_ledger_core_gives_for_the_same_seed() {
+fn test_gives_the_key_ledger_core_gives_for_the_same_seed() {
     for scheme in SignatureScheme::ALL {
         let seed = vec![9u8; scheme.seed_bytes()];
         let key = key_from_seed_hex(scheme, &to_hex(&seed)).unwrap();
@@ -14,7 +14,7 @@ fn gives_the_key_ledger_core_gives_for_the_same_seed() {
 }
 
 #[test]
-fn refuses_a_seed_of_another_length() {
+fn test_refuses_a_seed_of_another_length() {
     let scheme = SignatureScheme::SlhBlake2s128s;
     assert_eq!(
         key_from_seed_hex(scheme, &to_hex(&[1; 47])).err(),
@@ -35,7 +35,7 @@ fn refuses_a_seed_of_another_length() {
 }
 
 #[test]
-fn refuses_what_is_not_hex() {
+fn test_refuses_what_is_not_hex() {
     let scheme = SignatureScheme::SlhDsaSha2_128s;
     assert_eq!(
         key_from_seed_hex(scheme, "zz").err(),
@@ -48,7 +48,7 @@ fn refuses_what_is_not_hex() {
 }
 
 #[test]
-fn never_shows_the_seed_in_its_error() {
+fn test_never_shows_the_seed_in_its_error() {
     let scheme = SignatureScheme::SlhBlake2s128s;
     let seed_hex = to_hex(&[0xab; 47]);
     let error = key_from_seed_hex(scheme, &seed_hex).err().unwrap();

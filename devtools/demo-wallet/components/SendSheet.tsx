@@ -4,6 +4,7 @@ import { useState } from "react";
 
 import { type ActiveAccount, fundedKeyRef } from "@/lib/accounts";
 import { describeAmountInputError, formatAmount, parseAmountInput } from "@/lib/amounts";
+import { formatDuration } from "@/lib/duration";
 import {
   type Expectation,
   FAULTS,
@@ -19,7 +20,13 @@ import {
 import { type AccountState, type NodeApi, NodeApiError, type TransferDelays, type TxStatus } from "@/lib/nodeApi";
 import { parseRecipient, shortAddress } from "@/lib/recipient";
 import { type SentTransaction, describeSent } from "@/lib/sentLog";
-import type { TransferPreview, TransferRequest } from "@/lib/signer/protocol";
+import {
+  type DefinitionView,
+  type SignerSetName,
+  type TransferPreview,
+  type TransferRequest,
+  paymentAction,
+} from "@/lib/signer/protocol";
 import type { SignerClient } from "@/lib/signer/signerClient";
 import { MAX_TRANSFERS, type TransferDraft, parseTransferLines, repeatedRecipients, totalOf } from "@/lib/transfers";
 
@@ -69,6 +76,10 @@ interface Review {
   /** The labels of recipients named more than once. */
   repeated: string[];
   request: TransferRequest;
+  /** Who signs: the owner, or the owner and the account's guardian. */
+  signerSet: SignerSetName;
+  /** The transfer delay in force, in seconds, when the account has declared its config. */
+  transferDelaySeconds: number | undefined;
   preview: TransferPreview;
   /** The fault put in it; "none" with the checks on. */
   fault: FaultId;
@@ -101,6 +112,8 @@ export function SendSheet(props: SendSheetProps) {
     // The node's pool transaction, as the review reads it: an open transfer of the wallet's may
     // be lost or waiting, out of the pool.
     hasPoolTx: props.myAccount.poolTx !== undefined,
+    hasGuardian: props.me.guardian !== undefined,
+    transfersBlocked: props.myAccount.config?.transfersBlocked === true,
   };
 
   const setRow = (index: number, row: Partial<TransferDraft>) =>
@@ -163,7 +176,12 @@ export function SendSheet(props: SendSheetProps) {
       const distinct = [...new Set(transfers.map((transfer) => transfer.recipient))];
       // The sender read now, not at the last poll: a transfer that landed since would leave the
       // polled nonce behind, and the same transfer signed at it again is the one already sent.
-      const accounts = await props.api.accounts([props.me.address, ...distinct]);
+      const guardian = props.me.guardian;
+      const accounts = await props.api.accounts([
+        props.me.address,
+        ...distinct,
+        ...(guardian === undefined ? [] : [guardian.address]),
+      ]);
       const read = (address: string): AccountState => {
         const state = accounts.get(address);
         if (state === undefined) throw new NodeApiError(-32603, "the node answered no result", undefined);
@@ -176,6 +194,27 @@ export function SendSheet(props: SendSheetProps) {
           "This account has a transaction in the pool. The pool holds one per account: send once it is in a block.";
         if (!props.checksOff) return fail(text);
         warnings.push(text);
+      }
+      if (mine.config?.transfersBlocked === true) {
+        const text =
+          "A config change of this account waits and is not due: the node refuses its transfers until it is.";
+        if (!props.checksOff) return fail(text);
+        warnings.push(text);
+      }
+      // On an account with a guardian the guardian co-signs, and needs a config of its own,
+      // which names its key: it declares one with its first transaction.
+      const signerSet: SignerSetName = guardian !== undefined && fault !== "withoutGuardian" ? "both" : "owner";
+      let guardianDefinition: DefinitionView | undefined;
+      if (signerSet === "both" && guardian !== undefined) {
+        if (guardian.key === undefined) {
+          return fail(`This account's guardian is ${guardian.label}, whose key this wallet cannot derive.`);
+        }
+        guardianDefinition = read(guardian.address).config?.inForce;
+        if (guardianDefinition === undefined) {
+          return fail(
+            `${guardian.label}, this account's guardian, has declared no config on this network yet, so no key of it can co-sign. It declares one with its first transaction.`,
+          );
+        }
       }
       // Gas creates a record once per distinct recipient without one, however often it is paid.
       const newRecipients = distinct.filter((address) => !read(address).exists);
@@ -192,17 +231,21 @@ export function SendSheet(props: SendSheetProps) {
         balance: mine.balance,
         nextBasePrice: props.nextBasePrice,
         hasPoolTx: mine.poolTx !== undefined,
+        hasGuardian: guardian !== undefined,
+        transfersBlocked: mine.config?.transfersBlocked === true,
       };
       const unavailable = faultUnavailable(fault, context);
       if (unavailable !== undefined) return fail(unavailable);
       const request = applyFault(fault, built, context);
-      const preview = await props.signer.previewTransfer(
-        props.me.key,
-        request,
+      // Whether the transfers wait, the signer reads from the definition: the one in force, or
+      // the declaration's for an account that has declared none yet.
+      const preview = await props.signer.previewAction(props.me.key, paymentAction(request, signerSet), {
+        definition: mine.config?.inForce,
+        guardianDefinition,
         newRecipients,
-        props.nextBasePrice,
-        mine.balance,
-      );
+        basePrice: props.nextBasePrice,
+        balance: mine.balance,
+      });
 
       const labelOf = new Map(transfers.map((transfer) => [transfer.recipient, transfer.label]));
       // The review shows the transfers as signed, the fault's amount included.
@@ -220,6 +263,8 @@ export function SendSheet(props: SendSheetProps) {
             (recipient) => labelOf.get(recipient) ?? shortAddress(recipient),
           ),
           request,
+          signerSet,
+          transferDelaySeconds: mine.config?.inForce.transferDelaySeconds,
           preview,
           fault,
           expectation: props.checksOff
@@ -236,7 +281,11 @@ export function SendSheet(props: SendSheetProps) {
   async function confirm(review: Review) {
     setStep({ kind: "signing", review });
     try {
-      const signed = await props.signer.signTransfer(props.me.key, review.request);
+      const signed = await props.signer.signAction(
+        props.me.key,
+        paymentAction(review.request, review.signerSet),
+        review.signerSet === "both" ? props.me.guardian?.key : undefined,
+      );
       const expectation = await heldExpectation(props.api, review, signed.hash);
       // A lost answer comes back as unconfirmed; a request no node saw throws, and the form
       // shows why.
@@ -258,6 +307,8 @@ export function SendSheet(props: SendSheetProps) {
         answer,
         status: undefined,
         fault: review.fault === "none" ? undefined : FAULTS.find((each) => each.id === review.fault)?.label,
+        ...(review.preview.waits ? { waits: true } : {}),
+        ...(review.signerSet === "both" ? { coSignedBy: props.me.guardian?.label } : {}),
       };
       props.onSent(sent);
       setStep({ kind: "done", sent, expectation });
@@ -399,6 +450,7 @@ export function SendSheet(props: SendSheetProps) {
             nextBasePrice={props.nextBasePrice}
             signing={step.kind === "signing"}
             scheme={props.scheme}
+            guardianLabel={props.me.guardian?.label}
             onBack={() => setStep({ kind: "form", error: undefined, busy: false })}
             onConfirm={() => confirm(step.review)}
           />
@@ -459,6 +511,7 @@ function ReviewStep(props: {
   nextBasePrice: string;
   signing: boolean;
   scheme: string;
+  guardianLabel: string | undefined;
   onBack: () => void;
   onConfirm: () => void;
 }) {
@@ -495,10 +548,13 @@ function ReviewStep(props: {
           allows it: each transfer is paid on its own.
         </p>
       )}
-      <p className="note">
-        {many ? "These transfers send" : "This transfer sends"} in the next block, in one transaction: this account
-        has no delay. The wallet makes no account with a delay yet.
-      </p>
+      <p className="note">{timingText(review, many)}</p>
+      {review.signerSet === "both" && (
+        <p className="note">
+          Signed by this account&apos;s key and co-signed by its guardian, {props.guardianLabel}, whose key this wallet
+          derives: anyone can, on a devnet.
+        </p>
+      )}
       <dl className="facts">
         <dt>Fee, at most</dt>
         <dd>{formatAmount(preview.maxFee)}</dd>
@@ -557,7 +613,13 @@ function ReviewStep(props: {
           onClick={props.onConfirm}
           disabled={props.signing || (!covered && !unchecked)}
         >
-          {props.signing ? `Signing with ${props.scheme}…` : unchecked ? "Send unchecked" : "Confirm"}
+          {props.signing
+            ? `Signing with ${props.scheme}…`
+            : unchecked
+              ? "Send unchecked"
+              : review.signerSet === "both"
+                ? "Sign with both keys"
+                : "Confirm"}
         </button>
       </div>
     </>
@@ -597,6 +659,19 @@ function NodeAnswer(props: { expectation: Expectation; answer: SentTransaction["
       )}
     </div>
   );
+}
+
+/** When the transfers are paid: in the next block, or after the account's transfer delay. */
+function timingText(review: Review, many: boolean): string {
+  const subject = many ? "These transfers" : "This transfer";
+  if (!review.preview.waits) {
+    return `${subject} ${many ? "are" : "is"} paid in the next block, in one transaction: this account has no transfer delay.`;
+  }
+  const delay =
+    review.transferDelaySeconds === undefined
+      ? "the transfer delay its declaration sets"
+      : `its transfer delay, ${formatDuration(review.transferDelaySeconds)}`;
+  return `${subject} wait${many ? "" : "s"} out ${delay}, and a block then pays ${many ? "them" : "it"}. The fee is paid now; the balance must cover the amounts now and at the release. A config change before then cancels ${many ? "them" : "it"}.`;
 }
 
 function errorText(error: unknown): string {

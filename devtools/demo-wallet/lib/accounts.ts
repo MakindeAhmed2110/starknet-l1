@@ -149,6 +149,16 @@ export interface ActiveAccount {
   badge: string;
   address: string;
   key: KeyRef;
+  /** Its guardian, which co-signs its transfers; `undefined` for an account with none. */
+  guardian?: Guardian;
+}
+
+/** An account's guardian: its address, and the key the wallet co-signs with, when it has it. */
+export interface Guardian {
+  address: string;
+  label: string;
+  /** `undefined` when the wallet cannot derive the guardian's key: it then cannot co-sign. */
+  key: KeyRef | undefined;
 }
 
 /**

@@ -1,17 +1,22 @@
 #!/usr/bin/env node
 // Checks the built signer (signer-pkg/, from `pnpm run build:signer`) against a running devnet:
-// it signs three payments as the wallet does, submits each to the node API and follows it into a
+// it signs four payments as the wallet does, submits each to the node API and follows it into a
 // block, and checks that the node charged exactly the gas the signer previewed.
 //
 //   1. a mint: the devnet's last funded account of even index, which signs alone, pays an account
 //      made here, which has no record;
 //   2. that account's first payment, which declares it;
-//   3. its second payment, which carries no declaration.
+//   3. its second payment, which carries no declaration;
+//   4. a payment of the funded account of odd index beside the faucet, which the owner signs and
+//      its guardian, funded account 0, co-signs: the block takes its fee, and its transfer waits
+//      out the account's transfer delay in the queue.
 //
 //   node scripts/verify-devnet.mjs [node API URL, default http://127.0.0.1:9545/v0]
 //
-// The devnet's own wallet must leave that account alone (WALLET_ACCOUNTS below the
-// funded count), or it races this script for that account's nonce.
+// The devnet's own wallet must leave the faucet and the odd account alone (WALLET_ACCOUNTS at
+// most the faucet's index, (funded - 1) & ~1: 510 of 512), or it races this script for their
+// nonces. It must send from account 0, so
+// that account 0 declares the config its co-signature is checked against.
 import { webcrypto } from "node:crypto";
 import { readFileSync } from "node:fs";
 
@@ -79,32 +84,102 @@ async function pay(what, network, key, recipient, amount) {
   );
   check(preview.balanceAfter !== null, `${what}: the balance ${sender.balance} does not cover the payment`);
   const signed = JSON.parse(key.signAction(JSON.stringify(payment)));
-  const submitted = await call("spq_submitTransaction", { transaction: signed.raw });
-  check(submitted.hash === signed.hash, `${what}: the node names the transaction ${submitted.hash}, the signer ${signed.hash}`);
-  const status = await included(signed.hash);
-  const block = await call("spq_getBlock", { block_id: status.block_hash, bodies: true });
-  const body = block.transactions[status.position];
+  const { status, body } = await submitAndCheck(what, key, sender, request, signed, preview.gas, amount);
   check(body.action === "transfers", `${what}: the block shows an action of ${body.action}`);
   check(
     (body.definition !== null) === (request.nonce === 0),
     `${what}: the block shows ${body.definition === null ? "no declaration" : "a declaration"} at nonce ${request.nonce}`,
   );
+  console.log(
+    `ok  ${what}: nonce ${request.nonce}, body ${preview.bodyBytes} bytes, gas ${preview.gas}` +
+      `${preview.declarationGas === null ? "" : ` (${preview.declarationGas} to declare)`}, block ${status.height}`,
+  );
+  return preview;
+}
+
+/**
+ * Submits `signed`, the transaction of `request` from the account of `key`, which `sender` read
+ * before it, and waits for its block. Checks that the block shows its sender and nonce, that the
+ * nonce moved, and that the account paid `amount` and the fee of `gas`, the previewed gas, at
+ * the block's base price and the priority fee: equal exactly when the node's gas is the
+ * previewed gas. Returns its status, its block and its body there.
+ */
+async function submitAndCheck(what, key, sender, request, signed, gas, amount) {
+  const submitted = await call("spq_submitTransaction", { transaction: signed.raw });
+  check(submitted.hash === signed.hash, `${what}: the node names the transaction ${submitted.hash}, the signer ${signed.hash}`);
+  const status = await included(signed.hash);
+  const block = await call("spq_getBlock", { block_id: status.block_hash, bodies: true });
+  const body = block.transactions[status.position];
   check(body.sender === key.address && body.nonce === request.nonce, `${what}: the block shows another sender or nonce`);
-  // What the block took from the sender: the amount, and its gas at the block's base price and
-  // the priority fee. Equal to the preview's exactly when the node's gas is the previewed gas.
   const aboveBase = BigInt(request.price) - BigInt(block.base_price);
   const priorityFee = aboveBase < BigInt(request.priority) ? aboveBase : BigInt(request.priority);
-  const fee = BigInt(preview.gas) * (BigInt(block.base_price) + priorityFee);
+  const fee = BigInt(gas) * (BigInt(block.base_price) + priorityFee);
   const after = await call("spq_getAccount", { address: key.address });
   const taken = BigInt(sender.balance) - BigInt(after.balance);
   check(after.nonce === request.nonce + 1, `${what}: the sender's nonce is ${after.nonce}`);
   check(
     taken === amount + fee,
-    `${what}: the block took ${taken}, and the amount with the fee of the previewed gas ${preview.gas} is ${amount + fee}`,
+    `${what}: the block took ${taken}, and ${amount} with the fee ${fee} of the previewed gas ${gas} is ${amount + fee}`,
+  );
+  return { status, block, body };
+}
+
+/** A definition as the node gives it, in the signer's shape. */
+function definitionView(definition) {
+  return {
+    keyHashes: definition.key_hashes,
+    threshold: definition.threshold,
+    transferDelaySeconds: definition.transfer_delay_seconds,
+    ownerDelaySeconds: definition.owner_delay_seconds,
+    recoveryDelaySeconds: definition.recovery_delay_seconds,
+    watchtowers: definition.watchtowers,
+    guardian: definition.guardian,
+  };
+}
+
+/**
+ * Pays `amount` from the account of `key` to `recipient`, which has a record, signed by its owner
+ * and co-signed by `guardian`, and checks that the block queued the transfer and took the fee of
+ * the previewed gas alone. Returns the preview.
+ */
+async function coSignedPay(what, network, key, guardian, recipient, amount) {
+  // Account 0 declares its config with its first transaction, which the devnet's wallet sends.
+  const deadline = Date.now() + WAIT_MS;
+  let guardianState = await call("spq_getAccount", { address: guardian.address });
+  while (guardianState.config === null) {
+    check(Date.now() < deadline, `${what}: the guardian ${guardian.address} has declared no config`);
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    guardianState = await call("spq_getAccount", { address: guardian.address });
+  }
+  const [tip, sender] = await Promise.all([call("spq_getTip"), call("spq_getAccount", { address: key.address })]);
+  const request = {
+    network: network.network_id,
+    nonce: sender.nonce,
+    price: (BigInt(tip.next_base_price) * 2n).toString(),
+    priority: "1",
+    signerSet: "both",
+    action: { kind: "transfers", transfers: [{ recipient, amount: amount.toString() }] },
+  };
+  const context = {
+    ...(sender.config === null ? {} : { definition: definitionView(sender.config.in_force) }),
+    guardianDefinition: definitionView(guardianState.config.in_force),
+    basePrice: tip.next_base_price,
+    balance: sender.balance,
+  };
+  const preview = JSON.parse(key.previewAction(JSON.stringify(request), JSON.stringify(context)));
+  check(preview.waits, `${what}: the signer prices a transfer that does not wait`);
+  check(preview.balanceAfter !== null, `${what}: the balance ${sender.balance} does not cover the payment`);
+  const signed = JSON.parse(key.coSignAction(JSON.stringify(request), guardian));
+  // The block takes the fee alone: the amount moves at the release.
+  const { status, block } = await submitAndCheck(what, key, sender, request, signed, preview.gas, 0n);
+  check(status.delayed?.state === "waiting", `${what}: its delayed transfer is ${JSON.stringify(status.delayed)}`);
+  check(
+    status.delayed.release_time > block.timestamp,
+    `${what}: it is released at ${status.delayed.release_time}, not after its block's ${block.timestamp}`,
   );
   console.log(
-    `ok  ${what}: nonce ${request.nonce}, body ${preview.bodyBytes} bytes, gas ${preview.gas}` +
-      `${preview.declarationGas === null ? "" : ` (${preview.declarationGas} to declare)`}, block ${status.height}`,
+    `ok  ${what}: nonce ${request.nonce}, gas ${preview.gas}, block ${status.height}, ` +
+      `released at ${status.delayed.release_time}, ${status.delayed.release_time - block.timestamp} s after its block`,
   );
   return preview;
 }
@@ -139,4 +214,19 @@ check(first.declarationGas !== null && second.declarationGas === null, "only the
 check(first.gas === second.gas + first.declarationGas, "the first payment costs the declaration more than the second");
 // 20,000 of gas for the record the mint creates, whatever nonce the faucet is at.
 check(mint.gas - (mint.declarationGas ?? 0) === second.gas + 20_000, "the mint costs a new record more than a payment");
+
+const oddIndex = faucetIndex + 1 < network.funded_accounts ? faucetIndex + 1 : faucetIndex - 1;
+const fundedKey = (index) =>
+  WalletKey.funded(
+    BigInt(network.network_id),
+    index,
+    network.scheme,
+    BigInt(network.block_interval_secs),
+    BigInt(delays.min_transfer_delay_seconds),
+    BigInt(delays.max_transfer_delay_seconds),
+  );
+const odd = fundedKey(oddIndex);
+const account0 = fundedKey(0);
+check(odd.guardian === account0.address, `funded account ${oddIndex} names ${odd.guardian} as its guardian, not account 0`);
+await coSignedPay(`funded account ${oddIndex}, co-signed by account 0`, network, odd, account0, faucet.address, 1_000n);
 console.log("ok  every payment was included at the gas the signer previewed");

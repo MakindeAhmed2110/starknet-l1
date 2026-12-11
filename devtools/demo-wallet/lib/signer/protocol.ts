@@ -61,18 +61,25 @@ export interface PreviewContext {
   guardianDefinition?: DefinitionView;
   /** The recipients with no account record yet: each costs gas to create. */
   newRecipients?: string[];
-  /** Whether the transfers wait, and pay for their row of the queue. */
+  /**
+   * Whether the transfers wait, and pay for their row of the queue: the account's transfer delay
+   * or an active alert of one of its watchtowers. Absent: whether its definition has a transfer
+   * delay.
+   */
   waits?: boolean;
   basePrice: string;
   balance: string;
 }
 
-/** The action of `request`: a payment the owner signs from the key's own account. */
-export function paymentAction(request: TransferRequest): ActionRequest {
+/**
+ * The action of `request`: a payment from the key's own account, signed by `signerSet`, the
+ * owner alone or, on an account with a guardian, the owner and the guardian.
+ */
+export function paymentAction(request: TransferRequest, signerSet: SignerSetName = "owner"): ActionRequest {
   const { transfers, allowZeroAmounts, ...rest } = request;
   return {
     ...rest,
-    signerSet: "owner",
+    signerSet,
     action: {
       kind: "transfers",
       transfers,
@@ -87,6 +94,8 @@ export interface KeyInfo {
   address: string;
   publicKey: string;
   scheme: string;
+  /** The guardian its declaration names, which co-signs its transfers; `null` for none. */
+  guardian: string | null;
   /** How long deriving the key took, in milliseconds; 0 when the worker already held it. */
   loadMs: number;
 }
@@ -103,6 +112,8 @@ export interface SignedAction {
 
 /** What an action costs (the signer crate's `ActionPreview`). */
 export interface ActionPreview {
+  /** Whether it was priced as transfers that wait for their release; `false` for a change or an alert. */
+  waits: boolean;
   bodyBytes: number;
   /**
    * The part of `gas` that declaring the account costs, for the account's first transaction,

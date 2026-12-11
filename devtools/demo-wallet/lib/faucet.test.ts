@@ -21,14 +21,13 @@ describe("fundedAccountsSetting", () => {
 });
 
 describe("peopleAccounts", () => {
-  it("leaves dev-01's last twelve of 512 to people, offering the even ones, with the faucet at 510", () => {
-    // An account of odd index has a guardian that co-signs its transfers, which the wallet does
-    // not do yet.
+  it("leaves dev-01's last twelve of 512 to people, offering all but the faucet, at 510", () => {
+    // An account of odd index has a guardian, account 0, whose key the wallet co-signs with.
     expect(peopleAccounts(512, undefined)).toEqual({
       first: 500,
       last: 511,
       faucet: 510,
-      pickable: [500, 502, 504, 506, 508],
+      pickable: [500, 501, 502, 503, 504, 505, 506, 507, 508, 509, 511],
     });
   });
 
@@ -37,20 +36,20 @@ describe("peopleAccounts", () => {
       first: 244,
       last: 255,
       faucet: 254,
-      pickable: [244, 246, 248, 250, 252],
+      pickable: [244, 245, 246, 247, 248, 249, 250, 251, 252, 253, 255],
     });
     // A last account of even index is the faucet itself.
     expect(peopleAccounts(255, undefined)).toEqual({
       first: 243,
       last: 254,
       faucet: 254,
-      pickable: [244, 246, 248, 250, 252],
+      pickable: [243, 244, 245, 246, 247, 248, 249, 250, 251, 252, 253],
     });
   });
 
-  it("takes the even ones of a devnet with fewer accounts than the range", () => {
-    expect(peopleAccounts(3, undefined)).toEqual({ first: 0, last: 2, faucet: 2, pickable: [0] });
-    expect(peopleAccounts(2, undefined)).toEqual({ first: 0, last: 1, faucet: 0, pickable: [] });
+  it("takes all of a devnet with fewer accounts than the range", () => {
+    expect(peopleAccounts(3, undefined)).toEqual({ first: 0, last: 2, faucet: 2, pickable: [0, 1] });
+    expect(peopleAccounts(2, undefined)).toEqual({ first: 0, last: 1, faucet: 0, pickable: [1] });
   });
 
   it("puts the faucet where the deployment says, if that account is funded, a person's and even", () => {
@@ -58,10 +57,10 @@ describe("peopleAccounts", () => {
       first: 500,
       last: 511,
       faucet: 504,
-      pickable: [500, 502, 506, 508, 510],
+      pickable: [500, 501, 502, 503, 505, 506, 507, 508, 509, 510, 511],
     });
-    // An odd one has a guardian; outside the people's range the load wallet would race the
-    // faucet for nonces.
+    // An odd one has a guardian and its transfers wait; outside the people's range the load
+    // wallet would race the faucet for nonces.
     expect(peopleAccounts(512, 505).faucet).toBe(510);
     expect(peopleAccounts(512, 100).faucet).toBe(510);
     expect(peopleAccounts(256, 510).faucet).toBe(254);

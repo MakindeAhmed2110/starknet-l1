@@ -170,6 +170,8 @@ describe("the signer in WebAssembly", () => {
     const request = { network: 1, nonce: 5, price: "2", priority: "1", transfers: [{ recipient, amount: "1000" }] };
     // 50,000 for the signature, 136 x 16 for the body and 2 x 500 for the balance changes.
     expect(JSON.parse(previewPayment(key, request, [], "1", "1000000"))).toEqual({
+      // Account 450 declares no transfer delay.
+      waits: false,
       bodyBytes: 136,
       declarationGas: null,
       gas: 53_176,
@@ -280,10 +282,14 @@ describe("the signer in WebAssembly", () => {
       action: { kind: "transfers", transfers: [{ recipient: "0x" + "22".repeat(32), amount: "1000" }] },
     };
     const gas = (context: object) => JSON.parse(odd.previewAction(JSON.stringify(request), JSON.stringify(context))).gas;
-    const paysNow = gas({ guardianDefinition, basePrice: "1", balance: "1000000" });
+    const paysNow = gas({ guardianDefinition, waits: false, basePrice: "1", balance: "1000000" });
     // A payment of one transfer (53,176) and a second signature (50,000).
     expect(paysNow).toBe(103_176);
-    expect(gas({ guardianDefinition, waits: true, basePrice: "1", balance: "1000000" })).toBeGreaterThan(paysNow);
+    const waits = gas({ guardianDefinition, waits: true, basePrice: "1", balance: "1000000" });
+    // Its row of the queue, and the record the row pays for its one new recipient.
+    expect(waits).toBe(paysNow + 20_000);
+    // Unsaid, it waits: account 451 declares a transfer delay, as every odd one does.
+    expect(gas({ guardianDefinition, basePrice: "1", balance: "1000000" })).toBe(waits);
     expect(() => gas({ basePrice: "1", balance: "1000000" })).toThrow("the guardian's definition is needed to count its signatures");
     odd.free();
   });

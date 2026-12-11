@@ -7,8 +7,10 @@
  * so the refusal is what a fault shows. `spq_submitTransaction` checks a submission in this
  * order: the bytes decode; the signature verifies (the API checks it before handing the
  * transaction to the node); the node holds this very transaction already, which it answers with
- * where it is; no block could ever include it (a zero amount); the nonce; the balance; the
- * replacement margin against the account's pool transaction.
+ * where it is; no block could ever include it (a zero amount); the nonce; the signer set the
+ * account allows (`SIGNER_SET_NOT_ALLOWED`); a config change that blocks its transfers
+ * (`TRANSFER_BLOCKED`); the balance; the replacement margin against the account's pool
+ * transaction.
  */
 
 import { MAX_AMOUNT } from "./amounts";
@@ -23,6 +25,7 @@ export type FaultId =
   | "nonceAhead"
   | "priceBelowBase"
   | "replaceNotOutbid"
+  | "withoutGuardian"
   | "badSignature"
   | "truncated"
   | "trailingByte";
@@ -37,6 +40,10 @@ export interface FaultContext {
   nextBasePrice: string;
   /** Whether the node holds a transaction of the sender in its pool. */
   hasPoolTx: boolean;
+  /** Whether the sender has a guardian, which co-signs its transfers. */
+  hasGuardian: boolean;
+  /** Whether a config change of the sender waits and is not due, which blocks its transfers. */
+  transfersBlocked: boolean;
 }
 
 export interface Fault {
@@ -63,7 +70,12 @@ export const FAULTS: readonly Fault[] = [
     label: "Replace without outbidding",
     detail: "The pool transaction's nonce at a price and tip of 0.",
   },
-  { id: "badSignature", label: "Broken signature", detail: "The last bit of the owner's signature flipped." },
+  {
+    id: "withoutGuardian",
+    label: "Without the guardian",
+    detail: "Signed by the owner alone, on an account whose guardian co-signs its transfers.",
+  },
+  { id: "badSignature", label: "Broken signature", detail: "The last bit of the last signature flipped." },
   { id: "truncated", label: "Truncated bytes", detail: "The encoding without its last byte." },
   { id: "trailingByte", label: "A byte too many", detail: "The encoding with a zero byte after it." },
 ];
@@ -83,6 +95,8 @@ export function faultUnavailable(id: FaultId, context: FaultContext): string | u
       return context.hasPoolTx
         ? undefined
         : "Needs a transaction of this account in the pool: send one, then this before a block includes it.";
+    case "withoutGuardian":
+      return context.hasGuardian ? undefined : "Needs an account with a guardian: one of odd index funded at genesis.";
     default:
       return undefined;
   }
@@ -117,7 +131,7 @@ export function applyFault(id: FaultId, request: TransferRequest, context: Fault
 export function tamperRaw(id: FaultId, raw: string): string {
   switch (id) {
     case "badSignature": {
-      // The wallet signs as the owner alone, and the owner's signature then ends the encoding
+      // The last signature ends the encoding: the owner's, or with a guardian the guardian's
       // (the signer's test `the_owner_s_signature_ends_the_encoding`).
       const at = raw.length - 2;
       const byte = Number.parseInt(raw.slice(at, at + 2), 16);
@@ -169,6 +183,16 @@ export function expectAnswer(
   }
   if (request.nonce > context.nonce) {
     return refused("NONCE_AHEAD", "Refused: the nonce is ahead of the account's.");
+  }
+  // The rules of execution come in their order, before the balance's.
+  if (id === "withoutGuardian") {
+    return refused(
+      "SIGNER_SET_NOT_ALLOWED",
+      "Refused: on an account with a guardian, the owner and the guardian sign a transfer together.",
+    );
+  }
+  if (context.transfersBlocked) {
+    return refused("TRANSFER_BLOCKED", "Refused: a config change of this account waits, and blocks its transfers until it is due.");
   }
   if (!covered) {
     return refused("BALANCE_NOT_COVERED", "Refused: the balance does not cover the amounts and the fee.");

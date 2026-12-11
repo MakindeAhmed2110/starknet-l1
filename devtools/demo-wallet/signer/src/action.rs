@@ -324,10 +324,12 @@ pub struct PreviewContext {
     /// The recipients with no account record yet; every other one has a record.
     #[serde(default)]
     pub new_recipients: Vec<String>,
-    /// Whether the transfers wait: the account's transfer delay, or an active alert of one of
-    /// its watchtowers, is above zero. A transfer that waits pays for its row of the queue.
+    /// Whether the transfers wait, and pay for their row of the queue: the account's transfer
+    /// delay, or an active alert of one of its watchtowers, is above zero. Absent: whether the
+    /// sender's definition has a transfer delay, which leaves out the alerts, which only the
+    /// page reads.
     #[serde(default)]
-    pub waits: bool,
+    pub waits: Option<bool>,
     /// The base price of the next block, a decimal string.
     pub base_price: String,
     /// The sender's balance, a decimal string.
@@ -338,6 +340,9 @@ pub struct PreviewContext {
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ActionPreview {
+    /// Whether it was priced as transfers that wait for their release: `context.waits`, or the
+    /// sender's transfer delay. Always `false` for a change or an alert.
+    pub waits: bool,
     /// Bytes of the encoded body.
     pub body_bytes: usize,
     /// The part of `gas` that declaring the account costs, for the account's first action:
@@ -424,8 +429,12 @@ pub fn preview_action(
         .map(|text| parse_address(text).map_err(ActionError::NewRecipient))
         .collect::<Result<Vec<_>, _>>()?;
     let record_exists = |recipient: &Address| !new_recipients.contains(recipient);
+    let waits = matches!(body.action, Action::Transfers(_))
+        && context
+            .waits
+            .unwrap_or(definition.transfer_delay_seconds() > 0);
     let effect = match &body.action {
-        Action::Transfers(transfers) if context.waits => {
+        Action::Transfers(transfers) if waits => {
             let num_records_paid_for = num_new_recipients(transfers.as_slice(), record_exists);
             let delayed_transfer = DelayedTransfer::new(
                 TxHash::default(),
@@ -478,6 +487,7 @@ pub fn preview_action(
             .expect("a declaration adds gas for its bytes and its definition, and takes none away")
     });
     Ok(ActionPreview {
+        waits,
         body_bytes: body.encoded_len(),
         declaration_gas,
         gas,

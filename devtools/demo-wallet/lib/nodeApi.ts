@@ -6,6 +6,8 @@
  * camelCase.
  */
 
+import type { DefinitionView } from "./signer/protocol";
+
 /** The node API's URL: dev-01's endpoint in a deployment, a local devnet's by default. */
 export const NODE_API_URL = process.env.NEXT_PUBLIC_SPQ_RPC_URL ?? "http://127.0.0.1:9545/v0";
 
@@ -77,6 +79,35 @@ export interface AccountState {
   tipHeight: number | undefined;
   /** The hash of the tip the node read. */
   tipHash: string | undefined;
+  /** Its config at the tip; `undefined` for an account that has declared none yet. */
+  config: AccountConfig | undefined;
+}
+
+/** An account's config at the tip, from spq_getAccount's `config`. */
+export interface AccountConfig {
+  /** The definition in force: what signs for the account and how long its transfers wait. */
+  inForce: DefinitionView;
+  /** Whether a config change waits and is not due yet: the node refuses transfers until it is. */
+  transfersBlocked: boolean;
+}
+
+/** Where a delayed transfer stands, from spq_getTransactionStatus's `delayed`. */
+export interface DelayedStatus {
+  state: "waiting" | "released" | "dropped";
+  /** Why it was dropped: a config change canceled it, or the balance did not cover it at its release. */
+  reason: "canceled" | "insufficient_funds" | undefined;
+  /** The first block timestamp at which it may be (or for a dropped one could have been) released, in seconds. */
+  releaseTime: number;
+  /**
+   * The block that released or dropped it; `undefined` while it waits, and for one a config
+   * change canceled (dropped, `canceled`) until a block drops it.
+   */
+  blockHash: string | undefined;
+  /**
+   * That block's height, which the wallet reads by its hash once the status names one; `undefined`
+   * while it waits, or when the read failed.
+   */
+  blockHeight?: number;
 }
 
 /** One transfer of a transaction in a block. */
@@ -109,7 +140,31 @@ export interface BlockTx {
    * for every later transaction.
    */
   definition: string | null;
+  /**
+   * Whether its transfers wait for a release: their amounts move in the block that releases
+   * them, not in this one. False for any other action, and in a block off the current chain,
+   * whose effects the node does not give.
+   */
+  delayed: boolean;
 }
+
+/** What a block's release phase did with a delayed transfer, as spq_getBlock names it. */
+export const RELEASE_OUTCOMES = ["released", "rescheduled", "dropped"] as const;
+
+/** A delayed transfer a block's release phase examined, from spq_getBlock with `releases`. */
+export interface BlockRelease {
+  /** The hash of the transaction that requested it, which a block before this one includes. */
+  hash: string;
+  /** The account that requested it. */
+  sender: string;
+  outcome: (typeof RELEASE_OUTCOMES)[number];
+}
+
+/**
+ * The most releases the wallet reads from one block: far more than a block's release gas pays
+ * for, so only a malformed answer has more.
+ */
+export const MAX_BLOCK_RELEASES = 10_000;
 
 /** What a read of several blocks found. */
 export interface BlockReads {
@@ -140,6 +195,11 @@ export interface BlockInfo {
   txHashes: string[];
   /** Its transactions' bodies, in block order; `undefined` when they were not asked for or the node does not hold them all. */
   transactions: BlockTx[] | undefined;
+  /**
+   * The delayed transfers its release phase examined, in order; `undefined` when they were not
+   * asked for, or for a block off the current chain.
+   */
+  releases: BlockRelease[] | undefined;
 }
 
 /** The names of the node's refusals, by JSON-RPC error code (the part's "Errors" table). */
@@ -197,7 +257,15 @@ export type TxStatus =
   | { kind: "unknown" }
   | { kind: "pool"; priceBelowBase: boolean }
   | { kind: "waiting" }
-  | { kind: "included"; blockHash: string; height: number; position: number; depth: number };
+  | {
+      kind: "included";
+      blockHash: string;
+      height: number;
+      position: number;
+      depth: number;
+      /** The delayed transfer it requested; `undefined` for one paid in its block. */
+      delayed?: DelayedStatus;
+    };
 
 /** The code of the error for a request the network refused before any node saw it (HTTP 403). */
 export const EDGE_REFUSED = 403;
@@ -213,7 +281,8 @@ export class NodeApiError extends Error {
     message: string,
     readonly data: unknown,
   ) {
-    super(message);
+    // The message may carry the node's text, and the sent log stores it.
+    super(capped(message));
     this.name = "NodeApiError";
   }
 }
@@ -303,7 +372,7 @@ export class NodeApi {
       if (error instanceof NodeApiError && error.code === EDGE_REFUSED) {
         throw error;
       }
-      return { kind: "unconfirmed", hash, reason: error instanceof Error ? error.message : String(error) };
+      return { kind: "unconfirmed", hash, reason: capped(error instanceof Error ? error.message : String(error)) };
     }
   }
 
@@ -326,14 +395,14 @@ export class NodeApi {
   }
 
   /**
-   * The blocks at `heights` on the node's current chain, with their transactions' bodies when
-   * `bodies` is set, read in batches of at most `MAX_BATCH_CALLS`: the blocks read, the heights
+   * The blocks at `heights` on the node's current chain, with their transactions' bodies and
+   * their releases when `bodies` is set, read in batches of at most `MAX_BATCH_CALLS`: the blocks read, the heights
    * the node answered it has no block at (`null`), and the heights whose read failed or whose
    * answer is malformed or names another height, with the first such problem.
    */
   async blocks(heights: number[], bodies: boolean): Promise<BlockReads> {
     const outcomes = await this.batch(
-      heights.map((height) => ({ method: "spq_getBlock", params: { block_id: height, bodies } })),
+      heights.map((height) => ({ method: "spq_getBlock", params: { block_id: height, bodies, releases: bodies } })),
     );
     const reads: BlockReads = { blocks: new Map(), missing: [], failed: [], problem: undefined };
     const fail = (height: number, problem: string) => {
@@ -360,9 +429,35 @@ export class NodeApi {
   }
 
   /**
-   * Every hash's status, read in batches of at most `MAX_BATCH_CALLS`. A hash whose read failed, or whose result is
-   * malformed, is left out: the wallet keeps the status it had, since a failed read says nothing
-   * about the transaction.
+   * The height of the block on the node's current chain that includes each of `hashes`, read in
+   * batches of at most `MAX_BATCH_CALLS`; `null` for one the node gives another status, which the
+   * chain does not include. A hash whose read failed or is malformed is left out.
+   */
+  async includedHeights(hashes: string[]): Promise<Map<string, number | null>> {
+    const outcomes = await this.batch(
+      hashes.map((hash) => ({ method: "spq_getTransactionStatus", params: { hash } })),
+    );
+    const heights = new Map<string, number | null>();
+    hashes.forEach((hash, index) => {
+      const outcome = outcomes[index];
+      if (outcome === undefined || "error" in outcome) return;
+      try {
+        const status = parseStatus(outcome.result);
+        heights.set(hash, status.kind === "included" ? status.height : null);
+      } catch {
+        // Left out, as a failed read is.
+      }
+    });
+    return heights;
+  }
+
+  /**
+   * Every hash's status, read in batches of at most `MAX_BATCH_CALLS`. A hash whose read failed,
+   * or whose result is malformed, is left out: the wallet keeps the status it had, since a failed
+   * read says nothing about the transaction. For an included transaction whose delayed transfer
+   * a block released or dropped, a second batch of `spq_getBlock` reads, without bodies, sets
+   * `delayed.blockHeight`; a failed read, a malformed block or one with another hash leaves it
+   * unset.
    */
   async statuses(hashes: string[]): Promise<Map<string, TxStatus>> {
     const outcomes = await this.batch(
@@ -378,6 +473,25 @@ export class NodeApi {
         statuses.set(hash, parseStatus(outcome.result));
       } catch {
         // Left out, as a failed read is.
+      }
+    });
+    // The block that released or dropped a delayed transfer, by height: Activity places the
+    // amounts it moved in the balance change that holds it.
+    const settled = [...statuses.values()].flatMap((status) =>
+      status.kind === "included" && status.delayed?.blockHash !== undefined ? [status.delayed] : [],
+    );
+    const blockReads = await this.batch(
+      settled.map((delayed) => ({ method: "spq_getBlock", params: { block_id: delayed.blockHash, bodies: false } })),
+    ).catch(() => [] as Outcome[]);
+    settled.forEach((delayed, index) => {
+      const outcome = blockReads[index];
+      if (outcome === undefined || "error" in outcome || outcome.result === null) return;
+      try {
+        // Checked as every block read is, and only the block asked for gives its height.
+        const block = parseBlock(outcome.result);
+        if (block.hash === delayed.blockHash) delayed.blockHeight = block.height;
+      } catch {
+        // Left without a height, as a failed read is.
       }
     });
     return statuses;
@@ -474,6 +588,17 @@ function asNodeApiError(error: unknown): NodeApiError {
     : new NodeApiError(-32603, error instanceof Error ? error.message : String(error), undefined);
 }
 
+/**
+ * The most characters of the node's text the wallet keeps in an error or a refusal, which the
+ * sent log stores: a longer answer would fill the browser's storage.
+ */
+export const MAX_NODE_TEXT = 500;
+
+/** `text`, cut to [`MAX_NODE_TEXT`] characters with an ellipsis when longer. */
+function capped(text: string): string {
+  return text.length > MAX_NODE_TEXT ? `${text.slice(0, MAX_NODE_TEXT)}…` : text;
+}
+
 function toError(value: unknown): NodeApiError {
   const error = (typeof value === "object" && value !== null ? value : {}) as Record<string, unknown>;
   const code = typeof error.code === "number" ? error.code : -32603;
@@ -488,18 +613,18 @@ function toError(value: unknown): NodeApiError {
 function refusal(error: NodeApiError): SubmitOutcome {
   const data = (typeof error.data === "object" && error.data !== null ? error.data : {}) as Record<string, unknown>;
   const code = REFUSAL_NAMES[error.code];
-  const outcome: SubmitOutcome = { kind: "refused", reason: refusalText(code, error.message, data), code };
+  const outcome: SubmitOutcome = { kind: "refused", reason: capped(refusalText(code, error.message, data)), code };
   const expectedNonce = field(data, "expectedNonce");
   if (typeof expectedNonce === "number") {
     outcome.expectedNonce = expectedNonce;
   }
   const poolTx = field(data, "poolTx");
   if (typeof poolTx === "string") {
-    outcome.poolTx = poolTx;
+    outcome.poolTx = capped(poolTx);
   }
   const rule = field(data, "rule");
   if (code === "RULE_NOT_MET" && typeof rule === "string") {
-    outcome.rule = rule;
+    outcome.rule = capped(rule);
   }
   return outcome;
 }
@@ -597,16 +722,52 @@ function asNumber(value: unknown, what: string): number {
   return value;
 }
 
+/** The largest u128, the type of every amount and price the node sends, and its 39 digits. */
+const MAX_U128 = 2n ** 128n - 1n;
+const MAX_DECIMAL_DIGITS = 39;
+
+/**
+ * `value`, a canonical decimal of at most `MAX_U128`. Its length is checked before it is read
+ * as a number, so a long answer is refused without the work of parsing it.
+ */
 function asDecimal(value: unknown, what: string): string {
-  if (typeof value !== "string" || !/^(0|[1-9]\d*)$/.test(value)) {
+  if (
+    typeof value !== "string" ||
+    value.length > MAX_DECIMAL_DIGITS ||
+    !/^(0|[1-9]\d*)$/.test(value) ||
+    BigInt(value) > MAX_U128
+  ) {
     throw new NodeApiError(-32603, `the node's ${what} is not a decimal amount`, value);
   }
   return value;
 }
 
-function asHex(value: unknown, what: string): string {
+/** The bytes of a hash, key hash or address: the longest hex value the node sends but a definition. */
+const DIGEST_BYTES = 32;
+
+/**
+ * The most bytes a declared definition's encoding is taken at: well above the largest one, with
+ * `MAX_KEYS` key hashes and `MAX_WATCHTOWERS` watchtowers of 32 bytes each, a guardian and the
+ * numbers.
+ */
+const MAX_DEFINITION_BYTES = 1024;
+
+/** The most key hashes a definition lists, as `ledger_core`'s `MAX_KEYS`. */
+export const MAX_KEYS = 8;
+
+/** The most watchtowers a definition names, as `ledger_core`'s `MAX_WATCHTOWERS`. */
+export const MAX_WATCHTOWERS = 8;
+
+/**
+ * `value` as lowercase 0x hex of at most `maxBytes` bytes. The cap keeps a node's oversized value
+ * out of the wallet's state, which it saves in the browser's storage.
+ */
+function asHex(value: unknown, what: string, maxBytes = DIGEST_BYTES): string {
   if (typeof value !== "string" || !/^0x[0-9a-fA-F]*$/.test(value)) {
     throw new NodeApiError(-32603, `the node's ${what} is not 0x hex`, value);
+  }
+  if (value.length > 2 + 2 * maxBytes) {
+    throw new NodeApiError(-32603, `the node's ${what} is longer than ${maxBytes} bytes`, value.slice(0, 80));
   }
   return value.toLowerCase();
 }
@@ -673,6 +834,59 @@ export function parseAccount(address: string, value: unknown): AccountState {
       typeof tip === "object" && tip !== null && typeof (tip as Record<string, unknown>).hash === "string"
         ? asHex((tip as Record<string, unknown>).hash, "tip hash")
         : undefined,
+    config: parseConfig(field(record, "config")),
+  };
+}
+
+function parseConfig(value: unknown): AccountConfig | undefined {
+  if (value === undefined || value === null) {
+    return undefined;
+  }
+  const record = asRecord(value, "config");
+  return {
+    inForce: parseDefinition(field(record, "inForce")),
+    transfersBlocked: field(record, "transfersBlocked") === true,
+  };
+}
+
+/** A definition as the node gives it, in the signer's shape. */
+export function parseDefinition(value: unknown): DefinitionView {
+  const record = asRecord(value, "definition");
+  const hexList = (list: unknown, what: string, maxLength: number): string[] => {
+    if (!Array.isArray(list)) throw new NodeApiError(-32603, `the node's ${what} is not a list`, list);
+    if (list.length > maxLength) {
+      throw new NodeApiError(-32603, `the node lists ${list.length} ${what}, above the ${maxLength} a definition holds`, list.length);
+    }
+    return list.map((each) => asHex(each, what));
+  };
+  const recovery = field(record, "recoveryDelaySeconds");
+  const guardian = field(record, "guardian");
+  return {
+    keyHashes: hexList(field(record, "keyHashes"), "key hashes", MAX_KEYS),
+    threshold: asNumber(field(record, "threshold"), "threshold"),
+    transferDelaySeconds: asNumber(field(record, "transferDelaySeconds"), "transfer delay"),
+    ownerDelaySeconds: asNumber(field(record, "ownerDelaySeconds"), "owner delay"),
+    recoveryDelaySeconds: recovery === null || recovery === undefined ? null : asNumber(recovery, "recovery delay"),
+    watchtowers: hexList(field(record, "watchtowers"), "watchtowers", MAX_WATCHTOWERS),
+    guardian: guardian === null || guardian === undefined ? null : asHex(guardian, "guardian"),
+  };
+}
+
+function parseDelayed(value: unknown): DelayedStatus | undefined {
+  if (value === undefined || value === null) {
+    return undefined;
+  }
+  const record = asRecord(value, "delayed transfer");
+  const reason = field(record, "reason");
+  const blockHash = field(record, "blockHash");
+  return {
+    state: asName(field(record, "state"), ["waiting", "released", "dropped"] as const, "delayed transfer's state"),
+    reason:
+      reason === null || reason === undefined
+        ? undefined
+        : asName(reason, ["canceled", "insufficient_funds"] as const, "reason it was dropped"),
+    releaseTime: asNumber(field(record, "releaseTime"), "release time"),
+    blockHash: blockHash === null || blockHash === undefined ? undefined : asHex(blockHash, "block hash"),
   };
 }
 
@@ -701,10 +915,16 @@ export function parseStatus(value: unknown): TxStatus {
         height: asNumber(field(record, "height"), "block height"),
         position: asNumber(field(record, "position"), "position"),
         depth: asNumber(field(record, "depth"), "depth"),
+        ...withDelayed(parseDelayed(field(record, "delayed"))),
       };
     default:
       throw new NodeApiError(-32603, `unknown transaction status: ${kind}`, value);
   }
+}
+
+/** `{ delayed }` when there is one: an included status without one has no such key. */
+function withDelayed(delayed: DelayedStatus | undefined): { delayed?: DelayedStatus } {
+  return delayed === undefined ? {} : { delayed };
 }
 
 function parseTransfer(value: unknown): BlockTransfer {
@@ -741,6 +961,7 @@ export function parseBlockTx(value: unknown): BlockTx {
     throw new NodeApiError(-32603, "the node's transfers are in a transaction that is not a payment", value);
   }
   const definition = field(record, "definition");
+  const effect = field(record, "effect");
   return {
     hash: asHex(field(record, "hash"), "transaction hash"),
     sender: asHex(field(record, "sender"), "sender"),
@@ -749,7 +970,18 @@ export function parseBlockTx(value: unknown): BlockTx {
     priority: asDecimal(field(record, "priority"), "priority"),
     action,
     transfers: transfers.map(parseTransfer),
-    definition: definition === null || definition === undefined ? null : asHex(definition, "declared definition"),
+    definition: definition === null || definition === undefined ? null : asHex(definition, "declared definition", MAX_DEFINITION_BYTES),
+    delayed: effect === null || effect === undefined ? false : asName(effect, ["paid", "delayed"] as const, "transfer effect") === "delayed",
+  };
+}
+
+/** One entry of a block's `releases`. */
+function parseRelease(value: unknown): BlockRelease {
+  const record = asRecord(value, "release");
+  return {
+    hash: asHex(field(record, "hash"), "released transaction hash"),
+    sender: asHex(field(record, "sender"), "release sender"),
+    outcome: asName(field(record, "outcome"), RELEASE_OUTCOMES, "release outcome"),
   };
 }
 
@@ -760,6 +992,10 @@ export function parseBlock(value: unknown): BlockInfo {
     throw new NodeApiError(-32603, "the node's transaction hashes are not a list", value);
   }
   const transactions = field(record, "transactions");
+  const releases = field(record, "releases");
+  if (Array.isArray(releases) && releases.length > MAX_BLOCK_RELEASES) {
+    throw new NodeApiError(-32603, `the node lists ${releases.length} releases, above the ${MAX_BLOCK_RELEASES} the wallet reads`, undefined);
+  }
   return {
     hash: asHex(field(record, "hash"), "block hash"),
     height: asNumber(field(record, "height"), "block height"),
@@ -770,5 +1006,6 @@ export function parseBlock(value: unknown): BlockInfo {
     rewardAddress: asHex(field(record, "rewardAddress"), "reward address"),
     txHashes: txHashes.map((hash) => asHex(hash, "transaction hash")),
     transactions: Array.isArray(transactions) ? transactions.map(parseBlockTx) : undefined,
+    releases: Array.isArray(releases) ? releases.map(parseRelease) : undefined,
   };
 }

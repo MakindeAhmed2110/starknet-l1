@@ -20,7 +20,7 @@ const me: ActiveAccount = {
   address: "0x" + "aa".repeat(32),
   key: { kind: "seed", scheme, seed: "0x" + "09".repeat(48) },
 };
-const faucetKey: KeyInfo = { address: faucetAddress, publicKey: "0x00", scheme, loadMs: 0 };
+const faucetKey: KeyInfo = { address: faucetAddress, publicKey: "0x00", scheme, guardian: null, loadMs: 0 };
 const faucetState: AccountState = {
   address: faucetAddress,
   exists: true,
@@ -29,9 +29,11 @@ const faucetState: AccountState = {
   poolTx: undefined,
   tipHeight: 10,
   tipHash: undefined,
+  config: undefined,
 };
 
 const preview: TransferPreview = {
+  waits: false,
   bodyBytes: 136,
   declarationGas: null,
   gas: 53_176,

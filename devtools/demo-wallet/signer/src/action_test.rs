@@ -70,7 +70,7 @@ fn context(new_recipients: &[Address], base_price: u128, balance: u128) -> Previ
             .iter()
             .map(|recipient| to_hex(recipient.as_bytes()))
             .collect(),
-        waits: false,
+        waits: Some(false),
         base_price: base_price.to_string(),
         balance: balance.to_string(),
     }
@@ -115,7 +115,7 @@ fn transfers(lines: &[(u8, u128)]) -> Transfers {
 }
 
 #[test]
-fn builds_the_action_the_request_names() {
+fn test_builds_the_action_the_request_names() {
     assert_eq!(
         body(LATER_NONCE, &[(2, "250000"), (3, "5")]),
         ActionBody {
@@ -133,7 +133,7 @@ fn builds_the_action_the_request_names() {
 }
 
 #[test]
-fn carries_the_declaration_at_nonce_zero_and_at_no_other() {
+fn test_carries_the_declaration_at_nonce_zero_and_at_no_other() {
     let first = body(0, &[(2, "1")]);
     assert_eq!(first.declaration, Some(declaration()));
     assert_eq!(first.sender, declaration().address());
@@ -148,7 +148,7 @@ fn carries_the_declaration_at_nonce_zero_and_at_no_other() {
 }
 
 #[test]
-fn refuses_a_request_the_node_would_refuse() {
+fn test_refuses_a_request_the_node_would_refuse() {
     let body_of = |transfers: &[(u8, &str)]| action_body(&declaration(), &request(1, transfers));
     assert_eq!(body_of(&[]), Err(ActionError::NoTransfers));
     assert_eq!(
@@ -170,7 +170,7 @@ fn refuses_a_request_the_node_would_refuse() {
 }
 
 #[test]
-fn names_the_field_that_is_malformed() {
+fn test_names_the_field_that_is_malformed() {
     let mut bad_price = request(1, &[(2, "1")]);
     bad_price.price = "1.5".to_owned();
     assert_eq!(
@@ -205,7 +205,7 @@ fn names_the_field_that_is_malformed() {
 }
 
 #[test]
-fn reads_the_request_the_page_sends_and_no_other_field() {
+fn test_reads_the_request_the_page_sends_and_no_other_field() {
     let json = format!(
         r#"{{"network":45,"nonce":7,"price":"2","priority":"1","signerSet":"owner","action":{{"kind":"transfers","transfers":[{{"recipient":"{}","amount":"250000"}}]}}}}"#,
         address_hex(2)
@@ -246,7 +246,7 @@ fn reads_the_request_the_page_sends_and_no_other_field() {
 }
 
 #[test]
-fn prices_a_later_payment_as_the_node_does() {
+fn test_prices_a_later_payment_as_the_node_does() {
     // A body without a declaration is 84 bytes and 4 + 48 per transfer. Gas: one signature
     // (50,000), 16 per body byte, the sender's balance change and one per transfer (500 each),
     // and 20,000 per record the payment creates. `ledger_core`'s bound on the most it can cost,
@@ -277,7 +277,7 @@ fn prices_a_later_payment_as_the_node_does() {
 }
 
 #[test]
-fn prices_an_account_s_first_payment_with_its_declaration() {
+fn test_prices_an_account_s_first_payment_with_its_declaration() {
     // The declaration of a single-key account is 91 bytes, a definition of 59 and the salt:
     // the body is that much longer, and writing the definition costs 64 per byte of it.
     let definition = declaration();
@@ -295,7 +295,7 @@ fn prices_an_account_s_first_payment_with_its_declaration() {
 }
 
 #[test]
-fn charges_a_new_record_once_per_distinct_recipient_the_payment_names() {
+fn test_charges_a_new_record_once_per_distinct_recipient_the_payment_names() {
     let definition = declaration();
     // Three transfers, the first recipient paid twice: 96 more body bytes and two more balance
     // changes than one transfer.
@@ -321,7 +321,7 @@ fn charges_a_new_record_once_per_distinct_recipient_the_payment_names() {
 }
 
 #[test]
-fn says_when_the_price_is_below_the_base_price_or_the_balance_is_short() {
+fn test_says_when_the_price_is_below_the_base_price_or_the_balance_is_short() {
     let definition = declaration();
     let body = body(LATER_NONCE, &[(2, "250000")]);
     let above_price = preview_transfer(&definition, &body, &[], 3, 1_000_000).unwrap();
@@ -336,7 +336,7 @@ fn says_when_the_price_is_below_the_base_price_or_the_balance_is_short() {
 }
 
 #[test]
-fn refuses_a_payment_whose_amount_and_fee_do_not_fit_a_u128() {
+fn test_refuses_a_payment_whose_amount_and_fee_do_not_fit_a_u128() {
     // The amount fits, and so does the most the fee can be, 106,352; their sum does not.
     let amount = (u128::MAX - 100_000).to_string();
     let body = body(LATER_NONCE, &[(2, &amount)]);
@@ -351,7 +351,7 @@ fn decoded(raw_hex: &str) -> Transaction {
 }
 
 #[test]
-fn signs_a_first_payment_the_node_decodes_and_verifies() {
+fn test_signs_a_first_payment_the_node_decodes_and_verifies() {
     let account = slh_sha2_account();
     let body = action_body(account.declaration(), &request(0, &[(2, "250000")])).unwrap();
     let signed = sign_transfer(account.signing_key(), body.clone()).unwrap();
@@ -388,7 +388,7 @@ fn signs_a_first_payment_the_node_decodes_and_verifies() {
 }
 
 #[test]
-fn signs_a_later_payment_with_the_key_the_account_s_definition_lists() {
+fn test_signs_a_later_payment_with_the_key_the_account_s_definition_lists() {
     let account = slh_sha2_account();
     let body = action_body(
         account.declaration(),
@@ -409,7 +409,7 @@ fn signs_a_later_payment_with_the_key_the_account_s_definition_lists() {
 }
 
 #[test]
-fn signs_under_the_devnet_scheme() {
+fn test_signs_under_the_devnet_scheme() {
     let scheme = SignatureScheme::SlhBlake2s128s;
     let key = SigningKey::from_seed(scheme, &[9; 48]).expect("48 bytes is SLH-BLAKE2s-128s's seed");
     let account = WalletAccount::new(key, Salt([0; 32]));
@@ -434,7 +434,7 @@ fn signs_under_the_devnet_scheme() {
 }
 
 #[test]
-fn a_payment_signed_by_a_key_the_account_does_not_list_does_not_verify() {
+fn test_a_payment_signed_by_a_key_the_account_does_not_list_does_not_verify() {
     let account = slh_sha2_account();
     let other_key = SigningKey::from_seed(SignatureScheme::SlhDsaSha2_128s, &[8; 48])
         .expect("48 bytes is SLH-DSA's seed");
@@ -463,7 +463,7 @@ fn a_payment_signed_by_a_key_the_account_does_not_list_does_not_verify() {
 }
 
 #[test]
-fn builds_a_zero_amount_only_when_the_request_allows_it() {
+fn test_builds_a_zero_amount_only_when_the_request_allows_it() {
     let mut zero = request(LATER_NONCE, &[(2, "10"), (3, "0")]);
     assert_eq!(
         action_body(&declaration(), &zero),
@@ -486,7 +486,7 @@ fn builds_a_zero_amount_only_when_the_request_allows_it() {
 }
 
 #[test]
-fn reads_allow_zero_amounts_from_json_and_takes_its_absence_as_false() {
+fn test_reads_allow_zero_amounts_from_json_and_takes_its_absence_as_false() {
     let base = r#"{"network":1,"nonce":1,"price":"2","priority":"1","signerSet":"owner","action":{"kind":"transfers","transfers":[{"recipient":"0x0101010101010101010101010101010101010101010101010101010101010101","amount":"0"}]"#;
     let allows = |json: &str| match serde_json::from_str::<ActionRequest>(json)
         .map(|request| request.action)
@@ -511,7 +511,7 @@ fn reads_allow_zero_amounts_from_json_and_takes_its_absence_as_false() {
 /// decodes and does not verify; flipping the signer set byte, or a byte fewer or more, does not
 /// decode.
 #[test]
-fn the_owner_s_signature_ends_the_encoding() {
+fn test_the_owner_s_signature_ends_the_encoding() {
     let account = slh_sha2_account();
     let body = action_body(account.declaration(), &request(LATER_NONCE, &[(2, "1")])).unwrap();
     let raw = from_hex(&sign_transfer(account.signing_key(), body).unwrap().raw).unwrap();
@@ -792,7 +792,7 @@ fn test_an_alert_names_a_level_and_costs_what_every_action_costs() {
 fn test_a_transfer_that_waits_pays_for_its_row_of_the_queue() {
     let body = body(LATER_NONCE, &[(2, "1000"), (3, "20"), (2, "3")]);
     let waiting = |new_recipients: &[Address]| PreviewContext {
-        waits: true,
+        waits: Some(true),
         ..context(new_recipients, 1, 1_000_000)
     };
     let preview = |context| preview_action(&declaration(), &body, &context).unwrap();
@@ -810,5 +810,34 @@ fn test_a_transfer_that_waits_pays_for_its_row_of_the_queue() {
     assert_eq!(
         both_new.balance_after,
         Some((1_000_000 - 1023 - 2 * u128::from(both_new.gas)).to_string())
+    );
+}
+
+#[test]
+fn test_a_transfer_waits_by_the_sender_s_transfer_delay_unless_the_page_says() {
+    let body = body(LATER_NONCE, &[(2, "1000")]);
+    let preview = |context| preview_action(&declaration(), &body, &context).unwrap().gas;
+    let mut delayed = definition_view(&declaration().definition);
+    delayed.transfer_delay_seconds = 180;
+    delayed.owner_delay_seconds = 180;
+    let unsaid = |definition| PreviewContext {
+        definition,
+        waits: None,
+        ..context(&[], 1, 1_000_000)
+    };
+    let said = |waits| PreviewContext {
+        waits: Some(waits),
+        ..context(&[], 1, 1_000_000)
+    };
+    // The declaration has no transfer delay, and one in force of 180 seconds makes it wait.
+    assert_eq!(preview(unsaid(None)), preview(said(false)));
+    assert_eq!(preview(unsaid(Some(delayed))), preview(said(true)));
+    // The page's word wins: an alert of a watchtower makes it wait at no delay.
+    assert_eq!(
+        preview(PreviewContext {
+            waits: Some(true),
+            ..unsaid(None)
+        }),
+        preview(said(true))
     );
 }
