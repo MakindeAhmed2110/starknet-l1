@@ -60,7 +60,7 @@ pub(crate) mod test_support {
     };
 
     use super::*;
-    use crate::hash::{Address, TxHash};
+    use crate::hash::{Address, Digest, TxHash};
 
     /// The network of the test transactions: the one of the test config.
     pub const TEST_NETWORK: NetworkId = NetworkId(1);
@@ -166,7 +166,7 @@ pub(crate) mod test_support {
             let digits = std::str::from_utf8(digits).expect("the table is ASCII");
             *byte = u8::from_str_radix(digits, 16).expect("the table is hex");
         }
-        KeyHash(crate::hash::Digest(bytes))
+        KeyHash(Digest(bytes))
     }
 
     /// What test account `seed` declares in its first transaction: its one key signs alone,

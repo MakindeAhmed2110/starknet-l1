@@ -2,6 +2,7 @@ use ledger_core::{DecodeError, Encode, decode_exact};
 use proptest::prelude::*;
 
 use super::*;
+use crate::block::BlockHeader;
 use crate::block::test_support::header;
 use crate::hash::{BlockHash, ledger_hash};
 use crate::merkle::{SiblingSide, tx_list_root};
@@ -303,7 +304,7 @@ fn test_the_commitment_covers_the_order_the_time_and_the_number_of_outcomes() {
 #[test]
 fn test_a_path_verifies_its_outcome_under_its_header_alone() {
     let outcomes = five_outcomes();
-    let block_header = crate::block::BlockHeader {
+    let block_header = BlockHeader {
         release_commitment: release_commitment(&outcomes),
         ..header(BlockHash::default(), 0)
     };

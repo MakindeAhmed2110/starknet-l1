@@ -931,9 +931,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         std::mem::take(&mut self.actions)
     }
 
-    // ---------------------------------------------------------------------------------------
-    // Events
-    // ---------------------------------------------------------------------------------------
+    // Events.
 
     /// The connection to a new peer is up: send our `Handshake` (design §2.1).
     pub fn peer_connected(&mut self, peer: PeerId, ip: IpAddr, direction: Direction, now: u64) {
@@ -1470,9 +1468,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         }
     }
 
-    // ---------------------------------------------------------------------------------------
-    // Handshake (design §2.1)
-    // ---------------------------------------------------------------------------------------
+    // Handshake (design §2.1).
 
     fn on_handshake(&mut self, peer: PeerId, handshake: Handshake, now: u64) {
         if self.peers[&peer].is_handshaken() {
@@ -1512,9 +1508,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         }
     }
 
-    // ---------------------------------------------------------------------------------------
-    // Transactions (design §2.2–2.3, §4.3–4.4, §5.3 E1, E2, E7, E10)
-    // ---------------------------------------------------------------------------------------
+    // Transactions (design §2.2–2.3, §4.3–4.4, §5.3 E1, E2, E7, E10).
 
     /// Design §4.3. Any peer may announce transactions. An announcement carries transaction
     /// IDs and nothing else: this decides which ones to fetch, and offers to the pool one the
@@ -2481,9 +2475,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         self.in_flight.remove(&tx_id);
     }
 
-    // ---------------------------------------------------------------------------------------
-    // Blocks (design §2.5, §4.5)
-    // ---------------------------------------------------------------------------------------
+    // Blocks (design §2.5, §4.5).
 
     fn on_block(
         &mut self,
@@ -2934,10 +2926,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         }
     }
 
-    // ---------------------------------------------------------------------------------------
     // Fork choice, state validation and the chain events (design §4.5 step 10, §4.6,
-    // §5.3 E4–E6, E8)
-    // ---------------------------------------------------------------------------------------
+    // §5.3 E4–E6, E8).
 
     /// Moves the node to the stored chain with the most work that holds no invalid block,
     /// validating the state of every block it connects (design §4.6). A block that fails is
@@ -3355,9 +3345,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         }
     }
 
-    // ---------------------------------------------------------------------------------------
-    // Header sync (design §3)
-    // ---------------------------------------------------------------------------------------
+    // Header sync (design §3).
 
     /// When a `GetHeaders` or `GetBlockTxIds` sent at `now` is given up on.
     const fn sync_reply_deadline(&self, now: u64) -> u64 {
@@ -3880,9 +3868,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         }
     }
 
-    // ---------------------------------------------------------------------------------------
-    // Block production (design §6)
-    // ---------------------------------------------------------------------------------------
+    // Block production (design §6).
 
     /// The pool changed: rebuild now if allowed, else at the next tick (design §6.5, at most
     /// once per rebuild interval).
@@ -4170,9 +4156,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         }
     }
 
-    // ---------------------------------------------------------------------------------------
-    // Lookups
-    // ---------------------------------------------------------------------------------------
+    // Lookups.
 
     /// A stored or pending block as a header with height and work.
     fn block_view(&self, block_hash: BlockHash) -> Option<StoredHeader> {
@@ -4187,9 +4171,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         })
     }
 
-    // ---------------------------------------------------------------------------------------
-    // Peers and sending
-    // ---------------------------------------------------------------------------------------
+    // Peers and sending.
 
     fn send(&mut self, peer: PeerId, message: Message) {
         let hashes: Vec<Digest> = match &message {

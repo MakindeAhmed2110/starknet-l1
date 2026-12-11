@@ -2,10 +2,11 @@
 
 use blake2::{Blake2s256, Digest as _};
 use ledger_core::hash::domain_prefix;
-use ledger_core::{Digest, KeyHash, TxHash};
+use ledger_core::{DecodeError, Digest, Encode, KeyHash, Reader, TxHash};
 
 use crate::authorization_proof::{
-    AUTHORIZATION_ENTRY_BYTES, AUTHORIZATION_LIST_TAG, AuthorizationEntry, authorization_list_hash,
+    AUTHORIZATION_ENTRY_BYTES, AUTHORIZATION_LIST_TAG, AuthorizationEntry,
+    MAX_AUTHORIZATION_PROOF_BYTES, ProofBytes, ProofBytesError, authorization_list_hash,
 };
 
 #[test]
@@ -69,10 +70,6 @@ fn entry(tx_id_byte: u8, key_hash_byte: u8) -> AuthorizationEntry {
 
 #[test]
 fn test_proof_bytes_are_at_least_one_byte_and_at_most_the_cap() {
-    use ledger_core::{DecodeError, Encode, Reader};
-
-    use crate::authorization_proof::{MAX_AUTHORIZATION_PROOF_BYTES, ProofBytes, ProofBytesError};
-
     assert_eq!(ProofBytes::new(vec![]), Err(ProofBytesError::Empty));
     assert_eq!(
         ProofBytes::new(vec![0; MAX_AUTHORIZATION_PROOF_BYTES + 1]),

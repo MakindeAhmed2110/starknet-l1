@@ -1,6 +1,9 @@
 use ledger_core::{Digest, KeyHash, MAX_ALERT_LEVEL, MAX_BLOCK_TIMESTAMP, MAX_DELAY_BOUND_SECONDS};
+use proptest::prelude::*;
+use starknet_pq_p2p::authorization_record::{KeyBits, SignerKeys};
 use starknet_pq_p2p::compact_target::CompactTarget;
 use starknet_pq_p2p::hash::{Address, TxHash};
+use starknet_pq_p2p::release_outcome::{ReleaseEffect, ReleaseListEntry, ReleaseOutcome};
 use starknet_pq_p2p::tx_list_entry::{EntryKeys, TxListEntry};
 
 use super::*;
@@ -54,7 +57,6 @@ fn an_unknown_block_status_is_refused() {
 
 #[test]
 fn test_a_block_signer_keys_row_is_a_count_and_two_bytes_a_transaction() {
-    use starknet_pq_p2p::authorization_record::{KeyBits, SignerKeys};
     let signer_keys = vec![
         SignerKeys {
             owner_keys: KeyBits::from_byte(0b1),
@@ -88,7 +90,6 @@ fn test_a_block_signer_keys_row_is_a_count_and_two_bytes_a_transaction() {
 
 #[test]
 fn test_a_block_releases_row_is_a_count_and_each_sender_and_outcome_as_the_commitment_encodes_it() {
-    use starknet_pq_p2p::release_outcome::{ReleaseEffect, ReleaseListEntry, ReleaseOutcome};
     let releases = vec![
         ReleaseListEntry {
             sender: Address::from([0xa1; 32]),
@@ -611,7 +612,6 @@ fn each_block_undo_error_says_what_is_wrong() {
 
 /// An account record that is not the empty one.
 fn generated_record() -> impl proptest::strategy::Strategy<Value = AccountRecord> {
-    use proptest::prelude::*;
     (
         any::<u128>(),
         any::<u64>(),
@@ -632,7 +632,6 @@ fn generated_record() -> impl proptest::strategy::Strategy<Value = AccountRecord
 /// An undo record as the executor makes one: rows of every state table, of distinct keys in
 /// key order, each absent or holding a row.
 fn generated_block_undo() -> impl proptest::strategy::Strategy<Value = BlockUndo> {
-    use proptest::prelude::*;
     (
         proptest::collection::btree_map(
             any::<[u8; 32]>(),

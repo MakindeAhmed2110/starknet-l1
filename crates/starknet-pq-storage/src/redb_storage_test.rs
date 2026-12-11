@@ -8,6 +8,7 @@ use ledger_core::{
     NetworkId, Nonce, PublicKey, Salt, Signature, SignatureScheme, SignerSet, TipCaps,
     TransactionBody, TransactionVersion, WatchtowerWhitelist,
 };
+use proptest::prelude::*;
 use redb::TableHandle;
 use starknet_pq_authorization_proof::{ProofBytes, ProofOutput};
 use starknet_pq_p2p::authorization_record::{AuthorizationRecord, KeyBits, SignerKeys};
@@ -1160,7 +1161,6 @@ const NUM_GENERATED_BLOCKS: u8 = 3;
 
 /// A record of a generated account: the empty one, which is no row, or any other.
 fn generated_record() -> impl proptest::strategy::Strategy<Value = AccountRecord> {
-    use proptest::prelude::*;
     prop_oneof![
         1 => Just(AccountRecord::default()),
         3 => (
@@ -1182,7 +1182,6 @@ fn generated_record() -> impl proptest::strategy::Strategy<Value = AccountRecord
 
 /// A row of any state table, over a few keys so that writes meet on the same rows.
 fn generated_state_row() -> impl proptest::strategy::Strategy<Value = StateRow> {
-    use proptest::prelude::*;
     prop_oneof![
         (0..NUM_GENERATED_ACCOUNTS, generated_record())
             .prop_map(|(index, record)| StateRow::Account(generated_address(index), record)),
@@ -1204,7 +1203,6 @@ fn generated_state_row() -> impl proptest::strategy::Strategy<Value = StateRow> 
 /// A write of the state or of an undo record, over a few accounts, requests and blocks so
 /// that writes meet on the same rows.
 fn generated_state_op() -> impl proptest::strategy::Strategy<Value = WriteOp> {
-    use proptest::prelude::*;
     // An undo record as the executor makes one: distinct keys, in key order.
     let block_undo = proptest::collection::vec(generated_state_row(), 0..8).prop_map(|rows| {
         let rows_by_key: std::collections::BTreeMap<_, _> =

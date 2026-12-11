@@ -811,8 +811,7 @@ impl ConnectedPeer {
 fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|since| since.as_secs())
-        .unwrap_or(0)
+        .map_or(0, |since| since.as_secs())
 }
 
 /// Starts the service around `node`; returns its handle and the task running it.

@@ -120,18 +120,15 @@ fn test_integers_are_little_endian_fixed_width() {
 fn test_list_round_trips_and_its_cap_is_checked_before_reading_items() {
     let items = vec![1u64, 2, 3];
     let mut bytes = Vec::new();
-    crate::encode_list(&items, &mut bytes);
+    encode_list(&items, &mut bytes);
     assert_eq!(&bytes[..4], &3u32.to_le_bytes());
     let mut reader = Reader::new(&bytes);
-    assert_eq!(
-        crate::decode_list::<u64>(&mut reader, "items", 3),
-        Ok(items)
-    );
+    assert_eq!(decode_list::<u64>(&mut reader, "items", 3), Ok(items));
     assert_eq!(reader.remaining_len(), 0);
     // Over the cap: reported before any item is read, even though no item follows.
     let mut reader = Reader::new(&bytes[..4]);
     assert_eq!(
-        crate::decode_list::<u64>(&mut reader, "items", 2),
+        decode_list::<u64>(&mut reader, "items", 2),
         Err(DecodeError::LengthOverCap {
             type_name: "items",
             len: 3,
@@ -142,7 +139,7 @@ fn test_list_round_trips_and_its_cap_is_checked_before_reading_items() {
     let huge = u32::MAX.to_le_bytes();
     let mut reader = Reader::new(&huge);
     assert!(matches!(
-        crate::decode_list::<u64>(&mut reader, "items", usize::MAX),
+        decode_list::<u64>(&mut reader, "items", usize::MAX),
         Err(DecodeError::UnexpectedEnd { .. })
     ));
 }

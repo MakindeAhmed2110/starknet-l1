@@ -1,12 +1,15 @@
 use std::net::{IpAddr, Ipv4Addr};
 
 use ledger_core::{AccountDelays, DefinitionChange, Digest, KeyHash, PendingChange, SignerSet};
+use starknet_pq_authorization_proof::{ProofBytes, ProofOutput};
 
 use super::*;
-use crate::authorization_record::RecordSigners;
+use crate::authorization_record::{AuthorizationRecord, KeyBits, RecordSigners};
 use crate::block::test_support::{aux_pow, header};
-use crate::transaction::test_support::{address, transaction};
-use crate::transaction::{Amount, Nonce};
+use crate::chain_proof::ChainProof;
+use crate::proven_range::ProvenRange;
+use crate::transaction::test_support::{address, body, signed_by, signing_key, transaction};
+use crate::transaction::{ActionBody, Amount, Nonce};
 
 /// The middle one of three addresses, in address order.
 fn median_address(mut addresses: [Address; 3]) -> Address {
@@ -315,8 +318,6 @@ fn a_txs_row_without_an_authorization_holds_the_body_alone() {
 
 #[test]
 fn test_a_blocks_copies_are_its_rows_signed_by_the_keys_its_list_names() {
-    use crate::transaction::test_support::{body, signed_by};
-
     let mut storage = MemoryStorage::new();
     let first = transaction(1, 0, 5, 2, 10);
     // The same body, so the same ID, signed by another key than the sender's.
@@ -627,11 +628,6 @@ fn test_the_queue_of_delayed_transfers_reads_in_key_order_from_any_key() {
 
 #[test]
 fn the_proven_chain_is_kept_by_range_start_block_and_checkpoint_height() {
-    use crate::authorization_record::{AuthorizationRecord, KeyBits};
-    use crate::chain_proof::ChainProof;
-    use crate::proven_range::ProvenRange;
-    use starknet_pq_authorization_proof::{ProofBytes, ProofOutput};
-
     let (genesis_hash, first_hash) = (BlockHash::from([1; 32]), BlockHash::from([2; 32]));
     let range = ProvenRange {
         after: genesis_hash,
@@ -712,9 +708,6 @@ fn the_proven_chain_is_kept_by_range_start_block_and_checkpoint_height() {
 /// A transfer of test account 5 that the account's key and test account `guardian`'s key
 /// co-signed ([`SignerSet::Both`]). Its ID does not depend on `guardian`.
 fn co_signed(guardian: u8) -> Transaction {
-    use crate::transaction::ActionBody;
-    use crate::transaction::test_support::{body, signing_key};
-
     let co_signed_body = ActionBody {
         signer_set: SignerSet::Both,
         ..body(5, 0, 5, 2, 10)

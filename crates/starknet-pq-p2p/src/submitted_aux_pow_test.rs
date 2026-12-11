@@ -4,13 +4,14 @@ use proptest::prelude::*;
 use super::*;
 use crate::aux_pow::aux_pow_test::{
     DOGECOIN_CHAIN_ID, DOGECOIN_CHAIN_INDEX, DOGECOIN_CHAIN_MERKLE_BRANCH, DOGECOIN_COINBASE_TX,
-    DOGECOIN_MERKLE_BRANCH, DOGECOIN_PARENT_HEADER, arbitrary_hashes, coinbase_with_script,
-    dogecoin_aux_pow, dogecoin_block_hash, hash_from_display, hex,
+    DOGECOIN_MERKLE_BRANCH, DOGECOIN_PARENT_HEADER, arbitrary_aux_pow, arbitrary_hashes,
+    coinbase_with_script, dogecoin_aux_pow, dogecoin_block_hash, hash_from_display, hex,
 };
 use crate::aux_pow::{
     AuxPowError, ChainId, MAX_AUX_BRANCH_LEN, MAX_COINBASE_BRANCH_LEN, MAX_COINBASE_TX_BYTES,
     WRONG_PARENT_BLOCK_HASH, aux_commitment, expected_slot,
 };
+use crate::bitcoin_job::BitcoinJob;
 use crate::compact_target::CompactTarget;
 use crate::hash::BlockHash;
 
@@ -751,9 +752,7 @@ fn a_proof_is_read_up_to_its_cap() {
 #[test]
 fn the_aux_pow_of_a_mining_job_is_encoded_with_empty_branches_and_reads_back() {
     let block_hash = BlockHash::from([0x11; 32]);
-    let aux_pow = crate::bitcoin_job::BitcoinJob::new(&block_hash, 9)
-        .unwrap()
-        .aux_pow(1_234);
+    let aux_pow = BitcoinJob::new(&block_hash, 9).unwrap().aux_pow(1_234);
     let written = AuxPowParts {
         coinbase_tx: aux_pow.coinbase_tx.as_slice().to_vec(),
         parent_block_hash: Sha256dHash::of(&aux_pow.bitcoin_header).0,
@@ -835,7 +834,7 @@ proptest! {
     /// The loose reading takes every encoding of an AuxPoW, and gives the AuxPoW.
     #[test]
     fn the_encoding_of_any_aux_pow_reads_as_the_aux_pow(
-        aux_pow in crate::aux_pow::aux_pow_test::arbitrary_aux_pow(),
+        aux_pow in arbitrary_aux_pow(),
     ) {
         prop_assert_eq!(read_submitted_aux_pow(&aux_pow.encode()), Ok(aux_pow));
     }

@@ -148,6 +148,8 @@ impl Decode for RelayedBlock {
 pub(crate) mod test_support {
     use super::*;
     use crate::bitcoin_job::BitcoinJob;
+    use crate::merkle::tx_list_root;
+    use crate::release_outcome::release_commitment;
 
     /// A header on `parent_hash` with an empty transaction list, no release, base price 1 and
     /// the easiest target; `salt` tells siblings apart, through the reward address.
@@ -156,8 +158,8 @@ pub(crate) mod test_support {
         reward_address[..8].copy_from_slice(&salt.to_le_bytes());
         BlockHeader {
             parent_hash,
-            tx_list_commitment: crate::merkle::tx_list_root(&[]),
-            release_commitment: crate::release_outcome::release_commitment(&[]),
+            tx_list_commitment: tx_list_root(&[]),
+            release_commitment: release_commitment(&[]),
             gas: 0,
             base_price: 1,
             reward_address: Address::from(reward_address),

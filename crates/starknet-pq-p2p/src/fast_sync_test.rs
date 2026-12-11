@@ -313,9 +313,7 @@ fn a_proven_ranges_reply_nobody_asked_for_is_ignored() {
     assert_eq!(node.storage.chain_proof(), None);
 }
 
-// ---------------------------------------------------------------------------------------------
-// Extending the proven chain
-// ---------------------------------------------------------------------------------------------
+// Extending the proven chain.
 
 /// A verifier that hashes where the real one proves: a range's digest is the hash of its
 /// entries, a fold the hash of its two inputs, and the only proof with an output is the
@@ -1347,9 +1345,7 @@ fn without_its_latest_chain_proof_a_node_folds_the_digests_onto_its_checkpoint()
     );
 }
 
-// ---------------------------------------------------------------------------------------------
-// Reorgs of the proven chain
-// ---------------------------------------------------------------------------------------------
+// Reorgs of the proven chain.
 
 /// The digests of the four ranges the reorg tests prove on the chain of
 /// [`node_on_blocks_with_transactions`], which end at heights 1, 3, 4 and 6.
@@ -1712,17 +1708,15 @@ fn a_node_takes_its_proven_chain_back_to_its_last_checkpoint_when_told() {
     assert_eq!(node.proven_tip().end, hashes[3]);
 }
 
-// ---------------------------------------------------------------------------------------------
-// Asking for proven ranges
-// ---------------------------------------------------------------------------------------------
+// Asking for proven ranges.
 
 /// The requests for proven ranges among `actions`, each with the peer it goes to, in the
 /// order they were sent.
-fn proven_ranges_requests(actions: &[crate::node::Action]) -> Vec<(PeerId, BlockHash)> {
+fn proven_ranges_requests(actions: &[Action]) -> Vec<(PeerId, BlockHash)> {
     actions
         .iter()
         .filter_map(|action| match action {
-            crate::node::Action::Send {
+            Action::Send {
                 peer,
                 message: Message::GetProvenRanges(after),
             } => Some((*peer, *after)),
@@ -2232,9 +2226,7 @@ fn a_node_that_is_not_synced_asks_nobody() {
     );
 }
 
-// ---------------------------------------------------------------------------------------------
-// The verdict of a listing's proof comes after the listing
-// ---------------------------------------------------------------------------------------------
+// The verdict of a listing's proof comes after the listing.
 
 /// The node's actions on a `ProvenRanges` reply from `peer`, the proof it asks to have
 /// verified left unchecked.

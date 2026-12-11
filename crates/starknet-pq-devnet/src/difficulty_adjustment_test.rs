@@ -335,10 +335,8 @@ fn a_period_of_one_block_keeps_the_target_after_genesis() {
     assert_eq!(chain.next_target(), target(START_UNITS / 2));
 }
 
-// -------------------------------------------------------------------------------------------
 // Mining simulated: block times drawn at random around what the difficulty and the hash rate
 // give, to see the rule hold the interval.
-// -------------------------------------------------------------------------------------------
 
 /// SplitMix64 (Steele, Lea and Flood, 2014): a small generator with a fixed seed, so that the
 /// simulation is the same on every run.

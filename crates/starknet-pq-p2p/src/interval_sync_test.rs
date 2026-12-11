@@ -10,7 +10,7 @@ use crate::authorization_record::{AuthorizationRecord, KeyBits, RecordSigners, S
 use crate::block::test_support::{header, relayed};
 use crate::block::{BlockHeader, RelayedBlock};
 use crate::chain_proof::ChainProof;
-use crate::hash::BlockHash;
+use crate::hash::{Address, BlockHash, TxHash};
 use crate::message::{BodiesReply, Message, TxsReply};
 use crate::node::fast_sync::fast_sync_test::{
     CO_SIGNED, FIRST_KEY_SIGNED, FUNDED_ACCOUNTS, HashingVerifier, SIGNED,
@@ -31,10 +31,12 @@ use crate::release_outcome::{ReleaseEffect, ReleaseListEntry, ReleaseOutcome, re
 use crate::storage::{
     DelayedTransfer, DelayedTransferKey, MemoryStorage, StateRow, StateStorage, Storage, WriteOp,
 };
-use crate::transaction::test_support::{address, body, key_hash, signing_key, transaction};
+use crate::transaction::test_support::{
+    TEST_NETWORK, address, body, key_hash, signing_key, transaction,
+};
 use crate::transaction::{ActionBody, Transaction};
 use crate::transfer_status::{DelayedRequest, DelayedState, DelayedStatus, TransferStatusEntry};
-use crate::units::{Height, PeerId};
+use crate::units::{Height, NetworkId, PeerId};
 use starknet_pq_authorization_proof::ProofVerifier;
 use starknet_pq_authorization_proof::{AuthorizationEntry, ProofBytes, ProofOutput};
 
@@ -987,13 +989,13 @@ fn queue_key(release_time: u64, sequence_number: u64) -> DelayedTransferKey {
 /// A transfer of 500 that waits, told from the others by `tx_byte`.
 fn queued_transfer(tx_byte: u8) -> DelayedTransfer {
     DelayedTransfer::new(
-        crate::hash::TxHash::from([tx_byte; 32]),
-        crate::hash::Address::from([1; 32]),
+        TxHash::from([tx_byte; 32]),
+        Address::from([1; 32]),
         1_000,
         0,
         1,
         ledger_core::Transfers::new(vec![ledger_core::Transfer {
-            recipient: crate::hash::Address::from([0xee; 32]),
+            recipient: Address::from([0xee; 32]),
             amount: ledger_core::Amount(500),
         }])
         .expect("one transfer is a list of transfers"),
@@ -1189,8 +1191,7 @@ fn no_proof_is_verified_for_an_interval_with_a_transaction_that_breaks_a_rule() 
     let (mut syncer, first) = syncer_meeting(&lister);
     // For this node no transaction of the lister's is includable: it is for another network.
     // The rule needs no state, and the header chain does not show that a block breaks it.
-    syncer.config.network =
-        crate::units::NetworkId(crate::transaction::test_support::TEST_NETWORK.0 + 1);
+    syncer.config.network = NetworkId(TEST_NETWORK.0 + 1);
     let exchange = exchange_draining(&mut syncer, &mut lister, first, TestNode::drain_actions);
     // The interval was fetched whole, and then not taken: no proof to verify, and the peer
     // is synced from by signatures, where the block is refused.

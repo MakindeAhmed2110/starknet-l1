@@ -1,12 +1,18 @@
 //! Scenario tests for the node state machine, one per flow of the design.
 
-use ledger_core::{DecodeError, Encode as _, decode_exact};
+use fakes::{FAKE_NETWORK, FakeTxGenerator};
+use ledger_core::{
+    AccountAuthorization, AccountDeclaration, AccountDefinition, AccountDelays, ConfigInForce,
+    ConfigRowError, DecodeError, DefinitionChange, DelayParams, Encode as _, NetworkId,
+    PendingChange, PendingChangeTiming, PendingNotDue, RecoveryDelay, Salt, SignerSet, SigningKey,
+    WatchtowerWhitelist, decode_exact,
+};
 use std::collections::VecDeque;
 use std::net::{IpAddr, Ipv4Addr};
 
 use super::*;
-use crate::authorization_record::AuthorizationRecord;
-use crate::aux_pow::Sha256dHash;
+use crate::authorization_record::{AuthorizationRecord, KeyBits, RecordSigners, SignerKeys};
+use crate::aux_pow::{BITCOIN_HEADER_BYTES, ChainId, CoinbaseError, Sha256dHash};
 use crate::block::test_support::{
     aux_pow, aux_pow_with_extra_nonce, header, relayed, with_aux_pow,
 };
@@ -16,16 +22,21 @@ use crate::compact_target::CompactTarget;
 use crate::config::ProducerConfig;
 use crate::config::test_support::config;
 use crate::proven_range::ProvenRange;
+use crate::release_outcome::{ReleaseEffect, ReleaseListEntry, ReleaseOutcome, release_commitment};
 use crate::rules::FixedTargetRules;
-use crate::rules::test_support::rules;
+use crate::rules::test_support::{TEST_CHAIN_ID, rules};
 use crate::storage::{
     AccountConfig, BlockUndo, DelayedTransfer, DelayedTransferKey, MemoryStorage, StateStorage,
 };
 use crate::transaction::test_support::{
-    address, body, forged, gas_of, key_hash, one_transfer_gas, one_transfer_gas_creating,
-    signed_by, transaction,
+    MAX_BASE_PRICE, TEST_NETWORK, TEST_SCHEME, address, body, forged, gas_of, key_hash,
+    one_transfer_gas, one_transfer_gas_creating, signed_by, transaction,
 };
-use crate::transaction::{ActionBody, TransactionBody};
+use crate::transaction::{Action as TxAction, ActionBody, Amount, Nonce, TransactionBody};
+use crate::transfer_status::{
+    DelayedRequest, DelayedState, DelayedStatus, DropReason, TransferEffect, TransferStatusEntry,
+};
+use crate::tx_execution::SignerRole;
 use crate::tx_list_entry::test_support::entry_of_id;
 use crate::tx_list_entry::{EntryKeys, TxListEntry, listed_tx_ids};
 
@@ -238,7 +249,7 @@ pub(super) fn block_with_gas(
     relayed(
         BlockHeader {
             tx_list_commitment: tx_list_root(&tx_list),
-            release_commitment: crate::release_outcome::release_commitment(&[]),
+            release_commitment: release_commitment(&[]),
             gas: u64::try_from(gas).unwrap(),
             reward_address: address(PRODUCER),
             timestamp: NOW + salt,
@@ -284,9 +295,7 @@ fn nonce(node: &TestNode, seed: u8) -> u64 {
     *node.account(address(seed)).nonce
 }
 
-// -------------------------------------------------------------------------------------------
-// Handshake (design §2.1)
-// -------------------------------------------------------------------------------------------
+// Handshake (design §2.1).
 
 #[test]
 fn handshake_is_sent_first_and_mismatches_disconnect() {
@@ -391,9 +400,7 @@ fn a_peer_of_an_earlier_version_is_refused_and_a_later_one_speaks_this_one() {
     assert_eq!(node.peer(later).unwrap().version, Some(ProtocolVersion::V5));
 }
 
-// -------------------------------------------------------------------------------------------
-// Transactions (design §2.2, §4.3, §4.4)
-// -------------------------------------------------------------------------------------------
+// Transactions (design §2.2, §4.3, §4.4).
 
 #[test]
 fn a_transaction_is_fetched_verified_pooled_and_announced_to_pool_peers() {
@@ -464,8 +471,6 @@ fn any_node_serves_the_bodies_it_holds_and_ignores_a_bodies_reply() {
 
 #[test]
 fn test_a_copy_signed_by_other_keys_than_a_row_of_its_body_alone_is_pooled_in_its_place() {
-    use ledger_core::{AccountDefinition, AccountDelays};
-
     // Account 1 is signed for by either of two keys alone, so its body has two valid copies.
     let mut key_hashes = vec![key_hash(1), key_hash(9)];
     key_hashes.sort();
@@ -525,11 +530,6 @@ fn test_a_copy_signed_by_other_keys_than_a_row_of_its_body_alone_is_pooled_in_it
 
 #[test]
 fn test_an_accounts_config_is_its_row_with_the_config_in_force_at_the_tips_timestamp() {
-    use ledger_core::{
-        AccountDefinition, AccountDelays, ConfigInForce, ConfigRowError, DefinitionChange,
-        PendingChange, PendingChangeTiming, PendingNotDue, RecoveryDelay, SignerSet,
-    };
-
     // The genesis block is the tip, stamped at 1_600_000_000 on a time grid of a minute.
     let config = config();
     let timestamp = config.genesis.timestamp;
@@ -666,7 +666,7 @@ fn a_row_held_as_its_body_alone_is_served_as_a_body_until_a_verified_copy_replac
     let mut storage = MemoryStorage::new();
     storage.write(vec![WriteOp::PutProvenBody {
         body: tx.body(),
-        signers: crate::authorization_record::RecordSigners::of_signatures(tx.signer_key_hashes()),
+        signers: RecordSigners::of_signatures(tx.signer_key_hashes()),
         after: BlockHash::from([9; 32]),
     }]);
     let mut node = Node::new(funded(&[(1, FUNDS), (2, FUNDS)]), storage, rules(), NOW);
@@ -874,10 +874,6 @@ fn the_same_failed_authorization_is_not_verified_twice() {
 
 #[test]
 fn a_transaction_outside_the_networks_limits_disconnects_its_sender() {
-    use ledger_core::{
-        AccountAuthorization, AccountDeclaration, AccountDefinition, NetworkId, Salt, SigningKey,
-    };
-
     // Signed under a scheme that is not the network's, by the key its declaration names.
     let key = SigningKey::slh_dsa_sha2_128s(&[5; 48]);
     let declaration = AccountDeclaration {
@@ -903,7 +899,7 @@ fn a_transaction_outside_the_networks_limits_disconnects_its_sender() {
     let other_network = signed_by(
         1,
         ActionBody {
-            network: NetworkId(crate::transaction::test_support::TEST_NETWORK.0 + 1),
+            network: NetworkId(TEST_NETWORK.0 + 1),
             ..body(1, 0, 2, 2, 100)
         },
     );
@@ -1893,9 +1889,7 @@ fn the_time_limits_drop_waiting_and_pool_transactions() {
     assert!(node.storage().pool_members().is_empty());
 }
 
-// -------------------------------------------------------------------------------------------
-// Blocks (design §2.5, §4.5)
-// -------------------------------------------------------------------------------------------
+// Blocks (design §2.5, §4.5).
 
 #[test]
 fn a_block_whose_transactions_are_held_is_forwarded_validated_and_applied() {
@@ -2394,10 +2388,7 @@ fn leaving_a_block_whose_undo_record_is_gone_panics() {
         fn proven_by(&self, tx_id: TxHash) -> Option<BlockHash> {
             self.0.proven_by(tx_id)
         }
-        fn proven_signers(
-            &self,
-            tx_id: TxHash,
-        ) -> Option<crate::authorization_record::RecordSigners> {
+        fn proven_signers(&self, tx_id: TxHash) -> Option<RecordSigners> {
             self.0.proven_signers(tx_id)
         }
         fn pool_members(&self) -> Vec<(TxHash, u64)> {
@@ -2430,22 +2421,13 @@ fn leaving_a_block_whose_undo_record_is_gone_panics() {
         fn block_undo(&self, block_hash: BlockHash) -> Option<BlockUndo> {
             self.0.block_undo(block_hash)
         }
-        fn block_signer_keys(
-            &self,
-            block_hash: BlockHash,
-        ) -> Option<Vec<crate::authorization_record::SignerKeys>> {
+        fn block_signer_keys(&self, block_hash: BlockHash) -> Option<Vec<SignerKeys>> {
             self.0.block_signer_keys(block_hash)
         }
-        fn block_releases(
-            &self,
-            block_hash: BlockHash,
-        ) -> Option<Vec<crate::release_outcome::ReleaseListEntry>> {
+        fn block_releases(&self, block_hash: BlockHash) -> Option<Vec<ReleaseListEntry>> {
             self.0.block_releases(block_hash)
         }
-        fn transfer_status(
-            &self,
-            tx_id: TxHash,
-        ) -> Vec<(BlockHash, crate::transfer_status::TransferStatusEntry)> {
+        fn transfer_status(&self, tx_id: TxHash) -> Vec<(BlockHash, TransferStatusEntry)> {
             self.0.transfer_status(tx_id)
         }
         fn bans(&self) -> Vec<(IpAddr, u64)> {
@@ -2541,14 +2523,11 @@ impl Storage for CountingStorage {
         self.count_tx_read();
         self.inner.proven_by(tx_id)
     }
-    fn proven_signers(&self, tx_id: TxHash) -> Option<crate::authorization_record::RecordSigners> {
+    fn proven_signers(&self, tx_id: TxHash) -> Option<RecordSigners> {
         self.inner.proven_signers(tx_id)
     }
     /// One read for each transaction, as the storage on disk reads each row once.
-    fn signed_bodies(
-        &self,
-        tx_ids: &[TxHash],
-    ) -> Vec<Option<(TransactionBody, crate::authorization_record::RecordSigners)>> {
+    fn signed_bodies(&self, tx_ids: &[TxHash]) -> Vec<Option<(TransactionBody, RecordSigners)>> {
         tx_ids.iter().for_each(|_| self.count_tx_read());
         self.inner.signed_bodies(tx_ids)
     }
@@ -2583,22 +2562,13 @@ impl Storage for CountingStorage {
     fn block_undo(&self, block_hash: BlockHash) -> Option<BlockUndo> {
         self.inner.block_undo(block_hash)
     }
-    fn block_signer_keys(
-        &self,
-        block_hash: BlockHash,
-    ) -> Option<Vec<crate::authorization_record::SignerKeys>> {
+    fn block_signer_keys(&self, block_hash: BlockHash) -> Option<Vec<SignerKeys>> {
         self.inner.block_signer_keys(block_hash)
     }
-    fn block_releases(
-        &self,
-        block_hash: BlockHash,
-    ) -> Option<Vec<crate::release_outcome::ReleaseListEntry>> {
+    fn block_releases(&self, block_hash: BlockHash) -> Option<Vec<ReleaseListEntry>> {
         self.inner.block_releases(block_hash)
     }
-    fn transfer_status(
-        &self,
-        tx_id: TxHash,
-    ) -> Vec<(BlockHash, crate::transfer_status::TransferStatusEntry)> {
+    fn transfer_status(&self, tx_id: TxHash) -> Vec<(BlockHash, TransferStatusEntry)> {
         self.inner.transfer_status(tx_id)
     }
     fn bans(&self) -> Vec<(IpAddr, u64)> {
@@ -3807,7 +3777,7 @@ fn header_violations_disconnect_the_relayer() {
         relayed(
             BlockHeader {
                 tx_list_commitment: tx_list_root(&tx_list),
-                release_commitment: crate::release_outcome::release_commitment(&[]),
+                release_commitment: release_commitment(&[]),
                 ..header
             },
             tx_list,
@@ -4329,9 +4299,7 @@ fn a_header_sync_paused_behind_blocks_the_peer_announced_resumes_and_then_times_
     );
 }
 
-// -------------------------------------------------------------------------------------------
-// Fork choice and state validation (design §4.5 step 10, §4.6, §5.4)
-// -------------------------------------------------------------------------------------------
+// Fork choice and state validation (design §4.5 step 10, §4.6, §5.4).
 
 #[test]
 fn a_competing_block_is_stored_unvalidated_and_adopted_when_its_branch_is_heavier() {
@@ -4830,9 +4798,7 @@ fn after_a_revert_a_pool_transaction_whose_recipient_lost_its_record_is_checked_
     );
 }
 
-// -------------------------------------------------------------------------------------------
-// Header sync (design §3) and serving
-// -------------------------------------------------------------------------------------------
+// Header sync (design §3) and serving.
 
 /// Three blocks on genesis: the first and the third hold one transaction each.
 pub(super) fn three_blocks(genesis: BlockHash) -> (Vec<RelayedBlock>, Transaction, Transaction) {
@@ -5267,9 +5233,7 @@ fn headers_id_lists_and_transactions_are_served_from_the_chain() {
     );
 }
 
-// -------------------------------------------------------------------------------------------
-// Block production (design §6)
-// -------------------------------------------------------------------------------------------
+// Block production (design §6).
 
 #[test]
 fn the_first_block_is_empty_and_its_reward_is_the_first_balance() {
@@ -5390,9 +5354,7 @@ fn a_node_that_is_not_a_producer_has_no_template() {
     assert_eq!(templates(&node.drain_actions()), vec![]);
 }
 
-// -------------------------------------------------------------------------------------------
-// Restart (design §5.3 E9)
-// -------------------------------------------------------------------------------------------
+// Restart (design §5.3 E9).
 
 #[test]
 fn a_restart_loads_the_state_the_chain_and_the_pool_from_storage() {
@@ -5842,22 +5804,13 @@ fn a_crash_at_any_write_of_a_restart_leaves_every_row_of_txs_in_the_pool_or_a_st
         fn block_undo(&self, block_hash: BlockHash) -> Option<BlockUndo> {
             self.inner.block_undo(block_hash)
         }
-        fn block_signer_keys(
-            &self,
-            block_hash: BlockHash,
-        ) -> Option<Vec<crate::authorization_record::SignerKeys>> {
+        fn block_signer_keys(&self, block_hash: BlockHash) -> Option<Vec<SignerKeys>> {
             self.inner.block_signer_keys(block_hash)
         }
-        fn block_releases(
-            &self,
-            block_hash: BlockHash,
-        ) -> Option<Vec<crate::release_outcome::ReleaseListEntry>> {
+        fn block_releases(&self, block_hash: BlockHash) -> Option<Vec<ReleaseListEntry>> {
             self.inner.block_releases(block_hash)
         }
-        fn transfer_status(
-            &self,
-            tx_id: TxHash,
-        ) -> Vec<(BlockHash, crate::transfer_status::TransferStatusEntry)> {
+        fn transfer_status(&self, tx_id: TxHash) -> Vec<(BlockHash, TransferStatusEntry)> {
             self.inner.transfer_status(tx_id)
         }
         fn bans(&self) -> Vec<(IpAddr, u64)> {
@@ -5881,10 +5834,7 @@ fn a_crash_at_any_write_of_a_restart_leaves_every_row_of_txs_in_the_pool_or_a_st
         fn proven_by(&self, tx_id: TxHash) -> Option<BlockHash> {
             self.inner.proven_by(tx_id)
         }
-        fn proven_signers(
-            &self,
-            tx_id: TxHash,
-        ) -> Option<crate::authorization_record::RecordSigners> {
+        fn proven_signers(&self, tx_id: TxHash) -> Option<RecordSigners> {
             self.inner.proven_signers(tx_id)
         }
         fn aux_pow(&self, block_hash: BlockHash) -> Option<AuxPow> {
@@ -6222,9 +6172,7 @@ fn past_the_held_bytes_cap_blocks_holding_nothing_are_kept_while_others_release_
     assert!(!node.is_synced());
 }
 
-// -------------------------------------------------------------------------------------------
-// AuxPoWs (design §6.1)
-// -------------------------------------------------------------------------------------------
+// AuxPoWs (design §6.1).
 
 /// AuxPoWs that are no proof of work of `block`: one of another block, one whose Bitcoin header no
 /// longer holds its coinbase, and one that names another slot of the aux tree than the
@@ -6238,10 +6186,7 @@ fn bad_aux_pows(block: &RelayedBlock) -> Vec<AuxPow> {
         ..(*block.aux_pow).clone()
     };
     assert_eq!(
-        in_another_slot.check_commitment(
-            &block.header.hash(),
-            crate::rules::test_support::TEST_CHAIN_ID
-        ),
+        in_another_slot.check_commitment(&block.header.hash(), TEST_CHAIN_ID),
         Err(AuxPowError::WrongChainIndex)
     );
     vec![of_another_block, with_another_merkle_root, in_another_slot]
@@ -6451,9 +6396,7 @@ fn a_stored_block_is_relayed_and_served_with_its_aux_pow() {
     );
 }
 
-// -------------------------------------------------------------------------------------------
-// Block candidates (design §6.5)
-// -------------------------------------------------------------------------------------------
+// Block candidates (design §6.5).
 
 #[test]
 fn blocks_that_share_their_held_bytes_get_no_shelter_from_the_sweep() {
@@ -6614,7 +6557,7 @@ fn a_long_chain_of_pending_blocks_is_stored_when_its_first_block_completes() {
 struct ReadsTheParentsParent(FixedTargetRules);
 
 impl ConsensusRules for ReadsTheParentsParent {
-    fn chain_id(&self) -> crate::aux_pow::ChainId {
+    fn chain_id(&self) -> ChainId {
         self.0.chain_id()
     }
 
@@ -6787,7 +6730,7 @@ fn a_header_whose_target_is_unknown_is_still_refused_for_its_aux_pow_or_base_pri
 struct KnowsNoTarget(FixedTargetRules);
 
 impl ConsensusRules for KnowsNoTarget {
-    fn chain_id(&self) -> crate::aux_pow::ChainId {
+    fn chain_id(&self) -> ChainId {
         self.0.chain_id()
     }
 
@@ -6829,9 +6772,7 @@ fn a_producer_whose_rule_knows_no_target_offers_no_template() {
     assert_eq!(offered, vec![]);
 }
 
-// -------------------------------------------------------------------------------------------
-// Where the node holds a transaction (the RPC API's status query)
-// -------------------------------------------------------------------------------------------
+// Where the node holds a transaction (the RPC API's status query).
 
 #[test]
 fn a_transaction_is_found_in_a_block_the_pool_or_the_waiting_cache() {
@@ -6976,9 +6917,7 @@ fn a_start_that_finds_an_unconnected_stored_block_says_its_tip_is_not_the_best()
     assert_eq!(node.metrics().stored_block_scans, 1);
 }
 
-// ---------------------------------------------------------------------------------------
-// Candidates for a reward address (design §6.8)
-// ---------------------------------------------------------------------------------------
+// Candidates for a reward address (design §6.8).
 
 /// The refresh time of [`with_producer`]'s candidates, in seconds.
 const REFRESH_SECS: u64 = 30;
@@ -7384,9 +7323,7 @@ fn a_candidate_is_refused_from_the_moment_a_sync_starts() {
     assert!(node.address_candidate(before.block_hash).is_some());
 }
 
-// ---------------------------------------------------------------------------------------
-// A proof of work for a candidate of a reward address (design §6.8)
-// ---------------------------------------------------------------------------------------
+// A proof of work for a candidate of a reward address (design §6.8).
 
 /// `aux_pow` in Namecoin's `CAuxPow` serialization, as pool software sends a proof: the parent
 /// block's hash as zeros, the coinbase at index 0, and this chain at index 0 of the aux tree.
@@ -7601,7 +7538,7 @@ fn a_proof_whose_transaction_is_no_coinbase_fails_and_the_candidate_stays() {
     assert_eq!(
         node.aux_proof_submitted(candidate.block_hash, &spends_an_output, NOW),
         Err(AuxProofRefusal::ProofFails(AuxPowError::NotACoinbase(
-            crate::aux_pow::CoinbaseError::PreviousOutputNotNull
+            CoinbaseError::PreviousOutputNotNull
         )))
     );
     assert_eq!(node.tip().hash, genesis);
@@ -7683,7 +7620,7 @@ fn a_proof_that_names_another_slot_fails_the_check_and_the_candidate_stays() {
     // The proof of the candidate, alone in its tree, whose only slot is 0, naming slot 1:
     // the four bytes before the header.
     let proof = proof_of(&candidate);
-    let chain_index_offset = proof.len() - crate::aux_pow::BITCOIN_HEADER_BYTES - 4;
+    let chain_index_offset = proof.len() - BITCOIN_HEADER_BYTES - 4;
     assert_eq!(proof[chain_index_offset..chain_index_offset + 4], [0; 4]);
     let mut other_slot = proof.clone();
     other_slot[chain_index_offset] = 1;
@@ -7824,8 +7761,8 @@ fn test_a_later_transaction_signed_by_a_key_that_is_not_the_accounts_is_refused_
     // whoever offers it.
     let wrong_key = signed_by(77, body(1, 1, 2, 2, 100));
     let refusal = Refusal::RuleNotMet(TxFailure::NotAKey {
-        role: crate::tx_execution::SignerRole::Owner,
-        key_hash: crate::transaction::test_support::key_hash(77),
+        role: SignerRole::Owner,
+        key_hash: key_hash(77),
     });
     assert_eq!(
         node.submit_transaction(wrong_key.clone(), NOW),
@@ -7871,7 +7808,7 @@ fn test_a_template_leaves_out_a_transaction_that_fails_and_the_last_ones_above_t
         .map(|tx| (tx.tx_hash(), TxListEntry::of_transaction(tx)))
         .collect();
     let producer = node.producer.as_ref().expect("a producing node");
-    let no_release = crate::release_outcome::release_commitment(&[]);
+    let no_release = release_commitment(&[]);
     let parent = node.tip().hash;
     let grid_cell = (NOW + 1) / 60;
     let block_of = |selection: &[TxHash], tx_ids: &[TxHash], gas: u64| {
@@ -7955,8 +7892,6 @@ fn test_a_template_leaves_out_a_transaction_that_fails_and_the_last_ones_above_t
 
 #[test]
 fn test_the_stronger_signer_set_takes_the_accounts_place_in_the_pool_whatever_the_prices() {
-    use ledger_core::SignerSet;
-
     let mut node = new_node();
     // The pool's transaction of account 1, at price 100 and priority 50. The margin is 10
     // percent.
@@ -8013,11 +7948,6 @@ fn test_the_stronger_signer_set_takes_the_accounts_place_in_the_pool_whatever_th
 
 #[test]
 fn test_a_delayed_transfer_is_released_by_a_later_block_that_commits_to_the_outcome() {
-    use ledger_core::{AccountDeclaration, AccountDefinition, AccountDelays, Salt};
-
-    use crate::release_outcome::{ReleaseEffect, ReleaseOutcome, release_commitment};
-    use crate::transaction::test_support::key_hash;
-
     // An account of key 1 whose transfers wait a minute, the shortest delay of the test
     // network.
     const DELAY_SECONDS: u64 = 60;
@@ -8149,10 +8079,6 @@ fn node_with_a_waiting_transfer() -> (TestNode, PeerId, Transaction, u64) {
 fn node_with_a_waiting_transfer_and_candidate_cap(
     candidate_cap: CandidateCap,
 ) -> (TestNode, PeerId, Transaction, u64) {
-    use ledger_core::{AccountDeclaration, AccountDefinition, AccountDelays, Salt};
-
-    use crate::transaction::test_support::key_hash;
-
     let declaration = AccountDeclaration {
         definition: AccountDefinition::new(
             vec![key_hash(1)],
@@ -8218,8 +8144,6 @@ fn next_transfer(first: &Transaction, priority: u128, amount: u128) -> Transacti
 
 #[test]
 fn test_admission_reads_the_tip_alone_and_a_transaction_that_fails_in_a_template_is_dropped() {
-    use crate::release_outcome::{ReleaseEffect, ReleaseOutcome, release_commitment};
-
     const FIRST_AMOUNT: u128 = WAITING_TRANSFER_AMOUNT;
     const SECOND_AMOUNT: u128 = UNCOVERED_AFTER_RELEASE;
     let (mut node, peer, first, due_time) = node_with_a_waiting_transfer();
@@ -8606,12 +8530,6 @@ fn test_a_waiting_transaction_takes_the_place_of_one_dropped_in_a_template() {
 
 #[test]
 fn test_admission_judges_a_transaction_at_the_tips_timestamp_and_not_at_the_clocks() {
-    use ledger_core::{
-        AccountDeclaration, AccountDefinition, AccountDelays, DefinitionChange, Salt,
-    };
-
-    use crate::transaction::test_support::key_hash;
-
     // An account of key 1 whose config changes wait a minute, the cell of the test network's
     // time grid. Its first transaction requests the trivial change.
     const DELAY_SECONDS: u64 = 60;
@@ -8638,7 +8556,7 @@ fn test_admission_judges_a_transaction_at_the_tips_timestamp_and_not_at_the_cloc
         ActionBody {
             sender,
             declaration: Some(declaration),
-            action: crate::transaction::Action::ChangeDefinition(DefinitionChange::default()),
+            action: TxAction::ChangeDefinition(DefinitionChange::default()),
             ..body(1, 0, 2, 9, 1)
         },
     );
@@ -8700,14 +8618,6 @@ fn test_admission_judges_a_transaction_at_the_tips_timestamp_and_not_at_the_cloc
 
 #[test]
 fn test_a_fake_guarded_accounts_co_signed_transfer_waits_and_is_released() {
-    use fakes::{FAKE_NETWORK, FakeTxGenerator};
-    use ledger_core::{AccountDelays, DelayParams, RecoveryDelay, SignerSet, WatchtowerWhitelist};
-
-    use crate::authorization_record::{KeyBits, SignerKeys};
-    use crate::release_outcome::{ReleaseEffect, ReleaseOutcome, release_commitment};
-    use crate::transaction::test_support::{MAX_BASE_PRICE, TEST_SCHEME};
-    use crate::transaction::{Action as TxAction, Amount, Nonce};
-
     // The shortest transfer delay of the test network, and an hour for the owner's changes.
     const DELAY_SECONDS: u64 = 60;
     let mut generator = FakeTxGenerator::with_scheme(7, TEST_SCHEME);
@@ -8908,8 +8818,6 @@ fn test_a_release_is_counted_with_its_block_and_stays_counted_when_the_block_lea
 
 #[test]
 fn test_a_blocks_list_of_releases_is_stored_with_it_and_deleted_when_it_leaves_the_chain() {
-    use crate::release_outcome::{ReleaseListEntry, ReleaseOutcome};
-
     let (mut node, peer, transfer, due_time) = node_with_a_waiting_transfer();
     let request_block = node.tip().hash;
     // Genesis has no row. The block that requested the transfer has one: its release phase
@@ -8962,10 +8870,6 @@ fn test_a_blocks_list_of_releases_is_stored_with_it_and_deleted_when_it_leaves_t
 
 #[test]
 fn test_a_transfers_entries_in_the_status_index_and_its_status_come_and_go_with_their_blocks() {
-    use crate::transfer_status::{
-        DelayedRequest, DelayedState, DelayedStatus, TransferStatusEntry,
-    };
-
     let (mut node, peer, transfer, due_time) = node_with_a_waiting_transfer();
     let status = |node: &TestNode| -> HashMap<BlockHash, TransferStatusEntry> {
         node.storage()
@@ -9052,8 +8956,6 @@ fn test_a_transfers_entries_in_the_status_index_and_its_status_come_and_go_with_
 
 #[test]
 fn test_a_transfer_is_queued_by_the_block_that_holds_its_request_and_paid_by_any_other() {
-    use crate::transfer_status::TransferEffect;
-
     // A transfer that waits: the block that includes it queued it until its due time.
     let (node, _, transfer, due_time) = node_with_a_waiting_transfer();
     let request_block = node.tip().hash;
@@ -9078,10 +8980,6 @@ fn test_a_transfer_is_queued_by_the_block_that_holds_its_request_and_paid_by_any
 
 #[test]
 fn test_a_config_change_cancels_a_waiting_transfer_at_once_and_a_block_drops_it_later() {
-    use ledger_core::DefinitionChange;
-
-    use crate::transfer_status::{DelayedState, DelayedStatus, DropReason};
-
     let (mut node, peer, transfer, due_time) = node_with_a_waiting_transfer();
     let canceled = |block_hash| {
         Ok(Some(DelayedStatus {
@@ -9098,7 +8996,7 @@ fn test_a_config_change_cancels_a_waiting_transfer_at_once_and_a_block_drops_it_
         1,
         ActionBody {
             sender: transfer.sender(),
-            action: crate::transaction::Action::ChangeDefinition(DefinitionChange::default()),
+            action: TxAction::ChangeDefinition(DefinitionChange::default()),
             ..body(1, 1, 2, 9, 1)
         },
     );

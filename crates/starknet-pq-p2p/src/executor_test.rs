@@ -3,6 +3,7 @@ use ledger_core::{
     AccountDeclaration, AccountDelays, Action, ActionBody, BLOCK_GAS_LIMIT, Digest, GasEffect,
     KeyHash, NetworkId, Salt, SignerSet, TransactionVersion, action_gas, num_required_signatures,
 };
+use proptest::prelude::*;
 
 use super::*;
 use crate::authorization_record::{KeyBits, SignerKeys};
@@ -1033,7 +1034,6 @@ struct GeneratedBlock {
 }
 
 fn generated_tx() -> impl proptest::strategy::Strategy<Value = GeneratedTx> {
-    use proptest::prelude::*;
     (
         0..NUM_GENERATED_ACCOUNTS,
         // Mostly the valid nonce; sometimes one that fails the block.
@@ -1050,7 +1050,6 @@ fn generated_tx() -> impl proptest::strategy::Strategy<Value = GeneratedTx> {
 }
 
 fn generated_block() -> impl proptest::strategy::Strategy<Value = GeneratedBlock> {
-    use proptest::prelude::*;
     (
         0..NUM_GENERATED_ACCOUNTS,
         1u64..=3,
@@ -1067,7 +1066,6 @@ fn generated_block() -> impl proptest::strategy::Strategy<Value = GeneratedBlock
 /// transaction may use, or one that can pay for many transactions, with a nonce of 1 to 5 and
 /// any alert level.
 fn generated_record() -> impl proptest::strategy::Strategy<Value = AccountRecord> {
-    use proptest::prelude::*;
     prop_oneof![
         1 => Just(AccountRecord::default()),
         4 => (
@@ -1157,8 +1155,6 @@ proptest::proptest! {
         blocks in proptest::collection::vec(generated_block(), 1..6),
         cache_capacity in proptest::sample::select(vec![0usize, 1, 3, 64]),
     ) {
-        use proptest::{prop_assert, prop_assert_eq};
-
         let mut storage = MemoryStorage::new();
         // Every account has the definition of its one key, as after its first action.
         storage.write(

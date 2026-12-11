@@ -333,8 +333,7 @@ fn field(record: &[(&'static str, &'static str)], name: &str) -> &'static str {
     record
         .iter()
         .find(|(field_name, _)| *field_name == name)
-        .map(|(_, value)| *value)
-        .unwrap_or_else(|| panic!("the record has {name}"))
+        .map_or_else(|| panic!("the record has {name}"), |(_, value)| *value)
 }
 
 fn hex(text: &str) -> Vec<u8> {

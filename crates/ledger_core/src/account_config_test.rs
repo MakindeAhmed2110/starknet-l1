@@ -12,7 +12,7 @@ use crate::active_alert::AlertRecordError;
 use crate::alert_delays::AlertDelays;
 use crate::delay_bounds::{DelayBounds, MAX_DELAY_BOUND_SECONDS};
 use crate::delay_params::{DelayParams, TipCaps};
-use crate::encoding::{DecodeError, Encode, decode_exact};
+use crate::encoding::{BoundedVec, DecodeError, Encode, decode_exact};
 use crate::gas::BLOCK_GAS_LIMIT;
 use crate::hash::{DIGEST_LEN, Digest};
 use crate::pending_change::PendingChange;
@@ -471,7 +471,7 @@ fn test_only_the_watchtowers_of_the_stored_config_hold_a_change() {
         4,
         Some(PendingChange {
             change: DefinitionChange {
-                watchtowers: Some(crate::encoding::BoundedVec::new(vec![new_watchtower]).unwrap()),
+                watchtowers: Some(BoundedVec::new(vec![new_watchtower]).unwrap()),
                 ..DefinitionChange::default()
             },
             signer_set: SignerSet::Both,

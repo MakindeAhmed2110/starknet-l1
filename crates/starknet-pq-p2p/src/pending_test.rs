@@ -1,5 +1,6 @@
 use super::*;
 use crate::block::test_support::{aux_pow, header};
+use crate::transaction::test_support::{body, signed_by, transaction};
 use crate::tx_list_entry::test_support::entry_of_id;
 use crate::tx_list_entry::{EntryKeys, listed_tx_ids};
 use ledger_core::KeyHash;
@@ -199,8 +200,6 @@ fn received_before_and_duplicate_insert() {
 
 #[test]
 fn a_transaction_is_held_only_while_a_pending_block_lists_it() {
-    use crate::transaction::test_support::transaction;
-
     let (shared, own) = (transaction(1, 0, 2, 2, 5), transaction(2, 0, 2, 3, 5));
     let unlisted = transaction(3, 0, 2, 1, 5);
     let mut pending = PendingBlocks::new();
@@ -278,8 +277,6 @@ fn the_forget_order_is_deepest_first_then_first_received_then_hash() {
 
 #[test]
 fn a_block_lists_held_bytes_alone_or_shared_but_not_when_nothing_of_it_is_held() {
-    use crate::transaction::test_support::transaction;
-
     let (shared, own, unheld) = (
         transaction(1, 0, 2, 2, 5),
         transaction(2, 0, 2, 3, 5),
@@ -342,8 +339,6 @@ fn test_a_copy_signed_by_other_keys_than_a_block_lists_completes_nothing() {
 
 #[test]
 fn test_two_blocks_listing_one_transaction_under_other_keys_hold_a_copy_each() {
-    use crate::transaction::test_support::{body, signed_by};
-
     let by_sender = signed_by(1, body(1, 0, 2, 2, 5));
     let by_other_key = signed_by(4, body(1, 0, 2, 2, 5));
     let tx_id = by_sender.tx_hash();

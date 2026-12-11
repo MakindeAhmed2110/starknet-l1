@@ -1,3 +1,5 @@
+use std::error::Error;
+
 use tempfile::TempDir;
 
 use super::*;
@@ -444,8 +446,6 @@ fn a_cookie_path_alone_is_a_credential_without_a_data_directory() {
 
 #[test]
 fn a_refusal_of_a_credential_has_the_credential_error_as_its_source() {
-    use std::error::Error;
-
     let refusal = MiningFlagsError::Credential(CredentialError::EmptyPassword);
     assert_eq!(
         refusal.source().map(ToString::to_string),

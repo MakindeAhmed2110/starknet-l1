@@ -1,3 +1,5 @@
+use proptest::prelude::*;
+
 use super::*;
 use crate::transaction::test_support::{address, transaction};
 
@@ -173,7 +175,6 @@ enum Operation {
 }
 
 fn operation() -> impl proptest::strategy::Strategy<Value = Operation> {
-    use proptest::prelude::*;
     let num_candidates = CANDIDATES.len();
     prop_oneof![
         (0..num_candidates, 0..20_u64).prop_map(|(candidate, received)| Operation::Insert {

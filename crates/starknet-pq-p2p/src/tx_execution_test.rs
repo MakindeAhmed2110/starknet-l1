@@ -9,7 +9,9 @@ use proptest::prelude::*;
 use crate::authorization_record::{KeyBits, RecordSigners, SignerKeys};
 use crate::executor::StateFailure;
 use crate::hash::Address;
-use crate::storage::{AccountConfig, AccountDefinition, AccountRecord, AlertLevel, Storage};
+use crate::storage::{
+    AccountConfig, AccountDefinition, AccountRecord, AlertLevel, StateRow, Storage,
+};
 use crate::test_world::{
     DAY, FUNDS, GRID, HOUR, MIN_TRANSFER_DELAY, PRIORITY, PRODUCER, REWARD, START, STEPS, TIP_CAP,
     TestAccount, Tx, World, account, account_of, alert, change, fee, fresh, guarded, key_hash,
@@ -208,10 +210,7 @@ fn test_a_transfer_names_at_least_one_recipient() {
 fn test_an_account_with_no_config_past_its_first_action_sends_nothing() {
     let alice = plain(1);
     let mut world = World::new();
-    world.seed(vec![crate::storage::StateRow::Account(
-        alice.address,
-        record(FUNDS, 1),
-    )]);
+    world.seed(vec![StateRow::Account(alice.address, record(FUNDS, 1))]);
     assert_eq!(
         world.failure(START, &transfer(&alice, 1, &[(fresh(0x51), 1)])),
         TxFailure::NoDefinition
@@ -1277,7 +1276,7 @@ fn test_two_changes_with_no_delay_in_one_block_each_take_effect_in_turn() {
     let by_new_key = second.with_owner_signer(key_hash(0x31));
     assert_eq!(
         world.apply(START + 7, &[first.clone(), by_old_key]),
-        Err(crate::executor::StateFailure::Tx {
+        Err(StateFailure::Tx {
             index: 1,
             failure: TxFailure::NotAKey {
                 role: SignerRole::Owner,
@@ -1538,7 +1537,7 @@ fn test_a_change_with_no_delay_is_held_by_an_alert_raised_in_an_earlier_block() 
                 transfer(&bob, 2, &[(fresh(0x51), 5)])
             ]
         ),
-        Err(crate::executor::StateFailure::Tx {
+        Err(StateFailure::Tx {
             index: 1,
             failure: TxFailure::TransferBlockedByPendingChange
         })
@@ -1774,7 +1773,7 @@ fn test_fees_follow_the_base_price_and_a_price_below_it_is_refused() {
     let tx = trivial_change(&carol, 1);
     assert_eq!(
         world.apply_at_price(START, 5, core::slice::from_ref(&tx)),
-        Err(crate::executor::StateFailure::Tx {
+        Err(StateFailure::Tx {
             index: 0,
             failure: TxFailure::PriceBelowBase
         })

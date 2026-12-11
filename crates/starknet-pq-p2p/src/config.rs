@@ -249,6 +249,7 @@ pub(crate) mod test_support {
 
     use super::*;
     use crate::block::test_support::header;
+    use crate::transaction::test_support::TEST_SCHEME;
 
     /// Delay parameters for tests: a transfer delay of a
     /// minute to 7 days with 365 days for the other two, the alert delays of the
@@ -285,7 +286,7 @@ pub(crate) mod test_support {
                 ..header(Default::default(), 0)
             },
             genesis_accounts: Vec::new(),
-            signature_scheme: crate::transaction::test_support::TEST_SCHEME,
+            signature_scheme: TEST_SCHEME,
             block_gas_limit: KIND_GAS_MAX,
             delay_params: delay_params(),
             max_txs_per_block: 8,
