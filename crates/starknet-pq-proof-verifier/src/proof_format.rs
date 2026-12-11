@@ -3,7 +3,7 @@
 
 use circuit_common::finalize::ComponentSizes;
 use ledger_core::DIGEST_LEN;
-use starknet_pq_p2p::authorization_proof::STANDARD_PROOF_FORMAT;
+use starknet_pq_authorization_proof::STANDARD_PROOF_FORMAT;
 use stwo::core::fri::FriConfig;
 
 use crate::authorization_verifier::CircuitKeys;

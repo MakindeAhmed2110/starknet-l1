@@ -6,7 +6,6 @@ use std::collections::HashMap;
 
 use ledger_core::AccountAuthorization;
 
-use crate::authorization_proof::{AuthorizationEntry, ProofBytes, ProofOutput};
 use crate::authorization_record::{AuthorizationRecord, KeyBits, RecordSigners, SignerKeys};
 use crate::block::test_support::{header, relayed};
 use crate::block::{BlockHeader, RelayedBlock};
@@ -26,7 +25,7 @@ use crate::node::tests::{
     disconnects, funded, messages_to, node_with, pool_peer,
 };
 use crate::node::{Action, DisconnectReason, ExtendProvenChainError, PROOF_REQUEST_TIMEOUT_SECS};
-use crate::proof_verifier::{ProofCheckId, ProofVerifier};
+use crate::proof_check::ProofCheckId;
 use crate::proven_ranges_reply::ProvenRangesReply;
 use crate::release_outcome::{ReleaseEffect, ReleaseListEntry, ReleaseOutcome, release_commitment};
 use crate::storage::{
@@ -36,6 +35,8 @@ use crate::transaction::test_support::{address, body, key_hash, signing_key, tra
 use crate::transaction::{ActionBody, Transaction};
 use crate::transfer_status::{DelayedRequest, DelayedState, DelayedStatus, TransferStatusEntry};
 use crate::units::{Height, PeerId};
+use starknet_pq_authorization_proof::ProofVerifier;
+use starknet_pq_authorization_proof::{AuthorizationEntry, ProofBytes, ProofOutput};
 
 /// The lister as the syncing node numbers it, and the syncing node as the lister does.
 const LISTER: PeerId = PeerId(1);

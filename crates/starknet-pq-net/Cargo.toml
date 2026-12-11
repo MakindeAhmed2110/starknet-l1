@@ -12,6 +12,7 @@ workspace = true
 
 [dependencies]
 ledger_core = { path = "../ledger_core" }
+starknet-pq-authorization-proof = { path = "../starknet-pq-authorization-proof" }
 starknet-pq-p2p = { path = "../starknet-pq-p2p" }
 tokio = { version = "1.52.3", default-features = false, features = ["rt", "net", "io-util", "sync", "time", "macros"] }
 tracing = { version = "0.1.0", default-features = false, features = ["attributes"] }

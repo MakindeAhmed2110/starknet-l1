@@ -1,12 +1,12 @@
 use ledger_core::{DecodeError, Digest, Encode, decode_exact};
 use proptest::prelude::*;
 
-use crate::authorization_proof::{
-    MAX_AUTHORIZATION_PROOF_BYTES, ProofBytes, ProofBytesError, ProofOutput,
-};
 use crate::chain_proof::ChainProof;
 use crate::hash::BlockHash;
 use crate::units::Height;
+use starknet_pq_authorization_proof::{
+    MAX_AUTHORIZATION_PROOF_BYTES, ProofBytes, ProofBytesError, ProofOutput,
+};
 
 fn chain_proof(proof: Vec<u8>) -> ChainProof {
     ChainProof {

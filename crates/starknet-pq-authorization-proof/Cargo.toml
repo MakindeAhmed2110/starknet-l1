@@ -1,0 +1,17 @@
+[package]
+name = "starknet-pq-authorization-proof"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Starknet L1 authorization proofs as the peer protocol fixes them: the proof's bytes and output, the entries it covers and their digest, and the verifier a node is given"
+
+[lints]
+workspace = true
+
+[dependencies]
+ledger_core = { path = "../ledger_core" }
+
+[dev-dependencies]
+blake2.workspace = true

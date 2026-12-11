@@ -12,9 +12,6 @@ use ledger_core::{
     Salt, SignerSet,
 };
 
-use crate::authorization_proof::{
-    AuthorizationEntry, CHECKPOINT_ENTRIES, ProofBytes, ProofOutput, authorization_list_hash,
-};
 use crate::authorization_record::{AuthorizationRecord, KeyBits, RecordSigners, SignerKeys};
 use crate::block::RelayedBlock;
 use crate::chain_proof::ChainProof;
@@ -32,7 +29,7 @@ use crate::node::{
     Action, DisconnectReason, ExtendProvenChainError, Node, PROOF_REQUEST_TIMEOUT_SECS,
     PROVEN_RANGES_ASK_INTERVAL_SECS, ProvenTip,
 };
-use crate::proof_verifier::{ProofCheckId, ProofVerifier};
+use crate::proof_check::ProofCheckId;
 use crate::proven_range::ProvenRange;
 use crate::proven_ranges_reply::{
     ListedRange, MAX_RECORDS_PER_REPLY, ProvenRangesReply, RangeListing,
@@ -42,6 +39,10 @@ use crate::storage::{Storage, WriteOp};
 use crate::transaction::test_support::{address, body, key_hash, signing_key, transaction};
 use crate::transaction::{ActionBody, Transaction, TransactionBody};
 use crate::units::{Height, PeerId, Work};
+use starknet_pq_authorization_proof::ProofVerifier;
+use starknet_pq_authorization_proof::{
+    AuthorizationEntry, CHECKPOINT_ENTRIES, ProofBytes, ProofOutput, authorization_list_hash,
+};
 
 pub(crate) const FORMAT: u8 = 255;
 

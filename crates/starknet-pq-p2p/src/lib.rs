@@ -18,7 +18,6 @@
 //! a trait the caller provides. Transactions, their signatures, accounts and gas are the ledger
 //! crate's (`ledger_core`).
 
-pub mod authorization_proof;
 pub mod authorization_record;
 pub mod aux_pow;
 pub mod bitcoin_job;
@@ -41,7 +40,7 @@ pub mod peer;
 pub mod pending;
 pub mod pool;
 pub mod producer;
-pub mod proof_verifier;
+pub mod proof_check;
 pub mod proven_range;
 pub mod proven_ranges_reply;
 pub mod recent;

@@ -29,11 +29,11 @@ use prover_node::worker_protocol::{
     JobId, MAX_PROVER_MESSAGE_BYTES, NotProvenReason, ProverMessage, WorkerMessage, read_message,
     write_message,
 };
+use starknet_pq_authorization_proof::AuthorizationEntry;
 use starknet_pq_devnet::chain_params::{ChainParams, reward_address};
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, launch};
 use starknet_pq_devnet::local_miner::LocalMiner;
 use starknet_pq_net::service::NodeHandle;
-use starknet_pq_p2p::authorization_proof::AuthorizationEntry;
 use starknet_pq_p2p::hash::BlockHash;
 use starknet_pq_p2p::interval_size::IntervalSize;
 use starknet_pq_p2p::node::ProvenTip;

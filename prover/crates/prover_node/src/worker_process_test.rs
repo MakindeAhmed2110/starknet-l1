@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use circuit_proofs::{AuthorizationVerifier, TxSignature, VerifyError};
 use fakes::FakeTxGenerator;
 use ledger_core::{Digest, SignatureScheme};
-use starknet_pq_p2p::authorization_proof::AuthorizationEntry;
+use starknet_pq_authorization_proof::AuthorizationEntry;
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
 
 use crate::worker_process::{Job, JobWork, ServeEnded, WorkerConfig, dial, run_worker, serve};

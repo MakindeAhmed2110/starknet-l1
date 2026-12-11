@@ -2,9 +2,9 @@
 
 use ledger_core::{Decode, DecodeError, Encode, Reader, decode_option, encode_option};
 
-use crate::authorization_proof::ProofOutput;
 use crate::hash::BlockHash;
 use crate::units::Height;
+use starknet_pq_authorization_proof::ProofOutput;
 
 /// A range: a run of consecutive blocks whose entries one proof of the prover covers, and that
 /// the chain proof was folded over as one. Ranges chain from genesis, each starting where the

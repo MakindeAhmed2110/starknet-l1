@@ -6,9 +6,9 @@ use core::fmt;
 
 use ledger_core::{Decode, DecodeError, Encode, Reader, encode_len};
 
-use crate::authorization_proof::{CHECKPOINT_ENTRIES, ProofBytes};
 use crate::authorization_record::AuthorizationRecord;
 use crate::hash::BlockHash;
+use starknet_pq_authorization_proof::{CHECKPOINT_ENTRIES, ProofBytes};
 
 /// Most ranges in one reply. A range holds at least one entry, so the entries of an interval
 /// allow as many ranges as entries; the ranges have a lower cap of their own. Provisional

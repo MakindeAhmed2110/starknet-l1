@@ -20,9 +20,9 @@ use ledger_core::{
     AccountDefinition, Decode, DecodeError, Encode, KeyHash, MAX_KEYS, Reader, TxHash,
 };
 
-use crate::authorization_proof::AuthorizationEntry;
 use crate::transaction::{SignatureScheme, SignerKeyHashes, Transaction};
 use crate::tx_execution::Signers;
+use starknet_pq_authorization_proof::AuthorizationEntry;
 
 // One byte holds a bit per key of any definition.
 const _: () = assert!(MAX_KEYS <= u8::BITS as usize);

@@ -756,7 +756,7 @@ dependencies = [
  "circuits-stark-verifier",
  "fakes",
  "ledger_core",
- "starknet-pq-p2p",
+ "starknet-pq-authorization-proof",
  "starknet-pq-proof-verifier",
  "stwo",
  "stwo-constraint-framework",
@@ -2296,6 +2296,7 @@ dependencies = [
  "circuit_proofs",
  "fakes",
  "ledger_core",
+ "starknet-pq-authorization-proof",
  "starknet-pq-devnet",
  "starknet-pq-net",
  "starknet-pq-p2p",
@@ -3144,6 +3145,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "starknet-pq-authorization-proof"
+version = "0.1.0"
+dependencies = [
+ "ledger_core",
+]
+
+[[package]]
 name = "starknet-pq-devnet"
 version = "0.1.0"
 dependencies = [
@@ -3190,6 +3198,7 @@ version = "0.1.0"
 dependencies = [
  "ledger_core",
  "socket2",
+ "starknet-pq-authorization-proof",
  "starknet-pq-p2p",
  "tokio",
  "tracing",
@@ -3202,12 +3211,14 @@ dependencies = [
  "ledger_core",
  "ruint",
  "sha2 0.11.1",
+ "starknet-pq-authorization-proof",
 ]
 
 [[package]]
 name = "starknet-pq-producer"
 version = "0.1.0"
 dependencies = [
+ "starknet-pq-authorization-proof",
  "starknet-pq-metrics",
  "starknet-pq-net",
  "starknet-pq-p2p",
@@ -3226,7 +3237,7 @@ dependencies = [
  "circuits",
  "circuits-stark-verifier",
  "ledger_core",
- "starknet-pq-p2p",
+ "starknet-pq-authorization-proof",
  "stwo",
  "stwo-constraint-framework",
 ]

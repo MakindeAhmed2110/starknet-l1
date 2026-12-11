@@ -8,7 +8,7 @@ use crate::authorization_verifier::{
 };
 use crate::proof_config::AuthorizationProofConfig;
 use crate::proof_format::ProofFormat;
-use starknet_pq_p2p::authorization_proof::AuthorizationEntry;
+use starknet_pq_authorization_proof::AuthorizationEntry;
 
 #[test]
 fn test_empty_list_has_no_proof_and_short_bytes_are_malformed() {

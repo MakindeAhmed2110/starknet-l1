@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ledger_core::ConfigRowError;
+use starknet_pq_authorization_proof::ProofVerifier;
 use starknet_pq_p2p::authorization_record::SignerKeys;
 use starknet_pq_p2p::aux_pow::AuxPow;
 use starknet_pq_p2p::block::BlockHeader;
@@ -24,7 +25,7 @@ use starknet_pq_p2p::node::{
 };
 use starknet_pq_p2p::peer::{Direction, PeerCounts};
 use starknet_pq_p2p::producer::Template;
-use starknet_pq_p2p::proof_verifier::{ProofCheckId, ProofVerifier};
+use starknet_pq_p2p::proof_check::ProofCheckId;
 use starknet_pq_p2p::proven_ranges_reply::RangeListing;
 use starknet_pq_p2p::release_outcome::ReleaseListEntry;
 use starknet_pq_p2p::rules::ConsensusRules;

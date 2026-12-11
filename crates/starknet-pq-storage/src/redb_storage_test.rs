@@ -9,7 +9,7 @@ use ledger_core::{
     TransactionBody, TransactionVersion, WatchtowerWhitelist,
 };
 use redb::TableHandle;
-use starknet_pq_p2p::authorization_proof::{ProofBytes, ProofOutput};
+use starknet_pq_authorization_proof::{ProofBytes, ProofOutput};
 use starknet_pq_p2p::authorization_record::{AuthorizationRecord, KeyBits, SignerKeys};
 use starknet_pq_p2p::aux_pow::ChainId;
 use starknet_pq_p2p::bitcoin_job::BitcoinJob;

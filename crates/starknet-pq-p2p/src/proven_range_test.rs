@@ -1,10 +1,10 @@
 use ledger_core::{DecodeError, Digest, Encode, decode_exact};
 use proptest::prelude::*;
 
-use crate::authorization_proof::ProofOutput;
 use crate::hash::BlockHash;
 use crate::proven_range::ProvenRange;
 use crate::units::Height;
+use starknet_pq_authorization_proof::ProofOutput;
 
 fn sample(digest: Option<ProofOutput>) -> ProvenRange {
     ProvenRange {

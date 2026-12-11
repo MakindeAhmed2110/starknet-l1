@@ -13,8 +13,8 @@ use circuit_verifier::verify::{CircuitConfig, CircuitPublicData, verify_circuit}
 use circuits::blake::HashValue;
 use circuits_stark_verifier::order_hash_map::OrderedHashMap;
 use ledger_core::{DIGEST_LEN, Digest};
-use starknet_pq_p2p::authorization_proof::AuthorizationEntry;
-pub use starknet_pq_p2p::authorization_proof::MAX_AUTHORIZATION_PROOF_BYTES;
+use starknet_pq_authorization_proof::AuthorizationEntry;
+pub use starknet_pq_authorization_proof::MAX_AUTHORIZATION_PROOF_BYTES;
 use stwo::core::pcs::PcsConfig;
 use stwo::core::vcs::blake2_hash::Blake2sHash;
 use stwo_constraint_framework::preprocessed_columns::PreProcessedColumnId;

@@ -1,11 +1,11 @@
 use super::*;
-use crate::authorization_proof::ProofBytes;
 use crate::authorization_record::{AuthorizationRecord, KeyBits};
 use crate::block::test_support::{header, relayed, with_aux_pow};
 use crate::proven_ranges_reply::{ListedRange, RangeListing};
 use crate::transaction::test_support::transaction;
 use crate::tx_list_entry::EntryKeys;
 use ledger_core::{Digest, KeyHash, decode_exact};
+use starknet_pq_authorization_proof::ProofBytes;
 
 fn sample_handshake() -> Handshake {
     Handshake {

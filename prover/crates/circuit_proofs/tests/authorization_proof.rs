@@ -24,7 +24,7 @@ use fakes::FakeTxGenerator;
 use ledger_core::{
     Authorization, AuthorizationError, Digest, KeyHash, Signature, SignatureScheme, TxHash,
 };
-use starknet_pq_p2p::authorization_proof::AuthorizationEntry;
+use starknet_pq_authorization_proof::AuthorizationEntry;
 use stwo::core::fri::FriConfig;
 
 /// The first byte after the 16-byte channel salt, where the serializer writes the trace

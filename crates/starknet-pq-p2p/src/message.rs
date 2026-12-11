@@ -3,7 +3,6 @@
 //! `NotFound` travels inside the `Txs` and `BlockTxIds` replies. Each message is a tag byte
 //! followed by its fields.
 
-use crate::authorization_proof::MAX_AUTHORIZATION_PROOF_BYTES;
 use crate::aux_pow::AuxPow;
 use crate::block::{BlockHeader, HeaderWithAuxPow, MAX_TXS_PER_BLOCK_WIRE, RelayedBlock};
 use crate::hash::{BlockHash, TxHash};
@@ -16,6 +15,7 @@ use crate::units::{NetworkId, ProtocolVersion, Work};
 use ledger_core::{
     Decode, DecodeError, Encode, Reader, decode_list, decode_option, encode_list, encode_option,
 };
+use starknet_pq_authorization_proof::MAX_AUTHORIZATION_PROOF_BYTES;
 
 /// Most transaction IDs in one `TxAnnounce`.
 pub const MAX_TX_IDS_PER_ANNOUNCE: usize = 1_024;

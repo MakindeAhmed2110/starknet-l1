@@ -1,6 +1,6 @@
-use crate::authorization_proof::CHECKPOINT_ENTRIES;
 use crate::interval_size::IntervalSize;
 use crate::proven_ranges_reply::{MAX_PROVEN_RANGES_PER_REPLY, MAX_RECORDS_PER_REPLY};
+use starknet_pq_authorization_proof::CHECKPOINT_ENTRIES;
 
 const fn size(num_ranges: u64, num_records: u64, num_entries: u64) -> IntervalSize {
     IntervalSize {

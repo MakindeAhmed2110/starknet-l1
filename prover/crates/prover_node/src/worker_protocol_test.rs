@@ -4,7 +4,7 @@ use circuit_proofs::TxSignature;
 use fakes::FakeTxGenerator;
 use ledger_core::{DecodeError, Encode, SignatureScheme, decode_exact};
 
-use starknet_pq_p2p::authorization_proof::MAX_AUTHORIZATION_PROOF_BYTES;
+use starknet_pq_authorization_proof::MAX_AUTHORIZATION_PROOF_BYTES;
 
 use crate::worker_protocol::{
     JobId, MAX_PROVER_MESSAGE_BYTES, MAX_WORKER_MESSAGE_BYTES, NotProvenReason, ProofToCombine,

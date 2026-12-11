@@ -17,7 +17,7 @@ use circuit_proofs::{
 };
 use fakes::FakeTxGenerator;
 use ledger_core::SignatureScheme;
-use starknet_pq_p2p::authorization_proof::AuthorizationEntry;
+use starknet_pq_authorization_proof::AuthorizationEntry;
 
 /// Seed of the fake transactions both phases generate.
 const SEED: u64 = 0xa17;

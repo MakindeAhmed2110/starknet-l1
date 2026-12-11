@@ -19,7 +19,6 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::hash::Hash;
 use std::iter::repeat_n;
 
-use crate::authorization_proof::ProofOutput;
 use crate::authorization_record::{
     AuthorizationRecord, NotTheSigners, RecordSigners, check_record,
 };
@@ -39,7 +38,7 @@ use crate::node::fast_sync::{
 };
 use crate::node::{DisconnectReason, HeaderRefusal, Node, check_tx_rules, touched_address};
 use crate::peer::Peer;
-use crate::proof_verifier::ProofCheckId;
+use crate::proof_check::ProofCheckId;
 use crate::proven_ranges_reply::{ProvenRangesReply, RangeListing};
 use crate::release_outcome::ReleaseListEntry;
 use crate::rules::ConsensusRules;
@@ -50,6 +49,7 @@ use crate::storage::{
 use crate::transaction::{Transaction, TransactionBody};
 use crate::tx_list_entry::{TxListEntry, listed_tx_ids};
 use crate::units::PeerId;
+use starknet_pq_authorization_proof::ProofOutput;
 
 /// Most blocks of one interval a node syncs from proofs. The entries bound an interval's
 /// transactions, and nothing bounds its blocks: empty ones add no entry. A node holds an

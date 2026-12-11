@@ -11,6 +11,7 @@ description = "One Starknet L1 block producer as a process: the chain watch and 
 workspace = true
 
 [dependencies]
+starknet-pq-authorization-proof = { path = "../starknet-pq-authorization-proof" }
 starknet-pq-metrics = { path = "../starknet-pq-metrics" }
 starknet-pq-net = { path = "../starknet-pq-net" }
 starknet-pq-p2p = { path = "../starknet-pq-p2p" }

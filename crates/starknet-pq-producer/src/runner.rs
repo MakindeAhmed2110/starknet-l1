@@ -9,13 +9,13 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use starknet_pq_authorization_proof::ProofVerifier;
 use starknet_pq_net::service::{NodeEvent, NodeHandle, ServiceConfig, ServiceStopped, start};
 use starknet_pq_net::transport::NoSessionAuth;
 use starknet_pq_p2p::config::NodeConfig;
 use starknet_pq_p2p::hash::{Address, BlockHash};
 use starknet_pq_p2p::node::Node;
 use starknet_pq_p2p::producer::Template;
-use starknet_pq_p2p::proof_verifier::ProofVerifier;
 use starknet_pq_p2p::rules::ConsensusRules;
 use starknet_pq_p2p::storage::{ChainTip, MemoryStorage, Storage};
 use starknet_pq_p2p::units::Height;

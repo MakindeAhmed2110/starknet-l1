@@ -627,10 +627,10 @@ fn test_the_queue_of_delayed_transfers_reads_in_key_order_from_any_key() {
 
 #[test]
 fn the_proven_chain_is_kept_by_range_start_block_and_checkpoint_height() {
-    use crate::authorization_proof::{ProofBytes, ProofOutput};
     use crate::authorization_record::{AuthorizationRecord, KeyBits};
     use crate::chain_proof::ChainProof;
     use crate::proven_range::ProvenRange;
+    use starknet_pq_authorization_proof::{ProofBytes, ProofOutput};
 
     let (genesis_hash, first_hash) = (BlockHash::from([1; 32]), BlockHash::from([2; 32]));
     let range = ProvenRange {

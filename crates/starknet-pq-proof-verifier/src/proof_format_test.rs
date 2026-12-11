@@ -1,5 +1,5 @@
 use crate::proof_config::AuthorizationProofConfig;
-use starknet_pq_p2p::authorization_proof::STANDARD_PROOF_FORMAT;
+use starknet_pq_authorization_proof::STANDARD_PROOF_FORMAT;
 
 use crate::proof_format::{INSECURE_TEST_PROOF_FORMAT, ProofFormat, digest_of_hex};
 

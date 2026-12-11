@@ -6,7 +6,6 @@
 use core::fmt;
 use std::sync::Arc;
 
-use crate::authorization_proof::{CHECKPOINT_ENTRIES, ProofBytes, ProofOutput};
 use crate::authorization_record::{
     AuthorizationRecord, NotTheSigners, RecordSigners, SignerKeys, check_record, covered_entries,
 };
@@ -16,7 +15,7 @@ use crate::hash::{BlockHash, TxHash};
 use crate::interval_size::IntervalSize;
 use crate::message::Message;
 use crate::node::{Action, DisconnectReason, Node};
-use crate::proof_verifier::{ProofCheckId, ProofVerifier};
+use crate::proof_check::ProofCheckId;
 use crate::proven_range::ProvenRange;
 use crate::proven_ranges_reply::{
     ListedRange, MAX_PROVEN_RANGES_PER_REPLY, MAX_RECORDS_PER_REPLY, ProvenRangesReply,
@@ -26,6 +25,8 @@ use crate::rules::ConsensusRules;
 use crate::storage::{Storage, WriteOp};
 use crate::tx_list_entry::{TxListEntry, listed_tx_ids};
 use crate::units::{Height, PeerId};
+use starknet_pq_authorization_proof::ProofVerifier;
+use starknet_pq_authorization_proof::{CHECKPOINT_ENTRIES, ProofBytes, ProofOutput};
 
 /// `PROOF_REQUEST_TIMEOUT` of design §8.10: how long a peer has to answer a request for proven
 /// ranges before the node asks another.

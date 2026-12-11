@@ -1,6 +1,6 @@
 use fakes::FakeTxGenerator;
 use ledger_core::{Decode, DecodeError, Encode, SignatureScheme, decode_exact};
-use starknet_pq_p2p::authorization_proof::AuthorizationEntry;
+use starknet_pq_authorization_proof::AuthorizationEntry;
 
 use crate::tx_signature::TxSignature;
 

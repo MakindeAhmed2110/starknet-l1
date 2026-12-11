@@ -21,7 +21,7 @@
 //! - `slh_circuit`: SLH-BLAKE2s-128s verification in the circuit.
 //! - `tx_signature`: [`TxSignature`], a signature for a proof to cover, and its entry. The
 //!   entries and the digest of a list of them are the peer protocol's
-//!   (`starknet_pq_p2p::authorization_proof`).
+//!   (`starknet_pq_authorization_proof`).
 //! - `authorization_circuit`: the leaf circuit.
 //! - `tree_circuits`: building and checking the leaf and fold circuits of a config, and
 //!   committing to them once, for all the proofs a prover makes to borrow.

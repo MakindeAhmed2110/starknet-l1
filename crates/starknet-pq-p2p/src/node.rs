@@ -12,7 +12,6 @@ use std::sync::Arc;
 
 use ledger_core::{ConfigInForce, ConfigRowError, MAX_BLOCK_TIMESTAMP, PendingChangeTiming};
 
-use crate::authorization_proof::{ProofBytes, ProofOutput};
 use crate::authorization_record::RecordSigners;
 use crate::aux_pow::{AuxPow, AuxPowError};
 use crate::block::{BlockHeader, HeaderWithAuxPow, RelayedBlock};
@@ -33,7 +32,7 @@ use crate::pool::{PoolEntry, TxPool, priority_fee};
 use crate::producer::{
     BlockContent, BuiltBlock, SharedTemplate, Template, TemplateCandidate, select_transactions,
 };
-use crate::proof_verifier::{ProofCheckId, ProofVerifier};
+use crate::proof_check::ProofCheckId;
 use crate::recent::RecentSet;
 use crate::release_outcome::{ReleaseEffect, ReleaseListEntry};
 use crate::rules::ConsensusRules;
@@ -54,6 +53,8 @@ use crate::tx_list_entry::{TxListEntry, listed_tx_ids};
 use crate::tx_placement::TxPlacement;
 use crate::units::{Height, NetworkId, PeerId, ProtocolVersion, Work};
 use crate::waiting::Waiting;
+use starknet_pq_authorization_proof::ProofVerifier;
+use starknet_pq_authorization_proof::{ProofBytes, ProofOutput};
 
 #[path = "fast_sync.rs"]
 pub(crate) mod fast_sync;

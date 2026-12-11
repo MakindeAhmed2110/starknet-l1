@@ -4,13 +4,13 @@ use ledger_core::{
 };
 use proptest::prelude::*;
 
-use crate::authorization_proof::AuthorizationEntry;
 use crate::authorization_record::{
     AuthorizationRecord, KeyBitOutOfRange, KeyBits, NotTheSigners, RecordSigners, SignerKeys,
     check_record, covered_entries, record_of,
 };
 use crate::transaction::test_support::{TEST_SCHEME, transaction};
 use crate::transaction::{SignatureScheme, Transaction};
+use starknet_pq_authorization_proof::AuthorizationEntry;
 
 fn key_hash(byte: u8) -> KeyHash {
     KeyHash(Digest([byte; 32]))

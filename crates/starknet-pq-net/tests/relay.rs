@@ -14,13 +14,14 @@ use ledger_core::{
     DelayBounds, DelayParams, GasEffect, Salt, SignerSet, SigningKey, TipCaps, TransactionVersion,
     WatchtowerWhitelist, action_gas, num_required_signatures,
 };
+use starknet_pq_authorization_proof::ProofVerifier;
+use starknet_pq_authorization_proof::{AuthorizationEntry, ProofBytes, ProofOutput};
 use starknet_pq_net::framing::{read_message, write_message};
 use starknet_pq_net::service::{
     AccountAtTip, BlockContents, BlockParts, BlockSelector, MissingReleaseList, NodeEvent,
     NodeHandle, ServiceConfig, SubmitReport, SyncState, TipWithHeader, TxStatus, start,
 };
 use starknet_pq_net::transport::{NoSessionAuth, dial};
-use starknet_pq_p2p::authorization_proof::{AuthorizationEntry, ProofBytes, ProofOutput};
 use starknet_pq_p2p::aux_pow::{AuxPow, AuxPowError, ChainId};
 use starknet_pq_p2p::bitcoin_job::BitcoinJob;
 use starknet_pq_p2p::block::BlockHeader;
@@ -35,7 +36,6 @@ use starknet_pq_p2p::node::{
     SubmitOutcome,
 };
 use starknet_pq_p2p::pool::PoolLimits;
-use starknet_pq_p2p::proof_verifier::ProofVerifier;
 use starknet_pq_p2p::proven_ranges_reply::{ListedRange, RangeListing};
 use starknet_pq_p2p::release_outcome::ReleaseListEntry;
 use starknet_pq_p2p::rules::{BasePriceRule, FixedTargetRules};

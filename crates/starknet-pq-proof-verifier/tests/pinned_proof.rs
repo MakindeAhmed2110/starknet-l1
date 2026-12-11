@@ -9,8 +9,8 @@
 
 use fakes::FakeTxGenerator;
 use ledger_core::{Digest, KeyHash, SignatureScheme};
-use starknet_pq_p2p::authorization_proof::{AuthorizationEntry, ProofBytes, ProofOutput};
-use starknet_pq_p2p::proof_verifier::ProofVerifier;
+use starknet_pq_authorization_proof::ProofVerifier;
+use starknet_pq_authorization_proof::{AuthorizationEntry, ProofBytes, ProofOutput};
 use starknet_pq_proof_verifier::{AuthorizationVerifier, FormatVerifier, ProofFormat, VerifyError};
 
 /// The seed of the vector's signatures in the prover workspace's test.

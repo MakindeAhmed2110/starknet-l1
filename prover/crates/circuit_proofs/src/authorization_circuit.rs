@@ -21,7 +21,7 @@
 //! are keys of its account's definition, enough of them, which a node checks against its state
 //! (design §8.3).
 //!
-//! [`authorization_list_hash`]: starknet_pq_p2p::authorization_proof::authorization_list_hash
+//! [`authorization_list_hash`]: starknet_pq_authorization_proof::authorization_list_hash
 
 use circuit_common::N_RESERVED;
 use circuits::context::{Context, FinalizedContext, Var};
@@ -29,7 +29,7 @@ use circuits::ivalue::{IValue, NoValue};
 use ledger_core::authorization::{ADDRESS_TAG, TX_AUTHORIZATION_CONTEXT};
 use ledger_core::hash::domain_prefix;
 use ledger_core::{DIGEST_LEN, Encode, SignatureScheme};
-use starknet_pq_p2p::authorization_proof::AUTHORIZATION_LIST_TAG;
+use starknet_pq_authorization_proof::AUTHORIZATION_LIST_TAG;
 use stwo::core::fields::qm31::QM31;
 
 use crate::byte_wires::{
