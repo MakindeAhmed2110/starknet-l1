@@ -259,26 +259,6 @@ pub fn is_miner_command(args: &[OsString]) -> bool {
     args.first().is_some_and(|command| command == MINER_COMMAND)
 }
 
-/// Whether `arg` tells that the command line may hold a password where another argument is
-/// read: it is the password's flag, or that flag or the URL's with more joined to it (a URL
-/// may hold a user and a password), written with one dash or two; or it is itself a URL with
-/// a user, wherever it stands.
-fn may_hold_a_secret(arg: &OsString) -> bool {
-    let arg = arg.to_string_lossy();
-    let name_and_more = arg.trim_start_matches('-');
-    let joined_to = |flag: &str| {
-        name_and_more
-            .strip_prefix(flag.trim_start_matches('-'))
-            .is_some_and(|more| !more.is_empty())
-    };
-    let url_with_a_user = arg.contains("://") && arg.contains('@');
-    url_with_a_user
-        || arg.starts_with('-')
-            && (name_and_more == MINING_PASSWORD_FLAG.trim_start_matches('-')
-                || joined_to(MINING_PASSWORD_FLAG)
-                || joined_to(MINING_RPC_FLAG))
-}
-
 /// What this miner's command line asks for.
 #[derive(Debug)]
 pub enum RpcMinerCommand {
@@ -298,33 +278,6 @@ enum ValueFlag {
     Threads,
     StatusSecs,
     RunSecs,
-}
-
-fn unicode(arg: &OsString) -> Result<&str, CliError> {
-    arg.to_str().ok_or_else(|| CliError::NotUnicode {
-        lossy: arg.to_string_lossy().into_owned(),
-    })
-}
-
-/// The address `value` writes: 64 hex digits, with or without `0x` before them.
-fn parse_reward_address(value: &str) -> Result<Address, RpcMinerCliError> {
-    let not_an_address = || RpcMinerCliError::NotARewardAddress {
-        value: value.to_owned(),
-    };
-    let digits = value.strip_prefix("0x").unwrap_or(value).as_bytes();
-    let (digit_pairs, odd_digit) = digits.as_chunks::<2>();
-    let mut address_bytes = [0u8; 32];
-    if digit_pairs.len() != address_bytes.len() || !odd_digit.is_empty() {
-        return Err(not_an_address());
-    }
-    for (address_byte, [high_digit, low_digit]) in address_bytes.iter_mut().zip(digit_pairs) {
-        let nibble = |digit: u8| char::from(digit).to_digit(16);
-        let (Some(high), Some(low)) = (nibble(*high_digit), nibble(*low_digit)) else {
-            return Err(not_an_address());
-        };
-        *address_byte = u8::try_from(high * 16 + low).expect("two hex digits are below 256");
-    }
-    Ok(Address::from(address_bytes))
 }
 
 /// Parses `args`, the arguments after the program name, the first of which is the command,
@@ -449,6 +402,53 @@ fn parse_rpc_miner_config(args: &[OsString]) -> Result<RpcMinerConfig, RpcMinerC
         run_for,
         verbose,
     })
+}
+
+/// Whether `arg` tells that the command line may hold a password where another argument is
+/// read: it is the password's flag, or that flag or the URL's with more joined to it (a URL
+/// may hold a user and a password), written with one dash or two; or it is itself a URL with
+/// a user, wherever it stands.
+fn may_hold_a_secret(arg: &OsString) -> bool {
+    let arg = arg.to_string_lossy();
+    let name_and_more = arg.trim_start_matches('-');
+    let joined_to = |flag: &str| {
+        name_and_more
+            .strip_prefix(flag.trim_start_matches('-'))
+            .is_some_and(|more| !more.is_empty())
+    };
+    let url_with_a_user = arg.contains("://") && arg.contains('@');
+    url_with_a_user
+        || arg.starts_with('-')
+            && (name_and_more == MINING_PASSWORD_FLAG.trim_start_matches('-')
+                || joined_to(MINING_PASSWORD_FLAG)
+                || joined_to(MINING_RPC_FLAG))
+}
+
+fn unicode(arg: &OsString) -> Result<&str, CliError> {
+    arg.to_str().ok_or_else(|| CliError::NotUnicode {
+        lossy: arg.to_string_lossy().into_owned(),
+    })
+}
+
+/// The address `value` writes: 64 hex digits, with or without `0x` before them.
+fn parse_reward_address(value: &str) -> Result<Address, RpcMinerCliError> {
+    let not_an_address = || RpcMinerCliError::NotARewardAddress {
+        value: value.to_owned(),
+    };
+    let digits = value.strip_prefix("0x").unwrap_or(value).as_bytes();
+    let (digit_pairs, odd_digit) = digits.as_chunks::<2>();
+    let mut address_bytes = [0u8; 32];
+    if digit_pairs.len() != address_bytes.len() || !odd_digit.is_empty() {
+        return Err(not_an_address());
+    }
+    for (address_byte, [high_digit, low_digit]) in address_bytes.iter_mut().zip(digit_pairs) {
+        let nibble = |digit: u8| char::from(digit).to_digit(16);
+        let (Some(high), Some(low)) = (nibble(*high_digit), nibble(*low_digit)) else {
+            return Err(not_an_address());
+        };
+        *address_byte = u8::try_from(high * 16 + low).expect("two hex digits are below 256");
+    }
+    Ok(Address::from(address_bytes))
 }
 
 #[cfg(test)]

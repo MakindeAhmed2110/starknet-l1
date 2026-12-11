@@ -60,24 +60,6 @@ enum Presented {
     UserColonPassword(Zeroizing<Vec<u8>>),
 }
 
-/// What `authorization`, a request's `Authorization` header, presents.
-fn presented(authorization: Option<&HeaderValue>) -> Presented {
-    let Some(authorization) = authorization else {
-        return Presented::Nothing;
-    };
-    if authorization.len() > MAX_AUTHORIZATION_BYTES {
-        return Presented::Unreadable;
-    }
-    let Some(encoded) = authorization.as_bytes().strip_prefix(BASIC_PREFIX) else {
-        return Presented::Unreadable;
-    };
-    STANDARD
-        .decode(encoded.trim_ascii())
-        .map_or(Presented::Unreadable, |user_colon_password| {
-            Presented::UserColonPassword(Zeroizing::new(user_colon_password))
-        })
-}
-
 /// Whether a request is served, and if not, whether its caller waits for the refusal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Verdict {
@@ -86,45 +68,6 @@ enum Verdict {
     Unauthorized,
     /// A credential was presented and is not one of `auth`'s.
     WrongCredential,
-}
-
-fn verdict(auth: &MiningAuth, authorization: Option<&HeaderValue>) -> Verdict {
-    let MiningAuth::Required(credentials) = auth else {
-        return Verdict::Authorized;
-    };
-    match presented(authorization) {
-        Presented::Nothing => Verdict::Unauthorized,
-        Presented::Unreadable => Verdict::WrongCredential,
-        Presented::UserColonPassword(user_colon_password) => {
-            if credentials.accept(&user_colon_password) {
-                Verdict::Authorized
-            } else {
-                Verdict::WrongCredential
-            }
-        }
-    }
-}
-
-fn empty_response(status: StatusCode) -> HttpResponse {
-    let mut response = HttpResponse::new(HttpBody::empty());
-    *response.status_mut() = status;
-    response
-}
-
-fn unauthorized() -> HttpResponse {
-    let mut response = empty_response(StatusCode::UNAUTHORIZED);
-    response
-        .headers_mut()
-        .insert(WWW_AUTHENTICATE, HeaderValue::from_static(BASIC_CHALLENGE));
-    response
-}
-
-fn method_not_allowed() -> HttpResponse {
-    let mut response = empty_response(StatusCode::METHOD_NOT_ALLOWED);
-    response
-        .headers_mut()
-        .insert(ALLOW, HeaderValue::from_static("POST"));
-    response
 }
 
 /// The layer that puts [`MiningHttp`] in front of the service that answers the calls.
@@ -206,6 +149,63 @@ where
             }
         }
     }
+}
+
+fn verdict(auth: &MiningAuth, authorization: Option<&HeaderValue>) -> Verdict {
+    let MiningAuth::Required(credentials) = auth else {
+        return Verdict::Authorized;
+    };
+    match presented(authorization) {
+        Presented::Nothing => Verdict::Unauthorized,
+        Presented::Unreadable => Verdict::WrongCredential,
+        Presented::UserColonPassword(user_colon_password) => {
+            if credentials.accept(&user_colon_password) {
+                Verdict::Authorized
+            } else {
+                Verdict::WrongCredential
+            }
+        }
+    }
+}
+
+/// What `authorization`, a request's `Authorization` header, presents.
+fn presented(authorization: Option<&HeaderValue>) -> Presented {
+    let Some(authorization) = authorization else {
+        return Presented::Nothing;
+    };
+    if authorization.len() > MAX_AUTHORIZATION_BYTES {
+        return Presented::Unreadable;
+    }
+    let Some(encoded) = authorization.as_bytes().strip_prefix(BASIC_PREFIX) else {
+        return Presented::Unreadable;
+    };
+    STANDARD
+        .decode(encoded.trim_ascii())
+        .map_or(Presented::Unreadable, |user_colon_password| {
+            Presented::UserColonPassword(Zeroizing::new(user_colon_password))
+        })
+}
+
+fn empty_response(status: StatusCode) -> HttpResponse {
+    let mut response = HttpResponse::new(HttpBody::empty());
+    *response.status_mut() = status;
+    response
+}
+
+fn unauthorized() -> HttpResponse {
+    let mut response = empty_response(StatusCode::UNAUTHORIZED);
+    response
+        .headers_mut()
+        .insert(WWW_AUTHENTICATE, HeaderValue::from_static(BASIC_CHALLENGE));
+    response
+}
+
+fn method_not_allowed() -> HttpResponse {
+    let mut response = empty_response(StatusCode::METHOD_NOT_ALLOWED);
+    response
+        .headers_mut()
+        .insert(ALLOW, HeaderValue::from_static("POST"));
+    response
 }
 
 #[cfg(test)]

@@ -88,52 +88,6 @@ pub fn adrs_words(adrs: &Adrs) -> [u32; ADRS_WORDS] {
     ]
 }
 
-/// The address's 20 bytes: its words, little-endian.
-fn adrs_bytes(adrs: &Adrs) -> [u8; 4 * ADRS_WORDS] {
-    let mut bytes = [0; 4 * ADRS_WORDS];
-    for (chunk, word) in bytes
-        .as_chunks_mut::<4>()
-        .0
-        .iter_mut()
-        .zip(adrs_words(adrs))
-    {
-        chunk.copy_from_slice(&word.to_le_bytes());
-    }
-    bytes
-}
-
-/// The first n bytes of the ledger hash of `parts`, concatenated, under `tag`.
-fn hash_n(tag: DomainTag, parts: &[&[u8]]) -> Node {
-    truncate(Blake2s256::hash(tag, &parts.concat()).0)
-}
-
-/// The first n bytes of the ledger hash under `tag` of the public seed, the address and the
-/// `M` values, assembled on the stack, which is zeroized after: `F`, `PRF` and `H`, millions of
-/// calls per signature.
-fn hash_n_fixed<const VALUES: usize>(
-    tag: DomainTag,
-    pk_seed: &Node,
-    adrs: &Adrs,
-    values: [&Node; VALUES],
-) -> Node {
-    const HEADER: usize = N + 4 * ADRS_WORDS;
-    let mut data = [0u8; HEADER + 2 * N];
-    data[..N].copy_from_slice(pk_seed);
-    data[N..HEADER].copy_from_slice(&adrs_bytes(adrs));
-    for (chunk, value) in data[HEADER..].as_chunks_mut::<N>().0.iter_mut().zip(values) {
-        chunk.copy_from_slice(value);
-    }
-    let node = truncate(Blake2s256::hash(tag, &data[..HEADER + VALUES * N]).0);
-    data.zeroize();
-    node
-}
-
-fn truncate(digest: [u8; 32]) -> Node {
-    digest[..N]
-        .try_into()
-        .expect("a 32-byte digest has n bytes")
-}
-
 /// The BLAKE2s instantiation of SLH-DSA's hash functions.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Blake2sSlh;
@@ -205,6 +159,52 @@ impl SlhHash for Blake2sSlh {
         parts.extend(values.iter().map(|value| value.as_slice()));
         hash_n(T_TAG, &parts)
     }
+}
+
+/// The address's 20 bytes: its words, little-endian.
+fn adrs_bytes(adrs: &Adrs) -> [u8; 4 * ADRS_WORDS] {
+    let mut bytes = [0; 4 * ADRS_WORDS];
+    for (chunk, word) in bytes
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(adrs_words(adrs))
+    {
+        chunk.copy_from_slice(&word.to_le_bytes());
+    }
+    bytes
+}
+
+/// The first n bytes of the ledger hash of `parts`, concatenated, under `tag`.
+fn hash_n(tag: DomainTag, parts: &[&[u8]]) -> Node {
+    truncate(Blake2s256::hash(tag, &parts.concat()).0)
+}
+
+/// The first n bytes of the ledger hash under `tag` of the public seed, the address and the
+/// `M` values, assembled on the stack, which is zeroized after: `F`, `PRF` and `H`, millions of
+/// calls per signature.
+fn hash_n_fixed<const VALUES: usize>(
+    tag: DomainTag,
+    pk_seed: &Node,
+    adrs: &Adrs,
+    values: [&Node; VALUES],
+) -> Node {
+    const HEADER: usize = N + 4 * ADRS_WORDS;
+    let mut data = [0u8; HEADER + 2 * N];
+    data[..N].copy_from_slice(pk_seed);
+    data[N..HEADER].copy_from_slice(&adrs_bytes(adrs));
+    for (chunk, value) in data[HEADER..].as_chunks_mut::<N>().0.iter_mut().zip(values) {
+        chunk.copy_from_slice(value);
+    }
+    let node = truncate(Blake2s256::hash(tag, &data[..HEADER + VALUES * N]).0);
+    data.zeroize();
+    node
+}
+
+fn truncate(digest: [u8; 32]) -> Node {
+    digest[..N]
+        .try_into()
+        .expect("a 32-byte digest has n bytes")
 }
 
 #[cfg(test)]

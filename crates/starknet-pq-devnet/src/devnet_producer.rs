@@ -484,49 +484,6 @@ pub struct RunExtras {
     pub on_launch: Option<OnLaunch>,
 }
 
-/// What `config` makes of the process, for its metrics.
-fn process_info(config: &DevnetConfig) -> ProcessInfo {
-    let role = if config.payment_interval.is_some() {
-        Role::Wallet
-    } else if config.producer_id.is_some() {
-        Role::Producer
-    } else {
-        Role::Relay
-    };
-    ProcessInfo {
-        network: config.params.network,
-        scheme: config.params.scheme,
-        role,
-        difficulty: config.params.difficulty,
-        block_interval_secs: config.params.block_interval_secs,
-        start_time_secs: now_secs(),
-        wallet_load: config.payment_interval.map(|payment_interval| WalletLoad {
-            // As the wallet loop in `launch` paces them.
-            payment_interval: payment_interval.max(MIN_PAYMENT_INTERVAL),
-            payment_gas: fake_payment_gas(),
-        }),
-    }
-}
-
-/// Why `task` ended, once it has; never, without a task.
-async fn task_end(task: Option<&mut JoinHandle<TaskStopped>>) -> String {
-    match task {
-        Some(task) => match task.await {
-            Ok(stopped) => stopped.to_string(),
-            Err(join_error) => join_error.to_string(),
-        },
-        None => std::future::pending().await,
-    }
-}
-
-/// The next connection to the metrics endpoint; never, without an endpoint.
-async fn next_scrape(metrics_listener: Option<&TcpListener>) -> io::Result<tokio::net::TcpStream> {
-    match metrics_listener {
-        Some(metrics_listener) => metrics_listener.accept().await.map(|(stream, _)| stream),
-        None => std::future::pending().await,
-    }
-}
-
 /// Launches the producer, writes a status line to `out` every `config.status_interval` for
 /// `config.run_for` (or until Ctrl-C or SIGTERM), and returns the last status. With
 /// `config.metrics_listen`, answers scrapes of the metrics there meanwhile, each with the
@@ -716,4 +673,47 @@ pub async fn run_with(
     }
     producer.shutdown().await;
     served
+}
+
+/// What `config` makes of the process, for its metrics.
+fn process_info(config: &DevnetConfig) -> ProcessInfo {
+    let role = if config.payment_interval.is_some() {
+        Role::Wallet
+    } else if config.producer_id.is_some() {
+        Role::Producer
+    } else {
+        Role::Relay
+    };
+    ProcessInfo {
+        network: config.params.network,
+        scheme: config.params.scheme,
+        role,
+        difficulty: config.params.difficulty,
+        block_interval_secs: config.params.block_interval_secs,
+        start_time_secs: now_secs(),
+        wallet_load: config.payment_interval.map(|payment_interval| WalletLoad {
+            // As the wallet loop in `launch` paces them.
+            payment_interval: payment_interval.max(MIN_PAYMENT_INTERVAL),
+            payment_gas: fake_payment_gas(),
+        }),
+    }
+}
+
+/// Why `task` ended, once it has; never, without a task.
+async fn task_end(task: Option<&mut JoinHandle<TaskStopped>>) -> String {
+    match task {
+        Some(task) => match task.await {
+            Ok(stopped) => stopped.to_string(),
+            Err(join_error) => join_error.to_string(),
+        },
+        None => std::future::pending().await,
+    }
+}
+
+/// The next connection to the metrics endpoint; never, without an endpoint.
+async fn next_scrape(metrics_listener: Option<&TcpListener>) -> io::Result<tokio::net::TcpStream> {
+    match metrics_listener {
+        Some(metrics_listener) => metrics_listener.accept().await.map(|(stream, _)| stream),
+        None => std::future::pending().await,
+    }
 }

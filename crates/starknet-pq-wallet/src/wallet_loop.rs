@@ -56,32 +56,6 @@ pub enum Routing {
     OnePeerPerAccount,
 }
 
-/// The peer account `account` announces to among `peers`, the connected pool peers in address
-/// order.
-fn peer_of(account: usize, peers: &[(PeerId, SocketAddr)]) -> Option<PeerId> {
-    (!peers.is_empty()).then(|| peers[account % peers.len()].0)
-}
-
-/// Hands `transaction` of account `account` to the node and has it announced as `routing`
-/// says, also if the peers were told before.
-async fn announce(
-    handle: &NodeHandle,
-    routing: Routing,
-    account: usize,
-    transaction: Transaction,
-) -> Result<SubmitOutcome, ServiceStopped> {
-    if routing == Routing::OnePeerPerAccount
-        && let Some(peer) = peer_of(account, &handle.pool_peers().await?)
-    {
-        return handle.submit_transaction_to(transaction, peer).await;
-    }
-    let tx_id = transaction.tx_hash();
-    // The node may have dropped it; hand it over again, then announce it.
-    let outcome = handle.submit_transaction(transaction).await?;
-    handle.rebroadcast_transaction(tx_id).await?;
-    Ok(outcome)
-}
-
 /// A wallet shared between its loop and whoever reads its figures.
 pub type SharedWallet = Arc<Mutex<Wallet>>;
 
@@ -217,6 +191,32 @@ pub fn spawn(
         }
         info!(target: "wallet", "wallet stopped");
     })
+}
+
+/// Hands `transaction` of account `account` to the node and has it announced as `routing`
+/// says, also if the peers were told before.
+async fn announce(
+    handle: &NodeHandle,
+    routing: Routing,
+    account: usize,
+    transaction: Transaction,
+) -> Result<SubmitOutcome, ServiceStopped> {
+    if routing == Routing::OnePeerPerAccount
+        && let Some(peer) = peer_of(account, &handle.pool_peers().await?)
+    {
+        return handle.submit_transaction_to(transaction, peer).await;
+    }
+    let tx_id = transaction.tx_hash();
+    // The node may have dropped it; hand it over again, then announce it.
+    let outcome = handle.submit_transaction(transaction).await?;
+    handle.rebroadcast_transaction(tx_id).await?;
+    Ok(outcome)
+}
+
+/// The peer account `account` announces to among `peers`, the connected pool peers in address
+/// order.
+fn peer_of(account: usize, peers: &[(PeerId, SocketAddr)]) -> Option<PeerId> {
+    (!peers.is_empty()).then(|| peers[account % peers.len()].0)
 }
 
 /// The account a round sends an order from.

@@ -231,51 +231,6 @@ impl Fee {
     }
 }
 
-/// Checks 6 of the module's list: the price against the base price, and what the gas costs
-/// at the prices of whoever pays.
-fn fee_of(pricing: Pricing, gas: u64, price: Amount, priority: Amount) -> Result<Fee, TxFailure> {
-    match pricing {
-        Pricing::InBlock { base_price } => {
-            let priority_fee_per_gas = priority_fee_per_gas(price, priority, base_price)
-                .ok_or(TxFailure::PriceBelowBase)?;
-            let total =
-                fee_in_block(gas, price, priority, base_price).ok_or(TxFailure::Overflow)?;
-            let priority_fee = u128::from(gas)
-                .checked_mul(*priority_fee_per_gas)
-                .expect("the priority fee is part of the total fee, which fits a u128");
-            Ok(Fee {
-                total,
-                priority_fee,
-            })
-        }
-        Pricing::AtMost => Ok(Fee {
-            total: max_fee(gas, price).ok_or(TxFailure::Overflow)?,
-            priority_fee: 0,
-        }),
-    }
-}
-
-/// Checks that `key_hash` signs for the account with `definition`, its config in force: it is
-/// one of its keys, and one signature meets its threshold. Returns it as bits under
-/// `definition` and as the hashes of those bits.
-fn check_key(
-    role: SignerRole,
-    key_hash: KeyHash,
-    definition: &AccountDefinition,
-) -> Result<(KeyBits, Vec<KeyHash>), TxFailure> {
-    let key_bits = KeyBits::naming(&[key_hash], definition)
-        .map_err(|key_hash| TxFailure::NotAKey { role, key_hash })?;
-    let threshold = definition.threshold();
-    if threshold > 1 {
-        return Err(TxFailure::ThresholdNotMet {
-            role,
-            threshold,
-            num_signers: 1,
-        });
-    }
-    Ok((key_bits, vec![key_hash]))
-}
-
 /// The config in force of the account at `address` in a block stamped `now`, with what the
 /// rules read of the rest of its row; `None` for an account with no config row. The one way a
 /// rule reads a config.
@@ -330,121 +285,6 @@ pub(crate) fn longest_active_alert_step_seconds(
         }
     }
     Ok(longest_step_seconds)
-}
-
-/// Whether the account at `address` may hold `definition` as its config
-/// (`docs/agents/ACCOUNT_TX_DESIGN.md`, 3.1): what a declaration and the config a change
-/// gives are held to. Its delays are within the network's bounds, it names its own account
-/// neither as its guardian nor among its watchtowers, and every watchtower it names is on the
-/// network's whitelist.
-fn check_config(
-    params: &ExecutionParams,
-    address: Address,
-    definition: &AccountDefinition,
-) -> Result<(), TxFailure> {
-    let delay_params = &params.delay_params;
-    delay_params
-        .delay_bounds()
-        .check_definition(definition)
-        .map_err(TxFailure::DelayNotAllowed)?;
-    if definition.guardian() == Some(address) || definition.watchtowers().contains(&address) {
-        return Err(TxFailure::ConfigNamesItself);
-    }
-    for watchtower in definition.watchtowers() {
-        if !delay_params.watchtower_whitelist().contains(watchtower) {
-            return Err(TxFailure::WatchtowerNotOnWhitelist {
-                watchtower: *watchtower,
-            });
-        }
-    }
-    Ok(())
-}
-
-/// Whether an action of the kind of `action` may be signed by `signer_set` on an account
-/// whose config in force is `definition` (`docs/agents/ACCOUNT_TX_DESIGN.md`, part 1).
-fn is_signer_set_allowed(
-    definition: &AccountDefinition,
-    action: &Action,
-    signer_set: SignerSet,
-) -> bool {
-    if definition.guardian().is_none() {
-        return signer_set == SignerSet::Owner;
-    }
-    match action {
-        Action::Transfers(_) => signer_set == SignerSet::Both,
-        Action::ChangeDefinition(_) => true,
-        Action::Alert(_) => signer_set == SignerSet::Owner,
-    }
-}
-
-/// Check 4 of the module's list for an action whose sender has the config in force
-/// `definition`. Returns the guardian's config in force for an action the guardian signs, by
-/// both or alone, which the gas counts the threshold of, and the keys that signed. `signers`
-/// are those of the body's signer set: the owner's key is checked under `definition`, and the
-/// guardian's under its own config in force.
-fn check_signers(
-    state: &mut BlockState<'_, impl StateStorage>,
-    params: &ExecutionParams,
-    now: u64,
-    definition: &AccountDefinition,
-    body: &ActionBody,
-    signers: Signers,
-) -> Result<(Option<AccountDefinition>, ResolvedSigners), TxFailure> {
-    let signer_set = body.signer_set;
-    if signers.signer_set() != signer_set {
-        return Err(TxFailure::SignersNotOfSignerSet {
-            signer_set,
-            signers_signer_set: signers.signer_set(),
-        });
-    }
-    if !is_signer_set_allowed(definition, &body.action, signer_set) {
-        return Err(TxFailure::SignerSetNotAllowed { signer_set });
-    }
-    if signer_set == SignerSet::Guardian
-        && matches!(definition.recovery_delay(), RecoveryDelay::Never)
-    {
-        return Err(TxFailure::RecoveryOff);
-    }
-    let (owner_keys, owner) = match signers.owner() {
-        Some(owner) => check_key(SignerRole::Owner, *owner, definition)?,
-        None => (KeyBits::NONE, Vec::new()),
-    };
-    let Some(custodian) = signers.custodian() else {
-        let resolved = ResolvedSigners {
-            signer_keys: SignerKeys {
-                owner_keys,
-                custody_keys: KeyBits::NONE,
-            },
-            key_hashes: RecordSigners {
-                owner,
-                custodian: Vec::new(),
-            },
-        };
-        return Ok((None, resolved));
-    };
-    // `is_signer_set_allowed` let none through on an account with no guardian but the owner
-    // alone.
-    let guardian = definition
-        .guardian()
-        .ok_or(TxFailure::SignerSetNotAllowed { signer_set })?;
-    let guardian_definition = config_in_force(state, params, now, guardian)?
-        .ok_or(TxFailure::CustodianHasNoDefinition)?
-        .definition;
-    let (custody_keys, custodian) =
-        check_key(SignerRole::Custodian, *custodian, &guardian_definition)?;
-    let resolved = ResolvedSigners {
-        signer_keys: SignerKeys {
-            owner_keys,
-            custody_keys,
-        },
-        key_hashes: RecordSigners { owner, custodian },
-    };
-    Ok((Some(guardian_definition), resolved))
-}
-
-/// The sum of the amounts of `transfers` ([`total_amount`]): a sum that overflows is invalid.
-fn total_of(transfers: &Transfers) -> Result<Amount, TxFailure> {
-    total_amount(transfers.as_slice()).ok_or(TxFailure::Overflow)
 }
 
 /// The sum of the amounts of a delayed transfer's `transfers`, which its request found to fit a
@@ -784,6 +624,166 @@ fn request_alert(
     action.sender.alert_raised_at = raised_at;
     state.set_account(watchtower, action.sender);
     Ok(fee.outcome(gas, None))
+}
+
+/// Checks 6 of the module's list: the price against the base price, and what the gas costs
+/// at the prices of whoever pays.
+fn fee_of(pricing: Pricing, gas: u64, price: Amount, priority: Amount) -> Result<Fee, TxFailure> {
+    match pricing {
+        Pricing::InBlock { base_price } => {
+            let priority_fee_per_gas = priority_fee_per_gas(price, priority, base_price)
+                .ok_or(TxFailure::PriceBelowBase)?;
+            let total =
+                fee_in_block(gas, price, priority, base_price).ok_or(TxFailure::Overflow)?;
+            let priority_fee = u128::from(gas)
+                .checked_mul(*priority_fee_per_gas)
+                .expect("the priority fee is part of the total fee, which fits a u128");
+            Ok(Fee {
+                total,
+                priority_fee,
+            })
+        }
+        Pricing::AtMost => Ok(Fee {
+            total: max_fee(gas, price).ok_or(TxFailure::Overflow)?,
+            priority_fee: 0,
+        }),
+    }
+}
+
+/// Whether the account at `address` may hold `definition` as its config
+/// (`docs/agents/ACCOUNT_TX_DESIGN.md`, 3.1): what a declaration and the config a change
+/// gives are held to. Its delays are within the network's bounds, it names its own account
+/// neither as its guardian nor among its watchtowers, and every watchtower it names is on the
+/// network's whitelist.
+fn check_config(
+    params: &ExecutionParams,
+    address: Address,
+    definition: &AccountDefinition,
+) -> Result<(), TxFailure> {
+    let delay_params = &params.delay_params;
+    delay_params
+        .delay_bounds()
+        .check_definition(definition)
+        .map_err(TxFailure::DelayNotAllowed)?;
+    if definition.guardian() == Some(address) || definition.watchtowers().contains(&address) {
+        return Err(TxFailure::ConfigNamesItself);
+    }
+    for watchtower in definition.watchtowers() {
+        if !delay_params.watchtower_whitelist().contains(watchtower) {
+            return Err(TxFailure::WatchtowerNotOnWhitelist {
+                watchtower: *watchtower,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Check 4 of the module's list for an action whose sender has the config in force
+/// `definition`. Returns the guardian's config in force for an action the guardian signs, by
+/// both or alone, which the gas counts the threshold of, and the keys that signed. `signers`
+/// are those of the body's signer set: the owner's key is checked under `definition`, and the
+/// guardian's under its own config in force.
+fn check_signers(
+    state: &mut BlockState<'_, impl StateStorage>,
+    params: &ExecutionParams,
+    now: u64,
+    definition: &AccountDefinition,
+    body: &ActionBody,
+    signers: Signers,
+) -> Result<(Option<AccountDefinition>, ResolvedSigners), TxFailure> {
+    let signer_set = body.signer_set;
+    if signers.signer_set() != signer_set {
+        return Err(TxFailure::SignersNotOfSignerSet {
+            signer_set,
+            signers_signer_set: signers.signer_set(),
+        });
+    }
+    if !is_signer_set_allowed(definition, &body.action, signer_set) {
+        return Err(TxFailure::SignerSetNotAllowed { signer_set });
+    }
+    if signer_set == SignerSet::Guardian
+        && matches!(definition.recovery_delay(), RecoveryDelay::Never)
+    {
+        return Err(TxFailure::RecoveryOff);
+    }
+    let (owner_keys, owner) = match signers.owner() {
+        Some(owner) => check_key(SignerRole::Owner, *owner, definition)?,
+        None => (KeyBits::NONE, Vec::new()),
+    };
+    let Some(custodian) = signers.custodian() else {
+        let resolved = ResolvedSigners {
+            signer_keys: SignerKeys {
+                owner_keys,
+                custody_keys: KeyBits::NONE,
+            },
+            key_hashes: RecordSigners {
+                owner,
+                custodian: Vec::new(),
+            },
+        };
+        return Ok((None, resolved));
+    };
+    // `is_signer_set_allowed` let none through on an account with no guardian but the owner
+    // alone.
+    let guardian = definition
+        .guardian()
+        .ok_or(TxFailure::SignerSetNotAllowed { signer_set })?;
+    let guardian_definition = config_in_force(state, params, now, guardian)?
+        .ok_or(TxFailure::CustodianHasNoDefinition)?
+        .definition;
+    let (custody_keys, custodian) =
+        check_key(SignerRole::Custodian, *custodian, &guardian_definition)?;
+    let resolved = ResolvedSigners {
+        signer_keys: SignerKeys {
+            owner_keys,
+            custody_keys,
+        },
+        key_hashes: RecordSigners { owner, custodian },
+    };
+    Ok((Some(guardian_definition), resolved))
+}
+
+/// Whether an action of the kind of `action` may be signed by `signer_set` on an account
+/// whose config in force is `definition` (`docs/agents/ACCOUNT_TX_DESIGN.md`, part 1).
+fn is_signer_set_allowed(
+    definition: &AccountDefinition,
+    action: &Action,
+    signer_set: SignerSet,
+) -> bool {
+    if definition.guardian().is_none() {
+        return signer_set == SignerSet::Owner;
+    }
+    match action {
+        Action::Transfers(_) => signer_set == SignerSet::Both,
+        Action::ChangeDefinition(_) => true,
+        Action::Alert(_) => signer_set == SignerSet::Owner,
+    }
+}
+
+/// Checks that `key_hash` signs for the account with `definition`, its config in force: it is
+/// one of its keys, and one signature meets its threshold. Returns it as bits under
+/// `definition` and as the hashes of those bits.
+fn check_key(
+    role: SignerRole,
+    key_hash: KeyHash,
+    definition: &AccountDefinition,
+) -> Result<(KeyBits, Vec<KeyHash>), TxFailure> {
+    let key_bits = KeyBits::naming(&[key_hash], definition)
+        .map_err(|key_hash| TxFailure::NotAKey { role, key_hash })?;
+    let threshold = definition.threshold();
+    if threshold > 1 {
+        return Err(TxFailure::ThresholdNotMet {
+            role,
+            threshold,
+            num_signers: 1,
+        });
+    }
+    Ok((key_bits, vec![key_hash]))
+}
+
+/// The sum of the amounts of `transfers` ([`total_amount`]): a sum that overflows is invalid.
+fn total_of(transfers: &Transfers) -> Result<Amount, TxFailure> {
+    total_amount(transfers.as_slice()).ok_or(TxFailure::Overflow)
 }
 
 #[cfg(test)]
