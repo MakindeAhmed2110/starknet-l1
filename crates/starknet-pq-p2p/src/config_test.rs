@@ -26,7 +26,7 @@ fn the_execution_params_are_the_network_and_the_delay_parameters() {
         },
         BLOCK_GAS_LIMIT,
     )
-    .expect("the alert delays are within the longest transfer delay");
+    .expect("a full block covers the heaviest delayed transfer");
     let mut config = config();
     config.network = NetworkId(7);
     config.delay_params = delay_params;

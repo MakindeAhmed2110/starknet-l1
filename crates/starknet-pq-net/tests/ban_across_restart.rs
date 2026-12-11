@@ -48,7 +48,7 @@ fn delay_params() -> DelayParams {
         },
         BLOCK_GAS_LIMIT,
     )
-    .expect("the alert delays are within the longest transfer delay")
+    .expect("a full block covers the heaviest delayed transfer")
 }
 
 fn node_config() -> NodeConfig {

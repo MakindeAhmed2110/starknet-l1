@@ -264,8 +264,8 @@ impl AccountConfig {
             .longest_step_seconds()
             .checked_add(time_grid.seconds())
             .expect(
-                "a network's longest alert step and its time grid are each at most its longest \
-                 transfer delay, which is at most 365 days",
+                "a network's longest alert step is at most 365 days, and its time grid is at \
+                 most its shortest transfer delay, which is at most 365 days",
             );
         let seconds_past_own_due_time = timestamp
             .checked_sub(own_due_time)

@@ -1601,7 +1601,7 @@ fn execution_params() -> ExecutionParams {
             tip_caps,
             BLOCK_GAS_LIMIT,
         )
-        .expect("the alert steps are within the longest transfer delay"),
+        .expect("a full block covers the heaviest delayed transfer"),
     }
 }
 

@@ -268,7 +268,7 @@ pub(crate) mod test_support {
             },
             BLOCK_GAS_LIMIT,
         )
-        .expect("alert delays within the longest transfer delay, a full block")
+        .expect("a full block covers the heaviest delayed transfer")
     }
 
     /// A config for tests: a pool peer, no producer, the easiest target, an empty genesis

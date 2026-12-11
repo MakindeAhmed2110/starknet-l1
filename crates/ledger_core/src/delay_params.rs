@@ -30,12 +30,6 @@ pub struct TipCaps {
 /// Why values are not a network's [`DelayParams`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DelayParamsError {
-    /// The longest alert delay, `alert_delay_seconds`, is above `max_transfer_delay_seconds`,
-    /// the longest transfer delay an account may set.
-    AlertDelayAboveMaxTransferDelay {
-        alert_delay_seconds: u64,
-        max_transfer_delay_seconds: u64,
-    },
     /// `block_release_gas_limit` is below [`MAX_DELAYED_TRANSFER_WEIGHT`]: a block could
     /// never examine the heaviest delayed transfer, which would then stay first in the queue
     /// for good.
@@ -45,14 +39,6 @@ pub enum DelayParamsError {
 impl fmt::Display for DelayParamsError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::AlertDelayAboveMaxTransferDelay {
-                alert_delay_seconds,
-                max_transfer_delay_seconds,
-            } => write!(
-                formatter,
-                "the longest alert delay of {alert_delay_seconds} s is above the longest \
-                 transfer delay of {max_transfer_delay_seconds} s"
-            ),
             Self::ReleaseGasLimitBelowHeaviestTransfer {
                 block_release_gas_limit,
             } => write!(
@@ -86,13 +72,12 @@ impl DelayParams {
     ///
     /// # Errors
     ///
-    /// The first of these that the values break, in this order:
-    /// [`DelayParamsError::AlertDelayAboveMaxTransferDelay`] when the longest delay of
-    /// `alert_delays` is above the longest transfer delay of `delay_bounds`; and
     /// [`DelayParamsError::ReleaseGasLimitBelowHeaviestTransfer`] when
     /// `block_release_gas_limit` is below [`MAX_DELAYED_TRANSFER_WEIGHT`]. The types of
     /// `delay_bounds`, `alert_delays` and `watchtower_whitelist` have checked theirs, and the
-    /// caps have no bound.
+    /// caps have no bound. The alert steps are not bound by the longest transfer delay of
+    /// `delay_bounds`: the longest step caps how long an alert holds a transfer, and may be
+    /// longer than any delay an account sets.
     pub const fn new(
         delay_bounds: DelayBounds,
         alert_delays: AlertDelays,
@@ -100,14 +85,6 @@ impl DelayParams {
         tip_caps: TipCaps,
         block_release_gas_limit: u64,
     ) -> Result<Self, DelayParamsError> {
-        let alert_delay_seconds = alert_delays.longest_step_seconds();
-        let max_transfer_delay_seconds = delay_bounds.max_transfer_delay_seconds();
-        if alert_delay_seconds > max_transfer_delay_seconds {
-            return Err(DelayParamsError::AlertDelayAboveMaxTransferDelay {
-                alert_delay_seconds,
-                max_transfer_delay_seconds,
-            });
-        }
         if block_release_gas_limit < MAX_DELAYED_TRANSFER_WEIGHT {
             return Err(DelayParamsError::ReleaseGasLimitBelowHeaviestTransfer {
                 block_release_gas_limit,

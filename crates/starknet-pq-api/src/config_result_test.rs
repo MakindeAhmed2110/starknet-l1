@@ -230,7 +230,7 @@ fn delay_params() -> DelayParams {
         },
         BLOCK_GAS_LIMIT,
     )
-    .expect("alert delays within the longest transfer delay, a full block")
+    .expect("a full block covers the heaviest delayed transfer")
 }
 
 fn key_hash(byte: u8) -> KeyHash {

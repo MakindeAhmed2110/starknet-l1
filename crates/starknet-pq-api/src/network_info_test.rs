@@ -20,7 +20,7 @@ fn gives_every_parameter_of_the_rules_of_delays_in_seconds_hex_and_decimal_strin
         },
         BLOCK_GAS_LIMIT,
     )
-    .expect("the alert delays are within the longest transfer delay");
+    .expect("a full block covers the heaviest delayed transfer");
     assert_eq!(
         serde_json::to_value(DelayParamsInfo::new(&params)).unwrap(),
         json!({
@@ -54,7 +54,7 @@ fn gives_an_empty_list_for_a_network_with_no_watchtower() {
         },
         BLOCK_GAS_LIMIT,
     )
-    .expect("the alert delays are within the longest transfer delay");
+    .expect("a full block covers the heaviest delayed transfer");
     assert_eq!(
         DelayParamsInfo::new(&params).watchtowers,
         Vec::<String>::new()

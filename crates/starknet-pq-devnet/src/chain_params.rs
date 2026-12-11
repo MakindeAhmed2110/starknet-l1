@@ -642,10 +642,7 @@ pub fn delay_params(whitelist: WatchtowerWhitelist) -> DelayParams {
         },
         BLOCK_GAS_LIMIT,
     )
-    .expect(
-        "the devnet's alert delays are within its longest transfer delay, and a full block \
-         holds the heaviest delayed transfer",
-    )
+    .expect("a full block holds the heaviest delayed transfer")
 }
 
 /// The reward address of the producer numbered `producer_id`: the id in the last eight bytes,

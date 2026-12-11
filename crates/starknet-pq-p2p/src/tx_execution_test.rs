@@ -1,7 +1,7 @@
 use ledger_core::{
     AccountDefinitionError, AccountDelays, ActionBodyError, BoundedVec, DefinitionChange,
-    DefinitionDelayError, DelayedTransfer, DelayedTransferKey, MAX_BLOCK_TIMESTAMP, PendingChange,
-    PendingNotDue, RecoveryDelay, SignerSet,
+    DefinitionDelayError, DelayBounds, DelayParams, DelayedTransfer, DelayedTransferKey,
+    MAX_BLOCK_TIMESTAMP, PendingChange, PendingNotDue, RecoveryDelay, SignerSet,
 };
 
 use proptest::prelude::*;
@@ -13,11 +13,11 @@ use crate::storage::{AccountConfig, AccountDefinition, AccountRecord, AlertLevel
 use crate::test_world::{
     DAY, FUNDS, GRID, HOUR, MIN_TRANSFER_DELAY, PRIORITY, PRODUCER, REWARD, START, STEPS, TIP_CAP,
     TestAccount, Tx, World, account, account_of, alert, change, fee, fresh, guarded, key_hash,
-    params_with, plain, record, tower, transfer, transfers, trivial_change,
+    params, params_with, plain, record, tower, transfer, transfers, trivial_change,
 };
 use crate::transaction::{Amount, Nonce};
 use crate::transfer_status::DelayedRequest;
-use crate::tx_execution::{ResolvedSigners, SignerRole, Signers, TxFailure};
+use crate::tx_execution::{ExecutionParams, ResolvedSigners, SignerRole, Signers, TxFailure};
 
 // The gas of the test transactions, by the gas table: a signature is 50,000, a body byte 16,
 // a balance change 500, a new record 20,000, the row of a delayed transfer 20,000, a
@@ -866,6 +866,54 @@ fn test_an_alert_active_at_the_request_counts_in_the_release_time() {
         release_times,
         [now + DAY, expiry + 2 * HOUR, expiry - 1 + DAY + 1]
     );
+}
+
+/// The test network with a longest transfer delay of 2 days, below its longest alert step of
+/// a week.
+fn params_with_steps_above_the_longest_transfer_delay() -> ExecutionParams {
+    let params = params();
+    let delay_params = params.delay_params;
+    ExecutionParams {
+        delay_params: DelayParams::new(
+            DelayBounds::new(MIN_TRANSFER_DELAY, 2 * DAY, 365 * DAY, 365 * DAY, GRID).unwrap(),
+            *delay_params.alert_delays(),
+            *delay_params.watchtower_whitelist(),
+            delay_params.tip_caps(),
+            delay_params.block_release_gas_limit(),
+        )
+        .unwrap(),
+        ..params
+    }
+}
+
+#[test]
+fn test_an_alert_step_longer_than_the_longest_transfer_delay_holds_a_transfer_for_the_whole_step() {
+    let guardian = plain(9);
+    let alice = guarded(1, &guardian, vec![tower(1).address]);
+    let mut world = World::on(params_with_steps_above_the_longest_transfer_delay());
+    for declared in [&guardian, &alice, &tower(1)] {
+        world.declare(declared);
+    }
+    world
+        .apply(START, &[alert(&tower(1), 1, AlertLevel::High)])
+        .unwrap();
+    let now = START + HOUR;
+    world
+        .apply(
+            now,
+            &[transfer(&alice, 1, &[(fresh(0x51), 700)]).by_both(&guardian)],
+        )
+        .unwrap();
+    // The high step is a week: the row waits it, past the longest delay an owner may set.
+    let release_time = now + 7 * DAY;
+    assert_eq!(world.queue()[0].0.release_time, release_time);
+    world.apply(now + 2 * DAY + GRID, &[]).unwrap();
+    world.apply(release_time - 1, &[]).unwrap();
+    assert_eq!(world.balance(fresh(0x51)), 0);
+    assert_eq!(world.queue().len(), 1);
+    world.apply(release_time, &[]).unwrap();
+    assert_eq!(world.balance(fresh(0x51)), 700);
+    assert_eq!(world.queue(), vec![]);
 }
 
 #[test]

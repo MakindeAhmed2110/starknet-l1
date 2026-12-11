@@ -87,11 +87,11 @@ today's `DelayParams`; never constants of the code. A devnet sets seconds where 
 
 | Parameter | Production value | Refused unless |
 |---|---|---|
-| `MIN_TRANSFER_DELAY` | 2 hours | At least 1 and at most `MAX_TRANSFER_DELAY` |
-| `MAX_TRANSFER_DELAY` | 7 days | At most `MAX_OWNER_DELAY` |
+| `MIN_TRANSFER_DELAY` | 30 minutes | At least 1 and at most `MAX_TRANSFER_DELAY` |
+| `MAX_TRANSFER_DELAY` | 2 days | At most `MAX_OWNER_DELAY` |
 | `MAX_OWNER_DELAY`, `MAX_RECOVERY_DELAY` | 365 days | `MAX_OWNER_DELAY` at most `MAX_RECOVERY_DELAY`, which is at most 365 days: one constant of the code (`MAX_DELAY_BOUND_SECONDS`), which replaced the placeholder of 30 days |
 | `TIME_GRID` | 60 seconds | At least 1 and at most `MIN_TRANSFER_DELAY` |
-| The alert steps (6.3) | Today's `AlertDelays` table, 3 steps | At most 3 steps, the ones an alert's level can name, each at least 1, increasing, the longest at most `MAX_TRANSFER_DELAY` |
+| The alert steps (6.3) | 6 hours, 1 day, 7 days | At most 3 steps, the ones an alert's level can name, each at least 1, increasing, the longest at most 365 days (`MAX_DELAY_BOUND_SECONDS`). The longest is the requirements' `MAX_DELAY_PERIOD`, the most an alert holds a transfer, and may exceed `MAX_TRANSFER_DELAY` |
 | The whitelist of watchtowers (6.3) | A list of addresses | |
 | `MAX_CONFIG_CHANGE_TIP`, `MAX_ALERT_TIP` (6.4) | Open (question 15) | |
 | `block_release_gas_limit` (4.2) | `block_gas_limit` | At least the weight of the heaviest transfer |
@@ -195,11 +195,12 @@ release (config reads, credits) is in no number.
 - **Gas.** A transfer that waits pays for its row at its request (4.2). A transfer names at least one
   recipient (4.2), so the cheapest request is to one existing record: 73,176 gas at today's placeholder
   costs, and a block of 30,000,000 gas takes 409.
-- **The longest wait.** A row's release time is less than `MAX_TRANSFER_DELAY + TIME_GRID` after its
-  request: no `transfer_delay` and no alert step is longer than `MAX_TRANSFER_DELAY` (6.3), and `due`
-  rounds up by less than one grid step. So the rows that are not due yet are at most 7 days and a minute
-  of full blocks of requests: about 24.7 million at today's costs and blocks of 10 seconds
-  (409 × 8,640 × 7). Rows that are due and that the release budget has not reached (4.2) come on top.
+- **The longest wait.** A row's release time is less than `max(MAX_TRANSFER_DELAY, the longest alert
+  step) + TIME_GRID` after its request: no `transfer_delay` is longer than `MAX_TRANSFER_DELAY`, no alert
+  holds a transfer longer than the longest step (6.3), and `due` rounds up by less than one grid step.
+  With production's values, the longest step of 7 days is the larger, so the rows that are not due yet
+  are at most 7 days and a minute of full blocks of requests: about 24.7 million at today's costs and
+  blocks of 10 seconds (409 × 8,640 × 7). Rows that are due and that the release budget has not reached (4.2) come on top.
 - **No cap on the whole queue (open, question 34).** If the bound is too high, the lever is the cost of a
   delayed row.
 
@@ -337,10 +338,12 @@ timestamp:**
 it. An alert holds a change while it is active (6.3), if it is of a watchtower the stored config names and
 it was raised in a block stamped before the change's own due time.
 
-- Without the hold, a `both` change is due after `transfer_delay`, 2 hours at the least. It could name no
-  watchtower, and so undo in 2 hours the wait an alert puts on transfers.
+- Without the hold, a `both` change is due after `transfer_delay`, 30 minutes at the least. It could name no
+  watchtower, and so undo in 30 minutes the wait an alert puts on transfers.
 - The hold ends when the alert expires: less than the longest alert step plus `TIME_GRID` after the alert
-  was raised, so less than `MAX_TRANSFER_DELAY + TIME_GRID` after the change's own due time.
+  was raised, so less than the longest alert step plus `TIME_GRID` after the change's own due time. The
+  longest step may exceed `MAX_TRANSFER_DELAY` (6.3): with production's values, a change can be held almost
+  7 days past its own due time.
 - **When the watchtowers' records are read.** Only for a row whose slot holds a change, at a timestamp from
   the change's own due time to less than the longest alert step of the network plus `TIME_GRID` after it: no
   alert raised before the own due time can be active later. Then it is one point read per watchtower the
@@ -920,7 +923,7 @@ Step 2 (5.2).
 ### 6.3 Watchtowers and alerts
 
 - **The steps are a table of the network**: today's `AlertDelays`, a network parameter, of at most 3
-  durations, since an alert's level is encoded as 1 to 3, each at least 1, increasing, the longest at most `MAX_TRANSFER_DELAY`. An alert names a step by its level, never
+  durations, since an alert's level is encoded as 1 to 3, each at least 1, increasing, the longest at most 365 days. The longest step is the most an alert can make a transfer wait after its request (`MAX_DELAY_PERIOD` of the requirements). It is not bound by `MAX_TRANSFER_DELAY`: an alert may hold a transfer longer than its owner could set. An alert names a step by its level, never
   a duration, and one whose level names no step of the table is invalid.
 - **The whitelist is a parameter of the network, in force from step 1**: the addresses that may raise an
   alert. An alert from any other sender is invalid, and a config may name only addresses on it.
@@ -979,7 +982,7 @@ they have gaps: the questions decided since are rules above.
 | 8 | Is there a "maintenance" change that cancels nothing? | Defer: it is a second kind of change, with its own risks. Not designed here | |
 | 12 | Delays of an account with no guardian | No lower bound | 6.1 |
 | 15 | The values of the two tip caps; the default delays a wallet offers; who maintains the watchtower whitelist; several owner keys in one transaction; every key stolen | None blocks step 1 | Part 1, 6.3, 6.4 |
-| 34 | Is there a cap on the whole queue? | None: gas and `MAX_TRANSFER_DELAY` bound the rows that are not due, and the rows that are due come on top until the release budget reaches them (2.5). One can be added later as one more check at a request | 2.5 |
+| 34 | Is there a cap on the whole queue? | None: gas and `max(MAX_TRANSFER_DELAY, the longest alert step) + TIME_GRID` bound the rows that are not due, and the rows that are due come on top until the release budget reaches them (2.5). One can be added later as one more check at a request | 2.5 |
 
 **Where the rules depart from the proposal, on purpose.**
 

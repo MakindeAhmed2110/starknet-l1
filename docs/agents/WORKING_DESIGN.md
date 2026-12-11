@@ -299,7 +299,8 @@ through them (`Executor::apply_kinds`, item 34):
     an account may set (`ledger_core::DelayBounds`): the shortest and the longest transfer delay, the
     longest owner delay, the longest recovery delay, and the time grid, checked together as `1 ≤ grid ≤
     shortest transfer ≤ longest transfer ≤ longest owner ≤ longest recovery ≤ 365 days`; the table of
-    alert steps, whose longest is at most the longest transfer delay; the whitelist of watchtowers, at
+    alert steps, whose longest is at most 365 days and may exceed the longest transfer delay, since it
+    caps how long an alert holds a transfer and not what an owner sets; the whitelist of watchtowers, at
     most 64 addresses; the two tip caps; and `block_release_gas_limit`, at least the weight of the
     heaviest delayed transfer, so that no row stays first in the queue for good.
     A config's type keeps every other bound, the order of the three delays and the 365 days included,

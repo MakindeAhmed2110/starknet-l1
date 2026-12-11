@@ -530,6 +530,34 @@ fn test_watchtower_records_are_read_only_while_an_alert_could_hold_the_change() 
 }
 
 #[test]
+fn test_an_alert_step_longer_than_the_longest_transfer_delay_holds_a_change_for_the_whole_step() {
+    // A network whose longest transfer delay, 2 days, is below its longest step, a week.
+    let params = DelayParams::new(
+        DelayBounds::new(2 * HOUR, 2 * DAY, 365 * DAY, 365 * DAY, GRID).unwrap(),
+        AlertDelays::new(&STEPS).unwrap(),
+        WatchtowerWhitelist::EMPTY,
+        TipCaps {
+            max_config_change_tip: Amount(0),
+            max_alert_tip: Amount(0),
+        },
+        BLOCK_GAS_LIMIT,
+    )
+    .unwrap();
+    let config = row(SignerSet::Both);
+    // A high alert raised a second before the due time expires a week after the due time.
+    let records = |_| alerting(AlertLevel::High, DUE_OF_BOTH - 1);
+    let expires_at = DUE_OF_BOTH + 7 * DAY;
+    for timestamp in [DUE_OF_BOTH, DUE_OF_BOTH + 2 * DAY + GRID, expires_at - 1] {
+        assert_eq!(
+            config.in_force(timestamp, &params, records),
+            Ok(not_due(SignerSet::Both, DUE_OF_BOTH)),
+            "at {timestamp}"
+        );
+    }
+    assert_eq!(config.in_force(expires_at, &params, records), Ok(due()));
+}
+
+#[test]
 fn test_a_changes_timing_is_its_own_due_time_and_the_latest_end_of_the_alerts_holding_it() {
     let config = row(SignerSet::Both);
     let timing = |alert_hold_end| {
