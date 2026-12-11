@@ -1,11 +1,21 @@
 use ledger_core::{DomainTag, LedgerHash, LedgerHasher, Salt, SignatureScheme};
 
-use super::{funded_salt, funded_seed};
+use super::{FundedDelays, funded_salt, funded_seed};
 use crate::wallet_account::WalletAccount;
 
 const SLH_SHA2: SignatureScheme = SignatureScheme::SlhDsaSha2_128s;
 const SLH_BLAKE2S: SignatureScheme = SignatureScheme::SlhBlake2s128s;
 const SLH_BLAKE2S_128F: SignatureScheme = SignatureScheme::SlhBlake2s128f;
+
+/// The delays of a devnet, 3 minutes to 2 days, whose blocks come every `block_interval_secs`:
+/// the one place the signer's tests name them.
+pub(crate) const fn devnet_delays(block_interval_secs: u64) -> FundedDelays {
+    FundedDelays {
+        block_interval_secs,
+        min_transfer_delay_secs: 180,
+        max_transfer_delay_secs: 172_800,
+    }
+}
 
 /// The address of each funded account, as `(network, scheme, index, address hex)`: the address
 /// of its declaration, where the devnet's genesis state funds it, at a block interval of 10
@@ -16,20 +26,20 @@ const SLH_BLAKE2S_128F: SignatureScheme = SignatureScheme::SlhBlake2s128f;
 #[rustfmt::skip]
 const PINNED_FUNDED_ADDRESSES: &[(u64, SignatureScheme, u64, &str)] = &[
     (1, SLH_SHA2, 0, "f6d2cf40c49688d4738112351a6838734907e44050fe74d0e823b5c5f039013f"),
-    (1, SLH_SHA2, 1, "ddac5d50846d552a69cd4561ed69011e54dcb813f58da974d680268415c3ddfd"),
+    (1, SLH_SHA2, 1, "3a0e25ed500e252e1015e7b7acc4a93415f363a82df3859ae6d8153408108c66"),
     (1, SLH_SHA2, 2, "a1264431ef16f46e919e2f127e53ab5e5a0e8af370a7a30bcf7f6c6722ec8c4e"),
     (1, SLH_BLAKE2S, 0, "4296a205412632ca02b11055009e6dbe585af743d543bc0777ceb77c3bffe89d"),
-    (1, SLH_BLAKE2S, 1, "6b56f04e208252b47e3c02fa768b50b7c877427dbdc36335b7b94cdd5763699b"),
+    (1, SLH_BLAKE2S, 1, "0067c4a9db9d2609c166f8c5b94d3f805dc23f196f841cb27cb46ab6ca3b1400"),
     (1, SLH_BLAKE2S, 2, "4222b81c40be50033beb3f593c253768dc1a80003cac4cc850902fe5076da912"),
-    (1, SLH_BLAKE2S, 3, "4f5bfa25343f669eb92afb39e7a9fc37ce6e05afd2c8035e09a280f72bb33875"),
-    (1, SLH_BLAKE2S, 5, "965ea0a8658d5aab6f713c1aa39f8f7f3f8b68df1b2933d21f157c7de016f668"),
+    (1, SLH_BLAKE2S, 3, "1319e0ed8e77ff3323fb6bbc15ebe8d9edf256416934630f63b320f1c2b2b223"),
+    (1, SLH_BLAKE2S, 5, "c2e9357351eb8eda340f5476a359ab9f2902922e9a2f4ea390ab1e2758d8eba4"),
     (1, SLH_BLAKE2S, 500, "9cee7900f6bbf150d88210eb236a9302dbae7a1986f51d8ea8537bf867e4d5b7"),
-    (1, SLH_BLAKE2S, 509, "659ca1a7b3b54cfc04782e8d6ad2e6eb5c4c02f03ae9b6ac2da5de82dc2789eb"),
-    (1, SLH_BLAKE2S, 511, "99141cd2b884908a1c8447abe338d4586de7f75fb73108767e03907dc0535711"),
+    (1, SLH_BLAKE2S, 509, "701ae53050c059cbad5038687b84bf3447500f32c669b5b21360501be0b5853a"),
+    (1, SLH_BLAKE2S, 511, "467f5678125a67ad645d11ae580d266247ffbe28e93b723aaea192600164be41"),
     (7, SLH_BLAKE2S, 0, "82412d62c006536513ef3b4c614969cb4600c0bbfe8e1fef40d1abc4a18b126c"),
-    (7, SLH_BLAKE2S, 1, "b4d855ab97620235869bdbda03981136924538119a942d6b28490b7e9677dc0a"),
+    (7, SLH_BLAKE2S, 1, "fc9df7761bfd1778da24c887b645b81ad8a41e249a809f5c5dbf17ea0a748be2"),
     (1, SLH_BLAKE2S_128F, 0, "e52a1133f0807bee06d00dfd9ce8760351db1ad150f12a068fee45e06c75dc48"),
-    (1, SLH_BLAKE2S_128F, 1, "eaeb4018901fdbe8fe582803106cb971e5deb8e0037148d3df92350a5696f00d"),
+    (1, SLH_BLAKE2S_128F, 1, "2f98eca755cda5cd24d0e2afc31ca154f76886b3e492a297a18177f97e84be5a"),
     (1, SLH_BLAKE2S_128F, 2, "fe9fee59425f6e7c86c1be54f7c2038f87857dfd006179757fe04ad05eca6073"),
 ];
 
@@ -37,7 +47,7 @@ const PINNED_FUNDED_ADDRESSES: &[(u64, SignatureScheme, u64, &str)] = &[
 fn gives_the_devnet_s_pinned_addresses() {
     for &(network, scheme, index, address_hex) in PINNED_FUNDED_ADDRESSES {
         // `Display`: 64 lowercase hex digits, no `0x`.
-        let hex = WalletAccount::funded(network, index, scheme, 10)
+        let hex = WalletAccount::funded(network, index, scheme, devnet_delays(10))
             .address()
             .to_string();
         assert_eq!(
@@ -47,6 +57,23 @@ fn gives_the_devnet_s_pinned_addresses() {
             scheme.name()
         );
     }
+}
+
+#[test]
+fn the_long_delay_is_ten_block_intervals_within_the_transfer_delays() {
+    let long_delay = |block_interval_secs, min_transfer_delay_secs| {
+        FundedDelays {
+            block_interval_secs,
+            min_transfer_delay_secs,
+            max_transfer_delay_secs: 172_800,
+        }
+        .long_delay_secs()
+    };
+    assert_eq!(long_delay(10, 2), 100);
+    assert_eq!(long_delay(10, 180), 180);
+    assert_eq!(long_delay(60, 180), 600);
+    assert_eq!(long_delay(17_281, 2), 172_800);
+    assert_eq!(long_delay(u64::MAX, 2), 172_800);
 }
 
 #[test]

@@ -32,7 +32,7 @@ describe("the signer in WebAssembly", () => {
     // The Rust test funded_account_test checks the derivation against addresses the devnet's
     // tests also pin; this pins the address the browser build derives (network 1,
     // SLH-BLAKE2s-128s), which the Rust test wallet_account_test pins too.
-    const key = signer.WalletKey.funded(1n, 450, "SLH-BLAKE2s-128s", 10n);
+    const key = signer.WalletKey.funded(1n, 450, "SLH-BLAKE2s-128s", 10n, 2n, 172_800n);
     expect(key.address).toBe(FUNDED_450);
     expect(key.scheme).toBe("SLH-BLAKE2s-128s");
     expect(key.publicKey).toMatch(/^0x[0-9a-f]{64}$/);
@@ -40,7 +40,7 @@ describe("the signer in WebAssembly", () => {
   });
 
   it("signs a payment that decodes back as an action of transfers with a valid signature", () => {
-    const key = signer.WalletKey.funded(1n, 450, "SLH-BLAKE2s-128s", 10n);
+    const key = signer.WalletKey.funded(1n, 450, "SLH-BLAKE2s-128s", 10n, 2n, 172_800n);
     const recipient = "0x" + "5a".repeat(32);
     const request = {
       network: 1,
@@ -86,7 +86,7 @@ describe("the signer in WebAssembly", () => {
   });
 
   it("signs an account's first payment with its declaration, which hashes to the sender", () => {
-    const key = signer.WalletKey.funded(1n, 450, "SLH-BLAKE2s-128s", 10n);
+    const key = signer.WalletKey.funded(1n, 450, "SLH-BLAKE2s-128s", 10n, 2n, 172_800n);
     const request = {
       network: 1,
       nonce: 0,
@@ -118,7 +118,7 @@ describe("the signer in WebAssembly", () => {
   });
 
   it("signs for the network the request names", () => {
-    const key = signer.WalletKey.funded(1n, 450, "SLH-BLAKE2s-128s", 10n);
+    const key = signer.WalletKey.funded(1n, 450, "SLH-BLAKE2s-128s", 10n, 2n, 172_800n);
     const request = { network: 1, nonce: 3, price: "2", priority: "1", transfers: [{ recipient: "0x" + "5a".repeat(32), amount: "1" }] };
     const onNetwork1 = JSON.parse(key.signTransfer(JSON.stringify(request)));
     const onNetwork7 = JSON.parse(key.signTransfer(JSON.stringify({ ...request, network: 7 })));
@@ -130,7 +130,7 @@ describe("the signer in WebAssembly", () => {
   });
 
   it("signs a transaction to several recipients, one repeated, that decodes back in order", () => {
-    const key = signer.WalletKey.funded(1n, 450, "SLH-BLAKE2s-128s", 10n);
+    const key = signer.WalletKey.funded(1n, 450, "SLH-BLAKE2s-128s", 10n, 2n, 172_800n);
     const first = "0x" + "5a".repeat(32);
     const second = "0x" + "6b".repeat(32);
     const transfers = [
@@ -153,7 +153,7 @@ describe("the signer in WebAssembly", () => {
   });
 
   it("prices a payment with the node's gas, and an account's first one with its declaration", () => {
-    const key = signer.WalletKey.funded(1n, 450, "SLH-BLAKE2s-128s", 10n);
+    const key = signer.WalletKey.funded(1n, 450, "SLH-BLAKE2s-128s", 10n, 2n, 172_800n);
     const recipient = "0x" + "22".repeat(32);
     const request = { network: 1, nonce: 5, price: "2", priority: "1", transfers: [{ recipient, amount: "1000" }] };
     // 50,000 for the signature, 136 x 16 for the body and 2 x 500 for the balance changes.
@@ -186,9 +186,9 @@ describe("the signer in WebAssembly", () => {
   });
 
   it("names the guardian of a funded account of odd index, and signs nothing for it", () => {
-    const even = signer.WalletKey.funded(1n, 450, "SLH-BLAKE2s-128s", 10n);
-    const odd = signer.WalletKey.funded(1n, 451, "SLH-BLAKE2s-128s", 10n);
-    const account0 = signer.WalletKey.funded(1n, 0, "SLH-BLAKE2s-128s", 10n);
+    const even = signer.WalletKey.funded(1n, 450, "SLH-BLAKE2s-128s", 10n, 2n, 172_800n);
+    const odd = signer.WalletKey.funded(1n, 451, "SLH-BLAKE2s-128s", 10n, 2n, 172_800n);
+    const account0 = signer.WalletKey.funded(1n, 0, "SLH-BLAKE2s-128s", 10n, 2n, 172_800n);
     expect(even.guardian).toBeUndefined();
     expect(odd.guardian).toBe(account0.address);
     const request = { network: 1, nonce: 0, price: "2", priority: "1", transfers: [{ recipient: "0x" + "22".repeat(32), amount: "5" }] };
@@ -201,8 +201,24 @@ describe("the signer in WebAssembly", () => {
     for (const key of [even, odd, account0]) key.free();
   });
 
+  it("derives an account of odd index from the network's transfer delays", () => {
+    // Funded account 1 of a devnet of the standard delays (3 minutes to 2 days) at 60-second
+    // blocks: the address the devnet's chain_params_test pins too.
+    const standard = signer.WalletKey.funded(1n, 1, "SLH-BLAKE2s-128s", 60n, 180n, 172_800n);
+    expect(standard.address).toBe("0x0067c4a9db9d2609c166f8c5b94d3f805dc23f196f841cb27cb46ab6ca3b1400");
+    const short = signer.WalletKey.funded(1n, 1, "SLH-BLAKE2s-128s", 60n, 2n, 172_800n);
+    expect(short.address).not.toBe(standard.address);
+    expect(() => signer.WalletKey.funded(1n, 1, "SLH-BLAKE2s-128s", 60n, 172_801n, 172_800n)).toThrow(
+      "a shortest transfer delay of 172801 s is above the longest, 172800 s",
+    );
+    expect(() => signer.WalletKey.funded(1n, 1, "SLH-BLAKE2s-128s", 60n, 180n, 31_536_001n)).toThrow(
+      "a longest transfer delay of 31536001 s is above 31536000 s, the longest any network allows",
+    );
+    for (const key of [standard, short]) key.free();
+  });
+
   it("refuses a malformed request with the reason", () => {
-    const key = signer.WalletKey.funded(1n, 450, "SLH-BLAKE2s-128s", 10n);
+    const key = signer.WalletKey.funded(1n, 450, "SLH-BLAKE2s-128s", 10n, 2n, 172_800n);
     const request = { network: 1, nonce: 0, price: "2", priority: "1", transfers: [{ recipient: "0x12", amount: "5" }] };
     expect(() => key.signTransfer(JSON.stringify(request))).toThrow(
       "recipient of transfer 0: the hex is 1 bytes long, not 32",
@@ -218,7 +234,7 @@ describe("the signer in WebAssembly", () => {
     expect(() => key.previewTransfer(JSON.stringify(valid), JSON.stringify(seventeen), "1", "10")).toThrow(
       "17 new recipients, above the 16 a transaction pays",
     );
-    expect(() => signer.WalletKey.funded(1n, 450, "RSA-2048", 10n)).toThrow("no signature scheme is named RSA-2048");
+    expect(() => signer.WalletKey.funded(1n, 450, "RSA-2048", 10n, 2n, 172_800n)).toThrow("no signature scheme is named RSA-2048");
     key.free();
   });
 

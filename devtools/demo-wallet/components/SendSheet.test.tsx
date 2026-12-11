@@ -108,6 +108,7 @@ function renderSheet(
       networkId={1}
       scheme={scheme}
       blockIntervalSecs={10}
+      transferDelays={{ minSecs: 2, maxSecs: 172_800 }}
       numFundedAccounts={512}
       me={me}
       myAccount={myAccount}
@@ -406,6 +407,7 @@ describe("SendSheet with the checks off", () => {
         networkId={1}
         scheme={scheme}
         blockIntervalSecs={10}
+        transferDelays={{ minSecs: 2, maxSecs: 172_800 }}
         numFundedAccounts={512}
         me={me}
         myAccount={polled}

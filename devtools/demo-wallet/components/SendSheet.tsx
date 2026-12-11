@@ -16,7 +16,7 @@ import {
   faultUnavailable,
   tamperRaw,
 } from "@/lib/faults";
-import { type AccountState, type NodeApi, NodeApiError, type TxStatus } from "@/lib/nodeApi";
+import { type AccountState, type NodeApi, NodeApiError, type TransferDelays, type TxStatus } from "@/lib/nodeApi";
 import { parseRecipient, shortAddress } from "@/lib/recipient";
 import { type SentTransaction, describeSent } from "@/lib/sentLog";
 import type { TransferPreview, TransferRequest } from "@/lib/signer/protocol";
@@ -34,6 +34,8 @@ interface SendSheetProps {
   scheme: string;
   /** The network's block interval, in seconds, part of some funded accounts' addresses; `undefined` if the node reports none. */
   blockIntervalSecs: number | undefined;
+  /** The network's transfer delays, part of some funded accounts' addresses; `undefined` if the node reports none. */
+  transferDelays: TransferDelays | undefined;
   numFundedAccounts: number;
   /** The sending account. */
   me: ActiveAccount;
@@ -140,7 +142,7 @@ export function SendSheet(props: SendSheetProps) {
         let label: string;
         if (input.kind === "index") {
           const key = await props.signer.loadKey(
-            fundedKeyRef(props.networkId, props.scheme, input.index, props.blockIntervalSecs),
+            fundedKeyRef(props.networkId, props.scheme, input.index, props.blockIntervalSecs, props.transferDelays),
           );
           recipient = key.address;
           label = `Account ${input.index}`;

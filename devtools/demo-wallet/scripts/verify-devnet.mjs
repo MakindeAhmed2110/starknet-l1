@@ -110,11 +110,14 @@ console.log(`network ${network.network_id}, ${network.scheme}, ${network.funded_
 
 // One of odd index has a guardian, which co-signs its transfers: the signer does not co-sign.
 const faucetIndex = (network.funded_accounts - 1) & ~1;
+const delays = network.delay_params;
 const faucet = WalletKey.funded(
   BigInt(network.network_id),
   faucetIndex,
   network.scheme,
   BigInt(network.block_interval_secs),
+  BigInt(delays.min_transfer_delay_seconds),
+  BigInt(delays.max_transfer_delay_seconds),
 );
 const faucetState = await call("spq_getAccount", { address: faucet.address });
 check(faucetState.exists && BigInt(faucetState.balance) > 0n, `funded account ${faucetIndex} holds nothing at ${faucet.address}`);

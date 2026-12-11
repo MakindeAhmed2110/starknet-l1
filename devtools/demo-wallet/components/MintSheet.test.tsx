@@ -80,6 +80,7 @@ function renderSheet(signer: Partial<SignerClient>, api: NodeApi, onMinted = vi.
       scheme={scheme}
       faucetIndex={511}
       blockIntervalSecs={60}
+      transferDelays={{ minSecs: 180, maxSecs: 172_800 }}
       me={me}
       meExists={true}
       onClose={() => {}}

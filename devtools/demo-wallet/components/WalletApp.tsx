@@ -218,7 +218,7 @@ export function WalletApp() {
             if (!cancelled) setChoice(undefined);
             return;
           }
-          const key = fundedKeyRef(network.networkId, scheme, choice.index, network.blockIntervalSecs);
+          const key = fundedKeyRef(network.networkId, scheme, choice.index, network.blockIntervalSecs, network.transferDelays);
           const info = await signer.loadKey(key);
           next = { label: `Account ${choice.index}`, badge: String(choice.index), address: info.address, key };
         }
@@ -278,7 +278,7 @@ export function WalletApp() {
       const derived = await staleWatched(
         watched,
         async (index) =>
-          (await signer.loadKey(fundedKeyRef(network.networkId, scheme, index, network.blockIntervalSecs))).address,
+          (await signer.loadKey(fundedKeyRef(network.networkId, scheme, index, network.blockIntervalSecs, network.transferDelays))).address,
       );
       if (cancelled || derived.size === 0) return;
       // The list as it is now; an entry that moves onto an address already watched is one entry.
@@ -550,7 +550,7 @@ export function WalletApp() {
     if (signer === undefined || network === undefined) return "The signer is not ready yet.";
     let key: { address: string };
     try {
-      key = await signer.loadKey(fundedKeyRef(network.networkId, scheme, parsed.index, network.blockIntervalSecs));
+      key = await signer.loadKey(fundedKeyRef(network.networkId, scheme, parsed.index, network.blockIntervalSecs, network.transferDelays));
     } catch (error) {
       return `Could not derive account ${parsed.index}: ${errorText(error)}`;
     }
@@ -820,6 +820,7 @@ export function WalletApp() {
           networkId={network.networkId}
           scheme={scheme}
           blockIntervalSecs={network.blockIntervalSecs}
+          transferDelays={network.transferDelays}
           numFundedAccounts={numFunded}
           me={active}
           myAccount={myAccount}
@@ -843,6 +844,7 @@ export function WalletApp() {
           scheme={scheme}
           faucetIndex={people.faucet}
           blockIntervalSecs={network.blockIntervalSecs}
+          transferDelays={network.transferDelays}
           me={active}
           meExists={myAccount?.exists ?? false}
           onClose={() => setSheet(undefined)}

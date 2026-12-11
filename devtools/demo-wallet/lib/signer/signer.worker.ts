@@ -30,7 +30,14 @@ function loadKey(ref: KeyRef): { key: WalletKey; loadMs: number } {
   const started = performance.now();
   const key =
     ref.kind === "funded"
-      ? WalletKey.funded(BigInt(ref.network), ref.index, ref.scheme, BigInt(ref.blockIntervalSecs))
+      ? WalletKey.funded(
+          BigInt(ref.network),
+          ref.index,
+          ref.scheme,
+          BigInt(ref.blockIntervalSecs),
+          BigInt(ref.minTransferDelaySecs),
+          BigInt(ref.maxTransferDelaySecs),
+        )
       : WalletKey.fromSeed(ref.scheme, ref.seed);
   const loadMs = performance.now() - started;
   keys.set(name, key);

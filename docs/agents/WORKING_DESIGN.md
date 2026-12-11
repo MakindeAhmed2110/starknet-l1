@@ -308,17 +308,14 @@ through them (`Executor::apply_kinds`, item 34):
     in the result of a config change: its transfer delay is at most the longest, and with a guardian
     at least the shortest (an account with no guardian may set any, none included); its owner delay is at
     most the longest; and its recovery delay is "never" or at most the longest. The first bound broken,
-    in that order, is the refusal's reason. A devnet has a
-    shortest transfer delay of 2 seconds, a longest of 7 days, 365 days for the owner delay and the
-    recovery delay, a grid of 1 second, alert
-    steps of 4, 6 and 8 seconds, where the requirements have 24 hours, 48 hours and 7 days, so that a flow
-    on a running network can wait them out, up to three funded accounts as its watchtowers (`docs/DEVNET.md`),
-    tip caps of 1,000 base
-    units per unit of gas, and a release limit equal to the block gas limit; the last three are
-    placeholders. Those steps are below `F` (section 6.3), so a devnet's producer
-    can skip one by stamping its block ahead; a network with something to protect sets them well above `F`.
-    A node's rules read the parameters (item 34), and a devnet's data directory is bound to them: a run with
-    others is refused on it.
+    in that order, is the refusal's reason. A devnet has a shortest transfer delay of 3 minutes, a
+    longest of 2 days, a grid of a minute and alert steps of 5, 10 and 20 minutes, where production has
+    30 minutes, 2 days, a minute and 6 hours, 1 day and 7 days; 365 days for the owner delay and the
+    recovery delay, up to three funded accounts as watchtowers (`docs/DEVNET.md`), tip caps of 1,000
+    base units per unit of gas, and a release limit equal to the block gas limit; the last three are
+    placeholders. Its shortest delay is above `F` (section 6.3), so a producer cannot skip one by
+    stamping its block ahead. A node's rules read the parameters (item 34), and a devnet's data
+    directory is bound to them (`network_params`): a run with others is refused on it.
 
     The executor's entry points are `Executor::apply_kinds` for a block, `Executor::check_kind_at_tip` for
     admission, which holds a transaction to the most it can pay, `Executor::block_fields` for the gas and
@@ -489,8 +486,8 @@ step):
       the guardian's.
     - **Devnet.** Genesis funds the addresses of single-key declarations, the first of an account's
       transactions carrying its declaration. An account of even index has no delay and no guardian, and
-      pays in its block. One of odd index has account 0 as its guardian and transfers that wait 2 seconds,
-      ten block intervals at index 3 modulo 4: the wallet signs its payments with `both`, its own key and
+      pays in its block. One of odd index has account 0 as its guardian and transfers that wait the
+      network's shortest transfer delay, or ten block intervals within its transfer delays at index 3 modulo 4: the wallet signs its payments with `both`, its own key and
       account 0's, once account 0's first transaction has declared it, and follows each to its release or
       drop by the node's status index (`Node::delayed_status`). It follows each payment of an account with the long delay, ahead of
       the other accounts' turns, by a config change that changes nothing, signed by the owner alone, which
@@ -499,7 +496,7 @@ step):
       the turns, a transfer to the account itself of its balance but the most that transfer can cost in
       fees, which spends the payment's amount while that one waits. The release phase pays the payment and
       drops the overdraft for insufficient funds, unless the account received enough meanwhile to cover
-      both. Account 5 alone has recovery on, after 2 seconds, its owner delay, and a recovery key anyone
+      both. Account 5 alone has recovery on, after its owner delay, the shortest delay, and a recovery key anyone
       can derive (`RECOVERY_KEY_TAG`): the wallet sends one recovery of it at nonce 1, the transaction
       after its declaration, signed by account 0's key alone, and pays from it with the recovery key
       once the recovery is in force. Every other account's recovery delay is "never".
@@ -566,7 +563,7 @@ only when its nonce is used (a node still drops what it holds after a TTL); no L
 skipped transactions and no record of charges; the base price is computed from the parent's gas, since every included
 transaction executes.
 
-**First version (demo):** the accounts a devnet funds and its wallet pays from are single-key accounts, each declared by its first transaction (item 34); every other one has account 0 as its guardian and transfers that wait 2 seconds, or ten block intervals for every fourth, which the wallet co-signs with account 0's key. A node applies every transaction kind of item 30; the wallet and the fabricated payments send transfers, config changes that change nothing to cancel the long-waiting ones, and overdrafts that a release phase drops for funds.
+**First version (demo):** the accounts a devnet funds and its wallet pays from are single-key accounts, each declared by its first transaction (item 34); every other one has account 0 as its guardian and transfers that wait the network's shortest transfer delay, 3 minutes, or ten block intervals held within the transfer delays for every fourth, which the wallet co-signs with account 0's key. A node applies every transaction kind of item 30; the wallet and the fabricated payments send transfers, config changes that change nothing to cancel the long-waiting ones, and overdrafts that a release phase drops for funds.
 
 *Implementation status:* the crates (`starknet-pq-p2p`, `-net`, `-producer`, `-miner`, `-devnet`) implement this design, with
 real signatures, on storage in memory or on disk (`starknet-pq-storage`: a redb database file; a production network

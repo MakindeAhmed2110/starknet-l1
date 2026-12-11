@@ -1,16 +1,17 @@
 #!/usr/bin/env bash
 # Smoke test of the real binary, for a developer or an agent before a commit. Not run by CI:
-# the flows it covers have tests of their own in crates/starknet-pq-devnet/tests, all but the
-# canceled and overdrawn payments, which wait ten block intervals, too long for a test CI runs.
+# the flows it covers have tests of their own in crates/starknet-pq-devnet/tests, and the
+# executor's tests cover the recovery (crates/starknet-pq-p2p/src/tx_execution_test.rs).
 #
 # Starts two block producers, a miner on the first one's mining calls and a wallet on localhost,
 # in memory, and checks from the nodes' metrics endpoints and the miner's status lines that the
 # chain grows, the miner's proofs made its blocks and they pay its producer, the
-# wallet's payments are included, its delayed ones released, and those it cancels or overdraws
-# dropped, both producers are on the same tip, and no process judged a signature or a block
-# invalid; and from the second producer's JSON-RPC API that it answers its health check and names
-# a tip at that height, and that the account the wallet has its guardian recover has the
-# recovery key alone in force and paid after it. Prints one line per step, so a failure names the
+# wallet's payments are included and its delayed ones wait, both producers are on the same tip,
+# and no process judged a signature or a block invalid; and from the second producer's JSON-RPC
+# API that it answers its health check and names a tip at that height, and that the account the
+# wallet has its guardian recover has that recovery pending. A devnet's delays are minutes, so
+# the run sees no delay out: the executor's tests follow delayed transfers to their release,
+# cancel or drop, and a recovery into force. Prints one line per step, so a failure names the
 # step that failed, and then the last lines of every log.
 # A process of this run that exits fails the run at once, so the figures read always come
 # from the processes started here, never from an earlier run still holding the ports.
@@ -188,26 +189,23 @@ payments_included() {
     [ "${confirmed:-0}" -ge "$target_confirmed_payments" ]
 }
 
-# Every other funded account's payments wait 2 seconds: the wallet saw one released, and the
-# release phase of both producers released at least one.
-delayed_payments_released() {
-    local wallet released_0 released_1
-    wallet=$(metric 2 spq_wallet_transfers_released)
-    released_0=$(metric 0 'spq_releases_total{effect="released"}')
-    released_1=$(metric 1 'spq_releases_total{effect="released"}')
-    seen="released: wallet ${wallet:-?}, producer-0 ${released_0:-?}, producer-1 ${released_1:-?}"
-    [ "${wallet:-0}" -ge 1 ] && [ "${released_0:-0}" -ge 1 ] && [ "${released_1:-0}" -ge 1 ]
+# Every other funded account's payments wait at least 3 minutes, longer than the run: the
+# wallet saw one included and waiting for its release.
+delayed_payments_wait() {
+    local waiting
+    waiting=$(metric 2 spq_wallet_transfers_waiting)
+    seen="waiting: wallet ${waiting:-?}"
+    [ "${waiting:-0}" -ge 1 ]
 }
 
 # One funded account has recovery on: at the nonce after its declaration the wallet sends a
-# recovery its guardian signs alone, which makes the account's recovery key its one key two
-# seconds after its block, and then pays from it with that key. The wallet logs the account's
-# address, the key's hash and the recovery's nonce when it starts. The second producer's API
-# shows the key alone in force, put there by the last change, which the guardian signed alone
-# and is due, and a nonce two past the recovery's: a payment was included after it, which only
-# the recovery key could sign once the change was due, and none could while it was not.
+# recovery its guardian signs alone, which makes the account's recovery key its one key at its
+# block's time plus 3 minutes, rounded up to the 60-second grid: up to 4 minutes after it. The wallet logs the account's address, the key's hash and the
+# recovery's nonce when it starts. The second producer's API shows the account at the nonce
+# past the recovery's, a key other than the recovery key in force, and the recovery pending: a
+# change its guardian signed alone, not due yet.
 recovery_line=""
-account_recovered() {
+recovery_pending() {
     local address key_hash recovery_nonce account nonce in_force signer_set due
     [ -n "$recovery_line" ] \
         || recovery_line=$(grep 'the wallet recovers this account' "$log_dir/wallet.log" || true)
@@ -227,31 +225,8 @@ account_recovered() {
     due=$(printf '%s' "$account" | sed -n 's/.*"due":\([a-z]*\).*/\1/p')
     seen="account 0x$address, recovery key 0x$key_hash at nonce $recovery_nonce: nonce=${nonce:-?}"
     seen+=" keys in force=${in_force:-?} last change signed by ${signer_set:-none} due=${due:-?}"
-    [ "$in_force" = "\"0x$key_hash\"" ] && [ "$signer_set" = guardian ] && [ "$due" = true ] \
-        && [ "${nonce:-0}" -ge $((recovery_nonce + 2)) ]
-}
-
-# Every fourth funded account's payments wait ten block intervals, and the wallet follows each
-# with a config change that changes nothing, which cancels it: the wallet saw one dropped, and the
-# release phase of both producers dropped at least one as canceled.
-delayed_payments_canceled() {
-    local wallet canceled_0 canceled_1
-    wallet=$(metric 2 spq_wallet_transfers_dropped)
-    canceled_0=$(metric 0 'spq_releases_total{effect="dropped_canceled"}')
-    canceled_1=$(metric 1 'spq_releases_total{effect="dropped_canceled"}')
-    seen="dropped: wallet ${wallet:-?}; dropped as canceled: producer-0 ${canceled_0:-?}, producer-1 ${canceled_1:-?}"
-    [ "${wallet:-0}" -ge 1 ] && [ "${canceled_0:-0}" -ge 1 ] && [ "${canceled_1:-0}" -ge 1 ]
-}
-
-# The same accounts then send a payment and, while it waits, an overdraft that spends its amount:
-# the release phase of both producers pays the payment and drops the overdraft for funds.
-delayed_payments_overdrawn() {
-    local wallet short_0 short_1
-    wallet=$(metric 2 spq_wallet_transfers_dropped)
-    short_0=$(metric 0 'spq_releases_total{effect="dropped_insufficient_funds"}')
-    short_1=$(metric 1 'spq_releases_total{effect="dropped_insufficient_funds"}')
-    seen="dropped: wallet ${wallet:-?}; dropped for funds: producer-0 ${short_0:-?}, producer-1 ${short_1:-?}"
-    [ "${short_0:-0}" -ge 1 ] && [ "${short_1:-0}" -ge 1 ]
+    [ -n "$in_force" ] && [ "$in_force" != "\"0x$key_hash\"" ] && [ "$signer_set" = guardian ] \
+        && [ "$due" = false ] && [ "${nonce:-0}" -eq $((recovery_nonce + 1)) ]
 }
 
 # Two samples of one producer are not atomic, so the tip is read as (height, hash prefix) and
@@ -305,11 +280,9 @@ step "the second producer's API passes its health check and names the tip" api_a
 step "the miner's proofs were accepted for the chain's blocks, which pay its producer" \
     miner_proofs_accepted
 step "the wallet's payments are included in blocks" payments_included
-step "the wallet's delayed payments are released on both producers" delayed_payments_released
-step "the wallet's recovery is in force and the account pays with its recovery key" \
-    account_recovered
-step "the wallet's canceled payments are dropped on both producers" delayed_payments_canceled
-step "the wallet's overdrafts are dropped for funds on both producers" delayed_payments_overdrawn
+step "the wallet's delayed payments wait for their release" delayed_payments_wait
+step "the wallet's recovery is pending, signed by the guardian, and its key not yet in force" \
+    recovery_pending
 step "both producers are on the same tip" producers_agree
 step "no signature or block was judged invalid" nothing_invalid
 

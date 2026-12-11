@@ -68,25 +68,22 @@ pub const GENESIS_TIMESTAMP: u64 = 1_762_000_000;
 /// every delay measured in block timestamps must be well above it.
 pub const MAX_FUTURE_TIMESTAMP_SECS: u64 = 60;
 /// The shortest transfer delay an account with a guardian may set, in seconds
-/// (`MIN_TRANSFER_DELAY`): seconds, where a real network has hours, so that a flow on a devnet
-/// can wait a delay out. It is below [`MAX_FUTURE_TIMESTAMP_SECS`], so a producer of a devnet
-/// can skip a delay by stamping its block ahead; a network with something to protect sets it
-/// well above.
-pub const MIN_TRANSFER_DELAY_SECS: u64 = 2;
-/// The longest transfer delay an account may set, in seconds (`MAX_TRANSFER_DELAY`): 7 days,
-/// as on a real network, since a devnet gains nothing from a lower one. A placeholder.
-pub const MAX_TRANSFER_DELAY_SECS: u64 = 7 * 24 * 60 * 60;
+/// (`MIN_TRANSFER_DELAY`): 3 minutes, which a person watching a devnet can wait out. It is
+/// above [`MAX_FUTURE_TIMESTAMP_SECS`], so a producer cannot skip it by stamping its block
+/// ahead.
+pub const MIN_TRANSFER_DELAY_SECS: u64 = 3 * 60;
+/// The longest transfer delay an account may set, in seconds (`MAX_TRANSFER_DELAY`): 2 days.
+pub const MAX_TRANSFER_DELAY_SECS: u64 = 2 * 24 * 60 * 60;
 /// The longest owner delay and the longest recovery delay an account may set, in seconds
 /// (`MAX_OWNER_DELAY`, `MAX_RECOVERY_DELAY`): 365 days, the longest any network allows.
 pub const MAX_OWNER_DELAY_SECS: u64 = MAX_DELAY_BOUND_SECONDS;
-/// The grid every due time is rounded up to, in seconds (`TIME_GRID`): one second, so that
-/// rounding lengthens no delay of a devnet.
-pub const TIME_GRID_SECS: u64 = 1;
-/// The steps of the network's alerts, in seconds, the step of level 1 first: seconds, where
-/// the requirements have 24 hours, 48 hours and 7 days, for the same reason. Each step is
-/// longer than [`MIN_TRANSFER_DELAY_SECS`], so that an alert lengthens the wait of an account
-/// with the shortest delay.
-pub const ALERT_DELAYS_SECS: [u64; MAX_ALERT_STEPS] = [4, 6, 8];
+/// The grid every due time is rounded up to, in seconds (`TIME_GRID`): a minute, so a wait
+/// is up to a minute longer than its delay.
+pub const TIME_GRID_SECS: u64 = 60;
+/// The steps of the network's alerts, in seconds, the step of level 1 first: 5, 10 and 20
+/// minutes. Each is longer than [`MIN_TRANSFER_DELAY_SECS`], so that an alert lengthens the
+/// wait of an account with the shortest delay.
+pub const ALERT_DELAYS_SECS: [u64; MAX_ALERT_STEPS] = [5 * 60, 10 * 60, 20 * 60];
 /// The most a config change names as its priority fee per unit of gas, in base units
 /// (`MAX_CONFIG_CHANGE_TIP`). A placeholder: the production value is open.
 pub const MAX_CONFIG_CHANGE_TIP: u128 = 1_000;
@@ -94,8 +91,7 @@ pub const MAX_CONFIG_CHANGE_TIP: u128 = 1_000;
 /// (`MAX_ALERT_TIP`). A placeholder: the production value is open.
 pub const MAX_ALERT_TIP: u128 = 1_000;
 /// The transfer delay and the owner delay of a funded account of index 1 modulo 4, in
-/// seconds: the shortest an account with a guardian may set, so that its payments are released
-/// a few seconds after the block that requests them.
+/// seconds: the shortest an account with a guardian may set.
 pub const FUNDED_TRANSFER_DELAY_SECS: u64 = MIN_TRANSFER_DELAY_SECS;
 /// The transfer delay and the owner delay of a funded account of index 3 modulo 4, in block
 /// intervals ([`ChainParams::long_delay_secs`]): long enough that the network's wallet has a
@@ -104,7 +100,7 @@ pub const FUNDED_TRANSFER_DELAY_SECS: u64 = MIN_TRANSFER_DELAY_SECS;
 pub const LONG_DELAY_BLOCK_INTERVALS: u64 = 10;
 /// The one funded account with recovery on: its guardian, account 0, may replace its key alone,
 /// and the network's wallet has it do so once ([`crate::fake_payments::RECOVERY_NONCE`]). It
-/// has the short delay, so that the recovery and the payments after it fit a smoke test, and it
+/// has the short delay, so that its recovery is in force soonest, and it
 /// is not account 1, whose address the demo wallet pins. A devnet of 6 accounts or more funds
 /// it; in a smaller one no account has recovery on.
 pub const RECOVERED_ACCOUNT_INDEX: u64 = 5;
@@ -409,16 +405,16 @@ impl ChainParams {
     }
 
     /// The transfer delay and the owner delay of a funded account that [`has_long_delay`], in
-    /// seconds: [`LONG_DELAY_BLOCK_INTERVALS`] block intervals, and at most
-    /// [`MAX_TRANSFER_DELAY_SECS`], the longest the network allows, which a block interval
-    /// of 16.8 hours (60,480 seconds) or more reaches. A block interval of at least 1 second
-    /// puts it above [`MIN_TRANSFER_DELAY_SECS`].
+    /// seconds: [`LONG_DELAY_BLOCK_INTERVALS`] block intervals, held within
+    /// [`MIN_TRANSFER_DELAY_SECS`], which a block interval under 18 seconds falls below, and
+    /// [`MAX_TRANSFER_DELAY_SECS`], which a block interval of 4.8 hours (17,280 seconds) or
+    /// more reaches.
     pub fn long_delay_secs(&self) -> u64 {
-        // The `min` is the rule. The product saturates only far above the bound, so the
+        // The `clamp` is the rule. The product saturates only far above the bound, so the
         // result is exact.
         self.block_interval_secs
             .saturating_mul(LONG_DELAY_BLOCK_INTERVALS)
-            .min(MAX_TRANSFER_DELAY_SECS)
+            .clamp(MIN_TRANSFER_DELAY_SECS, MAX_TRANSFER_DELAY_SECS)
     }
 
     /// The genesis block: no parent, no transactions, no reward; the starting target and base
@@ -625,7 +621,7 @@ impl ChainParams {
 /// limit of [`BLOCK_GAS_LIMIT`].
 pub fn delay_params(whitelist: WatchtowerWhitelist) -> DelayParams {
     let alert_delays = AlertDelays::new(&ALERT_DELAYS_SECS)
-        .expect("three steps, each of at least a second and longer than the one before");
+        .expect("three steps, each between a second and 365 days and longer than the one before");
     let delay_bounds = DelayBounds::new(
         MIN_TRANSFER_DELAY_SECS,
         MAX_TRANSFER_DELAY_SECS,

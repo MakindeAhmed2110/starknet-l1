@@ -1,8 +1,8 @@
 //! The JSON-RPC API of a node that produces no blocks, as dev-01's API node is: a transfer
 //! submitted over HTTP is pooled, reaches the producer, and is included; the account reads
-//! follow it; every refusal comes back under its code; a transfer that waits is listed in the
-//! releases of the block that releases it; and the port answers the health check, a browser's
-//! preflight, and nothing else.
+//! follow it; every refusal comes back under its code; a transfer that waits is queued until
+//! its release time; and the port answers the health check, a browser's preflight, and nothing
+//! else.
 
 #![expect(
     clippy::unwrap_used,
@@ -19,12 +19,13 @@ use ledger_core::{
 };
 use serde_json::{Value, json};
 use starknet_pq_devnet::chain_params::{
-    BASE_PRICE, ChainParams, FUNDED_BALANCE, FUNDED_TRANSFER_DELAY_SECS, reward_address,
+    BASE_PRICE, ChainParams, FUNDED_BALANCE, FUNDED_TRANSFER_DELAY_SECS, TIME_GRID_SECS,
+    reward_address,
 };
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, DevnetProducer, NODE_COMMIT, launch, run};
 use starknet_pq_devnet::local_miner::LocalMiner;
 use starknet_pq_p2p::hash::Address;
-use starknet_pq_p2p::release_outcome::{ReleaseEffect, ReleaseOutcome, release_commitment};
+use starknet_pq_p2p::release_outcome::release_commitment;
 use starknet_pq_p2p::transaction::{
     Action, ActionBody, Amount, Nonce, SignatureScheme, Transaction, Transfer, Transfers,
 };
@@ -325,12 +326,12 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             "funded_accounts": 8,
             "node_commit": NODE_COMMIT.filter(|commit| !commit.is_empty()),
             "delay_params": {
-                "min_transfer_delay_seconds": 2,
-                "max_transfer_delay_seconds": 604_800,
+                "min_transfer_delay_seconds": 180,
+                "max_transfer_delay_seconds": 172_800,
                 "max_owner_delay_seconds": 31_536_000,
                 "max_recovery_delay_seconds": 31_536_000,
-                "time_grid_seconds": 1,
-                "alert_delays_seconds": [4, 6, 8],
+                "time_grid_seconds": 60,
+                "alert_delays_seconds": [300, 600, 1_200],
                 // Funded accounts 2 and 4 of 8, in increasing order of address.
                 "watchtowers": watchtowers,
                 "max_config_change_tip": "1000",
@@ -814,7 +815,7 @@ async fn an_alert_from_a_watchtower_is_pooled_and_mined() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_transfer_that_waits_is_listed_in_the_releases_of_the_block_that_releases_it() {
+async fn a_transfer_that_waits_is_queued_until_its_release_time() {
     let producer = launch(&config(vec![], Some(1))).await.unwrap();
     let producer_addr = producer.handle().local_addr().unwrap();
     let api_node = launch(&config(vec![producer_addr], None)).await.unwrap();
@@ -855,7 +856,6 @@ async fn a_transfer_that_waits_is_listed_in_the_releases_of_the_block_that_relea
 
     // The guarded account's first transaction, signed by its key and its guardian's: the
     // transfer waits.
-    let sender = hex(api_node.accounts.address(DELAYED_PAYER).as_bytes());
     let body = ActionBody {
         sender: api_node.accounts.address(DELAYED_PAYER),
         signer_set: SignerSet::Both,
@@ -903,8 +903,10 @@ async fn a_transfer_that_waits_is_listed_in_the_releases_of_the_block_that_relea
         (&requested["release_commitment"], &requested["releases"]),
         (&json!(empty_root), &json!([]))
     );
-    // It queued the transfer, until the due time.
-    let due_time = requested["timestamp"].as_u64().unwrap() + FUNDED_TRANSFER_DELAY_SECS;
+    // It queued the transfer, until the due time: the delay after the block, rounded up to
+    // the grid.
+    let due_time = (requested["timestamp"].as_u64().unwrap() + FUNDED_TRANSFER_DELAY_SECS)
+        .next_multiple_of(TIME_GRID_SECS);
     let with_bodies = result(
         api,
         "spq_getBlock",
@@ -919,87 +921,22 @@ async fn a_transfer_that_waits_is_listed_in_the_releases_of_the_block_that_relea
         "{with_bodies}"
     );
 
-    // The first block stamped at its due time or after releases it, no later: the list names
-    // it, its sender and its outcome, and the header commits to the root a client computes
-    // from it.
-    let included_height = included["height"].as_u64().unwrap();
-    let released_in = wait_for("a block to release the transfer", || async {
-        let tip_height = result(api, "spq_getTip", json!({})).await["height"]
-            .as_u64()
-            .unwrap();
-        for height in included_height + 1..=tip_height {
-            let block = result(
-                api,
-                "spq_getBlock",
-                json!({"block_id": height, "releases": true}),
-            )
-            .await;
-            if block["releases"] != json!([]) {
-                return Some(block);
-            }
-        }
-        None
-    })
-    .await;
     miner.shutdown().await;
-    assert_eq!(
-        released_in["releases"],
-        json!([{
-            "hash": transfer_hash,
-            "sender": sender,
-            "outcome": "released",
-            "reason": null,
-            "release_time": null,
-        }])
-    );
-    let released = ReleaseOutcome {
-        tx_id: transfer_id,
-        effect: ReleaseEffect::Released,
-    };
-    assert_eq!(
-        released_in["release_commitment"],
-        json!(hex(release_commitment(&[released]).as_bytes()))
-    );
-    assert!(
-        released_in["timestamp"].as_u64().unwrap() >= due_time,
-        "released before its due time {due_time}: {released_in}"
-    );
-    let before_release = result(
-        api,
-        "spq_getBlock",
-        json!({"block_id": released_in["height"].as_u64().unwrap() - 1}),
-    )
-    .await;
-    assert!(
-        before_release["timestamp"].as_u64().unwrap() < due_time,
-        "released a block late, after {before_release}, due at {due_time}"
-    );
 
-    // Its status shows it waiting until the block that releases it, and released from then.
-    let released_status = json!({
-        "state": "released",
-        "reason": null,
-        "release_time": due_time,
-        "block_hash": released_in["hash"],
-    });
-    let read_before_release =
-        included["tip"]["height"].as_u64().unwrap() < released_in["height"].as_u64().unwrap();
-    assert_eq!(
-        included["delayed"],
-        if read_before_release {
-            json!({"state": "waiting", "reason": null, "release_time": due_time, "block_hash": null})
-        } else {
-            released_status.clone()
-        },
-        "{included}"
-    );
+    // Its status shows it waiting until then. The release itself is three minutes away, longer
+    // than this test should run, so other tests cover it: `tx_execution_test.rs` follows a
+    // transfer to its release, `release_outcome_test.rs` the commitment of a block's releases, and the API's
+    // `method_results_test.rs` how a block lists its releases and a released transfer's status.
+    let waiting_status =
+        json!({"state": "waiting", "reason": null, "release_time": due_time, "block_hash": null});
+    assert_eq!(included["delayed"], waiting_status, "{included}");
     let status = result(
         api,
         "spq_getTransactionStatus",
         json!({"hash": transfer_hash}),
     )
     .await;
-    assert_eq!(status["delayed"], released_status, "{status}");
+    assert_eq!(status["delayed"], waiting_status, "{status}");
     api_server.stop().await;
     api_node.shutdown().await;
     producer.shutdown().await;

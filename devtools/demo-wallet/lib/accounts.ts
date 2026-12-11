@@ -1,5 +1,7 @@
 /** The accounts a wallet acts for, and the keys behind them. */
 
+import type { TransferDelays } from "./nodeApi";
+
 /** Which key signs: a devnet's funded account, or a seed this browser drew. */
 export type KeyRef =
   | {
@@ -9,9 +11,13 @@ export type KeyRef =
       index: number;
       /**
        * The network's block interval, in seconds: a funded account of index 3 modulo 4 waits ten
-       * of them, which its declaration, and so its address, holds.
+       * of them, held within the transfer delays, which its declaration, and so its address,
+       * holds.
        */
       blockIntervalSecs: number;
+      /** The network's shortest transfer delay, which an account of index 1 modulo 4 waits. */
+      minTransferDelaySecs: number;
+      maxTransferDelaySecs: number;
     }
   | { kind: "seed"; scheme: string; seed: string };
 
@@ -146,10 +152,18 @@ export interface ActiveAccount {
 }
 
 /**
+ * The transfer delays of a devnet whose node reports none, built before it did: 2 seconds to 7
+ * days. A node that reports them is taken at its word.
+ */
+export const UNREPORTED_TRANSFER_DELAYS: TransferDelays = { minSecs: 2, maxSecs: 604_800 };
+
+/**
  * The key of funded account `index` of network `network` under `scheme`, on a network whose
- * blocks come every `blockIntervalSecs` seconds, as the node reports it. Only an account of index
- * 3 modulo 4 has an address that depends on the interval (it waits ten of them), so for any other
- * a node that reports none is no obstacle.
+ * blocks come every `blockIntervalSecs` seconds and whose transfer delays are `transferDelays`,
+ * as the node reports them. An account of odd index waits the shortest delay, or at index 3
+ * modulo 4 ten block intervals within the delays, so its address depends on them; one of even
+ * index waits nothing, and a node that reports none of them is no obstacle. Delays the node does
+ * not report are {@link UNREPORTED_TRANSFER_DELAYS}.
  *
  * @throws for an account of index 3 modulo 4 when the interval is unknown: its address cannot be
  *   derived.
@@ -159,17 +173,27 @@ export function fundedKeyRef(
   scheme: string,
   index: number,
   blockIntervalSecs: number | undefined,
+  transferDelays: TransferDelays | undefined,
 ): KeyRef {
   if (blockIntervalSecs === undefined && index % 4 === 3) {
     throw new Error(`the node reports no block interval, which account ${index}'s address depends on`);
   }
-  return { kind: "funded", network, scheme, index, blockIntervalSecs: blockIntervalSecs ?? 0 };
+  const delays = transferDelays ?? UNREPORTED_TRANSFER_DELAYS;
+  return {
+    kind: "funded",
+    network,
+    scheme,
+    index,
+    blockIntervalSecs: blockIntervalSecs ?? 0,
+    minTransferDelaySecs: delays.minSecs,
+    maxTransferDelaySecs: delays.maxSecs,
+  };
 }
 
 /** The map key of a key in the signer worker. */
 export function keyName(ref: KeyRef): string {
   return ref.kind === "funded"
-    ? `funded/${ref.network}/${ref.scheme}/${ref.blockIntervalSecs}/${ref.index}`
+    ? `funded/${ref.network}/${ref.scheme}/${ref.blockIntervalSecs}/${ref.minTransferDelaySecs}/${ref.maxTransferDelaySecs}/${ref.index}`
     : `seed/${ref.scheme}/${ref.seed}`;
 }
 

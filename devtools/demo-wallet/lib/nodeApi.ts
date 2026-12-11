@@ -36,8 +36,20 @@ export interface NetworkInfo {
   maxFutureTimestampSecs: number | undefined;
   /** How many accounts the devnet funds at genesis; `undefined` off a devnet. */
   fundedAccounts: number | undefined;
+  /**
+   * The shortest and the longest transfer delay the network allows, in seconds, from the
+   * `delay_params` the node reports; `undefined` from a node that reports none.
+   */
+  transferDelays: TransferDelays | undefined;
   /** The commit the node was built from, when the build recorded one. */
   nodeCommit: string | undefined;
+}
+
+/** The bounds on the transfer delay an account may set, in seconds. */
+export interface TransferDelays {
+  /** The shortest an account with a guardian may set. */
+  minSecs: number;
+  maxSecs: number;
 }
 
 /** The chain's tip, from spq_getTip. */
@@ -620,7 +632,19 @@ export function parseNetwork(value: unknown): NetworkInfo {
     maxFutureTimestampSecs: optionalNumber(field(record, "maxFutureTimestampSecs")),
     fundedAccounts: optionalNumber(field(record, "fundedAccounts")),
     nodeCommit: optionalString(field(record, "nodeCommit")),
+    transferDelays: parseTransferDelays(field(record, "delayParams")),
   };
+}
+
+/** The transfer delays of a network's `delay_params`, or `undefined` if it has no whole pair. */
+function parseTransferDelays(value: unknown): TransferDelays | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return undefined;
+  }
+  const record = value as Record<string, unknown>;
+  const minSecs = optionalNumber(field(record, "minTransferDelaySeconds"));
+  const maxSecs = optionalNumber(field(record, "maxTransferDelaySeconds"));
+  return minSecs === undefined || maxSecs === undefined || minSecs > maxSecs ? undefined : { minSecs, maxSecs };
 }
 
 export function parseTip(value: unknown): Tip {

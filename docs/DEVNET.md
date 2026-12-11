@@ -206,17 +206,22 @@ The signature is checked once the bytes decode and before the node's own checks,
 transaction with a bad signature and a spent nonce is `INVALID_SIGNATURE`. A price below the next base price is not refused: the
 transaction waits in the pool, and its status says `price_below_base`.
 
+Every devnet has the same delays: a shortest transfer delay of 3 minutes for an account with a
+guardian, a longest of 2 days, due times rounded up to the minute, alert steps of 5, 10 and 20
+minutes, and 365 days for the longest owner delay and the longest recovery delay. The shortest
+delay is above the 60 seconds a block may be stamped ahead, so a producer cannot skip it.
+
 Every other funded account, those of odd index, has account 0 as its guardian and transfers
-that wait 2 seconds (the network's shortest delay for an account with a guardian): a block
-requests such a payment, and the first block stamped 2 seconds after it releases it. A
+that wait the network's shortest transfer delay, 3 minutes: a block requests such a payment,
+and the first block stamped that long after it, rounded up to the minute, releases it. A
 transfer of an account with a guardian is signed by both, so the wallet signs these with the
 account's key and account 0's. It holds them back until a block includes account 0's first
 payment, which declares it: until then a node has no definition of the guardian to check its
 signature against, and refuses them. The others pay in their block, signed by their own key.
 
 Account 5, one of these, is the one account with recovery on: its guardian, account 0, may
-replace its keys alone, 2 seconds (its owner delay, the shortest recovery delay it may set)
-after the block that requests it. Its recovery key is derived as the funded keys are, under
+replace its keys alone, the network's shortest transfer delay (its owner delay, the shortest
+recovery delay it may set) after the block that requests it. Its recovery key is derived as the funded keys are, under
 another tag (`RECOVERY_KEY_TAG` in `crates/starknet-pq-devnet/src/chain_params.rs`), so
 anyone can derive it too. The wallet sends one recovery of it, as its transaction after the one
 that declares it (nonce 1): a config change signed by account 0's key alone that makes the
@@ -229,14 +234,15 @@ recovery: a `pending_change` whose `signer_set` is `guardian`, `due` once in for
 recovery key alone in the config `in_force`. A devnet of fewer than 6 accounts has no account 5,
 and no recovery.
 
-Every fourth funded account, those of index 3 modulo 4, waits ten block intervals instead (at
-most 7 days, the network's longest transfer delay), for its transfers and for its owner's
+Every fourth funded account, those of index 3 modulo 4, waits ten block intervals instead, held
+within the network's transfer delays (at least the shortest, so 3 minutes under 18-second
+blocks, and at most 2 days, the longest), for its transfers and for its owner's
 config changes, so that the wallet can cancel its payments. Once a block includes one, the
 wallet sends that account's next transaction ahead of the other accounts' turns: a config
 change that changes nothing, signed by the account's key alone. Like every change it raises the
 account's cancel count, and the release phase that reaches the payment drops it as canceled
 (`spq_releases_total{effect="dropped_canceled"}`). A node refuses the account's transfers until
-the change is due, ten block intervals after its block, and the wallet sends nothing from the
+the change is due, that long delay after its block, and the wallet sends nothing from the
 account while the node shows that change not yet due.
 
 The same accounts then overdraw: a payment of 1,000,000,000 and, once a block includes it and

@@ -20,58 +20,68 @@ pub const FUNDED_KEY_TAG: DomainTag = DomainTag::new("SNPQ/DEVNET-ACCOUNT/v0");
 /// Domain tag of the salt of a funded account's declaration: the devnet's `FUNDED_SALT_TAG`.
 pub const FUNDED_SALT_TAG: DomainTag = DomainTag::new("SNPQ/DEVNET-ACCOUNT-SALT/v0");
 
-/// How long a transfer and an owner's config change of a funded account of index 1 modulo 4
-/// wait, in seconds: the devnet's `FUNDED_TRANSFER_DELAY_SECS`, its shortest delay for an account
-/// with a guardian.
-pub const FUNDED_TRANSFER_DELAY_SECS: u64 = 2;
 /// The long delay of a funded account of index 3 modulo 4, in block intervals: the devnet's
 /// `LONG_DELAY_BLOCK_INTERVALS`.
 pub const LONG_DELAY_BLOCK_INTERVALS: u64 = 10;
 /// The one funded account with recovery on: the devnet's `RECOVERED_ACCOUNT_INDEX`.
 pub const RECOVERED_ACCOUNT_INDEX: u64 = 5;
-/// The recovery delay of [`RECOVERED_ACCOUNT_INDEX`], in seconds: the devnet's
-/// `FUNDED_RECOVERY_DELAY_SECS`, the account's owner delay.
-pub const FUNDED_RECOVERY_DELAY_SECS: u64 = FUNDED_TRANSFER_DELAY_SECS;
-/// The longest transfer delay of a devnet, in seconds: its `MAX_TRANSFER_DELAY_SECS`, 7 days.
-pub const MAX_TRANSFER_DELAY_SECS: u64 = 7 * 24 * 60 * 60;
 
-/// The long delay of a devnet whose blocks come every `block_interval_secs` seconds:
-/// `ChainParams::long_delay_secs`.
-pub fn long_delay_secs(block_interval_secs: u64) -> u64 {
-    block_interval_secs
-        .saturating_mul(LONG_DELAY_BLOCK_INTERVALS)
-        .min(MAX_TRANSFER_DELAY_SECS)
+/// What a devnet's funded accounts of odd index wait, which their declarations, and so their
+/// addresses, hold: the network's block interval and the bounds on its transfer delays, as
+/// the node reports them (`block_interval_secs`, and `min_transfer_delay_seconds` and
+/// `max_transfer_delay_seconds` of `spq_getNetwork`'s `delay_params`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FundedDelays {
+    pub block_interval_secs: u64,
+    /// The shortest transfer delay an account with a guardian may set, which an account of
+    /// index 1 modulo 4 waits.
+    pub min_transfer_delay_secs: u64,
+    pub max_transfer_delay_secs: u64,
 }
 
-/// The definition of funded account `index`, whose key hashes to `key_hash`, on a devnet whose
-/// long delay is `long_delay_secs`: the devnet's `funded_definition`. One of even index is the
-/// key alone, with no delay and no guardian. One of odd index has `guardian()`, account 0's
-/// address, as its guardian, and its transfers and owner's changes wait
-/// [`FUNDED_TRANSFER_DELAY_SECS`], or `long_delay_secs` at index 3 modulo 4; its guardian alone
-/// changes nothing, but for [`RECOVERED_ACCOUNT_INDEX`], which its guardian alone may recover
-/// after [`FUNDED_RECOVERY_DELAY_SECS`].
+impl FundedDelays {
+    /// The long delay of an account of index 3 modulo 4: `ChainParams::long_delay_secs`,
+    /// [`LONG_DELAY_BLOCK_INTERVALS`] block intervals held within the transfer delays.
+    ///
+    /// # Panics
+    ///
+    /// When the shortest transfer delay is above the longest, which no network reports.
+    pub fn long_delay_secs(&self) -> u64 {
+        self.block_interval_secs
+            .saturating_mul(LONG_DELAY_BLOCK_INTERVALS)
+            .clamp(self.min_transfer_delay_secs, self.max_transfer_delay_secs)
+    }
+}
+
+/// The definition of funded account `index`, whose key hashes to `key_hash`, on a devnet of
+/// `delays`: the devnet's `funded_definition`. One of even index is the key alone, with no
+/// delay and no guardian. One of odd index has `guardian()`, account 0's address, as its
+/// guardian, and its transfers and owner's changes wait the shortest transfer delay, or
+/// [`FundedDelays::long_delay_secs`] at index 3 modulo 4; its guardian alone changes nothing,
+/// but for [`RECOVERED_ACCOUNT_INDEX`], which its guardian alone may recover after its owner
+/// delay, the shortest transfer delay.
 pub fn funded_definition(
     index: u64,
     key_hash: KeyHash,
-    long_delay_secs: u64,
+    delays: FundedDelays,
     guardian: impl FnOnce() -> Address,
 ) -> AccountDefinition {
     if index.is_multiple_of(2) {
         return AccountDefinition::single_key(key_hash);
     }
     let delay_secs = if index % 4 == 3 {
-        long_delay_secs
+        delays.long_delay_secs()
     } else {
-        FUNDED_TRANSFER_DELAY_SECS
+        delays.min_transfer_delay_secs
     };
     let recovery_delay = if index == RECOVERED_ACCOUNT_INDEX {
-        RecoveryDelay::After(FUNDED_RECOVERY_DELAY_SECS)
+        RecoveryDelay::After(delays.min_transfer_delay_secs)
     } else {
         RecoveryDelay::Never
     };
     let delays = AccountDelays::new(delay_secs, delay_secs, recovery_delay).expect(
-        "a delay of at most the longest transfer delay is within the bound, and the recovery \
-         delay, never or the owner delay, is in order",
+        "a delay of at most the longest transfer delay, which the caller holds to 365 days, is \
+         within the bound, and the recovery delay, never or the owner delay, is in order",
     );
     AccountDefinition::new(vec![key_hash], 1, delays, vec![], Some(guardian()))
         .expect("one key at a threshold of 1, no watchtower and a guardian is a valid definition")
@@ -108,4 +118,4 @@ pub fn funded_salt(network: u64, index: u64) -> Salt {
 
 #[cfg(test)]
 #[path = "funded_account_test.rs"]
-mod funded_account_test;
+pub(crate) mod funded_account_test;

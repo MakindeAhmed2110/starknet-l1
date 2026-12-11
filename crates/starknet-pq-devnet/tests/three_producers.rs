@@ -1,9 +1,9 @@
 //! Three producers on localhost, each with a miner on its mining calls, make one chain:
 //! their tips converge, every main-chain block is one of theirs, more than one producer's
 //! blocks survive, the fabricated
-//! transactions a wallet node sends end up in blocks on all of them, the wallet follows its
-//! delayed ones to their release, and applying those blocks leaves all of them with the same
-//! account state.
+//! transactions a wallet node sends end up in blocks on all of them, the wallet sees its
+//! delayed ones wait in the chain's queue, and applying those blocks leaves all of them with
+//! the same account state.
 
 #![expect(
     clippy::unwrap_used,
@@ -211,15 +211,16 @@ async fn three_producers_converge_on_one_chain_and_one_state() {
             .is_some_and(|stats| stats.confirmed >= 3)
     })
     .await;
-    // The payments of every other account wait 2 seconds: the wallet, refreshing on each tip,
-    // follows one to its release.
-    wait_for("the wallet seeing a delayed payment released", || async {
+    // The payments of every other account wait 3 minutes, longer than the test runs: the
+    // wallet, refreshing on each tip, sees one included and waiting. The executor's tests
+    // follow a delayed transfer to its release.
+    wait_for("the wallet seeing a delayed payment wait", || async {
         wallet
             .status()
             .await
             .unwrap()
             .wallet
-            .is_some_and(|stats| stats.released >= 1)
+            .is_some_and(|stats| stats.waiting >= 1)
     })
     .await;
     let wallet_status = wallet.status().await.unwrap();

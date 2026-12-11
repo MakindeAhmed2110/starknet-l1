@@ -2,10 +2,11 @@
 //! Each is a thin wrapper over the crate's Rust functions, which the native tests cover.
 
 use ledger_core::transaction::MAX_RECIPIENTS;
-use ledger_core::{Address, SignatureScheme, Transaction};
+use ledger_core::{Address, MAX_DELAY_BOUND_SECONDS, SignatureScheme, Transaction};
 use wasm_bindgen::prelude::*;
 
 use crate::decimal_amount::parse_amount;
+use crate::funded_account::FundedDelays;
 use crate::hex_bytes::{from_hex_capped, parse_address, to_hex};
 use crate::transaction_view::view_transaction;
 use crate::transfer::{TransferRequest, preview_transfer, sign_transfer, transfer_body};
@@ -26,17 +27,43 @@ pub struct WalletKey {
 impl WalletKey {
     /// Funded account `index` of the devnet with network id `network`, under the signature
     /// scheme its standard names `scheme_name` (for example `SLH-BLAKE2s-128s`), whose blocks
-    /// come every `block_interval_secs` seconds: its key, and the declaration whose address the
-    /// devnet's genesis state funds. One of odd index has a guardian, and signs nothing here.
+    /// come every `block_interval_secs` seconds and whose transfer delays run from
+    /// `min_transfer_delay_secs` to `max_transfer_delay_secs`: its key, and the declaration
+    /// whose address the devnet's genesis state funds. One of odd index has a guardian, and
+    /// signs nothing here.
+    ///
+    /// # Errors
+    ///
+    /// An unknown scheme, a shortest transfer delay above the longest, or a longest above
+    /// 365 days, which no network allows.
     pub fn funded(
         network: u64,
         index: u32,
         scheme_name: &str,
         block_interval_secs: u64,
+        min_transfer_delay_secs: u64,
+        max_transfer_delay_secs: u64,
     ) -> Result<WalletKey, JsError> {
         let scheme = scheme_named(scheme_name)?;
+        if min_transfer_delay_secs > max_transfer_delay_secs {
+            return Err(JsError::new(&format!(
+                "a shortest transfer delay of {min_transfer_delay_secs} s is above the longest, \
+                 {max_transfer_delay_secs} s"
+            )));
+        }
+        if max_transfer_delay_secs > MAX_DELAY_BOUND_SECONDS {
+            return Err(JsError::new(&format!(
+                "a longest transfer delay of {max_transfer_delay_secs} s is above \
+                 {MAX_DELAY_BOUND_SECONDS} s, the longest any network allows"
+            )));
+        }
+        let delays = FundedDelays {
+            block_interval_secs,
+            min_transfer_delay_secs,
+            max_transfer_delay_secs,
+        };
         Ok(Self {
-            account: WalletAccount::funded(network, u64::from(index), scheme, block_interval_secs),
+            account: WalletAccount::funded(network, u64::from(index), scheme, delays),
         })
     }
 

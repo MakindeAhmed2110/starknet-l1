@@ -11,7 +11,7 @@ use ledger_core::{
 };
 use zeroize::Zeroizing;
 
-use crate::funded_account::{funded_definition, funded_salt, funded_seed, long_delay_secs};
+use crate::funded_account::{FundedDelays, funded_definition, funded_salt, funded_seed};
 use crate::seed_key::{SeedKeyError, key_from_seed_hex};
 
 /// The salt of an account made in the wallet: 32 zero bytes. The wallet keeps one account per
@@ -40,21 +40,16 @@ impl WalletAccount {
     }
 
     /// Funded account `index` of the devnet with network id `network`, whose accounts sign
-    /// under `scheme` and whose blocks come every `block_interval_secs` seconds: the account
-    /// the devnet's genesis state funds. One of odd index names account 0 as its guardian, so
-    /// account 0's key is derived too.
-    pub fn funded(
-        network: u64,
-        index: u64,
-        scheme: SignatureScheme,
-        block_interval_secs: u64,
-    ) -> Self {
+    /// under `scheme` and whose odd accounts wait by `delays`: the account the devnet's genesis
+    /// state funds. One of odd index names account 0 as its guardian, so account 0's key is
+    /// derived too.
+    pub fn funded(network: u64, index: u64, scheme: SignatureScheme, delays: FundedDelays) -> Self {
         let signing_key = funded_key(network, index, scheme);
         let definition = funded_definition(
             index,
             signing_key.public_key().key_hash(),
-            long_delay_secs(block_interval_secs),
-            // Account 0 is of even index: the key alone, whatever the block interval.
+            delays,
+            // Account 0 is of even index: the key alone, whatever the delays.
             || Self::new(funded_key(network, 0, scheme), funded_salt(network, 0)).address(),
         );
         Self {

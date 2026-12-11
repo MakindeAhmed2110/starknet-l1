@@ -46,6 +46,7 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
         max_future_timestamp_secs: 60,
         funded_accounts: 512,
         node_commit: "1697780",
+        delay_params: { min_transfer_delay_seconds: 180, max_transfer_delay_seconds: 172_800, time_grid_seconds: 60 },
       }),
     ).toEqual({
       apiVersion: "0.2.0",
@@ -57,7 +58,12 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
       maxFutureTimestampSecs: 60,
       fundedAccounts: 512,
       nodeCommit: "1697780",
+      transferDelays: { minSecs: 180, maxSecs: 172_800 },
     });
+    // A node that reports no delays, or not both bounds in order, gives none.
+    for (const delayParams of [undefined, null, [], { min_transfer_delay_seconds: 180 }, { min_transfer_delay_seconds: 3, max_transfer_delay_seconds: 2 }]) {
+      expect(parseNetwork({ network_id: 1, scheme: "SLH-BLAKE2s-128s", delay_params: delayParams }).transferDelays).toBeUndefined();
+    }
     const offDevnet = parseNetwork({ network_id: 7, scheme: "SLH-DSA-SHA2-128s", funded_accounts: null, node_commit: null });
     expect(offDevnet.fundedAccounts).toBeUndefined();
     expect(offDevnet.nodeCommit).toBeUndefined();

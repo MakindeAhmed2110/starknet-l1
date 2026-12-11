@@ -35,8 +35,11 @@ another format it says it needs an update, and sends nothing the node would take
   derives from the same two. The signer keeps a copy of these derivations.
 - **Even and odd funded accounts.** A funded account of even index is its key alone, with no
   delay. One of odd index names account 0 as its guardian, which co-signs its transfers, and
-  they wait: 2 seconds, or ten block intervals for one of index 3 modulo 4, which is why the
-  signer's derivation takes the block interval the node reports. The wallet derives every
+  they wait: the network's shortest transfer delay (3 minutes), or ten block intervals within the
+  transfer delays for one of index 3 modulo
+  4, which is why the signer's derivation takes the block interval and the transfer delays the
+  node reports (`spq_getNetwork`'s `delay_params`; a node that reports none was built when they
+  were 2 seconds to 7 days). The wallet derives every
   funded account's address, but signs only for even ones: it does not co-sign yet.
 - **The faucet.** One account the genesis funds, the last even one by default (510 of 512), whose
   key every wallet derives, as anyone can derive a devnet's funded keys. Mint is a transfer from

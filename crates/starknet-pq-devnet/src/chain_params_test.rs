@@ -113,20 +113,20 @@ const SLH_BLAKE2S_128F: SignatureScheme = SignatureScheme::SlhBlake2s128f;
 #[rustfmt::skip]
 const PINNED_FUNDED_ADDRESSES: &[(u64, SignatureScheme, u64, &str)] = &[
     (1, SLH_SHA2, 0, "f6d2cf40c49688d4738112351a6838734907e44050fe74d0e823b5c5f039013f"),
-    (1, SLH_SHA2, 1, "ddac5d50846d552a69cd4561ed69011e54dcb813f58da974d680268415c3ddfd"),
+    (1, SLH_SHA2, 1, "3a0e25ed500e252e1015e7b7acc4a93415f363a82df3859ae6d8153408108c66"),
     (1, SLH_SHA2, 2, "a1264431ef16f46e919e2f127e53ab5e5a0e8af370a7a30bcf7f6c6722ec8c4e"),
     (1, SLH_BLAKE2S, 0, "4296a205412632ca02b11055009e6dbe585af743d543bc0777ceb77c3bffe89d"),
-    (1, SLH_BLAKE2S, 1, "6b56f04e208252b47e3c02fa768b50b7c877427dbdc36335b7b94cdd5763699b"),
+    (1, SLH_BLAKE2S, 1, "0067c4a9db9d2609c166f8c5b94d3f805dc23f196f841cb27cb46ab6ca3b1400"),
     (1, SLH_BLAKE2S, 2, "4222b81c40be50033beb3f593c253768dc1a80003cac4cc850902fe5076da912"),
-    (1, SLH_BLAKE2S, 3, "4f5bfa25343f669eb92afb39e7a9fc37ce6e05afd2c8035e09a280f72bb33875"),
-    (1, SLH_BLAKE2S, 5, "965ea0a8658d5aab6f713c1aa39f8f7f3f8b68df1b2933d21f157c7de016f668"),
+    (1, SLH_BLAKE2S, 3, "1319e0ed8e77ff3323fb6bbc15ebe8d9edf256416934630f63b320f1c2b2b223"),
+    (1, SLH_BLAKE2S, 5, "c2e9357351eb8eda340f5476a359ab9f2902922e9a2f4ea390ab1e2758d8eba4"),
     (1, SLH_BLAKE2S, 500, "9cee7900f6bbf150d88210eb236a9302dbae7a1986f51d8ea8537bf867e4d5b7"),
-    (1, SLH_BLAKE2S, 509, "659ca1a7b3b54cfc04782e8d6ad2e6eb5c4c02f03ae9b6ac2da5de82dc2789eb"),
-    (1, SLH_BLAKE2S, 511, "99141cd2b884908a1c8447abe338d4586de7f75fb73108767e03907dc0535711"),
+    (1, SLH_BLAKE2S, 509, "701ae53050c059cbad5038687b84bf3447500f32c669b5b21360501be0b5853a"),
+    (1, SLH_BLAKE2S, 511, "467f5678125a67ad645d11ae580d266247ffbe28e93b723aaea192600164be41"),
     (7, SLH_BLAKE2S, 0, "82412d62c006536513ef3b4c614969cb4600c0bbfe8e1fef40d1abc4a18b126c"),
-    (7, SLH_BLAKE2S, 1, "b4d855ab97620235869bdbda03981136924538119a942d6b28490b7e9677dc0a"),
+    (7, SLH_BLAKE2S, 1, "fc9df7761bfd1778da24c887b645b81ad8a41e249a809f5c5dbf17ea0a748be2"),
     (1, SLH_BLAKE2S_128F, 0, "e52a1133f0807bee06d00dfd9ce8760351db1ad150f12a068fee45e06c75dc48"),
-    (1, SLH_BLAKE2S_128F, 1, "eaeb4018901fdbe8fe582803106cb971e5deb8e0037148d3df92350a5696f00d"),
+    (1, SLH_BLAKE2S_128F, 1, "2f98eca755cda5cd24d0e2afc31ca154f76886b3e492a297a18177f97e84be5a"),
     (1, SLH_BLAKE2S_128F, 2, "fe9fee59425f6e7c86c1be54f7c2038f87857dfd006179757fe04ad05eca6073"),
 ];
 
@@ -219,14 +219,14 @@ fn a_funded_account_declares_its_key_alone_under_a_salt_of_its_network_and_index
     assert!(definition.watchtowers().is_empty());
     assert_eq!(definition.guardian(), None);
     // One of odd index: its key signs alone, its transfers and its owner's changes wait the
-    // shortest delay, or ten block intervals at index 3 modulo 4, account 0 is its guardian,
-    // and its guardian alone changes nothing, but for account 5, which it may recover after 2
-    // seconds.
+    // shortest delay, 3 minutes, or ten block intervals at index 3 modulo 4, 100 seconds held
+    // at that shortest delay, account 0 is its guardian, and its guardian alone changes
+    // nothing, but for account 5, which it may recover after 3 minutes.
     for (index, delay_secs, recovery_delay) in [
-        (1, 2, RecoveryDelay::Never),
-        (3, 100, RecoveryDelay::Never),
-        (5, 2, RecoveryDelay::After(2)),
-        (7, 100, RecoveryDelay::Never),
+        (1, 180, RecoveryDelay::Never),
+        (3, 180, RecoveryDelay::Never),
+        (5, 180, RecoveryDelay::After(180)),
+        (7, 180, RecoveryDelay::Never),
     ] {
         let definition = &accounts.declaration(index).definition;
         assert_eq!(accounts.declaration(index).salt, salt(7, index as u64));
@@ -270,7 +270,7 @@ fn test_account_5_alone_has_recovery_on_with_a_recovery_key_anyone_can_derive() 
     let params = params(7, 10);
     let accounts = FundedAccounts::new(&params);
     // Of the 8 accounts, account 5 alone: its guardian may recover it after its owner delay,
-    // 2 seconds, which the network's bounds accept. A second shorter is below its owner delay.
+    // 3 minutes, which the network's bounds accept. A second shorter is below its owner delay.
     let with_recovery: Vec<usize> = (0..accounts.len())
         .filter(|&index| {
             accounts.declaration(index).definition.recovery_delay() != RecoveryDelay::Never
@@ -278,8 +278,8 @@ fn test_account_5_alone_has_recovery_on_with_a_recovery_key_anyone_can_derive() 
         .collect();
     assert_eq!(with_recovery, [5]);
     let definition = &accounts.declaration(5).definition;
-    assert_eq!(definition.recovery_delay(), RecoveryDelay::After(2));
-    assert_eq!(definition.owner_delay_seconds(), 2);
+    assert_eq!(definition.recovery_delay(), RecoveryDelay::After(180));
+    assert_eq!(definition.owner_delay_seconds(), 180);
     assert_eq!(definition.guardian(), Some(accounts.address(0)));
     assert_eq!(
         params
@@ -289,11 +289,11 @@ fn test_account_5_alone_has_recovery_on_with_a_recovery_key_anyone_can_derive() 
         Ok(())
     );
     assert_eq!(
-        AccountDelays::new(2, 2, RecoveryDelay::After(1)),
+        AccountDelays::new(180, 180, RecoveryDelay::After(179)),
         Err(
             ledger_core::AccountDelaysError::RecoveryDelayBelowOwnerDelay {
-                owner_delay_seconds: 2,
-                recovery_delay_seconds: 1,
+                owner_delay_seconds: 180,
+                recovery_delay_seconds: 179,
             }
         )
     );
@@ -590,12 +590,18 @@ fn the_watchtowers_are_the_funded_accounts_at_their_indexes() {
 fn every_node_of_a_devnet_has_the_devnet_s_delay_parameters() {
     let delay_params = params(7, 10).delay_params();
     let delay_bounds = delay_params.delay_bounds();
-    assert_eq!(delay_bounds.min_transfer_delay_seconds(), 2);
-    assert_eq!(delay_bounds.max_transfer_delay_seconds(), 604_800);
+    assert_eq!(delay_bounds.min_transfer_delay_seconds(), 180);
+    assert_eq!(delay_bounds.max_transfer_delay_seconds(), 172_800);
     assert_eq!(delay_bounds.max_owner_delay_seconds(), 31_536_000);
     assert_eq!(delay_bounds.max_recovery_delay_seconds(), 31_536_000);
-    assert_eq!(delay_bounds.time_grid().seconds(), 1);
-    assert_eq!(delay_params.alert_delays().steps(), [4, 6, 8]);
+    assert_eq!(delay_bounds.time_grid().seconds(), 60);
+    assert_eq!(delay_params.alert_delays().steps(), [300, 600, 1_200]);
+    // Every step lengthens the wait of an account with the shortest delay, and is a whole
+    // number of grid cells.
+    for step in ALERT_DELAYS_SECS {
+        assert!(step > MIN_TRANSFER_DELAY_SECS, "{step} s");
+        assert_eq!(step % TIME_GRID_SECS, 0, "{step} s");
+    }
     let accounts = FundedAccounts::new(&params(7, 10));
     for relay_txs in [true, false] {
         let config = params(7, 10).node_config(accounts.genesis_accounts(), relay_txs, None);
@@ -604,12 +610,38 @@ fn every_node_of_a_devnet_has_the_devnet_s_delay_parameters() {
 }
 
 #[test]
+fn test_the_accounts_with_a_guardian_wait_the_network_s_shortest_transfer_delay() {
+    // At 10-second blocks the long delay, 100 seconds, is held at the shortest, 3 minutes.
+    let params = params(7, 10);
+    let accounts = FundedAccounts::new(&params);
+    let bounds = *params.delay_params().delay_bounds();
+    for index in 0..accounts.len() {
+        let definition = &accounts.declaration(index).definition;
+        let expected = if index % 2 == 1 { 180 } else { 0 };
+        assert_eq!(
+            definition.transfer_delay_seconds(),
+            expected,
+            "account {index}"
+        );
+        assert_eq!(
+            bounds.check_definition(definition),
+            Ok(()),
+            "account {index}"
+        );
+    }
+    assert_eq!(
+        accounts.declaration(5).definition.recovery_delay(),
+        RecoveryDelay::After(180)
+    );
+}
+
+#[test]
 fn test_a_stored_chain_is_bound_to_each_delay_parameter() {
     let accounts = FundedAccounts::new(&params(7, 10));
     let config = params(7, 10).node_config(accounts.genesis_accounts(), true, None);
     let line = network_params(&config, None);
-    // The devnet's own values, written out: 2 seconds to a week, a year, a grid of a second,
-    // steps of 4, 6 and 8 seconds, tips of at most 1,000 and a release limit of a full block.
+    // The devnet's own values, written out: 3 minutes to 2 days, a year, a grid of a minute,
+    // steps of 5, 10 and 20 minutes, tips of at most 1,000 and a release limit of a full block.
     let build = |bounds: [u64; 5],
                  steps: &[u64],
                  watchtowers: &[Address],
@@ -629,8 +661,8 @@ fn test_a_stored_chain_is_bound_to_each_delay_parameter() {
         )
         .expect("a full block covers the heaviest delayed transfer")
     };
-    let bounds = [2, 604_800, 31_536_000, 31_536_000, 1];
-    let steps = [4, 6, 8];
+    let bounds = [180, 172_800, 31_536_000, 31_536_000, 60];
+    let steps = [300, 600, 1_200];
     let mut watchtowers = params(7, 10).watchtowers();
     watchtowers.sort();
     let tips = [1_000, 1_000];
@@ -658,7 +690,7 @@ fn test_a_stored_chain_is_bound_to_each_delay_parameter() {
         (
             "the shortest transfer delay",
             build(
-                [3, 604_800, 31_536_000, 31_536_000, 1],
+                [181, 172_800, 31_536_000, 31_536_000, 60],
                 &steps,
                 &watchtowers,
                 tips,
@@ -668,7 +700,7 @@ fn test_a_stored_chain_is_bound_to_each_delay_parameter() {
         (
             "the longest transfer delay",
             build(
-                [2, 604_801, 31_536_000, 31_536_000, 1],
+                [180, 172_801, 31_536_000, 31_536_000, 60],
                 &steps,
                 &watchtowers,
                 tips,
@@ -678,7 +710,7 @@ fn test_a_stored_chain_is_bound_to_each_delay_parameter() {
         (
             "the longest owner delay",
             build(
-                [2, 604_800, 31_535_999, 31_536_000, 1],
+                [180, 172_800, 31_535_999, 31_536_000, 60],
                 &steps,
                 &watchtowers,
                 tips,
@@ -690,7 +722,7 @@ fn test_a_stored_chain_is_bound_to_each_delay_parameter() {
             // this differs from the entry above in the recovery delay alone.
             "the longest recovery delay",
             build(
-                [2, 604_800, 31_535_999, 31_535_999, 1],
+                [180, 172_800, 31_535_999, 31_535_999, 60],
                 &steps,
                 &watchtowers,
                 tips,
@@ -700,7 +732,7 @@ fn test_a_stored_chain_is_bound_to_each_delay_parameter() {
         (
             "the time grid",
             build(
-                [2, 604_800, 31_536_000, 31_536_000, 2],
+                [180, 172_800, 31_536_000, 31_536_000, 61],
                 &steps,
                 &watchtowers,
                 tips,
@@ -708,12 +740,38 @@ fn test_a_stored_chain_is_bound_to_each_delay_parameter() {
             ),
         ),
         (
-            "an alert step",
-            build(bounds, &[4, 6, 9], &watchtowers, tips, BLOCK_GAS_LIMIT),
+            "the first alert step",
+            build(
+                bounds,
+                &[301, 600, 1_200],
+                &watchtowers,
+                tips,
+                BLOCK_GAS_LIMIT,
+            ),
+        ),
+        (
+            "the second alert step",
+            build(
+                bounds,
+                &[300, 601, 1_200],
+                &watchtowers,
+                tips,
+                BLOCK_GAS_LIMIT,
+            ),
+        ),
+        (
+            "the third alert step",
+            build(
+                bounds,
+                &[300, 600, 1_201],
+                &watchtowers,
+                tips,
+                BLOCK_GAS_LIMIT,
+            ),
         ),
         (
             "the number of alert steps",
-            build(bounds, &[4, 6], &watchtowers, tips, BLOCK_GAS_LIMIT),
+            build(bounds, &[300, 600], &watchtowers, tips, BLOCK_GAS_LIMIT),
         ),
         (
             "a watchtower",
@@ -753,7 +811,7 @@ fn test_a_stored_chain_is_bound_to_each_delay_parameter() {
 }
 
 #[test]
-fn test_a_long_delay_is_ten_block_intervals_within_the_bounds_of_an_account_with_a_guardian() {
+fn test_a_long_delay_is_ten_block_intervals_within_the_transfer_delays() {
     let long_delay_secs = |block_interval_secs| {
         ChainParams {
             block_interval_secs,
@@ -761,16 +819,18 @@ fn test_a_long_delay_is_ten_block_intervals_within_the_bounds_of_an_account_with
         }
         .long_delay_secs()
     };
-    assert_eq!(long_delay_secs(1), 10);
-    assert_eq!(long_delay_secs(10), 100);
+    // Ten intervals of up to 18 seconds are at most the shortest delay of 3 minutes, which
+    // holds the long delay there.
+    assert_eq!(long_delay_secs(1), 180);
+    assert_eq!(long_delay_secs(10), 180);
+    assert_eq!(long_delay_secs(18), 180);
+    assert_eq!(long_delay_secs(19), 190);
     assert_eq!(long_delay_secs(60), 600);
-    // The longest interval whose ten fit the longest transfer delay, and the first past it.
-    assert_eq!(long_delay_secs(60_480), 604_800);
-    assert_eq!(long_delay_secs(60_481), 604_800);
-    assert_eq!(
-        long_delay_secs(MAX_BLOCK_INTERVAL_SECS),
-        MAX_TRANSFER_DELAY_SECS
-    );
+    // The longest interval whose ten fit the longest transfer delay of 2 days, and the first
+    // past it.
+    assert_eq!(long_delay_secs(17_280), 172_800);
+    assert_eq!(long_delay_secs(17_281), 172_800);
+    assert_eq!(long_delay_secs(MAX_BLOCK_INTERVAL_SECS), 172_800);
     // Only the accounts of index 3 modulo 4 have it.
     let with_long_delay: Vec<u64> = (0..12).filter(|index| has_long_delay(*index)).collect();
     assert_eq!(with_long_delay, [3, 7, 11]);
