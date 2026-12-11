@@ -167,25 +167,6 @@ impl IntervalSync {
     }
 }
 
-/// The items of the next request, IDs or entries, moved from `to_ask` to `awaited`: as many
-/// as one request names and the node waits for at once. `None` when nothing is left to ask for, or the node
-/// already waits for [`MAX_TX_IDS_AWAITED`].
-fn next_request<T: Copy + Eq + Hash>(
-    to_ask: &mut VecDeque<T>,
-    awaited: &mut HashSet<T>,
-) -> Option<Vec<T>> {
-    if to_ask.is_empty() || awaited.len() >= MAX_TX_IDS_AWAITED {
-        return None;
-    }
-    let num_asked = to_ask
-        .len()
-        .min(MAX_TX_IDS_PER_REQUEST)
-        .min(MAX_TX_IDS_AWAITED - awaited.len());
-    let asked: Vec<T> = to_ask.drain(..num_asked).collect();
-    awaited.extend(&asked);
-    Some(asked)
-}
-
 /// How the sync of an interval ended without the interval.
 enum IntervalEnd {
     /// The node could not take the interval, by no fault it can lay on the peer: the peer
@@ -1193,6 +1174,25 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         self.tip_changed(true, now);
         Ok(())
     }
+}
+
+/// The items of the next request, IDs or entries, moved from `to_ask` to `awaited`: as many
+/// as one request names and the node waits for at once. `None` when nothing is left to ask for, or the node
+/// already waits for [`MAX_TX_IDS_AWAITED`].
+fn next_request<T: Copy + Eq + Hash>(
+    to_ask: &mut VecDeque<T>,
+    awaited: &mut HashSet<T>,
+) -> Option<Vec<T>> {
+    if to_ask.is_empty() || awaited.len() >= MAX_TX_IDS_AWAITED {
+        return None;
+    }
+    let num_asked = to_ask
+        .len()
+        .min(MAX_TX_IDS_PER_REQUEST)
+        .min(MAX_TX_IDS_AWAITED - awaited.len());
+    let asked: Vec<T> = to_ask.drain(..num_asked).collect();
+    awaited.extend(&asked);
+    Some(asked)
 }
 
 #[cfg(test)]

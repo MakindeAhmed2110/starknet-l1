@@ -171,12 +171,6 @@ impl FakePayments {
     }
 }
 
-/// Whether the order of paying account `account` at `nonce` follows a payment of the account
-/// that it must reach a block before: a change or an overdraft ([`FakePayments::order`]).
-fn follows_a_payment(account: usize, nonce: u64) -> bool {
-    has_long_delay(account as u64) && nonce % 2 == 1
-}
-
 impl OrderSource for FakePayments {
     fn next_order(&mut self, account: usize, nonce: u64) -> Order {
         self.order(account, nonce)
@@ -188,6 +182,12 @@ impl OrderSource for FakePayments {
     fn is_urgent(&self, account: usize, nonce: u64) -> bool {
         follows_a_payment(account, nonce)
     }
+}
+
+/// Whether the order of paying account `account` at `nonce` follows a payment of the account
+/// that it must reach a block before: a change or an overdraft ([`FakePayments::order`]).
+fn follows_a_payment(account: usize, nonce: u64) -> bool {
+    has_long_delay(account as u64) && nonce % 2 == 1
 }
 
 /// SplitMix64, the generator of Steele, Lea and Flood (2014); its output is uniform enough

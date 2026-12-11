@@ -184,22 +184,6 @@ impl fmt::Display for SchemeLengthError {
 
 impl std::error::Error for SchemeLengthError {}
 
-/// Checks that `bytes` is `expected` long for `scheme`, and boxes it.
-fn boxed_bytes(
-    scheme: SignatureScheme,
-    expected: usize,
-    bytes: &[u8],
-) -> Result<Box<[u8]>, SchemeLengthError> {
-    if bytes.len() != expected {
-        return Err(SchemeLengthError {
-            scheme,
-            expected,
-            len: bytes.len(),
-        });
-    }
-    Ok(bytes.into())
-}
-
 /// A public key of one of the schemes, as that scheme encodes it. Every byte string of the
 /// scheme's length is a key, so every value is well-formed.
 ///
@@ -297,6 +281,22 @@ impl Signature {
     pub fn as_bytes(&self) -> &[u8] {
         &self.bytes
     }
+}
+
+/// Checks that `bytes` is `expected` long for `scheme`, and boxes it.
+fn boxed_bytes(
+    scheme: SignatureScheme,
+    expected: usize,
+    bytes: &[u8],
+) -> Result<Box<[u8]>, SchemeLengthError> {
+    if bytes.len() != expected {
+        return Err(SchemeLengthError {
+            scheme,
+            expected,
+            len: bytes.len(),
+        });
+    }
+    Ok(bytes.into())
 }
 
 /// `Signature(<scheme>, <first 8 bytes in hex>…)`.

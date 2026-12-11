@@ -107,18 +107,6 @@ pub struct MiningCallService {
     connection_slot: Option<Arc<OwnedSemaphorePermit>>,
 }
 
-fn response(status: StatusCode, body: Vec<u8>) -> HttpResponse {
-    let is_empty = body.is_empty();
-    let mut response = HttpResponse::new(HttpBody::new(Full::from(body)));
-    *response.status_mut() = status;
-    if !is_empty {
-        response
-            .headers_mut()
-            .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-    }
-    response
-}
-
 impl Service<HttpRequest> for MiningCallService {
     type Response = HttpResponse;
     type Error = BoxError;
@@ -183,6 +171,18 @@ impl Service<HttpRequest> for MiningCallService {
             Ok(response(status, body))
         })
     }
+}
+
+fn response(status: StatusCode, body: Vec<u8>) -> HttpResponse {
+    let is_empty = body.is_empty();
+    let mut response = HttpResponse::new(HttpBody::new(Full::from(body)));
+    *response.status_mut() = status;
+    if !is_empty {
+        response
+            .headers_mut()
+            .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    }
+    response
 }
 
 #[cfg(test)]

@@ -153,15 +153,6 @@ pub struct MiningCounters {
     refusals: [AtomicU64; RequestRefusal::ALL.len()],
 }
 
-// A count is a metric: it wraps at 2^64, and a reader sees each counter at its own moment.
-fn add_one(counter: &AtomicU64) {
-    counter.fetch_add(1, Ordering::Relaxed);
-}
-
-fn read<const NUM_COUNTERS: usize>(counters: &[AtomicU64; NUM_COUNTERS]) -> [u64; NUM_COUNTERS] {
-    core::array::from_fn(|index| counters[index].load(Ordering::Relaxed))
-}
-
 impl MiningCounters {
     /// One more call of `method`.
     pub fn count_call(&self, method: CalledMethod) {
@@ -186,6 +177,15 @@ impl MiningCounters {
             refusals: read(&self.refusals),
         }
     }
+}
+
+// A count is a metric: it wraps at 2^64, and a reader sees each counter at its own moment.
+fn add_one(counter: &AtomicU64) {
+    counter.fetch_add(1, Ordering::Relaxed);
+}
+
+fn read<const NUM_COUNTERS: usize>(counters: &[AtomicU64; NUM_COUNTERS]) -> [u64; NUM_COUNTERS] {
+    core::array::from_fn(|index| counters[index].load(Ordering::Relaxed))
 }
 
 #[cfg(test)]

@@ -43,12 +43,6 @@ pub const PROVEN_RANGES_ASK_INTERVAL_SECS: u64 = 10;
 /// set to replace them over a long proven chain goes through it a few ticks at a time.
 pub const REPLACE_SIGNATURES_TXS_PER_TICK: usize = 8_192;
 
-/// Whether [`PROVEN_RANGES_ASK_INTERVAL_SECS`] have passed at `now` since `asked_at`, both in
-/// seconds since the Unix epoch.
-const fn ask_interval_passed(asked_at: u64, now: u64) -> bool {
-    now >= asked_at.saturating_add(PROVEN_RANGES_ASK_INTERVAL_SECS)
-}
-
 /// A request for proven ranges that waits for its reply.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ProvenRangesRequest {
@@ -1226,6 +1220,12 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     fn is_on_current_chain(&self, block_hash: BlockHash, height: Height) -> bool {
         self.storage.main_chain_at(height) == Some(block_hash)
     }
+}
+
+/// Whether [`PROVEN_RANGES_ASK_INTERVAL_SECS`] have passed at `now` since `asked_at`, both in
+/// seconds since the Unix epoch.
+const fn ask_interval_passed(asked_at: u64, now: u64) -> bool {
+    now >= asked_at.saturating_add(PROVEN_RANGES_ASK_INTERVAL_SECS)
 }
 
 #[cfg(test)]

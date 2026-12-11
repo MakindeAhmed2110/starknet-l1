@@ -306,15 +306,6 @@ impl GasEffect {
     }
 }
 
-/// What every transaction of the account design pays for: `num_signatures` signature
-/// verifications, the `num_body_bytes` of its encoded body, and the balance change of the
-/// account that pays its fee.
-const fn base_gas(num_signatures: u16, num_body_bytes: u16) -> u64 {
-    num_signatures as u64 * SIGNATURE_VERIFICATION_GAS
-        + num_body_bytes as u64 * BODY_BYTE_GAS
-        + BALANCE_CHANGE_GAS
-}
-
 /// Gas for `body` with the signature count from [`num_required_signatures`] and the
 /// [`GasEffect`] determined by the block state. Writing a declared definition costs gas
 /// whatever the action does. At most [`KIND_GAS_MAX`]: every count it reads is within its
@@ -330,6 +321,15 @@ pub fn action_gas(
         GasEffect::writes(&declaration.definition).gas()
     });
     base_gas(num_signatures.0, num_body_bytes) + declared_gas + effect.gas()
+}
+
+/// What every transaction of the account design pays for: `num_signatures` signature
+/// verifications, the `num_body_bytes` of its encoded body, and the balance change of the
+/// account that pays its fee.
+const fn base_gas(num_signatures: u16, num_body_bytes: u16) -> u64 {
+    num_signatures as u64 * SIGNATURE_VERIFICATION_GAS
+        + num_body_bytes as u64 * BODY_BYTE_GAS
+        + BALANCE_CHANGE_GAS
 }
 
 /// Lower bound on the gas of the action with body `action` in any state: no state charges

@@ -102,16 +102,6 @@ impl SessionAuthenticator for NoSessionAuth {
     }
 }
 
-/// Sets the socket options of a peer connection: no Nagle delay, and a limit on the unsent data
-/// the kernel holds ([`SEND_QUEUE_LOW_WATER`]; Linux only, elsewhere a message can wait behind
-/// more data than the service's send queue holds).
-fn tune(stream: &TcpStream) -> io::Result<()> {
-    stream.set_nodelay(true)?;
-    #[cfg(target_os = "linux")]
-    socket2::SockRef::from(stream).set_tcp_notsent_lowat(SEND_QUEUE_LOW_WATER)?;
-    Ok(())
-}
-
 /// Opens the connection to `addr` and sends the preamble, within `timeout` in all.
 pub async fn dial(
     addr: SocketAddr,
@@ -168,6 +158,16 @@ pub async fn accept_peer(
         addr,
         direction: Direction::Inbound,
     })
+}
+
+/// Sets the socket options of a peer connection: no Nagle delay, and a limit on the unsent data
+/// the kernel holds ([`SEND_QUEUE_LOW_WATER`]; Linux only, elsewhere a message can wait behind
+/// more data than the service's send queue holds).
+fn tune(stream: &TcpStream) -> io::Result<()> {
+    stream.set_nodelay(true)?;
+    #[cfg(target_os = "linux")]
+    socket2::SockRef::from(stream).set_tcp_notsent_lowat(SEND_QUEUE_LOW_WATER)?;
+    Ok(())
 }
 
 #[cfg(test)]

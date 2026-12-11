@@ -124,22 +124,6 @@ pub fn tip_hash_prefix(block_hash: BlockHash) -> u64 {
     u64::from_be_bytes(bytes)
 }
 
-/// `millis` milliseconds in seconds, without trailing zeros: `1500` is `1.5`.
-fn seconds_from_millis(millis: u64) -> String {
-    let fraction = format!("{:03}", millis % 1_000);
-    let fraction = fraction.trim_end_matches('0');
-    if fraction.is_empty() {
-        format!("{}", millis / 1_000)
-    } else {
-        format!("{}.{fraction}", millis / 1_000)
-    }
-}
-
-/// `nanos` nanoseconds in seconds, with all nine decimals.
-fn seconds_from_nanos(nanos: u64) -> String {
-    format!("{}.{:09}", nanos / 1_000_000_000, nanos % 1_000_000_000)
-}
-
 /// The text of a scrape under construction, for [`render`] and for the lines a process built on
 /// the devnet adds to it.
 #[derive(Default)]
@@ -643,14 +627,20 @@ pub fn render(info: &ProcessInfo, snapshot: &MetricsSnapshot) -> String {
     out.0
 }
 
-/// A complete HTTP/1.1 response that closes the connection.
-fn response(status: &str, content_type: &str, body: &str) -> Vec<u8> {
-    format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n\
-         Connection: close\r\n\r\n{body}",
-        body.len()
-    )
-    .into_bytes()
+/// `millis` milliseconds in seconds, without trailing zeros: `1500` is `1.5`.
+fn seconds_from_millis(millis: u64) -> String {
+    let fraction = format!("{:03}", millis % 1_000);
+    let fraction = fraction.trim_end_matches('0');
+    if fraction.is_empty() {
+        format!("{}", millis / 1_000)
+    } else {
+        format!("{}.{fraction}", millis / 1_000)
+    }
+}
+
+/// `nanos` nanoseconds in seconds, with all nine decimals.
+fn seconds_from_nanos(nanos: u64) -> String {
+    format!("{}.{:09}", nanos / 1_000_000_000, nanos % 1_000_000_000)
 }
 
 /// The HTTP response to the request whose head (the request line and the headers, as far as
@@ -691,6 +681,16 @@ pub fn respond(request_head: &[u8], metrics: &str) -> Vec<u8> {
         "text/plain; version=0.0.4; charset=utf-8",
         metrics,
     )
+}
+
+/// A complete HTTP/1.1 response that closes the connection.
+fn response(status: &str, content_type: &str, body: &str) -> Vec<u8> {
+    format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n\
+         Connection: close\r\n\r\n{body}",
+        body.len()
+    )
+    .into_bytes()
 }
 
 /// Reads one request from `stream` and answers it with [`respond`], then closes the

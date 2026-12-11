@@ -140,11 +140,6 @@ pub fn outcomes_of(entries: &[ReleaseListEntry]) -> Vec<ReleaseOutcome> {
     entries.iter().map(|entry| entry.outcome).collect()
 }
 
-/// The encoded leaves of `outcomes`, in their order.
-fn leaves(outcomes: &[ReleaseOutcome]) -> Vec<Vec<u8>> {
-    outcomes.iter().map(Encode::encode).collect()
-}
-
 /// A header's `release_commitment` for a block whose release phase gave `outcomes`, in the
 /// order they happened: a Merkle root with the shape of the transaction list's tree
 /// ([`crate::merkle`]), under tags of its own. A block that examined no row has the constant
@@ -178,6 +173,11 @@ impl ReleasePath {
     pub fn verifies(&self, outcome: &ReleaseOutcome, release_commitment: Digest) -> bool {
         root_of_path(&outcome.encode(), &self.siblings, RELEASE_TAGS) == release_commitment
     }
+}
+
+/// The encoded leaves of `outcomes`, in their order.
+fn leaves(outcomes: &[ReleaseOutcome]) -> Vec<Vec<u8>> {
+    outcomes.iter().map(Encode::encode).collect()
 }
 
 #[cfg(test)]

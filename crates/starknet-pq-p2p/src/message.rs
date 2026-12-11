@@ -70,15 +70,6 @@ impl Encode for Handshake {
     }
 }
 
-/// Reads a flag named `type_name`: one byte, 0 or 1.
-fn decode_flag(reader: &mut Reader<'_>, type_name: &'static str) -> Result<bool, DecodeError> {
-    match reader.read_u8()? {
-        0 => Ok(false),
-        1 => Ok(true),
-        tag => Err(DecodeError::UnknownTag { type_name, tag }),
-    }
-}
-
 impl Decode for Handshake {
     fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Ok(Self {
@@ -88,6 +79,15 @@ impl Decode for Handshake {
             tip: BlockHash::decode_from(reader)?,
             work: Work::decode_from(reader)?,
         })
+    }
+}
+
+/// Reads a flag named `type_name`: one byte, 0 or 1.
+fn decode_flag(reader: &mut Reader<'_>, type_name: &'static str) -> Result<bool, DecodeError> {
+    match reader.read_u8()? {
+        0 => Ok(false),
+        1 => Ok(true),
+        tag => Err(DecodeError::UnknownTag { type_name, tag }),
     }
 }
 

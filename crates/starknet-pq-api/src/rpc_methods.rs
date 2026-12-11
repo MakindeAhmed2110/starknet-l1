@@ -50,6 +50,62 @@ impl From<ServiceStopped> for ApiError {
     }
 }
 
+/// The API's methods on `node`, answering `spq_getNetwork` with `network` and verifying at
+/// most `max_signature_checks` submitted signatures at once.
+///
+/// # Errors
+///
+/// Never in practice: only if two methods were registered under one name.
+pub fn rpc_module(
+    node: NodeHandle,
+    network: NetworkInfo,
+    max_signature_checks: usize,
+) -> Result<RpcModule<ApiContext>, RegisterMethodError> {
+    let mut module = RpcModule::new(ApiContext {
+        node,
+        network,
+        signature_checks: Arc::new(Semaphore::new(max_signature_checks.max(1))),
+    });
+    module.register_async_method(
+        GET_NETWORK,
+        |_params: Params<'static>, context, _| async move {
+            Ok::<_, ErrorObjectOwned>(context.network.clone())
+        },
+    )?;
+    module.register_async_method(GET_TIP, |_params: Params<'static>, context, _| async move {
+        get_tip(&context).await
+    })?;
+    module.register_async_method(
+        GET_ACCOUNT,
+        |params: Params<'static>, context, _| async move {
+            let params = params.parse::<AccountParams>()?;
+            Ok::<_, ErrorObjectOwned>(get_account(&context, params).await?)
+        },
+    )?;
+    module.register_async_method(
+        SUBMIT_TRANSACTION,
+        |params: Params<'static>, context, _| async move {
+            let params = params.parse::<SubmitParams>()?;
+            submit_transaction(&context, params).await
+        },
+    )?;
+    module.register_async_method(
+        GET_TRANSACTION_STATUS,
+        |params: Params<'static>, context, _| async move {
+            let params = params.parse::<StatusParams>()?;
+            Ok::<_, ErrorObjectOwned>(get_transaction_status(&context, params).await?)
+        },
+    )?;
+    module.register_async_method(
+        GET_BLOCK,
+        |params: Params<'static>, context, _| async move {
+            let params = params.parse::<BlockParams>()?;
+            Ok::<_, ErrorObjectOwned>(get_block(&context, params).await?)
+        },
+    )?;
+    Ok(module)
+}
+
 /// The error of a parameter that parsed as JSON but names no valid value.
 fn invalid_param(name: &str, reason: impl core::fmt::Display) -> ErrorObjectOwned {
     ErrorObjectOwned::owned(
@@ -231,62 +287,6 @@ async fn submit_transaction(
         SubmitOutcome::NeverIncludable => return Err(ApiError::NeverIncludable.into()),
     };
     Ok(SubmitResult::new(tx_id, status))
-}
-
-/// The API's methods on `node`, answering `spq_getNetwork` with `network` and verifying at
-/// most `max_signature_checks` submitted signatures at once.
-///
-/// # Errors
-///
-/// Never in practice: only if two methods were registered under one name.
-pub fn rpc_module(
-    node: NodeHandle,
-    network: NetworkInfo,
-    max_signature_checks: usize,
-) -> Result<RpcModule<ApiContext>, RegisterMethodError> {
-    let mut module = RpcModule::new(ApiContext {
-        node,
-        network,
-        signature_checks: Arc::new(Semaphore::new(max_signature_checks.max(1))),
-    });
-    module.register_async_method(
-        GET_NETWORK,
-        |_params: Params<'static>, context, _| async move {
-            Ok::<_, ErrorObjectOwned>(context.network.clone())
-        },
-    )?;
-    module.register_async_method(GET_TIP, |_params: Params<'static>, context, _| async move {
-        get_tip(&context).await
-    })?;
-    module.register_async_method(
-        GET_ACCOUNT,
-        |params: Params<'static>, context, _| async move {
-            let params = params.parse::<AccountParams>()?;
-            Ok::<_, ErrorObjectOwned>(get_account(&context, params).await?)
-        },
-    )?;
-    module.register_async_method(
-        SUBMIT_TRANSACTION,
-        |params: Params<'static>, context, _| async move {
-            let params = params.parse::<SubmitParams>()?;
-            submit_transaction(&context, params).await
-        },
-    )?;
-    module.register_async_method(
-        GET_TRANSACTION_STATUS,
-        |params: Params<'static>, context, _| async move {
-            let params = params.parse::<StatusParams>()?;
-            Ok::<_, ErrorObjectOwned>(get_transaction_status(&context, params).await?)
-        },
-    )?;
-    module.register_async_method(
-        GET_BLOCK,
-        |params: Params<'static>, context, _| async move {
-            let params = params.parse::<BlockParams>()?;
-            Ok::<_, ErrorObjectOwned>(get_block(&context, params).await?)
-        },
-    )?;
-    Ok(module)
 }
 
 #[cfg(test)]

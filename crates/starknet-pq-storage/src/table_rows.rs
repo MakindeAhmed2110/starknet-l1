@@ -253,31 +253,6 @@ pub fn encode_block_undo(undo: &BlockUndo) -> Vec<u8> {
     out
 }
 
-/// The earlier value of a `block_undo` entry: `None` for the absent mark, or the row decoded
-/// by `decode_row`, which must use every byte of the row's length.
-fn decode_row_before<T>(
-    reader: &mut Reader<'_>,
-    row_name: &'static str,
-    decode_row: impl FnOnce(&mut Reader<'_>) -> Result<T, DecodeError>,
-) -> Result<Option<T>, DecodeError> {
-    match reader.read_u8()? {
-        ROW_ABSENT => Ok(None),
-        ROW_PRESENT => {
-            let row_len = reader.read_len(row_name, usize::MAX)?;
-            let mut row = Reader::new(reader.take(row_len)?);
-            let value = decode_row(&mut row)?;
-            match row.remaining_len() {
-                0 => Ok(Some(value)),
-                num_bytes => Err(DecodeError::TrailingBytes { num_bytes }),
-            }
-        }
-        tag => Err(DecodeError::UnknownTag {
-            type_name: "undo entry presence",
-            tag,
-        }),
-    }
-}
-
 /// Reads a `block_undo` row. The entries must be in key order with no key twice, and an
 /// absent row has one encoding, the absent mark.
 ///
@@ -352,6 +327,31 @@ pub fn decode_block_undo(reader: &mut Reader<'_>) -> Result<BlockUndo, BlockUndo
         rows_before.push(row_before);
     }
     Ok(BlockUndo { rows_before })
+}
+
+/// The earlier value of a `block_undo` entry: `None` for the absent mark, or the row decoded
+/// by `decode_row`, which must use every byte of the row's length.
+fn decode_row_before<T>(
+    reader: &mut Reader<'_>,
+    row_name: &'static str,
+    decode_row: impl FnOnce(&mut Reader<'_>) -> Result<T, DecodeError>,
+) -> Result<Option<T>, DecodeError> {
+    match reader.read_u8()? {
+        ROW_ABSENT => Ok(None),
+        ROW_PRESENT => {
+            let row_len = reader.read_len(row_name, usize::MAX)?;
+            let mut row = Reader::new(reader.take(row_len)?);
+            let value = decode_row(&mut row)?;
+            match row.remaining_len() {
+                0 => Ok(Some(value)),
+                num_bytes => Err(DecodeError::TrailingBytes { num_bytes }),
+            }
+        }
+        tag => Err(DecodeError::UnknownTag {
+            type_name: "undo entry presence",
+            tag,
+        }),
+    }
 }
 
 /// The key of a `bans` row: the address as text, which keeps IPv4 and IPv6 apart.
