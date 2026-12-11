@@ -9,6 +9,9 @@
 | Product / PQ codebase | [circuitx-pq](https://github.com/MakindeAhmed2110/circuitx-pq) |
 | Base layer | Starknet L1 (this repository) |
 | Thesis | [README.md](./README.md) |
+| Component plans | [architecture/](./architecture/) — peer-to-pool AMM → hybrid → onchain CLOB |
+
+The folder [`architecture/`](./architecture/) is the detailed component plan (accounts, vault, oracle, risk, AMM, CLOB, settlement, migration). This file stays the short system summary.
 
 ---
 
@@ -371,7 +374,7 @@ As implementation lands, keep this file honest: if code diverges, update the dia
 Record resolutions here when made; do not leave silent forks.
 
 1. **Collateral on Track B** — bridged USDC representation vs PQ-native stable.
-2. **Matching locus** — fully off-chain CLOB vs hybrid on-chain settlement of fills.
+2. **Matching locus** — see [architecture/01-market-models.md](./architecture/01-market-models.md) and [architecture/07-clob-matching.md](./architecture/07-clob-matching.md) (AMM → hybrid → onchain CLOB).
 3. **Commitment hash** — which STARK-friendly hash and encoding endianness.
 4. **Privacy timing** — P3 before or after native settlement volume.
 5. **Oracle set** — Pragma / venue mids / multi-source median for stocks & TradFi.
