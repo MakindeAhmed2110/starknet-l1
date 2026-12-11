@@ -242,7 +242,7 @@ fn fee_of(pricing: Pricing, gas: u64, price: Amount, priority: Amount) -> Result
                 fee_in_block(gas, price, priority, base_price).ok_or(TxFailure::Overflow)?;
             let priority_fee = u128::from(gas)
                 .checked_mul(*priority_fee_per_gas)
-                .ok_or(TxFailure::Overflow)?;
+                .expect("the priority fee is part of the total fee, which fits a u128");
             Ok(Fee {
                 total,
                 priority_fee,
@@ -483,6 +483,22 @@ pub(crate) const fn check_block_timestamp(now: u64) -> Result<(), TxFailure> {
     Ok(())
 }
 
+/// What a body is held to on its own, with no state read, on the network `network`: it is for
+/// that network, it keeps the rules of [`ActionBody::check`], and a transfer names a
+/// recipient. A body that fails here is in no block of the network, whatever the state.
+pub(crate) fn check_body(network: NetworkId, body: &ActionBody) -> Result<(), TxFailure> {
+    if body.network != network {
+        return Err(TxFailure::WrongNetwork {
+            network: body.network,
+        });
+    }
+    body.check()?;
+    if matches!(&body.action, Action::Transfers(transfers) if transfers.is_empty()) {
+        return Err(TxFailure::NoRecipient);
+    }
+    Ok(())
+}
+
 /// Executes the action with `body`, signed by `signers`, against `state` in a block whose
 /// timestamp is `now`, in seconds since the Unix epoch, and returns what it took. On a failure
 /// `state` is as it was before.
@@ -508,12 +524,8 @@ pub(crate) fn execute_signed_tx(
     body: &ActionBody,
     signers: Signers,
 ) -> Result<(TxOutcome, ResolvedSigners), TxFailure> {
-    // Check 1 of the module's list: the network. Nothing is written before it.
-    if body.network != params.network {
-        return Err(TxFailure::WrongNetwork {
-            network: body.network,
-        });
-    }
+    // Nothing is written before the checks of the body on its own.
+    check_body(params.network, body)?;
     state.checkpoint();
     let outcome = execute_action(state, params, pricing, now, body, signers);
     if outcome.is_err() {
@@ -564,10 +576,6 @@ fn execute_action(
     body: &ActionBody,
     signers: Signers,
 ) -> Result<(TxOutcome, ResolvedSigners), TxFailure> {
-    body.check()?;
-    if matches!(&body.action, Action::Transfers(transfers) if transfers.is_empty()) {
-        return Err(TxFailure::NoRecipient);
-    }
     let mut sender = state.account(body.sender);
     if body.nonce != sender.nonce {
         return Err(TxFailure::Nonce {

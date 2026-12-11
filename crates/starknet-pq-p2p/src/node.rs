@@ -49,7 +49,7 @@ use crate::transaction::{
 use crate::transfer_status::{
     self, DelayedStatus, DelayedStatusError, TransferEffect, TransferStatusEntry,
 };
-use crate::tx_execution::TxFailure;
+use crate::tx_execution::{TxFailure, check_body};
 use crate::tx_list_entry::{TxListEntry, listed_tx_ids};
 use crate::tx_placement::TxPlacement;
 use crate::units::{Height, NetworkId, PeerId, ProtocolVersion, Work};
@@ -1880,9 +1880,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// rules it is held to on its own (`ActionBody::check`, the Amount rule among them), and
     /// a transfer names a recipient.
     fn is_body_includable(&self, action: &ActionBody) -> bool {
-        action.network == self.config.network
-            && action.check().is_ok()
-            && !matches!(&action.action, TxAction::Transfers(transfers) if transfers.is_empty())
+        check_body(self.config.network, action).is_ok()
     }
 
     /// The state checks of admission (design §4.4 step 4, `ACCOUNT_TX_DESIGN.md` 4.5) against

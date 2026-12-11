@@ -17,7 +17,9 @@ use crate::test_world::{
 };
 use crate::transaction::{Amount, Nonce};
 use crate::transfer_status::DelayedRequest;
-use crate::tx_execution::{ExecutionParams, ResolvedSigners, SignerRole, Signers, TxFailure};
+use crate::tx_execution::{
+    ExecutionParams, ResolvedSigners, SignerRole, Signers, TxFailure, check_body,
+};
 
 // The gas of the test transactions, by the gas table: a signature is 50,000, a body byte 16,
 // a balance change 500, a new record 20,000, the row of a delayed transfer 20,000, a
@@ -153,6 +155,35 @@ fn test_a_body_is_checked_on_its_own_before_the_state_is_read() {
         );
     }
     world.apply(START, &[valid]).unwrap();
+}
+
+#[test]
+fn test_the_checks_of_a_body_alone_read_no_state() {
+    let alice = plain(1);
+    let valid = transfer(&alice, 1, &[(fresh(0x51), 5)]);
+    let network = valid.action_body().network;
+    assert_eq!(check_body(network, valid.action_body()), Ok(()));
+    // In the order execution gives them: the network, the body's own rules, the recipient.
+    let other_network = ledger_core::NetworkId(network.0 + 1);
+    let no_recipient = transfer(&alice, 1, &[]);
+    assert_eq!(
+        check_body(other_network, no_recipient.action_body()),
+        Err(TxFailure::WrongNetwork { network })
+    );
+    assert_eq!(
+        check_body(network, no_recipient.action_body()),
+        Err(TxFailure::NoRecipient)
+    );
+    let no_declaration = no_recipient.with_body(|body| body.nonce = Nonce(0));
+    assert_eq!(
+        check_body(network, no_declaration.action_body()),
+        Err(TxFailure::Body(ActionBodyError::NoDeclarationAtNonceZero))
+    );
+    // A body that fails all three gets the failure of the first.
+    assert_eq!(
+        check_body(other_network, no_declaration.action_body()),
+        Err(TxFailure::WrongNetwork { network })
+    );
 }
 
 #[test]
