@@ -15,8 +15,8 @@ use crate::release_outcome::{ReleaseEffect, ReleaseListEntry, ReleaseOutcome};
 use crate::storage::StateStorage;
 use crate::transaction::Amount;
 use crate::tx_execution::{
-    ExecutionParams, TxFailure, check_block_timestamp, config_in_force, delayed_total_of,
-    longest_active_alert_step_seconds, pay,
+    BrokenInvariant, ExecutionParams, TxFailure, check_block_timestamp, config_in_force,
+    delayed_total_of, longest_active_alert_step_seconds, pay,
 };
 
 /// The least key: the head of the queue is the first row at or after it.
@@ -47,13 +47,13 @@ const LEAST_KEY: DelayedTransferKey = DelayedTransferKey {
 ///
 /// # Errors
 ///
-/// A [`TxFailure`] that names a broken invariant of the state: a row whose sender has no
-/// config row ([`TxFailure::DelayedTransferSenderHasNoConfig`]), a config row or a
-/// watchtower's record no rule writes, amounts that do not fit their type, a write the
-/// queue refuses. So is a credit that overflows a balance ([`TxFailure::Overflow`]). The
-/// block is then invalid and `state` is to be dropped: the phase may have written part of
-/// its rows. [`TxFailure::TimestampPastBound`] for a `now` no block may be stamped, before
-/// anything is read.
+/// [`TxFailure::BrokenInvariant`] with the rule of the state that is broken: a row whose
+/// sender has no config row ([`BrokenInvariant::DelayedTransferSenderHasNoConfig`]), a config
+/// row or a watchtower's record no rule writes, amounts that do not fit their type, a write
+/// the queue refuses. [`TxFailure::Overflow`] for a credit that overflows a balance. After
+/// either, the block is invalid and `state` is to be dropped: the phase may have written
+/// part of its rows. [`TxFailure::TimestampPastBound`] for a `now` no block may be stamped,
+/// before anything is read.
 pub(crate) fn run_release_phase(
     state: &mut BlockState<'_, impl StateStorage>,
     params: &ExecutionParams,
@@ -82,10 +82,10 @@ pub(crate) fn run_release_phase(
         let tx_id = delayed_transfer.tx_id();
         let sender_address = delayed_transfer.sender();
         let config = config_in_force(state, params, now, sender_address)?
-            .ok_or(TxFailure::DelayedTransferSenderHasNoConfig { tx_id })?;
+            .ok_or(BrokenInvariant::DelayedTransferSenderHasNoConfig { tx_id })?;
         state
             .delete_delayed_transfer(key)
-            .map_err(TxFailure::DelayedQueue)?;
+            .map_err(BrokenInvariant::DelayedQueue)?;
         let effect = if delayed_transfer.cancel_count() != config.cancel_count {
             ReleaseEffect::DroppedCanceled
         } else {
@@ -98,7 +98,7 @@ pub(crate) fn run_release_phase(
             if release_point > now {
                 state
                     .push_delayed_transfer(release_point, delayed_transfer)
-                    .map_err(TxFailure::DelayedQueue)?;
+                    .map_err(BrokenInvariant::DelayedQueue)?;
                 ReleaseEffect::Rescheduled {
                     release_time: release_point,
                 }

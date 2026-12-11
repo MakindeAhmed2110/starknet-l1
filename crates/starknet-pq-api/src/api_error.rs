@@ -93,8 +93,10 @@ impl ApiError {
             Self::MarginNotMet { .. } => 9,
             Self::WaitingFull => 10,
             Self::RuleNotMet { .. } => 11,
-            // 6, 12, 30 and 40 were refusals that no longer exist. 20 and 21 are not refusals;
-            // 31 and on are the refusals of the account design.
+            // 6, 12, 30 and 40 were refusals that no longer exist. 20 is no refusal, and 21
+            // is none for what a transaction asks: it is the state breaking a rule of its
+            // own, which also refuses a submitted transaction that meets it. 31 and on are
+            // the refusals of the account design.
             Self::TransferBlocked => 31,
             Self::ChangeWeakerThanPending { .. } => 32,
             Self::ChangeInsideSpacing { .. } => 33,

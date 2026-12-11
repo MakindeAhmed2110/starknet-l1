@@ -34,18 +34,17 @@
 
 use ledger_core::transaction::total_amount;
 use ledger_core::{
-    AccountDefinitionError, Action, ActionBody, ActionBodyError, AlertLevel, AlertRecordError,
-    BalanceError, ConfigInForce, ConfigRowError, DefinitionChange, DefinitionDelayError,
-    DelayParams, DelayedTransfer, GasEffect, KeyHash, MAX_BLOCK_TIMESTAMP, NetworkId,
-    NumRequiredSignatures, RecoveryDelay, SignerSet, action_gas, active_alert, balance_after,
-    fee_in_block, max_fee, num_new_recipients, num_required_signatures, priority_fee_per_gas,
-    transfer_wait_seconds,
+    AccountDefinitionError, Action, ActionBody, ActionBodyError, AlertLevel, BalanceError,
+    ConfigInForce, DefinitionChange, DefinitionDelayError, DelayParams, DelayedTransfer, GasEffect,
+    KeyHash, MAX_BLOCK_TIMESTAMP, NetworkId, NumRequiredSignatures, RecoveryDelay, SignerSet,
+    action_gas, active_alert, balance_after, fee_in_block, max_fee, num_new_recipients,
+    num_required_signatures, priority_fee_per_gas, transfer_wait_seconds,
 };
 
 use crate::authorization_record::{KeyBits, RecordSigners, SignerKeys};
 use crate::block_state::BlockState;
-pub use crate::delayed_queue_in_block::DelayedQueueError;
-use crate::hash::{Address, TxHash};
+pub use crate::broken_invariant::{BrokenInvariant, DelayedQueueError};
+use crate::hash::Address;
 use crate::storage::{AccountConfig, AccountDefinition, AccountRecord, StateStorage};
 use crate::transaction::{Amount, Nonce, Transfers};
 use crate::transfer_status::DelayedRequest;
@@ -96,8 +95,9 @@ pub enum SignerRole {
 }
 
 /// Why a transaction is invalid at its point: the first check it fails, in the order of the
-/// module's list. The release phase of a block reports its broken invariants with the same
-/// type.
+/// module's list. Every variant is a refusal of the transaction for what it asks, but
+/// [`Self::BrokenInvariant`], which is the state breaking a rule of its own; the release
+/// phase of a block reports its broken invariants with that variant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TxFailure {
     /// The body is for `network`, which is not the node's.
@@ -119,17 +119,8 @@ pub enum TxFailure {
     WatchtowerNotOnWhitelist { watchtower: Address },
     /// The sender set no config: an account past its first action that never declared one.
     NoDefinition,
-    /// The config row of `account` gives no config in force: the state breaks its own rule.
-    ConfigRow {
-        account: Address,
-        error: ConfigRowError,
-    },
-    /// The record of `watchtower`, which a config in force names, holds an alert that no
-    /// alert action writes: the state breaks its own rule.
-    AlertRecord {
-        watchtower: Address,
-        error: AlertRecordError,
-    },
+    /// The state breaks a rule of its own, which no transaction causes.
+    BrokenInvariant(BrokenInvariant),
     /// The body's `signer_set` is not one this action may have on the sender's account: on an
     /// account with a guardian a transfer is signed by both, a config change by the owner, by
     /// both or, as a recovery, by the guardian alone, and an alert by the owner; on an account
@@ -179,15 +170,6 @@ pub enum TxFailure {
     /// Refusing it here is what keeps every time computed from a block's timestamp, and from
     /// a time a row stores, within a `u64`.
     TimestampPastBound { timestamp: u64 },
-    /// The queue of delayed transfers refused a write.
-    DelayedQueue(DelayedQueueError),
-    /// The release phase read the delayed transfer `tx_id`, whose sender has no config row:
-    /// the state breaks its own rule, since a transfer waits only once its account has one.
-    DelayedTransferSenderHasNoConfig { tx_id: TxHash },
-    /// The amounts of a delayed transfer do not sum to a `u128`: the state breaks its own
-    /// rule, since a transfer whose amounts do not is refused at its request
-    /// ([`Self::Overflow`]).
-    DelayedAmountsOverflow,
     /// The price is below the block's base price.
     PriceBelowBase,
     /// The sender's balance does not cover what the transaction sends and its fee. A transfer
@@ -200,6 +182,12 @@ pub enum TxFailure {
 impl From<ActionBodyError> for TxFailure {
     fn from(error: ActionBodyError) -> Self {
         Self::Body(error)
+    }
+}
+
+impl From<BrokenInvariant> for TxFailure {
+    fn from(invariant: BrokenInvariant) -> Self {
+        Self::BrokenInvariant(invariant)
     }
 }
 
@@ -305,9 +293,12 @@ pub(crate) fn config_in_force(
             state.account(watchtower)
         })
         .map(Some)
-        .map_err(|error| TxFailure::ConfigRow {
-            account: address,
-            error,
+        .map_err(|error| {
+            BrokenInvariant::ConfigRow {
+                account: address,
+                error,
+            }
+            .into()
         })
 }
 
@@ -330,7 +321,7 @@ pub(crate) fn longest_active_alert_step_seconds(
             delay_params.delay_bounds().time_grid(),
             now,
         )
-        .map_err(|error| TxFailure::AlertRecord {
+        .map_err(|error| BrokenInvariant::AlertRecord {
             watchtower: *watchtower,
             error,
         })?;
@@ -460,7 +451,7 @@ fn total_of(transfers: &Transfers) -> Result<Amount, TxFailure> {
 /// The sum of the amounts of a delayed transfer's `transfers`, which its request found to fit a
 /// `u128` ([`total_of`]): a sum that does not is the state breaking its own rule.
 pub(crate) fn delayed_total_of(transfers: &Transfers) -> Result<Amount, TxFailure> {
-    total_amount(transfers.as_slice()).ok_or(TxFailure::DelayedAmountsOverflow)
+    total_amount(transfers.as_slice()).ok_or(BrokenInvariant::DelayedAmountsOverflow.into())
 }
 
 /// Credits each recipient of `transfers` its amount, creating the record of one that has
@@ -689,7 +680,7 @@ fn request_transfers(
     state.set_account(action.address(), action.sender);
     state
         .push_delayed_transfer(release_time, delayed_transfer)
-        .map_err(TxFailure::DelayedQueue)?;
+        .map_err(BrokenInvariant::DelayedQueue)?;
     Ok(fee.outcome(gas, Some(delayed_request)))
 }
 
@@ -766,7 +757,7 @@ fn request_alert(
         .step_seconds(level)
         .ok_or(TxFailure::AlertLevelNamesNoStep { level })?;
     let active_alert = active_alert(&action.sender, alert_delays, time_grid, now)
-        .map_err(|error| TxFailure::AlertRecord { watchtower, error })?;
+        .map_err(|error| BrokenInvariant::AlertRecord { watchtower, error })?;
     let raised_at = match active_alert {
         Some(active_alert) => {
             if step_seconds <= active_alert.step_seconds {

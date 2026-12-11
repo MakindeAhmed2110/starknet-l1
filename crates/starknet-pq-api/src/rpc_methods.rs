@@ -134,9 +134,10 @@ fn refusal_error(refusal: Refusal, sender_account: &AccountAtTip) -> ApiError {
 
 /// The error of a refusal by a rule of execution: a code of its own for each refusal of the
 /// account design (`docs/agents/ACCOUNT_TX_DESIGN.md`, 4.4), and `RULE_NOT_MET` with the
-/// rule's name for any other. A transfer with no recipient is among the refusals of 4.4, and
-/// no rule refuses it here: the node refuses it before any rule, as one no block can include
-/// ([`ApiError::NeverIncludable`]).
+/// rule's name for any other; `BROKEN_STATE` for a rule of the state that is broken: the
+/// transaction is refused all the same, but not for what it asks. A transfer with no
+/// recipient is among the refusals of 4.4, and no rule refuses it here: the node refuses it
+/// before any rule, as one no block can include ([`ApiError::NeverIncludable`]).
 fn rule_error(failure: TxFailure) -> ApiError {
     match failure {
         TxFailure::TransferBlockedByPendingChange => ApiError::TransferBlocked,
@@ -161,8 +162,27 @@ fn rule_error(failure: TxFailure) -> ApiError {
             ApiError::AlertNotAboveActive { active_level }
         }
         TxFailure::RecoveryOff => ApiError::RecoveryOff,
-        other => ApiError::RuleNotMet {
-            rule: format!("{other:?}"),
+        TxFailure::BrokenInvariant(invariant) => ApiError::BrokenState {
+            reason: format!("{invariant:?}"),
+        },
+        // The rules without a code of their own. Listed, so that a new rule is given its
+        // error here and does not fall under this one unseen.
+        TxFailure::WrongNetwork { .. }
+        | TxFailure::Body(_)
+        | TxFailure::NoRecipient
+        | TxFailure::Nonce { .. }
+        | TxFailure::DelayNotAllowed(_)
+        | TxFailure::NoDefinition
+        | TxFailure::NotAKey { .. }
+        | TxFailure::ThresholdNotMet { .. }
+        | TxFailure::SignersNotOfSignerSet { .. }
+        | TxFailure::CustodianHasNoDefinition
+        | TxFailure::ChangeInvalid(_)
+        | TxFailure::TimestampPastBound { .. }
+        | TxFailure::PriceBelowBase
+        | TxFailure::Balance
+        | TxFailure::Overflow => ApiError::RuleNotMet {
+            rule: format!("{failure:?}"),
         },
     }
 }

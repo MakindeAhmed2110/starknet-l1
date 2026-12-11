@@ -17,7 +17,7 @@ use crate::test_world::{
     fee, fresh, guarded, params_with, plain, record, tower, transfer, transfers, trivial_change,
 };
 use crate::transfer_status::{DelayedRequest, TransferStatusEntry};
-use crate::tx_execution::TxFailure;
+use crate::tx_execution::BrokenInvariant;
 
 /// A chain on which these have sent their first action: the guardian, an account it guards
 /// that names tower 1, and tower 1. Returns the guardian and the guarded account.
@@ -522,7 +522,7 @@ fn test_a_queue_row_whose_sender_has_no_config_row_fails_the_block() {
     ]);
     let rows_before = world.storage.state_rows();
     let failure = StateFailure::Release {
-        failure: TxFailure::DelayedTransferSenderHasNoConfig { tx_id },
+        failure: BrokenInvariant::DelayedTransferSenderHasNoConfig { tx_id }.into(),
     };
     assert_eq!(world.apply(START, &[]), Err(failure));
     assert_eq!(world.storage.state_rows(), rows_before);

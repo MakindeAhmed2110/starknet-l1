@@ -200,7 +200,7 @@ A transaction the node refuses is an error: its code, its name as the message, a
 | 39 | `ALERT_NOT_ABOVE_ACTIVE`: the alert's step is not above the sender's active alert's | `active_level` |
 | 41 | `RECOVERY_OFF`: a recovery, a config change the guardian signs alone, on an account whose recovery delay is never | |
 | 20 | `TIP_MOVED`: a read pinned with `at`, at another tip | `tip` |
-| 21 | `BROKEN_STATE`: the node's state breaks one of its own rules, such as a config row that gives no config in force, a transfer's entries in the status index that do not follow its rules, or a block of the current chain without its stored list of releases | `reason` |
+| 21 | `BROKEN_STATE`: the node's state breaks one of its own rules, such as a config row that gives no config in force (also when a submitted transaction is checked against it), a transfer's entries in the status index that do not follow its rules, or a block of the current chain without its stored list of releases | `reason` |
 
 The signature is checked once the bytes decode and before the node's own checks, so a
 transaction with a bad signature and a spent nonce is `INVALID_SIGNATURE`. A price below the next base price is not refused: the

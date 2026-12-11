@@ -1,4 +1,5 @@
 use ledger_core::{AlertLevel, SignerSet};
+use starknet_pq_p2p::broken_invariant::BrokenInvariant;
 use starknet_pq_p2p::hash::{Address, BlockHash, Digest, TxHash};
 use starknet_pq_p2p::storage::AccountRecord;
 use starknet_pq_p2p::transaction::{Amount, Nonce};
@@ -122,6 +123,14 @@ fn test_each_refusal_of_the_account_design_has_its_own_error_and_any_other_rule_
             TxFailure::NoDefinition,
             ApiError::RuleNotMet {
                 rule: "NoDefinition".to_owned(),
+            },
+        ),
+        // A rule of the state that is broken is the node's fault, not a rule the transaction
+        // does not meet.
+        (
+            TxFailure::BrokenInvariant(BrokenInvariant::DelayedAmountsOverflow),
+            ApiError::BrokenState {
+                reason: "DelayedAmountsOverflow".to_owned(),
             },
         ),
     ] {

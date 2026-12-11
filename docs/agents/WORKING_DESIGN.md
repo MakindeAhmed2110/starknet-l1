@@ -526,7 +526,9 @@ step):
       **Devnet** bullet).
     - **API.** `spq_getNetwork` reports the transaction format `action`; a body names its action.
       Each refusal of the account design's 4.4 has a code of its own (30 to 41, `docs/DEVNET.md`),
-      and a refusal by any other rule has `RULE_NOT_MET`. A transfer with no recipient, which 4.4
+      and a refusal by any other rule has `RULE_NOT_MET`. A rule of the state that execution
+      finds broken (`BrokenInvariant`) has `BROKEN_STATE`: the node refuses the transaction
+      all the same, but not for what it asks. A transfer with no recipient, which 4.4
       lists too, has no code: the node refuses it before any rule, as `NEVER_INCLUDABLE`, so no
       rule's refusal of it reaches the API. `spq_getAccount` shows the account's config at the
       tip's timestamp, the time admission judges at: the stored config, the config in force, the cancel
