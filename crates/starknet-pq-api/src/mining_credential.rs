@@ -14,6 +14,7 @@
 use core::fmt;
 
 use hmac::{Hmac, KeyInit, Mac};
+use ledger_core::lower_hex_digit_value;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
@@ -127,8 +128,8 @@ impl SaltedHash {
             let [high, low] = digits else {
                 return Err(malformed);
             };
-            *byte = (lower_hex_digit(*high).ok_or(malformed)? << 4)
-                | lower_hex_digit(*low).ok_or(malformed)?;
+            *byte = (lower_hex_digit_value(*high).ok_or(malformed)? << 4)
+                | lower_hex_digit_value(*low).ok_or(malformed)?;
         }
         Ok(Self {
             user_digest: Sha256::digest(user.as_bytes()).into(),
@@ -159,15 +160,6 @@ impl SaltedHash {
         presented_user.ct_eq(&self.user_digest)
             & presented_mac.ct_eq(&self.password_mac)
             & subtle::Choice::from(u8::from(colon.is_some()))
-    }
-}
-
-/// The value of `digit`, one of `0` to `9` and `a` to `f`.
-const fn lower_hex_digit(digit: u8) -> Option<u8> {
-    match digit {
-        b'0'..=b'9' => Some(digit - b'0'),
-        b'a'..=b'f' => Some(digit - b'a' + 10),
-        _ => None,
     }
 }
 

@@ -9,6 +9,7 @@
 
 use core::fmt;
 
+use ledger_core::lower_hex_digit_value;
 use serde_json::{Map, Value};
 use starknet_pq_p2p::aux_pow::ChainId;
 use starknet_pq_p2p::compact_target::{CompactTarget, CompactTargetError, FullTarget};
@@ -133,8 +134,8 @@ fn hex_field<const NUM_BYTES: usize>(
     }
     let mut bytes = [0u8; NUM_BYTES];
     for (byte, [high_digit, low_digit]) in bytes.iter_mut().zip(digits.as_chunks::<2>().0) {
-        let high = digit_value(*high_digit).ok_or(invalid)?;
-        let low = digit_value(*low_digit).ok_or(invalid)?;
+        let high = lower_hex_digit_value(*high_digit).ok_or(invalid)?;
+        let low = lower_hex_digit_value(*low_digit).ok_or(invalid)?;
         *byte = (high << 4) | low;
     }
     Ok(bytes)
@@ -145,14 +146,6 @@ fn hash_field(fields: &Map<String, Value>, name: &'static str) -> Result<BlockHa
     let mut hash_bytes = hex_field::<DIGEST_LEN>(fields, name)?;
     hash_bytes.reverse();
     Ok(BlockHash(Digest(hash_bytes)))
-}
-
-const fn digit_value(digit: u8) -> Option<u8> {
-    match digit {
-        b'0'..=b'9' => Some(digit - b'0'),
-        b'a'..=b'f' => Some(digit - b'a' + 10),
-        _ => None,
-    }
 }
 
 #[cfg(test)]

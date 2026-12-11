@@ -7,7 +7,7 @@ use std::io::{self, Write};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use starknet_pq_api::api_server::{ApiLimits, ApiServer};
 use starknet_pq_api::aux_calls::{AuxCalls, TargetName};
@@ -17,6 +17,7 @@ use starknet_pq_api::mining_server::{MiningLimits, MiningServer, serve_mining};
 use starknet_pq_api::network_info::{API_VERSION, DelayParamsInfo, NetworkInfo, TxFormat};
 use starknet_pq_api::node_build::NodeBuild;
 use starknet_pq_net::service::{NodeHandle, ServiceStopped};
+use starknet_pq_net::unix_clock::now_secs;
 use starknet_pq_p2p::config::NodeConfig;
 use starknet_pq_p2p::storage::{MemoryStorage, Storage};
 use starknet_pq_p2p::units::Height;
@@ -498,9 +499,7 @@ fn process_info(config: &DevnetConfig) -> ProcessInfo {
         role,
         difficulty: config.params.difficulty,
         block_interval_secs: config.params.block_interval_secs,
-        start_time_secs: SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |elapsed| elapsed.as_secs()),
+        start_time_secs: now_secs(),
         wallet_load: config.payment_interval.map(|payment_interval| WalletLoad {
             // As the wallet loop in `launch` paces them.
             payment_interval: payment_interval.max(MIN_PAYMENT_INTERVAL),

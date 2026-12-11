@@ -9,7 +9,7 @@ use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use ledger_core::ConfigRowError;
 use starknet_pq_authorization_proof::ProofVerifier;
@@ -46,6 +46,7 @@ use crate::message_stats::{MessageKindStats, MessageStats, NUM_MESSAGE_KINDS};
 use crate::peer_manager::{PeerManager, PeerManagerConfig};
 use crate::proof_check_stats::{ProofCheckCounts, ProofCheckStats};
 use crate::transport::{PeerLink, SessionAuthenticator, accept_peer, accept_stream, dial};
+use crate::unix_clock::now_secs;
 
 /// Messages queued to a peer before it is considered stalled, and dropped.
 const SEND_QUEUE: usize = 256;
@@ -805,13 +806,6 @@ impl ConnectedPeer {
             task.abort();
         }
     }
-}
-
-/// Seconds since the Unix epoch.
-fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| since.as_secs())
 }
 
 /// Starts the service around `node`; returns its handle and the task running it.

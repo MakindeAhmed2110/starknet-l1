@@ -7,11 +7,12 @@ use std::collections::BTreeSet;
 use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use starknet_pq_authorization_proof::ProofVerifier;
 use starknet_pq_net::service::{NodeEvent, NodeHandle, ServiceConfig, ServiceStopped, start};
 use starknet_pq_net::transport::NoSessionAuth;
+use starknet_pq_net::unix_clock::now_secs;
 use starknet_pq_p2p::config::NodeConfig;
 use starknet_pq_p2p::hash::{Address, BlockHash};
 use starknet_pq_p2p::node::Node;
@@ -122,12 +123,6 @@ impl From<ServiceStopped> for RunError {
     fn from(ServiceStopped: ServiceStopped) -> Self {
         Self::Stopped
     }
-}
-
-fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_secs())
 }
 
 /// [`launch_on_storage`] on a new [`MemoryStorage`] and without a proof verifier: a producer

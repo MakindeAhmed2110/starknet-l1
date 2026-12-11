@@ -4,11 +4,12 @@
 
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use ledger_core::transaction_kinds::Transaction;
 use ledger_core::{AccountRecord, Address, ConfigInForce, ConfigRowError, TxHash};
 use starknet_pq_net::service::{NodeHandle, ServiceStopped};
+use starknet_pq_net::unix_clock::now_secs;
 use starknet_pq_p2p::hash::BlockHash;
 use starknet_pq_p2p::node::{Placement, SubmitOutcome};
 use starknet_pq_p2p::transfer_status::{DelayedStatus, DelayedStatusError};
@@ -92,12 +93,6 @@ pub fn stats(wallet: &SharedWallet) -> WalletStats {
 /// How long the transactions of `wallet` took so far.
 pub fn timings(wallet: &SharedWallet) -> WalletTimings {
     lock(wallet).timings().clone()
-}
-
-fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_secs())
 }
 
 /// Every `interval`, check the chain tip and refresh account records if it changed.
