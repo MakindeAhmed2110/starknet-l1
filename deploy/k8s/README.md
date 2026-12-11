@@ -606,7 +606,7 @@ kubectl delete -n <namespace> statefulset rpc-miner --ignore-not-found
   `i` modulo `PRODUCERS`. Blocks come faster until the period ends, then the difficulty
   takes the new miner in.
 - **Start over** (new chain; new `BLOCK_INTERVAL_SECS`, `DIFFICULTY`, `SCHEME`, `NETWORK` or
-  `FUNDED_ACCOUNTS`; an image with another storage format; or an image whose proof format has
+  `FUNDED_ACCOUNTS`; an image with another storage format or other delay parameters; or an image whose proof format has
   other circuit keys under the same tag, which no pod detects, "Deploy the prover"): a volume
   is bound to the parameters and the storage format version it was created with, there is no migration, and
   a pod refuses to start on a volume of other ones, then restarts in a loop. On a volume with

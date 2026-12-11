@@ -143,8 +143,8 @@ impl fmt::Display for DevnetStatus {
 /// See [`launch_on_storage`]. A wallet limited to fewer than two accounts
 /// (`config.wallet_accounts`) has nobody to pay. With a data directory also: the directory or its database file
 /// could not be created or opened, another process holds the file, or the file holds the chain
-/// of a network with another genesis block, signature scheme, funded accounts or difficulty
-/// adjustment.
+/// of a network with another genesis block, signature scheme, funded accounts, delay parameters
+/// or difficulty adjustment.
 pub async fn launch(config: &DevnetConfig) -> Result<DevnetProducer, RunError> {
     let params = config.params;
     let with_wallet = config.payment_interval.is_some();
@@ -275,9 +275,9 @@ pub fn devnet_build() -> NodeBuild {
 ///
 /// The directory or the file could not be created or opened, another process holds the file,
 /// or the file holds the chain of a network with another genesis block (another `--network` or
-/// `--difficulty`), signature scheme (`--scheme`), funded accounts (`--funded-accounts`) or
+/// `--difficulty`), signature scheme (`--scheme`), funded accounts (`--funded-accounts`),
 /// difficulty adjustment (`--block-interval-secs` with an adjustment, `--fixed-difficulty`
-/// without).
+/// without) or delay parameters (another build's, or another watchtower whitelist).
 fn open_storage(
     data_dir: &Path,
     node_config: &NodeConfig,

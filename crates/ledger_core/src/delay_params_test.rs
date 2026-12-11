@@ -130,3 +130,45 @@ proptest! {
         );
     }
 }
+
+#[test]
+fn test_the_encoding_holds_every_parameter_in_order() {
+    let mut expected_bytes = Vec::new();
+    // The delay bounds: four delays in seconds, then the time grid.
+    for seconds in [1_800_u64, 172_800, 31_536_000, 31_536_000, 60] {
+        expected_bytes.extend_from_slice(&seconds.to_le_bytes());
+    }
+    // The alert steps: a count, then each step in seconds.
+    expected_bytes.extend_from_slice(&3_u32.to_le_bytes());
+    for seconds in [86_400_u64, 172_800, 604_800] {
+        expected_bytes.extend_from_slice(&seconds.to_le_bytes());
+    }
+    // The whitelisted watchtowers: a count, then each address.
+    expected_bytes.extend_from_slice(&1_u32.to_le_bytes());
+    expected_bytes.extend_from_slice(&[7; 32]);
+    // The tip caps of a config change and of an alert.
+    expected_bytes.extend_from_slice(&5_u128.to_le_bytes());
+    expected_bytes.extend_from_slice(&9_u128.to_le_bytes());
+    // The release gas limit of a block.
+    expected_bytes.extend_from_slice(&30_000_000_u64.to_le_bytes());
+
+    assert_eq!(sample_params().encode(), expected_bytes);
+}
+
+#[test]
+fn test_the_encoding_of_no_alert_step_and_no_watchtower_is_two_empty_lists() {
+    let params = DelayParams::new(
+        delay_bounds(),
+        AlertDelays::NO_STEPS,
+        WatchtowerWhitelist::EMPTY,
+        TIP_CAPS,
+        BLOCK_GAS_LIMIT,
+    )
+    .unwrap();
+
+    let encoded_bytes = params.encode();
+
+    // Five bound values of 8 bytes, two counts of 4, two caps of 16 and a limit of 8.
+    assert_eq!(encoded_bytes.len(), 40 + 4 + 4 + 32 + 8);
+    assert_eq!(encoded_bytes[40..48], [0; 8]);
+}

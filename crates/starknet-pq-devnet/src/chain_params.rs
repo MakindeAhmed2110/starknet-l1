@@ -38,6 +38,8 @@ pub const FUNDED_SALT_TAG: DomainTag = DomainTag::new("SNPQ/DEVNET-ACCOUNT-SALT/
 pub const RECOVERY_KEY_TAG: DomainTag = DomainTag::new("SNPQ/DEVNET-RECOVERY-KEY/v0");
 /// Domain tag of the digest of a network's genesis accounts in [`network_params`].
 pub const GENESIS_ACCOUNTS_TAG: DomainTag = DomainTag::new("SNPQ/DEVNET-GENESIS-ACCOUNTS/v0");
+/// Domain tag of the digest of a network's delay parameters in [`network_params`].
+pub const DELAY_PARAMS_TAG: DomainTag = DomainTag::new("SNPQ/DEVNET-DELAY-PARAMS/v0");
 
 /// The devnets' slot in a miner's aux Merkle tree ("SP"). No other merge-mined chain is known
 /// to use it.
@@ -658,10 +660,9 @@ pub fn reward_address(producer_id: u64) -> Address {
 /// accounts the genesis state funds, and `difficulty_adjustment`, the rule the targets of its
 /// blocks follow, if it has one. A data directory is bound to it, so a later run with other
 /// parameters is refused instead of continuing a chain it cannot extend.
-///
-/// `config.delay_params` are not in the line, though the executor's rules read them: a later
-/// run with other delay parameters is not refused. Adding them changes the line of every
-/// network, so every data directory then starts over.
+/// The line also names `config.delay_params`, all of them (their encoding, which names every
+/// field), which the rules of every block read: a node with others judges the same chain
+/// differently.
 pub fn network_params(
     config: &NodeConfig,
     difficulty_adjustment: Option<DifficultyAdjustment>,
@@ -672,10 +673,11 @@ pub fn network_params(
         balance.encode_to(&mut accounts);
     }
     let mut params = format!(
-        "genesis={} scheme={} genesis-accounts={}",
+        "genesis={} scheme={} genesis-accounts={} delay-params={}",
         config.genesis.hash(),
         config.signature_scheme.name(),
         ledger_hash(GENESIS_ACCOUNTS_TAG, &[&accounts]),
+        ledger_hash(DELAY_PARAMS_TAG, &[&config.delay_params.encode()]),
     );
     // A chain of a fixed difficulty is bound as it was before there was an adjustment.
     if let Some(difficulty_adjustment) = difficulty_adjustment {

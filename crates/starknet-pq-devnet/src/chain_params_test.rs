@@ -604,29 +604,152 @@ fn every_node_of_a_devnet_has_the_devnet_s_delay_parameters() {
 }
 
 #[test]
-fn test_a_stored_chain_is_not_bound_to_the_delay_parameters() {
+fn test_a_stored_chain_is_bound_to_each_delay_parameter() {
     let accounts = FundedAccounts::new(&params(7, 10));
     let config = params(7, 10).node_config(accounts.genesis_accounts(), true, None);
-    let other_delay_params = DelayParams::new(
-        DelayBounds::new(60, 604_800, 31_536_000, 31_536_000, 60)
-            .expect("the bounds are in order, and the grid is within the shortest delay"),
-        AlertDelays::new(&[1, 2, 3]).expect("three steps in increasing order"),
-        WatchtowerWhitelist::EMPTY,
-        TipCaps {
-            max_config_change_tip: Amount(1),
-            max_alert_tip: Amount(1),
-        },
-        BLOCK_GAS_LIMIT,
-    )
-    .expect("a full block covers the heaviest delayed transfer");
-    assert_ne!(other_delay_params, config.delay_params);
-    let other = NodeConfig {
-        delay_params: other_delay_params,
-        ..config.clone()
+    let line = network_params(&config, None);
+    // The devnet's own values, written out: 2 seconds to a week, a year, a grid of a second,
+    // steps of 4, 6 and 8 seconds, tips of at most 1,000 and a release limit of a full block.
+    let build = |bounds: [u64; 5],
+                 steps: &[u64],
+                 watchtowers: &[Address],
+                 tips: [u128; 2],
+                 block_release_gas_limit: u64| {
+        let [min_transfer, max_transfer, max_owner, max_recovery, grid] = bounds;
+        DelayParams::new(
+            DelayBounds::new(min_transfer, max_transfer, max_owner, max_recovery, grid)
+                .expect("the bounds are in order, and the grid is within the shortest delay"),
+            AlertDelays::new(steps).expect("steps in increasing order"),
+            WatchtowerWhitelist::new(watchtowers).expect("sorted and distinct"),
+            TipCaps {
+                max_config_change_tip: Amount(tips[0]),
+                max_alert_tip: Amount(tips[1]),
+            },
+            block_release_gas_limit,
+        )
+        .expect("a full block covers the heaviest delayed transfer")
     };
-    // A build that changes them restarts the devnet from its genesis (`docs/DEVNET.md`): a data
-    // directory written under other delay parameters still opens.
-    assert_eq!(network_params(&other, None), network_params(&config, None));
+    let bounds = [2, 604_800, 31_536_000, 31_536_000, 1];
+    let steps = [4, 6, 8];
+    let mut watchtowers = params(7, 10).watchtowers();
+    watchtowers.sort();
+    let tips = [1_000, 1_000];
+    let line_of = |delay_params: DelayParams| {
+        network_params(
+            &NodeConfig {
+                delay_params,
+                ..config.clone()
+            },
+            None,
+        )
+    };
+    // The same values give the same line.
+    assert_eq!(
+        build(bounds, &steps, &watchtowers, tips, BLOCK_GAS_LIMIT),
+        config.delay_params
+    );
+    assert_eq!(
+        line_of(build(bounds, &steps, &watchtowers, tips, BLOCK_GAS_LIMIT)),
+        line
+    );
+    // Any one value that differs gives another line: a run with it is refused on the data
+    // directory of this one.
+    let others = [
+        (
+            "the shortest transfer delay",
+            build(
+                [3, 604_800, 31_536_000, 31_536_000, 1],
+                &steps,
+                &watchtowers,
+                tips,
+                BLOCK_GAS_LIMIT,
+            ),
+        ),
+        (
+            "the longest transfer delay",
+            build(
+                [2, 604_801, 31_536_000, 31_536_000, 1],
+                &steps,
+                &watchtowers,
+                tips,
+                BLOCK_GAS_LIMIT,
+            ),
+        ),
+        (
+            "the longest owner delay",
+            build(
+                [2, 604_800, 31_535_999, 31_536_000, 1],
+                &steps,
+                &watchtowers,
+                tips,
+                BLOCK_GAS_LIMIT,
+            ),
+        ),
+        (
+            // The devnet's is the highest a network may set, so it is lowered with the owner's:
+            // this differs from the entry above in the recovery delay alone.
+            "the longest recovery delay",
+            build(
+                [2, 604_800, 31_535_999, 31_535_999, 1],
+                &steps,
+                &watchtowers,
+                tips,
+                BLOCK_GAS_LIMIT,
+            ),
+        ),
+        (
+            "the time grid",
+            build(
+                [2, 604_800, 31_536_000, 31_536_000, 2],
+                &steps,
+                &watchtowers,
+                tips,
+                BLOCK_GAS_LIMIT,
+            ),
+        ),
+        (
+            "an alert step",
+            build(bounds, &[4, 6, 9], &watchtowers, tips, BLOCK_GAS_LIMIT),
+        ),
+        (
+            "the number of alert steps",
+            build(bounds, &[4, 6], &watchtowers, tips, BLOCK_GAS_LIMIT),
+        ),
+        (
+            "a watchtower",
+            build(bounds, &steps, &watchtowers[1..], tips, BLOCK_GAS_LIMIT),
+        ),
+        (
+            "the tip cap of a config change",
+            build(
+                bounds,
+                &steps,
+                &watchtowers,
+                [1_001, 1_000],
+                BLOCK_GAS_LIMIT,
+            ),
+        ),
+        (
+            "the tip cap of an alert",
+            build(
+                bounds,
+                &steps,
+                &watchtowers,
+                [1_000, 1_001],
+                BLOCK_GAS_LIMIT,
+            ),
+        ),
+        (
+            "the release gas limit",
+            build(bounds, &steps, &watchtowers, tips, BLOCK_GAS_LIMIT - 1),
+        ),
+    ];
+    let mut lines = vec![line];
+    for (name, other) in others {
+        let other_line = line_of(other);
+        assert!(!lines.contains(&other_line), "{name}");
+        lines.push(other_line);
+    }
 }
 
 #[test]

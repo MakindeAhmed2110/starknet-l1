@@ -14,6 +14,7 @@ use core::fmt;
 
 use crate::account_definition::AccountDefinition;
 use crate::account_delays::RecoveryDelay;
+use crate::encoding::Encode;
 use crate::time_grid::TimeGrid;
 
 /// The longest delay any network allows, in seconds: 365 days. It is the one bound that is a
@@ -327,6 +328,25 @@ impl DelayBounds {
             });
         }
         Ok(())
+    }
+}
+
+/// The shortest and the longest transfer delay, the longest owner delay and the longest
+/// recovery delay, each in seconds as a `u64`, then the time grid.
+impl Encode for DelayBounds {
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        let Self {
+            min_transfer_delay_seconds,
+            max_transfer_delay_seconds,
+            max_owner_delay_seconds,
+            max_recovery_delay_seconds,
+            time_grid,
+        } = self;
+        min_transfer_delay_seconds.encode_to(out);
+        max_transfer_delay_seconds.encode_to(out);
+        max_owner_delay_seconds.encode_to(out);
+        max_recovery_delay_seconds.encode_to(out);
+        time_grid.encode_to(out);
     }
 }
 

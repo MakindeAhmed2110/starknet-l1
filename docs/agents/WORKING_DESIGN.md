@@ -317,7 +317,8 @@ through them (`Executor::apply_kinds`, item 34):
     units per unit of gas, and a release limit equal to the block gas limit; the last three are
     placeholders. Those steps are below `F` (section 6.3), so a devnet's producer
     can skip one by stamping its block ahead; a network with something to protect sets them well above `F`.
-    A node's rules read the parameters (item 34). A devnet's data directory is not bound to them yet.
+    A node's rules read the parameters (item 34), and a devnet's data directory is bound to them: a run with
+    others is refused on it.
 
     The executor's entry points are `Executor::apply_kinds` for a block, `Executor::check_kind_at_tip` for
     admission, which holds a transaction to the most it can pay, `Executor::block_fields` for the gas and

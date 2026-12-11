@@ -13,7 +13,7 @@ use core::fmt;
 use core::num::NonZeroU64;
 
 use crate::delay_bounds::MAX_DELAY_BOUND_SECONDS;
-use crate::encoding::{DecodeError, Reader};
+use crate::encoding::{DecodeError, Encode, Reader};
 
 /// The last timestamp a block may carry, in seconds since the Unix epoch. A header stamped
 /// later is invalid, and nothing executes at a later time.
@@ -116,6 +116,14 @@ impl TimeGrid {
                 "a block's timestamp is at most MAX_BLOCK_TIMESTAMP, and a delay and the grid \
                  are each at most MAX_DELAY_BOUND_SECONDS",
             )
+    }
+}
+
+/// The grid's seconds, a `u64`.
+impl Encode for TimeGrid {
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        let Self { seconds } = self;
+        seconds.get().encode_to(out);
     }
 }
 

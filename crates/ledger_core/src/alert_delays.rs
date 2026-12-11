@@ -8,6 +8,7 @@
 use core::fmt;
 
 use crate::delay_bounds::MAX_DELAY_BOUND_SECONDS;
+use crate::encoding::{Encode, encode_list};
 use crate::transaction_kinds::{AlertLevel, MAX_ALERT_LEVEL};
 
 /// The most steps a network's table holds: one per alert level above [`AlertLevel::None`],
@@ -135,6 +136,17 @@ impl AlertDelays {
             Some(last_step_index) => self.step_seconds[last_step_index],
             None => 0,
         }
+    }
+}
+
+/// The steps as a list: a `u32` count, then each step in seconds as a `u64`.
+impl Encode for AlertDelays {
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        let Self {
+            step_seconds,
+            num_steps,
+        } = self;
+        encode_list(&step_seconds[..*num_steps], out);
     }
 }
 

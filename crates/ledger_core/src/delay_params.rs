@@ -10,6 +10,7 @@ use core::fmt;
 
 use crate::alert_delays::AlertDelays;
 use crate::delay_bounds::DelayBounds;
+use crate::encoding::Encode;
 use crate::gas::MAX_DELAYED_TRANSFER_WEIGHT;
 use crate::transaction::Amount;
 use crate::watchtower_whitelist::WatchtowerWhitelist;
@@ -124,6 +125,39 @@ impl DelayParams {
     /// gas units. At least [`MAX_DELAYED_TRANSFER_WEIGHT`], so every transfer fits a block.
     pub const fn block_release_gas_limit(&self) -> u64 {
         self.block_release_gas_limit
+    }
+}
+
+/// The cap of a config change, then the cap of an alert, each an [`Amount`].
+impl Encode for TipCaps {
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        let Self {
+            max_config_change_tip,
+            max_alert_tip,
+        } = self;
+        max_config_change_tip.encode_to(out);
+        max_alert_tip.encode_to(out);
+    }
+}
+
+/// Every parameter, in this order: the delay bounds, the alert steps, the whitelisted
+/// watchtowers, the tip caps and the release gas limit of a block, a `u64`. Two networks'
+/// parameters are equal exactly when these bytes are, which is what a node binds its stored
+/// chain to. No message and no stored row carries them, so they have no decoding.
+impl Encode for DelayParams {
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        let Self {
+            delay_bounds,
+            alert_delays,
+            watchtower_whitelist,
+            tip_caps,
+            block_release_gas_limit,
+        } = self;
+        delay_bounds.encode_to(out);
+        alert_delays.encode_to(out);
+        watchtower_whitelist.encode_to(out);
+        tip_caps.encode_to(out);
+        block_release_gas_limit.encode_to(out);
     }
 }
 
