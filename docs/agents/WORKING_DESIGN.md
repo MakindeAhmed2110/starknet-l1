@@ -636,7 +636,7 @@ Contents:
 | Table filter | `table_filter`: accept only records with our network ID |
 | Bootnodes | 2–3 ENRs of our own testnet nodes (in place of DNS seeders) |
 | Connection manager (ours, small) | Take discovered nodes and keep ~8 outbound connections + an inbound cap; backoff and bans after reth's design |
-| Session authentication (ours) | After the TLS handshake: hybrid signature (ML-DSA or SLH-DSA + a classical signature) over the TLS session exporter. Check the classical key against the peer's ENR (secp256k1: discv5 sessions support no other key) and the PQ key against `H(pq_pubkey)` |
+| Session authentication (ours) | After the TLS handshake: hybrid signature (SLH-DSA + a classical signature) over the TLS session exporter. Check the classical key against the peer's ENR (secp256k1: discv5 sessions support no other key) and the PQ key against `H(pq_pubkey)` |
 | Bans | The node's policy, not a protocol rule (4.8): only for an invalid signature on a transaction, for a **configurable duration** (`ban_duration`); never for relaying a block that turns out invalid |
 
 There is no DNS seeder of our own, no address book of our own, and no `RequestAddresses`/`Addresses` messages.
@@ -645,8 +645,8 @@ Open:
 
 - Transport: **decided: one TCP connection per peer**, its messages written whole in the order queued, with a
   limit on what a node queues to a peer (1.4).
-- Post-quantum scope of the network (1.3), including session authentication: its design, and ML-DSA
-  (lattices) or SLH-DSA (hash-only, like the rest of Starknet L1) for its signature.
+- Post-quantum scope of the network (1.3), including session authentication: its design. Its post-quantum
+  signature is SLH-DSA (hash-only, like the rest of Starknet L1).
 - Inbound cap.
 - **Wallet connections.** A wallet is a full peer today: TLS, session authentication, a `Handshake` with tip and
   work. Each takes an inbound slot, so many wallets (or one party posing as many) can fill the slots that producers
@@ -668,11 +668,12 @@ Open:
   A peer can't make a node accept anything false, and all relayed data is public.
 - **What we do make post-quantum:**
   - key exchange: hybrid `X25519MLKEM768` (rustls with aws-lc-rs);
-  - peer session authentication: our own hybrid PQ signature step (rustls doesn't implement ML-DSA yet).
+  - peer session authentication: our own hybrid PQ signature step (rustls offers no SLH-DSA signature).
 - **What stays classical:** discovery node records. ENRs are capped at 300 bytes and signed with secp256k1 (the
-  ENR format also allows Ed25519, but discv5 sessions need secp256k1, so nodes use only that). An ML-DSA key
-  (1,312 B) doesn't fit, so only its hash goes in. This is a cost of reusing
-  discv5; no production chain has a post-quantum network layer.
+  ENR format also allows Ed25519, but discv5 sessions need secp256k1, so nodes use only that). An SLH-DSA
+  signature (7,856 B at the 128s parameters) doesn't fit, so a record carries no post-quantum signature;
+  its secp256k1 signature is what binds the hash of the post-quantum key (1.2) to the node. This is a cost of
+  reusing discv5; no production chain has a post-quantum network layer.
 - **Worst case for a quantum attacker:** forge node records and try to surround a node (eclipse), i.e. a
   **liveness** attack: delay or hide blocks. **Not** forging blocks or transactions, or stealing funds.
 - **Status:** accepted for testnet. Before mainnet, decide whether the P2P layer stays out of the
@@ -1872,8 +1873,6 @@ The actions:
   SLH-BLAKE2s-128f, the same instantiation at the 128f parameters, which the proofs do not verify yet, or
   SLH-DSA-SHA2-128s. All three rest on a hash function alone. Their tags in the encoding are 2, 3 and 1.
   Tag 0 is no scheme's, and bytes that carry it do not decode. Which of them the network keeps is open.
-  So is what session authentication (1.2) signs with, a separate question whose candidates include a
-  lattice scheme.
 - `replace_bump`, and whether replacement is wanted at all.
 - `reconnect_backoff` after a disconnect; disconnect vs a misbehavior counter for the *policy* rows of 4.8.
 - Transactions held for validation are memory a peer can make the node use: at most the pending cap per peer × the
