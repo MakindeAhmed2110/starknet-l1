@@ -43,7 +43,7 @@ mark update
 | --- | --- |
 | A | Against pool (special liq spread) |
 | B | Book first, pool backstop |
-| C | Book; backstop / insurance auction if thin |
+| C | Cancel the account’s rests, then take the book; makers absorb first; insurance / backstop if the book is thin inside the liq band |
 
 Liquidations must remain **replayable** from marks + positions — not only from a private operator log.
 

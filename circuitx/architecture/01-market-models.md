@@ -100,6 +100,8 @@ Important split:
 
 A CLOB does **not** replace the oracle. It replaces the AMM as the primary **execution** venue.
 
+Match rules, price-time priority, and the fill loop are in [07 — CLOB matching](./07-clob-matching.md). Who supplies the resting size, and how they are margined and paid, is in [12 — Market makers](./12-market-makers.md).
+
 ## Comparison
 
 | | Phase A AMM | Phase B hybrid | Phase C CLOB |

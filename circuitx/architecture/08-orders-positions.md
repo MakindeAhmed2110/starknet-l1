@@ -17,6 +17,8 @@ Order {
   price           // limit / trigger ref
   tif             // GTC | IOC | FOK | ...
   reduce_only
+  post_only       // CLOB: reject if the order would take
+  expire_ts       // optional; sweep cancels and unlocks margin
   leverage / margin_mode
   status          // open | partial | filled | cancelled | rejected
   source_pref     // pool | book | auto   (hybrid)
@@ -64,6 +66,11 @@ Fill {
   price
   fee
   source          // pool | book | liquidation | funding_settle
+  maker_order     // book fills
+  taker_order
+  maker_fee
+  taker_fee
+  seq             // per-market book sequence
   ts
 }
 ```

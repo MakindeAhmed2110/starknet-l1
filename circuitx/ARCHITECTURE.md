@@ -11,7 +11,7 @@
 | Thesis | [README.md](./README.md) |
 | Component plans | [architecture/](./architecture/) — peer-to-pool AMM → hybrid → onchain CLOB |
 
-The folder [`architecture/`](./architecture/) is the detailed component plan (accounts, vault, oracle, risk, AMM, CLOB, settlement, migration). This file stays the short system summary.
+The folder [`architecture/`](./architecture/) is the detailed component plan (accounts, vault, oracle, risk, AMM, CLOB matching, market makers, settlement, migration). This file stays the short system summary.
 
 ---
 

@@ -40,7 +40,7 @@ Exact formulas live in implementation; this doc fixes the **interfaces**.
 
 | | AMM | CLOB |
 | --- | --- | --- |
-| Pre-trade lock | Margin for fill immediately | Margin for resting order + eventual fill |
+| Pre-trade lock | Margin for fill immediately | Margin for resting order + eventual fill; makers lock worst-case size on both sides |
 | Inventory risk | Extra **pool health** checks | Maker risk is per-account |
 | Impact | Size vs pool depth affects quote & maybe IM | Size vs book depth; slippage is book |
 
