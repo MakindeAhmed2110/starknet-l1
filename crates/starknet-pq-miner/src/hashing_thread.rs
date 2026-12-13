@@ -9,10 +9,10 @@
 
 use core::num::{NonZeroU16, NonZeroU32};
 
-use starknet_pq_p2p::aux_pow::AuxPow;
-use starknet_pq_p2p::bitcoin_job::{BitcoinJob, BitcoinJobError};
-use starknet_pq_p2p::compact_target::CompactTarget;
-use starknet_pq_p2p::hash::BlockHash;
+use ledger_core::BlockHash;
+use starknet_pq_pow::aux_pow::AuxPow;
+use starknet_pq_pow::bitcoin_job::{BitcoinJob, BitcoinJobError};
+use starknet_pq_pow::compact_target::CompactTarget;
 
 /// Nonces of one Bitcoin header: the nonce is 32 bits.
 const NONCES_PER_JOB: u64 = 1 << 32;

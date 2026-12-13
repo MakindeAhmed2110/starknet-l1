@@ -12,9 +12,8 @@ workspace = true
 
 [dependencies]
 ledger_core = { path = "../ledger_core" }
-ruint.workspace = true
-sha2.workspace = true
 starknet-pq-authorization-proof = { path = "../starknet-pq-authorization-proof" }
+starknet-pq-pow = { path = "../starknet-pq-pow" }
 
 [dev-dependencies]
 blake2.workspace = true

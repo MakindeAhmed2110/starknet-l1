@@ -14,7 +14,6 @@ use std::time::{Duration, Instant};
 use ledger_core::ConfigRowError;
 use starknet_pq_authorization_proof::ProofVerifier;
 use starknet_pq_p2p::authorization_record::SignerKeys;
-use starknet_pq_p2p::aux_pow::AuxPow;
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::chain_proof::ChainProof;
 use starknet_pq_p2p::hash::{Address, BlockHash, TxHash};
@@ -35,6 +34,7 @@ use starknet_pq_p2p::transfer_status::{DelayedStatus, DelayedStatusError, Transf
 use starknet_pq_p2p::tx_list_entry::{TxListEntry, listed_tx_ids};
 use starknet_pq_p2p::tx_placement::TxPlacement;
 use starknet_pq_p2p::units::{Height, NetworkId, PeerId};
+use starknet_pq_pow::aux_pow::AuxPow;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, broadcast, mpsc, oneshot};

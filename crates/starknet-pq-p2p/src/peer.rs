@@ -4,12 +4,13 @@
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::net::IpAddr;
 
-use crate::aux_pow::AuxPow;
 use crate::hash::{BlockHash, Digest};
 use crate::recent::RecentSet;
 use crate::storage::StoredHeader;
 use crate::tx_list_entry::TxListEntry;
-use crate::units::{PeerId, ProtocolVersion, Work};
+use crate::units::{PeerId, ProtocolVersion};
+use starknet_pq_pow::aux_pow::AuxPow;
+use starknet_pq_pow::work::Work;
 
 /// Who opened the connection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -18,7 +18,8 @@ use starknet_pq_p2p::hash::{Address, BlockHash};
 use starknet_pq_p2p::release_outcome::ReleaseListEntry;
 use starknet_pq_p2p::storage::{BlockStatus, BlockUndo, ChainTip, StateRow, StoredHeader};
 use starknet_pq_p2p::tx_list_entry::TxListEntry;
-use starknet_pq_p2p::units::{Height, Work};
+use starknet_pq_p2p::units::Height;
+use starknet_pq_pow::work::Work;
 
 const STATUS_STORED: u8 = 0;
 const STATUS_STATE_INVALID: u8 = 1;

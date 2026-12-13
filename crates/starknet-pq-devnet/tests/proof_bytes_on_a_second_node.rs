@@ -26,10 +26,10 @@ use starknet_pq_miner::aux_block::AuxBlock;
 use starknet_pq_miner::aux_rpc_client::AuxRpcClient;
 use starknet_pq_miner::aux_rpc_endpoint::AuxRpcEndpoint;
 use starknet_pq_miner::hashing_thread::{AuxWork, ExtraNonceRun, HashingThread, StepOutcome};
-use starknet_pq_p2p::aux_pow::AuxPow;
 use starknet_pq_p2p::hash::BlockHash;
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::{Height, NetworkId};
+use starknet_pq_pow::aux_pow::AuxPow;
 use tempfile::TempDir;
 use tokio::net::TcpListener;
 

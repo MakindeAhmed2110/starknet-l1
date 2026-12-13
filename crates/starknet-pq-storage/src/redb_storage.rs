@@ -29,7 +29,6 @@ use redb::{
     Database, Durability, MultimapTableDefinition, ReadableDatabase, ReadableTable, TableDefinition,
 };
 use starknet_pq_p2p::authorization_record::{AuthorizationRecord, RecordSigners, SignerKeys};
-use starknet_pq_p2p::aux_pow::AuxPow;
 use starknet_pq_p2p::chain_proof::ChainProof;
 use starknet_pq_p2p::hash::{Address, BlockHash, TxHash};
 use starknet_pq_p2p::proven_range::ProvenRange;
@@ -40,6 +39,7 @@ use starknet_pq_p2p::storage::{
 use starknet_pq_p2p::transfer_status::TransferStatusEntry;
 use starknet_pq_p2p::tx_list_entry::TxListEntry;
 use starknet_pq_p2p::units::Height;
+use starknet_pq_pow::aux_pow::AuxPow;
 use tracing::error;
 
 use crate::table_rows::{

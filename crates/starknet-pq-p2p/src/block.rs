@@ -1,10 +1,10 @@
 //! Block headers and blocks as relayed (design §6.1, §2.0).
 
-use crate::aux_pow::AuxPow;
-use crate::compact_target::CompactTarget;
 use crate::hash::{Address, BlockHash, Digest, DomainTag, ledger_hash};
 use crate::tx_list_entry::TxListEntry;
 use ledger_core::{Decode, DecodeError, Encode, Reader, decode_list, encode_list};
+use starknet_pq_pow::aux_pow::AuxPow;
+use starknet_pq_pow::compact_target::CompactTarget;
 
 /// Domain tag of the block hash.
 pub const BLOCK_HASH_TAG: DomainTag = DomainTag::new("SNPQ/BLOCK/v0");
@@ -147,9 +147,9 @@ impl Decode for RelayedBlock {
 #[cfg(test)]
 pub(crate) mod test_support {
     use super::*;
-    use crate::bitcoin_job::BitcoinJob;
     use crate::merkle::tx_list_root;
     use crate::release_outcome::release_commitment;
+    use starknet_pq_pow::bitcoin_job::BitcoinJob;
 
     /// A header on `parent_hash` with an empty transaction list, no release, base price 1 and
     /// the easiest target; `salt` tells siblings apart, through the reward address.

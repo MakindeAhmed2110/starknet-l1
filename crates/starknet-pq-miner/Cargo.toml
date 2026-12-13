@@ -12,7 +12,7 @@ workspace = true
 
 [dependencies]
 ledger_core = { path = "../ledger_core" }
-starknet-pq-p2p = { path = "../starknet-pq-p2p" }
+starknet-pq-pow = { path = "../starknet-pq-pow" }
 # The answers of a producer's mining RPC are JSON.
 serde_json = { version = "1.0.140", default-features = false, features = ["std"] }
 tokio = { version = "1.52.3", default-features = false, features = ["rt", "macros", "sync", "net", "time"] }

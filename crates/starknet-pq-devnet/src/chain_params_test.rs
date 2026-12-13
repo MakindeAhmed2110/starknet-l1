@@ -1,8 +1,8 @@
 use ledger_core::RecoveryDelay;
 
 use super::*;
-use starknet_pq_p2p::compact_target::CompactTarget;
-use starknet_pq_p2p::units::Work;
+use starknet_pq_pow::compact_target::CompactTarget;
+use starknet_pq_pow::work::Work;
 
 fn params(network: u64, difficulty: u64) -> ChainParams {
     ChainParams {

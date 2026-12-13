@@ -19,15 +19,12 @@
 //! crate's (`ledger_core`).
 
 pub mod authorization_record;
-pub mod aux_pow;
-pub mod bitcoin_job;
 pub mod block;
 mod block_state;
 pub mod broken_invariant;
 pub mod candidate_book;
 pub mod chain;
 pub mod chain_proof;
-pub mod compact_target;
 pub mod config;
 mod delayed_queue_in_block;
 pub mod executor;
@@ -48,7 +45,6 @@ pub mod release_outcome;
 mod release_phase;
 pub mod rules;
 pub mod storage;
-pub mod submitted_aux_pow;
 #[cfg(test)]
 mod test_world;
 pub mod transaction;

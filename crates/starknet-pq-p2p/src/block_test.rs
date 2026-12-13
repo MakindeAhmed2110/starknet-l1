@@ -1,7 +1,7 @@
-use crate::compact_target::CompactTarget;
 use crate::hash::TxHash;
 use ledger_core::decode_exact;
 use proptest::prelude::*;
+use starknet_pq_pow::compact_target::CompactTarget;
 
 use super::test_support::{aux_pow, aux_pow_with_extra_nonce, header, with_aux_pow};
 use super::*;

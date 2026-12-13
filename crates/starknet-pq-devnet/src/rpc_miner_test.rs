@@ -3,8 +3,8 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use starknet_pq_miner::aux_rpc_endpoint::AuxRpcEndpoint;
-use starknet_pq_p2p::compact_target::CompactTarget;
 use starknet_pq_p2p::hash::Address;
+use starknet_pq_pow::compact_target::CompactTarget;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 

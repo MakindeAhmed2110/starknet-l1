@@ -22,7 +22,6 @@ use std::iter::repeat_n;
 use crate::authorization_record::{
     AuthorizationRecord, NotTheSigners, RecordSigners, check_record,
 };
-use crate::aux_pow::AuxPow;
 use crate::block::HeaderWithAuxPow;
 use crate::executor::{Executor, SignedBody};
 use crate::hash::{Address, BlockHash, TxHash};
@@ -50,6 +49,7 @@ use crate::transaction::{Transaction, TransactionBody};
 use crate::tx_list_entry::{TxListEntry, listed_tx_ids};
 use crate::units::PeerId;
 use starknet_pq_authorization_proof::ProofOutput;
+use starknet_pq_pow::aux_pow::AuxPow;
 
 /// Most blocks of one interval a node syncs from proofs. The entries bound an interval's
 /// transactions, and nothing bounds its blocks: empty ones add no entry. A node holds an

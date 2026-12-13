@@ -7,7 +7,7 @@
     reason = "a helper of a flow test fails the test by panicking"
 )]
 
-use starknet_pq_p2p::compact_target::CompactTarget;
+use starknet_pq_pow::compact_target::CompactTarget;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::num::NonZeroU64;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -17,7 +17,6 @@ use ledger_core::{
 };
 use starknet_pq_net::service::{NodeHandle, ServiceConfig, start};
 use starknet_pq_net::transport::NoSessionAuth;
-use starknet_pq_p2p::aux_pow::ChainId;
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::config::NodeConfig;
 use starknet_pq_p2p::hash::{Address, BlockHash};
@@ -29,6 +28,7 @@ use starknet_pq_p2p::storage::{MemoryStorage, Storage, WriteOp};
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::{NetworkId, ProtocolVersion};
 use starknet_pq_p2p::waiting::WaitingLimits;
+use starknet_pq_pow::aux_pow::ChainId;
 use tokio::io::AsyncReadExt;
 use tokio::net::{TcpListener, TcpStream};
 

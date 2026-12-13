@@ -1,9 +1,9 @@
 use super::*;
-use crate::compact_target::CompactTarget;
 use crate::hash::{BlockHash, Digest};
 use crate::merkle::tx_list_root;
 use crate::tx_list_entry::test_support::entry_of_id;
-use crate::units::Work;
+use starknet_pq_pow::compact_target::CompactTarget;
+use starknet_pq_pow::work::Work;
 
 fn candidate(byte: u8, gas: u64, priority_fee: u128, first_seen: u64) -> TemplateCandidate {
     TemplateCandidate {

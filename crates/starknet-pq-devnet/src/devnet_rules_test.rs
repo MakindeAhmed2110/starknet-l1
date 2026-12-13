@@ -1,8 +1,9 @@
 use std::num::NonZeroU64;
 
-use starknet_pq_p2p::compact_target::CompactTarget;
 use starknet_pq_p2p::storage::BlockStatus;
-use starknet_pq_p2p::units::{Height, Work};
+use starknet_pq_p2p::units::Height;
+use starknet_pq_pow::compact_target::CompactTarget;
+use starknet_pq_pow::work::Work;
 
 use super::*;
 

@@ -38,11 +38,12 @@ use crate::rules::test_support::rules;
 use crate::storage::{Storage, WriteOp};
 use crate::transaction::test_support::{address, body, key_hash, signing_key, transaction};
 use crate::transaction::{ActionBody, Transaction, TransactionBody};
-use crate::units::{Height, PeerId, Work};
+use crate::units::{Height, PeerId};
 use starknet_pq_authorization_proof::ProofVerifier;
 use starknet_pq_authorization_proof::{
     AuthorizationEntry, CHECKPOINT_ENTRIES, ProofBytes, ProofOutput, authorization_list_hash,
 };
+use starknet_pq_pow::work::Work;
 
 pub(crate) const FORMAT: u8 = 255;
 

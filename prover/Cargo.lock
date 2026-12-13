@@ -3137,6 +3137,7 @@ dependencies = [
  "sha2 0.11.1",
  "starknet-pq-net",
  "starknet-pq-p2p",
+ "starknet-pq-pow",
  "subtle",
  "tokio",
  "tower",
@@ -3161,6 +3162,7 @@ dependencies = [
  "starknet-pq-miner",
  "starknet-pq-net",
  "starknet-pq-p2p",
+ "starknet-pq-pow",
  "starknet-pq-producer",
  "starknet-pq-proof-verifier",
  "starknet-pq-storage",
@@ -3186,7 +3188,7 @@ dependencies = [
  "hyper-util",
  "ledger_core",
  "serde_json",
- "starknet-pq-p2p",
+ "starknet-pq-pow",
  "tokio",
  "tracing",
  "zeroize",
@@ -3200,6 +3202,7 @@ dependencies = [
  "socket2",
  "starknet-pq-authorization-proof",
  "starknet-pq-p2p",
+ "starknet-pq-pow",
  "tokio",
  "tracing",
 ]
@@ -3209,9 +3212,17 @@ name = "starknet-pq-p2p"
 version = "0.1.0"
 dependencies = [
  "ledger_core",
+ "starknet-pq-authorization-proof",
+ "starknet-pq-pow",
+]
+
+[[package]]
+name = "starknet-pq-pow"
+version = "0.1.0"
+dependencies = [
+ "ledger_core",
  "ruint",
  "sha2 0.11.1",
- "starknet-pq-authorization-proof",
 ]
 
 [[package]]
@@ -3249,6 +3260,7 @@ dependencies = [
  "ledger_core",
  "redb",
  "starknet-pq-p2p",
+ "starknet-pq-pow",
  "tracing",
 ]
 

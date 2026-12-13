@@ -12,13 +12,11 @@ use std::net::{IpAddr, Ipv4Addr};
 
 use super::*;
 use crate::authorization_record::{AuthorizationRecord, KeyBits, RecordSigners, SignerKeys};
-use crate::aux_pow::{BITCOIN_HEADER_BYTES, ChainId, CoinbaseError, Sha256dHash};
 use crate::block::test_support::{
     aux_pow, aux_pow_with_extra_nonce, header, relayed, with_aux_pow,
 };
 use crate::candidate_book::{CandidateCap, CandidateRefreshSecs};
 use crate::chain_proof::ChainProof;
-use crate::compact_target::CompactTarget;
 use crate::config::ProducerConfig;
 use crate::config::test_support::config;
 use crate::proven_range::ProvenRange;
@@ -39,6 +37,8 @@ use crate::transfer_status::{
 use crate::tx_execution::SignerRole;
 use crate::tx_list_entry::test_support::entry_of_id;
 use crate::tx_list_entry::{EntryKeys, TxListEntry, listed_tx_ids};
+use starknet_pq_pow::aux_pow::{BITCOIN_HEADER_BYTES, ChainId, CoinbaseError, Sha256dHash};
+use starknet_pq_pow::compact_target::CompactTarget;
 
 pub(super) type TestNode = Node<MemoryStorage, FixedTargetRules>;
 

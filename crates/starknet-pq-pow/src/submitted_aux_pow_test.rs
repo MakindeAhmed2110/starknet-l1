@@ -13,7 +13,7 @@ use crate::aux_pow::{
 };
 use crate::bitcoin_job::BitcoinJob;
 use crate::compact_target::CompactTarget;
-use crate::hash::BlockHash;
+use ledger_core::BlockHash;
 
 /// The `blockhash` of the coinbase transaction in the Dogecoin block's `auxpow` object (see
 /// the fixture in `aux_pow_test.rs`): the hash of the Litecoin block it was mined on, in display

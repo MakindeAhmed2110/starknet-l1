@@ -11,7 +11,8 @@ use starknet_pq_net::transport::accept_peer;
 use starknet_pq_p2p::hash::BlockHash;
 use starknet_pq_p2p::message::{Handshake, Message};
 use starknet_pq_p2p::transaction::SignatureScheme;
-use starknet_pq_p2p::units::{NetworkId, ProtocolVersion, Work};
+use starknet_pq_p2p::units::{NetworkId, ProtocolVersion};
+use starknet_pq_pow::work::Work;
 use starknet_pq_proof_verifier::ProofFormat;
 use tokio::net::TcpListener;
 

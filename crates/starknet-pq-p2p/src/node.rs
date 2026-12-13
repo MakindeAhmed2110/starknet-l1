@@ -13,7 +13,6 @@ use std::sync::Arc;
 use ledger_core::{ConfigInForce, ConfigRowError, MAX_BLOCK_TIMESTAMP, PendingChangeTiming};
 
 use crate::authorization_record::RecordSigners;
-use crate::aux_pow::{AuxPow, AuxPowError};
 use crate::block::{BlockHeader, HeaderWithAuxPow, RelayedBlock};
 use crate::candidate_book::{Candidate, CandidateBook};
 use crate::chain::ChainIndex;
@@ -40,7 +39,6 @@ use crate::storage::{
     AccountConfig, AccountRecord, AlertLevel, BlockStatus, ChainTip, StateRow, Storage,
     StoredHeader, WriteOp,
 };
-use crate::submitted_aux_pow::{SubmittedAuxPowError, read_submitted_aux_pow};
 use crate::transaction::{
     Action as TxAction, ActionBody, Amount, Nonce, Transaction, TransactionBody,
     authorization_digest, have_positive_amounts, size_bytes,
@@ -51,10 +49,13 @@ use crate::transfer_status::{
 use crate::tx_execution::{TxFailure, check_body};
 use crate::tx_list_entry::{TxListEntry, listed_tx_ids};
 use crate::tx_placement::TxPlacement;
-use crate::units::{Height, NetworkId, PeerId, ProtocolVersion, Work};
+use crate::units::{Height, NetworkId, PeerId, ProtocolVersion};
 use crate::waiting::Waiting;
 use starknet_pq_authorization_proof::ProofVerifier;
 use starknet_pq_authorization_proof::{ProofBytes, ProofOutput};
+use starknet_pq_pow::aux_pow::{AuxPow, AuxPowError};
+use starknet_pq_pow::submitted_aux_pow::{SubmittedAuxPowError, read_submitted_aux_pow};
+use starknet_pq_pow::work::Work;
 
 #[path = "fast_sync.rs"]
 pub(crate) mod fast_sync;

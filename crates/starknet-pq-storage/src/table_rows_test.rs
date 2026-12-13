@@ -1,10 +1,10 @@
 use ledger_core::{Digest, KeyHash, MAX_ALERT_LEVEL, MAX_BLOCK_TIMESTAMP, MAX_DELAY_BOUND_SECONDS};
 use proptest::prelude::*;
 use starknet_pq_p2p::authorization_record::{KeyBits, SignerKeys};
-use starknet_pq_p2p::compact_target::CompactTarget;
 use starknet_pq_p2p::hash::{Address, TxHash};
 use starknet_pq_p2p::release_outcome::{ReleaseEffect, ReleaseListEntry, ReleaseOutcome};
 use starknet_pq_p2p::tx_list_entry::{EntryKeys, TxListEntry};
+use starknet_pq_pow::compact_target::CompactTarget;
 
 use super::*;
 use crate::generated_state_rows::{

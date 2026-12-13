@@ -317,7 +317,7 @@ impl ChainIndex {
 pub(crate) mod test_support {
     use super::*;
     use crate::block::test_support::header;
-    use crate::units::Work;
+    use starknet_pq_pow::work::Work;
 
     /// Extends `index` with `count` stored blocks on top of `parent`, each with `work_each`
     /// more work and nonces starting at `first_nonce`, connecting them if `connect`.

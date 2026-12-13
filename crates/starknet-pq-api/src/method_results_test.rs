@@ -5,7 +5,6 @@ use ledger_core::{
 use serde_json::json;
 use starknet_pq_net::service::MissingReleaseList;
 use starknet_pq_p2p::block::BlockHeader;
-use starknet_pq_p2p::compact_target::CompactTarget;
 use starknet_pq_p2p::hash::{BlockHash, Digest};
 use starknet_pq_p2p::node::ConfigAtTip;
 use starknet_pq_p2p::release_outcome::ReleaseOutcome;
@@ -13,7 +12,9 @@ use starknet_pq_p2p::storage::{BlockStatus, StoredHeader};
 use starknet_pq_p2p::transaction::{ActionBody, Amount, Nonce, Transfer, Transfers};
 use starknet_pq_p2p::transfer_status::{DelayedStatusError, TransferEffect};
 use starknet_pq_p2p::tx_list_entry::EntryKeys;
-use starknet_pq_p2p::units::{Height, Work};
+use starknet_pq_p2p::units::Height;
+use starknet_pq_pow::compact_target::CompactTarget;
+use starknet_pq_pow::work::Work;
 
 use super::*;
 use crate::network_info::DelayParamsInfo;

@@ -1,4 +1,4 @@
-use starknet_pq_p2p::compact_target::CompactTarget;
+use starknet_pq_pow::compact_target::CompactTarget;
 use std::num::NonZeroU64;
 
 use ledger_core::transaction::{Transfer, Transfers};
@@ -12,8 +12,6 @@ use proptest::prelude::*;
 use redb::TableHandle;
 use starknet_pq_authorization_proof::{ProofBytes, ProofOutput};
 use starknet_pq_p2p::authorization_record::{AuthorizationRecord, KeyBits, SignerKeys};
-use starknet_pq_p2p::aux_pow::ChainId;
-use starknet_pq_p2p::bitcoin_job::BitcoinJob;
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::chain_proof::ChainProof;
 use starknet_pq_p2p::executor::{Executor, SignedBody, StateFailure};
@@ -24,7 +22,9 @@ use starknet_pq_p2p::storage::{BlockStatus, MemoryStorage};
 use starknet_pq_p2p::transfer_status::{DelayedRequest, TransferStatusEntry};
 use starknet_pq_p2p::tx_execution::{ExecutionParams, Signers};
 use starknet_pq_p2p::tx_list_entry::TxListEntry;
-use starknet_pq_p2p::units::Work;
+use starknet_pq_pow::aux_pow::ChainId;
+use starknet_pq_pow::bitcoin_job::BitcoinJob;
+use starknet_pq_pow::work::Work;
 use tempfile::TempDir;
 
 use super::*;

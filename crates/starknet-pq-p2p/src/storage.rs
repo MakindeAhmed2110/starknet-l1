@@ -24,7 +24,6 @@ pub use ledger_core::{
 };
 
 use crate::authorization_record::{AuthorizationRecord, RecordSigners, SignerKeys};
-use crate::aux_pow::AuxPow;
 use crate::block::BlockHeader;
 use crate::chain_proof::ChainProof;
 use crate::hash::{Address, BlockHash, TxHash};
@@ -33,7 +32,9 @@ use crate::release_outcome::ReleaseListEntry;
 use crate::transaction::{Transaction, TransactionBody};
 use crate::transfer_status::TransferStatusEntry;
 use crate::tx_list_entry::{TxListEntry, listed_tx_ids};
-use crate::units::{Height, Work};
+use crate::units::Height;
+use starknet_pq_pow::aux_pow::AuxPow;
+use starknet_pq_pow::work::Work;
 
 /// What is known about a stored block's validity (design §5.1, `headers.status`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

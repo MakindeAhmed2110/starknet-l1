@@ -13,8 +13,8 @@ use hyper::body::Bytes;
 use hyper::header::{AUTHORIZATION, CONTENT_TYPE, HOST};
 use hyper::{Method, Request, StatusCode};
 use hyper_util::rt::TokioIo;
+use ledger_core::{Address, BlockHash};
 use serde_json::{Value, json};
-use starknet_pq_p2p::hash::{Address, BlockHash};
 use tokio::net::TcpStream;
 
 use crate::aux_block::{AuxBlock, AuxBlockError, block_hash_to_get_hex};

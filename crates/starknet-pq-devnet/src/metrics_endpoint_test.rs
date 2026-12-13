@@ -1,6 +1,6 @@
-use starknet_pq_p2p::compact_target::CompactTarget;
 use starknet_pq_p2p::hash::{Address, Digest};
 use starknet_pq_p2p::units::Height;
+use starknet_pq_pow::compact_target::CompactTarget;
 use starknet_pq_producer::chain_watch::BLOCK_INTERVAL_BOUNDS_MS;
 use starknet_pq_producer::runner::Status;
 use starknet_pq_wallet::wallet::{INCLUSION_BOUNDS_MS, SIGNING_BOUNDS_MS, WalletStats};

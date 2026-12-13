@@ -1,11 +1,11 @@
 use core::num::{NonZeroU16, NonZeroU32};
 use std::sync::Mutex;
 
+use ledger_core::{BlockHash, Digest};
 use serde_json::{Value, json};
-use starknet_pq_p2p::aux_pow::ChainId;
-use starknet_pq_p2p::compact_target::CompactTarget;
-use starknet_pq_p2p::hash::{BlockHash, Digest};
-use starknet_pq_p2p::submitted_aux_pow::read_submitted_aux_pow;
+use starknet_pq_pow::aux_pow::ChainId;
+use starknet_pq_pow::compact_target::CompactTarget;
+use starknet_pq_pow::submitted_aux_pow::read_submitted_aux_pow;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 

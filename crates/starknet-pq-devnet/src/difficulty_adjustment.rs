@@ -14,7 +14,7 @@ use starknet_pq_p2p::hash::BlockHash;
 use starknet_pq_p2p::storage::StoredHeader;
 use std::num::NonZeroU64;
 
-use starknet_pq_p2p::compact_target::{CompactTarget, FullTarget};
+use starknet_pq_pow::compact_target::{CompactTarget, FullTarget};
 
 /// One adjustment changes the target by at most this factor, either way, as Bitcoin's does.
 pub const MAX_ADJUSTMENT_FACTOR: u64 = 4;

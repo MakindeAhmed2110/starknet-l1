@@ -9,12 +9,13 @@ use std::cmp::Reverse;
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use crate::aux_pow::AuxPow;
 use crate::block::BlockHeader;
 use crate::hash::{BlockHash, TxHash};
 use crate::transaction::{Transaction, size_bytes};
 use crate::tx_list_entry::TxListEntry;
-use crate::units::{Height, PeerId, Work};
+use crate::units::{Height, PeerId};
+use starknet_pq_pow::aux_pow::AuxPow;
+use starknet_pq_pow::work::Work;
 
 /// How a block reached the node.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -5,11 +5,11 @@
 use std::fmt;
 use std::num::NonZeroU64;
 
-use crate::aux_pow::ChainId;
 use crate::block::BlockHeader;
-use crate::compact_target::CompactTarget;
 use crate::hash::BlockHash;
 use crate::storage::StoredHeader;
+use starknet_pq_pow::aux_pow::ChainId;
+use starknet_pq_pow::compact_target::CompactTarget;
 
 /// Denominator of the base-price steps: a step of 1000 is a factor of 2 per block.
 pub const PRICE_STEP_PER_MILLE: u64 = 1_000;
@@ -17,7 +17,7 @@ pub const PRICE_STEP_PER_MILLE: u64 = 1_000;
 /// The consensus rules the peer protocol defers to.
 pub trait ConsensusRules {
     /// The ID that fixes this chain's slot in a miner's aux Merkle tree: an AuxPoW is checked
-    /// against it ([`crate::aux_pow::AuxPow::check`]).
+    /// against it ([`starknet_pq_pow::aux_pow::AuxPow::check`]).
     fn chain_id(&self) -> ChainId;
 
     /// The target a child of `parent` must carry (the Work rule). `ancestor` resolves the

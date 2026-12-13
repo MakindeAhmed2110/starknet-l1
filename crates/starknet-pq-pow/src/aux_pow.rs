@@ -42,7 +42,7 @@ use ledger_core::{BoundedBytes, BoundedVec, Decode, DecodeError, Encode, Reader}
 use sha2::{Digest as _, Sha256};
 
 use crate::compact_target::CompactTarget;
-use crate::hash::{BlockHash, Digest};
+use ledger_core::{BlockHash, Digest};
 
 /// The bytes that announce the aux Merkle root in a coinbase input script (Namecoin's
 /// `pchMergedMiningHeader`).

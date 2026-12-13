@@ -17,7 +17,7 @@ use crate::aux_pow::{
     find_magic,
 };
 use crate::compact_target::CompactTarget;
-use crate::hash::BlockHash;
+use ledger_core::BlockHash;
 
 /// Offset of the nonce in a Bitcoin block header: its last four bytes.
 const NONCE_OFFSET: usize = BITCOIN_HEADER_BYTES - 4;

@@ -7,8 +7,8 @@
     reason = "a helper of a flow test fails the test by panicking"
 )]
 
-use starknet_pq_p2p::compact_target::CompactTarget;
 use starknet_pq_p2p::peer::PeerCounts;
+use starknet_pq_pow::compact_target::CompactTarget;
 use std::net::SocketAddr;
 use std::num::NonZeroU64;
 use std::sync::LazyLock;
@@ -27,8 +27,6 @@ use starknet_pq_net::service::{
     NodeHandle, ServiceConfig, SubmitReport, SyncState, TipWithHeader, TxStatus, start,
 };
 use starknet_pq_net::transport::{NoSessionAuth, dial};
-use starknet_pq_p2p::aux_pow::{AuxPow, AuxPowError, ChainId};
-use starknet_pq_p2p::bitcoin_job::BitcoinJob;
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::candidate_book::{CandidateCap, CandidateRefreshSecs};
 use starknet_pq_p2p::config::{NodeConfig, ProducerConfig};
@@ -50,8 +48,11 @@ use starknet_pq_p2p::transaction::{
 };
 use starknet_pq_p2p::tx_list_entry::listed_tx_ids;
 use starknet_pq_p2p::tx_placement::TxPlacement;
-use starknet_pq_p2p::units::{Height, NetworkId, ProtocolVersion, Work};
+use starknet_pq_p2p::units::{Height, NetworkId, ProtocolVersion};
 use starknet_pq_p2p::waiting::WaitingLimits;
+use starknet_pq_pow::aux_pow::{AuxPow, AuxPowError, ChainId};
+use starknet_pq_pow::bitcoin_job::BitcoinJob;
+use starknet_pq_pow::work::Work;
 
 const NETWORK: NetworkId = NetworkId(7);
 const WAIT: Duration = Duration::from_secs(20);

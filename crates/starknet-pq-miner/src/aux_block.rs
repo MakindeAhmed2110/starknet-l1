@@ -9,12 +9,10 @@
 
 use core::fmt;
 
-use ledger_core::lower_hex_digit_value;
+use ledger_core::{BlockHash, DIGEST_LEN, Digest, Height, lower_hex_digit_value};
 use serde_json::{Map, Value};
-use starknet_pq_p2p::aux_pow::ChainId;
-use starknet_pq_p2p::compact_target::{CompactTarget, CompactTargetError, FullTarget};
-use starknet_pq_p2p::hash::{BlockHash, DIGEST_LEN, Digest};
-use starknet_pq_p2p::units::Height;
+use starknet_pq_pow::aux_pow::ChainId;
+use starknet_pq_pow::compact_target::{CompactTarget, CompactTargetError, FullTarget};
 
 /// The answer to `createauxblock`: a block candidate to commit to and what the producer says
 /// of it.

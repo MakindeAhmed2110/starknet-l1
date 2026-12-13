@@ -2,7 +2,8 @@
 //! (a body and the sender's authorization of it), their canonical encoding and hashes, account
 //! records, the actions that wait out a delay and how long each waits, authorization under the
 //! default definition with a configurable signature scheme, gas, and the fee a transaction pays
-//! for it.
+//! for it. Beside them are the identifiers of the chain, a block's hash and its height, which
+//! every party names blocks by; the block header and the chain are the peer protocol's.
 
 pub mod account;
 pub mod account_config;
@@ -12,6 +13,7 @@ pub mod action_wait;
 pub mod active_alert;
 pub mod alert_delays;
 pub mod authorization;
+pub mod block_hash;
 pub mod delay_bounds;
 pub mod delay_params;
 pub mod delayed_transfer;
@@ -19,6 +21,7 @@ pub mod encoding;
 pub mod fee;
 pub mod gas;
 pub mod hash;
+pub mod height;
 pub mod lower_hex;
 pub mod pending_change;
 pub mod signer_set;
@@ -49,6 +52,7 @@ pub use authorization::{
     Authorization, AuthorizationError, MAX_AUTHORIZATION_BYTES, PublicKey, SchemeLengthError,
     SchemeMismatch, Signature, SignatureScheme, SigningError, SigningKey,
 };
+pub use block_hash::BlockHash;
 pub use delay_bounds::{
     DefinitionDelayError, DelayBounds, DelayBoundsError, MAX_DELAY_BOUND_SECONDS,
 };
@@ -70,6 +74,7 @@ pub use gas::{
 pub use hash::{
     Blake2s256, DIGEST_LEN, Digest, DomainTag, LedgerHash, LedgerHasher, MAX_DOMAIN_TAG_LEN,
 };
+pub use height::Height;
 pub use lower_hex::lower_hex_digit_value;
 pub use pending_change::PendingChange;
 pub use signer_set::{BySignerSet, SignerSet};
