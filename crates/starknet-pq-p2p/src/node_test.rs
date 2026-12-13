@@ -601,7 +601,7 @@ fn test_an_accounts_config_is_its_row_with_the_config_in_force_at_the_tips_times
 
     assert_eq!(
         node.account_config(address(1)),
-        Ok(Some(ConfigAtTip {
+        Ok(ConfigAtTip {
             row: not_due,
             timestamp,
             in_force: ConfigInForce {
@@ -619,11 +619,11 @@ fn test_an_accounts_config_is_its_row_with_the_config_in_force_at_the_tips_times
                 own_due_time: 1_600_003_620,
                 alert_hold_end: None,
             }),
-        }))
+        })
     );
     assert_eq!(
         node.account_config(address(2)),
-        Ok(Some(ConfigAtTip {
+        Ok(ConfigAtTip {
             row: due,
             timestamp,
             in_force: ConfigInForce {
@@ -637,11 +637,11 @@ fn test_an_accounts_config_is_its_row_with_the_config_in_force_at_the_tips_times
                 own_due_time: 1_599_999_960,
                 alert_hold_end: None,
             }),
-        }))
+        })
     );
     assert_eq!(
         node.account_config(address(5)),
-        Ok(Some(ConfigAtTip {
+        Ok(ConfigAtTip {
             row: held,
             timestamp,
             in_force: ConfigInForce {
@@ -658,13 +658,16 @@ fn test_an_accounts_config_is_its_row_with_the_config_in_force_at_the_tips_times
                 // A day after the alert was raised, on the grid.
                 alert_hold_end: Some(1_600_086_300),
             }),
-        }))
+        })
     );
     assert_eq!(
         node.account_config(address(3)),
         Err(ConfigRowError::GuardianChangeWithoutRecoveryDelay)
     );
-    assert_eq!(node.account_config(address(4)), Ok(None));
+    assert_eq!(
+        node.account_config(address(4)),
+        Ok(ConfigAtTip::initial(address(4), timestamp))
+    );
 }
 
 #[test]

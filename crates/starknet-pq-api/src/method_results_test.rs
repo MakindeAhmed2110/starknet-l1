@@ -70,7 +70,10 @@ fn amounts_and_prices_are_decimal_strings_up_to_the_largest() {
             nonce: Nonce(u64::MAX),
             ..AccountRecord::default()
         },
-        config: Ok(None),
+        config: Ok(ConfigAtTip::initial(
+            Address(Digest([4; 32])),
+            1_764_750_000,
+        )),
         pool_tx: Some(TxHash(Digest([5; 32]))),
     };
     assert_eq!(
@@ -84,7 +87,7 @@ fn amounts_and_prices_are_decimal_strings_up_to_the_largest() {
             "exists": true,
             "balance": "340282366920938463463374607431768211455",
             "nonce": u64::MAX,
-            "config": null,
+            "config": ConfigResult::from(&ConfigAtTip::initial(Address(Digest([4; 32])), 1_764_750_000)),
             "pool_tx": hex_of(5),
             "alert": null,
         })
@@ -110,7 +113,7 @@ fn an_address_without_a_record_does_not_exist() {
     let account = AccountAtTip {
         tip: tip(0),
         record: AccountRecord::default(),
-        config: Ok(None),
+        config: Ok(ConfigAtTip::initial(Address::default(), 1_764_750_000)),
         pool_tx: None,
     };
     let result = serde_json::to_value(
@@ -146,7 +149,10 @@ fn test_an_account_shows_its_last_alert_and_when_it_expires_on_the_grid() {
             alert_raised_at,
             ..AccountRecord::default()
         },
-        config: Ok(None),
+        config: Ok(ConfigAtTip::initial(
+            Address(Digest([9; 32])),
+            1_764_750_000,
+        )),
         pool_tx: None,
     };
     let alert_of = |account: &AccountAtTip| {
@@ -207,11 +213,11 @@ fn test_an_account_shows_its_config_and_fails_on_a_row_that_gives_none() {
             nonce: Nonce(1),
             ..AccountRecord::default()
         },
-        config: Ok(Some(config.clone())),
+        config: Ok(config.clone()),
         pool_tx: None,
     };
     let result = AccountResult::new(Address(Digest([4; 32])), &account, &delay_params()).unwrap();
-    assert_eq!(result.config, Some(ConfigResult::from(&config)));
+    assert_eq!(result.config, ConfigResult::from(&config));
     assert_eq!(
         serde_json::to_value(&result).unwrap()["config"]["stored"]["key_hashes"],
         json!([hex_of(0xc1)])

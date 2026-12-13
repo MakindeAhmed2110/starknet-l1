@@ -337,9 +337,8 @@ async fn refresh(
 pub(crate) struct AccountReading {
     pub record: AccountRecord,
     /// The account's config in force at the tip's timestamp, with its pending change while
-    /// that change is not due there: `None` for an account that set no definition, and an
-    /// error for a row that gives no config in force.
-    pub config_in_force: Result<Option<ConfigInForce>, ConfigRowError>,
+    /// that change is not due there, or an error for a broken row.
+    pub config_in_force: Result<ConfigInForce, ConfigRowError>,
 }
 
 /// What the wallet reads from its node: the tip and the accounts' records with their configs
@@ -369,9 +368,7 @@ impl NodeReads for NodeHandle {
         let at_tip = self.account_at_tip(address).await?;
         Ok(AccountReading {
             record: at_tip.record,
-            config_in_force: at_tip
-                .config
-                .map(|config| config.map(|config| config.in_force)),
+            config_in_force: at_tip.config.map(|config| config.in_force),
         })
     }
 

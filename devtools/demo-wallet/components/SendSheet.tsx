@@ -78,7 +78,7 @@ interface Review {
   request: TransferRequest;
   /** Who signs: the owner, or the owner and the account's guardian. */
   signerSet: SignerSetName;
-  /** The transfer delay in force, in seconds, when the account has declared its config. */
+  /** The transfer delay in force, in seconds. */
   transferDelaySeconds: number | undefined;
   preview: TransferPreview;
   /** The fault put in it; "none" with the checks on. */
@@ -201,8 +201,9 @@ export function SendSheet(props: SendSheetProps) {
         if (!props.checksOff) return fail(text);
         warnings.push(text);
       }
-      // On an account with a guardian the guardian co-signs, and needs a config of its own,
-      // which names its key: it declares one with its first transaction.
+      if (mine.config && mine.config.inForce.guardian !== (guardian?.address ?? null)) {
+        return fail("The guardian in force differs from this wallet’s signing keys. Refresh the account.");
+      }
       const signerSet: SignerSetName = guardian !== undefined && fault !== "withoutGuardian" ? "both" : "owner";
       let guardianDefinition: DefinitionView | undefined;
       if (signerSet === "both" && guardian !== undefined) {
@@ -211,9 +212,7 @@ export function SendSheet(props: SendSheetProps) {
         }
         guardianDefinition = read(guardian.address).config?.inForce;
         if (guardianDefinition === undefined) {
-          return fail(
-            `${guardian.label}, this account's guardian, has declared no config on this network yet, so no key of it can co-sign. It declares one with its first transaction.`,
-          );
+          return fail(`The node did not return a config for ${guardian.label}.`);
         }
       }
       // Gas creates a record once per distinct recipient without one, however often it is paid.
@@ -237,8 +236,6 @@ export function SendSheet(props: SendSheetProps) {
       const unavailable = faultUnavailable(fault, context);
       if (unavailable !== undefined) return fail(unavailable);
       const request = applyFault(fault, built, context);
-      // Whether the transfers wait, the signer reads from the definition: the one in force, or
-      // the declaration's for an account that has declared none yet.
       const preview = await props.signer.previewAction(props.me.key, paymentAction(request, signerSet), {
         definition: mine.config?.inForce,
         guardianDefinition,
@@ -574,7 +571,6 @@ function ReviewStep(props: {
             : review.createdRecords > 1
               ? `, ${formatAmount(String(review.createdRecords * 20_000))} of it for ${review.createdRecords} new accounts`
               : ""}
-          {/* An account's first transaction carries its declaration, which the node writes to the state. */}
           {preview.declarationGas !== null &&
             `, ${formatAmount(String(preview.declarationGas))} of it to declare this account, once`}
         </dd>
@@ -669,7 +665,7 @@ function timingText(review: Review, many: boolean): string {
   }
   const delay =
     review.transferDelaySeconds === undefined
-      ? "the transfer delay its declaration sets"
+      ? "its transfer delay"
       : `its transfer delay, ${formatDuration(review.transferDelaySeconds)}`;
   return `${subject} wait${many ? "" : "s"} out ${delay}, and a block then pays ${many ? "them" : "it"}. The fee is paid now; the balance must cover the amounts now and at the release. A config change before then cancels ${many ? "them" : "it"}.`;
 }

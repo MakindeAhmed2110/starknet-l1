@@ -19,32 +19,22 @@ another format it says it needs an update, and sends nothing the node would take
 
 ## Accounts and Mint
 
-- **An account is a key and a declaration.** An address is the hash of a declaration: a
-  definition (one key, with its delays, watchtowers and guardian) and a salt. An account made in
-  the browser is one key that signs alone, with no delay and no guardian.
-  The account's first transaction carries the declaration, and the node writes the definition to
-  the state then: that transaction is 91 bytes longer and costs 5,232 more gas than later ones
-  (58,408 against 53,176 for one transfer to an account that has a record).
-- **Accounts made in the browser.** A random seed of the scheme's length, drawn with
-  `crypto.getRandomValues` and kept in the browser's storage. The salt is 32 zero bytes: the
-  wallet keeps one account per key, so the seed alone gives the address back. The first
-  transfer into the address creates its record, and the account's own first transaction
-  declares it. An account stored by a wallet of the earlier transaction format, under its key's
-  own address, gets its declared address when the wallet loads it; it holds nothing there until
-  it is paid again.
-- **Funded accounts.** The devnet funds each at the address of its declaration: the key it
-  derives from the network id and the index, and that index's definition, under a salt it
-  derives from the same two. The signer keeps a copy of these derivations.
+- **Addresses.** Genesis funds the hash of each original public key. An account starts with
+  one key, no guardian and no delay. A payment to an existing recipient costs 53,176 gas
+  whether it is the first payment or a later one.
+- **Accounts made in the browser.** The wallet draws the seed with `crypto.getRandomValues`
+  and stores it in this browser. On load it re-derives addresses from saved seeds. Start a
+  fresh devnet after the address change. Balances at old addresses do not migrate.
 - **Even and odd funded accounts.** A funded account of even index is its key alone, with no
-  delay. One of odd index names account 0 as its guardian, which co-signs its transfers, and
+  delay. For a fresh odd account, choose **Set up guardian** to sign an owner-only config
+  change at nonce zero. Once it lands, account 0 co-signs transfers and
   they wait: the network's shortest transfer delay (3 minutes), or ten block intervals within the
   transfer delays for one of index 3 modulo
   4, which is why the signer's derivation takes the block interval and the transfer delays the
   node reports (`spq_getNetwork`'s `delay_params`; a node that reports none was built when they
   were 2 seconds to 7 days). For an odd one the wallet derives account 0's key too and signs
-  with both: Send says so and its button reads "Sign with both keys". Account 0 must have
-  declared its config, which names its key, with a transaction of its own; the devnet's load
-  wallet sends from it. The block that includes the transfer takes its fee; a later block, the
+  with both: Send says so and its button reads "Sign with both keys". Account 0 can co-sign before sending its own
+  first transaction. The block that includes the transfer takes its fee; a later block, the
   first stamped at or after its release time, pays the amounts. Activity shows it as Delayed,
   then Released, or Dropped when a config change canceled it or the balance no longer covered
   it. A recipient's Activity shows the amount as received in the block that released it, and

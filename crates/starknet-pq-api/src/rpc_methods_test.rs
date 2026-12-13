@@ -1,6 +1,7 @@
 use ledger_core::{AlertLevel, SignerSet};
 use starknet_pq_p2p::broken_invariant::BrokenInvariant;
 use starknet_pq_p2p::hash::{Address, BlockHash, Digest, TxHash};
+use starknet_pq_p2p::node::ConfigAtTip;
 use starknet_pq_p2p::storage::AccountRecord;
 use starknet_pq_p2p::transaction::{Amount, Nonce};
 use starknet_pq_p2p::units::Height;
@@ -22,7 +23,7 @@ fn sender_account() -> AccountAtTip {
             nonce: Nonce(7),
             ..AccountRecord::default()
         },
-        config: Ok(None),
+        config: Ok(ConfigAtTip::initial(Address::default(), 0)),
         pool_tx: Some(TxHash(Digest([2; 32]))),
     }
 }

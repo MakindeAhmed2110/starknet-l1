@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { NodeApi } from "@/lib/nodeApi";
 import { WalletApp } from "./WalletApp";
 
 /** The fake chain's tip hash. */
@@ -169,13 +170,20 @@ class FundedKeysWorker extends SilentWorker {
     const reply = (data: unknown): void => {
       setTimeout(() => (this.onmessage as (event: { data: unknown }) => void)({ data }), 0);
     };
+    if (message.op === "previewAction") {
+      return reply({ id: message.id, ok: true, value: { gas: 60_000, maxFee: "120000", balanceAfter: "130000" } });
+    }
+    if (message.op === "signAction") {
+      return reply({ id: message.id, ok: true, value: { hash: delayedHash, raw: "0x01", signingMs: 25 } });
+    }
     if (message.op === "loadKey" && message.key?.kind === "funded" && message.key.index !== undefined) {
       const address = "0x" + message.key.index.toString(16).padStart(64, "0");
       const guardian = message.key.index % 2 === 1 ? "0x" + "0".repeat(64) : null;
+      const setup = guardian && { guardian: { set: guardian }, transferDelaySeconds: 180, ownerDelaySeconds: 180 };
       return reply({
         id: message.id,
         ok: true,
-        value: { address, publicKey: "0x00", scheme: "SLH-BLAKE2s-128s", guardian, loadMs: 0 },
+        value: { address, publicKey: "0x00", scheme: "SLH-BLAKE2s-128s", guardian, setup, loadMs: 0 },
       });
     }
     reply({ id: message.id, ok: false, error: `no ${message.op} here` });
@@ -249,6 +257,13 @@ function answer(method: string, params: Record<string, unknown> | undefined): un
         balance: accountBalance,
         nonce: 0,
         pool_tx: null,
+        config: {
+          in_force: {
+            key_hashes: [params?.address], threshold: 1, guardian: null, watchtowers: [],
+            transfer_delay_seconds: 0, owner_delay_seconds: 0, recovery_delay_seconds: null,
+          },
+          transfers_blocked: false,
+        },
       };
     case "spq_getTransactionStatus":
       return delayedAt !== undefined && delayedStatus === "included" && params?.hash === delayedHash
@@ -289,6 +304,7 @@ describe("WalletApp", () => {
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
+    vi.restoreAllMocks();
     vi.useRealTimers();
   });
 
@@ -369,6 +385,31 @@ describe("WalletApp", () => {
     await vi.waitFor(() => expect(window.localStorage.getItem(choiceKey)).toBeNull());
     await screen.findByText("Start with an account");
     expect(screen.queryByLabelText("Switch account")).toBeNull();
+  });
+
+  it.each(["accepted", "unconfirmed"] as const)("keeps an %s setup locked across stale account reads and reloads", async (kind) => {
+    const prefix = `spq-demo-wallet:1:${"0x" + "11".repeat(32)}`;
+    window.localStorage.setItem(`${prefix}:choice`, JSON.stringify({ kind: "funded", index: 503 }));
+    vi.stubGlobal("Worker", FundedKeysWorker);
+    const { node, fetchImpl } = fakeNode();
+    node.accountsDown = false;
+    vi.stubGlobal("fetch", fetchImpl);
+    const submit = vi.spyOn(NodeApi.prototype, "submitSigned").mockResolvedValue(
+      kind === "accepted" ? { kind, hash: delayedHash, where: "pool" } : { kind, hash: delayedHash, reason: "timeout" },
+    );
+    // The node has the transaction outside the pool, so the account still looks idle.
+    vi.spyOn(NodeApi.prototype, "statuses").mockResolvedValue(new Map([[delayedHash, { kind: "waiting" }]]));
+    const app = render(<WalletApp />);
+    fireEvent.click(await screen.findByRole("button", { name: "Set up guardian" }));
+    await screen.findByText("Guardian setup");
+    await waitFor(() => expect(window.localStorage.getItem(`${prefix}:sent`)).toContain(delayedHash));
+    app.unmount();
+    render(<WalletApp />);
+    const pending = await screen.findByRole("button", { name: "Setting up…" });
+    expect(pending).toHaveProperty("disabled", true);
+    fireEvent.click(pending);
+    expect(submit).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("Guardian setup")).toBeDefined();
   });
 
   it("acts as a stored account of odd index, with account 0 as the guardian it co-signs with", async () => {

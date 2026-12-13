@@ -243,6 +243,7 @@ export function WalletApp() {
           const key = keyOf(choice.index);
           const info = await signer.loadKey(key);
           next = { label: `Account ${choice.index}`, badge: String(choice.index), address: info.address, key };
+          if (info.setup) next.setup = info.setup;
           if (typeof info.guardian === "string") {
             // A devnet's funded account names funded account 0, whose key anyone can derive.
             const guardianKey = keyOf(0);
@@ -625,9 +626,66 @@ export function WalletApp() {
 
   const myTracked = active === undefined ? undefined : tracked[active.address];
   const myAccount = myTracked?.account;
+  const [settingUp, setSettingUp] = useState(false);
+  const setup = myAccount?.nonce === 0 && myAccount.config?.inForce.guardian === null ? active?.setup : undefined;
+  const current = active && myAccount?.config?.inForce.guardian === null ? { ...active, guardian: undefined } : active;
+
   const openFromMe = sent.find(
-    (entry) => active !== undefined && entry.kind === "transfer" && entry.from === active.address && holdsNonce(entry),
+    (entry) => entry.kind !== "mint" && entry.from === active?.address && holdsNonce(entry),
   );
+  const setupBusy = settingUp || myAccount?.poolTx !== undefined || openFromMe !== undefined;
+
+  async function installGuardian() {
+    if (!active || !signer || !network || !setup || setupBusy) return;
+    setSettingUp(true);
+    setAppError(undefined);
+    try {
+      const [account, tip] = await Promise.all([api.account(active.address), api.tip()]);
+      if (account.nonce !== 0 || account.poolTx || account.config?.inForce.guardian !== null) {
+        throw new Error("The account changed or already has a transaction in the pool. Wait for the next block.");
+      }
+      const request = {
+        network: network.networkId,
+        nonce: 0,
+        price: (BigInt(tip.nextBasePrice) * 2n || 1n).toString(),
+        priority: "1",
+        signerSet: "owner",
+        action: { kind: "changeDefinition", change: setup },
+      } as const;
+      const preview = await signer.previewAction(active.key, request, {
+        definition: account.config.inForce,
+        balance: account.balance,
+        basePrice: tip.nextBasePrice,
+      });
+      if (preview.balanceAfter === null) throw new Error("Mint enough tokens to cover the setup fee first.");
+      const signed = await signer.signAction(active.key, request);
+      const sentAt = Date.now();
+      const answer = await api.submitSigned(signed.raw, signed.hash);
+      const entry: SentTransaction = {
+        kind: "setup",
+        hash: signed.hash,
+        from: active.address,
+        fromLabel: active.label,
+        nonce: request.nonce,
+        transfers: [],
+        amount: "0",
+        gas: preview.gas,
+        maxFee: preview.maxFee,
+        sentAt,
+        signingMs: Math.round(signed.signingMs),
+        answer,
+        status: undefined,
+      };
+      setSent((previous) => withSent(previous, entry));
+      if (answer.kind === "refused") throw new Error(answer.reason);
+      readRequests.current += 1;
+      await poll();
+    } catch (error) {
+      setAppError(`Guardian setup: ${errorText(error)}`);
+    } finally {
+      setSettingUp(false);
+    }
+  }
 
   async function createAccount() {
     if (signer === undefined) return;
@@ -788,7 +846,7 @@ export function WalletApp() {
               ownAccounts={ownAccounts}
               people={people}
               choice={choice}
-              active={active}
+              active={current}
               canCreate={signer !== undefined && network !== undefined}
               onCreate={() => void createAccount()}
               onChoose={setChoice}
@@ -829,15 +887,31 @@ export function WalletApp() {
                     No tokens yet: mint some from the devnet&apos;s faucet.
                   </p>
                 )}
+                {setup && (
+                  <p className="note">
+                    Before sending, sign a one-time transaction to make Account 0 your guardian.
+                    Transfers and owner changes will wait {setup.transferDelaySeconds} seconds.
+                  </p>
+                )}
                 <div className="actions">
-                  <button
-                    className="btn primary"
-                    onClick={() => setSheet("send")}
-                    disabled={!ready || myAccount === undefined || myAccount.balance === "0"}
-                  >
-                    <Icon name="out" />
-                    Send
-                  </button>
+                  {setup ? (
+                    <button
+                      className="btn primary"
+                      disabled={!ready || setupBusy || myAccount?.balance === "0"}
+                      onClick={() => void installGuardian()}
+                    >
+                      {setupBusy ? "Setting up…" : "Set up guardian"}
+                    </button>
+                  ) : (
+                    <button
+                      className="btn primary"
+                      onClick={() => setSheet("send")}
+                      disabled={!ready || myAccount === undefined || myAccount.balance === "0"}
+                    >
+                      <Icon name="out" />
+                      Send
+                    </button>
+                  )}
                   <button className="btn" onClick={() => setSheet("receive")}>
                     <Icon name="in" />
                     Receive
@@ -925,7 +999,7 @@ export function WalletApp() {
         </aside>
       </main>
 
-      {sheet === "send" && active !== undefined && myAccount !== undefined && tip !== undefined && signer !== undefined && network !== undefined && (
+      {sheet === "send" && !setup && current !== undefined && myAccount !== undefined && tip !== undefined && signer !== undefined && network !== undefined && (
         <SendSheet
           api={api}
           signer={signer}
@@ -934,13 +1008,13 @@ export function WalletApp() {
           blockIntervalSecs={network.blockIntervalSecs}
           transferDelays={network.transferDelays}
           numFundedAccounts={numFunded}
-          me={active}
+          me={current}
           myAccount={myAccount}
           nextBasePrice={tip.nextBasePrice}
           blockedReason={
             openFromMe === undefined
               ? undefined
-              : "Your last transfer is still waiting for a block. The pool holds one transaction per account, so send the next one once it is in."
+              : "Your last transaction is still waiting for a block. The pool holds one transaction per account, so send the next one once it is in."
           }
           checksOff={checksOff}
           onClose={() => setSheet(undefined)}
@@ -1053,7 +1127,7 @@ function AccountChooser(props: {
           </select>
           <span className="hint">
             Pick one nobody else uses: two people on one account race each other&apos;s nonces. One of odd
-            index has account 0 as its guardian: the wallet co-signs its transfers with account 0&apos;s key,
+            index uses account 0 as its guardian after setup: the wallet co-signs its transfers with account 0&apos;s key,
             and they wait out the account&apos;s transfer delay before they are paid.
           </span>
         </div>

@@ -14,11 +14,8 @@ export interface SentTransfer {
 
 /** One transaction this browser sent. */
 export interface SentTransaction {
-  /**
-   * A transaction from the person's account, paying one or more recipients, or a mint: one
-   * transfer from the faucet to them.
-   */
-  kind: "transfer" | "mint";
+  /** Payments and guardian setup come from the user account. Mints come from the faucet. */
+  kind: "transfer" | "mint" | "setup";
   /** The transaction's hash, 0x hex. */
   hash: string;
   /** The name of the account that sent it, as the wallet shows it. */
@@ -26,7 +23,7 @@ export interface SentTransaction {
   from: string;
   /** The sender's nonce the transaction used. */
   nonce: number;
-  /** Its transfers in body order, 1 to `MAX_TRANSFERS`; a recipient may appear more than once. */
+  /** Transfers in body order. Guardian setup has none. */
   transfers: SentTransfer[];
   /** The sum of the transfers' amounts, a decimal string. */
   amount: string;

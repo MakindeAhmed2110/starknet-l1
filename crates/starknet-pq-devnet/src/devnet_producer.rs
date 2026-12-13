@@ -177,7 +177,7 @@ pub async fn launch(config: &DevnetConfig) -> Result<DevnetProducer, RunError> {
                 info!(
                     target: "devnet::wallet",
                     account,
-                    address = %payer.declaration().address(),
+                    address = %payer.address(),
                     recovery_key_hash = %recovery_key.public_key().key_hash(),
                     nonce = RECOVERY_NONCE,
                     "the wallet recovers this account by its guardian"

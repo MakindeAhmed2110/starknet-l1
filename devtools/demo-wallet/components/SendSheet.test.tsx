@@ -210,6 +210,7 @@ describe("SendSheet", () => {
       publicKey: "0x00",
       scheme,
       guardian: null,
+      setup: null,
       loadMs: 0,
     });
     const previewAction = vi.fn<SignerClient["previewAction"]>().mockResolvedValue(preview);
@@ -496,8 +497,8 @@ describe("SendSheet on an account with a guardian", () => {
   });
   const tip = { hash: "0x" + "22".repeat(32), height: 119 };
 
-  /** A node where the guarded account waits 180 s, and its guardian has a config unless `undeclared`. */
-  function guardedNode(undeclared = false, submit: { error?: { code: number; message: string; data?: unknown } } = {}) {
+  /** A node where the guarded account waits 180 s, and its guardian has a config unless `missingConfig`. */
+  function guardedNode(missingConfig = false, submit: { error?: { code: number; message: string; data?: unknown } } = {}) {
     return (async (_url: string | URL | Request, init?: RequestInit) => {
       const calls = JSON.parse(String(init?.body)) as { id: number; method: string; params?: { address?: string } }[];
       const answers = calls.map((call) => {
@@ -514,7 +515,7 @@ describe("SendSheet on an account with a guardian", () => {
           address === guarded.address
             ? { tip, exists: true, balance: "1000000", nonce: 4, pool_tx: null, config: configOf(definition("0x" + "aa".repeat(32), 180, guardianAddress)) }
             : address === guardianAddress
-              ? { tip, exists: true, balance: "5", nonce: 9, pool_tx: null, config: undeclared ? null : configOf(definition("0x" + "cc".repeat(32), 0, null)) }
+              ? { tip, exists: true, balance: "5", nonce: 9, pool_tx: null, config: missingConfig ? null : configOf(definition("0x" + "cc".repeat(32), 0, null)) }
               : { tip, exists: true, balance: "5", nonce: 0, pool_tx: null, config: null };
         return { jsonrpc: "2.0", id: call.id, result };
       });
@@ -544,13 +545,13 @@ describe("SendSheet on an account with a guardian", () => {
     expect(entry).toMatchObject({ waits: true, coSignedBy: "Account 0", nonce: 4 });
   });
 
-  it("does not sign while the guardian has declared no config, which names its key", async () => {
+  it("does not sign when the node omits the guardian config", async () => {
     const previewAction = vi.fn<SignerClient["previewAction"]>().mockResolvedValue(preview);
     renderSheet({ previewAction }, guardedNode(true), vi.fn(), false, polled, guarded);
 
     fillAndReview();
     await screen.findByText(
-      "Account 0, this account's guardian, has declared no config on this network yet, so no key of it can co-sign. It declares one with its first transaction.",
+      "The node did not return a config for Account 0.",
     );
     expect(previewAction).not.toHaveBeenCalled();
   });

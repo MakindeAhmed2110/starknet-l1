@@ -91,6 +91,19 @@ pub struct ConfigAtTip {
     pub pending_change_timing: Option<PendingChangeTiming>,
 }
 
+impl ConfigAtTip {
+    /// A read of an address with no stored row. This creates no state.
+    pub fn initial(address: Address, timestamp: u64) -> Self {
+        let in_force = ConfigInForce::initial(address);
+        Self {
+            row: AccountConfig::new(in_force.definition.clone()),
+            timestamp,
+            in_force,
+            pending_change_timing: None,
+        }
+    }
+}
+
 /// Why the node closed a connection (design §4.8).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DisconnectReason {
@@ -760,31 +773,31 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     }
 
     /// The config row of the account at `address` at the tip, with its config in force at the
-    /// tip's timestamp, the time admission judges a transaction at; `None` for an account
-    /// that set no definition. For display: a rule reads a config through
+    /// tip's timestamp, the time admission judges a transaction at. Without a stored row,
+    /// the account has its initial config. For display: a rule reads a config through
     /// [`crate::tx_execution`].
     ///
     /// # Errors
     ///
     /// [`ConfigRowError`] for a row that gives no config in force: the state breaks its own
     /// rule.
-    pub fn account_config(&self, address: Address) -> Result<Option<ConfigAtTip>, ConfigRowError> {
-        let Some(row) = self.storage.account_config(address) else {
-            return Ok(None);
-        };
+    pub fn account_config(&self, address: Address) -> Result<ConfigAtTip, ConfigRowError> {
         let timestamp = self.tip_timestamp();
+        let Some(row) = self.storage.account_config(address) else {
+            return Ok(ConfigAtTip::initial(address, timestamp));
+        };
         let params = &self.config.delay_params;
         let in_force = row.in_force(timestamp, params, |watchtower| self.account(watchtower))?;
         let pending_change_timing =
             row.pending_change_timing_for_display(timestamp, params, |watchtower| {
                 self.account(watchtower)
             })?;
-        Ok(Some(ConfigAtTip {
+        Ok(ConfigAtTip {
             row,
             timestamp,
             in_force,
             pending_change_timing,
-        }))
+        })
     }
 
     /// Whether the tip is the best block the node stores (design §4.5 step 10), so that its

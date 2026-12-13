@@ -41,7 +41,7 @@ pub struct TransactionView {
     pub change: Option<ChangeView>,
     /// The level an alert sets, 0 to 3; `None` for any other action.
     pub alert_level: Option<u8>,
-    /// The declaration an account's first action carries; `None` at any later nonce.
+    /// A legacy declaration, if present.
     pub declaration: Option<DeclarationView>,
     /// The owner's signature; `None` for a recovery, which the guardian signs alone.
     pub owner: Option<SignerView>,
@@ -49,9 +49,8 @@ pub struct TransactionView {
     pub custody: Option<SignerView>,
     /// Whether the signatures are good as far as the transaction alone says
     /// (`Transaction::verify_signatures`): each verifies on the hash under its own key, the
-    /// guardian's is present exactly when the signer set says so, and the key that signs an
-    /// account's first action is one its declaration lists. Whether the key of a later action
-    /// is one of the account's is in the node's state, not here.
+    /// guardian signs when required by the signer set, and a legacy declaration, if present,
+    /// lists the signing key. Otherwise the node checks key membership against state.
     pub signatures_verify: bool,
     /// Bytes of the encoded body, without the kind byte.
     pub body_bytes: usize,

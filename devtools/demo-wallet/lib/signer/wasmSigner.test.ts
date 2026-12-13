@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 
 import { beforeAll, describe, expect, it } from "vitest";
 
-import { type DeclarationView, type TransactionView, type TransferRequest, paymentAction } from "./protocol";
+import { type TransactionView, type TransferRequest, paymentAction } from "./protocol";
 
 const pkgDir = fileURLToPath(new URL("../../signer-pkg/", import.meta.url));
 const wasmPath = `${pkgDir}demo_wallet_signer_bg.wasm`;
@@ -37,10 +37,10 @@ function previewPayment(key: Key, request: TransferRequest, newRecipients: strin
 }
 
 /** Funded account 450 of network 1 under SLH-BLAKE2s-128s, as the Rust tests pin it too. */
-const FUNDED_450 = "0x9dedb80fbc738547153e7ed1fc45bc7c3d6f5745062371d578b9fc32c8ec73b6";
+const FUNDED_450 = "0x9e9e145e840ca3d8bbade52673dad2a9d3c94d7fa82aa5f914acdc8fe35f29dc";
 
 describe("the signer in WebAssembly", () => {
-  it("derives funded account 450 at the address of its declaration", () => {
+  it("derives funded account 450 at its key hash", () => {
     // The Rust test funded_account_test checks the derivation against addresses the devnet's
     // tests also pin; this pins the address the browser build derives (network 1,
     // SLH-BLAKE2s-128s), which the Rust test wallet_account_test pins too.
@@ -97,7 +97,7 @@ describe("the signer in WebAssembly", () => {
     key.free();
   });
 
-  it("signs an account's first payment with its declaration, which hashes to the sender", () => {
+  it("signs an account's first payment without a declaration", () => {
     const key = signer.WalletKey.funded(1n, 450, "SLH-BLAKE2s-128s", 10n, 2n, 172_800n);
     const request = {
       network: 1,
@@ -107,25 +107,10 @@ describe("the signer in WebAssembly", () => {
       transfers: [{ recipient: "0x" + "5a".repeat(32), amount: "250000" }],
     };
     const signed = JSON.parse(signPayment(key, request));
-    // The declaration of a single-key account is 91 bytes: a definition of 59 and the salt.
-    expect(signed.bodyBytes).toBe(136 + 91);
+    expect(signed.bodyBytes).toBe(136);
     const view = JSON.parse(signer.decodeTransaction(signed.raw));
-    expect(view).toMatchObject({ sender: FUNDED_450, nonce: 0, signaturesVerify: true, bodyBytes: 227 });
-    const declaration: DeclarationView = {
-      address: FUNDED_450,
-      definition: {
-        keyHashes: [view.owner.keyHash],
-        threshold: 1,
-        transferDelaySeconds: 0,
-        ownerDelaySeconds: 0,
-        recoveryDelaySeconds: null,
-        watchtowers: [],
-        guardian: null,
-      },
-      salt: expect.stringMatching(/^0x[0-9a-f]{64}$/),
-      declarationBytes: 91,
-    };
-    expect(view.declaration).toEqual(declaration);
+    expect(view).toMatchObject({ sender: FUNDED_450, nonce: 0, signaturesVerify: true, bodyBytes: 136, declaration: null });
+    expect(view.owner.keyHash).toBe(FUNDED_450);
     key.free();
   });
 
@@ -164,7 +149,7 @@ describe("the signer in WebAssembly", () => {
     key.free();
   });
 
-  it("prices a payment with the node's gas, and an account's first one with its declaration", () => {
+  it("prices first and later payments at the same gas", () => {
     const key = signer.WalletKey.funded(1n, 450, "SLH-BLAKE2s-128s", 10n, 2n, 172_800n);
     const recipient = "0x" + "22".repeat(32);
     const request = { network: 1, nonce: 5, price: "2", priority: "1", transfers: [{ recipient, amount: "1000" }] };
@@ -192,10 +177,8 @@ describe("the signer in WebAssembly", () => {
     expect(creating.gas).toBe(73_176);
     expect(creating.maxFee).toBe("146352");
     expect(creating.balanceAfter).toBe("852648");
-    // At nonce 0 the 91 bytes of the declaration (16 each) and the 59 of its definition, written
-    // to the state (64 each).
     const first = JSON.parse(previewPayment(key, { ...request, nonce: 0 }, [], "1", "1000000"));
-    expect(first).toMatchObject({ bodyBytes: 227, declarationGas: 5_232, gas: 58_408, leastGas: 58_408, maxGas: 98_408 });
+    expect(first).toMatchObject({ bodyBytes: 136, declarationGas: null, gas: 53_176, leastGas: 53_176, maxGas: 93_176 });
     key.free();
   });
 
@@ -288,19 +271,24 @@ describe("the signer in WebAssembly", () => {
     const waits = gas({ guardianDefinition, waits: true, basePrice: "1", balance: "1000000" });
     // Its row of the queue, and the record the row pays for its one new recipient.
     expect(waits).toBe(paysNow + 20_000);
-    // Unsaid, it waits: account 451 declares a transfer delay, as every odd one does.
-    expect(gas({ guardianDefinition, basePrice: "1", balance: "1000000" })).toBe(waits);
+    expect(gas({ guardianDefinition, basePrice: "1", balance: "1000000" })).toBe(paysNow);
+    const change = JSON.parse(odd.setupChange());
+    expect(change).toMatchObject({ guardian: { set: odd.guardian }, transferDelaySeconds: 100, ownerDelaySeconds: 100 });
+    const definition = { ...guardianDefinition, guardian: odd.guardian, transferDelaySeconds: 100, ownerDelaySeconds: 100 };
+    expect(gas({ definition, guardianDefinition, basePrice: "1", balance: "1000000" })).toBe(waits);
     expect(() => gas({ basePrice: "1", balance: "1000000" })).toThrow("the guardian's definition is needed to count its signatures");
     odd.free();
   });
 
-  it("derives an account of odd index from the network's transfer delays", () => {
+  it("keeps the same address when the setup delay changes", () => {
     // Funded account 1 of a devnet of the standard delays (3 minutes to 2 days) at 60-second
     // blocks: the address the devnet's chain_params_test pins too.
     const standard = signer.WalletKey.funded(1n, 1, "SLH-BLAKE2s-128s", 60n, 180n, 172_800n);
-    expect(standard.address).toBe("0x0067c4a9db9d2609c166f8c5b94d3f805dc23f196f841cb27cb46ab6ca3b1400");
+    expect(standard.address).toBe("0x744da027e2d9fa49c926c03359a3d76fb7e436e98b929c8a9a6ab9d70d7c30cb");
     const short = signer.WalletKey.funded(1n, 1, "SLH-BLAKE2s-128s", 60n, 2n, 172_800n);
-    expect(short.address).not.toBe(standard.address);
+    expect(short.address).toBe(standard.address);
+    expect(JSON.parse(short.setupChange()).transferDelaySeconds).toBe(2);
+    expect(JSON.parse(standard.setupChange()).transferDelaySeconds).toBe(180);
     expect(() => signer.WalletKey.funded(1n, 1, "SLH-BLAKE2s-128s", 60n, 172_801n, 172_800n)).toThrow(
       "a shortest transfer delay of 172801 s is above the longest, 172800 s",
     );
@@ -338,7 +326,7 @@ describe("the signer in WebAssembly", () => {
   it("makes the account of a seed the browser drew, as the native build does", () => {
     // The same seed and address as the signer's Rust test wallet_account_test, so both builds agree.
     const key = signer.WalletKey.fromSeed("SLH-BLAKE2s-128s", "0x" + "09".repeat(48));
-    expect(key.address).toBe("0x48766a06226b09974ca1ac74c9625ec5c492c47d5d75bca05645c40d2ecd56f4");
+    expect(key.address).toBe("0x507c0a92ac9351f68aaa481d154fd15e62c8a7df7e32ef066e66d850f2ed9eda");
     key.free();
     expect(signer.seedLength("SLH-BLAKE2s-128s")).toBe(48);
     expect(signer.seedLength("SLH-DSA-SHA2-128s")).toBe(48);

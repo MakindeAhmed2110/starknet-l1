@@ -1,7 +1,7 @@
 use ledger_core::{
     AccountConfig, AccountDefinition, AccountDelays, AlertDelays, AlertLevel, BLOCK_GAS_LIMIT,
-    DelayBounds, DelayParams, Digest, PendingNotDue, Salt, SignerKeyHashes, SignerSet, TipCaps,
-    Transfer, WatchtowerWhitelist,
+    DelayBounds, DelayParams, Digest, PendingNotDue, SignerKeyHashes, SignerSet, TipCaps, Transfer,
+    WatchtowerWhitelist,
 };
 use starknet_pq_p2p::executor::Executor;
 use starknet_pq_p2p::hash::BlockHash;
@@ -23,17 +23,23 @@ fn key(seed: u8) -> SigningKey {
     SigningKey::slh_blake2s_128s(&[seed; 48])
 }
 
-/// The declaration of a single-key account of key `seed`, salted with `seed`.
-fn declaration(seed: u8) -> AccountDeclaration {
-    AccountDeclaration {
-        definition: AccountDefinition::single_key(key(seed).public_key().key_hash()),
-        salt: Salt([seed; 32]),
+/// Start the fixture with the requested policies already in force.
+fn configured_wallet(accounts: Vec<WalletAccount>, config: WalletConfig) -> Wallet {
+    let mut wallet = Wallet::new(accounts, config);
+    for entry in &mut wallet.accounts {
+        entry.config_in_force = configured_in_force(entry.account.definition.clone());
     }
+    wallet
 }
 
-/// The account of key `seed` under its single-key declaration.
+/// The definition of a single-key account of key `seed`.
+fn single_definition(seed: u8) -> AccountDefinition {
+    AccountDefinition::single_key(key(seed).public_key().key_hash())
+}
+
+/// The account of key `seed` under its single-key definition.
 fn account(seed: u8) -> WalletAccount {
-    WalletAccount::new(key(seed), declaration(seed)).expect("the declaration lists the key")
+    WalletAccount::new(key(seed), single_definition(seed)).expect("the definition lists the key")
 }
 
 /// A wallet of accounts 1 and 2, each observed with `FUNDS` at nonce 0.
@@ -78,78 +84,69 @@ fn payment_to(recipient: Address, amount: u128) -> Payment {
 }
 
 #[test]
-fn an_account_is_a_key_and_a_declaration_the_key_signs_for_alone() {
+fn an_account_is_a_key_and_a_definition_the_key_signs_for_alone() {
     let account = account(1);
     assert_eq!(account.key().public_key(), key(1).public_key());
-    assert_eq!(account.declaration(), &declaration(1));
-    // A declaration that does not list the key.
+    assert_eq!(account.definition(), &single_definition(1));
+    // A definition that does not list the key.
     assert_eq!(
-        WalletAccount::new(key(1), declaration(2)).err(),
+        WalletAccount::new(key(1), single_definition(2)).err(),
         Some(WalletAccountError::KeyNotInDefinition {
             key_hash: key(1).public_key().key_hash()
         })
     );
-    // A declaration that lists the key and asks for a second signature.
+    // A definition that lists the key and asks for a second signature.
     let mut key_hashes = vec![
         key(1).public_key().key_hash(),
         key(2).public_key().key_hash(),
     ];
     key_hashes.sort();
-    let two_of_two = AccountDeclaration {
-        definition: AccountDefinition::new(
-            key_hashes.clone(),
-            2,
-            AccountDelays::without_recovery(0).unwrap(),
-            Vec::new(),
-            None,
-        )
-        .expect("two sorted keys and a threshold of two"),
-        salt: Salt([1; 32]),
-    };
+    let two_of_two = AccountDefinition::new(
+        key_hashes.clone(),
+        2,
+        AccountDelays::without_recovery(0).unwrap(),
+        Vec::new(),
+        None,
+    )
+    .expect("two sorted keys and a threshold of two");
     assert_eq!(
         WalletAccount::new(key(1), two_of_two).err(),
         Some(WalletAccountError::ThresholdAboveOne { threshold: 2 })
     );
     // One of two keys signs alone: the wallet can send from it.
-    let one_of_two = AccountDeclaration {
-        definition: AccountDefinition::new(
-            key_hashes,
-            1,
-            AccountDelays::without_recovery(0).unwrap(),
-            Vec::new(),
-            None,
-        )
-        .expect("two sorted keys and a threshold of one"),
-        salt: Salt([1; 32]),
-    };
+    let one_of_two = AccountDefinition::new(
+        key_hashes,
+        1,
+        AccountDelays::without_recovery(0).unwrap(),
+        Vec::new(),
+        None,
+    )
+    .expect("two sorted keys and a threshold of one");
     assert!(WalletAccount::new(key(1), one_of_two).is_ok());
     assert_eq!(
         WalletAccountError::ThresholdAboveOne { threshold: 2 }.to_string(),
-        "the declared definition asks for 2 signatures, and the wallet signs with one key"
+        "the requested definition asks for 2 signatures, and the wallet signs with one key"
     );
 }
 
-/// The declaration of the account of key `seed`, salted with `seed`, whose transfers wait 2
+/// The definition of the account of key `seed`, whose transfers wait 2
 /// seconds and whose guardian is `guardian`.
-fn guarded_declaration(seed: u8, guardian: &WalletAccount) -> AccountDeclaration {
-    AccountDeclaration {
-        definition: AccountDefinition::new(
-            vec![key(seed).public_key().key_hash()],
-            1,
-            AccountDelays::without_recovery(2).unwrap(),
-            Vec::new(),
-            Some(guardian.declaration().address()),
-        )
-        .expect("one key at a threshold of one, a delay and a guardian"),
-        salt: Salt([seed; 32]),
-    }
+fn guarded_definition(seed: u8, guardian: &WalletAccount) -> AccountDefinition {
+    AccountDefinition::new(
+        vec![key(seed).public_key().key_hash()],
+        1,
+        AccountDelays::without_recovery(2).unwrap(),
+        Vec::new(),
+        Some(guardian.address()),
+    )
+    .expect("one key at a threshold of one, a delay and a guardian")
 }
 
 #[test]
 fn test_an_account_with_a_guardian_is_paid_from_only_with_its_guardian_s_key() {
     let guardian = account(1);
-    let guardian_address = guardian.declaration().address();
-    let guarded = guarded_declaration(3, &guardian);
+    let guardian_address = guardian.address();
+    let guarded = guarded_definition(3, &guardian);
     // A transfer of the account needs its guardian's signature.
     assert_eq!(
         WalletAccount::new(key(3), guarded.clone()).err(),
@@ -163,11 +160,11 @@ fn test_an_account_with_a_guardian_is_paid_from_only_with_its_guardian_s_key() {
         WalletAccount::with_guardian(key(3), guarded.clone(), &other).err(),
         Some(WalletAccountError::NotTheGuardian {
             named: Some(guardian_address),
-            given: other.declaration().address(),
+            given: other.address(),
         })
     );
     assert_eq!(
-        WalletAccount::with_guardian(key(3), declaration(3), &guardian).err(),
+        WalletAccount::with_guardian(key(3), single_definition(3), &guardian).err(),
         Some(WalletAccountError::NotTheGuardian {
             named: None,
             given: guardian_address,
@@ -186,20 +183,20 @@ fn test_an_account_with_a_guardian_is_paid_from_only_with_its_guardian_s_key() {
         }
         .to_string(),
         format!(
-            "the declared definition names the guardian {guardian_address}, and the wallet \
+            "the requested definition names the guardian {guardian_address}, and the wallet \
              holds no key of it"
         )
     );
 
     // Its payment is signed by both: its key and the guardian's, over the body's hash.
     let account = WalletAccount::with_guardian(key(3), guarded.clone(), &guardian)
-        .expect("the declaration lists the key and names the guardian");
+        .expect("the definition lists the key and names the guardian");
     assert!(account.transfers_wait());
-    let mut wallet = Wallet::new(vec![account], CONFIG);
+    let mut wallet = configured_wallet(vec![account], CONFIG);
     wallet.observe(0, record(FUNDS, 0), 1_000);
     let tx = wallet.send(0, payment(100), 1_000).unwrap();
     assert_eq!(body_of(&tx).signer_set, SignerSet::Both);
-    assert_eq!(body_of(&tx).sender, guarded.address());
+    assert_eq!(body_of(&tx).sender, key(3).address());
     assert_eq!(
         tx.verify_signatures(),
         Ok(SignerKeyHashes {
@@ -212,18 +209,15 @@ fn test_an_account_with_a_guardian_is_paid_from_only_with_its_guardian_s_key() {
 #[test]
 fn test_the_balance_of_an_account_with_a_guardian_covers_both_signatures() {
     let guardian = account(1);
-    let guarded = guarded_declaration(3, &guardian);
+    let guarded = guarded_definition(3, &guardian);
     let account = WalletAccount::with_guardian(key(3), guarded.clone(), &guardian)
-        .expect("the declaration lists the key and names the guardian");
-    let mut wallet = Wallet::new(vec![account], CONFIG);
+        .expect("the definition lists the key and names the guardian");
+    let mut wallet = configured_wallet(vec![account], CONFIG);
     wallet.observe(0, record(FUNDS, 0), 1_000);
     let unsigned = wallet.prepare(0, payment(100)).unwrap();
     let max_gas = action_max_gas(
         &unsigned.body,
-        num_required_signatures(
-            Some(&guarded.definition),
-            Some(&guardian.declaration().definition),
-        ),
+        num_required_signatures(Some(&guarded), Some(guardian.definition())),
     );
     let max_cost = action_max_cost(&unsigned.body, max_gas).unwrap().0;
     // The owner's signature alone costs less: a balance that covers only that is short.
@@ -231,7 +225,7 @@ fn test_the_balance_of_an_account_with_a_guardian_covers_both_signatures() {
         &unsigned.body,
         action_max_gas(
             &unsigned.body,
-            num_required_signatures(Some(&guarded.definition), None),
+            num_required_signatures(Some(&guarded), None),
         ),
     )
     .unwrap()
@@ -247,58 +241,70 @@ fn test_the_balance_of_an_account_with_a_guardian_covers_both_signatures() {
 }
 
 #[test]
-fn test_an_account_pays_once_its_guardian_of_the_wallet_has_declared() {
+fn test_setup_uses_the_initial_key_and_the_guardian_can_cosign_at_nonce_zero() {
     let guardian = account(1);
-    let guarded = || {
-        WalletAccount::with_guardian(key(3), guarded_declaration(3, &guardian), &guardian)
-            .expect("the declaration lists the key and names the guardian")
-    };
-    let mut wallet = Wallet::new(vec![account(1), guarded()], CONFIG);
-    wallet.observe(0, record(FUNDS, 0), 1_000);
+    let target = guarded_definition(3, &guardian);
+    let guarded = WalletAccount::with_guardian(key(3), target.clone(), &guardian).unwrap();
+    let mut wallet = Wallet::new(vec![guardian, guarded], CONFIG);
     wallet.observe(1, record(FUNDS, 0), 1_000);
-    // The guardian has sent nothing, so it declared nothing: the node would refuse the
-    // payment, and the wallet does not sign it.
-    assert!(wallet.is_idle(1));
-    assert!(!wallet.may_send(1));
-    assert_eq!(
-        wallet.send(1, payment(100), 1_000),
-        Err(OrderError::GuardianUndeclared)
-    );
+    // Only setup may spend nonce zero when the requested policy differs.
+    for order in [Order::Pay(payment(100)), CANCEL, OVERDRAW, RECOVER] {
+        assert_eq!(wallet.send(1, order, 1_000), Err(OrderError::SetupRequired));
+    }
     assert_eq!(wallet.stats().sent, 0);
+    let setup = Order::Configure {
+        price: Amount(3),
+        priority: Amount(1),
+    };
+    let tx = wallet.send(1, setup.clone(), 1_000).unwrap();
+    let body = body_of(&tx);
+    assert_eq!(body.sender, key(3).address());
+    assert_eq!(body.nonce, Nonce(0));
+    assert_eq!(body.declaration, None);
+    assert_eq!(body.signer_set, SignerSet::Owner);
     assert_eq!(
-        OrderError::GuardianUndeclared.to_string(),
-        "the account's guardian has not declared its definition yet"
+        tx.verify_signatures().unwrap(),
+        SignerKeyHashes {
+            owner: Some(key_hash(3)),
+            custodian: None
+        }
     );
-
-    // The guardian's first transaction, which declares it, is included.
-    assert!(wallet.may_send(0));
-    wallet.send(0, payment(100), 1_000).unwrap();
-    assert!(
-        !wallet.may_send(0),
-        "the guardian's own transaction is live"
+    let Action::ChangeDefinition(change) = &body.action else {
+        panic!("expected setup")
+    };
+    assert_eq!(
+        AccountDefinition::initial(body.sender)
+            .with_change(change)
+            .unwrap(),
+        target
     );
-    wallet.observe(0, record(FUNDS - 500, 1), 1_001);
+    wallet.observe(1, record(FUNDS, 1), 1_001);
+    wallet.observe_config(1, after_one_change(target, None));
+    assert_eq!(
+        wallet.prepare(1, setup).err(),
+        Some(OrderError::AlreadyUsed)
+    );
     assert!(wallet.may_send(1));
-    assert!(wallet.prepare(1, payment(100)).is_ok());
-
-    // A reorg took it out: the account waits again.
-    wallet.observe(0, record(FUNDS, 0), 1_002);
-    assert!(!wallet.may_send(1));
-
-    // A guardian that is not an account of the wallet is taken to have declared: the wallet
-    // does not read its record.
-    let mut wallet = Wallet::new(vec![guarded()], CONFIG);
-    wallet.observe(0, record(FUNDS, 0), 1_000);
-    assert!(wallet.may_send(0));
-    assert!(wallet.prepare(0, payment(100)).is_ok());
+    assert_eq!(
+        signers_of(&wallet, 1, payment(100)).custodian,
+        Some(key_hash(1))
+    );
+    wallet.observe(1, record(FUNDS, 0), 1_002);
+    wallet.observe_config(1, ConfigInForce::initial(wallet.address(1)));
+    assert_eq!(wallet.due_rebroadcasts(2_000), vec![(1, tx)]);
+    wallet.forget(1, Nonce(0));
+    assert_eq!(
+        wallet.prepare(1, payment(100)).err(),
+        Some(OrderError::SetupRequired)
+    );
 }
 
 #[test]
 fn a_payment_is_signed_by_the_account_at_its_nonce() {
     let mut wallet = wallet();
     assert_eq!(wallet.num_accounts(), 2);
-    // The account's address is its declaration's, not its key's.
-    assert_eq!(wallet.address(0), declaration(1).address());
+    // The initial key hash is the address.
+    assert_eq!(wallet.address(0), key(1).address());
     wallet.observe(0, record(FUNDS, 7), 1_000);
     let tx = wallet.send(0, payment(100), 1_000).unwrap();
     assert_eq!(
@@ -306,7 +312,7 @@ fn a_payment_is_signed_by_the_account_at_its_nonce() {
         &ActionBody {
             version: TransactionVersion::V1,
             network: NETWORK,
-            sender: declaration(1).address(),
+            sender: key(1).address(),
             nonce: Nonce(7),
             price: Amount(3),
             priority: Amount(1),
@@ -321,19 +327,19 @@ fn a_payment_is_signed_by_the_account_at_its_nonce() {
         Ok(Some(key(1).public_key().key_hash()))
     );
     assert_eq!(
-        declaration(1).definition.key_hashes(),
+        single_definition(1).key_hashes(),
         [key(1).public_key().key_hash()]
     );
     assert_eq!(wallet.record(0), &record(FUNDS, 7));
 }
 
 #[test]
-fn test_an_accounts_first_payment_carries_its_declaration() {
+fn test_an_accounts_first_payment_needs_no_declaration() {
     let mut wallet = wallet();
     let first = wallet.send(0, payment(100), 1_000).unwrap();
     assert_eq!(body_of(&first).nonce, Nonce(0));
-    assert_eq!(body_of(&first).declaration, Some(declaration(1)));
-    // The signature is by the key the declared definition lists.
+    assert_eq!(body_of(&first).declaration, None);
+    // The signature is by the key the requested definition lists.
     assert_eq!(
         first.verify_signatures().map(|key_hashes| key_hashes.owner),
         Ok(Some(key(1).public_key().key_hash()))
@@ -371,13 +377,13 @@ fn the_balance_must_cover_the_most_the_payment_can_cost() {
         price: Amount(3),
         priority: Amount(1),
         signer_set: SignerSet::Owner,
-        declaration: Some(declaration(1)),
+        declaration: None,
         action: Action::Transfers(payment(100).transfers),
     };
     // The wallet budgets for the recipient being a new record, under its one signature.
     let max_gas = action_max_gas(
         &draft,
-        num_required_signatures(Some(&declaration(1).definition), None),
+        num_required_signatures(Some(&single_definition(1)), None),
     );
     let max_cost = 100 + 3 * u128::from(max_gas);
     wallet.observe(0, record(max_cost - 1, 0), 1_000);
@@ -617,18 +623,15 @@ fn signing_times_are_kept_to_the_millisecond() {
 
 /// The account of key `seed` whose transfers wait `delay_seconds`.
 fn delayed_account(seed: u8, delay_seconds: u64) -> WalletAccount {
-    let declaration = AccountDeclaration {
-        definition: AccountDefinition::new(
-            vec![key(seed).public_key().key_hash()],
-            1,
-            AccountDelays::without_recovery(delay_seconds).unwrap(),
-            vec![],
-            None,
-        )
-        .unwrap(),
-        salt: Salt([seed; 32]),
-    };
-    WalletAccount::new(key(seed), declaration).expect("the declaration lists the key")
+    let definition = AccountDefinition::new(
+        vec![key(seed).public_key().key_hash()],
+        1,
+        AccountDelays::without_recovery(delay_seconds).unwrap(),
+        vec![],
+        None,
+    )
+    .unwrap();
+    WalletAccount::new(key(seed), definition).expect("the definition lists the key")
 }
 
 /// A wallet of an account of key 1 whose transfers wait 2 seconds, then the single-key
@@ -638,7 +641,7 @@ fn wallet_with_a_delayed_transfer() -> (Wallet, TxHash) {
     let delayed = delayed_account(1, 2);
     assert!(delayed.transfers_wait());
     assert!(!account(2).transfers_wait());
-    let mut wallet = Wallet::new(vec![delayed, account(2)], CONFIG);
+    let mut wallet = configured_wallet(vec![delayed, account(2)], CONFIG);
     wallet.observe(0, record(FUNDS, 0), 1_000);
     wallet.observe(1, record(FUNDS, 0), 1_000);
     let delayed_transfer = wallet.send(0, payment(100), 1_000).unwrap();
@@ -938,10 +941,10 @@ fn test_a_transfer_ended_again_in_another_block_is_remembered_keep_nonces_past_t
 #[test]
 fn test_a_cancel_is_a_change_that_changes_nothing_signed_by_the_owner_alone() {
     let guardian = account(1);
-    let guarded = guarded_declaration(3, &guardian);
+    let guarded = guarded_definition(3, &guardian);
     let account = WalletAccount::with_guardian(key(3), guarded.clone(), &guardian)
-        .expect("the declaration lists the key and names the guardian");
-    let mut wallet = Wallet::new(vec![guardian, account], CONFIG);
+        .expect("the definition lists the key and names the guardian");
+    let mut wallet = configured_wallet(vec![guardian, account], CONFIG);
     wallet.observe(0, record(FUNDS, 1), 1_000);
     wallet.observe(1, record(FUNDS, 4), 1_000);
     let tx = wallet.send(1, CANCEL, 1_000).unwrap();
@@ -954,7 +957,7 @@ fn test_a_cancel_is_a_change_that_changes_nothing_signed_by_the_owner_alone() {
     assert_eq!(body.signer_set, SignerSet::Owner);
     assert_eq!(
         (body.sender, body.nonce, body.price, body.priority),
-        (guarded.address(), Nonce(4), Amount(3), Amount(1))
+        (key(3).address(), Nonce(4), Amount(3), Amount(1))
     );
     assert_eq!(body.declaration, None);
     assert_eq!(
@@ -970,14 +973,10 @@ fn test_a_cancel_is_a_change_that_changes_nothing_signed_by_the_owner_alone() {
     assert_eq!(wallet.followed_transfers(), vec![]);
     assert_eq!(ends(&wallet), (0, 0, 0));
 
-    // As an account's first transaction it carries the declaration.
-    let mut first = Wallet::new(vec![delayed_account(5, 2)], CONFIG);
+    let mut first = Wallet::new(vec![self::account(5)], CONFIG);
     first.observe(0, record(FUNDS, 0), 1_000);
     let tx = first.send(0, CANCEL, 1_000).unwrap();
-    assert_eq!(
-        body_of(&tx).declaration.as_ref(),
-        Some(delayed_account(5, 2).declaration())
-    );
+    assert_eq!(body_of(&tx).declaration, None);
 }
 
 #[test]
@@ -1012,7 +1011,7 @@ fn pending(signer_set: SignerSet, requested_at: u64, delay_seconds: u64) -> Pend
 
 /// The config in force the node shows for an account that requested no change: `definition`,
 /// with nothing pending.
-fn declared_in_force(definition: AccountDefinition) -> ConfigInForce {
+fn configured_in_force(definition: AccountDefinition) -> ConfigInForce {
     ConfigInForce {
         definition,
         cancel_count: 0,
@@ -1033,16 +1032,16 @@ fn after_one_change(
     }
 }
 
-/// The declared definition of [`delayed_account`] of key 1 whose transfers and owner's changes
+/// The requested definition of [`delayed_account`] of key 1 whose transfers and owner's changes
 /// wait 2 seconds.
 fn delayed_definition() -> AccountDefinition {
-    delayed_account(1, 2).declaration().definition.clone()
+    delayed_account(1, 2).definition().clone()
 }
 
 #[test]
 fn test_a_change_holds_its_account_while_the_node_shows_it_pending() {
     // Account 0's transfers and owner's changes wait 2 seconds.
-    let mut wallet = Wallet::new(vec![delayed_account(1, 2), account(2)], CONFIG);
+    let mut wallet = configured_wallet(vec![delayed_account(1, 2), account(2)], CONFIG);
     wallet.observe(0, record(FUNDS, 3), 1_000);
     wallet.observe(1, record(FUNDS, 3), 1_000);
     wallet.send(0, CANCEL, 1_000).unwrap();
@@ -1054,7 +1053,7 @@ fn test_a_change_holds_its_account_while_the_node_shows_it_pending() {
         Some(pending(SignerSet::Owner, 1_005, 2)),
     );
     wallet.observe(0, record(FUNDS - 10, 4), 1_005);
-    wallet.observe_config(0, Some(cancel_pending.clone()));
+    wallet.observe_config(0, cancel_pending.clone());
     assert!(!wallet.may_send(0));
     for order in [Order::from(payment(1)), CANCEL, OVERDRAW] {
         assert_eq!(
@@ -1070,11 +1069,11 @@ fn test_a_change_holds_its_account_while_the_node_shows_it_pending() {
     // Observed again later, the node still shows it pending: the wallet holds the account as
     // long as the node does, and keeps no deadline of its own.
     wallet.observe(0, record(FUNDS - 10, 4), 1_020);
-    wallet.observe_config(0, Some(cancel_pending));
+    wallet.observe_config(0, cancel_pending);
     assert!(!wallet.may_send(0));
 
     // The node shows nothing pending: the account pays again.
-    wallet.observe_config(0, Some(after_one_change(delayed_definition(), None)));
+    wallet.observe_config(0, after_one_change(delayed_definition(), None));
     assert!(wallet.may_send(0));
     assert!(wallet.prepare(0, payment(1)).is_ok());
     assert_eq!(
@@ -1087,11 +1086,11 @@ fn test_a_change_holds_its_account_while_the_node_shows_it_pending() {
 fn test_a_change_the_node_shows_due_when_first_seen_holds_its_account_not_at_all() {
     // The wallet first sees the cancel included at a tip where it is due already: nothing
     // holds the account, however late that is.
-    let mut wallet = Wallet::new(vec![delayed_account(1, 2)], CONFIG);
+    let mut wallet = configured_wallet(vec![delayed_account(1, 2)], CONFIG);
     wallet.observe(0, record(FUNDS, 3), 1_000);
     wallet.send(0, CANCEL, 1_000).unwrap();
     wallet.observe(0, record(FUNDS - 10, 4), 1_060);
-    wallet.observe_config(0, Some(after_one_change(delayed_definition(), None)));
+    wallet.observe_config(0, after_one_change(delayed_definition(), None));
     assert!(wallet.may_send(0));
     assert!(wallet.prepare(0, payment(1)).is_ok());
 }
@@ -1101,13 +1100,10 @@ fn test_a_pending_change_the_wallet_did_not_send_holds_its_account() {
     // The node shows a change of the recoverable account pending that the wallet did not
     // send: someone else signed it with the account's key.
     let mut wallet = recovery_wallet(CONFIG);
-    let declared = recoverable_declaration().definition;
+    let policy = recoverable_definition();
     wallet.observe_config(
         1,
-        Some(after_one_change(
-            declared.clone(),
-            Some(pending(SignerSet::Owner, 1_000, 2)),
-        )),
+        after_one_change(policy.clone(), Some(pending(SignerSet::Owner, 1_000, 2))),
     );
     assert_eq!(wallet.stats().sent, 0);
     assert!(!wallet.may_send(1));
@@ -1120,17 +1116,17 @@ fn test_a_pending_change_the_wallet_did_not_send_holds_its_account() {
     assert!(wallet.may_send(0), "the guardian is not held");
 
     // Due at the node's tip: nothing holds the account.
-    wallet.observe_config(1, Some(after_one_change(declared, None)));
+    wallet.observe_config(1, after_one_change(policy, None));
     assert!(wallet.may_send(1));
     assert!(wallet.prepare(1, payment(1)).is_ok());
 }
 
 #[test]
 fn test_a_reorg_back_to_a_pending_change_holds_its_account_again() {
-    let mut wallet = Wallet::new(vec![delayed_account(1, 2)], CONFIG);
+    let mut wallet = configured_wallet(vec![delayed_account(1, 2)], CONFIG);
     // The account's transactions before nonce 3 are not the wallet's.
     wallet.observe(0, record(FUNDS, 3), 1_000);
-    wallet.observe_config(0, Some(declared_in_force(delayed_definition())));
+    wallet.observe_config(0, configured_in_force(delayed_definition()));
     wallet.send(0, CANCEL, 1_000).unwrap();
     let pending_from = |requested_at| {
         after_one_change(
@@ -1139,34 +1135,34 @@ fn test_a_reorg_back_to_a_pending_change_holds_its_account_again() {
         )
     };
     wallet.observe(0, record(FUNDS - 10, 4), 1_005);
-    wallet.observe_config(0, Some(pending_from(1_005)));
+    wallet.observe_config(0, pending_from(1_005));
     assert!(!wallet.may_send(0));
-    wallet.observe_config(0, Some(after_one_change(delayed_definition(), None)));
+    wallet.observe_config(0, after_one_change(delayed_definition(), None));
     assert!(wallet.may_send(0));
 
     // A reorg to a branch that holds the change's block too, whose tip is stamped before the
     // change is due: the account's nonce is the same, and the change holds it again.
     wallet.observe(0, record(FUNDS - 10, 4), 1_006);
-    wallet.observe_config(0, Some(pending_from(1_005)));
+    wallet.observe_config(0, pending_from(1_005));
     assert_eq!(
         wallet.prepare(0, payment(1)).err(),
         Some(OrderError::ChangePending)
     );
 
     // A reorg to a branch without the change's block: the account is back at nonce 3 under
-    // its declared config, and the change is its live transaction again.
+    // its previous config, and the change is its live transaction again.
     wallet.observe(0, record(FUNDS, 3), 1_007);
-    wallet.observe_config(0, Some(declared_in_force(delayed_definition())));
+    wallet.observe_config(0, configured_in_force(delayed_definition()));
     assert_eq!(wallet.prepare(0, payment(1)).err(), Some(OrderError::Busy));
     // A block of that branch stamped 1_010 includes it: it holds the account until the node
     // shows it due.
     wallet.observe(0, record(FUNDS - 10, 4), 1_010);
-    wallet.observe_config(0, Some(pending_from(1_010)));
+    wallet.observe_config(0, pending_from(1_010));
     assert_eq!(
         wallet.prepare(0, payment(1)).err(),
         Some(OrderError::ChangePending)
     );
-    wallet.observe_config(0, Some(after_one_change(delayed_definition(), None)));
+    wallet.observe_config(0, after_one_change(delayed_definition(), None));
     assert!(wallet.may_send(0));
 }
 
@@ -1192,7 +1188,7 @@ fn test_an_overdraft_sends_the_account_all_its_balance_but_its_most_fees() {
         ),
         (SignerSet::Owner, Amount(3), Amount(1))
     );
-    let definition = &wallet.accounts[0].account.declaration.definition;
+    let definition = &wallet.accounts[0].account.definition;
     let max_gas = action_max_gas(
         &unsigned.body,
         num_required_signatures(Some(definition), None),
@@ -1273,33 +1269,30 @@ fn key_hash(seed: u8) -> KeyHash {
     key(seed).public_key().key_hash()
 }
 
-/// The declaration of the account of key 3 whose transfers and owner's changes wait 2 seconds
+/// The definition of the account of key 3 whose transfers and owner's changes wait 2 seconds
 /// and whose guardian, account 1, alone recovers it after [`RECOVERY_DELAY`].
-fn recoverable_declaration() -> AccountDeclaration {
-    recoverable_declaration_under(3, &account(1))
+fn recoverable_definition() -> AccountDefinition {
+    recoverable_definition_under(3, &account(1))
 }
 
-/// The declaration of the account of key `seed`, salted with `seed`, whose transfers and
+/// The definition of the account of key `seed`, whose transfers and
 /// owner's changes wait 2 seconds and whose guardian, `guardian`, alone recovers it after
 /// [`RECOVERY_DELAY`].
-fn recoverable_declaration_under(seed: u8, guardian: &WalletAccount) -> AccountDeclaration {
-    AccountDeclaration {
-        definition: AccountDefinition::new(
-            vec![key_hash(seed)],
-            1,
-            AccountDelays::new(2, 2, RecoveryDelay::After(RECOVERY_DELAY)).unwrap(),
-            Vec::new(),
-            Some(guardian.declaration().address()),
-        )
-        .expect("one key at a threshold of one, delays in order and a guardian"),
-        salt: Salt([seed; 32]),
-    }
+fn recoverable_definition_under(seed: u8, guardian: &WalletAccount) -> AccountDefinition {
+    AccountDefinition::new(
+        vec![key_hash(seed)],
+        1,
+        AccountDelays::new(2, 2, RecoveryDelay::After(RECOVERY_DELAY)).unwrap(),
+        Vec::new(),
+        Some(guardian.address()),
+    )
+    .expect("one key at a threshold of one, delays in order and a guardian")
 }
 
-/// The account of [`recoverable_declaration`], under its guardian account 1.
+/// The account of [`recoverable_definition`], under its guardian account 1.
 fn recoverable_account() -> WalletAccount {
-    WalletAccount::with_guardian(key(3), recoverable_declaration(), &account(1))
-        .expect("the declaration lists the key and names the guardian")
+    WalletAccount::with_guardian(key(3), recoverable_definition(), &account(1))
+        .expect("the definition lists the key and names the guardian")
 }
 
 /// A wallet under `config` of account 1, the guardian, at nonce 1, and the recoverable account
@@ -1308,7 +1301,7 @@ fn recovery_wallet(config: WalletConfig) -> Wallet {
     let recoverable = recoverable_account()
         .with_recovery_key(key(RECOVERY_SEED))
         .expect("a guardian and a recovery delay");
-    let mut wallet = Wallet::new(vec![account(1), recoverable], config);
+    let mut wallet = configured_wallet(vec![account(1), recoverable], config);
     wallet.observe(0, record(FUNDS, 1), 1_000);
     wallet.observe(1, record(FUNDS, 4), 1_000);
     wallet
@@ -1331,8 +1324,8 @@ fn recovery_change_to(seed: u8) -> DefinitionChange {
 
 /// The recoverable account's config in force once the recovery is in force.
 fn recovered_definition() -> AccountDefinition {
-    let declared = recoverable_declaration().definition;
-    declared.with_change(&recovery_change()).unwrap()
+    let policy = recoverable_definition();
+    policy.with_change(&recovery_change()).unwrap()
 }
 
 /// The hashes of the keys that signed what `order` from `account` would be, verified.
@@ -1348,8 +1341,8 @@ fn test_a_recovery_key_is_for_an_account_with_a_guardian_and_a_recovery_delay() 
         Some(WalletAccountError::RecoveryKeyWithoutGuardian)
     );
     let never =
-        WalletAccount::with_guardian(key(3), guarded_declaration(3, &account(1)), &account(1))
-            .expect("the declaration lists the key and names the guardian");
+        WalletAccount::with_guardian(key(3), guarded_definition(3, &account(1)), &account(1))
+            .expect("the definition lists the key and names the guardian");
     assert!(never.recovery_key().is_none());
     assert_eq!(
         never.with_recovery_key(key(RECOVERY_SEED)).err(),
@@ -1368,7 +1361,7 @@ fn test_a_recovery_key_is_for_an_account_with_a_guardian_and_a_recovery_delay() 
     );
     assert_eq!(
         WalletAccountError::RecoveryOff.to_string(),
-        "the declared definition has a recovery delay of never"
+        "the requested definition has a recovery delay of never"
     );
 }
 
@@ -1378,13 +1371,13 @@ fn test_a_recovery_is_signed_by_the_guardian_alone_and_paid_at_its_threshold_alo
     let unsigned = wallet.prepare(1, RECOVER).unwrap();
     let guardian = account(1);
     let max_cost = |owner_definition: Option<&AccountDefinition>| {
-        let guardian_definition = Some(&guardian.declaration().definition);
+        let guardian_definition = Some(guardian.definition());
         let num_signatures = num_required_signatures(owner_definition, guardian_definition);
         let max_gas = action_max_gas(&unsigned.body, num_signatures);
         action_max_cost(&unsigned.body, max_gas).unwrap().0
     };
     let recovery_cost = max_cost(None);
-    assert!(recovery_cost < max_cost(Some(&recoverable_declaration().definition)));
+    assert!(recovery_cost < max_cost(Some(&recoverable_definition())));
     wallet.observe(1, record(recovery_cost - 1, 4), 1_000);
     assert_eq!(
         wallet.send(1, RECOVER, 1_000),
@@ -1398,7 +1391,7 @@ fn test_a_recovery_is_signed_by_the_guardian_alone_and_paid_at_its_threshold_alo
         &ActionBody {
             version: TransactionVersion::V1,
             network: NETWORK,
-            sender: recoverable_declaration().address(),
+            sender: key(3).address(),
             nonce: Nonce(4),
             price: Amount(3),
             priority: Amount(1),
@@ -1419,9 +1412,9 @@ fn test_a_recovery_is_signed_by_the_guardian_alone_and_paid_at_its_threshold_alo
 }
 
 #[test]
-fn test_a_recovery_is_refused_without_its_key_and_before_a_declaration() {
+fn test_a_recovery_is_refused_without_its_key_or_a_guardian() {
     // An account with a guardian and no recovery key, and one with no guardian.
-    let mut wallet = Wallet::new(vec![account(1), recoverable_account(), account(2)], CONFIG);
+    let mut wallet = configured_wallet(vec![account(1), recoverable_account(), account(2)], CONFIG);
     for account in 0..3 {
         wallet.observe(account, record(FUNDS, 4), 1_000);
     }
@@ -1431,28 +1424,15 @@ fn test_a_recovery_is_refused_without_its_key_and_before_a_declaration() {
             Err(OrderError::NoRecoveryKey)
         );
     }
-    // The account has not declared its definition, then its guardian has not.
+    // With no stored config the account has its original key and no guardian.
     let mut wallet = recovery_wallet(CONFIG);
-    wallet.observe(1, record(FUNDS, 0), 1_000);
-    assert_eq!(
-        wallet.send(1, RECOVER, 1_000),
-        Err(OrderError::AccountUndeclared)
-    );
-    wallet.observe(1, record(FUNDS, 4), 1_000);
-    wallet.observe(0, record(FUNDS, 0), 1_000);
-    assert_eq!(
-        wallet.send(1, RECOVER, 1_000),
-        Err(OrderError::GuardianUndeclared)
-    );
+    wallet.observe_config(1, ConfigInForce::initial(wallet.address(1)));
+    assert_eq!(wallet.send(1, RECOVER, 1_000), Err(OrderError::NoGuardian));
     assert!(wallet.is_idle(1));
     assert_eq!(wallet.stats().sent, 0);
     assert_eq!(
         OrderError::NoRecoveryKey.to_string(),
         "the wallet holds no recovery key"
-    );
-    assert_eq!(
-        OrderError::AccountUndeclared.to_string(),
-        "the account has not declared its definition yet"
     );
 }
 
@@ -1467,13 +1447,13 @@ fn test_a_recovery_holds_its_account_while_pending_then_its_key_signs_until_a_re
     wallet.send(1, RECOVER, 1_000).unwrap();
     // A block stamped 1_003 includes it: the node shows it pending, due a recovery delay
     // later, at 1_008, and not an owner delay later.
-    let declared = recoverable_declaration().definition;
+    let policy = recoverable_definition();
     let recovery_pending = after_one_change(
-        declared.clone(),
+        policy.clone(),
         Some(pending(SignerSet::Guardian, 1_003, RECOVERY_DELAY)),
     );
     wallet.observe(1, record(FUNDS - 10, 5), 1_003);
-    wallet.observe_config(1, Some(recovery_pending.clone()));
+    wallet.observe_config(1, recovery_pending.clone());
     assert!(!wallet.may_send(1));
     for order in [Order::from(payment(1)), CANCEL, OVERDRAW, RECOVER] {
         assert_eq!(
@@ -1484,7 +1464,7 @@ fn test_a_recovery_holds_its_account_while_pending_then_its_key_signs_until_a_re
     assert!(wallet.may_send(0), "the guardian is not held");
 
     // Due, and in force at the node's tip: the recovery key signs, the guardian co-signs.
-    wallet.observe_config(1, Some(after_one_change(recovered_definition(), None)));
+    wallet.observe_config(1, after_one_change(recovered_definition(), None));
     assert!(wallet.may_send(1));
     assert_eq!(
         signers_of(&wallet, 1, payment(100)),
@@ -1501,16 +1481,16 @@ fn test_a_recovery_holds_its_account_while_pending_then_its_key_signs_until_a_re
     // A reorg to a branch that holds the recovery's block, whose tip is stamped before it is
     // due: it is pending again, and holds the account again.
     wallet.observe(1, record(FUNDS - 10, 5), 1_009);
-    wallet.observe_config(1, Some(recovery_pending));
+    wallet.observe_config(1, recovery_pending);
     assert_eq!(
         wallet.prepare(1, payment(100)).err(),
         Some(OrderError::ChangePending)
     );
 
     // A reorg to a chain without the recovery's block: the account is back at nonce 4 under
-    // its declared config, nothing holds it, and its declared key signs again.
+    // its previous config, nothing holds it, and its original key signs again.
     wallet.observe(1, record(FUNDS, 4), 1_010);
-    wallet.observe_config(1, Some(declared_in_force(declared)));
+    wallet.observe_config(1, configured_in_force(policy));
     assert!(wallet.may_send(1));
     assert_eq!(
         signers_of(&wallet, 1, payment(100)).owner,
@@ -1521,7 +1501,7 @@ fn test_a_recovery_holds_its_account_while_pending_then_its_key_signs_until_a_re
 #[test]
 fn test_only_a_recovery_is_sent_when_no_key_of_the_wallet_signs_alone_under_the_config_in_force() {
     let mut wallet = recovery_wallet(CONFIG);
-    let declared = recoverable_declaration().definition;
+    let policy = recoverable_definition();
     let mut both_keys = vec![key_hash(3), key_hash(RECOVERY_SEED)];
     both_keys.sort();
     // Another key, or both keys the wallet holds at a threshold of 2: each refused for its
@@ -1540,16 +1520,16 @@ fn test_only_a_recovery_is_sent_when_no_key_of_the_wallet_signs_alone_under_the_
             threshold: Some(threshold),
             ..DefinitionChange::default()
         };
-        let changed = declared.with_change(&change).unwrap();
-        wallet.observe_config(1, Some(after_one_change(changed, None)));
+        let changed = policy.with_change(&change).unwrap();
+        wallet.observe_config(1, after_one_change(changed, None));
         for order in [Order::from(payment(100)), CANCEL, OVERDRAW] {
             assert_eq!(wallet.prepare(1, order).err(), Some(refusal));
         }
         assert!(wallet.prepare(1, RECOVER).is_ok());
     }
     assert_eq!(wallet.stats().sent, 0);
-    // The node holds no config of the account: its declaration's.
-    wallet.observe_config(1, None);
+    // With no row, the account signs under the initial key.
+    wallet.observe_config(1, ConfigInForce::initial(wallet.address(1)));
     assert_eq!(signers_of(&wallet, 1, CANCEL).owner, Some(key_hash(3)));
     assert_eq!(
         OrderError::NoKeyInForce.to_string(),
@@ -1608,27 +1588,27 @@ fn execution_params() -> ExecutionParams {
 #[test]
 fn test_the_node_takes_the_recovery_and_once_it_is_due_the_recovery_key_s_payment() {
     let mut wallet = recovery_wallet(CONFIG);
-    let declared = recoverable_declaration().definition;
+    let policy = recoverable_definition();
     let put = |address, nonce, config| {
         vec![
             WriteOp::PutStateRow(StateRow::Account(address, record(FUNDS, nonce))),
             WriteOp::PutStateRow(StateRow::AccountConfig(address, Some(config))),
         ]
     };
-    let guardian_config = AccountConfig::new(account(1).declaration().definition.clone());
+    let guardian_config = AccountConfig::new(account(1).definition().clone());
     let mut storage = MemoryStorage::new();
     storage.write(put(wallet.address(0), 1, guardian_config));
     storage.write(put(
         wallet.address(1),
         4,
-        AccountConfig::new(declared.clone()),
+        AccountConfig::new(policy.clone()),
     ));
     let recovery = wallet.send(1, RECOVER, 1_000).unwrap();
     assert_eq!(node_check(&storage, 1_000, &recovery), Ok(()));
 
     // Its block, stamped 1_000, writes the account's row as execution does: due at 1_005.
     let params = execution_params().delay_params;
-    let row = AccountConfig::new(declared.clone())
+    let row = AccountConfig::new(policy.clone())
         .in_force(1_000, &params, |_| AccountRecord::default())
         .unwrap()
         .with_change_requested(recovery_change(), SignerSet::Guardian, 1_000)
@@ -1641,7 +1621,7 @@ fn test_the_node_takes_the_recovery_and_once_it_is_due_the_recovery_key_s_paymen
     assert_eq!(
         in_force_at(1_004),
         after_one_change(
-            declared.clone(),
+            policy.clone(),
             Some(pending(SignerSet::Guardian, 1_000, RECOVERY_DELAY))
         )
     );
@@ -1651,25 +1631,25 @@ fn test_the_node_takes_the_recovery_and_once_it_is_due_the_recovery_key_s_paymen
     );
 
     // A second before it is due, the node's config holds the account: the wallet sends
-    // nothing, and the node refuses the account's transfers then, signed by the declared key
+    // nothing, and the node refuses the account's transfers then, signed by the original key
     // under the config in force.
     wallet.observe(1, record(FUNDS, 5), 1_000);
-    wallet.observe_config(1, Some(in_force_at(1_004)));
+    wallet.observe_config(1, in_force_at(1_004));
     assert_eq!(
         wallet.prepare(1, payment(100)).err(),
         Some(OrderError::ChangePending)
     );
     let mut stale = recovery_wallet(CONFIG);
     stale.observe(1, record(FUNDS, 5), 1_000);
-    let declared_key_payment = stale.send(1, payment(100), 1_000).unwrap();
+    let original_key_payment = stale.send(1, payment(100), 1_000).unwrap();
     assert_eq!(
-        node_check(&storage, 1_004, &declared_key_payment),
+        node_check(&storage, 1_004, &original_key_payment),
         Err(TxFailure::TransferBlockedByPendingChange)
     );
 
     // Due: the wallet's payment, signed by the recovery key, is one the node takes, and one
-    // it refused a second earlier. The declared key's is refused once the recovery is due.
-    wallet.observe_config(1, Some(in_force_at(1_005)));
+    // it refused a second earlier. The original key's is refused once the recovery is due.
+    wallet.observe_config(1, in_force_at(1_005));
     let recovery_key_payment = wallet.send(1, payment(100), 1_005).unwrap();
     assert_eq!(node_check(&storage, 1_005, &recovery_key_payment), Ok(()));
     let not_a_key = |seed| TxFailure::NotAKey {
@@ -1681,7 +1661,7 @@ fn test_the_node_takes_the_recovery_and_once_it_is_due_the_recovery_key_s_paymen
         Err(not_a_key(RECOVERY_SEED))
     );
     assert_eq!(
-        node_check(&storage, 1_005, &declared_key_payment),
+        node_check(&storage, 1_005, &original_key_payment),
         Err(not_a_key(3))
     );
 }
@@ -1699,12 +1679,8 @@ fn test_an_alert_that_holds_a_change_past_its_own_due_time_holds_the_account() {
         None,
     )
     .expect("one key at a threshold of one, a delay and a watchtower");
-    let declaration = AccountDeclaration {
-        definition: definition.clone(),
-        salt: Salt([1; 32]),
-    };
-    let mut wallet = Wallet::new(
-        vec![WalletAccount::new(key(1), declaration).expect("the declaration lists the key")],
+    let mut wallet = configured_wallet(
+        vec![WalletAccount::new(key(1), definition.clone()).expect("the definition lists the key")],
         CONFIG,
     );
     let address = wallet.address(0);
@@ -1739,7 +1715,7 @@ fn test_an_alert_that_holds_a_change_past_its_own_due_time_holds_the_account() {
             Some(pending(SignerSet::Owner, 1_000, 2))
         )
     );
-    wallet.observe_config(0, Some(in_force_at(1_004)));
+    wallet.observe_config(0, in_force_at(1_004));
     assert_eq!(
         wallet.prepare(0, payment(100)).err(),
         Some(OrderError::ChangePending)
@@ -1748,7 +1724,7 @@ fn test_an_alert_that_holds_a_change_past_its_own_due_time_holds_the_account() {
     // At 1_005 the alert expired: the node shows nothing pending, and takes the payment the
     // wallet then signs, which it refuses a second earlier.
     assert_eq!(in_force_at(1_005), after_one_change(definition, None));
-    wallet.observe_config(0, Some(in_force_at(1_005)));
+    wallet.observe_config(0, in_force_at(1_005));
     let payment = wallet.send(0, payment(100), 1_005).unwrap();
     assert_eq!(node_check(&storage, 1_005, &payment), Ok(()));
     assert_eq!(
@@ -1763,32 +1739,32 @@ fn test_an_alert_that_holds_a_change_past_its_own_due_time_holds_the_account() {
 /// recoverable too.
 const GUARDIAN_RECOVERY_SEED: u8 = 8;
 
-/// The declaration of the guardian of [`wallet_with_a_recoverable_guardian`]: the account of
+/// The definition of the guardian of [`wallet_with_a_recoverable_guardian`]: the account of
 /// key 1 whose guardian, account 5, alone recovers it.
-fn recoverable_guardian_declaration() -> AccountDeclaration {
-    recoverable_declaration_under(1, &account(5))
+fn recoverable_guardian_definition() -> AccountDefinition {
+    recoverable_definition_under(1, &account(5))
 }
 
-/// A wallet of account 5; the account of [`recoverable_guardian_declaration`], whose recovery
+/// A wallet of account 5; the account of [`recoverable_guardian_definition`], whose recovery
 /// key is that of [`GUARDIAN_RECOVERY_SEED`]; and the account of key 3 that it guards, whose
 /// recovery key is that of [`RECOVERY_SEED`]: at nonces 1, 1 and 4, each with `FUNDS`.
 fn wallet_with_a_recoverable_guardian() -> Wallet {
     let guardian_of_guardian = account(5);
     let guardian = WalletAccount::with_guardian(
         key(1),
-        recoverable_guardian_declaration(),
+        recoverable_guardian_definition(),
         &guardian_of_guardian,
     )
     .and_then(|guardian| guardian.with_recovery_key(key(GUARDIAN_RECOVERY_SEED)))
-    .expect("the declaration lists the key, names the guardian and has a recovery delay");
+    .expect("the definition lists the key, names the guardian and has a recovery delay");
     let guarded = WalletAccount::with_guardian(
         key(3),
-        recoverable_declaration_under(3, &guardian),
+        recoverable_definition_under(3, &guardian),
         &guardian,
     )
     .and_then(|guarded| guarded.with_recovery_key(key(RECOVERY_SEED)))
-    .expect("the declaration lists the key, names the guardian and has a recovery delay");
-    let mut wallet = Wallet::new(vec![guardian_of_guardian, guardian, guarded], CONFIG);
+    .expect("the definition lists the key, names the guardian and has a recovery delay");
+    let mut wallet = configured_wallet(vec![guardian_of_guardian, guardian, guarded], CONFIG);
     for (account, nonce) in [(0, 1), (1, 1), (2, 4)] {
         wallet.observe(account, record(FUNDS, nonce), 1_000);
     }
@@ -1805,14 +1781,14 @@ fn account_rows(address: Address, nonce: u64, config: AccountConfig) -> Vec<Writ
 
 /// The recoverable account's config in force once an owner's `change` of it is in force.
 fn recoverable_changed(change: &DefinitionChange) -> ConfigInForce {
-    let declared = recoverable_declaration().definition;
-    after_one_change(declared.with_change(change).unwrap(), None)
+    let policy = recoverable_definition();
+    after_one_change(policy.with_change(change).unwrap(), None)
 }
 
 #[test]
 fn test_a_guardian_of_the_wallet_co_signs_and_recovers_with_the_key_its_config_in_force_lists() {
     let mut wallet = wallet_with_a_recoverable_guardian();
-    // Before the guardian's own recovery, its declared key co-signs.
+    // Before the guardian's own recovery, its original key co-signs.
     assert_eq!(
         signers_of(&wallet, 2, payment(100)).custodian,
         Some(key_hash(1))
@@ -1820,11 +1796,10 @@ fn test_a_guardian_of_the_wallet_co_signs_and_recovers_with_the_key_its_config_i
 
     // The guardian's own recovery is in force at the node's tip: its recovery key co-signs
     // the account's payment and signs the account's recovery.
-    let guardian_recovered = recoverable_guardian_declaration()
-        .definition
+    let guardian_recovered = recoverable_guardian_definition()
         .with_change(&recovery_change_to(GUARDIAN_RECOVERY_SEED))
         .unwrap();
-    wallet.observe_config(1, Some(after_one_change(guardian_recovered.clone(), None)));
+    wallet.observe_config(1, after_one_change(guardian_recovered.clone(), None));
     assert_eq!(
         signers_of(&wallet, 2, payment(100)),
         SignerKeyHashes {
@@ -1842,9 +1817,7 @@ fn test_a_guardian_of_the_wallet_co_signs_and_recovers_with_the_key_its_config_i
     // The gas counts the guardian's config in force: the balance must cover exactly the most
     // the payment can cost under it.
     let unsigned = wallet.prepare(2, payment(100)).unwrap();
-    // The node holds no config of the guarded account in this test: its declaration's is in
-    // force.
-    let guarded_in_force = wallet.accounts[2].account.declaration.definition.clone();
+    let guarded_in_force = wallet.accounts[2].account.definition.clone();
     let max_gas = action_max_gas(
         &unsigned.body,
         num_required_signatures(Some(&guarded_in_force), Some(&guardian_recovered)),
@@ -1859,9 +1832,9 @@ fn test_a_guardian_of_the_wallet_co_signs_and_recovers_with_the_key_its_config_i
     assert!(wallet.prepare(2, payment(100)).is_ok());
 
     // The node takes the payment its recovery key co-signs, and refuses the one a wallet
-    // that did not observe the guardian's recovery co-signs with the declared key.
+    // that did not observe the guardian's recovery co-signs with the original key.
     let mut storage = MemoryStorage::new();
-    let guardian_of_guardian = account(5).declaration().definition.clone();
+    let guardian_of_guardian = account(5).definition().clone();
     storage.write(account_rows(
         wallet.address(0),
         1,
@@ -1909,11 +1882,10 @@ fn test_a_guardian_of_the_wallet_co_signs_and_recovers_with_the_key_its_config_i
             threshold: Some(threshold),
             ..DefinitionChange::default()
         };
-        let guardian_changed = recoverable_guardian_declaration()
-            .definition
+        let guardian_changed = recoverable_guardian_definition()
             .with_change(&change)
             .unwrap();
-        wallet.observe_config(1, Some(after_one_change(guardian_changed, None)));
+        wallet.observe_config(1, after_one_change(guardian_changed, None));
         for order in [Order::from(payment(100)), OVERDRAW, RECOVER] {
             assert_eq!(wallet.prepare(2, order).err(), Some(refusal));
         }
@@ -1939,7 +1911,7 @@ fn test_a_recovery_under_a_config_in_force_with_a_recovery_delay_of_never_is_ref
         recovery_delay: Some(RecoveryDelay::Never),
         ..DefinitionChange::default()
     });
-    wallet.observe_config(1, Some(never.clone()));
+    wallet.observe_config(1, never.clone());
     assert_eq!(wallet.send(1, RECOVER, 1_000), Err(OrderError::RecoveryOff));
     assert!(wallet.is_idle(1));
     assert_eq!(wallet.stats().sent, 0);
@@ -1951,7 +1923,7 @@ fn test_a_recovery_under_a_config_in_force_with_a_recovery_delay_of_never_is_ref
 
     // The node refuses the recovery a wallet that did not observe the change signs.
     let mut storage = MemoryStorage::new();
-    let guardian = account(1).declaration().definition.clone();
+    let guardian = account(1).definition().clone();
     storage.write(account_rows(
         wallet.address(0),
         1,
@@ -1981,9 +1953,8 @@ fn test_a_config_in_force_naming_no_guardian_has_payments_signed_by_the_owner_al
         guardian: Some(None),
         ..DefinitionChange::default()
     });
-    wallet.observe_config(1, Some(unguarded.clone()));
-    // Account 0, the guardian it named, has declared nothing on this chain: that holds the
-    // account no more.
+    wallet.observe_config(1, unguarded.clone());
+    // The former guardian's nonce does not affect the account.
     wallet.observe(0, record(FUNDS, 0), 1_000);
     assert!(wallet.may_send(1));
     let owner_alone = wallet.prepare(1, payment(100)).unwrap().sign().unwrap();
@@ -2050,7 +2021,7 @@ fn test_a_config_in_force_naming_a_guardian_the_wallet_does_not_hold_refuses_wha
         ..DefinitionChange::default()
     };
     let mut wallet = recovery_wallet(CONFIG);
-    wallet.observe_config(1, Some(recoverable_changed(&named_other)));
+    wallet.observe_config(1, recoverable_changed(&named_other));
     for order in [Order::from(payment(100)), OVERDRAW, RECOVER] {
         assert_eq!(
             wallet.prepare(1, order).err(),
@@ -2073,10 +2044,10 @@ fn test_a_config_in_force_naming_a_guardian_the_wallet_does_not_hold_refuses_wha
     );
 
     // An account the wallet holds no guardian of, whose config in force names one.
-    let mut unguarded = Wallet::new(vec![account(2)], CONFIG);
+    let mut unguarded = configured_wallet(vec![account(2)], CONFIG);
     unguarded.observe(0, record(FUNDS, 4), 1_000);
-    let guarded = declaration(2).definition.with_change(&named_other).unwrap();
-    unguarded.observe_config(0, Some(after_one_change(guarded, None)));
+    let guarded = single_definition(2).with_change(&named_other).unwrap();
+    unguarded.observe_config(0, after_one_change(guarded, None));
     assert_eq!(
         unguarded.prepare(0, payment(100)).err(),
         Some(OrderError::GuardianNotHeld { named: other })
@@ -2096,7 +2067,7 @@ fn test_a_config_in_force_naming_another_account_of_the_wallet_has_that_account_
     let recoverable = recoverable_account()
         .with_recovery_key(key(RECOVERY_SEED))
         .expect("a guardian and a recovery delay");
-    let mut wallet = Wallet::new(vec![account(1), recoverable, account(5)], CONFIG);
+    let mut wallet = configured_wallet(vec![account(1), recoverable, account(5)], CONFIG);
     wallet.observe(0, record(FUNDS, 1), 1_000);
     wallet.observe(1, record(FUNDS, 4), 1_000);
     wallet.observe(2, record(FUNDS, 0), 1_000);
@@ -2104,11 +2075,8 @@ fn test_a_config_in_force_naming_another_account_of_the_wallet_has_that_account_
         guardian: Some(Some(wallet.address(2))),
         ..DefinitionChange::default()
     });
-    wallet.observe_config(1, Some(named_account_5));
-    // Account 5 has declared nothing yet: the node has no definition to check its signature
-    // against, and the wallet holds the account it guards.
-    assert!(!wallet.may_send(1));
-    wallet.observe(2, record(FUNDS, 1), 1_000);
+    wallet.observe_config(1, named_account_5);
+    // The new guardian signs under its initial config even at nonce zero.
     assert!(wallet.may_send(1));
     // Its key co-signs the payment and signs the recovery, not the given guardian's.
     assert_eq!(
@@ -2126,11 +2094,10 @@ fn test_a_config_in_force_naming_another_account_of_the_wallet_has_that_account_
         }
     );
     // Its own config in force lists another key: the order is refused for that cause.
-    let rekeyed = declaration(5)
-        .definition
+    let rekeyed = single_definition(5)
         .with_change(&recovery_change_to(9))
         .unwrap();
-    wallet.observe_config(2, Some(after_one_change(rekeyed, None)));
+    wallet.observe_config(2, after_one_change(rekeyed, None));
     assert_eq!(
         wallet.prepare(1, payment(100)).err(),
         Some(OrderError::NoGuardianKeyInForce)
@@ -2183,7 +2150,7 @@ fn dropped(reason: DropReason) -> Option<DelayedStatus> {
 /// The most `order` from `account`, which has no guardian, can cost at its next nonce.
 fn max_cost_of(wallet: &Wallet, account: usize, order: impl Into<Order>) -> u128 {
     let unsigned = wallet.prepare(account, order).unwrap();
-    let definition = &wallet.accounts[account].account.declaration.definition;
+    let definition = &wallet.accounts[account].account.definition;
     let max_gas = action_max_gas(
         &unsigned.body,
         num_required_signatures(Some(definition), None),
@@ -2206,7 +2173,7 @@ const OVERDRAW: Order = Order::Overdraw {
 /// The most `body`, of `account`, which has no guardian, can cost in fees: its most gas at
 /// its price.
 fn most_fees(wallet: &Wallet, account: usize, body: &ActionBody) -> u128 {
-    let definition = &wallet.accounts[account].account.declaration.definition;
+    let definition = &wallet.accounts[account].account.definition;
     let max_gas = action_max_gas(body, num_required_signatures(Some(definition), None));
     max_fee(max_gas, body.price).unwrap().0
 }

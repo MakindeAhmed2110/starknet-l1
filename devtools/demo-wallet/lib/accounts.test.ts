@@ -39,7 +39,7 @@ describe("nextOwnLabel", () => {
 describe("fundedKeyRef", () => {
   const standard = { minSecs: 180, maxSecs: 172_800 };
 
-  it("needs the block interval only for an account whose address holds it", () => {
+  it("needs the block interval only for an account whose delay depends on it", () => {
     expect(fundedKeyRef(1, "SLH-BLAKE2s-128s", 510, undefined, standard)).toEqual({
       kind: "funded",
       network: 1,
@@ -51,7 +51,7 @@ describe("fundedKeyRef", () => {
     });
     expect(fundedKeyRef(1, "SLH-BLAKE2s-128s", 509, undefined, standard)).toMatchObject({ blockIntervalSecs: 0 });
     expect(() => fundedKeyRef(1, "SLH-BLAKE2s-128s", 511, undefined, standard)).toThrow(
-      "the node reports no block interval, which account 511's address depends on",
+      "the node reports no block interval, which account 511's setup delay depends on",
     );
     expect(fundedKeyRef(1, "SLH-BLAKE2s-128s", 511, 60, standard)).toMatchObject({ blockIntervalSecs: 60 });
   });
@@ -189,7 +189,7 @@ describe("staleWatched", () => {
         { address: "0x504old", index: 504 },
       ],
       async (index) => {
-        if (index === 511) throw new Error("the node reports no block interval, which account 511's address depends on");
+        if (index === 511) throw new Error("the node reports no block interval, which account 511's setup delay depends on");
         return "0x504new";
       },
     );

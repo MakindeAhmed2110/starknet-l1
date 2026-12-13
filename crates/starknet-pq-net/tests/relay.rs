@@ -35,8 +35,8 @@ use starknet_pq_p2p::interval_size::IntervalSize;
 use starknet_pq_p2p::merkle::tx_list_root;
 use starknet_pq_p2p::message::{Channel, Handshake, MAX_TX_IDS_PER_REQUEST, Message, TxsReply};
 use starknet_pq_p2p::node::{
-    AuxProofRefusal, CandidateRefusal, ExtendProvenChainError, Node, Placement, ProvenTip, Refusal,
-    SubmitOutcome,
+    AuxProofRefusal, CandidateRefusal, ConfigAtTip, ExtendProvenChainError, Node, Placement,
+    ProvenTip, Refusal, SubmitOutcome,
 };
 use starknet_pq_p2p::pool::PoolLimits;
 use starknet_pq_p2p::proven_ranges_reply::{ListedRange, RangeListing};
@@ -625,7 +625,7 @@ async fn a_local_submission_reports_the_senders_account_of_its_own_turn() {
             balance: Amount(PAYER_FUNDS),
             ..AccountRecord::default()
         },
-        config: Ok(None),
+        config: Ok(ConfigAtTip::initial(payer, genesis().timestamp)),
         pool_tx: None,
     };
     assert_eq!(node.account_at_tip(payer).await.unwrap(), funded);

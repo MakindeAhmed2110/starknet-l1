@@ -490,11 +490,13 @@ step):
       against them (`check_record`). A prover covers any transaction whose signatures are all of the
       proven scheme, a later one and one the guardian co-signs included: the owner's entries first, then
       the guardian's.
-    - **Devnet.** Genesis funds the addresses of single-key declarations, the first of an account's
-      transactions carrying its declaration. An account of even index has no delay and no guardian, and
+    - **Devnet.** Genesis funds each account at the hash of its original public key.
+      The wallet sends no declarations. Odd accounts install their policy at nonce zero with
+      an owner-signed change under the initial config, whose owner delay is zero.
+      An account of even index has no delay and no guardian, and
       pays in its block. One of odd index has account 0 as its guardian and transfers that wait the
       network's shortest transfer delay, or ten block intervals within its transfer delays at index 3 modulo 4: the wallet signs its payments with `both`, its own key and
-      account 0's, once account 0's first transaction has declared it, and follows each to its release or
+      account 0's, even while account 0 has nonce zero, and follows each to its release or
       drop by the node's status index (`Node::delayed_status`). It follows each payment of an account with the long delay, ahead of
       the other accounts' turns, by a config change that changes nothing, signed by the owner alone, which
       cancels the payment; it sends nothing more from that account while the change holds it (the
@@ -504,11 +506,11 @@ step):
       drops the overdraft for insufficient funds, unless the account received enough meanwhile to cover
       both. Account 5 alone has recovery on, after its owner delay, the shortest delay, and a recovery key anyone
       can derive (`RECOVERY_KEY_TAG`): the wallet sends one recovery of it at nonce 1, the transaction
-      after its declaration, signed by account 0's key alone, and pays from it with the recovery key
+      after setup, signed by account 0's key alone, and pays from it with the recovery key
       once the recovery is in force. Every other account's recovery delay is "never".
     - **Wallet.** It reads each account's config in force at the node's tip with its record, in one
       turn of the node (`Node::account_config`). It signs an account's orders with the one of the
-      account's keys that config lists, its declared key while the node holds no config of it; when
+      account's keys that config lists, its original key while the node holds no config row; when
       that config lists neither key, or asks for more than one signature, it sends nothing from the
       account but a recovery. It sends nothing at all from an account while that config holds a
       pending change that is not due (`ConfigInForce::pending_change`), which is when the node refuses
@@ -519,7 +521,7 @@ step):
       signs alone that makes that key the account's one key, at a threshold of 1, paid for the
       guardian's signatures alone, which holds the account like any change. Once the recovery is in
       force it signs with the recovery key, and after a reorg that takes the recovery out, with the
-      declared key again. The guardian follows that config too: the one it names co-signs a transfer
+      original key again. The guardian follows that config too: the one it names co-signs a transfer
       and signs a recovery, with the key its own config in force lists when it is one of the
       wallet's accounts, whose threshold the gas counts; a transfer under a config that names no
       guardian is signed by the owner alone, and the wallet sends nothing a guardian signs under a
@@ -535,7 +537,8 @@ step):
       rule's refusal of it reaches the API. `spq_getAccount` shows the account's config at the
       tip's timestamp, the time admission judges at: the stored config, the config in force, the cancel
       count, the pending change with its own due time, the end of an alert's hold on it and whether it is
-      due, and whether transfers are blocked. The other methods of the account design are not built.
+      due, and whether transfers are blocked. Without a config row both definitions show the
+      initial key, even for an unknown address. Reading creates no row. The other methods of the account design are not built.
 
 35. **A block commits to the copy of each transaction it holds.** A transaction's ID is the hash of its body
     alone, so it does not say which signed copy a block holds. Each entry of a block's transaction list is the
@@ -569,7 +572,7 @@ only when its nonce is used (a node still drops what it holds after a TTL); no L
 skipped transactions and no record of charges; the base price is computed from the parent's gas, since every included
 transaction executes.
 
-**First version (demo):** the accounts a devnet funds and its wallet pays from are single-key accounts, each declared by its first transaction (item 34); every other one has account 0 as its guardian and transfers that wait the network's shortest transfer delay, 3 minutes, or ten block intervals held within the transfer delays for every fourth, which the wallet co-signs with account 0's key. A node applies every transaction kind of item 30; the wallet and the fabricated payments send transfers, config changes that change nothing to cancel the long-waiting ones, and overdrafts that a release phase drops for funds.
+**First version (demo):** the accounts a devnet funds and its wallet pays from are single-key accounts, each at the hash of its original key (item 34); every other one has account 0 as its guardian and transfers that wait the network's shortest transfer delay, 3 minutes, or ten block intervals held within the transfer delays for every fourth, which the wallet co-signs with account 0's key. A node applies every transaction kind of item 30; the wallet and the fabricated payments send transfers, config changes that change nothing to cancel the long-waiting ones, and overdrafts that a release phase drops for funds.
 
 *Implementation status:* the crates (`starknet-pq-p2p`, `-net`, `-producer`, `-miner`, `-devnet`) implement this design, with
 real signatures, on storage in memory or on disk (`starknet-pq-storage`: a redb database file; a production network

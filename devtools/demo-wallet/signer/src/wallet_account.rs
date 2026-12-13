@@ -1,41 +1,22 @@
-//! An account the wallet signs for: a signing key and the declaration that gives the account
-//! its address. In the account design an address is the hash of a declaration, a definition
-//! and a salt, not of a key (`ledger_core::AccountDeclaration`), and the account's first
-//! action carries the declaration. An account made in the wallet is a single-key account: its
-//! key signs alone, with no delay and no guardian. A devnet's funded account of odd index has
-//! a guardian and a delay ([`funded_definition`]): its address is known, and the wallet does not
-//! sign for it, since its transfers need the guardian's signature too.
+//! A signing key and the policy requested for its account. Only the key determines its address.
 
-use ledger_core::{
-    AccountDeclaration, AccountDefinition, Address, Salt, SignatureScheme, SigningKey,
-};
+use ledger_core::{AccountDefinition, Address, SignatureScheme, SigningKey};
 use zeroize::Zeroizing;
 
-use crate::funded_account::{FundedDelays, funded_definition, funded_salt, funded_seed};
+use crate::funded_account::{FundedDelays, funded_definition, funded_seed};
 use crate::seed_key::{SeedKeyError, key_from_seed_hex};
 
-/// The salt of an account made in the wallet: 32 zero bytes. The wallet keeps one account per
-/// key, so the salt has nothing to tell apart, and with a fixed one the stored seed alone
-/// gives the account's address back. A devnet's funded accounts have the devnet's salts
-/// instead ([`funded_salt`]).
-pub const OWN_ACCOUNT_SALT: Salt = Salt([0; 32]);
-
-/// A signing key with the declaration of the single-key account it signs for.
 pub struct WalletAccount {
     signing_key: SigningKey,
-    declaration: AccountDeclaration,
+    definition: AccountDefinition,
 }
 
 impl WalletAccount {
-    /// The single-key account of `signing_key` under `salt`.
-    pub fn new(signing_key: SigningKey, salt: Salt) -> Self {
-        let declaration = AccountDeclaration {
-            definition: AccountDefinition::single_key(signing_key.public_key().key_hash()),
-            salt,
-        };
+    pub fn new(signing_key: SigningKey) -> Self {
+        let definition = AccountDefinition::initial(signing_key.address());
         Self {
             signing_key,
-            declaration,
+            definition,
         }
     }
 
@@ -45,49 +26,37 @@ impl WalletAccount {
     /// derived too.
     pub fn funded(network: u64, index: u64, scheme: SignatureScheme, delays: FundedDelays) -> Self {
         let signing_key = funded_key(network, index, scheme);
-        let definition = funded_definition(
-            index,
-            signing_key.public_key().key_hash(),
-            delays,
-            // Account 0 is of even index: the key alone, whatever the delays.
-            || Self::new(funded_key(network, 0, scheme), funded_salt(network, 0)).address(),
-        );
+        let definition =
+            funded_definition(index, signing_key.public_key().key_hash(), delays, || {
+                funded_key(network, 0, scheme).address()
+            });
         Self {
             signing_key,
-            declaration: AccountDeclaration {
-                definition,
-                salt: funded_salt(network, index),
-            },
+            definition,
         }
     }
 
     /// The account made in the wallet from `seed_hex` (`0x` and exactly `scheme`'s seed length
-    /// in hex), under [`OWN_ACCOUNT_SALT`].
+    /// in hex).
     ///
     /// # Errors
     ///
     /// What [`key_from_seed_hex`] returns.
     pub fn from_seed_hex(scheme: SignatureScheme, seed_hex: &str) -> Result<Self, SeedKeyError> {
-        Ok(Self::new(
-            key_from_seed_hex(scheme, seed_hex)?,
-            OWN_ACCOUNT_SALT,
-        ))
+        Ok(Self::new(key_from_seed_hex(scheme, seed_hex)?))
     }
 
-    /// The account's guardian, which co-signs its transfers; `None` for an account with none,
-    /// which is every account the wallet signs for.
+    /// The requested guardian. The node reports whether this policy is in force.
     pub fn guardian(&self) -> Option<Address> {
-        self.declaration.definition.guardian()
+        self.definition.guardian()
     }
 
-    /// The account's address: its declaration's.
     pub fn address(&self) -> Address {
-        self.declaration.address()
+        self.signing_key.address()
     }
 
-    /// The declaration the account's first action carries.
-    pub fn declaration(&self) -> &AccountDeclaration {
-        &self.declaration
+    pub fn definition(&self) -> &AccountDefinition {
+        &self.definition
     }
 
     /// The key that signs for the account.

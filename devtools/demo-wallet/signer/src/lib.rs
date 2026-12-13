@@ -9,7 +9,7 @@
 //! strings as `0x` and lowercase hex.
 //!
 //! It builds the transaction format the node runs, `ledger_core::transaction_kinds`, which
-//! the API names `action`; the account's first action carries its declaration.
+//! the API names `action`.
 
 mod action;
 mod decimal_amount;
@@ -27,7 +27,7 @@ pub use action::{
 };
 pub use decimal_amount::{AmountError, parse_amount};
 pub use definition_fields::{DefinitionFieldError, change_from_view, definition_from_view};
-pub use funded_account::{FUNDED_KEY_TAG, FUNDED_SALT_TAG, funded_salt, funded_seed};
+pub use funded_account::{FUNDED_KEY_TAG, funded_seed};
 pub use hex_bytes::{HexError, from_hex, from_hex_capped, parse_address, parse_digest, to_hex};
 pub use js_api::WalletKey;
 pub use seed_key::{SeedKeyError, key_from_seed_hex};
@@ -35,4 +35,4 @@ pub use transaction_view::{
     ChangeView, DeclarationView, DefinitionView, GuardianChange, RecoveryChange, SignerView,
     TransactionView, TransferView, change_view, definition_view, view_transaction,
 };
-pub use wallet_account::{OWN_ACCOUNT_SALT, WalletAccount};
+pub use wallet_account::WalletAccount;

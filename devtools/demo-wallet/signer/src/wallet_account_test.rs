@@ -1,33 +1,28 @@
 use ledger_core::transaction_kinds::Transaction;
 use ledger_core::{
-    AccountDeclaration, AccountDefinition, AccountDelays, RecoveryDelay, Salt, SignatureScheme,
-    SignerKeyHashes, SigningKey, decode_exact,
+    AccountDefinition, AccountDelays, RecoveryDelay, SignatureScheme, SignerKeyHashes, SigningKey,
+    decode_exact,
 };
 
-use super::{OWN_ACCOUNT_SALT, WalletAccount};
+use super::WalletAccount;
 use crate::action::{
     ActionKindRequest, ActionRequest, SignerSetName, TransferLine, action_body, sign_action,
 };
 use crate::funded_account::funded_account_test::devnet_delays;
-use crate::funded_account::{FundedDelays, funded_salt, funded_seed};
+use crate::funded_account::{FundedDelays, funded_seed};
 use crate::hex_bytes::{HexError, from_hex, to_hex};
 use crate::seed_key::SeedKeyError;
 
 const SLH_BLAKE2S: SignatureScheme = SignatureScheme::SlhBlake2s128s;
 
 #[test]
-fn test_an_account_is_its_key_alone_under_its_salt() {
+fn test_an_account_is_its_key_alone() {
     let key = || SigningKey::from_seed(SignatureScheme::SlhDsaSha2_128s, &[7; 48]).unwrap();
-    let account = WalletAccount::new(key(), Salt([4; 32]));
-    let declaration = AccountDeclaration {
-        definition: AccountDefinition::single_key(key().public_key().key_hash()),
-        salt: Salt([4; 32]),
-    };
-    assert_eq!(account.declaration(), &declaration);
-    assert_eq!(account.address(), declaration.address());
+    let account = WalletAccount::new(key());
+    assert_eq!(account.address(), key().address());
     assert_eq!(account.signing_key().public_key(), key().public_key());
     // The key signs alone, at once, with no guardians.
-    let definition = &account.declaration().definition;
+    let definition = account.definition();
     assert_eq!(definition.threshold(), 1);
     assert_eq!(definition.delays(), ledger_core::AccountDelays::NONE);
     assert!(definition.watchtowers().is_empty());
@@ -35,18 +30,14 @@ fn test_an_account_is_its_key_alone_under_its_salt() {
 }
 
 #[test]
-fn test_a_funded_account_of_even_index_is_the_devnet_s_key_alone_under_its_salt() {
+fn test_a_funded_account_of_even_index_is_the_devnet_s_key_alone() {
     for scheme in SignatureScheme::ALL {
         let account = WalletAccount::funded(7, 4, scheme, devnet_delays(10));
         let key = SigningKey::from_seed(scheme, &funded_seed(7, 4, scheme)).unwrap();
+        assert_eq!(account.address(), key.address());
         assert_eq!(
-            account.declaration(),
-            &AccountDeclaration {
-                definition: AccountDefinition::single_key(key.public_key().key_hash()),
-                salt: funded_salt(7, 4),
-            },
-            "{}",
-            scheme.name()
+            account.definition(),
+            &AccountDefinition::initial(key.address())
         );
         assert_eq!(account.guardian(), None);
     }
@@ -71,7 +62,7 @@ fn test_a_funded_account_of_odd_index_has_account_0_as_guardian_and_waits() {
         (3, older, 100),
     ] {
         let account = WalletAccount::funded(7, index, SLH_BLAKE2S, delays);
-        let definition = &account.declaration().definition;
+        let definition = account.definition();
         assert_eq!(account.guardian(), Some(account_0), "account {index}");
         assert_eq!(
             definition.delays(),
@@ -85,7 +76,7 @@ fn test_a_funded_account_of_odd_index_has_account_0_as_guardian_and_waits() {
 fn test_signs_a_transfer_of_an_odd_account_with_account_0_as_its_guardian() {
     let request = ActionRequest {
         network: 7,
-        nonce: 0,
+        nonce: 1,
         price: "2".to_owned(),
         priority: "1".to_owned(),
         signer_set: SignerSetName::Both,
@@ -101,13 +92,10 @@ fn test_signs_a_transfer_of_an_odd_account_with_account_0_as_its_guardian() {
     let odd = WalletAccount::funded(7, 1, SLH_BLAKE2S, devnet_delays(10));
     let account_0 = WalletAccount::funded(7, 0, SLH_BLAKE2S, devnet_delays(10));
     assert_eq!(odd.guardian(), Some(account_0.address()));
-    let body = action_body(odd.declaration(), &request).unwrap();
+    let body = action_body(odd.address(), &request).unwrap();
     assert_eq!(body.check(), Ok(()));
     let signed = sign_action(body, Some(odd.signing_key()), Some(account_0.signing_key())).unwrap();
     let transaction: Transaction = decode_exact(&from_hex(&signed.raw).unwrap()).unwrap();
-    // The node's check before it reads the state: the owner's key is one the declaration
-    // lists, and the guardian's is the key the guardian's own config lists, which the state
-    // holds.
     assert_eq!(
         transaction.verify_signatures(),
         Ok(SignerKeyHashes {
@@ -116,7 +104,7 @@ fn test_signs_a_transfer_of_an_odd_account_with_account_0_as_its_guardian() {
         })
     );
     assert_eq!(
-        account_0.declaration().definition.key_hashes(),
+        account_0.definition().key_hashes(),
         [account_0.signing_key().public_key().key_hash()]
     );
 }
@@ -131,26 +119,19 @@ fn test_gives_the_address_the_browser_build_gives_for_a_funded_account() {
                 .address()
                 .as_bytes()
         ),
-        "0x9dedb80fbc738547153e7ed1fc45bc7c3d6f5745062371d578b9fc32c8ec73b6"
+        "0x9e9e145e840ca3d8bbade52673dad2a9d3c94d7fa82aa5f914acdc8fe35f29dc"
     );
 }
 
 #[test]
-fn test_an_account_made_in_the_wallet_has_the_wallet_s_fixed_salt() {
-    assert_eq!(OWN_ACCOUNT_SALT, Salt([0; 32]));
+fn test_an_account_made_in_the_wallet_uses_its_key_hash() {
     let account = WalletAccount::from_seed_hex(SLH_BLAKE2S, &to_hex(&[9; 48])).unwrap();
     let key = SigningKey::from_seed(SLH_BLAKE2S, &[9; 48]).unwrap();
-    assert_eq!(
-        account.declaration(),
-        &AccountDeclaration {
-            definition: AccountDefinition::single_key(key.public_key().key_hash()),
-            salt: Salt([0; 32]),
-        }
-    );
+    assert_eq!(account.address(), key.address());
     // The wallet's TypeScript test pins the same seed and address for the WebAssembly build.
     assert_eq!(
         to_hex(account.address().as_bytes()),
-        "0x48766a06226b09974ca1ac74c9625ec5c492c47d5d75bca05645c40d2ecd56f4"
+        "0x507c0a92ac9351f68aaa481d154fd15e62c8a7df7e32ef066e66d850f2ed9eda"
     );
 }
 

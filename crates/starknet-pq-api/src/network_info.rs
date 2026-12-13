@@ -18,7 +18,7 @@ pub const API_VERSION: &str = "0.1.0";
 #[serde(rename_all = "snake_case")]
 pub enum TxFormat {
     /// `ledger_core::transaction_kinds::Transaction`: an action's body, which names its
-    /// version, its network and its signer set and carries the account's declaration in the
+    /// version, its network and its signer set and may carry a declaration in the
     /// account's first transaction, with the authorization of that signer set.
     Action,
 }

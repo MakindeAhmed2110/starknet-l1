@@ -144,7 +144,7 @@ describe("ActivityList", () => {
     fireEvent.click(within(row).getByRole("button", { name: "Show details" }));
     expect(
       within(row).getByText(
-        "Reading the block for who sent it… This balance change also holds a transfer of yours, so this is the amount received net of its fee.",
+        "Reading the block for who sent it… This balance change also holds a transaction of yours, so this is the amount received net of its fee.",
       ),
     ).toBeDefined();
   });

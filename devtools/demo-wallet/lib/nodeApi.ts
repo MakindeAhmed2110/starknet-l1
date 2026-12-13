@@ -13,7 +13,7 @@ export const NODE_API_URL = process.env.NEXT_PUBLIC_SPQ_RPC_URL ?? "http://127.0
 
 /**
  * The transaction format this wallet signs: the account design's action
- * (`ledger_core::transaction_kinds`), whose first one declares its account. A node that names
+ * (`ledger_core::transaction_kinds`). A node that names
  * another format refuses what the wallet sends.
  */
 export const WALLET_TX_FORMAT = "action";
@@ -79,7 +79,7 @@ export interface AccountState {
   tipHeight: number | undefined;
   /** The hash of the tip the node read. */
   tipHash: string | undefined;
-  /** Its config at the tip; `undefined` for an account that has declared none yet. */
+  /** Its config at the tip; `undefined` when omitted by an older node. */
   config: AccountConfig | undefined;
 }
 
@@ -136,8 +136,7 @@ export interface BlockTx {
   /** The transfers of an action of transfers, in order; empty for anything else. */
   transfers: BlockTransfer[];
   /**
-   * The definition an account's first transaction declares, its encoding as `0x` hex; `null`
-   * for every later transaction.
+   * Legacy declared definition in hex, or `null` for key-hash accounts.
    */
   definition: string | null;
   /**
@@ -946,8 +945,7 @@ function asName<Name extends string>(value: unknown, names: readonly Name[], wha
 
 /**
  * An action's body as spq_getBlock gives it: its sender, nonce, two prices and what it does, with
- * its transfers when it is a payment and the definition it declares when it is the account's
- * first. A body that lacks a field, or holds transfers in an action that is not a payment, is
+ * its transfers and any legacy definition. A body missing a required field or carrying transfers in a non-payment is
  * malformed.
  */
 export function parseBlockTx(value: unknown): BlockTx {

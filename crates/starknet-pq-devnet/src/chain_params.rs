@@ -6,9 +6,9 @@ use std::num::NonZeroU64;
 use std::sync::Arc;
 
 use ledger_core::{
-    AccountDeclaration, AccountDefinition, AccountDelays, AlertDelays, Amount, BLOCK_GAS_LIMIT,
-    DelayBounds, DelayParams, Encode, KeyHash, MAX_ALERT_STEPS, MAX_DELAY_BOUND_SECONDS,
-    RecoveryDelay, Salt, SigningKey, TipCaps, WatchtowerWhitelist,
+    AccountDefinition, AccountDelays, AlertDelays, Amount, BLOCK_GAS_LIMIT, DelayBounds,
+    DelayParams, Encode, KeyHash, MAX_ALERT_STEPS, MAX_DELAY_BOUND_SECONDS, RecoveryDelay,
+    SigningKey, TipCaps, WatchtowerWhitelist,
 };
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::candidate_book::{CandidateCap, CandidateRefreshSecs};
@@ -30,8 +30,6 @@ use crate::difficulty_adjustment::DifficultyAdjustment;
 /// Domain tag of a funded account's key seed, `H(tag, network id, index, counter)`, so that
 /// networks differ in their genesis accounts.
 pub const FUNDED_KEY_TAG: DomainTag = DomainTag::new("SNPQ/DEVNET-ACCOUNT/v0");
-/// Domain tag of the salt of a funded account's declaration, `H(tag, network id, index)`.
-pub const FUNDED_SALT_TAG: DomainTag = DomainTag::new("SNPQ/DEVNET-ACCOUNT-SALT/v0");
 /// Domain tag of the seed of the key a recovery of [`RECOVERED_ACCOUNT_INDEX`] installs,
 /// `H(tag, network id, index, counter)` as a funded account's key seed is under
 /// [`FUNDED_KEY_TAG`], so that anyone can derive it too.
@@ -100,9 +98,7 @@ pub const FUNDED_TRANSFER_DELAY_SECS: u64 = MIN_TRANSFER_DELAY_SECS;
 pub const LONG_DELAY_BLOCK_INTERVALS: u64 = 10;
 /// The one funded account with recovery on: its guardian, account 0, may replace its key alone,
 /// and the network's wallet has it do so once ([`crate::fake_payments::RECOVERY_NONCE`]). It
-/// has the short delay, so that its recovery is in force soonest, and it
-/// is not account 1, whose address the demo wallet pins. A devnet of 6 accounts or more funds
-/// it; in a smaller one no account has recovery on.
+/// has the short delay. A devnet of fewer than six accounts has no recovery account.
 pub const RECOVERED_ACCOUNT_INDEX: u64 = 5;
 // It has a guardian, and the short delay.
 const _: () = assert!(RECOVERED_ACCOUNT_INDEX % 2 == 1 && !has_long_delay(RECOVERED_ACCOUNT_INDEX));
@@ -178,17 +174,15 @@ pub struct ChainParams {
 /// key is derived from the network id, so anyone can sign for it. Deriving the keys takes a
 /// moment under the hash-based schemes, so this is built once and shared.
 ///
-/// Each account is the one its declaration declares ([`funded_definition`]), under a salt
-/// derived from the network id and the index: its key signs alone, and every other account,
+/// Each account starts at the hash of its public key. Every other account,
 /// those of odd index, has account 0 as its guardian and transfers that wait
 /// [`FUNDED_TRANSFER_DELAY_SECS`], or [`ChainParams::long_delay_secs`] for those of index 3
 /// modulo 4. Account [`RECOVERED_ACCOUNT_INDEX`] alone has recovery on, and a recovery key
-/// anyone can derive too. The genesis state funds the declaration's address, and the account's
-/// first transaction carries the declaration.
+/// anyone can derive too. The wallet installs non-default policies at nonce zero.
 pub struct FundedAccounts {
     keys: Vec<Arc<SigningKey>>,
-    /// The declaration of each account, in account order.
-    declarations: Vec<AccountDeclaration>,
+    /// The intended definition of each account, in account order.
+    definitions: Vec<AccountDefinition>,
     /// The key a recovery of account [`RECOVERED_ACCOUNT_INDEX`] installs; `None` when the
     /// network does not fund that account.
     recovery_key: Option<Arc<SigningKey>>,
@@ -236,20 +230,16 @@ impl FundedAccounts {
                 Arc::clone(&per_thread[thread][position])
             })
             .collect();
-        let mut declarations: Vec<AccountDeclaration> = Vec::with_capacity(keys.len());
+        let mut definitions: Vec<AccountDefinition> = Vec::with_capacity(keys.len());
         for (index, key) in (0..num_accounts).zip(&keys) {
-            // Account 0 is declared first, and only an account of odd index, past it, reads it.
-            let guardian = || declarations[0].address();
+            let guardian = || keys[0].address();
             let definition = funded_definition(
                 index,
                 key.public_key().key_hash(),
                 params.long_delay_secs(),
                 guardian,
             );
-            declarations.push(AccountDeclaration {
-                definition,
-                salt: params.funded_salt(index),
-            });
+            definitions.push(definition);
         }
         let recovery_key = (RECOVERED_ACCOUNT_INDEX < num_accounts).then(|| {
             let seed = params.seed(RECOVERY_KEY_TAG, RECOVERED_ACCOUNT_INDEX);
@@ -259,7 +249,7 @@ impl FundedAccounts {
         });
         Self {
             keys,
-            declarations,
+            definitions,
             recovery_key,
         }
     }
@@ -285,29 +275,25 @@ impl FundedAccounts {
             .filter(|_| index as u64 == RECOVERED_ACCOUNT_INDEX)
     }
 
-    /// The address of account `index`: the address of its declaration.
+    /// The address funded at genesis, independent of the wallet's policy.
     pub fn address(&self, index: usize) -> Address {
-        self.declarations[index].address()
+        self.keys[index].address()
     }
 
-    /// The declaration of account `index`: its definition ([`funded_definition`]), with the
-    /// salt `H(FUNDED_SALT_TAG, network id, index)`.
-    pub fn declaration(&self, index: usize) -> &AccountDeclaration {
-        &self.declarations[index]
+    /// The definition intended for this account after setup.
+    pub fn definition(&self, index: usize) -> &AccountDefinition {
+        &self.definitions[index]
     }
 
-    /// The accounts as the wallet that pays from them takes them, in account order: each
-    /// key, shared, with its declaration, and for one of odd index account 0 as the guardian
-    /// whose key co-signs its payments; for [`RECOVERED_ACCOUNT_INDEX`] also its recovery key
-    /// ([`Self::recovery_key`]), which the wallet signs with once a recovery is in force.
+    /// Wallet accounts with their intended definitions, guardians and recovery keys.
     pub fn wallet_accounts(&self) -> Vec<WalletAccount> {
         let mut accounts: Vec<WalletAccount> = Vec::with_capacity(self.keys.len());
-        for (index, (key, declaration)) in self.keys.iter().zip(&self.declarations).enumerate() {
+        for (index, (key, definition)) in self.keys.iter().zip(&self.definitions).enumerate() {
             let account = match accounts.first() {
-                Some(guardian) if declaration.definition.guardian().is_some() => {
+                Some(guardian) if definition.guardian().is_some() => {
                     let account = WalletAccount::with_guardian(
                         Arc::clone(key),
-                        declaration.clone(),
+                        definition.clone(),
                         guardian,
                     )
                     .expect(
@@ -321,7 +307,7 @@ impl FundedAccounts {
                         _ => account,
                     }
                 }
-                _ => WalletAccount::new(Arc::clone(key), declaration.clone()).expect(
+                _ => WalletAccount::new(Arc::clone(key), definition.clone()).expect(
                     "a funded account of even index lists its key alone, at a threshold of 1, \
                      and names no guardian",
                 ),
@@ -333,9 +319,9 @@ impl FundedAccounts {
 
     /// The state after genesis: every account holds [`FUNDED_BALANCE`].
     pub fn genesis_accounts(&self) -> Vec<(Address, u128)> {
-        self.declarations
+        self.keys
             .iter()
-            .map(|declaration| (declaration.address(), FUNDED_BALANCE))
+            .map(|key| (key.address(), FUNDED_BALANCE))
             .collect()
     }
 }
@@ -451,7 +437,7 @@ impl ChainParams {
             .collect()
     }
 
-    /// The addresses of [`Self::watchtower_indexes`]: those of their declarations, which the
+    /// The addresses of [`Self::watchtower_indexes`]: the hashes of their keys, which the
     /// genesis state funds. Only those keys are derived, not every funded account's.
     pub fn watchtowers(&self) -> Vec<Address> {
         self.watchtower_indexes()
@@ -459,21 +445,7 @@ impl ChainParams {
             .map(|index| {
                 let key = SigningKey::from_seed(self.scheme, &self.funded_seed(index))
                     .expect("a funded seed has the scheme's length");
-                let definition = funded_definition(
-                    index,
-                    key.public_key().key_hash(),
-                    self.long_delay_secs(),
-                    || {
-                        unreachable!(
-                            "a watchtower's index is even, and such an account names no guardian"
-                        )
-                    },
-                );
-                AccountDeclaration {
-                    definition,
-                    salt: self.funded_salt(index),
-                }
-                .address()
+                key.address()
             })
             .collect()
     }
@@ -513,15 +485,6 @@ impl ChainParams {
         }
         seed.truncate(self.scheme.seed_bytes());
         seed
-    }
-
-    /// The salt of funded account `index`'s declaration.
-    fn funded_salt(&self, index: u64) -> Salt {
-        let digest = ledger_hash(
-            FUNDED_SALT_TAG,
-            &[&self.network.0.to_be_bytes(), &index.to_be_bytes()],
-        );
-        Salt(*digest.as_bytes())
     }
 
     /// How the target follows the block times; `None` for a fixed difficulty.

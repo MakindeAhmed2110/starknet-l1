@@ -7,9 +7,9 @@ name: Demo wallet
 on:
   push:
     branches: [main]
-    paths: ["devtools/demo-wallet/**", "crates/ledger_core/**", ".github/workflows/demo-wallet.yml"]
+    paths: ["devtools/demo-wallet/**", "crates/starknet-pq-devnet/src/funded_addresses.in", "crates/ledger_core/**", ".github/workflows/demo-wallet.yml"]
   pull_request:
-    paths: ["devtools/demo-wallet/**", "crates/ledger_core/**", ".github/workflows/demo-wallet.yml"]
+    paths: ["devtools/demo-wallet/**", "crates/starknet-pq-devnet/src/funded_addresses.in", "crates/ledger_core/**", ".github/workflows/demo-wallet.yml"]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'pull_request' && 'PR' || github.sha }}

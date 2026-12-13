@@ -65,9 +65,8 @@ pub struct AccountResult {
     pub exists: bool,
     pub balance: String,
     pub nonce: u64,
-    /// The account's config row with the config in force at the tip; `null` for an account
-    /// that set no definition.
-    pub config: Option<ConfigResult>,
+    /// The config at the tip, initially the single key whose hash is the address.
+    pub config: ConfigResult,
     /// The account's transaction in the pool; `null` when it has none.
     pub pool_tx: Option<String>,
     /// The account's last alert, active or expired; `null` for an account that never raised
@@ -152,7 +151,7 @@ impl AccountResult {
             exists: account.record != AccountRecord::default(),
             balance: account.record.balance.to_string(),
             nonce: account.record.nonce.0,
-            config: config.as_ref().map(ConfigResult::from),
+            config: ConfigResult::from(config),
             pool_tx: account.pool_tx.map(|tx_id| to_hex(tx_id.as_bytes())),
             alert: AlertResult::new(&account.record, delay_params)?,
         })
@@ -337,8 +336,7 @@ pub struct BodyResult {
     pub action: ActionName,
     /// The transfers of a body whose `action` is `transfers`; empty for any other action.
     pub transfers: Vec<TransferResult>,
-    /// The encoded definition the body declares for its account, as hex: an account's first
-    /// transaction carries one. `null` for any later transaction.
+    /// The optional definition declared at nonce zero, as hex. Otherwise `null`.
     pub definition: Option<String>,
     /// What the block did with a transfer: `paid` at once, or `delayed`, queued until
     /// `release_time`. `null` for any other action, and in a block off the current chain.

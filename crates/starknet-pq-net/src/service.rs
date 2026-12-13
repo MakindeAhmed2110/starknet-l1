@@ -119,9 +119,9 @@ pub struct AccountAtTip {
     pub tip: ChainTip,
     pub record: AccountRecord,
     /// The account's config row with its config in force at the tip ([`Node::account_config`]):
-    /// `None` for an account that set no definition, and an error for a row that gives no
+    /// the initial config for an account with no row, and an error for a row that gives no
     /// config in force.
-    pub config: Result<Option<ConfigAtTip>, ConfigRowError>,
+    pub config: Result<ConfigAtTip, ConfigRowError>,
     /// The account's transaction in the pool, if it has one: the pool holds at most one per
     /// account.
     pub pool_tx: Option<TxHash>,

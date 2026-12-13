@@ -53,6 +53,7 @@ function handle(request: SignerRequest): unknown {
         publicKey: key.publicKey,
         scheme: key.scheme,
         guardian: key.guardian ?? null,
+        setup: key.guardian === undefined ? null : JSON.parse(key.setupChange()),
         loadMs,
       };
       return info;

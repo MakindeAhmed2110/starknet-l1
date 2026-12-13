@@ -28,9 +28,7 @@ impl WalletKey {
     /// Funded account `index` of the devnet with network id `network`, under the signature
     /// scheme its standard names `scheme_name` (for example `SLH-BLAKE2s-128s`), whose blocks
     /// come every `block_interval_secs` seconds and whose transfer delays run from
-    /// `min_transfer_delay_secs` to `max_transfer_delay_secs`: its key, and the declaration
-    /// whose address the devnet's genesis state funds. One of odd index names funded account 0
-    /// as its guardian.
+    /// `min_transfer_delay_secs` to `max_transfer_delay_secs` with its requested policy.
     ///
     /// # Errors
     ///
@@ -69,7 +67,7 @@ impl WalletKey {
 
     /// The account of the key that `seed_hex` (`0x` and the scheme's seed length in hex, drawn
     /// at random by the browser) gives under the scheme named `scheme_name`: an account made
-    /// in the wallet, a single-key account under the wallet's fixed salt.
+    /// in the wallet, a single-key account derived from its key.
     #[wasm_bindgen(js_name = fromSeed)]
     pub fn from_seed(scheme_name: &str, seed_hex: &str) -> Result<WalletKey, JsError> {
         let scheme = scheme_named(scheme_name)?;
@@ -77,19 +75,32 @@ impl WalletKey {
         Ok(Self { account })
     }
 
-    /// The account's address, `0x` and 64 hex digits: the address of its declaration, not of
-    /// its key.
+    /// The account's address, `0x` and 64 hex digits.
     #[wasm_bindgen(getter)]
     pub fn address(&self) -> String {
         to_hex(self.account.address().as_bytes())
     }
 
-    /// The account's guardian, `0x` hex, which co-signs its transfers; `undefined` for none.
+    /// The requested guardian, `0x` hex, which co-signs its transfers; `undefined` for none.
     #[wasm_bindgen(getter)]
     pub fn guardian(&self) -> Option<String> {
         self.account
             .guardian()
             .map(|guardian| to_hex(guardian.as_bytes()))
+    }
+
+    /// Owner-signed setup for a fresh guarded account, in the changeDefinition wire format.
+    #[wasm_bindgen(js_name = setupChange)]
+    pub fn setup_change(&self) -> Result<String, JsError> {
+        let policy = self.account.definition();
+        let change = ledger_core::DefinitionChange {
+            transfer_delay_seconds: Some(policy.transfer_delay_seconds()),
+            owner_delay_seconds: Some(policy.owner_delay_seconds()),
+            recovery_delay: Some(policy.recovery_delay()),
+            guardian: Some(policy.guardian()),
+            ..Default::default()
+        };
+        to_json(&crate::transaction_view::change_view(&change))
     }
 
     /// The public key, `0x` hex.
@@ -136,9 +147,9 @@ impl WalletKey {
     ) -> Result<String, JsError> {
         let request = parse_json::<ActionRequest>(request_json)?;
         let context = parse_json::<PreviewContext>(context_json)?;
-        let declaration = self.account.declaration();
-        let body = action_body(declaration, &request).map_err(to_js_error)?;
-        let preview = preview_action(declaration, &body, &context).map_err(to_js_error)?;
+        let address = self.account.address();
+        let body = action_body(address, &request).map_err(to_js_error)?;
+        let preview = preview_action(address, &body, &context).map_err(to_js_error)?;
         to_json(&preview)
     }
 }
@@ -146,7 +157,7 @@ impl WalletKey {
 impl WalletKey {
     fn signed(&self, request_json: &str, guardian: Option<&WalletKey>) -> Result<String, JsError> {
         let request = parse_json::<ActionRequest>(request_json)?;
-        let body = action_body(self.account.declaration(), &request).map_err(to_js_error)?;
+        let body = action_body(self.account.address(), &request).map_err(to_js_error)?;
         let own_key = self.account.signing_key();
         let (owner_key, guardian_key) = match request.signer_set {
             SignerSetName::Owner => (Some(own_key), None),

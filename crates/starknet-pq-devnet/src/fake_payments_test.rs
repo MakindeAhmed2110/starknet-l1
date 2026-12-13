@@ -1,8 +1,7 @@
-use ledger_core::gas::{BODY_BYTE_GAS, DEFINITION_BYTE_GAS};
 use ledger_core::{AccountRecord, BoundedVec, ConfigInForce, DefinitionChange, SignerKeyHashes};
 use starknet_pq_p2p::transaction::SignatureScheme;
 
-/// The gas of a fabricated payment after its account's first: one signature verification, the
+/// The gas of a fabricated payment signed by the owner alone: one signature verification, the
 /// fee's balance change and the transfer's, and a body of 136 bytes at 16 gas a byte.
 const PINNED_GAS: u64 = 50_000 + 2 * 500 + 136 * 16;
 
@@ -73,29 +72,17 @@ fn every_payment_has_the_fake_payment_gas() {
             price: payment.price,
             priority: payment.priority,
             signer_set: SignerSet::Owner,
-            declaration: (nonce == 0).then(|| accounts.declaration(account).clone()),
+            declaration: None,
             action: Action::Transfers(payment.transfers),
         }
     };
     for account in 0..accounts.len() {
-        for nonce in [1, 2, 1_000_000] {
+        for nonce in [0, 1, 2, 1_000_000] {
             assert_eq!(
                 action_least_gas(&body_of(account, nonce)),
                 fake_payment_gas()
             );
         }
-        // An account's first payment also carries its declaration: the bytes of it in the
-        // body, and the definition it writes.
-        let first = body_of(account, 0);
-        let declaration = accounts.declaration(account);
-        let num_declaration_bytes = declaration.encoded_len() as u64;
-        let num_definition_bytes = declaration.definition.encoded_len() as u64;
-        assert_eq!(
-            action_least_gas(&first),
-            fake_payment_gas()
-                + num_declaration_bytes * BODY_BYTE_GAS
-                + num_definition_bytes * DEFINITION_BYTE_GAS
-        );
     }
 }
 
@@ -144,14 +131,27 @@ fn payments_stay_between_the_paying_accounts() {
 #[test]
 fn test_an_account_with_a_long_delay_cancels_a_payment_and_overdraws_another() {
     let mut payments = FakePayments::new(accounts(), 8, 3);
-    for nonce in 0..8 {
+    for account in 0..8 {
+        let payment = payments.payment(account, 0);
+        let expected = if account % 2 == 1 {
+            Order::Configure {
+                price: payment.price,
+                priority: payment.priority,
+            }
+        } else {
+            Order::Pay(payment)
+        };
+        assert_eq!(payments.next_order(account, 0), expected);
+        assert!(!payments.is_urgent(account, 0));
+    }
+    for (phase, nonce) in (1..=8).enumerate() {
         // Accounts 3 and 7 wait long: a payment, a cancel, a payment of the overdrawn amount
         // and an overdraft, the last three at the price and priority of the payment at their
         // nonce. The cancel and the overdraft go ahead of the other accounts' turns.
         for account in [3, 7] {
             let payment = payments.payment(account, nonce);
             let (price, priority) = (payment.price, payment.priority);
-            let expected = match nonce % 4 {
+            let expected = match phase % 4 {
                 0 => Order::Pay(payment),
                 1 => Order::Cancel { price, priority },
                 2 => Order::Pay(Payment {
@@ -165,7 +165,7 @@ fn test_an_account_with_a_long_delay_cancels_a_payment_and_overdraws_another() {
                 _ => Order::Overdraw { price, priority },
             };
             assert_eq!(payments.next_order(account, nonce), expected);
-            assert_eq!(payments.is_urgent(account, nonce), nonce % 2 == 1);
+            assert_eq!(payments.is_urgent(account, nonce), nonce % 2 == 0);
         }
         // The others pay at every nonce, in turn, but account 5 at its recovery's.
         for account in [0, 1, 2, 4, 6] {
@@ -179,9 +179,9 @@ fn test_an_account_with_a_long_delay_cancels_a_payment_and_overdraws_another() {
 }
 
 #[test]
-fn test_account_5_is_recovered_at_nonce_1_and_pays_at_every_other_nonce() {
+fn test_account_5_recovers_after_setup_and_then_pays() {
     let mut payments = FakePayments::new(accounts(), 8, 3);
-    for nonce in 0..8 {
+    for nonce in 1..=8 {
         // The recovery takes the price and the priority of the payment at its nonce, and waits
         // its turn like a payment.
         let payment = payments.payment(5, nonce);
@@ -213,18 +213,18 @@ fn test_the_wallet_has_account_0_alone_recover_account_5_then_pays_with_its_reco
         nonce: Nonce(nonce),
         ..AccountRecord::default()
     };
-    let in_force = |definition| ConfigInForce {
+    let in_force = |definition, cancel_count| ConfigInForce {
         definition,
-        cancel_count: 0,
+        cancel_count,
         pending_change: None,
     };
     let guardian_key_hash = accounts.key(0).public_key().key_hash();
     let recovery_key_hash = accounts.recovery_key(5).unwrap().public_key().key_hash();
-    // Account 0 and account 5 have declared themselves.
-    wallet.observe(0, record(1), 1_000);
+    // Account 5 has installed its policy.
+    wallet.observe(0, record(0), 1_000);
     wallet.observe(5, record(RECOVERY_NONCE), 1_000);
-    let declared = accounts.declaration(5).definition.clone();
-    wallet.observe_config(5, Some(in_force(declared.clone())));
+    let policy = accounts.definition(5).clone();
+    wallet.observe_config(5, in_force(policy.clone(), 1));
     // The recovery: account 0's key alone signs a change to the recovery key alone, at a
     // threshold of 1.
     let recovery = wallet
@@ -251,7 +251,7 @@ fn test_the_wallet_has_account_0_alone_recover_account_5_then_pays_with_its_reco
     // Once it is in force, the payment at the next nonce is signed by the recovery key, with
     // account 0's.
     wallet.observe(5, record(RECOVERY_NONCE + 1), 1_010);
-    wallet.observe_config(5, Some(in_force(declared.with_change(&change).unwrap())));
+    wallet.observe_config(5, in_force(policy.with_change(&change).unwrap(), 2));
     let payment = wallet
         .send(5, payments.order(5, RECOVERY_NONCE + 1), 1_010)
         .unwrap();
@@ -289,6 +289,14 @@ fn test_the_overdrawn_amount_is_far_above_the_most_a_fake_payment_costs_in_fees(
     };
     wallet.observe(0, balance.clone(), 1_000);
     wallet.observe(3, balance, 1_000);
+    wallet.observe_config(
+        3,
+        ConfigInForce {
+            definition: accounts.definition(3).clone(),
+            cancel_count: 2,
+            pending_change: None,
+        },
+    );
     let highest_price = FAKE_MAX_BASE_PRICE + u128::from(MAX_FAKE_PRIORITY);
     let overdraft = wallet
         .send(

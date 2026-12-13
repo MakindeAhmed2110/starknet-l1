@@ -40,6 +40,13 @@ function change(overrides: Partial<BalanceChange>): BalanceChange {
 }
 
 describe("activityOf", () => {
+  it("counts a guardian setup as our nonce change with only a fee", () => {
+    const setup = sent({ kind: "setup", nonce: 0, transfers: [], amount: "0" });
+    const block = change({ nonceBefore: 0, nonceAfter: 1, delta: "-500" });
+    expect(activityOf(me, [setup], [block])).toEqual([{ kind: "sent", at: setup.sentAt, entry: setup }]);
+    expect(ownRowHashes([setup], me).has(setup.hash)).toBe(true);
+  });
+
   it("takes a nonce move as this browser's transfer when it sent one at that nonce", () => {
     const items = activityOf(me, [sent({})], [change({})]);
     expect(items.map((item) => item.kind)).toEqual(["sent"]);
