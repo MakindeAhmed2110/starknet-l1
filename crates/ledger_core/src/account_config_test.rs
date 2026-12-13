@@ -344,6 +344,25 @@ fn due() -> ConfigInForce {
 }
 
 #[test]
+fn test_the_initial_config_in_force_is_the_initial_definition_with_nothing_canceled_or_pending() {
+    let account = address(3);
+    let initial = ConfigInForce {
+        definition: AccountDefinition::initial(account),
+        cancel_count: 0,
+        pending_change: None,
+    };
+    assert_eq!(ConfigInForce::initial(account), initial);
+    // It is what a new row of the initial definition has in force, at every timestamp.
+    let row = AccountConfig::new(AccountDefinition::initial(account));
+    for timestamp in [0, REQUESTED_AT, u64::MAX] {
+        assert_eq!(
+            row.in_force(timestamp, &params(), no_record_is_read),
+            Ok(initial.clone())
+        );
+    }
+}
+
+#[test]
 fn test_a_row_with_an_empty_slot_has_its_stored_config_in_force() {
     let config = AccountConfig::from_parts(stored(), 4, None);
     for timestamp in [0, REQUESTED_AT, u64::MAX] {

@@ -147,12 +147,17 @@ and `ledger_core::account_definition`; a node carries and applies these transact
 item 34 says, with what of it is provisional):
 
 28. **Accounts with configs, delayed transfers and alerts.** A transaction is one of the account
-    design's. An account is declared by its first transaction, which
-    carries its config (the hashes of its keys, item 31; a threshold; three delays; watchtowers; at most
-    one guardian) with a salt, and the hash of that declaration is the account's address. The code calls a
+    design's. An account has a config (the hashes of its keys, item 31; a threshold; three delays;
+    watchtowers; at most one guardian). An account with no config row has its **initial config**: the
+    one key whose hash is its address, at threshold 1, with no delay, no watchtower and no guardian
+    (`AccountDefinition::initial`). An address is then the hash of one public key
+    (`PublicKey::address`), the hash a config holds for that key. Its first transaction may instead
+    declare a config: it carries the config with a salt, and the hash of that declaration is the
+    account's address. The declaration is being removed: a config other than the initial one is to be
+    set by a config change alone. The code calls a
     config an account definition (`AccountDefinition`) and a guardian's signers the custodian's. A
     transaction is an **action**: transfers, a partial change of the config, or an alert that raises the
-    sender's own alert; the account's first action, at nonce 0, also carries the declaration. Item 30 has
+    sender's own alert; the account's first action, at nonce 0, may also carry a declaration. Item 30 has
     the rules. An action is the one kind of transaction: its encoding starts with the kind byte 0, and no
     other kind byte decodes. Unlike item 8, an account may have several transfers waiting.
     An action is authorized by the account's keys at its threshold and, when its body names the signer
@@ -283,7 +288,7 @@ through them (`Executor::apply_kinds`, item 34):
       it co-signs.
 
     An action's body is held to five rules on its own (`ActionBody::check`), before any state is read or any
-    signature verified: a declaration is present exactly at nonce 0; the declaration hashes to the sender;
+    signature verified: a declaration is present only at nonce 0; the declaration hashes to the sender;
     a body the guardian alone signs is a recovery, a config change with no declaration that names no field
     but the owner's key hashes and threshold (item 30); an alert is not signed with the custodian; and
     every transfer moves a positive amount (the Amount rule of section 4.1). The second is not left to
@@ -328,13 +333,14 @@ through them (`Executor::apply_kinds`, item 34):
     2. the nonce;
     3. the sender's config in force at the block's timestamp: the config its first action declares, which
        is held to what the network allows and written whatever the action then does, or the one its row
-       gives. An account past its first action with no row is invalid;
+       gives, or its initial config (item 28) when it has no row. The guardian's config is read the same
+       way, so a guardian with no row signs with the key its address is the hash of;
     4. the signers, one key per signer of the body's signer set, as a transaction carries one signature
        per signer: the keys are those of that set and of no other; the set is one the action may have on
        this account, and for `guardian` its config in force has a recovery delay that is not "never"; the
        owner's key is a key of the config in force, whose threshold one signature meets; for `both` and
-       `guardian`, the guardian's key likewise under the guardian's own config in force, which must be in
-       the state. A config with a threshold above one has no transaction that meets it;
+       `guardian`, the guardian's key likewise under the guardian's own config in force (its
+       initial config when it has no row). A config with a threshold above one has no transaction that meets it;
     5. what the kind asks, as above;
     6. the price, at least the block's base price, and what the gas costs at it;
     7. the balance.
@@ -363,7 +369,7 @@ For the config in the state (sections 4.2 and 5.1; the node storage layout desig
     three delays (`ledger_core::DelayBounds`, item 30) are enforced where a config enters the state.
     The keys themselves are carried by the authorizations they sign: an authorization is valid under a
     config when its key hashes to one of the config's key hashes and its signature verifies under
-    the key. The state table `account_configs` has one row per account that declared a config. The row
+    the key. The state table `account_configs` has one row per account that declared or changed a config. The row
     holds the **stored config**, as a transaction carries it, then a **cancel count** and one slot for a
     **pending config change**: the change as its transaction carries it, the signer set that signed it and
     the timestamp of its request. The stored config is under the bounds of item 28 (1 to 8 key hashes, a
@@ -386,9 +392,9 @@ For the config in the state (sections 4.2 and 5.1; the node storage layout desig
     folds the due change into the stored config. A change that is due counts as an empty slot. A row
     whose pending change gives no config in force (it does not apply, a
     watchtower's record holds an alert no action writes) is the state breaking its own rule, reported
-    with a typed error (`ConfigRowError`). Which accounts have a row is decided only provisionally:
-    every account declares a config at nonce 0 (the transactions design, question 9), and an account
-    that declared none has no row.
+    with a typed error (`ConfigRowError`). An account that neither declared nor changed a config has no row, and its
+    initial config (item 28) in force. A delayed transfer's sender always has a row, since the initial
+    config has no wait.
 
 Two more rules, numbered after the account design's: one of consensus and one of the encoding.
 
@@ -829,7 +835,7 @@ validation, execution) is section 4.
   checks with the hashes of those keys (item 30).
 - The body, in the order it is encoded: the version, the network, the sender, the nonce, `price` (the most it
   pays per unit of gas), `priority` (the most of `price` that goes to the producer), the signer set, the
-  declaration at nonce 0 and only there, and the action: transfers, a config change or an alert. A transfer is
+  declaration, which only a body at nonce 0 may carry, and the action: transfers, a config change or an alert. A transfer is
   `(address, amount)`, with a positive amount (4.1). No field bounds its gas: the encoding's caps do (item 33).
 - What a transaction pays per unit of gas in a block with base price `base_price`: the base price, which is
   burned, and `priority_fee = min(priority, price − base_price)`, which goes to the producer. Never more than
@@ -1356,7 +1362,7 @@ are marked *policy*. Discovery traffic is handled by `discv5` (section 1).
 | Stored blocks (all forks; stateless validation passed) and their total work | tables `headers`, `block_txs`, `tx_blocks` |
 | Current chain and tip | tables `main_chain`, `chain_meta` |
 | **Account state at the tip: balance, nonce, alert level and the time the alert was raised, per address** | table `accounts` (5.1), with the executor's cache in front of it (4.2) |
-| Config rows of the accounts that declared a config: the stored config with key hashes, a cancel count and a pending change (read and written by the executor's rules for the transaction kinds) | table `account_configs` (5.1), read from the storage and not cached (4.2) |
+| Config rows of the accounts that declared or changed a config: the stored config with key hashes, a cancel count and a pending change (read and written by the executor's rules for the transaction kinds) | table `account_configs` (5.1), read from the storage and not cached (4.2) |
 | The queue of delayed transfers and its next sequence number (read and written by the executor's rules for the transaction kinds) | tables `delayed_transfers` and `delayed_meta` (5.1), read from the storage and not cached (4.2) |
 | Undo records of the current chain's blocks | table `block_undo` (5.1) |
 | Pending blocks and the transactions only they need | maps `pending_blocks`, `waiting_on_tx`, `waiting_on_parent`, `listed_by_pending`, `held_for_pending` (memory only) |
@@ -1438,7 +1444,7 @@ The executor is a component of the node, not a separate role. It owns the accoun
   the record (item 29): it is in `account_configs`. Below, a record is written `(balance, nonce)`.
 - Table `account_configs` (5.1): address → the account's config row: the stored config, as a
   transaction carries it, with each key as its hash, a cancel count and one pending config change
-  (item 31). An address with no row declared no config. The executor's rules for the transaction
+  (item 31). An address with no row has its initial config (item 28). The executor's rules for the transaction
   kinds read and write it (item 30), and they read it only as the config
   in force at a block's timestamp.
 - Tables `delayed_transfers` and `delayed_meta` (5.1): the **queue of delayed transfers**, one row per
@@ -1544,7 +1550,7 @@ answering an earlier `GetTxs` for that ID), and the request waits for its reply 
 1. Malformed or over the size limit → protocol violation (4.8).
 2. **Never includable** → don't admit or forward; protocol violation (4.8), since an honest node never forwards such a
    transaction: a signature scheme other than the network's, another network (the node's check), a body invalid on its
-   own (`ActionBody::check`: no declaration at nonce 0, a declaration away from nonce 0 or one that does not hash to the
+   own (`ActionBody::check`: a declaration away from nonce 0 or one that does not hash to the
    sender, the guardian alone as the signer set of anything but a recovery (item 30), an alert the guardian signs, an amount that is not positive: Amount
    rule, 4.1), or an empty list of transfers.
 3. **A pending block lists this copy** (`listed_by_pending`): its ID with the keys of its signatures
@@ -1946,7 +1952,7 @@ this and needs a new decision.
 | `main_chain` | `height` → `block_hash` | The current chain. | E4, E5 |
 | `chain_meta` | key → value | `tip` (hash, height, total work). `latest_chain_proof`: the node's latest chain proof (8.4). | E4, E5; the chain proof when the proven chain changes (8.4 to 8.6) |
 | `accounts` | address → `(balance, nonce, alert level, time the alert was raised)` | The account state after `chain_meta.tip`. Changed only together with the tip, in the same write batch. No row = no record: balance 0, nonce 0, no alert (4.1). On disk: 33 bytes, the balance, the nonce, the level as one byte and the time as a `u64`, which is 0 in every row until a rule writes it. | E4, E5 |
-| `account_configs` | address → `((List[key hash], threshold, transfer delay, owner delay, recovery delay or never, List[watchtower], guardian or none), cancel count, pending change or none)` | The config row of an account that set a definition (4.2, item 31). First the definition, as a transaction carries it, with each key as its hash: 1 to 8 key hashes, the number of them that sign (1 to their number), the three delays in seconds (the transfer delay at most the owner delay, the owner delay at most 365 days, the recovery delay never or from the owner delay to 365 days, and never when there is no guardian; the network's bounds on the three delays, item 30, are parameters and no bound of the row: the shortest transfer delay, which holds only an account with a guardian, and the longest transfer, owner and recovery delays), at most 8 watchtower addresses and at most one guardian address. On disk: a `u32` count and the key hashes, the threshold as one byte, the transfer delay and the owner delay as a `u64` each, the recovery delay as one byte that is 0 for never or 1 followed by a `u64`, a `u32` count and the watchtowers, then one byte that is 0 for no guardian or 1 followed by its address: 27 bytes, 8 more with a recovery delay, and 32 per key hash or address, so 155 for two of three keys with one watchtower, and at most 579. Each list is sorted with no entry twice, and a row that breaks a bound or the order does not decode. Then the cancel count as a `u64`, and one byte that is 0 for no pending change or 1 followed by it: the change as a transaction carries it, the signer set as one byte (0 the owner, 1 the owner and the guardian, 2 the guardian) and the time of the request as a `u64`. The executor's rules for the transaction kinds write them (item 30) when the node connects a block (`Executor::apply_kinds`), and read the row only as the config in force at a block's timestamp (item 31). The row gained them, and the definition its three delays in place of one, before any node wrote a row, so without a new format version. No row = the account declared no config. State after `chain_meta.tip`, changed only together with the tip. | E4, E5 |
+| `account_configs` | address → `((List[key hash], threshold, transfer delay, owner delay, recovery delay or never, List[watchtower], guardian or none), cancel count, pending change or none)` | The config row of an account that declared or changed a config (4.2, item 31). First the definition, as a transaction carries it, with each key as its hash: 1 to 8 key hashes, the number of them that sign (1 to their number), the three delays in seconds (the transfer delay at most the owner delay, the owner delay at most 365 days, the recovery delay never or from the owner delay to 365 days, and never when there is no guardian; the network's bounds on the three delays, item 30, are parameters and no bound of the row: the shortest transfer delay, which holds only an account with a guardian, and the longest transfer, owner and recovery delays), at most 8 watchtower addresses and at most one guardian address. On disk: a `u32` count and the key hashes, the threshold as one byte, the transfer delay and the owner delay as a `u64` each, the recovery delay as one byte that is 0 for never or 1 followed by a `u64`, a `u32` count and the watchtowers, then one byte that is 0 for no guardian or 1 followed by its address: 27 bytes, 8 more with a recovery delay, and 32 per key hash or address, so 155 for two of three keys with one watchtower, and at most 579. Each list is sorted with no entry twice, and a row that breaks a bound or the order does not decode. Then the cancel count as a `u64`, and one byte that is 0 for no pending change or 1 followed by it: the change as a transaction carries it, the signer set as one byte (0 the owner, 1 the owner and the guardian, 2 the guardian) and the time of the request as a `u64`. The executor's rules for the transaction kinds write them (item 30) when the node connects a block (`Executor::apply_kinds`), and read the row only as the config in force at a block's timestamp (item 31). The row gained them, and the definition its three delays in place of one, before any node wrote a row, so without a new format version. No row = the account neither declared nor changed a config, and has its initial config (item 28). State after `chain_meta.tip`, changed only together with the tip. | E4, E5 |
 | `delayed_transfers` | `(release time, sequence number)` → `(tx ID, sender, requested at, cancel count, records paid for, List[transfer])` | The queue of delayed transfers (4.2), written when a transfer comes to wait and read, deleted and rewritten by the release phase of a block (item 30), both when the node connects a block (`Executor::apply_kinds`). The key is 16 bytes, the release time then the sequence number, each a big-endian `u64`, so the order of the table is the order of the queue: by release time, then by the order the transfers were queued in. The row: the ID of the transaction that requested the transfer, its sender, the timestamp of the block that included the request and the sender's cancel count at the request as `u64`s, the number of recipient records the request paid to create in one byte, then the transfers as a transaction carries them (133 bytes for one recipient). More records paid for than transfers does not decode. Read in key order: the first row at or after a key. State after `chain_meta.tip`, changed only together with the tip. | E4, E5 |
 | `delayed_meta` | `"next_sequence_number"` → `u64` | The sequence number the next queued transfer takes (4.2), the one row of the table. No row = 0, where the counter starts. State after `chain_meta.tip`, changed only together with the tip. | E4, E5 |
 | `block_undo` | `block_hash` → `List[(state table, key, value before the block or absent)]`, in key order, one entry per row | The undo record of each block of the current chain (4.2): the state rows the block wrote, each as it was before the block. The state tables are `accounts`, `account_configs`, `delayed_transfers` and `delayed_meta`, so a key is an address, the 16 bytes of a queued transfer's key, or nothing for the one row of `delayed_meta`. On disk: a `u32` count, then per entry the table's tag byte (0 for `accounts`, 1 for `account_configs`, 2 for `delayed_transfers`, 3 for `delayed_meta`), the key, and a byte that is 0 for a row that was absent or 1 followed by the length-prefixed row, which for `delayed_meta` is the counter as 8 little-endian bytes. An unknown tag, entries out of key order, a repeated entry and an entry marked as a row that existed whose value is the one an absent row reads as (the empty record, or the counter at 0; no definition and no queued transfer have no value to carry) do not decode. Written when the block is connected, deleted when it is disconnected; a side-chain block has none. How far back they are kept: *open* (4.9). | E4, E5 |
@@ -2878,7 +2884,7 @@ For each covered transaction, as it executes under the keys its block's transact
 | Kind | Account | Bits expected |
 |---|---|---|
 | Action | The body's `sender` | Owner when the signer set is `owner` or `both`, custody when it is `both` or `guardian` |
-| Action with nonce 0 | `sender`; the definition is the body's declaration, which must hash to it | The same |
+| Action with nonce 0 | `sender`; the definition is the body's declaration, which must hash to it, or the sender's initial one when the body carries none | The same |
 
 - The entries are what the proof must cover: the keys the list names. A record that names other keys is
   refused before its proof is checked (8.4), and a proof that is not of those entries does not verify (8.5).

@@ -88,6 +88,16 @@ pub struct ConfigInForce {
 }
 
 impl ConfigInForce {
+    /// What an account with no config row has in force, at every timestamp: its initial
+    /// definition ([`AccountDefinition::initial`]), a cancel count of 0 and no pending change.
+    pub fn initial(address: Address) -> Self {
+        Self {
+            definition: AccountDefinition::initial(address),
+            cancel_count: 0,
+            pending_change: None,
+        }
+    }
+
     /// The account's row after it requests `change`, signed by `signer_set`, in a block
     /// stamped `requested_at`, in seconds. The stored config becomes the config in force,
     /// which folds in a change that was due; the cancel count grows by one, which cancels
@@ -128,9 +138,11 @@ pub struct PendingChangeTiming {
     pub alert_hold_end: Option<u64>,
 }
 
-/// An account's config row: the definition it set, how many times its delayed transfers were
-/// canceled, and the config change it has pending, if any. An account that set no definition
-/// has no row.
+/// An account's config row: its definition as its last folded change left it (the one it
+/// declared, or its initial one, until a change is folded in), how many times its delayed
+/// transfers were canceled, and the config change it has pending, if any. An account that
+/// neither declared nor changed a config has no row, and has its initial config
+/// ([`ConfigInForce::initial`]).
 ///
 /// Encoded as its fields in declaration order; the pending change is one byte, 0 for none or
 /// 1, then the change.

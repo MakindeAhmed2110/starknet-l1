@@ -58,11 +58,11 @@ fn errors() -> Vec<(ApiError, i32, &'static str, Option<Value>)> {
         (ApiError::WaitingFull, 10, "WAITING_FULL", None),
         (
             ApiError::RuleNotMet {
-                rule: "NoDefinition".to_owned(),
+                rule: "NoRecipient".to_owned(),
             },
             11,
             "RULE_NOT_MET",
-            Some(json!({"rule": "NoDefinition"})),
+            Some(json!({"rule": "NoRecipient"})),
         ),
         (ApiError::TransferBlocked, 31, "TRANSFER_BLOCKED", None),
         (

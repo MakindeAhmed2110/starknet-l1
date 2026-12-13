@@ -265,6 +265,22 @@ fn a_definition_is_27_bytes_and_32_per_key_hash_or_address() {
 }
 
 #[test]
+fn the_initial_definition_of_an_address_is_the_single_key_definition_of_its_key() {
+    // An address is the hash of one key, the hash a definition holds for that key.
+    let signer = crate::SigningKey::slh_blake2s_128s(&[7; 48]);
+    assert_eq!(signer.address().0, signer.public_key().key_hash().0);
+    assert_eq!(
+        AccountDefinition::initial(signer.address()),
+        AccountDefinition::single_key(signer.public_key().key_hash())
+    );
+    // The key hash is the address's bytes, whatever they are the hash of.
+    assert_eq!(
+        AccountDefinition::initial(Address(Digest([5; 32]))),
+        AccountDefinition::single_key(key_hash(5))
+    );
+}
+
+#[test]
 fn a_single_key_definition_is_the_one_new_gives_for_one_key_alone() {
     let only_key = key_hash(1);
     let single = AccountDefinition::single_key(only_key);

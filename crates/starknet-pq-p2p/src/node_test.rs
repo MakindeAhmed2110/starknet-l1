@@ -903,16 +903,9 @@ fn a_transaction_outside_the_networks_limits_disconnects_its_sender() {
             ..body(1, 0, 2, 2, 100)
         },
     );
-    // A body that breaks a rule it is held to on its own: a first transaction that carries
-    // no declaration of its account.
-    let undeclared = signed_by(
-        1,
-        ActionBody {
-            declaration: None,
-            ..body(1, 0, 2, 2, 100)
-        },
-    );
-    for tx in [other_scheme, other_network, undeclared] {
+    // A body that breaks a rule it is held to on its own: a transfer of no amount.
+    let no_amount = signed_by(1, body(1, 0, 2, 2, 0));
+    for tx in [other_scheme, other_network, no_amount] {
         let mut config = funded(&[(1, FUNDS)]);
         config
             .genesis_accounts

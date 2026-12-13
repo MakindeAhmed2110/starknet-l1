@@ -2,11 +2,12 @@
 //! (`docs/agents/WORKING_DESIGN.md`, items 28 and 31; requirements AS-N-01 and AS-N-04 to
 //! AS-N-09).
 //!
-//! An [`AccountDefinition`] is what the state holds for a declared account. An
-//! [`AccountDeclaration`] is a definition with a salt: what the account's first transaction
-//! carries, and whose hash is the account's address ([`AccountDeclaration::address`]). A
-//! [`DefinitionChange`] is what a later transaction carries to change some of the definition's
-//! fields ([`AccountDefinition::with_change`]).
+//! An [`AccountDefinition`] is what the state holds for an account that declared or changed
+//! its config; an account with no row has its initial definition
+//! ([`AccountDefinition::initial`]). An [`AccountDeclaration`] is a definition with a salt:
+//! what an account's first transaction may carry, and whose hash is then the account's
+//! address ([`AccountDeclaration::address`]). A [`DefinitionChange`] is what a transaction
+//! carries to change some of the definition's fields ([`AccountDefinition::with_change`]).
 //!
 //! A definition holds each of its keys as the key's hash
 //! ([`PublicKey::key_hash`](crate::PublicKey::key_hash)), and so does a declaration and a
@@ -182,7 +183,8 @@ impl fmt::Display for AccountDefinitionError {
 impl std::error::Error for AccountDefinitionError {}
 
 /// An account definition: the fields of the requirements' field table, within their allowed
-/// values, with at most one guardian. What the state holds for a declared account.
+/// values, with at most one guardian. What the state holds for an account that
+/// declared or changed its config.
 /// Built only through [`Self::new`] or decoding, which check the fields.
 ///
 /// Each key that may sign is held as its hash, so the encoding is 27 bytes, 8 more with a
@@ -261,6 +263,18 @@ impl AccountDefinition {
             watchtowers: Vec::new(),
             guardian: None,
         }
+    }
+
+    /// The initial definition of the account at `address`, which it has while it has no
+    /// config row, that is until its first action declares a config or its first config
+    /// change is requested: [`Self::single_key`] of the key whose hash is `address`. For an
+    /// address that is the hash of one public key
+    /// ([`PublicKey::address`](crate::PublicKey::address)), the same hash a definition holds
+    /// for a key, that key signs for it and no other does. An address that is the hash of a
+    /// declaration is the hash of no key, so nothing signs under its initial definition: such
+    /// an account acts first with its declaration.
+    pub fn initial(address: Address) -> Self {
+        Self::single_key(KeyHash(address.0))
     }
 
     /// The hashes of the keys that may sign for the account, in increasing order (AS-N-01).
@@ -360,8 +374,9 @@ impl AccountDefinition {
     }
 }
 
-/// What the account's first transaction carries: its definition and a salt. The
-/// account's address is the ledger hash of this under [`DEFINITION_ADDRESS_TAG`], so the
+/// What the first transaction of an account that declares its config carries: its definition
+/// and a salt. That account's address is the ledger hash of this under
+/// [`DEFINITION_ADDRESS_TAG`], so the
 /// address is fixed before any transaction exists, and the declaration is checked by hashing
 /// it. The nonce is the transaction body's, not part of this.
 ///

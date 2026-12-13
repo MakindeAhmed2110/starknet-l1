@@ -1,7 +1,8 @@
 use ledger_core::{
-    AccountDefinitionError, AccountDelays, ActionBodyError, BoundedVec, DefinitionChange,
-    DefinitionDelayError, DelayBounds, DelayParams, DelayedTransfer, DelayedTransferKey,
-    MAX_BLOCK_TIMESTAMP, PendingChange, PendingNotDue, RecoveryDelay, SignerSet,
+    AccountDefinitionError, AccountDelays, ActionBodyError, BoundedVec, ConfigInForce,
+    DefinitionChange, DefinitionDelayError, DelayBounds, DelayParams, DelayedTransfer,
+    DelayedTransferKey, MAX_BLOCK_TIMESTAMP, PendingChange, PendingNotDue, RecoveryDelay,
+    SignerSet,
 };
 
 use proptest::prelude::*;
@@ -9,9 +10,7 @@ use proptest::prelude::*;
 use crate::authorization_record::{KeyBits, RecordSigners, SignerKeys};
 use crate::executor::StateFailure;
 use crate::hash::Address;
-use crate::storage::{
-    AccountConfig, AccountDefinition, AccountRecord, AlertLevel, StateRow, Storage,
-};
+use crate::storage::{AccountConfig, AccountDefinition, AccountRecord, AlertLevel, Storage};
 use crate::test_world::{
     DAY, FUNDS, GRID, HOUR, MIN_TRANSFER_DELAY, PRIORITY, PRODUCER, REWARD, START, STEPS, TIP_CAP,
     TestAccount, Tx, World, account, account_of, alert, change, fee, fresh, guarded, key_hash,
@@ -123,12 +122,6 @@ fn test_a_body_is_checked_on_its_own_before_the_state_is_read() {
             network: ledger_core::NetworkId(10)
         }
     );
-    // No declaration at nonce 0, whatever the account's nonce is.
-    let no_declaration = valid.clone().with_body(|body| body.nonce = Nonce(0));
-    assert_eq!(
-        world.failure(START, &no_declaration),
-        TxFailure::Body(ActionBodyError::NoDeclarationAtNonceZero)
-    );
     // The guardian alone signs a recovery and nothing else, on any account.
     let by_guardian = valid
         .clone()
@@ -142,12 +135,11 @@ fn test_a_body_is_checked_on_its_own_before_the_state_is_read() {
         world.failure(START, &zero_amount),
         TxFailure::Body(ActionBodyError::NonPositiveAmount)
     );
-    for nonce in [0, 2] {
-        let wrong_nonce = transfer(&alice, nonce, &[(fresh(0x51), 5)]).with_body(|body| {
-            if nonce == 0 {
-                body.declaration = Some(alice.declaration.clone());
-            }
-        });
+    // A body at nonce 0 is valid with a declaration and with none, so both get the failure
+    // of the nonce.
+    let at_nonce = |nonce| transfer(&alice, nonce, &[(fresh(0x51), 5)]);
+    let declaring = at_nonce(0).first(&alice);
+    for (nonce, wrong_nonce) in [(0, at_nonce(0)), (0, declaring), (2, at_nonce(2))] {
         assert_eq!(
             world.failure(START, &wrong_nonce),
             TxFailure::Nonce {
@@ -176,14 +168,14 @@ fn test_the_checks_of_a_body_alone_read_no_state() {
         check_body(network, no_recipient.action_body()),
         Err(TxFailure::NoRecipient)
     );
-    let no_declaration = no_recipient.with_body(|body| body.nonce = Nonce(0));
+    let by_guardian = no_recipient.with_body(|body| body.signer_set = SignerSet::Guardian);
     assert_eq!(
-        check_body(network, no_declaration.action_body()),
-        Err(TxFailure::Body(ActionBodyError::NoDeclarationAtNonceZero))
+        check_body(network, by_guardian.action_body()),
+        Err(TxFailure::Body(ActionBodyError::GuardianSignsOnlyChanges))
     );
     // A body that fails all three gets the failure of the first.
     assert_eq!(
-        check_body(other_network, no_declaration.action_body()),
+        check_body(other_network, by_guardian.action_body()),
         Err(TxFailure::WrongNetwork { network })
     );
 }
@@ -206,15 +198,107 @@ fn test_a_transfer_names_at_least_one_recipient() {
     assert_eq!(world.balance(fresh(0x51)), 1);
 }
 
+/// The account that declares nothing: its address is the hash of its one key, so that key
+/// is the one of its initial config.
+fn undeclared(seed: u8) -> TestAccount {
+    TestAccount {
+        address: Address(key_hash(seed).0),
+        ..plain(seed)
+    }
+}
+
 #[test]
-fn test_an_account_with_no_config_past_its_first_action_sends_nothing() {
-    let alice = plain(1);
+fn test_an_account_with_no_config_row_has_its_initial_config() {
+    let alice = undeclared(1);
+    let recipient = fresh(0x51);
     let mut world = World::new();
-    world.seed(vec![StateRow::Account(alice.address, record(FUNDS, 1))]);
+    world.fund(alice.address);
+
+    // Its first action carries no declaration, pays in its block and writes no config.
+    let first = transfer(&alice, 0, &[(recipient, 700)]);
+    let applied = world.apply(START, core::slice::from_ref(&first)).unwrap();
+    // One signature, a body of 136 bytes, the sender's balance change, one credit and one
+    // new record.
+    let gas = 50_000 + 136 * 16 + 500 + 500 + 20_000;
+    assert_eq!(applied.gas, vec![gas]);
+    assert_eq!(world.balance(alice.address), FUNDS - 700 - fee(gas));
+    assert_eq!(world.nonce(alice.address), 1);
+    assert_eq!(world.record(recipient), record(700, 0));
+    assert_eq!(world.config(alice.address), None);
+    assert_eq!(world.queue(), vec![]);
+
+    // So do its later ones. No other key signs for it, and it has the one signer set of an
+    // account with no guardian.
+    let next = transfer(&alice, 1, &[(recipient, 5)]);
     assert_eq!(
-        world.failure(START, &transfer(&alice, 1, &[(fresh(0x51), 1)])),
-        TxFailure::NoDefinition
+        world.failure(START, &next.clone().with_owner_signer(key_hash(7))),
+        TxFailure::NotAKey {
+            role: SignerRole::Owner,
+            key_hash: key_hash(7)
+        }
     );
+    assert_eq!(
+        world.failure(START, &next.clone().by_both(&undeclared(9))),
+        TxFailure::SignerSetNotAllowed {
+            signer_set: SignerSet::Both
+        }
+    );
+    world.apply(START + 1, &[next]).unwrap();
+    assert_eq!(world.record(recipient), record(705, 0));
+    assert_eq!(world.config(alice.address), None);
+}
+
+#[test]
+fn test_the_first_action_of_an_account_may_change_its_initial_config() {
+    let alice = undeclared(1);
+    let mut world = World::new();
+    world.fund(alice.address);
+    let first = change(&alice, 0, key_change(0x99));
+    let applied = world.apply(START, core::slice::from_ref(&first)).unwrap();
+
+    // The row holds the initial config with the change in its slot and a cancel count of 1.
+    let requested = ConfigInForce::initial(alice.address)
+        .with_change_requested(key_change(0x99), SignerSet::Owner, START)
+        .unwrap();
+    assert_eq!(world.config(alice.address), Some(requested));
+    // Undone: no config row, and the first action is valid again.
+    world.revert(&applied);
+    assert_eq!(world.config(alice.address), None);
+    assert_eq!(world.record(alice.address), record(FUNDS, 0));
+    world.apply(START, &[first]).unwrap();
+
+    // The initial config has no delay, so the change is in force from the next action on:
+    // the new key signs, and the key the address is the hash of signs nothing.
+    let next = transfer(&alice, 1, &[(fresh(0x51), 5)]);
+    assert_eq!(
+        world.failure(START, &next),
+        TxFailure::NotAKey {
+            role: SignerRole::Owner,
+            key_hash: key_hash(1)
+        }
+    );
+    world
+        .apply(START, &[next.with_owner_signer(key_hash(0x99))])
+        .unwrap();
+}
+
+#[test]
+fn test_a_guardian_with_no_config_row_signs_with_the_key_of_its_address() {
+    let guardian = undeclared(9);
+    let alice = guarded(1, &guardian, vec![]);
+    let mut world = World::new();
+    world.declare(&alice);
+    let tx = transfer(&alice, 1, &[(fresh(0x51), 5)]).by_both(&guardian);
+    assert_eq!(
+        world.failure(START, &tx.clone().with_custodian_signer(key_hash(7))),
+        TxFailure::NotAKey {
+            role: SignerRole::Custodian,
+            key_hash: key_hash(7)
+        }
+    );
+    world.apply(START, &[tx]).unwrap();
+    assert_eq!(world.config(guardian.address), None);
+    assert_eq!(world.queue().len(), 1);
 }
 
 #[test]
@@ -460,10 +544,14 @@ fn test_a_guardian_signs_under_its_own_config_in_force() {
     world.fund(guardian.address);
     world.declare(&alice);
     let tx = transfer(&alice, 1, &[(fresh(0x51), 5)]).by_both(&guardian);
-    // A guardian that has not declared signs nothing.
+    // A guardian with no config row has its initial config, of the key its address is the
+    // hash of: the address of this one is the hash of a declaration, which no key is.
     assert_eq!(
         world.failure(START, &tx),
-        TxFailure::CustodianHasNoDefinition
+        TxFailure::NotAKey {
+            role: SignerRole::Custodian,
+            key_hash: key_hash(9)
+        }
     );
     world.declare(&guardian);
     assert_eq!(

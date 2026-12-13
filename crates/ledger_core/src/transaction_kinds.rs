@@ -303,12 +303,14 @@ pub struct ActionBody {
     /// [`Transaction::check_signer_keys`] check. An [`Action::Alert`] is signed by the owner
     /// alone.
     pub signer_set: SignerSet,
-    /// The sender's definition with its salt, present exactly when `nonce` is 0: the account's
-    /// first transaction declares the account, and may act in the same transaction.
-    /// A decoder rejects a body with a declaration at another nonce, or none at nonce 0. The
-    /// declaration must hash to `sender`, which [`Self::check`] checks on the body alone; the
-    /// node writes the definition to the state, and from then on reads the key hashes, the
-    /// delay and the watchtowers there. The nonce is the body's, not part of the declaration.
+    /// A definition with its salt, which only a body at nonce 0 may carry: the account's
+    /// first transaction may declare the account, and act in the same transaction. A body at
+    /// nonce 0 with none is of an account that has its initial definition
+    /// ([`AccountDefinition::initial`]). A decoder rejects a body with a declaration at
+    /// another nonce. The declaration must hash to `sender`, which [`Self::check`] checks on
+    /// the body alone; the node writes the definition to the state, and from then on reads
+    /// the key hashes, the delay and the watchtowers there. The nonce is the body's, not part
+    /// of the declaration.
     pub declaration: Option<AccountDeclaration>,
     pub action: Action,
 }
@@ -316,8 +318,6 @@ pub struct ActionBody {
 /// Why an action's body is invalid on its own, in every state and whoever signs it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ActionBodyError {
-    /// The body is an account's first, at nonce 0, and carries no declaration.
-    NoDeclarationAtNonceZero,
     /// The body carries a declaration at `nonce`, which is not 0.
     DeclarationAfterNonceZero { nonce: Nonce },
     /// The declaration hashes to `declared`, not to the body's sender.
@@ -341,9 +341,6 @@ pub enum ActionBodyError {
 impl fmt::Display for ActionBodyError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NoDeclarationAtNonceZero => {
-                formatter.write_str("an action at nonce 0 carries no declaration")
-            }
             Self::DeclarationAfterNonceZero { nonce } => {
                 write!(
                     formatter,
@@ -382,7 +379,7 @@ impl ActionBody {
     /// Whether the body keeps the rules it is held to on its own, in every state and whoever
     /// signs it:
     ///
-    /// - a declaration is present exactly at nonce 0, which a decoder also checks;
+    /// - a declaration is present only at nonce 0, which a decoder also checks;
     /// - the declaration hashes to `sender`. Without this anyone could declare their own keys
     ///   for an address that holds coins, since a declaration is the first definition the
     ///   state holds for its account;
@@ -400,7 +397,6 @@ impl ActionBody {
     /// The first rule broken, in the order above.
     pub fn check(&self) -> Result<(), ActionBodyError> {
         match (&self.declaration, self.nonce.0) {
-            (None, 0) => return Err(ActionBodyError::NoDeclarationAtNonceZero),
             (Some(_), nonce) if nonce != 0 => {
                 return Err(ActionBodyError::DeclarationAfterNonceZero { nonce: self.nonce });
             }
@@ -482,10 +478,10 @@ impl Decode for ActionBody {
         let priority = Amount::decode_from(reader)?;
         let signer_set = SignerSet::decode_from(reader)?;
         let declaration = decode_option(reader, "ActionBody.declaration")?;
-        if (nonce.0 == 0) != declaration.is_some() {
+        if nonce.0 != 0 && declaration.is_some() {
             return Err(DecodeError::Invalid {
                 type_name: "ActionBody",
-                reason: "a declaration is present exactly at nonce 0",
+                reason: "a declaration is present only at nonce 0",
             });
         }
         Ok(Self {
@@ -787,14 +783,15 @@ impl Transaction {
     ///
     /// - An action carries the signatures of the signer set its body names, which only an
     ///   authorization built in memory can break: one of another set does not decode.
-    /// - An account's first action carries its declaration, which is the definition its
-    ///   signers are checked against when it executes, since the state holds none for the
-    ///   account yet. The owner's key is one of the declaration's keys, and the owner signs:
-    ///   a recovery, the guardian's alone, carries no declaration.
+    /// - An action that carries a declaration, which only an account's first may, has its
+    ///   owner's key checked against that definition when it executes. The owner's key is one
+    ///   of the declaration's keys, and the owner signs: a recovery, the guardian's alone,
+    ///   carries no declaration.
     ///
-    /// The owner's key of any later action is checked against the
-    /// definition the state holds when the transaction executes, and so is the
-    /// guardian's key against the guardian's own definition. A first action that declares a
+    /// The rest is checked at execution, not here. The owner's key of an action without a
+    /// declaration is checked against the account's config in force, its initial config when
+    /// the state holds no row for it. The guardian's key of any action is checked against the
+    /// guardian's own config in force, read the same way. A first action that declares a
     /// threshold above one is not refused here: that is the state's rule too.
     ///
     /// # Errors

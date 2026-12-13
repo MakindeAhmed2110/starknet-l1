@@ -227,8 +227,8 @@ Today's account definition (item 31), with these fields changed:
   "never" (6.1).
 - An account names neither itself as its guardian nor itself among its watchtowers, and names only
   watchtowers on the network's whitelist.
-- **The layout is final from step 1.** An address is the hash of the account's declaration, so every change
-  of the layout moves every address. The three delays and the signer set of three values arrive once (5.1);
+- **The layout is final from step 1.** The address of an account that declares its config is the hash of its declaration, so
+  every change of the layout moves every such address. The three delays and the signer set of three values arrive once (5.1);
   step 2 adds only what the `guardian` signer set may do.
 
 ### 3.2 The state: one slot
@@ -900,10 +900,11 @@ By `.claude/rules/testing.md`:
   The config it gives must meet the bounds of an account with a guardian.
 - A guardian is an account. Its own keys, threshold and rotation are its own config; an account it guards
   names its address and is not touched when it rotates.
-- **The guardian's signers are checked under the guardian's own config in force.** A `both` or `guardian`
-  transaction is invalid when the guardian has no config row, as today
-  (`TxFailure::CustodianHasNoDefinition`). A config may name a guardian that has not declared yet: until
-  it does, the account moves by `owner` changes alone, which can name another guardian.
+- **The guardian's signers are checked under the guardian's own config in force.** A guardian with no
+  config row has its initial config: the one key whose hash is its address, at threshold 1
+  (`AccountDefinition::initial`). So a guardian whose address is the hash of one key, and that never sent a transaction, signs with
+  that key; one whose address is the hash of a declaration has no such key and signs only once its
+  config is in the state.
 
 ### 6.2 Recovery
 

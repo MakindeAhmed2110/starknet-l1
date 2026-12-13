@@ -121,9 +121,9 @@ fn test_each_refusal_of_the_account_design_has_its_own_error_and_any_other_rule_
         (TxFailure::RecoveryOff, ApiError::RecoveryOff),
         // A rule without a code of its own is named.
         (
-            TxFailure::NoDefinition,
+            TxFailure::NoRecipient,
             ApiError::RuleNotMet {
-                rule: "NoDefinition".to_owned(),
+                rule: "NoRecipient".to_owned(),
             },
         ),
         // A rule of the state that is broken is the node's fault, not a rule the transaction

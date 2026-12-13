@@ -228,11 +228,9 @@ fn rule_error(failure: TxFailure) -> ApiError {
         | TxFailure::NoRecipient
         | TxFailure::Nonce { .. }
         | TxFailure::DelayNotAllowed(_)
-        | TxFailure::NoDefinition
         | TxFailure::NotAKey { .. }
         | TxFailure::ThresholdNotMet { .. }
         | TxFailure::SignersNotOfSignerSet { .. }
-        | TxFailure::CustodianHasNoDefinition
         | TxFailure::ChangeInvalid(_)
         | TxFailure::TimestampPastBound { .. }
         | TxFailure::PriceBelowBase

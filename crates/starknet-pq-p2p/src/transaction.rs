@@ -186,7 +186,7 @@ pub(crate) mod test_support {
     /// A body of account `from` paying `amount` to account `to`, with a `priority` per unit of
     /// gas and a price that leaves room for all of it at any base price up to
     /// [`MAX_BASE_PRICE`]. Signed by the owner alone, for [`TEST_NETWORK`]. At nonce 0 it
-    /// carries the account's [`declaration`], as an account's first transaction must.
+    /// carries the account's [`declaration`], which a first transaction may and no later one does.
     pub fn body(from: u8, nonce: u64, priority: u128, to: u8, amount: u128) -> ActionBody {
         ActionBody {
             version: TransactionVersion::V1,

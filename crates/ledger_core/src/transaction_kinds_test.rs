@@ -697,14 +697,15 @@ fn a_body_is_held_to_its_own_rules_before_any_state_or_signature() {
     let first = first_action_body(&signer);
     assert_eq!(first.check(), Ok(()));
 
-    // A declaration is present exactly at nonce 0.
+    // A declaration is present only at nonce 0, where a body may also carry none: its
+    // account then has its initial definition.
     assert_eq!(
         ActionBody {
             declaration: None,
             ..first.clone()
         }
         .check(),
-        Err(ActionBodyError::NoDeclarationAtNonceZero)
+        Ok(())
     );
     assert_eq!(
         ActionBody {
@@ -933,10 +934,6 @@ fn a_body_is_held_to_its_own_rules_before_any_state_or_signature() {
 fn body_errors_display_their_cause() {
     let account = Address(digest(0x11));
     assert_eq!(
-        ActionBodyError::NoDeclarationAtNonceZero.to_string(),
-        "an action at nonce 0 carries no declaration"
-    );
-    assert_eq!(
         ActionBodyError::DeclarationAfterNonceZero { nonce: Nonce(7) }.to_string(),
         "an action at nonce 7 carries a declaration"
     );
@@ -1014,19 +1011,20 @@ fn a_first_action_is_signed_by_its_declared_key_and_a_later_one_declares_nothing
 }
 
 #[test]
-fn a_declaration_decodes_exactly_at_nonce_zero() {
+fn a_declaration_decodes_only_at_nonce_zero() {
     let misplaced = Err(DecodeError::Invalid {
         type_name: "ActionBody",
-        reason: "a declaration is present exactly at nonce 0",
+        reason: "a declaration is present only at nonce 0",
     });
     let sender = Address(digest(0x11));
+    // A first body with no declaration decodes: its account has its initial definition.
     let first_without = ActionBody {
         nonce: Nonce(0),
         ..sample_action_body(sender)
     };
     assert_eq!(
         decode_exact::<ActionBody>(&first_without.encode()),
-        misplaced
+        Ok(first_without)
     );
     let later_with = ActionBody {
         declaration: Some(declaration_of(&key(1))),
@@ -1697,7 +1695,8 @@ fn arb_action_body() -> impl Strategy<Value = ActionBody> {
     (
         (
             arb_address(),
-            any::<u64>(),
+            // A body with no declaration is at any nonce, 0 among them.
+            prop_oneof![Just(0u64), any::<u64>()],
             any::<u128>(),
             any::<u128>(),
             prop::sample::select(SignerSet::ALL.to_vec()),
@@ -1724,11 +1723,7 @@ fn arb_action_body() -> impl Strategy<Value = ActionBody> {
                 version: TransactionVersion::V1,
                 network: TEST_NETWORK,
                 sender,
-                nonce: Nonce(if declaration.is_some() {
-                    0
-                } else {
-                    nonce.max(1)
-                }),
+                nonce: Nonce(if declaration.is_some() { 0 } else { nonce }),
                 price: Amount(price),
                 priority: Amount(priority),
                 signer_set,
@@ -1858,8 +1853,8 @@ proptest! {
             }
         };
         prop_assert_eq!(body.check(), expected);
-        // A body that decodes has its declaration exactly at nonce 0, so the two errors on
-        // that are never a decoded body's.
+        // A body that decodes has a declaration only at nonce 0, so the error on that is
+        // never a decoded body's.
         prop_assert_eq!(decode_exact::<ActionBody>(&body.encode()), Ok(body));
     }
 
