@@ -1629,7 +1629,8 @@ Steps in the agreed order (2.5), with the local work.
    another source of its transactions: it is asked for those still missing with no request in flight, and is a
    fallback for those with one. So a block whose first request was given up does not wait to be forgotten.
 2. **Unknown parent** (neither in `headers` nor in `pending_blocks`) → don't store, don't forward; fill the gap with
-   `GetHeaders` to this peer (section 3). The PoW can't be checked without the ancestors.
+   `GetHeaders` to this peer (section 3). The PoW can't be checked without the ancestors. While the node syncs
+   an interval from proofs it sends none: the peer is synced from when that sync ends (8.5, "One at a time").
 3. **Parent marked invalid** → the block is invalid too: Ignore, no penalty (the peer may not know).
    **Cheap header checks**, no transaction needed. A failure of any of these → protocol violation (4.8), since an
    honest relayer makes the same checks before forwarding:
@@ -3083,7 +3084,8 @@ proof is verified for it.)
 - A peer cannot invent transactions: the blocks are on the validated header chain and the bodies hash to the
   IDs the headers commit to. For one interval, in memory, the node takes only the signatures on trust.
 - The peer that sent the records sent the proof, so a failure is that peer's.
-- A peer that does not answer holds the sync back for `PROOF_REQUEST_TIMEOUT`, once.
+- A peer that does not answer holds the sync back for `INTERVAL_REPLY_TIMEOUT`, once; the next peer is then
+  asked.
 
 In the code:
 
@@ -3126,21 +3128,31 @@ In the code:
   a reorg drops their ranges (8.6).
 - **One at a time.** While an interval is being synced the node is not synced (3.7), so it produces no
   block, and a peer that claims more work meanwhile is not synced from yet: those peers are asked when the
-  interval ends. (A block a peer announces can still start a sync by signatures with it, 8.11.)
+  interval ends. A peer that announces a block on headers the node does not hold is not synced from yet
+  either, and is asked then too, whatever work it claimed: a sync started now would move the tip the interval
+  starts at, and the interval, fetched for minutes on a long chain, would be discarded at its verdict.
   No interval starts while a sync by signatures is under way with any peer, since that sync moves the tip the
   interval would start at; such a peer is synced from by signatures too. The interval's peer is asked for no
   headers but the interval's. After an interval the same
-  peer is asked for the next while it holds more work than the node; when it lists nothing more, the rest of
-  its chain is synced by signatures.
+  peer is asked for the next while it holds more work than the node, or announced a block meanwhile.
+- **Another peer before signatures.** A peer that gives no interval starting at the tip declines it, with no
+  penalty: it lists nothing, not in time, or an interval the node does not take (the first and last rows
+  below). The next peer that holds more work, or announced a block, and has not declined is then asked, in
+  the order of the peer IDs, while the peers that declined wait. Only once every such peer has declined does
+  the node sync by signatures, from all of them. A decline holds for the tip the interval started at, while it is
+  the tip: one that moves forgets them all, and a sync that ends after the tip moved off its start records none. A peer disconnected for a fault (the other rows) is gone, and the next is asked the same
+  way. So a node syncs by signatures only when no peer gives it an interval, or once it has started
+  `MAX_INTERVAL_SYNCS_PER_TIP` syncs of an interval at one tip, however each ended: a peer that connects
+  again and again, claiming more work, holds the sync by signatures back for that many syncs at most.
 - **What ends it.**
 
   | What happens | The node |
   |---|---|
-  | The peer lists nothing, or not within `PROOF_REQUEST_TIMEOUT` | Syncs from it by signatures. No penalty |
+  | The peer lists nothing, or not within `INTERVAL_REPLY_TIMEOUT` | Asks the next peer, by signatures once every peer declined ("Another peer before signatures"). No penalty |
   | A proof of another format; a wrong number of records; a record the account cannot have; a range with no entry; more than `CHECKPOINT_ENTRIES` entries; a proof that does not verify | Discards the interval and disconnects the peer |
   | A header, a transaction list or a transaction that breaks the rule a synced one is held to | The penalty of that rule (4.8): disconnects, or bans for an invalid signature |
-  | The peer stops answering after its listing (`request_timeout_secs`) | Disconnects it, as a peer that owes a sync reply (3.7) |
-  | The peer's headers stop short of the listing's end; it no longer holds a listed block or transaction; the interval has more than `MAX_INTERVAL_BLOCKS` blocks; a block of it breaks a rule of validity; the node's tip moved meanwhile | Discards the interval and syncs from the peer by signatures, which judges the block. No penalty |
+  | The peer stops answering after its listing (`INTERVAL_REPLY_TIMEOUT` for each reply) | Disconnects it, as a peer that owes a sync reply (3.7), and asks the next peer |
+  | The peer's headers stop short of the listing's end; it no longer holds a listed block or transaction; the interval has more than `MAX_INTERVAL_BLOCKS` blocks; a block of it breaks a rule of validity; the node's tip moved meanwhile | Discards the interval: the peer declines it, and the sync by signatures, once no peer gives an interval, judges the block. No penalty |
 
   In every case nothing of the interval was written.
 
@@ -3383,13 +3395,20 @@ PROVER_REORG_DEPTH      blocks back for which the prover keeps every chain proof
                         (and the last one at or before them), of the proof it last
                         read from its node and those it made since (8.11)
 SIGNATURES_PER_LEAF     signatures one leaf verifies; fixed by the format tag        22
-PROOF_REQUEST_TIMEOUT   how long an unanswered proof request holds a sync back       5 s
+PROOF_REQUEST_TIMEOUT   how long a request for ranges over blocks the node holds     5 s
+                        waits for its listing
+INTERVAL_REPLY_TIMEOUT  how long each reply of an interval's sync may take, the      30 s
+                        listing's included: a reply can be a bulk one, and one that
+                        comes late loses the whole interval
 PROVEN_RANGES_ASK_INTERVAL
                         how long before a node asks a peer, or another peer at its   10 s
                         address, for proven ranges again, after a reply that did not
                         extend its proven chain or none; after one that did, it asks
                         that peer again at once
 MAX_INTERVAL_BLOCKS     most blocks of an interval a node syncs from proofs          16,384
+MAX_INTERVAL_SYNCS_PER_TIP
+                        most syncs of an interval a node starts at one tip, before   8
+                        it syncs by signatures
 ```
 
 The values are a starting point. `CHECKPOINT_ENTRIES` is a protocol value: a node refuses a reply with more.
@@ -3459,6 +3478,3 @@ The range and prover values are the prover's own and do not affect validity.
 - **One peer for a whole interval.** The listing, headers, transaction lists and transactions all come from
   the peer that sent the listing. Fetching the bodies from several peers would be faster and would need the
   failure to stay attributable to the peer that sent the records and the proof.
-- **Blocks announced while an interval syncs.** A block a peer announces meanwhile can start a sync by
-  signatures with that peer; if it moves the tip, the interval no longer starts there and is discarded
-  unverified.

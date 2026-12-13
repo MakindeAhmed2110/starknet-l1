@@ -441,6 +441,25 @@ pub fn render(info: &ProcessInfo, snapshot: &MetricsSnapshot) -> String {
         "Authorization proofs of listings that did not verify.",
         snapshot.proof_checks.num_rejected,
     );
+    out.open(
+        "spq_interval_syncs_total",
+        "counter",
+        "Syncs of an interval from proofs, by how each ended: committed, declined by its peer \
+         (no interval, none in time, or one the node does not take), a fault of its peer, or \
+         abandoned when its peer left.",
+    );
+    for (outcome, count) in [
+        ("committed", node.intervals_committed),
+        ("declined", node.intervals_declined),
+        ("faulted", node.intervals_faulted),
+        ("abandoned", node.intervals_abandoned),
+    ] {
+        out.sample(
+            "spq_interval_syncs_total",
+            &format!("outcome=\"{outcome}\""),
+            count,
+        );
+    }
     out.counter(
         "spq_proof_verification_seconds_total",
         "Time spent verifying authorization proofs, on threads of their own: not part of \

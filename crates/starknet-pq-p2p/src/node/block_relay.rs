@@ -369,11 +369,20 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     }
 
     /// Design §4.5 step 2: a block that hangs from headers this node does not hold. An
-    /// announced one starts a header sync with `peer`; one of a sync ends that sync, which its
+    /// announced one starts a header sync with `peer`, or, while an interval syncs, marks
+    /// `peer` to be synced from when that sync ends; one of a sync ends that sync, which its
     /// caller does.
     fn unknown_parent(&mut self, peer: PeerId, origin: BlockOrigin, now: u64) -> BlockOutcome {
         if origin == BlockOrigin::Announce {
-            self.request_headers(peer, now);
+            if self.interval_sync.is_some() {
+                // A sync started now would move the tip, where the interval starts, and the
+                // interval would be discarded once fetched (design §8.5).
+                if let Some(state) = self.peers.get_mut(&peer) {
+                    state.announced_during_interval = true;
+                }
+            } else {
+                self.request_headers(peer, now);
+            }
         }
         BlockOutcome::UnknownParent
     }

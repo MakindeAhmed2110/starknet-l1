@@ -67,6 +67,10 @@ fn snapshot(wallet: Option<WalletStats>, tip_header: Option<BlockHeader>) -> Met
             releases_rescheduled: 19,
             releases_dropped_canceled: 20,
             releases_dropped_insufficient_funds: 22,
+            intervals_committed: 23,
+            intervals_declined: 25,
+            intervals_faulted: 26,
+            intervals_abandoned: 27,
         },
         waiting_size: 13,
         blocks_dropped: 14,
@@ -309,6 +313,10 @@ fn a_producer_exposes_every_figure_under_its_own_name() {
         "spq_signatures_invalid_total 6",
         "spq_proofs_verified_total 5",
         "spq_proofs_rejected_total 1",
+        "spq_interval_syncs_total{outcome=\"committed\"} 23",
+        "spq_interval_syncs_total{outcome=\"declined\"} 25",
+        "spq_interval_syncs_total{outcome=\"faulted\"} 26",
+        "spq_interval_syncs_total{outcome=\"abandoned\"} 27",
         "spq_proof_verification_seconds_total 0.250000000",
         "spq_blocks_invalid_total{validation=\"stateless\"} 7",
         "spq_blocks_invalid_total{validation=\"state\"} 8",
@@ -420,9 +428,9 @@ fn every_metric_has_a_help_and_a_type_line_before_its_samples() {
         assert!(index > first_sample, "{name} has no sample");
         num_metrics += 1;
     }
-    // 28 of every process, 9 new with the chain's and the messages', 3 of the proofs, and 12 and
-    // 2 of the wallet.
-    assert_eq!(num_metrics, 28 + 9 + 3 + 12 + 2);
+    // 28 of every process, 9 new with the chain's and the messages', 4 of the proofs and the
+    // interval syncs, and 12 and 2 of the wallet.
+    assert_eq!(num_metrics, 28 + 9 + 4 + 12 + 2);
 }
 
 #[test]

@@ -3,6 +3,7 @@
 //! Every message one sends is handed to the other until neither has any left.
 
 use std::collections::HashMap;
+use std::iter::once;
 
 use ledger_core::AccountAuthorization;
 
@@ -19,12 +20,14 @@ use crate::node::fast_sync::fast_sync_test::{
     node_on_blocks_with_a_guarded_account, node_on_blocks_with_transactions, stored_range,
     two_key_declaration,
 };
-use crate::node::interval_sync::IntervalState;
+use crate::node::interval_sync::{
+    INTERVAL_REPLY_TIMEOUT_SECS, IntervalState, MAX_INTERVAL_SYNCS_PER_TIP,
+};
 use crate::node::tests::{
     FUNDS, NOW, TestNode, announce, balance, block_on, connect_with_work, deliver, deliver_listed,
     disconnects, funded, messages_to, node_with, pool_peer,
 };
-use crate::node::{Action, DisconnectReason, ExtendProvenChainError, PROOF_REQUEST_TIMEOUT_SECS};
+use crate::node::{Action, DisconnectReason, ExtendProvenChainError};
 use crate::proof_check::ProofCheckId;
 use crate::proven_ranges_reply::ProvenRangesReply;
 use crate::release_outcome::{ReleaseEffect, ReleaseListEntry, ReleaseOutcome, release_commitment};
@@ -570,6 +573,91 @@ fn test_a_transaction_the_proof_does_not_cover_is_the_copy_its_block_lists() {
     assert_eq!(syncer.storage.proven_by(tx_id), None);
 }
 
+#[test]
+fn a_transaction_of_the_interval_whose_signature_does_not_verify_bans_its_peer_as_a_fault() {
+    let declaration = two_key_declaration();
+    let account_body = ActionBody {
+        sender: declaration.address(),
+        declaration: Some(declaration),
+        ..body(5, 0, 1, 2, 10)
+    };
+    let tx_id = account_body.action_hash();
+    let by_first_key = Transaction::Action {
+        body: Box::new(account_body.clone()),
+        authorization: AccountAuthorization::Owner(
+            signing_key(5).authorize_tx(&tx_id).expect("a signature"),
+        ),
+    };
+    let mut config = config_with_a_two_key_account();
+    config.genesis_accounts.push((address(3), FUNDS));
+    // The lister's block 1 holds a transaction the proof does not cover, which the syncing
+    // node fetches whole, and one it covers.
+    let mut lister = node_with(config.clone());
+    lister.set_proof_verifier(Box::new(HashingVerifier));
+    let announcer = pool_peer(&mut lister, 3);
+    let genesis = lister.tip().hash;
+    let other = transaction(2, 0, 1, 3, 10);
+    deliver(&mut lister, announcer, &by_first_key);
+    deliver(&mut lister, announcer, &other);
+    let block = block_on(genesis, &[&by_first_key, &other], 1);
+    announce(&mut lister, announcer, &block);
+    let hashes = vec![genesis, block.hash()];
+    let records = [AuthorizationRecord::NotCovered, SIGNED];
+    let listed = listing(&hashes, &[(1, &records)], digest(&[&other]));
+    assert_eq!(lister.extend_proven_chain(genesis, &listed), Ok(()));
+    pool_peer(&mut lister, SYNCER.0);
+    lister.drain_actions();
+    let mut syncer = node_with(config);
+    syncer.set_proof_verifier(Box::new(HashingVerifier));
+
+    // The lister serves the interval, but the copy it sends of the transaction fetched whole
+    // carries the listed key and a signature of another hash.
+    let forged = Transaction::Action {
+        body: Box::new(account_body),
+        authorization: AccountAuthorization::Owner(
+            signing_key(5)
+                .authorize_tx(&other.tx_hash())
+                .expect("a signature"),
+        ),
+    };
+    let mut actions = connect_with_work(&mut syncer, LISTER.0, true, lister.tip().total_work);
+    let mut forged_sent = false;
+    while !sent_to_lister(&actions).is_empty() {
+        let mut next = Vec::new();
+        for message in sent_to_lister(&actions) {
+            let replies = if matches!(message, Message::GetListedTxs(_)) {
+                forged_sent = true;
+                vec![Message::Txs(TxsReply {
+                    txs: vec![forged.clone()],
+                    not_found: vec![],
+                })]
+            } else {
+                lister.handle_message(SYNCER, message, NOW);
+                messages_to(&lister.drain_actions(), SYNCER)
+            };
+            for reply in replies {
+                syncer.handle_message(LISTER, reply, NOW);
+                next.extend(syncer.drain_actions());
+            }
+        }
+        actions = next;
+    }
+    assert!(forged_sent, "the transaction was never asked for whole");
+    let banned: Vec<PeerId> = actions
+        .iter()
+        .filter_map(|action| match action {
+            Action::Ban { peer, .. } => Some(*peer),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(banned, vec![LISTER]);
+    assert_eq!(syncer.metrics().invalid_signatures, 1);
+    assert_eq!(syncer.metrics().intervals_faulted, 1);
+    assert_eq!(syncer.metrics().intervals_abandoned, 0);
+    assert_eq!(syncer.tip().hash, genesis);
+    assert_eq!(syncer.storage.num_txs(), 0);
+}
+
 /// A change to one row of a lister's proven chain, given the lister and its hashes.
 type Tamper = Box<dyn Fn(&TestNode, &[BlockHash]) -> WriteOp>;
 
@@ -719,7 +807,7 @@ fn test_a_record_of_fewer_keys_than_the_threshold_or_of_more_than_one_fails_the_
 }
 
 #[test]
-fn a_peer_that_lists_nothing_in_time_is_synced_from_by_signatures() {
+fn a_peer_that_lists_nothing_in_time_and_no_other_peer_is_synced_from_by_signatures() {
     let (lister, hashes, _) = lister();
     let (mut syncer, first) = syncer_meeting(&lister);
     assert_eq!(
@@ -727,10 +815,11 @@ fn a_peer_that_lists_nothing_in_time_is_synced_from_by_signatures() {
         vec![Message::GetProvenRanges(hashes[0])]
     );
     // No answer. Just before the deadline the node still waits.
-    syncer.tick(NOW + PROOF_REQUEST_TIMEOUT_SECS - 1);
+    syncer.tick(NOW + INTERVAL_REPLY_TIMEOUT_SECS - 1);
     assert!(sent_to_lister(&syncer.drain_actions()).is_empty());
-    // At the deadline it gives the proofs up, with no penalty, and asks for headers.
-    syncer.tick(NOW + PROOF_REQUEST_TIMEOUT_SECS);
+    // At the deadline it gives the proofs up, with no penalty, and with no other peer to
+    // ask it asks this one for headers.
+    syncer.tick(NOW + INTERVAL_REPLY_TIMEOUT_SECS);
     let actions = syncer.drain_actions();
     assert_eq!(disconnects(&actions), vec![]);
     let asked: Vec<&str> = sent_to_lister(&actions).iter().map(Message::name).collect();
@@ -756,11 +845,16 @@ fn a_peer_that_lists_an_interval_and_stops_serving_it_is_disconnected_and_nothin
         .map(Message::name)
         .collect();
     assert_eq!(asked, vec!["GetHeaders"]);
-    syncer.tick(NOW + syncer.config().request_timeout_secs);
+    // Well past the deadline of a sync by signatures, the node still waits: a bulk reply
+    // can be slow, and one that came late would lose the interval.
+    syncer.tick(NOW + INTERVAL_REPLY_TIMEOUT_SECS - 1);
+    assert_eq!(disconnects(&syncer.drain_actions()), vec![]);
+    syncer.tick(NOW + INTERVAL_REPLY_TIMEOUT_SECS);
     assert_eq!(
         disconnects(&syncer.drain_actions()),
         vec![(LISTER, DisconnectReason::SyncRequestTimedOut)]
     );
+    assert_eq!(syncer.metrics().intervals_faulted, 1);
     assert_eq!(syncer.tip().height, Height(0));
     assert_eq!(syncer.storage.num_txs(), 0);
     assert!(syncer.is_synced());
@@ -872,7 +966,7 @@ fn syncer_waiting_for_bodies() -> (TestNode, Vec<BlockHash>) {
 #[test]
 fn replies_that_bring_nothing_the_node_waits_for_do_not_hold_the_sync_open() {
     let (mut syncer, _) = syncer_waiting_for_bodies();
-    let deadline = NOW + syncer.config().request_timeout_secs;
+    let deadline = NOW + INTERVAL_REPLY_TIMEOUT_SECS;
     // The peer answers, again and again, with no body and with a body nobody asked for.
     let unasked = transaction(3, 7, 1, 2, 10).body();
     for reply in [
@@ -918,22 +1012,27 @@ fn a_block_the_interval_s_peer_announces_meanwhile_asks_it_for_no_other_headers(
     assert_eq!(kinds_sent_to_lister(&actions), Vec::<&str>::new());
 }
 
+/// The kinds of message `actions` send `peer`.
+fn kinds_sent_to(actions: &[Action], peer: PeerId) -> Vec<&'static str> {
+    messages_to(actions, peer)
+        .iter()
+        .map(Message::name)
+        .collect()
+}
+
 #[test]
-fn while_an_interval_syncs_no_other_sync_starts_and_those_that_waited_go_by_signatures() {
+fn a_peer_that_lists_nothing_gives_way_to_the_next_and_signatures_come_once_none_lists() {
     let (lister, hashes, _) = lister();
     let (mut syncer, first) = syncer_meeting(&lister);
     assert_eq!(kinds_sent_to_lister(&first), vec!["GetProvenRanges"]);
-    // A second peer with as much work connects while the first is asked for its ranges.
+    // A second peer with as much work connects while the first is asked for its ranges: no
+    // other sync starts while an interval may.
     let second = PeerId(2);
     let actions = connect_with_work(&mut syncer, second.0, true, lister.tip().total_work);
-    let to_second: Vec<&str> = messages_to(&actions, second)
-        .iter()
-        .map(Message::name)
-        .collect();
-    assert_eq!(to_second, vec!["Handshake"]);
+    assert_eq!(kinds_sent_to(&actions, second), vec!["Handshake"]);
 
-    // The first lists nothing: it is synced from by signatures, and so is the second, since
-    // an interval would start at a tip that the sync under way is about to move.
+    // The first lists nothing, with no penalty: the second is asked for an interval, and
+    // the first waits, since a sync by signatures would move the tip it would start at.
     syncer.handle_message(
         LISTER,
         Message::ProvenRanges(ProvenRangesReply::Nothing),
@@ -941,13 +1040,162 @@ fn while_an_interval_syncs_no_other_sync_starts_and_those_that_waited_go_by_sign
     );
     let actions = syncer.drain_actions();
     assert_eq!(disconnects(&actions), vec![]);
+    assert_eq!(kinds_sent_to_lister(&actions), Vec::<&str>::new());
+    assert_eq!(
+        messages_to(&actions, second),
+        vec![Message::GetProvenRanges(hashes[0])]
+    );
+
+    // The second lists nothing either: no peer is left to give an interval, and both are
+    // synced from by signatures.
+    syncer.handle_message(
+        second,
+        Message::ProvenRanges(ProvenRangesReply::Nothing),
+        NOW,
+    );
+    let actions = syncer.drain_actions();
+    assert_eq!(disconnects(&actions), vec![]);
     assert_eq!(kinds_sent_to_lister(&actions), vec!["GetHeaders"]);
-    let to_second: Vec<&str> = messages_to(&actions, second)
-        .iter()
-        .map(Message::name)
-        .collect();
-    assert_eq!(to_second, vec!["GetHeaders"]);
+    assert_eq!(kinds_sent_to(&actions, second), vec!["GetHeaders"]);
     assert_eq!(syncer.tip().hash, hashes[0]);
+    assert_eq!(syncer.metrics().intervals_declined, 2);
+    assert_eq!(syncer.metrics().intervals_faulted, 0);
+}
+
+#[test]
+fn past_the_most_interval_syncs_at_one_tip_every_peer_is_synced_from_by_signatures() {
+    let (lister, hashes, _) = lister();
+    let (mut syncer, first) = syncer_meeting(&lister);
+    assert_eq!(kinds_sent_to_lister(&first), vec!["GetProvenRanges"]);
+    // One peer more than the syncs the node starts at one tip, each claiming more work: as
+    // a peer that connects again and again under a new ID would.
+    let num_peers = MAX_INTERVAL_SYNCS_PER_TIP as u64 + 1;
+    let others: Vec<PeerId> = (2..=num_peers).map(PeerId).collect();
+    for peer in &others {
+        connect_with_work(&mut syncer, peer.0, true, lister.tip().total_work);
+    }
+    let peers: Vec<PeerId> = once(LISTER).chain(others.iter().copied()).collect();
+
+    // Each peer asked lists nothing, and the next is asked, up to the last sync it may start.
+    let mut asked = vec![LISTER];
+    for _ in 1..MAX_INTERVAL_SYNCS_PER_TIP {
+        let last = asked[asked.len() - 1];
+        syncer.handle_message(last, Message::ProvenRanges(ProvenRangesReply::Nothing), NOW);
+        let actions = syncer.drain_actions();
+        let asked_now: Vec<PeerId> = peers
+            .iter()
+            .copied()
+            .filter(|peer| {
+                messages_to(&actions, *peer) == vec![Message::GetProvenRanges(hashes[0])]
+            })
+            .collect();
+        assert_eq!(asked_now.len(), 1, "after {last:?} listed nothing");
+        assert_eq!(kinds_sent_to_lister(&actions), Vec::<&str>::new());
+        asked.extend(asked_now);
+    }
+    assert_eq!(asked, peers[..MAX_INTERVAL_SYNCS_PER_TIP].to_vec());
+
+    // The last one asked lists nothing too: the node starts no more at this tip, and syncs from
+    // every peer by signatures, the one it never asked included.
+    let last = asked[asked.len() - 1];
+    syncer.handle_message(last, Message::ProvenRanges(ProvenRangesReply::Nothing), NOW);
+    let actions = syncer.drain_actions();
+    for peer in &peers {
+        assert_eq!(
+            kinds_sent_to(&actions, *peer),
+            vec!["GetHeaders"],
+            "to {peer:?}"
+        );
+    }
+    assert_eq!(disconnects(&actions), vec![]);
+    assert_eq!(
+        syncer.metrics().intervals_declined,
+        MAX_INTERVAL_SYNCS_PER_TIP as u64
+    );
+}
+
+#[test]
+fn a_peer_that_lists_nothing_in_time_gives_way_to_the_next_peer() {
+    let (lister, hashes, _) = lister();
+    let (mut syncer, first) = syncer_meeting(&lister);
+    assert_eq!(kinds_sent_to_lister(&first), vec!["GetProvenRanges"]);
+    let second = PeerId(2);
+    connect_with_work(&mut syncer, second.0, true, lister.tip().total_work);
+
+    syncer.tick(NOW + INTERVAL_REPLY_TIMEOUT_SECS);
+    let actions = syncer.drain_actions();
+    assert_eq!(disconnects(&actions), vec![]);
+    assert_eq!(kinds_sent_to_lister(&actions), Vec::<&str>::new());
+    assert_eq!(
+        messages_to(&actions, second),
+        vec![Message::GetProvenRanges(hashes[0])]
+    );
+    // The first one's listing, when it comes, is no reply to anything asked.
+    syncer.handle_message(
+        LISTER,
+        Message::ProvenRanges(ProvenRangesReply::Nothing),
+        NOW + INTERVAL_REPLY_TIMEOUT_SECS,
+    );
+    let actions = syncer.drain_actions();
+    assert_eq!(disconnects(&actions), vec![]);
+    assert_eq!(kinds_sent_to_lister(&actions), Vec::<&str>::new());
+    assert_eq!(kinds_sent_to(&actions, second), Vec::<&str>::new());
+}
+
+#[test]
+fn a_block_another_peer_announces_while_an_interval_syncs_waits_for_the_interval() {
+    let (mut lister, hashes, txs) = lister();
+    extend_by_one_range(&mut lister, &hashes, 0, 1, 1, digest(&[&txs[0]]));
+    let (mut syncer, first) = syncer_meeting(&lister);
+    for message in sent_to_lister(&first) {
+        lister.handle_message(SYNCER, message, NOW);
+    }
+    let mut actions = Vec::new();
+    for reply in messages_to(&lister.drain_actions(), SYNCER) {
+        syncer.handle_message(LISTER, reply, NOW);
+        actions.extend(syncer.drain_actions());
+    }
+    assert_eq!(kinds_sent_to_lister(&actions), vec!["GetHeaders"]);
+
+    // A peer that claimed no more work than the node announces a block on a parent the node
+    // does not hold. A sync with it now would move the tip, and the interval, which starts
+    // there, would be discarded once fetched: it starts none.
+    let second = pool_peer(&mut syncer, 2);
+    let announced: RelayedBlock = block_on(hashes[6], &[], 60);
+    let announce_actions = announce(&mut syncer, second, &announced);
+    assert_eq!(disconnects(&announce_actions), vec![]);
+    assert_eq!(kinds_sent_to(&announce_actions, second), Vec::<&str>::new());
+
+    // The interval is fetched and committed. The lister, asked for the next one, lists
+    // nothing; the announcer is then asked for an interval from the new tip.
+    let exchange = exchange(&mut syncer, &mut lister, actions);
+    assert_eq!(exchange.disconnected, vec![]);
+    assert_eq!(syncer.tip().hash, hashes[1]);
+    assert_eq!(syncer.proven_tip().end, hashes[1]);
+    assert_eq!(
+        syncer
+            .interval_sync
+            .as_ref()
+            .map(|sync| (sync.peer, sync.after)),
+        Some((second, hashes[1]))
+    );
+    assert_eq!(syncer.metrics().intervals_committed, 1);
+    assert_eq!(syncer.metrics().intervals_declined, 1);
+    assert_eq!(syncer.metrics().signatures_verified, 0);
+
+    // The announcer lists nothing either. It claimed no more work than the node holds, and is
+    // still asked for the headers of the block it announced, as the lister is for the rest of
+    // its chain.
+    syncer.handle_message(
+        second,
+        Message::ProvenRanges(ProvenRangesReply::Nothing),
+        NOW,
+    );
+    let actions = syncer.drain_actions();
+    assert_eq!(disconnects(&actions), vec![]);
+    assert_eq!(kinds_sent_to(&actions, second), vec!["GetHeaders"]);
+    assert_eq!(kinds_sent_to_lister(&actions), vec!["GetHeaders"]);
+    assert_eq!(syncer.metrics().intervals_declined, 2);
 }
 
 #[test]
@@ -1183,6 +1431,10 @@ fn an_interval_whose_start_is_no_longer_the_tip_at_the_verdict_is_synced_by_sign
     assert_eq!(syncer.tip().hash, block.hash());
     assert_eq!(syncer.proven_tip().end, hashes[0]);
     assert_eq!(syncer.storage.num_txs(), 0);
+    // The peer declined nothing at the tip the node holds now: should the proven chain reach
+    // that tip, it is asked for an interval from there.
+    assert_eq!(syncer.metrics().intervals_declined, 1);
+    assert!(!syncer.declined_an_interval(LISTER));
 }
 
 #[test]

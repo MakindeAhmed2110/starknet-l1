@@ -64,8 +64,8 @@ pub(crate) mod fast_sync;
 #[path = "interval_sync.rs"]
 mod interval_sync;
 
-use interval_sync::IntervalSync;
 pub use interval_sync::MAX_INTERVAL_BLOCKS;
+use interval_sync::{IntervalAttempts, IntervalSync};
 
 pub use fast_sync::{
     ExtendProvenChainError, PROOF_REQUEST_TIMEOUT_SECS, PROVEN_RANGES_ASK_INTERVAL_SECS, ProvenTip,
@@ -229,6 +229,18 @@ pub struct NodeMetrics {
     /// Delayed transfers those blocks dropped because the sender's balance did not cover the
     /// amounts.
     pub releases_dropped_insufficient_funds: u64,
+    /// Intervals synced from proofs and written (design §8.5). Each sync of an interval the
+    /// node starts is counted once, in this or one of the three counters below.
+    pub intervals_committed: u64,
+    /// Interval syncs that ended without the interval and by no fault of their peer: it
+    /// listed nothing, not in time, or an interval the node does not take (design §8.5,
+    /// "Another peer before signatures").
+    pub intervals_declined: u64,
+    /// Interval syncs that ended with a fault of their peer: one that is still connected is
+    /// disconnected (design §8.5).
+    pub intervals_faulted: u64,
+    /// Interval syncs dropped because their peer left before the interval was fetched.
+    pub intervals_abandoned: u64,
 }
 
 /// Why a transaction is in neither the pool nor the waiting cache (design §4.4 steps 4 and
@@ -550,6 +562,10 @@ pub struct Node<S, R> {
     proven_ranges_unanswered: HashSet<PeerId>,
     /// The interval the node is syncing from proofs, if it is (design §8.5): one at a time.
     interval_sync: Option<IntervalSync>,
+    /// The syncs of an interval started at the tip, and the peers that declined one there
+    /// (design §8.5): the node syncs by signatures only once every peer with more work has
+    /// declined, or once it started `MAX_INTERVAL_SYNCS_PER_TIP` of them.
+    interval_attempts: IntervalAttempts,
     /// The range end up to which the node has replaced the signatures its proven chain covers
     /// since it started, and its height (design §8.7); genesis at a start.
     replaced_signatures_to: (BlockHash, Height),
@@ -656,6 +672,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             proven_ranges_asked_at_ip: HashMap::new(),
             proven_ranges_unanswered: HashSet::new(),
             interval_sync: None,
+            interval_attempts: IntervalAttempts::at(genesis.0),
             replaced_signatures_to: genesis,
         };
         // The pool: its members are checked against the state again; no authorization is
@@ -1243,6 +1260,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             self.retry_from_fallback(tx_id, now);
         }
         self.forget_proven_ranges_peer(peer);
+        self.interval_attempts.forget(peer);
         self.forget_interval_sync_peer(peer, now);
         if self.producer.is_some() && self.is_synced() {
             self.rebuild_template(now, false);
