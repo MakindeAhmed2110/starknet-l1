@@ -961,11 +961,23 @@ fn transactions_not_valid_on_the_state_are_refused_without_penalty() {
 
 #[test]
 fn a_payload_under_a_key_that_is_not_the_senders_is_an_invalid_authorization() {
-    let mut node = new_node();
+    // An account whose first transaction declares the key of test account 3.
+    let declaration = AccountDeclaration {
+        definition: AccountDefinition::single_key(key_hash(3)),
+        salt: Salt([3; 32]),
+    };
+    let sender = declaration.address();
+    let mut node = node_with(funded(&[(2, FUNDS)]));
     let peer = pool_peer(&mut node, 1);
-    // A valid signature under a key that is not account 3's: the default definition does not
-    // accept it. The state checks pass, so the authorization is verified, and fails.
-    let wrong_key = signed_by(77, body(3, 0, 2, 2, 1));
+    // A valid signature under a key that is not the one the body declares: the body's own
+    // definition does not accept it. That is judged on the transaction alone, before any
+    // state is read, so the authorization is counted as verified, and fails.
+    let declaring = ActionBody {
+        sender,
+        declaration: Some(declaration),
+        ..body(3, 0, 2, 2, 1)
+    };
+    let wrong_key = signed_by(77, declaring);
     let actions = deliver(&mut node, peer, &wrong_key);
     assert_eq!(bans(&actions), vec![peer]);
     assert!(!node.pool().contains(wrong_key.tx_hash()));
@@ -3154,7 +3166,7 @@ fn an_announcer_of_a_pending_block_becomes_a_fallback_while_a_request_is_in_flig
 fn test_a_pending_blocks_transaction_signed_under_keys_that_are_not_the_accounts_is_refused() {
     let mut node = new_node();
     let (first_peer, second_peer) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
-    // Account 1's first transaction declares its key.
+    // Account 1's first transaction.
     let first = transaction(1, 0, 2, 2, 100);
     let block = block_on(node.tip().hash, &[&first], 1);
     announce(&mut node, first_peer, &block);
@@ -3162,8 +3174,8 @@ fn test_a_pending_blocks_transaction_signed_under_keys_that_are_not_the_accounts
     node.drain_actions();
     assert_eq!(node.tip().hash, block.hash());
 
-    // Its second carries no declaration. A copy signed by account 9's key, whose signature
-    // verifies, has the same ID: the ID covers the body alone.
+    // Its second names no key. A copy signed by account 9's key, whose signature verifies,
+    // has the same ID: the ID covers the body alone.
     let second = transaction(1, 1, 2, 2, 100);
     let impostor = signed_by(9, body(1, 1, 2, 2, 100));
     assert_eq!(impostor.tx_hash(), second.tx_hash());
@@ -3198,7 +3210,7 @@ fn test_a_pending_blocks_transaction_signed_under_keys_that_are_not_the_accounts
 fn test_a_block_listing_other_keys_than_the_pools_copy_asks_for_its_own_and_runs_under_them() {
     let mut node = new_node();
     let peer = pool_peer(&mut node, 1);
-    let (block, second) = node_past_account_1s_declaration(&mut node, peer);
+    let (block, second) = node_past_account_1s_first_transaction(&mut node, peer);
     deliver(&mut node, peer, &second);
     assert!(node.pool().contains(second.tx_hash()));
 
@@ -3232,7 +3244,7 @@ fn test_a_block_listing_other_keys_than_the_pools_copy_asks_for_its_own_and_runs
 fn test_a_copy_of_other_keys_than_a_pending_block_lists_is_pooled_and_the_next_announcer_asked() {
     let mut node = new_node();
     let (first_peer, second_peer) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
-    let (block, second) = node_past_account_1s_declaration(&mut node, first_peer);
+    let (block, second) = node_past_account_1s_first_transaction(&mut node, first_peer);
     // The first peer announces the transaction: any copy of it is asked for.
     node.handle_message(first_peer, Message::TxAnnounce(vec![second.tx_hash()]), NOW);
     assert_eq!(
@@ -3283,7 +3295,7 @@ fn test_a_copy_of_other_keys_than_a_pending_block_lists_is_pooled_and_the_next_a
 fn test_a_copy_one_pending_block_awaits_moves_the_request_on_for_another_blocks_copy() {
     let mut node = new_node();
     let (first_peer, second_peer) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
-    let (block, second) = node_past_account_1s_declaration(&mut node, first_peer);
+    let (block, second) = node_past_account_1s_first_transaction(&mut node, first_peer);
     // Two blocks on the tip list the transaction, the second signed by account 9's key.
     let impostor = signed_by(9, body(1, 1, 2, 2, 100));
     let own = block_on(block.hash(), &[&second], 2);
@@ -3312,7 +3324,7 @@ fn test_a_copy_one_pending_block_awaits_moves_the_request_on_for_another_blocks_
 fn test_a_peer_that_declines_one_blocks_copy_is_asked_for_another_blocks_copy() {
     let mut node = new_node();
     let (first_peer, second_peer) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
-    let (block, second) = node_past_account_1s_declaration(&mut node, first_peer);
+    let (block, second) = node_past_account_1s_first_transaction(&mut node, first_peer);
     let (own, other, impostor) = two_blocks_listing_one_transaction(&mut node, block, &second);
     announce_both(
         &mut node,
@@ -3343,7 +3355,7 @@ fn test_a_peer_that_declines_one_blocks_copy_is_asked_for_another_blocks_copy() 
 fn test_a_peer_that_declines_every_blocks_copy_leaves_the_request_to_the_next_announcer() {
     let mut node = new_node();
     let (first_peer, second_peer) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
-    let (block, second) = node_past_account_1s_declaration(&mut node, first_peer);
+    let (block, second) = node_past_account_1s_first_transaction(&mut node, first_peer);
     let (own, other, impostor) = two_blocks_listing_one_transaction(&mut node, block, &second);
     announce_both(
         &mut node,
@@ -3373,7 +3385,7 @@ fn test_a_peer_that_declines_every_blocks_copy_leaves_the_request_to_the_next_an
 fn test_an_id_a_reply_names_twice_as_not_found_declines_one_entry() {
     let mut node = new_node();
     let (first_peer, second_peer) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
-    let (block, second) = node_past_account_1s_declaration(&mut node, first_peer);
+    let (block, second) = node_past_account_1s_first_transaction(&mut node, first_peer);
     let (own, other, impostor) = two_blocks_listing_one_transaction(&mut node, block, &second);
     announce_both(
         &mut node,
@@ -3407,7 +3419,7 @@ fn test_an_id_a_reply_names_twice_as_not_found_declines_one_entry() {
 fn test_an_announcer_of_a_pooled_transaction_is_asked_for_the_copy_a_pending_block_misses() {
     let mut node = new_node();
     let (first_peer, second_peer) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
-    let (block, second) = node_past_account_1s_declaration(&mut node, first_peer);
+    let (block, second) = node_past_account_1s_first_transaction(&mut node, first_peer);
     deliver(&mut node, first_peer, &second);
     let impostor = signed_by(9, body(1, 1, 2, 2, 100));
     let next = block_on(block.hash(), &[&impostor], 2);
@@ -3481,7 +3493,7 @@ fn test_an_unauthorized_copy_stored_with_an_invalid_block_gives_way_to_a_submitt
 fn test_a_peer_is_served_the_pools_copy_while_a_pending_block_holds_one_of_other_keys() {
     let mut node = new_node();
     let (first_peer, second_peer) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
-    let (block, second) = node_past_account_1s_declaration(&mut node, first_peer);
+    let (block, second) = node_past_account_1s_first_transaction(&mut node, first_peer);
     deliver(&mut node, first_peer, &second);
     // A block lists the copy signed by account 9's key and a transaction no peer holds: that
     // copy is held for it, and it waits.
@@ -3510,7 +3522,7 @@ fn test_a_peer_is_served_the_pools_copy_while_a_pending_block_holds_one_of_other
 fn test_a_held_copy_is_offered_to_the_pool_when_announced_while_a_block_misses_another() {
     let mut node = new_node();
     let (first_peer, second_peer) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
-    let (block, second) = node_past_account_1s_declaration(&mut node, first_peer);
+    let (block, second) = node_past_account_1s_first_transaction(&mut node, first_peer);
     // A block lists the account's transaction after `second`, and one no peer holds: that
     // copy is held for the block, and the pool refuses it, the account being at `second`.
     let third = transaction(1, 2, 2, 2, 100);
@@ -3548,7 +3560,7 @@ fn test_a_held_copy_is_offered_to_the_pool_when_announced_while_a_block_misses_a
 fn test_a_submitted_copy_of_other_keys_leaves_the_request_for_a_pending_blocks_copy() {
     let mut node = new_node();
     let peer = pool_peer(&mut node, 1);
-    let (block, second) = node_past_account_1s_declaration(&mut node, peer);
+    let (block, second) = node_past_account_1s_first_transaction(&mut node, peer);
     let impostor = signed_by(9, body(1, 1, 2, 2, 100));
     let next = block_on(block.hash(), &[&impostor], 2);
     announce(&mut node, peer, &next);
@@ -3624,7 +3636,7 @@ fn test_a_request_for_listed_copies_is_served_only_the_copies_their_keys_signed(
     // The pool holds account 1's own copy of its second transaction. A pending block lists the
     // copy account 9's key signed, which is held for it, and a transaction the node does not
     // hold yet.
-    let (block, second) = node_past_account_1s_declaration(&mut node, announcer);
+    let (block, second) = node_past_account_1s_first_transaction(&mut node, announcer);
     deliver(&mut node, announcer, &second);
     let by_other_key = signed_by(9, second.action_body().clone());
     let next = block_on(
@@ -3761,9 +3773,15 @@ fn a_wrong_key_local_submission_is_refused_and_not_held() {
     let wrong_key = signed_by(77, tx.action_body().clone());
     let block = block_on(node.tip().hash, &[&tx], 1);
     announce(&mut node, peer, &block);
+    // The body names no key: the state says that key 77 is not the account's.
     assert_eq!(
         node.submit_transaction(wrong_key, NOW),
-        SubmitOutcome::InvalidSignature
+        SubmitOutcome::Placed(Placement::Refused(Refusal::RuleNotMet(
+            TxFailure::NotAKey {
+                role: SignerRole::Owner,
+                key_hash: key_hash(77),
+            }
+        )))
     );
     assert!(!node.storage().has_tx(tx.tx_hash()));
 }
@@ -7756,10 +7774,9 @@ fn test_a_later_transaction_signed_by_a_key_that_is_not_the_accounts_is_refused_
     assert_eq!(nonce(&node, 1), 1);
     let num_verified = node.metrics().signatures_verified;
 
-    // Account 1's next transaction under key 77's signature: a later transaction carries no
-    // declaration, so only the state says that the key is not the account's. That is a
-    // refusal by a rule of execution, before any signature is verified, and no fault of
-    // whoever offers it.
+    // Account 1's next transaction under key 77's signature: its body names no key, so only
+    // the state says that the key is not the account's. That is a refusal by a rule of
+    // execution, before any signature is verified, and no fault of whoever offers it.
     let wrong_key = signed_by(77, body(1, 1, 2, 2, 100));
     let refusal = Refusal::RuleNotMet(TxFailure::NotAKey {
         role: SignerRole::Owner,
@@ -8970,7 +8987,7 @@ fn test_a_transfer_is_queued_by_the_block_that_holds_its_request_and_paid_by_any
     // A transfer of an account that waits for nothing: the block paid it.
     let mut node = new_node();
     let peer = pool_peer(&mut node, 1);
-    let (block, _) = node_past_account_1s_declaration(&mut node, peer);
+    let (block, _) = node_past_account_1s_first_transaction(&mut node, peer);
     let paid = transaction(1, 0, 2, 2, 100);
     assert_eq!(node.tip().hash, block.hash());
     assert_eq!(
@@ -9038,12 +9055,12 @@ fn asked_of(actions: &[Action], peer: PeerId) -> Vec<Message> {
         .collect()
 }
 
-/// Takes `node` past account 1's declaration, then stores a block, from `peer`, that lists
+/// Takes `node` past account 1's first transaction, then stores a block, from `peer`, that lists
 /// the account's next transaction signed by account 9's key, which is not the account's: the
 /// block fails its state validation, and that copy is the transaction's `txs` row. Returns
 /// the account's own copy of the transaction.
 fn node_holding_an_unauthorized_copy(node: &mut TestNode, peer: PeerId) -> Transaction {
-    let (block, second) = node_past_account_1s_declaration(node, peer);
+    let (block, second) = node_past_account_1s_first_transaction(node, peer);
     let impostor = signed_by(9, body(1, 1, 2, 2, 100));
     let next = block_on(block.hash(), &[&impostor], 2);
     announce(node, peer, &next);
@@ -9058,10 +9075,10 @@ fn node_holding_an_unauthorized_copy(node: &mut TestNode, peer: PeerId) -> Trans
     second
 }
 
-/// Connects a block from `peer` holding account 1's first transaction, which declares its key,
-/// and returns that block with the account's second transaction, unsent: a transaction with
-/// no declaration, so that only the state says whose keys may sign it.
-fn node_past_account_1s_declaration(
+/// Connects a block from `peer` holding account 1's first transaction, and returns that block
+/// with the account's second transaction, unsent. A body names no key, so only the state says
+/// whose keys may sign it.
+fn node_past_account_1s_first_transaction(
     node: &mut TestNode,
     peer: PeerId,
 ) -> (RelayedBlock, Transaction) {

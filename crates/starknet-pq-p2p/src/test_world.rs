@@ -5,7 +5,7 @@
 use ledger_core::{
     AccountDeclaration, AccountDelays, Action, ActionBody, AlertDelays, BLOCK_GAS_LIMIT,
     ConfigInForce, DefinitionChange, DelayBounds, DelayParams, DelayedTransfer, DelayedTransferKey,
-    Digest, KeyHash, NetworkId, RecoveryDelay, Salt, SignerSet, TipCaps, TransactionBody,
+    Digest, KeyHash, NetworkId, RecoveryDelay, SignerSet, TipCaps, TransactionBody,
     TransactionVersion, WatchtowerWhitelist,
 };
 
@@ -93,30 +93,28 @@ pub(crate) fn key_hash(seed: u8) -> KeyHash {
 }
 
 /// A test account: its keys are named by their hashes alone, since execution reads no key.
+/// Its address is the hash of its first key, so with no config row it has the initial config
+/// of that key; `definition` is the config a test gives it with [`World::declare`].
 #[derive(Clone, Debug)]
 pub(crate) struct TestAccount {
     /// The hash of its one key, unless a test builds it with more.
     pub key_hash: KeyHash,
-    pub declaration: AccountDeclaration,
+    pub definition: AccountDefinition,
     pub address: Address,
 }
 
 impl TestAccount {
     pub(crate) fn definition(&self) -> &AccountDefinition {
-        &self.declaration.definition
+        &self.definition
     }
 }
 
-/// The account that declares `definition`, whose salt and first key come from `seed`.
+/// The account at the address of the key `key_hash(seed)`, with `definition`.
 pub(crate) fn account_of(seed: u8, definition: AccountDefinition) -> TestAccount {
-    let declaration = AccountDeclaration {
-        definition,
-        salt: Salt([seed; 32]),
-    };
     TestAccount {
         key_hash: key_hash(seed),
-        address: declaration.address(),
-        declaration,
+        address: Address(key_hash(seed).0),
+        definition,
     }
 }
 
@@ -186,12 +184,11 @@ impl Tx {
         self
     }
 
-    /// The same transaction as its sender's first: at nonce 0, with the declaration of
-    /// `sender`.
-    pub(crate) fn first(self, sender: &TestAccount) -> Self {
+    /// The same transaction as its sender's first that declares `declaration`: at nonce 0.
+    pub(crate) fn first(self, declaration: &AccountDeclaration) -> Self {
         self.with_body(|body| {
             body.nonce = Nonce(0);
-            body.declaration = Some(sender.declaration.clone());
+            body.declaration = Some(declaration.clone());
         })
     }
 
@@ -347,8 +344,8 @@ impl World {
         self.seed(vec![StateRow::Account(address, record(FUNDS, 0))]);
     }
 
-    /// Makes `account` one that already sent its first action: [`FUNDS`], nonce 1, and its
-    /// config in the state.
+    /// Makes `account` one that already changed its config to its definition: [`FUNDS`],
+    /// nonce 1, and its config row in the state.
     pub(crate) fn declare(&mut self, account: &TestAccount) {
         self.seed(vec![
             StateRow::Account(account.address, record(FUNDS, 1)),
@@ -574,7 +571,8 @@ pub(crate) fn record(balance: u128, nonce: u64) -> AccountRecord {
     }
 }
 
-/// An address no account declares.
+/// An address with no record and no config row: a recipient. `byte` is not the seed of an
+/// account the test uses, whose address has the same form.
 pub(crate) fn fresh(byte: u8) -> Address {
     Address(Digest([byte; 32]))
 }

@@ -1,4 +1,7 @@
-use ledger_core::{Decode, DecodeError, Reader, action_max_cost, decode_exact};
+use ledger_core::{
+    AccountDeclaration, AccountDefinition, Decode, DecodeError, Reader, Salt, action_max_cost,
+    decode_exact,
+};
 
 use super::test_support::*;
 use super::*;
@@ -45,28 +48,39 @@ fn the_id_covers_the_body_and_the_digest_covers_the_authorization() {
     assert_eq!(authorization_digest(&tx), digest_of(&tx));
     assert_eq!(authorization_digest(&other), digest_of(&other));
     assert_ne!(authorization_digest(&tx), authorization_digest(&other));
-    assert!(other.verify_signatures().is_err());
+    // The body names no key, so the signature of any key verifies on it: whether the key is
+    // the sender's is for execution, which reads the sender's config.
+    assert_eq!(other.signer_key_hashes().owner, Some(key_hash(7)));
+    assert_eq!(other.verify_signatures(), Ok(other.signer_key_hashes()));
     assert_ne!(tx.tx_hash(), transaction(1, 1, 5, 2, 100).tx_hash());
     assert_ne!(tx.tx_hash(), transaction(1, 0, 6, 2, 100).tx_hash());
 }
 
 #[test]
-fn the_gas_of_a_first_transaction_counts_its_declaration() {
+fn the_gas_of_a_transaction_counts_its_declaration() {
     let first = body(1, 0, 5, 2, 100);
-    let later = body(1, 1, 5, 2, 100);
-    assert_eq!(first.declaration, Some(declaration(1)));
-    assert_eq!(later.declaration, None);
+    assert_eq!(first.declaration, None);
+    let declaration = AccountDeclaration {
+        definition: AccountDefinition::single_key(key_hash(1)),
+        salt: Salt([1; 32]),
+    };
+    let declaring = ActionBody {
+        sender: declaration.address(),
+        declaration: Some(declaration),
+        ..first.clone()
+    };
     // The least gas of a body is its gas where it creates no record.
     assert_eq!(action_least_gas(&first), one_transfer_gas());
-    assert_eq!(action_least_gas(&later), later_transfer_gas());
     assert_eq!(gas_of(&first, 1), one_transfer_gas_creating());
-    assert_eq!(gas_of(&later, 1), later_transfer_gas_creating());
-    // A declaration is bytes of the body, which a later transaction does not pay for, and
-    // creating a record costs the same in both.
-    assert!(later_transfer_gas() < one_transfer_gas());
+    // A declaration is 91 bytes of the body, and the 59 bytes of its definition are stored.
+    let declaration_gas = 91 * 16 + 59 * 64;
     assert_eq!(
-        one_transfer_gas_creating() - one_transfer_gas(),
-        later_transfer_gas_creating() - later_transfer_gas()
+        action_least_gas(&declaring),
+        one_transfer_gas() + declaration_gas
+    );
+    assert_eq!(
+        gas_of(&declaring, 1),
+        one_transfer_gas_creating() + declaration_gas
     );
     // The test body's price leaves room for its whole priority at the highest base price.
     assert_eq!(*first.price, MAX_BASE_PRICE + 5);
@@ -91,10 +105,13 @@ fn the_pinned_key_hashes_are_the_keys() {
     // A seed the table does not hold has its key derived.
     assert!(PINNED_KEY_HASHES.iter().all(|(seed, _)| *seed != 250));
     assert_eq!(key_hash(250), signing_key(250).public_key().key_hash());
-    // A transaction's sender is the address of the declaration it carries, and its signature
-    // verifies for the key the declaration names.
+    // A transaction's sender is the address of its account's key, and its signature verifies
+    // for that key.
     let tx = transaction(1, 0, 5, 2, 100);
-    assert_eq!(tx.action_body().sender, declaration(1).address());
+    assert_eq!(
+        tx.action_body().sender,
+        signing_key(1).public_key().address()
+    );
     assert_eq!(tx.signer_key_hashes().owner, Some(key_hash(1)));
     assert_eq!(tx.verify_signatures(), Ok(tx.signer_key_hashes()));
 }

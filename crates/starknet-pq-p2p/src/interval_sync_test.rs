@@ -263,7 +263,7 @@ fn test_a_new_node_reads_the_keys_of_a_co_signed_and_a_later_transaction_from_th
     );
     // The keys it holds each body with are the ones the records name under the configs in
     // force: the account's and its guardian's for the co-signed one, and the guardian's own
-    // for its later transaction, which carries no declaration.
+    // for its later transaction.
     assert_held_as_body(&syncer, &txs[1], hashes[1]);
     assert_eq!(
         syncer.storage.proven_signers(txs[1].tx_hash()),

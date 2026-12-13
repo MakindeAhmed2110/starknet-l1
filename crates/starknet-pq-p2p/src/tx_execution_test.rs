@@ -1,8 +1,8 @@
 use ledger_core::{
-    AccountDefinitionError, AccountDelays, ActionBodyError, BoundedVec, ConfigInForce,
-    DefinitionChange, DefinitionDelayError, DelayBounds, DelayParams, DelayedTransfer,
-    DelayedTransferKey, MAX_BLOCK_TIMESTAMP, PendingChange, PendingNotDue, RecoveryDelay,
-    SignerSet,
+    AccountDeclaration, AccountDefinitionError, AccountDelays, ActionBodyError, BoundedVec,
+    ConfigInForce, DefinitionChange, DefinitionDelayError, DelayBounds, DelayParams,
+    DelayedTransfer, DelayedTransferKey, MAX_BLOCK_TIMESTAMP, PendingChange, PendingNotDue,
+    RecoveryDelay, Salt, SignerSet,
 };
 
 use proptest::prelude::*;
@@ -62,13 +62,27 @@ fn with_key(account: &TestAccount, seed: u8) -> AccountDefinition {
     account.definition().with_change(&key_change(seed)).unwrap()
 }
 
+/// `account` as one whose first action declares its definition: at the address of the
+/// declaration, which is returned beside it.
+fn declaring(account: TestAccount) -> (TestAccount, AccountDeclaration) {
+    let declaration = AccountDeclaration {
+        definition: account.definition.clone(),
+        salt: Salt([0x5a; 32]),
+    };
+    let declared = TestAccount {
+        address: declaration.address(),
+        ..account
+    };
+    (declared, declaration)
+}
+
 #[test]
 fn test_a_first_action_declares_its_account_and_pays() {
-    let alice = plain(1);
+    let (alice, declaration) = declaring(plain(1));
     let recipient = fresh(0x51);
     let mut world = World::new();
     world.fund(alice.address);
-    let first = transfer(&alice, 0, &[(recipient, 700)]).first(&alice);
+    let first = transfer(&alice, 0, &[(recipient, 700)]).first(&declaration);
 
     let applied = world.apply(START, core::slice::from_ref(&first)).unwrap();
     // One signature, a body of 136 bytes and the declaration's 91, the sender's balance
@@ -109,7 +123,7 @@ fn test_a_first_action_declares_its_account_and_pays() {
 
 #[test]
 fn test_a_body_is_checked_on_its_own_before_the_state_is_read() {
-    let alice = plain(1);
+    let (alice, declaration) = declaring(plain(1));
     let mut world = World::new();
     world.declare(&alice);
     let valid = transfer(&alice, 1, &[(fresh(0x51), 5)]);
@@ -138,8 +152,8 @@ fn test_a_body_is_checked_on_its_own_before_the_state_is_read() {
     // A body at nonce 0 is valid with a declaration and with none, so both get the failure
     // of the nonce.
     let at_nonce = |nonce| transfer(&alice, nonce, &[(fresh(0x51), 5)]);
-    let declaring = at_nonce(0).first(&alice);
-    for (nonce, wrong_nonce) in [(0, at_nonce(0)), (0, declaring), (2, at_nonce(2))] {
+    let with_declaration = at_nonce(0).first(&declaration);
+    for (nonce, wrong_nonce) in [(0, at_nonce(0)), (0, with_declaration), (2, at_nonce(2))] {
         assert_eq!(
             world.failure(START, &wrong_nonce),
             TxFailure::Nonce {
@@ -198,18 +212,9 @@ fn test_a_transfer_names_at_least_one_recipient() {
     assert_eq!(world.balance(fresh(0x51)), 1);
 }
 
-/// The account that declares nothing: its address is the hash of its one key, so that key
-/// is the one of its initial config.
-fn undeclared(seed: u8) -> TestAccount {
-    TestAccount {
-        address: Address(key_hash(seed).0),
-        ..plain(seed)
-    }
-}
-
 #[test]
 fn test_an_account_with_no_config_row_has_its_initial_config() {
-    let alice = undeclared(1);
+    let alice = plain(1);
     let recipient = fresh(0x51);
     let mut world = World::new();
     world.fund(alice.address);
@@ -238,7 +243,7 @@ fn test_an_account_with_no_config_row_has_its_initial_config() {
         }
     );
     assert_eq!(
-        world.failure(START, &next.clone().by_both(&undeclared(9))),
+        world.failure(START, &next.clone().by_both(&plain(9))),
         TxFailure::SignerSetNotAllowed {
             signer_set: SignerSet::Both
         }
@@ -250,7 +255,7 @@ fn test_an_account_with_no_config_row_has_its_initial_config() {
 
 #[test]
 fn test_the_first_action_of_an_account_may_change_its_initial_config() {
-    let alice = undeclared(1);
+    let alice = plain(1);
     let mut world = World::new();
     world.fund(alice.address);
     let first = change(&alice, 0, key_change(0x99));
@@ -284,7 +289,7 @@ fn test_the_first_action_of_an_account_may_change_its_initial_config() {
 
 #[test]
 fn test_a_guardian_with_no_config_row_signs_with_the_key_of_its_address() {
-    let guardian = undeclared(9);
+    let guardian = plain(9);
     let alice = guarded(1, &guardian, vec![]);
     let mut world = World::new();
     world.declare(&alice);
@@ -311,53 +316,61 @@ fn test_a_declared_config_is_within_the_bounds_and_names_whitelisted_watchtowers
     let delays = |transfer_delay_seconds| {
         AccountDelays::new(transfer_delay_seconds, DAY, RecoveryDelay::Never).unwrap()
     };
-    let too_short = account(
+    let (too_short, too_short_declaration) = declaring(account(
         1,
         delays(MIN_TRANSFER_DELAY - 1),
         vec![],
         Some(guardian.address),
-    );
+    ));
     world.fund(too_short.address);
-    let first = |sender: &TestAccount| {
+    let first = |sender: &TestAccount, declaration: &AccountDeclaration| {
         transfer(sender, 0, &[(fresh(0x51), 1)])
-            .first(sender)
+            .first(declaration)
             .by_both(&guardian)
     };
     assert_eq!(
-        world.failure(START, &first(&too_short)),
+        world.failure(START, &first(&too_short, &too_short_declaration)),
         TxFailure::DelayNotAllowed(DefinitionDelayError::TransferDelayTooShort {
             transfer_delay_seconds: MIN_TRANSFER_DELAY - 1,
             min_transfer_delay_seconds: MIN_TRANSFER_DELAY,
         })
     );
-    let shortest = account(
+    let (shortest, shortest_declaration) = declaring(account(
         2,
         delays(MIN_TRANSFER_DELAY),
         vec![],
         Some(guardian.address),
-    );
+    ));
     world.fund(shortest.address);
-    world.apply(START, &[first(&shortest)]).unwrap();
+    world
+        .apply(START, &[first(&shortest, &shortest_declaration)])
+        .unwrap();
 
     // A watchtower off the whitelist is refused, and one on it accepted.
     let off_whitelist = plain(0xb1).address;
-    let names_stranger = account(3, AccountDelays::NONE, vec![off_whitelist], None);
+    let (names_stranger, stranger_declaration) =
+        declaring(account(3, AccountDelays::NONE, vec![off_whitelist], None));
     world.fund(names_stranger.address);
     assert_eq!(
         world.failure(
             START,
-            &transfer(&names_stranger, 0, &[(fresh(0x51), 1)]).first(&names_stranger)
+            &transfer(&names_stranger, 0, &[(fresh(0x51), 1)]).first(&stranger_declaration)
         ),
         TxFailure::WatchtowerNotOnWhitelist {
             watchtower: off_whitelist
         }
     );
-    let names_tower = account(4, AccountDelays::NONE, vec![tower(3).address], None);
+    let (names_tower, tower_declaration) = declaring(account(
+        4,
+        AccountDelays::NONE,
+        vec![tower(3).address],
+        None,
+    ));
     world.fund(names_tower.address);
     world
         .apply(
             START,
-            &[transfer(&names_tower, 0, &[(fresh(0x51), 1)]).first(&names_tower)],
+            &[transfer(&names_tower, 0, &[(fresh(0x51), 1)]).first(&tower_declaration)],
         )
         .unwrap();
 }
@@ -531,6 +544,26 @@ fn test_each_action_has_the_signer_sets_its_account_allows() {
 }
 
 #[test]
+fn test_a_guardian_at_the_address_of_a_declaration_signs_only_once_its_config_is_in_the_state() {
+    // The address of this guardian is the hash of a declaration, which no key hashes to: its
+    // initial config accepts no key.
+    let (guardian, _) = declaring(plain(9));
+    let alice = guarded(1, &guardian, vec![]);
+    let mut world = World::new();
+    world.declare(&alice);
+    let tx = transfer(&alice, 1, &[(fresh(0x51), 5)]).by_both(&guardian);
+    assert_eq!(
+        world.failure(START, &tx),
+        TxFailure::NotAKey {
+            role: SignerRole::Custodian,
+            key_hash: key_hash(9),
+        }
+    );
+    world.declare(&guardian);
+    world.check(START, &tx).unwrap();
+}
+
+#[test]
 fn test_a_guardian_signs_under_its_own_config_in_force() {
     // The guardian's own changes wait an hour.
     let guardian = account(
@@ -541,19 +574,9 @@ fn test_a_guardian_signs_under_its_own_config_in_force() {
     );
     let alice = guarded(1, &guardian, vec![]);
     let mut world = World::new();
-    world.fund(guardian.address);
     world.declare(&alice);
-    let tx = transfer(&alice, 1, &[(fresh(0x51), 5)]).by_both(&guardian);
-    // A guardian with no config row has its initial config, of the key its address is the
-    // hash of: the address of this one is the hash of a declaration, which no key is.
-    assert_eq!(
-        world.failure(START, &tx),
-        TxFailure::NotAKey {
-            role: SignerRole::Custodian,
-            key_hash: key_hash(9)
-        }
-    );
     world.declare(&guardian);
+    let tx = transfer(&alice, 1, &[(fresh(0x51), 5)]).by_both(&guardian);
     assert_eq!(
         world.failure(START, &tx.clone().with_custodian_signer(key_hash(7))),
         TxFailure::NotAKey {
@@ -1961,9 +1984,13 @@ fn generated_world(block_release_gas_limit: u64) -> World {
     world
 }
 
+/// One range per chain, above the actor seeds and below the towers'. A delayed transfer
+/// consumes a seed even while its recipient has no account row.
+const NEW_ADDRESS_SEEDS: std::ops::Range<u8> = 0x10..0xa0;
+
 /// `generated` as a transaction of its sender at `nonce`, with the signers its account's
 /// config asks for.
-fn generated_tx(generated: &GeneratedAction, nonce: u64, num_new_addresses: &mut u8) -> Tx {
+fn generated_tx(generated: &GeneratedAction, nonce: u64, seeds: &mut std::ops::Range<u8>) -> Tx {
     let (guardian, senders) = actors();
     match generated {
         GeneratedAction::Transfer {
@@ -1972,8 +1999,7 @@ fn generated_tx(generated: &GeneratedAction, nonce: u64, num_new_addresses: &mut
             to_new_address,
         } => {
             let recipient = if *to_new_address {
-                *num_new_addresses += 1;
-                fresh(*num_new_addresses)
+                fresh(seeds.next().expect("at most 13 blocks of four actions"))
             } else {
                 guardian.address
             };
@@ -2011,11 +2037,14 @@ fn generated_tx(generated: &GeneratedAction, nonce: u64, num_new_addresses: &mut
 
 /// The transactions of `actions` that a block stamped `now` on the tip of `world` holds:
 /// each is kept if it is valid after the ones kept before it.
-fn valid_txs(world: &World, now: u64, actions: &[GeneratedAction]) -> Vec<Tx> {
+fn valid_txs(
+    world: &World,
+    now: u64,
+    actions: &[GeneratedAction],
+    seeds: &mut std::ops::Range<u8>,
+) -> Vec<Tx> {
     let (_, senders) = actors();
     let mut txs: Vec<Tx> = Vec::new();
-    let mut num_new_addresses =
-        u8::try_from(world.storage.num_accounts()).expect("few accounts in a generated chain");
     for generated in actions {
         let sender = match generated {
             GeneratedAction::Transfer { sender_index, .. }
@@ -2027,7 +2056,7 @@ fn valid_txs(world: &World, now: u64, actions: &[GeneratedAction]) -> Vec<Tx> {
             .filter(|tx| tx.action_body().sender == sender)
             .count();
         let nonce = world.nonce(sender) + u64::try_from(num_kept_of_sender).unwrap();
-        txs.push(generated_tx(generated, nonce, &mut num_new_addresses));
+        txs.push(generated_tx(generated, nonce, seeds));
         let (_, gas) = world.releases_and_gas(now, 1, &txs);
         if gas.len() < txs.len() {
             txs.pop();
@@ -2055,12 +2084,13 @@ proptest! {
             ledger_core::BLOCK_GAS_LIMIT
         });
         let (_, senders) = actors();
+        let mut seeds = NEW_ADDRESS_SEEDS;
         let mut now = START;
         let mut applied_blocks = Vec::new();
         for (seconds_after_parent, actions) in &blocks {
             let parent_time = now;
             now += seconds_after_parent;
-            let txs = valid_txs(&world, now, actions);
+            let txs = valid_txs(&world, now, actions, &mut seeds);
             let rows_before = world.storage.state_rows();
             let supply_before = world.total_supply();
             let configs_before: Vec<_> = senders
@@ -2098,6 +2128,7 @@ proptest! {
         seconds_into_cell in proptest::collection::vec(0..GRID, 10),
     ) {
         let mut world = generated_world(ledger_core::BLOCK_GAS_LIMIT);
+        let mut seeds = NEW_ADDRESS_SEEDS;
         let mut now = START;
         for ((seconds_after_parent, actions), seconds_into_cell) in
             blocks.iter().zip(seconds_into_cell)
@@ -2107,8 +2138,9 @@ proptest! {
             // Another timestamp of the cell of `now`, above the parent's.
             let cell_start = now - now % GRID;
             let other_time = (cell_start + seconds_into_cell).max(parent_time + 1);
-            let txs = valid_txs(&world, now, actions);
-            let other_txs = valid_txs(&world, other_time, actions);
+            let mut other_seeds = seeds.clone();
+            let txs = valid_txs(&world, now, actions, &mut seeds);
+            let other_txs = valid_txs(&world, other_time, actions, &mut other_seeds);
             let bodies = |txs: &[Tx]| txs.iter().map(|tx| tx.body.clone()).collect::<Vec<_>>();
             prop_assert_eq!(bodies(&txs), bodies(&other_txs));
             let at_now = world.header_of(now, 1, &txs);

@@ -407,8 +407,8 @@ pub(crate) const FUNDED_ACCOUNTS: [(u8, u128); 7] = [
 
 /// A node with the hashing verifier on a chain of six blocks after genesis, and the hashes by
 /// height. Blocks 1, 3, 4 and 6 hold the transactions returned, in this order: one, two, one
-/// and one; blocks 2 and 5 hold none. Each is the first transaction of its account, the kind
-/// a proof covers: it carries the declaration that names its key.
+/// and one; blocks 2 and 5 hold none. Each is the first transaction of its account, signed by
+/// the one key of its initial config.
 pub(crate) fn node_on_blocks_with_transactions() -> (TestNode, Vec<BlockHash>, Vec<Transaction>) {
     let mut node = node_with(funded(&FUNDED_ACCOUNTS));
     node.set_proof_verifier(Box::new(HashingVerifier));
