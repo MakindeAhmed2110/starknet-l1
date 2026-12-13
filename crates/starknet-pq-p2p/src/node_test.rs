@@ -15,10 +15,16 @@ use crate::authorization_record::{AuthorizationRecord, KeyBits, RecordSigners, S
 use crate::block::test_support::{
     aux_pow, aux_pow_with_extra_nonce, header, relayed, with_aux_pow,
 };
+use crate::block::{HeaderWithAuxPow, RelayedBlock};
+use crate::candidate_book::Candidate;
 use crate::candidate_book::{CandidateCap, CandidateRefreshSecs};
 use crate::chain_proof::ChainProof;
 use crate::config::ProducerConfig;
 use crate::config::test_support::config;
+use crate::merkle::tx_list_root;
+use crate::message::{BlockTxIds, BlockTxIdsReply, BodiesReply, GetHeaders, TxsReply};
+use crate::pool::PoolEntry;
+use crate::producer::BlockContent;
 use crate::proven_range::ProvenRange;
 use crate::release_outcome::{ReleaseEffect, ReleaseListEntry, ReleaseOutcome, release_commitment};
 use crate::rules::FixedTargetRules;
@@ -26,6 +32,7 @@ use crate::rules::test_support::{TEST_CHAIN_ID, rules};
 use crate::storage::{
     AccountConfig, BlockUndo, DelayedTransfer, DelayedTransferKey, MemoryStorage, StateStorage,
 };
+use crate::transaction::size_bytes;
 use crate::transaction::test_support::{
     MAX_BASE_PRICE, TEST_NETWORK, TEST_SCHEME, address, body, forged, gas_of, key_hash,
     one_transfer_gas, one_transfer_gas_creating, signed_by, transaction,
@@ -37,6 +44,7 @@ use crate::transfer_status::{
 use crate::tx_execution::SignerRole;
 use crate::tx_list_entry::test_support::entry_of_id;
 use crate::tx_list_entry::{EntryKeys, TxListEntry, listed_tx_ids};
+use starknet_pq_pow::aux_pow::AuxPow;
 use starknet_pq_pow::aux_pow::{BITCOIN_HEADER_BYTES, ChainId, CoinbaseError, Sha256dHash};
 use starknet_pq_pow::compact_target::CompactTarget;
 

@@ -615,7 +615,7 @@ Two steps.
 | The weight in the request's gas (4.2) | `ledger_core::gas` |
 | `release_commitment` in the header (4.3) | `BlockHeader` |
 | The alert that only rises and expires, the whitelist, the tip caps (6.3, 6.4) | The executor |
-| The new transactions on a node: messages, pool, templates, block application (4.5) | `starknet-pq-p2p/src/node.rs`, the prover, the wallet, the devnet |
+| The new transactions on a node: messages, pool, templates, block application (4.5) | `starknet-pq-p2p/src/node.rs` and `node/`, the prover, the wallet, the devnet |
 | The local tables of outcomes and of statuses, and the API fields (4.4) | `starknet-pq-api`, the node |
 
 **Who else builds on these types today.** `fakes`, `starknet-pq-wallet` and `starknet-pq-devnet` (the
