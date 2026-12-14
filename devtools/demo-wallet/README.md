@@ -109,7 +109,7 @@ when it gets a 403.
 
 | Path | What |
 | --- | --- |
-| `signer/` | A Rust crate in a Cargo workspace of its own: `ledger_core` compiled to WebAssembly with wasm-bindgen. It derives the devnet's funded accounts (`funded_account.rs`, a copy of the devnet's derivations, checked against addresses the devnet's tests pin too) and accounts from browser-drawn seeds, builds, prices and signs payments, and decodes transactions of every kind. |
+| `signer/` | A Rust crate in a Cargo workspace of its own: `ledger_core` compiled to WebAssembly with wasm-bindgen. It derives the devnet's funded accounts (`funded_account.rs`, a copy of the devnet's derivations, checked against addresses the devnet's tests pin too) and accounts from browser-drawn seeds, holds the reference implementation of the wallets' key derivation from a mnemonic (`mnemonic_account.rs`, `docs/WALLET_KEY_DERIVATION.md`; the wallet's pages do not use it yet), builds, prices and signs payments, and decodes transactions of every kind. |
 | `lib/` | The TypeScript side: the node API client (`nodeApi.ts`), the chain panel's figures (`chain.ts`), the faults and the answers they should get (`faults.ts`), accounts and the faucet, the signer worker (`signer/`), amounts, balance tracking and the log of sent transactions. |
 | `components/`, `app/` | The Next.js app: the wallet screen (`WalletApp`), its activity rows (`ActivityList`), the status line and chain panel (`ChainPanel`), the copy chips (`Copy`), and the Send and Mint flows. |
 | `scripts/` | `build-signer.sh` builds `signer/` into `signer-pkg/` and `public/signer/`; `vercel-build.sh` is Vercel's build; `verify-devnet.mjs` sends payments signed by the built signer to a running devnet. |

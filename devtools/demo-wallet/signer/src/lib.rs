@@ -17,6 +17,7 @@ mod definition_fields;
 mod funded_account;
 mod hex_bytes;
 mod js_api;
+mod mnemonic_account;
 mod seed_key;
 mod transaction_view;
 mod wallet_account;
@@ -30,6 +31,9 @@ pub use definition_fields::{DefinitionFieldError, change_from_view, definition_f
 pub use funded_account::{FUNDED_KEY_TAG, funded_seed};
 pub use hex_bytes::{HexError, from_hex, from_hex_capped, parse_address, parse_digest, to_hex};
 pub use js_api::WalletKey;
+pub use mnemonic_account::{
+    AccountIndex, AccountIndexError, BIP39_SEED_BYTES, MAX_ACCOUNT_INDEX, key_of_mnemonic_account,
+};
 pub use seed_key::{SeedKeyError, key_from_seed_hex};
 pub use transaction_view::{
     ChangeView, DefinitionView, GuardianChange, RecoveryChange, SignerView, TransactionView,

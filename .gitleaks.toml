@@ -1,0 +1,12 @@
+# Configuration of the `secrets` CI job (`gitleaks detect`, `.github/workflows/ci.yml`).
+# gitleaks reads this file from the root of the tree it scans.
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Published key-derivation test vectors, not secrets"
+# The keys and seeds in that JSON file are derived from the public BIP-39 test mnemonic
+# ("abandon ... about") and the passphrases, schemes and account indices it lists, so none is
+# a secret; the generic-api-key rule takes their hex strings for keys.
+paths = ['''^docs/wallet_key_derivation_vectors\.json$''']
