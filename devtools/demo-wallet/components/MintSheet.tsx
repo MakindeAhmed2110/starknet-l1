@@ -1,9 +1,10 @@
 "use client";
 
+import { errorText } from "@/lib/errorText";
 import { useEffect, useRef, useState } from "react";
 
 import { type ActiveAccount, type KeyRef, fundedKeyRef } from "@/lib/accounts";
-import { describeAmountInputError, formatAmount, parseAmountInput } from "@/lib/amounts";
+import { describeAmountInputError, formatAmount, offeredPrice, parseAmountInput } from "@/lib/amounts";
 import { DEFAULT_MINT_AMOUNT, MAX_MINT_AMOUNT, MAX_MINT_ATTEMPTS, isFaucetBusy } from "@/lib/faucet";
 import type { AccountState, NodeApi, TransferDelays } from "@/lib/nodeApi";
 import { shortAddress } from "@/lib/recipient";
@@ -121,7 +122,7 @@ export function MintSheet(props: MintSheetProps) {
         const request = {
           network: props.networkId,
           nonce: faucetState.nonce,
-          price: (BigInt(tip.nextBasePrice) * 2n || 1n).toString(),
+          price: offeredPrice(tip.nextBasePrice),
           priority: "1",
           transfers: [{ recipient: props.me.address, amount: parsed.amount }],
         };
@@ -261,6 +262,3 @@ export function MintSheet(props: MintSheetProps) {
   );
 }
 
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}

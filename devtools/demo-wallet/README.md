@@ -49,6 +49,15 @@ another format it says it needs an update, and sends nothing the node would take
   the account's transfers, and the account shows when that is. A later change replaces one that
   waits: at once if stronger signers sign it, and if the same ones do, once the network's
   shortest transfer delay has passed since the first, rounded up to the network's time grid.
+- **Alerts.** A funded account that is one of the network's watchtowers has an Alert button. It
+  raises the watchtower's alert to a level of the network's table, signed by the watchtower alone.
+  An alert only rises: a level at or below the active one is refused, and it ends when it expires,
+  its level's step after it was first raised, rounded up to the network's time grid. While it is
+  active, a transfer of an account that follows the watchtower waits at least that step from its
+  request, whatever the account's transfer delay, and a change of that account not yet due when
+  the alert is raised, and due before the alert expires, waits until it does. The watchtower shows
+  its alert, a follower the active alerts of the watchtowers it follows, and Send prices a
+  follower's transfer as one that waits.
 - **The faucet.** One account the genesis funds, the last even one by default (510 of 512), whose
   key every wallet derives, as anyone can derive a devnet's funded keys. Mint is a transfer from
   the faucet to your account; the faucet pays the fee. It sends one transaction per block, since the pool holds one per
@@ -75,6 +84,9 @@ refuses it when it is submitted, so the refusal is what there is to see.
   network's longest, a config that names its own account or a watchtower the network does not
   list, a change weaker than the one that waits or inside the spacing after it, a priority above
   the network's cap for a change, a broken signature, or bytes one short.
+  So does Alert (`lib/alerts.ts`): a spent nonce or one ahead, a level that names no step, one not
+  above the active alert, a priority above the network's cap for an alert, a broken signature, or
+  bytes one short.
 - **What it expects.** The review gives the answer the node's rules give the transfer, in the
   order `spq_submitTransaction` checks: the bytes, the signature, whether the node already holds
   this very transaction (the same body), the Amount rule, the nonce, the signer set, a pending
@@ -162,8 +174,12 @@ payment and its second, then a payment of the odd funded account beside the fauc
 account 0, and checks that each is included at the gas the signer previewed and that the
 co-signed one waits for its release. Then that account cancels the transfer with a change that
 sets nothing, which the node must report dropped, and the account made on the spot sets an
-owner delay and follows a watchtower, in force from its block on. It takes the node API's URL as its argument when that is
-not the default.
+owner delay and follows a watchtower, in force from its block on. That watchtower then raises
+an alert, which its record must hold until the level's step after it was first raised, rounded
+up to the network's time grid, and the account made on the spot pays: though it has no transfer
+delay, the transfer must wait at least the alert's step. When a rerun finds the watchtower's
+alert ending within four block intervals, too soon to check that wait, it sends no payment and
+exits with 2, not a pass: run it again once the alert has ended. It takes the node API's URL as its argument when that is not the default.
 
 ## Deploy on Vercel
 

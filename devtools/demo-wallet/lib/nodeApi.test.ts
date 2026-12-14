@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   EDGE_REFUSED,
+  type AccountState,
   MAX_BLOCK_RELEASES,
   MAX_KEYS,
   MAX_NODE_TEXT,
@@ -9,6 +10,7 @@ import {
   MAX_WHITELISTED_WATCHTOWERS,
   NodeApi,
   NodeApiError,
+  accountIn,
   TIMED_OUT,
   parseAccount,
   parseBlock,
@@ -97,6 +99,20 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
       }),
     ).toEqual({ address: "0x01", exists: true, balance: "1000000", nonce: 7, poolTx: hash, tipHeight: 1234, tipHash: hash });
     expect(parseAccount("0x02", { exists: false, balance: "0", nonce: 0, pool_tx: null }).poolTx).toBeUndefined();
+  });
+
+  it("read a watchtower's alert, and none for an account that never raised one", () => {
+    const account = { exists: true, balance: "5", nonce: 1, pool_tx: null };
+    expect(parseAccount("0x01", { ...account, alert: { level: 2, raised_at: 1_000, expires_at: 1_620 } }).alert).toEqual({
+      level: 2,
+      raisedAt: 1_000,
+      expiresAt: 1_620,
+    });
+    expect(parseAccount("0x01", { ...account, alert: null }).alert).toBeUndefined();
+    expect(parseAccount("0x01", account).alert).toBeUndefined();
+    expect(() => parseAccount("0x01", { ...account, alert: { level: "2", raised_at: 1_000, expires_at: 1_620 } })).toThrow(
+      NodeApiError,
+    );
   });
 
   it("refuse an account whose amounts are not decimal strings", () => {
@@ -937,5 +953,19 @@ describe("NodeApi.blocks", () => {
     expect(reads.missing).toEqual([2]);
     expect(reads.failed).toEqual([3, 4]);
     expect(reads.problem).toBe("block 3: NODE_STOPPED");
+  });
+});
+
+describe("accountIn", () => {
+  it("gives the state read for an address, and throws for one the node erred on or left out", () => {
+    const state = { balance: "5" } as AccountState;
+    const refusal = new NodeApiError(-32602, "INVALID_PARAMS", undefined);
+    const states = new Map<string, AccountState | NodeApiError>([
+      ["0x01", state],
+      ["0x02", refusal],
+    ]);
+    expect(accountIn(states, "0x01")).toBe(state);
+    expect(() => accountIn(states, "0x02")).toThrow(refusal);
+    expect(() => accountIn(states, "0x03")).toThrow("the node answered no result");
   });
 });

@@ -11,7 +11,7 @@
  */
 
 import { formatDuration } from "./duration";
-import type { Expectation } from "./faults";
+import { type Expectation, expectActionAnswer, refused } from "./faults";
 import { type DelayParams, MAX_WATCHTOWERS, type PendingChange, type TransferDelays } from "./nodeApi";
 import { utcTime } from "./sentLog";
 import type { ChangeView, DefinitionView, SignerSetName } from "./signer/protocol";
@@ -421,8 +421,6 @@ export function applyChangeFault(
   }
 }
 
-const refused = (name: string, text: string): Expectation => ({ accepts: false, refusals: [name], text });
-
 /**
  * What the node should answer `draft` (as signed, with the fault `id`), sent by an account at
  * `context`, where `covered` says whether its balance covers the most the fee can be and
@@ -435,24 +433,23 @@ export function expectChangeAnswer(
   covered: boolean,
   hasPoolTx: boolean,
 ): Expectation {
-  if (id === "truncated") return refused("MALFORMED_TRANSACTION", "Refused: the bytes do not decode.");
-  if (id === "badSignature") return refused("INVALID_SIGNATURE", "Refused: the signature does not verify.");
-  if (draft.nonce < context.nonce) return refused("NONCE_EXPIRED", "Refused: the account already used this nonce.");
-  if (draft.nonce > context.nonce) return refused("NONCE_AHEAD", "Refused: the nonce is ahead of the account's.");
-  if (draft.signerSet === "both" && !context.hasGuardian) {
-    return refused("SIGNER_SET_NOT_ALLOWED", "Refused: an account without a guardian has no one to co-sign.");
-  }
   const broken = brokenChangeRule(draft.change, draft.signerSet, draft.priority, context);
-  if (broken !== undefined) return refused(broken.refusal, `Refused: ${broken.text}`);
-  if (!covered) return refused("BALANCE_NOT_COVERED", "Refused: the balance does not cover the fee.");
-  if (hasPoolTx) {
-    return {
-      accepts: true,
-      refusals: ["MARGIN_NOT_MET"],
-      text: "Replaces the account's pool transaction if both its prices beat it by the node's margin; refused with MARGIN_NOT_MET if not.",
-    };
-  }
-  return { accepts: true, refusals: [], text: "Accepted." };
+  return expectActionAnswer({
+    bytes: id === "truncated" ? "malformed" : id === "badSignature" ? "badSignature" : undefined,
+    sentNonce: draft.nonce,
+    accountNonce: context.nonce,
+    rule:
+      draft.signerSet === "both" && !context.hasGuardian
+        ? refused("SIGNER_SET_NOT_ALLOWED", "Refused: an account without a guardian has no one to co-sign.")
+        : broken === undefined
+          ? undefined
+          : refused(broken.refusal, `Refused: ${broken.text}`),
+    covered,
+    balanceCovers: "the fee",
+    hasPoolTx,
+    // The wallet prices a change at twice the base price, or 1: only its priority can be 0.
+    outbidsNothing: BigInt(draft.priority) === 0n,
+  });
 }
 
 /** `watchtowers` with room for one more: all of them, or the first `MAX_WATCHTOWERS - 1`. */

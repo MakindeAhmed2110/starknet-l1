@@ -73,6 +73,9 @@ describe("isOpen", () => {
   it("gives a time past the range of a date as its seconds, rather than throwing", () => {
     expect(utcTime(1_000)).toBe("00:16:40 UTC");
     expect(utcTime(9e12)).toBe("9000000000000 s");
+    // Years past 9999 and before 0 still read as a time of day.
+    expect(utcTime(1e12)).toBe("01:46:40 UTC");
+    expect(utcTime(-1e12)).toBe("22:13:20 UTC");
   });
 
   it("asks about a transaction whose answer was lost, as about an accepted one", () => {

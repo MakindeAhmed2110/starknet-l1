@@ -104,6 +104,8 @@ export interface AccountState {
   tipHash: string | undefined;
   /** Its config at the tip; `undefined` when omitted by an older node. */
   config: AccountConfig | undefined;
+  /** The alert it raised last, active or expired; `undefined` for an account that never raised one. */
+  alert?: AccountAlert | undefined;
 }
 
 /** An account's config at the tip, from spq_getAccount's `config`. */
@@ -118,6 +120,19 @@ export interface AccountConfig {
   pendingChange: PendingChange | undefined;
   /** Whether a config change waits and is not due yet: the node refuses transfers until it is. */
   transfersBlocked: boolean;
+}
+
+/**
+ * The alert an account raised last, from `spq_getAccount`'s `alert`: only a watchtower's alerts
+ * are taken. The record keeps it after it expires, since nothing lowers one.
+ */
+export interface AccountAlert {
+  /** 1 to the number of the network's alert steps. */
+  level: number;
+  /** The timestamp of the block that first raised it, in seconds; one that rose while active keeps it. */
+  raisedAt: number;
+  /** The first block timestamp at which it is not active, in seconds. */
+  expiresAt: number;
 }
 
 /** A config change an account requested, from `spq_getAccount`'s `config.pending_change`. */
@@ -339,6 +354,17 @@ interface Call {
  */
 type Outcome = { result: unknown } | { error: NodeApiError; answered: boolean };
 
+/**
+ * The state of `address` in `states`, an answer of `NodeApi.accounts`; throws the node's error
+ * for it, or one saying the node answered nothing for it.
+ */
+export function accountIn(states: ReadonlyMap<string, AccountState | NodeApiError>, address: string): AccountState {
+  const state = states.get(address);
+  if (state === undefined) throw new NodeApiError(-32603, "the node answered no result", undefined);
+  if (state instanceof NodeApiError) throw state;
+  return state;
+}
+
 /** The node API at `endpoint`. */
 export class NodeApi {
   private nextId = 1;
@@ -360,14 +386,7 @@ export class NodeApi {
 
   /** The account at `address`. Throws a `NodeApiError` when the read fails. */
   async account(address: string): Promise<AccountState> {
-    const state = (await this.accounts([address])).get(address);
-    if (state === undefined) {
-      throw new NodeApiError(-32603, "the node answered no result", undefined);
-    }
-    if (state instanceof NodeApiError) {
-      throw state;
-    }
-    return state;
+    return accountIn(await this.accounts([address]), address);
   }
 
   /**
@@ -918,6 +937,19 @@ export function parseAccount(address: string, value: unknown): AccountState {
         ? asHex((tip as Record<string, unknown>).hash, "tip hash")
         : undefined,
     config: parseConfig(field(record, "config")),
+    alert: parseAlert(field(record, "alert")),
+  };
+}
+
+function parseAlert(value: unknown): AccountAlert | undefined {
+  if (value === undefined || value === null) {
+    return undefined;
+  }
+  const record = asRecord(value, "alert");
+  return {
+    level: asNumber(field(record, "level"), "alert level"),
+    raisedAt: asNumber(field(record, "raisedAt"), "alert time"),
+    expiresAt: asNumber(field(record, "expiresAt"), "alert expiry"),
   };
 }
 

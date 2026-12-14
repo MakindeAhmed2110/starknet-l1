@@ -550,3 +550,107 @@ describe("SendSheet on an account with a guardian", () => {
     expect((onSent.mock.calls[0]?.[0] as SentTransaction).coSignedBy).toBeUndefined();
   });
 });
+
+describe("SendSheet on an account that follows a watchtower", () => {
+  const TOWER = "0x" + "0b".repeat(32);
+  const tip = { hash: "0x" + "22".repeat(32), height: 119 };
+  const params = {
+    maxOwnerDelaySecs: 172_800,
+    maxRecoveryDelaySecs: 604_800,
+    timeGridSecs: 60,
+    alertDelaysSecs: [300, 600, 1_200],
+    watchtowers: [TOWER],
+    maxConfigChangeTip: "10",
+    maxAlertTip: "10",
+  };
+  const inForce = {
+    key_hashes: ["0x" + "aa".repeat(32)],
+    threshold: 1,
+    transfer_delay_seconds: 0,
+    owner_delay_seconds: 0,
+    recovery_delay_seconds: null,
+    watchtowers: [TOWER],
+    guardian: null,
+  };
+
+  /** A node at timestamp 1,050 where `me` follows the watchtower, whose last alert is `alert`. */
+  function followerNode(alert: unknown, transferDelaySeconds = 0) {
+    const followerInForce = { ...inForce, transfer_delay_seconds: transferDelaySeconds };
+    return (async (_url: string | URL | Request, init?: RequestInit) => {
+      const calls = JSON.parse(String(init?.body)) as { id: number; method: string; params?: { address?: string } }[];
+      const answers = calls.map((call) => {
+        const address = call.params?.address;
+        const result =
+          address === me.address
+            ? {
+                tip,
+                exists: true,
+                balance: "1000000",
+                nonce: 2,
+                pool_tx: null,
+                config: {
+                  timestamp: 1_050,
+                  stored: followerInForce,
+                  in_force: followerInForce,
+                  cancel_count: 0,
+                  pending_change: null,
+                  transfers_blocked: false,
+                },
+              }
+            : address === TOWER
+              ? { tip, exists: true, balance: "5", nonce: 3, pool_tx: null, config: null, alert }
+              : { tip, exists: true, balance: "5", nonce: 0, pool_tx: null, config: null };
+        return { jsonrpc: "2.0", id: call.id, result };
+      });
+      return new Response(JSON.stringify(answers), { status: 200 });
+    }) as typeof fetch;
+  }
+
+  function renderFollower(previewAction: SignerClient["previewAction"], alert: unknown, transferDelaySeconds = 0) {
+    render(
+      <SendSheet
+        api={new NodeApi("https://node.test/v0", followerNode(alert, transferDelaySeconds))}
+        signer={{ previewAction } as SignerClient}
+        networkId={1}
+        scheme={scheme}
+        blockIntervalSecs={10}
+        transferDelays={{ minSecs: 180, maxSecs: 172_800 }}
+        delayParams={params}
+        numFundedAccounts={512}
+        me={me}
+        myAccount={polled}
+        nextBasePrice="1"
+        blockedReason={undefined}
+        checksOff={false}
+        onClose={() => {}}
+        onSent={() => {}}
+      />,
+    );
+  }
+
+  it("prices the transfer as waiting while the watchtower's alert is active, and says for how long at least", async () => {
+    const previewAction = vi.fn<SignerClient["previewAction"]>().mockResolvedValue({ ...preview, waits: true });
+    // Level 2, until 1,620: active at 1,050.
+    renderFollower(previewAction, { level: 2, raised_at: 1_000, expires_at: 1_620 });
+    fillAndReview();
+    await screen.findByText(/This transfer waits out at least 10 min: a watchtower this account follows raised an alert/);
+    expect(previewAction.mock.calls[0]?.[2]?.waits).toBe(true);
+  });
+
+  it("names the transfer delay, not the alert, when the delay is the longer wait", async () => {
+    const previewAction = vi.fn<SignerClient["previewAction"]>().mockResolvedValue({ ...preview, waits: true });
+    // Level 2's step is 10 min; the account's transfer delay is 60 min.
+    renderFollower(previewAction, { level: 2, raised_at: 1_000, expires_at: 1_620 }, 3_600);
+    fillAndReview();
+    await screen.findByText(/This transfer waits out its transfer delay, 60 min,/);
+    expect(screen.queryByText(/raised an alert/)).toBeNull();
+  });
+
+  it("leaves the signer to read the definition once the alert expired", async () => {
+    const previewAction = vi.fn<SignerClient["previewAction"]>().mockResolvedValue(preview);
+    renderFollower(previewAction, { level: 2, raised_at: 0, expires_at: 660 });
+    fillAndReview();
+    await screen.findByText(/This transfer is paid in the next block/);
+    expect(previewAction.mock.calls[0]?.[2]).not.toHaveProperty("waits");
+  });
+});

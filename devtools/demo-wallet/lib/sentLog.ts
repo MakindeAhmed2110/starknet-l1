@@ -17,10 +17,10 @@ export interface SentTransaction {
   /**
    * A transaction from the person's account, paying one or more recipients; a mint: one
    * transfer from the faucet to them; a guardian setup, the owner-signed change at nonce 0 that
-   * installs the account's guardian and delays; or another change of the account's config. The
-   * last two pay no one.
+   * installs the account's guardian and delays; another change of the account's config; or a
+   * watchtower's alert. The last three pay no one.
    */
-  kind: "transfer" | "mint" | "setup" | "change";
+  kind: "transfer" | "mint" | "setup" | "change" | "alert";
   /** The transaction's hash, 0x hex. */
   hash: string;
   /** The name of the account that sent it, as the wallet shows it. */
@@ -30,7 +30,7 @@ export interface SentTransaction {
   nonce: number;
   /**
    * Its transfers in body order, 1 to `MAX_TRANSFERS`; a recipient may appear more than once.
-   * None for a guardian setup or a config change.
+   * None for a guardian setup, a config change or an alert.
    */
   transfers: SentTransfer[];
   /** The sum of the transfers' amounts, a decimal string. */
@@ -57,6 +57,8 @@ export interface SentTransaction {
   waits?: boolean;
   /** What a config change sets, one line per field, as the wallet described it when it was sent. */
   change?: string[];
+  /** The level an alert raises the watchtower's alert to. */
+  alertLevel?: number;
   /** The guardian that co-signed it, as the wallet names it; absent for one the owner signed alone. */
   coSignedBy?: string | undefined;
   /** The latest status read; `undefined` until the first read. */
@@ -223,7 +225,10 @@ export type SentPill =
 export function utcTime(seconds: number): string {
   const date = new Date(seconds * 1000);
   // Past the range of a date, as a malformed status could give: the seconds themselves.
-  return Number.isNaN(date.getTime()) ? `${seconds} s` : `${date.toISOString().slice(11, 19)} UTC`;
+  if (Number.isNaN(date.getTime())) return `${seconds} s`;
+  // From the UTC fields: an ISO string has six-digit years past 9999, which no fixed slice reads.
+  const twoDigits = (value: number) => String(value).padStart(2, "0");
+  return `${twoDigits(date.getUTCHours())}:${twoDigits(date.getUTCMinutes())}:${twoDigits(date.getUTCSeconds())} UTC`;
 }
 
 /** Where a sent transaction stands, for its Activity row. */

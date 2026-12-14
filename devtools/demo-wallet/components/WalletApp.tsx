@@ -1,5 +1,6 @@
 "use client";
 
+import { errorText } from "@/lib/errorText";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
@@ -16,7 +17,7 @@ import {
   withWatched,
 } from "@/lib/accounts";
 import { activityOf, ownRowHashes } from "@/lib/activity";
-import { formatAmount, formatDelta } from "@/lib/amounts";
+import { formatAmount, formatDelta, offeredPrice } from "@/lib/amounts";
 import { type BalanceChange, type BalanceSnapshot, withSnapshot } from "@/lib/balanceHistory";
 import {
   RECEIVED_LOOKUPS,
@@ -35,7 +36,9 @@ import {
 } from "@/lib/chain";
 import { type PeopleAccounts, fundedAccountsSetting, peopleAccounts } from "@/lib/faucet";
 import {
+  type AccountAlert,
   type AccountState,
+  type DelayParams,
   type BlockInfo,
   NODE_API_URL,
   NodeApi,
@@ -44,6 +47,8 @@ import {
   type TxStatus,
   WALLET_TX_FORMAT,
 } from "@/lib/nodeApi";
+import { activeAlert, isWatchtower, levelText, longestActiveStep } from "@/lib/alerts";
+import { formatDuration } from "@/lib/duration";
 import { parseRecipient, shortAddress } from "@/lib/recipient";
 import {
   type SentTransaction,
@@ -51,6 +56,7 @@ import {
   isOpen,
   mergeSentLogs,
   normalizeSentLog,
+  utcTime,
   withSent,
   withStatuses,
 } from "@/lib/sentLog";
@@ -61,6 +67,7 @@ import { ActivityList } from "./ActivityList";
 import { ChainPanel, StatusStrip } from "./ChainPanel";
 import { CopyChip, CopyFull } from "./Copy";
 import { Icon } from "./Icons";
+import { AlertNote, AlertSheet } from "./AlertSheet";
 import { ConfigSheet, PendingNote } from "./ConfigSheet";
 import { MintSheet } from "./MintSheet";
 import { SendSheet } from "./SendSheet";
@@ -111,7 +118,9 @@ export function WalletApp() {
   const [watched, setWatched] = useState<Watched[]>([]);
   const [tracked, setTracked] = useState<Record<string, Tracked>>({});
   const [sent, setSent] = useState<SentTransaction[]>([]);
-  const [sheet, setSheet] = useState<"send" | "receive" | "mint" | "config">();
+  const [sheet, setSheet] = useState<"send" | "receive" | "mint" | "config" | "alert">();
+  // The alerts of the watchtowers the active account follows, by address, as last read.
+  const [followedAlerts, setFollowedAlerts] = useState<ReadonlyMap<string, AccountAlert | undefined>>(new Map());
   // The funded accounts of the people's range that the config sheet and the dashboard's pending
   // change name, the watchtowers among them, by address; derived once the signer, the network
   // and the people's range are known, whether or not the sheet is open.
@@ -474,8 +483,8 @@ export function WalletApp() {
   }, [api, released, releasedInLookups, releaseOrigins, tipHeight, originReadsDone]);
 
   // The poll reads the latest state through a ref, so the interval never sees stale values.
-  const latest = useRef({ network, tip, active, watched, sent, held, wantedHeights });
-  latest.current = { network, tip, active, watched, sent, held, wantedHeights };
+  const latest = useRef({ network, tip, active, watched, sent, held, wantedHeights, tracked });
+  latest.current = { network, tip, active, watched, sent, held, wantedHeights, tracked };
 
   // Block reads run one at a time, so no answer applies over a newer one: a read asked for while
   // one runs runs again after it, from the state as it is then. `heldNow` is the held blocks as
@@ -571,20 +580,45 @@ export function WalletApp() {
 
   const refreshAccounts = useCallback(
     async (height: number) => {
-      const { active: current, watched: watchList, sent: log } = latest.current;
+      const { active: current, watched: watchList, sent: log, tracked: trackedNow } = latest.current;
+      // The watchtowers the account follows, for their alerts: as of the last read of it.
+      const followed =
+        current === undefined ? [] : (trackedNow[current.address]?.account?.config?.inForce.watchtowers ?? []);
       const addresses = [...new Set([current?.address, ...watchList.map((entry) => entry.address)])].filter(
         (address): address is string => address !== undefined,
       );
+      const followedOnly = followed.filter((address) => !addresses.includes(address));
       const openHashes = log.filter(isOpen).map((entry) => entry.hash);
       const [accounts, statuses] = await Promise.all([
-        addresses.length > 0 ? api.accounts(addresses) : Promise.resolve(new Map<string, AccountState | Error>()),
+        addresses.length > 0
+          ? api.accounts([...addresses, ...followedOnly])
+          : Promise.resolve(new Map<string, AccountState | Error>()),
         openHashes.length > 0 ? api.statuses(openHashes) : Promise.resolve(new Map<string, TxStatus>()),
       ]);
       const seenAt = Date.now();
+      // The watchtowers the account follows as just read, which a config change may have changed
+      // since the last read: those not read with it are read now, not a poll later.
+      const readNow = current === undefined ? undefined : accounts.get(current.address);
+      const followedNow =
+        readNow === undefined || readNow instanceof Error ? followed : (readNow.config?.inForce.watchtowers ?? []);
+      const unread = followedNow.filter((address) => !accounts.has(address));
+      const towers = unread.length > 0 ? await api.accounts(unread) : new Map<string, AccountState | Error>();
+      // Each with the alert just read, or the one read before when this read failed: a failed
+      // read is no news that an alert ended.
+      setFollowedAlerts(
+        (previous) =>
+          new Map(
+            followedNow.flatMap((address) => {
+              const state = accounts.get(address) ?? towers.get(address);
+              if (state !== undefined && !(state instanceof Error)) return [[address, state.alert] as const];
+              return previous.has(address) ? [[address, previous.get(address)] as const] : [];
+            }),
+          ),
+      );
       setTracked((previous) => {
         const next = { ...previous };
         for (const [address, state] of accounts) {
-          if (state instanceof Error) continue;
+          if (state instanceof Error || followedOnly.includes(address)) continue;
           const snapshot = {
             balance: state.balance,
             nonce: state.nonce,
@@ -666,6 +700,9 @@ export function WalletApp() {
   const setup = myAccount?.nonce === 0 && myAccount.config?.inForce.guardian === null ? active?.setup : undefined;
   const current = active && myAccount?.config?.inForce.guardian === null ? { ...active, guardian: undefined } : active;
 
+  // Whether the active account is one of the network's watchtowers, which raise alerts.
+  const myWatchtower =
+    active !== undefined && network?.delayParams !== undefined && isWatchtower(active.address, network.delayParams);
   const openFromMe = sent.find(
     (entry) => entry.kind !== "mint" && entry.from === active?.address && holdsNonce(entry),
   );
@@ -683,7 +720,7 @@ export function WalletApp() {
       const request = {
         network: network.networkId,
         nonce: 0,
-        price: (BigInt(tip.nextBasePrice) * 2n || 1n).toString(),
+        price: offeredPrice(tip.nextBasePrice),
         priority: "1",
         signerSet: "owner",
         action: { kind: "changeDefinition", change: setup },
@@ -921,6 +958,18 @@ export function WalletApp() {
                 {myAccount?.config?.pendingChange !== undefined && !myAccount.config.pendingChange.due && (
                   <PendingNote pending={myAccount.config.pendingChange} labelOf={labelOf} />
                 )}
+                {myWatchtower && myAccount?.config !== undefined && network?.delayParams !== undefined && (
+                  <AlertNote alert={myAccount.alert} now={myAccount.config.timestamp} params={network.delayParams} />
+                )}
+                {myAccount?.config !== undefined && network?.delayParams !== undefined && (
+                  <FollowedAlertsNote
+                    alerts={followedAlerts}
+                    followed={myAccount.config.inForce.watchtowers}
+                    now={myAccount.config.timestamp}
+                    params={network.delayParams}
+                    labelOf={labelOf}
+                  />
+                )}
                 {myAccount !== undefined && myAccount.balance === "0" && (
                   <p className="note" style={{ marginTop: 16, marginBottom: 0 }}>
                     No tokens yet: mint some from the devnet&apos;s faucet.
@@ -979,6 +1028,11 @@ export function WalletApp() {
                   >
                     Config
                   </button>
+                  {myWatchtower && (
+                    <button className="btn" onClick={() => setSheet("alert")} disabled={!ready || myAccount === undefined}>
+                      Alert
+                    </button>
+                  )}
                 </div>
               </>
             )}
@@ -1062,6 +1116,7 @@ export function WalletApp() {
           scheme={scheme}
           blockIntervalSecs={network.blockIntervalSecs}
           transferDelays={network.transferDelays}
+          delayParams={network.delayParams}
           numFundedAccounts={numFunded}
           me={current}
           myAccount={myAccount}
@@ -1117,6 +1172,29 @@ export function WalletApp() {
             nextBasePrice={tip.nextBasePrice}
             checksOff={checksOff}
             labelOf={labelOf}
+            onClose={() => setSheet(undefined)}
+            onSent={(entry) => setSent((previous) => withSent(previous, entry))}
+          />
+        )}
+
+      {sheet === "alert" &&
+        active !== undefined &&
+        myAccount !== undefined &&
+        tip !== undefined &&
+        signer !== undefined &&
+        network?.delayParams !== undefined && (
+          <AlertSheet
+            // Another account starts a sheet of its own, so a review never signs as an account it did not show.
+            key={active.address}
+            api={api}
+            signer={signer}
+            networkId={network.networkId}
+            scheme={scheme}
+            delayParams={network.delayParams}
+            me={active}
+            myAccount={myAccount}
+            nextBasePrice={tip.nextBasePrice}
+            checksOff={checksOff}
             onClose={() => setSheet(undefined)}
             onSent={(entry) => setSent((previous) => withSent(previous, entry))}
           />
@@ -1344,8 +1422,36 @@ function ReceiveSheet(props: { me: ActiveAccount; onClose: () => void }) {
   );
 }
 
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+/**
+ * The active alerts of the watchtowers the account follows, and what they do to it: its
+ * transfers wait at least the longest step from their request. Nothing when none is active.
+ */
+function FollowedAlertsNote(props: {
+  alerts: ReadonlyMap<string, AccountAlert | undefined>;
+  followed: readonly string[];
+  now: number;
+  params: DelayParams;
+  labelOf: (address: string) => string;
+}) {
+  const active = props.followed.flatMap((address) => {
+    const alert = activeAlert(props.alerts.get(address), props.now);
+    return alert === undefined ? [] : [{ address, alert }];
+  });
+  const longest = longestActiveStep(
+    active.map((each) => each.alert),
+    props.now,
+    props.params,
+  );
+  if (active.length === 0 || longest === undefined) return null;
+  return (
+    <p className="note warn">
+      {active
+        .map(({ address, alert }) => `${props.labelOf(address)} raised an alert, ${levelText(alert.level, props.params)}, until ${utcTime(alert.expiresAt)}`)
+        .join(". ")}
+      . Until then, this account&apos;s transfers wait at least {formatDuration(longest)} from their request, and a
+      config change not yet due when the alert was raised, and due before then, waits until the alert expires.
+    </p>
+  );
 }
 
 /** `previous` when `next` holds the same items in the same order, else `next`. */

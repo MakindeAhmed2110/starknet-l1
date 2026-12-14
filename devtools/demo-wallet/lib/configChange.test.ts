@@ -311,7 +311,13 @@ describe("the faults of a change", () => {
       text: "Accepted.",
     });
     expect(expectChangeAnswer("none", draft(), context(), false, false).refusals).toEqual(["BALANCE_NOT_COVERED"]);
-    expect(expectChangeAnswer("none", draft(), context(), true, true).refusals).toEqual(["MARGIN_NOT_MET"]);
+    expect(expectChangeAnswer("none", draft(), context(), true, true)).toMatchObject({ accepts: true, refusals: ["MARGIN_NOT_MET"] });
+    // A priority of 0 raises nothing over the pool transaction it would replace.
+    expect(expectChangeAnswer("none", draft({ priority: "0" }), context(), true, true)).toEqual({
+      accepts: false,
+      refusals: ["MARGIN_NOT_MET"],
+      text: "Refused: it does not outbid the account's pool transaction.",
+    });
     expect(
       expectChangeAnswer("none", draft(), context({ definition: { ...DEFINITION, guardian: null }, hasGuardian: false }), true, false)
         .refusals,

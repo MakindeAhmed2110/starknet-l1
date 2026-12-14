@@ -255,7 +255,7 @@ function sentView(entry: SentTransaction, mint: boolean, props: ActivityListProp
   const recipients = recipientsOf(entry);
   const first = recipients[0] ?? "";
   const whom = recipients.length > 1 ? ` ${recipients.length} accounts` : "";
-  if (entry.kind === "change") return changeView(entry, state, void_, status, props);
+  if (entry.kind === "change" || entry.kind === "alert") return actionView(entry, state, void_, status, props);
   return {
     icon: state.pill === "Refused" ? "x" : void_ ? "undo" : state.inFlight ? "clock" : mint ? "plus" : "out",
     tone: state.pill === "Refused" ? "refused" : void_ ? "replaced" : state.inFlight ? "pending" : mint ? "mint" : "out",
@@ -332,25 +332,35 @@ function sentView(entry: SentTransaction, mint: boolean, props: ActivityListProp
   };
 }
 
-/** A config change this browser sent: it pays no one, and moves the account's nonce. */
-function changeView(
+/** A config change or an alert this browser sent: it pays no one, and moves the account's nonce. */
+function actionView(
   entry: SentTransaction,
   state: ReturnType<typeof sentState>,
   void_: boolean,
   status: Extract<SentTransaction["status"], { kind: "included" }> | undefined,
   props: ActivityListProps,
 ): RowView {
+  const alert = entry.kind === "alert";
+  const what = alert ? `Raise the alert to level ${entry.alertLevel ?? "?"}` : (entry.change ?? []).join(". ");
   return {
     icon: state.pill === "Refused" ? "x" : void_ ? "undo" : state.inFlight ? "clock" : "out",
     tone: state.pill === "Refused" ? "refused" : void_ ? "replaced" : state.inFlight ? "pending" : "out",
     title:
       state.pill === "Refused"
-        ? "Config change refused"
+        ? alert
+          ? "Alert refused"
+          : "Config change refused"
         : void_
-          ? "Config change not included"
+          ? alert
+            ? "Alert not included"
+            : "Config change not included"
           : state.inFlight
-            ? "Changing the config"
-            : "Changed the config",
+            ? alert
+              ? "Raising an alert"
+              : "Changing the config"
+            : alert
+              ? "Raised an alert"
+              : "Changed the config",
     party: undefined,
     more: 0,
     hash: entry.hash,
@@ -360,14 +370,14 @@ function changeView(
     amountClass: "",
     pill: state.pill,
     pillClass: PILL_CLASS[state.pill],
-    note: state.pill === "Included" ? (entry.change ?? []).join(". ") : state.note,
+    note: state.pill === "Included" ? what : state.note,
     details: (
       <>
         <Cell wide label="Transaction">
           <CopyFull value={entry.hash} what="transaction hash" />
         </Cell>
-        <Cell wide label="Change">
-          {(entry.change ?? []).join(". ")}
+        <Cell wide label={alert ? "Alert" : "Change"}>
+          {what}
         </Cell>
         <Cell label="Nonce">
           <span className="num">{entry.nonce}</span>

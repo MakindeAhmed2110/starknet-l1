@@ -1,9 +1,10 @@
 "use client";
 
+import { errorText } from "@/lib/errorText";
 import { useEffect, useRef, useState } from "react";
 
 import type { ActiveAccount } from "@/lib/accounts";
-import { formatAmount } from "@/lib/amounts";
+import { formatAmount, offeredPrice } from "@/lib/amounts";
 import {
   CHANGE_FAULTS,
   type ChangeContext,
@@ -25,13 +26,13 @@ import {
   signerSetText,
   spacingEnd,
 } from "@/lib/configChange";
-import { type Expectation, answerMatches, tamperRaw } from "@/lib/faults";
+import { type Expectation, poolStop, tamperRaw } from "@/lib/faults";
 import {
   type AccountState,
   type DelayParams,
   MAX_WATCHTOWERS,
   type NodeApi,
-  NodeApiError,
+  accountIn,
   type PendingChange,
   type TransferDelays,
 } from "@/lib/nodeApi";
@@ -40,6 +41,7 @@ import type { ActionPreview, ActionRequest, DefinitionView, SignerSetName } from
 import type { SignerClient } from "@/lib/signer/signerClient";
 
 import { FaultPicker } from "./FaultPicker";
+import { NodeAnswer } from "./NodeAnswer";
 
 interface ConfigSheetProps {
   api: NodeApi;
@@ -169,21 +171,12 @@ export function ConfigSheet(props: ConfigSheetProps) {
       // Read now, not at the last poll: the nonce and the change that waits may have moved. The
       // guardian too, whose definition a draft that a fault signs with both keys needs.
       const accounts = await props.api.accounts([props.me.address, ...(guardian !== undefined ? [guardian.address] : [])]);
-      const read = (address: string): AccountState => {
-        const state = accounts.get(address);
-        if (state === undefined) throw new NodeApiError(-32603, "the node answered no result", undefined);
-        if (state instanceof NodeApiError) throw state;
-        return state;
-      };
+      const read = (address: string): AccountState => accountIn(accounts, address);
       const mine = read(props.me.address);
       const current = mine.config;
       if (current === undefined) return fail("The node shows no config for this account.");
-      if (mine.poolTx !== undefined) {
-        const text =
-          "This account has a transaction in the pool. The pool holds one per account: send once it is in a block.";
-        if (!props.checksOff) return fail(text);
-        warnings.push(text);
-      }
+      const poolError = poolStop(mine, props.checksOff, warnings);
+      if (poolError !== undefined) return fail(poolError);
       const change =
         mode === "cancel"
           ? NO_CHANGE
@@ -462,7 +455,7 @@ export function ConfigSheet(props: ConfigSheetProps) {
           )}
           {step.sent.answer.kind === "refused" && <p className="error">The node refused it: {step.sent.answer.reason}</p>}
           {step.expectation !== undefined && (
-            <ChangeAnswer expectation={step.expectation} answer={step.sent.answer} fault={step.sent.fault} />
+            <NodeAnswer expectation={step.expectation} answer={step.sent.answer} fault={step.sent.fault} />
           )}
           <p className="small mono">{step.sent.hash}</p>
           <div className="sheet-actions">
@@ -595,41 +588,12 @@ function ReviewStep(props: {
   );
 }
 
-/** The node's answer to a change sent with the checks off, against the answer its rules give. */
-function ChangeAnswer(props: { expectation: Expectation; answer: SentTransaction["answer"]; fault: string | undefined }) {
-  const matches = answerMatches(props.expectation, props.answer);
-  const said =
-    props.answer.kind === "refused"
-      ? (props.answer.code ?? "a refusal the wallet does not know")
-      : props.answer.kind === "accepted"
-        ? `accepted, in the ${props.answer.where === "included" ? "chain" : props.answer.where}`
-        : "no answer";
-  return (
-    <div className="node-answer">
-      <div className="node-answer-head">
-        <span className="label">Node&apos;s answer</span>
-        <span className={`pill ${matches === true ? "now" : matches === false ? "bad" : "wait"}`}>
-          {matches === true ? "As expected" : matches === false ? "Not what the rules say" : "Unknown"}
-        </span>
-      </div>
-      <dl className="facts">
-        <dt>Fault</dt>
-        <dd>{props.fault ?? "none"}</dd>
-        <dt>Expected</dt>
-        <dd>{props.expectation.text}</dd>
-        <dt>Answered</dt>
-        <dd className="mono small">{said}</dd>
-      </dl>
-    </div>
-  );
-}
-
 /** The action of `draft` on network `networkId`, at twice the next base price (or 1), as Send prices a payment. */
 function actionOf(draft: ChangeDraft, networkId: number, nextBasePrice: string): ActionRequest {
   return {
     network: networkId,
     nonce: draft.nonce,
-    price: (BigInt(nextBasePrice) * 2n || 1n).toString(),
+    price: offeredPrice(nextBasePrice),
     priority: draft.priority,
     signerSet: draft.signerSet,
     action: { kind: "changeDefinition", change: draft.change },
@@ -649,6 +613,3 @@ function secondsHint(text: string): string {
   return seconds === undefined ? "" : `That is ${delayText(seconds)}.`;
 }
 
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}

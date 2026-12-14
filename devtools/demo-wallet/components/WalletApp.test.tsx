@@ -44,6 +44,12 @@ let crowdReleases = 0;
 let missingHeights = new Set<number>();
 /** The change every account's config reports waiting, as `spq_getAccount` gives it; `null` for none. */
 let pendingChange: Record<string, unknown> | null = null;
+/** The watchtowers every account's config in force follows. */
+let followedTowers: string[] = [];
+/** Each account's alert, as `spq_getAccount` gives it, by address; `null` for none. */
+let alerts: Record<string, unknown> = {};
+/** The addresses whose account reads the fake node answers with an error. */
+let failingAccounts = new Set<string>();
 /** The network's `delay_params`, if the fake node reports any. */
 let delayParams: Record<string, unknown> | undefined;
 const FULL_DELAY_PARAMS = {
@@ -238,7 +244,8 @@ function fakeNode(networkGate: Promise<void> = Promise.resolve()) {
     }
     const answers = calls.map((call) =>
       (blockItemsFail && call.method === "spq_getBlock") ||
-      (delayedStatus === "fails" && call.method === "spq_getTransactionStatus")
+      (delayedStatus === "fails" && call.method === "spq_getTransactionStatus") ||
+      (call.method === "spq_getAccount" && failingAccounts.has(String(call.params?.address)))
         ? { jsonrpc: "2.0", id: call.id, error: { code: -32603, message: "NODE_STOPPED" } }
         : { jsonrpc: "2.0", id: call.id, result: answer(call.method, call.params) },
     );
@@ -272,12 +279,13 @@ function answer(method: string, params: Record<string, unknown> | undefined): un
         balance: accountBalance,
         nonce: 0,
         pool_tx: null,
+        alert: alerts[String(params?.address)] ?? null,
         config: {
           timestamp: Math.floor(Date.now() / 1_000),
           cancel_count: 0,
           pending_change: pendingChange,
           in_force: {
-            key_hashes: [params?.address], threshold: 1, guardian: null, watchtowers: [],
+            key_hashes: [params?.address], threshold: 1, guardian: null, watchtowers: followedTowers,
             transfer_delay_seconds: 0, owner_delay_seconds: 0, recovery_delay_seconds: null,
           },
           transfers_blocked: false,
@@ -320,6 +328,9 @@ describe("WalletApp", () => {
     missingHeights = new Set();
     delayParams = undefined;
     pendingChange = null;
+    followedTowers = [];
+    alerts = {};
+    failingAccounts = new Set();
   });
   afterEach(() => {
     cleanup();
@@ -499,6 +510,90 @@ describe("WalletApp", () => {
     fireEvent.change(screen.getByLabelText("Switch account"), { target: { value: "funded:504" } });
     await waitFor(() => expect(screen.getByLabelText("Switch account")).toHaveProperty("value", "funded:504"));
     // The review was of account 502's change: account 504 gets a form of its own, never 502's Confirm.
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Confirm" })).toBeNull());
+  });
+
+  it("shows a followed watchtower's alert from the read that first shows the account follows it", async () => {
+    window.localStorage.setItem(
+      `spq-demo-wallet:1:${"0x" + "11".repeat(32)}:choice`,
+      JSON.stringify({ kind: "funded", index: 502 }),
+    );
+    vi.stubGlobal("Worker", FundedKeysWorker);
+    const { node, fetchImpl } = fakeNode();
+    node.accountsDown = false;
+    vi.stubGlobal("fetch", fetchImpl);
+    const tower = "0x" + "77".repeat(32);
+    delayParams = { ...FULL_DELAY_PARAMS, watchtowers: [tower] };
+    followedTowers = [tower];
+    const now = Math.floor(Date.now() / 1_000);
+    alerts = { [tower]: { level: 1, raised_at: now, expires_at: now + 3_600 } };
+    render(<WalletApp />);
+    await screen.findByText("250,000");
+    // The tip has not moved: one read of the account, and the watchtower's with it.
+    expect(await screen.findByText(/raised an alert/)).toBeTruthy();
+  });
+
+  it("keeps showing a followed watchtower's alert when a read of it fails", async () => {
+    window.localStorage.setItem(
+      `spq-demo-wallet:1:${"0x" + "11".repeat(32)}:choice`,
+      JSON.stringify({ kind: "funded", index: 502 }),
+    );
+    vi.stubGlobal("Worker", FundedKeysWorker);
+    const { node, fetchImpl } = fakeNode();
+    node.accountsDown = false;
+    vi.stubGlobal("fetch", fetchImpl);
+    const tower = "0x" + "77".repeat(32);
+    delayParams = { ...FULL_DELAY_PARAMS, watchtowers: [tower] };
+    followedTowers = [tower];
+    const now = Math.floor(Date.now() / 1_000);
+    alerts = { [tower]: { level: 1, raised_at: now, expires_at: now + 3_600 } };
+    render(<WalletApp />);
+    // A poll reads the account, which names the watchtower; the poll of the next tip reads it.
+    await screen.findByText("250,000");
+    const nextTip = async (height: number) => {
+      chainTip = height;
+      tipHash = "0x" + height.toString(16).padStart(64, "0");
+      await act(() => vi.advanceTimersByTimeAsync(5_000));
+      await screen.findByRole("button", { name: new RegExp(`Block ${height}`) });
+    };
+    await nextTip(11);
+    await screen.findByText(/raised an alert/);
+    failingAccounts = new Set([tower]);
+    const reads = node.accountReads;
+    await nextTip(12);
+    await waitFor(() => expect(node.accountReads).toBeGreaterThan(reads));
+    // A failed read is no news that the alert ended.
+    expect(screen.getByText(/raised an alert/)).toBeTruthy();
+  });
+
+  it("drops a review of one watchtower's alert when another account becomes the active one", async () => {
+    window.localStorage.setItem(
+      `spq-demo-wallet:1:${"0x" + "11".repeat(32)}:choice`,
+      JSON.stringify({ kind: "funded", index: 502 }),
+    );
+    vi.stubGlobal("Worker", FundedKeysWorker);
+    const { node, fetchImpl } = fakeNode();
+    node.accountsDown = false;
+    vi.stubGlobal("fetch", fetchImpl);
+    const towerAt = (index: number) => "0x" + index.toString(16).padStart(64, "0");
+    delayParams = { ...FULL_DELAY_PARAMS, watchtowers: [towerAt(502), towerAt(504)] };
+    render(<WalletApp />);
+    const alertButton = async () => {
+      const alert = (await screen.findByRole("button", { name: "Alert" })) as HTMLButtonElement;
+      await waitFor(() => expect(alert.disabled).toBe(false));
+      return alert;
+    };
+    // Both watchtowers read once, so neither is missing its state when the other becomes active.
+    await alertButton();
+    fireEvent.change(screen.getByLabelText("Switch account"), { target: { value: "funded:504" } });
+    await alertButton();
+    fireEvent.change(screen.getByLabelText("Switch account"), { target: { value: "funded:502" } });
+    fireEvent.click(await alertButton());
+    fireEvent.click(await screen.findByRole("button", { name: "Review" }));
+    await screen.findByRole("button", { name: "Confirm" });
+    fireEvent.change(screen.getByLabelText("Switch account"), { target: { value: "funded:504" } });
+    await waitFor(() => expect(screen.getByLabelText("Switch account")).toHaveProperty("value", "funded:504"));
+    // The review was of account 502's alert: account 504 gets a form of its own, never 502's Confirm.
     await waitFor(() => expect(screen.queryByRole("button", { name: "Confirm" })).toBeNull());
   });
 
