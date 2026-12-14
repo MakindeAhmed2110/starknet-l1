@@ -737,7 +737,7 @@ gone from being served:
   stalled queue.
 
 **Accepting.** The connection manager decides when the connection is accepted, before a byte is read from it: not an
-IP that is banned, at most `max_inbound` (32) connections in all, at most `max_inbound_per_ip` (4) from one IP, and no
+IP that is banned, at most `max_inbound` (32) connections in all, at most `max_inbound_per_ip` (10) from one IP, and no
 limit per IP for a loopback address, so a development network on one machine is not held to it. An accepted connection
 holds its place from then until it closes, whether or not it completes its preamble, so the tasks that wait on strangers
 are at most the cap. A connection that fails its preamble or its session authentication frees the place at once; it is

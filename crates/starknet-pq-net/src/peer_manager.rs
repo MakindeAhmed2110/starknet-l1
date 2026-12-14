@@ -46,7 +46,9 @@ pub struct PeerManagerConfig {
     /// Inbound connections accepted at once (design §1.2, open: the value).
     pub max_inbound: usize,
     /// Inbound connections accepted at once from one IP address. A loopback address is exempt,
-    /// so that a network on one machine is not held to it.
+    /// so that a network on one machine is not held to it. Every pod of a cluster may reach a
+    /// node of another cluster from the cluster's one NAT address, so the default leaves room
+    /// for a cluster's producer, API node, transaction simulators, prover and syncer.
     pub max_inbound_per_ip: usize,
     pub backoff: BackoffDurations,
     /// Seconds before dialing a peer again after a disconnect (design §4.7,
@@ -63,7 +65,7 @@ impl Default for PeerManagerConfig {
         Self {
             max_outbound: 8,
             max_inbound: 32,
-            max_inbound_per_ip: 4,
+            max_inbound_per_ip: 10,
             backoff: BackoffDurations::default(),
             reconnect_backoff_secs: 60,
             max_dial_failures: 8,
@@ -501,6 +503,16 @@ mod tests {
         assert!(small.accept_inbound(loopback(1), 0));
         assert!(small.accept_inbound(loopback(2), 0));
         assert!(!small.accept_inbound(loopback(3), 0));
+    }
+
+    #[test]
+    fn by_default_ten_connections_of_one_ip_are_accepted_and_the_eleventh_is_refused() {
+        let mut manager = PeerManager::new(PeerManagerConfig::default());
+        for port in 1..=10 {
+            assert!(manager.accept_inbound(addr(1, port), 0));
+        }
+        assert!(!manager.accept_inbound(addr(1, 11), 0));
+        assert_eq!(manager.num_inbound(), 10);
     }
 
     #[test]
