@@ -11,11 +11,23 @@
 # for workers, <PROVER_PREFIX>-0.<PROVER_DOMAIN>:<PROVER_WORKERS_PORT>. A miner has no node
 # either: miner <i> calls producer <i modulo PRODUCERS> at its MINING_PORT.
 #
+# A network spread over several clusters has no one StatefulSet to name its producers by: each
+# cluster runs one producer, numbered by PRODUCER_NUMBER, whose peers in the other clusters are
+# addresses, given in PEERS, and whose miner is given its producer's URL in MINING_RPC_URL
+# (deploy/helm/starknet-l1). Unset, the names above are used.
+#
 # Environment:
 #   ROLE              producer | miner | tx-simulator | api | sync | prover | prover-worker
 #   POD_NAME          (producer, miner) the pod's name; its ordinal + 1 is the producer's
 #                     number, and a miner takes the producer of its ordinal modulo PRODUCERS.
 #                     A miner without it is miner-0
+#   PRODUCER_NUMBER   (producer, miner) the producer's number, 1 to PRODUCERS, in place of the
+#                     one POD_NAME gives: the producer produces as it, and a miner mines on it
+#                     and pays its reward address by default. Producer 1 keeps its signatures
+#   PEERS             (every node) the peers to dial, space-separated host:port or IPv4:port, in
+#                     place of the producers' names. Set but empty: none. Unset: the names
+#   MINING_RPC_URL    (miner) the URL of the mining calls, in place of the one of the producer's
+#                     name, http://<host>:<port>/
 #   PRODUCERS         number of producers in the network
 #   NETWORK, SCHEME   the network's id and signature schemes (names separated by commas), the
 #                     same in every process
@@ -40,7 +52,8 @@
 #                     (miner) the file with the miner's credential, one line of
 #                     `user:password` (default /mining/cookie)
 #   REWARD_ADDRESS    (miner) the address the miner's blocks pay, 64 hex digits (default:
-#                     the reward address of the producer it mines on)
+#                     the reward address of producer PRODUCER_NUMBER, or else of its pod's
+#                     ordinal modulo PRODUCERS + 1, whatever MINING_RPC_URL names)
 #   MINER_THREADS     (miner) hashing threads (default 1)
 #   TXS_PER_BLOCK     (tx-simulator) payments per block interval (default 5)
 #   SPLIT_ACCOUNTS    (tx-simulator) true: each account's payments go to one producer
@@ -56,7 +69,7 @@
 #                     for the prover or its workers). Every node of a network must agree
 #   REPLACE_SIGNATURES
 #                     (producer, tx-simulator, api, sync) true: the node drops the signatures its
-#                     proven chain covers (`--replace-signatures`; default false). Producer 0
+#                     proven chain covers (`--replace-signatures`; default false). Producer 1
 #                     keeps them, for a node that syncs by signatures. Ignored with
 #                     PROOFS=none, where no node holds a proof to replace them by
 #   PROVER_WORKERS_PORT
@@ -98,6 +111,44 @@ fi
 peer() {
     args+=(--peer "$prefix-$1.$domain:$port")
 }
+
+# The peers PEERS names, when it is set, even to none: each host:port or IPv4:port.
+peers=()
+peers_given=false
+if [ -n "${PEERS+set}" ]; then
+    peers_given=true
+    # Every whitespace-separated word, newlines included.
+    read -r -d '' -a peers <<<"$PEERS" || true
+    for address in ${peers[@]+"${peers[@]}"}; do
+        if ! [[ "$address" =~ ^[^:]+:[0-9]+$ ]]; then
+            echo "PEERS must be host:port or IPv4:port separated by spaces, got $address" >&2
+            exit 1
+        fi
+    done
+fi
+
+# A node's peers: those PEERS names, or else producers <first> to <last - 1> by name.
+dial_peers() {
+    if [ "$peers_given" = true ]; then
+        for address in ${peers[@]+"${peers[@]}"}; do
+            args+=(--peer "$address")
+        done
+    else
+        for ((i = $1; i < $2; i++)); do
+            peer "$i"
+        done
+    fi
+}
+
+# The producer's number PRODUCER_NUMBER gives, when it is set: 1 to PRODUCERS.
+producer_number=
+if [ -n "${PRODUCER_NUMBER:-}" ]; then
+    if ! [[ "$PRODUCER_NUMBER" =~ ^[1-9][0-9]{0,8}$ ]] || [ "$PRODUCER_NUMBER" -gt "$producers" ]; then
+        echo "PRODUCER_NUMBER must be one of the $producers producers, 1 to $producers, got $PRODUCER_NUMBER" >&2
+        exit 1
+    fi
+    producer_number=$PRODUCER_NUMBER
+fi
 
 # The proof format, which every node of the network must agree on. A miner is no node.
 proofs=${PROOFS:-standard}
@@ -151,44 +202,56 @@ binary=spq-devnet
 
 case "$role" in
 producer)
-    pod=${POD_NAME:?POD_NAME must be the pod name}
-    ordinal=${pod##*-}
-    if ! [[ "$ordinal" =~ ^[0-9]+$ ]] || [ "$ordinal" -ge "$producers" ]; then
-        echo "pod $pod is not one of the $producers producers $prefix-0..$prefix-$((producers - 1))" >&2
-        exit 1
+    # Its number: PRODUCER_NUMBER, or else its pod's ordinal + 1.
+    if [ -n "$producer_number" ]; then
+        number=$producer_number
+    else
+        pod=${POD_NAME:?POD_NAME must be the pod name, or PRODUCER_NUMBER set}
+        ordinal=${pod##*-}
+        if ! [[ "$ordinal" =~ ^[0-9]+$ ]] || [ "$ordinal" -ge "$producers" ]; then
+            echo "pod $pod is not one of the $producers producers $prefix-0..$prefix-$((producers - 1))" >&2
+            exit 1
+        fi
+        number=$((ordinal + 1))
     fi
     command=run
     proof_format
-    # Producer 0 keeps every signature: every other node dials it, and one that syncs the
+    # Producer 1 keeps every signature: every other node dials it, and one that syncs the
     # proven blocks by their signatures finds them there.
-    if [ "$ordinal" -gt 0 ]; then
+    if [ "$number" -gt 1 ]; then
         replace_signatures
     fi
-    args+=(--producer "$((ordinal + 1))")
+    args+=(--producer "$number")
     # The mining calls, for the callers that hold the password MINING_AUTH is the hash of.
     if [ -n "${MINING_AUTH:-}" ]; then
         args+=(--mining-listen "0.0.0.0:$mining_port" --mining-auth "$MINING_AUTH")
     fi
-    for ((i = 0; i < ordinal; i++)); do
-        peer "$i"
-    done
+    # The producers before it, by name, unless PEERS names its peers.
+    dial_peers 0 "$((number - 1))"
     ;;
 miner)
-    pod=${POD_NAME:-miner-0}
-    ordinal=${pod##*-}
-    if ! [[ "$ordinal" =~ ^[0-9]+$ ]]; then
-        echo "pod $pod does not end in a number: its ordinal chooses the producer it mines on" >&2
-        exit 1
+    # The producer it mines on: PRODUCER_NUMBER, or else the one of its pod's ordinal modulo
+    # PRODUCERS.
+    if [ -n "$producer_number" ]; then
+        number=$producer_number
+    else
+        pod=${POD_NAME:-miner-0}
+        ordinal=${pod##*-}
+        if ! [[ "$ordinal" =~ ^[0-9]+$ ]]; then
+            echo "pod $pod does not end in a number: its ordinal chooses the producer it mines on" >&2
+            exit 1
+        fi
+        number=$((ordinal % producers + 1))
     fi
     binary=spq-miner
     command=
     # Not a node: none of the node's flags. It asks one producer for work and hands its
-    # proofs in there, so the miners are spread over the producers. Its blocks pay that
-    # producer's reward address, the producer's number in 64 hex digits, unless told another:
-    # the producer then counts them as its own.
-    args=(--mining-rpc "http://$prefix-$((ordinal % producers)).$domain:$mining_port/"
+    # proofs in there, so the miners are spread over the producers. Its blocks pay the reward
+    # address of the producer numbered PRODUCER_NUMBER, or else by its pod's ordinal (the
+    # number in 64 hex digits), unless told another, whatever URL MINING_RPC_URL names.
+    args=(--mining-rpc "${MINING_RPC_URL:-http://$prefix-$((number - 1)).$domain:$mining_port/}"
         --mining-cookie-file "${MINING_COOKIE_FILE:-/mining/cookie}"
-        --reward-address "${REWARD_ADDRESS:-$(printf '%064x' "$((ordinal % producers + 1))")}"
+        --reward-address "${REWARD_ADDRESS:-$(printf '%064x' "$number")}"
         --threads "${MINER_THREADS:-1}" --status-secs "${STATUS_SECS:-30}")
     # Its hashes, proofs and failed polls, on the same port as a node's metrics.
     if [ "$metrics_port" != 0 ]; then
@@ -206,9 +269,7 @@ tx-simulator)
     if [ -n "${TX_SIMULATOR_ACCOUNTS:-}" ]; then
         args+=(--tx-simulator-accounts "$TX_SIMULATOR_ACCOUNTS")
     fi
-    for ((i = 0; i < producers; i++)); do
-        peer "$i"
-    done
+    dial_peers 0 "$producers"
     ;;
 api)
     # A node that produces nothing: it follows the chain, answers the API from it and relays
@@ -217,9 +278,7 @@ api)
     proof_format
     replace_signatures
     args+=(--api-listen "0.0.0.0:${API_PORT:-9545}")
-    for ((i = 0; i < producers; i++)); do
-        peer "$i"
-    done
+    dial_peers 0 "$producers"
     ;;
 sync)
     # A node that produces and serves nothing: it syncs from its volume on, from proofs where
@@ -227,9 +286,7 @@ sync)
     command=run
     proof_format
     replace_signatures
-    for ((i = 0; i < producers; i++)); do
-        peer "$i"
-    done
+    dial_peers 0 "$producers"
     ;;
 prover)
     needs_proofs
@@ -242,9 +299,7 @@ prover)
     prover_flag --range-depth RANGE_DEPTH
     prover_flag --ranges-in-flight RANGES_IN_FLIGHT
     prover_flag --reorg-depth REORG_DEPTH
-    for ((i = 0; i < producers; i++)); do
-        peer "$i"
-    done
+    dial_peers 0 "$producers"
     ;;
 prover-worker)
     needs_proofs

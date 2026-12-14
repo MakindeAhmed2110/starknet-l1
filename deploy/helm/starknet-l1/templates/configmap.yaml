@@ -1,0 +1,23 @@
+# The network's parameters, which every pod reads (deploy/k8s/config.yaml). The same in every
+# cluster of the network.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "spq.name" . }}-network
+  labels:
+    {{- include "spq.labels" . | nindent 4 }}
+data:
+  NETWORK: {{ .Values.network.id | quote }}
+  SCHEME: {{ .Values.network.scheme | quote }}
+  PRODUCERS: {{ .Values.network.producers | quote }}
+  BLOCK_INTERVAL_SECS: {{ .Values.network.blockIntervalSecs | quote }}
+  DIFFICULTY: {{ .Values.network.difficulty | quote }}
+  FUNDED_ACCOUNTS: {{ .Values.network.fundedAccounts | quote }}
+  PROOFS: {{ .Values.network.proofs | quote }}
+  REPLACE_SIGNATURES: {{ .Values.network.replaceSignatures | quote }}
+  STATUS_SECS: {{ .Values.network.statusSecs | quote }}
+  PORT: {{ .Values.ports.p2p | quote }}
+  METRICS_PORT: {{ .Values.ports.metrics | quote }}
+  API_PORT: {{ .Values.ports.api | quote }}
+  MINING_PORT: {{ .Values.ports.mining | quote }}
+  PROVER_WORKERS_PORT: {{ .Values.ports.proverWorkers | quote }}

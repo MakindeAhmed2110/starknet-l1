@@ -1,0 +1,23 @@
+{{- if .Values.metrics.podMonitoring }}
+# Has Google Managed Prometheus scrape every pod of this release that serves metrics
+# (deploy/k8s/pod-monitoring.yaml). Needs managed collection, whose PodMonitoring kind a
+# cluster without it lacks.
+apiVersion: monitoring.googleapis.com/v1
+kind: PodMonitoring
+metadata:
+  name: {{ include "spq.name" . }}
+  labels:
+    {{- include "spq.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+    matchExpressions:
+      - key: app
+        operator: In
+        values: [spq-producer, spq-miner, spq-simulator, spq-api, spq-prover, spq-syncer]
+  endpoints:
+    - port: metrics
+      path: /metrics
+      interval: {{ .Values.metrics.interval }}
+{{- end }}

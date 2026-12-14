@@ -1,0 +1,114 @@
+{{- $name := include "spq.name" . -}}
+{{- $number := include "spq.producerNumber" . -}}
+# This cluster's block producer (deploy/k8s/producers.yaml), one pod whose number is
+# producer.number, not its ordinal. Its P2P port is open to the other clusters on a reserved
+# address; its mining port only inside the cluster.
+#
+# The headless Service the StatefulSet needs, by which the pods of this cluster reach the
+# producer's P2P and mining ports.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-producers
+  labels:
+    {{- include "spq.labels" . | nindent 4 }}
+spec:
+  clusterIP: None
+  # The producer must be resolvable before it is ready, and while it restarts.
+  publishNotReadyAddresses: true
+  selector:
+    {{- include "spq.selector" (dict "root" . "app" "spq-producer") | nindent 4 }}
+  ports:
+    - name: p2p
+      port: {{ .Values.ports.p2p }}
+    - name: mining
+      port: {{ .Values.ports.mining }}
+---
+# The P2P port for the producers of the other clusters, on a reserved regional address. The
+# mining port is not on it.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-producer-p2p
+  labels:
+    {{- include "spq.labels" . | nindent 4 }}
+spec:
+  type: LoadBalancer
+  # The producer sees each peer's own address, not a node's: it caps inbound connections per
+  # address.
+  externalTrafficPolicy: Local
+  loadBalancerIP: {{ required "producer.p2pIP is required: the reserved regional address of the producer's P2P port" .Values.producer.p2pIP }}
+  {{- with .Values.producer.p2pSourceRanges }}
+  loadBalancerSourceRanges:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  # A producer is dialed before it is ready, as on the headless Service.
+  publishNotReadyAddresses: true
+  selector:
+    {{- include "spq.selector" (dict "root" . "app" "spq-producer") | nindent 4 }}
+  ports:
+    - name: p2p
+      port: {{ .Values.ports.p2p }}
+      targetPort: p2p
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $name }}-producer
+  labels:
+    {{- include "spq.labels" . | nindent 4 }}
+spec:
+  serviceName: {{ $name }}-producers
+  # One producer per cluster: its number is producer.number.
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "spq.selector" (dict "root" . "app" "spq-producer") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "spq.selector" (dict "root" . "app" "spq-producer") | nindent 8 }}
+      annotations:
+        {{- include "spq.scrapeAnnotations" . | nindent 8 }}
+        checksum/network: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+    spec:
+      terminationGracePeriodSeconds: 30
+      {{- include "spq.podSecurityContext" . | nindent 6 }}
+      {{- include "spq.affinity" (dict "families" (list "n4")) | nindent 6 }}
+      containers:
+        - name: producer
+          image: {{ include "spq.image" (dict "image" .Values.images.producer "name" "producer") | quote }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          env:
+            - name: ROLE
+              value: producer
+            - name: PRODUCER_NUMBER
+              value: {{ $number | quote }}
+            # The producers of the other clusters, by address. Set even when empty, so the
+            # producer dials no name of a StatefulSet of producers that this cluster lacks.
+            - name: PEERS
+              value: {{ join " " (.Values.peers | default list) | quote }}
+            # Who may call the mining port: `user:salt$hash`. Without the Secret the pod does
+            # not start: a producer nobody can mine on makes no blocks.
+            - name: MINING_AUTH
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "mining.existingSecret is required: a Secret with the keys auth and cookie" .Values.mining.existingSecret }}
+                  key: auth
+          envFrom:
+            - configMapRef:
+                name: {{ $name }}-network
+          ports:
+            - name: p2p
+              containerPort: {{ .Values.ports.p2p }}
+            - name: metrics
+              containerPort: {{ .Values.ports.metrics }}
+            - name: mining
+              containerPort: {{ .Values.ports.mining }}
+          resources:
+            {{- toYaml .Values.producer.resources | nindent 12 }}
+          {{- include "spq.nodeProbes" . | nindent 10 }}
+          volumeMounts:
+            - name: data
+              mountPath: /data
+  {{- include "spq.dataVolumeClaim" (dict "storage" .Values.producer.storage) | nindent 2 }}

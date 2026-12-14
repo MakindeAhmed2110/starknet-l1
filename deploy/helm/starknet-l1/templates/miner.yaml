@@ -1,0 +1,71 @@
+{{- if .Values.miner.enabled }}
+{{- $name := include "spq.name" . -}}
+{{- $number := include "spq.producerNumber" . -}}
+# The miners of this cluster (deploy/k8s/miner.yaml): no node, they call this cluster's
+# producer's mining port inside the cluster, with the `cookie` key of the mining Secret, and
+# their blocks pay that producer unless miner.rewardAddress says otherwise. They keep nothing,
+# so a Deployment; more replicas are more hash rate.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}-miner
+  labels:
+    {{- include "spq.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.miner.replicas }}
+  selector:
+    matchLabels:
+      {{- include "spq.selector" (dict "root" . "app" "spq-miner") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "spq.selector" (dict "root" . "app" "spq-miner") | nindent 8 }}
+      annotations:
+        {{- include "spq.scrapeAnnotations" . | nindent 8 }}
+        checksum/network: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+    spec:
+      terminationGracePeriodSeconds: 30
+      {{- include "spq.podSecurityContext" . | nindent 6 }}
+      containers:
+        - name: miner
+          image: {{ include "spq.image" (dict "image" .Values.images.miner "name" "miner") | quote }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          env:
+            - name: ROLE
+              value: miner
+            # The producer it mines on, which its blocks pay by default.
+            - name: PRODUCER_NUMBER
+              value: {{ $number | quote }}
+            - name: MINING_RPC_URL
+              value: {{ printf "http://%s-producer-0.%s-producers:%d/" $name $name (int .Values.ports.mining) | quote }}
+            {{- with .Values.miner.rewardAddress }}
+            {{- if not (regexMatch "^[0-9a-fA-F]{64}$" .) }}
+            {{- fail (printf "miner.rewardAddress must be 64 hex digits, got %s" .) }}
+            {{- end }}
+            - name: REWARD_ADDRESS
+              value: {{ . | quote }}
+            {{- end }}
+            - name: MINER_THREADS
+              value: {{ .Values.miner.threads | quote }}
+          envFrom:
+            - configMapRef:
+                name: {{ $name }}-network
+          ports:
+            - name: metrics
+              containerPort: {{ .Values.ports.metrics }}
+          resources:
+            {{- toYaml .Values.miner.resources | nindent 12 }}
+          volumeMounts:
+            - name: mining
+              mountPath: /mining
+              readOnly: true
+      volumes:
+        - name: mining
+          secret:
+            secretName: {{ required "mining.existingSecret is required: a Secret with the keys auth and cookie" .Values.mining.existingSecret }}
+            # Readable by the pod's user through its group, and by nobody else.
+            defaultMode: 0440
+            items:
+              - key: cookie
+                path: cookie
+{{- end }}

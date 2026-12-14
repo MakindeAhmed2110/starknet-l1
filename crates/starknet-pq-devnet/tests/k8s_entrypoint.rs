@@ -3,12 +3,15 @@
 //! transaction simulator, an API node, a syncing node and the prover dial all of them. A proving
 //! worker dials the prover alone. A producer given who may call it serves the mining calls, and a
 //! miner is no node: it is given one producer's mining port and a credential.
+//! Over several clusters (deploy/helm/starknet-l1) a producer is given its number and every
+//! node its peers, and a miner its producer's number and URL.
 
 #![expect(
     clippy::unwrap_used,
     reason = "a helper of a flow test fails the test by panicking"
 )]
 
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::Command as Process;
 use std::time::Duration;
@@ -887,4 +890,200 @@ fn the_manifests_agree_on_the_mining_port_and_its_secret() {
     assert!(readme.contains("kubectl create secret generic spq-mining"));
     assert!(readme.contains("--from-file=\"$secret_dir/cookie\""));
     assert!(readme.contains("--from-file=\"$secret_dir/auth\""));
+}
+
+/// A network over several clusters (deploy/helm/starknet-l1): each producer's number is
+/// given, not taken from its pod's ordinal, and its pod's name is not needed.
+#[test]
+fn a_producer_pod_given_its_number_produces_as_it_whatever_its_pod() {
+    for (number, producer_id) in [("1", 1), ("2", 2), ("3", 3)] {
+        let producer = parsed(&[
+            ("ROLE", "producer"),
+            ("POD_NAME", "producer-0"),
+            ("PRODUCER_NUMBER", number),
+        ]);
+        assert_eq!(producer.producer_id, Some(producer_id), "{number}");
+        let unnamed = parsed(&[("ROLE", "producer"), ("PRODUCER_NUMBER", number)]);
+        assert_eq!(unnamed.producer_id, Some(producer_id), "{number}");
+    }
+    // Producer 1 keeps its signatures, whatever its pod's ordinal; the others drop them.
+    for (number, replaces) in [("1", false), ("2", true), ("3", true)] {
+        let producer = parsed(&[
+            ("ROLE", "producer"),
+            ("POD_NAME", "producer-0"),
+            ("PRODUCER_NUMBER", number),
+            ("REPLACE_SIGNATURES", "true"),
+        ]);
+        assert_eq!(producer.replace_proven_signatures, replaces, "{number}");
+    }
+    // Without PEERS it dials the producers before it by name, as one of the StatefulSet.
+    let third = parsed(&[("ROLE", "producer"), ("PRODUCER_NUMBER", "3")]);
+    assert_eq!(
+        third.peer_names,
+        vec!["producer-0.producers:9000", "producer-1.producers:9000"]
+    );
+}
+
+#[test]
+fn a_producer_number_outside_the_network_is_refused() {
+    for number in [
+        "0",
+        "4",
+        "-1",
+        "abc",
+        "1.5",
+        "01",
+        " 2",
+        "99999999999999999999",
+    ] {
+        let refused = entrypoint(&[("ROLE", "producer"), ("PRODUCER_NUMBER", number)]);
+        assert_eq!(
+            refused.unwrap_err(),
+            format!("PRODUCER_NUMBER must be one of the 3 producers, 1 to 3, got {number}\n"),
+            "{number:?}"
+        );
+    }
+    // A miner is refused the same, rather than mining on a producer that does not exist.
+    let miner = entrypoint(&[("ROLE", "miner"), ("PRODUCER_NUMBER", "4")]);
+    assert_eq!(
+        miner.unwrap_err(),
+        "PRODUCER_NUMBER must be one of the 3 producers, 1 to 3, got 4\n"
+    );
+}
+
+/// PEERS names every node's peers, addresses or names, in place of the producers' names.
+#[test]
+fn every_node_dials_exactly_the_peers_given() {
+    let peers = "203.0.113.11:9000 203.0.113.12:9000 producer-0.local-producers:9000";
+    let addresses: Vec<SocketAddr> = vec![
+        "203.0.113.11:9000".parse().unwrap(),
+        "203.0.113.12:9000".parse().unwrap(),
+    ];
+    for node in [
+        &[("ROLE", "producer"), ("PRODUCER_NUMBER", "2")][..],
+        &[("ROLE", "producer"), ("POD_NAME", "producer-2")],
+        &[("ROLE", "tx-simulator")],
+        &[("ROLE", "api")],
+        &[("ROLE", "sync")],
+    ] {
+        let mut env = node.to_vec();
+        env.push(("PEERS", peers));
+        let config = parsed(&env);
+        assert_eq!(config.peers, addresses, "{node:?}");
+        assert_eq!(
+            config.peer_names,
+            vec!["producer-0.local-producers:9000"],
+            "{node:?}"
+        );
+    }
+    // The prover is a node too; its line is `spq-prover prove`'s.
+    let words = command_line(&[("ROLE", "prover"), ("PEERS", peers)]).unwrap();
+    let dialed: Vec<&str> = words
+        .windows(2)
+        .filter(|pair| pair[0] == "--peer")
+        .map(|pair| pair[1].as_str())
+        .collect();
+    assert_eq!(
+        dialed,
+        vec![
+            "203.0.113.11:9000",
+            "203.0.113.12:9000",
+            "producer-0.local-producers:9000"
+        ]
+    );
+    // A proving worker and a miner are no nodes: they dial no peer.
+    for not_a_node in [
+        &[("ROLE", "prover-worker")][..],
+        &[("ROLE", "miner"), ("POD_NAME", "miner-0")],
+    ] {
+        let mut env = not_a_node.to_vec();
+        env.push(("PEERS", peers));
+        let words = command_line(&env).unwrap();
+        assert!(!words.iter().any(|word| word == "--peer"), "{words:?}");
+    }
+    // Set to nothing, none: a producer alone in its network dials no name of a StatefulSet
+    // it is not part of.
+    for node in [
+        &[("ROLE", "producer"), ("PRODUCER_NUMBER", "3")][..],
+        &[("ROLE", "api")],
+    ] {
+        for nothing in ["", " "] {
+            let mut env = node.to_vec();
+            env.push(("PEERS", nothing));
+            let alone = parsed(&env);
+            assert!(
+                alone.peers.is_empty() && alone.peer_names.is_empty(),
+                "{env:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_peer_that_is_not_host_and_port_is_refused() {
+    for peer in ["203.0.113.11", "host:", ":9000", "host:port", "a:1:2"] {
+        let refused = entrypoint(&[("ROLE", "api"), ("PEERS", peer)]);
+        assert_eq!(
+            refused.unwrap_err(),
+            format!("PEERS must be host:port or IPv4:port separated by spaces, got {peer}\n"),
+            "{peer:?}"
+        );
+    }
+    // A peer on a later line is dialed, and a bad one there is refused too.
+    let config = parsed(&[
+        ("ROLE", "api"),
+        ("PEERS", "203.0.113.11:9000\n203.0.113.12:9000"),
+    ]);
+    assert_eq!(
+        config.peers,
+        vec![
+            "203.0.113.11:9000".parse::<SocketAddr>().unwrap(),
+            "203.0.113.12:9000".parse().unwrap(),
+        ]
+    );
+    let refused = entrypoint(&[("ROLE", "api"), ("PEERS", "203.0.113.11:9000\nhost:")]);
+    assert_eq!(
+        refused.unwrap_err(),
+        "PEERS must be host:port or IPv4:port separated by spaces, got host:\n"
+    );
+}
+
+/// A miner given its producer's number and URL mines there and pays that producer, whatever
+/// its pod is called: a Deployment's pod name has no ordinal.
+#[test]
+fn a_miner_pod_given_its_producer_and_url_mines_there_for_that_producer() {
+    let miner = parsed_miner(&[
+        ("ROLE", "miner"),
+        ("POD_NAME", "miner-5d8f9c7b6-x2x9q"),
+        ("PRODUCER_NUMBER", "2"),
+        (
+            "MINING_RPC_URL",
+            "http://spq-producer-mining.devnet.svc:9550/",
+        ),
+    ]);
+    assert_eq!(
+        miner.endpoint.host_and_port(),
+        "spq-producer-mining.devnet.svc:9550"
+    );
+    assert_eq!(miner.endpoint.path(), "/");
+    assert_eq!(miner.reward_address, reward_address(2));
+    // The number alone: that producer's name.
+    let named = parsed_miner(&[("ROLE", "miner"), ("PRODUCER_NUMBER", "3")]);
+    assert_eq!(named.endpoint.host_and_port(), "producer-2.producers:9550");
+    assert_eq!(named.reward_address, reward_address(3));
+    // The URL alone: the producer of its ordinal still chooses the reward address.
+    let url_alone = parsed_miner(&[
+        ("ROLE", "miner"),
+        ("POD_NAME", "miner-1"),
+        ("MINING_RPC_URL", "http://elsewhere:9600/"),
+    ]);
+    assert_eq!(url_alone.endpoint.host_and_port(), "elsewhere:9600");
+    assert_eq!(url_alone.reward_address, reward_address(2));
+    // A given reward address wins over both.
+    let paid = parsed_miner(&[
+        ("ROLE", "miner"),
+        ("PRODUCER_NUMBER", "3"),
+        ("REWARD_ADDRESS", OTHER_REWARD_ADDRESS),
+    ]);
+    assert_eq!(paid.reward_address, reward_address(1000));
 }

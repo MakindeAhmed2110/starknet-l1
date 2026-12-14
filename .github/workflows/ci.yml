@@ -183,3 +183,36 @@ jobs:
       - name: gitleaks detect
         # gitleaks' own default with HEAD in place of --all, which would take in every branch fetched.
         run: '"$BIN_DIR/gitleaks" detect --source . --redact -v --log-opts="--full-history --diff-filter=tuxdb HEAD"'
+
+  # The Helm chart of a devnet's cluster (deploy/helm/starknet-l1) lints, renders with the
+  # example values, and renders to manifests the Kubernetes API accepts. GKE's kinds
+  # (BackendConfig, FrontendConfig, PodMonitoring) have no schema here and are skipped.
+  helm:
+    runs-on: ubuntu-latest
+    env:
+      HELM_VERSION: '4.3.3'
+      # sha256 of helm-v<version>-linux-amd64.tar.gz, from get.helm.sh's .sha256sum file.
+      # Change it with HELM_VERSION.
+      HELM_SHA256: '6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656'
+      KUBECONFORM_VERSION: '0.8.0'
+      # sha256 of kubeconform-linux-amd64.tar.gz, from the release's CHECKSUMS file. Change it
+      # with KUBECONFORM_VERSION.
+      KUBECONFORM_SHA256: '9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883'
+      CHART: deploy/helm/starknet-l1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install helm and kubeconform
+        run: |
+          set -euo pipefail
+          bin_dir="$RUNNER_TEMP/bin"
+          mkdir -p "$bin_dir"
+          curl -fsSL -o "$RUNNER_TEMP/helm.tar.gz" "https://get.helm.sh/helm-v${HELM_VERSION}-linux-amd64.tar.gz"
+          echo "${HELM_SHA256}  $RUNNER_TEMP/helm.tar.gz" | sha256sum --check --strict
+          tar -xzf "$RUNNER_TEMP/helm.tar.gz" -C "$bin_dir" --strip-components=1 linux-amd64/helm
+          curl -fsSL -o "$RUNNER_TEMP/kubeconform.tar.gz" "https://github.com/yannh/kubeconform/releases/download/v${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz"
+          echo "${KUBECONFORM_SHA256}  $RUNNER_TEMP/kubeconform.tar.gz" | sha256sum --check --strict
+          tar -xzf "$RUNNER_TEMP/kubeconform.tar.gz" -C "$bin_dir" kubeconform
+          echo "$bin_dir" >> "$GITHUB_PATH"
+      - run: helm lint "$CHART" -f "$CHART/values.example.yaml"
+      - run: helm template spq "$CHART" -f "$CHART/values.example.yaml" > "$RUNNER_TEMP/rendered.yaml"
+      - run: kubeconform -strict -summary -skip BackendConfig,FrontendConfig,PodMonitoring "$RUNNER_TEMP/rendered.yaml"

@@ -1,0 +1,171 @@
+{{- if .Values.prover.enabled }}
+{{- $name := include "spq.name" . -}}
+# The prover, its proving workers and a node that syncs from genesis (deploy/k8s/prover). One
+# prover per network, in one cluster: two would prove the same ranges.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-provers
+  labels:
+    {{- include "spq.labels" . | nindent 4 }}
+spec:
+  clusterIP: None
+  # Workers resolve the prover while it starts.
+  publishNotReadyAddresses: true
+  selector:
+    {{- include "spq.selector" (dict "root" . "app" "spq-prover") | nindent 4 }}
+  ports:
+    - name: p2p
+      port: {{ .Values.ports.p2p }}
+    - name: workers
+      port: {{ .Values.ports.proverWorkers }}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $name }}-prover
+  labels:
+    {{- include "spq.labels" . | nindent 4 }}
+spec:
+  serviceName: {{ $name }}-provers
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "spq.selector" (dict "root" . "app" "spq-prover") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "spq.selector" (dict "root" . "app" "spq-prover") | nindent 8 }}
+      annotations:
+        {{- include "spq.scrapeAnnotations" . | nindent 8 }}
+        checksum/network: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+    spec:
+      terminationGracePeriodSeconds: 30
+      {{- include "spq.podSecurityContext" . | nindent 6 }}
+      {{- include "spq.affinity" (dict "families" (list "n4" "n1")) | nindent 6 }}
+      containers:
+        - name: prover
+          image: {{ include "spq.image" (dict "image" .Values.images.prover "name" "prover") | quote }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          env:
+            - name: ROLE
+              value: prover
+            # This cluster's producer, then the producers of the other clusters.
+            - name: PEERS
+              value: {{ include "spq.nodePeers" . | quote }}
+            {{- range $variable, $value := dict "RANGE_SIGNATURES" .Values.prover.rangeSignatures "RANGE_BLOCKS" .Values.prover.rangeBlocks "RANGE_DEPTH" .Values.prover.rangeDepth "RANGES_IN_FLIGHT" .Values.prover.rangesInFlight "REORG_DEPTH" .Values.prover.reorgDepth }}
+            {{- if $value }}
+            - name: {{ $variable }}
+              value: {{ $value | quote }}
+            {{- end }}
+            {{- end }}
+          envFrom:
+            - configMapRef:
+                name: {{ $name }}-network
+          ports:
+            - name: p2p
+              containerPort: {{ .Values.ports.p2p }}
+            - name: metrics
+              containerPort: {{ .Values.ports.metrics }}
+            - name: workers
+              containerPort: {{ .Values.ports.proverWorkers }}
+          resources:
+            {{- toYaml .Values.prover.resources | nindent 12 }}
+          {{- include "spq.nodeProbes" . | nindent 10 }}
+          volumeMounts:
+            - name: data
+              mountPath: /data
+  {{- include "spq.dataVolumeClaim" (dict "storage" .Values.prover.storage) | nindent 2 }}
+---
+# Proving workers: no node, no volume, no port; each dials the prover.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}-prover-worker
+  labels:
+    {{- include "spq.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.prover.workers.replicas }}
+  selector:
+    matchLabels:
+      {{- include "spq.selector" (dict "root" . "app" "spq-prover-worker") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "spq.selector" (dict "root" . "app" "spq-prover-worker") | nindent 8 }}
+      annotations:
+        checksum/network: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+    spec:
+      terminationGracePeriodSeconds: 5
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+      {{- include "spq.affinity" (dict "families" (list "n1")) | nindent 6 }}
+      containers:
+        - name: worker
+          image: {{ include "spq.image" (dict "image" .Values.images.prover "name" "prover") | quote }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          env:
+            - name: ROLE
+              value: prover-worker
+            - name: PROVER_PREFIX
+              value: {{ $name }}-prover
+            - name: PROVER_DOMAIN
+              value: {{ $name }}-provers
+          envFrom:
+            - configMapRef:
+                name: {{ $name }}-network
+          resources:
+            {{- toYaml .Values.prover.workers.resources | nindent 12 }}
+---
+# A node that syncs from genesis, to try the prover's proofs; scaled to 0 until wanted. Its
+# chain is in an emptyDir, so every new pod syncs the whole chain again.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}-syncer
+  labels:
+    {{- include "spq.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.prover.syncer.replicas }}
+  selector:
+    matchLabels:
+      {{- include "spq.selector" (dict "root" . "app" "spq-syncer") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "spq.selector" (dict "root" . "app" "spq-syncer") | nindent 8 }}
+      annotations:
+        {{- include "spq.scrapeAnnotations" . | nindent 8 }}
+        checksum/network: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+    spec:
+      terminationGracePeriodSeconds: 30
+      {{- include "spq.podSecurityContext" . | nindent 6 }}
+      containers:
+        - name: syncer
+          image: {{ include "spq.image" (dict "image" .Values.images.api "name" "api") | quote }}
+          imagePullPolicy: {{ .Values.images.pullPolicy }}
+          env:
+            - name: ROLE
+              value: sync
+            # This cluster's producer, then the producers of the other clusters.
+            - name: PEERS
+              value: {{ include "spq.nodePeers" . | quote }}
+          envFrom:
+            - configMapRef:
+                name: {{ $name }}-network
+          ports:
+            - name: p2p
+              containerPort: {{ .Values.ports.p2p }}
+            - name: metrics
+              containerPort: {{ .Values.ports.metrics }}
+          resources:
+            {{- toYaml .Values.prover.syncer.resources | nindent 12 }}
+          {{- include "spq.nodeProbes" . | nindent 10 }}
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: data
+          emptyDir: {}
+{{- end }}
