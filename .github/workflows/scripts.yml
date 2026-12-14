@@ -1,0 +1,46 @@
+name: Scripts
+
+# Lints the shell scripts and the workflows. The merge gates are among them
+# (.github/scripts, bugbot-gate.yml), so a mistake there is a mistake in a gate. It runs when a
+# shell script or anything under .github changes.
+on:
+  push:
+    branches: [main]
+    paths: ["**.sh", ".github/**"]
+  pull_request:
+    paths: ["**.sh", ".github/**"]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'pull_request' && 'PR' || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  scripts:
+    runs-on: ubuntu-latest
+    env:
+      ACTIONLINT_VERSION: '1.7.12'
+      # sha256 of actionlint_<version>_linux_amd64.tar.gz, from the release's checksums file.
+      # Change it with ACTIONLINT_VERSION.
+      ACTIONLINT_SHA256: '8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32 # v2.88.0
+        with:
+          tool: shellcheck@0.11.0
+      # Warnings and errors fail; the notes below them are advice (a GraphQL query in single
+      # quotes, a sourced file outside the repository).
+      - name: shellcheck on every tracked shell script
+        run: git ls-files -z '*.sh' | xargs -0 shellcheck --severity=warning
+      - name: Install actionlint
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/actionlint.tar.gz"
+          curl -fsSL -o "$archive" "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          echo "${ACTIONLINT_SHA256}  $archive" | sha256sum --check --strict
+          tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
+      # actionlint also runs shellcheck on the workflows' run blocks.
+      - name: actionlint on every workflow
+        run: '"$RUNNER_TEMP/actionlint" -color'
