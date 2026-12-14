@@ -1,15 +1,19 @@
 name: Publish
 
 # Publishes main to starkware-libs/starknet-l1 a delay after it merges, through the
-# starknet-l1-mirroring GitHub App (.github/scripts/publish.sh). For now it runs only by hand, and
-# a run is a dry run unless told otherwise: it shows what would be published and pushes nothing.
-# Each run's outcome is posted to Slack (.github/scripts/publish-notify.sh).
+# starknet-l1-mirroring GitHub App (.github/scripts/publish.sh). It runs every morning at 05:00
+# UTC with the MIRROR_DELAY variable and pushes. It also runs by hand, to publish sooner or to see
+# what would be published: a run by hand is a dry run unless told otherwise. Each run's outcome is
+# posted to Slack (.github/scripts/publish-notify.sh), so the daily run is seen even when nothing
+# is due.
 #
 # Configuration, in the repository's settings: the variables STARKNET_L1_MIRRORING_CLIENT_ID (the
 # App's client ID), MIRROR_DELAY (the default delay, such as 2d) and MIRROR_SLACK_CHANNEL (a
 # channel ID); in the `public-mirror` environment, the secrets STARKNET_L1_MIRRORING_PRIVATE_KEY
 # and SLACK_BOT_TOKEN.
 on:
+  schedule:
+    - cron: "0 5 * * *"
   workflow_dispatch:
     inputs:
       delay:
