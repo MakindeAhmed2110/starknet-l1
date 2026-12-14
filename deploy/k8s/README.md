@@ -16,6 +16,7 @@ prover").
 | `api-ingress.yaml` | An HTTPS address for the API outside the cluster, on GKE. Applied on its own. |
 | `kustomization.yaml` | Ties them together and names the image. |
 | `start-devnet-over.sh` | Builds and pushes the image of the current commit and starts the devnet over on it: "Deploy" and "Start over" in one run. |
+| `move-devnet-to-namespace.sh` | Starts the new network in another namespace beside the old one, and moves the address and deletes the old namespace only once the new one works. See "Replace a devnet beside it". |
 | `devnet-steps.sh` | The steps the scripts share (build and push, the mining Secret, apply, the waits). Sourced by them, not run. |
 | `pod-monitoring.yaml` | Has Google Managed Prometheus scrape the pods' metrics. Applied on its own. |
 | `dashboard.json` | A Google Cloud Monitoring dashboard over those metrics. Created with `gcloud`. |
@@ -159,6 +160,81 @@ spare. To see what a pod got:
 On GKE the default storage class (`standard-rwo`) makes Persistent Disks, which N4 machines
 cannot attach, so the pods with a volume keep off the `n4` machine family (`affinity` in
 `producers.yaml`, `wallet.yaml` and `api.yaml`). Drop that if the volumes are Hyperdisks.
+
+## Replace a devnet beside it
+
+`start-devnet-over.sh` deletes the network and then starts the new one, so the devnet is down
+in between, and stays down if the new image does not come up. `move-devnet-to-namespace.sh`
+starts the new network first, in a namespace of its own, and takes the old one away last:
+
+```bash
+deploy/k8s/move-devnet-to-namespace.sh --context <context> --old-namespace <old> \
+    --new-namespace <new> --registry <registry> --ingress-file <the applied api-ingress.yaml>
+```
+
+1. It builds and pushes the image, makes the new namespace (which must not exist yet) and
+   its Secret `spq-mining`, and
+   applies the manifests there, with a `NETWORK` number other than the old network's (the old
+   one's plus one, or `--network`), so that the two refuse each other even if something
+   connects them.
+2. It waits until the new network's pods are ready and its chain has grown by 3 blocks. If
+   that never happens the run fails, the old namespace has not been touched, and the last
+   lines say how to remove the new one.
+3. It prints the two networks side by side: namespace, image, network number and height.
+4. When the new namespace's name is typed, it moves the public address: it copies the issuer
+   and the certificate's Secret to the new namespace and waits until the issuer is ready
+   there, deletes the Ingress and then the other objects of the file in the old namespace,
+   and applies the file in the new one.
+5. When the old namespace's name is typed, a second and separate question, it deletes the old
+   namespace, after listing what goes with it.
+
+A run stopped at a question leaves both networks running; the same command with `--resume`
+goes on from step 2: it builds nothing and applies none of the devnet's manifests, and
+copies only what an earlier run did not. `--dry-run` reads the cluster,
+prints every command that would change something and changes nothing. Both namespaces and
+the context are required and named on every `kubectl` call.
+
+**The address.** `--ingress-file` is `api-ingress.yaml` as it was applied to the old
+namespace, with its host and issuer. An Ingress of the `gce` class gets a new address in
+every namespace, so:
+
+- with a reserved global address named in the file
+  (`kubernetes.io/ingress.global-static-ip-name`, commented out as shipped) the address
+  itself moves: the host's DNS record stays as it is, and the API is unreachable from the
+  deletion of the old Ingress until the new load balancer serves. Expect several minutes, a
+  quarter of an hour at the outside: a load balancer is taken down and another made;
+- without one the new Ingress gets a new address, the script says so before and after, and
+  the host's DNS record must be pointed at it by hand. To adopt a reserved address, reserve
+  one, point the DNS record at it and name it in the file before the move.
+
+The certificate's Secret is copied so that the new Ingress serves it at once; cert-manager
+in the new namespace may still issue a fresh one in its own time. The issuer is copied when
+the file names one of the namespace (`cert-manager.io/issuer`), by its `spec` alone: an ACME
+issuer registers a new account there. An issuer whose `spec` names other Secrets of the old
+namespace needs them copied by hand, before the old namespace is deleted at step 5: the run
+waits for the copied issuer to be ready and stops, before the old Ingress is touched, on one
+that is not (a CA issuer without its key), but an issuer can be ready without a Secret it
+reads only when it issues (an ACME DNS-01 token), and then the certificate is not renewed.
+A cluster-wide issuer needs no copy. The script reads the Secret's and the issuer's names
+from plain `key: value` lines of the file, and stops on one it cannot read or on a file
+that names two.
+
+None of this has been run on a cluster. Try the move on a test cluster first, and there
+check what cert-manager does with the copied Secret (it carries the certificate and its key,
+not cert-manager's annotations). Without `--ingress-file` nothing is moved, and an Ingress
+of the old namespace goes with it at step 5.
+
+**What it costs and what does not carry over.**
+
+- While both run, everything is there twice: the pods (each miner and the wallet keep a core
+  busy), the volumes (20 GiB per pod with one), and with `--with-prover` the prover and its
+  workers, which are the largest machines of a devnet.
+- The new chain starts at genesis. No block, balance or proof of the old network carries
+  over, and the wallets of people must be pointed at the new network number.
+- The metrics carry the `namespace` label, and `dashboard.json` and the event annotations
+  filter by it ("The dashboard"): a dashboard of the old namespace shows nothing of the new
+  one until its filters name it.
+- `pod-monitoring.yaml` is applied per namespace, by hand, as before.
 
 ## Tune
 

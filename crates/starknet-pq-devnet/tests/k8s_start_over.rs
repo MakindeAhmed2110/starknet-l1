@@ -133,8 +133,8 @@ struct Run {
 }
 
 impl Run {
-    /// The calls that change something: every one but a read (`get`, `config`, `kustomize`,
-    /// `rollout status`).
+    /// The calls that change something: every one but a read (`get`, `rollout status`,
+    /// `kubectl config get-contexts`, `kubectl kustomize`).
     fn changes(&self) -> Vec<&str> {
         self.calls
             .iter()
@@ -214,6 +214,13 @@ fn start_over(args: &[&str], typed: &str, env: &[(&str, &str)]) -> Run {
         // A run that is refused exits without reading, and may have closed the pipe by now.
         .unwrap_or_default();
     let output = child.wait_with_output().unwrap();
+
+    // Whatever the outcome, nothing of the run is left: no copy, no Secret's file.
+    let left: Vec<_> = fs::read_dir(&tmp_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(left, Vec::<PathBuf>::new());
 
     let calls = fs::read_to_string(stub_dir.path().join("calls")).unwrap_or_default();
     Run {
@@ -895,4 +902,29 @@ fn a_cdpath_that_holds_the_repository_does_not_move_the_run() {
     );
     assert_eq!(run.exit_code, 0, "{}", run.stderr);
     assert_eq!(run.changes(), changes_of_a_whole_run("v1"));
+}
+
+#[test]
+fn the_largest_number_of_blocks_and_of_seconds_are_accepted() {
+    let run = start_over(
+        &named(&[
+            "--dry-run",
+            "--tag",
+            "v1",
+            "--blocks",
+            "999999",
+            "--timeout-secs",
+            "999999",
+        ]),
+        "",
+        &[],
+    );
+    assert_eq!(run.exit_code, 0, "{}", run.stderr);
+    assert!(
+        run.stdout
+            .contains("until spq_chain_height has grown by 999999"),
+        "{}",
+        run.stdout
+    );
+    assert!(run.stdout.contains("--timeout=999999s"), "{}", run.stdout);
 }

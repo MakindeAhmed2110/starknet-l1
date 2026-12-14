@@ -135,8 +135,9 @@ if [ -n "$secret_now" ]; then
     echo "Secret:     $mining_secret exists and is kept"
 else
     echo "Secret:     $mining_secret is missing and will be made"
-    # Found now, before anything is built or pushed.
-    check_openssl
+    # Found now, before anything is built or pushed. A dry run makes no Secret and goes on to
+    # print the whole plan.
+    "$dry_run" || check_openssl
 fi
 echo "Deleted, with the chain and every account's history on it:"
 list "$objects_to_delete"

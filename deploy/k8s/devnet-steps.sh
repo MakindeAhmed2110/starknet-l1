@@ -229,6 +229,13 @@ check_rendered_images() {
     fi
 }
 
+# Makes `work_dir`, a temporary directory only its owner reads, which `finish` removes.
+make_work_dir() {
+    # Under TMPDIR on every system: without a template, BSD's mktemp does not look at it.
+    local tmp_root=${TMPDIR:-/tmp}
+    work_dir=$(umask 077 && mktemp -d "${tmp_root%/}/spq-devnet.XXXXXX")
+}
+
 # Copies this directory to a temporary one (`devnet_dir`, and `prover_dir` in it) and names the
 # new images there, so the checkout is left as it was. Sets `metrics_port`.
 render_manifests() {
@@ -236,9 +243,7 @@ render_manifests() {
     if [ -n "$(git -C "$repository_root" status --porcelain)" ]; then
         echo "note: the working tree has changes that are not committed; the image is built from the tree and reports commit $commit"
     fi
-    # Under TMPDIR on every system: without a template, BSD's mktemp does not look at it.
-    local tmp_root=${TMPDIR:-/tmp}
-    work_dir=$(umask 077 && mktemp -d "${tmp_root%/}/start-devnet-over.XXXXXX")
+    make_work_dir
     cp -R "$repository_root/deploy/k8s" "$work_dir/k8s"
     devnet_dir="$work_dir/k8s"
     prover_dir="$work_dir/k8s/prover"
