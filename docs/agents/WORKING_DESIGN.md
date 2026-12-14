@@ -45,7 +45,12 @@ Nonce, balance, fees, gas and authorization:
 15. Gas is a function of the body and of the state the transaction executes against: a transfer that creates a
     record costs more than one that updates it. A block is undone from an undo record the node keeps
     for it: the records the block overwrote and the addresses of the records it created (the layout
-    of the record is item 27's). The amount of a transfer is positive (4.1).
+    of the record is item 27's). The amount of a transfer is positive (4.1). Every amount is a
+    128-bit whole number of base units, and one STRK is 10^18 base units
+    (`ledger_core::UNIT_DECIMALS`): the decimals of STRK on Starknet, so that one STRK is the same
+    number of base units on both layers. This document had not stated the decimals before; if the
+    implementation design says otherwise, it wins. No rule of the ledger reads them: only what says
+    an amount in another unit does (6.8).
 16. Gas charges for verifying the authorization: one signature verification under the default definition.
 17. An authorization is checked against the sender's definition, so it is a state rule. It is verified once, when
     the transaction arrives, and not again: an account has one live transaction. What a reorg changes is open
@@ -2524,7 +2529,8 @@ on the producer:
 1. The pool calls `createauxblock(address)`, with the address it wants the reward at.
 2. The producer builds a candidate whose `addr_reward` is that address, and answers with the candidate's
    block hash, the chain ID and the target. The answer has the seven fields of Namecoin's: `hash`, `chainid`,
-   `previousblockhash`, `coinbasevalue`, `bits`, `height`, and the full target, named `target` or `_target`.
+   `previousblockhash`, `coinbasevalue`, `bits`, `height`, and the full target, named `target` or `_target`;
+   and one of its own, `coinbasevaluebaseunits`.
    A hash is written as Namecoin writes one, the hex of its bytes in reversed order; the full target as the
    hex of its bytes, least significant first; `bits` as the eight hex digits of the compact target. The
    miner's reader of the answer (`aux_block` in `starknet-pq-miner`) refuses any other form, and `bits` that
@@ -2613,9 +2619,18 @@ takes one string, the address as the API writes it (`0x` and 64 lowercase hex di
 Namecoin's seven fields, the full target under the name `target`, or under `_target` on a port told so
 (`aux_calls::TargetName`; `--mining-target-name` on a devnet node): Namecoin Core answers `_target`, and Dogecoin
 Core `target` unless it is told to answer as Namecoin does, so pool software reads one or the other. A node with
-no candidate answers -10. A
-candidate that pays more than 2^64 - 1 is answered -32603 and no value: pool software reads `coinbasevalue` into
-64 bits. `submitauxblock` takes two strings, the hash as `GetHex` writes it and the proof as hex, both read in
+no candidate answers -10. `coinbasevalue` is the candidate's credit, the block reward and the priority fees of
+its transactions, in units of 10^-8 STRK and rounded down, a JSON whole number (`coinbase_value`): the reference
+chains put a 64-bit amount of 10^-8 of their coin there, and pool software reads the field as a whole number into
+64 bits, while amounts here are 128-bit and in a finer unit. The exact credit is answered beside it as
+`coinbasevaluebaseunits`, a string of decimal digits in base units, a field of this port's own that pool software
+ignores. The conversion reads the unit's decimals from one constant, `ledger_core::UNIT_DECIMALS`, 18 (item 15);
+with it a devnet's `coinbasevalue` is 0, its amounts being far below one unit. The rounding refuses no candidate: one that credits less than a unit is answered 0. Only a credit past the
+64-bit bound is refused: a credit that `coinbasevalue` cannot say in 64 bits is a
+broken invariant, answered -32603 with the amount and no value in its place
+(`coinbase_value::CreditPastCoinbaseValueError`): a credit is paid out of balances and the block reward, so it is below
+the supply, and the bound is 2^64 units of 10^-8 STRK, about 1.8 x 10^11 STRK. Nothing in the rules caps the supply
+there; a network's parameters keep it below. `submitauxblock` takes two strings, the hash as `GetHex` writes it and the proof as hex, both read in
 either case: a hash that is not 64 hex digits is answered -8, and a proof that is not hex, or longer than 32,768
 bytes, -22, before the node is asked. Then -10 while syncing, -8 for an unknown hash, -22 for a proof that does
 not decode, `false` for a proof that fails, or passes and its block does not join the chain (a transaction of

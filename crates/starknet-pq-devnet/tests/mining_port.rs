@@ -249,7 +249,8 @@ async fn a_producer_hands_out_a_candidate_and_stores_the_block_of_its_proof() {
     let first = client.create_aux_block(&pool_address).await.unwrap();
     assert_eq!(first.chain_id, CHAIN_ID);
     assert_eq!(first.height.0, 1);
-    assert_eq!(u128::from(first.coinbase_value), BLOCK_REWARD);
+    // The reward in units of 10^-8 STRK, rounded down: the devnet's is below one of them.
+    assert_eq!(first.coinbase_value, 0);
     // The full target is the compact one's.
     assert_eq!(first.full_target, first.bits.full());
     // The same address is handed the same candidate again, and another address another.
@@ -363,7 +364,8 @@ async fn a_port_told_the_name_answers_the_full_target_as_underscore_target() {
         .map(String::as_str)
         .collect();
     fields.sort_unstable();
-    // Namecoin's seven fields, with `_target` where the default answer has `target`.
+    // Namecoin's seven fields, with `_target` where the default answer has `target`, and the
+    // exact credit, which is this port's own field.
     assert_eq!(
         fields,
         [
@@ -371,12 +373,21 @@ async fn a_port_told_the_name_answers_the_full_target_as_underscore_target() {
             "bits",
             "chainid",
             "coinbasevalue",
+            "coinbasevaluebaseunits",
             "hash",
             "height",
             "previousblockhash"
         ]
     );
     assert_eq!(answer["result"]["_target"].as_str().map(str::len), Some(64));
+    // The credit of a candidate on genesis is the block reward: a string of its base units,
+    // and a whole number of units of 10^-8 STRK, of which the devnet's reward is none.
+    assert_eq!(
+        answer["result"]["coinbasevaluebaseunits"],
+        BLOCK_REWARD.to_string()
+    );
+    assert_eq!(answer["result"]["coinbasevalue"], 0);
+    assert!(answer["result"]["coinbasevalue"].is_u64());
     // The stop of a node is the other test's to check.
     process.abort();
 }

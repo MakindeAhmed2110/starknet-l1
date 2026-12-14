@@ -87,14 +87,22 @@ JSON object with `method`, positional `params` and `id`; its `jsonrpc` member ma
 
 - `createauxblock(address)`: a block candidate that pays `address`, written `0x` and 64
   lowercase hex digits. The result has `hash`, `chainid`, `previousblockhash`, `coinbasevalue`,
-  `bits`, `height` and `target`. A hash is the hex of its bytes in reversed order and `target`
-  the hex of the full target, least significant byte first, both without a prefix. With
+  `bits`, `height` and `target`, and `coinbasevaluebaseunits`, a field of this port's own. A
+  hash is the hex of its bytes in reversed order and `target`
+  the hex of the full target, least significant byte first, both without a prefix.
+  `coinbasevalue` is what the candidate credits its address in units of 10^-8 STRK, rounded
+  down, a whole number, which is the unit and the type pool software expects of the field;
+  `coinbasevaluebaseunits` is the same credit exactly, in base units, as a string of decimal
+  digits of any length. A STRK is 10^18 base units (`ledger_core::UNIT_DECIMALS`), and by that a devnet's `coinbasevalue`
+  is 0: its block reward is 1,000,000 base units and its fees are of that order, far below
+  one unit of 10^-8 STRK. Read the string for a devnet's amounts. With
   `--mining-target-name _target` the target is answered under the name `_target` in place of
   `target`: Namecoin Core answers that name and some pool software reads no other (Dogecoin
   Core answers `target` by default, as this port does). Errors: -5
   for a string that is no address, -10 when the node has no candidate (it is syncing, produces
-  no blocks or has stopped producing), -32603 for a candidate that pays more than
-  `coinbasevalue` can say.
+  no blocks or has stopped producing), -32603 for a credit that `coinbasevalue` cannot say in 64 bits, which is
+  a broken invariant: it takes about 1.8 x 10^11 STRK, and a network's parameters keep its
+  supply below that.
 - `submitauxblock(hash, auxpow)`: the proof of work for the candidate `hash`, as the hex of
   Namecoin's `CAuxPow` serialization, read as loosely as Namecoin reads it in two things:
   whatever the parent block hash is, and with the coinbase serialized with or without its

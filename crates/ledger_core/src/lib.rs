@@ -78,7 +78,9 @@ pub use lower_hex::lower_hex_digit_value;
 pub use pending_change::PendingChange;
 pub use signer_set::{BySignerSet, SignerSet};
 pub use time_grid::{MAX_BLOCK_TIMESTAMP, TimeGrid, ZeroTimeGrid, read_block_timestamp};
-pub use transaction::{Address, Amount, KeyHash, Nonce, Transfer, Transfers, TxHash};
+pub use transaction::{
+    Address, Amount, KeyHash, Nonce, Transfer, Transfers, TxHash, UNIT_DECIMALS,
+};
 pub use transaction_kinds::{
     AccountAuthorization, Action, ActionBody, ActionBodyError, AlertLevel, MAX_ALERT_LEVEL,
     NetworkId, SignerKeyHashes, Transaction, TransactionBody, TransactionVersion, VerifyError,
