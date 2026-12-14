@@ -35,6 +35,7 @@ use starknet_pq_devnet::devnet_producer::{DevnetConfig, DevnetProducer, launch};
 use starknet_pq_devnet::local_miner::LocalMiner;
 use starknet_pq_net::service::NodeHandle;
 use starknet_pq_p2p::hash::BlockHash;
+use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::units::{Height, NetworkId};
 use starknet_pq_proof_verifier::{AuthorizationVerifier, ProofFormat};
 
@@ -50,7 +51,7 @@ const LEAD: u64 = 3;
 const PARAMS: ChainParams = ChainParams {
     network: NetworkId(45),
     difficulty: TEST_DIFFICULTY,
-    scheme: PROVEN_SCHEME,
+    schemes: SchemeSet::single(PROVEN_SCHEME),
     num_funded_accounts: 4,
     block_interval_secs: 10,
     difficulty_period_blocks: None,

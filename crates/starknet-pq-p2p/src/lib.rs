@@ -44,6 +44,7 @@ pub mod recent;
 pub mod release_outcome;
 mod release_phase;
 pub mod rules;
+pub mod scheme_set;
 pub mod storage;
 #[cfg(test)]
 mod test_world;

@@ -1,5 +1,6 @@
 use std::time::{Duration, Instant};
 
+use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::{Height, NetworkId};
 use tokio::net::TcpStream;
@@ -21,7 +22,7 @@ fn config(producer_id: Option<u64>) -> DevnetConfig {
             network: NetworkId(51),
             // A block in the miner's first batch of hashes, all but surely.
             difficulty: 16,
-            scheme: SignatureScheme::SlhBlake2s128s,
+            schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
             num_funded_accounts: 2,
             block_interval_secs: 10,
             difficulty_period_blocks: None,

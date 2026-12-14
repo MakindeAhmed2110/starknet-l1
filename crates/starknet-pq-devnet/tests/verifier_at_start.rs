@@ -10,6 +10,7 @@ use starknet_pq_net::framing::{read_message, write_message};
 use starknet_pq_net::transport::accept_peer;
 use starknet_pq_p2p::hash::BlockHash;
 use starknet_pq_p2p::message::{Handshake, Message};
+use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::{NetworkId, ProtocolVersion};
 use starknet_pq_pow::work::Work;
@@ -27,7 +28,7 @@ fn config(peers: Vec<SocketAddr>) -> DevnetConfig {
         params: ChainParams {
             network: NETWORK,
             difficulty: 100_000,
-            scheme: SignatureScheme::SlhBlake2s128s,
+            schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
             // The fewest a network may fund: nothing here pays.
             num_funded_accounts: 2,
             block_interval_secs: 10,

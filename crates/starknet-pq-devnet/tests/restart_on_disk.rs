@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use starknet_pq_devnet::chain_params::{ChainParams, reward_address};
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, DevnetProducer, launch};
 use starknet_pq_devnet::local_miner::LocalMiner;
+use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::storage::{AccountRecord, ChainTip};
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::{Height, NetworkId};
@@ -31,7 +32,7 @@ const PARAMS: ChainParams = ChainParams {
     // thousand headers per second.
     difficulty: 100_000,
     // The scheme the devnet runs by default.
-    scheme: SignatureScheme::SlhBlake2s128s,
+    schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
     // Every process derives the funded accounts' keys when it starts, and the wallet needs few.
     num_funded_accounts: 8,
     block_interval_secs: 10,
@@ -232,7 +233,7 @@ async fn a_restarted_producer_continues_from_its_stored_tip_and_state() {
     // And to this signature scheme, which the genesis block does not say.
     let other_scheme = DevnetConfig {
         params: ChainParams {
-            scheme: SignatureScheme::SlhDsaSha2_128s,
+            schemes: SchemeSet::single(SignatureScheme::SlhDsaSha2_128s),
             ..PARAMS
         },
         ..config(vec![], Some(&producer_dir))

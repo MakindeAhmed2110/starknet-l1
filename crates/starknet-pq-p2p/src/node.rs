@@ -135,8 +135,8 @@ pub enum DisconnectReason {
     TooManyTxs {
         count: usize,
     },
-    /// A transaction no block can ever include (design §4.4 step 2): another signature scheme,
-    /// a new definition, or an amount that is not positive.
+    /// A transaction no block can ever include (design §4.4 step 2): a signature scheme the
+    /// network does not accept, a new definition, or an amount that is not positive.
     NeverIncludableTx,
     /// No locator entry on our chain, genesis included: another network (design §3.3).
     UnknownLocator,

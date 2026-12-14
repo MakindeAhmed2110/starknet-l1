@@ -91,14 +91,14 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     }
 
     /// The stateless limits a transaction must be within to ever be in a block (design §4.4
-    /// step 2): every signature it carries is of the network's scheme, and its body is one a
-    /// block can hold ([`Self::is_body_includable`]).
+    /// step 2): every signature it carries is of a scheme the network accepts, and its body is
+    /// one a block can hold ([`Self::is_body_includable`]).
     pub(super) fn is_includable(&self, transaction: &Transaction) -> bool {
         let Transaction::Action { authorization, .. } = transaction;
-        let scheme = self.config.signature_scheme;
+        let schemes = self.config.signature_schemes;
         authorization
             .iter()
-            .all(|signature| signature.scheme() == scheme)
+            .all(|signature| schemes.contains(signature.scheme()))
             && self.is_body_includable(transaction.action_body())
     }
 

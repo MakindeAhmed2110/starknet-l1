@@ -24,6 +24,7 @@ use starknet_pq_p2p::merkle::tx_list_root;
 use starknet_pq_p2p::node::Node;
 use starknet_pq_p2p::pool::PoolLimits;
 use starknet_pq_p2p::rules::{BasePriceRule, FixedTargetRules};
+use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::storage::{MemoryStorage, Storage, WriteOp};
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::{NetworkId, ProtocolVersion};
@@ -73,7 +74,7 @@ fn node_config() -> NodeConfig {
             difficulty_target: CompactTarget::EASIEST,
         },
         genesis_accounts: Vec::new(),
-        signature_scheme: SignatureScheme::SlhBlake2s128s,
+        signature_schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
         block_gas_limit: 10_000_000,
         delay_params: delay_params(),
         max_txs_per_block: 64,

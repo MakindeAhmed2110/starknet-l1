@@ -274,8 +274,8 @@ through them (`Executor::apply_kinds`, item 34):
       The formulas and every value are placeholders (`ledger_core::gas`: `action_gas`, the weight
       `delayed_transfer_weight`, and `KIND_GAS_MAX`, the most an action can have, which every network's
       `block_gas_limit` is at least, item 33). Gas charges the signatures the state asks for at one
-      cost each, which is exact only while a network has one signature scheme and an authorization
-      carries no more signatures than the threshold; both are open.
+      cost each, whatever their scheme, which is exact only while the schemes a network accepts cost the
+      same to verify and an authorization carries no more signatures than the threshold; both are open.
 
       A pending transaction's gas, and whether it is valid at all, can
       change along one chain without a transaction of its account, which the bound checked at admission
@@ -555,8 +555,8 @@ step):
 
 For the implementation: storage is behind a general `Storage` trait, with an in-memory implementation
 and one on disk; the hash function is a placeholder (BLAKE2s-256); transactions, signatures, account records
-and gas are the ledger crate's (`ledger_core`), in its encoding; a network has one signature scheme, a config
-value, and each key and signature names its scheme by a tag, so a later scheme is a new tag; every
+and gas are the ledger crate's (`ledger_core`), in its encoding; a network accepts a set of signature schemes, a
+config value, and each key and signature names its scheme by a tag, so a later scheme is a new tag; every
 constant is a field of a config struct, with provisional values.
 
 What follows from these, and is assumed throughout: no aggregators on the network; no anchor, so a transaction expires
@@ -1365,7 +1365,7 @@ A block is valid when every rule below holds. The rules split by what they read:
 | **Amount**: every transfer has a positive amount | the block's transactions | stateless |
 | **Price**: `base_price` is the value computed from the parent header's base price and gas; every transaction has `price ≥ base_price` | parent header, the block's transactions | stateless |
 | **Timestamp**: `timestamp` is greater than the parent header's and at most `MAX_BLOCK_TIMESTAMP`. A timestamp more than `F` ahead of the local clock is not a rule of the block but of when a node accepts it (6.3) | parent header | stateless |
-| **Authorization**: every signature of the transaction verifies on the body's hash under its key, in the network's signature scheme (verified once, on arrival, 4.4), and the hashes of those keys are signers the sender's config in force accepts for the action (item 30) | account state, the transaction | the signatures stateless; the signers **state** |
+| **Authorization**: every signature of the transaction verifies on the body's hash under its key, in one of the network's signature schemes (verified once, on arrival, 4.4), and the hashes of those keys are signers the sender's config in force accepts for the action (item 30) | account state, the transaction | the signatures stateless; the signers **state** |
 | **Release**: the header's `release_commitment` is the root of the outcomes of the block's release phase (item 30) | account state, the queue of delayed transfers | **state** |
 | **Nonce**: each transaction's nonce equals its sender's nonce at that point of the block | account state | **state** |
 | **Balance**: each sender's balance at that point covers the transaction's debit: amounts sent + `gas × (base_price + priority_fee)` | account state | **state** |
@@ -1532,7 +1532,7 @@ answering an earlier `GetTxs` for that ID), and the request waits for its reply 
 
 1. Malformed or over the size limit → protocol violation (4.8).
 2. **Never includable** → don't admit or forward; protocol violation (4.8), since an honest node never forwards such a
-   transaction: a signature scheme other than the network's, another network (the node's check), a body invalid on its
+   transaction: a signature scheme the network does not accept, another network (the node's check), a body invalid on its
    own (`ActionBody::check` rejects a guardian alone signing anything but a recovery, a co-signed
    alert or a nonpositive amount under the Amount
    rule, 4.1), or an empty list of transfers.
@@ -1857,10 +1857,13 @@ The actions:
   transaction, the hash of the definition it was verified under, and verify again only where the sender's
   definition differs: when the tip changes, when the transaction is included, and when a block holding it is
   validated.
-- **The signature scheme** (to change later). The scheme is a config value of
-  the network: SLH-DSA over BLAKE2s or over SHA-2, each at the 128s and 128f parameters. SLH-BLAKE2s-128s
-  is the one the authorization proofs verify and the devnet runs by default; the proofs verify none of the
-  others yet. All four rest on a hash function alone. Their tags in the encoding are 1 (SLH-DSA-SHA2-128s),
+- **The signature scheme** (to change later). The schemes a network accepts are a config value, a set
+  of one or more of SLH-DSA over BLAKE2s or over SHA-2, each at the 128s and 128f parameters.
+  SLH-BLAKE2s-128s is the one the authorization proofs verify and the devnet runs by default; the proofs
+  verify none of the others yet. A transaction with a signature under a scheme outside the set is never
+  includable (4.4, step 2). An account's keys may be of any scheme of the set, so one network holds
+  accounts of different schemes, and an account that adds a key of another scheme holds keys of several.
+  All four rest on a hash function alone. Their tags in the encoding are 1 (SLH-DSA-SHA2-128s),
   2 (SLH-BLAKE2s-128s), 3 (SLH-BLAKE2s-128f) and 4 (SLH-DSA-SHA2-128f). Tag 0 is no scheme's, and bytes
   that carry it do not decode. Which of them the network keeps is open.
 - `replace_bump`, and whether replacement is wanted at all.

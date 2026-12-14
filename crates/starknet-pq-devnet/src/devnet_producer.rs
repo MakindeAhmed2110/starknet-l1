@@ -20,6 +20,7 @@ use starknet_pq_net::service::{NodeHandle, ServiceStopped};
 use starknet_pq_net::unix_clock::now_secs;
 use starknet_pq_p2p::config::NodeConfig;
 use starknet_pq_p2p::storage::{MemoryStorage, Storage};
+use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::Height;
 use starknet_pq_producer::chain_watch::ChainWatch;
 use starknet_pq_producer::runner::{
@@ -450,7 +451,8 @@ pub fn api_network_info(params: &ChainParams) -> NetworkInfo {
         api_version: API_VERSION,
         network_id: params.network.0,
         genesis_hash: params.genesis().hash(),
-        scheme: params.scheme.name(),
+        schemes: params.schemes.iter().map(SignatureScheme::name).collect(),
+        scheme: params.schemes.first().name(),
         tx_format: TxFormat::ActionV1,
         block_interval_secs: params.block_interval_secs,
         max_future_timestamp_secs: MAX_FUTURE_TIMESTAMP_SECS,
@@ -683,7 +685,7 @@ fn process_info(config: &DevnetConfig) -> ProcessInfo {
     };
     ProcessInfo {
         network: config.params.network,
-        scheme: config.params.scheme,
+        schemes: config.params.schemes,
         role,
         difficulty: config.params.difficulty,
         block_interval_secs: config.params.block_interval_secs,

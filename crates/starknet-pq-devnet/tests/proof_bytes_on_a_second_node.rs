@@ -27,6 +27,7 @@ use starknet_pq_miner::aux_rpc_client::AuxRpcClient;
 use starknet_pq_miner::aux_rpc_endpoint::AuxRpcEndpoint;
 use starknet_pq_miner::hashing_thread::{AuxWork, ExtraNonceRun, HashingThread, StepOutcome};
 use starknet_pq_p2p::hash::BlockHash;
+use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::{Height, NetworkId};
 use starknet_pq_pow::aux_pow::AuxPow;
@@ -46,7 +47,7 @@ fn config(peers: Vec<SocketAddr>, producer_id: Option<u64>, data_dir: &Path) -> 
             network: NetworkId(53),
             // 16 hashes a block, so the test finds a proof in one batch.
             difficulty: 16,
-            scheme: SignatureScheme::SlhBlake2s128s,
+            schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
             num_funded_accounts: 2,
             block_interval_secs: 10,
             difficulty_period_blocks: None,

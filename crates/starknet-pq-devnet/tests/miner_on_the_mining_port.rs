@@ -21,6 +21,7 @@ use starknet_pq_devnet::mining_rpc_config::MiningRpcConfig;
 use starknet_pq_devnet::rpc_miner::RpcMiner;
 use starknet_pq_devnet::rpc_miner_config::{RpcMinerConfig, RpcMinerCredential};
 use starknet_pq_miner::aux_rpc_endpoint::AuxRpcEndpoint;
+use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::{Height, NetworkId};
 use tempfile::TempDir;
@@ -46,7 +47,7 @@ fn config(peers: Vec<SocketAddr>, producer_dir: Option<PathBuf>) -> DevnetConfig
         params: ChainParams {
             network: NetworkId(49),
             difficulty: TEST_DIFFICULTY,
-            scheme: SignatureScheme::SlhBlake2s128s,
+            schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
             num_funded_accounts: 2,
             block_interval_secs: 10,
             difficulty_period_blocks: None,

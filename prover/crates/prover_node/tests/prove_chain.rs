@@ -42,6 +42,7 @@ use starknet_pq_net::service::NodeHandle;
 use starknet_pq_p2p::hash::BlockHash;
 use starknet_pq_p2p::interval_size::IntervalSize;
 use starknet_pq_p2p::node::ProvenTip;
+use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::units::{Height, NetworkId};
 use starknet_pq_proof_verifier::{AuthorizationVerifier, ProofFormat};
 use tokio::net::TcpStream;
@@ -61,7 +62,7 @@ const MIN_PAYMENTS: usize = 5;
 const PARAMS: ChainParams = ChainParams {
     network: NetworkId(44),
     difficulty: TEST_DIFFICULTY,
-    scheme: PROVEN_SCHEME,
+    schemes: SchemeSet::single(PROVEN_SCHEME),
     num_funded_accounts: 4,
     block_interval_secs: 10,
     difficulty_period_blocks: None,

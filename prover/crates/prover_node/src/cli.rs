@@ -86,7 +86,7 @@ pub enum ProverCliError {
     MissingWorkersListen,
     /// `prove` with `--producer`: a prover does not mine.
     ProverMines,
-    /// `prove` on a network whose scheme the proofs do not cover.
+    /// `prove` on a network that accepts this scheme, which the proofs do not cover.
     SchemeNotProven(SignatureScheme),
     /// A flag of `prove`, of `work` or of the devnet node has no value, or a wrong one.
     Flag(CliError),
@@ -218,8 +218,14 @@ fn parse_prove_args(
         Command::Help => return Ok(ProverCommand::Help),
         Command::Run(devnet) => *devnet,
     };
-    if devnet.params.scheme != PROVEN_SCHEME {
-        return Err(ProverCliError::SchemeNotProven(devnet.params.scheme));
+    // Every scheme the network accepts must be one the proofs cover.
+    if let Some(unproven) = devnet
+        .params
+        .schemes
+        .iter()
+        .find(|&scheme| scheme != PROVEN_SCHEME)
+    {
+        return Err(ProverCliError::SchemeNotProven(unproven));
     }
     if devnet.producer_id.is_some() {
         return Err(ProverCliError::ProverMines);

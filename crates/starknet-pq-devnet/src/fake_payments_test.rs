@@ -1,4 +1,5 @@
 use ledger_core::{AccountRecord, BoundedVec, ConfigInForce, DefinitionChange, SignerKeyHashes};
+use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::transaction::SignatureScheme;
 
 /// The gas of a fabricated payment signed by the owner alone: one signature verification, the
@@ -14,7 +15,7 @@ fn accounts() -> Arc<FundedAccounts> {
     Arc::new(FundedAccounts::new(&ChainParams {
         network: NetworkId(7),
         difficulty: 2,
-        scheme: SignatureScheme::SlhBlake2s128s,
+        schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
         num_funded_accounts: 32,
         block_interval_secs: 10,
         difficulty_period_blocks: None,

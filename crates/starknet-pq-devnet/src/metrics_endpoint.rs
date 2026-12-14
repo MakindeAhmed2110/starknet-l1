@@ -19,7 +19,7 @@ use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::hash::BlockHash;
 use starknet_pq_p2p::message::Message;
 use starknet_pq_p2p::node::NodeMetrics;
-use starknet_pq_p2p::transaction::SignatureScheme;
+use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::units::NetworkId;
 use starknet_pq_pow::work::Work;
 use starknet_pq_wallet::wallet::WalletTimings;
@@ -76,7 +76,8 @@ impl Role {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProcessInfo {
     pub network: NetworkId,
-    pub scheme: SignatureScheme,
+    /// The signature schemes the network accepts.
+    pub schemes: SchemeSet,
     pub role: Role,
     /// Expected hashes per block at the genesis block's target.
     pub difficulty: u64,
@@ -361,13 +362,13 @@ pub fn render(info: &ProcessInfo, snapshot: &MetricsSnapshot) -> String {
     let info_labels = format!(
         "network=\"{}\",scheme=\"{}\",role=\"{}\"",
         info.network.0,
-        info.scheme.name(),
+        info.schemes,
         info.role.name()
     );
     out.open(
         "spq_info",
         "gauge",
-        "The process's network id, signature scheme and role; always 1.",
+        "The process's network id, signature schemes (names joined by commas) and role; always 1.",
     );
     out.sample("spq_info", &info_labels, 1);
     out.gauge(

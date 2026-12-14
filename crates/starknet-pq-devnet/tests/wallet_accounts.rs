@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use starknet_pq_devnet::chain_params::{ChainParams, FUNDED_BALANCE, reward_address};
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, launch};
 use starknet_pq_devnet::local_miner::LocalMiner;
+use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::storage::AccountRecord;
 use starknet_pq_p2p::transaction::{Amount, Nonce, SignatureScheme};
 use starknet_pq_p2p::units::NetworkId;
@@ -25,7 +26,7 @@ const PARAMS: ChainParams = ChainParams {
     // Tests run unoptimized but for the hash itself: a block every few hundred milliseconds.
     difficulty: 100_000,
     // The scheme the devnet runs by default.
-    scheme: SignatureScheme::SlhBlake2s128s,
+    schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
     num_funded_accounts: NUM_FUNDED_ACCOUNTS as u64,
     block_interval_secs: 10,
     difficulty_period_blocks: None,

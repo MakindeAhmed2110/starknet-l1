@@ -22,7 +22,10 @@ fn run_without_flags_is_the_default_relay_node() {
     assert_eq!(config.producer_id, None);
     assert_eq!(config.params.difficulty, DEFAULT_DIFFICULTY);
     assert_eq!(config.params.network, DEFAULT_NETWORK);
-    assert_eq!(config.params.scheme, SignatureScheme::SlhBlake2s128s);
+    assert_eq!(
+        config.params.schemes,
+        SchemeSet::single(SignatureScheme::SlhBlake2s128s)
+    );
     assert_eq!(config.params.num_funded_accounts, 256);
     assert_eq!(config.params.block_interval_secs, 10);
     // The difficulty is adjusted unless the command line says otherwise.
@@ -123,7 +126,7 @@ fn every_flag_applies() {
             params: ChainParams {
                 network: NetworkId(42),
                 difficulty: 1000,
-                scheme: SignatureScheme::SlhDsaSha2_128s,
+                schemes: SchemeSet::single(SignatureScheme::SlhDsaSha2_128s),
                 num_funded_accounts: 300,
                 block_interval_secs: 60,
                 difficulty_period_blocks: None,
@@ -409,7 +412,7 @@ fn the_scheme_is_named_as_the_ledger_names_it() {
         let Ok(Command::Run(config)) = parse(&["run", "--scheme", scheme.name()]) else {
             panic!("{scheme} is a scheme");
         };
-        assert_eq!(config.params.scheme, scheme);
+        assert_eq!(config.params.schemes, SchemeSet::single(scheme));
         assert!(USAGE.contains(scheme.name()));
     }
     let error = parse(&["run", "--scheme", "rsa"]).unwrap_err();
@@ -418,6 +421,62 @@ fn the_scheme_is_named_as_the_ledger_names_it() {
         error.to_string(),
         "unknown signature scheme `rsa`; the schemes: SLH-DSA-SHA2-128s SLH-BLAKE2s-128s \
          SLH-BLAKE2s-128f SLH-DSA-SHA2-128f"
+    );
+}
+
+#[test]
+fn the_scheme_flag_takes_several_schemes_separated_by_commas() {
+    let Ok(Command::Run(config)) =
+        parse(&["run", "--scheme", "SLH-BLAKE2s-128s,slh-dsa-sha2-128s"])
+    else {
+        panic!("two schemes parse");
+    };
+    assert_eq!(
+        config.params.schemes,
+        SchemeSet::new(&[
+            SignatureScheme::SlhBlake2s128s,
+            SignatureScheme::SlhDsaSha2_128s
+        ])
+        .unwrap()
+    );
+
+    for (value, error) in [
+        (
+            "SLH-DSA-SHA2-128s,SLH-BLAKE2s-128s,SLH-DSA-SHA2-128s",
+            CliError::RepeatedScheme(SignatureScheme::SlhDsaSha2_128s),
+        ),
+        (
+            "SLH-DSA-SHA2-128s,,SLH-BLAKE2s-128s",
+            CliError::UnknownScheme(String::new()),
+        ),
+        ("", CliError::UnknownScheme(String::new())),
+        (
+            "SLH-DSA-SHA2-128s, SLH-BLAKE2s-128s",
+            CliError::UnknownScheme(" SLH-BLAKE2s-128s".to_string()),
+        ),
+    ] {
+        assert_eq!(parse(&["run", "--scheme", value]), Err(error), "{value:?}");
+    }
+
+    // The usage names the flag's list form on both commands that take it (`run` and
+    // `wallet`; a miner is no node), and its example parses.
+    assert_eq!(USAGE.matches("[--scheme NAME[,NAME]]").count(), 2);
+    let example = "SLH-DSA-SHA2-128s,SLH-BLAKE2s-128s";
+    assert!(USAGE.contains(&format!("--scheme {example}")));
+    let Ok(Command::Run(config)) = parse(&["run", "--scheme", example]) else {
+        panic!("the usage's example parses");
+    };
+    assert_eq!(
+        config.params.schemes,
+        SchemeSet::new(&[
+            SignatureScheme::SlhDsaSha2_128s,
+            SignatureScheme::SlhBlake2s128s
+        ])
+        .unwrap()
+    );
+    assert_eq!(
+        CliError::RepeatedScheme(SignatureScheme::SlhDsaSha2_128s).to_string(),
+        "`--scheme` names SLH-DSA-SHA2-128s more than once"
     );
 }
 

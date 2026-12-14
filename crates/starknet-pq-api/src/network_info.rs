@@ -31,15 +31,21 @@ pub struct NetworkInfo {
     /// The hash of the genesis block: with `network_id`, what tells one devnet from another.
     #[serde(serialize_with = "serialize_block_hash")]
     pub genesis_hash: BlockHash,
-    /// The name of the signature scheme of the network's accounts.
+    /// The names of the signature schemes the network accepts, in tag order, at least one.
+    pub schemes: Vec<&'static str>,
+    /// The first of `schemes`, for a client that reads one scheme. On a network of several
+    /// schemes such a client sees only the accounts of this one.
     pub scheme: &'static str,
     pub tx_format: TxFormat,
     /// The interval the network holds between blocks, in seconds.
     pub block_interval_secs: u64,
     /// How far ahead of a node's clock a block's timestamp may be, in seconds.
     pub max_future_timestamp_secs: u64,
-    /// The accounts a devnet's genesis funds, whose keys anyone can derive; `None` (JSON
-    /// `null`) on a network that is not a devnet.
+    /// The accounts a devnet's genesis funds, of all its schemes together, whose keys anyone
+    /// can derive; `None` (JSON `null`) on a network that is not a devnet. The schemes take
+    /// them in turn: with `k` schemes, index `i` of the scheme at position `j` of `schemes` is
+    /// funded when `i * k + j < funded_accounts`. With one scheme, the indices below
+    /// `funded_accounts`.
     pub funded_accounts: Option<u64>,
     /// The commit the node was built from; `None` (JSON `null`) when the build recorded none.
     pub node_commit: Option<&'static str>,

@@ -27,6 +27,7 @@ use starknet_pq_devnet::devnet_producer::{DevnetConfig, DevnetProducer, NODE_COM
 use starknet_pq_devnet::local_miner::LocalMiner;
 use starknet_pq_p2p::hash::Address;
 use starknet_pq_p2p::release_outcome::release_commitment;
+use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::transaction::{
     Action, ActionBody, Amount, Nonce, SignatureScheme, Transaction, Transfer, Transfers,
 };
@@ -42,7 +43,7 @@ const PARAMS: ChainParams = ChainParams {
     // Tests run unoptimized but for the hash itself: a block every few hundred milliseconds.
     difficulty: 100_000,
     // The scheme the devnet runs by default.
-    scheme: SignatureScheme::SlhBlake2s128s,
+    schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
     num_funded_accounts: 8,
     block_interval_secs: 10,
     difficulty_period_blocks: None,
@@ -338,6 +339,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             "api_version": "0.1.0",
             "network_id": 45,
             "genesis_hash": genesis_hash,
+            "schemes": ["SLH-BLAKE2s-128s"],
             "scheme": "SLH-BLAKE2s-128s",
             "tx_format": "action_v1",
             "block_interval_secs": 10,

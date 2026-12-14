@@ -8,7 +8,7 @@ fn params(network: u64, difficulty: u64) -> ChainParams {
     ChainParams {
         network: NetworkId(network),
         difficulty,
-        scheme: SignatureScheme::SlhBlake2s128s,
+        schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
         // `FundedAccounts::new` derives a key for each, and the tests here read the first few.
         num_funded_accounts: 8,
         block_interval_secs: 10,
@@ -107,11 +107,8 @@ const PINNED_FUNDED_ADDRESSES: &[(u64, SignatureScheme, u64, &str)] =
 #[test]
 fn funded_keys_have_the_pinned_addresses() {
     for &(network, scheme, index, address_hex) in PINNED_FUNDED_ADDRESSES {
-        let params = ChainParams {
-            scheme,
-            ..params(network, 10)
-        };
-        let key = SigningKey::from_seed(scheme, &params.funded_seed(index)).unwrap();
+        let params = params(network, 10);
+        let key = SigningKey::from_seed(scheme, &params.funded_seed(scheme, index)).unwrap();
         let hex = key.address().to_string();
         assert_eq!(
             hex,
@@ -128,7 +125,7 @@ fn the_pinned_addresses_are_the_ones_the_genesis_state_funds() {
     // accounts with the lowest indexes: one of each kind, 0 and 2 alone, 1 with the short delay
     // and 3 with the long one.
     let accounts = FundedAccounts::new(&ChainParams {
-        scheme: SLH_BLAKE2S,
+        schemes: SchemeSet::single(SLH_BLAKE2S),
         num_funded_accounts: 4,
         ..params(1, 10)
     });
@@ -279,14 +276,13 @@ fn test_account_5_alone_has_recovery_on_with_a_recovery_key_anyone_can_derive() 
 fn seeds_have_the_length_of_every_scheme() {
     for scheme in SignatureScheme::ALL {
         let params = ChainParams {
-            scheme,
             num_funded_accounts: 32,
             block_interval_secs: 10,
             difficulty_period_blocks: None,
             ..params(7, 10)
         };
-        assert_eq!(params.funded_seed(0).len(), scheme.seed_bytes());
-        assert_ne!(params.funded_seed(0), params.funded_seed(1));
+        assert_eq!(params.funded_seed(scheme, 0).len(), scheme.seed_bytes());
+        assert_ne!(params.funded_seed(scheme, 0), params.funded_seed(scheme, 1));
     }
 }
 
@@ -302,7 +298,10 @@ fn node_config_validates_for_a_relay_node_and_a_producer() {
     assert!(!wallet.relay_txs);
     assert_eq!(relay.genesis, params(7, 10).genesis());
     assert_eq!(relay.genesis_accounts, accounts.genesis_accounts());
-    assert_eq!(relay.signature_scheme, SignatureScheme::SlhBlake2s128s);
+    assert_eq!(
+        relay.signature_schemes,
+        SchemeSet::single(SignatureScheme::SlhBlake2s128s)
+    );
     assert_eq!(relay.block_gas_limit, BLOCK_GAS_LIMIT);
 
     let producer = ChainParams::producer_config(reward_address(3));
@@ -358,7 +357,8 @@ fn the_number_of_funded_accounts_is_the_network_s_and_keeps_each_account() {
         ..params(7, 10)
     };
     for index in [0, 1, 33, 65, 66] {
-        let key = SigningKey::from_seed(params.scheme, &params.funded_seed(index)).unwrap();
+        let scheme = params.schemes.first();
+        let key = SigningKey::from_seed(scheme, &params.funded_seed(scheme, index)).unwrap();
         assert_eq!(
             *many.definition(index as usize),
             funded_definition(
@@ -421,6 +421,76 @@ fn a_stored_chain_is_bound_to_its_difficulty_adjustment() {
     });
     let more = params(7, 10).node_config(more_accounts.genesis_accounts(), true, None);
     assert_ne!(network_params(&more, None), fixed);
+}
+
+#[test]
+fn a_stored_chain_of_several_schemes_is_bound_to_all_of_them() {
+    let two_schemes = ChainParams {
+        schemes: SchemeSet::new(&[SLH_BLAKE2S, SLH_SHA2]).unwrap(),
+        ..params(7, 10)
+    };
+    let accounts = FundedAccounts::new(&two_schemes);
+    let config = two_schemes.node_config(accounts.genesis_accounts(), true, None);
+    assert!(network_params(&config, None).starts_with(&format!(
+        "genesis={} scheme=SLH-DSA-SHA2-128s,SLH-BLAKE2s-128s genesis-accounts=",
+        config.genesis.hash()
+    )));
+}
+
+#[test]
+fn the_schemes_take_the_funded_accounts_in_turn() {
+    let two_schemes = ChainParams {
+        schemes: SchemeSet::new(&[SLH_BLAKE2S, SLH_SHA2]).unwrap(),
+        num_funded_accounts: 5,
+        ..params(1, 10)
+    };
+    let expected = [
+        (SLH_SHA2, 0),
+        (SLH_BLAKE2S, 0),
+        (SLH_SHA2, 1),
+        (SLH_BLAKE2S, 1),
+        (SLH_SHA2, 2),
+    ];
+    assert_eq!(
+        (0..5)
+            .map(|position| two_schemes.funded_account(position))
+            .collect::<Vec<_>>(),
+        expected
+    );
+    // An account of a scheme and an index has the key a network of that scheme alone gives
+    // it: the addresses the demo wallet pins.
+    let accounts = FundedAccounts::new(&two_schemes);
+    let pinned = |scheme, index| {
+        PINNED_FUNDED_ADDRESSES
+            .iter()
+            .find(|&&(network, pinned_scheme, pinned_index, _)| {
+                network == 1 && pinned_scheme == scheme && pinned_index == index
+            })
+            .map(|&(_, _, _, address_hex)| address_hex)
+            .unwrap()
+    };
+    for (position, (scheme, index)) in expected.into_iter().enumerate() {
+        assert_eq!(accounts.key(position).scheme(), scheme);
+        assert_eq!(
+            accounts.address(position).to_string(),
+            pinned(scheme, index)
+        );
+        // The policy follows the account's place in the funded range, not its scheme's index.
+        assert_eq!(
+            *accounts.definition(position),
+            funded_definition(
+                position as u64,
+                accounts.key(position).public_key().key_hash(),
+                two_schemes.long_delay_secs(),
+                || accounts.address(0)
+            )
+        );
+    }
+    // A network of one scheme has account `position` at index `position`.
+    let one_scheme = params(1, 10);
+    for position in 0..5 {
+        assert_eq!(one_scheme.funded_account(position), (SLH_BLAKE2S, position));
+    }
 }
 
 #[test]

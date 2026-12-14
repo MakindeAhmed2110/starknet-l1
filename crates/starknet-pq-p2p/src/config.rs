@@ -10,7 +10,7 @@ use crate::candidate_book::{CandidateCap, CandidateRefreshSecs};
 use crate::hash::Address;
 use crate::message::MAX_HEADERS_PER_MESSAGE;
 use crate::pool::PoolLimits;
-use crate::transaction::SignatureScheme;
+use crate::scheme_set::SchemeSet;
 use crate::tx_execution::ExecutionParams;
 use crate::units::{NetworkId, ProtocolVersion};
 use crate::waiting::WaitingLimits;
@@ -49,9 +49,9 @@ pub struct NodeConfig {
     /// The state after genesis: `(address, balance)` pairs. Empty on a real network; a
     /// development network may fund accounts here.
     pub genesis_accounts: Vec<(Address, u128)>,
-    /// The signature scheme of the network's accounts. A transaction signed under another
-    /// scheme is never includable.
-    pub signature_scheme: SignatureScheme,
+    /// The signature schemes the network accepts: a transaction with a signature under another
+    /// scheme is never includable. An account's keys may be of any of these.
+    pub signature_schemes: SchemeSet,
     /// The most gas the transactions of one block may have together; at least
     /// [`KIND_GAS_MAX`], so every transaction fits a block of its own.
     pub block_gas_limit: u64,
@@ -286,7 +286,7 @@ pub(crate) mod test_support {
                 ..header(Default::default(), 0)
             },
             genesis_accounts: Vec::new(),
-            signature_scheme: TEST_SCHEME,
+            signature_schemes: SchemeSet::single(TEST_SCHEME),
             block_gas_limit: KIND_GAS_MAX,
             delay_params: delay_params(),
             max_txs_per_block: 8,

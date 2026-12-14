@@ -19,6 +19,7 @@ use starknet_pq_devnet::devnet_producer::DevnetConfig;
 use starknet_pq_devnet::rpc_miner_config::{
     RpcMinerCommand, RpcMinerConfig, RpcMinerCredential, parse_rpc_miner_args,
 };
+use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::NetworkId;
 use starknet_pq_proof_verifier::ProofFormat;
@@ -82,7 +83,10 @@ fn a_producer_pod_mines_and_dials_the_producers_before_it() {
     assert_eq!(first.data_dir, Some("/data".into()));
     assert_eq!(first.params.network, NetworkId(7));
     assert_eq!(first.params.difficulty, 5000);
-    assert_eq!(first.params.scheme, SignatureScheme::SlhBlake2s128s);
+    assert_eq!(
+        first.params.schemes,
+        SchemeSet::single(SignatureScheme::SlhBlake2s128s)
+    );
     assert!(first.relay_txs && first.payment_interval.is_none());
     assert_eq!(first.metrics_listen, Some("0.0.0.0:9464".parse().unwrap()));
 
@@ -412,7 +416,10 @@ fn the_shipped_configuration_is_a_minute_a_block_and_141_payments_per_block() {
     wallet_env.extend(entries.iter().copied());
     let wallet = parsed(&wallet_env);
     assert_eq!(wallet.params.network, NetworkId(1));
-    assert_eq!(wallet.params.scheme, SignatureScheme::SlhBlake2s128s);
+    assert_eq!(
+        wallet.params.schemes,
+        SchemeSet::single(SignatureScheme::SlhBlake2s128s)
+    );
     assert_eq!(wallet.params.block_interval_secs, 60);
     assert_eq!(wallet.params.difficulty_period_blocks, Some(60));
     assert_eq!(wallet.params.difficulty, 36_000_000);

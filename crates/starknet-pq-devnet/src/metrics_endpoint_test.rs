@@ -1,4 +1,5 @@
 use starknet_pq_p2p::hash::{Address, Digest};
+use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::Height;
 use starknet_pq_pow::compact_target::CompactTarget;
 use starknet_pq_producer::chain_watch::BLOCK_INTERVAL_BOUNDS_MS;
@@ -16,7 +17,7 @@ fn tip() -> BlockHash {
 fn info(role: Role) -> ProcessInfo {
     ProcessInfo {
         network: NetworkId(7),
-        scheme: SignatureScheme::SlhBlake2s128s,
+        schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
         role,
         difficulty: 75_000_000,
         block_interval_secs: 180,
@@ -279,6 +280,29 @@ fn the_tip_hash_prefix_is_the_first_six_bytes_big_endian() {
     assert_eq!(tip_hash_prefix(tip()), 0x0001_0203_0405);
     assert_eq!(tip_hash_prefix(BlockHash::from([0xff; 32])), (1 << 48) - 1);
     assert_eq!(tip_hash_prefix(BlockHash::default()), 0);
+}
+
+#[test]
+fn the_info_line_names_every_scheme_of_the_network() {
+    let info = ProcessInfo {
+        schemes: SchemeSet::new(&[
+            SignatureScheme::SlhBlake2s128s,
+            SignatureScheme::SlhDsaSha2_128s,
+        ])
+        .unwrap(),
+        ..info(Role::Producer)
+    };
+    let exposition = render(&info, &snapshot(None, Some(tip_header())));
+    let info_lines: Vec<&str> = exposition
+        .lines()
+        .filter(|line| line.starts_with("spq_info{"))
+        .collect();
+    assert_eq!(
+        info_lines,
+        vec![
+            "spq_info{network=\"7\",scheme=\"SLH-DSA-SHA2-128s,SLH-BLAKE2s-128s\",role=\"producer\"} 1"
+        ]
+    );
 }
 
 #[test]

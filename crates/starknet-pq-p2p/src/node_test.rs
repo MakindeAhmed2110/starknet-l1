@@ -4,8 +4,8 @@ use fakes::{FAKE_NETWORK, FakeTxGenerator};
 use ledger_core::{
     AccountAuthorization, AccountDefinition, AccountDelays, ConfigInForce, ConfigRowError,
     DecodeError, DefinitionChange, DelayParams, Encode as _, NetworkId, PendingChange,
-    PendingChangeTiming, PendingNotDue, RecoveryDelay, SignerSet, SigningKey, WatchtowerWhitelist,
-    decode_exact,
+    PendingChangeTiming, PendingNotDue, RecoveryDelay, SignatureScheme, SignerSet, SigningKey,
+    WatchtowerWhitelist, decode_exact,
 };
 use std::collections::VecDeque;
 use std::net::{IpAddr, Ipv4Addr};
@@ -29,6 +29,7 @@ use crate::proven_range::ProvenRange;
 use crate::release_outcome::{ReleaseEffect, ReleaseListEntry, ReleaseOutcome, release_commitment};
 use crate::rules::FixedTargetRules;
 use crate::rules::test_support::{TEST_CHAIN_ID, rules};
+use crate::scheme_set::SchemeSet;
 use crate::storage::{
     AccountConfig, BlockUndo, DelayedTransfer, DelayedTransferKey, MemoryStorage, StateStorage,
 };
@@ -945,6 +946,66 @@ fn a_transaction_outside_the_networks_limits_disconnects_its_sender() {
             SubmitOutcome::NeverIncludable
         );
     }
+}
+
+#[test]
+fn a_network_of_two_schemes_admits_both_and_puts_them_in_one_block() {
+    // An SLH-DSA-SHA2-128s account at the hash of its key, so with its key's initial config.
+    let sha2_key = SigningKey::slh_dsa_sha2_128s(&[6; 48]);
+    let mut config = with_producer(funded(&[(1, FUNDS), (3, FUNDS)]));
+    config.genesis_accounts.push((sha2_key.address(), FUNDS));
+    let sha2_body = ActionBody {
+        sender: sha2_key.address(),
+        ..body(1, 0, 2, 3, 100)
+    };
+    let sha2_owner = sha2_key.authorize_tx(&sha2_body.action_hash()).unwrap();
+    let sha2_tx = Transaction::Action {
+        body: Box::new(sha2_body),
+        authorization: AccountAuthorization::Owner(sha2_owner),
+    };
+    // The test accounts' scheme, SLH-BLAKE2s-128s.
+    let blake2s_tx = transaction(1, 0, 2, 3, 100);
+
+    // On a network of SLH-BLAKE2s-128s alone, the SLH-DSA-SHA2-128s transaction is never
+    // includable, under a valid signature all the same.
+    assert_eq!(
+        config.signature_schemes,
+        SchemeSet::single(SignatureScheme::SlhBlake2s128s)
+    );
+    assert_eq!(sha2_tx.verify_signatures(), Ok(sha2_tx.signer_key_hashes()));
+    let mut one_scheme = node_with(config.clone());
+    assert_eq!(
+        one_scheme.submit_transaction(sha2_tx.clone(), NOW),
+        SubmitOutcome::NeverIncludable
+    );
+
+    // A network of both admits both.
+    config.signature_schemes = SchemeSet::new(&[
+        SignatureScheme::SlhBlake2s128s,
+        SignatureScheme::SlhDsaSha2_128s,
+    ])
+    .unwrap();
+    let mut node = node_with(config);
+    for tx in [&blake2s_tx, &sha2_tx] {
+        assert!(matches!(
+            node.submit_transaction(tx.clone(), NOW),
+            SubmitOutcome::Placed(_)
+        ));
+    }
+
+    // Both pay the same priority; the template takes both, and the block mined on it joins
+    // the chain.
+    node.tick(NOW + 1);
+    let template = templates(&node.drain_actions()).pop().unwrap().unwrap();
+    let mut tx_ids = listed_tx_ids(&template.tx_list);
+    tx_ids.sort();
+    let mut expected = vec![blake2s_tx.tx_hash(), sha2_tx.tx_hash()];
+    expected.sort();
+    assert_eq!(tx_ids, expected);
+    assert_eq!(template.header.gas, 2 * one_transfer_gas());
+    let candidate = mine_candidate(&mut node, address(PRODUCER), NOW + 2);
+    assert_eq!(candidate.header, template.header);
+    assert_eq!(balance(&node, 3), FUNDS + 200);
 }
 
 #[test]

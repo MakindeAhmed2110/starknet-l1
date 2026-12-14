@@ -17,7 +17,8 @@
 #                     number, and a miner takes the producer of its ordinal modulo PRODUCERS.
 #                     A miner without it is miner-0
 #   PRODUCERS         number of producers in the network
-#   NETWORK, SCHEME   the network's id and signature scheme, the same in every process
+#   NETWORK, SCHEME   the network's id and signature schemes (names separated by commas), the
+#                     same in every process
 #   BLOCK_INTERVAL_SECS  the block interval the network holds (default 10), the same in every
 #                     process: the difficulty is adjusted to it
 #   DIFFICULTY        expected hashes per block at the start (default: the binary's), the
@@ -71,7 +72,7 @@ set -euo pipefail
 role=${ROLE:?ROLE must be producer, miner, wallet, api, sync, prover or prover-worker}
 producers=${PRODUCERS:?PRODUCERS must be the number of producers}
 network=${NETWORK:?NETWORK must be the network id}
-scheme=${SCHEME:?SCHEME must be the signature scheme}
+scheme=${SCHEME:?SCHEME must be the signature schemes}
 prefix=${PRODUCER_PREFIX:-producer}
 domain=${PEER_DOMAIN:-producers}
 port=${PORT:-9000}

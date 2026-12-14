@@ -17,6 +17,7 @@ use starknet_pq_p2p::hash::{Address, BlockHash, DomainTag, ledger_hash};
 use starknet_pq_p2p::merkle::tx_list_root;
 use starknet_pq_p2p::pool::PoolLimits;
 use starknet_pq_p2p::rules::BasePriceRule;
+use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::{NetworkId, ProtocolVersion};
 use starknet_pq_p2p::waiting::WaitingLimits;
@@ -146,18 +147,20 @@ pub const MATURITY_SECS: u64 = 0;
 pub const REBUILD_INTERVAL_SECS: u64 = 1;
 
 /// A development network: its id, the expected number of hashes its first blocks take, the
-/// signature scheme of its accounts, how many accounts its genesis state funds, its block
-/// interval, and whether the difficulty is adjusted to hold it.
+/// signature schemes it accepts, how many accounts its genesis state funds, its block interval,
+/// and whether the difficulty is adjusted to hold it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ChainParams {
     pub network: NetworkId,
     /// Expected hashes per block at the genesis block's target, at least [`MIN_DIFFICULTY`].
     /// With a difficulty adjustment it is where the difficulty starts.
     pub difficulty: u64,
-    pub scheme: SignatureScheme,
-    /// Accounts the genesis state funds, [`MIN_FUNDED_ACCOUNTS`] to [`MAX_FUNDED_ACCOUNTS`].
-    /// An account has one transaction waiting for a block at a time, so this is also the most
-    /// transactions of the network's wallet a block can hold.
+    /// The signature schemes the network accepts. The funded accounts take them in turn
+    /// ([`Self::funded_account`]).
+    pub schemes: SchemeSet,
+    /// Accounts the genesis state funds, [`MIN_FUNDED_ACCOUNTS`] to [`MAX_FUNDED_ACCOUNTS`], of
+    /// all the schemes together. An account has one transaction waiting for a block at a time,
+    /// so this is also the most transactions of the network's wallet a block can hold.
     pub num_funded_accounts: u64,
     /// The block interval, in seconds, at least 1. The timeouts are multiples of it: how
     /// long a transaction waits aside, when a pending block is forgotten, when the wallet
@@ -189,16 +192,19 @@ pub struct FundedAccounts {
 }
 
 impl FundedAccounts {
-    /// The `params.num_funded_accounts` accounts of `params`' network. Account `index` is the
-    /// same account whatever the number of accounts. The keys are derived on every core the
+    /// The `params.num_funded_accounts` accounts of `params`' network, account `index` being
+    /// [`ChainParams::funded_account`]`(index)`. An account is the same whatever the number of
+    /// accounts, and an account of a scheme and an index among that scheme's accounts is the
+    /// same whatever the other schemes of the network. The keys are derived on every core the
     /// process may use: under the hash-based schemes one takes tens of milliseconds. The
-    /// recovery key is derived as a funded key is, from `H(RECOVERY_KEY_TAG, network id,
-    /// RECOVERED_ACCOUNT_INDEX, counter)`.
+    /// recovery key is of the recovered account's scheme, and derived as a funded key is, from
+    /// `H(RECOVERY_KEY_TAG, network id, RECOVERED_ACCOUNT_INDEX, counter)`.
     pub fn new(params: &ChainParams) -> Self {
         let key = |index: u64| {
-            let seed = params.funded_seed(index);
-            let key = SigningKey::from_seed(params.scheme, &seed)
-                .expect("the seed has the scheme's length");
+            let (scheme, scheme_index) = params.funded_account(index);
+            let seed = params.funded_seed(scheme, scheme_index);
+            let key =
+                SigningKey::from_seed(scheme, &seed).expect("the seed has the scheme's length");
             Arc::new(key)
         };
         let num_accounts = params.num_funded_accounts;
@@ -242,9 +248,10 @@ impl FundedAccounts {
             definitions.push(definition);
         }
         let recovery_key = (RECOVERED_ACCOUNT_INDEX < num_accounts).then(|| {
-            let seed = params.seed(RECOVERY_KEY_TAG, RECOVERED_ACCOUNT_INDEX);
-            let key = SigningKey::from_seed(params.scheme, &seed)
-                .expect("the seed has the scheme's length");
+            let (scheme, _) = params.funded_account(RECOVERED_ACCOUNT_INDEX);
+            let seed = params.seed(RECOVERY_KEY_TAG, scheme, RECOVERED_ACCOUNT_INDEX);
+            let key =
+                SigningKey::from_seed(scheme, &seed).expect("the seed has the scheme's length");
             Arc::new(key)
         });
         Self {
@@ -443,7 +450,8 @@ impl ChainParams {
         self.watchtower_indexes()
             .into_iter()
             .map(|index| {
-                let key = SigningKey::from_seed(self.scheme, &self.funded_seed(index))
+                let (scheme, scheme_index) = self.funded_account(index);
+                let key = SigningKey::from_seed(scheme, &self.funded_seed(scheme, scheme_index))
                     .expect("a funded seed has the scheme's length");
                 key.address()
             })
@@ -461,17 +469,34 @@ impl ChainParams {
         delay_params(whitelist)
     }
 
-    /// The key seed of funded account `index`, of the scheme's seed length.
-    fn funded_seed(&self, index: u64) -> Vec<u8> {
-        self.seed(FUNDED_KEY_TAG, index)
+    /// The scheme of funded account `index`, and its index among the accounts of that scheme:
+    /// the schemes take the indexes in turn, in tag order, so with `k` schemes account `index`
+    /// is index `index / k` of the scheme at `index % k`. A network of one scheme has account
+    /// `index` at index `index` of its scheme.
+    pub fn funded_account(&self, index: u64) -> (SignatureScheme, u64) {
+        let num_schemes = self.schemes.num_schemes() as u64;
+        let scheme_position = usize::try_from(index % num_schemes)
+            .expect("below the number of schemes, which fits a usize");
+        let scheme = self
+            .schemes
+            .iter()
+            .nth(scheme_position)
+            .expect("below the number of schemes");
+        (scheme, index / num_schemes)
     }
 
-    /// A key seed of account `index` under `tag`, of the scheme's seed length: the blocks
-    /// `H(tag, network id, index, counter)` for a counter from 0, concatenated and cut.
-    fn seed(&self, tag: DomainTag, index: u64) -> Vec<u8> {
+    /// The key seed of funded account `scheme_index` of `scheme`, of the scheme's seed length.
+    fn funded_seed(&self, scheme: SignatureScheme, scheme_index: u64) -> Vec<u8> {
+        self.seed(FUNDED_KEY_TAG, scheme, scheme_index)
+    }
+
+    /// A key seed of account `index` under `tag`, of `scheme`'s seed length: the blocks
+    /// `H(tag, network id, index, counter)` for a counter from 0, concatenated and cut. It
+    /// depends on the network and the index; the scheme only cuts it to its length.
+    fn seed(&self, tag: DomainTag, scheme: SignatureScheme, index: u64) -> Vec<u8> {
         let mut seed = Vec::new();
         let mut counter = 0u64;
-        while seed.len() < self.scheme.seed_bytes() {
+        while seed.len() < scheme.seed_bytes() {
             let block = ledger_hash(
                 tag,
                 &[
@@ -483,7 +508,7 @@ impl ChainParams {
             seed.extend_from_slice(block.as_bytes());
             counter += 1;
         }
-        seed.truncate(self.scheme.seed_bytes());
+        seed.truncate(scheme.seed_bytes());
         seed
     }
 
@@ -526,7 +551,7 @@ impl ChainParams {
             max_version: PROTOCOL_VERSION,
             genesis: self.genesis(),
             genesis_accounts,
-            signature_scheme: self.scheme,
+            signature_schemes: self.schemes,
             block_gas_limit: BLOCK_GAS_LIMIT,
             delay_params: self.delay_params(),
             max_txs_per_block: MAX_TXS_PER_BLOCK,
@@ -615,10 +640,11 @@ pub fn reward_address(producer_id: u64) -> Address {
 }
 
 /// What a stored chain of `config`'s network depends on, as one line: the genesis block (which
-/// holds the network id and the starting target and base price), the signature scheme, the
-/// accounts the genesis state funds, and `difficulty_adjustment`, the rule the targets of its
-/// blocks follow, if it has one. A data directory is bound to it, so a later run with other
-/// parameters is refused instead of continuing a chain it cannot extend.
+/// holds the network id and the starting target and base price), the signature schemes (a
+/// set of one scheme as that scheme's name alone), the accounts the genesis state funds, and
+/// `difficulty_adjustment`, the rule the targets of its blocks follow, if it has one. A data
+/// directory is bound to it, so a later run with other parameters is refused instead of
+/// continuing a chain it cannot extend.
 /// The line also names `config.delay_params`, all of them (their encoding, which names every
 /// field), which the rules of every block read: a node with others judges the same chain
 /// differently.
@@ -634,7 +660,7 @@ pub fn network_params(
     let mut params = format!(
         "genesis={} scheme={} genesis-accounts={} delay-params={}",
         config.genesis.hash(),
-        config.signature_scheme.name(),
+        config.signature_schemes,
         ledger_hash(GENESIS_ACCOUNTS_TAG, &[&accounts]),
         ledger_hash(DELAY_PARAMS_TAG, &[&config.delay_params.encode()]),
     );

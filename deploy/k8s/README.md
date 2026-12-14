@@ -484,12 +484,12 @@ kubectl apply -n <namespace> -f ../pod-monitoring.yaml   # scrapes the prover an
 The syncer runs the devnet's image, which must have this entrypoint: an image built before
 it refuses `ROLE=sync`, and the syncer restarts in a loop. The prover dials every producer,
 like the wallet, and its workers dial the prover. Both of their pods keep off N1 machines,
-some of which lack AVX2. The
-network's scheme must be `SLH-BLAKE2s-128s`, the one the proofs cover; the prover refuses to
-start otherwise. `PROOFS` in `config.yaml` is the format every node verifies and the prover
-makes: `standard`, or `insecure-test`, which has no security and lets a worker prove in about
-4 GB. With `none` the nodes verify every signature and ask for no proof, and the prover and
-its workers refuse to start. The prover keeps its proofs on its volume and stops on a volume
+some of which lack AVX2. The network's `SCHEME` must be `SLH-BLAKE2s-128s` alone, the one
+the proofs cover; the prover refuses to start on a network that accepts any other. `PROOFS` in
+`config.yaml` is the format every node verifies and the prover makes: `standard`, or
+`insecure-test`, which has no security and lets a worker prove in about 4 GB. With `none`
+the nodes verify every signature and ask for no proof, and the prover and its workers refuse
+to start. The prover keeps its proofs on its volume and stops on a volume
 whose chain proof is of another format, so change `PROOFS` with "Start over". A chain proof of
 the same format made under other circuit keys, by an image whose format changed its circuits
 under the same tag, passes that check but nothing extends it: the prover retries the fold onto

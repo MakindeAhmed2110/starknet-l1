@@ -7,6 +7,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use starknet_pq_p2p::scheme_set::{SchemeSet, SchemeSetError};
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::NetworkId;
 use starknet_pq_proof_verifier::ProofFormat;
@@ -38,7 +39,7 @@ pub const DEFAULT_WALLET_TXS_PER_BLOCK: u64 = 5;
 pub const USAGE: &str = "\
 usage: spq-devnet run [--listen ADDR] [--peer ADDR]... [--producer N] [--data-dir DIR]
                       [--block-interval-secs N] [--difficulty N] [--fixed-difficulty]
-                      [--scheme NAME] [--network N] [--funded-accounts N]
+                      [--scheme NAME[,NAME]] [--network N] [--funded-accounts N]
                       [--metrics-listen ADDR] [--api-listen ADDR] [--status-secs N]
                       [--mining-listen ADDR] [--mining-user USER --mining-password PW]
                       [--mining-auth ENTRY]... [--mining-cookie-file PATH] [--mining-no-auth]
@@ -48,7 +49,7 @@ usage: spq-devnet run [--listen ADDR] [--peer ADDR]... [--producer N] [--data-di
        spq-devnet wallet [--listen ADDR] [--peer ADDR]... [--txs-per-block N] [--seed N]
                       [--split-accounts] [--wallet-accounts N] [--data-dir DIR]
                       [--block-interval-secs N] [--difficulty N] [--fixed-difficulty]
-                      [--scheme NAME] [--network N] [--funded-accounts N]
+                      [--scheme NAME[,NAME]] [--network N] [--funded-accounts N]
                       [--metrics-listen ADDR] [--api-listen ADDR] [--status-secs N]
                       [--run-secs N] [--verbose] [--insecure-test-proofs | --no-proofs]
                       [--replace-signatures]
@@ -99,9 +100,11 @@ Logs go to stderr, status lines to stdout. Ctrl-C or SIGTERM stops the process.
   --fixed-difficulty    keep the difficulty at --difficulty: no adjustment. The block interval
                         is then what the hash rate gives, and --block-interval-secs should
                         be set to it
-  --scheme NAME         signature scheme of the network's accounts: SLH-DSA-SHA2-128s,
-                        SLH-BLAKE2s-128s, SLH-BLAKE2s-128f or SLH-DSA-SHA2-128f
-                        (default SLH-BLAKE2s-128s)
+  --scheme NAME[,NAME]  signature schemes the network accepts, of SLH-DSA-SHA2-128s,
+                        SLH-BLAKE2s-128s, SLH-BLAKE2s-128f and SLH-DSA-SHA2-128f (default
+                        SLH-BLAKE2s-128s), separated by commas with no space, as in
+                        --scheme SLH-DSA-SHA2-128s,SLH-BLAKE2s-128s. The funded accounts
+                        take them in turn
   --network N           network id (default 1)
   --funded-accounts N   accounts the genesis state funds and the wallet pays from, 2 to 1024
                         (default 256). Every process derives their keys when it starts
@@ -182,8 +185,10 @@ pub enum CliError {
     /// The flag's value is not an `ip:port` socket address, nor, for `--peer`, a `host:port`
     /// name.
     NotAnAddress { flag: String, value: String },
-    /// The value of `--scheme` names no signature scheme.
+    /// A name in the value of `--scheme` is not a signature scheme's.
     UnknownScheme(String),
+    /// The value of `--scheme` names this scheme more than once.
+    RepeatedScheme(SignatureScheme),
     /// `--wallet-accounts` names more accounts than the network funds (`--funded-accounts`,
     /// or its default).
     WalletAccountsAboveFunded {
@@ -240,6 +245,9 @@ impl fmt::Display for CliError {
                     .iter()
                     .try_for_each(|scheme| write!(formatter, " {scheme}"))
             }
+            Self::RepeatedScheme(scheme) => {
+                write!(formatter, "`--scheme` names {scheme} more than once")
+            }
             Self::WalletAccountsAboveFunded {
                 wallet_accounts,
                 funded_accounts,
@@ -276,7 +284,7 @@ pub fn default_config() -> DevnetConfig {
         params: ChainParams {
             network: DEFAULT_NETWORK,
             difficulty: DEFAULT_DIFFICULTY,
-            scheme: DEFAULT_SCHEME,
+            schemes: SchemeSet::single(DEFAULT_SCHEME),
             num_funded_accounts: DEFAULT_NUM_FUNDED_ACCOUNTS,
             block_interval_secs: DEFAULT_BLOCK_INTERVAL_SECS,
             difficulty_period_blocks: Some(DIFFICULTY_PERIOD_BLOCKS),
@@ -418,12 +426,7 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Command, C
             RunFlag::Difficulty => {
                 config.params.difficulty = parse_in_range(flag, value, MIN_DIFFICULTY, u64::MAX)?;
             }
-            RunFlag::Scheme => {
-                config.params.scheme = SignatureScheme::ALL
-                    .into_iter()
-                    .find(|scheme| scheme.name().eq_ignore_ascii_case(value))
-                    .ok_or_else(|| CliError::UnknownScheme(value.to_string()))?;
-            }
+            RunFlag::Scheme => config.params.schemes = parse_schemes(value)?,
             RunFlag::TxsPerBlock => {
                 txs_per_block = parse_in_range(flag, value, 1, MAX_FUNDED_ACCOUNTS)?;
             }
@@ -575,6 +578,23 @@ enum RunFlag {
     MiningTargetName,
     StatusSecs,
     RunSecs,
+}
+
+/// The schemes `value` names, separated by commas, each as its standard writes it in any case.
+fn parse_schemes(value: &str) -> Result<SchemeSet, CliError> {
+    let schemes = value
+        .split(',')
+        .map(|name| {
+            SignatureScheme::ALL
+                .into_iter()
+                .find(|scheme| scheme.name().eq_ignore_ascii_case(name))
+                .ok_or_else(|| CliError::UnknownScheme(name.to_string()))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    SchemeSet::new(&schemes).map_err(|error| match error {
+        SchemeSetError::Repeated(scheme) => CliError::RepeatedScheme(scheme),
+        SchemeSetError::Empty => unreachable!("splitting a string gives at least one name"),
+    })
 }
 
 /// The `ip:port` socket address `value` of `flag`.
