@@ -1,5 +1,6 @@
 use crate::encoding::{
-    BoundedBytes, BoundedVec, DecodeError, Encode, OverCapError, Reader, decode_exact,
+    BoundedBytes, BoundedVec, DecodeError, Encode, OverCapError, Reader, decode_exact, decode_list,
+    decode_option, decode_option_with, encode_list, encode_option, encode_option_with,
 };
 use crate::hash::{DIGEST_LEN, Digest};
 
@@ -13,6 +14,17 @@ fn test_reader_reports_short_input() {
             remaining: 3
         })
     );
+}
+
+#[test]
+fn test_reader_shows_its_unread_bytes_without_reading_them() {
+    let mut reader = Reader::new(&[1, 2, 3, 4]);
+    assert_eq!(reader.peek_remaining(), &[1, 2, 3, 4]);
+    assert_eq!(reader.remaining_len(), 4);
+    assert_eq!(reader.take(3), Ok(&[1, 2, 3][..]));
+    assert_eq!(reader.peek_remaining(), &[4]);
+    assert_eq!(reader.read_u8(), Ok(4));
+    assert_eq!(reader.peek_remaining(), &[] as &[u8]);
 }
 
 #[test]
@@ -108,18 +120,15 @@ fn test_integers_are_little_endian_fixed_width() {
 fn test_list_round_trips_and_its_cap_is_checked_before_reading_items() {
     let items = vec![1u64, 2, 3];
     let mut bytes = Vec::new();
-    crate::encode_list(&items, &mut bytes);
+    encode_list(&items, &mut bytes);
     assert_eq!(&bytes[..4], &3u32.to_le_bytes());
     let mut reader = Reader::new(&bytes);
-    assert_eq!(
-        crate::decode_list::<u64>(&mut reader, "items", 3),
-        Ok(items)
-    );
+    assert_eq!(decode_list::<u64>(&mut reader, "items", 3), Ok(items));
     assert_eq!(reader.remaining_len(), 0);
     // Over the cap: reported before any item is read, even though no item follows.
     let mut reader = Reader::new(&bytes[..4]);
     assert_eq!(
-        crate::decode_list::<u64>(&mut reader, "items", 2),
+        decode_list::<u64>(&mut reader, "items", 2),
         Err(DecodeError::LengthOverCap {
             type_name: "items",
             len: 3,
@@ -130,7 +139,83 @@ fn test_list_round_trips_and_its_cap_is_checked_before_reading_items() {
     let huge = u32::MAX.to_le_bytes();
     let mut reader = Reader::new(&huge);
     assert!(matches!(
-        crate::decode_list::<u64>(&mut reader, "items", usize::MAX),
+        decode_list::<u64>(&mut reader, "items", usize::MAX),
         Err(DecodeError::UnexpectedEnd { .. })
     ));
+}
+
+#[test]
+fn test_an_optional_field_is_a_presence_byte_then_the_value() {
+    let mut absent = Vec::new();
+    encode_option::<u64>(None, &mut absent);
+    assert_eq!(absent, [0]);
+    let mut present = Vec::new();
+    encode_option(Some(&0x0102_u64), &mut present);
+    assert_eq!(present, [1, 2, 1, 0, 0, 0, 0, 0, 0]);
+
+    let mut reader = Reader::new(&absent);
+    assert_eq!(decode_option::<u64>(&mut reader, "Test.field"), Ok(None));
+    assert_eq!(reader.remaining_len(), 0);
+    let mut reader = Reader::new(&present);
+    assert_eq!(
+        decode_option::<u64>(&mut reader, "Test.field"),
+        Ok(Some(0x0102))
+    );
+    assert_eq!(reader.remaining_len(), 0);
+}
+
+#[test]
+fn test_an_optional_field_takes_no_presence_byte_but_zero_and_one() {
+    for tag in [2, 0xff] {
+        let bytes = [tag, 0, 0, 0, 0, 0, 0, 0, 0];
+        assert_eq!(
+            decode_option::<u64>(&mut Reader::new(&bytes), "Test.field"),
+            Err(DecodeError::UnknownTag {
+                type_name: "Test.field",
+                tag
+            })
+        );
+    }
+    // No presence byte, and a present value cut short.
+    assert_eq!(
+        decode_option::<u64>(&mut Reader::new(&[]), "Test.field"),
+        Err(DecodeError::UnexpectedEnd {
+            needed: 1,
+            remaining: 0
+        })
+    );
+    assert_eq!(
+        decode_option::<u64>(&mut Reader::new(&[1, 2, 1]), "Test.field"),
+        Err(DecodeError::UnexpectedEnd {
+            needed: 8,
+            remaining: 2
+        })
+    );
+}
+
+#[test]
+fn test_an_optional_list_is_written_and_read_by_the_callers_functions() {
+    let items = vec![7_u64, 9];
+    let mut bytes = Vec::new();
+    encode_option_with(Some(&items), &mut bytes, |items, out| {
+        encode_list(items, out)
+    });
+    assert_eq!(bytes.len(), 1 + 4 + 2 * 8);
+    assert_eq!(bytes[..5], [1, 2, 0, 0, 0]);
+    let read_list = |reader: &mut Reader<'_>, cap| {
+        decode_option_with(reader, "Test.items", |reader| {
+            decode_list::<u64>(reader, "Test.items", cap)
+        })
+    };
+    assert_eq!(read_list(&mut Reader::new(&bytes), 2), Ok(Some(items)));
+    // The caller's cap still applies to a present value.
+    assert_eq!(
+        read_list(&mut Reader::new(&bytes), 1),
+        Err(DecodeError::LengthOverCap {
+            type_name: "Test.items",
+            len: 2,
+            cap: 1
+        })
+    );
+    assert_eq!(read_list(&mut Reader::new(&[0]), 1), Ok(None));
 }

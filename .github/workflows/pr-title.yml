@@ -1,14 +1,16 @@
 name: PR title
 
-# PRs are squash-merged with the PR title as the commit subject, so the title is main's history.
-# `pr-title` is a required check: a title edited after a green run reruns this job and blocks
-# queue entry, and the merge_group run re-reads each queued PR's current title.
+# PRs are squash-merged with the PR title as the commit subject and the description as its body,
+# so both are main's history, and main is published. `pr-title` is a required check: a title or
+# description edited after a green run reruns this job and blocks queue entry, and the
+# merge_group run re-reads each queued PR's current title and description.
 on:
   pull_request:
     types: [opened, edited, reopened, synchronize]
   merge_group:
 
 permissions:
+  contents: read
   pull-requests: read
 
 jobs:
@@ -47,4 +49,38 @@ jobs:
               rc=1
             fi
           done
+          exit "$rc"
+
+      # The script and its tests come from the base, so a PR cannot weaken them for itself. This
+      # step itself is in the PR's workflow: a change to it is a gate change, which reviewers check
+      # (checklist row 9).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          sparse-checkout: .github/scripts
+      - name: No private links or names in the title or description
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          HEAD_REF: ${{ github.event.merge_group.head_ref }}
+          # Names of private repositories and organizations, kept out of this public repository.
+          PRIVATE_TEXT_PATTERNS: ${{ vars.PRIVATE_TEXT_PATTERNS }}
+        run: |
+          set -euo pipefail
+          if [ ! -f .github/scripts/pr_text.py ]; then
+            echo "::notice::The base has no pr_text.py yet; it checks from the next PR on."
+            exit 0
+          fi
+          python3 -m unittest discover -s .github/scripts -p 'pr_text_test.py'
+          rc=0
+          if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
+            mapfile -t pr_numbers < <(echo "$HEAD_REF" | grep -oE 'pr-[0-9]+' | grep -oE '[0-9]+' | sort -u)
+            for pr in "${pr_numbers[@]}"; do
+              gh pr view "$pr" -R "$GITHUB_REPOSITORY" --json title,body -q '.title + "\n\n" + (.body // "")' \
+                | python3 .github/scripts/pr_text.py --label "PR #$pr" || rc=1
+            done
+          else
+            printf '%s\n\n%s\n' "$PR_TITLE" "$PR_BODY" | python3 .github/scripts/pr_text.py --label "this PR" || rc=1
+          fi
           exit "$rc"

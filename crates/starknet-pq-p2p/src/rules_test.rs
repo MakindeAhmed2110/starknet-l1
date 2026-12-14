@@ -1,7 +1,8 @@
 use super::test_support::rules;
 use super::*;
+use crate::aux_pow::ChainId;
 use crate::block::test_support::header;
-use crate::seal::ChainId;
+use crate::compact_target::CompactTarget;
 use crate::storage::BlockStatus;
 use crate::units::{Height, Work};
 
@@ -171,17 +172,20 @@ fn errors_say_which_parameter_is_wrong() {
 #[test]
 fn fixed_target_rules_read_the_parent_header() {
     let rules = FixedTargetRules {
-        target: Target(7),
+        target: CompactTarget::from_bits(0x1d00_ffff).unwrap(),
         base_price: rule(),
         ..rules()
     };
     let parent = StoredHeader {
         header: header(BlockHash::default(), 0),
         height: Height(0),
-        total_work: Work(1),
+        total_work: Work::from(1),
         status: BlockStatus::Stored,
     };
-    assert_eq!(rules.next_target(&parent, &|_| None), Some(Target(7)));
+    assert_eq!(
+        rules.next_target(&parent, &|_| None),
+        Some(CompactTarget::from_bits(0x1d00_ffff).unwrap())
+    );
     assert_eq!(
         rules.next_base_price(&BlockHeader {
             gas: 1_000,

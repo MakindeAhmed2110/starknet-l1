@@ -340,7 +340,7 @@ pub(crate) mod test_support {
                 StoredHeader {
                     header: block,
                     height: parent_stored.height + 1,
-                    total_work: parent_stored.total_work.plus(Work(work_each)),
+                    total_work: parent_stored.total_work.plus(Work::from(work_each)),
                     status: BlockStatus::Stored,
                 },
             );

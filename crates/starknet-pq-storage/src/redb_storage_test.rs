@@ -1,24 +1,30 @@
+use starknet_pq_p2p::compact_target::CompactTarget;
 use std::num::NonZeroU64;
 
-use ledger_core::transaction::{Transfer, Transfers, TxBody};
+use ledger_core::transaction::{Transfer, Transfers};
 use ledger_core::{
-    AccountDefinition, Action, ActionBody, AlertDelays, AlertLevel, Amount, Authorization,
-    BLOCK_GAS_LIMIT, DelayBounds, DelayParams, Digest, KIND_GAS_MAX, KeyHash, NetworkId, Nonce,
-    PublicKey, Signature, SignatureScheme, SignerSet, TipCaps, TransactionBody, TransactionVersion,
-    WatchtowerWhitelist,
+    AccountAuthorization, AccountDeclaration, AccountDefinition, Action, ActionBody, AlertDelays,
+    AlertLevel, Amount, Authorization, BLOCK_GAS_LIMIT, DelayBounds, DelayParams, Digest, KeyHash,
+    NetworkId, Nonce, PublicKey, Salt, Signature, SignatureScheme, SignerSet, TipCaps,
+    TransactionBody, TransactionVersion, WatchtowerWhitelist,
 };
-use starknet_pq_p2p::authorization_proof::{ProofBytes, ProofOutput};
-use starknet_pq_p2p::authorization_record::{AuthorizationRecord, KeyBits};
+use proptest::prelude::*;
+use redb::TableHandle;
+use starknet_pq_authorization_proof::{ProofBytes, ProofOutput};
+use starknet_pq_p2p::authorization_record::{AuthorizationRecord, KeyBits, SignerKeys};
+use starknet_pq_p2p::aux_pow::ChainId;
 use starknet_pq_p2p::bitcoin_job::BitcoinJob;
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::chain_proof::ChainProof;
 use starknet_pq_p2p::executor::{Executor, SignedBody, StateFailure};
 use starknet_pq_p2p::proven_range::ProvenRange;
+use starknet_pq_p2p::release_outcome::{ReleaseEffect, ReleaseListEntry, ReleaseOutcome};
 use starknet_pq_p2p::rules::{BasePriceRule, FixedTargetRules};
-use starknet_pq_p2p::seal::ChainId;
 use starknet_pq_p2p::storage::{BlockStatus, MemoryStorage};
+use starknet_pq_p2p::transfer_status::{DelayedRequest, TransferStatusEntry};
 use starknet_pq_p2p::tx_execution::{ExecutionParams, Signers};
-use starknet_pq_p2p::units::{Target, Work};
+use starknet_pq_p2p::tx_list_entry::TxListEntry;
+use starknet_pq_p2p::units::Work;
 use tempfile::TempDir;
 
 use super::*;
@@ -27,34 +33,68 @@ use crate::generated_state_rows::{
     generated_queued_transfer, queue_key, queued_transfer,
 };
 
-/// A payment of account `sender` at `nonce`. Storage writes a transaction and reads it back
-/// and never verifies one, so its key and signature are bytes of the scheme's lengths that
-/// no key signed: `sender` repeated for the key, and the nonce's low byte for the signature.
-/// The sender is that key's address, as in a signed transaction.
+/// A key of the test scheme's length that no seed gives: `sender` in every byte.
+fn public_key(sender: u8) -> PublicKey {
+    let scheme = SignatureScheme::SlhBlake2s128s;
+    PublicKey::new(scheme, &vec![sender; scheme.public_key_bytes()])
+        .expect("the scheme's key length")
+}
+
+/// What account `sender` declares: the key of [`public_key`] signs alone.
+fn declaration(sender: u8) -> AccountDeclaration {
+    AccountDeclaration {
+        definition: AccountDefinition::single_key(public_key(sender).key_hash()),
+        salt: Salt([sender; 32]),
+    }
+}
+
+/// The address of account `sender`: the address of its [`declaration`].
+fn sender_address(sender: u8) -> Address {
+    declaration(sender).address()
+}
+
+/// The keys that signed a transaction of account `sender`, as a row without an authorization
+/// holds them: the account's one key.
+fn signers(sender: u8) -> RecordSigners {
+    RecordSigners {
+        owner: vec![public_key(sender).key_hash()],
+        custodian: vec![],
+    }
+}
+
+/// A payment of account `sender` at `nonce`, with the account's declaration at nonce 0.
+/// Storage writes a transaction and reads it back and never verifies one, so its key and
+/// signature are bytes of the scheme's lengths that no key signed: `sender` repeated for the
+/// key, and the nonce's low byte for the signature.
 fn transaction(sender: u8, nonce: u64) -> Transaction {
     let scheme = SignatureScheme::SlhBlake2s128s;
-    let public_key = PublicKey::new(scheme, &vec![sender; scheme.public_key_bytes()])
-        .expect("the scheme's key length");
     let signature = Signature::new(
         scheme,
         &vec![nonce.to_le_bytes()[0]; scheme.signature_bytes()],
     )
     .expect("the scheme's signature length");
-    let body = TxBody {
-        sender: public_key.address(),
+    let body = ActionBody {
+        version: TransactionVersion::V1,
+        network: NetworkId(1),
+        sender: sender_address(sender),
         nonce: Nonce(nonce),
         price: Amount(3),
         priority: Amount(1),
-        transfers: Transfers::new(vec![Transfer {
-            recipient: Address::from([9; 32]),
-            amount: Amount(5),
-        }])
-        .unwrap(),
-        definition: None,
+        signer_set: SignerSet::Owner,
+        declaration: (nonce == 0).then(|| declaration(sender)),
+        action: Action::Transfers(
+            Transfers::new(vec![Transfer {
+                recipient: Address::from([9; 32]),
+                amount: Amount(5),
+            }])
+            .unwrap(),
+        ),
     };
-    Transaction {
-        body,
-        authorization: Authorization::new(public_key, signature).expect("one scheme"),
+    Transaction::Action {
+        body: Box::new(body),
+        authorization: AccountAuthorization::Owner(
+            Authorization::new(public_key(sender), signature).expect("one scheme"),
+        ),
     }
 }
 
@@ -68,20 +108,22 @@ fn block(parent_hash: BlockHash, height: u64, salt: u8) -> (BlockHash, StoredHea
         base_price: 1,
         reward_address: Address::from([salt; 32]),
         timestamp: 1_700_000_000,
-        difficulty_target: Target::EASIEST,
+        difficulty_target: CompactTarget::EASIEST,
     };
     let stored = StoredHeader {
         header,
         height: Height(height),
-        total_work: Work(u128::from(height) + 1),
+        total_work: Work::from(u128::from(height) + 1),
         status: BlockStatus::Stored,
     };
     (header.hash(), stored)
 }
 
-/// A seal of `stored`'s block.
-fn seal_of(stored: &StoredHeader) -> Seal {
-    BitcoinJob::new(&stored.header.hash(), 0).unwrap().seal(0)
+/// An AuxPoW of `stored`'s block.
+fn aux_pow_of(stored: &StoredHeader) -> AuxPow {
+    BitcoinJob::new(&stored.header.hash(), 0)
+        .unwrap()
+        .aux_pow(0)
 }
 
 fn tip_of(block_hash: BlockHash, stored: &StoredHeader) -> ChainTip {
@@ -107,18 +149,23 @@ fn account(balance: u128, nonce: u64) -> AccountRecord {
 fn writes() -> Vec<Vec<WriteOp>> {
     let (tx_a, tx_b, tx_c) = (transaction(1, 0), transaction(2, 0), transaction(3, 0));
     let (id_a, id_b, id_c) = (tx_a.tx_hash(), tx_b.tx_hash(), tx_c.tx_hash());
+    let (entry_a, entry_b, entry_c) = (
+        TxListEntry::of_transaction(&tx_a),
+        TxListEntry::of_transaction(&tx_b),
+        TxListEntry::of_transaction(&tx_c),
+    );
     let (genesis_hash, genesis) = block(BlockHash::default(), 0, 0);
     let (first_hash, first) = block(genesis_hash, 1, 0);
     let (side_hash, side) = block(genesis_hash, 1, 1);
     let (second_hash, second) = block(first_hash, 2, 0);
-    let (address_a, address_b) = (tx_a.body.sender, tx_b.body.sender);
+    let (address_a, address_b) = (sender_address(1), sender_address(2));
     vec![
         vec![
             WriteOp::PutBlock {
                 block_hash: genesis_hash,
                 stored: genesis,
-                seal: None,
-                tx_ids: vec![],
+                aux_pow: None,
+                tx_list: vec![],
             },
             WriteOp::ConnectTip {
                 tip: tip_of(genesis_hash, &genesis),
@@ -171,14 +218,14 @@ fn writes() -> Vec<Vec<WriteOp>> {
             WriteOp::PutBlock {
                 block_hash: first_hash,
                 stored: first,
-                seal: Some(Box::new(seal_of(&first))),
-                tx_ids: vec![id_a, id_b],
+                aux_pow: Some(Box::new(aux_pow_of(&first))),
+                tx_list: vec![entry_a, entry_b],
             },
             WriteOp::PutBlock {
                 block_hash: side_hash,
                 stored: side,
-                seal: Some(Box::new(seal_of(&side))),
-                tx_ids: vec![id_b, id_c],
+                aux_pow: Some(Box::new(aux_pow_of(&side))),
+                tx_list: vec![entry_b, entry_c],
             },
         ],
         vec![
@@ -220,13 +267,63 @@ fn writes() -> Vec<Vec<WriteOp>> {
                     BlockUndo { rows_before }
                 },
             },
+            // The keys that signed the first block's transactions: these stay.
+            WriteOp::PutBlockSignerKeys {
+                block_hash: first_hash,
+                signer_keys: vec![signer_keys(0b1, 0), signer_keys(0b1000_0001, 0b110)],
+            },
+            // What the first block's release phase did, one outcome of each effect, of two
+            // senders: these stay too.
+            WriteOp::PutBlockReleases {
+                block_hash: first_hash,
+                releases: vec![
+                    release(1, id_a, ReleaseEffect::Released),
+                    release(
+                        2,
+                        id_b,
+                        ReleaseEffect::Rescheduled {
+                            release_time: u64::MAX,
+                        },
+                    ),
+                    release(1, id_c, ReleaseEffect::DroppedCanceled),
+                    release(2, id_a, ReleaseEffect::DroppedInsufficientFunds),
+                ],
+            },
+            // The first block's entries in the status index: a request, and an examination of
+            // each effect. These stay too.
+            WriteOp::PutTransferStatus {
+                tx_id: id_a,
+                block_hash: first_hash,
+                entry: TransferStatusEntry::Requested(DelayedRequest {
+                    sender: address_a,
+                    cancel_count: u64::MAX,
+                    release_time: u64::MAX,
+                }),
+            },
+            WriteOp::PutTransferStatus {
+                tx_id: id_b,
+                block_hash: first_hash,
+                entry: TransferStatusEntry::Examined(ReleaseEffect::Rescheduled {
+                    release_time: u64::MAX,
+                }),
+            },
+            WriteOp::PutTransferStatus {
+                tx_id: id_c,
+                block_hash: first_hash,
+                entry: TransferStatusEntry::Examined(ReleaseEffect::DroppedCanceled),
+            },
+            WriteOp::PutTransferStatus {
+                tx_id: id_c,
+                block_hash: side_hash,
+                entry: TransferStatusEntry::Examined(ReleaseEffect::DroppedInsufficientFunds),
+            },
         ],
         vec![
             WriteOp::PutBlock {
                 block_hash: second_hash,
                 stored: second,
-                seal: Some(Box::new(seal_of(&second))),
-                tx_ids: vec![],
+                aux_pow: Some(Box::new(aux_pow_of(&second))),
+                tx_list: vec![],
             },
             WriteOp::ConnectTip {
                 tip: tip_of(second_hash, &second),
@@ -235,12 +332,41 @@ fn writes() -> Vec<Vec<WriteOp>> {
                 block_hash: second_hash,
                 undo: BlockUndo::default(),
             },
+            WriteOp::PutBlockSignerKeys {
+                block_hash: second_hash,
+                signer_keys: vec![],
+            },
+            WriteOp::PutBlockReleases {
+                block_hash: second_hash,
+                releases: vec![release(1, id_b, ReleaseEffect::Released)],
+            },
+            WriteOp::PutTransferStatus {
+                tx_id: id_b,
+                block_hash: second_hash,
+                entry: TransferStatusEntry::Examined(ReleaseEffect::Released),
+            },
         ],
         vec![
             WriteOp::DisconnectTip {
                 new_tip: tip_of(first_hash, &first),
             },
             WriteOp::DeleteBlockUndo {
+                block_hash: second_hash,
+            },
+            WriteOp::DeleteBlockSignerKeys {
+                block_hash: second_hash,
+            },
+            WriteOp::DeleteBlockReleases {
+                block_hash: second_hash,
+            },
+            // The second block's entry goes, the first block's of the same transfer stays, and
+            // an entry the block does not have deletes nothing.
+            WriteOp::DeleteTransferStatus {
+                tx_id: id_b,
+                block_hash: second_hash,
+            },
+            WriteOp::DeleteTransferStatus {
+                tx_id: id_a,
                 block_hash: second_hash,
             },
             WriteOp::SetBlockStatus {
@@ -258,15 +384,18 @@ fn writes() -> Vec<Vec<WriteOp>> {
         // afterwards, one is deleted.
         vec![
             WriteOp::PutProvenBody {
-                body: transaction(1, 0).body,
+                body: transaction(1, 0).body(),
+                signers: signers(1),
                 after: genesis_hash,
             },
             WriteOp::PutProvenBody {
-                body: transaction(2, 0).body,
+                body: transaction(2, 0).body(),
+                signers: signers(2),
                 after: first_hash,
             },
             WriteOp::PutProvenBody {
-                body: transaction(3, 0).body,
+                body: transaction(3, 0).body(),
+                signers: signers(3),
                 after: first_hash,
             },
         ],
@@ -284,10 +413,11 @@ fn writes() -> Vec<Vec<WriteOp>> {
 struct TxContents {
     tx_id: TxHash,
     row: Option<Transaction>,
-    body: Option<TxBody>,
+    body: Option<TransactionBody>,
     held: bool,
     blocks_including: Vec<BlockHash>,
     proven_by: Option<BlockHash>,
+    proven_signers: Option<RecordSigners>,
 }
 
 /// What the tables hold of one stored block.
@@ -295,8 +425,23 @@ struct TxContents {
 struct BlockRows {
     block_hash: BlockHash,
     header: Option<StoredHeader>,
-    seal: Option<Seal>,
-    tx_ids: Option<Vec<TxHash>>,
+    aux_pow: Option<AuxPow>,
+    tx_list: Option<Vec<TxListEntry>>,
+}
+
+/// An entry of a block's list of releases: a transfer of account `sender`, and its effect.
+fn release(sender: u8, tx_id: TxHash, effect: ReleaseEffect) -> ReleaseListEntry {
+    ReleaseListEntry {
+        sender: sender_address(sender),
+        outcome: ReleaseOutcome { tx_id, effect },
+    }
+}
+
+fn signer_keys(owner_bits: u8, custody_bits: u8) -> SignerKeys {
+    SignerKeys {
+        owner_keys: KeyBits::from_byte(owner_bits),
+        custody_keys: KeyBits::from_byte(custody_bits),
+    }
 }
 
 /// Everything the trait reads, in a comparable order.
@@ -304,11 +449,20 @@ struct BlockRows {
 struct Contents {
     txs: Vec<TxContents>,
     /// The bodies of the known transactions, read in one go.
-    bodies_read_together: Vec<Option<TxBody>>,
+    bodies_read_together: Vec<Option<TransactionBody>>,
+    /// The known transactions as a block executes them, read in one go.
+    signed_bodies_read_together: Vec<Option<(TransactionBody, RecordSigners)>>,
     pool_members: Vec<(TxHash, u64)>,
     blocks: Vec<BlockRows>,
     /// The undo record of every stored block, `None` for a block that has none.
     block_undos: Vec<Option<BlockUndo>>,
+    /// The keys that signed the transactions of every stored block, `None` for a block that
+    /// has none.
+    block_signer_keys: Vec<Option<Vec<SignerKeys>>>,
+    /// The list of releases of every stored block, `None` for a block that has none.
+    block_releases: Vec<Option<Vec<ReleaseListEntry>>>,
+    /// The entries of the status index of each transaction of the script.
+    transfer_status: Vec<Vec<(BlockHash, TransferStatusEntry)>>,
     main_chain: Vec<Option<BlockHash>>,
     tip: Option<ChainTip>,
     accounts: Vec<AccountRecord>,
@@ -340,6 +494,7 @@ fn contents(storage: &impl Storage) -> Contents {
     let known_txs = [transaction(1, 0), transaction(2, 0), transaction(3, 0)];
     let known_tx_ids: Vec<TxHash> = known_txs.iter().map(Transaction::tx_hash).collect();
     let bodies_read_together = storage.tx_bodies(&known_tx_ids);
+    let signed_bodies_read_together = storage.signed_bodies(&known_tx_ids);
     let mut tx_ids = storage.tx_ids();
     tx_ids.sort();
     // Asked by ID, so a transaction that is no longer stored is looked up too.
@@ -357,6 +512,7 @@ fn contents(storage: &impl Storage) -> Contents {
                 held: storage.has_tx(tx_id),
                 blocks_including: blocks,
                 proven_by: storage.proven_by(tx_id),
+                proven_signers: storage.proven_signers(tx_id),
             }
         })
         .collect();
@@ -370,8 +526,8 @@ fn contents(storage: &impl Storage) -> Contents {
             BlockRows {
                 block_hash,
                 header: storage.header(block_hash),
-                seal: storage.seal(block_hash),
-                tx_ids: storage.block_txs(block_hash),
+                aux_pow: storage.aux_pow(block_hash),
+                tx_list: storage.block_txs(block_hash),
             }
         })
         .collect();
@@ -380,28 +536,57 @@ fn contents(storage: &impl Storage) -> Contents {
         .iter()
         .map(|block| storage.block_undo(block.block_hash))
         .collect();
+    let block_signer_keys = blocks
+        .iter()
+        .map(|block| storage.block_signer_keys(block.block_hash))
+        .collect();
+    let block_releases = blocks
+        .iter()
+        .map(|block| storage.block_releases(block.block_hash))
+        .collect();
+    let transfer_status = [transaction(1, 0), transaction(2, 0), transaction(3, 0)]
+        .iter()
+        .map(|tx| storage.transfer_status(tx.tx_hash()))
+        .collect();
     let mut bans = storage.bans();
     bans.sort();
-    let one_by_one: Vec<Option<TxBody>> =
+    let one_by_one: Vec<Option<TransactionBody>> =
         txs.iter().map(|tx: &TxContents| tx.body.clone()).collect();
     assert_eq!(bodies_read_together, one_by_one);
+    // Read together, each is its row's body with the keys of its signatures, or its body
+    // with the keys its row without an authorization was written with.
+    let signed_one_by_one: Vec<Option<(TransactionBody, RecordSigners)>> = txs
+        .iter()
+        .map(|tx: &TxContents| {
+            let signers = match &tx.row {
+                Some(transaction) => RecordSigners::of_transaction(transaction),
+                None => tx.proven_signers.clone()?,
+            };
+            Some((tx.body.clone()?, signers))
+        })
+        .collect();
+    assert_eq!(signed_bodies_read_together, signed_one_by_one);
     Contents {
         txs,
         bodies_read_together,
+        signed_bodies_read_together,
         pool_members,
         blocks,
         block_undos,
+        block_signer_keys,
+        block_releases,
+        transfer_status,
         main_chain: (0..4)
             .map(|height| storage.main_chain_at(Height(height)))
             .collect(),
         tip: storage.tip(),
         accounts: known_txs
             .iter()
-            .map(|transaction| storage.account(transaction.body.sender))
+            .map(|transaction| storage.account(transaction.action_body().sender))
             .collect(),
         account_configs: known_txs
             .iter()
-            .map(|transaction| storage.account_config(transaction.body.sender))
+            .map(|transaction| storage.account_config(transaction.action_body().sender))
             .collect(),
         queued_transfers: queue_rows(storage),
         next_delayed_sequence_number: storage.next_delayed_sequence_number(),
@@ -622,36 +807,6 @@ fn every_write_of_the_proven_chain_is_synced() {
     }
 }
 
-#[test]
-fn a_file_written_before_the_proven_chain_tables_opens_with_them_empty_and_its_state_kept() {
-    let directory = TempDir::new().unwrap();
-    let mut in_memory = MemoryStorage::new();
-    {
-        let mut on_disk = open(&directory);
-        for ops in writes() {
-            on_disk.write(ops.clone());
-            in_memory.write(ops);
-        }
-        // A file of this format version from before these tables has none of them.
-        let transaction = on_disk.database.begin_write().unwrap();
-        assert!(transaction.delete_table(PROVEN_RANGES).unwrap());
-        assert!(transaction.delete_table(BLOCK_RECORDS).unwrap());
-        assert!(transaction.delete_table(CHECKPOINTS).unwrap());
-        transaction.commit().unwrap();
-    }
-    let mut reopened = open(&directory);
-    assert_eq!(contents(&reopened), contents(&in_memory));
-    assert_eq!(proven_contents(&reopened), proven_contents(&in_memory));
-    assert_eq!(reopened.chain_proof(), None);
-    // The tables it gained take the writes.
-    for ops in proven_chain_writes() {
-        reopened.write(ops.clone());
-        in_memory.write(ops);
-    }
-    assert_eq!(proven_contents(&reopened), proven_contents(&in_memory));
-    assert_eq!(contents(&reopened), contents(&in_memory));
-}
-
 fn open(directory: &TempDir) -> RedbStorage {
     RedbStorage::open(directory.path().join("chain.redb")).unwrap()
 }
@@ -770,10 +925,11 @@ fn a_file_another_process_holds_open_is_refused() {
 }
 
 #[test]
-fn a_refused_file_of_another_format_version_keeps_every_row_it_held() {
-    // A file of version 3 with what its build stored: a transaction marked as taken on a
-    // proof and held whole. This build refuses the file, so it must not migrate the
-    // transaction on the way.
+fn test_a_refused_file_of_an_earlier_build_keeps_every_row_it_held() {
+    // A file of a build before the format version restarted at 1, with what that build
+    // stored: a transaction marked as taken on a proof and held whole. This build refuses
+    // the file, so it must not migrate the transaction on the way, nor mark the file as its
+    // own.
     let directory = TempDir::new().unwrap();
     let path = directory.path().join("chain.redb");
     let whole = transaction(1, 0);
@@ -784,7 +940,7 @@ fn a_refused_file_of_another_format_version_keeps_every_row_it_held() {
         {
             let mut chain_meta = write.open_table(CHAIN_META).unwrap();
             chain_meta
-                .insert(FORMAT_VERSION_KEY, 3_u64.to_be_bytes().as_slice())
+                .insert(EARLIER_FORMAT_VERSION_KEY, 15_u64.to_be_bytes().as_slice())
                 .unwrap();
             write
                 .open_table(TXS)
@@ -801,7 +957,7 @@ fn a_refused_file_of_another_format_version_keeps_every_row_it_held() {
     }
     let error = RedbStorage::open(&path).unwrap_err();
     assert!(
-        matches!(&error, OpenError::FormatVersion { found } if *found == 3_u64.to_be_bytes()),
+        matches!(&error, OpenError::EarlierBuild { found } if *found == 15_u64.to_be_bytes()),
         "{error}"
     );
 
@@ -824,47 +980,105 @@ fn a_refused_file_of_another_format_version_keeps_every_row_it_held() {
         &[9; 32]
     );
     assert_eq!(
-        chain_meta.get(FORMAT_VERSION_KEY).unwrap().unwrap().value(),
-        3_u64.to_be_bytes().as_slice()
+        chain_meta
+            .get(EARLIER_FORMAT_VERSION_KEY)
+            .unwrap()
+            .unwrap()
+            .value(),
+        15_u64.to_be_bytes().as_slice()
     );
+    assert!(chain_meta.get(FORMAT_VERSION_KEY).unwrap().is_none());
     assert!(read.open_table(TX_BODIES).is_err());
     assert!(read.open_table(HEADERS).is_err());
 }
 
 #[test]
-fn a_file_of_another_format_version_is_refused() {
-    assert_eq!(FORMAT_VERSION, 9);
-    // Version 2 had the proof of work in the header row and no `seals` table. Version 3 had
-    // undo records of overwritten records and created addresses, which do not decode as the
-    // rows of version 4. Version 4 had a miner address in each seal. Version 5 had rows of
-    // `accounts` that end with the alert level, without the time the alert was raised.
-    // Version 6 had no queue of delayed transfers: neither its tables nor its rows in an undo
-    // record. Version 7 had headers of 136 bytes, without the release commitment. Version 8
-    // had the tables of delayed actions and of an account's slots, and gave the queue and
-    // its counter the tags 4 and 5 in an undo record.
-    for other_version in [1_u64, 2, 3, 4, 5, 6, 7, 8, 10] {
-        let directory = TempDir::new().unwrap();
+fn test_a_file_of_another_format_version_is_refused() {
+    assert_eq!(FORMAT_VERSION, 3);
+    // A refused file keeps its one table and its one row: nothing is created or written.
+    let only_row = |key: &str, version: u64| {
+        (
+            vec![CHAIN_META.name().to_string()],
+            vec![(key.to_string(), version.to_be_bytes().to_vec())],
+        )
+    };
+    // Version 1 is the one before the guardian's signatures alone had a form, and 2 the one
+    // before a block's AuxPoW had the layout of an auxpow; 4 is past this build's.
+    for other_version in [0_u64, 1, 2, 4] {
+        let directory = file_with_meta_row(FORMAT_VERSION_KEY, other_version);
         let path = directory.path().join("chain.redb");
-        {
-            let database = Database::create(&path).unwrap();
-            let transaction = database.begin_write().unwrap();
-            transaction
-                .open_table(CHAIN_META)
-                .unwrap()
-                .insert(FORMAT_VERSION_KEY, other_version.to_be_bytes().as_slice())
-                .unwrap();
-            transaction.commit().unwrap();
-        }
         let error = RedbStorage::open(&path).unwrap_err();
         assert!(
             matches!(&error, OpenError::FormatVersion { found } if *found == other_version.to_be_bytes()),
             "{error}"
         );
+        assert_eq!(
+            tables_and_meta_rows(&path),
+            only_row(FORMAT_VERSION_KEY, other_version)
+        );
     }
+    // A build before the count restarted wrote versions 1 to 15 under the earlier key: each
+    // is refused, 3 included, which is not this build's version 3.
+    for earlier_version in 1_u64..=15 {
+        let directory = file_with_meta_row(EARLIER_FORMAT_VERSION_KEY, earlier_version);
+        let path = directory.path().join("chain.redb");
+        let error = RedbStorage::open(&path).unwrap_err();
+        assert!(
+            matches!(&error, OpenError::EarlierBuild { found } if *found == earlier_version.to_be_bytes()),
+            "{error}"
+        );
+        assert_eq!(
+            tables_and_meta_rows(&path),
+            only_row(EARLIER_FORMAT_VERSION_KEY, earlier_version)
+        );
+    }
+    // A file of this build's version without the earlier key's row opens, and gains the row.
+    let directory = file_with_meta_row(FORMAT_VERSION_KEY, FORMAT_VERSION);
+    let path = directory.path().join("chain.redb");
+    drop(RedbStorage::open(&path).unwrap());
+    assert_eq!(
+        tables_and_meta_rows(&path).1,
+        vec![
+            (
+                EARLIER_FORMAT_VERSION_KEY.to_string(),
+                u64::MAX.to_be_bytes().to_vec()
+            ),
+            (
+                FORMAT_VERSION_KEY.to_string(),
+                FORMAT_VERSION.to_be_bytes().to_vec()
+            ),
+        ]
+    );
 }
 
 #[test]
-fn a_seal_is_stored_with_its_block_and_outlives_a_reopen() {
+fn test_a_file_of_this_build_holds_a_version_every_earlier_build_refuses() {
+    // A build before the restart reads only the earlier key, takes a file without it for a
+    // new one and refuses any version but its own, 1 to 15. This build's file holds there a
+    // version no build had, so an earlier build refuses the file instead of writing its own
+    // version beside this build's rows; this build opens the file again.
+    let directory = TempDir::new().unwrap();
+    let path = directory.path().join("chain.redb");
+    drop(RedbStorage::open(&path).unwrap());
+    let read_versions = || {
+        let database = Database::create(&path).unwrap();
+        let read = database.begin_read().unwrap();
+        let chain_meta = read.open_table(CHAIN_META).unwrap();
+        let row = |key| chain_meta.get(key).unwrap().unwrap().value().to_vec();
+        (row(FORMAT_VERSION_KEY), row(EARLIER_FORMAT_VERSION_KEY))
+    };
+    let expected = (
+        FORMAT_VERSION.to_be_bytes().to_vec(),
+        u64::MAX.to_be_bytes().to_vec(),
+    );
+    assert_eq!(read_versions(), expected);
+
+    drop(RedbStorage::open(&path).unwrap());
+    assert_eq!(read_versions(), expected);
+}
+
+#[test]
+fn an_aux_pow_is_stored_with_its_block_and_outlives_a_reopen() {
     let directory = TempDir::new().unwrap();
     let (genesis_hash, genesis) = block(BlockHash::default(), 0, 0);
     let (first_hash, first) = block(genesis_hash, 1, 0);
@@ -873,25 +1087,25 @@ fn a_seal_is_stored_with_its_block_and_outlives_a_reopen() {
         WriteOp::PutBlock {
             block_hash: genesis_hash,
             stored: genesis,
-            seal: None,
-            tx_ids: vec![],
+            aux_pow: None,
+            tx_list: vec![],
         },
         WriteOp::PutBlock {
             block_hash: first_hash,
             stored: first,
-            seal: Some(Box::new(seal_of(&first))),
-            tx_ids: vec![],
+            aux_pow: Some(Box::new(aux_pow_of(&first))),
+            tx_list: vec![],
         },
     ]);
-    // A status change rewrites the header row and leaves the seal alone.
+    // A status change rewrites the header row and leaves the AuxPoW alone.
     storage.write(vec![WriteOp::SetBlockStatus {
         block_hash: first_hash,
         status: BlockStatus::StateInvalid,
     }]);
     let check = |storage: &RedbStorage| {
-        assert_eq!(storage.seal(first_hash), Some(seal_of(&first)));
-        assert_eq!(storage.seal(genesis_hash), None);
-        assert_eq!(storage.seal(BlockHash::from([0xee; 32])), None);
+        assert_eq!(storage.aux_pow(first_hash), Some(aux_pow_of(&first)));
+        assert_eq!(storage.aux_pow(genesis_hash), None);
+        assert_eq!(storage.aux_pow(BlockHash::from([0xee; 32])), None);
         assert_eq!(
             storage.header(first_hash).map(|stored| stored.status),
             Some(BlockStatus::StateInvalid)
@@ -932,119 +1146,6 @@ fn a_file_that_is_not_a_database_is_refused() {
     assert!(matches!(error, OpenError::Database(_)), "{error}");
 }
 
-#[test]
-fn a_file_written_before_the_body_tables_opens_with_them_empty_and_its_state_kept() {
-    let directory = TempDir::new().unwrap();
-    let mut all_writes = writes();
-    // The last two writes are the ones about rows that hold a body alone.
-    let body_writes = all_writes.split_off(all_writes.len() - 2);
-    let mut in_memory = MemoryStorage::new();
-    {
-        let mut on_disk = open(&directory);
-        for ops in &all_writes {
-            on_disk.write(ops.clone());
-            in_memory.write(ops.clone());
-        }
-        // A file of this format version from before these tables has neither of them.
-        let transaction = on_disk.database.begin_write().unwrap();
-        assert!(transaction.delete_table(PROVEN_TXS).unwrap());
-        assert!(transaction.delete_table(TX_BODIES).unwrap());
-        transaction.commit().unwrap();
-    }
-    let mut reopened = open(&directory);
-    assert_eq!(contents(&reopened), contents(&in_memory));
-    // The tables it gained take the body writes.
-    for ops in body_writes {
-        reopened.write(ops.clone());
-        in_memory.write(ops);
-    }
-    assert_eq!(contents(&reopened), contents(&in_memory));
-    assert_eq!(
-        reopened.proven_by(transaction(1, 0).tx_hash()),
-        in_memory.proven_by(transaction(1, 0).tx_hash())
-    );
-    assert!(reopened.proven_by(transaction(1, 0).tx_hash()).is_some());
-}
-
-#[test]
-fn test_a_file_written_before_the_queue_s_tables_opens_with_them_empty_and_its_state_kept() {
-    let directory = TempDir::new().unwrap();
-    let address = Address::from([0xa1; 32]);
-    {
-        let mut on_disk = open(&directory);
-        on_disk.write(vec![WriteOp::PutStateRow(StateRow::Account(
-            address,
-            account(1_000, 3),
-        ))]);
-        // A file of this format version from before the queue has neither of its tables.
-        let transaction = on_disk.database.begin_write().unwrap();
-        assert!(transaction.delete_table(DELAYED_TRANSFERS).unwrap());
-        assert!(transaction.delete_table(DELAYED_META).unwrap());
-        transaction.commit().unwrap();
-    }
-    let mut reopened = open(&directory);
-    assert_eq!(reopened.account(address), account(1_000, 3));
-    assert_eq!(reopened.first_delayed_transfer(queue_key(0, 0)), None);
-    assert_eq!(reopened.next_delayed_sequence_number(), 0);
-    // The tables it gained take writes.
-    reopened.write(vec![
-        WriteOp::PutStateRow(StateRow::DelayedTransfer(
-            queue_key(120, 0),
-            Some(queued_transfer(1)),
-        )),
-        WriteOp::PutStateRow(StateRow::DelayedSequence(1)),
-    ]);
-    drop(reopened);
-    let reopened = open(&directory);
-    assert_eq!(
-        reopened.first_delayed_transfer(queue_key(0, 0)),
-        Some((queue_key(120, 0), queued_transfer(1)))
-    );
-    assert_eq!(reopened.next_delayed_sequence_number(), 1);
-    assert_eq!(reopened.account(address), account(1_000, 3));
-}
-
-#[test]
-fn a_file_written_before_the_account_configs_table_opens_with_it_empty_and_its_state_kept() {
-    let directory = TempDir::new().unwrap();
-    let (address_a, address_b) = (Address::from([0xa1; 32]), Address::from([0xa2; 32]));
-    {
-        let mut on_disk = open(&directory);
-        on_disk.write(vec![
-            WriteOp::PutStateRow(StateRow::Account(address_a, account(1_000, 3))),
-            WriteOp::PutStateRow(StateRow::Account(address_b, account(2_000, 0))),
-            WriteOp::PutStateRow(StateRow::DelayedTransfer(
-                queue_key(120, 0),
-                Some(queued_transfer(1)),
-            )),
-            WriteOp::PutStateRow(StateRow::DelayedSequence(1)),
-        ]);
-        // A file of this format version from before the table does not have it.
-        let transaction = on_disk.database.begin_write().unwrap();
-        assert!(transaction.delete_table(ACCOUNT_CONFIGS).unwrap());
-        transaction.commit().unwrap();
-    }
-    let queue_head = Some((queue_key(120, 0), queued_transfer(1)));
-    let mut reopened = open(&directory);
-    assert_eq!(reopened.account(address_a), account(1_000, 3));
-    assert_eq!(reopened.account(address_b), account(2_000, 0));
-    assert_eq!(reopened.first_delayed_transfer(queue_key(0, 0)), queue_head);
-    assert_eq!(reopened.next_delayed_sequence_number(), 1);
-    assert_eq!(reopened.account_config(address_a), None);
-    assert_eq!(reopened.account_config(address_b), None);
-    // The table it gained takes writes.
-    reopened.write(vec![WriteOp::PutStateRow(StateRow::AccountConfig(
-        address_a,
-        Some(account_config(1)),
-    ))]);
-    drop(reopened);
-    let reopened = open(&directory);
-    assert_eq!(reopened.account_config(address_a), Some(account_config(1)));
-    assert_eq!(reopened.account_config(address_b), None);
-    assert_eq!(reopened.account(address_a), account(1_000, 3));
-    assert_eq!(reopened.first_delayed_transfer(queue_key(0, 0)), queue_head);
-}
-
 /// The address of generated account `index`.
 fn generated_address(index: u8) -> Address {
     Address::from([index; 32])
@@ -1060,7 +1161,6 @@ const NUM_GENERATED_BLOCKS: u8 = 3;
 
 /// A record of a generated account: the empty one, which is no row, or any other.
 fn generated_record() -> impl proptest::strategy::Strategy<Value = AccountRecord> {
-    use proptest::prelude::*;
     prop_oneof![
         1 => Just(AccountRecord::default()),
         3 => (
@@ -1082,7 +1182,6 @@ fn generated_record() -> impl proptest::strategy::Strategy<Value = AccountRecord
 
 /// A row of any state table, over a few keys so that writes meet on the same rows.
 fn generated_state_row() -> impl proptest::strategy::Strategy<Value = StateRow> {
-    use proptest::prelude::*;
     prop_oneof![
         (0..NUM_GENERATED_ACCOUNTS, generated_record())
             .prop_map(|(index, record)| StateRow::Account(generated_address(index), record)),
@@ -1104,7 +1203,6 @@ fn generated_state_row() -> impl proptest::strategy::Strategy<Value = StateRow> 
 /// A write of the state or of an undo record, over a few accounts, requests and blocks so
 /// that writes meet on the same rows.
 fn generated_state_op() -> impl proptest::strategy::Strategy<Value = WriteOp> {
-    use proptest::prelude::*;
     // An undo record as the executor makes one: distinct keys, in key order.
     let block_undo = proptest::collection::vec(generated_state_row(), 0..8).prop_map(|rows| {
         let rows_by_key: std::collections::BTreeMap<_, _> =
@@ -1373,7 +1471,7 @@ proptest::proptest! {
     ) {
         let rules = FixedTargetRules {
             chain_id: ChainId(1),
-            target: Target::EASIEST,
+            target: CompactTarget::EASIEST,
             base_price: BasePriceRule::constant(NonZeroU64::MIN),
             reward: 1_000,
         };
@@ -1381,7 +1479,6 @@ proptest::proptest! {
         let delay_bounds = DelayBounds::new(60, 604_800, 31_536_000, 31_536_000, 60).unwrap();
         let params = ExecutionParams {
             network: NetworkId(1),
-            gas_max: KIND_GAS_MAX,
             delay_params: DelayParams::new(
                 delay_bounds,
                 alert_delays,
@@ -1427,10 +1524,7 @@ proptest::proptest! {
                 .iter()
                 .map(|(body, owner)| SignedBody {
                     body,
-                    signers: Signers {
-                        owner,
-                        custodian: &[],
-                    },
+                    signers: Signers::Owner(owner[0]),
                 })
                 .collect();
             let mut header = BlockHeader {
@@ -1441,7 +1535,7 @@ proptest::proptest! {
                 base_price: 1,
                 reward_address: generated_address(block.0),
                 timestamp: 1_700_000_000,
-                difficulty_target: Target::EASIEST,
+                difficulty_target: CompactTarget::EASIEST,
             };
             // The header's gas is a function of the state: a first attempt without it names
             // the sum, unless a transaction fails or the block is empty.
@@ -1453,16 +1547,30 @@ proptest::proptest! {
                 header.gas = u64::try_from(found).expect("the gas of a few transactions");
                 outcome = apply(&header);
             }
-            let Ok(ops) = outcome else {
+            let Ok(applied_block) = outcome else {
                 // A sender that was not funded, still at nonce 0 with no definition: the block
                 // is invalid and nothing is written.
                 continue;
             };
+            let ops = applied_block.writes;
             on_disk.write(ops.clone());
             in_memory.write(ops);
             block_hashes.push(header.hash());
             assert_same_state_and_undo_records(&on_disk, &in_memory, &block_hashes);
             proptest::prop_assert!(on_disk.block_undo(header.hash()).is_some());
+            // The keys that signed: each generated sender has one key, its first.
+            proptest::prop_assert_eq!(
+                on_disk.block_signer_keys(header.hash()),
+                Some(vec![
+                    SignerKeys {
+                        owner_keys: KeyBits::from_byte(0b1),
+                        custody_keys: KeyBits::NONE,
+                    };
+                    txs.len()
+                ])
+            );
+            // The generated chain queues no transfer, so no release phase examines a row.
+            proptest::prop_assert_eq!(on_disk.block_releases(header.hash()), Some(Vec::new()));
             applied.push((header, bytes_at_tip));
             parent_hash = header.hash();
         }
@@ -1470,12 +1578,54 @@ proptest::proptest! {
             let undo = on_disk
                 .block_undo(header.hash())
                 .expect("an applied block has an undo record");
-            let ops = executor.revert(&header, undo);
+            // No transfer of the generated chain waits and no row is examined: its blocks
+            // have no entry in the status index.
+            let ops = executor.revert(&header, undo, &[]);
             on_disk.write(ops.clone());
             in_memory.write(ops);
             proptest::prop_assert_eq!(accounts_table_bytes(&on_disk), bytes_before_block);
             proptest::prop_assert_eq!(on_disk.block_undo(header.hash()), None);
+            proptest::prop_assert_eq!(on_disk.block_signer_keys(header.hash()), None);
+            proptest::prop_assert_eq!(on_disk.block_releases(header.hash()), None);
             assert_same_state_and_undo_records(&on_disk, &in_memory, &block_hashes);
         }
     }
+}
+
+/// A directory holding `chain.redb`, a file whose one row is the `chain_meta` row `key` with
+/// `version` in eight big-endian bytes.
+fn file_with_meta_row(key: &str, version: u64) -> TempDir {
+    let directory = TempDir::new().unwrap();
+    let database = Database::create(directory.path().join("chain.redb")).unwrap();
+    let transaction = database.begin_write().unwrap();
+    transaction
+        .open_table(CHAIN_META)
+        .unwrap()
+        .insert(key, version.to_be_bytes().as_slice())
+        .unwrap();
+    transaction.commit().unwrap();
+    directory
+}
+
+/// The names of the tables of the file at `path`, sorted, and its `chain_meta` rows, by key.
+fn tables_and_meta_rows(path: &Path) -> (Vec<String>, Vec<(String, Vec<u8>)>) {
+    let database = Database::create(path).unwrap();
+    let read = database.begin_read().unwrap();
+    let mut table_names: Vec<String> = read
+        .list_tables()
+        .unwrap()
+        .map(|table| table.name().to_string())
+        .collect();
+    table_names.sort();
+    let meta_rows = read
+        .open_table(CHAIN_META)
+        .unwrap()
+        .iter()
+        .unwrap()
+        .map(|row| {
+            let (key, value) = row.unwrap();
+            (key.value().to_string(), value.value().to_vec())
+        })
+        .collect();
+    (table_names, meta_rows)
 }

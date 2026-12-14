@@ -37,7 +37,7 @@ function sent({ to, ...overrides }: Partial<SentTransaction> & { to?: string }):
     nonce: 1,
     transfers: [{ to: to ?? "0x" + "0f94".repeat(16), amount }],
     amount,
-    gas: 53_048,
+    gas: 53_176,
     maxFee: "106096",
     sentAt: now - 84_000,
     signingMs: 620,
@@ -78,6 +78,27 @@ describe("ActivityList", () => {
     fireEvent.click(within(row).getByRole("button", { name: "Show details" }));
     expect(within(row).getByText(txHash)).toBeDefined();
     fireEvent.click(within(row).getByRole("button", { name: "92 · position 4 · 36 deep" }));
+    expect(onOpenBlock).toHaveBeenCalledWith(92);
+  });
+
+  it("names who sent a transfer that waited, and the block that released it", () => {
+    // Included in block 80, released in block 92, the change's block.
+    const onOpenBlock = renderList(
+      [{ kind: "received", at: change.seenAt, change, amount: "2500000", besideMyTransfer: false }],
+      [{ txHash, sender, amount: "2500000", height: 80, position: 2, releasedAt: 92 }],
+    );
+    const row = screen.getByRole("listitem");
+    expect(within(row).getByText("Received from")).toBeDefined();
+    expect(within(row).getByTitle(sender)).toBeDefined();
+    expect(within(row).getByText("block 92 · 5 min ago")).toBeDefined();
+
+    fireEvent.click(within(row).getByRole("button", { name: "Show details" }));
+    expect(within(row).getByText("Included in block")).toBeDefined();
+    expect(within(row).getByText("Released in block")).toBeDefined();
+    expect(within(row).queryByText(/may have been replaced/)).toBeNull();
+    fireEvent.click(within(row).getByRole("button", { name: "80 · position 2 · 48 deep" }));
+    expect(onOpenBlock).toHaveBeenCalledWith(80);
+    fireEvent.click(within(row).getByRole("button", { name: "92 · 36 deep" }));
     expect(onOpenBlock).toHaveBeenCalledWith(92);
   });
 

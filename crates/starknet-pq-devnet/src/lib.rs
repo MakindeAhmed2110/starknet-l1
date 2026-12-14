@@ -13,12 +13,20 @@
 //! - [`devnet_rules`]: the consensus rules made of the above.
 //! - [`fake_payments`]: fabricated payments between the funded accounts, which the devnet's
 //!   wallet signs and sends in place of real users.
-//! - [`devnet_producer`]: the block producer library composed with the above, or a miner's
-//!   node or a wallet's (the `starknet-pq-miner` or the `starknet-pq-wallet` library on a node
-//!   that produces no blocks), and the run loop of the binary.
+//! - [`devnet_producer`]: the block producer library composed with the above, or a wallet's
+//!   node (the `starknet-pq-wallet` library on a node that produces no blocks), and the run
+//!   loop of the binary.
 //! - [`metrics_endpoint`]: the process's figures in the Prometheus text format, served over
 //!   HTTP for a monitoring system.
+//! - [`mining_rpc_config`]: the mining calls' port as the command line asks for it, and the
+//!   credentials it makes of that.
 //! - [`cli`]: the command line.
+//! - [`rpc_miner_config`]: the command line of a miner that is given its work over a producer's
+//!   mining RPC and runs no node, and where its credentials come from.
+//! - [`rpc_miner`]: that miner as a process: the hashing threads and the task that fetches their
+//!   work (the `starknet-pq-miner` library), with status lines.
+//! - [`local_miner`]: that miner beside a launched process, on its mining calls served on a
+//!   loopback port, for flows and demos that need blocks.
 //!
 //! Peers come from the command line and the storage is in memory; both are the block producer library's
 //! current limits, not devnet choices.
@@ -29,4 +37,8 @@ pub mod devnet_producer;
 pub mod devnet_rules;
 pub mod difficulty_adjustment;
 pub mod fake_payments;
+pub mod local_miner;
 pub mod metrics_endpoint;
+pub mod mining_rpc_config;
+pub mod rpc_miner;
+pub mod rpc_miner_config;

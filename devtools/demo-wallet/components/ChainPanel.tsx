@@ -1,7 +1,15 @@
 "use client";
 
 import { formatAmount } from "@/lib/amounts";
-import { type ChainSummary, SPARKLINE_BLOCKS, type TipHealth, blockStats, inWindow, touches } from "@/lib/chain";
+import {
+  type ChainSummary,
+  SPARKLINE_BLOCKS,
+  type TipHealth,
+  blockStats,
+  inWindow,
+  touches,
+  txKindLabel,
+} from "@/lib/chain";
 import type { BlockInfo, Tip } from "@/lib/nodeApi";
 import { timeAgo } from "@/lib/timeAgo";
 
@@ -413,11 +421,16 @@ function BlockTransactions(props: { block: BlockInfo; me: string | undefined; my
                   <CopyChip value={tx.hash} what="transaction hash" />
                   <span className="party">
                     <CopyChip value={tx.sender} what="sender address" />
-                    <span aria-hidden="true" className="label">
-                      →
-                    </span>
+                    {first !== undefined && (
+                      <span aria-hidden="true" className="label">
+                        →
+                      </span>
+                    )}
                     {first !== undefined && <CopyChip value={first.recipient} what="recipient address" />}
                     {tx.transfers.length > 1 && <span className="label">+{tx.transfers.length - 1} more</span>}
+                    {/* What is not a payment says what it is; an account's first transaction declares it. */}
+                    {txKindLabel(tx) !== undefined && <span className="label">{txKindLabel(tx)}</span>}
+                    {tx.definition !== null && <span className="label">Declares the account</span>}
                     {mine && <span className="pill mine">Yours</span>}
                   </span>
                   <span className="right num">{tx.transfers.length}</span>

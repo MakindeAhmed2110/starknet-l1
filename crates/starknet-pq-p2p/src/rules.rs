@@ -5,19 +5,19 @@
 use std::fmt;
 use std::num::NonZeroU64;
 
+use crate::aux_pow::ChainId;
 use crate::block::BlockHeader;
+use crate::compact_target::CompactTarget;
 use crate::hash::BlockHash;
-use crate::seal::ChainId;
 use crate::storage::StoredHeader;
-use crate::units::Target;
 
 /// Denominator of the base-price steps: a step of 1000 is a factor of 2 per block.
 pub const PRICE_STEP_PER_MILLE: u64 = 1_000;
 
 /// The consensus rules the peer protocol defers to.
 pub trait ConsensusRules {
-    /// The ID that fixes this chain's slot in a miner's aux Merkle tree: a seal is checked
-    /// against it ([`crate::seal::Seal::check`]).
+    /// The ID that fixes this chain's slot in a miner's aux Merkle tree: an AuxPoW is checked
+    /// against it ([`crate::aux_pow::AuxPow::check`]).
     fn chain_id(&self) -> ChainId;
 
     /// The target a child of `parent` must carry (the Work rule). `ancestor` resolves the
@@ -28,7 +28,7 @@ pub trait ConsensusRules {
         &self,
         parent: &StoredHeader,
         ancestor: &dyn Fn(BlockHash) -> Option<StoredHeader>,
-    ) -> Option<Target>;
+    ) -> Option<CompactTarget>;
 
     /// The base price a child of `parent` must carry (the Price rule), from the parent's base
     /// price and gas.
@@ -220,7 +220,7 @@ impl BasePriceRule {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FixedTargetRules {
     pub chain_id: ChainId,
-    pub target: Target,
+    pub target: CompactTarget,
     pub base_price: BasePriceRule,
     /// The reward minted per block (design §6.4): constant.
     pub reward: u128,
@@ -235,7 +235,7 @@ impl ConsensusRules for FixedTargetRules {
         &self,
         _parent: &StoredHeader,
         _ancestor: &dyn Fn(BlockHash) -> Option<StoredHeader>,
-    ) -> Option<Target> {
+    ) -> Option<CompactTarget> {
         Some(self.target)
     }
 
@@ -258,7 +258,7 @@ pub(crate) mod test_support {
     pub fn rules() -> FixedTargetRules {
         FixedTargetRules {
             chain_id: TEST_CHAIN_ID,
-            target: Target::EASIEST,
+            target: CompactTarget::EASIEST,
             base_price: BasePriceRule::constant(NonZeroU64::MIN),
             reward: 1_000_000,
         }

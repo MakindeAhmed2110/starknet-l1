@@ -65,14 +65,6 @@ pub(crate) struct DelayedQueueInBlock {
     next_sequence_number: TableInBlock<(), u64>,
 }
 
-/// The row of the tip's queue under `key`, `None` when it holds none there.
-fn row_at_tip(storage: &impl StateStorage, key: DelayedTransferKey) -> Option<DelayedTransfer> {
-    storage
-        .first_delayed_transfer(key)
-        .filter(|(found_key, _)| *found_key == key)
-        .map(|(_, delayed_transfer)| delayed_transfer)
-}
-
 impl DelayedQueueInBlock {
     /// The tip's queue, with nothing written.
     pub(crate) fn new() -> Self {
@@ -214,6 +206,14 @@ impl DelayedQueueInBlock {
         );
         rows.chain(next_sequence_number)
     }
+}
+
+/// The row of the tip's queue under `key`, `None` when it holds none there.
+fn row_at_tip(storage: &impl StateStorage, key: DelayedTransferKey) -> Option<DelayedTransfer> {
+    storage
+        .first_delayed_transfer(key)
+        .filter(|(found_key, _)| *found_key == key)
+        .map(|(_, delayed_transfer)| delayed_transfer)
 }
 
 #[cfg(test)]

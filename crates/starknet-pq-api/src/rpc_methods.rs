@@ -7,10 +7,11 @@ use jsonrpsee::core::RegisterMethodError;
 use jsonrpsee::types::error::{INVALID_PARAMS_CODE, INVALID_PARAMS_MSG};
 use jsonrpsee::types::{ErrorObjectOwned, Params};
 use ledger_core::decode_exact;
-use starknet_pq_net::service::{AccountAtTip, NodeHandle, ServiceStopped};
+use starknet_pq_net::service::{AccountAtTip, BlockParts, NodeHandle, ServiceStopped};
 use starknet_pq_p2p::node::{Placement, Refusal, SubmitOutcome};
 use starknet_pq_p2p::storage::ChainTip;
 use starknet_pq_p2p::transaction::{MAX_TRANSACTION_BYTES, Transaction};
+use starknet_pq_p2p::tx_execution::TxFailure;
 use tokio::sync::Semaphore;
 
 use crate::api_error::ApiError;
@@ -47,127 +48,6 @@ impl From<ServiceStopped> for ApiError {
     fn from(_: ServiceStopped) -> Self {
         Self::NodeStopped
     }
-}
-
-/// The error of a parameter that parsed as JSON but names no valid value.
-fn invalid_param(name: &str, reason: impl core::fmt::Display) -> ErrorObjectOwned {
-    ErrorObjectOwned::owned(
-        INVALID_PARAMS_CODE,
-        INVALID_PARAMS_MSG,
-        Some(format!("{name}: {reason}")),
-    )
-}
-
-/// Fails a read pinned to `at` when it was made at another tip.
-fn check_pinned(at: Option<DigestParam>, tip: ChainTip) -> Result<(), ApiError> {
-    match at {
-        Some(at) if at.block_hash() != tip.hash => Err(ApiError::TipMoved { tip: tip.into() }),
-        _ => Ok(()),
-    }
-}
-
-async fn get_tip(context: &ApiContext) -> Result<TipResult, ApiError> {
-    // The tip's header is always in the node's index; without it the node is not sound.
-    let tip = context
-        .node
-        .tip_with_header()
-        .await?
-        .ok_or(ApiError::NodeStopped)?;
-    Ok(tip.into())
-}
-
-async fn get_account(
-    context: &ApiContext,
-    params: AccountParams,
-) -> Result<AccountResult, ApiError> {
-    let address = params.address.address();
-    let account = context.node.account_at_tip(address).await?;
-    check_pinned(params.at, account.tip)?;
-    Ok(AccountResult::new(address, &account))
-}
-
-async fn get_transaction_status(
-    context: &ApiContext,
-    params: StatusParams,
-) -> Result<TxStatusResult, ApiError> {
-    let status = context.node.tx_status(params.hash.tx_hash()).await?;
-    check_pinned(params.at, status.tip)?;
-    Ok(status.into())
-}
-
-async fn get_block(
-    context: &ApiContext,
-    params: BlockParams,
-) -> Result<Option<BlockResult>, ApiError> {
-    let block = context
-        .node
-        .block_contents(params.block_id.0, params.bodies)
-        .await?;
-    Ok(block.map(|block| BlockResult::new(&block, params.bodies)))
-}
-
-/// The error of a refused transaction. `sender_account` is the sender's account as the node
-/// held it in the turn that refused the transaction, so the nonce and the pool transaction an
-/// error carries are those the refusal was decided against.
-fn refusal_error(refusal: Refusal, sender_account: &AccountAtTip) -> ApiError {
-    let expected_nonce = sender_account.record.nonce.0;
-    match refusal {
-        Refusal::Expired => ApiError::NonceExpired { expected_nonce },
-        Refusal::NonceAhead => ApiError::NonceAhead { expected_nonce },
-        Refusal::MarginNotMet => ApiError::MarginNotMet {
-            pool_tx: sender_account.pool_tx,
-        },
-        Refusal::GasAboveMax => ApiError::GasAboveMax,
-        Refusal::BalanceNotCovered => ApiError::BalanceNotCovered,
-        Refusal::PoolFull => ApiError::PoolFull,
-        Refusal::WaitingFull => ApiError::WaitingFull,
-    }
-}
-
-async fn submit_transaction(
-    context: &ApiContext,
-    params: SubmitParams,
-) -> Result<SubmitResult, ErrorObjectOwned> {
-    let bytes = from_hex(&params.transaction, MAX_TRANSACTION_BYTES)
-        .map_err(|error| invalid_param("transaction", error))?;
-    let transaction: Transaction =
-        decode_exact(&bytes).map_err(|error| ApiError::MalformedTransaction {
-            reason: error.to_string(),
-        })?;
-    // The signature is verified here, off the node's service loop, so one that does not verify
-    // never takes the loop's time. The node verifies again what it is handed, as it does a
-    // transaction from a peer.
-    let permit = Arc::clone(&context.signature_checks)
-        .acquire_owned()
-        .await
-        .map_err(|_| ApiError::NodeStopped)?;
-    let (transaction, verifies) = tokio::task::spawn_blocking(move || {
-        let verifies = transaction.verify().is_ok();
-        drop(permit);
-        (transaction, verifies)
-    })
-    .await
-    .map_err(|_| ApiError::NodeStopped)?;
-    if !verifies {
-        return Err(ApiError::InvalidSignature.into());
-    }
-    let tx_id = transaction.tx_hash();
-    let report = context
-        .node
-        .submit_transaction_reporting(transaction)
-        .await
-        .map_err(ApiError::from)?;
-    let status = match report.outcome {
-        SubmitOutcome::Placed(Placement::Pool) => StatusName::Pool,
-        SubmitOutcome::Placed(Placement::Waiting) => StatusName::Waiting,
-        SubmitOutcome::AlreadyIncluded => StatusName::Included,
-        SubmitOutcome::Placed(Placement::Refused(refusal)) => {
-            return Err(refusal_error(refusal, &report.sender_account).into());
-        }
-        SubmitOutcome::InvalidSignature => return Err(ApiError::InvalidSignature.into()),
-        SubmitOutcome::NeverIncludable => return Err(ApiError::NeverIncludable.into()),
-    };
-    Ok(SubmitResult::new(tx_id, status))
 }
 
 /// The API's methods on `node`, answering `spq_getNetwork` with `network` and verifying at
@@ -224,6 +104,189 @@ pub fn rpc_module(
         },
     )?;
     Ok(module)
+}
+
+/// The error of a parameter that parsed as JSON but names no valid value.
+fn invalid_param(name: &str, reason: impl core::fmt::Display) -> ErrorObjectOwned {
+    ErrorObjectOwned::owned(
+        INVALID_PARAMS_CODE,
+        INVALID_PARAMS_MSG,
+        Some(format!("{name}: {reason}")),
+    )
+}
+
+/// Fails a read pinned to `at` when it was made at another tip.
+fn check_pinned(at: Option<DigestParam>, tip: ChainTip) -> Result<(), ApiError> {
+    match at {
+        Some(at) if at.block_hash() != tip.hash => Err(ApiError::TipMoved { tip: tip.into() }),
+        _ => Ok(()),
+    }
+}
+
+async fn get_tip(context: &ApiContext) -> Result<TipResult, ApiError> {
+    // The tip's header is always in the node's index; without it the node is not sound.
+    let tip = context
+        .node
+        .tip_with_header()
+        .await?
+        .ok_or(ApiError::NodeStopped)?;
+    Ok(tip.into())
+}
+
+async fn get_account(
+    context: &ApiContext,
+    params: AccountParams,
+) -> Result<AccountResult, ApiError> {
+    let address = params.address.address();
+    let account = context.node.account_at_tip(address).await?;
+    check_pinned(params.at, account.tip)?;
+    AccountResult::new(address, &account, &context.network.delay_params)
+}
+
+async fn get_transaction_status(
+    context: &ApiContext,
+    params: StatusParams,
+) -> Result<TxStatusResult, ApiError> {
+    let tx_id = params.hash.tx_hash();
+    let status = context.node.tx_status(tx_id).await?;
+    check_pinned(params.at, status.tip)?;
+    TxStatusResult::new(tx_id, status)
+}
+
+async fn get_block(
+    context: &ApiContext,
+    params: BlockParams,
+) -> Result<Option<BlockResult>, ApiError> {
+    let parts = BlockParts {
+        bodies: params.bodies,
+        releases: params.releases,
+    };
+    let block = context
+        .node
+        .block_contents(params.block_id.0, parts)
+        .await?;
+    block
+        .map(|block| BlockResult::new(&block, parts))
+        .transpose()
+}
+
+/// The error of a refused transaction. `sender_account` is the sender's account as the node
+/// held it in the turn that refused the transaction, so the nonce and the pool transaction an
+/// error carries are those the refusal was decided against.
+fn refusal_error(refusal: Refusal, sender_account: &AccountAtTip) -> ApiError {
+    let expected_nonce = sender_account.record.nonce.0;
+    match refusal {
+        Refusal::Expired => ApiError::NonceExpired { expected_nonce },
+        Refusal::NonceAhead => ApiError::NonceAhead { expected_nonce },
+        Refusal::MarginNotMet => ApiError::MarginNotMet {
+            pool_tx: sender_account.pool_tx,
+        },
+        Refusal::BalanceNotCovered => ApiError::BalanceNotCovered,
+        Refusal::PoolFull => ApiError::PoolFull,
+        Refusal::WaitingFull => ApiError::WaitingFull,
+        Refusal::RuleNotMet(failure) => rule_error(failure),
+    }
+}
+
+/// The error of a refusal by a rule of execution: a code of its own for each refusal of the
+/// account design (`docs/agents/ACCOUNT_TX_DESIGN.md`, 4.4), and `RULE_NOT_MET` with the
+/// rule's name for any other; `BROKEN_STATE` for a rule of the state that is broken: the
+/// transaction is refused all the same, but not for what it asks. A transfer with no
+/// recipient is among the refusals of 4.4, and no rule refuses it here: the node refuses it
+/// before any rule, as one no block can include ([`ApiError::NeverIncludable`]).
+fn rule_error(failure: TxFailure) -> ApiError {
+    match failure {
+        TxFailure::TransferBlockedByPendingChange => ApiError::TransferBlocked,
+        TxFailure::ChangeWeakerThanPending { pending_signer_set } => {
+            ApiError::ChangeWeakerThanPending { pending_signer_set }
+        }
+        TxFailure::ChangeInsideSpacing { spacing_end } => {
+            ApiError::ChangeInsideSpacing { spacing_end }
+        }
+        TxFailure::SignerSetNotAllowed { signer_set } => {
+            ApiError::SignerSetNotAllowed { signer_set }
+        }
+        TxFailure::PriorityFeeAboveCap { priority, cap } => {
+            ApiError::PriorityAboveCap { priority, cap }
+        }
+        TxFailure::WatchtowerNotOnWhitelist { watchtower } => {
+            ApiError::WatchtowerNotOnWhitelist { watchtower }
+        }
+        TxFailure::ConfigNamesItself => ApiError::ConfigNamesItself,
+        TxFailure::AlertLevelNamesNoStep { level } => ApiError::AlertLevelNamesNoStep { level },
+        TxFailure::AlertStepNotAboveActive { active_level } => {
+            ApiError::AlertNotAboveActive { active_level }
+        }
+        TxFailure::RecoveryOff => ApiError::RecoveryOff,
+        TxFailure::BrokenInvariant(invariant) => ApiError::BrokenState {
+            reason: format!("{invariant:?}"),
+        },
+        // The rules without a code of their own. Listed, so that a new rule is given its
+        // error here and does not fall under this one unseen.
+        TxFailure::WrongNetwork { .. }
+        | TxFailure::Body(_)
+        | TxFailure::NoRecipient
+        | TxFailure::Nonce { .. }
+        | TxFailure::DelayNotAllowed(_)
+        | TxFailure::NoDefinition
+        | TxFailure::NotAKey { .. }
+        | TxFailure::ThresholdNotMet { .. }
+        | TxFailure::SignersNotOfSignerSet { .. }
+        | TxFailure::CustodianHasNoDefinition
+        | TxFailure::ChangeInvalid(_)
+        | TxFailure::TimestampPastBound { .. }
+        | TxFailure::PriceBelowBase
+        | TxFailure::Balance
+        | TxFailure::Overflow => ApiError::RuleNotMet {
+            rule: format!("{failure:?}"),
+        },
+    }
+}
+
+async fn submit_transaction(
+    context: &ApiContext,
+    params: SubmitParams,
+) -> Result<SubmitResult, ErrorObjectOwned> {
+    let bytes = from_hex(&params.transaction, MAX_TRANSACTION_BYTES)
+        .map_err(|error| invalid_param("transaction", error))?;
+    let transaction: Transaction =
+        decode_exact(&bytes).map_err(|error| ApiError::MalformedTransaction {
+            reason: error.to_string(),
+        })?;
+    // The signature is verified here, off the node's service loop, so one that does not verify
+    // never takes the loop's time. The node verifies again what it is handed, as it does a
+    // transaction from a peer.
+    let permit = Arc::clone(&context.signature_checks)
+        .acquire_owned()
+        .await
+        .map_err(|_| ApiError::NodeStopped)?;
+    let (transaction, verifies) = tokio::task::spawn_blocking(move || {
+        let verifies = transaction.verify_signatures().is_ok();
+        drop(permit);
+        (transaction, verifies)
+    })
+    .await
+    .map_err(|_| ApiError::NodeStopped)?;
+    if !verifies {
+        return Err(ApiError::InvalidSignature.into());
+    }
+    let tx_id = transaction.tx_hash();
+    let report = context
+        .node
+        .submit_transaction_reporting(transaction)
+        .await
+        .map_err(ApiError::from)?;
+    let status = match report.outcome {
+        SubmitOutcome::Placed(Placement::Pool) => StatusName::Pool,
+        SubmitOutcome::Placed(Placement::Waiting) => StatusName::Waiting,
+        SubmitOutcome::AlreadyIncluded => StatusName::Included,
+        SubmitOutcome::Placed(Placement::Refused(refusal)) => {
+            return Err(refusal_error(refusal, &report.sender_account).into());
+        }
+        SubmitOutcome::InvalidSignature => return Err(ApiError::InvalidSignature.into()),
+        SubmitOutcome::NeverIncludable => return Err(ApiError::NeverIncludable.into()),
+    };
+    Ok(SubmitResult::new(tx_id, status))
 }
 
 #[cfg(test)]

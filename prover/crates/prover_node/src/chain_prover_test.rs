@@ -6,10 +6,10 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
+use starknet_pq_authorization_proof::{ProofBytes, ProofOutput};
 use starknet_pq_devnet::chain_params::ChainParams;
 use starknet_pq_net::service::{NodeHandle, ServiceConfig, start};
 use starknet_pq_net::transport::NoSessionAuth;
-use starknet_pq_p2p::authorization_proof::{ProofBytes, ProofOutput};
 use starknet_pq_p2p::chain_proof::ChainProof;
 use starknet_pq_p2p::hash::BlockHash;
 use starknet_pq_p2p::interval_size::IntervalSize;

@@ -40,6 +40,18 @@ export interface SentTransaction {
   signingMs: number;
   /** The node's answer to the submission. */
   answer: SubmitOutcome;
+  /**
+   * The fault the wallet put in it on purpose, with its checks off (`lib/faults.ts`), as the
+   * picker names it; absent for a transaction sent as built.
+   */
+  fault?: string | undefined;
+  /**
+   * Whether its transfers wait for their release, as the signer priced it: the block that
+   * includes it takes the fee alone, and a later block the amounts. Absent: paid in its block.
+   */
+  waits?: boolean;
+  /** The guardian that co-signed it, as the wallet names it; absent for one the owner signed alone. */
+  coSignedBy?: string | undefined;
   /** The latest status read; `undefined` until the first read. */
   status: TxStatus | undefined;
 }
@@ -49,16 +61,30 @@ export const MAX_SENT_KEPT = 100;
 
 /**
  * Whether the wallet still asks the node about `sent`: accepted (or sent with its answer lost),
- * and neither in a block nor unknown to the node. A transaction the node no longer knows, after
- * its pool dropped it or a devnet started over, is closed: it no longer holds the account's next
- * transaction back.
+ * and neither in a block nor unknown to the node, or in a block with transfers that wait for
+ * their release. A transaction the node no longer knows, after its pool dropped it or a devnet
+ * started over, is closed: it no longer holds the account's next transaction back.
  */
 export function isOpen(sent: SentTransaction): boolean {
   if (sent.answer.kind === "refused") {
     return false;
   }
-  const status = sent.status?.kind;
-  return status !== "included" && status !== "unknown";
+  const status = sent.status;
+  if (status?.kind === "included") {
+    // A delayed transfer is read until its release or drop, and then until the height of the
+    // block that did it is read, which Activity places its amounts by.
+    const delayed = status.delayed;
+    return delayed?.state === "waiting" || (delayed?.blockHash !== undefined && delayed.blockHeight === undefined);
+  }
+  return status?.kind !== "unknown";
+}
+
+/**
+ * Whether `sent` holds its account's next transaction back: open, and not in a block. One in a
+ * block whose transfers wait has used its nonce.
+ */
+export function holdsNonce(sent: SentTransaction): boolean {
+  return isOpen(sent) && sent.status?.kind !== "included";
 }
 
 /** How much an answer says the node may hold the transaction: a refusal least. */
@@ -69,13 +95,24 @@ const ANSWER_RANK: Record<SubmitOutcome["kind"], number> = { refused: 0, unconfi
  * its body and not its signature, so the same transfer at the same nonce, sent again, has the
  * same hash. The entry takes the answer that says most that the node may hold it (accepted over
  * lost over refused), the newer of equals. When that is `newer`'s, so is the status, and an
- * entry the poll had closed (refused, unknown to the node) is asked about again. It keeps
+ * entry the poll had closed (refused, unknown to the node) is asked about again; one `older`
+ * read in a block keeps that status until `newer` has one. It keeps
  * `older`'s send time, when the transaction first went out.
  */
 export function mergeSends(older: SentTransaction, newer: SentTransaction): SentTransaction {
   const newerWins = ANSWER_RANK[newer.answer.kind] >= ANSWER_RANK[older.answer.kind];
   const winner = newerWins ? newer : older;
-  return { ...older, answer: winner.answer, status: winner.status, sentAt: Math.min(older.sentAt, newer.sentAt) };
+  // The fault goes with the answer: a broken copy that was refused and a sound one the node took
+  // share the body's hash.
+  return {
+    ...older,
+    answer: winner.answer,
+    // A copy sent again after the first was in a block has no status yet: the block's stays, so
+    // the entry neither loses its height nor holds the account's nonce until the next poll.
+    status: winner.status ?? (older.status?.kind === "included" ? older.status : undefined),
+    fault: winner.fault,
+    sentAt: Math.min(older.sentAt, newer.sentAt),
+  };
 }
 
 /**
@@ -160,7 +197,27 @@ export function describeSent(sent: SentTransaction): string {
 }
 
 /** The status pill a sent transaction shows, by name. */
-export type SentPill = "Included" | "Pending" | "Waiting" | "Unconfirmed" | "Replaced" | "Unknown" | "Refused";
+export type SentPill =
+  | "Included"
+  | "Pending"
+  | "Waiting"
+  | "Unconfirmed"
+  | "Replaced"
+  | "Unknown"
+  | "Refused"
+  | "Delayed"
+  | "Released"
+  | "Dropped";
+
+/**
+ * `seconds` since the Unix epoch as a time of day in UTC: "14:03:20 UTC". Past the range of a
+ * `Date`, the seconds themselves: "9000000000000 s".
+ */
+export function utcTime(seconds: number): string {
+  const date = new Date(seconds * 1000);
+  // Past the range of a date, as a malformed status could give: the seconds themselves.
+  return Number.isNaN(date.getTime()) ? `${seconds} s` : `${date.toISOString().slice(11, 19)} UTC`;
+}
 
 /** Where a sent transaction stands, for its Activity row. */
 export interface SentState {
@@ -193,13 +250,40 @@ export function sentState(sent: SentTransaction, senderNonce: number | undefined
   }
   const kind = status?.kind ?? (sent.answer.kind === "accepted" ? sent.answer.where : "pool");
   switch (kind) {
-    case "included":
-      return {
-        pill: "Included",
-        inFlight: false,
-        where: status?.kind === "included" ? `block ${status.height.toLocaleString("en-US")}` : "in a block",
-        note: undefined,
-      };
+    case "included": {
+      const where = status?.kind === "included" ? `block ${status.height.toLocaleString("en-US")}` : "in a block";
+      const delayed = status?.kind === "included" ? status.delayed : undefined;
+      switch (delayed?.state) {
+        case undefined:
+          return { pill: "Included", inFlight: false, where, note: undefined };
+        case "waiting":
+          return {
+            pill: "Delayed",
+            inFlight: true,
+            where: `${where}, releases at ${utcTime(delayed.releaseTime)}`,
+            note: `The fee is paid. Its transfers wait for their release: the first block stamped ${utcTime(
+              delayed.releaseTime,
+            )} or later pays them. A config change of this account before then cancels them.`,
+          };
+        case "released":
+          return {
+            pill: "Released",
+            inFlight: false,
+            where,
+            note: `A block released its transfers at ${utcTime(delayed.releaseTime)} or later, and paid them.`,
+          };
+        case "dropped":
+          return {
+            pill: "Dropped",
+            inFlight: false,
+            where,
+            note:
+              delayed.reason === "insufficient_funds"
+                ? "At its release the balance did not cover the amounts, so the transfers were dropped. The fee was paid; the amounts never left."
+                : "A config change of this account canceled its transfers. The fee was paid; the amounts never left.",
+          };
+      }
+    }
     case "waiting":
       return {
         pill: "Waiting",

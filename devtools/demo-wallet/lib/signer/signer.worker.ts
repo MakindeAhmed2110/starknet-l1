@@ -12,7 +12,6 @@ import init, {
   WalletKey,
   blockGasLimit,
   decodeTransaction,
-  previewTransfer,
   seedLength,
 } from "../../signer-pkg/demo_wallet_signer.js";
 import { type KeyRef, keyName } from "../accounts";
@@ -31,7 +30,14 @@ function loadKey(ref: KeyRef): { key: WalletKey; loadMs: number } {
   const started = performance.now();
   const key =
     ref.kind === "funded"
-      ? WalletKey.funded(BigInt(ref.network), ref.index, ref.scheme)
+      ? WalletKey.funded(
+          BigInt(ref.network),
+          ref.index,
+          ref.scheme,
+          BigInt(ref.blockIntervalSecs),
+          BigInt(ref.minTransferDelaySecs),
+          BigInt(ref.maxTransferDelaySecs),
+        )
       : WalletKey.fromSeed(ref.scheme, ref.seed);
   const loadMs = performance.now() - started;
   keys.set(name, key);
@@ -42,25 +48,28 @@ function handle(request: SignerRequest): unknown {
   switch (request.op) {
     case "loadKey": {
       const { key, loadMs } = loadKey(request.key);
-      const info: KeyInfo = { address: key.address, publicKey: key.publicKey, scheme: key.scheme, loadMs };
+      const info: KeyInfo = {
+        address: key.address,
+        publicKey: key.publicKey,
+        scheme: key.scheme,
+        guardian: key.guardian ?? null,
+        loadMs,
+      };
       return info;
     }
-    case "signTransfer": {
+    case "signAction": {
       const { key } = loadKey(request.key);
+      const guardian = request.guardian === undefined ? undefined : loadKey(request.guardian).key;
+      const json = JSON.stringify(request.request);
       const started = performance.now();
-      const signed = JSON.parse(key.signTransfer(JSON.stringify(request.request)));
+      const signed = JSON.parse(guardian === undefined ? key.signAction(json) : key.coSignAction(json, guardian));
       return { ...signed, signingMs: performance.now() - started };
     }
-    case "previewTransfer":
-      return JSON.parse(
-        previewTransfer(
-          request.sender,
-          JSON.stringify(request.request),
-          request.numCreatedRecords,
-          request.basePrice,
-          request.balance,
-        ),
-      );
+    case "previewAction": {
+      // The account's own key: its first action is priced with its declaration.
+      const { key } = loadKey(request.key);
+      return JSON.parse(key.previewAction(JSON.stringify(request.request), JSON.stringify(request.context)));
+    }
     case "decodeTransaction":
       return JSON.parse(decodeTransaction(request.raw));
     case "seedLength":

@@ -1,26 +1,28 @@
-# The miner: a pod that follows the chain, takes the block candidates of every producer and
-# seals one at a time with proof of work. It is the only pod that hashes: without it the
-# producers make no blocks. More replicas are more miners (miner-0, miner-1, …), each with its
-# own draws; the difficulty adjustment takes their hash rate in at the next period.
-apiVersion: v1
-kind: Service
-metadata:
-  name: miner
-spec:
-  clusterIP: None
-  selector:
-    app: spq-miner
-  ports:
-    - name: p2p
-      port: 9000
----
+# The miners, the only pods that hash: without one the producers make no blocks. A miner is
+# no node: it asks one producer for work over its mining calls (`createauxblock`), hashes it
+# and hands the proofs in (`submitauxblock`), as pool software does. miner-<i> calls producer
+# <i modulo PRODUCERS>, so the replicas are spread over the producers; a producer nobody calls
+# makes no block of its own and follows the others. More replicas are more hash rate, which
+# the difficulty adjustment takes in at the next period.
+#
+# A miner authenticates with the `cookie` key of the `spq-mining` Secret, one line of
+# `user:password`; the producers hold the salted hash of that password, its `auth` key
+# (producers.yaml). A miner whose Secret is missing does not start, and one whose password
+# the producers do not know is refused at every call, which its status line counts under
+# `polls failed`.
+#
+# It keeps nothing and listens on nothing: no data volume (the Secret is its only mount), no Service, no probe, and no metrics
+# endpoint yet. Its log is its status line, every STATUS_SECS:
+# `miner: hashes … | proofs accepted … refused … failed … | polls failed …`.
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
   name: miner
 spec:
+  # No Service governs these pods: a StatefulSet is used for the ordinal in each pod's name.
   serviceName: miner
-  replicas: 1
+  # One per producer: keep equal to PRODUCERS in config.yaml, or raise it for more hash rate.
+  replicas: 3
   podManagementPolicy: Parallel
   selector:
     matchLabels:
@@ -29,28 +31,12 @@ spec:
     metadata:
       labels:
         app: spq-miner
-      # For a Prometheus that finds its targets by annotation. Google Managed Prometheus
-      # does not read these: it takes pod-monitoring.yaml.
-      annotations:
-        prometheus.io/scrape: "true"
-        prometheus.io/port: "9464"
-        prometheus.io/path: /metrics
     spec:
       terminationGracePeriodSeconds: 30
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
         fsGroup: 10001
-      # The volumes are pd-balanced Persistent Disks, from the default storage class
-      # (standard-rwo), which N4 machines cannot attach; GKE clusters may have N4 node pools.
-      affinity:
-        nodeAffinity:
-          requiredDuringSchedulingIgnoredDuringExecution:
-            nodeSelectorTerms:
-              - matchExpressions:
-                  - key: cloud.google.com/machine-family
-                    operator: NotIn
-                    values: [n4]
       containers:
         - name: miner
           image: spq-devnet
@@ -61,45 +47,34 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.name
+            # Unset, a miner's blocks pay the reward address of the producer it mines on,
+            # which that producer counts as its own blocks (`spq_chain_own_blocks`). To pay
+            # another address, 64 hex digits, for every miner:
+            # - name: REWARD_ADDRESS
+            #   value: "…"
+            # Hashing threads. The CPU request below is one core for each.
+            - name: MINER_THREADS
+              value: "1"
           envFrom:
             - configMapRef:
                 name: spq-network
-          ports:
-            - name: p2p
-              containerPort: 9000
-            # Keep equal to METRICS_PORT in config.yaml.
-            - name: metrics
-              containerPort: 9464
           resources:
-            # Sealing keeps one core busy; the rest is for the network and for validating the
-            # chain. With less than a full core for the hashing the blocks come slower until
-            # the difficulty follows. Expect the miner to use one core (990 to 1000 millicores
-            # in kubectl top) and about 175 MiB after 1.5 hours.
+            # Each hashing thread keeps one core busy; the calls take next to nothing.
             requests:
-              cpu: "2"
-              memory: 512Mi
+              cpu: "1"
+              memory: 64Mi
             limits:
-              memory: 2Gi
-          # The port opens once the node has read its chain back from its volume, which takes
-          # longer as the chain grows (producers.yaml has the figures). Until then the pod is
-          # not ready and the liveness probe waits; after 15 minutes the kubelet restarts it.
-          startupProbe:
-            tcpSocket:
-              port: p2p
-            periodSeconds: 10
-            failureThreshold: 90
-          livenessProbe:
-            tcpSocket:
-              port: p2p
-            periodSeconds: 30
+              memory: 256Mi
           volumeMounts:
-            - name: data
-              mountPath: /data
-  volumeClaimTemplates:
-    - metadata:
-        name: data
-      spec:
-        accessModes: [ReadWriteOnce]
-        resources:
-          requests:
-            storage: 20Gi
+            - name: mining
+              mountPath: /mining
+              readOnly: true
+      volumes:
+        - name: mining
+          secret:
+            secretName: spq-mining
+            # Readable by the pod's user through its group, and by nobody else.
+            defaultMode: 0440
+            items:
+              - key: cookie
+                path: cookie

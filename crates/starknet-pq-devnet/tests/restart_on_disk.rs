@@ -4,14 +4,20 @@
 //! the two continue the chain. A data directory of another network is refused. And the order
 //! in which processes start does not matter.
 
+#![expect(
+    clippy::unwrap_used,
+    reason = "a helper of a flow test fails the test by panicking"
+)]
+
 use std::net::SocketAddr;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use starknet_pq_devnet::chain_params::{ChainParams, reward_address};
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, DevnetProducer, launch};
+use starknet_pq_devnet::local_miner::LocalMiner;
 use starknet_pq_p2p::storage::{AccountRecord, ChainTip};
-use starknet_pq_p2p::transaction::{Nonce, SignatureScheme};
+use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::{Height, NetworkId};
 use tempfile::TempDir;
 
@@ -41,14 +47,13 @@ fn config(peers: Vec<SocketAddr>, data_dir: Option<&Path>) -> DevnetConfig {
         params: PARAMS,
         relay_txs: true,
         producer_id: None,
-        miner: false,
-        job_refresh: Duration::from_secs(1),
         payment_interval: None,
         split_accounts: false,
         seed: 1,
         data_dir: data_dir.map(Path::to_path_buf),
         metrics_listen: None,
         api_listen: None,
+        mining_rpc: None,
         wallet_accounts: None,
         status_interval: Duration::from_secs(1),
         run_for: None,
@@ -121,10 +126,10 @@ async fn a_restarted_producer_continues_from_its_stored_tip_and_state() {
     let producer_dir = directory.path().join("producer");
     let wallet_dir = directory.path().join("wallet");
 
-    // First run: the producer's blocks, sealed by a miner, hold the wallet's payments.
+    // First run: the producer's blocks, which a miner mines, hold the wallet's payments.
     let producer = launch(&producer_config(&producer_dir)).await.unwrap();
     let producer_addr = producer.handle().local_addr().unwrap();
-    let miner = launch(&config(vec![], None).miner_of_network(vec![producer_addr]))
+    let miner = LocalMiner::launch(&producer, reward_address(PRODUCER))
         .await
         .unwrap();
     let wallet = launch(&wallet_config(producer_addr, &wallet_dir))
@@ -135,6 +140,7 @@ async fn a_restarted_producer_continues_from_its_stored_tip_and_state() {
     })
     .await;
     let seen_tip = producer.handle().tip().await.unwrap();
+    let num_confirmed = confirmed(&wallet).await;
     wallet.shutdown().await;
     miner.shutdown().await;
     producer.shutdown().await;
@@ -159,13 +165,15 @@ async fn a_restarted_producer_continues_from_its_stored_tip_and_state() {
             .is_some(),
         "the tip seen before the stop is not stored"
     );
+    // The wallet's node had the producer's chain or a prefix of it, so the stored state holds
+    // every transaction the wallet saw confirmed, each of which raised its account's nonce by
+    // one. They need not be of different accounts: an account's urgent order goes before the
+    // other accounts' turns.
+    let num_transactions: u64 = accounts.iter().map(|record| *record.nonce).sum();
     assert!(
-        accounts
-            .iter()
-            .filter(|record| record.nonce > Nonce(0))
-            .count()
-            >= 5,
-        "the payments are not in the stored state"
+        num_transactions >= num_confirmed,
+        "the payments are not in the stored state: the nonces add up to {num_transactions}, \
+         and the wallet saw {num_confirmed} confirmed"
     );
     let reward_account = accounts.last().unwrap();
     assert!(
@@ -185,11 +193,10 @@ async fn a_restarted_producer_continues_from_its_stored_tip_and_state() {
     verifier.shutdown().await;
     restarted.shutdown().await;
 
-    // Third run: the same again from the disk, then the producer and the wallet continue. The
-    // miner starts from genesis and syncs the chain from the producer before it seals.
+    // Third run: the same again from the disk, then the producer and the wallet continue.
     let producer = launch(&producer_config(&producer_dir)).await.unwrap();
     let producer_addr = producer.handle().local_addr().unwrap();
-    let miner = launch(&config(vec![], None).miner_of_network(vec![producer_addr]))
+    let miner = LocalMiner::launch(&producer, reward_address(PRODUCER))
         .await
         .unwrap();
     let wallet = launch(&wallet_config(producer_addr, &wallet_dir))
@@ -335,9 +342,11 @@ async fn a_producer_restarted_while_another_mines_catches_up_and_mines_again() {
         ..producer_config(&restarted_dir)
     };
     let first_run = launch(&on_disk).await.unwrap();
-    // One miner seals for both producers.
-    let first_run_addr = first_run.handle().local_addr().unwrap();
-    let miner = launch(&config(vec![], None).miner_of_network(vec![running_addr, first_run_addr]))
+    // Each producer has a miner on its mining calls.
+    let running_miner = LocalMiner::launch(&running, reward_address(OTHER_PRODUCER))
+        .await
+        .unwrap();
+    let first_run_miner = LocalMiner::launch(&first_run, reward_address(PRODUCER))
         .await
         .unwrap();
     wait_for("both producers mining payments", || async {
@@ -346,6 +355,7 @@ async fn a_producer_restarted_while_another_mines_catches_up_and_mines_again() {
     })
     .await;
     let stopped_at = first_run.handle().tip().await.unwrap();
+    first_run_miner.shutdown().await;
     first_run.shutdown().await;
 
     // The chain goes on without it.
@@ -358,11 +368,8 @@ async fn a_producer_restarted_while_another_mines_catches_up_and_mines_again() {
     // Before anything else, it stands at least where it stopped.
     assert!(second_run.handle().tip().await.unwrap().height >= stopped_at.height);
     let own_blocks_stored = second_run.status().await.unwrap().producer.own_in_chain;
-    // It listens on a new port: the miner is told where.
-    let second_run_addr = second_run.handle().local_addr().unwrap();
-    miner
-        .handle()
-        .add_static_peer(second_run_addr)
+    // It is a new process: its miner starts with it.
+    let second_run_miner = LocalMiner::launch(&second_run, reward_address(PRODUCER))
         .await
         .unwrap();
     let rejoined_at = running.handle().tip().await.unwrap().height;
@@ -388,7 +395,8 @@ async fn a_producer_restarted_while_another_mines_catches_up_and_mines_again() {
             .is_some()
     );
     wallet.shutdown().await;
-    miner.shutdown().await;
+    second_run_miner.shutdown().await;
+    running_miner.shutdown().await;
     second_run.shutdown().await;
     running.shutdown().await;
 }

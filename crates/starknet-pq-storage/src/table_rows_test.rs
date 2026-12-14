@@ -1,6 +1,10 @@
-use ledger_core::{Digest, MAX_ALERT_LEVEL, MAX_DELAY_BOUND_SECONDS};
-use starknet_pq_p2p::hash::Address;
-use starknet_pq_p2p::units::Target;
+use ledger_core::{Digest, KeyHash, MAX_ALERT_LEVEL, MAX_BLOCK_TIMESTAMP, MAX_DELAY_BOUND_SECONDS};
+use proptest::prelude::*;
+use starknet_pq_p2p::authorization_record::{KeyBits, SignerKeys};
+use starknet_pq_p2p::compact_target::CompactTarget;
+use starknet_pq_p2p::hash::{Address, TxHash};
+use starknet_pq_p2p::release_outcome::{ReleaseEffect, ReleaseListEntry, ReleaseOutcome};
+use starknet_pq_p2p::tx_list_entry::{EntryKeys, TxListEntry};
 
 use super::*;
 use crate::generated_state_rows::{
@@ -18,10 +22,11 @@ fn stored_header(status: BlockStatus) -> StoredHeader {
             base_price: 10,
             reward_address: Address::from([11; 32]),
             timestamp: 12,
-            difficulty_target: Target(13),
+            difficulty_target: CompactTarget::from_bits(0x1d00_ffff).unwrap(),
         },
         height: Height(15),
-        total_work: Work(u128::MAX - 16),
+        // Above 2^128, so that all 32 bytes of the work are in the row.
+        total_work: Work::from_be_bytes([0xa5; 32]),
         status,
     }
 }
@@ -51,21 +56,119 @@ fn an_unknown_block_status_is_refused() {
 }
 
 #[test]
+fn test_a_block_signer_keys_row_is_a_count_and_two_bytes_a_transaction() {
+    let signer_keys = vec![
+        SignerKeys {
+            owner_keys: KeyBits::from_byte(0b1),
+            custody_keys: KeyBits::NONE,
+        },
+        SignerKeys {
+            owner_keys: KeyBits::from_byte(0b1000_0010),
+            custody_keys: KeyBits::from_byte(0b100),
+        },
+    ];
+    let bytes = encode_block_signer_keys(&signer_keys);
+    assert_eq!(bytes, vec![2, 0, 0, 0, 0b1, 0, 0b1000_0010, 0b100]);
+    assert_eq!(
+        decode_block_signer_keys(&mut Reader::new(&bytes)),
+        Ok(signer_keys)
+    );
+    assert_eq!(encode_block_signer_keys(&[]), vec![0, 0, 0, 0]);
+    assert_eq!(
+        decode_block_signer_keys(&mut Reader::new(&[0, 0, 0, 0])),
+        Ok(vec![])
+    );
+    // A row cut short within a transaction's two bytes does not decode.
+    assert_eq!(
+        decode_block_signer_keys(&mut Reader::new(&bytes[..bytes.len() - 1])),
+        Err(DecodeError::UnexpectedEnd {
+            needed: 1,
+            remaining: 0
+        })
+    );
+}
+
+#[test]
+fn test_a_block_releases_row_is_a_count_and_each_sender_and_outcome_as_the_commitment_encodes_it() {
+    let releases = vec![
+        ReleaseListEntry {
+            sender: Address::from([0xa1; 32]),
+            outcome: ReleaseOutcome {
+                tx_id: TxHash::from([1; 32]),
+                effect: ReleaseEffect::Released,
+            },
+        },
+        ReleaseListEntry {
+            sender: Address::from([0xa2; 32]),
+            outcome: ReleaseOutcome {
+                tx_id: TxHash::from([2; 32]),
+                effect: ReleaseEffect::Rescheduled {
+                    release_time: 0x0102_0304_0506_0708,
+                },
+            },
+        },
+    ];
+    let bytes = encode_block_releases(&releases);
+    let mut expected = vec![2, 0, 0, 0];
+    expected.extend_from_slice(&[0xa1; 32]);
+    expected.extend_from_slice(&[1; 32]);
+    expected.push(0);
+    expected.extend_from_slice(&[0xa2; 32]);
+    expected.extend_from_slice(&[2; 32]);
+    expected.push(1);
+    expected.extend_from_slice(&0x0102_0304_0506_0708_u64.to_le_bytes());
+    assert_eq!(bytes, expected);
+    assert_eq!(
+        decode_block_releases(&mut Reader::new(&bytes)),
+        Ok(releases)
+    );
+    assert_eq!(encode_block_releases(&[]), vec![0, 0, 0, 0]);
+    assert_eq!(
+        decode_block_releases(&mut Reader::new(&[0, 0, 0, 0])),
+        Ok(vec![])
+    );
+    // A row cut short within the reschedule's time does not decode.
+    assert_eq!(
+        decode_block_releases(&mut Reader::new(&bytes[..bytes.len() - 1])),
+        Err(DecodeError::UnexpectedEnd {
+            needed: 8,
+            remaining: 7
+        })
+    );
+}
+
+#[test]
 fn a_chain_tip_and_a_transaction_id_list_round_trip() {
     let tip = ChainTip {
         hash: BlockHash::from([1; 32]),
         height: Height(2),
-        total_work: Work(3),
+        total_work: Work::from(3),
     };
     assert_eq!(
         decode_chain_tip(&mut Reader::new(&encode_chain_tip(&tip))),
         Ok(tip)
     );
-    for tx_ids in [vec![], vec![TxHash::from([4; 32]), TxHash::from([5; 32])]] {
+    let owner_only = TxListEntry {
+        tx_id: TxHash::from([4; 32]),
+        keys: EntryKeys::Owner(KeyHash(Digest([6; 32]))),
+    };
+    let co_signed = TxListEntry {
+        tx_id: TxHash::from([5; 32]),
+        keys: EntryKeys::Both {
+            owner: KeyHash(Digest([7; 32])),
+            custodian: KeyHash(Digest([8; 32])),
+        },
+    };
+    for tx_list in [vec![], vec![owner_only, co_signed]] {
+        let row = encode_tx_list(&tx_list);
         assert_eq!(
-            decode_tx_ids(&mut Reader::new(&encode_tx_ids(&tx_ids))),
-            Ok(tx_ids)
+            row.len(),
+            4 + tx_list
+                .iter()
+                .map(|entry| entry.encode().len())
+                .sum::<usize>()
         );
+        assert_eq!(decode_tx_list(&mut Reader::new(&row)), Ok(tx_list));
     }
 }
 
@@ -83,7 +186,7 @@ fn test_an_account_row_is_the_balance_the_nonce_the_alert_level_and_its_time_in_
     assert_eq!(bytes, expected);
     assert_eq!(bytes.len(), 33);
     for alert_level in AlertLevel::ALL {
-        for alert_raised_at in [0, 1, u64::MAX] {
+        for alert_raised_at in [0, 1, MAX_BLOCK_TIMESTAMP] {
             let record = AccountRecord {
                 alert_raised_at,
                 ..account(u128::MAX, 77, alert_level)
@@ -94,11 +197,23 @@ fn test_an_account_row_is_the_balance_the_nonce_the_alert_level_and_its_time_in_
             assert_eq!(reader.remaining_len(), 0);
         }
     }
+    // An alert raised past the last timestamp a block may carry is no block's.
+    let past_bound = AccountRecord {
+        alert_raised_at: MAX_BLOCK_TIMESTAMP + 1,
+        ..account(0x0102, 3, AlertLevel::Medium)
+    };
+    assert_eq!(
+        decode_account(&mut Reader::new(&encode_account(&past_bound))),
+        Err(DecodeError::Invalid {
+            type_name: "AccountRecord",
+            reason: "a stored time is at most the last timestamp a block may carry",
+        })
+    );
 }
 
 #[test]
 fn test_an_account_row_written_before_the_alert_time_is_refused() {
-    // A row of format version 5 and before ends with the alert level, in 25 bytes.
+    // A row of a build before the alert time ends with the alert level, in 25 bytes.
     let mut bytes = 500_u128.to_le_bytes().to_vec();
     bytes.extend_from_slice(&4_u64.to_le_bytes());
     bytes.push(0);
@@ -497,7 +612,6 @@ fn each_block_undo_error_says_what_is_wrong() {
 
 /// An account record that is not the empty one.
 fn generated_record() -> impl proptest::strategy::Strategy<Value = AccountRecord> {
-    use proptest::prelude::*;
     (
         any::<u128>(),
         any::<u64>(),
@@ -518,7 +632,6 @@ fn generated_record() -> impl proptest::strategy::Strategy<Value = AccountRecord
 /// An undo record as the executor makes one: rows of every state table, of distinct keys in
 /// key order, each absent or holding a row.
 fn generated_block_undo() -> impl proptest::strategy::Strategy<Value = BlockUndo> {
-    use proptest::prelude::*;
     (
         proptest::collection::btree_map(
             any::<[u8; 32]>(),

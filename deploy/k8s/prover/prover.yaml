@@ -80,9 +80,10 @@ spec:
               containerPort: 9100
           resources:
             # The prover proves nothing itself: it is a node that verifies each proof its
-            # workers send, tens of milliseconds each, and holds the chain proofs of the last
-            # REORG_DEPTH blocks, 173 KB each. Expect it to use about 73 MiB and a few
-            # millicores with six workers, as a producer does.
+            # workers send, about half a second each on an n2 machine and 1.2 to 1.9 seconds on
+            # shared e2 cores, and holds in memory the chain proofs of the last REORG_DEPTH
+            # blocks, 1.2 MB each: at most about 115 MiB for 100. Expect it to use 400 to 700 MiB
+            # and a few millicores between proofs.
             requests:
               cpu: "1"
               memory: 512Mi
@@ -122,9 +123,9 @@ kind: Deployment
 metadata:
   name: prover-worker
 spec:
-  # The shipped load, 141 payments a minute, keeps 4.2 workers busy at 1.8 seconds a
-  # signature; the fifth catches up after a slow stretch (README, "The prover").
-  replicas: 5
+  # The shipped load, 141 payments a minute, keeps 2 to 3 workers busy at about 1 second a
+  # signature; the fourth catches up after a slow stretch (README, "The prover").
+  replicas: 4
   selector:
     matchLabels:
       app: spq-prover-worker
@@ -158,8 +159,9 @@ spec:
                 name: spq-network
           resources:
             # A machine of 32 vCPUs to itself, with more than 32 GB: under the standard format
-            # a worker's process peaks near 29 GB (28.6 GB proving 3 signatures, 29.2 GB for
-            # 6), so an n2-highcpu-32 is too small; an n2-standard-32 fits it.
+            # a worker's process peaks near 27.5 GiB (27.4 GiB proving 22 signatures, 27.8 GiB
+            # for 44) and the pod near 29 GiB, so an n2-highcpu-32 (27.8 GiB allocatable) is too
+            # small; an n2-standard-32 fits it.
             requests:
               cpu: "28"
               memory: 30Gi

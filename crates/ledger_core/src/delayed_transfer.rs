@@ -10,6 +10,7 @@
 use core::fmt;
 
 use crate::encoding::{Decode, DecodeError, Encode, Reader};
+use crate::time_grid::read_block_timestamp;
 use crate::transaction::{Address, Transfers, TxHash};
 
 /// Bytes of an encoded [`DelayedTransferKey`]: two `u64`.
@@ -190,7 +191,7 @@ impl Decode for DelayedTransfer {
     fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let tx_id = TxHash::decode_from(reader)?;
         let sender = Address::decode_from(reader)?;
-        let requested_at = reader.read_u64()?;
+        let requested_at = read_block_timestamp(reader, "DelayedTransfer")?;
         let cancel_count = reader.read_u64()?;
         let num_records_paid_for = reader.read_u8()?;
         let transfers = Transfers::decode_named(reader, "DelayedTransfer.transfers")?;

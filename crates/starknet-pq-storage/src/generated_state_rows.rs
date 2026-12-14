@@ -26,28 +26,6 @@ pub fn account_definition(key_byte: u8) -> AccountDefinition {
     .expect("two sorted keys with a threshold of one are a definition")
 }
 
-/// Delays within a definition's rules: a transfer delay at most the owner delay, an owner delay
-/// at most the longest, and a recovery delay of never or from the owner delay to the longest.
-fn generated_delays() -> impl Strategy<Value = AccountDelays> {
-    (0..=MAX_DELAY_BOUND_SECONDS)
-        .prop_flat_map(|owner_delay_seconds| {
-            (
-                0..=owner_delay_seconds,
-                Just(owner_delay_seconds),
-                prop_oneof![
-                    Just(RecoveryDelay::Never),
-                    (owner_delay_seconds..=MAX_DELAY_BOUND_SECONDS).prop_map(RecoveryDelay::After),
-                ],
-            )
-        })
-        .prop_map(
-            |(transfer_delay_seconds, owner_delay_seconds, recovery_delay)| {
-                AccountDelays::new(transfer_delay_seconds, owner_delay_seconds, recovery_delay)
-                    .expect("generated within the rules")
-            },
-        )
-}
-
 /// A definition in every shape a row takes: from one key to the most, any threshold they
 /// allow, delays from none to the longest in every order the rules allow, from no watchtower to
 /// the most, with or without a guardian, which has a recovery delay or none.
@@ -88,6 +66,28 @@ pub fn generated_account_definition() -> impl Strategy<Value = AccountDefinition
             )
             .expect("sorted sets within the bounds, a threshold within the keys")
         })
+}
+
+/// Delays within a definition's rules: a transfer delay at most the owner delay, an owner delay
+/// at most the longest, and a recovery delay of never or from the owner delay to the longest.
+fn generated_delays() -> impl Strategy<Value = AccountDelays> {
+    (0..=MAX_DELAY_BOUND_SECONDS)
+        .prop_flat_map(|owner_delay_seconds| {
+            (
+                0..=owner_delay_seconds,
+                Just(owner_delay_seconds),
+                prop_oneof![
+                    Just(RecoveryDelay::Never),
+                    (owner_delay_seconds..=MAX_DELAY_BOUND_SECONDS).prop_map(RecoveryDelay::After),
+                ],
+            )
+        })
+        .prop_map(
+            |(transfer_delay_seconds, owner_delay_seconds, recovery_delay)| {
+                AccountDelays::new(transfer_delay_seconds, owner_delay_seconds, recovery_delay)
+                    .expect("generated within the rules")
+            },
+        )
 }
 
 /// The config row of an account that set [`account_definition`] of `key_byte`: its delayed

@@ -1,5 +1,5 @@
 use crate::proof_config::AuthorizationProofConfig;
-use starknet_pq_p2p::authorization_proof::STANDARD_PROOF_FORMAT;
+use starknet_pq_authorization_proof::STANDARD_PROOF_FORMAT;
 
 use crate::proof_format::{INSECURE_TEST_PROOF_FORMAT, ProofFormat, digest_of_hex};
 
@@ -44,7 +44,7 @@ fn test_each_format_pins_keys_of_its_own() {
     // The first bytes of each, so that a pasted value is seen to have landed where it belongs;
     // that they are the circuits' is the prover workspace's test.
     let standard = ProofFormat::Standard.circuit_keys();
-    assert_eq!(standard.leaf_circuit_hash[..2], [0x95, 0xdc]);
+    assert_eq!(standard.leaf_circuit_hash[..2], [0x97, 0x26]);
     assert_eq!(standard.fold_circuit_hash[..2], [0x47, 0xdc]);
     assert_eq!(standard.fold_root[..2], [0x45, 0xed]);
     let insecure_test = ProofFormat::InsecureTest.circuit_keys();

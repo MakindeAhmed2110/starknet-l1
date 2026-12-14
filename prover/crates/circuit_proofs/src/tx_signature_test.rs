@@ -1,22 +1,24 @@
 use fakes::FakeTxGenerator;
 use ledger_core::{Decode, DecodeError, Encode, SignatureScheme, decode_exact};
-use starknet_pq_p2p::authorization_proof::AuthorizationEntry;
+use starknet_pq_authorization_proof::AuthorizationEntry;
 
 use crate::tx_signature::TxSignature;
 
 fn signature(scheme: SignatureScheme) -> TxSignature {
     let mut generator = FakeTxGenerator::with_scheme(21, scheme);
-    TxSignature::of_transaction(&generator.transaction().expect("signs").transaction)
+    TxSignature::of_transaction(&generator.action_transaction().expect("signs").transaction)
+        .expect("the owner signs alone")
 }
 
 #[test]
 fn test_the_entry_is_the_transaction_id_with_the_hash_of_the_key_that_signed() {
     let mut generator = FakeTxGenerator::with_scheme(21, SignatureScheme::SlhBlake2s128s);
     let (sender, signer) = (generator.account(), generator.account());
-    let body = generator.body(sender.address());
-    let tx_id = body.tx_hash();
+    let body = generator.action_body(&sender);
+    let tx_id = body.action_hash();
     // Signed by a key that is not the sender's: the entry names the key that signed.
-    let signature = TxSignature::of_transaction(&signer.sign(body).expect("signs"));
+    let signature = TxSignature::of_transaction(&signer.sign_action(body).expect("signs"))
+        .expect("the owner signs alone");
     assert_eq!(
         signature.entry(),
         AuthorizationEntry {
@@ -24,6 +26,26 @@ fn test_the_entry_is_the_transaction_id_with_the_hash_of_the_key_that_signed() {
             key_hash: signer.signing_key().public_key().key_hash(),
         }
     );
+}
+
+#[test]
+fn test_a_transaction_with_one_signature_gives_it_and_one_both_sign_gives_none() {
+    let mut generator = FakeTxGenerator::with_scheme(21, SignatureScheme::SlhBlake2s128s);
+    let (owner, guardian) = (generator.account(), generator.account());
+    let body = generator.action_body(&owner);
+    let tx_id = body.action_hash();
+    // The guardian's alone is the transaction's one signature, as the owner's alone is.
+    let guardian_alone = guardian.sign_as_guardian(body.clone()).expect("signs");
+    assert_eq!(
+        TxSignature::of_transaction(&guardian_alone).map(|signature| signature.entry()),
+        Some(AuthorizationEntry {
+            tx_id,
+            key_hash: guardian.signing_key().public_key().key_hash(),
+        })
+    );
+    // Both sign: two signatures, so there is no one signature to give.
+    let both = owner.co_sign_action(body, &guardian).expect("signs");
+    assert_eq!(TxSignature::of_transaction(&both), None);
 }
 
 #[test]

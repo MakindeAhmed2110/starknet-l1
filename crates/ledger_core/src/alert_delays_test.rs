@@ -93,6 +93,29 @@ fn test_each_step_is_longer_than_the_one_before() {
 }
 
 #[test]
+fn test_a_step_is_at_most_the_longest_delay_any_network_allows() {
+    assert_eq!(
+        AlertDelays::new(&[1, MAX_DELAY_BOUND_SECONDS])
+            .unwrap()
+            .longest_step_seconds(),
+        31_536_000
+    );
+    assert_eq!(
+        AlertDelays::new(&[1, MAX_DELAY_BOUND_SECONDS + 1]),
+        Err(AlertDelaysError::StepAboveMaxDelayBound {
+            level: AlertLevel::Medium
+        })
+    );
+    // A step too long is named before the order of the steps above it is checked.
+    assert_eq!(
+        AlertDelays::new(&[MAX_DELAY_BOUND_SECONDS + 1, 5]),
+        Err(AlertDelaysError::StepAboveMaxDelayBound {
+            level: AlertLevel::Low
+        })
+    );
+}
+
+#[test]
 fn test_the_errors_say_which_rule_broke() {
     assert_eq!(
         AlertDelaysError::TooManySteps { num_steps: 4 }.to_string(),
@@ -112,17 +135,34 @@ fn test_the_errors_say_which_rule_broke() {
         .to_string(),
         "the step of alert level 3 is not longer than the step of the level below it"
     );
+    assert_eq!(
+        AlertDelaysError::StepAboveMaxDelayBound {
+            level: AlertLevel::Medium
+        }
+        .to_string(),
+        "the step of alert level 2 is above 31536000 s, the longest delay any network allows"
+    );
 }
 
 proptest! {
     #[test]
-    fn test_a_table_is_accepted_exactly_when_its_steps_are_positive_and_rising(
-        step_seconds in proptest::collection::vec(0u64..6, 0..=4),
+    fn test_a_table_is_accepted_exactly_when_its_steps_are_positive_rising_and_bounded(
+        step_seconds in proptest::collection::vec(
+            prop_oneof![
+                0u64..6,
+                MAX_DELAY_BOUND_SECONDS - 2..=MAX_DELAY_BOUND_SECONDS + 2,
+            ],
+            0..=4,
+        ),
     ) {
         let rising = step_seconds.first().is_none_or(|first| *first > 0)
             && step_seconds.windows(2).all(|pair| pair[0] < pair[1]);
+        let bounded = step_seconds.iter().all(|step| *step <= MAX_DELAY_BOUND_SECONDS);
         let delays = AlertDelays::new(&step_seconds);
-        prop_assert_eq!(delays.is_ok(), step_seconds.len() <= MAX_ALERT_STEPS && rising);
+        prop_assert_eq!(
+            delays.is_ok(),
+            step_seconds.len() <= MAX_ALERT_STEPS && rising && bounded
+        );
         if let Ok(delays) = delays {
             prop_assert_eq!(delays.steps(), step_seconds.as_slice());
             prop_assert_eq!(

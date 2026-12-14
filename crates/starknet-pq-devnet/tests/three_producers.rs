@@ -1,14 +1,21 @@
-//! Three producers on localhost, with one miner that seals for all of them, make one chain:
+//! Three producers on localhost, each with a miner on its mining calls, make one chain:
 //! their tips converge, every main-chain block is one of theirs, more than one producer's
 //! blocks survive, the fabricated
-//! transactions a wallet node sends end up in blocks on all of them, and applying those blocks
-//! leaves all of them with the same account state.
+//! transactions a wallet node sends end up in blocks on all of them, the wallet sees its
+//! delayed ones wait in the chain's queue, and applying those blocks leaves all of them with
+//! the same account state.
+
+#![expect(
+    clippy::unwrap_used,
+    reason = "a helper of a flow test fails the test by panicking"
+)]
 
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use starknet_pq_devnet::chain_params::{ChainParams, reward_address};
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, DevnetProducer, launch};
+use starknet_pq_devnet::local_miner::LocalMiner;
 use starknet_pq_p2p::storage::{AccountRecord, ChainTip};
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::{Height, NetworkId};
@@ -42,8 +49,6 @@ fn config(peers: Vec<SocketAddr>, producer_id: Option<u64>) -> DevnetConfig {
         params: PARAMS,
         relay_txs: producer_id.is_some(),
         producer_id,
-        miner: false,
-        job_refresh: Duration::from_secs(1),
         payment_interval: producer_id.is_none().then_some(Duration::from_millis(100)),
         // Each account's payments go to one of the wallet's two producers only.
         split_accounts: producer_id.is_none(),
@@ -53,6 +58,7 @@ fn config(peers: Vec<SocketAddr>, producer_id: Option<u64>) -> DevnetConfig {
         data_dir: None,
         metrics_listen: None,
         api_listen: None,
+        mining_rpc: None,
         wallet_accounts: None,
         verbose: false,
         proof_format: None,
@@ -110,22 +116,24 @@ async fn three_producers_converge_on_one_chain_and_one_state() {
     let producer_2 = launch(&config(vec![addr_0, addr_1], Some(3)))
         .await
         .unwrap();
-    let addr_2 = producer_2.handle().local_addr().unwrap();
     let producers = [producer_0, producer_1, producer_2];
-    // Candidates are not relayed: the miner is connected to every producer.
-    let miner = launch(&config(vec![], Some(1)).miner_of_network(vec![addr_0, addr_1, addr_2]))
-        .await
-        .unwrap();
+    // Each producer has a miner on its mining calls, which names the producer's own address.
+    let mut miners = Vec::new();
+    for (producer, producer_id) in producers.iter().zip(1..=3) {
+        let miner = LocalMiner::launch(producer, reward_address(producer_id))
+            .await
+            .unwrap();
+        miners.push(miner);
+    }
     // The wallet reaches the network through two of the producers; the third learns the
     // transactions from them.
     let wallet = launch(&config(vec![addr_0, addr_1], None)).await.unwrap();
 
     wait_for("full mesh", || async {
-        producers[0].handle().num_peers().await.unwrap() == 4
-            && producers[1].handle().num_peers().await.unwrap() == 4
-            && producers[2].handle().num_peers().await.unwrap() == 3
+        producers[0].handle().num_peers().await.unwrap() == 3
+            && producers[1].handle().num_peers().await.unwrap() == 3
+            && producers[2].handle().num_peers().await.unwrap() == 2
             && wallet.handle().num_peers().await.unwrap() == 2
-            && miner.handle().num_peers().await.unwrap() == 3
     })
     .await;
     wait_for("tips agreeing at the target height", || {
@@ -203,6 +211,18 @@ async fn three_producers_converge_on_one_chain_and_one_state() {
             .is_some_and(|stats| stats.confirmed >= 3)
     })
     .await;
+    // The payments of every other account wait 3 minutes, longer than the test runs: the
+    // wallet, refreshing on each tip, sees one included and waiting. The executor's tests
+    // follow a delayed transfer to its release.
+    wait_for("the wallet seeing a delayed payment wait", || async {
+        wallet
+            .status()
+            .await
+            .unwrap()
+            .wallet
+            .is_some_and(|stats| stats.waiting >= 1)
+    })
+    .await;
     let wallet_status = wallet.status().await.unwrap();
     let wallet_stats = wallet_status.wallet.expect("the process runs a wallet");
     assert_eq!(wallet_stats.num_accounts, wallet.accounts.len());
@@ -211,7 +231,6 @@ async fn three_producers_converge_on_one_chain_and_one_state() {
         "{wallet_status}"
     );
     assert!(wallet_stats.balance > 0, "{wallet_status}");
-    assert_eq!(wallet_status.miner, None, "a wallet does not mine");
     assert!(wallet_status.to_string().contains("| wallet: accounts="));
     // Every producer pooled the wallet's transactions, the one it is not connected to included.
     for producer in &producers {
@@ -219,24 +238,41 @@ async fn three_producers_converge_on_one_chain_and_one_state() {
         assert_eq!(status.wallet, None);
         assert!(status.producer.txs_pooled > 0, "{status}");
     }
-    // The producers hashed nothing; the miner sealed every block of the chain, and more when
-    // two candidates were sealed on one tip.
+    // The miners mined every block of the chain, and more when two candidates were mined on
+    // one tip.
     let mut own_blocks = 0;
     for producer in &producers {
         let status = producer.status().await.unwrap();
-        assert_eq!(status.miner, None, "{status}");
         own_blocks += status.producer.own_in_chain;
     }
-    let miner_status = miner.status().await.unwrap();
-    let sealing = miner_status.miner.expect("the process runs a miner");
-    assert!(sealing.seals_sent >= own_blocks, "{miner_status}");
     assert!(own_blocks >= TARGET_HEIGHT.0, "{own_blocks}");
-    assert!(sealing.hashes >= sealing.seals_sent, "{miner_status}");
-    assert!(sealing.jobs_started >= sealing.seals_sent, "{miner_status}");
-    assert_eq!(miner_status.producer.own_in_chain, 0);
-    assert!(miner_status.to_string().contains("| miner: sealed="));
+    // A miner counts a proof once the producer's answer reaches it, after the block is stored.
+    wait_for(
+        "the miners to count the proofs of the chain's blocks",
+        || async {
+            let proofs_accepted: u64 = miners
+                .iter()
+                .map(|miner| miner.status().proofs_accepted)
+                .sum();
+            proofs_accepted >= own_blocks
+        },
+    )
+    .await;
+    let mut proofs_accepted = 0;
+    for miner in &miners {
+        let status = miner.status();
+        assert_eq!(status.proofs_refused, 0, "{status}");
+        assert!(status.hashes >= status.proofs_accepted, "{status}");
+        proofs_accepted += status.proofs_accepted;
+    }
+    assert!(
+        proofs_accepted >= own_blocks,
+        "{proofs_accepted} of {own_blocks}"
+    );
     wallet.shutdown().await;
-    miner.shutdown().await;
+    for miner in miners {
+        miner.shutdown().await;
+    }
     for producer in producers {
         producer.shutdown().await;
     }

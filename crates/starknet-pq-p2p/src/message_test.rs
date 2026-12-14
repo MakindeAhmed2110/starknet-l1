@@ -1,19 +1,19 @@
 use super::*;
-use crate::authorization_proof::ProofBytes;
 use crate::authorization_record::{AuthorizationRecord, KeyBits};
-use crate::block::test_support::{header, relayed, sealed};
+use crate::block::test_support::{header, relayed, with_aux_pow};
 use crate::proven_ranges_reply::{ListedRange, RangeListing};
 use crate::transaction::test_support::transaction;
-use ledger_core::decode_exact;
+use crate::tx_list_entry::EntryKeys;
+use ledger_core::{Digest, KeyHash, decode_exact};
+use starknet_pq_authorization_proof::ProofBytes;
 
 fn sample_handshake() -> Handshake {
     Handshake {
-        version: ProtocolVersion::V9,
+        version: ProtocolVersion::V5,
         network: NetworkId(7),
         relay_txs: true,
-        seals_candidates: false,
         tip: BlockHash::from([3; 32]),
-        work: Work(1234),
+        work: Work::from(1234),
     }
 }
 
@@ -21,13 +21,24 @@ fn sample_handshake() -> Handshake {
 fn every_message_round_trips() {
     let block = relayed(
         header(BlockHash::from([1; 32]), 5),
-        vec![TxHash::from([2; 32]), TxHash::from([3; 32])],
+        vec![
+            TxListEntry {
+                tx_id: TxHash::from([2; 32]),
+                keys: EntryKeys::Owner(KeyHash(Digest([12; 32]))),
+            },
+            TxListEntry {
+                tx_id: TxHash::from([3; 32]),
+                keys: EntryKeys::Both {
+                    owner: KeyHash(Digest([13; 32])),
+                    custodian: KeyHash(Digest([14; 32])),
+                },
+            },
+        ],
     );
     let messages = vec![
         Message::Handshake(sample_handshake()),
         Message::Handshake(Handshake {
             relay_txs: false,
-            seals_candidates: true,
             ..sample_handshake()
         }),
         Message::TxAnnounce(vec![TxHash::from([4; 32]), TxHash::from([5; 32])]),
@@ -46,27 +57,36 @@ fn every_message_round_trips() {
             locator: vec![BlockHash::from([7; 32]), BlockHash::from([8; 32])],
             stop_hash: Some(BlockHash::from([9; 32])),
         }),
-        Message::Headers(vec![sealed(block.header), sealed(block.header)]),
+        Message::Headers(vec![with_aux_pow(block.header), with_aux_pow(block.header)]),
         Message::Headers(vec![]),
         Message::GetBlockTxIds(vec![block.hash()]),
         Message::BlockTxIds(BlockTxIdsReply {
             blocks: vec![BlockTxIds {
                 block_hash: block.hash(),
-                tx_ids: block.tx_ids.clone(),
+                tx_list: block.tx_list.clone(),
             }],
             not_found: vec![BlockHash::from([9; 32])],
         }),
-        Message::Candidate(block.header),
-        Message::CandidateSeal(CandidateSeal {
-            block_hash: block.hash(),
-            seal: block.seal.clone(),
-        }),
         Message::GetBodies(vec![TxHash::from([15; 32]), TxHash::from([16; 32])]),
         Message::GetBodies(vec![]),
+        Message::GetListedTxs(vec![
+            TxListEntry {
+                tx_id: TxHash::from([17; 32]),
+                keys: EntryKeys::Owner(KeyHash(Digest([18; 32]))),
+            },
+            TxListEntry {
+                tx_id: TxHash::from([19; 32]),
+                keys: EntryKeys::Both {
+                    owner: KeyHash(Digest([20; 32])),
+                    custodian: KeyHash(Digest([21; 32])),
+                },
+            },
+        ]),
+        Message::GetListedTxs(vec![]),
         Message::Bodies(BodiesReply {
             bodies: vec![
-                transaction(1, 0, 5, 2, 10).body,
-                transaction(2, 3, 1, 1, 7).body,
+                transaction(1, 0, 5, 2, 10).body(),
+                transaction(2, 3, 1, 1, 7).body(),
             ],
             not_found: vec![TxHash::from([17; 32])],
         }),
@@ -97,7 +117,7 @@ fn every_message_round_trips() {
             .expect("a listing"),
         )),
     ];
-    let mut kinds_seen = [false; 15];
+    let mut kinds_seen = [false; 14];
     for message in messages {
         let encoded = message.encode();
         assert_eq!(
@@ -111,7 +131,7 @@ fn every_message_round_trips() {
         assert_eq!(message.name(), Message::KIND_NAMES[message.kind()]);
         kinds_seen[message.kind()] = true;
     }
-    assert_eq!(kinds_seen, [true; 15]);
+    assert_eq!(kinds_seen, [true; 14]);
 }
 
 #[test]
@@ -128,34 +148,32 @@ fn kinds_are_named_in_tag_order() {
             "Headers",
             "GetBlockTxIds",
             "BlockTxIds",
-            "Candidate",
-            "CandidateSeal",
             "GetBodies",
             "Bodies",
             "GetProvenRanges",
             "ProvenRanges",
+            "GetListedTxs",
         ]
     );
-    assert_eq!(
-        Message::Candidate(header(BlockHash::from([1; 32]), 5)).kind(),
-        9
-    );
-    // The tags the proof messages of earlier versions had went to the messages after them.
-    assert_eq!(Message::GetBodies(vec![]).kind(), 11);
-    assert_eq!(Message::Bodies(BodiesReply::default()).kind(), 12);
+    assert_eq!(Message::GetBlockTxIds(vec![]).kind(), 7);
+    // The tags of the two messages of a miner that was a peer, 9 and 10 in version 1, went
+    // to the messages after them.
+    assert_eq!(Message::GetBodies(vec![]).kind(), 9);
+    assert_eq!(Message::Bodies(BodiesReply::default()).kind(), 10);
     assert_eq!(
         Message::GetProvenRanges(BlockHash::from([1; 32])).kind(),
-        13
+        11
     );
-    assert_eq!(Message::ProvenRanges(ProvenRangesReply::Nothing).kind(), 14);
+    assert_eq!(Message::ProvenRanges(ProvenRangesReply::Nothing).kind(), 12);
+    assert_eq!(Message::GetListedTxs(vec![]).kind(), 13);
     assert_eq!(Message::Txs(TxsReply::default()).name(), "Txs");
     assert_eq!(Message::Txs(TxsReply::default()).kind(), 3);
 }
 
 #[test]
 fn unknown_tags_are_rejected() {
-    // 15 is the first tag with no message.
-    for tag in 15..=19 {
+    // 14 is the first tag with no message.
+    for tag in 14..=19 {
         assert_eq!(
             decode_exact::<Message>(&[tag]),
             Err(DecodeError::UnknownTag {
@@ -184,52 +202,35 @@ fn unknown_tags_are_rejected() {
             tag: 2
         })
     );
-    let mut bytes = Message::Handshake(sample_handshake()).encode();
-    bytes[1 + 2 + 8 + 1] = 2;
-    assert_eq!(
-        decode_exact::<Message>(&bytes),
-        Err(DecodeError::UnknownTag {
-            type_name: "Handshake.seals_candidates",
-            tag: 2
-        })
-    );
 }
 
 #[test]
-fn the_handshake_flags_are_one_byte_each_after_the_network() {
+fn the_handshake_flag_is_one_byte_after_the_network() {
     let bytes = Message::Handshake(Handshake {
-        relay_txs: false,
-        seals_candidates: true,
+        relay_txs: true,
         ..sample_handshake()
     })
     .encode();
-    assert_eq!(bytes[1 + 2 + 8..1 + 2 + 8 + 2], [0, 1]);
-    assert_eq!(bytes.len(), 1 + 2 + 8 + 2 + 32 + 16);
+    assert_eq!(bytes[1 + 2 + 8], 1);
+    assert_eq!(bytes.len(), 1 + 2 + 8 + 1 + 32 + 32);
 }
 
+/// A handshake of version 1 had a second flag, which said the sender was a miner: it is one
+/// byte longer and does not decode, whatever the flag was.
 #[test]
-fn the_candidate_messages_have_fixed_bounds_and_fail_when_cut() {
-    let block = relayed(header(BlockHash::from([1; 32]), 5), vec![]);
-    let candidate = Message::Candidate(block.header).encode();
-    assert_eq!(candidate.len(), CANDIDATE_BYTES);
-    assert_eq!(CANDIDATE_BYTES, 1 + 168);
-    assert_eq!(MAX_CANDIDATE_SEAL_BYTES, 1 + 32 + 18_460);
-    let candidate_seal = Message::CandidateSeal(CandidateSeal {
-        block_hash: block.hash(),
-        seal: block.seal.clone(),
-    })
-    .encode();
-    assert!(candidate_seal.len() <= MAX_CANDIDATE_SEAL_BYTES);
-    for encoded in [candidate, candidate_seal] {
-        for len in 1..encoded.len() {
-            assert!(
-                matches!(
-                    decode_exact::<Message>(&encoded[..len]),
-                    Err(DecodeError::UnexpectedEnd { .. })
-                ),
-                "cut to {len} bytes"
-            );
-        }
+fn a_handshake_of_version_1_does_not_decode() {
+    let handshake = Handshake {
+        version: ProtocolVersion(1),
+        ..sample_handshake()
+    };
+    let bytes = Message::Handshake(handshake).encode();
+    for seals_candidates in [0, 1] {
+        let mut of_version_1 = bytes.clone();
+        of_version_1.insert(1 + 2 + 8 + 1, seals_candidates);
+        assert_eq!(
+            decode_exact::<Message>(&of_version_1),
+            Err(DecodeError::TrailingBytes { num_bytes: 1 })
+        );
     }
 }
 
@@ -248,7 +249,7 @@ fn empty_input_and_truncated_handshake_fail() {
 
 #[test]
 fn list_caps_are_enforced() {
-    let cases: [(u8, &'static str, usize); 7] = [
+    let cases: [(u8, &'static str, usize); 8] = [
         (
             Message::TX_ANNOUNCE_TAG,
             "TxAnnounce",
@@ -267,6 +268,11 @@ fn list_caps_are_enforced() {
             MAX_BLOCKS_PER_TX_IDS_REQUEST,
         ),
         (Message::GET_BODIES_TAG, "GetBodies", MAX_TX_IDS_PER_REQUEST),
+        (
+            Message::GET_LISTED_TXS_TAG,
+            "GetListedTxs",
+            MAX_TX_IDS_PER_REQUEST,
+        ),
         (
             Message::BODIES_TAG,
             "BodiesReply.bodies",
@@ -324,19 +330,24 @@ fn only_payloads_use_the_bulk_channel() {
         Message::GetTxs(vec![]),
         Message::Headers(vec![]),
         Message::GetBlockTxIds(vec![]),
-        Message::Candidate(header(BlockHash::from([1; 32]), 5)),
         Message::GetBodies(vec![]),
         Message::GetProvenRanges(BlockHash::from([1; 32])),
+        Message::GetListedTxs(vec![]),
     ] {
         assert_eq!(message.channel(), Channel::Control, "{}", message.name());
     }
 }
 
 #[test]
-fn the_sealed_messages_fit_a_frame_at_their_largest() {
-    assert_eq!(Seal::MAX_ENCODED_BYTES, 18_460);
-    assert_eq!(MAX_HEADERS_REPLY_BYTES, 1 + 4 + 2_000 * (168 + 18_460));
-    assert_eq!(MAX_BLOCK_ANNOUNCE_BYTES, 1 + 168 + 18_460 + 4 + 16_384 * 32);
+fn the_messages_with_an_aux_pow_fit_a_frame_at_their_largest() {
+    assert_eq!(AuxPow::MAX_ENCODED_BYTES, 18_490);
+    assert_eq!(MAX_HEADERS_REPLY_BYTES, 1 + 4 + 2_000 * (156 + 18_490));
+    assert_eq!(TxListEntry::MAX_ENCODED_BYTES, 97);
+    assert_eq!(MAX_BLOCK_ANNOUNCE_BYTES, 1 + 156 + 18_490 + 4 + 16_384 * 97);
+    assert_eq!(
+        MAX_BLOCK_TX_IDS_REPLY_BYTES,
+        1 + 4 + 16 * (32 + 4 + 16_384 * 97) + 4 + 16 * 32
+    );
     assert_eq!(MAX_MESSAGE_BYTES, 67_108_864);
 }
 
@@ -355,8 +366,9 @@ fn a_headers_reply_over_the_cap_is_rejected() {
 }
 
 #[test]
-fn a_headers_reply_cut_inside_a_seal_is_rejected() {
-    let encoded = Message::Headers(vec![sealed(header(BlockHash::from([1; 32]), 5))]).encode();
+fn a_headers_reply_cut_inside_an_aux_pow_is_rejected() {
+    let encoded =
+        Message::Headers(vec![with_aux_pow(header(BlockHash::from([1; 32]), 5))]).encode();
     assert!(matches!(
         decode_exact::<Message>(&encoded[..encoded.len() - 1]),
         Err(DecodeError::UnexpectedEnd { .. })
@@ -364,17 +376,60 @@ fn a_headers_reply_cut_inside_a_seal_is_rejected() {
 }
 
 #[test]
+fn a_message_whose_aux_pow_is_not_in_its_one_encoding_is_rejected() {
+    let header_with_aux_pow = with_aux_pow(header(BlockHash::from([1; 32]), 5));
+    let block = RelayedBlock {
+        header: header_with_aux_pow.header,
+        aux_pow: Box::new(header_with_aux_pow.aux_pow.clone()),
+        tx_list: vec![],
+    };
+    // The AuxPoW follows the 156-byte header, and its parent block hash its coinbase.
+    let hash_offset = |aux_pow_offset: usize| {
+        aux_pow_offset + 156 + header_with_aux_pow.aux_pow.coinbase_tx.len()
+    };
+    for (message, aux_pow_offset) in [
+        // The tag and the count of headers come first.
+        (Message::Headers(vec![header_with_aux_pow.clone()]), 1 + 4),
+        (Message::BlockAnnounce(block), 1),
+    ] {
+        let encoded = message.encode();
+        assert_eq!(decode_exact::<Message>(&encoded), Ok(message));
+        // Zeros for the parent block hash, as a pool may hand a proof in.
+        let mut zero_hash = encoded.clone();
+        let hash_offset = hash_offset(aux_pow_offset);
+        zero_hash[hash_offset..hash_offset + 32].fill(0);
+        assert_eq!(
+            decode_exact::<Message>(&zero_hash),
+            Err(DecodeError::Invalid {
+                type_name: "AuxPow",
+                reason: "the parent block hash is not the hash of the parent header",
+            })
+        );
+        // A coinbase index of 1: the four bytes after the hash and the empty branch.
+        let mut not_first = encoded;
+        not_first[hash_offset + 32 + 1] = 1;
+        assert_eq!(
+            decode_exact::<Message>(&not_first),
+            Err(DecodeError::Invalid {
+                type_name: "AuxPow",
+                reason: "the coinbase index is not 0",
+            })
+        );
+    }
+}
+
+#[test]
 fn a_proven_ranges_request_is_its_tag_and_a_block_hash_and_the_reply_fits_a_frame() {
     let request = Message::GetProvenRanges(BlockHash::from([7; 32])).encode();
     assert_eq!(request.len(), 33);
-    assert_eq!(request[0], 13);
+    assert_eq!(request[0], 11);
     assert!(matches!(
         decode_exact::<Message>(&request[..32]),
         Err(DecodeError::UnexpectedEnd { .. })
     ));
     assert_eq!(
         Message::ProvenRanges(ProvenRangesReply::Nothing).encode(),
-        vec![14, 0, 0, 0, 0]
+        vec![12, 0, 0, 0, 0]
     );
     assert_eq!(
         MAX_PROVEN_RANGES_REPLY_BYTES,

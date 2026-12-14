@@ -1,7 +1,7 @@
 # Running a devnet on Kubernetes
 
-A network of block producers, a miner, one wallet and a node that serves the API, each in its
-own pod with its own volume, and optionally a prover with its proving workers (see "The
+A network of block producers, one wallet and a node that serves the API, each in its
+own pod with its own volume, a miner on the producers' mining calls, and optionally a prover with its proving workers (see "The
 prover").
 
 | File | What |
@@ -10,11 +10,13 @@ prover").
 | `entrypoint.sh` | Turns a pod's environment into its command line. |
 | `config.yaml` | The network's parameters, shared by every pod. |
 | `producers.yaml` | The producers: a StatefulSet (`producer-0`, `producer-1`, …) and its headless Service. |
-| `miner.yaml` | The miner: one pod, the only one that hashes. Without it the producers make no blocks. |
+| `miner.yaml` | The miners: one pod per producer, the only ones that hash, on the producers' mining calls. Without them the producers make no blocks. See "The miner". |
 | `wallet.yaml` | The wallet: one pod. |
 | `api.yaml` | The API node: one pod that serves the JSON-RPC API inside the cluster. See "The API". |
 | `api-ingress.yaml` | An HTTPS address for the API outside the cluster, on GKE. Applied on its own. |
 | `kustomization.yaml` | Ties them together and names the image. |
+| `start-devnet-over.sh` | Builds and pushes the image of the current commit and starts the devnet over on it: "Deploy" and "Start over" in one run. |
+| `devnet-steps.sh` | The steps the scripts share (build and push, the mining Secret, apply, the waits). Sourced by them, not run. |
 | `pod-monitoring.yaml` | Has Google Managed Prometheus scrape the pods' metrics. Applied on its own. |
 | `dashboard.json` | A Google Cloud Monitoring dashboard over those metrics. Created with `gcloud`. |
 | `prover/` | The prover, its proving workers and a node that syncs from genesis, the first two from their own image. Applied on their own; see "The prover". |
@@ -29,9 +31,9 @@ devnet**: deploy it with "Start over" under Operate, which says why and what a p
 ## How the pods find each other
 
 Producer `i` is always `producer-<i>.producers:9000`, whatever IP its pod has. Producer `i`
-dials the producers before it by that name, and the miner and the wallet dial all of them. A
-producer sends its block candidates only to a miner it is connected to, never through another
-producer, so the miner must reach every producer: one it does not reach gets no blocks. A name is
+dials the producers before it by that name, and the wallet dials all of them. The miner is no
+node: `miner-<i>` calls the mining port of producer `i` modulo `PRODUCERS` (`MINING_PORT`,
+9550), and a producer no miner calls makes no block of its own. A name is
 resolved again every 5 seconds and a peer that is down is dialed again every 5 seconds, so pods
 can start, stop and restart in any order.
 
@@ -80,6 +82,43 @@ answers 308, and a browser's preflight 204.
 
 ## Deploy
 
+`start-devnet-over.sh` does all of this section and "Start over" in one run, on a namespace
+that has a devnet and on one that has none:
+
+```bash
+deploy/k8s/start-devnet-over.sh --context <context> --namespace <namespace> --registry <registry>
+```
+
+It builds the image from the working tree and pushes it as `<registry>/spq-devnet:<commit>`,
+makes the Secret `spq-mining` where the namespace has none, deletes the devnet's workloads and
+the volumes of the producers, the wallet and the API node, applies the manifests with the new
+image, and waits until every pod is ready and the chain has grown by 3 blocks. A step that
+fails is named, with what the failing command printed.
+
+- It acts on the context and the namespace named on its command line, never on what `kubectl`
+  points at, and both are required.
+- Before it changes anything it prints the context, the namespace, the image that runs now and
+  every object it will delete, and goes on only when the namespace's name is typed (`--yes`
+  skips the question). Nothing is deleted before the image is pushed, and the volumes deleted
+  are the ones that were shown: if the set changed meanwhile, the run stops.
+- `--dry-run` reads the cluster, prints the same and every command that would change
+  something, and changes nothing.
+- The image is named in a temporary copy of this directory: `kustomization.yaml` in the
+  checkout is not edited.
+- `--with-prover` starts the prover over as well ("Operate the prover"), on
+  `<registry>/spq-prover:<commit>`, which it builds and pushes. Without it the prover is left
+  as it is, on a chain that is gone.
+- The image's tag is the commit, so the working tree must have no uncommitted change, or
+  `--tag` names the image. A node that has pulled a tag does not pull it again: to push
+  another image of the same commit (after a build for the wrong platform, say), give a new
+  `--tag`.
+- `--platform linux/amd64` builds for a cluster of x86-64 machines from an Apple silicon
+  laptop. `--tag`, `--blocks` and `--timeout-secs` are described at the top of the script.
+
+It does not set `config.yaml` (below), apply `pod-monitoring.yaml` or `api-ingress.yaml`, or
+remove the miners of "A devnet deployed before the miner was on the mining calls". By hand,
+the steps are:
+
 ```
 # From the repository root. The build argument is the commit the API's spq_getNetwork reports.
 docker build --build-arg SPQ_NODE_COMMIT=$(git rev-parse --short HEAD) \
@@ -88,14 +127,18 @@ docker push <registry>/spq-devnet:<tag>
 
 cd deploy/k8s
 kustomize edit set image spq-devnet=<registry>/spq-devnet:<tag>
+# Once per namespace, before the first apply: "The mining credential" below.
 kubectl apply -n <namespace> -k .
 ```
 
-Before the first deployment, set in `config.yaml`:
+Before the first deployment, make the Secret `spq-mining` ("The mining credential"), without
+which neither the producers nor the miner start, and set in `config.yaml` what follows. A
+devnet that already runs the miners that were peers is moved first: "A devnet deployed before
+the miner was on the mining calls".
 
 - `BLOCK_INTERVAL_SECS` and `TXS_PER_BLOCK`: see "Tune" below.
 - `DIFFICULTY`: where the difficulty starts, in expected hashes per block. The adjustment
-  corrects it, so any value works; one near `miners × hash rate of one miner ×
+  corrects it, so any value from 2 up works; one near `miners × hash rate of one miner ×
   BLOCK_INTERVAL_SECS` starts at the right pace. Too low costs little, a burst of fast blocks
   while it rises four times per period; too high costs time, since the first period's blocks
   are that much slower.
@@ -104,17 +147,18 @@ Before the first deployment, set in `config.yaml`:
 
 The cluster must provide: a storage class (the manifests use the default one, 20 GiB per
 pod), a node pool where the miner gets a full core for its hashing and is not preempted, and
-pod-to-pod TCP on port 9000 inside the namespace, which may need a NetworkPolicy rule.
+pod-to-pod TCP on port 9000 inside the namespace and on port 9550 to the producers, for the
+miner's calls, which may need a NetworkPolicy rule.
 
 If something in the cluster rewrites resource requests when a pod is created, as a rightsizing
-tool does, exclude the namespace from it. Sealing (the miner) and signing (the wallet) each
+tool does, exclude the namespace from it. Hashing (the miner) and signing (the wallet) each
 keep a core busy, so a pod given less runs at that speed only while its node has the CPU to
 spare. To see what a pod got:
 `kubectl get pod -n <namespace> wallet-0 -o jsonpath='{.spec.containers[0].resources}'`.
 
 On GKE the default storage class (`standard-rwo`) makes Persistent Disks, which N4 machines
-cannot attach, so the pods keep off the `n4` machine family (`affinity` in `producers.yaml`,
-`miner.yaml`, `wallet.yaml` and `api.yaml`). Drop that if the volumes are Hyperdisks.
+cannot attach, so the pods with a volume keep off the `n4` machine family (`affinity` in
+`producers.yaml`, `wallet.yaml` and `api.yaml`). Drop that if the volumes are Hyperdisks.
 
 ## Tune
 
@@ -145,7 +189,7 @@ What to expect:
   intervals has that many intervals' payments waiting. So `FUNDED_ACCOUNTS` (256 if unset,
   1024 at most, another chain when changed) should be a few times `TXS_PER_BLOCK`; where it is
   not, the wallet runs out of accounts free to pay in the long blocks and the blocks come out
-  less full than asked. Every pod derives the accounts' keys before it listens, about 45 ms
+  less full than asked. Every node pod derives the accounts' keys before it listens, about 45 ms
   of one core each under SLH-BLAKE2s-128s: 1024 take most of a minute on a full core. A pod
   has 15 minutes to open its port (its startup probe) before the kubelet restarts it.
 - The payments are spread evenly: one every `BLOCK_INTERVAL_SECS / TXS_PER_BLOCK`, to the
@@ -176,9 +220,9 @@ kubectl logs -n <namespace> -f api-0
 ```
 
 Each pod prints a status line every 30 seconds and logs the events listed in
-[`docs/DEVNET.md`](../../docs/DEVNET.md#reading-the-logs). The network is healthy when every pod shows the same `h=` and `tip=`
-within a block or two, the miner's `sealed` grows with the height, and the wallet's `confirmed`
-follows `sent`.
+[`docs/DEVNET.md`](../../docs/DEVNET.md#reading-the-logs). The network is healthy when every node shows the same `h=` and `tip=`
+within a block or two, the miner's `proofs accepted` grows with the height ("The miner"), and
+the wallet's `confirmed` follows `sent`.
 
 ## Metrics
 
@@ -250,7 +294,7 @@ them with it:
   141. One slow block alone leaves more than a block's worth waiting.
 
 A threshold on a whole number sits half a step before it (`1.5` for red at 2 tips, `5.5` for
-red below 6 processes: three producers, the miner, the wallet and the API node, `422.5`): the API's reference says in one place that a
+red below 5 processes: three producers, the wallet and the API node, `422.5`): the API's reference says in one place that a
 value equal to the threshold crosses it and in another that it must be beyond it.
 
 The numbers set `outputFullDuration`, without which the console shows a value minutes old
@@ -271,7 +315,7 @@ so on. A title of a number is cut at about 19 characters in a tile 6 columns wid
 The two resource charts of the "Resources" group take the scraped pods alone, as the table
 does, so the proving workers are in none of them, and the prover and the syncer are in all of
 them. On the shipped devnet with the prover deployed and `syncer` scaled to 0, expect
-`count(spq_info)` to be 7: the six node pods and `prover-0`. To check a change to the file,
+`count(spq_info)` to be 6: the five node pods and `prover-0`. To check a change to the file,
 ask Managed Prometheus each of its queries directly (each should return data, and the
 table's should return `pod` as their only label), update the dashboard, and see that
 `describe` returns the file as it is.
@@ -293,9 +337,7 @@ project. A `kubectl diff` leaves the same audit entry as an apply, so it shows a
 Rates over a window need the window full of samples: after the pods restart or collection
 starts, a panel that divides one rate by another can be off by a factor of a few until its
 window (the range in brackets in its query, from 5 minutes to an hour) has passed.
-`spq_miner_seals_sent_total` counts a miner's seals since it started, the ones whose blocks
-lost a race included, while `spq_chain_own_blocks` counts a producer's blocks on the whole
-chain: the two are not compared.
+The miner has no metrics endpoint, so no panel shows its hash rate: its log does.
 
 The metric names in the file are checked by a test of `starknet-pq-devnet`, since a panel on
 a name no process exposes stays empty without anyone noticing.
@@ -308,8 +350,6 @@ Queries a dashboard starts from, with `pod` as the label that tells the processe
 | How far apart are they? | `max(spq_chain_height) - min(spq_chain_height)` |
 | Seconds since the last block | `time() - max(spq_chain_tip_timestamp_seconds)` |
 | Blocks per minute | `max(delta(spq_chain_height[5m])) / 5` |
-| Hash rate of each miner | `rate(spq_miner_hashes_total[2m]) and on (pod) spq_info{role="miner"}` |
-| Seals a miner sent per minute, and those that came too late | `60 * rate(spq_miner_seals_sent_total[10m])`, `60 * rate(spq_miner_seals_stale_total[10m])` |
 | Gas per block, mean | `delta(spq_chain_gas[10m]) / (delta(spq_chain_height[10m]) > 0)` |
 | Transactions per block, mean | `(increase(spq_chain_txs_connected_total[10m]) - increase(spq_chain_txs_disconnected_total[10m])) / ((increase(spq_chain_blocks_connected_total[10m]) - increase(spq_chain_blocks_disconnected_total[10m])) > 0)` |
 | Payments per block the wallet asks for | `max(spq_block_interval_target_seconds) / max(spq_wallet_payment_interval_seconds)` |
@@ -327,7 +367,7 @@ Queries a dashboard starts from, with `pod` as the label that tells the processe
 
 The prover (design section 8.9) is a node that does not mine. It follows the chain, gives
 ranges of it to its proving workers, folds each range's proof onto one chain proof and gives
-its node the result, which the node verifies, keeps and serves. Every other node but the miner
+its node the result, which the node verifies, keeps and serves. Every other node
 verifies proofs of the network's format: it asks its peers for proven ranges every 10 seconds
 and extends its proven chain over the blocks it holds, and a node that is behind syncs from
 proofs, without the signatures they cover. Nothing depends on the prover: without it the
@@ -365,18 +405,23 @@ start otherwise. `PROOFS` in `config.yaml` is the format every node verifies and
 makes: `standard`, or `insecure-test`, which has no security and lets a worker prove in about
 4 GB. With `none` the nodes verify every signature and ask for no proof, and the prover and
 its workers refuse to start. The prover keeps its proofs on its volume and stops on a volume
-whose chain proof is of another format, so change `PROOFS` with "Start over".
+whose chain proof is of another format, so change `PROOFS` with "Start over". A chain proof of
+the same format made under other circuit keys, by an image whose format changed its circuits
+under the same tag, passes that check but nothing extends it: the prover retries the fold onto
+it without end, and a node with the new keys refuses it. Deploy such an image with "Start over"
+too.
 
 **Replacing signatures.** With `REPLACE_SIGNATURES` true in `config.yaml`, every producer but
 `producer-0`, the wallet, the API node and the syncer drop the signature of each transaction
 their proven chain covers, and keep its record (`docs/DEVNET.md`). `producer-0` keeps them for
-the miner, which has no verifier and syncs by signatures, and the prover's node keeps them to
+a node that syncs by signatures, and the prover's node keeps them to
 prove from. A change needs an image with `--replace-signatures` and a restart of those pods,
 not "Start over": a node goes through the blocks proven before as well, about 8,000
 transactions a second. The volumes' files do not shrink; later rows reuse the space.
 
-**Workers.** The prover proves nothing itself. Each worker asks for 28 cores and 18 GiB, a
-machine of 32 vCPUs to itself, and can be on a spot machine: a worker that goes away costs the
+**Workers.** The prover proves nothing itself. Each worker asks for 28 cores and 30 GiB, with a
+limit of 34 GiB, a machine of 32 vCPUs with more than 32 GB to itself, and can be on a spot
+machine: a worker that goes away costs the
 range it was proving, which the prover gives to another. Add the node selector and toleration
 of the cluster's spot pool to the `prover-worker` Deployment. A worker serves no metrics and
 is not scraped; the dashboard's resource charts show the scraped pods alone. The workers' port is not
@@ -391,34 +436,32 @@ taken once 6 are above it; and 16 ranges wait for their proofs at once (`spq-pro
 Under the shipped load a block holds up to 141 signatures, and usually somewhat fewer ("Tune"),
 so a range is one to four blocks. A change needs only a restart of the prover pod.
 
-**What to expect** under the standard format, with the shipped `config.yaml`. A worker's
-process peaks near 29 GB, so the spot pool needs machines of 32 vCPUs with more than 32 GB
-(an n2-standard-32, not an n2-highcpu-32). The proving figures below were measured on
-n2-highcpu-32 machines (Intel at 2.8 GHz) under the previous standard format (a 2^20-row
-trace, 23 queries) and are to be measured again; on a 32-core machine the current format
-proves 3 signatures in about 17.7 seconds and 6 in about 23.8:
+**What to expect** under the standard format, with the shipped `config.yaml` and the workers on
+n2-standard-32 spot machines (Intel at 2.8 GHz), measured on a cluster over an hour with 5
+workers. A worker's process peaks near 27.5 GiB and its pod near 29 GiB, so the spot pool needs
+machines of 32 vCPUs with more than 32 GB (an n2-standard-32, not an n2-highcpu-32):
 
-- **Proving.** A worker proves about 34 signatures a minute, about 1.8 seconds per signature
-  whatever the range's size. A range's proof is a tree of leaves of 3 signatures and folds,
-  about 2.7 seconds each. Folding a range's proof onto the chain proof takes 2.5 to 5 seconds,
-  and about 12 as the first job of a worker that has just started. A worker's process takes 13
-  to 16 GiB, and the pod peaks near 16.2 GiB. The same machine, alone, proves 96 signatures in
-  about 170 seconds with `authorization_proof_cost prove 96` (the example of
-  `circuit_proofs`), and sets its circuits up in about 1.3 seconds.
+- **Proving.** A range's proof is a tree of leaves of 22 signatures and about as many folds. A
+  leaf takes about 9.7 seconds whatever it holds, and a fold about 12, so a worker spends about
+  a second per signature: 0.94 over 5,135 signatures in 30 ranges. A range of 100 to 180
+  signatures took 1.5 to 3 minutes, and one of 399 about 6.4. Folding a range's proof onto the
+  chain proof took 10.8 to 12.8 seconds. A worker uses about 23 cores while it proves. The same
+  machine, alone, proves 22 signatures in about 21.7 seconds and 44 in about 31.4 with
+  `authorization_proof_cost prove 22` (the example of `circuit_proofs`), and sets its circuits up
+  in about 6 seconds.
 - **How far the proofs trail the tip.** A block is taken once 6 are above it, and a range is
-  whole blocks proven by one worker, so a block of N signatures is proven about 1.8 × N
-  seconds after it is 6 deep: 4 minutes for 141. Expect the proven chain to trail the tip by
-  10 to 19 blocks, about 13 on average.
-- **How many workers.** The signatures the chain takes per minute × 1.8 / 60, and one more to
-  catch up after a slow stretch. The shipped 141 payments a minute keep about 4.2 workers
-  busy, so the manifest has 5; a load of 100 a minute keeps 3 busy, and 4 keep pace with it.
+  whole blocks proven by one worker. With 60-second blocks the proven chain trailed the tip by 7
+  to 16 blocks, 10 at the median: a block was proven about 10 minutes after it arrived, and 14
+  at most.
+- **How many workers.** The signatures the chain takes per minute / 60, in seconds of a worker,
+  and one more to catch up after a slow stretch. The shipped 141 payments a minute keep 2 to 3
+  workers busy, so the manifest has 4; the wallet's 85 a minute kept 1.3 of the 5 busy on average.
 - **Size.** A proof is 1,185,676 bytes whatever it covers: 151 signatures' worth. A node takes a
   range's records and the chain proof in one reply, and the bodies of its transactions
   (about 128 bytes each) in place of the signed transactions (about 8,000 bytes each).
-- **Verifying.** A node verifies a chain proof in about 73 ms on one core, whatever it covers.
-  The prover's node verifies each proof a worker sends, and every other node each listing it
-  takes: a producer on shared e2 cores spends 0.2 to 0.3 seconds handling a listing, where a
-  signature takes it about 1.7 ms.
+- **Verifying.** A node verifies a chain proof in about half a second on an n2-standard-32,
+  whatever it covers; the devnet's nodes, on shared e2 cores, took 1.2 to 1.9 seconds. The prover's node verifies
+  each proof a worker sends, and every other node each listing it takes.
 
 ### Try a sync from proofs
 
@@ -437,19 +480,20 @@ one proof and only then writes them, in one write: the log shows a `new tip` lin
 signatures. Applying `prover/` again scales `syncer` back to 0.
 
 What to expect: a syncer next to a copy of it with `PROOFS` set to `none`, which verifies
-every signature, both on e2-standard-4 machines.
+every signature, both on e2-standard-4 machines, two runs each, after 22 to 25 seconds of key
+derivation before the node listens:
 
 | Chain | | From proofs | By signatures |
 |---|---|---|---|
-| Height 48, about 4,000 transactions | Time to the tip | 1.1 s, of which 0.3 s for blocks 1 to 38 from one proof | 5.6 s |
-| | Signatures verified, at height 49 | 1,168 | 4,099 |
-| Height 71, 6,173 transactions | Time to the tip | 2.8 s, of which 0.6 s for blocks 1 to 57 from one proof | 7.0 s |
-| | Signatures verified | 1,482 | 6,228 |
-| | Bytes received | 13.2 MB | 50.5 MB |
+| Height 72 to 76, about 6,000 transactions | Time to the tip | 2.6 to 3.0 s, of which 1.5 to 1.7 s for blocks 1 to 61 from one proof | 6.5 to 6.7 s |
+| | Signatures verified | 824 to 924 | 6,027 to 6,067 |
+| | Bytes received | 8.8 to 9.6 MB | 49.2 to 49.4 MB |
+| | Peak memory | 514 MB | 143 to 153 MB |
 
-The 4,750 transactions of blocks 1 to 57 come as 0.61 MB of bodies and a 0.18 MB reply of
-proven ranges, in place of about 38 MB of signed transactions. The rest of the bytes are the
-blocks past the proof and the payments the producers relay to any node. A checkpoint falls
+The 5,100 transactions of blocks 1 to 61 come as 0.66 MB of bodies and a 1.2 MB reply of proven
+ranges, in place of about 41 MB of signed transactions; verifying its proof took 1.3 to 1.5
+seconds, and is what raises the node's peak memory. The rest of the bytes are the blocks past the proof
+and the payments the producers relay to any node. A checkpoint falls
 every 262,144 entries (`CHECKPOINT_ENTRIES`), about 2,600 blocks under the shipped load, so
 until then a node at genesis takes the whole proven chain in one interval.
 
@@ -460,8 +504,9 @@ until then a node at genesis takes the whole proven chain in one interval.
   proven again. A worker dials the prover again within 10 seconds of losing it.
 - **More or fewer workers:** `kubectl scale -n <namespace> deployment prover-worker
   --replicas=N`.
-- **Start the prover over** (after the devnet started over, or for another `PROOFS`), from
-  the repository root:
+- **Start the prover over** (after the devnet started over, or for another `PROOFS`): with
+  the devnet, `start-devnet-over.sh --with-prover` ("Deploy"); alone, from the repository
+  root:
   ```
   kubectl delete -n <namespace> -k deploy/k8s/prover
   kubectl delete -n <namespace> pvc -l app=spq-prover
@@ -471,19 +516,99 @@ until then a node at genesis takes the whole proven chain in one interval.
   PRODUCERS=3 NETWORK=1 SCHEME=SLH-BLAKE2s-128s SPQ_PRINT_COMMAND=1 deploy/k8s/entrypoint.sh`,
   and `ROLE=prover-worker` or `ROLE=sync` for the others.
 
+## The miner
+
+A producer does no proof of work. It serves the mining calls, `createauxblock` and
+`submitauxblock`, on a port of its own (`MINING_PORT`, 9550;
+[`docs/DEVNET.md`](../../docs/DEVNET.md), "The mining calls' port"), and `miner.yaml` holds
+miners that work through it as pool software does: a process that is no node, asks one
+producer for work, hashes it and hands the proofs in.
+
+### The mining credential
+
+The port is behind a password, which the operator makes and which is in no file of this
+directory. The producers are given a salted hash of it and the miners the password itself, as
+two keys of one Secret:
+
+```bash
+password=$(openssl rand -hex 32)
+salt=$(openssl rand -hex 16)
+hash=$(printf '%s' "$password" | openssl dgst -sha256 -hmac "$salt" -r | cut -d' ' -f1)
+# In files only their owner reads, not on a command line, which other users of the machine see.
+secret_dir=$(umask 077 && mktemp -d)
+(umask 077 && printf 'miner:%s' "$password" >"$secret_dir/cookie")
+(umask 077 && printf 'miner:%s$%s' "$salt" "$hash" >"$secret_dir/auth")
+kubectl create secret generic spq-mining -n <namespace> \
+    --from-file="$secret_dir/cookie" --from-file="$secret_dir/auth"
+rm -r "$secret_dir"
+```
+
+`auth` is an entry in the format of Bitcoin Core's `rpcauth` option, so its
+`share/rpcauth/rpcauth.py` makes one as well. The producers and the miner read the Secret only
+when they start: a pod created without it waits in `CreateContainerConfigError` (a
+producer) or `ContainerCreating` (the miner) until it exists.
+
+### Reading a miner's log
+
+```bash
+kubectl logs -n <namespace> miner-0 --tail 3
+```
+
+A miner prints `miner: hashes … | proofs accepted … refused … failed … | polls failed …` every
+`STATUS_SECS`:
+
+- `proofs accepted` is the blocks it made, and `refused` the proofs the producer answered no to.
+- `failed` counts the proofs whose call failed or timed out, and those for a block that is no
+  longer among the producer's last answers. With more than one miner some of the latter are
+  expected: another block came first.
+- `polls failed` counts the calls for work that gave none: the call failed, timed out or
+  answered something else. When it rises and nothing is accepted, the producer has no work
+  to give yet, is not reached, or refuses the password. A producer has none while it reads
+  its chain back and catches up after a restart, which passes. A
+  NetworkPolicy may keep the miner from port 9550. The miner's log names the error of each
+  failed call.
+
+To change what runs:
+
+- `miner-<i>` calls producer `i` modulo `PRODUCERS`, and `replicas` in `miner.yaml` is one per
+  producer as shipped. Raise it for more miners; with fewer, a producer nobody calls makes no
+  block of its own.
+- A miner's blocks pay the reward address of the producer it mines on, which that producer
+  counts as its own blocks. Set `REWARD_ADDRESS` in `miner.yaml` to pay another address; the
+  producers then count no block as theirs, and the dashboard's shares per producer are empty.
+- To change the password, delete the Secret, make it again and restart the producers and the
+  miners.
+
+### A devnet deployed before the miner was on the mining calls
+
+Its `miner` was a node with a volume and a Service. A StatefulSet cannot be changed into this
+one, and these manifests no longer hold that miner, so remove the old one before applying, after
+making the Secret:
+
+```bash
+kubectl delete -n <namespace> statefulset miner
+kubectl delete -n <namespace> service miner
+kubectl delete -n <namespace> pvc -l app=spq-miner
+kubectl delete -n <namespace> statefulset rpc-miner --ignore-not-found
+```
+
 ## Operate
 
 - **Restart a pod:** `kubectl delete pod producer-1`. It stops on SIGTERM, comes back on its
   volume at the height it stored, and catches up.
 - **Add a producer:** raise `PRODUCERS` and `replicas` by one and apply. The new pod syncs from
-  the others; restart the wallet, the miner and the API node (`kubectl delete pod wallet-0
-  miner-0 api-0`) so they dial the new one. Until the miner does, the new producer gets no blocks. The block interval
-  does not change: producers do not hash.
-- **Add a miner:** raise `replicas` in `miner.yaml` and apply. `miner-1` seals with its own draws. Blocks come faster until the period ends, then the difficulty
+  the others; restart the wallet and the API node (`kubectl delete pod wallet-0
+  api-0`) so they dial the new one, raise `replicas` in `miner.yaml` by one too, and restart
+  the miners (`kubectl rollout restart statefulset miner`), which choose their producer by
+  `PRODUCERS`. A producer no miner calls makes no block
+  of its own. The block interval does not change: producers do not hash.
+- **Add a miner:** raise `replicas` in `miner.yaml` and apply. `miner-<i>` mines on producer
+  `i` modulo `PRODUCERS`. Blocks come faster until the period ends, then the difficulty
   takes the new miner in.
 - **Start over** (new chain; new `BLOCK_INTERVAL_SECS`, `DIFFICULTY`, `SCHEME`, `NETWORK` or
-  `FUNDED_ACCOUNTS`; or an image with another storage format): a volume is bound to the
-  parameters and the storage format version it was created with, there is no migration, and
+  `FUNDED_ACCOUNTS`; an image with another storage format or other delay parameters; or an image whose proof format has
+  other circuit keys under the same tag, which no pod detects, "Deploy the prover"): a volume
+  is bound to the parameters and the storage format version it was created with, there is no migration, and
   a pod refuses to start on a volume of other ones, then restarts in a loop. On a volume with
   another genesis block (another `NETWORK` or `DIFFICULTY`) it exits with "holds the chain of
   another network"; with another scheme, set of funded accounts or difficulty adjustment,
@@ -491,16 +616,16 @@ until then a node at genesis takes the whole proven chain in one interval.
   with "the storage has format version ..., this build reads version ...". Pods that share no
   protocol version refuse each other. The same goes for a `DATA_DIR` of `scripts/devnet.sh`
   written with other parameters: the processes exit at once, with the error in
-  `devnet-logs/`. To start over, delete the volumes:
+  `devnet-logs/`. To start over, run `start-devnet-over.sh` ("Deploy"), which also
+  builds and pushes the image of the current commit, or delete the volumes by hand:
   ```
   kubectl delete -n <namespace> -k .
   kubectl delete -n <namespace> pvc -l app=spq-producer
-  kubectl delete -n <namespace> pvc -l app=spq-miner
   kubectl delete -n <namespace> pvc -l app=spq-wallet
   kubectl delete -n <namespace> pvc -l app=spq-api
   kubectl apply -n <namespace> -k .
   ```
-  With the prover, start it over too ("Operate the prover").
+  With the prover, start it over too ("Operate the prover"; the script's `--with-prover`).
 - **Check a configuration without a cluster:**
   `ROLE=producer POD_NAME=producer-2 PRODUCERS=3 NETWORK=1 BLOCK_INTERVAL_SECS=60
   SCHEME=SLH-BLAKE2s-128s SPQ_PRINT_COMMAND=1 ./entrypoint.sh` prints the command line.
@@ -519,11 +644,16 @@ until then a node at genesis takes the whole proven chain in one interval.
   send transactions. Keep its Service inside the cluster, or put a load balancer that limits
   clients in front of it (a Cloud Armor policy with `api-ingress.yaml`, "The API").
 - The miner works on a simulated Bitcoin mining job inside the binary. No Bitcoin node or
-  pool is involved, and the protocol pays the miner nothing.
+  pool is involved.
 - Processes started with different block intervals, or one of them with a fixed difficulty,
   are not told apart when they connect: the genesis block is the same. They agree on the first
   60 blocks, then each drops the other for a wrong target, again at every redial. Every pod
   takes its parameters from the one ConfigMap, which is what keeps this from happening.
+- The mining calls are behind a password but not encrypted: the password crosses the cluster's
+  network in every call. Keep the port inside the cluster; the producers' Service is headless
+  and has no address outside it.
+- The miner has no metrics endpoint yet, and no probe: its log is the only
+  view of it.
 - The liveness probe only checks that the port accepts connections.
 - A node reads its chain back from its volume before it opens its port, and that grows with
   the chain: expect 2.5 to 3 minutes at height 1,790, and 5 when redb first repairs a file

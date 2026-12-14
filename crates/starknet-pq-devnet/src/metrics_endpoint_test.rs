@@ -1,11 +1,11 @@
+use starknet_pq_p2p::compact_target::CompactTarget;
 use starknet_pq_p2p::hash::{Address, Digest};
-use starknet_pq_p2p::units::{Height, Target};
+use starknet_pq_p2p::units::Height;
 use starknet_pq_producer::chain_watch::BLOCK_INTERVAL_BOUNDS_MS;
 use starknet_pq_producer::runner::Status;
 use starknet_pq_wallet::wallet::{INCLUSION_BOUNDS_MS, SIGNING_BOUNDS_MS, WalletStats};
 
 use super::*;
-use crate::devnet_producer::MinerStatus;
 
 fn tip() -> BlockHash {
     let mut bytes = [0xff; 32];
@@ -46,7 +46,6 @@ fn snapshot(wallet: Option<WalletStats>, tip_header: Option<BlockHeader>) -> Met
                 proven_height: Height(24),
             },
             wallet,
-            miner: None,
         },
         node: NodeMetrics {
             signatures_verified: 61,
@@ -56,6 +55,7 @@ fn snapshot(wallet: Option<WalletStats>, tip_header: Option<BlockHeader>) -> Met
             txs_pooled: 59,
             txs_waiting: 9,
             txs_refused: 12,
+            txs_dropped_in_template: 17,
             reorgs: 2,
             blocks_connected: 33,
             blocks_disconnected: 15,
@@ -63,6 +63,10 @@ fn snapshot(wallet: Option<WalletStats>, tip_header: Option<BlockHeader>) -> Met
             txs_disconnected: 16,
             held_bytes: 41,
             stored_block_scans: 3,
+            releases_released: 18,
+            releases_rescheduled: 19,
+            releases_dropped_canceled: 20,
+            releases_dropped_insufficient_funds: 22,
         },
         waiting_size: 13,
         blocks_dropped: 14,
@@ -252,8 +256,9 @@ fn tip_header() -> BlockHeader {
         base_price: 15,
         reward_address: Address::default(),
         timestamp: 1_794_753_000,
-        // 300 million expected hashes: four times where the chain started.
-        difficulty_target: Target(u128::MAX / 300_000_000),
+        // 2^228, or 2^256 / (2^228 + 1) expected hashes, one under 2^28: over three times where
+        // the chain started.
+        difficulty_target: CompactTarget::from_bits(0x1d10_0000).unwrap(),
     }
 }
 
@@ -278,7 +283,7 @@ fn a_producer_exposes_every_figure_under_its_own_name() {
     let mut expected: Vec<String> = [
         "spq_info{network=\"7\",scheme=\"SLH-BLAKE2s-128s\",role=\"producer\"} 1",
         "spq_process_start_time_seconds 1794750000",
-        "spq_difficulty_hashes 300000000",
+        "spq_difficulty_hashes 268435455",
         "spq_block_interval_target_seconds 180",
         "spq_chain_height 30",
         "spq_chain_tip_hash_prefix 4328719365",
@@ -292,10 +297,6 @@ fn a_producer_exposes_every_figure_under_its_own_name() {
         "spq_chain_blocks_dropped_total 14",
         "spq_chain_reorg_max_depth 5",
         "spq_proven_height 24",
-        "spq_miner_seals_sent_total 0",
-        "spq_miner_seals_stale_total 0",
-        "spq_miner_jobs_started_total 0",
-        "spq_miner_hashes_total 0",
         "spq_peers 3",
         "spq_pool_txs 4",
         "spq_waiting_txs 13",
@@ -303,6 +304,7 @@ fn a_producer_exposes_every_figure_under_its_own_name() {
         "spq_txs_pooled_total 59",
         "spq_txs_waiting_total 9",
         "spq_txs_refused_total 12",
+        "spq_txs_dropped_in_template_total 17",
         "spq_signatures_verified_total 61",
         "spq_signatures_invalid_total 6",
         "spq_proofs_verified_total 5",
@@ -314,6 +316,10 @@ fn a_producer_exposes_every_figure_under_its_own_name() {
         "spq_chain_blocks_disconnected_total 15",
         "spq_chain_txs_connected_total 70",
         "spq_chain_txs_disconnected_total 16",
+        "spq_releases_total{effect=\"released\"} 18",
+        "spq_releases_total{effect=\"rescheduled\"} 19",
+        "spq_releases_total{effect=\"dropped_canceled\"} 20",
+        "spq_releases_total{effect=\"dropped_insufficient_funds\"} 22",
         "spq_block_interval_seconds_bucket{le=\"1\"} 0",
         "spq_block_interval_seconds_bucket{le=\"2\"} 0",
         "spq_block_interval_seconds_bucket{le=\"5\"} 1",
@@ -336,32 +342,6 @@ fn a_producer_exposes_every_figure_under_its_own_name() {
     .to_vec();
     expected.extend(message_samples());
     assert_eq!(samples(&exposition), expected);
-}
-
-#[test]
-fn a_miner_exposes_its_seals_its_jobs_and_its_hashes() {
-    let mut snapshot = snapshot(None, Some(tip_header()));
-    snapshot.status.miner = Some(MinerStatus {
-        seals_sent: 11,
-        seals_stale: 17,
-        jobs_started: 19,
-        hashes: 123_456_789,
-    });
-    let exposition = render(&info(Role::Miner), &snapshot);
-    let samples = samples(&exposition);
-    for expected in [
-        "spq_info{network=\"7\",scheme=\"SLH-BLAKE2s-128s\",role=\"miner\"} 1",
-        "spq_miner_seals_sent_total 11",
-        "spq_miner_seals_stale_total 17",
-        "spq_miner_jobs_started_total 19",
-        "spq_miner_hashes_total 123456789",
-    ] {
-        assert!(samples.contains(&expected), "{expected} in {samples:?}");
-    }
-    assert_eq!(
-        snapshot.status.to_string().rsplit_once(" | ").unwrap().1,
-        "miner: sealed=11 stale=17 jobs=19 hashes=123456789"
-    );
 }
 
 #[test]
@@ -440,9 +420,9 @@ fn every_metric_has_a_help_and_a_type_line_before_its_samples() {
         assert!(index > first_sample, "{name} has no sample");
         num_metrics += 1;
     }
-    // 30 of every process, 9 new with the chain's and the messages', 3 of the proofs, and 9 and 2
-    // of the wallet.
-    assert_eq!(num_metrics, 30 + 9 + 3 + 9 + 2);
+    // 28 of every process, 9 new with the chain's and the messages', 3 of the proofs, and 12 and
+    // 2 of the wallet.
+    assert_eq!(num_metrics, 28 + 9 + 3 + 12 + 2);
 }
 
 #[test]
@@ -456,6 +436,9 @@ fn a_wallet_adds_its_figures_and_a_missing_tip_header_drops_its_three() {
         pending: 3,
         rebroadcasts: 4,
         reverted: 1,
+        waiting: 5,
+        released: 40,
+        dropped: 2,
     };
     let exposition = render(&info(Role::Wallet), &snapshot(Some(wallet), None));
     let samples = samples(&exposition);
@@ -471,6 +454,9 @@ fn a_wallet_adds_its_figures_and_a_missing_tip_header_drops_its_three() {
         "spq_wallet_txs_pending 3",
         "spq_wallet_rebroadcasts_total 4",
         "spq_wallet_txs_reverted_total 1",
+        "spq_wallet_transfers_waiting 5",
+        "spq_wallet_transfers_released 40",
+        "spq_wallet_transfers_dropped 2",
         "spq_wallet_payment_interval_seconds 1.276",
         "spq_wallet_payment_gas 53048",
     ]
@@ -511,7 +497,6 @@ fn a_wallet_adds_its_figures_and_a_missing_tip_header_drops_its_three() {
 #[test]
 fn roles_are_named_in_the_info_metric() {
     assert_eq!(Role::Producer.name(), "producer");
-    assert_eq!(Role::Miner.name(), "miner");
     assert_eq!(Role::Relay.name(), "relay");
     assert_eq!(Role::Wallet.name(), "wallet");
 }
@@ -578,6 +563,58 @@ fn other_paths_methods_and_malformed_requests_get_an_error_status() {
     }
 }
 
+#[test]
+fn a_mining_port_exposes_every_count_under_its_label() {
+    let counts = MiningCounts {
+        calls: [1, 2, 19, 20, 3],
+        submissions: [4, 5, 6, 7, 8, 9, 10, 11, 12, 13],
+        refusals: [14, 15, 16, 17, 18],
+    };
+    let exposition = render_mining_port(&counts);
+    let samples: Vec<&str> = exposition
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .collect();
+    assert_eq!(
+        samples,
+        [
+            "spq_mining_calls_total{method=\"createauxblock\"} 1",
+            "spq_mining_calls_total{method=\"submitauxblock\"} 2",
+            "spq_mining_calls_total{method=\"help\"} 19",
+            "spq_mining_calls_total{method=\"getnetworkinfo\"} 20",
+            "spq_mining_calls_total{method=\"other\"} 3",
+            "spq_mining_submissions_total{outcome=\"stored\"} 4",
+            "spq_mining_submissions_total{outcome=\"proof_fails\"} 5",
+            "spq_mining_submissions_total{outcome=\"transaction_gone\"} 6",
+            "spq_mining_submissions_total{outcome=\"not_connected\"} 7",
+            "spq_mining_submissions_total{outcome=\"wrong_params\"} 8",
+            "spq_mining_submissions_total{outcome=\"wrong_type\"} 9",
+            "spq_mining_submissions_total{outcome=\"unknown_block\"} 10",
+            "spq_mining_submissions_total{outcome=\"syncing\"} 11",
+            "spq_mining_submissions_total{outcome=\"undecodable_proof\"} 12",
+            "spq_mining_submissions_total{outcome=\"internal\"} 13",
+            "spq_mining_requests_refused_total{reason=\"authentication\"} 14",
+            "spq_mining_requests_refused_total{reason=\"malformed\"} 15",
+            "spq_mining_requests_refused_total{reason=\"too_large\"} 16",
+            "spq_mining_requests_refused_total{reason=\"timed_out\"} 17",
+            "spq_mining_requests_refused_total{reason=\"over_capacity\"} 18",
+        ]
+    );
+    // Each metric is declared once, as a counter, before its samples.
+    let declared: Vec<&str> = exposition
+        .lines()
+        .filter(|line| line.starts_with("# TYPE "))
+        .collect();
+    assert_eq!(
+        declared,
+        [
+            "# TYPE spq_mining_calls_total counter",
+            "# TYPE spq_mining_submissions_total counter",
+            "# TYPE spq_mining_requests_refused_total counter",
+        ]
+    );
+}
+
 /// The dashboard in `deploy/k8s/dashboard.json` queries metrics by name: every `spq_` name
 /// in it must be one a process exposes, or its panel stays empty without anyone noticing.
 #[test]
@@ -587,7 +624,8 @@ fn the_dashboard_queries_only_metrics_a_process_exposes() {
         storage_file_bytes: Some(1),
         ..snapshot(Some(wallet), Some(tip_header()))
     };
-    let exposition = render(&info(Role::Wallet), &everything);
+    let mut exposition = render(&info(Role::Wallet), &everything);
+    exposition.push_str(&render_mining_port(&MiningCounts::default()));
     let mut exposed = Vec::new();
     for line in exposition.lines() {
         let Some(declared) = line.strip_prefix("# TYPE ") else {

@@ -22,6 +22,7 @@ const oldTipBlock: BlockInfo = {
   rewardAddress: "0x" + "00".repeat(31) + "01",
   txHashes: [],
   transactions: [],
+  releases: [],
 };
 
 describe("ChainPanel", () => {

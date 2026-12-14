@@ -3,8 +3,8 @@
 use core::fmt;
 use core::ops::{Add, Sub};
 
-use crate::hash::Digest;
 use ledger_core::{Decode, DecodeError, Encode, Reader};
+use ruint::aliases::U256;
 
 /// A block height: genesis is 0.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
@@ -62,67 +62,69 @@ impl Decode for Height {
     }
 }
 
+/// Bytes of an encoded [`Work`].
+pub const WORK_BYTES: usize = 32;
+
 /// Accumulated proof of work: the expected number of hash attempts a chain represents, summed
-/// over its blocks from each block's target (design §2.0). Saturating, never wrapping.
+/// over its blocks from each block's target (design §2.0). A 256-bit number, as Bitcoin's
+/// chain work is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
-pub struct Work(pub u128);
+pub struct Work(U256);
 
 impl Work {
-    pub const ZERO: Self = Self(0);
+    pub const ZERO: Self = Self(U256::ZERO);
 
-    pub const fn plus(self, other: Self) -> Self {
-        Self(self.0.saturating_add(other.0))
+    /// The work whose big-endian bytes are `bytes`.
+    pub const fn from_be_bytes(bytes: [u8; WORK_BYTES]) -> Self {
+        Self(U256::from_be_bytes(bytes))
+    }
+
+    /// The work as big-endian bytes.
+    pub const fn to_be_bytes(self) -> [u8; WORK_BYTES] {
+        self.0.to_be_bytes()
+    }
+
+    /// The work of a chain of work `self` extended by a block of work `other`.
+    ///
+    /// # Panics
+    ///
+    /// When the sum does not fit 256 bits, which no chain reaches: a block's work is at most
+    /// 2^192 hashes, by the hardest target a header may hold
+    /// ([`crate::compact_target::CompactTarget::HARDEST`]), and a chain has fewer than 2^64
+    /// blocks.
+    pub fn plus(self, other: Self) -> Self {
+        Self(self.0.checked_add(other.0).expect(
+            "a chain's work fits 256 bits: a block's is at most 2^192 and a chain has fewer \
+             than 2^64 blocks",
+        ))
     }
 }
 
+impl From<u128> for Work {
+    fn from(hashes: u128) -> Self {
+        Self(U256::from(hashes))
+    }
+}
+
+/// As a decimal number of hashes.
+impl fmt::Display for Work {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(formatter)
+    }
+}
+
+/// 32 bytes, little-endian, as every integer of this encoding.
 impl Encode for Work {
     fn encode_to(&self, out: &mut Vec<u8>) {
-        self.0.encode_to(out);
+        out.extend_from_slice(&self.0.to_le_bytes::<WORK_BYTES>());
     }
 }
 
 impl Decode for Work {
     fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        reader.read_u128().map(Self)
-    }
-}
-
-/// A proof-of-work target: a seal's PoW digest ([`crate::seal::Seal::pow_digest`]) meets it
-/// when the digest's first 16 bytes, as a big-endian integer, are at most the target. Larger
-/// targets are easier.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct Target(pub u128);
-
-impl Target {
-    /// Every hash meets it.
-    pub const EASIEST: Self = Self(u128::MAX);
-
-    /// Whether `pow_digest` meets this target.
-    pub fn is_met_by(self, pow_digest: &Digest) -> bool {
-        let mut prefix = [0u8; 16];
-        prefix.copy_from_slice(&pow_digest.as_bytes()[..16]);
-        u128::from_be_bytes(prefix) <= self.0
-    }
-
-    /// Expected hash attempts to meet this target: `2^128 / (target + 1)`, computed as
-    /// Bitcoin does (`(!target / (target + 1)) + 1`) so it never overflows.
-    pub const fn work(self) -> Work {
-        if self.0 == u128::MAX {
-            return Work(1);
-        }
-        Work(((u128::MAX - self.0) / (self.0 + 1)).saturating_add(1))
-    }
-}
-
-impl Encode for Target {
-    fn encode_to(&self, out: &mut Vec<u8>) {
-        self.0.encode_to(out);
-    }
-}
-
-impl Decode for Target {
-    fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        reader.read_u128().map(Self)
+        reader
+            .take_array::<WORK_BYTES>()
+            .map(|bytes| Self(U256::from_le_bytes(bytes)))
     }
 }
 
@@ -136,8 +138,15 @@ pub use ledger_core::NetworkId;
 pub struct ProtocolVersion(pub u16);
 
 impl ProtocolVersion {
-    /// The only version this build speaks.
-    pub const V9: Self = Self(9);
+    /// The only version this build speaks. Version 1 had the two messages of a miner that
+    /// was a peer, `Candidate` and `CandidateSeal`, and a flag for it in the handshake.
+    /// Version 2 had no form of a transaction's authorization or of a block's entry for the
+    /// guardian's signatures alone, and version 3 had them and refused every recovery.
+    /// Version 4 relayed a block's AuxPoW in an encoding of this repository's own, where this
+    /// one has the layout of Namecoin's `CAuxPow`. The count restarted at 1 with the
+    /// connection's magic (`starknet-pq-net`'s `framing::MAGIC`), which keeps out every build
+    /// before that.
+    pub const V5: Self = Self(5);
 }
 
 impl Encode for ProtocolVersion {

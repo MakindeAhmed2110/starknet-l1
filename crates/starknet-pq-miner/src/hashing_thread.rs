@@ -9,10 +9,10 @@
 
 use core::num::{NonZeroU16, NonZeroU32};
 
+use starknet_pq_p2p::aux_pow::AuxPow;
 use starknet_pq_p2p::bitcoin_job::{BitcoinJob, BitcoinJobError};
+use starknet_pq_p2p::compact_target::CompactTarget;
 use starknet_pq_p2p::hash::BlockHash;
-use starknet_pq_p2p::seal::Seal;
-use starknet_pq_p2p::units::Target;
 
 /// Nonces of one Bitcoin header: the nonce is 32 bits.
 const NONCES_PER_JOB: u64 = 1 << 32;
@@ -21,7 +21,7 @@ const NONCES_PER_JOB: u64 = 1 << 32;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AuxWork {
     pub block_hash: BlockHash,
-    pub target: Target,
+    pub target: CompactTarget,
 }
 
 /// The extra nonces of one thread: `num_extra_nonces` consecutive values from `first` on,
@@ -89,8 +89,8 @@ impl ExtraNonceRun {
 pub enum StepOutcome {
     /// No header of the batch meets the target.
     NothingFound,
-    /// The proof: the seal with the first nonce of the batch whose header meets the target.
-    Found(Seal),
+    /// The proof: the AuxPoW with the first nonce of the batch whose header meets the target.
+    Found(AuxPow),
     /// No header of the batch meets the target, and the batch was the last of its extra
     /// nonce: the thread moved to its next extra nonce.
     ExtraNonceSpent,
@@ -193,8 +193,8 @@ impl HashingThread {
             );
             self.nonces_tried_in_job = 0;
         }
-        let outcome = match result.seal {
-            Some(seal) => StepOutcome::Found(seal),
+        let outcome = match result.aux_pow {
+            Some(aux_pow) => StepOutcome::Found(aux_pow),
             None if is_job_spent => StepOutcome::ExtraNonceSpent,
             None => StepOutcome::NothingFound,
         };

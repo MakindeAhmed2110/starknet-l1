@@ -10,6 +10,7 @@ use core::fmt;
 
 use crate::alert_delays::AlertDelays;
 use crate::delay_bounds::DelayBounds;
+use crate::encoding::Encode;
 use crate::gas::MAX_DELAYED_TRANSFER_WEIGHT;
 use crate::transaction::Amount;
 use crate::watchtower_whitelist::WatchtowerWhitelist;
@@ -30,12 +31,6 @@ pub struct TipCaps {
 /// Why values are not a network's [`DelayParams`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DelayParamsError {
-    /// The longest alert delay, `alert_delay_seconds`, is above `max_transfer_delay_seconds`,
-    /// the longest transfer delay an account may set.
-    AlertDelayAboveMaxTransferDelay {
-        alert_delay_seconds: u64,
-        max_transfer_delay_seconds: u64,
-    },
     /// `block_release_gas_limit` is below [`MAX_DELAYED_TRANSFER_WEIGHT`]: a block could
     /// never examine the heaviest delayed transfer, which would then stay first in the queue
     /// for good.
@@ -45,14 +40,6 @@ pub enum DelayParamsError {
 impl fmt::Display for DelayParamsError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::AlertDelayAboveMaxTransferDelay {
-                alert_delay_seconds,
-                max_transfer_delay_seconds,
-            } => write!(
-                formatter,
-                "the longest alert delay of {alert_delay_seconds} s is above the longest \
-                 transfer delay of {max_transfer_delay_seconds} s"
-            ),
             Self::ReleaseGasLimitBelowHeaviestTransfer {
                 block_release_gas_limit,
             } => write!(
@@ -86,13 +73,12 @@ impl DelayParams {
     ///
     /// # Errors
     ///
-    /// The first of these that the values break, in this order:
-    /// [`DelayParamsError::AlertDelayAboveMaxTransferDelay`] when the longest delay of
-    /// `alert_delays` is above the longest transfer delay of `delay_bounds`; and
     /// [`DelayParamsError::ReleaseGasLimitBelowHeaviestTransfer`] when
     /// `block_release_gas_limit` is below [`MAX_DELAYED_TRANSFER_WEIGHT`]. The types of
     /// `delay_bounds`, `alert_delays` and `watchtower_whitelist` have checked theirs, and the
-    /// caps have no bound.
+    /// caps have no bound. The alert steps are not bound by the longest transfer delay of
+    /// `delay_bounds`: the longest step caps how long an alert holds a transfer, and may be
+    /// longer than any delay an account sets.
     pub const fn new(
         delay_bounds: DelayBounds,
         alert_delays: AlertDelays,
@@ -100,14 +86,6 @@ impl DelayParams {
         tip_caps: TipCaps,
         block_release_gas_limit: u64,
     ) -> Result<Self, DelayParamsError> {
-        let alert_delay_seconds = alert_delays.longest_step_seconds();
-        let max_transfer_delay_seconds = delay_bounds.max_transfer_delay_seconds();
-        if alert_delay_seconds > max_transfer_delay_seconds {
-            return Err(DelayParamsError::AlertDelayAboveMaxTransferDelay {
-                alert_delay_seconds,
-                max_transfer_delay_seconds,
-            });
-        }
         if block_release_gas_limit < MAX_DELAYED_TRANSFER_WEIGHT {
             return Err(DelayParamsError::ReleaseGasLimitBelowHeaviestTransfer {
                 block_release_gas_limit,
@@ -147,6 +125,39 @@ impl DelayParams {
     /// gas units. At least [`MAX_DELAYED_TRANSFER_WEIGHT`], so every transfer fits a block.
     pub const fn block_release_gas_limit(&self) -> u64 {
         self.block_release_gas_limit
+    }
+}
+
+/// The cap of a config change, then the cap of an alert, each an [`Amount`].
+impl Encode for TipCaps {
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        let Self {
+            max_config_change_tip,
+            max_alert_tip,
+        } = self;
+        max_config_change_tip.encode_to(out);
+        max_alert_tip.encode_to(out);
+    }
+}
+
+/// Every parameter, in this order: the delay bounds, the alert steps, the whitelisted
+/// watchtowers, the tip caps and the release gas limit of a block, a `u64`. Two networks'
+/// parameters are equal exactly when these bytes are, which is what a node binds its stored
+/// chain to. No message and no stored row carries them, so they have no decoding.
+impl Encode for DelayParams {
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        let Self {
+            delay_bounds,
+            alert_delays,
+            watchtower_whitelist,
+            tip_caps,
+            block_release_gas_limit,
+        } = self;
+        delay_bounds.encode_to(out);
+        alert_delays.encode_to(out);
+        watchtower_whitelist.encode_to(out);
+        tip_caps.encode_to(out);
+        block_release_gas_limit.encode_to(out);
     }
 }
 

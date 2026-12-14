@@ -13,18 +13,16 @@ use crate::delayed_transfer::DelayedTransfer;
 use crate::encoding::{BoundedVec, Encode};
 use crate::gas::{
     BALANCE_CHANGE_GAS, BLOCK_GAS_LIMIT, BODY_BYTE_GAS, DEFINITION_BYTE_GAS, DELAYED_ROW_GAS,
-    Effect, GAS_MAX, GasEffect, KIND_GAS_MAX, MAX_DELAYED_TRANSFER_WEIGHT, NumRequiredSignatures,
-    RECORD_CREATE_GAS, SIGNATURE_VERIFICATION_GAS, action_gas, action_max_cost, action_max_gas,
-    delayed_transfer_weight, least_gas, num_created_records, num_new_recipients,
-    num_required_signatures, tx_debit, tx_gas, tx_max_cost, tx_max_gas, tx_min_gas,
+    Effect, GasEffect, KIND_GAS_MAX, MAX_DELAYED_TRANSFER_WEIGHT, NumRequiredSignatures,
+    RECORD_CREATE_GAS, SIGNATURE_VERIFICATION_GAS, action_gas, action_least_gas, action_max_cost,
+    action_max_gas, delayed_transfer_weight, num_new_recipients, num_required_signatures,
 };
 use crate::signer_set::SignerSet;
-use crate::transaction::{KeyHash, MAX_DEFINITION_BYTES, MAX_RECIPIENTS, TxHash};
+use crate::transaction::{KeyHash, MAX_RECIPIENTS, TxHash};
 use crate::transaction_kinds::{
-    Action, ActionBody, AlertLevel, MAX_ACTION_BODY_BYTES, NetworkId, TransactionBody,
-    TransactionVersion,
+    Action, ActionBody, AlertLevel, MAX_ACTION_BODY_BYTES, NetworkId, TransactionVersion,
 };
-use crate::{Address, Amount, Definition, Digest, Nonce, Transfer, Transfers, TxBody};
+use crate::{Address, Amount, Digest, Nonce, Transfer, Transfers};
 
 #[test]
 fn test_costs_are_the_documented_placeholders() {
@@ -36,135 +34,10 @@ fn test_costs_are_the_documented_placeholders() {
     assert_eq!(BLOCK_GAS_LIMIT, 30_000_000);
 }
 
-#[test]
-fn test_gas_of_a_body_with_no_transfers_and_no_definition() {
-    // One signature, the sender's debit, and 80 bytes.
-    assert_eq!(tx_gas(&body(0, 0), 0), 50_000 + 500 + 80 * 16);
-}
-
-#[test]
-fn test_gas_charges_for_each_created_record_and_every_definition_byte() {
-    // One signature, three balance changes, 80 + 2 * 48 + 3 bytes and three definition bytes.
-    let without_records = 50_000 + 3 * 500 + 179 * 16 + 3 * 64;
-    let body = body(2, 3);
-    assert_eq!(tx_gas(&body, 0), without_records);
-    assert_eq!(tx_gas(&body, 1), without_records + 20_000);
-    assert_eq!(tx_gas(&body, 2), without_records + 2 * 20_000);
-    assert_eq!(tx_min_gas(&body), without_records);
-    assert_eq!(tx_max_gas(&body), without_records + 2 * 20_000);
-}
-
-#[test]
-fn test_created_records_are_the_distinct_recipients_with_no_record() {
-    let mut body = body(3, 0);
-    assert_eq!(num_created_records(&body, |_| false), 3);
-    assert_eq!(num_created_records(&body, |_| true), 0);
-    let existing = transfer(2, 0).recipient;
-    assert_eq!(
-        num_created_records(&body, |address| *address == existing),
-        2
-    );
-
-    // Two transfers to one new address create it once.
-    body.transfers =
-        Transfers::new(vec![transfer(1, 5), transfer(1, 7), transfer(2, 1)]).expect("three");
-    assert_eq!(num_created_records(&body, |_| false), 2);
-    assert_eq!(tx_max_gas(&body), tx_gas(&body, 2));
-}
-
-#[test]
-fn test_gas_max_is_the_gas_of_a_body_at_every_cap() {
-    // One signature, 17 balance changes, 17,232 bytes, 16 new records and 16,384 definition
-    // bytes.
-    assert_eq!(
-        GAS_MAX,
-        50_000 + 17 * 500 + 17_232 * 16 + 16 * 20_000 + 16_384 * 64
-    );
-    assert_eq!(
-        tx_max_gas(&body(MAX_RECIPIENTS, MAX_DEFINITION_BYTES)),
-        GAS_MAX
-    );
-}
-
-#[test]
-fn test_max_cost_is_the_transfers_and_the_gas_at_the_price() {
-    let mut body = body(2, 0);
-    body.price = Amount(5);
-    body.priority = Amount(2);
-    let transferred = *body.total_transferred().expect("no overflow");
-    assert_eq!(
-        tx_max_cost(&body, 1_000),
-        Some(Amount(transferred + 1_000 * 5))
-    );
-}
-
-#[test]
-fn test_max_cost_at_price_zero_is_the_transfers() {
-    let body = body(2, 0);
-    assert_eq!(tx_max_cost(&body, 1_000), body.total_transferred());
-}
-
-#[test]
-fn test_debit_is_the_gas_at_the_base_price_and_the_priority_fee() {
-    let mut body = body(2, 0);
-    body.price = Amount(5);
-    body.priority = Amount(2);
-    let transferred = *body.total_transferred().expect("no overflow");
-    // The whole priority fits under the price: 1 + 2 per unit of gas.
-    assert_eq!(
-        tx_debit(&body, 1_000, 1),
-        Some(Amount(transferred + 1_000 * 3))
-    );
-    // The price caps the priority fee: 4 + 1.
-    assert_eq!(
-        tx_debit(&body, 1_000, 4),
-        Some(Amount(transferred + 1_000 * 5))
-    );
-    // At the price itself the producer gets nothing: 5 + 0.
-    assert_eq!(
-        tx_debit(&body, 1_000, 5),
-        Some(Amount(transferred + 1_000 * 5))
-    );
-    // A base price above the price: no block at it includes the transaction.
-    assert_eq!(tx_debit(&body, 1_000, 6), None);
-}
-
-#[test]
-fn test_max_cost_overflow_is_none() {
-    let mut huge_fees = body(0, 0);
-    huge_fees.price = Amount(u128::MAX / 2);
-    assert_eq!(tx_max_cost(&huge_fees, 3), None);
-
-    let mut huge_transfers = body(0, 0);
-    huge_transfers.transfers =
-        Transfers::new(vec![transfer(1, u128::MAX), transfer(2, 1)]).expect("two transfers");
-    assert_eq!(tx_max_cost(&huge_transfers, 1), None);
-    assert_eq!(tx_debit(&huge_transfers, 1, 0), None);
-}
-
 fn transfer(index: u8, amount: u128) -> Transfer {
     Transfer {
         recipient: Address(Digest([index; 32])),
         amount: Amount(amount),
-    }
-}
-
-/// A body with `num_transfers` transfers of 1, 2, … and a definition of `num_definition_bytes`
-/// bytes (none for zero), with zero prices.
-fn body(num_transfers: usize, num_definition_bytes: usize) -> TxBody {
-    TxBody {
-        sender: Address(Digest([0x11; 32])),
-        nonce: Nonce(0),
-        price: Amount(0),
-        priority: Amount(0),
-        transfers: Transfers::new(
-            (1..=num_transfers)
-                .map(|index| transfer(u8::try_from(index).expect("small"), index as u128))
-                .collect(),
-        )
-        .expect("within the cap"),
-        definition: (num_definition_bytes > 0)
-            .then(|| Definition::new(vec![0xee; num_definition_bytes]).expect("within the cap")),
     }
 }
 
@@ -471,21 +344,26 @@ fn test_the_signatures_paid_for_are_the_ones_the_state_asks_for() {
     let two_of_three = definition(3, 2);
     let eight_of_eight = definition(8, 8);
     assert_eq!(
-        num_required_signatures(&one_of_one, None),
+        num_required_signatures(Some(&one_of_one), None),
         NumRequiredSignatures(1)
     );
     assert_eq!(
-        num_required_signatures(&two_of_three, None),
+        num_required_signatures(Some(&two_of_three), None),
         NumRequiredSignatures(2)
     );
     // Signed with the custodian: the custodian's own threshold beside the account's.
     assert_eq!(
-        num_required_signatures(&one_of_one, Some(&two_of_three)),
+        num_required_signatures(Some(&one_of_one), Some(&two_of_three)),
         NumRequiredSignatures(3)
     );
     assert_eq!(
-        num_required_signatures(&eight_of_eight, Some(&eight_of_eight)),
+        num_required_signatures(Some(&eight_of_eight), Some(&eight_of_eight)),
         NumRequiredSignatures(16)
+    );
+    // A recovery, the guardian's alone: the custodian's threshold and no other.
+    assert_eq!(
+        num_required_signatures(None, Some(&two_of_three)),
+        NumRequiredSignatures(2)
     );
     // Each costs one verification.
     let alert = action_body(Action::Alert(AlertLevel::Low));
@@ -555,13 +433,8 @@ fn test_the_gas_max_of_the_kinds_is_the_gas_of_the_largest_action() {
     assert_eq!(KIND_GAS_MAX, 1_209_028);
 }
 
-// The bounds a body puts on its gas, whatever the state: the least gas, which the node holds
-// a body to before it reads the state, and the most, which a sender's balance must cover.
-
-/// `body` as the body of a transaction.
-fn as_transaction_body(body: &ActionBody) -> TransactionBody {
-    TransactionBody::Action(Box::new(body.clone()))
-}
+// The bounds a body puts on its gas, whatever the state: the least gas, and the most, which a
+// sender's balance must cover.
 
 /// An account's first action: one transfer, with the declaration of `definition`.
 fn first_transfer(definition: AccountDefinition) -> ActionBody {
@@ -580,11 +453,8 @@ fn test_the_least_gas_of_a_transfer_is_its_gas_where_every_recipient_has_a_recor
     // A later transfer of one: one signature, its body of 136 bytes, the payer's balance
     // change and one credit.
     let later = action_body(Action::Transfers(transfers(1)));
-    assert_eq!(
-        least_gas(&as_transaction_body(&later)),
-        50_000 + 136 * 16 + 500 + 500
-    );
-    assert_eq!(least_gas(&as_transaction_body(&later)), 53_176);
+    assert_eq!(action_least_gas(&later), 50_000 + 136 * 16 + 500 + 500);
+    assert_eq!(action_least_gas(&later), 53_176);
     let Action::Transfers(one_transfer) = &later.action else {
         unreachable!("the body was built with transfers");
     };
@@ -619,19 +489,19 @@ fn test_the_least_gas_of_a_transfer_is_its_gas_where_every_recipient_has_a_recor
     let first = first_transfer(definition(1, 1));
     assert_eq!(first.encoded_len(), 227);
     assert_eq!(
-        least_gas(&as_transaction_body(&first)),
+        action_least_gas(&first),
         50_000 + 227 * 16 + 500 + 59 * 64 + 500
     );
-    assert_eq!(least_gas(&as_transaction_body(&first)), 58_408);
+    assert_eq!(action_least_gas(&first), 58_408);
     // A declaration that asks for two of three keys: two signatures, a definition of 123
     // bytes, and a body of 291.
     let two_of_three = first_transfer(definition(3, 2));
     assert_eq!(two_of_three.encoded_len(), 291);
     assert_eq!(
-        least_gas(&as_transaction_body(&two_of_three)),
+        action_least_gas(&two_of_three),
         2 * 50_000 + 291 * 16 + 500 + 123 * 64 + 500
     );
-    assert_eq!(least_gas(&as_transaction_body(&two_of_three)), 113_528);
+    assert_eq!(action_least_gas(&two_of_three), 113_528);
     // Signed with the custodian: one signature more, the fewest its guardian's
     // definition can ask for.
     let co_signed = ActionBody {
@@ -639,27 +509,24 @@ fn test_the_least_gas_of_a_transfer_is_its_gas_where_every_recipient_has_a_recor
         ..later
     };
     assert_eq!(
-        least_gas(&as_transaction_body(&co_signed)),
+        action_least_gas(&co_signed),
         2 * 50_000 + 136 * 16 + 500 + 500
     );
-    assert_eq!(least_gas(&as_transaction_body(&co_signed)), 103_176);
+    assert_eq!(action_least_gas(&co_signed), 103_176);
     // Sixteen credits cost 8,000, less than a waiting row of 20,000: the cheapest effect
     // pays them, in a body of 856 bytes.
     let sixteen = action_body(Action::Transfers(transfers(16)));
     assert_eq!(sixteen.encoded_len(), 856);
     assert_eq!(
-        least_gas(&as_transaction_body(&sixteen)),
+        action_least_gas(&sixteen),
         50_000 + 856 * 16 + 500 + 16 * 500
     );
-    assert_eq!(least_gas(&as_transaction_body(&sixteen)), 72_196);
+    assert_eq!(action_least_gas(&sixteen), 72_196);
     // No transfers, in a body of 88 bytes: nothing beyond what every transaction pays for.
     let none = action_body(Action::Transfers(transfers(0)));
     assert_eq!(none.encoded_len(), 88);
-    assert_eq!(
-        least_gas(&as_transaction_body(&none)),
-        50_000 + 88 * 16 + 500
-    );
-    assert_eq!(least_gas(&as_transaction_body(&none)), 51_908);
+    assert_eq!(action_least_gas(&none), 50_000 + 88 * 16 + 500);
+    assert_eq!(action_least_gas(&none), 51_908);
 }
 
 #[test]
@@ -671,22 +538,16 @@ fn test_the_least_gas_of_a_change_and_an_alert() {
         owner_delay_seconds: Some(3_600),
         ..DefinitionChange::default()
     }));
-    assert_eq!(
-        least_gas(&as_transaction_body(&change)),
-        50_000 + 107 * 16 + 500
-    );
-    assert_eq!(least_gas(&as_transaction_body(&change)), 52_212);
+    assert_eq!(action_least_gas(&change), 50_000 + 107 * 16 + 500);
+    assert_eq!(action_least_gas(&change), 52_212);
     assert_eq!(
         action_gas(&change, ONE_SIGNATURE, GasEffect::writes(&definition(1, 1))),
         55_988
     );
     // An alert, which does nothing more.
     let alert = action_body(Action::Alert(AlertLevel::High));
-    assert_eq!(
-        least_gas(&as_transaction_body(&alert)),
-        50_000 + 85 * 16 + 500
-    );
-    assert_eq!(least_gas(&as_transaction_body(&alert)), 51_860);
+    assert_eq!(action_least_gas(&alert), 50_000 + 85 * 16 + 500);
+    assert_eq!(action_least_gas(&alert), 51_860);
 }
 
 #[test]
@@ -956,7 +817,7 @@ proptest! {
         let num_signatures =
             NumRequiredSignatures(fewest.0 + num_more_signatures % (17 - fewest.0));
         let gas = action_gas(&body, num_signatures, effect);
-        let least = least_gas(&as_transaction_body(&body));
+        let least = action_least_gas(&body);
         let most = action_max_gas(&body, num_signatures);
         prop_assert!(least <= gas, "{least} above {gas} for {effect:?}");
         prop_assert!(gas <= most, "{gas} above {most} for {effect:?}");

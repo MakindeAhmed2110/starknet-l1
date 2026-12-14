@@ -1,13 +1,18 @@
 #!/usr/bin/env bash
 # Smoke test of the real binary, for a developer or an agent before a commit. Not run by CI:
-# the flows it covers have tests of their own in crates/starknet-pq-devnet/tests.
+# the flows it covers have tests of their own in crates/starknet-pq-devnet/tests, and the
+# executor's tests cover the recovery (crates/starknet-pq-p2p/src/tx_execution_test.rs).
 #
-# Starts two block producers, a miner that seals for both and a wallet on localhost, in memory,
-# and checks from their metrics endpoints that the chain grows, the miner sealed its blocks, the
-# wallet's payments are included, both producers are on the same tip, and no process judged a
-# signature or a block invalid; and from the second producer's JSON-RPC API that it answers its
-# health check and names a tip at that height. Prints one line
-# per step, so a failure names the step that failed, and then the last lines of every log.
+# Starts two block producers, a miner on the first one's mining calls and a wallet on localhost,
+# in memory, and checks from the nodes' metrics endpoints and the miner's status lines that the
+# chain grows, the miner's proofs made its blocks and they pay its producer, the
+# wallet's payments are included and its delayed ones wait, both producers are on the same tip,
+# and no process judged a signature or a block invalid; and from the second producer's JSON-RPC
+# API that it answers its health check and names a tip at that height, and that the account the
+# wallet has its guardian recover has that recovery pending. A devnet's delays are minutes, so
+# the run sees no delay out: the executor's tests follow delayed transfers to their release,
+# cancel or drop, and a recovery into force. Prints one line per step, so a failure names the
+# step that failed, and then the last lines of every log.
 # A process of this run that exits fails the run at once, so the figures read always come
 # from the processes started here, never from an earlier run still holding the ports.
 #
@@ -50,11 +55,16 @@ trap 'exit 143' TERM
 common=(--network 4242 --difficulty 9000000 --fixed-difficulty --block-interval-secs 1
     --funded-accounts 16 --status-secs 2 --run-secs "$run_secs")
 names=(producer-0 producer-1 wallet miner)
-metrics_ports=("$((base_port + 100))" "$((base_port + 101))" "$((base_port + 199))"
-    "$((base_port + 198))")
+metrics_ports=("$((base_port + 100))" "$((base_port + 101))" "$((base_port + 199))")
 api_port=$((base_port + 150))
+mining_port=$((base_port + 140))
+cookie_file=$log_dir/producer-0.cookie
+# The processes with a metrics endpoint are the first of `names`: all but the miner, which is
+# no node and whose figures are read from the status lines it prints.
+num_with_metrics=3
 
 "$node_bin" run --listen "127.0.0.1:$base_port" --producer 1 \
+    --mining-listen "127.0.0.1:$mining_port" --mining-cookie-file "$cookie_file" \
     --metrics-listen "127.0.0.1:${metrics_ports[0]}" "${common[@]}" \
     >"$log_dir/producer-0.log" 2>&1 &
 pids+=($!)
@@ -68,10 +78,22 @@ pids+=($!)
     --metrics-listen "127.0.0.1:${metrics_ports[2]}" "${common[@]}" \
     >"$log_dir/wallet.log" 2>&1 &
 pids+=($!)
-# Candidates are not relayed: the miner dials both producers.
-"$node_bin" miner --listen "127.0.0.1:$((base_port + 98))" --peer "127.0.0.1:$base_port" \
-    --peer "127.0.0.1:$((base_port + 1))" \
-    --metrics-listen "127.0.0.1:${metrics_ports[3]}" "${common[@]}" \
+# The miner reads the cookie once, when it starts: wait for the producer to write it.
+cookie_deadline=$((SECONDS + step_timeout_secs))
+until [ -s "$cookie_file" ]; do
+    if ! kill -0 "${pids[0]}" 2>/dev/null || [ "$SECONDS" -ge "$cookie_deadline" ]; then
+        echo "FAIL  the first producer writes its mining cookie (no file at $cookie_file)"
+        echo "--- last lines of producer-0.log"
+        tail -n 15 "$log_dir/producer-0.log" || true
+        echo "logs kept in $log_dir"
+        exit 1
+    fi
+    sleep 1
+done
+# One thread. Its blocks pay the reward address of the producer it mines on, number 1.
+"$node_bin" miner --mining-rpc "http://127.0.0.1:$mining_port/" \
+    --mining-cookie-file "$cookie_file" --reward-address "$(printf '%064x' 1)" \
+    --threads 1 --status-secs 2 --run-secs "$run_secs" \
     >"$log_dir/miner.log" 2>&1 &
 pids+=($!)
 
@@ -125,33 +147,38 @@ step() {
 all_answer() {
     seen=""
     local index height answered=0
-    for index in 0 1 2 3; do
+    for ((index = 0; index < num_with_metrics; index++)); do
         height=$(metric "$index" spq_chain_height)
         seen+="${names[$index]}=${height:-no answer} "
         [ -n "$height" ] && answered=$((answered + 1))
     done
-    [ "$answered" -eq 4 ]
+    [ "$answered" -eq "$num_with_metrics" ]
 }
 
 chain_grows() {
     seen=""
     local index height reached=0
-    for index in 0 1 2 3; do
+    for ((index = 0; index < num_with_metrics; index++)); do
         height=$(metric "$index" spq_chain_height)
         seen+="${names[$index]} height=${height:-?} "
         [ "${height:-0}" -ge "$target_height" ] && reached=$((reached + 1))
     done
-    [ "$reached" -eq 4 ]
+    [ "$reached" -eq "$num_with_metrics" ]
 }
 
-# Every block needed a seal from the miner, the only process that hashes.
-miner_sealed() {
-    local sent hashes producer_hashes
-    sent=$(metric 3 spq_miner_seals_sent_total)
-    hashes=$(metric 3 spq_miner_hashes_total)
-    producer_hashes=$(metric 0 spq_miner_hashes_total)
-    seen="miner seals sent=${sent:-?} hashes=${hashes:-?}, producer-0 hashes=${producer_hashes:-?}"
-    [ "${sent:-0}" -ge "$target_height" ] && [ "${producer_hashes:-1}" -eq 0 ]
+# The miner on the mining calls, by the last status line it printed:
+# `miner: hashes H | proofs accepted A refused R failed F | polls failed P`. Every block
+# needed one of its proofs, and none was refused; the blocks pay the first producer's reward
+# address, which the miner named, so that producer counts them as its own.
+miner_proofs_accepted() {
+    local status accepted refused own_blocks
+    status=$(grep '^miner: hashes ' "$log_dir/miner.log" | tail -n 1 || true)
+    accepted=$(printf '%s' "$status" | sed -n 's/.* proofs accepted \([0-9][0-9]*\) .*/\1/p')
+    refused=$(printf '%s' "$status" | sed -n 's/.* refused \([0-9][0-9]*\) .*/\1/p')
+    own_blocks=$(metric 0 spq_chain_own_blocks)
+    seen="${status:-no status line yet}, producer-0 own blocks=${own_blocks:-?}"
+    [ "${accepted:-0}" -ge "$target_height" ] && [ "${refused:-1}" -eq 0 ] \
+        && [ "${own_blocks:-0}" -ge "$target_height" ]
 }
 
 payments_included() {
@@ -160,6 +187,46 @@ payments_included() {
     sent=$(metric 2 spq_wallet_txs_sent_total)
     seen="wallet sent=${sent:-?} confirmed=${confirmed:-?}"
     [ "${confirmed:-0}" -ge "$target_confirmed_payments" ]
+}
+
+# Every other funded account's payments wait at least 3 minutes, longer than the run: the
+# wallet saw one included and waiting for its release.
+delayed_payments_wait() {
+    local waiting
+    waiting=$(metric 2 spq_wallet_transfers_waiting)
+    seen="waiting: wallet ${waiting:-?}"
+    [ "${waiting:-0}" -ge 1 ]
+}
+
+# One funded account has recovery on: at the nonce after its declaration the wallet sends a
+# recovery its guardian signs alone, which makes the account's recovery key its one key at its
+# block's time plus 3 minutes, rounded up to the 60-second grid: up to 4 minutes after it. The wallet logs the account's address, the key's hash and the
+# recovery's nonce when it starts. The second producer's API shows the account at the nonce
+# past the recovery's, a key other than the recovery key in force, and the recovery pending: a
+# change its guardian signed alone, not due yet.
+recovery_line=""
+recovery_pending() {
+    local address key_hash recovery_nonce account nonce in_force signer_set due
+    [ -n "$recovery_line" ] \
+        || recovery_line=$(grep 'the wallet recovers this account' "$log_dir/wallet.log" || true)
+    address=$(printf '%s' "$recovery_line" | sed -n 's/.* address=\([0-9a-f]*\).*/\1/p')
+    key_hash=$(printf '%s' "$recovery_line" | sed -n 's/.* recovery_key_hash=\([0-9a-f]*\).*/\1/p')
+    recovery_nonce=$(printf '%s' "$recovery_line" | sed -n 's/.* nonce=\([0-9][0-9]*\).*/\1/p')
+    if [ -z "$address" ] || [ -z "$key_hash" ] || [ -z "$recovery_nonce" ]; then
+        seen="the wallet logged no account it recovers"
+        return 1
+    fi
+    account=$(curl --silent --max-time 2 --noproxy '*' --header 'Content-Type: application/json' \
+        --data "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"spq_getAccount\",\"params\":{\"address\":\"0x$address\"}}" \
+        "http://127.0.0.1:$api_port/v0" || true)
+    nonce=$(printf '%s' "$account" | grep -o '"nonce":[0-9]*' | head -n 1 | cut -d: -f2 || true)
+    in_force=$(printf '%s' "$account" | sed -n 's/.*"in_force":{"key_hashes":\[\([^]]*\)\].*/\1/p')
+    signer_set=$(printf '%s' "$account" | sed -n 's/.*"signer_set":"\([a-z]*\)".*/\1/p')
+    due=$(printf '%s' "$account" | sed -n 's/.*"due":\([a-z]*\).*/\1/p')
+    seen="account 0x$address, recovery key 0x$key_hash at nonce $recovery_nonce: nonce=${nonce:-?}"
+    seen+=" keys in force=${in_force:-?} last change signed by ${signer_set:-none} due=${due:-?}"
+    [ -n "$in_force" ] && [ "$in_force" != "\"0x$key_hash\"" ] && [ "$signer_set" = guardian ] \
+        && [ "$due" = false ] && [ "${nonce:-0}" -eq $((recovery_nonce + 1)) ]
 }
 
 # Two samples of one producer are not atomic, so the tip is read as (height, hash prefix) and
@@ -177,7 +244,7 @@ producers_agree() {
 nothing_invalid() {
     seen=""
     local index name value total=0
-    for index in 0 1 2 3; do
+    for ((index = 0; index < num_with_metrics; index++)); do
         for name in spq_signatures_invalid_total \
             'spq_blocks_invalid_total{validation="stateless"}' \
             'spq_blocks_invalid_total{validation="state"}'; do
@@ -189,7 +256,7 @@ nothing_invalid() {
             total=$((total + value))
         done
     done
-    seen="invalid signatures and blocks on the four processes: $total"
+    seen="invalid signatures and blocks on the $num_with_metrics processes with metrics: $total"
     [ "$total" -eq 0 ]
 }
 
@@ -210,8 +277,12 @@ api_answers() {
 step "every process answers on its metrics endpoint" all_answer
 step "the chain reaches height $target_height on every process" chain_grows
 step "the second producer's API passes its health check and names the tip" api_answers
-step "the miner sealed the chain's blocks and the producers hashed nothing" miner_sealed
+step "the miner's proofs were accepted for the chain's blocks, which pay its producer" \
+    miner_proofs_accepted
 step "the wallet's payments are included in blocks" payments_included
+step "the wallet's delayed payments wait for their release" delayed_payments_wait
+step "the wallet's recovery is pending, signed by the guardian, and its key not yet in force" \
+    recovery_pending
 step "both producers are on the same tip" producers_agree
 step "no signature or block was judged invalid" nothing_invalid
 

@@ -1,19 +1,23 @@
 //! A development-network process: the real producer composed with the devnet's parameters and
-//! funded accounts; or, in place of producing blocks, a miner that seals the producers'
-//! candidates or a wallet that pays from those accounts; and the run loop of the binary.
+//! funded accounts; or, in place of producing blocks, a wallet that pays from those accounts;
+//! and the run loop of the binary.
 
 use core::fmt;
 use std::io::{self, Write};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use starknet_pq_api::api_server::{ApiLimits, ApiServer};
-use starknet_pq_api::network_info::{API_VERSION, NetworkInfo, TxFormat};
-use starknet_pq_miner::sealing_loop::{self, MinerStats, SealingConfig};
+use starknet_pq_api::aux_calls::{AuxCalls, TargetName};
+use starknet_pq_api::mining_counters::MiningCounters;
+use starknet_pq_api::mining_credential::MiningAuth;
+use starknet_pq_api::mining_server::{MiningLimits, MiningServer, serve_mining};
+use starknet_pq_api::network_info::{API_VERSION, DelayParamsInfo, NetworkInfo, TxFormat};
+use starknet_pq_api::node_build::NodeBuild;
 use starknet_pq_net::service::{NodeHandle, ServiceStopped};
+use starknet_pq_net::unix_clock::now_secs;
 use starknet_pq_p2p::config::NodeConfig;
 use starknet_pq_p2p::storage::{MemoryStorage, Storage};
 use starknet_pq_p2p::units::Height;
@@ -32,13 +36,16 @@ use tokio::task::JoinHandle;
 use tracing::{info, warn};
 
 use crate::chain_params::{
-    ChainParams, FundedAccounts, MAX_FUTURE_TIMESTAMP_SECS, network_params, reward_address,
+    CHAIN_ID, ChainParams, FundedAccounts, MAX_FUTURE_TIMESTAMP_SECS, PROTOCOL_VERSION,
+    network_params, reward_address,
 };
 use crate::difficulty_adjustment::DifficultyAdjustment;
-use crate::fake_payments::{FakePayments, MIN_PAYMENT_INTERVAL, fake_payment_gas};
+use crate::fake_payments::{FakePayments, MIN_PAYMENT_INTERVAL, RECOVERY_NONCE, fake_payment_gas};
 use crate::metrics_endpoint::{
     MAX_CONCURRENT_SCRAPES, MetricsSnapshot, ProcessInfo, Role, WalletLoad, answer_scrape, render,
+    render_mining_port,
 };
+use crate::mining_rpc_config::MiningRpcConfig;
 
 /// A wallet announces a transaction again if it is not included after this many block
 /// intervals.
@@ -64,17 +71,13 @@ pub struct DevnetConfig {
     /// The producer's number, which its reward address is made from; `None` to not produce
     /// blocks.
     pub producer_id: Option<u64>,
-    /// Whether the process is a miner: it seals the block candidates its peers send it.
-    pub miner: bool,
-    /// How often a miner draws the candidate it seals again while the tip stands.
-    pub job_refresh: Duration,
     /// The time between two payments the process's wallet sends, from the accounts the genesis
     /// funds, [`MIN_PAYMENT_INTERVAL`] at least; `None` for no wallet.
     pub payment_interval: Option<Duration>,
     /// Whether the wallet announces each account's payments to one producer only, the accounts
     /// dealt out over the producers it is connected to; otherwise to all of them.
     pub split_accounts: bool,
-    /// The seed of the wallet's fabricated payments and of a miner's draws.
+    /// The seed of the wallet's fabricated payments.
     pub seed: u64,
     /// Where the node keeps its chain, state and pool across runs; `None` keeps them in
     /// memory, so every run starts from genesis.
@@ -85,6 +88,9 @@ pub struct DevnetConfig {
     /// Where [`run`] serves the JSON-RPC API for wallets ([`starknet_pq_api`]); `None` for no
     /// API.
     pub api_listen: Option<SocketAddr>,
+    /// The port [`run`] serves the mining calls on (design §6.8), and what its callers
+    /// present; `None` for no such port.
+    pub mining_rpc: Option<MiningRpcConfig>,
     /// How many of the funded accounts the process's wallet pays between, the first ones, 2
     /// at least; `None` for all of them. The others are left to people: the wallet neither
     /// spends from them nor pays them.
@@ -103,73 +109,21 @@ pub struct DevnetConfig {
     pub replace_proven_signatures: bool,
 }
 
-impl DevnetConfig {
-    /// The configuration of a miner of this configuration's network that dials `peers`, on a
-    /// port the operating system picks, with its chain in memory and nothing else of this
-    /// process (no pool, producer, wallet or metrics).
-    pub fn miner_of_network(&self, peers: Vec<SocketAddr>) -> Self {
-        Self {
-            listen: SocketAddr::from(([127, 0, 0, 1], 0)),
-            peers,
-            peer_names: Vec::new(),
-            relay_txs: false,
-            producer_id: None,
-            miner: true,
-            payment_interval: None,
-            split_accounts: false,
-            data_dir: None,
-            metrics_listen: None,
-            api_listen: None,
-            wallet_accounts: None,
-            // A miner seals candidates; it serves no chain.
-            proof_format: None,
-            replace_proven_signatures: false,
-            ..self.clone()
-        }
-    }
-}
-
-/// A launched devnet process: the real producer's node, and the wallet or the miner if it has
-/// one.
+/// A launched devnet process: the real producer's node, and the wallet if it has one.
 pub struct DevnetProducer {
     pub producer: RunningProducer,
     /// The accounts the network's genesis funds, with their keys.
     pub accounts: Arc<FundedAccounts>,
     wallet: Option<(SharedWallet, JoinHandle<()>)>,
-    miner: Option<(Arc<MinerStats>, JoinHandle<()>)>,
     /// The database file, for a process that keeps its chain on disk.
     storage_path: Option<PathBuf>,
 }
 
-/// A miner's figures at one moment, counted since it started.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct MinerStatus {
-    /// Seals found and sent to the producer whose candidate they seal.
-    pub seals_sent: u64,
-    /// Seals found too late: the node no longer held the candidate.
-    pub seals_stale: u64,
-    /// Draws of a candidate to seal.
-    pub jobs_started: u64,
-    /// Proof-of-work hashes computed.
-    pub hashes: u64,
-}
-
-impl fmt::Display for MinerStatus {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            formatter,
-            "sealed={} stale={} jobs={} hashes={}",
-            self.seals_sent, self.seals_stale, self.jobs_started, self.hashes,
-        )
-    }
-}
-
-/// The node's status, and the wallet's or the miner's if the process has one.
+/// The node's status, and the wallet's if the process has one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DevnetStatus {
     pub producer: Status,
     pub wallet: Option<WalletStats>,
-    pub miner: Option<MinerStatus>,
 }
 
 impl fmt::Display for DevnetStatus {
@@ -178,23 +132,20 @@ impl fmt::Display for DevnetStatus {
         if let Some(wallet) = &self.wallet {
             write!(formatter, " | wallet: {wallet}")?;
         }
-        if let Some(miner) = &self.miner {
-            write!(formatter, " | miner: {miner}")?;
-        }
         Ok(())
     }
 }
 
 /// Launches the real producer's node with the devnet's configuration, rules and funded
-/// accounts, the wallet when payments are asked for, and the sealing loop for a miner.
+/// accounts, and the wallet when payments are asked for.
 ///
 /// # Errors
 ///
 /// See [`launch_on_storage`]. A wallet limited to fewer than two accounts
 /// (`config.wallet_accounts`) has nobody to pay. With a data directory also: the directory or its database file
 /// could not be created or opened, another process holds the file, or the file holds the chain
-/// of a network with another genesis block, signature scheme, funded accounts or difficulty
-/// adjustment.
+/// of a network with another genesis block, signature scheme, funded accounts, delay parameters
+/// or difficulty adjustment.
 pub async fn launch(config: &DevnetConfig) -> Result<DevnetProducer, RunError> {
     let params = config.params;
     let with_wallet = config.payment_interval.is_some();
@@ -219,6 +170,20 @@ pub async fn launch(config: &DevnetConfig) -> Result<DevnetProducer, RunError> {
     let payers = with_wallet.then(|| {
         let mut payers = accounts.wallet_accounts();
         payers.truncate(num_wallet_accounts);
+        // Where a reader of the chain finds the recovery: the account's address, and the key
+        // its config in force lists once the recovery is.
+        for (account, payer) in payers.iter().enumerate() {
+            if let Some(recovery_key) = payer.recovery_key() {
+                info!(
+                    target: "devnet::wallet",
+                    account,
+                    address = %payer.declaration().address(),
+                    recovery_key_hash = %recovery_key.public_key().key_hash(),
+                    nonce = RECOVERY_NONCE,
+                    "the wallet recovers this account by its guardian"
+                );
+            }
+        }
         payers
     });
     let producer = config
@@ -228,12 +193,7 @@ pub async fn launch(config: &DevnetConfig) -> Result<DevnetProducer, RunError> {
         config
             .params
             .node_config(accounts.genesis_accounts(), config.relay_txs, producer);
-    node_config.seals_candidates = config.miner;
     node_config.replace_proven_signatures = config.replace_proven_signatures;
-    let sealing = config.miner.then_some(SealingConfig {
-        job_refresh: config.job_refresh,
-        seed: config.seed,
-    });
     let rules = config.params.rules();
     let run = RunConfig {
         listen: config.listen,
@@ -260,6 +220,7 @@ pub async fn launch(config: &DevnetConfig) -> Result<DevnetProducer, RunError> {
             let wallet: SharedWallet = Arc::new(Mutex::new(Wallet::new(
                 payers,
                 WalletConfig {
+                    network: params.network,
                     rebroadcast_after_secs: REBROADCAST_AFTER_INTERVALS
                         .saturating_mul(params.block_interval_secs),
                     keep_nonces: WALLET_KEEP_NONCES,
@@ -270,7 +231,7 @@ pub async fn launch(config: &DevnetConfig) -> Result<DevnetProducer, RunError> {
             let task = wallet_loop::spawn(
                 producer.handle.clone(),
                 Arc::clone(&wallet),
-                move |account, nonce| payments.payment(account, nonce),
+                payments,
                 payment_interval.max(MIN_PAYMENT_INTERVAL),
                 if config.split_accounts {
                     Routing::OnePeerPerAccount
@@ -280,29 +241,33 @@ pub async fn launch(config: &DevnetConfig) -> Result<DevnetProducer, RunError> {
             );
             (wallet, task)
         });
-    let miner = match sealing {
-        Some(sealing) => {
-            let stats = Arc::new(MinerStats::default());
-            let task = sealing_loop::spawn(producer.handle.clone(), sealing, Arc::clone(&stats))?;
-            info!(
-                target: "devnet::miner",
-                job_refresh_secs = sealing.job_refresh.as_secs_f64(),
-                "miner started"
-            );
-            Some((stats, task))
-        }
-        None => None,
-    };
     Ok(DevnetProducer {
         producer,
         accounts,
         wallet,
-        miner,
         storage_path: config
             .data_dir
             .as_ref()
             .map(|data_dir| data_dir.join(STORAGE_FILE_NAME)),
     })
+}
+
+/// The build of this crate, which `getnetworkinfo` on the mining port states: the package's
+/// name and version, and the protocol version of a devnet node.
+pub fn devnet_build() -> NodeBuild {
+    let part = |digits: &str| {
+        digits
+            .parse::<u32>()
+            .expect("cargo gives a package's version as three numbers")
+    };
+    NodeBuild::new(
+        env!("CARGO_PKG_NAME"),
+        part(env!("CARGO_PKG_VERSION_MAJOR")),
+        part(env!("CARGO_PKG_VERSION_MINOR")),
+        part(env!("CARGO_PKG_VERSION_PATCH")),
+        PROTOCOL_VERSION,
+    )
+    .expect("this package's minor and patch numbers are below 100, and the flow test of the mining port calls this")
 }
 
 /// Opens the database in `data_dir`, creating the directory and the file on the first run.
@@ -311,9 +276,9 @@ pub async fn launch(config: &DevnetConfig) -> Result<DevnetProducer, RunError> {
 ///
 /// The directory or the file could not be created or opened, another process holds the file,
 /// or the file holds the chain of a network with another genesis block (another `--network` or
-/// `--difficulty`), signature scheme (`--scheme`), funded accounts (`--funded-accounts`) or
+/// `--difficulty`), signature scheme (`--scheme`), funded accounts (`--funded-accounts`),
 /// difficulty adjustment (`--block-interval-secs` with an adjustment, `--fixed-difficulty`
-/// without).
+/// without) or delay parameters (another build's, or another watchtower whitelist).
 fn open_storage(
     data_dir: &Path,
     node_config: &NodeConfig,
@@ -375,12 +340,6 @@ impl DevnetProducer {
                 .wallet
                 .as_ref()
                 .map(|(wallet, _)| wallet_loop::stats(wallet)),
-            miner: self.miner.as_ref().map(|(stats, _)| MinerStatus {
-                seals_sent: stats.seals_sent.load(Ordering::Relaxed),
-                seals_stale: stats.seals_stale.load(Ordering::Relaxed),
-                jobs_started: stats.jobs_started.load(Ordering::Relaxed),
-                hashes: stats.hashes.load(Ordering::Relaxed),
-            }),
         })
     }
 
@@ -439,19 +398,45 @@ impl DevnetProducer {
         )
     }
 
+    /// Serves the mining calls (design §6.8) on `listener` to the callers `auth` admits, for
+    /// the node of this process, the full target of a candidate under `target_name`, counted
+    /// in `counters`. They are served until the returned server is stopped or
+    /// dropped. Must be called on a tokio runtime.
+    ///
+    /// # Errors
+    ///
+    /// The listener has no local address.
+    pub fn serve_mining(
+        &self,
+        listener: TcpListener,
+        auth: MiningAuth,
+        target_name: TargetName,
+        counters: Arc<MiningCounters>,
+    ) -> io::Result<MiningServer> {
+        serve_mining(
+            listener,
+            auth,
+            Arc::new(AuxCalls::new(
+                self.handle().clone(),
+                devnet_build(),
+                CHAIN_ID,
+                target_name,
+                Arc::clone(&counters),
+            )),
+            MiningLimits::default(),
+            counters,
+        )
+    }
+
     /// The main chain as the producer reported it; held while the guard lives, so keep it short.
     pub async fn chain_watch(&self) -> MutexGuard<'_, ChainWatch> {
         self.producer.chain_watch().await
     }
 
-    /// Stops the wallet, the miner and the node.
+    /// Stops the wallet and the node.
     pub async fn shutdown(self) {
         if let Some((_, wallet_task)) = self.wallet {
             wallet_task.abort();
-        }
-        if let Some((_, miner_task)) = self.miner {
-            // The sealing thread ends with the task: its channel closes.
-            miner_task.abort();
         }
         self.producer.shutdown().await;
     }
@@ -468,12 +453,13 @@ pub fn api_network_info(params: &ChainParams) -> NetworkInfo {
         network_id: params.network.0,
         genesis_hash: params.genesis().hash(),
         scheme: params.scheme.name(),
-        tx_format: TxFormat::Transfer,
+        tx_format: TxFormat::Action,
         block_interval_secs: params.block_interval_secs,
         max_future_timestamp_secs: MAX_FUTURE_TIMESTAMP_SECS,
         funded_accounts: Some(params.num_funded_accounts),
         // An empty value is a build that was given no commit.
         node_commit: NODE_COMMIT.filter(|commit| !commit.is_empty()),
+        delay_params: DelayParamsInfo::new(&params.delay_params()),
     }
 }
 
@@ -498,53 +484,6 @@ pub struct RunExtras {
     pub on_launch: Option<OnLaunch>,
 }
 
-/// What `config` makes of the process, for its metrics.
-fn process_info(config: &DevnetConfig) -> ProcessInfo {
-    let role = if config.payment_interval.is_some() {
-        Role::Wallet
-    } else if config.miner {
-        Role::Miner
-    } else if config.producer_id.is_some() {
-        Role::Producer
-    } else {
-        Role::Relay
-    };
-    ProcessInfo {
-        network: config.params.network,
-        scheme: config.params.scheme,
-        role,
-        difficulty: config.params.difficulty,
-        block_interval_secs: config.params.block_interval_secs,
-        start_time_secs: SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |elapsed| elapsed.as_secs()),
-        wallet_load: config.payment_interval.map(|payment_interval| WalletLoad {
-            // As the wallet loop in `launch` paces them.
-            payment_interval: payment_interval.max(MIN_PAYMENT_INTERVAL),
-            payment_gas: fake_payment_gas(),
-        }),
-    }
-}
-
-/// Why `task` ended, once it has; never, without a task.
-async fn task_end(task: Option<&mut JoinHandle<TaskStopped>>) -> String {
-    match task {
-        Some(task) => match task.await {
-            Ok(stopped) => stopped.to_string(),
-            Err(join_error) => join_error.to_string(),
-        },
-        None => std::future::pending().await,
-    }
-}
-
-/// The next connection to the metrics endpoint; never, without an endpoint.
-async fn next_scrape(metrics_listener: Option<&TcpListener>) -> io::Result<tokio::net::TcpStream> {
-    match metrics_listener {
-        Some(metrics_listener) => metrics_listener.accept().await.map(|(stream, _)| stream),
-        None => std::future::pending().await,
-    }
-}
-
 /// Launches the producer, writes a status line to `out` every `config.status_interval` for
 /// `config.run_for` (or until Ctrl-C or SIGTERM), and returns the last status. With
 /// `config.metrics_listen`, answers scrapes of the metrics there meanwhile, each with the
@@ -552,8 +491,10 @@ async fn next_scrape(metrics_listener: Option<&TcpListener>) -> io::Result<tokio
 ///
 /// # Errors
 ///
-/// [`launch`] failed, the metrics address could not be bound, the service stopped, or `out`
-/// could not be written.
+/// [`launch`] failed; the address of the metrics, of the API or of the mining calls could not
+/// be bound; the API or the mining calls could not be served, the latter also when the
+/// credentials of `config.mining_rpc` are none or its cookie file could not be written; the
+/// service stopped; or `out` could not be written.
 pub async fn run(
     config: &DevnetConfig,
     out: &mut (impl Write + ?Sized),
@@ -583,6 +524,11 @@ pub async fn run_with(
         Some(api_listen) => Some(TcpListener::bind(api_listen).await?),
         None => None,
     };
+    // And the mining calls' port.
+    let mining_listener = match &config.mining_rpc {
+        Some(mining_rpc) => Some(TcpListener::bind(mining_rpc.listen).await?),
+        None => None,
+    };
     let mut info = process_info(config);
     if let Some(role) = extras.role {
         info.role = role;
@@ -606,6 +552,39 @@ pub async fn run_with(
         },
         None => None,
     };
+    let mining_counters = Arc::new(MiningCounters::default());
+    // After the launch, which holds the data directory, and the bind: only the one node of
+    // a data directory writes its cookie file, and removes it at the end.
+    let mining = match config.mining_rpc.as_ref().zip(mining_listener) {
+        Some((mining_rpc, mining_listener)) => {
+            let started = mining_rpc.start_auth(config.data_dir.as_deref()).and_then(
+                |(auth, cookie_file)| {
+                    producer
+                        .serve_mining(
+                            mining_listener,
+                            auth,
+                            mining_rpc.target_name,
+                            Arc::clone(&mining_counters),
+                        )
+                        .map(|mining_server| (mining_server, cookie_file))
+                },
+            );
+            match started {
+                Ok(mining) => Some(mining),
+                Err(error) => {
+                    if let Some(extra_task) = extra_task {
+                        extra_task.abort();
+                    }
+                    if let Some(api_server) = api_server {
+                        api_server.stop().await;
+                    }
+                    producer.shutdown().await;
+                    return Err(error.into());
+                }
+            }
+        }
+        None => None,
+    };
     // Every exit from here on, an error included, passes the cleanup below.
     let served = async {
         if let Some(local_addr) = producer.handle().local_addr() {
@@ -616,6 +595,12 @@ pub async fn run_with(
         }
         if let Some(api_server) = &api_server {
             writeln!(out, "api on {}", api_server.local_addr())?;
+        }
+        if let Some((mining_server, cookie_file)) = &mining {
+            writeln!(out, "mining calls on {}", mining_server.local_addr())?;
+            if let Some(cookie_file) = cookie_file {
+                writeln!(out, "mining cookie in {}", cookie_file.path().display())?;
+            }
         }
         let deadline = config.run_for.map(|run_for| Instant::now() + run_for);
         let until_deadline = async move {
@@ -641,6 +626,9 @@ pub async fn run_with(
                         // Beyond the slots the connection is dropped: the scraper asks again.
                         if let Ok(slot) = Arc::clone(&scrape_slots).try_acquire_owned() {
                             let mut metrics = render(&info, &producer.metrics_snapshot().await?);
+                            if mining.is_some() {
+                                metrics.push_str(&render_mining_port(&mining_counters.counts()));
+                            }
                             if let Some(extra_metrics) = &extra_metrics {
                                 metrics.push_str(&extra_metrics());
                             }
@@ -678,6 +666,54 @@ pub async fn run_with(
     if let Some(api_server) = api_server {
         api_server.stop().await;
     }
+    // The cookie file is removed once the port it opens no longer answers.
+    if let Some((mining_server, cookie_file)) = mining {
+        mining_server.stop().await;
+        drop(cookie_file);
+    }
     producer.shutdown().await;
     served
+}
+
+/// What `config` makes of the process, for its metrics.
+fn process_info(config: &DevnetConfig) -> ProcessInfo {
+    let role = if config.payment_interval.is_some() {
+        Role::Wallet
+    } else if config.producer_id.is_some() {
+        Role::Producer
+    } else {
+        Role::Relay
+    };
+    ProcessInfo {
+        network: config.params.network,
+        scheme: config.params.scheme,
+        role,
+        difficulty: config.params.difficulty,
+        block_interval_secs: config.params.block_interval_secs,
+        start_time_secs: now_secs(),
+        wallet_load: config.payment_interval.map(|payment_interval| WalletLoad {
+            // As the wallet loop in `launch` paces them.
+            payment_interval: payment_interval.max(MIN_PAYMENT_INTERVAL),
+            payment_gas: fake_payment_gas(),
+        }),
+    }
+}
+
+/// Why `task` ended, once it has; never, without a task.
+async fn task_end(task: Option<&mut JoinHandle<TaskStopped>>) -> String {
+    match task {
+        Some(task) => match task.await {
+            Ok(stopped) => stopped.to_string(),
+            Err(join_error) => join_error.to_string(),
+        },
+        None => std::future::pending().await,
+    }
+}
+
+/// The next connection to the metrics endpoint; never, without an endpoint.
+async fn next_scrape(metrics_listener: Option<&TcpListener>) -> io::Result<tokio::net::TcpStream> {
+    match metrics_listener {
+        Some(metrics_listener) => metrics_listener.accept().await.map(|(stream, _)| stream),
+        None => std::future::pending().await,
+    }
 }

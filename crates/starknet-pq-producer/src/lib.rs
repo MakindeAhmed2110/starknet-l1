@@ -8,8 +8,9 @@
 //! - [`runner`]: launching the service and the chain watch together, and the status they
 //!   report.
 //!
-//! A producer does no proof of work: the node sends its block candidates to the miners among
-//! its peers, and a block exists once one of them sends back a seal (`starknet-pq-miner`).
+//! A producer does no proof of work: the node gives a block candidate to a miner that asks
+//! for one by the mining calls (design §6.8), and a block exists once the miner hands in a
+//! proof of work for it (`starknet-pq-miner`).
 //!
 //! What the design leaves open comes from the caller: the consensus rules (chain ID,
 //! difficulty, base price, reward), the genesis and the `NodeConfig`. This crate

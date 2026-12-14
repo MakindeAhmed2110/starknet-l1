@@ -9,23 +9,30 @@ use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
+use ledger_core::ConfigRowError;
+use starknet_pq_authorization_proof::ProofVerifier;
+use starknet_pq_p2p::authorization_record::SignerKeys;
+use starknet_pq_p2p::aux_pow::AuxPow;
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::chain_proof::ChainProof;
 use starknet_pq_p2p::hash::{Address, BlockHash, TxHash};
 use starknet_pq_p2p::message::{Channel, Message};
 use starknet_pq_p2p::node::{
-    Action, ExtendProvenChainError, Node, NodeMetrics, OwnBlockError, ProvenTip, SubmitOutcome,
+    Action, AddressCandidate, AuxProofRefusal, CandidateRefusal, ConfigAtTip,
+    ExtendProvenChainError, Node, NodeMetrics, ProvenTip, SubmitOutcome,
 };
-use starknet_pq_p2p::peer::Direction;
+use starknet_pq_p2p::peer::{Direction, PeerCounts};
 use starknet_pq_p2p::producer::Template;
-use starknet_pq_p2p::proof_verifier::{ProofCheckId, ProofVerifier};
+use starknet_pq_p2p::proof_check::ProofCheckId;
 use starknet_pq_p2p::proven_ranges_reply::RangeListing;
+use starknet_pq_p2p::release_outcome::ReleaseListEntry;
 use starknet_pq_p2p::rules::ConsensusRules;
-use starknet_pq_p2p::seal::Seal;
 use starknet_pq_p2p::storage::{AccountRecord, ChainTip, Storage, StoredHeader};
-use starknet_pq_p2p::transaction::{Transaction, TxBody};
+use starknet_pq_p2p::transaction::{Action as TxAction, Transaction, TransactionBody};
+use starknet_pq_p2p::transfer_status::{DelayedStatus, DelayedStatusError, TransferEffect};
+use starknet_pq_p2p::tx_list_entry::{TxListEntry, listed_tx_ids};
 use starknet_pq_p2p::tx_placement::TxPlacement;
 use starknet_pq_p2p::units::{Height, NetworkId, PeerId};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
@@ -39,6 +46,7 @@ use crate::message_stats::{MessageKindStats, MessageStats, NUM_MESSAGE_KINDS};
 use crate::peer_manager::{PeerManager, PeerManagerConfig};
 use crate::proof_check_stats::{ProofCheckCounts, ProofCheckStats};
 use crate::transport::{PeerLink, SessionAuthenticator, accept_peer, accept_stream, dial};
+use crate::unix_clock::now_secs;
 
 /// Messages queued to a peer before it is considered stalled, and dropped.
 const SEND_QUEUE: usize = 256;
@@ -91,8 +99,7 @@ impl ServiceConfig {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NodeEvent {
     TipChanged(ChainTip),
-    /// The producer's template changed: its header went to the miner peers as a block
-    /// candidate. `None` when block production stopped.
+    /// The producer's template changed. `None` when block production stopped.
     Template(Option<Template>),
     PeerConnected {
         peer: PeerId,
@@ -103,17 +110,18 @@ pub enum NodeEvent {
         peer: PeerId,
         addr: SocketAddr,
     },
-    /// A miner's block candidates changed: all it may seal now, one per peer, in peer-ID
-    /// order. Empty when the tip changed.
-    BlockCandidates(Vec<(PeerId, BlockHeader)>),
 }
 
-/// An account as the node holds it at its tip, read in one turn of the service: the record and
-/// the pool transaction belong to `tip`.
+/// An account as the node holds it at its tip, read in one turn of the service: the record,
+/// the config and the pool transaction belong to `tip`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AccountAtTip {
     pub tip: ChainTip,
     pub record: AccountRecord,
+    /// The account's config row with its config in force at the tip ([`Node::account_config`]):
+    /// `None` for an account that set no definition, and an error for a row that gives no
+    /// config in force.
+    pub config: Result<Option<ConfigAtTip>, ConfigRowError>,
     /// The account's transaction in the pool, if it has one: the pool holds at most one per
     /// account.
     pub pool_tx: Option<TxHash>,
@@ -134,6 +142,10 @@ pub struct TipWithHeader {
 pub struct TxStatus {
     pub tip: ChainTip,
     pub placement: TxPlacement,
+    /// For an included transaction, where the transfer it requested stands
+    /// ([`Node::delayed_status`]); `Ok(None)` for one that requested no delayed transfer, and
+    /// for a transaction no block of the current chain includes.
+    pub delayed: Result<Option<DelayedStatus>, DelayedStatusError>,
 }
 
 /// Which stored block a read is about.
@@ -147,17 +159,57 @@ pub enum BlockSelector {
     Height(Height),
 }
 
-/// A stored block: its header and transaction list, and its transactions' bodies when they
-/// were asked for.
+/// What a read of a stored block asks for beside its header and transaction list.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BlockParts {
+    /// The bodies of its transactions.
+    pub bodies: bool,
+    /// The list of its releases.
+    pub releases: bool,
+}
+
+/// A stored block: its header and transaction list, and its transactions' bodies and its
+/// list of releases when they were asked for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BlockContents {
     pub hash: BlockHash,
     pub stored: StoredHeader,
-    pub tx_ids: Vec<TxHash>,
+    /// The block's transaction list: each ID with the key hashes of the copy the block holds.
+    pub tx_list: Vec<TxListEntry>,
     /// The bodies, in block order: `None` when not asked for, or when the node does not hold
     /// them all.
-    pub bodies: Option<Vec<TxBody>>,
+    pub bodies: Option<Vec<TransactionBody>>,
+    /// With the bodies, for a block of the current chain: what the block did with each
+    /// transaction, in block order ([`Node::transfer_effect`]), `None` for one that does not
+    /// transfer. `None` when there are no bodies, and for a block off the current chain, which
+    /// the status index does not cover.
+    pub transfer_effects: Option<Vec<Option<TransferEffect>>>,
+    /// Each delayed transfer the block's release phase examined, in order, with its sender and
+    /// its outcome (`docs/agents/ACCOUNT_TX_DESIGN.md`, 4.4): `Ok(None)` when not asked for,
+    /// or for a block off the current chain, whose list the node does not hold. Empty for
+    /// genesis, which has no release phase. [`MissingReleaseList`] for a block of the current
+    /// chain above genesis whose list is not stored.
+    pub releases: Result<Option<Vec<ReleaseListEntry>>, MissingReleaseList>,
 }
+
+/// A block of the current chain above genesis whose list of releases is not stored: a broken
+/// invariant of what the node wrote, since the write that connects a block stores its list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MissingReleaseList {
+    pub block_hash: BlockHash,
+}
+
+impl fmt::Display for MissingReleaseList {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "block 0x{} of the current chain has no stored list of releases",
+            self.block_hash
+        )
+    }
+}
+
+impl std::error::Error for MissingReleaseList {}
 
 /// Whether the node has caught up with its peers, for a health check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -204,25 +256,36 @@ enum Command {
     PoolPeers(oneshot::Sender<Vec<(PeerId, SocketAddr)>>),
     RemoveStaticPeer(SocketAddr),
     RebroadcastTransaction(TxHash, oneshot::Sender<bool>),
-    OwnBlockFound(
-        BlockHeader,
-        Box<Seal>,
-        oneshot::Sender<Result<BlockHash, OwnBlockError>>,
+    CandidateFor(
+        Address,
+        oneshot::Sender<Result<AddressCandidate, CandidateRefusal>>,
     ),
-    BlockCandidates(oneshot::Sender<Vec<(PeerId, BlockHeader)>>),
-    SubmitSeal(PeerId, BlockHash, Box<Seal>, oneshot::Sender<bool>),
-    Seal(BlockHash, oneshot::Sender<Option<Seal>>),
+    AuxProofSubmitted(
+        BlockHash,
+        Vec<u8>,
+        oneshot::Sender<Result<BlockHash, AuxProofRefusal>>,
+    ),
+    AuxPow(BlockHash, oneshot::Sender<Option<AuxPow>>),
     AddCandidate(SocketAddr),
     AddStaticPeer(SocketAddr),
     Tip(oneshot::Sender<ChainTip>),
     Metrics(oneshot::Sender<NodeMetrics>),
     NumPeers(oneshot::Sender<usize>),
+    PeerCounts(oneshot::Sender<PeerCounts>),
     HasTx(TxHash, oneshot::Sender<bool>),
     Account(Address, oneshot::Sender<AccountRecord>),
     AccountAtTip(Address, oneshot::Sender<AccountAtTip>),
     TipWithHeader(oneshot::Sender<Option<TipWithHeader>>),
     TxStatus(TxHash, oneshot::Sender<TxStatus>),
-    BlockContents(BlockSelector, bool, oneshot::Sender<Option<BlockContents>>),
+    DelayedStatuses(
+        Vec<TxHash>,
+        oneshot::Sender<Vec<Result<Option<DelayedStatus>, DelayedStatusError>>>,
+    ),
+    BlockContents(
+        BlockSelector,
+        BlockParts,
+        oneshot::Sender<Option<BlockContents>>,
+    ),
     SyncState(oneshot::Sender<SyncState>),
     Template(oneshot::Sender<Option<Template>>),
     Header(BlockHash, oneshot::Sender<Option<StoredHeader>>),
@@ -231,6 +294,7 @@ enum Command {
     WaitingSize(oneshot::Sender<usize>),
     MainChainAt(Height, oneshot::Sender<Option<BlockHash>>),
     BlockTransactions(BlockHash, oneshot::Sender<Option<Vec<Transaction>>>),
+    BlockSignerKeys(BlockHash, oneshot::Sender<Option<Vec<SignerKeys>>>),
     SetProofVerifier(Box<dyn ProofVerifier + Send + Sync>),
     ProvenTip(oneshot::Sender<ProvenTip>),
     ChainProof(oneshot::Sender<Option<ChainProof>>),
@@ -339,38 +403,33 @@ impl NodeHandle {
             .await
     }
 
-    /// Reports a seal of `header`, a block candidate this producer announced on its tip: what
-    /// a miner peer's `CandidateSeal` does, from the process itself.
-    pub async fn own_block_found(
+    /// The block candidate that pays `reward_address`, for a caller that mines it: the
+    /// node's side of `createauxblock` (design §6.8, [`Node::candidate_for`]). The service
+    /// logs a warning when the candidate took the place of the oldest one at the cap.
+    pub async fn candidate_for(
         &self,
-        header: BlockHeader,
-        seal: Seal,
-    ) -> Result<Result<BlockHash, OwnBlockError>, ServiceStopped> {
-        self.ask(|reply| Command::OwnBlockFound(header, Box::new(seal), reply))
+        reward_address: Address,
+    ) -> Result<Result<AddressCandidate, CandidateRefusal>, ServiceStopped> {
+        self.ask(|reply| Command::CandidateFor(reward_address, reply))
             .await
     }
 
-    /// The block candidates a miner may seal now, one per peer, in peer-ID order. Empty on a
-    /// node that is not a miner.
-    pub async fn block_candidates(&self) -> Result<Vec<(PeerId, BlockHeader)>, ServiceStopped> {
-        self.ask(Command::BlockCandidates).await
-    }
-
-    /// Sends `seal` for the block `block_hash` to `peer`, and to nobody else, if the miner
-    /// still holds that candidate from it. Returns whether it was sent.
-    pub async fn submit_seal(
+    /// Reports a proof of work for the candidate `block_hash` that [`Self::candidate_for`]
+    /// answered with, in the bytes pool software sends it: the node's side of
+    /// `submitauxblock` (design §6.8, [`Node::aux_proof_submitted`]). Returns the hash of
+    /// the block the proof made, which is then the tip.
+    pub async fn aux_proof_submitted(
         &self,
-        peer: PeerId,
         block_hash: BlockHash,
-        seal: Seal,
-    ) -> Result<bool, ServiceStopped> {
-        self.ask(|reply| Command::SubmitSeal(peer, block_hash, Box::new(seal), reply))
+        aux_pow_bytes: Vec<u8>,
+    ) -> Result<Result<BlockHash, AuxProofRefusal>, ServiceStopped> {
+        self.ask(|reply| Command::AuxProofSubmitted(block_hash, aux_pow_bytes, reply))
             .await
     }
 
-    /// The seal a stored block came with; `None` for genesis and for a block not stored.
-    pub async fn seal(&self, block_hash: BlockHash) -> Result<Option<Seal>, ServiceStopped> {
-        self.ask(|reply| Command::Seal(block_hash, reply)).await
+    /// The AuxPoW a stored block came with; `None` for genesis and for a block not stored.
+    pub async fn aux_pow(&self, block_hash: BlockHash) -> Result<Option<AuxPow>, ServiceStopped> {
+        self.ask(|reply| Command::AuxPow(block_hash, reply)).await
     }
 
     /// Offers an address to dial, e.g. a bootnode or a discovered peer.
@@ -403,6 +462,11 @@ impl NodeHandle {
         self.ask(Command::NumPeers).await
     }
 
+    /// The connected peers by who opened the connection, both counts of one moment.
+    pub async fn peer_counts(&self) -> Result<PeerCounts, ServiceStopped> {
+        self.ask(Command::PeerCounts).await
+    }
+
     /// Whether the node's tables hold the transaction: in the pool, in a stored block, or held
     /// for a pending block.
     pub async fn has_tx(&self, tx_id: TxHash) -> Result<bool, ServiceStopped> {
@@ -432,14 +496,25 @@ impl NodeHandle {
         self.ask(|reply| Command::TxStatus(tx_id, reply)).await
     }
 
-    /// The selected stored block with its transaction list, and the bodies if `with_bodies`;
+    /// Where the delayed transfer requested by each of `tx_ids` stands at the tip, in their
+    /// order ([`Node::delayed_status`]). One round trip answers for all of them, on one view
+    /// of the chain.
+    pub async fn delayed_statuses(
+        &self,
+        tx_ids: Vec<TxHash>,
+    ) -> Result<Vec<Result<Option<DelayedStatus>, DelayedStatusError>>, ServiceStopped> {
+        self.ask(|reply| Command::DelayedStatuses(tx_ids, reply))
+            .await
+    }
+
+    /// The selected stored block with its transaction list, and the `parts` asked for;
     /// `None` for a block the node does not store, or a height above the tip.
     pub async fn block_contents(
         &self,
         selector: BlockSelector,
-        with_bodies: bool,
+        parts: BlockParts,
     ) -> Result<Option<BlockContents>, ServiceStopped> {
-        self.ask(|reply| Command::BlockContents(selector, with_bodies, reply))
+        self.ask(|reply| Command::BlockContents(selector, parts, reply))
             .await
     }
 
@@ -484,14 +559,27 @@ impl NodeHandle {
         self.ask(|reply| Command::MainChainAt(height, reply)).await
     }
 
-    /// A stored block's transactions, in block order, each with the authorization the node
-    /// holds; `None` for a block not stored, or one whose transactions are not all held with
-    /// their authorization (a row may hold the body alone: design §8.7).
+    /// A stored block's transactions, in block order, each the copy its entry in the block's
+    /// list names, with its authorization ([`Storage::block_copies`]); `None` for a block not
+    /// stored, or one of whose transactions the node holds no such copy: a row may hold the
+    /// body alone (design §8.7), or a copy signed by other keys (item 35).
     pub async fn block_transactions(
         &self,
         block_hash: BlockHash,
     ) -> Result<Option<Vec<Transaction>>, ServiceStopped> {
         self.ask(|reply| Command::BlockTransactions(block_hash, reply))
+            .await
+    }
+
+    /// The keys that signed each transaction of a block of the current chain, in block order,
+    /// as bits under the configs in force at the transaction's point in the block (design
+    /// §8.2): what a prover makes the block's records of. `None` for a block that is not on
+    /// the current chain.
+    pub async fn block_signer_keys(
+        &self,
+        block_hash: BlockHash,
+    ) -> Result<Option<Vec<SignerKeys>>, ServiceStopped> {
+        self.ask(|reply| Command::BlockSignerKeys(block_hash, reply))
             .await
     }
 
@@ -512,7 +600,7 @@ impl NodeHandle {
     }
 
     /// The node's latest chain proof, if it holds one (design §8.4): its bytes included,
-    /// about 173 KB under the standard format, so not for a caller that polls.
+    /// about 1.2 MB under the standard format, so not for a caller that polls.
     pub async fn chain_proof(&self) -> Result<Option<ChainProof>, ServiceStopped> {
         self.ask(Command::ChainProof).await
     }
@@ -720,14 +808,6 @@ impl ConnectedPeer {
     }
 }
 
-/// Seconds since the Unix epoch.
-fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|since| since.as_secs())
-        .unwrap_or(0)
-}
-
 /// Starts the service around `node`; returns its handle and the task running it.
 pub async fn start<S, R, A>(
     node: Node<S, R>,
@@ -809,8 +889,9 @@ struct Service<S, R, A> {
     delayed_tx_requests: BinaryHeap<Reverse<(tokio::time::Instant, u64)>>,
     proof_check_stats: Arc<ProofCheckStats>,
     /// The proofs being verified for the node ([`Action::VerifyProof`]), each on a blocking
-    /// thread: verifying one takes tens of milliseconds, which the service task does not
-    /// spend. The node asks for few at a time, so this starts few threads.
+    /// thread: verifying one takes about half a second under the standard format (design §8.1),
+    /// which the service task does not spend. The node asks for few at a time, so this starts few
+    /// threads.
     proof_checks: JoinSet<ProofChecked>,
     /// Who waits for the result of each listing a caller gave ([`Command::ExtendProvenChain`]),
     /// by the check of its proof.
@@ -894,12 +975,13 @@ where
         AccountAtTip {
             tip: self.node.tip(),
             record: self.node.account(address),
+            config: self.node.account_config(address),
             pool_tx: self.node.pool().of_sender(address),
         }
     }
 
     /// The stored block `selector` names, for [`NodeHandle::block_contents`].
-    fn block_contents(&self, selector: BlockSelector, with_bodies: bool) -> Option<BlockContents> {
+    fn block_contents(&self, selector: BlockSelector, parts: BlockParts) -> Option<BlockContents> {
         let chain = self.node.chain();
         let hash = match selector {
             BlockSelector::Tip => chain.tip().hash,
@@ -908,20 +990,51 @@ where
         };
         let stored = *chain.get(hash)?;
         let storage = self.node.storage();
-        let tx_ids = storage.block_txs(hash)?;
-        let bodies = if with_bodies {
+        let tx_list = storage.block_txs(hash)?;
+        let bodies = if parts.bodies {
             storage
-                .tx_bodies(&tx_ids)
+                .tx_bodies(&listed_tx_ids(&tx_list))
                 .into_iter()
                 .collect::<Option<Vec<_>>>()
         } else {
             None
         };
+        let transfer_effects = bodies
+            .as_ref()
+            .filter(|_| chain.is_on_main_chain(hash))
+            .map(|bodies| {
+                bodies
+                    .iter()
+                    .zip(&tx_list)
+                    .map(|(body, entry)| {
+                        matches!(body.action_body().action, TxAction::Transfers(_))
+                            .then(|| self.node.transfer_effect(entry.tx_id, hash))
+                    })
+                    .collect()
+            });
+        let releases = if !parts.releases {
+            Ok(None)
+        } else if stored.height == Height::GENESIS {
+            // The rule, not a substitute: genesis has no release phase, and its header commits
+            // to the empty list.
+            Ok(Some(Vec::new()))
+        } else if !chain.is_on_main_chain(hash) {
+            // The node keeps the list of a block of the current chain alone: the write that
+            // disconnects a block deletes it.
+            Ok(None)
+        } else {
+            storage
+                .block_releases(hash)
+                .map(Some)
+                .ok_or(MissingReleaseList { block_hash: hash })
+        };
         Some(BlockContents {
             hash,
             stored,
-            tx_ids,
+            tx_list,
             bodies,
+            transfer_effects,
+            releases,
         })
     }
 
@@ -933,7 +1046,7 @@ where
                 let _ = reply.send(self.node.submit_transaction(*transaction, now));
             }
             Command::SubmitTransactionReporting(transaction, reply) => {
-                let sender = transaction.body.sender;
+                let sender = transaction.action_body().sender;
                 let outcome = self.node.submit_transaction(*transaction, now);
                 let _ = reply.send(SubmitReport {
                     outcome,
@@ -957,17 +1070,31 @@ where
             Command::RebroadcastTransaction(tx_id, reply) => {
                 let _ = reply.send(self.node.rebroadcast_transaction(tx_id));
             }
-            Command::OwnBlockFound(header, seal, reply) => {
-                let _ = reply.send(self.node.own_block_found(header, *seal, now));
+            Command::CandidateFor(reward_address, reply) => {
+                let candidate = self.node.candidate_for(reward_address, now);
+                if let Ok(AddressCandidate {
+                    forgotten: Some(forgotten),
+                    ..
+                }) = candidate
+                {
+                    // No honest use reaches the cap (design §6.8): a proof for the
+                    // forgotten candidate would now be refused.
+                    warn!(
+                        target: "net::service",
+                        %forgotten,
+                        "the candidates made for reward addresses are at their cap: the oldest was forgotten"
+                    );
+                }
+                let _ = reply.send(candidate);
             }
-            Command::BlockCandidates(reply) => {
-                let _ = reply.send(self.node.block_candidates());
+            Command::AuxProofSubmitted(block_hash, aux_pow_bytes, reply) => {
+                let _ = reply.send(
+                    self.node
+                        .aux_proof_submitted(block_hash, &aux_pow_bytes, now),
+                );
             }
-            Command::SubmitSeal(peer, block_hash, seal, reply) => {
-                let _ = reply.send(self.node.submit_seal(peer, block_hash, *seal));
-            }
-            Command::Seal(block_hash, reply) => {
-                let _ = reply.send(self.node.storage().seal(block_hash));
+            Command::AuxPow(block_hash, reply) => {
+                let _ = reply.send(self.node.storage().aux_pow(block_hash));
             }
             Command::AddCandidate(addr) => {
                 self.manager.add_candidate(addr, now);
@@ -985,6 +1112,9 @@ where
             }
             Command::NumPeers(reply) => {
                 let _ = reply.send(self.node.num_peers());
+            }
+            Command::PeerCounts(reply) => {
+                let _ = reply.send(self.node.peer_counts());
             }
             Command::HasTx(tx_id, reply) => {
                 let _ = reply.send(self.node.storage().has_tx(tx_id));
@@ -1004,13 +1134,28 @@ where
                 }));
             }
             Command::TxStatus(tx_id, reply) => {
+                let placement = self.node.tx_placement(tx_id);
+                let delayed = match placement {
+                    TxPlacement::Included { .. } => self.node.delayed_status(tx_id),
+                    TxPlacement::Unknown | TxPlacement::Pool { .. } | TxPlacement::Waiting => {
+                        Ok(None)
+                    }
+                };
                 let _ = reply.send(TxStatus {
                     tip: self.node.tip(),
-                    placement: self.node.tx_placement(tx_id),
+                    placement,
+                    delayed,
                 });
             }
-            Command::BlockContents(selector, with_bodies, reply) => {
-                let _ = reply.send(self.block_contents(selector, with_bodies));
+            Command::DelayedStatuses(tx_ids, reply) => {
+                let statuses = tx_ids
+                    .iter()
+                    .map(|tx_id| self.node.delayed_status(*tx_id))
+                    .collect();
+                let _ = reply.send(statuses);
+            }
+            Command::BlockContents(selector, parts, reply) => {
+                let _ = reply.send(self.block_contents(selector, parts));
             }
             Command::SyncState(reply) => {
                 let _ = reply.send(SyncState {
@@ -1028,7 +1173,7 @@ where
             }
             Command::NumBlockTxs(block_hash, reply) => {
                 let num_txs = self.node.storage().block_txs(block_hash);
-                let _ = reply.send(num_txs.map(|tx_ids| tx_ids.len()));
+                let _ = reply.send(num_txs.map(|tx_list| tx_list.len()));
             }
             Command::PoolSize(reply) => {
                 let _ = reply.send(self.node.pool().len());
@@ -1041,11 +1186,10 @@ where
             }
             Command::BlockTransactions(block_hash, reply) => {
                 // One read of all of a block's rows, which may be thousands, on the service task.
-                let storage = self.node.storage();
-                let transactions = storage.block_txs(block_hash).and_then(|tx_ids| {
-                    storage.txs(&tx_ids).into_iter().collect::<Option<Vec<_>>>()
-                });
-                let _ = reply.send(transactions);
+                let _ = reply.send(self.node.storage().block_copies(block_hash));
+            }
+            Command::BlockSignerKeys(block_hash, reply) => {
+                let _ = reply.send(self.node.storage().block_signer_keys(block_hash));
             }
             Command::SetProofVerifier(verifier) => self.node.set_proof_verifier(verifier),
             Command::ProvenTip(reply) => {
@@ -1275,9 +1419,6 @@ where
                 Action::TipChanged(tip) => {
                     let _ = self.events.send(NodeEvent::TipChanged(tip));
                 }
-                Action::BlockCandidates(candidates) => {
-                    let _ = self.events.send(NodeEvent::BlockCandidates(candidates));
-                }
                 Action::DelayTxRequests {
                     batch,
                     delay_millis,
@@ -1490,7 +1631,9 @@ async fn writer_task<W: AsyncWrite + Unpin>(
 
 #[cfg(test)]
 mod tests {
+    use ledger_core::{Digest, KeyHash};
     use starknet_pq_p2p::message::{BlockTxIds, BlockTxIdsReply, TxsReply};
+    use starknet_pq_p2p::tx_list_entry::EntryKeys;
     use tokio::io::AsyncWriteExt;
 
     use super::*;
@@ -1517,12 +1660,18 @@ mod tests {
         })
     }
 
-    /// A message of a few hundred kilobytes: the ID list of a block of 8,192 transactions.
+    /// A message of a few hundred kilobytes: the transaction list of a block of 8,192
+    /// transactions.
     fn big_reply() -> Message {
         Message::BlockTxIds(BlockTxIdsReply {
             blocks: vec![BlockTxIds {
                 block_hash: BlockHash::from([1; 32]),
-                tx_ids: (0..8_192).map(|i| tx_id(i as u8)).collect(),
+                tx_list: (0..8_192)
+                    .map(|i| TxListEntry {
+                        tx_id: tx_id(i as u8),
+                        keys: EntryKeys::Owner(KeyHash(Digest([0; 32]))),
+                    })
+                    .collect(),
             }],
             not_found: vec![],
         })

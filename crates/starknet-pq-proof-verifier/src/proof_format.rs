@@ -3,7 +3,7 @@
 
 use circuit_common::finalize::ComponentSizes;
 use ledger_core::DIGEST_LEN;
-use starknet_pq_p2p::authorization_proof::STANDARD_PROOF_FORMAT;
+use starknet_pq_authorization_proof::STANDARD_PROOF_FORMAT;
 use stwo::core::fri::FriConfig;
 
 use crate::authorization_verifier::CircuitKeys;
@@ -72,7 +72,7 @@ impl ProofFormat {
         match self {
             Self::Standard => CircuitKeys {
                 leaf_circuit_hash: digest_of_hex(
-                    b"95dc68871dac83f00fac09df8baf35f680f6ca164ba290a49ae0b11eeed154a8",
+                    b"97260c283b8c2c061c5e80d4588684afe7e3feaa1f5ca66c64c0b6833f048219",
                 ),
                 fold_circuit_hash: digest_of_hex(
                     b"47dc059e580744a000d4177cdc313bb85f7832ae91938de2f385abda83b0e373",

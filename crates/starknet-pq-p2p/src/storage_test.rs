@@ -1,11 +1,15 @@
 use std::net::{IpAddr, Ipv4Addr};
 
 use ledger_core::{AccountDelays, DefinitionChange, Digest, KeyHash, PendingChange, SignerSet};
+use starknet_pq_authorization_proof::{ProofBytes, ProofOutput};
 
 use super::*;
-use crate::block::test_support::{header, seal};
-use crate::transaction::test_support::{address, transaction};
-use crate::transaction::{Amount, Nonce};
+use crate::authorization_record::{AuthorizationRecord, KeyBits, RecordSigners};
+use crate::block::test_support::{aux_pow, header};
+use crate::chain_proof::ChainProof;
+use crate::proven_range::ProvenRange;
+use crate::transaction::test_support::{address, body, signed_by, signing_key, transaction};
+use crate::transaction::{ActionBody, Amount, Nonce};
 
 /// The middle one of three addresses, in address order.
 fn median_address(mut addresses: [Address; 3]) -> Address {
@@ -29,7 +33,7 @@ fn stored(parent: BlockHash, height: u64, work: u128) -> StoredHeader {
     StoredHeader {
         header: header(parent, height),
         height: Height(height),
-        total_work: Work(work),
+        total_work: Work::from(work),
         status: BlockStatus::Stored,
     }
 }
@@ -77,10 +81,11 @@ fn one_write_applies_its_ops_in_order() {
 #[test]
 fn blocks_reverse_index_and_status() {
     let mut storage = MemoryStorage::new();
-    let (first, second) = (
-        transaction(1, 0, 5, 2, 10).tx_hash(),
-        transaction(3, 0, 5, 2, 10).tx_hash(),
+    let (first_entry, second_entry) = (
+        TxListEntry::of_transaction(&transaction(1, 0, 5, 2, 10)),
+        TxListEntry::of_transaction(&transaction(3, 0, 5, 2, 10)),
     );
+    let (first, second) = (first_entry.tx_id, second_entry.tx_id);
     let block_a = stored(BlockHash::default(), 1, 2);
     let block_b = stored(BlockHash::default(), 2, 3);
     let (hash_a, hash_b) = (block_a.header.hash(), block_b.header.hash());
@@ -88,22 +93,25 @@ fn blocks_reverse_index_and_status() {
         WriteOp::PutBlock {
             block_hash: hash_a,
             stored: block_a,
-            seal: Some(Box::new(seal(&block_a.header))),
-            tx_ids: vec![first, second],
+            aux_pow: Some(Box::new(aux_pow(&block_a.header))),
+            tx_list: vec![first_entry, second_entry],
         },
         WriteOp::PutBlock {
             block_hash: hash_b,
             stored: block_b,
-            seal: None,
-            tx_ids: vec![second],
+            aux_pow: None,
+            tx_list: vec![second_entry],
         },
     ]);
     assert_eq!(storage.header(hash_a), Some(block_a));
-    // A seal is kept with its block; a block written without one, as genesis is, has none.
-    assert_eq!(storage.seal(hash_a), Some(seal(&block_a.header)));
-    assert_eq!(storage.seal(hash_b), None);
-    assert_eq!(storage.seal(BlockHash::from([9; 32])), None);
-    assert_eq!(storage.block_txs(hash_a), Some(vec![first, second]));
+    // An AuxPoW is kept with its block; a block written without one, as genesis is, has none.
+    assert_eq!(storage.aux_pow(hash_a), Some(aux_pow(&block_a.header)));
+    assert_eq!(storage.aux_pow(hash_b), None);
+    assert_eq!(storage.aux_pow(BlockHash::from([9; 32])), None);
+    assert_eq!(
+        storage.block_txs(hash_a),
+        Some(vec![first_entry, second_entry])
+    );
     assert_eq!(storage.blocks_including(first), vec![hash_a]);
     let mut including = storage.blocks_including(second);
     including.sort();
@@ -172,7 +180,7 @@ fn main_chain_tip_accounts_and_bans() {
     let tip = |byte: u8, height: u64| ChainTip {
         hash: BlockHash::from([byte; 32]),
         height: Height(height),
-        total_work: Work(u128::from(height) + 1),
+        total_work: Work::from(u128::from(height) + 1),
     };
     storage.write(vec![
         WriteOp::ConnectTip { tip: tip(0, 0) },
@@ -267,13 +275,16 @@ fn a_txs_row_without_an_authorization_holds_the_body_alone() {
     let tx = transaction(1, 0, 5, 2, 10);
     let tx_id = tx.tx_hash();
     let after = BlockHash::from([4; 32]);
+    let signers = RecordSigners::of_signatures(tx.signer_key_hashes());
     storage.write(vec![WriteOp::PutProvenBody {
-        body: tx.body.clone(),
+        body: tx.body(),
+        signers: signers.clone(),
         after,
     }]);
+    assert_eq!(storage.proven_signers(tx_id), Some(signers.clone()));
     assert!(storage.has_tx(tx_id));
     assert_eq!(storage.tx(tx_id), None);
-    assert_eq!(storage.tx_body(tx_id), Some(tx.body.clone()));
+    assert_eq!(storage.tx_body(tx_id), Some(tx.body()));
     assert_eq!(storage.proven_by(tx_id), Some(after));
     assert_eq!(storage.tx_ids(), vec![tx_id]);
     assert_eq!(storage.num_txs(), 1);
@@ -282,16 +293,19 @@ fn a_txs_row_without_an_authorization_holds_the_body_alone() {
         transaction: tx.clone(),
     }]);
     assert_eq!(storage.tx(tx_id), Some(tx.clone()));
-    assert_eq!(storage.tx_body(tx_id), Some(tx.body.clone()));
+    assert_eq!(storage.tx_body(tx_id), Some(tx.body()));
     assert_eq!(storage.proven_by(tx_id), None);
+    assert_eq!(storage.proven_signers(tx_id), None);
     assert_eq!(storage.num_txs(), 1);
     // Written as its body alone again: the authorization is discarded, the body kept.
     storage.write(vec![WriteOp::PutProvenBody {
-        body: tx.body.clone(),
+        body: tx.body(),
+        signers: signers.clone(),
         after,
     }]);
+    assert_eq!(storage.proven_signers(tx_id), Some(signers));
     assert_eq!(storage.tx(tx_id), None);
-    assert_eq!(storage.tx_body(tx_id), Some(tx.body.clone()));
+    assert_eq!(storage.tx_body(tx_id), Some(tx.body()));
     assert_eq!(storage.proven_by(tx_id), Some(after));
     assert_eq!(storage.num_txs(), 1);
     // Deleting the row deletes the body and the mark.
@@ -300,6 +314,94 @@ fn a_txs_row_without_an_authorization_holds_the_body_alone() {
     assert_eq!(storage.tx_body(tx_id), None);
     assert_eq!(storage.proven_by(tx_id), None);
     assert_eq!(storage.tx_ids(), vec![]);
+}
+
+#[test]
+fn test_a_blocks_copies_are_its_rows_signed_by_the_keys_its_list_names() {
+    let mut storage = MemoryStorage::new();
+    let first = transaction(1, 0, 5, 2, 10);
+    // The same body, so the same ID, signed by another key than the sender's.
+    let first_of_other_keys = signed_by(3, body(1, 0, 5, 2, 10));
+    assert_eq!(first_of_other_keys.tx_hash(), first.tx_hash());
+    let second = transaction(4, 0, 5, 2, 10);
+    let block = stored(BlockHash::default(), 1, 2);
+    let block_hash = block.header.hash();
+    assert_eq!(storage.block_copies(block_hash), None, "no block stored");
+    storage.write(vec![
+        WriteOp::PutTx {
+            transaction: first.clone(),
+        },
+        WriteOp::PutBlock {
+            block_hash,
+            stored: block,
+            aux_pow: None,
+            tx_list: vec![
+                TxListEntry::of_transaction(&first),
+                TxListEntry::of_transaction(&second),
+            ],
+        },
+    ]);
+    assert_eq!(
+        storage.block_copies(block_hash),
+        None,
+        "no row of the second"
+    );
+    storage.write(vec![WriteOp::PutTx {
+        transaction: second.clone(),
+    }]);
+    assert_eq!(
+        storage.block_copies(block_hash),
+        Some(vec![first.clone(), second.clone()])
+    );
+    // A row of a copy signed by other keys than the entry names is not the block's.
+    storage.write(vec![WriteOp::PutTx {
+        transaction: first_of_other_keys.clone(),
+    }]);
+    assert_eq!(storage.block_copies(block_hash), None);
+    // Nor is a row of the body alone, though it was written with the entry's keys.
+    storage.write(vec![WriteOp::PutProvenBody {
+        body: first.body(),
+        signers: TxListEntry::of_transaction(&first).signers(),
+        after: BlockHash::default(),
+    }]);
+    assert_eq!(storage.block_copies(block_hash), None);
+    // The entry's copy back in the row makes the block's copies whole again.
+    storage.write(vec![WriteOp::PutTx {
+        transaction: first.clone(),
+    }]);
+    assert_eq!(
+        storage.block_copies(block_hash),
+        Some(vec![first.clone(), second])
+    );
+    // A transaction the owner and a guardian co-signed: the block's copy is the row whose
+    // guardian is the one its entry names, and no row whose guardian is another key.
+    let co_signed_by_guardian = co_signed(9);
+    let co_signed_by_other_guardian = co_signed(3);
+    assert_eq!(
+        co_signed_by_other_guardian.tx_hash(),
+        co_signed_by_guardian.tx_hash()
+    );
+    let co_signed_block = stored(block_hash, 2, 3);
+    let co_signed_block_hash = co_signed_block.header.hash();
+    storage.write(vec![
+        WriteOp::PutTx {
+            transaction: co_signed_by_guardian.clone(),
+        },
+        WriteOp::PutBlock {
+            block_hash: co_signed_block_hash,
+            stored: co_signed_block,
+            aux_pow: None,
+            tx_list: vec![TxListEntry::of_transaction(&co_signed_by_guardian)],
+        },
+    ]);
+    assert_eq!(
+        storage.block_copies(co_signed_block_hash),
+        Some(vec![co_signed_by_guardian])
+    );
+    storage.write(vec![WriteOp::PutTx {
+        transaction: co_signed_by_other_guardian,
+    }]);
+    assert_eq!(storage.block_copies(co_signed_block_hash), None);
 }
 
 #[test]
@@ -526,11 +628,6 @@ fn test_the_queue_of_delayed_transfers_reads_in_key_order_from_any_key() {
 
 #[test]
 fn the_proven_chain_is_kept_by_range_start_block_and_checkpoint_height() {
-    use crate::authorization_proof::{ProofBytes, ProofOutput};
-    use crate::authorization_record::{AuthorizationRecord, KeyBits};
-    use crate::chain_proof::ChainProof;
-    use crate::proven_range::ProvenRange;
-
     let (genesis_hash, first_hash) = (BlockHash::from([1; 32]), BlockHash::from([2; 32]));
     let range = ProvenRange {
         after: genesis_hash,
@@ -606,4 +703,23 @@ fn the_proven_chain_is_kept_by_range_start_block_and_checkpoint_height() {
     assert_eq!(storage.block_records(first_hash), None);
     storage.write(vec![WriteOp::DeleteChainProof]);
     assert_eq!(storage.chain_proof(), None);
+}
+
+/// A transfer of test account 5 that the account's key and test account `guardian`'s key
+/// co-signed ([`SignerSet::Both`]). Its ID does not depend on `guardian`.
+fn co_signed(guardian: u8) -> Transaction {
+    let co_signed_body = ActionBody {
+        signer_set: SignerSet::Both,
+        ..body(5, 0, 5, 2, 10)
+    };
+    let tx_id = co_signed_body.action_hash();
+    Transaction::Action {
+        body: Box::new(co_signed_body),
+        authorization: ledger_core::AccountAuthorization::Both {
+            owner: signing_key(5).authorize_tx(&tx_id).expect("a signature"),
+            custodian: signing_key(guardian)
+                .authorize_tx(&tx_id)
+                .expect("a signature"),
+        },
+    }
 }

@@ -21,7 +21,7 @@
 //! an account may set are parameters of the network, so a definition is to be held to them
 //! where it enters a network's state
 //! ([`DelayBounds::check_definition`](crate::DelayBounds::check_definition)).
-//! The executor's rules for the transaction kinds do; the node does not call them yet.
+//! The executor's rules for the transaction kinds do, in every block a node applies.
 //!
 //! The bounds `MAX_KEYS` and `MAX_WATCHTOWERS` are the requirements' parameters; their values
 //! here are placeholders.
@@ -33,7 +33,10 @@ use crate::account_delays::{
     AccountDelays, AccountDelaysError, MAX_ACCOUNT_DELAYS_BYTES, MAX_RECOVERY_DELAY_BYTES,
     RecoveryDelay,
 };
-use crate::encoding::{BoundedVec, Decode, DecodeError, Encode, Reader, decode_list, encode_list};
+use crate::encoding::{
+    BoundedVec, Decode, DecodeError, Encode, Reader, decode_list, decode_option,
+    decode_option_with, encode_list, encode_option, encode_option_with,
+};
 use crate::hash::{DIGEST_LEN, DomainTag, LedgerHash};
 use crate::transaction::{Address, KeyHash};
 
@@ -78,13 +81,9 @@ pub const MAX_DEFINITION_CHANGE_BYTES: usize = 1
     + 1
     + DIGEST_LEN;
 
-const FIELD_ABSENT: u8 = 0;
-const FIELD_PRESENT: u8 = 1;
+const CHANGE_CUSTODY_KEPT: u8 = 0;
 const CHANGE_CUSTODY_CLEARED: u8 = 1;
 const CHANGE_CUSTODY_SET: u8 = 2;
-
-const CUSTODY_ABSENT: u8 = 0;
-const CUSTODY_PRESENT: u8 = 1;
 
 /// A value the owner picks so that one set of keys and rules can have several accounts. It
 /// has no other meaning, and a definition change cannot touch it.
@@ -332,8 +331,8 @@ impl AccountDefinition {
     }
 
     /// The recovery delay: never, or at least the owner delay, and never without a guardian.
-    /// How long a config change signed by the guardian alone waits; no transaction carries
-    /// one yet.
+    /// How long a config change signed by the guardian alone, a recovery, waits; with
+    /// "never", execution refuses every recovery.
     pub fn recovery_delay(&self) -> RecoveryDelay {
         self.delays.recovery_delay()
     }
@@ -433,13 +432,7 @@ impl Encode for AccountDefinition {
         out.push(self.threshold);
         self.delays.encode_to(out);
         encode_list(&self.watchtowers, out);
-        match &self.guardian {
-            None => out.push(CUSTODY_ABSENT),
-            Some(guardian) => {
-                out.push(CUSTODY_PRESENT);
-                guardian.encode_to(out);
-            }
-        }
+        encode_option(self.guardian.as_ref(), out);
     }
 }
 
@@ -449,16 +442,7 @@ impl Decode for AccountDefinition {
         let threshold = reader.read_u8()?;
         let delays = AccountDelays::decode_from(reader)?;
         let watchtowers = decode_list(reader, "AccountDefinition.watchtowers", MAX_WATCHTOWERS)?;
-        let guardian = match reader.read_u8()? {
-            CUSTODY_ABSENT => None,
-            CUSTODY_PRESENT => Some(Address::decode_from(reader)?),
-            tag => {
-                return Err(DecodeError::UnknownTag {
-                    type_name: "AccountDefinition.guardian",
-                    tag,
-                });
-            }
-        };
+        let guardian = decode_option(reader, "AccountDefinition.guardian")?;
         Self::new(key_hashes, threshold, delays, watchtowers, guardian).map_err(|error| {
             DecodeError::Invalid {
                 type_name: "AccountDefinition",
@@ -503,6 +487,26 @@ pub struct DefinitionChange {
 }
 
 impl DefinitionChange {
+    /// Whether the change names no field but the owner's key hashes and threshold, one of them,
+    /// both or neither: what a recovery may change (`docs/agents/ACCOUNT_TX_DESIGN.md`, 6.2).
+    pub fn names_owner_keys_alone(&self) -> bool {
+        // Every field is named, so a field added to the change is one this must place.
+        let Self {
+            key_hashes: _,
+            threshold: _,
+            transfer_delay_seconds,
+            owner_delay_seconds,
+            recovery_delay,
+            watchtowers,
+            guardian,
+        } = self;
+        transfer_delay_seconds.is_none()
+            && owner_delay_seconds.is_none()
+            && recovery_delay.is_none()
+            && watchtowers.is_none()
+            && guardian.is_none()
+    }
+
     /// The length of the encoding, in bytes, computed without encoding it.
     pub fn encoded_len(&self) -> usize {
         1 + self
@@ -529,59 +533,20 @@ impl DefinitionChange {
     }
 }
 
-/// Writes one byte for presence, then `encode_value` on the value when present.
-fn encode_field<T>(
-    field: Option<&T>,
-    out: &mut Vec<u8>,
-    encode_value: impl FnOnce(&T, &mut Vec<u8>),
-) {
-    match field {
-        None => out.push(FIELD_ABSENT),
-        Some(value) => {
-            out.push(FIELD_PRESENT);
-            encode_value(value, out);
-        }
-    }
-}
-
-/// Reads the presence byte of `field_name`, then `decode_value` when present.
-fn decode_field<T>(
-    reader: &mut Reader<'_>,
-    field_name: &'static str,
-    decode_value: impl FnOnce(&mut Reader<'_>) -> Result<T, DecodeError>,
-) -> Result<Option<T>, DecodeError> {
-    match reader.read_u8()? {
-        FIELD_ABSENT => Ok(None),
-        FIELD_PRESENT => decode_value(reader).map(Some),
-        tag => Err(DecodeError::UnknownTag {
-            type_name: field_name,
-            tag,
-        }),
-    }
-}
-
 impl Encode for DefinitionChange {
     fn encode_to(&self, out: &mut Vec<u8>) {
-        encode_field(self.key_hashes.as_ref(), out, |key_hashes, out| {
+        encode_option_with(self.key_hashes.as_ref(), out, |key_hashes, out| {
             encode_list(key_hashes.as_slice(), out)
         });
-        encode_field(self.threshold.as_ref(), out, |threshold, out| {
-            out.push(*threshold)
-        });
-        encode_field(self.transfer_delay_seconds.as_ref(), out, |delay, out| {
-            delay.encode_to(out)
-        });
-        encode_field(self.owner_delay_seconds.as_ref(), out, |delay, out| {
-            delay.encode_to(out)
-        });
-        encode_field(self.recovery_delay.as_ref(), out, |delay, out| {
-            delay.encode_to(out)
-        });
-        encode_field(self.watchtowers.as_ref(), out, |watchtowers, out| {
+        encode_option(self.threshold.as_ref(), out);
+        encode_option(self.transfer_delay_seconds.as_ref(), out);
+        encode_option(self.owner_delay_seconds.as_ref(), out);
+        encode_option(self.recovery_delay.as_ref(), out);
+        encode_option_with(self.watchtowers.as_ref(), out, |watchtowers, out| {
             encode_list(watchtowers.as_slice(), out)
         });
         match self.guardian {
-            None => out.push(FIELD_ABSENT),
+            None => out.push(CHANGE_CUSTODY_KEPT),
             Some(None) => out.push(CHANGE_CUSTODY_CLEARED),
             Some(Some(guardian)) => {
                 out.push(CHANGE_CUSTODY_SET);
@@ -593,29 +558,17 @@ impl Encode for DefinitionChange {
 
 impl Decode for DefinitionChange {
     fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let key_hashes = decode_field(reader, "DefinitionChange.key_hashes", |reader| {
+        let key_hashes = decode_option_with(reader, "DefinitionChange.key_hashes", |reader| {
             decode_list(reader, "DefinitionChange.key_hashes", MAX_KEYS).map(|key_hashes| {
                 BoundedVec::new(key_hashes).expect("decode_list read at most MAX_KEYS key hashes")
             })
         })?;
-        let threshold = decode_field(reader, "DefinitionChange.threshold", |reader| {
-            reader.read_u8()
-        })?;
-        let transfer_delay_seconds = decode_field(
-            reader,
-            "DefinitionChange.transfer_delay_seconds",
-            |reader| reader.read_u64(),
-        )?;
-        let owner_delay_seconds =
-            decode_field(reader, "DefinitionChange.owner_delay_seconds", |reader| {
-                reader.read_u64()
-            })?;
-        let recovery_delay = decode_field(
-            reader,
-            "DefinitionChange.recovery_delay",
-            RecoveryDelay::decode_from,
-        )?;
-        let watchtowers = decode_field(reader, "DefinitionChange.watchtowers", |reader| {
+        let threshold = decode_option(reader, "DefinitionChange.threshold")?;
+        let transfer_delay_seconds =
+            decode_option(reader, "DefinitionChange.transfer_delay_seconds")?;
+        let owner_delay_seconds = decode_option(reader, "DefinitionChange.owner_delay_seconds")?;
+        let recovery_delay = decode_option(reader, "DefinitionChange.recovery_delay")?;
+        let watchtowers = decode_option_with(reader, "DefinitionChange.watchtowers", |reader| {
             decode_list(reader, "DefinitionChange.watchtowers", MAX_WATCHTOWERS).map(
                 |watchtowers| {
                     BoundedVec::new(watchtowers)
@@ -624,7 +577,7 @@ impl Decode for DefinitionChange {
             )
         })?;
         let guardian = match reader.read_u8()? {
-            FIELD_ABSENT => None,
+            CHANGE_CUSTODY_KEPT => None,
             CHANGE_CUSTODY_CLEARED => Some(None),
             CHANGE_CUSTODY_SET => Some(Some(Address::decode_from(reader)?)),
             tag => {

@@ -1,13 +1,13 @@
 use ledger_core::{DecodeError, Digest, Encode, decode_exact};
 use proptest::prelude::*;
 
-use crate::authorization_proof::{MAX_AUTHORIZATION_PROOF_BYTES, ProofBytes};
 use crate::authorization_record::{AuthorizationRecord, KeyBits};
 use crate::hash::BlockHash;
 use crate::proven_ranges_reply::{
     ListedRange, ListingError, MAX_PROVEN_RANGES_PER_REPLY, MAX_RECORDS_PER_REPLY,
     ProvenRangesReply, RangeListing,
 };
+use starknet_pq_authorization_proof::{MAX_AUTHORIZATION_PROOF_BYTES, ProofBytes};
 
 fn block_hash(byte: u8) -> BlockHash {
     BlockHash(Digest([byte; 32]))

@@ -1,26 +1,44 @@
 //! Scenario tests for the node state machine, one per flow of the design.
 
+use fakes::{FAKE_NETWORK, FakeTxGenerator};
+use ledger_core::{
+    AccountAuthorization, AccountDeclaration, AccountDefinition, AccountDelays, ConfigInForce,
+    ConfigRowError, DecodeError, DefinitionChange, DelayParams, Encode as _, NetworkId,
+    PendingChange, PendingChangeTiming, PendingNotDue, RecoveryDelay, Salt, SignerSet, SigningKey,
+    WatchtowerWhitelist, decode_exact,
+};
+use std::collections::VecDeque;
 use std::net::{IpAddr, Ipv4Addr};
 
 use super::*;
-use crate::authorization_record::AuthorizationRecord;
-use crate::bitcoin_job::BitcoinJob;
-use crate::block::test_support::{header, relayed, seal, seal_with_extra_nonce, sealed};
+use crate::authorization_record::{AuthorizationRecord, KeyBits, RecordSigners, SignerKeys};
+use crate::aux_pow::{BITCOIN_HEADER_BYTES, ChainId, CoinbaseError, Sha256dHash};
+use crate::block::test_support::{
+    aux_pow, aux_pow_with_extra_nonce, header, relayed, with_aux_pow,
+};
 use crate::candidate_book::{CandidateCap, CandidateRefreshSecs};
 use crate::chain_proof::ChainProof;
+use crate::compact_target::CompactTarget;
 use crate::config::ProducerConfig;
 use crate::config::test_support::config;
 use crate::proven_range::ProvenRange;
+use crate::release_outcome::{ReleaseEffect, ReleaseListEntry, ReleaseOutcome, release_commitment};
 use crate::rules::FixedTargetRules;
-use crate::rules::test_support::rules;
+use crate::rules::test_support::{TEST_CHAIN_ID, rules};
 use crate::storage::{
     AccountConfig, BlockUndo, DelayedTransfer, DelayedTransferKey, MemoryStorage, StateStorage,
 };
-use crate::transaction::TxBody;
 use crate::transaction::test_support::{
-    address, body, forged, one_transfer_gas, one_transfer_gas_creating, signed_by, transaction,
+    MAX_BASE_PRICE, TEST_NETWORK, TEST_SCHEME, address, body, forged, gas_of, key_hash,
+    one_transfer_gas, one_transfer_gas_creating, signed_by, transaction,
 };
-use crate::units::Target;
+use crate::transaction::{Action as TxAction, ActionBody, Amount, Nonce, TransactionBody};
+use crate::transfer_status::{
+    DelayedRequest, DelayedState, DelayedStatus, DropReason, TransferEffect, TransferStatusEntry,
+};
+use crate::tx_execution::SignerRole;
+use crate::tx_list_entry::test_support::entry_of_id;
+use crate::tx_list_entry::{EntryKeys, TxListEntry, listed_tx_ids};
 
 pub(super) type TestNode = Node<MemoryStorage, FixedTargetRules>;
 
@@ -83,10 +101,9 @@ fn ip(id: u64) -> IpAddr {
 
 fn handshake<S: Storage>(node: &Node<S, FixedTargetRules>, relay_txs: bool, work: Work) -> Message {
     Message::Handshake(Handshake {
-        version: ProtocolVersion::V9,
+        version: ProtocolVersion::V5,
         network: node.config().network,
         relay_txs,
-        seals_candidates: false,
         tip: node.tip().hash,
         work,
     })
@@ -107,13 +124,13 @@ pub(super) fn connect_with_work<S: Storage>(
 
 /// Connects a pool peer claiming genesis work.
 pub(super) fn pool_peer<S: Storage>(node: &mut Node<S, FixedTargetRules>, id: u64) -> PeerId {
-    connect_with_work(node, id, true, Work(1));
+    connect_with_work(node, id, true, Work::from(2));
     PeerId(id)
 }
 
 /// Connects a peer without a pool (a wallet, an observer) claiming genesis work.
 fn plain_peer(node: &mut TestNode, id: u64) -> PeerId {
-    connect_with_work(node, id, false, Work(1));
+    connect_with_work(node, id, false, Work::from(2));
     PeerId(id)
 }
 
@@ -174,6 +191,24 @@ pub(super) fn txs_reply(txs: &[&Transaction]) -> Message {
     })
 }
 
+/// `peer` announces `tx`, which a pending block misses, and serves the copy the block lists
+/// when asked for it. Returns the actions of the delivery.
+pub(super) fn deliver_listed<S: Storage>(
+    node: &mut Node<S, FixedTargetRules>,
+    peer: PeerId,
+    tx: &Transaction,
+) -> Vec<Action> {
+    node.handle_message(peer, Message::TxAnnounce(vec![tx.tx_hash()]), NOW);
+    let asked = node.drain_actions();
+    assert_eq!(
+        messages_to(&asked, peer),
+        vec![listed_request(&[tx])],
+        "the node asks the announcer for the block's copy"
+    );
+    node.handle_message(peer, txs_reply(&[tx]), NOW);
+    node.drain_actions()
+}
+
 /// `peer` announces `tx` and serves it when asked. Returns the actions of the delivery.
 pub(super) fn deliver<S: Storage>(
     node: &mut Node<S, FixedTargetRules>,
@@ -195,30 +230,39 @@ pub(super) fn deliver<S: Storage>(
 /// gas of transactions that create no record: every recipient has one already. `salt` tells
 /// siblings apart.
 pub(super) fn block_on(parent: BlockHash, txs: &[&Transaction], salt: u64) -> RelayedBlock {
-    block_with_gas(parent, txs, salt, gas() * txs.len() as u128)
+    let gas: u64 = txs.iter().map(|tx| gas_of(tx.action_body(), 0)).sum();
+    block_with_gas(parent, txs, salt, u128::from(gas))
 }
 
-/// A block on `parent` holding `txs` whose header carries `gas`, sealed. `salt` tells siblings
+/// A block on `parent` holding `txs` whose header carries `gas`, mined. `salt` tells siblings
 /// apart, through the timestamp.
-fn block_with_gas(parent: BlockHash, txs: &[&Transaction], salt: u64, gas: u128) -> RelayedBlock {
-    let tx_ids: Vec<TxHash> = txs.iter().map(|tx| tx.tx_hash()).collect();
+pub(super) fn block_with_gas(
+    parent: BlockHash,
+    txs: &[&Transaction],
+    salt: u64,
+    gas: u128,
+) -> RelayedBlock {
+    let tx_list: Vec<TxListEntry> = txs
+        .iter()
+        .map(|tx| TxListEntry::of_transaction(tx))
+        .collect();
     relayed(
         BlockHeader {
-            tx_list_commitment: tx_list_root(&tx_ids),
-            release_commitment: crate::release_outcome::release_commitment(&[]),
+            tx_list_commitment: tx_list_root(&tx_list),
+            release_commitment: release_commitment(&[]),
             gas: u64::try_from(gas).unwrap(),
             reward_address: address(PRODUCER),
             timestamp: NOW + salt,
             ..header(parent, salt)
         },
-        tx_ids,
+        tx_list,
     )
 }
 
-/// `block` with a seal of its header as it now stands: for a block whose header a test changed
-/// after it was sealed.
-fn resealed(mut block: RelayedBlock) -> RelayedBlock {
-    block.seal = Box::new(seal(&block.header));
+/// `block` with an AuxPoW of its header as it now stands: for a block whose header a test changed
+/// after it was mined.
+fn mined_again(mut block: RelayedBlock) -> RelayedBlock {
+    block.aux_pow = Box::new(aux_pow(&block.header));
     block
 }
 
@@ -236,7 +280,7 @@ pub(super) fn announce<S: Storage>(
 fn below_base_price(from: u8, to: u8) -> Transaction {
     signed_by(
         from,
-        TxBody {
+        ActionBody {
             price: Amount(0),
             ..body(from, 0, 0, to, 100)
         },
@@ -251,9 +295,7 @@ fn nonce(node: &TestNode, seed: u8) -> u64 {
     *node.account(address(seed)).nonce
 }
 
-// -------------------------------------------------------------------------------------------
-// Handshake (design §2.1)
-// -------------------------------------------------------------------------------------------
+// Handshake (design §2.1).
 
 #[test]
 fn handshake_is_sent_first_and_mismatches_disconnect() {
@@ -261,10 +303,10 @@ fn handshake_is_sent_first_and_mismatches_disconnect() {
     node.peer_connected(PeerId(1), ip(1), Direction::Inbound, NOW);
     let sent = messages_to(&node.drain_actions(), PeerId(1));
     // The node says the one version it speaks.
-    let Message::Handshake(mut expected) = handshake(&node, true, Work(1)) else {
+    let Message::Handshake(mut expected) = handshake(&node, true, Work::from(2)) else {
         unreachable!("a handshake");
     };
-    expected.version = ProtocolVersion::V9;
+    expected.version = ProtocolVersion::V5;
     assert_eq!(sent, vec![Message::Handshake(expected)]);
 
     // A message before the handshake.
@@ -276,12 +318,11 @@ fn handshake_is_sent_first_and_mismatches_disconnect() {
 
     node.peer_connected(PeerId(2), ip(2), Direction::Inbound, NOW);
     let wrong_network = Message::Handshake(Handshake {
-        version: ProtocolVersion::V9,
+        version: ProtocolVersion::V5,
         network: NetworkId(99),
         relay_txs: true,
-        seals_candidates: false,
         tip: node.tip().hash,
-        work: Work(1),
+        work: Work::from(2),
     });
     node.handle_message(PeerId(2), wrong_network, NOW);
     assert_eq!(
@@ -295,7 +336,7 @@ fn handshake_is_sent_first_and_mismatches_disconnect() {
     );
 
     let peer = pool_peer(&mut node, 3);
-    node.handle_message(peer, handshake(&node, true, Work(1)), NOW);
+    node.handle_message(peer, handshake(&node, true, Work::from(2)), NOW);
     assert_eq!(
         disconnects(&node.drain_actions()),
         vec![(peer, DisconnectReason::DuplicateHandshake)]
@@ -311,21 +352,20 @@ fn a_peer_of_an_earlier_version_is_refused_and_a_later_one_speaks_this_one() {
             version: ProtocolVersion(version),
             network: node.config().network,
             relay_txs: true,
-            seals_candidates: false,
             tip: node.tip().hash,
-            work: Work(1),
+            work: Work::from(2),
         })
     };
     let earlier = PeerId(1);
     node.peer_connected(earlier, ip(1), Direction::Inbound, NOW);
     node.drain_actions();
-    node.handle_message(earlier, says(&node, 8), NOW);
+    node.handle_message(earlier, says(&node, 0), NOW);
     assert_eq!(
         disconnects(&node.drain_actions()),
         vec![(
             earlier,
             DisconnectReason::NoCommonVersion {
-                theirs: ProtocolVersion(8)
+                theirs: ProtocolVersion(0)
             }
         )]
     );
@@ -334,14 +374,33 @@ fn a_peer_of_an_earlier_version_is_refused_and_a_later_one_speaks_this_one() {
     let later = PeerId(2);
     node.peer_connected(later, ip(2), Direction::Inbound, NOW);
     node.drain_actions();
-    node.handle_message(later, says(&node, 10), NOW);
+    node.handle_message(later, says(&node, ProtocolVersion::V5.0 + 1), NOW);
     assert_eq!(disconnects(&node.drain_actions()), vec![]);
     assert_eq!(node.num_peers(), 1);
+    // Peers are counted by who opened the connection, one whose handshake is not done too.
+    assert_eq!(
+        node.peer_counts(),
+        PeerCounts {
+            num_inbound: 1,
+            num_outbound: 0
+        }
+    );
+    node.peer_connected(PeerId(3), ip(3), Direction::Outbound, NOW);
+    node.peer_connected(PeerId(4), ip(4), Direction::Outbound, NOW);
+    node.drain_actions();
+    assert_eq!(
+        node.peer_counts(),
+        PeerCounts {
+            num_inbound: 1,
+            num_outbound: 2
+        }
+    );
+    assert_eq!(node.num_peers(), 3);
+    // The two speak the highest version both support.
+    assert_eq!(node.peer(later).unwrap().version, Some(ProtocolVersion::V5));
 }
 
-// -------------------------------------------------------------------------------------------
-// Transactions (design §2.2, §4.3, §4.4)
-// -------------------------------------------------------------------------------------------
+// Transactions (design §2.2, §4.3, §4.4).
 
 #[test]
 fn a_transaction_is_fetched_verified_pooled_and_announced_to_pool_peers() {
@@ -388,7 +447,7 @@ fn any_node_serves_the_bodies_it_holds_and_ignores_a_bodies_reply() {
     assert_eq!(
         messages_to(&node.drain_actions(), peer),
         vec![Message::Bodies(BodiesReply {
-            bodies: vec![held.body.clone()],
+            bodies: vec![held.body()],
             not_found: vec![unknown.tx_hash()],
         })]
     );
@@ -399,7 +458,7 @@ fn any_node_serves_the_bodies_it_holds_and_ignores_a_bodies_reply() {
     node.handle_message(
         peer,
         Message::Bodies(BodiesReply {
-            bodies: vec![unknown.body.clone()],
+            bodies: vec![unknown.body()],
             not_found: vec![held.tx_hash()],
         }),
         NOW,
@@ -411,12 +470,203 @@ fn any_node_serves_the_bodies_it_holds_and_ignores_a_bodies_reply() {
 }
 
 #[test]
+fn test_a_copy_signed_by_other_keys_than_a_row_of_its_body_alone_is_pooled_in_its_place() {
+    // Account 1 is signed for by either of two keys alone, so its body has two valid copies.
+    let mut key_hashes = vec![key_hash(1), key_hash(9)];
+    key_hashes.sort();
+    let definition = AccountDefinition::new(key_hashes, 1, AccountDelays::NONE, vec![], None)
+        .expect("two distinct keys in order, and a threshold of one of them");
+    let tx = transaction(1, 1, 2, 2, 100);
+    let tx_id = tx.tx_hash();
+    let signers = RecordSigners::of_transaction(&tx);
+    let after = BlockHash::from([9; 32]);
+    let mut storage = MemoryStorage::new();
+    storage.write(vec![
+        WriteOp::PutStateRow(StateRow::Account(
+            address(1),
+            AccountRecord {
+                balance: Amount(FUNDS),
+                nonce: Nonce(1),
+                ..AccountRecord::default()
+            },
+        )),
+        WriteOp::PutStateRow(StateRow::AccountConfig(
+            address(1),
+            Some(AccountConfig::new(definition)),
+        )),
+        WriteOp::PutProvenBody {
+            body: tx.body(),
+            signers,
+            after,
+        },
+    ]);
+    let mut node = Node::new(funded(&[(2, FUNDS)]), storage, rules(), NOW);
+    node.drain_actions();
+    let (first, second) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
+
+    // The copy signed by the other key verifies and is valid at the tip. The row is the body
+    // of a block off the current chain, which a block executes under the keys its list names:
+    // the copy is pooled and announced, and becomes the row.
+    let other_copy = signed_by(9, body(1, 1, 2, 2, 100));
+    assert_eq!(other_copy.tx_hash(), tx_id);
+    let actions = deliver(&mut node, first, &other_copy);
+    assert_eq!(node.metrics().signatures_verified, 1);
+    assert_eq!(node.storage().proven_by(tx_id), None);
+    assert_eq!(node.storage().proven_signers(tx_id), None);
+    assert_eq!(node.storage().tx(tx_id), Some(other_copy.clone()));
+    assert!(node.pool().contains(tx_id));
+    assert_eq!(
+        messages_to(&actions, second),
+        vec![Message::TxAnnounce(vec![tx_id])]
+    );
+
+    // Submitted locally, either copy finds it in the pool.
+    assert_eq!(
+        node.submit_transaction(tx, NOW),
+        SubmitOutcome::Placed(Placement::Pool)
+    );
+    assert_eq!(node.storage().tx(tx_id), Some(other_copy));
+}
+
+#[test]
+fn test_an_accounts_config_is_its_row_with_the_config_in_force_at_the_tips_timestamp() {
+    // The genesis block is the tip, stamped at 1_600_000_000 on a time grid of a minute.
+    let config = config();
+    let timestamp = config.genesis.timestamp;
+    assert_eq!(timestamp, 1_600_000_000);
+    let delays = AccountDelays::new(60, 3_600, RecoveryDelay::Never)
+        .expect("a transfer delay below the owner delay, and no recovery");
+    let definition = AccountDefinition::new(vec![key_hash(1)], 1, delays, vec![], None)
+        .expect("one key at threshold 1");
+    let change = DefinitionChange {
+        transfer_delay_seconds: Some(120),
+        ..DefinitionChange::default()
+    };
+    let row = |cancel_count, signer_set, requested_at| {
+        AccountConfig::from_parts(
+            definition.clone(),
+            cancel_count,
+            Some(PendingChange {
+                change: change.clone(),
+                signer_set,
+                requested_at,
+            }),
+        )
+    };
+    // The owner's change waits an hour: requested at the tip's timestamp it is not due there,
+    // and requested an hour and a minute before it is.
+    let not_due = row(2, SignerSet::Owner, timestamp);
+    let due = row(3, SignerSet::Owner, timestamp - 3_660);
+    // The guardian alone changes nothing on this config, so no rule writes this row.
+    let broken = row(0, SignerSet::Guardian, timestamp);
+    // The same change as account 2's, on a config that names account 6 as its watchtower,
+    // whose low alert of a day was raised before the change's own due time: it holds it.
+    let watched_definition =
+        AccountDefinition::new(vec![key_hash(1)], 1, delays, vec![address(6)], None)
+            .expect("one key at threshold 1 and one watchtower");
+    let held = AccountConfig::from_parts(
+        watched_definition.clone(),
+        3,
+        Some(PendingChange {
+            change: change.clone(),
+            signer_set: SignerSet::Owner,
+            requested_at: timestamp - 3_660,
+        }),
+    );
+    let mut storage = MemoryStorage::new();
+    let mut rows: Vec<WriteOp> = [(1, &not_due), (2, &due), (3, &broken), (5, &held)]
+        .into_iter()
+        .map(|(seed, row)| {
+            WriteOp::PutStateRow(StateRow::AccountConfig(address(seed), Some(row.clone())))
+        })
+        .collect();
+    rows.push(WriteOp::PutStateRow(StateRow::Account(
+        address(6),
+        AccountRecord {
+            alert_level: AlertLevel::Low,
+            alert_raised_at: 1_599_999_900,
+            ..AccountRecord::default()
+        },
+    )));
+    storage.write(rows);
+    let node = Node::new(config, storage, rules(), NOW);
+
+    assert_eq!(
+        node.account_config(address(1)),
+        Ok(Some(ConfigAtTip {
+            row: not_due,
+            timestamp,
+            in_force: ConfigInForce {
+                definition: definition.clone(),
+                cancel_count: 2,
+                pending_change: Some(PendingNotDue {
+                    signer_set: SignerSet::Owner,
+                    // An hour after the request, and a minute after it for the spacing, each
+                    // rounded up to the grid.
+                    own_due_time: 1_600_003_620,
+                    spacing_end: 1_600_000_080,
+                }),
+            },
+            pending_change_timing: Some(PendingChangeTiming {
+                own_due_time: 1_600_003_620,
+                alert_hold_end: None,
+            }),
+        }))
+    );
+    assert_eq!(
+        node.account_config(address(2)),
+        Ok(Some(ConfigAtTip {
+            row: due,
+            timestamp,
+            in_force: ConfigInForce {
+                definition: definition
+                    .with_change(&change)
+                    .expect("120 is within an hour"),
+                cancel_count: 3,
+                pending_change: None,
+            },
+            pending_change_timing: Some(PendingChangeTiming {
+                own_due_time: 1_599_999_960,
+                alert_hold_end: None,
+            }),
+        }))
+    );
+    assert_eq!(
+        node.account_config(address(5)),
+        Ok(Some(ConfigAtTip {
+            row: held,
+            timestamp,
+            in_force: ConfigInForce {
+                definition: watched_definition,
+                cancel_count: 3,
+                pending_change: Some(PendingNotDue {
+                    signer_set: SignerSet::Owner,
+                    own_due_time: 1_599_999_960,
+                    spacing_end: 1_599_996_420,
+                }),
+            },
+            pending_change_timing: Some(PendingChangeTiming {
+                own_due_time: 1_599_999_960,
+                // A day after the alert was raised, on the grid.
+                alert_hold_end: Some(1_600_086_300),
+            }),
+        }))
+    );
+    assert_eq!(
+        node.account_config(address(3)),
+        Err(ConfigRowError::GuardianChangeWithoutRecoveryDelay)
+    );
+    assert_eq!(node.account_config(address(4)), Ok(None));
+}
+
+#[test]
 fn a_row_held_as_its_body_alone_is_served_as_a_body_until_a_verified_copy_replaces_it() {
     let tx = transaction(1, 0, 2, 2, 100);
     let tx_id = tx.tx_hash();
     let mut storage = MemoryStorage::new();
     storage.write(vec![WriteOp::PutProvenBody {
-        body: tx.body.clone(),
+        body: tx.body(),
+        signers: RecordSigners::of_signatures(tx.signer_key_hashes()),
         after: BlockHash::from([9; 32]),
     }]);
     let mut node = Node::new(funded(&[(1, FUNDS), (2, FUNDS)]), storage, rules(), NOW);
@@ -434,7 +684,7 @@ fn a_row_held_as_its_body_alone_is_served_as_a_body_until_a_verified_copy_replac
                 not_found: vec![tx_id],
             }),
             Message::Bodies(BodiesReply {
-                bodies: vec![tx.body.clone()],
+                bodies: vec![tx.body()],
                 not_found: vec![],
             }),
         ]
@@ -492,7 +742,7 @@ fn an_invalid_authorization_bans_the_peer_and_the_next_announcer_is_asked() {
     let mut node = new_node();
     let (liar, honest) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
     let tx = transaction(1, 0, 2, 2, 100);
-    let forged = forged(1, tx.body.clone());
+    let forged = forged(1, tx.action_body().clone());
     node.handle_message(liar, Message::TxAnnounce(vec![tx.tx_hash()]), NOW);
     node.handle_message(honest, Message::TxAnnounce(vec![tx.tx_hash()]), NOW);
     node.drain_actions();
@@ -523,7 +773,7 @@ fn an_invalid_authorization_is_counted_whoever_offers_the_transaction() {
     let mut node = new_node();
     // The node's own user submits a transaction with a forged authorization.
     let tx = transaction(1, 0, 2, 2, 100);
-    let forged_tx = forged(1, tx.body.clone());
+    let forged_tx = forged(1, tx.action_body().clone());
     assert_eq!(
         node.submit_transaction(forged_tx, NOW),
         SubmitOutcome::InvalidSignature
@@ -534,7 +784,7 @@ fn an_invalid_authorization_is_counted_whoever_offers_the_transaction() {
     let liar = pool_peer(&mut node, 1);
     let other_tx = transaction(2, 0, 2, 3, 100);
     node.handle_message(liar, Message::TxAnnounce(vec![other_tx.tx_hash()]), NOW);
-    let other_forged_tx = forged(2, other_tx.body.clone());
+    let other_forged_tx = forged(2, other_tx.action_body().clone());
     node.handle_message(liar, txs_reply(&[&other_forged_tx]), NOW);
     assert_eq!(node.metrics().invalid_signatures, 2);
     assert_eq!(node.metrics().signatures_verified, 2);
@@ -549,7 +799,7 @@ fn a_restarted_node_reports_the_bans_that_still_last_with_the_time_each_ends_at(
         let liar = pool_peer(&mut node, id);
         let tx = transaction(sender, 0, 2, 3, 100);
         node.handle_message(liar, Message::TxAnnounce(vec![tx.tx_hash()]), banned_at);
-        let forged = forged(sender, tx.body.clone());
+        let forged = forged(sender, tx.action_body().clone());
         node.handle_message(liar, txs_reply(&[&forged]), banned_at);
         assert_eq!(bans(&node.drain_actions()), vec![liar]);
     }
@@ -586,7 +836,7 @@ fn the_rest_of_a_reply_from_a_banned_peer_is_ignored() {
     let mut node = new_node();
     let (liar, honest) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
     let (first, second) = (transaction(1, 0, 2, 2, 100), transaction(2, 0, 2, 3, 100));
-    let forged = forged(1, first.body.clone());
+    let forged = forged(1, first.action_body().clone());
     node.handle_message(
         liar,
         Message::TxAnnounce(vec![first.tx_hash(), second.tx_hash()]),
@@ -612,7 +862,7 @@ fn the_same_failed_authorization_is_not_verified_twice() {
     let mut node = new_node();
     let (first, second) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
     let tx = transaction(1, 0, 2, 2, 100);
-    let forged = forged(1, tx.body.clone());
+    let forged = forged(1, tx.action_body().clone());
     node.handle_message(first, Message::TxAnnounce(vec![tx.tx_hash()]), NOW);
     node.handle_message(second, Message::TxAnnounce(vec![tx.tx_hash()]), NOW);
     node.handle_message(first, txs_reply(&[&forged]), NOW);
@@ -623,50 +873,50 @@ fn the_same_failed_authorization_is_not_verified_twice() {
 }
 
 #[test]
-fn a_transaction_over_gas_max_disconnects_its_sender() {
-    let mut config = funded(&[(1, FUNDS)]);
-    config.gas_max = one_transfer_gas() - 1;
-    let mut node = node_with(config);
-    let peer = pool_peer(&mut node, 1);
-    let actions = deliver(&mut node, peer, &transaction(1, 0, 2, 2, 100));
-    assert_eq!(
-        disconnects(&actions),
-        vec![(peer, DisconnectReason::NeverIncludableTx)]
-    );
-    assert!(node.pool().is_empty());
-}
-
-#[test]
 fn a_transaction_outside_the_networks_limits_disconnects_its_sender() {
-    use ledger_core::{Definition, SigningKey};
-
-    // Signed under a scheme that is not the network's.
+    // Signed under a scheme that is not the network's, by the key its declaration names.
     let key = SigningKey::slh_dsa_sha2_128s(&[5; 48]);
-    let other_scheme_body = TxBody {
-        sender: key.address(),
+    let declaration = AccountDeclaration {
+        definition: AccountDefinition::single_key(key.public_key().key_hash()),
+        salt: Salt([5; 32]),
+    };
+    let other_scheme_body = ActionBody {
+        sender: declaration.address(),
+        declaration: Some(declaration),
         ..body(1, 0, 2, 2, 100)
     };
-    let authorization = key.authorize_tx(&other_scheme_body.tx_hash()).unwrap();
-    let other_scheme = Transaction {
-        body: other_scheme_body,
-        authorization,
+    let owner = key.authorize_tx(&other_scheme_body.action_hash()).unwrap();
+    let other_scheme = Transaction::Action {
+        body: Box::new(other_scheme_body),
+        authorization: AccountAuthorization::Owner(owner),
     };
-    assert!(
-        other_scheme.verify().is_ok(),
+    assert_eq!(
+        other_scheme.verify_signatures(),
+        Ok(other_scheme.signer_key_hashes()),
         "a valid signature all the same"
     );
-    // Changing the account's definition: not supported in the first version.
-    let with_definition = signed_by(
+    // For another network.
+    let other_network = signed_by(
         1,
-        TxBody {
-            definition: Some(Definition::new(vec![1]).unwrap()),
+        ActionBody {
+            network: NetworkId(TEST_NETWORK.0 + 1),
             ..body(1, 0, 2, 2, 100)
         },
     );
-    for tx in [other_scheme, with_definition] {
+    // A body that breaks a rule it is held to on its own: a first transaction that carries
+    // no declaration of its account.
+    let undeclared = signed_by(
+        1,
+        ActionBody {
+            declaration: None,
+            ..body(1, 0, 2, 2, 100)
+        },
+    );
+    for tx in [other_scheme, other_network, undeclared] {
         let mut config = funded(&[(1, FUNDS)]);
-        config.genesis_accounts.push((tx.body.sender, FUNDS));
-        config.gas_max = 2 * one_transfer_gas();
+        config
+            .genesis_accounts
+            .push((tx.action_body().sender, FUNDS));
         let mut node = node_with(config);
         let peer = pool_peer(&mut node, 1);
         let actions = deliver(&mut node, peer, &tx);
@@ -885,10 +1135,7 @@ fn a_block_that_lists_a_refused_transaction_is_fetched_and_applied() {
     // that nonce is expired.
     let block = block_on(node.tip().hash, &[&rival], 1);
     let actions = announce(&mut node, peer, &block);
-    assert_eq!(
-        messages_to(&actions, peer),
-        vec![Message::GetTxs(vec![rival.tx_hash()])]
-    );
+    assert_eq!(messages_to(&actions, peer), vec![listed_request(&[&rival])]);
     node.handle_message(peer, txs_reply(&[&rival]), NOW);
     assert_eq!(node.tip().hash, block.hash());
     assert!(node.storage().has_tx(rival.tx_hash()));
@@ -974,7 +1221,7 @@ fn a_huge_priority_is_not_replaced_without_the_margin() {
     let priced = |price: u128, priority: u128| {
         signed_by(
             1,
-            TxBody {
+            ActionBody {
                 price: Amount(price),
                 priority: Amount(priority),
                 ..body(1, 0, 0, 2, 100)
@@ -1007,9 +1254,9 @@ fn a_higher_price_replaces_the_pool_transaction_and_the_other_waits() {
     // A higher priority under the same price: both fields must rise by the margin.
     let priority_only = signed_by(
         1,
-        TxBody {
+        ActionBody {
             priority: Amount(20),
-            ..cheap.body.clone()
+            ..cheap.action_body().clone()
         },
     );
     // A priority up by the margin under a price that is not: 13 to 14 is under 10%.
@@ -1048,9 +1295,9 @@ fn a_tip_change_keeps_the_pool_transaction_over_a_waiting_one_that_does_not_meet
     // waits beside the pool's transaction.
     let rival = signed_by(
         1,
-        TxBody {
+        ActionBody {
             priority: Amount(20),
-            ..pooled.body.clone()
+            ..pooled.action_body().clone()
         },
     );
     let never_arrives = transaction(3, 0, 2, 2, 1);
@@ -1186,6 +1433,28 @@ fn requested_ids(messages: Vec<Message>) -> Vec<Vec<TxHash>> {
         .collect()
 }
 
+/// The IDs of the entries each `GetListedTxs` among `messages` asks for, in order; panics on
+/// any other message.
+fn requested_listed_ids(messages: Vec<Message>) -> Vec<Vec<TxHash>> {
+    messages
+        .into_iter()
+        .map(|message| match message {
+            Message::GetListedTxs(entries) => entries.iter().map(|entry| entry.tx_id).collect(),
+            other => panic!("expected GetListedTxs, got {other:?}"),
+        })
+        .collect()
+}
+
+/// The request for the copies of `txs` that a pending block lists: each transaction's entry,
+/// its ID with the hashes of the keys that signed it.
+fn listed_request(txs: &[&Transaction]) -> Message {
+    Message::GetListedTxs(
+        txs.iter()
+            .map(|tx| TxListEntry::of_transaction(tx))
+            .collect(),
+    )
+}
+
 /// The transactions of `txs` with the IDs `tx_ids`, in the order of `tx_ids`.
 fn with_ids<'a>(txs: &'a [Transaction], tx_ids: &[TxHash]) -> Vec<&'a Transaction> {
     tx_ids
@@ -1217,7 +1486,7 @@ fn a_reply_that_pools_many_transactions_announces_them_to_a_peer_in_one_message(
     let (source, other) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
     let txs = payment_from_each(35);
     let block = block_on(node.tip().hash, &txs.iter().collect::<Vec<_>>(), 1);
-    let requests = requested_ids(messages_to(&announce(&mut node, source, &block), source));
+    let requests = requested_listed_ids(messages_to(&announce(&mut node, source, &block), source));
     assert_eq!(
         requests.iter().map(Vec::len).collect::<Vec<_>>(),
         vec![32, 3],
@@ -1275,11 +1544,37 @@ fn requests_handed_to_a_fallback_together_go_in_full_messages() {
     assert_eq!(requested, tx_ids.into_iter().collect::<HashSet<_>>());
 }
 
+#[test]
+fn test_requests_for_listed_copies_join_up_to_the_request_limit_and_never_other_kinds() {
+    let entry = |index: u16| entry_of_id(synthetic_tx_id(index));
+    let limit = u16::try_from(MAX_TX_IDS_PER_REQUEST).expect("the limit fits a u16");
+    let mut queued = Message::GetListedTxs(vec![entry(0)]);
+    assert!(append_tx_ids(
+        &mut queued,
+        &Message::GetListedTxs(vec![entry(1)])
+    ));
+    assert_eq!(queued, Message::GetListedTxs(vec![entry(0), entry(1)]));
+    // A request for any copy does not join one for listed copies, nor the other way round.
+    let any_copy = Message::GetTxs(vec![synthetic_tx_id(2)]);
+    assert!(!append_tx_ids(&mut queued, &any_copy));
+    assert!(!append_tx_ids(&mut any_copy.clone(), &queued));
+    // Up to the limit they join; the first entry past it does not, and changes nothing.
+    let rest: Vec<TxListEntry> = (2..limit).map(entry).collect();
+    assert!(append_tx_ids(&mut queued, &Message::GetListedTxs(rest)));
+    let full = Message::GetListedTxs((0..limit).map(entry).collect());
+    assert_eq!(queued, full);
+    assert!(!append_tx_ids(
+        &mut queued,
+        &Message::GetListedTxs(vec![entry(limit)])
+    ));
+    assert_eq!(queued, full);
+}
+
 /// Connects a pool peer that opened the connection itself.
 fn inbound_pool_peer(node: &mut TestNode, id: u64) -> PeerId {
     let peer = PeerId(id);
     node.peer_connected(peer, ip(id), Direction::Inbound, NOW);
-    node.handle_message(peer, handshake(node, true, Work(1)), NOW);
+    node.handle_message(peer, handshake(node, true, Work::from(2)), NOW);
     node.drain_actions();
     peer
 }
@@ -1594,9 +1889,7 @@ fn the_time_limits_drop_waiting_and_pool_transactions() {
     assert!(node.storage().pool_members().is_empty());
 }
 
-// -------------------------------------------------------------------------------------------
-// Blocks (design §2.5, §4.5)
-// -------------------------------------------------------------------------------------------
+// Blocks (design §2.5, §4.5).
 
 #[test]
 fn a_block_whose_transactions_are_held_is_forwarded_validated_and_applied() {
@@ -1647,7 +1940,7 @@ fn a_block_with_a_missing_transaction_is_pending_until_it_arrives() {
     // Fetched from the announcer; forwarded to pool peers before validation.
     assert_eq!(
         messages_to(&actions, announcer),
-        vec![Message::GetTxs(vec![tx.tx_hash()])]
+        vec![listed_request(&[&tx])]
     );
     assert_eq!(
         messages_to(&actions, other),
@@ -1665,7 +1958,7 @@ fn a_block_with_a_missing_transaction_is_pending_until_it_arrives() {
         vec![Message::BlockTxIds(BlockTxIdsReply {
             blocks: vec![BlockTxIds {
                 block_hash: block.hash(),
-                tx_ids: block.tx_ids.clone()
+                tx_list: block.tx_list.clone()
             }],
             not_found: vec![]
         })]
@@ -1680,7 +1973,7 @@ fn a_block_with_a_missing_transaction_is_pending_until_it_arrives() {
     );
     assert_eq!(
         messages_to(&node.drain_actions(), other),
-        vec![Message::GetTxs(vec![tx.tx_hash()])]
+        vec![listed_request(&[&tx])]
     );
 
     node.handle_message(other, txs_reply(&[&tx]), NOW);
@@ -1710,10 +2003,7 @@ fn a_later_announcer_of_a_pending_block_is_asked_once_the_first_request_was_give
     let tx = transaction(1, 0, 2, 2, 100);
     let block = block_on(node.tip().hash, &[&tx], 1);
     let actions = announce(&mut node, first, &block);
-    assert_eq!(
-        messages_to(&actions, first),
-        vec![Message::GetTxs(vec![tx.tx_hash()])]
-    );
+    assert_eq!(messages_to(&actions, first), vec![listed_request(&[&tx])]);
     // The first peer forwarded the block before it held the transaction, as peers do. No
     // other peer has announced the block yet, so the request is given up.
     node.handle_message(first, not_found(&tx), NOW);
@@ -1722,10 +2012,7 @@ fn a_later_announcer_of_a_pending_block_is_asked_once_the_first_request_was_give
 
     // The second peer announces the same block: it is asked for what is still missing.
     let actions = announce(&mut node, second, &block);
-    assert_eq!(
-        messages_to(&actions, second),
-        vec![Message::GetTxs(vec![tx.tx_hash()])]
-    );
+    assert_eq!(messages_to(&actions, second), vec![listed_request(&[&tx])]);
     node.handle_message(second, txs_reply(&[&tx]), NOW);
     assert_eq!(node.tip().hash, block.hash());
     assert!(node.pending().is_empty());
@@ -1737,7 +2024,7 @@ fn the_only_announcer_of_a_pending_block_is_asked_again_every_request_timeout() 
     let only = pool_peer(&mut node, 1);
     let tx = transaction(1, 0, 2, 2, 100);
     let block = block_on(node.tip().hash, &[&tx], 1);
-    let request = Message::GetTxs(vec![tx.tx_hash()]);
+    let request = listed_request(&[&tx]);
     let actions = announce(&mut node, only, &block);
     assert_eq!(messages_to(&actions, only), vec![request.clone()]);
     // The peer forwarded the block before it held the transaction, and no other peer will
@@ -1783,7 +2070,7 @@ fn every_connected_announcer_of_a_pending_block_is_asked_again_in_turn() {
     );
     let tx = transaction(1, 0, 2, 2, 100);
     let block = block_on(node.tip().hash, &[&tx], 1);
-    let request = Message::GetTxs(vec![tx.tx_hash()]);
+    let request = listed_request(&[&tx]);
     for peer in [first, second, third] {
         announce(&mut node, peer, &block);
     }
@@ -1834,7 +2121,7 @@ fn a_pending_block_with_a_request_in_flight_is_not_asked_for_twice() {
     );
     assert_eq!(
         messages_to(&node.drain_actions(), other),
-        vec![Message::GetTxs(vec![announced_alone.tx_hash()])]
+        vec![listed_request(&[&announced_alone])]
     );
 
     // The announcer is asked for the other one alone.
@@ -1842,7 +2129,7 @@ fn a_pending_block_with_a_request_in_flight_is_not_asked_for_twice() {
     let actions = node.drain_actions();
     assert_eq!(
         messages_to(&actions, announcer),
-        vec![Message::GetTxs(vec![held_back.tx_hash()])]
+        vec![listed_request(&[&held_back])]
     );
     assert_eq!(messages_to(&actions, other), vec![]);
 }
@@ -1853,7 +2140,7 @@ fn a_peer_that_repeats_its_announcement_does_not_put_off_asking_the_others_again
     let (honest, repeating) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
     let tx = transaction(1, 0, 2, 2, 100);
     let block = block_on(node.tip().hash, &[&tx], 1);
-    let request = Message::GetTxs(vec![tx.tx_hash()]);
+    let request = listed_request(&[&tx]);
     announce(&mut node, honest, &block);
     announce(&mut node, repeating, &block);
     // The honest peer forwarded the block before it held the transaction; the other never
@@ -1913,7 +2200,7 @@ fn one_tick_asks_again_for_at_most_a_sync_pass_of_transactions_lowest_block_firs
         node.drain_actions(),
         vec![Action::Send {
             peer: only,
-            message: Message::GetTxs(vec![txs[0].tx_hash(), txs[1].tx_hash()])
+            message: listed_request(&[&txs[0], &txs[1]])
         }]
     );
     node.tick(due);
@@ -1921,7 +2208,7 @@ fn one_tick_asks_again_for_at_most_a_sync_pass_of_transactions_lowest_block_firs
         node.drain_actions(),
         vec![Action::Send {
             peer: only,
-            message: Message::GetTxs(vec![txs[2].tx_hash()])
+            message: listed_request(&[&txs[2]])
         }]
     );
     node.tick(due);
@@ -1933,14 +2220,18 @@ fn a_block_that_came_by_a_header_sync_is_left_to_its_sync() {
     let mut node = new_node();
     let tx = transaction(1, 0, 2, 2, 100);
     let block = block_on(node.tip().hash, &[&tx], 1);
-    connect_with_work(&mut node, 1, true, Work(2));
+    connect_with_work(&mut node, 1, true, Work::from(4));
     let source = PeerId(1);
-    node.handle_message(source, Message::Headers(vec![sealed(block.header)]), NOW);
+    node.handle_message(
+        source,
+        Message::Headers(vec![with_aux_pow(block.header)]),
+        NOW,
+    );
     node.handle_message(source, Message::Headers(vec![]), NOW);
     node.handle_message(source, tx_ids_reply(std::slice::from_ref(&block)), NOW);
     assert_eq!(
         messages_to(&node.drain_actions(), source).last(),
-        Some(&Message::GetTxs(vec![tx.tx_hash()]))
+        Some(&listed_request(&[&tx]))
     );
     // The peer listed the header and does not hold the transaction: the request is given up.
     node.handle_message(source, not_found(&tx), NOW);
@@ -1980,10 +2271,10 @@ impl Line {
             relay: node_with(relay_config),
             follower: node_with(funded(&accounts)),
         };
-        connect_with_work(&mut line.producer, Self::RELAY_ID, false, Work(1));
-        connect_with_work(&mut line.relay, Self::PRODUCER_ID, true, Work(1));
-        connect_with_work(&mut line.relay, Self::FOLLOWER_ID, true, Work(1));
-        connect_with_work(&mut line.follower, Self::RELAY_ID, false, Work(1));
+        connect_with_work(&mut line.producer, Self::RELAY_ID, false, Work::from(2));
+        connect_with_work(&mut line.relay, Self::PRODUCER_ID, true, Work::from(2));
+        connect_with_work(&mut line.relay, Self::FOLLOWER_ID, true, Work::from(2));
+        connect_with_work(&mut line.follower, Self::RELAY_ID, false, Work::from(2));
         line
     }
 
@@ -2088,7 +2379,7 @@ fn leaving_a_block_whose_undo_record_is_gone_panics() {
         fn tx(&self, tx_id: TxHash) -> Option<Transaction> {
             self.0.tx(tx_id)
         }
-        fn tx_body(&self, tx_id: TxHash) -> Option<TxBody> {
+        fn tx_body(&self, tx_id: TxHash) -> Option<TransactionBody> {
             self.0.tx_body(tx_id)
         }
         fn has_tx(&self, tx_id: TxHash) -> bool {
@@ -2096,6 +2387,9 @@ fn leaving_a_block_whose_undo_record_is_gone_panics() {
         }
         fn proven_by(&self, tx_id: TxHash) -> Option<BlockHash> {
             self.0.proven_by(tx_id)
+        }
+        fn proven_signers(&self, tx_id: TxHash) -> Option<RecordSigners> {
+            self.0.proven_signers(tx_id)
         }
         fn pool_members(&self) -> Vec<(TxHash, u64)> {
             self.0.pool_members()
@@ -2106,13 +2400,13 @@ fn leaving_a_block_whose_undo_record_is_gone_panics() {
         fn header(&self, block_hash: BlockHash) -> Option<StoredHeader> {
             self.0.header(block_hash)
         }
-        fn seal(&self, block_hash: BlockHash) -> Option<Seal> {
-            self.0.seal(block_hash)
+        fn aux_pow(&self, block_hash: BlockHash) -> Option<AuxPow> {
+            self.0.aux_pow(block_hash)
         }
         fn headers(&self) -> Vec<(BlockHash, StoredHeader)> {
             self.0.headers()
         }
-        fn block_txs(&self, block_hash: BlockHash) -> Option<Vec<TxHash>> {
+        fn block_txs(&self, block_hash: BlockHash) -> Option<Vec<TxListEntry>> {
             self.0.block_txs(block_hash)
         }
         fn blocks_including(&self, tx_id: TxHash) -> Vec<BlockHash> {
@@ -2126,6 +2420,15 @@ fn leaving_a_block_whose_undo_record_is_gone_panics() {
         }
         fn block_undo(&self, block_hash: BlockHash) -> Option<BlockUndo> {
             self.0.block_undo(block_hash)
+        }
+        fn block_signer_keys(&self, block_hash: BlockHash) -> Option<Vec<SignerKeys>> {
+            self.0.block_signer_keys(block_hash)
+        }
+        fn block_releases(&self, block_hash: BlockHash) -> Option<Vec<ReleaseListEntry>> {
+            self.0.block_releases(block_hash)
+        }
+        fn transfer_status(&self, tx_id: TxHash) -> Vec<(BlockHash, TransferStatusEntry)> {
+            self.0.transfer_status(tx_id)
         }
         fn bans(&self) -> Vec<(IpAddr, u64)> {
             self.0.bans()
@@ -2208,7 +2511,7 @@ impl Storage for CountingStorage {
         self.count_tx_read();
         self.inner.tx(tx_id)
     }
-    fn tx_body(&self, tx_id: TxHash) -> Option<TxBody> {
+    fn tx_body(&self, tx_id: TxHash) -> Option<TransactionBody> {
         self.count_tx_read();
         self.inner.tx_body(tx_id)
     }
@@ -2220,8 +2523,16 @@ impl Storage for CountingStorage {
         self.count_tx_read();
         self.inner.proven_by(tx_id)
     }
-    fn seal(&self, block_hash: BlockHash) -> Option<Seal> {
-        self.inner.seal(block_hash)
+    fn proven_signers(&self, tx_id: TxHash) -> Option<RecordSigners> {
+        self.inner.proven_signers(tx_id)
+    }
+    /// One read for each transaction, as the storage on disk reads each row once.
+    fn signed_bodies(&self, tx_ids: &[TxHash]) -> Vec<Option<(TransactionBody, RecordSigners)>> {
+        tx_ids.iter().for_each(|_| self.count_tx_read());
+        self.inner.signed_bodies(tx_ids)
+    }
+    fn aux_pow(&self, block_hash: BlockHash) -> Option<AuxPow> {
+        self.inner.aux_pow(block_hash)
     }
     fn pool_members(&self) -> Vec<(TxHash, u64)> {
         self.inner.pool_members()
@@ -2235,7 +2546,7 @@ impl Storage for CountingStorage {
     fn headers(&self) -> Vec<(BlockHash, StoredHeader)> {
         self.inner.headers()
     }
-    fn block_txs(&self, block_hash: BlockHash) -> Option<Vec<TxHash>> {
+    fn block_txs(&self, block_hash: BlockHash) -> Option<Vec<TxListEntry>> {
         self.inner.block_txs(block_hash)
     }
     fn blocks_including(&self, tx_id: TxHash) -> Vec<BlockHash> {
@@ -2250,6 +2561,15 @@ impl Storage for CountingStorage {
     }
     fn block_undo(&self, block_hash: BlockHash) -> Option<BlockUndo> {
         self.inner.block_undo(block_hash)
+    }
+    fn block_signer_keys(&self, block_hash: BlockHash) -> Option<Vec<SignerKeys>> {
+        self.inner.block_signer_keys(block_hash)
+    }
+    fn block_releases(&self, block_hash: BlockHash) -> Option<Vec<ReleaseListEntry>> {
+        self.inner.block_releases(block_hash)
+    }
+    fn transfer_status(&self, tx_id: TxHash) -> Vec<(BlockHash, TransferStatusEntry)> {
+        self.inner.transfer_status(tx_id)
     }
     fn bans(&self) -> Vec<(IpAddr, u64)> {
         self.inner.bans()
@@ -2397,7 +2717,28 @@ fn applying_a_block_reads_each_account_it_touches_once() {
 }
 
 #[test]
-fn a_template_for_the_same_block_is_not_built_from_storage_again() {
+fn test_an_announcement_of_a_transaction_a_pending_block_misses_reads_its_inclusion_once() {
+    let mut node = Node::new(
+        funded(&[(1, FUNDS), (2, FUNDS), (3, FUNDS)]),
+        CountingStorage::default(),
+        rules(),
+        NOW,
+    );
+    let (first_peer, second_peer) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
+    let tx = transaction(1, 0, 2, 2, 100);
+    let block = block_on(node.tip().hash, &[&tx], 1);
+    announce(&mut node, first_peer, &block);
+    assert!(node.pending().contains(block.hash()));
+
+    // The node holds the transaction nowhere: whether the current chain includes it is read
+    // once, and so is its row.
+    let num_tx_reads = node.storage().num_tx_reads.get();
+    node.handle_message(second_peer, Message::TxAnnounce(vec![tx.tx_hash()]), NOW);
+    assert_eq!(node.storage().num_tx_reads.get(), num_tx_reads + 2);
+}
+
+#[test]
+fn test_a_template_is_built_from_storage_again_only_for_another_block_or_another_grid_cell() {
     let mut node = Node::new(
         with_producer(funded(&[(1, FUNDS), (2, FUNDS), (3, FUNDS)])),
         CountingStorage::default(),
@@ -2414,7 +2755,7 @@ fn a_template_for_the_same_block_is_not_built_from_storage_again() {
         .pop()
         .flatten()
         .expect("a template with the two transactions");
-    assert_eq!(built.tx_ids.len(), 2);
+    assert_eq!(built.tx_list.len(), 2);
     let num_tx_reads = node.storage().num_tx_reads.get();
     let at = |timestamp: u64| {
         Some(Template {
@@ -2426,19 +2767,37 @@ fn a_template_for_the_same_block_is_not_built_from_storage_again() {
         })
     };
 
-    // The clock alone: the same tip and the same transactions, so only the timestamp moves.
+    // The clock alone, inside one cell of the time grid: the same tip and the same selection
+    // are the same block, and nothing is read. The grid is a minute, and the cell `NOW` is
+    // in ends 40 seconds after it.
+    assert_eq!((NOW + 40) % 60, 0);
     node.tick(NOW + 2);
     assert_eq!(templates(&node.drain_actions()), vec![at(NOW + 2)]);
+    node.tick(NOW + 39);
+    assert_eq!(templates(&node.drain_actions()), vec![at(NOW + 39)]);
+    assert_eq!(node.storage().num_tx_reads.get(), num_tx_reads);
+    // The first second of the next cell: executed again, since what a block releases and
+    // what its transactions do depend on the cell of its time. Nothing waits here, so only
+    // the timestamp moves.
+    node.tick(NOW + 40);
+    assert_eq!(templates(&node.drain_actions()), vec![at(NOW + 40)]);
+    assert_eq!(node.storage().num_tx_reads.get(), num_tx_reads + 2);
+    // The same time again: the same block, and nothing is read.
+    let num_tx_reads = node.storage().num_tx_reads.get();
+    node.tick(NOW + 40);
+    assert_eq!(templates(&node.drain_actions()), vec![]);
     assert_eq!(node.storage().num_tx_reads.get(), num_tx_reads);
 
-    // Mining stops for a peer's sync and resumes on the same tip: the same block again.
+    // Mining stops for a peer's sync and resumes on the same tip in the same cell: the same
+    // block again, and nothing is read.
     let timeout = node.config().request_timeout_secs;
-    let actions = connect_with_work(&mut node, 9, true, Work(u128::MAX));
+    assert!(timeout < 20);
+    let actions = connect_with_work(&mut node, 9, true, Work::from(u128::MAX));
     assert_eq!(templates(&actions), vec![None]);
-    node.tick(NOW + 2 + timeout);
+    node.tick(NOW + 40 + timeout);
     assert_eq!(
         templates(&node.drain_actions()),
-        vec![at(NOW + 2 + timeout)]
+        vec![at(NOW + 40 + timeout)]
     );
     assert_eq!(node.storage().num_tx_reads.get(), num_tx_reads);
 
@@ -2446,16 +2805,16 @@ fn a_template_for_the_same_block_is_not_built_from_storage_again() {
     let third = transaction(3, 0, 4, 1, 100);
     deliver(&mut node, peer, &third);
     let num_tx_reads = node.storage().num_tx_reads.get();
-    node.tick(NOW + 3 + timeout);
+    node.tick(NOW + 41 + timeout);
     let rebuilt = templates(&node.drain_actions())
         .pop()
         .flatten()
         .expect("a template with the three transactions");
-    assert_eq!(rebuilt.tx_ids.len(), 3);
-    assert_eq!(rebuilt.tx_ids[0], third.tx_hash());
+    assert_eq!(rebuilt.tx_list.len(), 3);
+    assert_eq!(rebuilt.tx_list[0].tx_id, third.tx_hash());
     assert_eq!(
         rebuilt.header.tx_list_commitment,
-        tx_list_root(&rebuilt.tx_ids)
+        tx_list_root(&rebuilt.tx_list)
     );
     assert_eq!(node.storage().num_tx_reads.get(), num_tx_reads + 3);
 }
@@ -2480,10 +2839,7 @@ fn an_announced_block_reads_each_listed_transaction_from_storage_once() {
     let actions = announce(&mut node, peer, &block);
     assert_eq!(
         messages_to(&actions, peer),
-        vec![Message::GetTxs(vec![
-            missing.tx_hash(),
-            other_missing.tx_hash()
-        ])]
+        vec![listed_request(&[&missing, &other_missing])]
     );
     assert!(node.pending().contains(block.hash()));
     // One read for each of the three: it gives the data of the one held, for the rules that
@@ -2506,7 +2862,7 @@ fn a_repeated_announcement_of_a_pending_block_reads_no_storage() {
     let actions = announce(&mut node, first, &block);
     assert_eq!(
         messages_to(&actions, first),
-        vec![Message::GetTxs(vec![tx.tx_hash(), other_tx.tx_hash()])]
+        vec![listed_request(&[&tx, &other_tx])]
     );
     let num_tx_reads = node.storage().num_tx_reads.get();
 
@@ -2530,9 +2886,10 @@ fn a_repeated_announcement_of_a_pending_block_reads_no_storage() {
     let asked_of_first = |node: &mut Node<CountingStorage, FixedTargetRules>| {
         let mut asked = messages_to(&node.drain_actions(), first);
         assert_eq!(asked.len(), 1);
-        let Some(Message::GetTxs(mut asked_tx_ids)) = asked.pop() else {
+        let Some(Message::GetListedTxs(asked_entries)) = asked.pop() else {
             panic!("the node asks the announcer for the missing transactions");
         };
+        let mut asked_tx_ids: Vec<TxHash> = asked_entries.iter().map(|entry| entry.tx_id).collect();
         asked_tx_ids.sort();
         asked_tx_ids
     };
@@ -2557,7 +2914,7 @@ fn a_later_announcer_of_a_pending_block_is_asked_once_the_first_request_timed_ou
     let tx = transaction(1, 0, 2, 2, 100);
     let block = block_on(node.tip().hash, &[&tx], 1);
     announce(&mut node, first, &block);
-    let request = Message::GetTxs(vec![tx.tx_hash()]);
+    let request = listed_request(&[&tx]);
     // The first peer never answers. The request is given up with nobody else to ask, and the
     // block's only announcer is asked again.
     node.tick(NOW + timeout);
@@ -2591,11 +2948,11 @@ fn a_header_sync_asks_for_the_missing_transactions_of_a_block_that_is_already_pe
 
     // A peer with the longer chain connects. Its headers cover the pending block, which is
     // known, and its child, which is not.
-    connect_with_work(&mut node, 2, true, Work(3));
+    connect_with_work(&mut node, 2, true, Work::from(6));
     let second = PeerId(2);
     node.handle_message(
         second,
-        Message::Headers(vec![sealed(block.header), sealed(child.header)]),
+        Message::Headers(vec![with_aux_pow(block.header), with_aux_pow(child.header)]),
         NOW,
     );
     // The pending block joins the sync: the ID list of the new header is asked for, then the
@@ -2604,7 +2961,7 @@ fn a_header_sync_asks_for_the_missing_transactions_of_a_block_that_is_already_pe
         messages_to(&node.drain_actions(), second),
         vec![
             Message::GetBlockTxIds(vec![child.hash()]),
-            Message::GetTxs(vec![tx.tx_hash()]),
+            listed_request(&[&tx]),
         ]
     );
     node.handle_message(second, tx_ids_reply(std::slice::from_ref(&child)), NOW);
@@ -2633,13 +2990,17 @@ fn a_sync_pass_asks_for_no_more_transactions_than_its_cap_and_never_splits_a_blo
         parent = block.hash();
         blocks.push(block);
     }
-    connect_with_work(&mut node, 1, true, Work(4));
+    connect_with_work(&mut node, 1, true, Work::from(8));
     let source = PeerId(1);
-    let headers: Vec<_> = blocks.iter().map(|block| sealed(block.header)).collect();
+    let headers: Vec<_> = blocks
+        .iter()
+        .map(|block| with_aux_pow(block.header))
+        .collect();
     node.handle_message(source, Message::Headers(headers), NOW);
     node.handle_message(source, Message::Headers(vec![]), NOW);
     node.drain_actions();
-    // The IDs each `GetTxs` of a pass asks for; within a request they come in no set order.
+    // The IDs each `GetListedTxs` of a pass asks for; within a request they come in no set
+    // order.
     let tx_ids = |range: std::ops::Range<usize>| -> HashSet<TxHash> {
         txs[range].iter().map(Transaction::tx_hash).collect()
     };
@@ -2647,7 +3008,9 @@ fn a_sync_pass_asks_for_no_more_transactions_than_its_cap_and_never_splits_a_blo
         messages_to(&node.drain_actions(), source)
             .into_iter()
             .filter_map(|message| match message {
-                Message::GetTxs(tx_ids) => Some(tx_ids.into_iter().collect()),
+                Message::GetListedTxs(entries) => {
+                    Some(entries.iter().map(|entry| entry.tx_id).collect())
+                }
                 _ => None,
             })
             .collect()
@@ -2667,8 +3030,12 @@ fn a_sync_pass_asks_for_no_more_transactions_than_its_cap_and_never_splits_a_blo
     config.max_sync_txs_per_pass = 1;
     let mut node = node_with(config);
     let block = block_on(node.tip().hash, &[&txs[0], &txs[1]], 1);
-    connect_with_work(&mut node, 1, true, Work(2));
-    node.handle_message(source, Message::Headers(vec![sealed(block.header)]), NOW);
+    connect_with_work(&mut node, 1, true, Work::from(4));
+    node.handle_message(
+        source,
+        Message::Headers(vec![with_aux_pow(block.header)]),
+        NOW,
+    );
     node.drain_actions();
     node.handle_message(source, tx_ids_reply(std::slice::from_ref(&block)), NOW);
     assert_eq!(tx_requests(&mut node), vec![tx_ids(0..2)]);
@@ -2704,19 +3071,22 @@ fn a_header_sync_asks_for_what_pending_blocks_lack_within_its_window_of_blocks_i
     // A peer with the longer chain connects, and its headers cover all three. The page is
     // full (three headers), so the next page is asked for too; only the transaction requests
     // are looked at here.
-    connect_with_work(&mut node, 2, true, Work(4));
+    connect_with_work(&mut node, 2, true, Work::from(8));
     let second = PeerId(2);
     let tx_requests = |node: &mut TestNode| -> Vec<Message> {
         messages_to(&node.drain_actions(), second)
             .into_iter()
-            .filter(|message| matches!(message, Message::GetTxs(_)))
+            .filter(|message| matches!(message, Message::GetListedTxs(_)))
             .collect()
     };
-    let headers: Vec<_> = blocks.iter().map(|block| sealed(block.header)).collect();
+    let headers: Vec<_> = blocks
+        .iter()
+        .map(|block| with_aux_pow(block.header))
+        .collect();
     node.handle_message(second, Message::Headers(headers.clone()), NOW);
     assert_eq!(
         tx_requests(&mut node),
-        vec![Message::GetTxs(vec![txs[0].tx_hash(), txs[1].tx_hash()])],
+        vec![listed_request(&[&txs[0], &txs[1]])],
         "two blocks in flight, and the third waits"
     );
     // The same headers again queue nothing twice: the third block waits once, and the two in
@@ -2743,17 +3113,14 @@ fn a_header_sync_asks_for_what_pending_blocks_lack_within_its_window_of_blocks_i
     node.handle_message(second, Message::Headers(headers), NOW);
     assert_eq!(
         tx_requests(&mut node),
-        vec![Message::GetTxs(vec![txs[0].tx_hash(), txs[1].tx_hash()])]
+        vec![listed_request(&[&txs[0], &txs[1]])]
     );
     assert_eq!(waiting(&node), vec![blocks[2].hash()]);
 
     // The first block is stored: its place in the window goes to the third.
     node.handle_message(second, txs_reply(&[&txs[0]]), NOW);
     assert_eq!(node.tip().hash, blocks[0].hash());
-    assert_eq!(
-        tx_requests(&mut node),
-        vec![Message::GetTxs(vec![txs[2].tx_hash()])]
-    );
+    assert_eq!(tx_requests(&mut node), vec![listed_request(&[&txs[2]])]);
     node.handle_message(second, txs_reply(&[&txs[1], &txs[2]]), NOW);
     assert_eq!(node.tip().hash, blocks[2].hash());
     assert!(node.pending().is_empty());
@@ -2778,8 +3145,428 @@ fn an_announcer_of_a_pending_block_becomes_a_fallback_while_a_request_is_in_flig
     node.handle_message(first, not_found(&tx), NOW);
     assert_eq!(
         messages_to(&node.drain_actions(), second),
-        vec![Message::GetTxs(vec![tx.tx_hash()])]
+        vec![listed_request(&[&tx])]
     );
+}
+
+#[test]
+fn test_a_pending_blocks_transaction_signed_under_keys_that_are_not_the_accounts_is_refused() {
+    let mut node = new_node();
+    let (first_peer, second_peer) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
+    // Account 1's first transaction declares its key.
+    let first = transaction(1, 0, 2, 2, 100);
+    let block = block_on(node.tip().hash, &[&first], 1);
+    announce(&mut node, first_peer, &block);
+    node.handle_message(first_peer, txs_reply(&[&first]), NOW);
+    node.drain_actions();
+    assert_eq!(node.tip().hash, block.hash());
+
+    // Its second carries no declaration. A copy signed by account 9's key, whose signature
+    // verifies, has the same ID: the ID covers the body alone.
+    let second = transaction(1, 1, 2, 2, 100);
+    let impostor = signed_by(9, body(1, 1, 2, 2, 100));
+    assert_eq!(impostor.tx_hash(), second.tx_hash());
+    assert_eq!(impostor.verify_signatures().map(|_| ()), Ok(()));
+    let next = block_on(block.hash(), &[&second], 2);
+    announce(&mut node, first_peer, &next);
+    announce(&mut node, second_peer, &next);
+
+    // The node asked for the copy the block lists, so this one is refused before any state is
+    // read, without a ban, and the request waits for its deadline.
+    node.handle_message(first_peer, txs_reply(&[&impostor]), NOW);
+    assert_eq!(node.drain_actions(), vec![]);
+    assert!(!node.is_banned(ip(1), NOW));
+    assert!(!node.pending().holds(second.tx_hash()));
+    assert!(node.pending().contains(next.hash()));
+    assert_eq!(node.tip().hash, block.hash());
+    let timeout = node.config().request_timeout_secs;
+    node.tick(NOW + timeout);
+    assert_eq!(
+        messages_to(&node.drain_actions(), second_peer),
+        vec![listed_request(&[&second])]
+    );
+
+    // The real copy completes the block, which joins the chain.
+    node.handle_message(second_peer, txs_reply(&[&second]), NOW + timeout);
+    node.drain_actions();
+    assert_eq!(node.tip().hash, next.hash());
+    assert_eq!(balance(&node, 2), FUNDS + 200);
+}
+
+#[test]
+fn test_a_block_listing_other_keys_than_the_pools_copy_asks_for_its_own_and_runs_under_them() {
+    let mut node = new_node();
+    let peer = pool_peer(&mut node, 1);
+    let (block, second) = node_past_account_1s_declaration(&mut node, peer);
+    deliver(&mut node, peer, &second);
+    assert!(node.pool().contains(second.tx_hash()));
+
+    // A block lists the copy signed by account 9's key. The pool's copy is not the block's,
+    // so the block waits and asks for its own.
+    let impostor = signed_by(9, body(1, 1, 2, 2, 100));
+    let next = block_on(block.hash(), &[&impostor], 2);
+    let actions = announce(&mut node, peer, &next);
+    assert_eq!(
+        messages_to(&actions, peer),
+        vec![listed_request(&[&impostor])]
+    );
+    assert!(node.pending().contains(next.hash()));
+
+    // The block's copy is held though its keys are no account's: the block executes under the
+    // keys it lists, and fails on them, as on every node. The pool keeps its own copy.
+    node.handle_message(peer, txs_reply(&[&impostor]), NOW);
+    node.drain_actions();
+    assert_eq!(
+        node.storage().header(next.hash()).unwrap().status,
+        BlockStatus::StateInvalid
+    );
+    assert_eq!(node.tip().hash, block.hash());
+    assert_eq!(node.metrics().state_invalid_blocks, 1);
+    assert!(node.pool().contains(second.tx_hash()));
+    assert_eq!(node.storage().tx(second.tx_hash()), Some(second));
+    assert!(!node.is_banned(ip(1), NOW));
+}
+
+#[test]
+fn test_a_copy_of_other_keys_than_a_pending_block_lists_is_pooled_and_the_next_announcer_asked() {
+    let mut node = new_node();
+    let (first_peer, second_peer) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
+    let (block, second) = node_past_account_1s_declaration(&mut node, first_peer);
+    // The first peer announces the transaction: any copy of it is asked for.
+    node.handle_message(first_peer, Message::TxAnnounce(vec![second.tx_hash()]), NOW);
+    assert_eq!(
+        messages_to(&node.drain_actions(), first_peer),
+        vec![Message::GetTxs(vec![second.tx_hash()])]
+    );
+    // A block lists the copy account 9's key signed. The request is in flight: the block's
+    // announcers become its fallbacks, and neither is asked for anything.
+    let impostor = signed_by(9, body(1, 1, 2, 2, 100));
+    let next = block_on(block.hash(), &[&impostor], 2);
+    let actions = announce(&mut node, first_peer, &next);
+    assert_eq!(messages_to(&actions, first_peer), vec![]);
+    let actions = announce(&mut node, second_peer, &next);
+    assert_eq!(messages_to(&actions, second_peer), vec![]);
+
+    // Account 1's own copy answers the request for any copy: it is pooled and announced, but
+    // it is not the block's. The block still misses its copy, and the next announcer is asked
+    // for that one.
+    node.handle_message(first_peer, txs_reply(&[&second]), NOW);
+    assert_eq!(
+        messages_to(&node.drain_actions(), second_peer),
+        vec![
+            Message::TxAnnounce(vec![second.tx_hash()]),
+            listed_request(&[&impostor])
+        ]
+    );
+    assert!(node.pool().contains(second.tx_hash()));
+    assert_eq!(
+        node.pending().get(next.hash()).unwrap().missing,
+        BTreeSet::from([second.tx_hash()])
+    );
+    assert!(
+        node.pending()
+            .held_copy(&TxListEntry::of_transaction(&second))
+            .is_none()
+    );
+
+    node.handle_message(second_peer, txs_reply(&[&impostor]), NOW);
+    node.drain_actions();
+    assert!(!node.pending().contains(next.hash()));
+    assert_eq!(
+        node.storage().header(next.hash()).unwrap().status,
+        BlockStatus::StateInvalid
+    );
+}
+
+#[test]
+fn test_a_copy_one_pending_block_awaits_moves_the_request_on_for_another_blocks_copy() {
+    let mut node = new_node();
+    let (first_peer, second_peer) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
+    let (block, second) = node_past_account_1s_declaration(&mut node, first_peer);
+    // Two blocks on the tip list the transaction, the second signed by account 9's key.
+    let impostor = signed_by(9, body(1, 1, 2, 2, 100));
+    let own = block_on(block.hash(), &[&second], 2);
+    let other = block_on(block.hash(), &[&impostor], 3);
+    let actions = announce(&mut node, first_peer, &own);
+    assert_eq!(
+        messages_to(&actions, first_peer),
+        vec![listed_request(&[&second])]
+    );
+    let actions = announce(&mut node, second_peer, &other);
+    assert_eq!(asked_of(&actions, second_peer), vec![]);
+
+    // The first block's copy completes it, and the request moves on to the other block's
+    // announcer, which may hold the copy that block lists.
+    node.handle_message(first_peer, txs_reply(&[&second]), NOW);
+    let actions = node.drain_actions();
+    assert_eq!(node.tip().hash, own.hash());
+    assert_eq!(
+        asked_of(&actions, second_peer),
+        vec![listed_request(&[&impostor])]
+    );
+    assert!(node.pending().contains(other.hash()));
+}
+
+#[test]
+fn test_a_peer_that_declines_one_blocks_copy_is_asked_for_another_blocks_copy() {
+    let mut node = new_node();
+    let (first_peer, second_peer) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
+    let (block, second) = node_past_account_1s_declaration(&mut node, first_peer);
+    let (own, other, impostor) = two_blocks_listing_one_transaction(&mut node, block, &second);
+    announce_both(
+        &mut node,
+        (first_peer, second_peer),
+        (&own, &second),
+        &other,
+    );
+
+    // The first peer holds only the other block's copy: it is asked for that one before the
+    // request moves on.
+    node.handle_message(first_peer, not_found(&second), NOW);
+    let actions = node.drain_actions();
+    assert_eq!(
+        asked_of(&actions, first_peer),
+        vec![listed_request(&[&impostor])]
+    );
+    assert_eq!(asked_of(&actions, second_peer), vec![]);
+    node.handle_message(first_peer, txs_reply(&[&impostor]), NOW);
+    node.drain_actions();
+    assert_eq!(
+        node.storage().header(other.hash()).unwrap().status,
+        BlockStatus::StateInvalid
+    );
+    assert!(node.pending().contains(own.hash()));
+}
+
+#[test]
+fn test_a_peer_that_declines_every_blocks_copy_leaves_the_request_to_the_next_announcer() {
+    let mut node = new_node();
+    let (first_peer, second_peer) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
+    let (block, second) = node_past_account_1s_declaration(&mut node, first_peer);
+    let (own, other, impostor) = two_blocks_listing_one_transaction(&mut node, block, &second);
+    announce_both(
+        &mut node,
+        (first_peer, second_peer),
+        (&own, &second),
+        &other,
+    );
+
+    node.handle_message(first_peer, not_found(&second), NOW);
+    node.drain_actions();
+    node.handle_message(first_peer, not_found(&impostor), NOW);
+    let actions = node.drain_actions();
+    assert_eq!(asked_of(&actions, first_peer), vec![]);
+    // The next announcer is asked anew, from the copy the lowest block hash lists.
+    let first_listed = if own.hash() < other.hash() {
+        &second
+    } else {
+        &impostor
+    };
+    assert_eq!(
+        asked_of(&actions, second_peer),
+        vec![listed_request(&[first_listed])]
+    );
+}
+
+#[test]
+fn test_an_id_a_reply_names_twice_as_not_found_declines_one_entry() {
+    let mut node = new_node();
+    let (first_peer, second_peer) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
+    let (block, second) = node_past_account_1s_declaration(&mut node, first_peer);
+    let (own, other, impostor) = two_blocks_listing_one_transaction(&mut node, block, &second);
+    announce_both(
+        &mut node,
+        (first_peer, second_peer),
+        (&own, &second),
+        &other,
+    );
+
+    // The reply names the transaction twice: the entry asked for is declined once, and the
+    // peer is asked for the other block's copy, which it then sends.
+    let reply = Message::Txs(TxsReply {
+        txs: vec![],
+        not_found: vec![second.tx_hash(), second.tx_hash()],
+    });
+    node.handle_message(first_peer, reply, NOW);
+    let actions = node.drain_actions();
+    assert_eq!(
+        asked_of(&actions, first_peer),
+        vec![listed_request(&[&impostor])]
+    );
+    assert_eq!(asked_of(&actions, second_peer), vec![]);
+    node.handle_message(first_peer, txs_reply(&[&impostor]), NOW);
+    node.drain_actions();
+    assert_eq!(
+        node.storage().header(other.hash()).unwrap().status,
+        BlockStatus::StateInvalid
+    );
+}
+
+#[test]
+fn test_an_announcer_of_a_pooled_transaction_is_asked_for_the_copy_a_pending_block_misses() {
+    let mut node = new_node();
+    let (first_peer, second_peer) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
+    let (block, second) = node_past_account_1s_declaration(&mut node, first_peer);
+    deliver(&mut node, first_peer, &second);
+    let impostor = signed_by(9, body(1, 1, 2, 2, 100));
+    let next = block_on(block.hash(), &[&impostor], 2);
+    announce(&mut node, first_peer, &next);
+    // The only announcer does not hold the block's copy: the request is given up.
+    node.handle_message(first_peer, not_found(&impostor), NOW);
+    node.drain_actions();
+
+    // Another peer announces the transaction the pool holds: it is asked, since the block
+    // still misses its copy.
+    node.handle_message(
+        second_peer,
+        Message::TxAnnounce(vec![second.tx_hash()]),
+        NOW,
+    );
+    assert_eq!(
+        messages_to(&node.drain_actions(), second_peer),
+        vec![listed_request(&[&impostor])]
+    );
+    node.handle_message(second_peer, txs_reply(&[&impostor]), NOW);
+    node.drain_actions();
+    assert_eq!(
+        node.storage().header(next.hash()).unwrap().status,
+        BlockStatus::StateInvalid
+    );
+    assert!(node.pool().contains(second.tx_hash()));
+}
+
+#[test]
+fn test_an_unauthorized_copy_stored_with_an_invalid_block_gives_way_to_an_announced_copy() {
+    let mut node = new_node();
+    let (first_peer, second_peer) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
+    let second = node_holding_an_unauthorized_copy(&mut node, first_peer);
+    let num_refused = node.metrics().txs_refused;
+
+    // The held copy is refused for its keys, so the announced copy is fetched, and the pool
+    // takes it, with the row.
+    node.handle_message(
+        second_peer,
+        Message::TxAnnounce(vec![second.tx_hash()]),
+        NOW,
+    );
+    assert_eq!(
+        messages_to(&node.drain_actions(), second_peer),
+        vec![Message::GetTxs(vec![second.tx_hash()])]
+    );
+    node.handle_message(second_peer, txs_reply(&[&second]), NOW);
+    node.drain_actions();
+    assert!(node.pool().contains(second.tx_hash()));
+    assert_eq!(node.storage().tx(second.tx_hash()), Some(second));
+    // The held copy gave way: only the copy that arrived is counted, and it was pooled.
+    assert_eq!(node.metrics().txs_refused, num_refused);
+}
+
+#[test]
+fn test_an_unauthorized_copy_stored_with_an_invalid_block_gives_way_to_a_submitted_copy() {
+    let mut node = new_node();
+    let peer = pool_peer(&mut node, 1);
+    let second = node_holding_an_unauthorized_copy(&mut node, peer);
+    let num_refused = node.metrics().txs_refused;
+    assert_eq!(
+        node.submit_transaction(second.clone(), NOW),
+        SubmitOutcome::Placed(Placement::Pool)
+    );
+    assert_eq!(node.storage().tx(second.tx_hash()), Some(second));
+    // The held copy gave way: one submission, counted once, as pooled.
+    assert_eq!(node.metrics().txs_refused, num_refused);
+}
+
+#[test]
+fn test_a_peer_is_served_the_pools_copy_while_a_pending_block_holds_one_of_other_keys() {
+    let mut node = new_node();
+    let (first_peer, second_peer) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
+    let (block, second) = node_past_account_1s_declaration(&mut node, first_peer);
+    deliver(&mut node, first_peer, &second);
+    // A block lists the copy signed by account 9's key and a transaction no peer holds: that
+    // copy is held for it, and it waits.
+    let impostor = signed_by(9, body(1, 1, 2, 2, 100));
+    let stranger = transaction(3, 0, 2, 2, 100);
+    let next = block_on(block.hash(), &[&impostor, &stranger], 2);
+    announce(&mut node, first_peer, &next);
+    node.handle_message(first_peer, txs_and_not_found(&[&impostor], &stranger), NOW);
+    node.drain_actions();
+    assert!(node.pending().contains(next.hash()));
+    assert_eq!(
+        node.pending()
+            .held_copy(&TxListEntry::of_transaction(&impostor)),
+        Some(&impostor)
+    );
+
+    // A peer that asks for the transaction gets the copy the node announced: the pool's.
+    node.handle_message(second_peer, Message::GetTxs(vec![second.tx_hash()]), NOW);
+    assert_eq!(
+        messages_to(&node.drain_actions(), second_peer),
+        vec![txs_reply(&[&second])]
+    );
+}
+
+#[test]
+fn test_a_held_copy_is_offered_to_the_pool_when_announced_while_a_block_misses_another() {
+    let mut node = new_node();
+    let (first_peer, second_peer) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
+    let (block, second) = node_past_account_1s_declaration(&mut node, first_peer);
+    // A block lists the account's transaction after `second`, and one no peer holds: that
+    // copy is held for the block, and the pool refuses it, the account being at `second`.
+    let third = transaction(1, 2, 2, 2, 100);
+    let stranger = transaction(3, 0, 2, 2, 100);
+    let waiting_block = block_on(block.hash(), &[&third, &stranger], 2);
+    announce(&mut node, first_peer, &waiting_block);
+    node.handle_message(first_peer, txs_and_not_found(&[&third], &stranger), NOW);
+    node.drain_actions();
+    assert!(node.pending().holds(third.tx_hash()));
+    assert!(!node.pool().contains(third.tx_hash()));
+
+    // `second` joins the chain, which takes the account to the nonce of `third`.
+    let next = block_on(block.hash(), &[&second], 3);
+    announce(&mut node, first_peer, &next);
+    node.handle_message(first_peer, txs_reply(&[&second]), NOW);
+    node.drain_actions();
+    assert_eq!(node.tip().hash, next.hash());
+    assert!(!node.pool().contains(third.tx_hash()));
+
+    // Another block lists `third` signed by account 9's key, and misses that copy.
+    let impostor = signed_by(9, third.action_body().clone());
+    let other_block = block_on(next.hash(), &[&impostor], 4);
+    announce(&mut node, first_peer, &other_block);
+    node.drain_actions();
+
+    // Another peer announces `third`: it is a source of the copy the block misses, and the
+    // copy held for the first block is pooled meanwhile.
+    node.handle_message(second_peer, Message::TxAnnounce(vec![third.tx_hash()]), NOW);
+    node.drain_actions();
+    assert!(node.pool().contains(third.tx_hash()));
+    assert_eq!(node.storage().tx(third.tx_hash()), Some(third));
+}
+
+#[test]
+fn test_a_submitted_copy_of_other_keys_leaves_the_request_for_a_pending_blocks_copy() {
+    let mut node = new_node();
+    let peer = pool_peer(&mut node, 1);
+    let (block, second) = node_past_account_1s_declaration(&mut node, peer);
+    let impostor = signed_by(9, body(1, 1, 2, 2, 100));
+    let next = block_on(block.hash(), &[&impostor], 2);
+    announce(&mut node, peer, &next);
+
+    // The account's own copy is submitted while the peer is asked for the block's.
+    assert_eq!(
+        node.submit_transaction(second.clone(), NOW),
+        SubmitOutcome::Placed(Placement::Pool)
+    );
+    node.drain_actions();
+
+    // The peer's answer is the block's copy, which completes the block.
+    node.handle_message(peer, txs_reply(&[&impostor]), NOW);
+    node.drain_actions();
+    assert_eq!(
+        node.storage().header(next.hash()).unwrap().status,
+        BlockStatus::StateInvalid
+    );
+    assert!(node.pool().contains(second.tx_hash()));
 }
 
 #[test]
@@ -2802,6 +3589,95 @@ fn a_waiting_transaction_counts_as_held_for_a_block() {
     assert!(node.pool().is_empty());
     assert!(node.waiting().is_empty());
     assert!(!node.storage().has_tx(dear.tx_hash()));
+}
+
+#[test]
+fn test_a_waiting_copy_of_other_keys_than_a_block_lists_is_not_the_blocks() {
+    let mut node = new_node();
+    let peer = pool_peer(&mut node, 1);
+    let (cheap, dear) = (transaction(1, 0, 5, 2, 100), transaction(1, 0, 11, 2, 100));
+    deliver(&mut node, peer, &cheap);
+    deliver(&mut node, peer, &dear);
+    assert!(node.waiting().contains(cheap.tx_hash()));
+
+    // The block lists the cheaper one signed by account 9's key: the copy in `waiting` is not
+    // the block's, so the block waits for its own.
+    let by_other_key = signed_by(9, cheap.action_body().clone());
+    let block = block_on(node.tip().hash, &[&by_other_key], 1);
+    let actions = announce(&mut node, peer, &block);
+    assert_eq!(
+        messages_to(&actions, peer),
+        vec![listed_request(&[&by_other_key])]
+    );
+    assert_eq!(
+        node.pending().get(block.hash()).unwrap().missing,
+        BTreeSet::from([cheap.tx_hash()])
+    );
+    assert!(!node.pending().holds(cheap.tx_hash()));
+}
+
+#[test]
+fn test_a_request_for_listed_copies_is_served_only_the_copies_their_keys_signed() {
+    let mut node = new_node();
+    let (announcer, asker) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
+    // The pool holds account 1's own copy of its second transaction. A pending block lists the
+    // copy account 9's key signed, which is held for it, and a transaction the node does not
+    // hold yet.
+    let (block, second) = node_past_account_1s_declaration(&mut node, announcer);
+    deliver(&mut node, announcer, &second);
+    let by_other_key = signed_by(9, second.action_body().clone());
+    let next = block_on(
+        block.hash(),
+        &[&by_other_key, &transaction(1, 2, 2, 2, 100)],
+        2,
+    );
+    announce(&mut node, announcer, &next);
+    node.handle_message(announcer, txs_reply(&[&by_other_key]), NOW);
+    node.drain_actions();
+    assert!(node.pending().contains(next.hash()));
+
+    // Each entry is served the copy its keys signed, from the pool's row or from what is held
+    // for the block. No copy here is signed by account 10's key: that entry is not found,
+    // though the node holds two other copies of the transaction.
+    let unheld = signed_by(10, second.action_body().clone());
+    let request = listed_request(&[&second, &by_other_key, &unheld]);
+    node.handle_message(asker, request, NOW);
+    assert_eq!(
+        messages_to(&node.drain_actions(), asker),
+        vec![Message::Txs(TxsReply {
+            txs: vec![second.clone(), by_other_key],
+            not_found: vec![second.tx_hash()],
+        })]
+    );
+}
+
+#[test]
+fn test_a_forged_copy_signed_by_the_keys_a_block_lists_bans_its_sender_and_the_block_waits() {
+    let mut node = new_node();
+    let (liar, honest) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
+    let tx = transaction(1, 0, 2, 2, 100);
+    // Account 1's key, a signature that does not verify: the entry the block lists.
+    let forged = forged(1, tx.action_body().clone());
+    assert_eq!(
+        TxListEntry::of_transaction(&forged),
+        TxListEntry::of_transaction(&tx)
+    );
+    let block = block_on(node.tip().hash, &[&tx], 1);
+    announce(&mut node, liar, &block);
+    announce(&mut node, honest, &block);
+    node.drain_actions();
+
+    // The copy is the one asked for, so its signatures are checked: its sender is banned,
+    // nothing is held, the block waits, and the next announcer is asked.
+    node.handle_message(liar, txs_reply(&[&forged]), NOW);
+    let actions = node.drain_actions();
+    assert_eq!(bans(&actions), vec![liar]);
+    assert!(!node.pending().holds(tx.tx_hash()));
+    assert!(node.pending().contains(block.hash()));
+    assert_eq!(messages_to(&actions, honest), vec![listed_request(&[&tx])]);
+
+    node.handle_message(honest, txs_reply(&[&tx]), NOW);
+    assert_eq!(node.tip().hash, block.hash());
 }
 
 #[test]
@@ -2844,27 +3720,30 @@ fn a_wrong_key_payload_is_not_held_for_a_block_and_the_real_transaction_validate
     let tx = transaction(1, 0, 2, 2, 100);
     // A valid signature under a key that is not account 1's, on the same body: the same
     // transaction ID, so the block lists it either way.
-    let wrong_key = signed_by(77, tx.body.clone());
+    let wrong_key = signed_by(77, tx.action_body().clone());
     assert_eq!(wrong_key.tx_hash(), tx.tx_hash());
     let block = block_on(node.tip().hash, &[&tx], 1);
     announce(&mut node, liar, &block);
     announce(&mut node, honest, &block);
     node.drain_actions();
 
+    // The node asked for the copy the block lists, so the wrong key's copy is not the reply:
+    // it is refused before any state is read, with no penalty, nothing is kept, and the block
+    // and the request still wait.
     node.handle_message(liar, txs_reply(&[&wrong_key]), NOW);
-    let actions = node.drain_actions();
-    // An invalid authorization: the sender is banned (this node's policy), nothing is kept,
-    // the block still waits, and the other announcer is asked.
-    assert_eq!(bans(&actions), vec![liar]);
+    assert_eq!(node.drain_actions(), vec![]);
     assert!(!node.storage().has_tx(tx.tx_hash()));
     assert!(node.pending().contains(block.hash()));
     assert_eq!(node.metrics().state_invalid_blocks, 0);
-    assert_eq!(
-        messages_to(&actions, honest),
-        vec![Message::GetTxs(vec![tx.tx_hash()])]
-    );
 
-    node.handle_message(honest, txs_reply(&[&tx]), NOW);
+    // At the request's deadline the other announcer is asked.
+    let timeout = node.config().request_timeout_secs;
+    node.tick(NOW + timeout);
+    assert_eq!(
+        messages_to(&node.drain_actions(), honest),
+        vec![listed_request(&[&tx])]
+    );
+    node.handle_message(honest, txs_reply(&[&tx]), NOW + timeout);
     assert_eq!(node.tip().hash, block.hash());
     assert_eq!(nonce(&node, 1), 1);
     assert_eq!(
@@ -2878,7 +3757,7 @@ fn a_wrong_key_local_submission_is_refused_and_not_held() {
     let mut node = new_node();
     let peer = pool_peer(&mut node, 1);
     let tx = transaction(1, 0, 2, 2, 100);
-    let wrong_key = signed_by(77, tx.body.clone());
+    let wrong_key = signed_by(77, tx.action_body().clone());
     let block = block_on(node.tip().hash, &[&tx], 1);
     announce(&mut node, peer, &block);
     assert_eq!(
@@ -2894,19 +3773,31 @@ fn header_violations_disconnect_the_relayer() {
     let tx = transaction(1, 0, 2, 2, 100);
     let good = block_on(genesis, &[&tx], 1);
     let rebuilt = |header: BlockHeader, tx_ids: Vec<TxHash>| {
+        let tx_list: Vec<TxListEntry> = tx_ids.into_iter().map(entry_of_id).collect();
         relayed(
             BlockHeader {
-                tx_list_commitment: tx_list_root(&tx_ids),
-                release_commitment: crate::release_outcome::release_commitment(&[]),
+                tx_list_commitment: tx_list_root(&tx_list),
+                release_commitment: release_commitment(&[]),
                 ..header
             },
-            tx_ids,
+            tx_list,
         )
     };
     let cases = [
         (
             RelayedBlock {
-                tx_ids: vec![],
+                tx_list: vec![],
+                ..good.clone()
+            },
+            DisconnectReason::CommitmentMismatch,
+        ),
+        // The same ID under keys the header does not commit to: the leaf covers the keys.
+        (
+            RelayedBlock {
+                tx_list: vec![TxListEntry {
+                    keys: EntryKeys::Owner(key_hash(2)),
+                    ..TxListEntry::of_transaction(&tx)
+                }],
                 ..good.clone()
             },
             DisconnectReason::CommitmentMismatch,
@@ -2923,7 +3814,7 @@ fn header_violations_disconnect_the_relayer() {
             DisconnectReason::TooManyTxs { count: 9 },
         ),
         (
-            resealed(RelayedBlock {
+            mined_again(RelayedBlock {
                 header: BlockHeader {
                     base_price: 2,
                     ..good.header
@@ -2933,9 +3824,9 @@ fn header_violations_disconnect_the_relayer() {
             DisconnectReason::WrongBasePrice,
         ),
         (
-            resealed(RelayedBlock {
+            mined_again(RelayedBlock {
                 header: BlockHeader {
-                    difficulty_target: Target(5),
+                    difficulty_target: CompactTarget::from_bits(0x1d00_ffff).unwrap(),
                     ..good.header
                 },
                 ..good.clone()
@@ -2943,7 +3834,7 @@ fn header_violations_disconnect_the_relayer() {
             DisconnectReason::WrongTarget,
         ),
         (
-            resealed(RelayedBlock {
+            mined_again(RelayedBlock {
                 header: BlockHeader {
                     timestamp: config().genesis.timestamp,
                     ..good.header
@@ -2951,6 +3842,16 @@ fn header_violations_disconnect_the_relayer() {
                 ..good.clone()
             }),
             DisconnectReason::TimestampNotAfterParent,
+        ),
+        (
+            mined_again(RelayedBlock {
+                header: BlockHeader {
+                    timestamp: MAX_BLOCK_TIMESTAMP + 1,
+                    ..good.header
+                },
+                ..good.clone()
+            }),
+            DisconnectReason::TimestampPastBound,
         ),
     ];
     for (block, reason) in cases {
@@ -2968,16 +3869,16 @@ fn a_header_missing_its_target_disconnects_the_relayer() {
         funded(&[(1, FUNDS)]),
         MemoryStorage::new(),
         FixedTargetRules {
-            target: Target(0),
+            target: CompactTarget::HARDEST,
             ..rules()
         },
         NOW,
     );
     let peer = pool_peer(&mut node, 1);
     let mut block = block_on(node.tip().hash, &[], 1);
-    block.header.difficulty_target = Target(0);
-    // The seal is the header's: all it lacks is the work.
-    let block = resealed(block);
+    block.header.difficulty_target = CompactTarget::HARDEST;
+    // The AuxPoW is the header's: all it lacks is the work.
+    let block = mined_again(block);
     let actions = announce(&mut node, peer, &block);
     assert_eq!(
         disconnects(&actions),
@@ -2991,7 +3892,7 @@ fn a_header_that_fails_is_refused_before_the_id_list_is_looked_at() {
     // repeats. The header's own failure is the one reported: hashing a list of up to the
     // largest block is work a peer could otherwise have for a header that cost it nothing.
     let unmet_target = FixedTargetRules {
-        target: Target(0),
+        target: CompactTarget::HARDEST,
         ..rules()
     };
     let repeated_id = TxHash::from([7; 32]);
@@ -2999,7 +3900,7 @@ fn a_header_that_fails_is_refused_before_the_id_list_is_looked_at() {
         (
             unmet_target,
             BlockHeader {
-                difficulty_target: Target(0),
+                difficulty_target: CompactTarget::HARDEST,
                 ..block_on(BlockHash::default(), &[], 1).header
             },
             DisconnectReason::InvalidProofOfWork,
@@ -3007,7 +3908,7 @@ fn a_header_that_fails_is_refused_before_the_id_list_is_looked_at() {
         (
             rules(),
             BlockHeader {
-                difficulty_target: Target(5),
+                difficulty_target: CompactTarget::from_bits(0x1d00_ffff).unwrap(),
                 ..block_on(BlockHash::default(), &[], 1).header
             },
             DisconnectReason::WrongTarget,
@@ -3036,8 +3937,8 @@ fn a_header_that_fails_is_refused_before_the_id_list_is_looked_at() {
         };
         let block = RelayedBlock {
             header,
-            seal: Box::new(seal(&header)),
-            tx_ids: vec![repeated_id, repeated_id],
+            aux_pow: Box::new(aux_pow(&header)),
+            tx_list: vec![entry_of_id(repeated_id), entry_of_id(repeated_id)],
         };
         let actions = announce(&mut node, peer, &block);
         assert_eq!(disconnects(&actions), vec![(peer, reason)]);
@@ -3055,7 +3956,7 @@ fn blocks_breaking_a_rule_on_their_transactions_are_invalid_without_penalty() {
     // The header's gas is above the block gas limit.
     let mut over_limit = block_on(node.tip().hash, &[&first], 1);
     over_limit.header.gas = node.config().block_gas_limit + 1;
-    let over_limit = resealed(over_limit);
+    let over_limit = mined_again(over_limit);
     assert!(announce(&mut node, peer, &over_limit).is_empty());
     assert_eq!(node.metrics().invalid_blocks, 1);
 
@@ -3168,7 +4069,7 @@ fn a_peer_that_never_answers_a_header_request_is_dropped_and_mining_resumes() {
     assert!(node.template().is_some());
 
     // A handshake claiming more work than we have starts a header sync, and mining stops.
-    let actions = connect_with_work(&mut node, 1, true, Work(u128::MAX));
+    let actions = connect_with_work(&mut node, 1, true, Work::from(u128::MAX));
     assert_eq!(templates(&actions), vec![None]);
     assert!(!node.is_synced());
 
@@ -3234,9 +4135,12 @@ fn a_peer_that_answers_headers_but_never_the_id_lists_is_dropped() {
     let timeout = node.config().request_timeout_secs;
     let genesis = node.tip().hash;
     let (blocks, _, _) = three_blocks(genesis);
-    let headers: Vec<SealedHeader> = blocks.iter().map(|block| sealed(block.header)).collect();
+    let headers: Vec<HeaderWithAuxPow> = blocks
+        .iter()
+        .map(|block| with_aux_pow(block.header))
+        .collect();
     let hashes: Vec<BlockHash> = blocks.iter().map(RelayedBlock::hash).collect();
-    connect_with_work(&mut node, 1, true, Work(4));
+    connect_with_work(&mut node, 1, true, Work::from(8));
     let source = PeerId(1);
 
     // The headers come two seconds later, in time: a full page, so the node asks for the next
@@ -3277,8 +4181,8 @@ fn a_peer_that_answers_headers_but_never_the_id_lists_is_dropped() {
 fn silent_peers_are_dropped_in_the_order_of_their_ids_and_a_peer_that_owes_nothing_is_kept() {
     let mut node = node_with(with_producer(funded(&[(1, FUNDS)])));
     let timeout = node.config().request_timeout_secs;
-    connect_with_work(&mut node, 3, true, Work(4));
-    connect_with_work(&mut node, 1, true, Work(4));
+    connect_with_work(&mut node, 3, true, Work::from(8));
+    connect_with_work(&mut node, 1, true, Work::from(8));
     // Peer 2 claims no more work than ours, so nothing was asked of it.
     pool_peer(&mut node, 2);
 
@@ -3335,7 +4239,7 @@ fn a_header_sync_paused_behind_blocks_the_peer_announced_resumes_and_then_times_
     node.tick(NOW);
     node.drain_actions();
     let genesis = node.tip().hash;
-    connect_with_work(&mut node, 1, true, Work(u128::MAX));
+    connect_with_work(&mut node, 1, true, Work::from(u128::MAX));
     let peer = PeerId(1);
 
     // The peer announces as many blocks as its header backlog may hold and withholds a
@@ -3352,9 +4256,9 @@ fn a_header_sync_paused_behind_blocks_the_peer_announced_resumes_and_then_times_
     // It answers the header request with a full page of headers the node already holds.
     // Nothing is queued and the backlog is at its cap, so the header sync is paused with no
     // request in flight.
-    let page: Vec<SealedHeader> = blocks[..config.max_headers_per_reply]
+    let page: Vec<HeaderWithAuxPow> = blocks[..config.max_headers_per_reply]
         .iter()
-        .map(|block| sealed(block.header))
+        .map(|block| with_aux_pow(block.header))
         .collect();
     let last_of_page = blocks[config.max_headers_per_reply - 1].hash();
     node.handle_message(peer, Message::Headers(page), NOW);
@@ -3395,9 +4299,7 @@ fn a_header_sync_paused_behind_blocks_the_peer_announced_resumes_and_then_times_
     );
 }
 
-// -------------------------------------------------------------------------------------------
-// Fork choice and state validation (design §4.5 step 10, §4.6, §5.4)
-// -------------------------------------------------------------------------------------------
+// Fork choice and state validation (design §4.5 step 10, §4.6, §5.4).
 
 #[test]
 fn a_competing_block_is_stored_unvalidated_and_adopted_when_its_branch_is_heavier() {
@@ -3710,9 +4612,13 @@ fn a_competitor_of_a_block_that_arrived_by_header_sync_is_not_forwarded() {
     let mut node = new_node();
     let genesis = node.tip().hash;
     let synced = block_on(genesis, &[], 1);
-    connect_with_work(&mut node, 1, true, Work(2));
+    connect_with_work(&mut node, 1, true, Work::from(4));
     let source = PeerId(1);
-    node.handle_message(source, Message::Headers(vec![sealed(synced.header)]), NOW);
+    node.handle_message(
+        source,
+        Message::Headers(vec![with_aux_pow(synced.header)]),
+        NOW,
+    );
     node.drain_actions();
     node.handle_message(source, tx_ids_reply(std::slice::from_ref(&synced)), NOW);
     node.drain_actions();
@@ -3851,8 +4757,8 @@ fn after_a_revert_a_pool_transaction_whose_recipient_lost_its_record_is_checked_
     // the record. The body's price is 5 per unit of gas.
     let amount = 100;
     let to_nine = transaction(2, 0, 2, 9, amount);
-    let covers_existing = amount + gas() * *to_nine.body.price;
-    assert!(covers_existing < amount + gas_creating() * *to_nine.body.price);
+    let covers_existing = amount + gas() * *to_nine.action_body().price;
+    assert!(covers_existing < amount + gas_creating() * *to_nine.action_body().price);
     let mut node = node_with(funded(&[(1, FUNDS), (2, covers_existing)]));
     let peer = pool_peer(&mut node, 1);
     let genesis = node.tip().hash;
@@ -3892,9 +4798,7 @@ fn after_a_revert_a_pool_transaction_whose_recipient_lost_its_record_is_checked_
     );
 }
 
-// -------------------------------------------------------------------------------------------
-// Header sync (design §3) and serving
-// -------------------------------------------------------------------------------------------
+// Header sync (design §3) and serving.
 
 /// Three blocks on genesis: the first and the third hold one transaction each.
 pub(super) fn three_blocks(genesis: BlockHash) -> (Vec<RelayedBlock>, Transaction, Transaction) {
@@ -3911,7 +4815,7 @@ pub(super) fn tx_ids_reply(blocks: &[RelayedBlock]) -> Message {
             .iter()
             .map(|block| BlockTxIds {
                 block_hash: block.hash(),
-                tx_ids: block.tx_ids.clone(),
+                tx_list: block.tx_list.clone(),
             })
             .collect(),
         not_found: vec![],
@@ -3924,11 +4828,14 @@ fn a_new_node_syncs_headers_then_id_lists_then_transactions() {
     let bystander = pool_peer(&mut node, 2);
     let genesis = node.tip().hash;
     let (blocks, first_tx, third_tx) = three_blocks(genesis);
-    let headers: Vec<SealedHeader> = blocks.iter().map(|block| sealed(block.header)).collect();
+    let headers: Vec<HeaderWithAuxPow> = blocks
+        .iter()
+        .map(|block| with_aux_pow(block.header))
+        .collect();
     let hashes: Vec<BlockHash> = blocks.iter().map(RelayedBlock::hash).collect();
 
     // A peer with more work: ask for its headers, and stop mining.
-    let actions = connect_with_work(&mut node, 1, true, Work(4));
+    let actions = connect_with_work(&mut node, 1, true, Work::from(8));
     let source = PeerId(1);
     assert_eq!(
         messages_to(&actions, source)[1..],
@@ -3960,10 +4867,7 @@ fn a_new_node_syncs_headers_then_id_lists_then_transactions() {
     node.handle_message(source, tx_ids_reply(&blocks), NOW);
     assert_eq!(
         messages_to(&node.drain_actions(), source),
-        vec![Message::GetTxs(vec![
-            first_tx.tx_hash(),
-            third_tx.tx_hash()
-        ])]
+        vec![listed_request(&[&first_tx, &third_tx])]
     );
     assert_eq!(node.pending().len(), 3);
 
@@ -3995,17 +4899,21 @@ fn a_peer_that_claimed_more_work_than_its_headers_hold_is_disconnected() {
     let mut node = new_node();
     let genesis = node.tip().hash;
     let block = block_on(genesis, &[], 1);
-    connect_with_work(&mut node, 1, true, Work(10));
+    connect_with_work(&mut node, 1, true, Work::from(20));
     let source = PeerId(1);
-    // A short page ends the header sync: the chain it showed has work 2, not 10.
-    node.handle_message(source, Message::Headers(vec![sealed(block.header)]), NOW);
+    // A short page ends the header sync: the chain it showed has work 4, not 20.
+    node.handle_message(
+        source,
+        Message::Headers(vec![with_aux_pow(block.header)]),
+        NOW,
+    );
     assert_eq!(
         disconnects(&node.drain_actions()),
         vec![(
             source,
             DisconnectReason::WorkClaimUnmet {
-                claimed: Work(10),
-                best: Work(2)
+                claimed: Work::from(20),
+                best: Work::from(4)
             }
         )]
     );
@@ -4015,10 +4923,14 @@ fn a_peer_that_claimed_more_work_than_its_headers_hold_is_disconnected() {
 #[test]
 fn synced_headers_are_checked_for_their_target_before_anything_is_fetched() {
     let mut node = new_node();
-    connect_with_work(&mut node, 1, true, Work(4));
+    connect_with_work(&mut node, 1, true, Work::from(8));
     let mut block = block_on(node.tip().hash, &[], 1);
-    block.header.difficulty_target = Target(5);
-    node.handle_message(PeerId(1), Message::Headers(vec![sealed(block.header)]), NOW);
+    block.header.difficulty_target = CompactTarget::from_bits(0x1d00_ffff).unwrap();
+    node.handle_message(
+        PeerId(1),
+        Message::Headers(vec![with_aux_pow(block.header)]),
+        NOW,
+    );
     assert_eq!(
         disconnects(&node.drain_actions()),
         vec![(PeerId(1), DisconnectReason::WrongTarget)]
@@ -4029,10 +4941,14 @@ fn synced_headers_are_checked_for_their_target_before_anything_is_fetched() {
 fn synced_headers_are_checked_for_their_base_price_before_anything_is_fetched() {
     let mut node = new_node();
     // The peer claims exactly the work of the one block it then shows.
-    connect_with_work(&mut node, 1, true, Work(2));
+    connect_with_work(&mut node, 1, true, Work::from(4));
     let mut block = block_on(node.tip().hash, &[], 1);
     block.header.base_price += 1;
-    node.handle_message(PeerId(1), Message::Headers(vec![sealed(block.header)]), NOW);
+    node.handle_message(
+        PeerId(1),
+        Message::Headers(vec![with_aux_pow(block.header)]),
+        NOW,
+    );
     let actions = node.drain_actions();
     assert_eq!(
         disconnects(&actions),
@@ -4053,10 +4969,10 @@ fn synced_headers_are_checked_for_a_timestamp_after_their_parents() {
         ),
     ] {
         let mut node = new_node();
-        connect_with_work(&mut node, 1, true, Work(3));
+        connect_with_work(&mut node, 1, true, Work::from(6));
         let first = block_on(node.tip().hash, &[], 5);
         let second = block_on(first.hash(), &[], salt);
-        let headers = vec![sealed(first.header), sealed(second.header)];
+        let headers = vec![with_aux_pow(first.header), with_aux_pow(second.header)];
         node.handle_message(PeerId(1), Message::Headers(headers), NOW);
         assert_eq!(disconnects(&node.drain_actions()), expected);
     }
@@ -4089,7 +5005,7 @@ fn a_block_stamped_too_far_ahead_is_still_held_to_the_commitment_rule() {
     let peer = pool_peer(&mut node, 1);
     let max_future = node.config().max_future_timestamp_secs;
     let mut block = block_on(node.tip().hash, &[], max_future + 1);
-    block.tx_ids = vec![TxHash::from([7; 32])];
+    block.tx_list = vec![entry_of_id(TxHash::from([7; 32]))];
     let actions = announce(&mut node, peer, &block);
     assert_eq!(
         disconnects(&actions),
@@ -4101,11 +5017,11 @@ fn a_block_stamped_too_far_ahead_is_still_held_to_the_commitment_rule() {
 fn a_sync_stops_unpenalized_at_a_header_stamped_too_far_ahead() {
     let mut node = new_node();
     // The peer claims the work of both blocks; the node takes one of them for now.
-    connect_with_work(&mut node, 1, true, Work(3));
+    connect_with_work(&mut node, 1, true, Work::from(6));
     let max_future = node.config().max_future_timestamp_secs;
     let first = block_on(node.tip().hash, &[], 1);
     let too_new = block_on(first.hash(), &[], max_future + 1);
-    let headers = vec![sealed(first.header), sealed(too_new.header)];
+    let headers = vec![with_aux_pow(first.header), with_aux_pow(too_new.header)];
     node.handle_message(PeerId(1), Message::Headers(headers), NOW);
     let actions = node.drain_actions();
     assert_eq!(disconnects(&actions), vec![]);
@@ -4150,9 +5066,13 @@ fn a_template_on_a_tip_stamped_ahead_of_the_clock_is_stamped_after_the_tip() {
 #[test]
 fn headers_that_do_not_chain_disconnect_the_peer() {
     let mut node = new_node();
-    connect_with_work(&mut node, 1, true, Work(4));
+    connect_with_work(&mut node, 1, true, Work::from(8));
     let stray = block_on(BlockHash::from([9; 32]), &[], 1);
-    node.handle_message(PeerId(1), Message::Headers(vec![sealed(stray.header)]), NOW);
+    node.handle_message(
+        PeerId(1),
+        Message::Headers(vec![with_aux_pow(stray.header)]),
+        NOW,
+    );
     assert_eq!(
         disconnects(&node.drain_actions()),
         vec![(PeerId(1), DisconnectReason::HeadersNotLinked)]
@@ -4173,9 +5093,12 @@ fn the_header_backlog_of_a_peer_is_capped_and_resumes() {
         parent = block.hash();
         blocks.push(block);
     }
-    connect_with_work(&mut node, 1, true, Work(4));
+    connect_with_work(&mut node, 1, true, Work::from(8));
     let source = PeerId(1);
-    let headers: Vec<SealedHeader> = blocks.iter().map(|block| sealed(block.header)).collect();
+    let headers: Vec<HeaderWithAuxPow> = blocks
+        .iter()
+        .map(|block| with_aux_pow(block.header))
+        .collect();
     node.handle_message(source, Message::Headers(headers), NOW);
     // Only two headers fit: their ID lists are asked for, the page is paused.
     assert_eq!(
@@ -4198,7 +5121,7 @@ fn the_header_backlog_of_a_peer_is_capped_and_resumes() {
     );
     node.handle_message(
         source,
-        Message::Headers(vec![sealed(blocks[2].header)]),
+        Message::Headers(vec![with_aux_pow(blocks[2].header)]),
         NOW,
     );
     node.handle_message(source, tx_ids_reply(&blocks[2..]), NOW);
@@ -4211,9 +5134,13 @@ fn a_missing_id_list_restarts_the_header_sync() {
     let mut node = new_node();
     let genesis = node.tip().hash;
     let block = block_on(genesis, &[], 1);
-    connect_with_work(&mut node, 1, true, Work(2));
+    connect_with_work(&mut node, 1, true, Work::from(4));
     let source = PeerId(1);
-    node.handle_message(source, Message::Headers(vec![sealed(block.header)]), NOW);
+    node.handle_message(
+        source,
+        Message::Headers(vec![with_aux_pow(block.header)]),
+        NOW,
+    );
     node.drain_actions();
     node.handle_message(
         source,
@@ -4258,8 +5185,8 @@ fn headers_id_lists_and_transactions_are_served_from_the_chain() {
     assert_eq!(
         messages_to(&node.drain_actions(), asker),
         vec![Message::Headers(vec![
-            sealed(blocks[1].header),
-            sealed(blocks[2].header)
+            with_aux_pow(blocks[1].header),
+            with_aux_pow(blocks[2].header)
         ])]
     );
     let unknown = BlockHash::from([9; 32]);
@@ -4273,7 +5200,7 @@ fn headers_id_lists_and_transactions_are_served_from_the_chain() {
         vec![Message::BlockTxIds(BlockTxIdsReply {
             blocks: vec![BlockTxIds {
                 block_hash: blocks[2].hash(),
-                tx_ids: vec![third_tx.tx_hash()]
+                tx_list: vec![TxListEntry::of_transaction(&third_tx)]
             }],
             not_found: vec![unknown]
         })]
@@ -4306,9 +5233,7 @@ fn headers_id_lists_and_transactions_are_served_from_the_chain() {
     );
 }
 
-// -------------------------------------------------------------------------------------------
-// Block production (design §6)
-// -------------------------------------------------------------------------------------------
+// Block production (design §6).
 
 #[test]
 fn the_first_block_is_empty_and_its_reward_is_the_first_balance() {
@@ -4316,15 +5241,15 @@ fn the_first_block_is_empty_and_its_reward_is_the_first_balance() {
     let mut node = Node::new(with_producer(config()), MemoryStorage::new(), rules(), NOW);
     let template = templates(&node.drain_actions()).pop().unwrap().unwrap();
     assert_eq!(template.height, Height(1));
-    assert!(template.tx_ids.is_empty());
+    assert!(template.tx_list.is_empty());
     assert_eq!(template.header.gas, 0);
     assert_eq!(template.header.reward_address, address(PRODUCER));
     assert_eq!(balance(&node, PRODUCER), 0);
 
-    let found = node
-        .own_block_found(template.header, seal(&template.header), NOW + 1)
-        .unwrap();
-    assert_eq!(node.tip().hash, found);
+    // The candidate that pays the configured address is the template's block.
+    let found = mine_candidate(&mut node, address(PRODUCER), NOW + 1);
+    assert_eq!(found.header, template.header);
+    assert_eq!(node.tip().hash, found.block_hash);
     assert_eq!(balance(&node, PRODUCER), REWARD);
 
     // The producer can spend its reward from the next block on: no waiting period.
@@ -4334,11 +5259,12 @@ fn the_first_block_is_empty_and_its_reward_is_the_first_balance() {
         SubmitOutcome::Placed(Placement::Pool)
     );
     let template = templates(&node.drain_actions()).pop().unwrap().unwrap();
-    assert_eq!(template.tx_ids, vec![spend.tx_hash()]);
+    // Listed with the key of the copy the template executed.
+    assert_eq!(template.tx_list, vec![TxListEntry::of_transaction(&spend)]);
     // The genesis state is empty: the transfer creates account 1's record.
     assert_eq!(template.header.gas, one_transfer_gas_creating());
-    node.own_block_found(template.header, seal(&template.header), NOW + 3)
-        .unwrap();
+    let found = mine_candidate(&mut node, address(PRODUCER), NOW + 3);
+    assert_eq!(found.header, template.header);
     assert_eq!(balance(&node, 1), 400);
     assert_eq!(
         balance(&node, PRODUCER),
@@ -4364,7 +5290,10 @@ fn a_template_takes_pool_transactions_by_price_and_an_own_block_goes_to_all_peer
     let template = templates(&node.drain_actions()).pop().unwrap().unwrap();
     // Highest priority fee first; the free one's price is below the base price; the waiting one is never a
     // candidate, whatever it pays.
-    assert_eq!(template.tx_ids, vec![high.tx_hash(), low.tx_hash()]);
+    assert_eq!(
+        listed_tx_ids(&template.tx_list),
+        vec![high.tx_hash(), low.tx_hash()]
+    );
     // Both pay account 9, which has no record: the first one in the block creates it, the
     // second one finds it. The header's gas is the selection executed in order.
     assert_eq!(
@@ -4373,31 +5302,16 @@ fn a_template_takes_pool_transactions_by_price_and_an_own_block_goes_to_all_peer
     );
     assert_eq!(
         template.header.tx_list_commitment,
-        tx_list_root(&template.tx_ids)
+        tx_list_root(&template.tx_list)
     );
 
-    // A header that is not the template is refused.
-    let mut other = template.header;
-    other.gas += 1;
-    assert_eq!(
-        node.own_block_found(other, seal(&other), NOW + 1),
-        Err(OwnBlockError::NotTheTemplate)
-    );
-
-    // So is the template at another time: a candidate's timestamp is fixed when it is announced.
-    let later = BlockHeader {
-        timestamp: NOW + 2,
-        ..template.header
-    };
-    assert_eq!(
-        node.own_block_found(later, seal(&later), NOW + 2),
-        Err(OwnBlockError::NotTheTemplate)
-    );
-
-    let mined = template.header;
-    let block_hash = node.own_block_found(mined, seal(&mined), NOW + 2).unwrap();
+    // The candidate that pays the configured address is the template's block, stamped at the
+    // template's time whenever it is asked for.
+    let candidate = mine_candidate(&mut node, address(PRODUCER), NOW + 2);
+    let (mined, block_hash) = (candidate.header, candidate.block_hash);
+    assert_eq!(mined, template.header);
     let actions = node.drain_actions();
-    let announced = Message::BlockAnnounce(relayed(mined, template.tx_ids.clone()));
+    let announced = Message::BlockAnnounce(relayed(mined, template.tx_list.clone()));
     assert!(messages_to(&actions, pool).contains(&announced));
     assert!(messages_to(&actions, observer).contains(&announced));
     assert_eq!(node.tip().hash, block_hash);
@@ -4410,7 +5324,7 @@ fn a_template_takes_pool_transactions_by_price_and_an_own_block_goes_to_all_peer
     // block, so it is gone; the free one stays in the pool, not accepting the base price.
     let next_template = templates(&actions).pop().unwrap().unwrap();
     assert_eq!(next_template.header.parent_hash, block_hash);
-    assert!(next_template.tx_ids.is_empty());
+    assert!(next_template.tx_list.is_empty());
     assert!(node.pool().contains(free.tx_hash()));
     assert!(node.waiting().is_empty());
 }
@@ -4424,26 +5338,23 @@ fn a_transaction_enters_a_template_only_once_mature() {
     node.submit_transaction(tx.clone(), NOW);
     node.tick(NOW + 4);
     let template = templates(&node.drain_actions()).pop().unwrap().unwrap();
-    assert!(template.tx_ids.is_empty());
+    assert!(template.tx_list.is_empty());
     node.tick(NOW + 5);
     let template = templates(&node.drain_actions()).pop().unwrap().unwrap();
-    assert_eq!(template.tx_ids, vec![tx.tx_hash()]);
+    assert_eq!(listed_tx_ids(&template.tx_list), vec![tx.tx_hash()]);
 }
 
 #[test]
 fn a_node_that_is_not_a_producer_has_no_template() {
     let mut node = new_node();
     assert!(node.template().is_none());
-    let found = header(node.tip().hash, 1);
-    assert_eq!(
-        node.own_block_found(found, seal(&found), NOW),
-        Err(OwnBlockError::NoTemplate)
-    );
+    assert_eq!(templates(&node.drain_actions()), vec![]);
+    node.tick(NOW + 1);
+    assert!(node.template().is_none());
+    assert_eq!(templates(&node.drain_actions()), vec![]);
 }
 
-// -------------------------------------------------------------------------------------------
-// Restart (design §5.3 E9)
-// -------------------------------------------------------------------------------------------
+// Restart (design §5.3 E9).
 
 #[test]
 fn a_restart_loads_the_state_the_chain_and_the_pool_from_storage() {
@@ -4531,10 +5442,7 @@ fn a_transaction_held_from_waiting_reaches_txs_only_with_its_block() {
     let other = transaction(2, 0, 2, 3, 5);
     let block = block_on(node.tip().hash, &[&replaced, &other], 1);
     let asked = announce(&mut node, peer, &block);
-    assert_eq!(
-        messages_to(&asked, peer),
-        vec![Message::GetTxs(vec![other.tx_hash()])]
-    );
+    assert_eq!(messages_to(&asked, peer), vec![listed_request(&[&other])]);
     assert!(node.pending().holds(replaced.tx_hash()));
     assert!(!node.storage().has_tx(replaced.tx_hash()));
     assert_eq!(node.metrics().held_bytes, size_bytes(&replaced) as u64);
@@ -4863,7 +5771,7 @@ fn a_crash_at_any_write_of_a_restart_leaves_every_row_of_txs_in_the_pool_or_a_st
         fn tx(&self, tx_id: TxHash) -> Option<Transaction> {
             self.inner.tx(tx_id)
         }
-        fn tx_body(&self, tx_id: TxHash) -> Option<TxBody> {
+        fn tx_body(&self, tx_id: TxHash) -> Option<TransactionBody> {
             self.inner.tx_body(tx_id)
         }
         fn has_tx(&self, tx_id: TxHash) -> bool {
@@ -4881,7 +5789,7 @@ fn a_crash_at_any_write_of_a_restart_leaves_every_row_of_txs_in_the_pool_or_a_st
         fn headers(&self) -> Vec<(BlockHash, StoredHeader)> {
             self.inner.headers()
         }
-        fn block_txs(&self, block_hash: BlockHash) -> Option<Vec<TxHash>> {
+        fn block_txs(&self, block_hash: BlockHash) -> Option<Vec<TxListEntry>> {
             self.inner.block_txs(block_hash)
         }
         fn blocks_including(&self, tx_id: TxHash) -> Vec<BlockHash> {
@@ -4895,6 +5803,15 @@ fn a_crash_at_any_write_of_a_restart_leaves_every_row_of_txs_in_the_pool_or_a_st
         }
         fn block_undo(&self, block_hash: BlockHash) -> Option<BlockUndo> {
             self.inner.block_undo(block_hash)
+        }
+        fn block_signer_keys(&self, block_hash: BlockHash) -> Option<Vec<SignerKeys>> {
+            self.inner.block_signer_keys(block_hash)
+        }
+        fn block_releases(&self, block_hash: BlockHash) -> Option<Vec<ReleaseListEntry>> {
+            self.inner.block_releases(block_hash)
+        }
+        fn transfer_status(&self, tx_id: TxHash) -> Vec<(BlockHash, TransferStatusEntry)> {
+            self.inner.transfer_status(tx_id)
         }
         fn bans(&self) -> Vec<(IpAddr, u64)> {
             self.inner.bans()
@@ -4917,8 +5834,11 @@ fn a_crash_at_any_write_of_a_restart_leaves_every_row_of_txs_in_the_pool_or_a_st
         fn proven_by(&self, tx_id: TxHash) -> Option<BlockHash> {
             self.inner.proven_by(tx_id)
         }
-        fn seal(&self, block_hash: BlockHash) -> Option<Seal> {
-            self.inner.seal(block_hash)
+        fn proven_signers(&self, tx_id: TxHash) -> Option<RecordSigners> {
+            self.inner.proven_signers(tx_id)
+        }
+        fn aux_pow(&self, block_hash: BlockHash) -> Option<AuxPow> {
+            self.inner.aux_pow(block_hash)
         }
     }
 
@@ -5007,11 +5927,14 @@ fn a_header_sync_whose_queued_headers_lost_their_parent_ends_and_keeps_the_peer(
     // The parent is announced and pending; a header sync queues the child on top of it.
     let announcer = pool_peer(&mut node, 2);
     announce(&mut node, announcer, &parent);
-    connect_with_work(&mut node, 1, true, Work(3));
+    connect_with_work(&mut node, 1, true, Work::from(6));
     let source = PeerId(1);
     node.handle_message(
         source,
-        Message::Headers(vec![sealed(parent.header), sealed(child.header)]),
+        Message::Headers(vec![
+            with_aux_pow(parent.header),
+            with_aux_pow(child.header),
+        ]),
         NOW,
     );
     let asked = messages_to(&node.drain_actions(), source);
@@ -5056,14 +5979,14 @@ fn forgetting_a_subtree_asks_for_no_transaction_of_a_block_in_it() {
     let first = block_on(genesis, &[&first_tx], 1);
     let second = block_on(first.hash(), &[&second_tx], 2);
     let third = block_on(second.hash(), &[&third_tx], 3);
-    connect_with_work(&mut node, 1, true, Work(4));
+    connect_with_work(&mut node, 1, true, Work::from(8));
     let source = PeerId(1);
     node.handle_message(
         source,
         Message::Headers(vec![
-            sealed(first.header),
-            sealed(second.header),
-            sealed(third.header),
+            with_aux_pow(first.header),
+            with_aux_pow(second.header),
+            with_aux_pow(third.header),
         ]),
         NOW,
     );
@@ -5077,23 +6000,14 @@ fn forgetting_a_subtree_asks_for_no_transaction_of_a_block_in_it() {
     );
     assert_eq!(
         messages_to(&node.drain_actions(), source),
-        vec![Message::GetTxs(vec![
-            first_tx.tx_hash(),
-            second_tx.tx_hash()
-        ])]
+        vec![listed_request(&[&first_tx, &second_tx])]
     );
 
     // Forgetting the first with its descendants frees the window, but the third is gone too:
     // nothing is asked for it.
     node.drop_pending_subtree(first.hash(), false, NOW);
     assert!(node.pending().is_empty());
-    assert_eq!(
-        messages_to(&node.drain_actions(), source)
-            .into_iter()
-            .filter(|message| matches!(message, Message::GetTxs(_)))
-            .collect::<Vec<_>>(),
-        vec![]
-    );
+    assert_eq!(asked_of(&node.drain_actions(), source), vec![]);
     assert!(!node.in_flight.contains_key(&third_tx.tx_hash()));
 }
 
@@ -5176,11 +6090,16 @@ fn a_header_sync_whose_blocks_age_out_ends_and_the_node_mines_again() {
         let parent = chain.last().map_or(genesis, RelayedBlock::hash);
         chain.push(block_on(parent, &[&tx], nonce + 1));
     }
-    connect_with_work(&mut node, 1, true, Work(5));
+    connect_with_work(&mut node, 1, true, Work::from(10));
     let source = PeerId(1);
     node.handle_message(
         source,
-        Message::Headers(chain.iter().map(|block| sealed(block.header)).collect()),
+        Message::Headers(
+            chain
+                .iter()
+                .map(|block| with_aux_pow(block.header))
+                .collect(),
+        ),
         NOW,
     );
     node.handle_message(source, Message::Headers(vec![]), NOW);
@@ -5222,11 +6141,16 @@ fn past_the_held_bytes_cap_blocks_holding_nothing_are_kept_while_others_release_
         let parent = chain.last().map_or(genesis, RelayedBlock::hash);
         chain.push(block_on(parent, &[&tx], nonce + 1));
     }
-    connect_with_work(&mut node, 1, true, Work(5));
+    connect_with_work(&mut node, 1, true, Work::from(10));
     let source = PeerId(1);
     node.handle_message(
         source,
-        Message::Headers(chain.iter().map(|block| sealed(block.header)).collect()),
+        Message::Headers(
+            chain
+                .iter()
+                .map(|block| with_aux_pow(block.header))
+                .collect(),
+        ),
         NOW,
     );
     node.handle_message(source, Message::Headers(vec![]), NOW);
@@ -5248,28 +6172,35 @@ fn past_the_held_bytes_cap_blocks_holding_nothing_are_kept_while_others_release_
     assert!(!node.is_synced());
 }
 
-// -------------------------------------------------------------------------------------------
-// Seals (design §6.1)
-// -------------------------------------------------------------------------------------------
+// AuxPoWs (design §6.1).
 
-/// Seals that do not seal `block`: one of another block, and one whose Bitcoin header no
-/// longer holds its coinbase.
-fn bad_seals(block: &RelayedBlock) -> Vec<Seal> {
-    let of_another_block = seal(&header(block.header.parent_hash, 99));
-    let mut with_another_merkle_root = (*block.seal).clone();
+/// AuxPoWs that are no proof of work of `block`: one of another block, one whose Bitcoin header no
+/// longer holds its coinbase, and one that names another slot of the aux tree than the
+/// chain's.
+fn bad_aux_pows(block: &RelayedBlock) -> Vec<AuxPow> {
+    let of_another_block = aux_pow(&header(block.header.parent_hash, 99));
+    let mut with_another_merkle_root = (*block.aux_pow).clone();
     with_another_merkle_root.bitcoin_header[40] ^= 1;
-    vec![of_another_block, with_another_merkle_root]
+    let in_another_slot = AuxPow {
+        chain_index: block.aux_pow.chain_index + 1,
+        ..(*block.aux_pow).clone()
+    };
+    assert_eq!(
+        in_another_slot.check_commitment(&block.header.hash(), TEST_CHAIN_ID),
+        Err(AuxPowError::WrongChainIndex)
+    );
+    vec![of_another_block, with_another_merkle_root, in_another_slot]
 }
 
 #[test]
-fn an_announced_block_with_a_bad_seal_disconnects_its_relayer_and_is_accepted_with_a_good_one() {
+fn an_announced_block_with_a_bad_aux_pow_disconnects_its_relayer_and_is_accepted_with_a_good_one() {
     let genesis = new_node().tip().hash;
     let good = block_on(genesis, &[], 1);
-    for bad_seal in bad_seals(&good) {
+    for bad_aux_pow in bad_aux_pows(&good) {
         let mut node = new_node();
         let liar = pool_peer(&mut node, 1);
         let bad = RelayedBlock {
-            seal: Box::new(bad_seal),
+            aux_pow: Box::new(bad_aux_pow),
             ..good.clone()
         };
         let actions = announce(&mut node, liar, &bad);
@@ -5277,7 +6208,7 @@ fn an_announced_block_with_a_bad_seal_disconnects_its_relayer_and_is_accepted_wi
             disconnects(&actions),
             vec![(liar, DisconnectReason::InvalidProofOfWork)]
         );
-        // The block hash does not cover the seal: nothing is held against the block.
+        // The block hash does not cover the AuxPoW: nothing is held against the block.
         assert!(node.pending().is_empty());
         assert_eq!(node.metrics().invalid_blocks, 0);
         assert_eq!(node.tip().hash, genesis);
@@ -5285,24 +6216,27 @@ fn an_announced_block_with_a_bad_seal_disconnects_its_relayer_and_is_accepted_wi
         let honest = pool_peer(&mut node, 2);
         assert_eq!(disconnects(&announce(&mut node, honest, &good)), vec![]);
         assert_eq!(node.tip().hash, good.hash());
-        assert_eq!(node.storage().seal(good.hash()), Some((*good.seal).clone()));
+        assert_eq!(
+            node.storage().aux_pow(good.hash()),
+            Some((*good.aux_pow).clone())
+        );
     }
 }
 
 #[test]
-fn a_synced_header_with_a_bad_seal_disconnects_its_peer_and_is_accepted_with_a_good_one() {
+fn a_synced_header_with_a_bad_aux_pow_disconnects_its_peer_and_is_accepted_with_a_good_one() {
     let genesis = new_node().tip().hash;
     let good = block_on(genesis, &[], 1);
-    for bad_seal in bad_seals(&good) {
+    for bad_aux_pow in bad_aux_pows(&good) {
         let mut node = new_node();
-        connect_with_work(&mut node, 1, true, Work(2));
+        connect_with_work(&mut node, 1, true, Work::from(4));
         let liar = PeerId(1);
         node.drain_actions();
         node.handle_message(
             liar,
-            Message::Headers(vec![SealedHeader {
+            Message::Headers(vec![HeaderWithAuxPow {
                 header: good.header,
-                seal: bad_seal,
+                aux_pow: bad_aux_pow,
             }]),
             NOW,
         );
@@ -5311,14 +6245,18 @@ fn a_synced_header_with_a_bad_seal_disconnects_its_peer_and_is_accepted_with_a_g
             disconnects(&actions),
             vec![(liar, DisconnectReason::InvalidProofOfWork)]
         );
-        // The ID list of a header whose seal fails is never asked for.
+        // The ID list of a header whose AuxPoW fails is never asked for.
         assert_eq!(messages_to(&actions, liar), vec![]);
         assert_eq!(node.metrics().invalid_blocks, 0);
 
-        connect_with_work(&mut node, 2, true, Work(2));
+        connect_with_work(&mut node, 2, true, Work::from(4));
         let honest = PeerId(2);
         node.drain_actions();
-        node.handle_message(honest, Message::Headers(vec![sealed(good.header)]), NOW);
+        node.handle_message(
+            honest,
+            Message::Headers(vec![with_aux_pow(good.header)]),
+            NOW,
+        );
         let actions = node.drain_actions();
         assert_eq!(disconnects(&actions), vec![]);
         assert_eq!(
@@ -5330,7 +6268,7 @@ fn a_synced_header_with_a_bad_seal_disconnects_its_peer_and_is_accepted_with_a_g
             Message::BlockTxIds(BlockTxIdsReply {
                 blocks: vec![BlockTxIds {
                     block_hash: good.hash(),
-                    tx_ids: vec![],
+                    tx_list: vec![],
                 }],
                 not_found: vec![],
             }),
@@ -5338,14 +6276,17 @@ fn a_synced_header_with_a_bad_seal_disconnects_its_peer_and_is_accepted_with_a_g
         );
         assert_eq!(disconnects(&node.drain_actions()), vec![]);
         assert_eq!(node.tip().hash, good.hash());
-        // The block is stored with the seal its header came with.
-        assert_eq!(node.storage().seal(good.hash()), Some((*good.seal).clone()));
-        assert!(node.peer(honest).unwrap().queued_seals.is_empty());
+        // The block is stored with the AuxPoW its header came with.
+        assert_eq!(
+            node.storage().aux_pow(good.hash()),
+            Some((*good.aux_pow).clone())
+        );
+        assert!(node.peer(honest).unwrap().queued_aux_pows.is_empty());
     }
 }
 
 #[test]
-fn another_valid_seal_of_a_held_block_changes_nothing() {
+fn another_valid_aux_pow_of_a_held_block_changes_nothing() {
     let mut node = new_node();
     let (first_peer, second_peer) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
 
@@ -5354,24 +6295,28 @@ fn another_valid_seal_of_a_held_block_changes_nothing() {
     let pending = block_on(node.tip().hash, &[&missing], 1);
     announce(&mut node, first_peer, &pending);
     assert_eq!(
-        node.pending().get(pending.hash()).map(|block| &block.seal),
-        Some(&pending.seal)
+        node.pending()
+            .get(pending.hash())
+            .map(|block| &block.aux_pow),
+        Some(&pending.aux_pow)
     );
-    let other_seal = seal_with_extra_nonce(&pending.header, 1);
-    assert_ne!(other_seal, *pending.seal);
+    let other_aux_pow = aux_pow_with_extra_nonce(&pending.header, 1);
+    assert_ne!(other_aux_pow, *pending.aux_pow);
     let actions = announce(
         &mut node,
         second_peer,
         &RelayedBlock {
-            seal: Box::new(other_seal.clone()),
+            aux_pow: Box::new(other_aux_pow.clone()),
             ..pending.clone()
         },
     );
     assert_eq!(disconnects(&actions), vec![]);
     assert_eq!(node.pending().len(), 1);
     assert_eq!(
-        node.pending().get(pending.hash()).map(|block| &block.seal),
-        Some(&pending.seal)
+        node.pending()
+            .get(pending.hash())
+            .map(|block| &block.aux_pow),
+        Some(&pending.aux_pow)
     );
 
     // A stored block.
@@ -5382,65 +6327,56 @@ fn another_valid_seal_of_a_held_block_changes_nothing() {
         &mut node,
         second_peer,
         &RelayedBlock {
-            seal: Box::new(seal_with_extra_nonce(&stored.header, 1)),
+            aux_pow: Box::new(aux_pow_with_extra_nonce(&stored.header, 1)),
             ..stored.clone()
         },
     );
     assert_eq!(disconnects(&actions), vec![]);
-    assert_eq!(node.storage().seal(stored.hash()), Some(*stored.seal));
+    assert_eq!(node.storage().aux_pow(stored.hash()), Some(*stored.aux_pow));
     assert_eq!(node.metrics().invalid_blocks, 0);
 }
 
 #[test]
-fn an_own_block_needs_a_seal_of_its_header_with_the_work() {
+fn an_own_block_needs_an_aux_pow_of_its_header_with_the_work() {
     let mut node = Node::new(with_producer(config()), MemoryStorage::new(), rules(), NOW);
     let template = templates(&node.drain_actions()).pop().unwrap().unwrap();
     let genesis = node.tip().hash;
+    let candidate = node.candidate_for(address(PRODUCER), NOW + 1).unwrap();
+    assert_eq!(candidate.header, template.header);
 
-    let of_another_block = seal(&header(genesis, 99));
+    let of_another_block = aux_pow(&header(genesis, 99));
     assert_eq!(
-        node.own_block_found(template.header, of_another_block, NOW + 1),
-        Err(OwnBlockError::ProofOfWorkNotMet)
+        node.aux_proof_submitted(
+            candidate.block_hash,
+            &aux_pow_bytes(&of_another_block),
+            NOW + 1
+        ),
+        Err(AuxProofRefusal::ProofFails(AuxPowError::WrongAuxRoot))
     );
     assert_eq!(node.tip().hash, genesis);
 
-    let found = node
-        .own_block_found(template.header, seal(&template.header), NOW + 1)
-        .unwrap();
-    assert_eq!(node.tip().hash, found);
-    assert_eq!(node.storage().seal(found), Some(seal(&template.header)));
-    // Genesis has no seal.
-    assert_eq!(node.storage().seal(genesis), None);
-}
-
-#[test]
-fn an_own_block_whose_seal_lacks_the_work_is_refused() {
-    let mut node = Node::new(
-        with_producer(config()),
-        MemoryStorage::new(),
-        FixedTargetRules {
-            target: Target(0),
-            ..rules()
-        },
-        NOW,
-    );
-    let template = templates(&node.drain_actions()).pop().unwrap().unwrap();
-    assert_eq!(template.header.difficulty_target, Target(0));
     assert_eq!(
-        node.own_block_found(template.header, seal(&template.header), NOW + 1),
-        Err(OwnBlockError::ProofOfWorkNotMet)
+        node.aux_proof_submitted(candidate.block_hash, &proof_of(&candidate), NOW + 1),
+        Ok(candidate.block_hash)
     );
+    assert_eq!(node.tip().hash, candidate.block_hash);
+    assert_eq!(
+        node.storage().aux_pow(candidate.block_hash),
+        Some(aux_pow(&template.header))
+    );
+    // Genesis has no AuxPoW.
+    assert_eq!(node.storage().aux_pow(genesis), None);
 }
 
 #[test]
-fn a_stored_block_is_relayed_and_served_with_its_seal() {
+fn a_stored_block_is_relayed_and_served_with_its_aux_pow() {
     let mut node = new_node();
     let source = pool_peer(&mut node, 1);
     let block = block_on(node.tip().hash, &[], 1);
     let genesis = node.tip().hash;
     announce(&mut node, source, &block);
 
-    // A peer that connects later is told of the tip with the seal the block came with.
+    // A peer that connects later is told of the tip with the AuxPoW the block came with.
     let asker = pool_peer(&mut node, 2);
     node.drain_actions();
     node.handle_message(
@@ -5453,446 +6389,14 @@ fn a_stored_block_is_relayed_and_served_with_its_seal() {
     );
     assert_eq!(
         messages_to(&node.drain_actions(), asker),
-        vec![Message::Headers(vec![SealedHeader {
+        vec![Message::Headers(vec![HeaderWithAuxPow {
             header: block.header,
-            seal: *block.seal,
+            aux_pow: *block.aux_pow,
         }])]
     );
 }
 
-// -------------------------------------------------------------------------------------------
-// Block candidates and miner peers (design §6.5)
-// -------------------------------------------------------------------------------------------
-
-fn with_miner(mut config: NodeConfig) -> NodeConfig {
-    config.seals_candidates = true;
-    config
-}
-
-/// Connects a miner peer claiming genesis work, returning the actions that followed.
-fn connect_miner_peer(node: &mut TestNode, id: u64) -> Vec<Action> {
-    let peer = PeerId(id);
-    node.peer_connected(peer, ip(id), Direction::Inbound, NOW);
-    let Message::Handshake(handshake) = handshake(node, false, Work(1)) else {
-        unreachable!("a handshake");
-    };
-    node.handle_message(
-        peer,
-        Message::Handshake(Handshake {
-            seals_candidates: true,
-            ..handshake
-        }),
-        NOW,
-    );
-    node.drain_actions()
-}
-
-fn candidates_to(actions: &[Action], peer: PeerId) -> Vec<BlockHeader> {
-    messages_to(actions, peer)
-        .into_iter()
-        .filter_map(|message| match message {
-            Message::Candidate(header) => Some(header),
-            _ => None,
-        })
-        .collect()
-}
-
-fn candidate_lists(actions: &[Action]) -> Vec<Vec<(PeerId, BlockHeader)>> {
-    actions
-        .iter()
-        .filter_map(|action| match action {
-            Action::BlockCandidates(candidates) => Some(candidates.clone()),
-            _ => None,
-        })
-        .collect()
-}
-
-fn candidate_seal(header: &BlockHeader) -> Message {
-    Message::CandidateSeal(CandidateSeal {
-        block_hash: header.hash(),
-        seal: Box::new(seal(header)),
-    })
-}
-
-#[test]
-fn a_handshake_says_whether_the_node_is_a_miner() {
-    for (config, is_miner) in [(config(), false), (with_miner(config()), true)] {
-        let mut node = node_with(config);
-        node.peer_connected(PeerId(1), ip(1), Direction::Outbound, NOW);
-        let sent = messages_to(&node.drain_actions(), PeerId(1));
-        let [Message::Handshake(handshake)] = sent.as_slice() else {
-            panic!("a handshake, got {sent:?}");
-        };
-        assert_eq!(handshake.seals_candidates, is_miner);
-    }
-}
-
-#[test]
-fn a_producer_sends_each_candidate_to_its_miner_peers_and_to_nobody_else() {
-    let mut node = node_with(with_producer(config()));
-    let (pool, observer) = (pool_peer(&mut node, 1), plain_peer(&mut node, 2));
-    let first = templates(&node.drain_actions());
-    assert_eq!(first, vec![]);
-    let template = node.template().unwrap().clone();
-
-    // A miner peer is sent the current candidate when its handshake arrives.
-    let miner = PeerId(3);
-    let actions = connect_miner_peer(&mut node, 3);
-    assert_eq!(candidates_to(&actions, miner), vec![template.header]);
-
-    // A rebuild that refreshes the timestamp makes a new candidate.
-    node.tick(NOW + 1);
-    let actions = node.drain_actions();
-    let refreshed = templates(&actions).pop().unwrap().unwrap();
-    assert_eq!(refreshed.header.timestamp, NOW + 1);
-    assert_eq!(candidates_to(&actions, miner), vec![refreshed.header]);
-    assert_eq!(candidates_to(&actions, pool), vec![]);
-    assert_eq!(candidates_to(&actions, observer), vec![]);
-
-    // The same template again is not a new candidate.
-    node.tick(NOW + 1);
-    assert_eq!(candidates_to(&node.drain_actions(), miner), vec![]);
-}
-
-#[test]
-fn a_node_that_is_not_a_producer_sends_no_candidate() {
-    let mut node = new_node();
-    let actions = connect_miner_peer(&mut node, 1);
-    assert_eq!(candidates_to(&actions, PeerId(1)), vec![]);
-}
-
-#[test]
-fn a_candidate_seal_makes_the_block_which_goes_to_all_peers() {
-    let mut node = node_with(with_producer(config()));
-    let observer = plain_peer(&mut node, 1);
-    connect_miner_peer(&mut node, 2);
-    let template = node.template().unwrap().clone();
-    let genesis = node.tip().hash;
-
-    node.handle_message(PeerId(2), candidate_seal(&template.header), NOW + 1);
-    let actions = node.drain_actions();
-    assert_eq!(disconnects(&actions), vec![]);
-    assert_eq!(node.tip().hash, template.header.hash());
-    let announced = Message::BlockAnnounce(relayed(template.header, vec![]));
-    assert!(messages_to(&actions, observer).contains(&announced));
-    assert!(messages_to(&actions, PeerId(2)).contains(&announced));
-    assert_eq!(
-        node.storage().seal(template.header.hash()),
-        Some(seal(&template.header))
-    );
-    // The miner peer is sent the candidate on the new tip.
-    let next = candidates_to(&actions, PeerId(2));
-    assert_eq!(next.len(), 1);
-    assert_eq!(next[0].parent_hash, template.header.hash());
-
-    // A second seal of the block, and a seal of a block on the tip before, are late: ignored.
-    node.handle_message(PeerId(2), candidate_seal(&template.header), NOW + 1);
-    let stale = header(genesis, 7);
-    node.handle_message(PeerId(2), candidate_seal(&stale), NOW + 1);
-    let actions = node.drain_actions();
-    assert_eq!(actions, vec![]);
-    assert_eq!(node.tip().hash, template.header.hash());
-    assert_eq!(node.metrics().invalid_blocks, 0);
-}
-
-#[test]
-fn an_earlier_candidate_on_the_tip_can_still_be_sealed() {
-    let mut node = node_with(with_producer(config()));
-    connect_miner_peer(&mut node, 1);
-    let earlier = node.template().unwrap().clone();
-    node.tick(NOW + 1);
-    let later = node.template().unwrap().clone();
-    assert_eq!(later.header.timestamp, NOW + 1);
-    node.drain_actions();
-
-    node.handle_message(PeerId(1), candidate_seal(&earlier.header), NOW + 2);
-    assert_eq!(node.tip().hash, earlier.header.hash());
-    // The other candidate on the tip before is forgotten with it.
-    assert_eq!(
-        node.own_block_found(later.header, seal(&later.header), NOW + 2),
-        Err(OwnBlockError::NotTheTemplate)
-    );
-}
-
-#[test]
-fn a_seal_that_fails_disconnects_its_sender_and_leaves_the_candidate_sealable() {
-    let mut node = node_with(with_producer(config()));
-    connect_miner_peer(&mut node, 1);
-    let honest = pool_peer(&mut node, 2);
-    let template = node.template().unwrap().clone();
-    let genesis = node.tip().hash;
-    node.drain_actions();
-
-    // A seal of another block, named as this candidate's.
-    node.handle_message(
-        PeerId(1),
-        Message::CandidateSeal(CandidateSeal {
-            block_hash: template.header.hash(),
-            seal: Box::new(seal(&header(genesis, 99))),
-        }),
-        NOW + 1,
-    );
-    assert_eq!(
-        disconnects(&node.drain_actions()),
-        vec![(PeerId(1), DisconnectReason::InvalidProofOfWork)]
-    );
-    assert_eq!(node.tip().hash, genesis);
-    assert_eq!(node.metrics().invalid_blocks, 0);
-
-    // The seal verifies itself: it is taken from a peer that is not a miner peer.
-    node.handle_message(honest, candidate_seal(&template.header), NOW + 1);
-    assert_eq!(disconnects(&node.drain_actions()), vec![]);
-    assert_eq!(node.tip().hash, template.header.hash());
-}
-
-#[test]
-fn a_producer_remembers_a_bounded_number_of_candidates_on_a_tip() {
-    let mut node = node_with(with_producer(config()));
-    let mut candidates = vec![node.template().unwrap().header];
-    for second in 1..=MAX_REMEMBERED_CANDIDATES as u64 {
-        node.tick(NOW + second);
-        candidates.push(node.template().unwrap().header);
-    }
-    assert_eq!(candidates.len(), MAX_REMEMBERED_CANDIDATES + 1);
-    let genesis = node.tip().hash;
-
-    // The oldest was forgotten; the second oldest is still there.
-    assert_eq!(
-        node.own_block_found(candidates[0], seal(&candidates[0]), NOW + 20),
-        Err(OwnBlockError::NotTheTemplate)
-    );
-    assert_eq!(node.tip().hash, genesis);
-    assert_eq!(
-        node.own_block_found(candidates[1], seal(&candidates[1]), NOW + 20),
-        Ok(candidates[1].hash())
-    );
-}
-
-#[test]
-fn a_producer_that_stops_for_a_sync_forgets_its_candidates() {
-    let mut node = node_with(with_producer(config()));
-    let template = node.template().unwrap().clone();
-    // A peer with more work: the node syncs and has no template.
-    connect_with_work(&mut node, 1, true, Work(100));
-    assert!(node.template().is_none());
-    node.handle_message(PeerId(1), candidate_seal(&template.header), NOW + 1);
-    assert_eq!(disconnects(&node.drain_actions()), vec![]);
-    assert_eq!(node.tip().height, Height::GENESIS);
-}
-
-#[test]
-fn a_miner_keeps_the_newest_candidate_of_each_peer_on_its_tip() {
-    let mut node = node_with(with_miner(config()));
-    let (first_producer, second_producer) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
-    let genesis = node.tip().hash;
-    assert_eq!(node.block_candidates(), vec![]);
-
-    let first = block_on(genesis, &[], 1).header;
-    node.handle_message(first_producer, Message::Candidate(first), NOW);
-    assert_eq!(
-        candidate_lists(&node.drain_actions()),
-        vec![vec![(first_producer, first)]]
-    );
-
-    let second = block_on(genesis, &[], 2).header;
-    node.handle_message(second_producer, Message::Candidate(second), NOW);
-    assert_eq!(
-        candidate_lists(&node.drain_actions()),
-        vec![vec![(first_producer, first), (second_producer, second)]]
-    );
-
-    // A newer candidate of a peer replaces its previous one; the same one again changes nothing.
-    let newer = BlockHeader {
-        timestamp: first.timestamp + 1,
-        ..first
-    };
-    node.handle_message(first_producer, Message::Candidate(newer), NOW);
-    node.handle_message(first_producer, Message::Candidate(newer), NOW);
-    assert_eq!(
-        candidate_lists(&node.drain_actions()),
-        vec![vec![(first_producer, newer), (second_producer, second)]]
-    );
-    assert_eq!(
-        node.block_candidates(),
-        vec![(first_producer, newer), (second_producer, second)]
-    );
-
-    // A candidate on another parent is a race, not a fault: ignored.
-    let elsewhere = header(BlockHash::from([9; 32]), 1);
-    node.handle_message(second_producer, Message::Candidate(elsewhere), NOW);
-    let actions = node.drain_actions();
-    assert_eq!(disconnects(&actions), vec![]);
-    assert_eq!(
-        candidate_lists(&actions),
-        Vec::<Vec<(PeerId, BlockHeader)>>::new()
-    );
-}
-
-#[test]
-fn a_node_that_is_not_a_miner_ignores_candidates() {
-    let mut node = new_node();
-    let peer = pool_peer(&mut node, 1);
-    let candidate = block_on(node.tip().hash, &[], 1).header;
-    node.handle_message(peer, Message::Candidate(candidate), NOW);
-    assert_eq!(node.drain_actions(), vec![]);
-    assert_eq!(node.block_candidates(), vec![]);
-    assert!(!node.submit_seal(peer, candidate.hash(), seal(&candidate)));
-}
-
-#[test]
-fn a_candidate_that_breaks_a_header_rule_disconnects_its_sender() {
-    for reason in [
-        DisconnectReason::WrongTarget,
-        DisconnectReason::WrongBasePrice,
-        DisconnectReason::TimestampNotAfterParent,
-    ] {
-        let mut node = node_with(with_miner(config()));
-        let peer = pool_peer(&mut node, 1);
-        let valid = block_on(node.tip().hash, &[], 1).header;
-        let candidate = match reason {
-            DisconnectReason::WrongTarget => BlockHeader {
-                difficulty_target: Target(5),
-                ..valid
-            },
-            DisconnectReason::WrongBasePrice => BlockHeader {
-                base_price: valid.base_price + 1,
-                ..valid
-            },
-            _ => BlockHeader {
-                timestamp: config().genesis.timestamp,
-                ..valid
-            },
-        };
-        node.handle_message(peer, Message::Candidate(candidate), NOW);
-        let actions = node.drain_actions();
-        assert_eq!(disconnects(&actions), vec![(peer, reason)]);
-        assert_eq!(
-            candidate_lists(&actions),
-            Vec::<Vec<(PeerId, BlockHeader)>>::new()
-        );
-        assert_eq!(node.block_candidates(), vec![]);
-    }
-}
-
-#[test]
-fn a_miner_sends_a_seal_only_to_the_peer_that_holds_the_candidate() {
-    let mut node = node_with(with_miner(config()));
-    let (producer, other) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
-    let candidate = block_on(node.tip().hash, &[], 1).header;
-    node.handle_message(producer, Message::Candidate(candidate), NOW);
-    node.drain_actions();
-
-    // Not to a peer that did not send it, and not for another block.
-    assert!(!node.submit_seal(other, candidate.hash(), seal(&candidate)));
-    assert!(!node.submit_seal(producer, BlockHash::from([7; 32]), seal(&candidate)));
-    assert_eq!(node.drain_actions(), vec![]);
-
-    assert!(node.submit_seal(producer, candidate.hash(), seal(&candidate)));
-    assert_eq!(
-        node.drain_actions(),
-        vec![Action::Send {
-            peer: producer,
-            message: candidate_seal(&candidate),
-        }]
-    );
-}
-
-#[test]
-fn a_tip_change_drops_a_miners_candidates() {
-    let mut node = node_with(with_miner(config()));
-    let producer = pool_peer(&mut node, 1);
-    let genesis = node.tip().hash;
-    let candidate = block_on(genesis, &[], 1).header;
-    node.handle_message(producer, Message::Candidate(candidate), NOW);
-    node.drain_actions();
-
-    let block = block_on(genesis, &[], 2);
-    let actions = announce(&mut node, producer, &block);
-    assert_eq!(node.tip().hash, block.hash());
-    assert_eq!(candidate_lists(&actions), vec![vec![]]);
-    assert_eq!(node.block_candidates(), vec![]);
-    assert!(!node.submit_seal(producer, candidate.hash(), seal(&candidate)));
-}
-
-#[test]
-fn a_peers_candidate_goes_with_the_peer() {
-    let mut node = node_with(with_miner(config()));
-    let (first_producer, second_producer) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
-    let genesis = node.tip().hash;
-    let (first, second) = (
-        block_on(genesis, &[], 1).header,
-        block_on(genesis, &[], 2).header,
-    );
-    node.handle_message(first_producer, Message::Candidate(first), NOW);
-    node.handle_message(second_producer, Message::Candidate(second), NOW);
-    node.drain_actions();
-
-    node.peer_disconnected(first_producer, NOW);
-    assert_eq!(
-        candidate_lists(&node.drain_actions()),
-        vec![vec![(second_producer, second)]]
-    );
-    // A peer without a candidate leaves the list as it is.
-    let idle = pool_peer(&mut node, 3);
-    node.peer_disconnected(idle, NOW);
-    assert_eq!(
-        candidate_lists(&node.drain_actions()),
-        Vec::<Vec<(PeerId, BlockHeader)>>::new()
-    );
-}
-
-#[test]
-fn a_syncing_miner_keeps_no_candidate() {
-    let mut node = node_with(with_miner(config()));
-    // A peer with more work: the node syncs.
-    connect_with_work(&mut node, 1, true, Work(100));
-    assert!(!node.is_synced());
-    let candidate = block_on(node.tip().hash, &[], 1).header;
-    node.handle_message(PeerId(1), Message::Candidate(candidate), NOW);
-    let actions = node.drain_actions();
-    assert_eq!(disconnects(&actions), vec![]);
-    assert_eq!(node.block_candidates(), vec![]);
-}
-
-#[test]
-fn a_producer_and_a_miner_make_a_block_between_them() {
-    let mut producer = node_with(with_producer(config()));
-    let mut miner = node_with(with_miner(config()));
-    let (miner_id, producer_id) = (PeerId(1), PeerId(2));
-
-    // The two connect: each handles the other's handshake.
-    producer.peer_connected(miner_id, ip(1), Direction::Inbound, NOW);
-    miner.peer_connected(producer_id, ip(2), Direction::Outbound, NOW);
-    let mut to_miner = messages_to(&producer.drain_actions(), miner_id);
-    let mut to_producer = messages_to(&miner.drain_actions(), producer_id);
-    // Messages go back and forth until both are quiet.
-    let mut sealed_by_miner = false;
-    for _ in 0..10 {
-        for message in std::mem::take(&mut to_miner) {
-            miner.handle_message(producer_id, message, NOW);
-        }
-        if !sealed_by_miner && let Some((peer, candidate)) = miner.block_candidates().pop() {
-            let job_seal = BitcoinJob::new(&candidate.hash(), 0).unwrap().seal(0);
-            assert!(miner.submit_seal(peer, candidate.hash(), job_seal));
-            sealed_by_miner = true;
-        }
-        to_producer.extend(messages_to(&miner.drain_actions(), producer_id));
-        for message in std::mem::take(&mut to_producer) {
-            producer.handle_message(miner_id, message, NOW);
-        }
-        to_miner.extend(messages_to(&producer.drain_actions(), miner_id));
-    }
-
-    assert!(sealed_by_miner);
-    assert_eq!(producer.tip().height, Height(1));
-    assert_eq!(miner.tip(), producer.tip());
-    let block_hash = producer.tip().hash;
-    // Both hold the block with its seal, and the reward went to the producer.
-    for node in [&producer, &miner] {
-        assert!(node.storage().seal(block_hash).is_some());
-        assert_eq!(balance(node, PRODUCER), REWARD);
-    }
-}
+// Block candidates (design §6.5).
 
 #[test]
 fn blocks_that_share_their_held_bytes_get_no_shelter_from_the_sweep() {
@@ -5939,15 +6443,15 @@ fn a_page_in_flight_when_queued_headers_lose_their_parent_is_dropped_and_the_pee
     let next = block_on(grandchild.hash(), &[], 4);
     let announcer = pool_peer(&mut node, 2);
     announce(&mut node, announcer, &parent);
-    connect_with_work(&mut node, 1, true, Work(5));
+    connect_with_work(&mut node, 1, true, Work::from(10));
     let source = PeerId(1);
     // A full page: the next one is asked for at once.
     node.handle_message(
         source,
         Message::Headers(vec![
-            sealed(parent.header),
-            sealed(child.header),
-            sealed(grandchild.header),
+            with_aux_pow(parent.header),
+            with_aux_pow(child.header),
+            with_aux_pow(grandchild.header),
         ]),
         NOW,
     );
@@ -5961,61 +6465,15 @@ fn a_page_in_flight_when_queued_headers_lose_their_parent_is_dropped_and_the_pee
     node.drain_actions();
     assert!(!node.pending().contains(parent.hash()));
     node.handle_message(source, tx_ids_reply(&[child, grandchild]), NOW);
-    node.handle_message(source, Message::Headers(vec![sealed(next.header)]), NOW);
+    node.handle_message(
+        source,
+        Message::Headers(vec![with_aux_pow(next.header)]),
+        NOW,
+    );
     let actions = node.drain_actions();
     assert_eq!(disconnects(&actions), vec![]);
     assert!(!node.pending().contains(next.hash()));
     assert!(!node.peer(source).unwrap().is_syncing());
-}
-
-#[test]
-fn an_earlier_candidate_whose_transaction_was_replaced_is_stored_with_it() {
-    let mut node = node_with(with_producer(funded(&[(1, FUNDS), (2, FUNDS), (3, FUNDS)])));
-    node.drain_actions();
-    let (cheap, dear) = (transaction(1, 0, 10, 2, 5), transaction(1, 0, 12, 2, 5));
-    node.submit_transaction(cheap.clone(), NOW);
-    node.tick(NOW + 1);
-    let first = node.template().unwrap().clone();
-    assert_eq!(first.tx_ids, vec![cheap.tx_hash()]);
-
-    // A dearer transaction of the same nonce replaces it in the pool: it waits, and its row
-    // goes. The miner then seals the earlier candidate.
-    node.submit_transaction(dear, NOW + 1);
-    node.drain_actions();
-    assert!(node.waiting().contains(cheap.tx_hash()));
-    assert!(!node.storage().has_tx(cheap.tx_hash()));
-    let block_hash = node
-        .own_block_found(first.header, seal(&first.header), NOW + 2)
-        .unwrap();
-
-    // The block is stored with its transaction, written again from `waiting`.
-    assert_eq!(node.tip().hash, block_hash);
-    assert_eq!(node.storage().tx(cheap.tx_hash()), Some(cheap));
-}
-
-#[test]
-fn an_earlier_candidate_whose_transaction_is_held_nowhere_is_refused() {
-    let mut config = with_producer(funded(&[(1, FUNDS), (2, FUNDS), (3, FUNDS)]));
-    config.waiting_limits.ttl_secs = 5;
-    let mut node = node_with(config);
-    node.drain_actions();
-    let (cheap, dear) = (transaction(1, 0, 10, 2, 5), transaction(1, 0, 12, 2, 5));
-    node.submit_transaction(cheap.clone(), NOW);
-    node.tick(NOW + 1);
-    let first = node.template().unwrap().clone();
-    node.submit_transaction(dear, NOW + 1);
-    // `waiting` drops the replaced one too: it is held nowhere.
-    node.tick(NOW + 10);
-    node.drain_actions();
-    assert!(!node.waiting().contains(cheap.tx_hash()));
-    let tip = node.tip().hash;
-
-    // A seal of the earlier candidate cannot be stored: the block would lack a transaction.
-    assert_eq!(
-        node.own_block_found(first.header, seal(&first.header), NOW + 10),
-        Err(OwnBlockError::TransactionGone)
-    );
-    assert_eq!(node.tip().hash, tip);
 }
 
 #[test]
@@ -6099,7 +6557,7 @@ fn a_long_chain_of_pending_blocks_is_stored_when_its_first_block_completes() {
 struct ReadsTheParentsParent(FixedTargetRules);
 
 impl ConsensusRules for ReadsTheParentsParent {
-    fn chain_id(&self) -> crate::seal::ChainId {
+    fn chain_id(&self) -> ChainId {
         self.0.chain_id()
     }
 
@@ -6107,9 +6565,9 @@ impl ConsensusRules for ReadsTheParentsParent {
         &self,
         parent: &StoredHeader,
         ancestor: &dyn Fn(BlockHash) -> Option<StoredHeader>,
-    ) -> Option<Target> {
+    ) -> Option<CompactTarget> {
         (parent.height == Height::GENESIS || ancestor(parent.header.parent_hash).is_some())
-            .then_some(Target::EASIEST)
+            .then_some(CompactTarget::EASIEST)
     }
 
     fn next_base_price(&self, parent: &BlockHeader) -> u64 {
@@ -6121,9 +6579,12 @@ impl ConsensusRules for ReadsTheParentsParent {
     }
 }
 
-/// The headers of `blocks`, each with its seal.
-fn sealed_headers(blocks: &[RelayedBlock]) -> Vec<SealedHeader> {
-    blocks.iter().map(|block| sealed(block.header)).collect()
+/// The headers of `blocks`, each with its AuxPoW.
+fn headers_with_aux_pow(blocks: &[RelayedBlock]) -> Vec<HeaderWithAuxPow> {
+    blocks
+        .iter()
+        .map(|block| with_aux_pow(block.header))
+        .collect()
 }
 
 /// A node under [`ReadsTheParentsParent`] whose header sync with a peer resumes from the last
@@ -6156,9 +6617,8 @@ fn node_resuming_a_sync_past_forgotten_headers() -> (
             version: config.max_version,
             network: config.network,
             relay_txs: true,
-            seals_candidates: false,
             tip: genesis,
-            work: Work(u128::MAX),
+            work: Work::from(u128::MAX),
         }),
         NOW,
     );
@@ -6181,7 +6641,7 @@ fn node_resuming_a_sync_past_forgotten_headers() -> (
     // A full page of headers the node holds as pending blocks pauses the header sync.
     node.handle_message(
         peer,
-        Message::Headers(sealed_headers(&blocks[..page_len])),
+        Message::Headers(headers_with_aux_pow(&blocks[..page_len])),
         NOW,
     );
     assert!(node.peer(peer).unwrap().headers_paused);
@@ -6213,7 +6673,7 @@ fn a_page_whose_target_needs_a_forgotten_header_ends_the_sync_without_a_fault() 
         node_resuming_a_sync_past_forgotten_headers();
     node.handle_message(
         peer,
-        Message::Headers(sealed_headers(&blocks[page_len..page_len + 2])),
+        Message::Headers(headers_with_aux_pow(&blocks[page_len..page_len + 2])),
         forgotten_at,
     );
     let actions = node.drain_actions();
@@ -6227,32 +6687,36 @@ fn a_page_whose_target_needs_a_forgotten_header_ends_the_sync_without_a_fault() 
 }
 
 /// A header whose target is unknown is still held to the checks that do not need the missing
-/// ancestor: the seal, against the target the header carries, and the base price. A peer does
+/// ancestor: the AuxPoW, against the target the header carries, and the base price. A peer does
 /// not get junk past them by sending it where the node cannot judge the target.
 #[test]
-fn a_header_whose_target_is_unknown_is_still_refused_for_its_seal_or_base_price() {
+fn a_header_whose_target_is_unknown_is_still_refused_for_its_aux_pow_or_base_price() {
     let (_, _, blocks, page_len, _) = node_resuming_a_sync_past_forgotten_headers();
     let honest = blocks[page_len].header;
     let cases = [
         (
-            // The seal of another header.
-            SealedHeader {
+            // The AuxPoW of another header.
+            HeaderWithAuxPow {
                 header: honest,
-                seal: sealed(blocks[0].header).seal,
+                aux_pow: with_aux_pow(blocks[0].header).aux_pow,
             },
             DisconnectReason::InvalidProofOfWork,
         ),
         (
-            sealed(BlockHeader {
+            with_aux_pow(BlockHeader {
                 base_price: honest.base_price + 1,
                 ..honest
             }),
             DisconnectReason::WrongBasePrice,
         ),
     ];
-    for (sealed_header, reason) in cases {
+    for (header_with_aux_pow, reason) in cases {
         let (mut node, peer, _, _, forgotten_at) = node_resuming_a_sync_past_forgotten_headers();
-        node.handle_message(peer, Message::Headers(vec![sealed_header]), forgotten_at);
+        node.handle_message(
+            peer,
+            Message::Headers(vec![header_with_aux_pow]),
+            forgotten_at,
+        );
         assert_eq!(
             disconnects(&node.drain_actions()),
             vec![(peer, reason)],
@@ -6266,7 +6730,7 @@ fn a_header_whose_target_is_unknown_is_still_refused_for_its_seal_or_base_price(
 struct KnowsNoTarget(FixedTargetRules);
 
 impl ConsensusRules for KnowsNoTarget {
-    fn chain_id(&self) -> crate::seal::ChainId {
+    fn chain_id(&self) -> ChainId {
         self.0.chain_id()
     }
 
@@ -6274,7 +6738,7 @@ impl ConsensusRules for KnowsNoTarget {
         &self,
         _parent: &StoredHeader,
         _ancestor: &dyn Fn(BlockHash) -> Option<StoredHeader>,
-    ) -> Option<Target> {
+    ) -> Option<CompactTarget> {
         None
     }
 
@@ -6308,9 +6772,7 @@ fn a_producer_whose_rule_knows_no_target_offers_no_template() {
     assert_eq!(offered, vec![]);
 }
 
-// -------------------------------------------------------------------------------------------
-// Where the node holds a transaction (the RPC API's status query)
-// -------------------------------------------------------------------------------------------
+// Where the node holds a transaction (the RPC API's status query).
 
 #[test]
 fn a_transaction_is_found_in_a_block_the_pool_or_the_waiting_cache() {
@@ -6436,8 +6898,8 @@ fn a_start_that_finds_an_unconnected_stored_block_says_its_tip_is_not_the_best()
                 .plus(second.header.difficulty_target.work()),
             status: BlockStatus::Stored,
         },
-        seal: Some(second.seal.clone()),
-        tx_ids: vec![],
+        aux_pow: Some(second.aux_pow.clone()),
+        tx_list: vec![],
     }]);
     let mut node: TestNode = Node::new(config, storage, rules(), NOW);
     node.drain_actions();
@@ -6455,9 +6917,7 @@ fn a_start_that_finds_an_unconnected_stored_block_says_its_tip_is_not_the_best()
     assert_eq!(node.metrics().stored_block_scans, 1);
 }
 
-// ---------------------------------------------------------------------------------------
-// Candidates for a reward address (design §6.8)
-// ---------------------------------------------------------------------------------------
+// Candidates for a reward address (design §6.8).
 
 /// The refresh time of [`with_producer`]'s candidates, in seconds.
 const REFRESH_SECS: u64 = 30;
@@ -6490,12 +6950,12 @@ fn an_address_is_answered_with_the_same_candidate_while_the_tip_and_the_transact
     );
     assert_eq!(first.header.parent_hash, genesis);
     assert_eq!(first.header.timestamp, NOW);
-    // Asking makes no action: nothing is sent to a miner peer, and the template stands.
+    // Asking makes no action: nothing is sent to a peer, and the template stands.
     assert_eq!(node.drain_actions(), vec![]);
     assert_eq!(node.candidate_for(address(50), NOW), Ok(first));
 
-    // The clock alone makes no new candidate, however long: the template the miner peers
-    // get is stamped anew at every tick, the address's candidate is not.
+    // The clock alone makes no new candidate, however long: the template the node
+    // emits is stamped anew at every tick, the address's candidate is not.
     for seconds in [1, REFRESH_SECS - 1, REFRESH_SECS, 10 * REFRESH_SECS] {
         node.tick(NOW + seconds);
         assert_eq!(node.template().unwrap().header.timestamp, NOW + seconds);
@@ -6523,7 +6983,7 @@ fn two_addresses_get_two_candidates_of_one_template_that_differ_in_the_address_a
     deliver(&mut node, peer, &transaction(2, 0, 3, 7, 5));
     node.tick(NOW + 1);
     let template = node.template().unwrap().clone();
-    assert_eq!(template.tx_ids.len(), 2);
+    assert_eq!(template.tx_list.len(), 2);
     node.drain_actions();
     let num_tx_reads = node.storage().num_tx_reads.get();
 
@@ -6552,7 +7012,7 @@ fn two_addresses_get_two_candidates_of_one_template_that_differ_in_the_address_a
         }
     );
     assert_ne!(second.block_hash, first.block_hash);
-    // The candidate of the configured address is the block the miner peers were sent.
+    // The candidate of the configured address is the block of the template the node emitted.
     assert_eq!(of_the_config.header, template.header);
 
     // The credit is the reward and the priority fees: the transaction at priority 3 goes
@@ -6560,10 +7020,10 @@ fn two_addresses_get_two_candidates_of_one_template_that_differ_in_the_address_a
     let credit = REWARD + 3 * gas_creating() + 2 * gas();
     assert_eq!(first.credit, credit);
     assert_eq!(of_the_config.credit, credit);
-    // It is what applying the block credits: sealed through the miner-peer path, the block
-    // of the same template pays the configured address exactly that.
+    // It is what applying the block credits: the block of its candidate pays the configured
+    // address exactly that.
     assert_eq!(
-        node.own_block_found(template.header, seal(&template.header), NOW + 1),
+        node.aux_proof_submitted(of_the_config.block_hash, &proof_of(&of_the_config), NOW + 1),
         Ok(of_the_config.block_hash)
     );
     assert_eq!(*node.account(address(PRODUCER)).balance, credit);
@@ -6572,25 +7032,17 @@ fn two_addresses_get_two_candidates_of_one_template_that_differ_in_the_address_a
 #[test]
 fn a_new_tip_forgets_every_candidate_and_gives_each_address_a_new_one() {
     let mut node = node_with(with_producer(config()));
-    let template = node.template().unwrap().clone();
     let first = node.candidate_for(address(50), NOW).unwrap();
     let other = node.candidate_for(address(51), NOW).unwrap();
-    // A candidate made for an address is not one the miner peers were sent: the miner-peer
-    // path does not take a seal for it.
-    assert_eq!(
-        node.own_block_found(first.header, seal(&first.header), NOW),
-        Err(OwnBlockError::NotTheTemplate)
-    );
-    assert_eq!(
-        node.own_block_found(template.header, seal(&template.header), NOW),
-        Ok(template.header.hash())
-    );
-    assert_eq!(node.tip().hash, template.header.hash());
+    // The block of a third address's candidate becomes the tip.
+    let mined = mine_candidate(&mut node, address(PRODUCER), NOW);
+    assert_eq!(node.tip().hash, mined.block_hash);
     assert!(node.address_candidate(first.block_hash).is_none());
     assert!(node.address_candidate(other.block_hash).is_none());
+    assert!(node.address_candidate(mined.block_hash).is_none());
 
     let on_the_new_tip = node.candidate_for(address(50), NOW).unwrap();
-    assert_eq!(on_the_new_tip.header.parent_hash, template.header.hash());
+    assert_eq!(on_the_new_tip.header.parent_hash, mined.block_hash);
     assert_eq!(on_the_new_tip.height, Height(2));
     // One second after its parent, which was stamped at the clock's time.
     assert_eq!(on_the_new_tip.header.timestamp, NOW + 1);
@@ -6614,7 +7066,7 @@ fn new_transactions_give_an_address_a_new_candidate_only_once_the_refresh_time_p
     deliver(&mut node, peer, &tx);
     node.tick(NOW + 1);
     let with_tx = node.template().unwrap().clone();
-    assert_eq!(with_tx.tx_ids, vec![tx.tx_hash()]);
+    assert_eq!(listed_tx_ids(&with_tx.tx_list), vec![tx.tx_hash()]);
     // An address that asks for the first time gets the template as it is now.
     let newcomer = node.candidate_for(address(51), NOW + 1).unwrap();
     assert_eq!(
@@ -6674,7 +7126,7 @@ fn a_candidate_whose_transaction_left_the_pool_is_replaced_at_once() {
     let first = node.candidate_for(address(50), NOW + 1).unwrap();
     assert_eq!(
         first.header.tx_list_commitment,
-        tx_list_root(&[replaced.tx_hash()])
+        tx_list_root(&[TxListEntry::of_transaction(&replaced)])
     );
     let other_first = node.candidate_for(address(51), NOW + 1).unwrap();
     node.drain_actions();
@@ -6684,7 +7136,10 @@ fn a_candidate_whose_transaction_left_the_pool_is_replaced_at_once() {
     let replacement = transaction(1, 0, 5, 2, 100);
     deliver(&mut node, peer, &replacement);
     assert_eq!(templates(&node.drain_actions()), vec![]);
-    assert_eq!(node.template().unwrap().tx_ids, vec![replaced.tx_hash()]);
+    assert_eq!(
+        listed_tx_ids(&node.template().unwrap().tx_list),
+        vec![replaced.tx_hash()]
+    );
 
     // The next call rebuilds the template and answers with a candidate of it.
     let second = node.candidate_for(address(50), NOW + 1).unwrap();
@@ -6693,7 +7148,7 @@ fn a_candidate_whose_transaction_left_the_pool_is_replaced_at_once() {
         AddressCandidate {
             block_hash: second.header.hash(),
             header: BlockHeader {
-                tx_list_commitment: tx_list_root(&[replacement.tx_hash()]),
+                tx_list_commitment: tx_list_root(&[TxListEntry::of_transaction(&replacement)]),
                 ..first.header
             },
             height: Height(1),
@@ -6702,11 +7157,13 @@ fn a_candidate_whose_transaction_left_the_pool_is_replaced_at_once() {
         }
     );
     assert_ne!(second.block_hash, first.block_hash);
-    // The rebuilt template went to the miner-peer path as any other.
+    // The rebuilt template is emitted as any other.
     let rebuilt = templates(&node.drain_actions());
     assert_eq!(rebuilt.len(), 1);
     assert_eq!(
-        rebuilt[0].as_ref().map(|template| template.tx_ids.clone()),
+        rebuilt[0]
+            .as_ref()
+            .map(|template| listed_tx_ids(&template.tx_list)),
         Some(vec![replacement.tx_hash()])
     );
     // The earlier candidate is still remembered, and the new one stands.
@@ -6773,10 +7230,10 @@ fn a_node_with_no_template_refuses_a_candidate() {
     assert!(node.address_candidate(BlockHash::from([1; 32])).is_none());
 
     // A producer that syncs: a peer has more work, so block production stops, and the
-    // candidates made before are forgotten with those of the miner peers.
+    // candidates made before are forgotten.
     let mut node = node_with(with_producer(config()));
     let before = node.candidate_for(address(50), NOW).unwrap();
-    connect_with_work(&mut node, 1, true, Work(100));
+    connect_with_work(&mut node, 1, true, Work::from(200));
     assert!(node.template().is_none());
     assert_eq!(
         node.candidate_for(address(50), NOW + 1),
@@ -6808,7 +7265,7 @@ fn a_candidate_whose_income_passes_the_largest_amount_is_refused() {
     let peer = pool_peer(&mut node, 1);
     deliver(&mut node, peer, &transaction(1, 0, 2, 2, 100));
     node.tick(NOW + 1);
-    assert_eq!(node.template().unwrap().tx_ids.len(), 1);
+    assert_eq!(node.template().unwrap().tx_list.len(), 1);
     assert_eq!(
         node.candidate_for(address(51), NOW + 1),
         Err(CandidateRefusal::IncomeOverflows)
@@ -6819,7 +7276,6 @@ fn a_candidate_whose_income_passes_the_largest_amount_is_refused() {
         Arc::clone(node.producer_template().unwrap()),
         address(51),
         NOW + 1,
-        NOW + 1,
     );
     assert!(node.address_candidate(refused.block_hash()).is_none());
     assert_eq!(node.producer.as_ref().unwrap().candidates.len(), 1);
@@ -6828,11 +7284,9 @@ fn a_candidate_whose_income_passes_the_largest_amount_is_refused() {
 #[test]
 fn a_candidate_is_refused_while_its_block_would_be_stamped_too_far_ahead_of_the_clock() {
     let mut node = node_with(with_producer(config()));
-    let template = node.template().unwrap().clone();
-    assert_eq!(
-        node.own_block_found(template.header, seal(&template.header), NOW),
-        Ok(template.header.hash())
-    );
+    let mined = mine_candidate(&mut node, address(PRODUCER), NOW);
+    assert_eq!(mined.header.timestamp, NOW);
+    assert_eq!(node.producer.as_ref().unwrap().candidates.len(), 0);
     // The tip is stamped NOW, so its child is stamped NOW + 1 at the earliest. A clock that
     // went back by the bound less a second still takes it; a second further back does not.
     let bound = node.config().max_future_timestamp_secs;
@@ -6867,4 +7321,1849 @@ fn a_candidate_is_refused_from_the_moment_a_sync_starts() {
         Err(CandidateRefusal::NoTemplate)
     );
     assert!(node.address_candidate(before.block_hash).is_some());
+}
+
+// A proof of work for a candidate of a reward address (design §6.8).
+
+/// `aux_pow` in Namecoin's `CAuxPow` serialization, as pool software sends a proof: the parent
+/// block's hash as zeros, the coinbase at index 0, and this chain at index 0 of the aux tree.
+/// Each branch has fewer than 0xfd hashes.
+fn aux_pow_bytes(aux_pow: &AuxPow) -> Vec<u8> {
+    fn push_branch(bytes: &mut Vec<u8>, branch: &[Sha256dHash]) {
+        bytes.push(u8::try_from(branch.len()).expect("a count under 0xfd"));
+        for hash in branch {
+            bytes.extend_from_slice(&hash.0);
+        }
+    }
+    let mut bytes = aux_pow.coinbase_tx.as_slice().to_vec();
+    bytes.extend_from_slice(&[0; 32]);
+    push_branch(&mut bytes, aux_pow.coinbase_branch.as_slice());
+    bytes.extend_from_slice(&0u32.to_le_bytes());
+    push_branch(&mut bytes, aux_pow.aux_branch.as_slice());
+    bytes.extend_from_slice(&0u32.to_le_bytes());
+    bytes.extend_from_slice(&aux_pow.bitcoin_header);
+    bytes
+}
+
+/// The proof of work of `candidate`, as pool software sends it.
+fn proof_of(candidate: &AddressCandidate) -> Vec<u8> {
+    aux_pow_bytes(&aux_pow(&candidate.header))
+}
+
+/// Makes the producer's block that pays `reward_address`, in the one way there is: asks for
+/// the address's candidate and hands in its proof of work, both at `now`. Returns the
+/// candidate, whose block the node stored as its tip.
+fn mine_candidate(node: &mut TestNode, reward_address: Address, now: u64) -> AddressCandidate {
+    let candidate = node
+        .candidate_for(reward_address, now)
+        .expect("a producer with a template answers with a candidate");
+    assert_eq!(
+        node.aux_proof_submitted(candidate.block_hash, &proof_of(&candidate), now),
+        Ok(candidate.block_hash)
+    );
+    assert_eq!(node.tip().hash, candidate.block_hash);
+    candidate
+}
+
+#[test]
+fn a_proof_for_a_candidate_stores_its_block_which_pays_the_address_of_the_call() {
+    let mut node = node_with(with_producer(funded(&[(1, FUNDS), (2, FUNDS)])));
+    let peer = pool_peer(&mut node, 1);
+    let payment = transaction(1, 0, 2, 7, 5);
+    deliver(&mut node, peer, &payment);
+    node.tick(NOW + 1);
+    let first = node.candidate_for(address(50), NOW + 1).unwrap();
+    let second = node.candidate_for(address(51), NOW + 1).unwrap();
+    node.drain_actions();
+
+    // The proof comes for the second address's candidate.
+    assert_eq!(
+        node.aux_proof_submitted(second.block_hash, &proof_of(&second), NOW + 2),
+        Ok(second.block_hash)
+    );
+    // Its block is the tip, stored with the AuxPoW the proof holds and with its transactions.
+    assert_eq!(node.tip().hash, second.block_hash);
+    assert_eq!(node.tip().height, second.height);
+    assert_eq!(
+        node.storage().aux_pow(second.block_hash),
+        Some(aux_pow(&second.header))
+    );
+    // It pays the address of that call what the call said, and nobody else.
+    assert_eq!(second.credit, REWARD + 2 * gas_creating());
+    assert_eq!(*node.account(address(51)).balance, second.credit);
+    assert_eq!(*node.account(address(50)).balance, 0);
+    assert_eq!(*node.account(address(PRODUCER)).balance, 0);
+    // It is announced to the peer, as any block the node made is.
+    let announced = Message::BlockAnnounce(relayed(
+        second.header,
+        vec![TxListEntry::of_transaction(&payment)],
+    ));
+    assert!(messages_to(&node.drain_actions(), peer).contains(&announced));
+
+    // The tip changed: every candidate of the old tip is dropped, the mined one included.
+    assert_eq!(node.address_candidate(first.block_hash), None);
+    assert_eq!(node.address_candidate(second.block_hash), None);
+    assert_eq!(
+        node.aux_proof_submitted(first.block_hash, &proof_of(&first), NOW + 2),
+        Err(AuxProofRefusal::UnknownCandidate)
+    );
+    assert_eq!(
+        node.aux_proof_submitted(second.block_hash, &proof_of(&second), NOW + 2),
+        Err(AuxProofRefusal::UnknownCandidate)
+    );
+    assert_eq!(node.tip().hash, second.block_hash);
+    // The address's next candidate is on the new tip.
+    let next = node.candidate_for(address(50), NOW + 2).unwrap();
+    assert_eq!(next.header.parent_hash, second.block_hash);
+    assert_eq!(next.height, Height(2));
+}
+
+#[test]
+fn a_proof_for_a_hash_that_is_of_no_candidate_is_refused_before_it_is_read() {
+    let mut node = node_with(with_producer(config()));
+    let genesis = node.tip().hash;
+    let held = node.candidate_for(address(50), NOW).unwrap();
+    // A header of the same template that no call answered with: the one the node emitted,
+    // which pays the configured address.
+    let of_the_template = node.template().unwrap().header;
+    assert_ne!(of_the_template.hash(), held.block_hash);
+    assert_eq!(
+        node.aux_proof_submitted(
+            of_the_template.hash(),
+            &aux_pow_bytes(&aux_pow(&of_the_template)),
+            NOW
+        ),
+        Err(AuxProofRefusal::UnknownCandidate)
+    );
+    // The hash is looked up first: bytes that are no proof get the same answer.
+    assert_eq!(
+        node.aux_proof_submitted(BlockHash::from([9; 32]), &[], NOW),
+        Err(AuxProofRefusal::UnknownCandidate)
+    );
+    assert_eq!(node.tip().hash, genesis);
+
+    // A node that produces no blocks holds no candidate.
+    let mut not_a_producer = node_with(config());
+    assert_eq!(
+        not_a_producer.aux_proof_submitted(held.block_hash, &proof_of(&held), NOW),
+        Err(AuxProofRefusal::UnknownCandidate)
+    );
+}
+
+#[test]
+fn a_proof_for_a_candidate_forgotten_at_the_cap_is_refused() {
+    let mut node = node_with(with_candidate_cap(2));
+    let oldest = node.candidate_for(address(50), NOW).unwrap();
+    node.candidate_for(address(51), NOW).unwrap();
+    let newest = node.candidate_for(address(52), NOW).unwrap();
+    assert_eq!(newest.forgotten, Some(oldest.block_hash));
+    let genesis = node.tip().hash;
+    assert_eq!(
+        node.aux_proof_submitted(oldest.block_hash, &proof_of(&oldest), NOW),
+        Err(AuxProofRefusal::UnknownCandidate)
+    );
+    assert_eq!(node.tip().hash, genesis);
+    assert_eq!(
+        node.aux_proof_submitted(newest.block_hash, &proof_of(&newest), NOW),
+        Ok(newest.block_hash)
+    );
+}
+
+#[test]
+fn bytes_that_are_no_proof_are_refused_and_the_candidate_stays() {
+    let mut node = node_with(with_producer(config()));
+    let genesis = node.tip().hash;
+    let candidate = node.candidate_for(address(50), NOW).unwrap();
+    let proof = proof_of(&candidate);
+    node.drain_actions();
+
+    let mut with_a_byte_more = proof.clone();
+    with_a_byte_more.push(0);
+    for (bytes, error) in [
+        (&[][..], SubmittedAuxPowError::Truncated),
+        (&proof[..proof.len() - 1], SubmittedAuxPowError::Truncated),
+        (&with_a_byte_more[..], SubmittedAuxPowError::TrailingBytes),
+    ] {
+        assert_eq!(
+            node.aux_proof_submitted(candidate.block_hash, bytes, NOW),
+            Err(AuxProofRefusal::Undecodable(error))
+        );
+    }
+    // Nothing changed, and the proof itself is still taken.
+    assert_eq!(node.tip().hash, genesis);
+    assert_eq!(node.drain_actions(), vec![]);
+    assert_eq!(node.candidate_for(address(50), NOW), Ok(candidate));
+    assert_eq!(
+        node.aux_proof_submitted(candidate.block_hash, &proof, NOW),
+        Ok(candidate.block_hash)
+    );
+}
+
+#[test]
+fn a_proof_of_another_block_fails_the_check_and_the_candidate_stays() {
+    let mut node = node_with(with_producer(config()));
+    let genesis = node.tip().hash;
+    let candidate = node.candidate_for(address(50), NOW).unwrap();
+    let other = node.candidate_for(address(51), NOW).unwrap();
+    node.drain_actions();
+
+    // A proof that decodes and commits to the other address's candidate.
+    assert_eq!(
+        node.aux_proof_submitted(candidate.block_hash, &proof_of(&other), NOW),
+        Err(AuxProofRefusal::ProofFails(AuxPowError::WrongAuxRoot))
+    );
+    assert_eq!(node.tip().hash, genesis);
+    assert_eq!(node.storage().aux_pow(candidate.block_hash), None);
+    assert_eq!(node.drain_actions(), vec![]);
+    // A failed proof says nothing about the candidate: its own proof still completes it.
+    assert_eq!(
+        node.aux_proof_submitted(candidate.block_hash, &proof_of(&candidate), NOW),
+        Ok(candidate.block_hash)
+    );
+    assert_eq!(*node.account(address(50)).balance, REWARD);
+}
+
+#[test]
+fn a_proof_whose_transaction_is_no_coinbase_fails_and_the_candidate_stays() {
+    let mut node = node_with(with_producer(config()));
+    let genesis = node.tip().hash;
+    let candidate = node.candidate_for(address(50), NOW).unwrap();
+    node.drain_actions();
+
+    // The proof of the candidate with a transaction that spends an output: offset 5 is the
+    // first byte of the previous transaction's ID.
+    let proof = proof_of(&candidate);
+    let mut spends_an_output = proof.clone();
+    spends_an_output[5] = 1;
+    assert_eq!(
+        node.aux_proof_submitted(candidate.block_hash, &spends_an_output, NOW),
+        Err(AuxProofRefusal::ProofFails(AuxPowError::NotACoinbase(
+            CoinbaseError::PreviousOutputNotNull
+        )))
+    );
+    assert_eq!(node.tip().hash, genesis);
+    assert_eq!(node.storage().aux_pow(candidate.block_hash), None);
+    assert_eq!(node.drain_actions(), vec![]);
+    assert_eq!(
+        node.aux_proof_submitted(candidate.block_hash, &proof, NOW),
+        Ok(candidate.block_hash)
+    );
+}
+
+#[test]
+fn a_proof_is_stored_as_the_one_encoding_of_its_aux_pow_whatever_was_handed_in() {
+    let mut node = node_with(with_producer(config()));
+    let candidate = node.candidate_for(address(50), NOW).unwrap();
+    let aux_pow = aux_pow(&candidate.header);
+    let canonical = aux_pow.encode();
+
+    // As handed in: zeros for the parent block hash, and the coinbase with a witness of one
+    // item of 32 bytes (BIP 144: a marker and a flag after the version, the witness before
+    // the lock time).
+    let coinbase_tx = aux_pow.coinbase_tx.as_slice();
+    let (before_lock_time, lock_time) = coinbase_tx.split_at(coinbase_tx.len() - 4);
+    let mut handed_in = before_lock_time[..4].to_vec();
+    handed_in.extend_from_slice(&[0, 1]);
+    handed_in.extend_from_slice(&before_lock_time[4..]);
+    handed_in.extend_from_slice(&[1, 32]);
+    handed_in.extend_from_slice(&[0xee; 32]);
+    handed_in.extend_from_slice(lock_time);
+    handed_in.extend_from_slice(&[0; 32]);
+    handed_in.extend_from_slice(&canonical[coinbase_tx.len() + 32..]);
+    assert_eq!(handed_in.len(), canonical.len() + 2 + 34);
+    assert_eq!(
+        decode_exact::<AuxPow>(&handed_in),
+        Err(DecodeError::Invalid {
+            type_name: "AuxPow",
+            reason: "the coinbase transaction is serialized with a witness",
+        })
+    );
+
+    assert_eq!(
+        node.aux_proof_submitted(candidate.block_hash, &handed_in, NOW),
+        Ok(candidate.block_hash)
+    );
+    let stored = node.storage().aux_pow(candidate.block_hash).unwrap();
+    assert_eq!(stored, aux_pow);
+    assert_eq!(stored.encode(), canonical);
+    // The parent block hash of what is stored is the hash of the parent header.
+    assert_eq!(
+        canonical[coinbase_tx.len()..coinbase_tx.len() + 32],
+        Sha256dHash::of(&aux_pow.bitcoin_header).0
+    );
+}
+
+#[test]
+fn a_proof_handed_in_as_the_encoding_of_its_aux_pow_is_stored_byte_for_byte() {
+    let mut node = node_with(with_producer(config()));
+    let candidate = node.candidate_for(address(50), NOW).unwrap();
+    let handed_in = aux_pow(&candidate.header).encode();
+    assert_eq!(
+        node.aux_proof_submitted(candidate.block_hash, &handed_in, NOW),
+        Ok(candidate.block_hash)
+    );
+    assert_eq!(
+        node.storage()
+            .aux_pow(candidate.block_hash)
+            .map(|stored| stored.encode()),
+        Some(handed_in)
+    );
+}
+
+#[test]
+fn a_proof_that_names_another_slot_fails_the_check_and_the_candidate_stays() {
+    let mut node = node_with(with_producer(config()));
+    let genesis = node.tip().hash;
+    let candidate = node.candidate_for(address(50), NOW).unwrap();
+    node.drain_actions();
+
+    // The proof of the candidate, alone in its tree, whose only slot is 0, naming slot 1:
+    // the four bytes before the header.
+    let proof = proof_of(&candidate);
+    let chain_index_offset = proof.len() - BITCOIN_HEADER_BYTES - 4;
+    assert_eq!(proof[chain_index_offset..chain_index_offset + 4], [0; 4]);
+    let mut other_slot = proof.clone();
+    other_slot[chain_index_offset] = 1;
+    assert_eq!(
+        node.aux_proof_submitted(candidate.block_hash, &other_slot, NOW),
+        Err(AuxProofRefusal::ProofFails(AuxPowError::WrongChainIndex))
+    );
+    assert_eq!(node.tip().hash, genesis);
+    assert_eq!(node.storage().aux_pow(candidate.block_hash), None);
+    assert_eq!(node.drain_actions(), vec![]);
+    // With the slot it has, the same proof completes the candidate.
+    assert_eq!(
+        node.aux_proof_submitted(candidate.block_hash, &proof, NOW),
+        Ok(candidate.block_hash)
+    );
+    assert_eq!(node.tip().hash, candidate.block_hash);
+}
+
+#[test]
+fn a_proof_whose_header_lacks_the_work_fails_the_check() {
+    let mut node = Node::new(
+        with_producer(config()),
+        MemoryStorage::new(),
+        FixedTargetRules {
+            target: CompactTarget::HARDEST,
+            ..rules()
+        },
+        NOW,
+    );
+    let genesis = node.tip().hash;
+    let candidate = node.candidate_for(address(50), NOW).unwrap();
+    assert_eq!(candidate.header.difficulty_target, CompactTarget::HARDEST);
+    assert_eq!(
+        node.aux_proof_submitted(candidate.block_hash, &proof_of(&candidate), NOW),
+        Err(AuxProofRefusal::ProofFails(AuxPowError::WorkNotMet))
+    );
+    assert_eq!(node.tip().hash, genesis);
+    assert!(node.address_candidate(candidate.block_hash).is_some());
+}
+
+#[test]
+fn a_proof_for_an_earlier_candidate_is_taken_while_its_transactions_are_held() {
+    let mut node = node_with(with_producer(funded(&[(1, FUNDS), (2, FUNDS), (3, FUNDS)])));
+    node.drain_actions();
+    let (cheap, dear) = (transaction(1, 0, 10, 2, 5), transaction(1, 0, 12, 2, 5));
+    node.submit_transaction(cheap.clone(), NOW);
+    node.tick(NOW + 1);
+    let earlier = node.candidate_for(address(50), NOW + 1).unwrap();
+
+    // A dearer transaction of the same nonce replaces the candidate's in the pool, and the
+    // address gets a new candidate; the earlier one stays, and its transaction waits.
+    node.submit_transaction(dear.clone(), NOW + 1);
+    let later = node.candidate_for(address(50), NOW + 1).unwrap();
+    assert_eq!(
+        later.header.tx_list_commitment,
+        tx_list_root(&[TxListEntry::of_transaction(&dear)])
+    );
+    assert!(node.waiting().contains(cheap.tx_hash()));
+    assert!(!node.storage().has_tx(cheap.tx_hash()));
+
+    // The pool's miners were still on the earlier candidate: its proof makes its block.
+    assert_eq!(
+        node.aux_proof_submitted(earlier.block_hash, &proof_of(&earlier), NOW + 2),
+        Ok(earlier.block_hash)
+    );
+    assert_eq!(node.tip().hash, earlier.block_hash);
+    assert_eq!(node.storage().tx(cheap.tx_hash()), Some(cheap));
+    assert_eq!(*node.account(address(50)).balance, earlier.credit);
+}
+
+#[test]
+fn a_proof_for_a_candidate_whose_transaction_is_held_nowhere_stores_no_block() {
+    let mut config = with_producer(funded(&[(1, FUNDS), (2, FUNDS), (3, FUNDS)]));
+    config.waiting_limits.ttl_secs = 5;
+    let mut node = node_with(config);
+    let (cheap, dear) = (transaction(1, 0, 10, 2, 5), transaction(1, 0, 12, 2, 5));
+    node.submit_transaction(cheap.clone(), NOW);
+    node.tick(NOW + 1);
+    let earlier = node.candidate_for(address(50), NOW + 1).unwrap();
+    node.submit_transaction(dear, NOW + 1);
+    // `waiting` drops the replaced one too: it is held nowhere.
+    node.tick(NOW + 10);
+    node.drain_actions();
+    assert!(!node.waiting().contains(cheap.tx_hash()));
+    let tip = node.tip().hash;
+
+    assert_eq!(
+        node.aux_proof_submitted(earlier.block_hash, &proof_of(&earlier), NOW + 10),
+        Err(AuxProofRefusal::TransactionGone)
+    );
+    assert_eq!(node.tip().hash, tip);
+    assert_eq!(node.storage().aux_pow(earlier.block_hash), None);
+    assert_eq!(node.drain_actions(), vec![]);
+}
+
+#[test]
+fn a_proof_is_refused_from_the_moment_a_sync_starts() {
+    let mut node = node_with(with_producer(config()));
+    let peer = pool_peer(&mut node, 1);
+    let genesis = node.tip().hash;
+    let candidate = node.candidate_for(address(50), NOW).unwrap();
+    // A block on a parent the node does not hold starts a header sync with its announcer.
+    // The candidate is still held, since the template is rebuilt only at the next tick.
+    let orphan = block_on(BlockHash::from([9; 32]), &[], 1);
+    announce(&mut node, peer, &orphan);
+    assert!(!node.is_synced());
+    assert!(node.address_candidate(candidate.block_hash).is_some());
+    assert_eq!(
+        node.aux_proof_submitted(candidate.block_hash, &proof_of(&candidate), NOW),
+        Err(AuxProofRefusal::Syncing)
+    );
+    assert_eq!(node.tip().hash, genesis);
+    assert_eq!(node.storage().aux_pow(candidate.block_hash), None);
+}
+
+/// A producing node with accounts 1, 2 and 3 funded, and its first template taken.
+fn producing_node() -> TestNode {
+    let mut node = node_with(with_producer(funded(&[(1, FUNDS), (2, FUNDS), (3, FUNDS)])));
+    node.tick(NOW);
+    node.drain_actions();
+    node
+}
+
+#[test]
+fn test_a_later_transaction_signed_by_a_key_that_is_not_the_accounts_is_refused_by_the_rule() {
+    let mut node = new_node();
+    let peer = pool_peer(&mut node, 1);
+    let first = transaction(1, 0, 2, 2, 100);
+    deliver(&mut node, peer, &first);
+    let block = block_on(node.tip().hash, &[&first], 1);
+    announce(&mut node, peer, &block);
+    assert_eq!(nonce(&node, 1), 1);
+    let num_verified = node.metrics().signatures_verified;
+
+    // Account 1's next transaction under key 77's signature: a later transaction carries no
+    // declaration, so only the state says that the key is not the account's. That is a
+    // refusal by a rule of execution, before any signature is verified, and no fault of
+    // whoever offers it.
+    let wrong_key = signed_by(77, body(1, 1, 2, 2, 100));
+    let refusal = Refusal::RuleNotMet(TxFailure::NotAKey {
+        role: SignerRole::Owner,
+        key_hash: key_hash(77),
+    });
+    assert_eq!(
+        node.submit_transaction(wrong_key.clone(), NOW),
+        SubmitOutcome::Placed(Placement::Refused(refusal))
+    );
+    let actions = deliver(&mut node, peer, &wrong_key);
+    assert!(disconnects(&actions).is_empty());
+    assert!(bans(&actions).is_empty());
+    assert!(node.pool().is_empty());
+    assert!(!node.storage().has_tx(wrong_key.tx_hash()));
+    assert_eq!(node.metrics().signatures_verified, num_verified);
+    assert_eq!(node.metrics().invalid_signatures, 0);
+    // Under the account's key the same body is admitted.
+    let rightly_signed = signed_by(1, body(1, 1, 2, 2, 100));
+    assert_eq!(
+        node.submit_transaction(rightly_signed, NOW),
+        SubmitOutcome::Placed(Placement::Pool)
+    );
+}
+
+#[test]
+fn test_a_template_leaves_out_a_transaction_that_fails_and_the_last_ones_above_the_gas_limit() {
+    let mut node = producing_node();
+    let first = transaction(1, 0, 2, 2, 100);
+    // Not valid on the tip: account 2's nonce is 0.
+    let ahead = transaction(2, 1, 2, 1, 100);
+    let third = transaction(3, 0, 2, 1, 100);
+    // Not valid after `first`: account 1's nonce is then 1.
+    let again = transaction(1, 0, 2, 3, 100);
+    // Not valid on the tip either: account 3's nonce is 0.
+    let far_ahead = transaction(3, 4, 2, 1, 100);
+    node.storage.write(
+        [&first, &ahead, &third, &again, &far_ahead]
+            .into_iter()
+            .map(|transaction| WriteOp::PutTx {
+                transaction: transaction.clone(),
+            })
+            .collect(),
+    );
+    let selected = vec![first.tx_hash(), ahead.tx_hash(), third.tx_hash()];
+    let entries: HashMap<TxHash, TxListEntry> = [&first, &ahead, &third, &again, &far_ahead]
+        .into_iter()
+        .map(|tx| (tx.tx_hash(), TxListEntry::of_transaction(tx)))
+        .collect();
+    let producer = node.producer.as_ref().expect("a producing node");
+    let no_release = release_commitment(&[]);
+    let parent = node.tip().hash;
+    let grid_cell = (NOW + 1) / 60;
+    let block_of = |selection: &[TxHash], tx_ids: &[TxHash], gas: u64| {
+        let tx_list: Vec<TxListEntry> = tx_ids.iter().map(|tx_id| entries[tx_id]).collect();
+        BuiltBlock {
+            parent,
+            selection: selection.to_vec(),
+            grid_cell,
+            content: BlockContent {
+                gas,
+                tx_list_commitment: tx_list_root(&tx_list),
+                release_commitment: no_release,
+                // Each pays its priority of 2 per unit of gas: the price is far above the base.
+                priority_fees: 2 * u128::from(gas),
+            },
+            tx_list,
+        }
+    };
+
+    // The failing transaction is left out and named, and the two others are the block.
+    let kept = vec![first.tx_hash(), third.tx_hash()];
+    assert_eq!(
+        node.template_block(producer, selected.clone(), 1, NOW + 1),
+        Some((
+            block_of(&kept, &kept, 2 * one_transfer_gas()),
+            vec![ahead.tx_hash()]
+        ))
+    );
+
+    // Several failing transactions among the valid ones: the block of the valid ones alone,
+    // and every failing one named.
+    let with_failures = vec![
+        first.tx_hash(),
+        again.tx_hash(),
+        ahead.tx_hash(),
+        third.tx_hash(),
+    ];
+    assert_eq!(
+        node.template_block(producer, with_failures, 1, NOW + 1),
+        Some((
+            block_of(&kept, &kept, 2 * one_transfer_gas()),
+            vec![again.tx_hash(), ahead.tx_hash()]
+        ))
+    );
+    // Every one fails: an empty block, and both named.
+    assert_eq!(
+        node.template_block(
+            producer,
+            vec![far_ahead.tx_hash(), ahead.tx_hash()],
+            1,
+            NOW + 1
+        ),
+        Some((
+            block_of(&[], &[], 0),
+            vec![far_ahead.tx_hash(), ahead.tx_hash()]
+        ))
+    );
+
+    // A limit that the two pass by one unit of gas: the last one is left out too. It did
+    // not fail, so it is not named and stays in the selection the block is kept under. At
+    // exactly their gas both stay.
+    let producer_state = node.producer.take().expect("a producing node");
+    node.config.block_gas_limit = 2 * one_transfer_gas();
+    assert_eq!(
+        node.template_block(&producer_state, selected.clone(), 1, NOW + 1),
+        Some((
+            block_of(&kept, &kept, 2 * one_transfer_gas()),
+            vec![ahead.tx_hash()]
+        ))
+    );
+    node.config.block_gas_limit = 2 * one_transfer_gas() - 1;
+    let only_first = vec![first.tx_hash()];
+    assert_eq!(
+        node.template_block(&producer_state, selected, 1, NOW + 1),
+        Some((
+            block_of(&kept, &only_first, one_transfer_gas()),
+            vec![ahead.tx_hash()]
+        ))
+    );
+}
+
+#[test]
+fn test_the_stronger_signer_set_takes_the_accounts_place_in_the_pool_whatever_the_prices() {
+    let mut node = new_node();
+    // The pool's transaction of account 1, at price 100 and priority 50. The margin is 10
+    // percent.
+    let pooled_tx = TxHash(Digest([7; 32]));
+    let pooled = |signer_set: SignerSet| PoolEntry {
+        sender: address(1),
+        nonce: 0,
+        signer_set,
+        gas: 15,
+        price: 100,
+        priority: 50,
+        size_bytes: 100,
+        first_seen: NOW,
+        announced_by: BTreeSet::new(),
+    };
+    let offered = |signer_set: SignerSet, price: u128, priority: u128| ActionBody {
+        signer_set,
+        price: Amount(price),
+        priority: Amount(priority),
+        ..body(1, 0, 0, 2, 100)
+    };
+    assert_eq!(
+        node.replaces_pool_tx(&offered(SignerSet::Both, 1_000, 1_000)),
+        None
+    );
+    let sets = [SignerSet::Guardian, SignerSet::Owner, SignerSet::Both];
+    for (pooled_strength, pooled_set) in sets.into_iter().enumerate() {
+        node.pool.insert(pooled_tx, pooled(pooled_set));
+        for (offered_strength, offered_set) in sets.into_iter().enumerate() {
+            // (price, priority, whether a transaction of the same set replaces): the least
+            // prices, the margin on both, and one unit below it on either.
+            for (price, priority, meets_margin) in [
+                (1, 0, false),
+                (110, 55, true),
+                (109, 55, false),
+                (110, 54, false),
+                (u128::MAX, u128::MAX, true),
+            ] {
+                let replaces = match offered_strength.cmp(&pooled_strength) {
+                    core::cmp::Ordering::Greater => true,
+                    core::cmp::Ordering::Equal => meets_margin,
+                    core::cmp::Ordering::Less => false,
+                };
+                assert_eq!(
+                    node.replaces_pool_tx(&offered(offered_set, price, priority)),
+                    Some(replaces),
+                    "{offered_set} at ({price}, {priority}) on {pooled_set}"
+                );
+            }
+        }
+        node.pool.remove(pooled_tx);
+    }
+}
+
+#[test]
+fn test_a_delayed_transfer_is_released_by_a_later_block_that_commits_to_the_outcome() {
+    // An account of key 1 whose transfers wait a minute, the shortest delay of the test
+    // network.
+    const DELAY_SECONDS: u64 = 60;
+    const AMOUNT: u128 = 1_000;
+    let declaration = AccountDeclaration {
+        definition: AccountDefinition::new(
+            vec![key_hash(1)],
+            1,
+            AccountDelays::without_recovery(DELAY_SECONDS).unwrap(),
+            vec![],
+            None,
+        )
+        .unwrap(),
+        salt: Salt([1; 32]),
+    };
+    let sender = declaration.address();
+    let mut config = with_producer(funded(&[]));
+    config.genesis_accounts = vec![(sender, FUNDS)];
+    let mut node = node_with(config);
+    node.tick(NOW);
+    node.drain_actions();
+    let peer = pool_peer(&mut node, 1);
+    let delayed = signed_by(
+        1,
+        ActionBody {
+            sender,
+            declaration: Some(declaration),
+            ..body(1, 0, 2, 9, AMOUNT)
+        },
+    );
+    deliver(&mut node, peer, &delayed);
+    assert!(node.pool().contains(delayed.tx_hash()));
+
+    // The block that holds the request: nothing is due, so it commits to no outcome, and the
+    // recipient is not paid.
+    node.tick(NOW + 1);
+    let requesting = templates(&node.drain_actions())
+        .pop()
+        .flatten()
+        .expect("a template with the request");
+    assert_eq!(listed_tx_ids(&requesting.tx_list), vec![delayed.tx_hash()]);
+    assert_eq!(
+        requesting.header.release_commitment,
+        release_commitment(&[])
+    );
+    let requested_at = requesting.header.timestamp;
+    let request_block = relayed(requesting.header, requesting.tx_list);
+    node.handle_message(peer, Message::BlockAnnounce(request_block.clone()), NOW + 1);
+    node.drain_actions();
+    assert_eq!(node.tip().hash, request_block.hash());
+    assert_eq!(balance(&node, 9), 0);
+    assert_eq!(node.metrics().state_invalid_blocks, 0);
+
+    // The transfer is due a minute after its block, rounded up to the network's time grid,
+    // which is a minute too: later than the delay alone, and by less than a cell.
+    let due_time = node
+        .config
+        .delay_params
+        .delay_bounds()
+        .time_grid()
+        .due(requested_at, DELAY_SECONDS);
+    assert_eq!(due_time % 60, 0);
+    assert!((requested_at + DELAY_SECONDS..requested_at + 2 * DELAY_SECONDS).contains(&due_time));
+    // A block a second before it releases nothing.
+    node.tick(due_time - 1);
+    let early = templates(&node.drain_actions())
+        .pop()
+        .flatten()
+        .expect("an empty template");
+    assert_eq!(early.header.timestamp, due_time - 1);
+    assert_eq!(early.header.release_commitment, release_commitment(&[]));
+
+    // At the due time the node's template commits to the release.
+    node.tick(due_time);
+    let releasing = templates(&node.drain_actions())
+        .pop()
+        .flatten()
+        .expect("a template that releases");
+    assert_eq!(releasing.header.timestamp, due_time);
+    assert_eq!(listed_tx_ids(&releasing.tx_list), vec![]);
+    let released = release_commitment(&[ReleaseOutcome {
+        tx_id: delayed.tx_hash(),
+        effect: ReleaseEffect::Released,
+    }]);
+    assert_eq!(releasing.header.release_commitment, released);
+
+    // A block at that time that commits to no outcome is invalid; the template's is applied,
+    // and pays the recipient.
+    let silent = relayed(
+        BlockHeader {
+            release_commitment: release_commitment(&[]),
+            ..releasing.header
+        },
+        vec![],
+    );
+    node.handle_message(peer, Message::BlockAnnounce(silent), due_time);
+    node.drain_actions();
+    assert_eq!(node.metrics().state_invalid_blocks, 1);
+    assert_eq!(node.tip().hash, request_block.hash());
+    let release_block = relayed(releasing.header, vec![]);
+    node.handle_message(
+        peer,
+        Message::BlockAnnounce(release_block.clone()),
+        due_time,
+    );
+    node.drain_actions();
+    assert_eq!(node.tip().hash, release_block.hash());
+    assert_eq!(node.metrics().state_invalid_blocks, 1);
+    assert_eq!(balance(&node, 9), AMOUNT);
+}
+
+/// The delay of the account of [`node_with_a_waiting_transfer`]: a minute, the cell of the
+/// test network's time grid.
+const WAITING_TRANSFER_DELAY_SECONDS: u64 = 60;
+/// The amount of the transfer of [`node_with_a_waiting_transfer`]: most of its account's funds.
+const WAITING_TRANSFER_AMOUNT: u128 = 6_000_000;
+/// An amount the account of [`node_with_a_waiting_transfer`] covers before its transfer is
+/// released and not after.
+const UNCOVERED_AFTER_RELEASE: u128 = 5_000_000;
+
+/// A producer whose tip holds the request of a transfer of [`WAITING_TRANSFER_AMOUNT`] from an
+/// account of key 1 whose transfers wait [`WAITING_TRANSFER_DELAY_SECONDS`]. Returns the
+/// node, the pool peer the transfer came from, the transfer, and the time it is due.
+fn node_with_a_waiting_transfer() -> (TestNode, PeerId, Transaction, u64) {
+    node_with_a_waiting_transfer_and_candidate_cap(CandidateCap::DEFAULT)
+}
+
+/// [`node_with_a_waiting_transfer`], whose book of candidates holds at most `candidate_cap`.
+fn node_with_a_waiting_transfer_and_candidate_cap(
+    candidate_cap: CandidateCap,
+) -> (TestNode, PeerId, Transaction, u64) {
+    let declaration = AccountDeclaration {
+        definition: AccountDefinition::new(
+            vec![key_hash(1)],
+            1,
+            AccountDelays::without_recovery(WAITING_TRANSFER_DELAY_SECONDS).unwrap(),
+            vec![],
+            None,
+        )
+        .unwrap(),
+        salt: Salt([1; 32]),
+    };
+    let sender = declaration.address();
+    let mut config = with_producer(funded(&[]));
+    config.genesis_accounts = vec![(sender, FUNDS)];
+    config
+        .producer
+        .as_mut()
+        .expect("a producer's config")
+        .candidate_cap = candidate_cap;
+    let mut node = node_with(config);
+    node.tick(NOW);
+    node.drain_actions();
+    let peer = pool_peer(&mut node, 1);
+    let first = signed_by(
+        1,
+        ActionBody {
+            sender,
+            declaration: Some(declaration),
+            ..body(1, 0, 2, 9, WAITING_TRANSFER_AMOUNT)
+        },
+    );
+    deliver(&mut node, peer, &first);
+    node.tick(NOW + 1);
+    let requesting = templates(&node.drain_actions())
+        .pop()
+        .flatten()
+        .expect("a template with the request");
+    let requested_at = requesting.header.timestamp;
+    let request_block = relayed(requesting.header, requesting.tx_list);
+    node.handle_message(peer, Message::BlockAnnounce(request_block.clone()), NOW + 1);
+    node.drain_actions();
+    assert_eq!(node.tip().hash, request_block.hash());
+    let due_time = node
+        .config
+        .delay_params
+        .delay_bounds()
+        .time_grid()
+        .due(requested_at, WAITING_TRANSFER_DELAY_SECONDS);
+    (node, peer, first, due_time)
+}
+
+/// The next transfer of the account of [`node_with_a_waiting_transfer`], of `amount`, with
+/// `priority`.
+fn next_transfer(first: &Transaction, priority: u128, amount: u128) -> Transaction {
+    signed_by(
+        1,
+        ActionBody {
+            sender: first.action_body().sender,
+            ..body(1, 1, priority, 9, amount)
+        },
+    )
+}
+
+#[test]
+fn test_admission_reads_the_tip_alone_and_a_transaction_that_fails_in_a_template_is_dropped() {
+    const FIRST_AMOUNT: u128 = WAITING_TRANSFER_AMOUNT;
+    const SECOND_AMOUNT: u128 = UNCOVERED_AFTER_RELEASE;
+    let (mut node, peer, first, due_time) = node_with_a_waiting_transfer();
+    let sender = first.action_body().sender;
+
+    // The account's next transfer is covered on the tip's state, where the first has not
+    // been released: it is admitted, and a block stamped before the release holds it.
+    let second = next_transfer(&first, 2, SECOND_AMOUNT);
+    assert!(*node.account(sender).balance < FIRST_AMOUNT + SECOND_AMOUNT);
+    deliver(&mut node, peer, &second);
+    assert!(node.pool().contains(second.tx_hash()));
+    node.tick(due_time - 1);
+    let before_release = templates(&node.drain_actions())
+        .pop()
+        .flatten()
+        .expect("a template with the second transfer");
+    assert_eq!(before_release.header.timestamp, due_time - 1);
+    assert_eq!(
+        listed_tx_ids(&before_release.tx_list),
+        vec![second.tx_hash()]
+    );
+    assert!(node.pool().contains(second.tx_hash()));
+    assert_eq!(node.metrics().txs_dropped_in_template, 0);
+
+    // The recipient of the first transfer is paid by the next block's release phase, which
+    // admission does not run, whatever the clock says: its own transfer is not covered on
+    // the tip's state and is refused.
+    let by_recipient = transaction(9, 0, 2, 2, 1_000);
+    assert_eq!(
+        node.submit_transaction(by_recipient.clone(), due_time),
+        SubmitOutcome::Placed(Placement::Refused(Refusal::BalanceNotCovered))
+    );
+
+    // The block stamped at the release time releases the first transfer, which leaves the
+    // second one uncovered: it fails in the template, and is dropped from the pool and from
+    // the tables.
+    node.tick(due_time);
+    let releasing = templates(&node.drain_actions())
+        .pop()
+        .flatten()
+        .expect("a template that releases");
+    assert_eq!(releasing.header.timestamp, due_time);
+    assert_eq!(listed_tx_ids(&releasing.tx_list), vec![]);
+    assert_eq!(
+        releasing.header.release_commitment,
+        release_commitment(&[ReleaseOutcome {
+            tx_id: first.tx_hash(),
+            effect: ReleaseEffect::Released,
+        }])
+    );
+    assert!(!node.pool().contains(second.tx_hash()));
+    assert!(node.pool().is_empty());
+    assert!(!node.storage().has_tx(second.tx_hash()));
+    assert_eq!(node.metrics().txs_dropped_in_template, 1);
+    // The next template has nothing to drop.
+    node.tick(due_time + 1);
+    node.drain_actions();
+    assert_eq!(node.metrics().txs_dropped_in_template, 1);
+
+    // Once a block has released the transfer, the recipient's transaction is covered.
+    let release_block = relayed(releasing.header, vec![]);
+    node.handle_message(
+        peer,
+        Message::BlockAnnounce(release_block.clone()),
+        due_time,
+    );
+    node.drain_actions();
+    assert_eq!(node.tip().hash, release_block.hash());
+    assert_eq!(balance(&node, 9), FIRST_AMOUNT);
+    assert_eq!(
+        node.submit_transaction(by_recipient, due_time),
+        SubmitOutcome::Placed(Placement::Pool)
+    );
+}
+
+#[test]
+fn test_a_candidate_that_lists_a_transaction_a_later_template_dropped_is_still_mined() {
+    let (mut node, peer, first, due_time) = node_with_a_waiting_transfer();
+    let second = next_transfer(&first, 2, UNCOVERED_AFTER_RELEASE);
+    deliver(&mut node, peer, &second);
+    node.tick(due_time - 1);
+    let before_release = templates(&node.drain_actions())
+        .pop()
+        .flatten()
+        .expect("a template with the second transfer");
+    assert_eq!(
+        listed_tx_ids(&before_release.tx_list),
+        vec![second.tx_hash()]
+    );
+    // The candidate of that template for the configured address is the template's block.
+    let candidate = node.candidate_for(address(PRODUCER), due_time - 1).unwrap();
+    assert_eq!(candidate.header, before_release.header);
+    // The template that releases the first transfer drops the second, which it leaves
+    // uncovered.
+    node.tick(due_time);
+    node.drain_actions();
+    assert!(!node.pool().contains(second.tx_hash()));
+    assert!(!node.storage().has_tx(second.tx_hash()));
+    assert_eq!(node.metrics().txs_dropped_in_template, 1);
+
+    // The candidate stamped before the release is still a valid block, and a proof of work
+    // for it stores it with the dropped transaction.
+    assert_eq!(
+        node.aux_proof_submitted(candidate.block_hash, &proof_of(&candidate), due_time),
+        Ok(candidate.block_hash)
+    );
+    node.drain_actions();
+    assert_eq!(node.tip().hash, candidate.block_hash);
+    assert_eq!(node.storage().tx(second.tx_hash()), Some(second.clone()));
+    assert_eq!(
+        *node.account(first.action_body().sender).nonce,
+        2,
+        "the block holds the second transfer"
+    );
+    // The new tip forgot every candidate of the old one, and their transactions.
+    let producer = node.producer.as_ref().unwrap();
+    assert_eq!(producer.candidates.len(), 0);
+    assert_eq!(producer.candidate_txs.len(), 0);
+}
+
+#[test]
+fn test_a_proof_for_a_candidate_many_templates_old_stores_its_block_with_a_dropped_transaction() {
+    /// How many templates follow the one that drops the transaction. The body is kept for
+    /// the candidate however many they are.
+    const NUM_LATER_TEMPLATES: u64 = 17;
+    let (mut node, peer, first, due_time) = node_with_a_waiting_transfer();
+    let second = next_transfer(&first, 2, UNCOVERED_AFTER_RELEASE);
+    deliver(&mut node, peer, &second);
+    node.tick(due_time - 1);
+    let candidate = node.candidate_for(address(50), due_time - 1).unwrap();
+    assert_eq!(
+        candidate.header.tx_list_commitment,
+        tx_list_root(&[TxListEntry::of_transaction(&second)])
+    );
+    node.drain_actions();
+
+    // The template that releases the first transfer drops the second, and a new template
+    // follows at every second after it: none of them lists the dropped transaction.
+    let mut later_templates = Vec::new();
+    for now in due_time..=due_time + NUM_LATER_TEMPLATES {
+        node.tick(now);
+        later_templates.extend(templates(&node.drain_actions()).into_iter().flatten());
+    }
+    assert_eq!(
+        later_templates
+            .iter()
+            .map(|template| (template.header.timestamp, template.tx_list.len()))
+            .collect::<Vec<_>>(),
+        (due_time..=due_time + NUM_LATER_TEMPLATES)
+            .map(|timestamp| (timestamp, 0))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(later_templates.len(), 18);
+    assert!(!node.pool().contains(second.tx_hash()));
+    assert!(!node.waiting().contains(second.tx_hash()));
+    assert!(!node.storage().has_tx(second.tx_hash()));
+    assert_eq!(node.metrics().txs_dropped_in_template, 1);
+
+    // The book still holds the candidate, so the node still holds the transaction's body:
+    // the proof stores the block whole, and is not refused as
+    // `AuxProofRefusal::TransactionGone`.
+    let now = due_time + NUM_LATER_TEMPLATES;
+    assert_eq!(
+        node.aux_proof_submitted(candidate.block_hash, &proof_of(&candidate), now),
+        Ok(candidate.block_hash)
+    );
+    assert_eq!(node.tip().hash, candidate.block_hash);
+    assert_eq!(node.storage().tx(second.tx_hash()), Some(second.clone()));
+    assert_eq!(
+        *node.account(first.action_body().sender).nonce,
+        2,
+        "the block holds the second transfer"
+    );
+    assert_eq!(*node.account(address(50)).balance, candidate.credit);
+}
+
+/// The transactions a producer keeps for its candidates after a template dropped them from
+/// the pool, by ID.
+fn kept_candidate_txs(node: &TestNode) -> Vec<(TxHash, Transaction)> {
+    let mut kept: Vec<(TxHash, Transaction)> = node
+        .producer
+        .as_ref()
+        .expect("a producer")
+        .candidate_txs
+        .iter()
+        .map(|(tx_id, transaction)| (*tx_id, transaction.clone()))
+        .collect();
+    kept.sort_by_key(|(tx_id, _)| *tx_id);
+    kept
+}
+
+#[test]
+fn test_a_dropped_transaction_is_kept_until_the_book_forgets_the_last_candidate_listing_it() {
+    let (mut node, peer, first, due_time) =
+        node_with_a_waiting_transfer_and_candidate_cap(CandidateCap::new(2).unwrap());
+    let second = next_transfer(&first, 2, UNCOVERED_AFTER_RELEASE);
+    deliver(&mut node, peer, &second);
+    node.tick(due_time - 1);
+    // A full book: both candidates list the second transfer.
+    let listing = [50, 51].map(|seed| node.candidate_for(address(seed), due_time - 1).unwrap());
+    for candidate in &listing {
+        assert_eq!(
+            candidate.header.tx_list_commitment,
+            tx_list_root(&[TxListEntry::of_transaction(&second)])
+        );
+        assert_eq!(candidate.forgotten, None);
+    }
+    // Nothing is kept of a transaction the pool holds.
+    assert_eq!(kept_candidate_txs(&node), vec![]);
+
+    // The template that releases the first transfer drops the second: its body is kept.
+    node.tick(due_time);
+    assert!(!node.pool().contains(second.tx_hash()));
+    assert!(!node.storage().has_tx(second.tx_hash()));
+    let kept = vec![(second.tx_hash(), second.clone())];
+    assert_eq!(kept_candidate_txs(&node), kept);
+
+    // A candidate of the new template, which does not list it, takes the place of the oldest
+    // at the cap. The other that lists it is still held, and so is the body.
+    let third = node.candidate_for(address(52), due_time).unwrap();
+    assert_eq!(third.forgotten, Some(listing[0].block_hash));
+    assert_eq!(third.header.tx_list_commitment, tx_list_root(&[]));
+    assert_eq!(kept_candidate_txs(&node), kept);
+    // A later template changes nothing of that.
+    node.tick(due_time + 1);
+    assert_eq!(kept_candidate_txs(&node), kept);
+
+    // The next one forgets the last candidate that lists it, and the body goes with it.
+    let fourth = node.candidate_for(address(53), due_time + 1).unwrap();
+    assert_eq!(fourth.forgotten, Some(listing[1].block_hash));
+    assert_eq!(kept_candidate_txs(&node), vec![]);
+    assert_eq!(node.producer.as_ref().unwrap().candidates.len(), 2);
+    // A proof for the forgotten candidate finds none.
+    assert_eq!(
+        node.aux_proof_submitted(listing[1].block_hash, &proof_of(&listing[1]), due_time + 1),
+        Err(AuxProofRefusal::UnknownCandidate)
+    );
+}
+
+#[test]
+fn test_a_failed_switch_to_a_fork_keeps_the_candidates_of_the_tip_and_their_transactions() {
+    let (mut node, peer, first, due_time) = node_with_a_waiting_transfer();
+    let second = next_transfer(&first, 2, UNCOVERED_AFTER_RELEASE);
+    deliver(&mut node, peer, &second);
+    node.tick(due_time - 1);
+    let candidate = node.candidate_for(address(50), due_time - 1).unwrap();
+    node.tick(due_time);
+    node.drain_actions();
+    let kept = vec![(second.tx_hash(), second.clone())];
+    assert_eq!(kept_candidate_txs(&node), kept);
+    let tip = node.tip().hash;
+    assert_eq!(node.tip().height, Height(1), "the block of the request");
+
+    // A branch from genesis with more work than the tip, whose second block holds a
+    // transaction of an account that does not exist: the node reverts the tip, applies the
+    // first block, fails on the second and comes back.
+    let genesis_hash = node.storage().header(tip).unwrap().header.parent_hash;
+    let bad = transaction(3, 7, 2, 2, 100);
+    let side_a = block_on(genesis_hash, &[], 11);
+    let side_b = block_on(side_a.hash(), &[&bad], 12);
+    announce(&mut node, peer, &side_a);
+    assert_eq!(node.tip().hash, tip, "a tie stays");
+    announce(&mut node, peer, &side_b);
+    node.handle_message(peer, txs_reply(&[&bad]), NOW);
+    node.drain_actions();
+    assert!(node.chain().is_invalid(side_b.hash()));
+    assert_eq!(node.metrics().state_invalid_blocks, 1);
+    assert_eq!(node.tip().hash, tip);
+
+    // The tip is the one the candidate was made on, with the state it had: the candidate is
+    // still a block on it, and its proof stores it with the transaction kept for it.
+    assert_eq!(
+        node.address_candidate(candidate.block_hash)
+            .map(Candidate::block_hash),
+        Some(candidate.block_hash)
+    );
+    assert_eq!(kept_candidate_txs(&node), kept);
+    assert_eq!(
+        node.aux_proof_submitted(candidate.block_hash, &proof_of(&candidate), due_time),
+        Ok(candidate.block_hash)
+    );
+    assert_eq!(node.tip().hash, candidate.block_hash);
+    assert_eq!(node.storage().tx(second.tx_hash()), Some(second));
+    assert_eq!(kept_candidate_txs(&node), vec![]);
+}
+
+#[test]
+fn test_a_dropped_transaction_that_no_candidate_lists_is_not_kept() {
+    let (mut node, peer, first, due_time) = node_with_a_waiting_transfer();
+    let second = next_transfer(&first, 2, UNCOVERED_AFTER_RELEASE);
+    deliver(&mut node, peer, &second);
+    // A template lists the second transfer, and no candidate is made of it.
+    node.tick(due_time - 1);
+    let before_release = templates(&node.drain_actions())
+        .pop()
+        .flatten()
+        .expect("a template with the second transfer");
+    assert_eq!(
+        listed_tx_ids(&before_release.tx_list),
+        vec![second.tx_hash()]
+    );
+    assert_eq!(node.producer.as_ref().unwrap().candidates.len(), 0);
+
+    // The template that releases the first transfer drops the second: its body is kept for
+    // no candidate, so it is held nowhere.
+    node.tick(due_time);
+    node.drain_actions();
+    assert_eq!(node.metrics().txs_dropped_in_template, 1);
+    assert!(!node.pool().contains(second.tx_hash()));
+    assert!(!node.storage().has_tx(second.tx_hash()));
+    assert_eq!(kept_candidate_txs(&node), vec![]);
+
+    // Nor is it kept for a candidate made after it was dropped, which does not list it.
+    let later = node.candidate_for(address(50), due_time).unwrap();
+    assert_eq!(later.header.tx_list_commitment, tx_list_root(&[]));
+    assert_eq!(kept_candidate_txs(&node), vec![]);
+}
+
+#[test]
+fn test_a_tip_change_forgets_every_transaction_kept_for_a_candidate() {
+    let (mut node, peer, first, due_time) = node_with_a_waiting_transfer();
+    let second = next_transfer(&first, 2, UNCOVERED_AFTER_RELEASE);
+    deliver(&mut node, peer, &second);
+    node.tick(due_time - 1);
+    let candidate = node.candidate_for(address(50), due_time - 1).unwrap();
+    node.drain_actions();
+    node.tick(due_time);
+    let releasing = templates(&node.drain_actions())
+        .pop()
+        .flatten()
+        .expect("a template that releases");
+    assert_eq!(listed_tx_ids(&releasing.tx_list), vec![]);
+    assert_eq!(
+        kept_candidate_txs(&node),
+        vec![(second.tx_hash(), second.clone())]
+    );
+
+    // Another producer's block becomes the tip: the candidates of the old tip are forgotten,
+    // and the bodies kept for them with them.
+    let block = relayed(releasing.header, vec![]);
+    node.handle_message(peer, Message::BlockAnnounce(block.clone()), due_time);
+    assert_eq!(node.tip().hash, block.hash());
+    assert_eq!(node.address_candidate(candidate.block_hash), None);
+    assert_eq!(node.producer.as_ref().unwrap().candidates.len(), 0);
+    assert_eq!(kept_candidate_txs(&node), vec![]);
+    assert_eq!(
+        node.aux_proof_submitted(candidate.block_hash, &proof_of(&candidate), due_time),
+        Err(AuxProofRefusal::UnknownCandidate)
+    );
+}
+
+#[test]
+fn test_a_waiting_transaction_takes_the_place_of_one_dropped_in_a_template() {
+    const COVERED_AFTER_RELEASE: u128 = 1_000;
+    let (mut node, _, first, due_time) = node_with_a_waiting_transfer();
+    // A transfer the release leaves covered is replaced in the pool by one of a higher price
+    // and priority that it leaves uncovered, and waits, a second before the release.
+    let covered = next_transfer(&first, 1, COVERED_AFTER_RELEASE);
+    let uncovered = next_transfer(&first, 2, UNCOVERED_AFTER_RELEASE);
+    for transaction in [&covered, &uncovered] {
+        assert_eq!(
+            node.submit_transaction(transaction.clone(), due_time - 1),
+            SubmitOutcome::Placed(Placement::Pool)
+        );
+    }
+    assert!(node.pool().contains(uncovered.tx_hash()));
+    assert!(node.waiting.contains(covered.tx_hash()));
+
+    // The template that releases the first transfer drops the uncovered one, and the waiting
+    // one takes the account's place in the pool at once: the next template holds it.
+    node.tick(due_time);
+    node.drain_actions();
+    assert_eq!(node.metrics().txs_dropped_in_template, 1);
+    assert!(!node.pool().contains(uncovered.tx_hash()));
+    assert!(node.pool().contains(covered.tx_hash()));
+    assert!(!node.waiting.contains(covered.tx_hash()));
+    node.tick(due_time + 1);
+    let template = templates(&node.drain_actions())
+        .pop()
+        .flatten()
+        .expect("a template with the waiting transfer");
+    assert_eq!(listed_tx_ids(&template.tx_list), vec![covered.tx_hash()]);
+}
+
+#[test]
+fn test_admission_judges_a_transaction_at_the_tips_timestamp_and_not_at_the_clocks() {
+    // An account of key 1 whose config changes wait a minute, the cell of the test network's
+    // time grid. Its first transaction requests the trivial change.
+    const DELAY_SECONDS: u64 = 60;
+    let declaration = AccountDeclaration {
+        definition: AccountDefinition::new(
+            vec![key_hash(1)],
+            1,
+            AccountDelays::without_recovery(DELAY_SECONDS).unwrap(),
+            vec![],
+            None,
+        )
+        .unwrap(),
+        salt: Salt([1; 32]),
+    };
+    let sender = declaration.address();
+    let mut config = with_producer(funded(&[]));
+    config.genesis_accounts = vec![(sender, FUNDS)];
+    let mut node = node_with(config);
+    node.tick(NOW);
+    node.drain_actions();
+    let peer = pool_peer(&mut node, 1);
+    let change = signed_by(
+        1,
+        ActionBody {
+            sender,
+            declaration: Some(declaration),
+            action: TxAction::ChangeDefinition(DefinitionChange::default()),
+            ..body(1, 0, 2, 9, 1)
+        },
+    );
+    deliver(&mut node, peer, &change);
+    node.tick(NOW + 1);
+    let requesting = templates(&node.drain_actions())
+        .pop()
+        .flatten()
+        .expect("a template with the change");
+    assert_eq!(listed_tx_ids(&requesting.tx_list), vec![change.tx_hash()]);
+    let requested_at = requesting.header.timestamp;
+    let request_block = relayed(requesting.header, requesting.tx_list);
+    node.handle_message(peer, Message::BlockAnnounce(request_block.clone()), NOW + 1);
+    node.drain_actions();
+    assert_eq!(node.tip().hash, request_block.hash());
+    let due_time = node
+        .config
+        .delay_params
+        .delay_bounds()
+        .time_grid()
+        .due(requested_at, DELAY_SECONDS);
+
+    // The clock has passed the time the change is due, and the tip has not: on the tip the
+    // change is pending, and a transfer of the account is refused by that rule, although
+    // the next block would take it.
+    let transfer = signed_by(
+        1,
+        ActionBody {
+            sender,
+            ..body(1, 1, 2, 9, 1_000)
+        },
+    );
+    assert_eq!(
+        node.submit_transaction(transfer.clone(), due_time + 30),
+        SubmitOutcome::Placed(Placement::Refused(Refusal::RuleNotMet(
+            TxFailure::TransferBlockedByPendingChange
+        )))
+    );
+    assert!(node.pool().is_empty());
+
+    // A block stamped at the due time joins the chain: offered again, the transfer is
+    // admitted.
+    node.tick(due_time);
+    let at_due_time = templates(&node.drain_actions())
+        .pop()
+        .flatten()
+        .expect("an empty template");
+    assert_eq!(at_due_time.header.timestamp, due_time);
+    let due_block = relayed(at_due_time.header, vec![]);
+    node.handle_message(peer, Message::BlockAnnounce(due_block.clone()), due_time);
+    node.drain_actions();
+    assert_eq!(node.tip().hash, due_block.hash());
+    assert_eq!(
+        node.submit_transaction(transfer.clone(), due_time),
+        SubmitOutcome::Placed(Placement::Pool)
+    );
+    assert!(node.pool().contains(transfer.tx_hash()));
+}
+
+#[test]
+fn test_a_fake_guarded_accounts_co_signed_transfer_waits_and_is_released() {
+    // The shortest transfer delay of the test network, and an hour for the owner's changes.
+    const DELAY_SECONDS: u64 = 60;
+    let mut generator = FakeTxGenerator::with_scheme(7, TEST_SCHEME);
+    let guardian = generator.account();
+    let watchtower = generator.account();
+    let owner = generator
+        .account_with_policy(
+            AccountDelays::new(DELAY_SECONDS, 3_600, RecoveryDelay::Never).unwrap(),
+            vec![watchtower.declaration().address()],
+            Some(guardian.declaration().address()),
+        )
+        .expect("a valid definition");
+    let (owner_address, guardian_address) = (
+        owner.declaration().address(),
+        guardian.declaration().address(),
+    );
+    let mut config = with_producer(funded(&[]));
+    config.network = FAKE_NETWORK;
+    config.genesis_accounts = vec![(owner_address, FUNDS), (guardian_address, FUNDS)];
+    // An account names only watchtowers on the network's whitelist.
+    let test_params = config.delay_params;
+    config.delay_params = DelayParams::new(
+        *test_params.delay_bounds(),
+        *test_params.alert_delays(),
+        WatchtowerWhitelist::new(&[watchtower.declaration().address()]).expect("one address"),
+        test_params.tip_caps(),
+        test_params.block_release_gas_limit(),
+    )
+    .expect("the test network's parameters, with one watchtower");
+    let mut node = node_with(config);
+    node.tick(NOW);
+    node.drain_actions();
+    let peer = pool_peer(&mut node, 1);
+    // Priced for every base price of the test chain.
+    let priced = |body: ActionBody| ActionBody {
+        price: Amount(MAX_BASE_PRICE),
+        priority: Amount(0),
+        ..body
+    };
+
+    // The guardian's first transaction declares it, so that its keys are known.
+    let guardian_transfers = generator.transfers();
+    let guardian_first = guardian
+        .sign_action(priced(generator.action_body_with(
+            &guardian,
+            Nonce(0),
+            SignerSet::Owner,
+            TxAction::Transfers(guardian_transfers),
+        )))
+        .expect("signs");
+    deliver(&mut node, peer, &guardian_first);
+    node.tick(NOW + 1);
+    let declaring = templates(&node.drain_actions())
+        .pop()
+        .flatten()
+        .expect("a template with the guardian's transaction");
+    assert_eq!(
+        listed_tx_ids(&declaring.tx_list),
+        vec![guardian_first.tx_hash()]
+    );
+    let declaring_block = relayed(declaring.header, declaring.tx_list);
+    node.handle_message(
+        peer,
+        Message::BlockAnnounce(declaring_block.clone()),
+        NOW + 1,
+    );
+    node.drain_actions();
+    assert_eq!(node.tip().hash, declaring_block.hash());
+
+    // The guarded account's first transaction: a transfer, which the guardian co-signs and
+    // which waits.
+    let transfers = generator.transfers();
+    let delayed = owner
+        .co_sign_action(
+            priced(generator.action_body_with(
+                &owner,
+                Nonce(0),
+                SignerSet::Both,
+                TxAction::Transfers(transfers.clone()),
+            )),
+            &guardian,
+        )
+        .expect("signs");
+    deliver(&mut node, peer, &delayed);
+    assert!(node.pool().contains(delayed.tx_hash()));
+    node.tick(NOW + 2);
+    let requesting = templates(&node.drain_actions())
+        .pop()
+        .flatten()
+        .expect("a template with the request");
+    assert_eq!(listed_tx_ids(&requesting.tx_list), vec![delayed.tx_hash()]);
+    let requested_at = requesting.header.timestamp;
+    let request_block = relayed(requesting.header, requesting.tx_list);
+    node.handle_message(peer, Message::BlockAnnounce(request_block.clone()), NOW + 2);
+    node.drain_actions();
+    assert_eq!(node.tip().hash, request_block.hash());
+    assert_eq!(node.metrics().state_invalid_blocks, 0);
+    // The block keeps the keys that signed it: the first of the account's and of the
+    // guardian's.
+    assert_eq!(
+        node.storage.block_signer_keys(request_block.hash()),
+        Some(vec![SignerKeys {
+            owner_keys: KeyBits::from_byte(1),
+            custody_keys: KeyBits::from_byte(1),
+        }])
+    );
+    let owner_balance = *node.account(owner_address).balance;
+    for transfer in transfers.as_slice() {
+        assert_eq!(*node.account(transfer.recipient).balance, 0);
+    }
+
+    // Released by the first block at the due time, which commits to it, and not before.
+    let due_time = node
+        .config
+        .delay_params
+        .delay_bounds()
+        .time_grid()
+        .due(requested_at, DELAY_SECONDS);
+    node.tick(due_time - 1);
+    let early = templates(&node.drain_actions())
+        .pop()
+        .flatten()
+        .expect("an empty template");
+    assert_eq!(early.header.release_commitment, release_commitment(&[]));
+    node.tick(due_time);
+    let releasing = templates(&node.drain_actions())
+        .pop()
+        .flatten()
+        .expect("a template that releases");
+    assert_eq!(
+        releasing.header.release_commitment,
+        release_commitment(&[ReleaseOutcome {
+            tx_id: delayed.tx_hash(),
+            effect: ReleaseEffect::Released,
+        }])
+    );
+    let release_block = relayed(releasing.header, vec![]);
+    node.handle_message(
+        peer,
+        Message::BlockAnnounce(release_block.clone()),
+        due_time,
+    );
+    node.drain_actions();
+    assert_eq!(node.tip().hash, release_block.hash());
+    assert_eq!(node.metrics().state_invalid_blocks, 0);
+    let total: u128 = transfers
+        .as_slice()
+        .iter()
+        .map(|transfer| *transfer.amount)
+        .sum();
+    for transfer in transfers.as_slice() {
+        assert_eq!(node.account(transfer.recipient).balance, transfer.amount);
+    }
+    assert_eq!(*node.account(owner_address).balance, owner_balance - total);
+}
+
+#[test]
+fn test_a_release_is_counted_with_its_block_and_stays_counted_when_the_block_leaves() {
+    let (mut node, peer, _, due_time) = node_with_a_waiting_transfer();
+    let request_block = node.tip().hash;
+    let releases = |node: &TestNode| {
+        let metrics = node.metrics();
+        (
+            metrics.releases_released,
+            metrics.releases_rescheduled,
+            metrics.releases_dropped_canceled,
+            metrics.releases_dropped_insufficient_funds,
+        )
+    };
+    // The block at the due time releases the transfer: the outcome is counted.
+    release_at(&mut node, peer, due_time);
+    assert_eq!(releases(&node), (1, 0, 0, 0));
+    assert_eq!(balance(&node, 9), WAITING_TRANSFER_AMOUNT);
+
+    // A heavier branch of two blocks stamped before the due time takes the release off the
+    // chain: the count stays, as `blocks_connected` does.
+    let request_time = node.chain().get(request_block).unwrap().header.timestamp;
+    let first = block_on(request_block, &[], request_time + 1 - NOW);
+    let second = block_on(first.hash(), &[], request_time + 2 - NOW);
+    assert!(second.header.timestamp < due_time);
+    announce(&mut node, peer, &first);
+    announce(&mut node, peer, &second);
+    assert_eq!(node.tip().hash, second.hash());
+    assert_eq!(node.metrics().blocks_disconnected, 1);
+    assert_eq!(releases(&node), (1, 0, 0, 0));
+    assert_eq!(balance(&node, 9), 0);
+
+    // The transfer is still due: a block on the new tip at the due time releases it again,
+    // counted once more.
+    let release_again = release_at(&mut node, peer, due_time);
+    assert_eq!(
+        node.chain().get(release_again).unwrap().header.parent_hash,
+        second.hash()
+    );
+    assert_eq!(releases(&node), (2, 0, 0, 0));
+    assert_eq!(balance(&node, 9), WAITING_TRANSFER_AMOUNT);
+}
+
+#[test]
+fn test_a_blocks_list_of_releases_is_stored_with_it_and_deleted_when_it_leaves_the_chain() {
+    let (mut node, peer, transfer, due_time) = node_with_a_waiting_transfer();
+    let request_block = node.tip().hash;
+    // Genesis has no row. The block that requested the transfer has one: its release phase
+    // examined no row of the queue.
+    let genesis = node.storage().main_chain_at(Height(0)).expect("genesis");
+    assert_eq!(node.storage().block_releases(genesis), None);
+    assert_eq!(
+        node.storage().block_releases(request_block),
+        Some(Vec::new())
+    );
+
+    // The block at the due time releases the transfer: its row holds the transfer's sender
+    // and that outcome.
+    let release_block = release_at(&mut node, peer, due_time);
+    let released = ReleaseListEntry {
+        sender: transfer.sender(),
+        outcome: ReleaseOutcome {
+            tx_id: transfer.tx_hash(),
+            effect: ReleaseEffect::Released,
+        },
+    };
+    assert_eq!(
+        node.storage().block_releases(release_block),
+        Some(vec![released])
+    );
+
+    // A heavier branch stamped before the due time takes the release off the chain: its row
+    // is deleted with it, and the blocks of the branch have rows of their own.
+    let request_time = node.chain().get(request_block).unwrap().header.timestamp;
+    let first = block_on(request_block, &[], request_time + 1 - NOW);
+    let second = block_on(first.hash(), &[], request_time + 2 - NOW);
+    announce(&mut node, peer, &first);
+    announce(&mut node, peer, &second);
+    assert_eq!(node.tip().hash, second.hash());
+    assert_eq!(node.storage().block_releases(release_block), None);
+    for branch_block in [first.hash(), second.hash()] {
+        assert_eq!(
+            node.storage().block_releases(branch_block),
+            Some(Vec::new())
+        );
+    }
+
+    // A block on the new tip at the due time releases the transfer again, in a row of its own.
+    let release_again = release_at(&mut node, peer, due_time);
+    assert_eq!(
+        node.storage().block_releases(release_again),
+        Some(vec![released])
+    );
+}
+
+#[test]
+fn test_a_transfers_entries_in_the_status_index_and_its_status_come_and_go_with_their_blocks() {
+    let (mut node, peer, transfer, due_time) = node_with_a_waiting_transfer();
+    let status = |node: &TestNode| -> HashMap<BlockHash, TransferStatusEntry> {
+        node.storage()
+            .transfer_status(transfer.tx_hash())
+            .into_iter()
+            .collect()
+    };
+    let delayed = |state| {
+        Ok(Some(DelayedStatus {
+            state,
+            release_time: due_time,
+        }))
+    };
+    // The block that included the request holds its entry: the sender, its count, its time.
+    let request_block = node.tip().hash;
+    let request = (
+        request_block,
+        TransferStatusEntry::Requested(DelayedRequest {
+            sender: transfer.sender(),
+            cancel_count: 0,
+            release_time: due_time,
+        }),
+    );
+    assert_eq!(status(&node), HashMap::from([request]));
+    assert_eq!(
+        node.delayed_status(transfer.tx_hash()),
+        delayed(DelayedState::Waiting)
+    );
+
+    // The block at the due time adds the release.
+    let released = TransferStatusEntry::Examined(ReleaseEffect::Released);
+    let release_block = release_at(&mut node, peer, due_time);
+    assert_eq!(
+        status(&node),
+        HashMap::from([request, (release_block, released)])
+    );
+    assert_eq!(
+        node.delayed_status(transfer.tx_hash()),
+        delayed(DelayedState::Released {
+            block_hash: release_block
+        })
+    );
+
+    // A heavier branch stamped before the due time takes the release off the chain, and its
+    // entry with it; the request stays, and the transfer waits again.
+    let request_time = node.chain().get(request_block).unwrap().header.timestamp;
+    let first = block_on(request_block, &[], request_time + 1 - NOW);
+    let second = block_on(first.hash(), &[], request_time + 2 - NOW);
+    announce(&mut node, peer, &first);
+    announce(&mut node, peer, &second);
+    assert_eq!(node.tip().hash, second.hash());
+    assert_eq!(status(&node), HashMap::from([request]));
+    assert_eq!(
+        node.delayed_status(transfer.tx_hash()),
+        delayed(DelayedState::Waiting)
+    );
+
+    // A block on the new tip at the due time releases it again, under its own hash.
+    let release_again = release_at(&mut node, peer, due_time);
+    assert_eq!(
+        status(&node),
+        HashMap::from([request, (release_again, released)])
+    );
+    assert_eq!(
+        node.delayed_status(transfer.tx_hash()),
+        delayed(DelayedState::Released {
+            block_hash: release_again
+        })
+    );
+
+    // A heavier branch from genesis takes the request off the chain too: no entry is left,
+    // and no transfer waits.
+    let genesis = node.storage().main_chain_at(Height(0)).expect("genesis");
+    let mut parent = genesis;
+    for offset in 1..=5 {
+        let branch_block = block_on(parent, &[], offset);
+        announce(&mut node, peer, &branch_block);
+        parent = branch_block.hash();
+    }
+    assert_eq!(node.tip().hash, parent);
+    assert_eq!(status(&node), HashMap::new());
+    assert_eq!(node.delayed_status(transfer.tx_hash()), Ok(None));
+}
+
+#[test]
+fn test_a_transfer_is_queued_by_the_block_that_holds_its_request_and_paid_by_any_other() {
+    // A transfer that waits: the block that includes it queued it until its due time.
+    let (node, _, transfer, due_time) = node_with_a_waiting_transfer();
+    let request_block = node.tip().hash;
+    assert_eq!(
+        node.transfer_effect(transfer.tx_hash(), request_block),
+        TransferEffect::Delayed {
+            release_time: due_time
+        }
+    );
+
+    // A transfer of an account that waits for nothing: the block paid it.
+    let mut node = new_node();
+    let peer = pool_peer(&mut node, 1);
+    let (block, _) = node_past_account_1s_declaration(&mut node, peer);
+    let paid = transaction(1, 0, 2, 2, 100);
+    assert_eq!(node.tip().hash, block.hash());
+    assert_eq!(
+        node.transfer_effect(paid.tx_hash(), block.hash()),
+        TransferEffect::Paid
+    );
+}
+
+#[test]
+fn test_a_config_change_cancels_a_waiting_transfer_at_once_and_a_block_drops_it_later() {
+    let (mut node, peer, transfer, due_time) = node_with_a_waiting_transfer();
+    let canceled = |block_hash| {
+        Ok(Some(DelayedStatus {
+            state: DelayedState::Dropped {
+                reason: DropReason::Canceled,
+                block_hash,
+            },
+            release_time: due_time,
+        }))
+    };
+    // A block before the due time includes a config change of the sender, which raises its
+    // cancel count: the transfer is canceled, though no block has dropped it yet.
+    let change = signed_by(
+        1,
+        ActionBody {
+            sender: transfer.sender(),
+            action: TxAction::ChangeDefinition(DefinitionChange::default()),
+            ..body(1, 1, 2, 9, 1)
+        },
+    );
+    deliver(&mut node, peer, &change);
+    let change_time = node.chain().get(node.tip().hash).unwrap().header.timestamp + 1;
+    assert!(change_time < due_time);
+    node.tick(change_time);
+    let changing = templates(&node.drain_actions())
+        .pop()
+        .flatten()
+        .expect("a template with the change");
+    assert_eq!(listed_tx_ids(&changing.tx_list), vec![change.tx_hash()]);
+    let change_block = relayed(changing.header, changing.tx_list);
+    node.handle_message(
+        peer,
+        Message::BlockAnnounce(change_block.clone()),
+        change_time,
+    );
+    node.drain_actions();
+    assert_eq!(node.tip().hash, change_block.hash());
+    assert_eq!(node.delayed_status(transfer.tx_hash()), canceled(None));
+
+    // The block at the due time examines its row and drops it.
+    let drop_block = release_at(&mut node, peer, due_time);
+    assert_eq!(
+        node.delayed_status(transfer.tx_hash()),
+        canceled(Some(drop_block))
+    );
+    // The change requested no transfer that waits.
+    assert_eq!(node.delayed_status(change.tx_hash()), Ok(None));
+}
+
+/// The requests among `actions` to `peer`: the transaction requests it is sent, in order.
+fn asked_of(actions: &[Action], peer: PeerId) -> Vec<Message> {
+    messages_to(actions, peer)
+        .into_iter()
+        .filter(|message| matches!(message, Message::GetTxs(_) | Message::GetListedTxs(_)))
+        .collect()
+}
+
+/// Takes `node` past account 1's declaration, then stores a block, from `peer`, that lists
+/// the account's next transaction signed by account 9's key, which is not the account's: the
+/// block fails its state validation, and that copy is the transaction's `txs` row. Returns
+/// the account's own copy of the transaction.
+fn node_holding_an_unauthorized_copy(node: &mut TestNode, peer: PeerId) -> Transaction {
+    let (block, second) = node_past_account_1s_declaration(node, peer);
+    let impostor = signed_by(9, body(1, 1, 2, 2, 100));
+    let next = block_on(block.hash(), &[&impostor], 2);
+    announce(node, peer, &next);
+    node.handle_message(peer, txs_reply(&[&impostor]), NOW);
+    node.drain_actions();
+    assert_eq!(
+        node.storage().header(next.hash()).unwrap().status,
+        BlockStatus::StateInvalid
+    );
+    assert_eq!(node.storage().tx(second.tx_hash()), Some(impostor));
+    assert!(!node.pool().contains(second.tx_hash()));
+    second
+}
+
+/// Connects a block from `peer` holding account 1's first transaction, which declares its key,
+/// and returns that block with the account's second transaction, unsent: a transaction with
+/// no declaration, so that only the state says whose keys may sign it.
+fn node_past_account_1s_declaration(
+    node: &mut TestNode,
+    peer: PeerId,
+) -> (RelayedBlock, Transaction) {
+    let first = transaction(1, 0, 2, 2, 100);
+    let block = block_on(node.tip().hash, &[&first], 1);
+    announce(node, peer, &block);
+    node.handle_message(peer, txs_reply(&[&first]), NOW);
+    node.drain_actions();
+    assert_eq!(node.tip().hash, block.hash());
+    (block, transaction(1, 1, 2, 2, 100))
+}
+
+/// A reply to a `GetTxs` that holds `transactions` and not `missing`.
+fn txs_and_not_found(transactions: &[&Transaction], missing: &Transaction) -> Message {
+    Message::Txs(TxsReply {
+        txs: transactions.iter().map(|tx| (*tx).clone()).collect(),
+        not_found: vec![missing.tx_hash()],
+    })
+}
+
+/// Two blocks on `parent` that list `second`'s transaction: the first `second` itself, the
+/// other the copy signed by account 9's key. Returns them, with that copy. Neither is sent.
+fn two_blocks_listing_one_transaction(
+    node: &mut TestNode,
+    parent: RelayedBlock,
+    second: &Transaction,
+) -> (RelayedBlock, RelayedBlock, Transaction) {
+    assert_eq!(node.tip().hash, parent.hash());
+    let impostor = signed_by(9, second.action_body().clone());
+    let own = block_on(parent.hash(), &[second], 2);
+    let other = block_on(parent.hash(), &[&impostor], 3);
+    (own, other, impostor)
+}
+
+/// `first_peer` announces `own`, and is asked for `own_copy`, the copy it lists, then
+/// `other`; `second_peer` announces `other`, and becomes the request's fallback.
+fn announce_both(
+    node: &mut TestNode,
+    (first_peer, second_peer): (PeerId, PeerId),
+    (own, own_copy): (&RelayedBlock, &Transaction),
+    other: &RelayedBlock,
+) {
+    let actions = announce(node, first_peer, own);
+    assert_eq!(
+        asked_of(&actions, first_peer),
+        vec![listed_request(&[own_copy])]
+    );
+    assert_eq!(
+        asked_of(&announce(node, first_peer, other), first_peer),
+        vec![]
+    );
+    assert_eq!(
+        asked_of(&announce(node, second_peer, other), second_peer),
+        vec![]
+    );
+}
+
+/// Ticks `node` to `due_time` and announces from `peer` the block of the node's template
+/// then, which releases what is due. Returns the block's hash, which is the tip.
+fn release_at(node: &mut TestNode, peer: PeerId, due_time: u64) -> BlockHash {
+    node.tick(due_time);
+    let releasing = templates(&node.drain_actions())
+        .pop()
+        .flatten()
+        .expect("a template that releases");
+    let release_block = relayed(releasing.header, releasing.tx_list);
+    node.handle_message(
+        peer,
+        Message::BlockAnnounce(release_block.clone()),
+        due_time,
+    );
+    node.drain_actions();
+    assert_eq!(node.tip().hash, release_block.hash());
+    release_block.hash()
+}
+
+#[test]
+fn test_a_header_is_stamped_after_its_parent_and_at_most_the_last_block_timestamp() {
+    let node = new_node();
+    let parent = *node.chain().get(node.tip().hash).unwrap();
+    let stamped = |timestamp| BlockHeader {
+        timestamp,
+        ..parent.header
+    };
+    assert_eq!(
+        check_timestamp(&stamped(parent.header.timestamp), &parent),
+        Err(HeaderRefusal::Violation(
+            DisconnectReason::TimestampNotAfterParent
+        ))
+    );
+    assert_eq!(
+        check_timestamp(&stamped(parent.header.timestamp + 1), &parent),
+        Ok(())
+    );
+    // The last timestamp a block may carry passes, and the next second does not.
+    assert_eq!(
+        check_timestamp(&stamped(MAX_BLOCK_TIMESTAMP), &parent),
+        Ok(())
+    );
+    assert_eq!(
+        check_timestamp(&stamped(MAX_BLOCK_TIMESTAMP + 1), &parent),
+        Err(HeaderRefusal::Violation(
+            DisconnectReason::TimestampPastBound
+        ))
+    );
 }

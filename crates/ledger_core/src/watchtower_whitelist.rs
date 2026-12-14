@@ -5,6 +5,7 @@
 
 use core::fmt;
 
+use crate::encoding::{Encode, encode_list};
 use crate::hash::{DIGEST_LEN, Digest};
 use crate::transaction::Address;
 
@@ -89,6 +90,17 @@ impl WatchtowerWhitelist {
     /// Whether `address` is on the whitelist.
     pub fn contains(&self, address: &Address) -> bool {
         self.addresses().binary_search(address).is_ok()
+    }
+}
+
+/// The addresses as a list: a `u32` count, then each address.
+impl Encode for WatchtowerWhitelist {
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        let Self {
+            addresses,
+            num_addresses,
+        } = self;
+        encode_list(&addresses[..*num_addresses], out);
     }
 }
 

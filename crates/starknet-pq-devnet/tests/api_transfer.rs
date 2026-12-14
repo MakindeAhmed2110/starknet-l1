@@ -1,20 +1,33 @@
 //! The JSON-RPC API of a node that produces no blocks, as dev-01's API node is: a transfer
 //! submitted over HTTP is pooled, reaches the producer, and is included; the account reads
-//! follow it; every refusal comes back under its code; and the port answers the health check,
-//! a browser's preflight, and nothing else.
+//! follow it; every refusal comes back under its code; a transfer that waits is queued until
+//! its release time; and the port answers the health check, a browser's preflight, and nothing
+//! else.
+
+#![expect(
+    clippy::unwrap_used,
+    reason = "a helper of a flow test fails the test by panicking"
+)]
 
 use std::io::{self, Write};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use ledger_core::Encode;
+use ledger_core::{
+    AccountAuthorization, AlertLevel, BLOCK_GAS_LIMIT, Encode, SignerSet, TransactionVersion,
+};
 use serde_json::{Value, json};
-use starknet_pq_devnet::chain_params::{BASE_PRICE, ChainParams, FUNDED_BALANCE};
+use starknet_pq_devnet::chain_params::{
+    BASE_PRICE, ChainParams, FUNDED_BALANCE, FUNDED_TRANSFER_DELAY_SECS, TIME_GRID_SECS,
+    reward_address,
+};
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, DevnetProducer, NODE_COMMIT, launch, run};
+use starknet_pq_devnet::local_miner::LocalMiner;
 use starknet_pq_p2p::hash::Address;
+use starknet_pq_p2p::release_outcome::release_commitment;
 use starknet_pq_p2p::transaction::{
-    Amount, Nonce, SignatureScheme, Transaction, Transfer, Transfers, TxBody,
+    Action, ActionBody, Amount, Nonce, SignatureScheme, Transaction, Transfer, Transfers,
 };
 use starknet_pq_p2p::units::NetworkId;
 use starknet_pq_producer::runner::RunError;
@@ -35,6 +48,11 @@ const PARAMS: ChainParams = ChainParams {
 };
 /// The funded account the test pays from, and the priority fee it offers per unit of gas.
 const PAYER: usize = 6;
+/// A funded account of index 1 modulo 4: its transfers, which its guardian co-signs, wait
+/// [`FUNDED_TRANSFER_DELAY_SECS`].
+const DELAYED_PAYER: usize = 5;
+/// The guardian of every funded account of odd index.
+const GUARDIAN: usize = 0;
 const PRIORITY: u128 = 3;
 const AMOUNT: u128 = 1_234;
 
@@ -48,8 +66,6 @@ fn config(peers: Vec<SocketAddr>, producer_id: Option<u64>) -> DevnetConfig {
         params: PARAMS,
         relay_txs: true,
         producer_id,
-        miner: false,
-        job_refresh: Duration::from_secs(1),
         payment_interval: None,
         split_accounts: false,
         seed: 1,
@@ -58,6 +74,7 @@ fn config(peers: Vec<SocketAddr>, producer_id: Option<u64>) -> DevnetConfig {
         data_dir: None,
         metrics_listen: None,
         api_listen: None,
+        mining_rpc: None,
         wallet_accounts: None,
         verbose: false,
         proof_format: None,
@@ -120,15 +137,22 @@ async fn http(
     }
     request.push_str("\r\n");
     request.push_str(body.unwrap_or(""));
-    let mut stream = TcpStream::connect(api_addr).await.unwrap();
-    stream.write_all(request.as_bytes()).await.unwrap();
+    let stream = TcpStream::connect(api_addr).await.unwrap();
+    let (mut from_server, mut to_server) = stream.into_split();
     let mut answer = Vec::new();
-    // A server that refuses a long request may close before it has read all of it.
-    let _ = stream.read_to_end(&mut answer).await;
+    // A server that refuses a long request may answer and close before it has read all of it.
+    // The write can then fail, and the read can end in an error with all, part or none of the
+    // answer taken. So the answer is read while the request is written, and neither result
+    // fails the test by itself: an answer without a whole head fails where it is parsed, with
+    // both results in the message.
+    let (write_result, read_result) = tokio::join!(
+        to_server.write_all(request.as_bytes()),
+        from_server.read_to_end(&mut answer),
+    );
     let answer = String::from_utf8(answer).unwrap();
-    let (head, body) = answer
-        .split_once("\r\n\r\n")
-        .unwrap_or_else(|| panic!("no end of head in {answer:?}"));
+    let (head, body) = answer.split_once("\r\n\r\n").unwrap_or_else(|| {
+        panic!("no end of head in {answer:?} (write: {write_result:?}, read: {read_result:?})")
+    });
     let mut lines = head.split("\r\n");
     let status = lines
         .next()
@@ -189,25 +213,52 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// A transfer of `amount` from the payer to `recipient` at `nonce`, signed with the payer's
-/// key, whose price leaves room for the whole priority at the devnet's base price.
+/// key, whose price leaves room for the whole priority at the devnet's base price. At nonce
+/// 0 it carries the payer's declaration.
 fn transfer(node: &DevnetProducer, nonce: u64, recipient: Address, amount: u128) -> Transaction {
-    let key = node.accounts.key(PAYER);
-    let body = TxBody {
-        sender: key.address(),
+    signed(node, transfer_body(node, nonce, recipient, amount))
+}
+
+fn transfer_body(
+    node: &DevnetProducer,
+    nonce: u64,
+    recipient: Address,
+    amount: u128,
+) -> ActionBody {
+    ActionBody {
+        version: TransactionVersion::V1,
+        network: PARAMS.network,
+        sender: node.accounts.address(PAYER),
         nonce: Nonce(nonce),
         price: Amount(u128::from(BASE_PRICE) + PRIORITY),
         priority: Amount(PRIORITY),
-        transfers: Transfers::new(vec![Transfer {
-            recipient,
-            amount: Amount(amount),
-        }])
-        .unwrap(),
-        definition: None,
-    };
-    let authorization = key.authorize_tx(&body.tx_hash()).unwrap();
-    Transaction {
-        body,
-        authorization,
+        signer_set: SignerSet::Owner,
+        declaration: (nonce == 0).then(|| node.accounts.declaration(PAYER).clone()),
+        action: Action::Transfers(
+            Transfers::new(vec![Transfer {
+                recipient,
+                amount: Amount(amount),
+            }])
+            .unwrap(),
+        ),
+    }
+}
+
+/// `body` signed with the payer's key.
+fn signed(node: &DevnetProducer, body: ActionBody) -> Transaction {
+    signed_by(node, PAYER, body)
+}
+
+/// `body` signed with the key of funded account `account` alone.
+fn signed_by(node: &DevnetProducer, account: usize, body: ActionBody) -> Transaction {
+    let owner = node
+        .accounts
+        .key(account)
+        .authorize_tx(&body.action_hash())
+        .unwrap();
+    Transaction::Action {
+        body: Box::new(body),
+        authorization: AccountAuthorization::Owner(owner),
     }
 }
 
@@ -253,6 +304,13 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     let recipient_address = Address::from([0xab; 32]);
     let recipient = hex(recipient_address.as_bytes());
 
+    let mut watchtower_addresses = [api_node.accounts.address(2), api_node.accounts.address(4)];
+    watchtower_addresses.sort();
+    let watchtowers: Vec<String> = watchtower_addresses
+        .iter()
+        .map(|address| hex(address.as_bytes()))
+        .collect();
+
     // --- The network, the tip and the accounts before anything is sent. No miner runs yet,
     // so the chain stands at genesis and the pool keeps what it is given.
     assert_eq!(
@@ -262,11 +320,24 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             "network_id": 45,
             "genesis_hash": genesis_hash,
             "scheme": "SLH-BLAKE2s-128s",
-            "tx_format": "transfer",
+            "tx_format": "action",
             "block_interval_secs": 10,
             "max_future_timestamp_secs": 60,
             "funded_accounts": 8,
             "node_commit": NODE_COMMIT.filter(|commit| !commit.is_empty()),
+            "delay_params": {
+                "min_transfer_delay_seconds": 180,
+                "max_transfer_delay_seconds": 172_800,
+                "max_owner_delay_seconds": 31_536_000,
+                "max_recovery_delay_seconds": 31_536_000,
+                "time_grid_seconds": 60,
+                "alert_delays_seconds": [300, 600, 1_200],
+                // Funded accounts 2 and 4 of 8, in increasing order of address.
+                "watchtowers": watchtowers,
+                "max_config_change_tip": "1000",
+                "max_alert_tip": "1000",
+                "block_release_gas_limit": BLOCK_GAS_LIMIT,
+            },
         })
     );
     assert_eq!(
@@ -287,7 +358,9 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             "exists": true,
             "balance": FUNDED_BALANCE.to_string(),
             "nonce": 0,
+            "config": null,
             "pool_tx": null,
+            "alert": null,
         })
     );
     assert_eq!(
@@ -298,7 +371,9 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             "exists": false,
             "balance": "0",
             "nonce": 0,
+            "config": null,
             "pool_tx": null,
+            "alert": null,
         })
     );
 
@@ -348,9 +423,35 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
         refused(api, &transfer(&api_node, 0, recipient_address, 0)).await,
         (3, "NEVER_INCLUDABLE".to_string(), Value::Null)
     );
-    // A valid transaction with one bit of its signature changed.
+    // Nor can a transfer with no recipient: the node refuses it before any rule runs, so it
+    // has no code of the account design's refusals.
+    let no_recipient = ActionBody {
+        action: Action::Transfers(Transfers::new(Vec::new()).expect("no transfer is in bounds")),
+        ..transfer_body(&api_node, 0, recipient_address, AMOUNT)
+    };
+    assert_eq!(
+        refused(api, &signed(&api_node, no_recipient)).await,
+        (3, "NEVER_INCLUDABLE".to_string(), Value::Null)
+    );
+    // An alert from an account that is not on the network's whitelist of watchtowers: a rule
+    // of the account design, with its own code.
+    let alert = ActionBody {
+        action: Action::Alert(AlertLevel::Low),
+        ..transfer_body(&api_node, 0, recipient_address, AMOUNT)
+    };
+    assert_eq!(
+        refused(api, &signed(&api_node, alert)).await,
+        (
+            36,
+            "WATCHTOWER_NOT_ON_WHITELIST".to_string(),
+            json!({"watchtower": payer})
+        )
+    );
+    // A valid transaction with one bit of its signature changed: the signature's last byte,
+    // which the byte that says there is no custody authorization follows.
     let mut tampered = paid.encode();
-    *tampered.last_mut().unwrap() ^= 1;
+    let last_signature_byte = tampered.len() - 2;
+    tampered[last_signature_byte] ^= 1;
     assert_eq!(
         error(
             api,
@@ -380,7 +481,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     );
 
     // --- A miner starts: the transfer is included, by the producer the API node relayed it to.
-    let miner = launch(&config(vec![], Some(1)).miner_of_network(vec![producer_addr]))
+    let miner = LocalMiner::launch(&producer, reward_address(1))
         .await
         .unwrap();
     let included = wait_for("the transfer to be included", || async {
@@ -392,7 +493,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     miner.shutdown().await;
     let tip = wait_for("the tip to settle", || async {
         let before = result(api, "spq_getTip", json!({})).await;
-        // A fixed wait, to show that the tip did not move within it: a block the miner sealed
+        // A fixed wait, to show that the tip did not move within it: a block the miner mined
         // before it stopped would have arrived by then.
         tokio::time::sleep(Duration::from_millis(300)).await;
         let after = result(api, "spq_getTip", json!({})).await;
@@ -413,6 +514,8 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             "height": included_height,
             "position": 0,
             "depth": tip["height"].as_u64().unwrap() - included_height + 1,
+            // Paid at once: nothing waits.
+            "delayed": null,
         })
     );
 
@@ -426,6 +529,12 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     assert_eq!(block["hash"], included["block_hash"]);
     assert_eq!(block["height"], json!(included_height));
     assert_eq!(block["tx_hashes"], json!([paid_hash]));
+    // The key that signed it: the payer's own, and no guardian's.
+    let payer_key_hash = api_node.accounts.key(PAYER).public_key().key_hash();
+    assert_eq!(
+        block["tx_key_hashes"],
+        json!([{"owner": hex(payer_key_hash.as_bytes()), "guardian": null}])
+    );
     assert_eq!(block["base_price"], json!(BASE_PRICE.to_string()));
     assert_eq!(block.get("transactions"), None);
     let with_bodies = result(
@@ -442,8 +551,13 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             "nonce": 0,
             "price": (u128::from(BASE_PRICE) + PRIORITY).to_string(),
             "priority": PRIORITY.to_string(),
+            "action": "transfers",
             "transfers": [{"recipient": recipient, "amount": AMOUNT.to_string()}],
-            "definition": null,
+            // The payer's first transaction declares its account.
+            "definition": hex(&api_node.accounts.declaration(PAYER).definition.encode()),
+            // The payer's transfers wait for nothing: the block paid it.
+            "effect": "paid",
+            "release_time": null,
         }])
     );
     let mut without_bodies = with_bodies.clone();
@@ -474,6 +588,15 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     // transaction's.
     let gas = u128::from(block["gas"].as_u64().unwrap());
     let fee = gas * (u128::from(BASE_PRICE) + PRIORITY);
+    let single_key = json!({
+        "key_hashes": [hex(payer_key_hash.as_bytes())],
+        "threshold": 1,
+        "transfer_delay_seconds": 0,
+        "owner_delay_seconds": 0,
+        "recovery_delay_seconds": null,
+        "watchtowers": [],
+        "guardian": null,
+    });
     assert_eq!(
         result(api, "spq_getAccount", json!({"address": payer})).await,
         json!({
@@ -482,7 +605,17 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             "exists": true,
             "balance": (FUNDED_BALANCE - AMOUNT - fee).to_string(),
             "nonce": 1,
+            // Its first transaction declared the definition of its key alone.
+            "config": {
+                "timestamp": tip["timestamp"],
+                "stored": single_key,
+                "in_force": single_key,
+                "cancel_count": 0,
+                "pending_change": null,
+                "transfers_blocked": false,
+            },
             "pool_tx": null,
+            "alert": null,
         })
     );
     assert_eq!(
@@ -493,7 +626,9 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             "exists": true,
             "balance": AMOUNT.to_string(),
             "nonce": 0,
+            "config": null,
             "pool_tx": null,
+            "alert": null,
         })
     );
 
@@ -607,6 +742,202 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     api_server.stop().await;
     // A stopped server answers nothing more.
     assert!(TcpStream::connect(api).await.is_err());
+    api_node.shutdown().await;
+    producer.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_alert_from_a_watchtower_is_pooled_and_mined() {
+    let producer = launch(&config(vec![], Some(1))).await.unwrap();
+    let producer_addr = producer.handle().local_addr().unwrap();
+    let api_node = launch(&config(vec![producer_addr], None)).await.unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let api_server = api_node.serve_api(&PARAMS, listener).unwrap();
+    let api = api_server.local_addr();
+    wait_for("the API node to reach the producer", || async {
+        (api_node.handle().num_peers().await.unwrap() == 1).then_some(())
+    })
+    .await;
+
+    // A watchtower of the devnet's whitelist raises an alert, in its first action, which
+    // declares it: the node takes it, where it refuses the same alert from any other account
+    // (`a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code`).
+    let watchtower = usize::try_from(PARAMS.watchtower_indexes()[0]).unwrap();
+    let alert = signed_by(
+        &api_node,
+        watchtower,
+        ActionBody {
+            sender: api_node.accounts.address(watchtower),
+            declaration: Some(api_node.accounts.declaration(watchtower).clone()),
+            action: Action::Alert(AlertLevel::Low),
+            ..transfer_body(&api_node, 0, Address::from([0xab; 32]), AMOUNT)
+        },
+    );
+    let alert_hash = hex(alert.tx_hash().as_bytes());
+    assert_eq!(
+        submit(api, &alert).await["result"],
+        json!({"hash": alert_hash, "status": "pool"})
+    );
+
+    // A miner starts, and a block includes the alert.
+    let miner = LocalMiner::launch(&producer, reward_address(1))
+        .await
+        .unwrap();
+    let block_hash = wait_for("the alert to be included", || async {
+        let status = result(api, "spq_getTransactionStatus", json!({"hash": alert_hash})).await;
+        (status["status"] == "included").then(|| status["block_hash"].clone())
+    })
+    .await;
+    miner.shutdown().await;
+
+    // The watchtower's account shows the alert: raised at its block's timestamp, and ending
+    // at that time plus level 1's step, rounded up to the network's grid.
+    let raised_at = result(api, "spq_getBlock", json!({"block_id": block_hash})).await["timestamp"]
+        .as_u64()
+        .unwrap();
+    let delay_params = &result(api, "spq_getNetwork", json!({})).await["delay_params"];
+    let step = delay_params["alert_delays_seconds"][0].as_u64().unwrap();
+    let grid = delay_params["time_grid_seconds"].as_u64().unwrap();
+    let account = result(
+        api,
+        "spq_getAccount",
+        json!({"address": hex(api_node.accounts.address(watchtower).as_bytes())}),
+    )
+    .await;
+    assert_eq!(
+        account["alert"],
+        json!({
+            "level": 1,
+            "raised_at": raised_at,
+            "expires_at": (raised_at + step).next_multiple_of(grid),
+        })
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_transfer_that_waits_is_queued_until_its_release_time() {
+    let producer = launch(&config(vec![], Some(1))).await.unwrap();
+    let producer_addr = producer.handle().local_addr().unwrap();
+    let api_node = launch(&config(vec![producer_addr], None)).await.unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let api_server = api_node.serve_api(&PARAMS, listener).unwrap();
+    let api = api_server.local_addr();
+    wait_for("the API node to reach the producer", || async {
+        (api_node.handle().num_peers().await.unwrap() == 1).then_some(())
+    })
+    .await;
+    let miner = LocalMiner::launch(&producer, reward_address(1))
+        .await
+        .unwrap();
+
+    // The guardian's first transaction declares its account, which a co-signature needs.
+    let guardian_transfer = signed_by(
+        &api_node,
+        GUARDIAN,
+        ActionBody {
+            sender: api_node.accounts.address(GUARDIAN),
+            declaration: Some(api_node.accounts.declaration(GUARDIAN).clone()),
+            ..transfer_body(&api_node, 0, Address::from([0xad; 32]), AMOUNT)
+        },
+    );
+    let guardian_hash = hex(guardian_transfer.tx_hash().as_bytes());
+    let submitted = submit(api, &guardian_transfer).await;
+    assert_eq!(submitted["result"]["hash"], guardian_hash, "{submitted}");
+    wait_for("the guardian's transfer to be included", || async {
+        let status = result(
+            api,
+            "spq_getTransactionStatus",
+            json!({"hash": guardian_hash}),
+        )
+        .await;
+        (status["status"] == "included").then_some(())
+    })
+    .await;
+
+    // The guarded account's first transaction, signed by its key and its guardian's: the
+    // transfer waits.
+    let body = ActionBody {
+        sender: api_node.accounts.address(DELAYED_PAYER),
+        signer_set: SignerSet::Both,
+        declaration: Some(api_node.accounts.declaration(DELAYED_PAYER).clone()),
+        ..transfer_body(&api_node, 0, Address::from([0xac; 32]), AMOUNT)
+    };
+    let transfer_id = body.action_hash();
+    let sign = |account: usize| {
+        api_node
+            .accounts
+            .key(account)
+            .authorize_tx(&transfer_id)
+            .unwrap()
+    };
+    let transfer = Transaction::Action {
+        authorization: AccountAuthorization::Both {
+            owner: sign(DELAYED_PAYER),
+            custodian: sign(GUARDIAN),
+        },
+        body: Box::new(body),
+    };
+    let transfer_hash = hex(transfer_id.as_bytes());
+    let submitted = submit(api, &transfer).await;
+    assert_eq!(submitted["result"]["hash"], transfer_hash, "{submitted}");
+    let included = wait_for("the transfer to be included", || async {
+        let status = result(
+            api,
+            "spq_getTransactionStatus",
+            json!({"hash": transfer_hash}),
+        )
+        .await;
+        (status["status"] == "included").then_some(status)
+    })
+    .await;
+
+    // The block that requests it releases nothing: no transfer waited before it.
+    let requested = result(
+        api,
+        "spq_getBlock",
+        json!({"block_id": included["block_hash"], "releases": true}),
+    )
+    .await;
+    let empty_root = hex(release_commitment(&[]).as_bytes());
+    assert_eq!(
+        (&requested["release_commitment"], &requested["releases"]),
+        (&json!(empty_root), &json!([]))
+    );
+    // It queued the transfer, until the due time: the delay after the block, rounded up to
+    // the grid.
+    let due_time = (requested["timestamp"].as_u64().unwrap() + FUNDED_TRANSFER_DELAY_SECS)
+        .next_multiple_of(TIME_GRID_SECS);
+    let with_bodies = result(
+        api,
+        "spq_getBlock",
+        json!({"block_id": included["block_hash"], "bodies": true}),
+    )
+    .await;
+    let position = usize::try_from(included["position"].as_u64().unwrap()).unwrap();
+    let queued = &with_bodies["transactions"][position];
+    assert_eq!(
+        (&queued["hash"], &queued["effect"], &queued["release_time"]),
+        (&json!(transfer_hash), &json!("delayed"), &json!(due_time)),
+        "{with_bodies}"
+    );
+
+    miner.shutdown().await;
+
+    // Its status shows it waiting until then. The release itself is three minutes away, longer
+    // than this test should run, so other tests cover it: `tx_execution_test.rs` follows a
+    // transfer to its release, `release_outcome_test.rs` the commitment of a block's releases, and the API's
+    // `method_results_test.rs` how a block lists its releases and a released transfer's status.
+    let waiting_status =
+        json!({"state": "waiting", "reason": null, "release_time": due_time, "block_hash": null});
+    assert_eq!(included["delayed"], waiting_status, "{included}");
+    let status = result(
+        api,
+        "spq_getTransactionStatus",
+        json!({"hash": transfer_hash}),
+    )
+    .await;
+    assert_eq!(status["delayed"], waiting_status, "{status}");
+    api_server.stop().await;
     api_node.shutdown().await;
     producer.shutdown().await;
 }

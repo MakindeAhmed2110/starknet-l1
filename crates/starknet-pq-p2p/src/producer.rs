@@ -1,53 +1,46 @@
-//! Block templates (design §6): the header a miner seals with proof of work, and how its
+//! Block templates (design §6): the header a miner mines, and how its
 //! transactions are chosen.
 
 use core::cmp::Reverse;
 
 use crate::block::BlockHeader;
+use crate::compact_target::CompactTarget;
 use crate::hash::{Address, BlockHash, Digest, TxHash};
-use crate::release_outcome::release_commitment;
 use crate::storage::ChainTip;
-use crate::units::{Height, Target};
+use crate::tx_list_entry::TxListEntry;
+use crate::units::Height;
 
-/// The next block a producer wants sealed: the header, and the transaction list the header's
+/// The next block a producer wants mined: the header, and the transaction list the header's
 /// commitment covers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Template {
     pub height: Height,
     pub header: BlockHeader,
-    pub tx_ids: Vec<TxHash>,
+    /// Each transaction's ID with the key hashes of the copy the block holds.
+    pub tx_list: Vec<TxListEntry>,
 }
 
-/// The part of a template that takes work to find and depends on the parent and the ordered
-/// transactions alone: the block's gas and its priority fees, found by executing the
-/// transactions in order from the parent's state, and the root of the ID list. A template for
-/// the same parent and the same transactions has the same content, whatever the time and
-/// whoever it pays.
+/// The part of a template that takes work to find: the commitment to the outcomes of the
+/// block's release phase, the block's gas and its priority fees, all found by running the
+/// phase and then the ordered transactions from the parent's state at the block's timestamp,
+/// and the root of the transaction list. A template for the same parent, the same transactions and a
+/// timestamp in the same cell of the time grid has the same content, whoever it pays.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BlockContent {
     pub gas: u64,
     pub tx_list_commitment: Digest,
+    pub release_commitment: Digest,
     /// What the block's transactions pay its reward address above the block reward (design
-    /// §6.4): the sum over them of gas times priority fee. `None` if the sum passes
-    /// `u128::MAX`: applying such a block fails (design §4.2), so it credits nobody.
-    pub priority_fees: Option<u128>,
-}
-
-/// The priority fees of a block (design §6.4) whose transactions have, in order, these
-/// `(gas, priority_fee)`: the gas each uses in the block, and what each pays the producer per
-/// unit of it. `None` if the sum passes `u128::MAX`.
-pub fn priority_fees(gas_and_priority_fee: &[(u64, u128)]) -> Option<u128> {
-    gas_and_priority_fee
-        .iter()
-        .try_fold(0u128, |total, (gas, priority_fee)| {
-            total.checked_add(u128::from(*gas).checked_mul(*priority_fee)?)
-        })
+    /// §6.4): the sum over them of gas times priority fee. A selection whose sum would pass
+    /// `u128::MAX` is not a block: the transaction that would take it there is left out
+    /// ([`crate::executor::Executor::block_fields`]).
+    pub priority_fees: u128,
 }
 
 impl Template {
     /// Whether `other` is the same block up to its `timestamp`.
     pub fn same_block(&self, other: &Self) -> bool {
-        self.tx_ids == other.tx_ids
+        self.tx_list == other.tx_list
             && Self::fixed_fields(&self.header) == Self::fixed_fields(&other.header)
     }
 
@@ -59,6 +52,47 @@ impl Template {
     }
 }
 
+/// The last block a producer worked out, kept so that the same block is not executed again
+/// (`docs/agents/ACCOUNT_TX_DESIGN.md`, 4.5): what the block holds and what its header
+/// carries, and none of the state. Two blocks on the same parent, from the same selection,
+/// stamped after the parent and in the same cell of the network's time grid hold the same
+/// transactions, have the same gas and commit to the same release outcomes. Each time a rule
+/// compares a block's timestamp against is the start of a cell (a due time with a delay,
+/// which [`ledger_core::TimeGrid::due`] rounds up to the grid), at most the parent's timestamp
+/// (a due time with no delay, of a request in an earlier block: that block's time, not
+/// rounded), or the block's own timestamp (a due time with no delay, of a request in the block
+/// itself, in force at once), so both timestamps fall on the same side of each.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BuiltBlock {
+    /// The tip the block extends.
+    pub parent: BlockHash,
+    /// The pool transactions the block was selected from, in the order of selection, without
+    /// those that failed in it.
+    pub selection: Vec<TxHash>,
+    /// The cell of the time grid the block was stamped in ([`ledger_core::TimeGrid::cell`]).
+    pub grid_cell: u64,
+    /// The transactions of `selection` the block holds, in order: all but those left out
+    /// without failing, which are the first that did not fit its gas with every one after it,
+    /// and any whose priority fee would overflow the block's sum of priority fees. Each is
+    /// listed with the key hashes of the copy the block was worked out with.
+    pub tx_list: Vec<TxListEntry>,
+    pub content: BlockContent,
+}
+
+impl BuiltBlock {
+    /// The transaction list and the content of a block on `parent` selected from `selection`,
+    /// in this order, and stamped in `grid_cell`, if this is that block; `None` for any other.
+    pub fn block_for(
+        &self,
+        parent: BlockHash,
+        selection: &[TxHash],
+        grid_cell: u64,
+    ) -> Option<(&[TxListEntry], BlockContent)> {
+        (self.parent == parent && self.selection == selection && self.grid_cell == grid_cell)
+            .then_some((self.tx_list.as_slice(), self.content))
+    }
+}
+
 /// A mature pool transaction that is eligible for the block (its `price` is at least the
 /// block's base price), offered to the template (design §6.2). The pool holds one transaction
 /// per sender, each valid on the tip's state, so any selection of candidates passes the Nonce
@@ -66,7 +100,8 @@ impl Template {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TemplateCandidate {
     pub tx_id: TxHash,
-    /// Its gas at the tip's state: at least its gas inside the block.
+    /// Its gas at the tip's state, which bounds the selection. Its gas inside the block is
+    /// found by executing the selection.
     pub gas: u64,
     /// What it pays the producer per unit of gas in this block.
     pub priority_fee: u128,
@@ -75,77 +110,76 @@ pub struct TemplateCandidate {
 }
 
 /// What every block candidate of one template shares (design §6.1): the block up to whom it
-/// pays and when it was stamped. A candidate is this with a reward address and a timestamp
-/// ([`SharedTemplate::header`]), so a candidate for another address costs one header hash: the
-/// transactions are neither chosen nor executed again.
+/// pays. A candidate is this with a reward address ([`SharedTemplate::header`]), so a candidate
+/// for another address costs one header hash: the transactions are neither chosen nor executed
+/// again. The timestamp is shared too: which delayed transfers a block releases, and what its
+/// transactions do, depend on the block's time, so a block stamped at another time would need
+/// them executed again.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SharedTemplate {
     /// The height of the block: one above its parent's.
     pub height: Height,
     /// The tip the block extends.
     pub parent_hash: BlockHash,
-    /// The block's transactions, in the order `content` was found for.
-    pub tx_ids: Vec<TxHash>,
-    /// The gas and the priority fees of `tx_ids` executed in order on the parent's state, and
-    /// the root of the list.
+    /// When the block is stamped, in seconds since the Unix epoch.
+    pub timestamp: u64,
+    /// The block's transactions, in the order `content` was found for, each with the key
+    /// hashes of the block's copy.
+    pub tx_list: Vec<TxListEntry>,
+    /// The release commitment, the gas and the priority fees of the block's release phase and
+    /// then `tx_list`, run in order on the parent's state at `timestamp`, and the root of the
+    /// list.
     pub content: BlockContent,
     /// The base price of the parent's child, per unit of gas.
     pub base_price: u64,
     /// The target of the parent's child.
-    pub difficulty_target: Target,
+    pub difficulty_target: CompactTarget,
 }
 
 impl SharedTemplate {
-    /// The shared part of the templates on `parent` that hold `tx_ids`, in this order, whose
-    /// `content` is that of `parent` and `tx_ids`: computed, or taken from an earlier template
-    /// for the same two ([`SharedTemplate::content_for`]).
+    /// The shared part of the templates on `parent` stamped `timestamp`, in seconds since the
+    /// Unix epoch, that hold `tx_list`, in this order, whose `content` is that of `parent`,
+    /// `tx_list` and `timestamp`: computed, or taken from the block last worked out for the
+    /// same parent and selection in the same cell of the time grid ([`BuiltBlock::block_for`]).
     pub fn new(
         parent: ChainTip,
         base_price: u64,
-        difficulty_target: Target,
-        tx_ids: Vec<TxHash>,
+        difficulty_target: CompactTarget,
+        timestamp: u64,
+        tx_list: Vec<TxListEntry>,
         content: BlockContent,
     ) -> Self {
         Self {
             height: parent.height + 1,
             parent_hash: parent.hash,
-            tx_ids,
+            timestamp,
+            tx_list,
             content,
             base_price,
             difficulty_target,
         }
     }
 
-    /// This template's content if it is for a block on `parent` holding `tx_ids` in this
-    /// order; `None` for any other block.
-    pub fn content_for(&self, parent: BlockHash, tx_ids: &[TxHash]) -> Option<BlockContent> {
-        (self.parent_hash == parent && self.tx_ids == tx_ids).then_some(self.content)
-    }
-
-    /// The header of the candidate that pays `reward_address` and is stamped `timestamp`, in
-    /// seconds since the Unix epoch.
-    pub fn header(&self, reward_address: Address, timestamp: u64) -> BlockHeader {
+    /// The header of the candidate that pays `reward_address`.
+    pub fn header(&self, reward_address: Address) -> BlockHeader {
         BlockHeader {
             parent_hash: self.parent_hash,
             tx_list_commitment: self.content.tx_list_commitment,
-            // The node applies its blocks with `Executor::apply`, whose release phase examines no
-            // row.
-            release_commitment: release_commitment(&[]),
+            release_commitment: self.content.release_commitment,
             gas: self.content.gas,
             base_price: self.base_price,
             reward_address,
-            timestamp,
+            timestamp: self.timestamp,
             difficulty_target: self.difficulty_target,
         }
     }
 
-    /// The template of the candidate that pays `reward_address` and is stamped `timestamp`, in
-    /// seconds since the Unix epoch.
-    pub fn into_template(self, reward_address: Address, timestamp: u64) -> Template {
+    /// The template of the candidate that pays `reward_address`.
+    pub fn into_template(self, reward_address: Address) -> Template {
         Template {
             height: self.height,
-            header: self.header(reward_address, timestamp),
-            tx_ids: self.tx_ids,
+            header: self.header(reward_address),
+            tx_list: self.tx_list,
         }
     }
 }
@@ -154,7 +188,7 @@ impl SharedTemplate {
 /// producer's income beyond the constant reward), then earliest `first_seen` (design §6.2,
 /// *policy*), each at most once, skipping any that would exceed `block_gas_limit` or `max_txs`.
 /// Returns the transactions in selection order and the sum of their gas at the tip's state,
-/// which bounds the block's gas: the block's own is found by executing them in this order.
+/// which the selection is bounded by: the block's own is found by executing them in this order.
 pub fn select_transactions(
     mut candidates: Vec<TemplateCandidate>,
     block_gas_limit: u64,

@@ -8,15 +8,40 @@ processes print and export. The [README](../README.md) has the short version.
 `scripts/devnet.sh 3` runs three block producers on localhost (the `spq-devnet` binary of
 `crates/starknet-pq-devnet`: the real producer with a difficulty adjusted every 60 blocks to hold
 a set block interval, `BLOCK_INTERVAL_SECS`, and a genesis state that funds a set of accounts), a
-miner (`spq-devnet miner`: a node that dials every producer, takes their block candidates and
-seals one at a time, drawn at random, with SHA-256d work on a simulated Bitcoin header; it is the
-only process that hashes, and a network without one makes no blocks), a
+miner on each producer's mining calls (`spq-devnet miner --mining-rpc`, below: it is given
+candidates by its producer and does SHA-256d work on a simulated Bitcoin header for them; the
+miners are the only processes that hash, and a network without one makes no blocks), a
 wallet (`spq-devnet wallet`: a node that produces no blocks, holds the keys of
 those accounts, sends signed payments to the producers and tracks the balances and nonces) and a
-late joiner; logs go to `devnet-logs/`. With `DATA_DIR=<dir>` every process keeps its chain and state on disk (`--data-dir`, a redb database file) and continues from them on the next run.
+late joiner; logs go to `devnet-logs/`. With `DATA_DIR=<dir>` every node keeps its chain and state on disk (`--data-dir`, a redb database file) and continues from them on the next run. A database file of another format version than the build's is refused when it opens, and so is one written by a build before the format version restarted at 1: remove the directory, and the devnet starts over from its genesis. A database is bound to the network's delay parameters (`delay_params` in `crates/starknet-pq-devnet/src/chain_params.rs`) too: a build that changes them is refused on a directory written under others, and so is a directory written before they were bound, on every run until it is removed. Either way the whole devnet starts over, every process's directory removed, since nodes of two builds still take each other as peers. A build that changes another constant of the network, such as the block reward, restarts the devnet the same way, and nothing refuses a directory written under the old value.
 
-To run a network on Kubernetes, one producer, miner or wallet per pod with its own volume, see
+To run a network on Kubernetes, one producer, miner or wallet per pod, see
 [`deploy/k8s`](../deploy/k8s/README.md).
+
+## A miner on a producer's mining RPC
+
+`spq-devnet miner --mining-rpc URL --reward-address HEX` runs a miner that is no node: it calls
+`createauxblock` at the mining RPC of one producer every second, hashes the work it is answered on
+`--threads` threads (default: one per core of the machine), and hands in each proof with
+`submitauxblock` (design section 6.8). Its blocks pay `--reward-address`. It authenticates with
+`--mining-user` and `--mining-password`, or with a cookie file, one line of `user:password`
+(`--mining-cookie-file`, read once when the miner starts), or not at all. A call that fails
+is logged and the next one is made a second later; no proof is handed in twice.
+
+It prints what it mines on, then a status line every `--status-secs`:
+`miner: hashes … | proofs accepted … refused … failed … | polls failed …`. It has no metrics
+endpoint yet. A producer run with `--mining-listen` serves the two calls (below).
+
+`scripts/devnet.sh 3` runs the network with such miners: every producer serves the mining calls
+on a port of its own (`BASE_PORT+40+i`) and writes its cookie to
+`devnet-logs/producer-<i>.cookie`, and miner `i` of `MINERS` (default: as many as producers) is
+given the port and the cookie of producer `i` modulo the number of producers, hashes on
+`MINER_THREADS` threads (default 1) and is paid at that producer's reward address, so that the
+producer's status line and metrics count the blocks as its own. A producer nobody
+mines on makes no block of its own and follows the others. A proof for a block another miner's
+block came before is counted under `failed`. `scripts/verify-devnet.sh` is the
+smoke test on the same setup, with one such miner on the first producer. On Kubernetes the
+miners are `deploy/k8s/miner.yaml` ([`deploy/k8s`](../deploy/k8s/README.md), "The miner").
 
 ## Replacing signatures with proofs
 
@@ -26,9 +51,91 @@ section 8.7). It does so a range at a time, about 8,000 transactions a second, a
 the flag was set, so it can be turned on by restarting a node with it. The newest blocks, which no
 proof covers yet, keep their signatures.
 
-Such a node cannot serve the signatures it dropped, so a node that syncs by signatures, as a miner
-does, needs a peer that kept them: leave the flag off on at least one producer. `spq-prover prove`
+Such a node cannot serve the signatures it dropped, so a node that syncs by signatures
+needs a peer that kept them: leave the flag off on at least one producer. `spq-prover prove`
 refuses it. The database file does not shrink; later rows reuse the space.
+
+## The mining calls' port
+
+With `--mining-listen ADDR` a `run` process serves the mining calls for pool software on `ADDR`
+(design section 6.8): JSON-RPC at `POST /`, on a port of its own, behind HTTP basic
+authentication. A caller presents one of:
+
+- the cookie: the process writes `__cookie__:PASSWORD` to a file readable by its owner alone,
+  with a password new at every start, and removes the file when it stops. Pool software on the
+  same machine reads the file and presents the line as it is. The file is at
+  `--mining-cookie-file PATH` when that is given, beside any other credential; otherwise it is
+  `.cookie` in the data directory, and only when there is no other credential. The path is one
+  process's own: two processes given the same path replace each other's cookie;
+- a user with a salted hash of its password, `--mining-auth 'user:salt$hash'`, in the format of
+  Bitcoin Core's `rpcauth` (its `share/rpcauth/rpcauth.py` writes the entry); the flag may be
+  repeated;
+- `--mining-user USER --mining-password PW`. The password is on the command line, where other
+  users of the machine can read it, so prefer one of the two above.
+
+A caller without a credential is answered 401, and one with a wrong one is answered 401 after
+250 ms. `--mining-no-auth` serves every caller. A process with the port on, authentication on,
+no credential, no cookie path and no data directory does not start. `spq-prover prove` passes
+these flags on to its node, which then serves the port as well.
+
+The port serves the two mining calls, in Namecoin's fields, byte orders and error codes, and beside them `help` and `getnetworkinfo`. A request is one
+JSON object with `method`, positional `params` and `id`; its `jsonrpc` member may be `"2.0"`,
+`"1.0"`, anything else or absent, and a batch is refused. The answer always has `result`, `error` and `id`.
+
+- `createauxblock(address)`: a block candidate that pays `address`, written `0x` and 64
+  lowercase hex digits. The result has `hash`, `chainid`, `previousblockhash`, `coinbasevalue`,
+  `bits`, `height` and `target`. A hash is the hex of its bytes in reversed order and `target`
+  the hex of the full target, least significant byte first, both without a prefix. With
+  `--mining-target-name _target` the target is answered under the name `_target` in place of
+  `target`: Namecoin Core answers that name and some pool software reads no other (Dogecoin
+  Core answers `target` by default, as this port does). Errors: -5
+  for a string that is no address, -10 when the node has no candidate (it is syncing, produces
+  no blocks or has stopped producing), -32603 for a candidate that pays more than
+  `coinbasevalue` can say.
+- `submitauxblock(hash, auxpow)`: the proof of work for the candidate `hash`, as the hex of
+  Namecoin's `CAuxPow` serialization, read as loosely as Namecoin reads it in two things:
+  whatever the parent block hash is, and with the coinbase serialized with or without its
+  witness. A coinbase index other than 0 is refused, as Dogecoin refuses it, and so is a
+  part over its cap. The node stores and
+  relays the proof in one encoding of that layout, with the hash of the parent header there
+  and the coinbase without its witness. `true` when the block joins the chain, as the
+  new tip; `false` when the proof fails its check, or passes and the block does not join the
+  chain (the node logs why). A candidate extends the tip: once the tip changes its hash is unknown. Errors: -10 while
+  the node is syncing, -8 for a hash that is not 64 hex digits or is of no candidate the node
+  holds, -22 for a proof that is not hex, is longer than 32,768 bytes or does not decode.
+
+- `help` or `help(command)`: the methods the port serves, as text, for pool software that asks
+  a node which calls it has. Without a command (or with an empty one) the usage line of every
+  method, one per line, under a `== Category ==` line as Bitcoin Core lists its own; with a
+  method's name, its usage line, an empty line and a sentence on what it does; with any other
+  name the text `help: unknown command: ` and the name, which is no error (Bitcoin Core's
+  answer). Errors: -1 for more than one parameter, -3 for a parameter that is not a string.
+- `getnetworkinfo`: the node's build and its connections, which pool software asks before it
+  takes work and refuses a node with none. Six fields of Bitcoin Core's answer: `version`
+  (the build's version as one number, `10000 * major + 100 * minor + patch`), `subversion`
+  (`/starknet-pq-devnet:MAJOR.MINOR.PATCH/`, in the form of Bitcoin's user agent; a node sends
+  it to no peer), `protocolversion` (the version of the peer protocol the node speaks),
+  `connections` (the connections to peers that are open, one whose handshake is not done
+  included, as Bitcoin Core counts its own), and `connections_in` and `connections_out`
+  (those the peers opened and those the node opened, which add up to `connections`). The
+  other fields of Bitcoin Core's answer are left out: the node has no value for them, and
+  `localrelay` is not published. Errors: -1 for
+  a call with a parameter, -32603 by a node that is stopping.
+
+The two mining calls are answered -1 with their usage for another number of parameters, -3 for
+a parameter that is not a string and -32603 by a node that is stopping; a method the port
+does not serve is answered -32601. A request body over 256 KiB is answered 413, and a
+connection beyond the 256 served at once 429, both without a body. A connection is closed without an answer when a request's head has not
+come within 30 seconds of its opening or of the answer before, or the body within 30 seconds
+of the head, so pool software that keeps a connection open and calls less often than that
+connects again. The port speaks HTTP/1.1. An error's HTTP status is
+Bitcoin Core's (404 for an unknown method, 400 for a batch or an object that is no call, 500 otherwise),
+and 200 for the error of a call that says it is JSON-RPC 2.0, whose answer also has `"jsonrpc":"2.0"`.
+
+```bash
+curl --user "$(cat DATA_DIR/.cookie)" --data-binary \
+  '{"id":1,"method":"createauxblock","params":["0x<64 hex digits>"]}' http://127.0.0.1:PORT/
+```
 
 ## The JSON-RPC API
 
@@ -61,12 +168,12 @@ the tip is another block. `spq_getNetwork` and `spq_getBlock` name no tip and ta
 
 | Method | Parameters | Result |
 |---|---|---|
-| `spq_getNetwork` | none | `api_version`, `network_id`, `genesis_hash`, `scheme`, `tx_format` (`"transfer"`), `block_interval_secs`, `max_future_timestamp_secs`, `funded_accounts`, `node_commit` (`null` unless the build was given `SPQ_NODE_COMMIT`) |
+| `spq_getNetwork` | none | `api_version`, `network_id`, `genesis_hash`, `scheme`, `tx_format` (`"action"`: a transaction of the account design, and no other is accepted), `block_interval_secs`, `max_future_timestamp_secs`, `funded_accounts`, `node_commit` (`null` unless the build was given `SPQ_NODE_COMMIT`), and `delay_params`, what the rules of delays, alerts and config changes read: `min_transfer_delay_seconds` (the shortest an account with a guardian may set), `max_transfer_delay_seconds`, `max_owner_delay_seconds`, `max_recovery_delay_seconds` (besides "never"), `time_grid_seconds` (a due time after a delay is rounded up to a multiple of it; with no delay it is the request's own time), `alert_delays_seconds` (the delay of each level, level 1 first), `watchtowers` (the whitelist, in increasing order), `max_config_change_tip` and `max_alert_tip` (the most each names as its priority, per unit of gas, in base units), and `block_release_gas_limit` |
 | `spq_getTip` | none | `hash`, `height`, `timestamp`, `next_base_price` |
-| `spq_getAccount` | `address`, `at` | `tip`, `address`, `exists`, `balance`, `nonce`, `pool_tx` (the account's transaction in the pool, or `null`) |
+| `spq_getAccount` | `address`, `at` | `tip`, `address`, `exists`, `balance`, `nonce`, `config` (`null` for an account that set no definition; else its `timestamp`, the tip's, the time the node judges a submitted transaction at, and at that time: the `stored` config, the config `in_force`, each with `key_hashes`, `threshold`, `transfer_delay_seconds`, `owner_delay_seconds`, `recovery_delay_seconds` (`null` when the guardian alone changes nothing), `watchtowers` and `guardian` (`null` for an account without one); the `cancel_count`; the `pending_change`, the change it requested last or `null`, with the fields its `change` sets and no other (a `recovery_delay_seconds` or `guardian` of `null` there clears it), its `signer_set`, `requested_at`, `own_due_time`, `held_until` (while alerts of the watchtowers the `stored` config names hold it, before its own due time or after, when the last of them ends; else `null`) and whether it is `due`; and `transfers_blocked`, true while that change is not due), `pool_tx` (the account's transaction in the pool, or `null`), `alert` (`null` for an account that never raised one; else its last alert, active or expired: its `level`, `raised_at`, the timestamp of the block that first raised it, and `expires_at`, `raised_at` plus the level's step rounded up to the time grid, the first block timestamp at which it is not active) |
 | `spq_submitTransaction` | `transaction`: the canonical encoding, as hex | `hash`, and `status`: `pool`, `waiting` or `included` |
-| `spq_getTransactionStatus` | `hash`, `at` | `tip`, and `status`: `unknown`, `pool` (with `price_below_base`), `waiting`, or `included` (with `block_hash`, `height`, `position` and `depth`, which is 1 in the tip) |
-| `spq_getBlock` | `block_id`: a hash, a height on the current chain or `"latest"`; `bodies` | `hash`, `height`, `parent_hash`, `timestamp`, `gas`, `base_price`, `reward_address`, `tx_list_commitment`, `tx_hashes`, and with `bodies` the decoded `transactions`, which is `null` if the node does not hold every body of the block; the whole result is `null` for a block the node does not store |
+| `spq_getTransactionStatus` | `hash`, `at` | `tip`, and `status`: `unknown`, `pool` (with `price_below_base`), `waiting`, or `included` (with `block_hash`, `height`, `position`, `depth`, which is 1 in the tip, and `delayed`: `null` for a transaction that requested no delayed transfer, such as one paid at once; else, in every state, where that transfer stands, its `state` (`waiting`, `released` or `dropped`), the `reason` it was dropped (`canceled` or `insufficient_funds`; else `null`), its `release_time`, its request's or its last reschedule's, which a dropped transfer keeps, and the `block_hash` of the block that released or dropped it (`null` while it waits, and for a transfer a config change canceled that no block has dropped yet)) |
+| `spq_getBlock` | `block_id`: a hash, a height on the current chain or `"latest"`; `bodies`; `releases` | `hash`, `height`, `parent_hash`, `timestamp`, `gas`, `base_price`, `reward_address`, `tx_list_commitment`, `release_commitment` (the root of the block's list of releases, over each entry's outcome alone: its `hash`, `outcome`, `reason` and `release_time`, without its `sender`), `tx_hashes`, `tx_key_hashes` (in the same order, the hashes of the keys that signed the block's copy of each, as its transaction list names them: the `owner`'s, `null` for a recovery, which the guardian signs alone, and the `guardian`'s, `null` when the guardian did not sign), and with `bodies` the decoded `transactions` (each with its `action`: `transfers`, `change_definition` or `alert`, `definition`, the hex of the definition its first transaction declares or `null`, and for a transfer in a block of the current chain its `effect`: `paid`, or `delayed` with the `release_time` it was queued until, its request's (a later reschedule moves it, and `spq_getTransactionStatus` gives the time at the tip); `effect` and `release_time` are `null` for any other action and in a block off the current chain), which is `null` if the node does not hold every body of the block; with `releases` the `releases`, each delayed transfer the block's release phase examined, in order, with the `hash` of the transaction that requested it, its `sender`, its `outcome` (`released`, `rescheduled` or `dropped`), the `reason` it was dropped (`canceled` or `insufficient_funds`; else `null`) and its new `release_time` if rescheduled (else `null`), which is empty for genesis and `null` for a block off the current chain; the whole result is `null` for a block the node does not store |
 
 A transaction the node refuses is an error: its code, its name as the message, and `data`.
 
@@ -77,26 +184,97 @@ A transaction the node refuses is an error: its code, its name as the message, a
 | 3 | `NEVER_INCLUDABLE`: no block can include it | |
 | 4 | `NONCE_EXPIRED`: the nonce is below the account's | `expected_nonce` |
 | 5 | `NONCE_AHEAD`: the nonce is above the account's, which has one live transaction | `expected_nonce` |
-| 6 | `GAS_ABOVE_MAX` | |
 | 7 | `BALANCE_NOT_COVERED`: the balance does not cover the most it can cost | |
 | 8 | `POOL_FULL` | |
 | 9 | `MARGIN_NOT_MET`: the account's pool transaction is not outbid in both price and priority | `pool_tx` |
 | 10 | `WAITING_FULL` | |
+| 11 | `RULE_NOT_MET`: a rule of execution without a code of its own refuses it at the tip, such as a key that is not the account's. One that reads the state may pass later; one that reads only the transaction and the network's parameters never does | `rule` |
+| 31 | `TRANSFER_BLOCKED`: the account's pending config change is not due (`spq_getAccount` says when it is) | |
+| 32 | `CHANGE_WEAKER_THAN_PENDING`: a config change signed by a weaker signer set than the pending one, which is not due | `pending_signer_set` |
+| 33 | `CHANGE_INSIDE_SPACING`: a config change of the pending one's signer set before the spacing after it ends | `spacing_end` (a timestamp, in seconds since the Unix epoch) |
+| 34 | `SIGNER_SET_NOT_ALLOWED`: the body's signer set is not one its action may have on the account | `signer_set` |
+| 35 | `PRIORITY_ABOVE_CAP`: a config change or an alert whose priority is above the network's cap for its kind | `priority`, `cap` (each per unit of gas, in base units) |
+| 36 | `WATCHTOWER_NOT_ON_WHITELIST`: a config names it, or it sent an alert | `watchtower` |
+| 37 | `CONFIG_NAMES_ITSELF`: a config names its own account as its guardian or a watchtower | |
+| 38 | `ALERT_LEVEL_NAMES_NO_STEP`: an alert to a level that names no step of the network's table, such as level 0 | `level` |
+| 39 | `ALERT_NOT_ABOVE_ACTIVE`: the alert's step is not above the sender's active alert's | `active_level` |
+| 41 | `RECOVERY_OFF`: a recovery, a config change the guardian signs alone, on an account whose recovery delay is never | |
 | 20 | `TIP_MOVED`: a read pinned with `at`, at another tip | `tip` |
+| 21 | `BROKEN_STATE`: the node's state breaks one of its own rules, such as a config row that gives no config in force (also when a submitted transaction is checked against it), a transfer's entries in the status index that do not follow its rules, or a block of the current chain without its stored list of releases | `reason` |
 
 The signature is checked once the bytes decode and before the node's own checks, so a
 transaction with a bad signature and a spent nonce is `INVALID_SIGNATURE`. A price below the next base price is not refused: the
 transaction waits in the pool, and its status says `price_below_base`.
 
+Every devnet has the same delays: a shortest transfer delay of 3 minutes for an account with a
+guardian, a longest of 2 days, due times rounded up to the minute, alert steps of 5, 10 and 20
+minutes, and 365 days for the longest owner delay and the longest recovery delay. The shortest
+delay is above the 60 seconds a block may be stamped ahead, so a producer cannot skip it.
+
+Every other funded account, those of odd index, has account 0 as its guardian and transfers
+that wait the network's shortest transfer delay, 3 minutes: a block requests such a payment,
+and the first block stamped that long after it, rounded up to the minute, releases it. A
+transfer of an account with a guardian is signed by both, so the wallet signs these with the
+account's key and account 0's. It holds them back until a block includes account 0's first
+payment, which declares it: until then a node has no definition of the guardian to check its
+signature against, and refuses them. The others pay in their block, signed by their own key.
+
+Account 5, one of these, is the one account with recovery on: its guardian, account 0, may
+replace its keys alone, the network's shortest transfer delay (its owner delay, the shortest
+recovery delay it may set) after the block that requests it. Its recovery key is derived as the funded keys are, under
+another tag (`RECOVERY_KEY_TAG` in `crates/starknet-pq-devnet/src/chain_params.rs`), so
+anyone can derive it too. The wallet sends one recovery of it, as its transaction after the one
+that declares it (nonce 1): a config change signed by account 0's key alone that makes the
+recovery key the account's one key, at a threshold of 1. Like every change it cancels the
+account's waiting payments, and the wallet sends nothing from the account until it is due; it
+then signs the account's payments with the recovery key, with account 0's. When it starts, the
+wallet logs the account it recovers (`the wallet recovers this account by its guardian
+account=5 address=… recovery_key_hash=… nonce=1`), so that `spq_getAccount` can show the
+recovery: a `pending_change` whose `signer_set` is `guardian`, `due` once in force, and the
+recovery key alone in the config `in_force`. A devnet of fewer than 6 accounts has no account 5,
+and no recovery.
+
+Every fourth funded account, those of index 3 modulo 4, waits ten block intervals instead, held
+within the network's transfer delays (at least the shortest, so 3 minutes under 18-second
+blocks, and at most 2 days, the longest), for its transfers and for its owner's
+config changes, so that the wallet can cancel its payments. Once a block includes one, the
+wallet sends that account's next transaction ahead of the other accounts' turns: a config
+change that changes nothing, signed by the account's key alone. Like every change it raises the
+account's cancel count, and the release phase that reaches the payment drops it as canceled
+(`spq_releases_total{effect="dropped_canceled"}`). A node refuses the account's transfers until
+the change is due, that long delay after its block, and the wallet sends nothing from the
+account while the node shows that change not yet due.
+
+The same accounts then overdraw: a payment of 1,000,000,000 and, once a block includes it and
+again ahead of the other accounts' turns, a transfer from the account to itself of all its
+balance but the most that transfer can cost in fees. A block takes the second, since a request
+needs the balance to cover only its own fee and amounts, and so it spends the first one's
+amount while that one waits. The release phase pays the first and drops the second for
+insufficient funds (`spq_releases_total{effect="dropped_insufficient_funds"}`), unless the
+account received enough meanwhile to cover both, as when another of these accounts pays it its
+1,000,000,000; if it reaches the second first, both being due in the same second, it pays both,
+the second to the account itself. The wallet sends nothing from the account until neither waits
+or its balance covers both again.
+
+The network's watchtowers, the only accounts whose alerts it takes and the only ones a config
+may name as watchtowers (code 36 otherwise), are up to three funded accounts: those of even index
+just below the last one of even index, account 0 left out (504, 506 and 508 of 512; 248, 250 and
+252 of 256). A devnet of 5 to 8 accounts has as many as fit above account 0, and one of 2 to 4
+has none. Each signs alone, and anyone can derive its key. The devnet's wallet sends no alert;
+the accounts are at the top of the funded range so that a person can use them next to it.
+
 To use funded accounts by hand next to the devnet's wallet, start the wallet with
 `--wallet-accounts N` (`WALLET_ACCOUNTS=N scripts/devnet.sh`): it pays between the first `N`
-funded accounts only, and neither spends from the others nor pays them.
+funded accounts only, and neither spends from the others nor pays them. With `N` the funded
+count less twelve (500 of 512), that leaves the watchtowers to people too.
 
 ## Reading the logs
 
 Each process prints a status line every few seconds (`h=… tip=… peers=… pool=…`, and
 `proven=…`, the height where its proven chain ends; for the wallet also `sent`, `confirmed`,
-`pending`; for a miner `sealed`, `stale`, `jobs`, `hashes`) and logs these events:
+`pending`, and `waiting`, `released`, `dropped` for the payments of accounts whose transfers
+wait) and logs these events; a miner, which is no node, prints the status line of "A miner on a
+producer's mining RPC" above:
 
 | Line | Meaning |
 |---|---|
@@ -104,10 +282,10 @@ Each process prints a status line every few seconds (`h=… tip=… peers=… po
 | `new tip height=H added=N txs=T producer=…` | the chain grew by `N` blocks (more than 1 after a sync); `producer=own` for its own block |
 | `reorg … dropped=D added=N` | `D` blocks left the chain for a branch with more work |
 | `block production paused: no template` / `block production resumed` | the producer is catching up, then announcing candidates again |
-| `miner started` / `sealed a candidate block_hash=… peer=…` | a miner is up; it found a seal and sent it to the producer whose candidate it is |
 | `peer connected` / `peer disconnected … peers=N` | a connection opened or closed, with the count after it |
 | `configured peer unreachable … attempts=N` (warning) | a `--peer` address refuses connections; it is dialed again every 5 s |
 | `no peer: payments paused` (warning) / `connected: payments running` | the wallet lost or regained its producers |
+| `the wallet recovers this account by its guardian account=5 address=… recovery_key_hash=… nonce=1` | at the wallet's start: the account it has recovered, the hash of the key the recovery installs and the nonce it is sent at (above) |
 
 `--verbose` adds the per-transaction and per-connection detail.
 
@@ -121,33 +299,38 @@ The others are gauges.
 
 | Metric | Meaning |
 |---|---|
-| `spq_info{network, scheme, role}` | always 1; `role` is `producer`, `miner`, `relay`, `wallet` or `prover` |
+| `spq_info{network, scheme, role}` | always 1; `role` is `producer`, `relay`, `wallet` or `prover` |
 | `spq_process_start_time_seconds` | when the process started |
 | `spq_difficulty_hashes`, `spq_block_interval_target_seconds` | expected hashes per block at the tip's target; the network's block interval, which the difficulty adjustment holds and the timeouts are multiples of |
 | `spq_chain_height`, `spq_chain_tip_hash_prefix` | the tip: its height, and the first six bytes of its hash as a number, equal on processes with the same tip |
 | `spq_chain_tip_timestamp_seconds`, `spq_chain_tip_base_price`, `spq_chain_tip_gas` | the tip's header |
-| `spq_chain_gas`, `spq_chain_blocks_with_txs`, `spq_chain_own_blocks` | the main chain above genesis: its gas, its blocks with transactions, its blocks made by this producer |
+| `spq_chain_gas`, `spq_chain_blocks_with_txs`, `spq_chain_own_blocks` | the main chain above genesis: its gas, its blocks with transactions, its blocks that pay this producer's reward address (those a miner mined for another address are not among them) |
 | `spq_chain_reorgs_total`, `spq_chain_blocks_dropped_total`, `spq_chain_reorg_max_depth` | reorgs, the blocks they took out of the chain, and the deepest one |
 | `spq_proven_height` | the height of the last block of the node's proven chain (design section 8.4), 0 while it has none: a chain proof the node verified attests which keys signed the transactions of the blocks up to it, and nothing of their headers, state or execution |
-| `spq_miner_seals_sent_total`, `spq_miner_seals_stale_total`, `spq_miner_jobs_started_total`, `spq_miner_hashes_total` | a miner's: seals sent to the producer whose candidate they seal; seals found after the candidate was gone; draws of a candidate to seal; proof-of-work hashes computed. Zero on any other process |
 | `spq_peers` | connected peers |
 | `spq_pool_txs`, `spq_waiting_txs` | transactions in the pool and in the waiting cache |
 | `spq_pending_held_bytes` | bytes of the transactions held in memory for pending blocks alone |
 | `spq_txs_pooled_total`, `spq_txs_waiting_total`, `spq_txs_refused_total` | where arriving transactions went |
+| `spq_txs_dropped_in_template_total` | pool transactions dropped because they failed in a block the producer built for a template |
 | `spq_signatures_verified_total`, `spq_signatures_invalid_total` | transaction signatures verified; those that did not verify |
 | `spq_blocks_invalid_total{validation}` | blocks that failed `stateless` or `state` validation |
 | `spq_chain_blocks_connected_total`, `spq_chain_blocks_disconnected_total` | blocks that joined the chain, a block again each time it joins, and blocks reverted off it |
 | `spq_chain_txs_connected_total`, `spq_chain_txs_disconnected_total` | the transactions of those blocks; their difference is what the chain gained |
+| `spq_releases_total{effect}` | delayed transfers the release phases of those blocks examined, by what they did with each: `released`, `rescheduled` (an alert of a watchtower moved it later), `dropped_canceled` (a config change of the sender canceled it) or `dropped_insufficient_funds` |
 | `spq_block_interval_seconds` | histogram: the time between the timestamps of a block that joined the chain and of its parent, to the second; the first block after genesis is not measured |
 | `spq_messages_total{message, direction}`, `spq_message_bytes_total{message, direction}` | protocol messages `received` and `sent`, and the bytes they took on the wire, by kind of message (`Txs`, `BlockAnnounce`, …) |
 | `spq_message_handling_seconds_total{message}` | time the node took to handle the messages it received, by kind: for `Txs` it is mostly signature verification, for `BlockAnnounce` and `BlockTxIds` validation and execution |
-| `spq_message_send_wait_seconds{message}` | histogram: the time a message written to a peer took from being queued to it to being written to its connection, by kind. It is the wait behind the messages queued to that peer before, so a `BlockAnnounce`, `Candidate` or `CandidateSeal` in the buckets of 100 ms and more means announcements wait behind replies (P2P design 1.4) |
+| `spq_message_send_wait_seconds{message}` | histogram: the time a message written to a peer took from being queued to it to being written to its connection, by kind. It is the wait behind the messages queued to that peer before, so a `BlockAnnounce` in the buckets of 100 ms and more means announcements wait behind replies (P2P design 1.4) |
 | `spq_proofs_verified_total`, `spq_proofs_rejected_total`, `spq_proof_verification_seconds_total` | authorization proofs of listings that verified and that did not, and the time spent verifying them. A proof is verified on a thread of its own, so this time is not in `spq_message_handling_seconds_total` |
 | `spq_storage_file_bytes` | (with `--data-dir`) size of the database file |
+| `spq_mining_calls_total{method}` | (with `--mining-listen`) calls on the mining port that reached a method: `createauxblock`, `submitauxblock`, `help`, `getnetworkinfo`, and `other` for every method the port does not serve |
+| `spq_mining_submissions_total{outcome}` | (with `--mining-listen`) calls of `submitauxblock` that were answered (one whose caller hangs up first is counted by its method alone), by what became of them: `stored` (answered `true`, the block joined the chain); `proof_fails`, `transaction_gone` and `not_connected` (answered `false`: the proof fails, or passes and a transaction of the block is gone, or its state validation fails); and by error code `wrong_params` (-1), `wrong_type` (-3), `unknown_block` (-8), `syncing` (-10), `undecodable_proof` (-22) and `internal` (-32603) |
+| `spq_mining_requests_refused_total{reason}` | (with `--mining-listen`) requests the mining port refused before it read a method: `authentication` (401), `malformed` (what is not an HTTP request, another path or HTTP method, a body that broke off, or a body that is not one call), `too_large` (413), `timed_out` (a body that did not arrive in time, or a connection closed before its first request's head did) and `over_capacity` (429) |
 | `spq_wallet_accounts`, `spq_wallet_balance` | (wallet) its accounts and the sum of their balances |
 | `spq_wallet_txs_sent_total`, `spq_wallet_txs_confirmed`, `spq_wallet_txs_pending` | (wallet) payments sent, included now, and waiting for a block |
 | `spq_wallet_rebroadcasts_total`, `spq_wallet_txs_reverted_total` | (wallet) announcements repeated; confirmed payments a reorg took out |
-| `spq_wallet_payment_interval_seconds`, `spq_wallet_payment_gas` | (wallet) the time between two payments and the gas of each: the block interval over the first is the payments per block it paces, and that times the second the gas per block. That is `TXS_PER_BLOCK` up to the interval's rounding down to the millisecond and its floor of 10 ms: 141 a minute paces 141.18, 1024 per 10 seconds 1000 |
+| `spq_wallet_transfers_waiting`, `spq_wallet_transfers_released`, `spq_wallet_transfers_dropped` | (wallet) payments of accounts with a transfer delay that the chain includes: those no block has released or dropped yet (a config change's cancel included, until a release phase drops it), those released, and those dropped, as the node's status index tells (a reorg can lower the last two) |
+| `spq_wallet_payment_interval_seconds`, `spq_wallet_payment_gas` | (wallet) the time between two payments and the gas of each from an account that pays in its block (one from an account whose transfers wait pays its guardian's signature and the weight of its release on top): the block interval over the first is the payments per block it paces, and that times the second about the gas per block. That is `TXS_PER_BLOCK` up to the interval's rounding down to the millisecond and its floor of 10 ms: 141 a minute paces 141.18, 1024 per 10 seconds 1000 |
 | `spq_wallet_inclusion_seconds` | (wallet) histogram: from sending a payment to first seeing it included, to the second and no finer than the wallet reads its accounts |
 | `spq_wallet_signing_seconds` | (wallet) histogram: time to sign a payment |
 

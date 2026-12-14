@@ -1,4 +1,7 @@
 use super::*;
+use starknet_pq_api::aux_calls::TargetName;
+
+use crate::mining_rpc_config::MiningRpcConfig;
 
 fn parse(args: &[&str]) -> Result<Command, CliError> {
     parse_args(args.iter().map(OsString::from))
@@ -17,7 +20,6 @@ fn run_without_flags_is_the_default_relay_node() {
     let config = default_config();
     assert_eq!(config.listen, addr("127.0.0.1:0"));
     assert_eq!(config.producer_id, None);
-    assert!(!config.miner);
     assert_eq!(config.params.difficulty, DEFAULT_DIFFICULTY);
     assert_eq!(config.params.network, DEFAULT_NETWORK);
     assert_eq!(config.params.scheme, SignatureScheme::SlhBlake2s128s);
@@ -36,7 +38,7 @@ fn run_without_flags_is_the_default_relay_node() {
 }
 
 #[test]
-fn a_node_takes_another_proof_format_or_none_and_a_miner_has_none() {
+fn a_node_takes_another_proof_format_or_none() {
     let proof_format = |args: &[&str]| match parse(args) {
         Ok(Command::Run(config)) => config.proof_format,
         other => panic!("a config, got {other:?}"),
@@ -48,14 +50,6 @@ fn a_node_takes_another_proof_format_or_none_and_a_miner_has_none() {
             Some(ProofFormat::InsecureTest)
         );
         assert_eq!(proof_format(&[process, "--no-proofs"]), None);
-    }
-    // A miner serves no chain: it has no verifier, and the flags are not its own.
-    assert_eq!(proof_format(&["miner"]), None);
-    for flag in ["--insecure-test-proofs", "--no-proofs"] {
-        assert_eq!(
-            parse(&["miner", flag]),
-            Err(CliError::UnknownFlag(flag.to_string()))
-        );
     }
 }
 
@@ -81,11 +75,6 @@ fn a_node_with_a_verifier_may_replace_the_signatures_its_proofs_cover() {
             assert_eq!(parse(&args), Err(CliError::ReplaceSignaturesWithoutProofs));
         }
     }
-    // A miner has no verifier, and the flag is not its own.
-    assert_eq!(
-        parse(&["miner", "--replace-signatures"]),
-        Err(CliError::UnknownFlag("--replace-signatures".to_string()))
-    );
 }
 
 #[test]
@@ -141,14 +130,13 @@ fn every_flag_applies() {
             },
             relay_txs: true,
             producer_id: Some(3),
-            miner: false,
-            job_refresh: Duration::from_secs(5),
             payment_interval: None,
             split_accounts: false,
             seed: DEFAULT_SEED,
             data_dir: Some("/var/lib/spq/producer-3".into()),
             metrics_listen: Some(addr("0.0.0.0:9100")),
             api_listen: Some(addr("127.0.0.1:9545")),
+            mining_rpc: None,
             wallet_accounts: None,
             status_interval: Duration::from_secs(2),
             run_for: Some(Duration::from_secs(60)),
@@ -223,11 +211,30 @@ fn numbers_are_checked_for_shape_and_range() {
         parse(&["run", "--difficulty", "99999999999999999999999"]),
         Err(CliError::OutOfRange {
             flag: "--difficulty".to_string(),
-            min: 1,
+            min: 2,
             max: u64::MAX,
             value: "99999999999999999999999".to_string(),
         })
     );
+    // A difficulty of 2 is the easiest target a header may hold; below it there is none.
+    for below in ["0", "1"] {
+        assert_eq!(
+            parse(&["run", "--difficulty", below]),
+            Err(CliError::OutOfRange {
+                flag: "--difficulty".to_string(),
+                min: 2,
+                max: u64::MAX,
+                value: below.to_string(),
+            })
+        );
+    }
+    for (within, difficulty) in [("2", 2), ("18446744073709551615", u64::MAX)] {
+        let Ok(Command::Run(config)) = parse(&["run", "--difficulty", within]) else {
+            panic!("a difficulty of {within} is in range");
+        };
+        assert_eq!(config.params.difficulty, difficulty);
+        config.params.target();
+    }
     assert_eq!(
         parse(&["wallet", "--txs-per-block", "1025"]),
         Err(CliError::OutOfRange {
@@ -389,6 +396,11 @@ fn usage_names_the_default_difficulty() {
     assert!(USAGE.contains(&format!("(default {DEFAULT_BLOCK_INTERVAL_SECS})")));
     assert!(USAGE.contains(&format!("Every {DIFFICULTY_PERIOD_BLOCKS} blocks")));
     assert!(USAGE.contains(&format!("(default {DEFAULT_WALLET_TXS_PER_BLOCK})")));
+    // The name the mining port answers the full target under when it is told none.
+    assert!(USAGE.contains(&format!(
+        "answers the full target under: {}\n                        (default)",
+        TargetName::default().field()
+    )));
 }
 
 #[test]
@@ -444,62 +456,27 @@ fn wallet_is_a_node_without_a_pool_that_sends_payments() {
     ));
 }
 
+/// The `miner` command is the miner on a mining RPC, which another parser reads
+/// (`rpc_miner_config`): this one, a node's, does not know it.
 #[test]
-fn miner_is_a_node_without_a_pool_that_seals() {
-    let Ok(Command::Run(config)) = parse(&["miner", "--peer", "127.0.0.1:9000"]) else {
-        panic!("not a miner");
-    };
-    assert!(!config.relay_txs);
-    assert_eq!(config.producer_id, None);
-    assert_eq!(config.payment_interval, None);
-    assert!(config.miner);
-    assert_eq!(config.job_refresh, Duration::from_secs(5));
-    assert_eq!(config.seed, DEFAULT_SEED);
-    assert_eq!(config.peers, vec![addr("127.0.0.1:9000")]);
-
-    let Ok(Command::Run(config)) = parse(&["miner", "--job-refresh-secs", "30", "--seed", "7"])
-    else {
-        panic!("not a miner");
-    };
-    assert!(config.miner);
-    assert_eq!(config.job_refresh, Duration::from_secs(30));
-    assert_eq!(config.seed, 7);
-}
-
-#[test]
-fn the_miner_flags_are_a_miners_and_the_other_roles_flags_are_not() {
+fn the_miner_command_is_not_a_node_s() {
+    for args in [
+        &["miner"][..],
+        &["miner", "--peer", "127.0.0.1:9000"],
+        &["miner", "--mining-rpc", "http://127.0.0.1:9332/"],
+    ] {
+        assert_eq!(
+            parse(args),
+            Err(CliError::UnknownCommand("miner".to_string())),
+            "{args:?}"
+        );
+    }
+    // The flags the miner that was a node took are no command's.
     for command in ["run", "wallet"] {
         assert_eq!(
             parse(&[command, "--job-refresh-secs", "1"]),
             Err(CliError::UnknownFlag("--job-refresh-secs".to_string())),
             "{command}"
-        );
-    }
-    for flag in ["--producer", "--txs-per-block"] {
-        assert_eq!(
-            parse(&["miner", flag, "1"]),
-            Err(CliError::UnknownFlag(flag.to_string())),
-            "miner {flag}"
-        );
-    }
-    assert_eq!(
-        parse(&["miner", "--split-accounts"]),
-        Err(CliError::UnknownFlag("--split-accounts".to_string()))
-    );
-    // A miner has no number: its seals name nobody.
-    assert_eq!(
-        parse(&["miner", "--miner", "1"]),
-        Err(CliError::UnknownFlag("--miner".to_string()))
-    );
-    for out_of_range in ["0", "3601"] {
-        assert_eq!(
-            parse(&["miner", "--job-refresh-secs", out_of_range]),
-            Err(CliError::OutOfRange {
-                flag: "--job-refresh-secs".to_string(),
-                min: 1,
-                max: 3_600,
-                value: out_of_range.to_string(),
-            })
         );
     }
 }
@@ -599,7 +576,7 @@ fn the_difficulty_is_fixed_only_when_asked() {
 
 #[test]
 fn there_is_no_api_unless_an_address_is_given_and_every_process_takes_one() {
-    for command in ["run", "wallet", "miner"] {
+    for command in ["run", "wallet"] {
         let Ok(Command::Run(config)) = parse(&[command]) else {
             panic!("{command} parses");
         };
@@ -649,12 +626,10 @@ fn a_wallet_pays_between_all_funded_accounts_unless_told_how_many() {
         assert_eq!(config.wallet_accounts, wallet_accounts.parse().ok());
     }
     // Only a wallet has accounts to pay from.
-    for command in ["run", "miner"] {
-        assert_eq!(
-            parse(&[command, "--wallet-accounts", "4"]),
-            Err(CliError::UnknownFlag("--wallet-accounts".to_string()))
-        );
-    }
+    assert_eq!(
+        parse(&["run", "--wallet-accounts", "4"]),
+        Err(CliError::UnknownFlag("--wallet-accounts".to_string()))
+    );
 }
 
 #[test]
@@ -707,4 +682,196 @@ fn a_wallet_cannot_pay_from_fewer_than_two_accounts_or_more_than_are_funded() {
 fn usage_names_the_api_and_the_wallet_account_flags() {
     assert!(USAGE.contains("--api-listen ADDR"));
     assert!(USAGE.contains("--wallet-accounts N"));
+}
+
+#[test]
+fn run_takes_the_flags_of_the_mining_port() {
+    let salted = "pool:9c8e1a2b3c4d5e6f708192a3b4c5d6e7$\
+                  484b71c564e202b3cd6f382cb98c289b9163499a47c5d198a00ec34f5cfa4487";
+    let Ok(Command::Run(config)) = parse(&[
+        "run",
+        "--mining-listen",
+        "127.0.0.1:9332",
+        "--mining-user",
+        "operator",
+        "--mining-password",
+        "hunter2",
+        "--mining-auth",
+        salted,
+        "--mining-auth",
+        salted,
+        "--mining-cookie-file",
+        "/run/spq/cookie",
+        "--mining-target-name",
+        "_target",
+    ]) else {
+        panic!("run takes the mining flags");
+    };
+    assert_eq!(
+        config.mining_rpc,
+        Some(MiningRpcConfig {
+            listen: addr("127.0.0.1:9332"),
+            auth: true,
+            user_password: Some(("operator".to_string(), MiningPassword::new("hunter2"))),
+            salted_hashes: vec![salted.to_string(), salted.to_string()],
+            cookie_file: Some(PathBuf::from("/run/spq/cookie")),
+            target_name: TargetName::UnderscoreTarget,
+        })
+    );
+
+    let Ok(Command::Run(config)) = parse(&[
+        "run",
+        "--mining-listen",
+        "127.0.0.1:9332",
+        "--mining-no-auth",
+    ]) else {
+        panic!("run takes --mining-no-auth");
+    };
+    assert!(!config.mining_rpc.unwrap().auth);
+
+    // The data directory may follow the port on the command line.
+    let Ok(Command::Run(config)) = parse(&[
+        "run",
+        "--mining-listen",
+        "127.0.0.1:9332",
+        "--data-dir",
+        "/var/lib/spq",
+    ]) else {
+        panic!("a data directory is a place for the cookie");
+    };
+    assert_eq!(config.mining_rpc.unwrap().cookie_file, None);
+}
+
+#[test]
+fn mining_flags_that_make_no_port_are_refused() {
+    assert_eq!(
+        parse(&["run", "--mining-listen", "127.0.0.1:9332"]),
+        Err(CliError::Mining(MiningFlagsError::NoCredential))
+    );
+    assert_eq!(
+        parse(&["run", "--mining-user", "operator", "--mining-password", "x"]),
+        Err(CliError::Mining(MiningFlagsError::WithoutListen {
+            flag: "--mining-user"
+        }))
+    );
+    assert_eq!(
+        parse(&["run", "--mining-listen", "localhost:9332"]),
+        Err(CliError::NotAnAddress {
+            flag: "--mining-listen".to_string(),
+            value: "localhost:9332".to_string(),
+        })
+    );
+    assert_eq!(
+        CliError::Mining(MiningFlagsError::UserWithoutPassword).to_string(),
+        "`--mining-user` needs `--mining-password`"
+    );
+    // A wallet does not serve the mining calls.
+    for command in ["wallet"] {
+        for flag in [
+            "--mining-listen",
+            "--mining-user",
+            "--mining-password",
+            "--mining-auth",
+            "--mining-cookie-file",
+            "--mining-no-auth",
+            "--mining-target-name",
+        ] {
+            assert_eq!(
+                parse(&[command, flag, "x"]),
+                Err(CliError::UnknownFlag(flag.to_string())),
+                "{command} {flag}"
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_mining_password_that_is_not_utf8_is_refused_without_showing_it() {
+    use std::os::unix::ffi::OsStringExt;
+
+    let not_utf8 = OsString::from_vec(b"s3cr\xffet".to_vec());
+    let args = |flag: &str| {
+        vec![
+            OsString::from("run"),
+            OsString::from(flag),
+            not_utf8.clone(),
+        ]
+    };
+    let error = parse_args(args("--mining-password")).unwrap_err();
+    assert_eq!(error, CliError::MiningPasswordNotUnicode);
+    assert_eq!(
+        error.to_string(),
+        "the value of `--mining-password` is not UTF-8"
+    );
+    // The value of another flag is shown, as before.
+    assert_eq!(
+        parse_args(args("--mining-user")),
+        Err(CliError::NotUnicode {
+            lossy: "s3cr\u{fffd}et".to_string()
+        })
+    );
+}
+
+#[test]
+fn a_mining_password_misplaced_on_the_command_line_is_never_shown() {
+    let inline = "`--mining-password` takes its value as the next argument, not after `=`";
+    // In one argument with its flag: as a flag of any command, as the value of a flag that
+    // would show a bad value, and as the command.
+    for args in [
+        &["run", "--mining-password=hunter2"][..],
+        &["wallet", "--mining-password=hunter2"],
+        &["miner", "--mining-password=hunter2"],
+        &["run", "--mining-listen", "--mining-password=hunter2"],
+        &["run", "--difficulty", "--mining-password=hunter2"],
+        &["run", "--scheme", "--mining-password=hunter2"],
+        &["run", "--data-dir", "--mining-password=hunter2"],
+        &["--mining-password=hunter2", "run"],
+    ] {
+        let error = parse(args).unwrap_err();
+        assert_eq!(error, CliError::MiningPasswordInline, "{args:?}");
+        assert_eq!(error.to_string(), inline);
+    }
+    // After a flag that took `--mining-password` for its own value.
+    assert_eq!(
+        parse(&["run", "--mining-user", "--mining-password", "hunter2"]),
+        Err(CliError::MissingValue {
+            flag: "--mining-user".to_string()
+        })
+    );
+    // With the flags the wrong way round, where the password would be read as a flag.
+    assert_eq!(
+        parse(&["run", "--mining-password", "--mining-user", "hunter2"]),
+        Err(CliError::MissingValue {
+            flag: "--mining-password".to_string()
+        })
+    );
+    // A password that does not start with `--` is taken, a single dash included.
+    let Ok(Command::Run(config)) = parse(&[
+        "run",
+        "--mining-listen",
+        "127.0.0.1:9332",
+        "--mining-user",
+        "pool",
+        "--mining-password",
+        "-hunter2",
+    ]) else {
+        panic!("a password may start with one dash");
+    };
+    assert_eq!(
+        config.mining_rpc.unwrap().user_password,
+        Some(("pool".to_string(), MiningPassword::new("-hunter2")))
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn an_inline_mining_password_that_is_not_utf8_is_not_shown() {
+    use std::os::unix::ffi::OsStringExt;
+
+    let inline = OsString::from_vec(b"--mining-password=s3cr\xffet".to_vec());
+    assert_eq!(
+        parse_args([OsString::from("run"), inline]),
+        Err(CliError::MiningPasswordNotUnicode)
+    );
 }

@@ -1,4 +1,6 @@
-use starknet_pq_p2p::hash::{BlockHash, Digest, TxHash};
+use ledger_core::{AlertLevel, SignerSet};
+use starknet_pq_p2p::broken_invariant::BrokenInvariant;
+use starknet_pq_p2p::hash::{Address, BlockHash, Digest, TxHash};
 use starknet_pq_p2p::storage::AccountRecord;
 use starknet_pq_p2p::transaction::{Amount, Nonce};
 use starknet_pq_p2p::units::{Height, Work};
@@ -12,13 +14,14 @@ fn sender_account() -> AccountAtTip {
         tip: ChainTip {
             hash: BlockHash(Digest([1; 32])),
             height: Height(9),
-            total_work: Work(10),
+            total_work: Work::from(10),
         },
         record: AccountRecord {
             balance: Amount(5),
             nonce: Nonce(7),
             ..AccountRecord::default()
         },
+        config: Ok(None),
         pool_tx: Some(TxHash(Digest([2; 32]))),
     }
 }
@@ -46,12 +49,96 @@ fn a_refusal_carries_the_nonce_and_the_pool_transaction_of_the_turn_that_refused
 fn every_other_refusal_maps_to_its_own_error() {
     let account = sender_account();
     for (refusal, error) in [
-        (Refusal::GasAboveMax, ApiError::GasAboveMax),
         (Refusal::BalanceNotCovered, ApiError::BalanceNotCovered),
         (Refusal::PoolFull, ApiError::PoolFull),
         (Refusal::WaitingFull, ApiError::WaitingFull),
     ] {
         assert_eq!(refusal_error(refusal, &account), error, "{refusal:?}");
+    }
+}
+
+#[test]
+fn test_each_refusal_of_the_account_design_has_its_own_error_and_any_other_rule_is_named() {
+    let account = sender_account();
+    let watchtower = Address(Digest([0xa1; 32]));
+    for (failure, error) in [
+        (
+            TxFailure::TransferBlockedByPendingChange,
+            ApiError::TransferBlocked,
+        ),
+        (
+            TxFailure::ChangeWeakerThanPending {
+                pending_signer_set: SignerSet::Both,
+            },
+            ApiError::ChangeWeakerThanPending {
+                pending_signer_set: SignerSet::Both,
+            },
+        ),
+        (
+            TxFailure::ChangeInsideSpacing { spacing_end: 600 },
+            ApiError::ChangeInsideSpacing { spacing_end: 600 },
+        ),
+        (
+            TxFailure::SignerSetNotAllowed {
+                signer_set: SignerSet::Owner,
+            },
+            ApiError::SignerSetNotAllowed {
+                signer_set: SignerSet::Owner,
+            },
+        ),
+        (
+            TxFailure::PriorityFeeAboveCap {
+                priority: Amount(1_001),
+                cap: Amount(1_000),
+            },
+            ApiError::PriorityAboveCap {
+                priority: Amount(1_001),
+                cap: Amount(1_000),
+            },
+        ),
+        (
+            TxFailure::WatchtowerNotOnWhitelist { watchtower },
+            ApiError::WatchtowerNotOnWhitelist { watchtower },
+        ),
+        (TxFailure::ConfigNamesItself, ApiError::ConfigNamesItself),
+        (
+            TxFailure::AlertLevelNamesNoStep {
+                level: AlertLevel::High,
+            },
+            ApiError::AlertLevelNamesNoStep {
+                level: AlertLevel::High,
+            },
+        ),
+        (
+            TxFailure::AlertStepNotAboveActive {
+                active_level: AlertLevel::Low,
+            },
+            ApiError::AlertNotAboveActive {
+                active_level: AlertLevel::Low,
+            },
+        ),
+        (TxFailure::RecoveryOff, ApiError::RecoveryOff),
+        // A rule without a code of its own is named.
+        (
+            TxFailure::NoDefinition,
+            ApiError::RuleNotMet {
+                rule: "NoDefinition".to_owned(),
+            },
+        ),
+        // A rule of the state that is broken is the node's fault, not a rule the transaction
+        // does not meet.
+        (
+            TxFailure::BrokenInvariant(BrokenInvariant::DelayedAmountsOverflow),
+            ApiError::BrokenState {
+                reason: "DelayedAmountsOverflow".to_owned(),
+            },
+        ),
+    ] {
+        assert_eq!(
+            refusal_error(Refusal::RuleNotMet(failure), &account),
+            error,
+            "{failure:?}"
+        );
     }
 }
 

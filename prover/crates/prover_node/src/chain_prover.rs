@@ -12,13 +12,13 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use circuit_proofs::TxSignature;
+use starknet_pq_authorization_proof::{AuthorizationEntry, ProofBytes};
 use starknet_pq_net::service::{NodeHandle, ServiceStopped};
-use starknet_pq_p2p::authorization_proof::{AuthorizationEntry, ProofBytes};
-use starknet_pq_p2p::authorization_record::{AuthorizationRecord, default_definition_record};
+use starknet_pq_p2p::authorization_record::{AuthorizationRecord, record_of};
 use starknet_pq_p2p::hash::BlockHash;
 use starknet_pq_p2p::node::ExtendProvenChainError;
 use starknet_pq_p2p::proven_ranges_reply::{ListedRange, RangeListing};
-use starknet_pq_p2p::transaction::SignatureScheme;
+use starknet_pq_p2p::transaction::{SignatureScheme, Transaction};
 use starknet_pq_p2p::units::Height;
 use starknet_pq_proof_verifier::{AuthorizationVerifier, ProofFormat};
 use tokio::sync::oneshot;
@@ -84,6 +84,9 @@ pub enum ProverStopped {
     /// closes only with a signature (design §8.4) and is listed whole, so no listing can hold
     /// the range that would take this block, and the proven chain cannot pass it.
     RangeCannotBeListed { height: Height },
+    /// The node holds, for the block at `height`, signer keys that are not one per
+    /// transaction: its storage breaks its own rule.
+    SignerKeysCount { height: Height },
 }
 
 impl fmt::Display for ProverStopped {
@@ -95,6 +98,11 @@ impl fmt::Display for ProverStopped {
                 formatter,
                 "the open range holds no signature, and with the transactions of the block at \
                  height {} it has more records than a listing holds",
+                height.0
+            ),
+            Self::SignerKeysCount { height } => write!(
+                formatter,
+                "the node's signer keys of the block at height {} are not one per transaction",
                 height.0
             ),
             Self::OtherFormat { found } => write!(
@@ -423,14 +431,16 @@ impl ChainProver {
                 return Ok(Pace::Poll);
             }
             let Some(transactions) = self.handle.block_transactions(block_hash).await? else {
-                // A prover proves from signatures, and its node holds this block without all
-                // of them: it synced the block from another prover's proof.
+                // A prover proves from the signatures of the copies a block's list names, and
+                // its node holds this block without all of them: it synced the block from
+                // another prover's proof, or its row of a transaction holds a copy signed by
+                // other keys (design item 35).
                 if work.reported_stuck_at != Some(block_hash) {
                     work.reported_stuck_at = Some(block_hash);
                     error!(
                         target: "prover",
                         height = next_height.0,
-                        "the node holds a block without the signatures of its transactions; \
+                        "the node holds a block without the signed copies its list names; \
                          the prover cannot prove past it"
                     );
                 }
@@ -440,10 +450,41 @@ impl ChainProver {
                 }
                 break;
             };
+            let Some(block_signer_keys) = self.handle.block_signer_keys(block_hash).await? else {
+                // The block left the current chain since it was read; the next step starts
+                // again.
+                work.open = Some(range);
+                self.abandon(work);
+                return Ok(Pace::Poll);
+            };
+            if block_signer_keys.len() != transactions.len() {
+                return Err(ProverStopped::SignerKeysCount {
+                    height: next_height,
+                });
+            }
+            // The record of each transaction, with the keys that signed it as the node found
+            // them when it executed the block, and the signatures of each one a proof
+            // covers: the owner's, then the custodian's, the order of the entries (design
+            // §8.3).
+            let block_records: Vec<AuthorizationRecord> = transactions
+                .iter()
+                .zip(block_signer_keys)
+                .map(|(transaction, signer_keys)| {
+                    record_of(transaction, signer_keys, |scheme| scheme == PROVEN_SCHEME)
+                })
+                .collect();
             let block_signatures: Vec<TxSignature> = transactions
                 .iter()
-                .filter(|transaction| transaction.authorization.scheme() == PROVEN_SCHEME)
-                .map(TxSignature::of_transaction)
+                .zip(&block_records)
+                .filter(|(_, record)| **record != AuthorizationRecord::NotCovered)
+                .flat_map(|(transaction, _)| {
+                    let Transaction::Action { authorization, .. } = transaction;
+                    let tx_id = transaction.tx_hash();
+                    authorization.iter().map(move |signature| TxSignature {
+                        tx_id,
+                        authorization: signature.clone(),
+                    })
+                })
                 .collect();
             match records_room(
                 range.records.len(),
@@ -480,9 +521,7 @@ impl ChainProver {
                     range = self.close(work, range);
                 }
                 NextBlock::Add { close } => {
-                    range.records.extend(transactions.iter().map(|transaction| {
-                        default_definition_record(transaction, |scheme| scheme == PROVEN_SCHEME)
-                    }));
+                    range.records.extend(block_records);
                     range.signatures.extend(block_signatures);
                     range.num_blocks += 1;
                     range.last = block_hash;

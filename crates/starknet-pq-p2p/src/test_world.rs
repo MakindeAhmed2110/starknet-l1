@@ -5,8 +5,8 @@
 use ledger_core::{
     AccountDeclaration, AccountDelays, Action, ActionBody, AlertDelays, BLOCK_GAS_LIMIT,
     ConfigInForce, DefinitionChange, DelayBounds, DelayParams, DelayedTransfer, DelayedTransferKey,
-    Digest, KIND_GAS_MAX, KeyHash, NetworkId, RecoveryDelay, Salt, SignerSet, TipCaps,
-    TransactionBody, TransactionVersion, WatchtowerWhitelist,
+    Digest, KeyHash, NetworkId, RecoveryDelay, Salt, SignerSet, TipCaps, TransactionBody,
+    TransactionVersion, WatchtowerWhitelist,
 };
 
 use crate::block::BlockHeader;
@@ -14,7 +14,7 @@ use crate::block::test_support::header;
 use crate::block_state::BlockState;
 use crate::executor::{Executor, SignedBody, StateFailure};
 use crate::hash::{Address, BlockHash, TxHash};
-use crate::release_outcome::{ReleaseOutcome, release_commitment};
+use crate::release_outcome::{ReleaseListEntry, outcomes_of, release_commitment};
 use crate::release_phase::run_release_phase;
 use crate::rules::test_support::rules;
 use crate::storage::{
@@ -22,7 +22,9 @@ use crate::storage::{
     StateStorage, Storage, WriteOp,
 };
 use crate::transaction::{Amount, Nonce, Transfer, Transfers};
-use crate::tx_execution::{ExecutionParams, Pricing, Signers, TxFailure, TxOutcome, execute_tx};
+use crate::tx_execution::{
+    ExecutionParams, Pricing, ResolvedSigners, Signers, TxFailure, TxOutcome, execute_tx,
+};
 
 pub(crate) const NETWORK: NetworkId = NetworkId(9);
 pub(crate) const HOUR: u64 = 60 * 60;
@@ -66,7 +68,6 @@ pub(crate) fn params_with(step_seconds: &[u64], block_release_gas_limit: u64) ->
     whitelist.sort();
     ExecutionParams {
         network: NETWORK,
-        gas_max: KIND_GAS_MAX,
         delay_params: DelayParams::new(
             DelayBounds::new(MIN_TRANSFER_DELAY, 7 * DAY, 365 * DAY, 365 * DAY, GRID)
                 .expect("the bounds are in order, and the grid is within the shortest delay"),
@@ -154,18 +155,14 @@ pub(crate) fn guarded(seed: u8, guardian: &TestAccount, watchtowers: Vec<Address
 #[derive(Clone, Debug)]
 pub(crate) struct Tx {
     pub body: TransactionBody,
-    pub owner: Vec<KeyHash>,
-    pub custodian: Vec<KeyHash>,
+    pub signers: Signers,
 }
 
 impl Tx {
     pub(crate) fn signed(&self) -> SignedBody<'_> {
         SignedBody {
             body: &self.body,
-            signers: Signers {
-                owner: &self.owner,
-                custodian: &self.custodian,
-            },
+            signers: self.signers,
         }
     }
 
@@ -201,20 +198,49 @@ impl Tx {
     /// The same transaction signed by both: its body says so, and the key of `guardian`
     /// signs beside the owner's.
     pub(crate) fn by_both(self, guardian: &TestAccount) -> Self {
+        let owner = *self
+            .signers
+            .owner()
+            .expect("a transaction the owner signs, alone or beside the guardian");
         self.with_body(|body| body.signer_set = SignerSet::Both)
-            .with_custodian_signers(&[guardian.key_hash])
+            .signed_as(Signers::Both {
+                owner,
+                custodian: guardian.key_hash,
+            })
     }
 
-    /// The same transaction, said to be signed by `custodian` too. The body is not changed.
-    pub(crate) fn with_custodian_signers(mut self, custodian: &[KeyHash]) -> Self {
-        self.custodian = custodian.to_vec();
+    /// The same transaction as a recovery: its body names the guardian alone, which signs it
+    /// with the one key of `guardian`, and no key of the owner's signs.
+    pub(crate) fn by_guardian(self, guardian: &TestAccount) -> Self {
+        self.with_body(|body| body.signer_set = SignerSet::Guardian)
+            .signed_as(Signers::Guardian(guardian.key_hash))
+    }
+
+    /// The same transaction, said to be signed by `signers`. The body is not changed.
+    pub(crate) fn signed_as(mut self, signers: Signers) -> Self {
+        self.signers = signers;
         self
+    }
+
+    /// The same transaction, said to be signed for the guardian by `custodian` in place of
+    /// the key that did. The body is not changed.
+    pub(crate) fn with_custodian_signer(self, custodian: KeyHash) -> Self {
+        let signers = match self.signers {
+            Signers::Both { owner, .. } => Signers::Both { owner, custodian },
+            Signers::Guardian(_) => Signers::Guardian(custodian),
+            Signers::Owner(_) => panic!("a transaction the guardian does not sign"),
+        };
+        self.signed_as(signers)
     }
 
     /// The same transaction, said to be signed by `owner` in place of its sender's key.
-    pub(crate) fn with_owner_signers(mut self, owner: &[KeyHash]) -> Self {
-        self.owner = owner.to_vec();
-        self
+    pub(crate) fn with_owner_signer(self, owner: KeyHash) -> Self {
+        let signers = match self.signers {
+            Signers::Owner(_) => Signers::Owner(owner),
+            Signers::Both { custodian, .. } => Signers::Both { owner, custodian },
+            Signers::Guardian(_) => panic!("a transaction the owner does not sign"),
+        };
+        self.signed_as(signers)
     }
 }
 
@@ -245,8 +271,7 @@ pub(crate) fn action(sender: &TestAccount, nonce: u64, action: Action) -> Tx {
             declaration: None,
             action,
         })),
-        owner: vec![sender.key_hash],
-        custodian: Vec::new(),
+        signers: Signers::Owner(sender.key_hash),
     }
 }
 
@@ -270,13 +295,14 @@ pub(crate) fn alert(sender: &TestAccount, nonce: u64, level: AlertLevel) -> Tx {
     action(sender, nonce, Action::Alert(level))
 }
 
-/// A block that was applied: its header, the gas of each of its transactions, and the
-/// outcomes of its release phase.
+/// A block that was applied: its header, the ID and the gas of each of its transactions, and
+/// the rows its release phase examined, each with its sender and its outcome.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Applied {
     pub header: BlockHeader,
+    pub tx_ids: Vec<TxHash>,
     pub gas: Vec<u64>,
-    pub releases: Vec<ReleaseOutcome>,
+    pub releases: Vec<ReleaseListEntry>,
 }
 
 impl Applied {
@@ -397,15 +423,16 @@ impl World {
             .sum()
     }
 
-    /// The outcomes of the release phase of a block stamped `now` on the tip, and the gas of
-    /// each of `txs` executed in order after it, up to the first that fails: what the header
-    /// of a block of them must commit to and sum. A phase that fails gives no outcome.
-    pub(crate) fn outcomes_and_gas(
+    /// The rows the release phase of a block stamped `now` on the tip examines, each with its
+    /// sender and its outcome, and the gas of each of `txs` executed in order after it, up to
+    /// the first that fails: what the header of a block of them must commit to and sum. A
+    /// phase that fails gives no row.
+    pub(crate) fn releases_and_gas(
         &self,
         now: u64,
         base_price: u64,
         txs: &[Tx],
-    ) -> (Vec<ReleaseOutcome>, Vec<u64>) {
+    ) -> (Vec<ReleaseListEntry>, Vec<u64>) {
         let mut state = BlockState::new(&self.executor, &self.storage);
         let releases = run_release_phase(&mut state, &self.params, now).unwrap_or_default();
         let pricing = Pricing::InBlock {
@@ -420,7 +447,7 @@ impl World {
                     &self.params,
                     pricing,
                     now,
-                    signed.body,
+                    signed.body.action_body(),
                     signed.signers,
                 )
                 .ok()
@@ -433,18 +460,19 @@ impl World {
     /// The header of a block of `txs` stamped `now` at `base_price`, with the gas and the
     /// release commitment the state asks of it.
     pub(crate) fn header_of(&self, now: u64, base_price: u64, txs: &[Tx]) -> Applied {
-        let (releases, gas) = self.outcomes_and_gas(now, base_price, txs);
+        let (releases, gas) = self.releases_and_gas(now, base_price, txs);
         let header = BlockHeader {
             reward_address: PRODUCER,
             gas: gas.iter().sum(),
             base_price,
             timestamp: now,
-            release_commitment: release_commitment(&releases),
+            release_commitment: release_commitment(&outcomes_of(&releases)),
             // Tells the blocks of a test apart, so that each has its own undo record.
             ..header(BlockHash::default(), self.num_blocks)
         };
         Applied {
             header,
+            tx_ids: txs.iter().map(Tx::tx_id).collect(),
             gas,
             releases,
         }
@@ -457,17 +485,27 @@ impl World {
         txs: &[Tx],
     ) -> Result<(), StateFailure> {
         let signed: Vec<SignedBody<'_>> = txs.iter().map(Tx::signed).collect();
-        let ops = self.executor.apply_kinds(
+        self.apply_signed_under(header, &signed).map(|_| ())
+    }
+
+    /// Applies a block of `signed`, each a body with its signers as execution is told them,
+    /// under `header`, writes it, and returns the keys execution found signed each.
+    pub(crate) fn apply_signed_under(
+        &mut self,
+        header: &BlockHeader,
+        signed: &[SignedBody<'_>],
+    ) -> Result<Vec<ResolvedSigners>, StateFailure> {
+        let applied = self.executor.apply_kinds(
             &self.storage,
             &rules(),
             &self.params,
             BLOCK_GAS_LIMIT,
             header,
-            &signed,
+            signed,
         )?;
-        self.storage.write(ops);
+        self.storage.write(applied.writes);
         self.num_blocks += 1;
-        Ok(())
+        Ok(applied.signers)
     }
 
     /// Applies a block of `txs` stamped `now` at `base_price` and writes it.
@@ -505,7 +543,13 @@ impl World {
             .storage
             .block_undo(applied.header.hash())
             .expect("the block was applied: it has an undo record");
-        let ops = self.executor.revert(&applied.header, undo);
+        let transfer_ids: Vec<TxHash> = applied
+            .tx_ids
+            .iter()
+            .copied()
+            .chain(applied.releases.iter().map(|release| release.outcome.tx_id))
+            .collect();
+        let ops = self.executor.revert(&applied.header, undo, &transfer_ids);
         self.storage.write(ops);
     }
 

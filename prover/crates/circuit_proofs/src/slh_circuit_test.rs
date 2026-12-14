@@ -5,10 +5,10 @@ use circuits::context::Context;
 use circuits::ivalue::{IValue, qm31_from_u32s};
 use circuits::ops::guess;
 use ledger_core::slh_blake2s::Blake2sSlh;
-use ledger_core::slh_dsa::{self, N, Node, SecretKey, keygen_internal, sign_internal};
+use ledger_core::slh_dsa::{self, N, Node, SMALL_128, SecretKey, keygen_internal, sign_internal};
 use stwo::core::fields::qm31::QM31;
 
-use crate::byte_wires::{constant_bytes, guess_bytes, guess_words};
+use crate::byte_wires::{bits, constant_bytes, guess_bytes, guess_words};
 use crate::slh_circuit::{SIGNATURE_WORDS, key_words, verify_signature, wots_digits};
 
 const MESSAGE: &[u8] = b"\x00\x03ctxa message the circuit hashes";
@@ -68,7 +68,7 @@ fn test_a_digit_out_of_its_range_fails_the_circuit() {
     // A checksum is at most 480; one forced past 4,095 has no 12-bit decomposition.
     let mut context = Context::<QM31>::new(0);
     let value = guess(&mut context, qm31_from_u32s(4_096, 0, 0, 0));
-    let _ = crate::byte_wires::bits(&mut context, value, 12);
+    let _ = bits(&mut context, value, 12);
     assert!(!context.finalize(false).is_circuit_valid());
 }
 
@@ -92,10 +92,11 @@ fn signed(message: &[u8]) -> ([u8; 32], Vec<u32>) {
         sk_seed,
         sk_prf,
         pk_seed,
-        pk_root: keygen_internal::<Blake2sSlh>(&sk_seed, &pk_seed),
+        pk_root: keygen_internal::<Blake2sSlh>(&SMALL_128, &sk_seed, &pk_seed),
     };
-    let signature = sign_internal::<Blake2sSlh>(message, &key, &key.pk_seed);
+    let signature = sign_internal::<Blake2sSlh>(&SMALL_128, message, &key, &key.pk_seed);
     assert!(slh_dsa::verify_internal::<Blake2sSlh>(
+        &SMALL_128,
         message,
         &signature,
         &key.pk_seed,

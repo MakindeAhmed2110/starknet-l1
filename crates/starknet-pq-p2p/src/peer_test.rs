@@ -31,7 +31,7 @@ fn a_sync_reply_is_overdue_from_its_deadline_and_only_while_awaited() {
     peer.tx_ids_in_flight.push_back(StoredHeader {
         header: header(BlockHash::default(), 0),
         height: Height(1),
-        total_work: Work(2),
+        total_work: Work::from(2),
         status: BlockStatus::Stored,
     });
     peer.tx_ids_deadline = 20;
@@ -64,7 +64,7 @@ fn syncing_covers_every_phase() {
     peer.header_queue.push_back(StoredHeader {
         header: header(BlockHash::default(), 0),
         height: Height(1),
-        total_work: Work(2),
+        total_work: Work::from(2),
         status: BlockStatus::Stored,
     });
     assert!(peer.is_syncing());
@@ -82,7 +82,7 @@ fn syncing_covers_every_phase() {
 
 #[test]
 fn fallbacks_exclude_the_asked_peer_and_duplicates() {
-    let mut request = InFlightRequest::new(PeerId(1), 100);
+    let mut request = InFlightRequest::new(PeerId(1), 100, None);
     request.add_fallback(PeerId(1));
     request.add_fallback(PeerId(2));
     request.add_fallback(PeerId(2));

@@ -4,9 +4,9 @@ use super::*;
 use crate::account_definition::{
     AccountDeclaration, AccountDefinition, DefinitionChange, SALT_BYTES, Salt,
 };
-use crate::account_delays::AccountDelays;
+use crate::account_delays::{AccountDelays, RecoveryDelay};
 use crate::authorization::{PublicKey, Signature, SignatureScheme, SigningKey};
-use crate::encoding::decode_exact;
+use crate::encoding::{BoundedVec, decode_exact};
 use crate::hash::{Digest, DomainTag};
 use crate::transaction::Transfer;
 
@@ -33,18 +33,6 @@ fn definition_of(signer: &SigningKey) -> AccountDefinition {
         AccountDelays::without_recovery(0).unwrap(),
         vec![],
         None,
-    )
-    .expect("valid")
-}
-
-/// The definition of a single-key account of `signer` whose guardian is `guardian`.
-fn definition_with_custodian(signer: &SigningKey, guardian: Address) -> AccountDefinition {
-    AccountDefinition::new(
-        vec![signer.public_key().key_hash()],
-        1,
-        AccountDelays::without_recovery(0).unwrap(),
-        vec![],
-        Some(guardian),
     )
     .expect("valid")
 }
@@ -83,10 +71,7 @@ fn sample_action_body(sender: Address) -> ActionBody {
 
 /// The authorization of the transaction under `tx_hash` by `signer` alone.
 fn signed_by(signer: &SigningKey, tx_hash: &TxHash) -> AccountAuthorization {
-    AccountAuthorization {
-        owner: signer.authorize_tx(tx_hash).expect("signs"),
-        custody: None,
-    }
+    AccountAuthorization::Owner(signer.authorize_tx(tx_hash).expect("signs"))
 }
 
 /// The authorization of the transaction under `tx_hash` by `signer`, and the
@@ -96,9 +81,43 @@ fn co_signed_by(
     guardian: &SigningKey,
     tx_hash: &TxHash,
 ) -> AccountAuthorization {
-    AccountAuthorization {
+    AccountAuthorization::Both {
         owner: signer.authorize_tx(tx_hash).expect("signs"),
-        custody: Some(guardian.authorize_tx(tx_hash).expect("signs")),
+        custodian: guardian.authorize_tx(tx_hash).expect("signs"),
+    }
+}
+
+/// The authorization of `signer_set` made of `owner` and `custody`: the owner's alone, both,
+/// or the guardian's alone.
+fn authorization_of(
+    signer_set: SignerSet,
+    owner: Authorization,
+    custody: Authorization,
+) -> AccountAuthorization {
+    match signer_set {
+        SignerSet::Owner => AccountAuthorization::Owner(owner),
+        SignerSet::Both => AccountAuthorization::Both {
+            owner,
+            custodian: custody,
+        },
+        SignerSet::Guardian => AccountAuthorization::Guardian(custody),
+    }
+}
+
+/// The owner's authorization in `authorization`, to tamper with.
+fn owner_mut(authorization: &mut AccountAuthorization) -> &mut Authorization {
+    match authorization {
+        AccountAuthorization::Owner(owner) | AccountAuthorization::Both { owner, .. } => owner,
+        AccountAuthorization::Guardian(_) => panic!("the guardian's alone carries no owner's"),
+    }
+}
+
+/// The guardian's authorization in `authorization`, to tamper with.
+fn custody_mut(authorization: &mut AccountAuthorization) -> &mut Authorization {
+    match authorization {
+        AccountAuthorization::Both { custodian, .. }
+        | AccountAuthorization::Guardian(custodian) => custodian,
+        AccountAuthorization::Owner(_) => panic!("the owner's alone carries no guardian's"),
     }
 }
 
@@ -244,6 +263,46 @@ fn an_action_body_encodes_its_fields_then_its_declaration_and_action() {
             ..alert
         }
         .action_hash()
+    );
+}
+
+#[test]
+fn test_a_body_of_more_transfers_than_the_cap_is_refused_before_they_are_read() {
+    let transfer = Transfer {
+        recipient: Address(digest(0x33)),
+        amount: Amount(1_000),
+    };
+    // The most a body holds decodes.
+    let at_the_cap = ActionBody {
+        action: Action::Transfers(
+            Transfers::new(vec![transfer; MAX_RECIPIENTS]).expect("at the cap"),
+        ),
+        ..sample_action_body(Address(digest(0x11)))
+    };
+    let encoded = at_the_cap.encode();
+    assert_eq!(decode_exact::<ActionBody>(&encoded), Ok(at_the_cap));
+    // One more: the transfers end the body, so their count is the four bytes before them.
+    let count_at = encoded.len() - MAX_RECIPIENTS * TRANSFER_BYTES - 4;
+    let num_transfers = u32::try_from(MAX_RECIPIENTS + 1).expect("far below a u32");
+    let mut one_more = encoded;
+    one_more[count_at..count_at + 4].copy_from_slice(&num_transfers.to_le_bytes());
+    transfer.encode_to(&mut one_more);
+    assert_eq!(
+        decode_exact::<ActionBody>(&one_more),
+        Err(DecodeError::LengthOverCap {
+            type_name: "ActionBody.transfers",
+            len: 17,
+            cap: MAX_RECIPIENTS,
+        })
+    );
+    // The count alone is enough: nothing of the list is read first.
+    assert_eq!(
+        decode_exact::<ActionBody>(&one_more[..count_at + 4]),
+        Err(DecodeError::LengthOverCap {
+            type_name: "ActionBody.transfers",
+            len: 17,
+            cap: MAX_RECIPIENTS,
+        })
     );
 }
 
@@ -453,49 +512,72 @@ fn a_body_of_an_unknown_kind_or_of_another_length_is_rejected() {
 }
 
 #[test]
-fn an_action_authorization_is_the_owners_then_the_custodians() {
+fn an_action_authorization_is_its_signer_set_then_the_owners_then_the_guardians() {
     let signer = key(1);
     let guardian = key(2);
     let body = sample_action_body(signer.address());
-    let authorization = with_custody_authorization(&signer, &body, &guardian);
-    let mut expected = authorization.owner.encode();
-    expected.push(1);
-    expected.extend(
-        authorization
-            .custody
-            .as_ref()
-            .expect("a custody authorization")
-            .encode(),
-    );
-    assert_eq!(authorization.encode(), expected);
-    assert!(expected.len() <= MAX_ACCOUNT_AUTHORIZATION_BYTES);
-    assert_eq!(
-        decode_exact::<AccountAuthorization>(&expected),
-        Ok(authorization)
-    );
+    let owners = signer.authorize_tx(&body.action_hash()).expect("signs");
+    let guardians = guardian.authorize_tx(&body.action_hash()).expect("signs");
+    for (authorization, mut expected) in [
+        (
+            AccountAuthorization::Owner(owners.clone()),
+            [vec![0], owners.encode()].concat(),
+        ),
+        (
+            AccountAuthorization::Both {
+                owner: owners.clone(),
+                custodian: guardians.clone(),
+            },
+            [vec![1], owners.encode(), guardians.encode()].concat(),
+        ),
+        (
+            AccountAuthorization::Guardian(guardians.clone()),
+            [vec![2], guardians.encode()].concat(),
+        ),
+    ] {
+        assert_eq!(authorization.encode(), expected);
+        assert_eq!(authorization.encoded_len(), expected.len());
+        assert!(expected.len() <= MAX_ACCOUNT_AUTHORIZATION_BYTES);
+        assert_eq!(
+            decode_exact::<AccountAuthorization>(&expected),
+            Ok(authorization.clone())
+        );
+        // Cut short by a byte, which the last signature's read does not fit, and one byte past
+        // it.
+        let signature_len = authorization
+            .iter()
+            .last()
+            .expect("one or two")
+            .signature()
+            .as_bytes()
+            .len();
+        let last = expected.pop().expect("not empty");
+        assert_eq!(
+            decode_exact::<AccountAuthorization>(&expected),
+            Err(DecodeError::UnexpectedEnd {
+                needed: signature_len,
+                remaining: signature_len - 1,
+            })
+        );
+        expected.extend([last, 0]);
+        assert_eq!(
+            decode_exact::<AccountAuthorization>(&expected),
+            Err(DecodeError::TrailingBytes { num_bytes: 1 })
+        );
+    }
 
-    let alone = owner_only(&signer, &body);
-    let mut expected = alone.owner.encode();
-    expected.push(0);
-    assert_eq!(alone.encode(), expected);
-    assert_eq!(decode_exact::<AccountAuthorization>(&expected), Ok(alone));
-
-    let mut unknown = signer
-        .authorize_tx(&body.action_hash())
-        .expect("signs")
-        .encode();
-    unknown.push(2);
+    let unknown = [vec![3], owners.encode()].concat();
     assert_eq!(
         decode_exact::<AccountAuthorization>(&unknown),
         Err(DecodeError::UnknownTag {
-            type_name: "AccountAuthorization.custody",
-            tag: 2
+            type_name: "SignerSet",
+            tag: 3
         })
     );
 }
 
 #[test]
-fn the_custody_authorization_verifies_against_the_definitions_custodian() {
+fn a_co_signed_action_carries_the_signatures_its_body_names() {
     let signer = key(1);
     let guardian = key(2);
     let body = ActionBody {
@@ -520,57 +602,48 @@ fn the_custody_authorization_verifies_against_the_definitions_custodian() {
         authorization: authorization.clone(),
     };
     assert_eq!(
-        transaction.verify(&definition_with_custodian(&signer, guardian.address())),
-        Ok(())
+        transaction.verify_signatures(),
+        Ok(SignerKeyHashes {
+            owner: Some(signer.public_key().key_hash()),
+            custodian: Some(guardian.public_key().key_hash()),
+        })
     );
     assert_eq!(
         decode_exact::<Transaction>(&transaction.encode()),
         Ok(transaction.clone())
     );
 
-    // The definition names another custodian.
-    let other = key(3);
-    assert_eq!(
-        transaction.verify(&definition_with_custodian(&signer, other.address())),
-        Err(VerifyError::Authorization(
-            AuthorizationError::KeyMismatch {
-                key_address: guardian.address()
-            }
-        ))
-    );
-    // The definition names no custodian.
-    assert_eq!(
-        transaction.verify(&definition_of(&signer)),
-        Err(VerifyError::NoGuardian)
-    );
-    // Not signed with the custodian: the custodian, if any, plays no part.
+    // Not signed with the custodian.
     let alone_body = sample_action_body(signer.address());
     let alone = Transaction::Action {
         authorization: owner_only(&signer, &alone_body),
         body: Box::new(alone_body.clone()),
     };
     assert_eq!(
-        alone.verify(&definition_with_custodian(&signer, guardian.address())),
-        Ok(())
+        alone.verify_signatures(),
+        Ok(SignerKeyHashes {
+            owner: Some(signer.public_key().key_hash()),
+            custodian: None,
+        })
     );
-    assert_eq!(alone.verify(&definition_of(&signer)), Ok(()));
 
     // The body and the authorization disagree: the custody authorization stripped from a
     // body that says it is there, and one added to a body that says it is not. Neither
-    // verifies, and neither decodes.
+    // passes the check of its signer keys, and neither decodes.
     let mismatch = Err(DecodeError::Invalid {
         type_name: "Transaction",
-        reason: "an action carries a custody authorization exactly when its signer set is both",
+        reason: "an action's authorization carries the signatures of the signer set its body \
+                 names",
     });
     let stripped = Transaction::Action {
         body: Box::new(body.clone()),
         authorization: owner_only(&signer, &body),
     };
     assert_eq!(
-        stripped.verify(&definition_with_custodian(&signer, guardian.address())),
+        stripped.check_signer_keys(),
         Err(VerifyError::SignerSetMismatch {
             signer_set: SignerSet::Both,
-            custody_authorization_present: false
+            authorization_signer_set: SignerSet::Owner,
         })
     );
     assert_eq!(decode_exact::<Transaction>(&stripped.encode()), mismatch);
@@ -579,41 +652,29 @@ fn the_custody_authorization_verifies_against_the_definitions_custodian() {
         body: Box::new(alone_body),
     };
     assert_eq!(
-        added.verify(&definition_with_custodian(&signer, guardian.address())),
+        added.check_signer_keys(),
         Err(VerifyError::SignerSetMismatch {
             signer_set: SignerSet::Owner,
-            custody_authorization_present: true
+            authorization_signer_set: SignerSet::Both,
         })
     );
     assert_eq!(decode_exact::<Transaction>(&added.encode()), mismatch);
 
-    // The owner's authorization by the guardian's key, with the guardian's right.
+    // The owner's authorization by the guardian's key, with the guardian's right: the
+    // signatures are good, and the owner's key they give is the guardian's, for execution to
+    // refuse.
+    let mut forged_authorization = authorization;
+    *owner_mut(&mut forged_authorization) =
+        guardian.authorize_tx(&body.action_hash()).expect("signs");
     let forged = Transaction::Action {
         body: Box::new(body.clone()),
-        authorization: AccountAuthorization {
-            owner: guardian.authorize_tx(&body.action_hash()).expect("signs"),
-            ..authorization
-        },
+        authorization: forged_authorization,
     };
     assert_eq!(
-        forged.verify(&definition_with_custodian(&signer, guardian.address())),
-        Err(VerifyError::NotAnAccountKey {
-            key_address: guardian.address()
-        })
-    );
-}
-
-#[test]
-fn test_an_action_verifies_its_signer_and_refuses_another_key() {
-    let signer = key(1);
-    let action = sample_action();
-    assert_eq!(action.verify(&definition_of(&signer)), Ok(()));
-    // Under the definition of another account, the signer's key is not one of its keys.
-    let other = key(2);
-    assert_eq!(
-        action.verify(&definition_of(&other)),
-        Err(VerifyError::NotAnAccountKey {
-            key_address: signer.address()
+        forged.verify_signatures(),
+        Ok(SignerKeyHashes {
+            owner: Some(guardian.public_key().key_hash()),
+            custodian: Some(guardian.public_key().key_hash()),
         })
     );
 }
@@ -700,10 +761,9 @@ fn a_body_is_held_to_its_own_rules_before_any_state_or_signature() {
             Err(ActionBodyError::AlertSignedWithCustodian)
         );
     }
-    // No action is the guardian's alone yet, whatever it does.
+    // The guardian alone signs a recovery and nothing else.
     for action in [
         Action::Transfers(one_transfer()),
-        Action::ChangeDefinition(DefinitionChange::default()),
         Action::Alert(AlertLevel::Low),
     ] {
         assert_eq!(
@@ -713,9 +773,99 @@ fn a_body_is_held_to_its_own_rules_before_any_state_or_signature() {
                 ..sample_action_body(sender)
             }
             .check(),
-            Err(ActionBodyError::GuardianSignerSet)
+            Err(ActionBodyError::GuardianSignsOnlyChanges)
         );
     }
+    let recovery_of = |change: DefinitionChange| ActionBody {
+        signer_set: SignerSet::Guardian,
+        action: Action::ChangeDefinition(change),
+        ..sample_action_body(sender)
+    };
+    let new_key_hashes =
+        || Some(BoundedVec::new(vec![key(5).public_key().key_hash()]).expect("one key"));
+    // A recovery may name the owner's key hashes, the threshold, both or neither.
+    for change in [
+        DefinitionChange::default(),
+        DefinitionChange {
+            key_hashes: new_key_hashes(),
+            ..DefinitionChange::default()
+        },
+        DefinitionChange {
+            threshold: Some(1),
+            ..DefinitionChange::default()
+        },
+        DefinitionChange {
+            key_hashes: new_key_hashes(),
+            threshold: Some(1),
+            ..DefinitionChange::default()
+        },
+    ] {
+        assert_eq!(recovery_of(change.clone()).check(), Ok(()), "{change:?}");
+    }
+    // A recovery that names any other field is refused, a field at a time, and beside the
+    // owner's keys as well.
+    for other_field in [
+        DefinitionChange {
+            transfer_delay_seconds: Some(3_600),
+            ..DefinitionChange::default()
+        },
+        DefinitionChange {
+            owner_delay_seconds: Some(86_400),
+            ..DefinitionChange::default()
+        },
+        DefinitionChange {
+            recovery_delay: Some(RecoveryDelay::Never),
+            ..DefinitionChange::default()
+        },
+        DefinitionChange {
+            watchtowers: Some(BoundedVec::default()),
+            ..DefinitionChange::default()
+        },
+        DefinitionChange {
+            guardian: Some(None),
+            ..DefinitionChange::default()
+        },
+        DefinitionChange {
+            guardian: Some(Some(Address(digest(0x44)))),
+            ..DefinitionChange::default()
+        },
+    ] {
+        assert_eq!(
+            recovery_of(other_field.clone()).check(),
+            Err(ActionBodyError::RecoveryChangesOtherFields),
+            "{other_field:?}"
+        );
+        assert_eq!(
+            recovery_of(DefinitionChange {
+                key_hashes: new_key_hashes(),
+                threshold: Some(1),
+                ..other_field.clone()
+            })
+            .check(),
+            Err(ActionBodyError::RecoveryChangesOtherFields),
+            "{other_field:?}"
+        );
+    }
+    // A recovery is of an account that exists: one that carries the account's declaration,
+    // at nonce 0 and for its own account, is refused. The same body signed by the owner is
+    // accepted, so the refusal is the recovery's own.
+    let first_recovery = ActionBody {
+        signer_set: SignerSet::Guardian,
+        action: Action::ChangeDefinition(DefinitionChange::default()),
+        ..first.clone()
+    };
+    assert_eq!(
+        first_recovery.check(),
+        Err(ActionBodyError::RecoveryWithDeclaration)
+    );
+    assert_eq!(
+        ActionBody {
+            signer_set: SignerSet::Owner,
+            ..first_recovery
+        }
+        .check(),
+        Ok(())
+    );
     // A transfer and a definition change may be signed with the custodian.
     for action in [
         Action::Transfers(one_transfer()),
@@ -780,46 +930,6 @@ fn a_body_is_held_to_its_own_rules_before_any_state_or_signature() {
 }
 
 #[test]
-fn an_action_whose_body_is_invalid_is_authorized_by_nobody() {
-    // Signed by the account's key and by its guardian, as the body says: every
-    // signature is good, and the body is an alert, which the custodian has no part in.
-    let signer = key(1);
-    let guardian = key(2);
-    let body = ActionBody {
-        signer_set: SignerSet::Both,
-        action: Action::Alert(AlertLevel::Low),
-        ..sample_action_body(signer.address())
-    };
-    let alert = Transaction::Action {
-        authorization: with_custody_authorization(&signer, &body, &guardian),
-        body: Box::new(body),
-    };
-    assert_eq!(
-        alert.verify(&definition_with_custodian(&signer, guardian.address())),
-        Err(VerifyError::Body(ActionBodyError::AlertSignedWithCustodian))
-    );
-    // A transfer of no amount, signed by the account's key.
-    let body = ActionBody {
-        action: Action::Transfers(
-            Transfers::new(vec![Transfer {
-                recipient: Address(digest(0x33)),
-                amount: Amount(0),
-            }])
-            .expect("one transfer"),
-        ),
-        ..sample_action_body(signer.address())
-    };
-    let empty_handed = Transaction::Action {
-        authorization: owner_only(&signer, &body),
-        body: Box::new(body),
-    };
-    assert_eq!(
-        empty_handed.verify(&definition_of(&signer)),
-        Err(VerifyError::Body(ActionBodyError::NonPositiveAmount))
-    );
-}
-
-#[test]
 fn body_errors_display_their_cause() {
     let account = Address(digest(0x11));
     assert_eq!(
@@ -839,8 +949,16 @@ fn body_errors_display_their_cause() {
         "an alert that is signed with the custodian"
     );
     assert_eq!(
-        ActionBodyError::GuardianSignerSet.to_string(),
-        "an action that the guardian alone signs"
+        ActionBodyError::GuardianSignsOnlyChanges.to_string(),
+        "an action other than a config change that the guardian alone signs"
+    );
+    assert_eq!(
+        ActionBodyError::RecoveryWithDeclaration.to_string(),
+        "a recovery that carries a declaration"
+    );
+    assert_eq!(
+        ActionBodyError::RecoveryChangesOtherFields.to_string(),
+        "a recovery that changes more than the owner's key hashes and threshold"
     );
     assert_eq!(
         ActionBodyError::NonPositiveAmount.to_string(),
@@ -849,7 +967,7 @@ fn body_errors_display_their_cause() {
 }
 
 #[test]
-fn a_declared_account_verifies_under_its_definition() {
+fn a_first_action_is_signed_by_its_declared_key_and_a_later_one_declares_nothing() {
     // The account's address is its declaration's hash, never its key's.
     let signer = key(1);
     let declaration = declaration_of(&signer);
@@ -866,73 +984,33 @@ fn a_declared_account_verifies_under_its_definition() {
         authorization: owner_only(&signer, &first_body),
         body: Box::new(first_body.clone()),
     };
-    assert_eq!(first.verify(&declaration.definition), Ok(()));
+    let signed_by_the_signer = Ok(SignerKeyHashes {
+        owner: Some(signer.public_key().key_hash()),
+        custodian: None,
+    });
+    assert_eq!(first.verify_signatures(), signed_by_the_signer);
     assert_eq!(
         decode_exact::<Transaction>(&first.encode()),
         Ok(first.clone())
-    );
-    // Under another definition than the declared one.
-    assert_eq!(
-        first.verify(&definition_of(&key(2))),
-        Err(VerifyError::DefinitionNotDeclared)
     );
     // The same declaration for a sender it does not hash to.
     let stolen_body = ActionBody {
         sender: Address(digest(0x11)),
         ..first_body
     };
-    let stolen = Transaction::Action {
-        authorization: owner_only(&signer, &stolen_body),
-        body: Box::new(stolen_body),
-    };
     assert_eq!(
-        stolen.verify(&declaration.definition),
-        Err(VerifyError::Body(ActionBodyError::DeclarationNotSenders {
-            declared: account
-        }))
+        stolen_body.check(),
+        Err(ActionBodyError::DeclarationNotSenders { declared: account })
     );
 
-    // A later action, under the definition the state holds.
+    // A later action declares nothing: which definition its key must be of is the state's
+    // to say.
     let later_body = sample_action_body(account);
     let later = Transaction::Action {
         authorization: owner_only(&signer, &later_body),
-        body: Box::new(later_body.clone()),
-    };
-    assert_eq!(later.verify(&declaration.definition), Ok(()));
-    // By a key the definition does not hold.
-    let forger = key(2);
-    let forged = Transaction::Action {
-        authorization: owner_only(&forger, &later_body),
         body: Box::new(later_body),
     };
-    assert_eq!(
-        forged.verify(&declaration.definition),
-        Err(VerifyError::NotAnAccountKey {
-            key_address: forger.address()
-        })
-    );
-}
-
-#[test]
-fn a_definition_that_asks_for_two_signatures_is_refused() {
-    let signer = key(1);
-    let mut key_hashes = vec![
-        signer.public_key().key_hash(),
-        key(2).public_key().key_hash(),
-    ];
-    key_hashes.sort();
-    let two_of_two = AccountDefinition::new(
-        key_hashes,
-        2,
-        AccountDelays::without_recovery(0).unwrap(),
-        vec![],
-        None,
-    )
-    .expect("valid");
-    assert_eq!(
-        sample_action().verify(&two_of_two),
-        Err(VerifyError::ThresholdNotMet { threshold: 2 })
-    );
+    assert_eq!(later.verify_signatures(), signed_by_the_signer);
 }
 
 #[test]
@@ -973,7 +1051,7 @@ fn a_signature_for_one_network_is_invalid_on_another() {
         body: Box::new(replayed_body),
     };
     assert_eq!(
-        replayed.verify(&definition_of(&signer)),
+        replayed.verify_signatures(),
         Err(VerifyError::Authorization(
             AuthorizationError::InvalidSignature
         ))
@@ -1030,7 +1108,7 @@ fn test_the_hash_is_the_bodys_hash_under_the_actions_tag() {
 
 #[test]
 fn test_the_body_names_the_sender() {
-    assert_eq!(sample_action().sender(), Some(key(1).address()));
+    assert_eq!(sample_action().sender(), key(1).address());
 }
 
 /// The sample action's body, signed with the custodian, and authorized by `signer` and by
@@ -1074,13 +1152,12 @@ fn test_the_signatures_a_transaction_carries_are_named() {
 
     // Signed by the owner alone: one signature, the sole one.
     let action = sample_action();
-    let authorization = action
-        .account_authorization()
-        .expect("an action carries one");
-    assert_eq!(authorization.owner.public_key().key_hash(), owner_key_hash);
-    assert_eq!(authorization.custody, None);
+    let authorization = action.account_authorization();
+    let owners = authorization.owner().expect("the owner's");
+    assert_eq!(owners.public_key().key_hash(), owner_key_hash);
+    assert_eq!(authorization.custodian(), None);
     assert_eq!(action.num_signatures(), 1);
-    assert_eq!(action.sole_signature(), Some(&authorization.owner));
+    assert_eq!(action.sole_signature(), Some(owners));
     assert_eq!(
         action.signer_key_hashes(),
         SignerKeyHashes {
@@ -1090,13 +1167,10 @@ fn test_the_signatures_a_transaction_carries_are_named() {
     );
     // Co-signed: two signatures, and no sole one.
     let co_signed = co_signed_action(&signer, &guardian);
-    let authorization = co_signed
-        .account_authorization()
-        .expect("an action carries one");
+    let authorization = co_signed.account_authorization();
     assert_eq!(
         authorization
-            .custody
-            .as_ref()
+            .custodian()
             .map(|custody| custody.public_key().key_hash()),
         Some(guardian_key_hash)
     );
@@ -1181,7 +1255,7 @@ fn a_signature_that_does_not_verify_is_refused_whichever_it_is() {
     // The guardian's signature tampered with.
     let mut tampered_custody = co_signed_action(&signer, &guardian);
     let Transaction::Action { authorization, .. } = &mut tampered_custody;
-    let custody = authorization.custody.as_mut().expect("a co-signed action");
+    let custody = custody_mut(authorization);
     *custody = tampered(custody);
     assert_eq!(tampered_custody.check_signer_keys(), Ok(()));
     assert_eq!(tampered_custody.verify_signatures(), invalid);
@@ -1193,15 +1267,13 @@ fn a_signature_that_does_not_verify_is_refused_whichever_it_is() {
         ..alone_body.clone()
     };
     let crossed = Transaction::Action {
-        authorization: AccountAuthorization {
+        authorization: AccountAuthorization::Both {
             owner: signer
                 .authorize_tx(&crossed_body.action_hash())
                 .expect("signs"),
-            custody: Some(
-                guardian
-                    .authorize_tx(&alone_body.action_hash())
-                    .expect("signs"),
-            ),
+            custodian: guardian
+                .authorize_tx(&alone_body.action_hash())
+                .expect("signs"),
         },
         body: Box::new(crossed_body),
     };
@@ -1210,11 +1282,12 @@ fn a_signature_that_does_not_verify_is_refused_whichever_it_is() {
     // is an invalid signature like any other, the owner's or the guardian's.
     let mut all_ones_owner = tampered_custody;
     let Transaction::Action { authorization, .. } = &mut all_ones_owner;
-    authorization.owner = all_ones(&authorization.owner);
+    let owner = owner_mut(authorization);
+    *owner = all_ones(owner);
     assert_eq!(all_ones_owner.verify_signatures(), invalid);
     let mut all_ones_custody = co_signed_action(&signer, &guardian);
     let Transaction::Action { authorization, .. } = &mut all_ones_custody;
-    let custody = authorization.custody.as_mut().expect("a co-signed action");
+    let custody = custody_mut(authorization);
     *custody = all_ones(custody);
     assert_eq!(all_ones_custody.check_signer_keys(), Ok(()));
     assert_eq!(all_ones_custody.verify_signatures(), invalid);
@@ -1225,78 +1298,64 @@ fn a_signature_that_does_not_verify_is_refused_whichever_it_is() {
 /// Tampers with the owner's signature of `transaction`.
 fn tamper_with_owner_signature(transaction: &mut Transaction) {
     let Transaction::Action { authorization, .. } = transaction;
-    authorization.owner = tampered(&authorization.owner);
+    let owner = owner_mut(authorization);
+    *owner = tampered(owner);
 }
 
 #[test]
-fn a_custody_authorization_is_carried_exactly_when_the_body_says_so() {
+fn test_an_authorization_is_of_the_signer_set_its_body_names() {
+    // Built in memory, since none decodes: every pair of a body's signer set and another
+    // authorization's, on a change every signer set may sign. Every signature on each is
+    // good.
     let signer = key(1);
     let guardian = key(2);
-    let added_to_owner = Err(VerifyError::SignerSetMismatch {
-        signer_set: SignerSet::Owner,
-        custody_authorization_present: true,
-    });
-    let stripped_from_both = Err(VerifyError::SignerSetMismatch {
-        signer_set: SignerSet::Both,
-        custody_authorization_present: false,
-    });
-    let guardian_alone = Err(VerifyError::Body(ActionBodyError::GuardianSignerSet));
-    // Built in memory, since neither decodes: a custody authorization the body does not
-    // announce, and one the body announces and the authorization lacks. Every signature on
-    // each is good.
-    let alone_body = sample_action_body(signer.address());
-    let flagged_body = ActionBody {
-        signer_set: SignerSet::Both,
-        ..alone_body.clone()
+    let change_body = ActionBody {
+        action: Action::ChangeDefinition(DefinitionChange::default()),
+        ..sample_action_body(signer.address())
     };
-    // The guardian alone: no authorization is of that set, with a custody authorization or
-    // without one.
-    let guardian_body = ActionBody {
-        signer_set: SignerSet::Guardian,
-        ..alone_body.clone()
-    };
-    let cases = [
-        (
-            Transaction::Action {
-                authorization: with_custody_authorization(&signer, &alone_body, &guardian),
-                body: Box::new(alone_body),
-            },
-            added_to_owner,
-        ),
-        (
-            Transaction::Action {
-                authorization: owner_only(&signer, &flagged_body),
-                body: Box::new(flagged_body),
-            },
-            stripped_from_both,
-        ),
-        (
-            Transaction::Action {
-                authorization: owner_only(&signer, &guardian_body),
-                body: Box::new(guardian_body.clone()),
-            },
-            guardian_alone,
-        ),
-        (
-            Transaction::Action {
-                authorization: with_custody_authorization(&signer, &guardian_body, &guardian),
-                body: Box::new(guardian_body),
-            },
-            guardian_alone,
-        ),
-    ];
-    for (transaction, expected) in cases {
-        assert_eq!(transaction.check_signer_keys(), expected, "{transaction:?}");
-        assert_eq!(
-            transaction.verify_signatures(),
-            expected.map(|()| SignerKeyHashes::default()),
-            "{transaction:?}"
-        );
+    for signer_set in SignerSet::ALL {
+        for authorization_signer_set in SignerSet::ALL {
+            if authorization_signer_set == signer_set {
+                continue;
+            }
+            let body = ActionBody {
+                signer_set,
+                ..change_body.clone()
+            };
+            assert_eq!(body.check(), Ok(()));
+            let action_hash = body.action_hash();
+            let transaction = Transaction::Action {
+                authorization: authorization_of(
+                    authorization_signer_set,
+                    signer.authorize_tx(&action_hash).expect("signs"),
+                    guardian.authorize_tx(&action_hash).expect("signs"),
+                ),
+                body: Box::new(body),
+            };
+            let expected = Err(VerifyError::SignerSetMismatch {
+                signer_set,
+                authorization_signer_set,
+            });
+            assert_eq!(transaction.check_signer_keys(), expected, "{transaction:?}");
+            assert_eq!(
+                transaction.verify_signatures(),
+                expected.map(|()| SignerKeyHashes::default()),
+                "{transaction:?}"
+            );
+            assert_eq!(
+                decode_exact::<Transaction>(&transaction.encode()),
+                Err(DecodeError::Invalid {
+                    type_name: "Transaction",
+                    reason: "an action's authorization carries the signatures of the signer set \
+                             its body names",
+                })
+            );
+        }
     }
 }
 
 #[test]
-fn test_a_body_names_any_signer_set_and_a_transaction_carries_the_owners_or_both() {
+fn test_a_body_names_any_signer_set_and_a_transaction_carries_its_signatures() {
     let signer = key(1);
     let guardian = key(2);
     let signer_set_byte_at = 1 + 8 + DIGEST_LEN + NONCE_BYTES + 2 * AMOUNT_BYTES;
@@ -1317,32 +1376,35 @@ fn test_a_body_names_any_signer_set_and_a_transaction_carries_the_owners_or_both
         assert_eq!(body.signed_with_custodian(), signer_set == SignerSet::Both);
     }
 
-    // The guardian's alone is a body and no transaction: with the owner's authorization
-    // alone or with a custody authorization beside it, it does not decode.
-    let guardian_body = ActionBody {
+    // A recovery, the guardian's alone: the guardian's authorization alone, which round trips
+    // and verifies under a definition that names the guardian, and attests the guardian's key
+    // alone.
+    let recovery_body = ActionBody {
         signer_set: SignerSet::Guardian,
+        action: Action::ChangeDefinition(DefinitionChange::default()),
         ..owner_body
     };
-    for authorization in [
-        owner_only(&signer, &guardian_body),
-        with_custody_authorization(&signer, &guardian_body, &guardian),
-    ] {
-        let transaction = Transaction::Action {
-            body: Box::new(guardian_body.clone()),
-            authorization,
-        };
-        assert_eq!(
-            decode_exact::<Transaction>(&transaction.encode()),
-            Err(DecodeError::Invalid {
-                type_name: "Transaction",
-                reason: "no action is signed by the guardian alone",
-            })
-        );
-        assert_eq!(
-            transaction.verify(&definition_with_custodian(&signer, guardian.address())),
-            Err(VerifyError::Body(ActionBodyError::GuardianSignerSet))
-        );
-    }
+    assert_eq!(recovery_body.check(), Ok(()));
+    let recovery = Transaction::Action {
+        authorization: AccountAuthorization::Guardian(
+            guardian
+                .authorize_tx(&recovery_body.action_hash())
+                .expect("signs"),
+        ),
+        body: Box::new(recovery_body),
+    };
+    assert_eq!(
+        decode_exact::<Transaction>(&recovery.encode()),
+        Ok(recovery.clone())
+    );
+    assert_eq!(recovery.num_signatures(), 1);
+    assert_eq!(
+        recovery.verify_signatures(),
+        Ok(SignerKeyHashes {
+            owner: None,
+            custodian: Some(guardian.public_key().key_hash()),
+        })
+    );
 }
 
 #[test]
@@ -1365,11 +1427,6 @@ fn a_first_action_is_signed_by_a_key_its_declaration_lists() {
         forged.verify_signatures(),
         not_a_key.map(|()| SignerKeyHashes::default())
     );
-    // The same as verifying it under its own declaration.
-    assert_eq!(
-        forged.verify(&declaration_of(&signer).definition),
-        not_a_key
-    );
     // A forger's tampered signature is refused for the key first: the key needs no
     // cryptography.
     let mut tampered_forgery = forged.clone();
@@ -1389,7 +1446,7 @@ fn a_first_action_is_signed_by_a_key_its_declaration_lists() {
         added_custody.check_signer_keys(),
         Err(VerifyError::SignerSetMismatch {
             signer_set: SignerSet::Owner,
-            custody_authorization_present: true
+            authorization_signer_set: SignerSet::Both,
         })
     );
 
@@ -1451,24 +1508,17 @@ fn a_later_action_by_any_key_has_good_signatures() {
             custodian: None
         })
     );
-    // Under the signer's definition, it is refused.
-    assert_eq!(
-        forged.verify(&definition_of(&signer)),
-        Err(VerifyError::NotAnAccountKey {
-            key_address: forger.address()
-        })
-    );
 }
 
 #[test]
 fn test_the_nonce_the_network_and_the_action_body_are_read() {
     let action = sample_action();
-    assert_eq!(action.nonce(), Some(Nonce(7)));
+    assert_eq!(action.nonce(), Nonce(7));
     assert_eq!(action.network(), TEST_NETWORK);
     let Transaction::Action { body, .. } = &action;
-    assert_eq!(action.action_body(), Some(body.as_ref()));
+    assert_eq!(action.action_body(), body.as_ref());
     // The same on the body alone.
-    assert_eq!(action.body().action_body(), Some(body.as_ref()));
+    assert_eq!(action.body().action_body(), body.as_ref());
     // A transaction for another network says so.
     let other_network = Transaction::Action {
         body: Box::new(ActionBody {
@@ -1515,9 +1565,12 @@ fn an_unknown_kind_byte_is_rejected() {
 fn truncated_and_padded_encodings_are_rejected() {
     // Cut short, the read that does not fit says so: the bytes cut off the end, then the read
     // that fails as (bytes needed, bytes left). After the kind byte alone, the version does
-    // not fit. An action ends with its custody tag, after the owner's signature.
+    // not fit. An action ends with the last signature of its signer set, here the owner's.
     let signature_bytes = SignatureScheme::SlhBlake2s128s.signature_bytes();
-    let short_ends = [(1, 1, 0), (1 + signature_bytes, signature_bytes, 0)];
+    let short_ends = [
+        (1, signature_bytes, signature_bytes - 1),
+        (signature_bytes, signature_bytes, 0),
+    ];
     let transaction = sample_action();
     let encoded = transaction.encode();
     assert_eq!(
@@ -1545,10 +1598,6 @@ fn truncated_and_padded_encodings_are_rejected() {
 #[test]
 fn verify_errors_display_their_cause() {
     assert_eq!(
-        VerifyError::NoGuardian.to_string(),
-        "a custody authorization for an account with no guardian"
-    );
-    assert_eq!(
         VerifyError::from(AuthorizationError::InvalidSignature).to_string(),
         AuthorizationError::InvalidSignature.to_string()
     );
@@ -1561,32 +1610,24 @@ fn verify_errors_display_their_cause() {
         format!("the key of {account} is not a key of the account's definition")
     );
     assert_eq!(
-        VerifyError::ThresholdNotMet { threshold: 2 }.to_string(),
-        "the definition asks for 2 signatures and an authorization carries one"
-    );
-    assert_eq!(
-        VerifyError::from(ActionBodyError::DeclarationNotSenders { declared: account }).to_string(),
-        format!("the declaration is the one of {account}, not of the sender")
+        VerifyError::Body(ActionBodyError::RecoveryWithDeclaration).to_string(),
+        ActionBodyError::RecoveryWithDeclaration.to_string()
     );
     assert_eq!(
         VerifyError::SignerSetMismatch {
             signer_set: SignerSet::Both,
-            custody_authorization_present: false
+            authorization_signer_set: SignerSet::Owner,
         }
         .to_string(),
-        "the body names the signer set both, and a custody authorization is present: false"
+        "the body names the signer set both, and the authorization is of the signer set owner"
     );
     assert_eq!(
         VerifyError::SignerSetMismatch {
-            signer_set: SignerSet::Owner,
-            custody_authorization_present: true
+            signer_set: SignerSet::Guardian,
+            authorization_signer_set: SignerSet::Both,
         }
         .to_string(),
-        "the body names the signer set owner, and a custody authorization is present: true"
-    );
-    assert_eq!(
-        VerifyError::DefinitionNotDeclared.to_string(),
-        "the definition is not the one the action declares"
+        "the body names the signer set guardian, and the authorization is of the signer set both"
     );
 }
 
@@ -1609,7 +1650,7 @@ fn arb_transfers() -> impl Strategy<Value = Transfers> {
     })
 }
 
-/// An authorization of either scheme whose key and signature are random bytes of the scheme's
+/// An authorization of any scheme whose key and signature are random bytes of the scheme's
 /// lengths. It encodes, decodes and names its key like a signed one, and verifies for nothing:
 /// for the tests whose subject verifies no signature.
 fn arb_authorization() -> impl Strategy<Value = Authorization> {
@@ -1650,25 +1691,16 @@ fn arb_declaration() -> impl Strategy<Value = AccountDeclaration> {
         })
 }
 
-/// An action body under any signer set: the guardian's alone has its byte, though no
-/// transaction carries it.
+/// An action body under any signer set, on any kind of action, whether or not it keeps
+/// the rules of [`ActionBody::check`].
 fn arb_action_body() -> impl Strategy<Value = ActionBody> {
-    arb_action_body_under(SignerSet::ALL.to_vec())
-}
-
-/// An action body under a signer set a transaction carries.
-fn arb_carried_action_body() -> impl Strategy<Value = ActionBody> {
-    arb_action_body_under(vec![SignerSet::Owner, SignerSet::Both])
-}
-
-fn arb_action_body_under(signer_sets: Vec<SignerSet>) -> impl Strategy<Value = ActionBody> {
     (
         (
             arb_address(),
             any::<u64>(),
             any::<u128>(),
             any::<u128>(),
-            prop::sample::select(signer_sets),
+            prop::sample::select(SignerSet::ALL.to_vec()),
         ),
         prop::option::of(arb_declaration()),
         prop_oneof![
@@ -1792,7 +1824,26 @@ proptest! {
         let expected = if let Some(declared) = declared_for_another {
             Err(ActionBodyError::DeclarationNotSenders { declared })
         } else if body.signer_set == SignerSet::Guardian {
-            Err(ActionBodyError::GuardianSignerSet)
+            match &body.action {
+                Action::Transfers(_) | Action::Alert(_) => {
+                    Err(ActionBodyError::GuardianSignsOnlyChanges)
+                }
+                Action::ChangeDefinition(_) if body.declaration.is_some() => {
+                    Err(ActionBodyError::RecoveryWithDeclaration)
+                }
+                Action::ChangeDefinition(change) => {
+                    let names_another_field = change.transfer_delay_seconds.is_some()
+                        || change.owner_delay_seconds.is_some()
+                        || change.recovery_delay.is_some()
+                        || change.watchtowers.is_some()
+                        || change.guardian.is_some();
+                    if names_another_field {
+                        Err(ActionBodyError::RecoveryChangesOtherFields)
+                    } else {
+                        Ok(())
+                    }
+                }
+            }
         } else {
             match &body.action {
                 Action::Alert(_) if body.signer_set == SignerSet::Both => {
@@ -1813,18 +1864,16 @@ proptest! {
     }
 
     /// The authorization bytes need not verify for the encoding to round-trip, so they are
-    /// random bytes of either scheme, the guardian's carried when one co-signs.
+    /// random bytes of any scheme, the owner's and the guardian's as the body's signer set
+    /// names them.
     #[test]
     fn transactions_round_trip(
-        action in arb_carried_action_body(),
+        action in arb_action_body(),
         owner in arb_authorization(),
         custody in arb_authorization(),
     ) {
         let transaction = Transaction::Action {
-            authorization: AccountAuthorization {
-                owner,
-                custody: action.signed_with_custodian().then_some(custody),
-            },
+            authorization: authorization_of(action.signer_set, owner, custody),
             body: Box::new(action),
         };
         let encoded = transaction.encode();
@@ -1833,40 +1882,43 @@ proptest! {
     }
 
     /// What a transaction's accessors read agrees with its encoding and its body, on bodies of
-    /// every shape, with and without the guardian's authorization. No accessor
-    /// verifies a signature, so the authorizations are random bytes of either scheme, the
-    /// owner's and the guardian's apart.
+    /// every shape under every signer set. No accessor verifies a signature, so the
+    /// authorizations are random bytes of any scheme, the owner's and the guardian's apart.
     #[test]
     fn the_accessors_agree_with_the_encoding_and_the_body(
-        action in arb_carried_action_body(),
+        action in arb_action_body(),
         owner in arb_authorization(),
         custody in arb_authorization(),
     ) {
-        let co_signed = action.signed_with_custodian();
+        let signer_set = action.signer_set;
+        let with_owner = signer_set != SignerSet::Guardian;
+        let with_custody = signer_set != SignerSet::Owner;
         let transaction = Transaction::Action {
-            authorization: AccountAuthorization {
-                owner: owner.clone(),
-                custody: co_signed.then(|| custody.clone()),
-            },
+            authorization: authorization_of(signer_set, owner.clone(), custody.clone()),
             body: Box::new(action.clone()),
         };
         let body = transaction.body();
         prop_assert_eq!(transaction.encoded_len(), transaction.encode().len());
         prop_assert_eq!(transaction.network(), body.network());
-        prop_assert_eq!(transaction.action_body(), Some(&action));
-        prop_assert_eq!(body.action_body(), Some(&action));
-        prop_assert_eq!(transaction.sender(), Some(action.sender));
-        prop_assert_eq!(transaction.nonce(), Some(action.nonce));
-        prop_assert_eq!(transaction.num_signatures(), 1 + usize::from(co_signed));
+        prop_assert_eq!(transaction.action_body(), &action);
+        prop_assert_eq!(body.action_body(), &action);
+        prop_assert_eq!(transaction.sender(), action.sender);
+        prop_assert_eq!(transaction.nonce(), action.nonce);
         prop_assert_eq!(
-            transaction.sole_signature(),
-            (!co_signed).then_some(&owner)
+            transaction.num_signatures(),
+            usize::from(with_owner) + usize::from(with_custody)
         );
+        let sole_signature = match signer_set {
+            SignerSet::Owner => Some(&owner),
+            SignerSet::Both => None,
+            SignerSet::Guardian => Some(&custody),
+        };
+        prop_assert_eq!(transaction.sole_signature(), sole_signature);
         prop_assert_eq!(
             transaction.signer_key_hashes(),
             SignerKeyHashes {
-                owner: Some(owner.public_key().key_hash()),
-                custodian: co_signed.then(|| custody.public_key().key_hash()),
+                owner: with_owner.then(|| owner.public_key().key_hash()),
+                custodian: with_custody.then(|| custody.public_key().key_hash()),
             }
         );
     }

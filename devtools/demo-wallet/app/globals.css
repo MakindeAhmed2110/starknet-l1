@@ -1128,3 +1128,112 @@ input:focus-visible {
     flex: 1;
   }
 }
+
+/* Checks off: the header switch, the band under the header, and the Send sheet's faults */
+.seg.checks {
+  align-items: center;
+}
+.seg .seg-label {
+  padding: 0 6px 0 8px;
+  font-size: 12px;
+  color: var(--fg3);
+}
+.seg.checks button.off[aria-pressed="true"] {
+  background: var(--wait-bg);
+  color: var(--wait);
+}
+.checks-band {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 24px;
+  border-top: 1px solid var(--line);
+  background: var(--wait-bg);
+  color: var(--wait);
+  font-size: 13px;
+  line-height: 18px;
+}
+.checks-band svg {
+  flex: none;
+}
+.checks-band .btn.link {
+  margin-left: auto;
+  color: var(--wait);
+  white-space: nowrap;
+}
+.note.warn {
+  background: var(--wait-bg);
+  color: var(--wait);
+}
+.btn.warn {
+  background: var(--wait-bg);
+  border-color: var(--wait);
+  color: var(--wait);
+}
+.btn.warn:hover {
+  background: var(--wait-bg);
+  border-color: var(--fg);
+}
+.faults {
+  display: grid;
+  gap: 2px;
+  margin: 12px 0 0;
+  padding: 8px 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.faults legend {
+  padding: 0 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--wait);
+}
+.fault {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 6px 8px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.fault.on {
+  background: var(--wait-bg);
+}
+.fault input {
+  margin-top: 3px;
+}
+.fault > span {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.fault-name {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--fg);
+}
+.fault:has(input:disabled) {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+.node-answer {
+  margin: 12px 0;
+  padding: 12px 16px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.node-answer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.node-answer .facts {
+  margin: 12px 0 0;
+}
+
+@media (max-width: 720px) {
+  .checks-band {
+    padding: 8px 16px;
+  }
+}

@@ -1,19 +1,27 @@
 use ledger_core::{
     AccountDefinitionError, AccountDelays, ActionBodyError, BoundedVec, DefinitionChange,
-    DefinitionDelayError, DelayedTransfer, DelayedTransferKey, KeyHash, PendingChange,
-    PendingNotDue, RecoveryDelay, SignerSet,
+    DefinitionDelayError, DelayBounds, DelayParams, DelayedTransfer, DelayedTransferKey,
+    MAX_BLOCK_TIMESTAMP, PendingChange, PendingNotDue, RecoveryDelay, SignerSet,
 };
 
 use proptest::prelude::*;
 
-use crate::storage::{AccountConfig, AccountDefinition, AccountRecord, AlertLevel};
+use crate::authorization_record::{KeyBits, RecordSigners, SignerKeys};
+use crate::executor::StateFailure;
+use crate::hash::Address;
+use crate::storage::{
+    AccountConfig, AccountDefinition, AccountRecord, AlertLevel, StateRow, Storage,
+};
 use crate::test_world::{
     DAY, FUNDS, GRID, HOUR, MIN_TRANSFER_DELAY, PRIORITY, PRODUCER, REWARD, START, STEPS, TIP_CAP,
     TestAccount, Tx, World, account, account_of, alert, change, fee, fresh, guarded, key_hash,
-    params_with, plain, record, tower, transfer, transfers, trivial_change,
+    params, params_with, plain, record, tower, transfer, transfers, trivial_change,
 };
 use crate::transaction::{Amount, Nonce};
-use crate::tx_execution::{SignerRole, TxFailure};
+use crate::transfer_status::DelayedRequest;
+use crate::tx_execution::{
+    ExecutionParams, ResolvedSigners, SignerRole, Signers, TxFailure, check_body,
+};
 
 // The gas of the test transactions, by the gas table: a signature is 50,000, a body byte 16,
 // a balance change 500, a new record 20,000, the row of a delayed transfer 20,000, a
@@ -29,9 +37,6 @@ fn base_gas(tx: &Tx, num_signatures: u64) -> u64 {
         .map_or(0, |declaration| declaration.definition.encoded_len());
     num_signatures * 50_000 + body.encoded_len() as u64 * 16 + 500 + num_declared_bytes as u64 * 64
 }
-
-/// The last timestamp on the grid: no due time is above it.
-const LAST_GRID_TIME: u64 = u64::MAX - u64::MAX % GRID;
 
 /// A chain on which these have sent their first action: the guardian, an account it guards
 /// that names tower 1, and towers 1 and 2. Returns the guardian and the guarded account.
@@ -124,13 +129,13 @@ fn test_a_body_is_checked_on_its_own_before_the_state_is_read() {
         world.failure(START, &no_declaration),
         TxFailure::Body(ActionBodyError::NoDeclarationAtNonceZero)
     );
-    // The guardian alone signs nothing yet.
+    // The guardian alone signs a recovery and nothing else, on any account.
     let by_guardian = valid
         .clone()
         .with_body(|body| body.signer_set = SignerSet::Guardian);
     assert_eq!(
         world.failure(START, &by_guardian),
-        TxFailure::Body(ActionBodyError::GuardianSignerSet)
+        TxFailure::Body(ActionBodyError::GuardianSignsOnlyChanges)
     );
     let zero_amount = transfer(&alice, 1, &[(fresh(0x51), 0)]);
     assert_eq!(
@@ -155,6 +160,35 @@ fn test_a_body_is_checked_on_its_own_before_the_state_is_read() {
 }
 
 #[test]
+fn test_the_checks_of_a_body_alone_read_no_state() {
+    let alice = plain(1);
+    let valid = transfer(&alice, 1, &[(fresh(0x51), 5)]);
+    let network = valid.action_body().network;
+    assert_eq!(check_body(network, valid.action_body()), Ok(()));
+    // In the order execution gives them: the network, the body's own rules, the recipient.
+    let other_network = ledger_core::NetworkId(network.0 + 1);
+    let no_recipient = transfer(&alice, 1, &[]);
+    assert_eq!(
+        check_body(other_network, no_recipient.action_body()),
+        Err(TxFailure::WrongNetwork { network })
+    );
+    assert_eq!(
+        check_body(network, no_recipient.action_body()),
+        Err(TxFailure::NoRecipient)
+    );
+    let no_declaration = no_recipient.with_body(|body| body.nonce = Nonce(0));
+    assert_eq!(
+        check_body(network, no_declaration.action_body()),
+        Err(TxFailure::Body(ActionBodyError::NoDeclarationAtNonceZero))
+    );
+    // A body that fails all three gets the failure of the first.
+    assert_eq!(
+        check_body(other_network, no_declaration.action_body()),
+        Err(TxFailure::WrongNetwork { network })
+    );
+}
+
+#[test]
 fn test_a_transfer_names_at_least_one_recipient() {
     let alice = plain(1);
     let mut world = World::new();
@@ -176,10 +210,7 @@ fn test_a_transfer_names_at_least_one_recipient() {
 fn test_an_account_with_no_config_past_its_first_action_sends_nothing() {
     let alice = plain(1);
     let mut world = World::new();
-    world.seed(vec![crate::storage::StateRow::Account(
-        alice.address,
-        record(FUNDS, 1),
-    )]);
+    world.seed(vec![StateRow::Account(alice.address, record(FUNDS, 1))]);
     assert_eq!(
         world.failure(START, &transfer(&alice, 1, &[(fresh(0x51), 1)])),
         TxFailure::NoDefinition
@@ -305,48 +336,61 @@ fn two_key_account(threshold: u8) -> TestAccount {
 }
 
 #[test]
-fn test_the_signers_are_keys_of_the_config_and_as_many_as_its_threshold() {
-    let alice = two_key_account(2);
+fn test_the_signer_is_a_key_of_the_config_and_one_signature_meets_its_threshold() {
+    // Either key of an account of two keys that asks for one signs for it.
+    let alice = two_key_account(1);
     let mut world = World::new();
     world.declare(&alice);
     let tx = transfer(&alice, 1, &[(fresh(0x51), 5)]);
-    let signed_by = |owner: &[KeyHash]| tx.clone().with_owner_signers(owner);
     assert_eq!(
-        world.failure(START, &signed_by(&[key_hash(1), key_hash(7)])),
+        world.failure(START, &tx.clone().with_owner_signer(key_hash(7))),
         TxFailure::NotAKey {
             role: SignerRole::Owner,
             key_hash: key_hash(7)
         }
     );
-    assert_eq!(
-        world.failure(START, &signed_by(&[key_hash(1), key_hash(1)])),
-        TxFailure::SignerTwice {
-            role: SignerRole::Owner,
-            key_hash: key_hash(1)
-        }
-    );
-    assert_eq!(
-        world.failure(START, &signed_by(&[key_hash(2)])),
-        TxFailure::ThresholdNotMet {
-            role: SignerRole::Owner,
-            threshold: 2,
-            num_signers: 1
-        }
-    );
-    // Guardian signers on a body the owner signs alone.
+    // The keys said to have signed are those of the body's signer set, and of no other.
     assert_eq!(
         world.failure(
             START,
-            &signed_by(&[key_hash(1), key_hash(2)]).with_custodian_signers(&[key_hash(9)])
+            &tx.clone().signed_as(Signers::Both {
+                owner: key_hash(1),
+                custodian: key_hash(9)
+            })
         ),
-        TxFailure::UnexpectedCustodianSigners
+        TxFailure::SignersNotOfSignerSet {
+            signer_set: SignerSet::Owner,
+            signers_signer_set: SignerSet::Both
+        }
     );
-    // Two signatures are paid for.
-    let both_keys = signed_by(&[key_hash(1), key_hash(2)]);
+    let by_second_key = tx.with_owner_signer(key_hash(2));
     let applied = world
-        .apply(START, core::slice::from_ref(&both_keys))
+        .apply(START, core::slice::from_ref(&by_second_key))
         .unwrap();
-    assert_eq!(applied.gas, vec![base_gas(&both_keys, 2) + 500 + 20_000]);
+    // One signature is paid for.
+    assert_eq!(
+        applied.gas,
+        vec![base_gas(&by_second_key, 1) + 500 + 20_000]
+    );
+
+    // A transaction carries one signature per signer, so an account that asks for two has
+    // no transaction that meets its threshold.
+    let bob = two_key_account(2);
+    let mut world = World::new();
+    world.declare(&bob);
+    for key in [key_hash(1), key_hash(2)] {
+        assert_eq!(
+            world.failure(
+                START,
+                &transfer(&bob, 1, &[(fresh(0x51), 5)]).with_owner_signer(key)
+            ),
+            TxFailure::ThresholdNotMet {
+                role: SignerRole::Owner,
+                threshold: 2,
+                num_signers: 1
+            }
+        );
+    }
 }
 
 #[test]
@@ -373,6 +417,11 @@ fn test_each_action_has_the_signer_sets_its_account_allows() {
             .check(START, &trivial_change(&alice, 1).by_both(&guardian))
             .is_ok()
     );
+    // A recovery, the guardian's alone, on an account whose recovery delay is never.
+    assert_eq!(
+        world.failure(START, &trivial_change(&alice, 1).by_guardian(&guardian)),
+        TxFailure::RecoveryOff
+    );
     // An alert is the owner's alone, by the body's own check.
     assert_eq!(
         world.failure(START, &alert(&alice, 1, AlertLevel::Low).by_both(&guardian)),
@@ -385,6 +434,10 @@ fn test_each_action_has_the_signer_sets_its_account_allows() {
     ] {
         assert_eq!(world.failure(START, &by_both), not_allowed(SignerSet::Both));
     }
+    assert_eq!(
+        world.failure(START, &trivial_change(&carol, 1).by_guardian(&guardian)),
+        not_allowed(SignerSet::Guardian)
+    );
     assert!(
         world
             .check(START, &transfer(&carol, 1, &[(fresh(0x51), 5)]))
@@ -414,18 +467,10 @@ fn test_a_guardian_signs_under_its_own_config_in_force() {
     );
     world.declare(&guardian);
     assert_eq!(
-        world.failure(START, &tx.clone().with_custodian_signers(&[key_hash(7)])),
+        world.failure(START, &tx.clone().with_custodian_signer(key_hash(7))),
         TxFailure::NotAKey {
             role: SignerRole::Custodian,
             key_hash: key_hash(7)
-        }
-    );
-    assert_eq!(
-        world.failure(START, &tx.clone().with_custodian_signers(&[])),
-        TxFailure::ThresholdNotMet {
-            role: SignerRole::Custodian,
-            threshold: 1,
-            num_signers: 0
         }
     );
 
@@ -435,7 +480,7 @@ fn test_a_guardian_signs_under_its_own_config_in_force() {
         .unwrap();
     let guardian_row = world.config(guardian.address);
     let due_time = START + HOUR;
-    let by_new_key = tx.clone().with_custodian_signers(&[key_hash(0x99)]);
+    let by_new_key = tx.clone().with_custodian_signer(key_hash(0x99));
     // A second before, the old key signs and the new one does not.
     world.check(due_time - 1, &tx).unwrap();
     assert_eq!(
@@ -458,6 +503,262 @@ fn test_a_guardian_signs_under_its_own_config_in_force() {
     assert_eq!(world.config(guardian.address), guardian_row);
 }
 
+// Recovery.
+
+/// The recovery delay of [`recoverable`] accounts: two days.
+const RECOVERY_DELAY: u64 = 2 * DAY;
+
+/// An account with the guardian `guardian`, these watchtowers and recovery on: its transfers
+/// wait 2 hours, its owner's changes a day, and its guardian's recoveries [`RECOVERY_DELAY`].
+fn recoverable(seed: u8, guardian: &TestAccount, watchtowers: Vec<Address>) -> TestAccount {
+    account(
+        seed,
+        AccountDelays::new(
+            MIN_TRANSFER_DELAY,
+            DAY,
+            RecoveryDelay::After(RECOVERY_DELAY),
+        )
+        .expect("two hours, a day, two days"),
+        watchtowers,
+        Some(guardian.address),
+    )
+}
+
+/// A chain on which these have sent their first action: a guardian, an account it may
+/// recover whose watchtower is tower 1, and tower 1.
+fn recovery_world() -> (World, TestAccount, TestAccount) {
+    let guardian = plain(9);
+    let alice = recoverable(1, &guardian, vec![tower(1).address]);
+    let mut world = World::new();
+    for declared in [&guardian, &alice, &tower(1)] {
+        world.declare(declared);
+    }
+    (world, guardian, alice)
+}
+
+#[test]
+fn test_a_recovery_is_signed_by_the_guardians_key_alone() {
+    let (mut world, guardian, alice) = recovery_world();
+    let recovery = change(&alice, 1, key_change(0x11)).by_guardian(&guardian);
+    world.check(START, &recovery).unwrap();
+    // The owner's key beside the guardian's is the signers of another set than the body's.
+    assert_eq!(
+        world.failure(
+            START,
+            &recovery.signed_as(Signers::Both {
+                owner: alice.key_hash,
+                custodian: guardian.key_hash
+            })
+        ),
+        TxFailure::SignersNotOfSignerSet {
+            signer_set: SignerSet::Guardian,
+            signers_signer_set: SignerSet::Both
+        }
+    );
+}
+
+#[test]
+fn test_a_recovery_waits_the_recovery_delay_and_then_its_keys_sign() {
+    let (mut world, guardian, alice) = recovery_world();
+    let rows_before = world.storage.state_rows();
+    let recovery = change(&alice, 1, key_change(0x11)).by_guardian(&guardian);
+    let applied = world
+        .apply(START, core::slice::from_ref(&recovery))
+        .unwrap();
+    // The guardian's one signature, and the bytes of the config it gives: a key, a guardian, a
+    // watchtower and a recovery delay, 131 bytes.
+    let recovered = with_key(&alice, 0x11);
+    assert_eq!(recovered.encoded_len(), 131);
+    assert_eq!(applied.gas, vec![base_gas(&recovery, 1) + 131 * 64]);
+    // The sender pays.
+    assert_eq!(world.balance(alice.address), FUNDS - fee(applied.gas[0]));
+    assert_eq!(world.balance(guardian.address), FUNDS);
+    assert_eq!(
+        world.config(alice.address),
+        Some(AccountConfig::from_parts(
+            alice.definition().clone(),
+            1,
+            Some(PendingChange {
+                change: key_change(0x11),
+                signer_set: SignerSet::Guardian,
+                requested_at: START,
+            }),
+        ))
+    );
+    // Undone, the row is as it was.
+    world.revert(&applied);
+    assert_eq!(world.storage.state_rows(), rows_before);
+    world
+        .apply(START, core::slice::from_ref(&recovery))
+        .unwrap();
+
+    // Transfers are blocked until it is due, two days later.
+    let due_time = START + RECOVERY_DELAY;
+    let by_old_key = transfer(&alice, 2, &[(fresh(0x51), 5)]).by_both(&guardian);
+    let not_due = world.in_force(alice.address, due_time - 1);
+    assert_eq!(&not_due.definition, alice.definition());
+    assert_eq!(
+        world.failure(due_time - 1, &by_old_key),
+        TxFailure::TransferBlockedByPendingChange
+    );
+    // At the time it is due, the replaced key signs nothing and the new key signs.
+    assert_eq!(
+        world.in_force(alice.address, due_time).definition,
+        recovered
+    );
+    assert_eq!(
+        world.failure(due_time, &by_old_key),
+        TxFailure::NotAKey {
+            role: SignerRole::Owner,
+            key_hash: key_hash(1)
+        }
+    );
+    world
+        .apply(due_time, &[by_old_key.with_owner_signer(key_hash(0x11))])
+        .unwrap();
+}
+
+#[test]
+fn test_a_recovery_is_signed_by_a_key_of_the_guardians_config_in_force_at_its_threshold() {
+    // A guardian of three keys that asks for one, whose own changes wait nothing.
+    let guardian = account_of(
+        0x21,
+        AccountDefinition::new(
+            vec![key_hash(0x21), key_hash(0x22), key_hash(0x23)],
+            1,
+            AccountDelays::NONE,
+            vec![],
+            None,
+        )
+        .unwrap(),
+    );
+    let alice = recoverable(1, &guardian, vec![]);
+    let mut world = World::new();
+    world.declare(&guardian);
+    world.declare(&alice);
+    let recovery = trivial_change(&alice, 1).by_guardian(&guardian);
+    // Any key of the guardian's signs: the gas counts the guardian's threshold and not the
+    // account's beside it.
+    let by_third_key = recovery.clone().with_custodian_signer(key_hash(0x23));
+    assert_eq!(
+        world.check(START, &by_third_key),
+        Ok(base_gas(&by_third_key, 1) + alice.definition().encoded_len() as u64 * 64)
+    );
+    // The guardian raises its threshold to two, in force at once: one signature, which is
+    // what a transaction carries, no longer meets it.
+    world
+        .apply(
+            START,
+            &[change(
+                &guardian,
+                1,
+                DefinitionChange {
+                    threshold: Some(2),
+                    ..DefinitionChange::default()
+                },
+            )],
+        )
+        .unwrap();
+    assert_eq!(
+        world.failure(START + GRID, &recovery),
+        TxFailure::ThresholdNotMet {
+            role: SignerRole::Custodian,
+            threshold: 2,
+            num_signers: 1
+        }
+    );
+}
+
+#[test]
+fn test_a_recovery_replaces_its_own_after_the_spacing() {
+    let (mut world, guardian, alice) = recovery_world();
+    world
+        .apply(START, &[trivial_change(&alice, 1).by_guardian(&guardian)])
+        .unwrap();
+    let second = change(&alice, 2, key_change(0x11)).by_guardian(&guardian);
+    let spacing_end = START + MIN_TRANSFER_DELAY;
+    assert_eq!(
+        world.failure(spacing_end - 1, &second),
+        TxFailure::ChangeInsideSpacing { spacing_end }
+    );
+    world.apply(spacing_end, &[second]).unwrap();
+    assert_eq!(world.config(alice.address).unwrap().cancel_count(), 2);
+    // Its delay starts from its own block.
+    assert!(
+        world
+            .in_force(alice.address, START + RECOVERY_DELAY)
+            .pending_change
+            .is_some()
+    );
+    assert_eq!(
+        world
+            .in_force(alice.address, spacing_end + RECOVERY_DELAY)
+            .definition,
+        with_key(&alice, 0x11)
+    );
+}
+
+#[test]
+fn test_a_recovery_is_the_weakest_change() {
+    // The owner, alone or with the guardian, replaces a pending recovery at once, and a
+    // recovery does not replace their change while it is not due.
+    let guardian = plain(9);
+    for signer_set in [SignerSet::Owner, SignerSet::Both] {
+        let (mut world, _, alice) = recovery_world();
+        world
+            .apply(START, &[trivial_change(&alice, 1).by_guardian(&guardian)])
+            .unwrap();
+        let owner_change = match signer_set {
+            SignerSet::Both => trivial_change(&alice, 2).by_both(&guardian),
+            _ => trivial_change(&alice, 2),
+        };
+        world.apply(START + 1, &[owner_change]).unwrap();
+        let row = world.config(alice.address).unwrap();
+        assert_eq!(row.cancel_count(), 2);
+        assert_eq!(
+            row.pending_change().map(|pending| pending.signer_set),
+            Some(signer_set)
+        );
+        // After the spacing, and while the change is not due.
+        assert_eq!(
+            world.failure(
+                START + 1 + MIN_TRANSFER_DELAY,
+                &trivial_change(&alice, 3).by_guardian(&guardian)
+            ),
+            TxFailure::ChangeWeakerThanPending {
+                pending_signer_set: signer_set
+            }
+        );
+    }
+}
+
+#[test]
+fn test_an_alert_raised_before_a_recovery_is_due_holds_it_until_it_expires() {
+    let (mut world, guardian, alice) = recovery_world();
+    world
+        .apply(
+            START,
+            &[change(&alice, 1, key_change(0x11)).by_guardian(&guardian)],
+        )
+        .unwrap();
+    let due_time = START + RECOVERY_DELAY;
+    let raised_at = due_time - GRID;
+    world
+        .apply(raised_at, &[alert(&tower(1), 1, AlertLevel::Low)])
+        .unwrap();
+    let expiry = raised_at + DAY;
+    for now in [due_time, expiry - 1] {
+        assert_eq!(
+            &world.in_force(alice.address, now).definition,
+            alice.definition()
+        );
+    }
+    assert_eq!(
+        world.in_force(alice.address, expiry).definition,
+        with_key(&alice, 0x11)
+    );
+}
+
 // Transfers.
 
 #[test]
@@ -472,8 +773,20 @@ fn test_a_transfer_that_waits_is_queued_under_its_due_time_and_pays_its_weight()
     // the row: the row, one credit and one new record.
     let gas = 2 * 50_000 + 136 * 16 + 500 + 20_000 + 500 + 20_000;
     assert_eq!(gas, 143_176);
+    // Due two hours after the request, rounded up to the grid.
+    let release_time = START + 2 * HOUR + GRID;
     let at_tip = world.outcome_at_tip(now, &tx).unwrap();
-    assert_eq!((at_tip.gas, at_tip.waits), (gas, true));
+    assert_eq!(
+        (at_tip.gas, at_tip.delayed_request),
+        (
+            gas,
+            Some(DelayedRequest {
+                sender: alice.address,
+                cancel_count: 0,
+                release_time,
+            })
+        )
+    );
     let applied = world.apply(now, core::slice::from_ref(&tx)).unwrap();
     assert_eq!(applied.gas, vec![gas]);
     assert_eq!(applied.releases, vec![]);
@@ -481,12 +794,11 @@ fn test_a_transfer_that_waits_is_queued_under_its_due_time_and_pays_its_weight()
     assert_eq!(world.balance(alice.address), FUNDS - fee(gas));
     assert_eq!(world.nonce(alice.address), 2);
     assert_eq!(world.record(recipient), AccountRecord::default());
-    // Due two hours after the request, rounded up to the grid.
     assert_eq!(
         world.queue(),
         vec![(
             DelayedTransferKey {
-                release_time: START + 2 * HOUR + GRID,
+                release_time,
                 sequence_number: 0,
             },
             DelayedTransfer::new(
@@ -545,17 +857,6 @@ fn test_a_transfer_that_waits_needs_a_balance_that_covers_its_fee_and_its_amount
 }
 
 #[test]
-fn test_a_transfer_whose_latest_release_point_does_not_fit_is_refused_at_its_request() {
-    let (world, guardian, alice) = guarded_world();
-    let tx = transfer(&alice, 1, &[(fresh(0x51), 700)]).by_both(&guardian);
-    // The longest it can wait is the network's longest alert step, 7 days. The last request
-    // time whose due time under it fits, and the first whose does not.
-    let latest = LAST_GRID_TIME - STEPS[2];
-    world.check(latest, &tx).unwrap();
-    assert_eq!(world.check(latest + 1, &tx), Err(TxFailure::RequestTooLate));
-}
-
-#[test]
 fn test_an_alert_active_at_the_request_counts_in_the_release_time() {
     let (mut world, guardian, alice) = guarded_world();
     world
@@ -595,6 +896,54 @@ fn test_an_alert_active_at_the_request_counts_in_the_release_time() {
         release_times,
         [now + DAY, expiry + 2 * HOUR, expiry - 1 + DAY + 1]
     );
+}
+
+/// The test network with a longest transfer delay of 2 days, below its longest alert step of
+/// a week.
+fn params_with_steps_above_the_longest_transfer_delay() -> ExecutionParams {
+    let params = params();
+    let delay_params = params.delay_params;
+    ExecutionParams {
+        delay_params: DelayParams::new(
+            DelayBounds::new(MIN_TRANSFER_DELAY, 2 * DAY, 365 * DAY, 365 * DAY, GRID).unwrap(),
+            *delay_params.alert_delays(),
+            *delay_params.watchtower_whitelist(),
+            delay_params.tip_caps(),
+            delay_params.block_release_gas_limit(),
+        )
+        .unwrap(),
+        ..params
+    }
+}
+
+#[test]
+fn test_an_alert_step_longer_than_the_longest_transfer_delay_holds_a_transfer_for_the_whole_step() {
+    let guardian = plain(9);
+    let alice = guarded(1, &guardian, vec![tower(1).address]);
+    let mut world = World::on(params_with_steps_above_the_longest_transfer_delay());
+    for declared in [&guardian, &alice, &tower(1)] {
+        world.declare(declared);
+    }
+    world
+        .apply(START, &[alert(&tower(1), 1, AlertLevel::High)])
+        .unwrap();
+    let now = START + HOUR;
+    world
+        .apply(
+            now,
+            &[transfer(&alice, 1, &[(fresh(0x51), 700)]).by_both(&guardian)],
+        )
+        .unwrap();
+    // The high step is a week: the row waits it, past the longest delay an owner may set.
+    let release_time = now + 7 * DAY;
+    assert_eq!(world.queue()[0].0.release_time, release_time);
+    world.apply(now + 2 * DAY + GRID, &[]).unwrap();
+    world.apply(release_time - 1, &[]).unwrap();
+    assert_eq!(world.balance(fresh(0x51)), 0);
+    assert_eq!(world.queue().len(), 1);
+    world.apply(release_time, &[]).unwrap();
+    assert_eq!(world.balance(fresh(0x51)), 700);
+    assert_eq!(world.queue(), vec![]);
 }
 
 #[test]
@@ -696,7 +1045,7 @@ fn test_a_transfer_is_blocked_until_the_pending_change_is_due() {
     let row = world.config(alice.address);
     let due_time = START + 2 * HOUR;
     let by_old_key = transfer(&alice, 2, &[(fresh(0x51), 5)]).by_both(&guardian);
-    let by_new_key = by_old_key.clone().with_owner_signers(&[key_hash(0x11)]);
+    let by_new_key = by_old_key.clone().with_owner_signer(key_hash(0x11));
     // In the block after the change, and in the last second before it is due.
     for now in [START + 1, due_time - 1] {
         assert_eq!(
@@ -898,10 +1247,7 @@ fn test_a_change_on_a_due_change_is_checked_under_it_and_folds_it_in() {
         }
     );
     world
-        .apply(
-            due_time,
-            &[by_old_key.with_owner_signers(&[key_hash(0x11)])],
-        )
+        .apply(due_time, &[by_old_key.with_owner_signer(key_hash(0x11))])
         .unwrap();
     // The due change is folded into the stored config, and the new one is pending.
     assert_eq!(
@@ -927,10 +1273,10 @@ fn test_two_changes_with_no_delay_in_one_block_each_take_effect_in_turn() {
     let second = change(&carol, 2, key_change(0x32));
     // The first is in force for the second: the second is signed by the key the first set.
     let by_old_key = second.clone();
-    let by_new_key = second.with_owner_signers(&[key_hash(0x31)]);
+    let by_new_key = second.with_owner_signer(key_hash(0x31));
     assert_eq!(
         world.apply(START + 7, &[first.clone(), by_old_key]),
-        Err(crate::executor::StateFailure::Tx {
+        Err(StateFailure::Tx {
             index: 1,
             failure: TxFailure::NotAKey {
                 role: SignerRole::Owner,
@@ -1046,37 +1392,6 @@ fn test_a_change_gives_a_config_a_declaration_would_accept() {
 }
 
 #[test]
-fn test_a_change_whose_times_do_not_fit_is_refused_at_its_request() {
-    let (world, guardian, alice) = guarded_world();
-    // The owner's change is due after a day, which is the later of its two times.
-    let by_owner = trivial_change(&alice, 1);
-    let latest = LAST_GRID_TIME - DAY;
-    world.check(latest, &by_owner).unwrap();
-    assert_eq!(
-        world.check(latest + 1, &by_owner),
-        Err(TxFailure::RequestTooLate)
-    );
-    // A change of both is due after two hours, which is also the spacing.
-    let by_both = trivial_change(&alice, 1).by_both(&guardian);
-    let latest = LAST_GRID_TIME - 2 * HOUR;
-    world.check(latest, &by_both).unwrap();
-    assert_eq!(
-        world.check(latest + 1, &by_both),
-        Err(TxFailure::RequestTooLate)
-    );
-    // A change with no delay still has a spacing after it, whose end must fit.
-    let carol = plain(3);
-    let mut world = World::new();
-    world.declare(&carol);
-    let no_delay = trivial_change(&carol, 1);
-    world.check(latest, &no_delay).unwrap();
-    assert_eq!(
-        world.check(latest + 1, &no_delay),
-        Err(TxFailure::RequestTooLate)
-    );
-}
-
-#[test]
 fn test_the_tip_of_a_change_and_of_an_alert_is_at_most_its_cap() {
     let (mut world, _guardian, alice) = guarded_world();
     let with_tip = |tx: Tx, priority: u128| {
@@ -1157,10 +1472,7 @@ fn test_an_alert_raised_before_a_change_is_due_holds_it_until_it_expires() {
         TxFailure::TransferBlockedByPendingChange
     );
     world
-        .apply(
-            longer_expiry,
-            &[blocked.with_owner_signers(&[key_hash(0x11)])],
-        )
+        .apply(longer_expiry, &[blocked.with_owner_signer(key_hash(0x11))])
         .unwrap();
 }
 
@@ -1189,7 +1501,7 @@ fn test_an_alert_raised_at_the_due_time_of_a_change_or_after_it_holds_nothing() 
                 raised_at,
                 &[transfer(&alice, 2, &[(fresh(0x51), 5)])
                     .by_both(&guardian)
-                    .with_owner_signers(&[key_hash(0x11)])],
+                    .with_owner_signer(key_hash(0x11))],
             )
             .unwrap();
         assert_eq!(
@@ -1225,7 +1537,7 @@ fn test_a_change_with_no_delay_is_held_by_an_alert_raised_in_an_earlier_block() 
                 transfer(&bob, 2, &[(fresh(0x51), 5)])
             ]
         ),
-        Err(crate::executor::StateFailure::Tx {
+        Err(StateFailure::Tx {
             index: 1,
             failure: TxFailure::TransferBlockedByPendingChange
         })
@@ -1241,7 +1553,7 @@ fn test_a_change_with_no_delay_is_held_by_an_alert_raised_in_an_earlier_block() 
     );
     // At the expiry the change is due, and the transfer pays in its block.
     world
-        .apply(expiry, &[tx.with_owner_signers(&[key_hash(0x21)])])
+        .apply(expiry, &[tx.with_owner_signer(key_hash(0x21))])
         .unwrap();
     assert_eq!(world.balance(fresh(0x51)), 5);
 }
@@ -1265,7 +1577,7 @@ fn test_against_a_held_change_the_spacing_runs_until_the_hold_or_the_spacing_end
     // From the expiry the held change is due, so the slot counts as empty: the next change
     // is checked under it.
     world
-        .apply(expiry, &[second.with_owner_signers(&[key_hash(0x21)])])
+        .apply(expiry, &[second.with_owner_signer(key_hash(0x21))])
         .unwrap();
     assert_eq!(
         world
@@ -1413,15 +1725,43 @@ fn test_an_alert_only_rises_while_it_is_active_and_keeps_the_time_it_was_raised(
 }
 
 #[test]
-fn test_an_alert_whose_expiry_does_not_fit_is_refused() {
-    let mut world = World::new();
-    world.declare(&tower(1));
+fn test_nothing_executes_past_the_last_timestamp_a_block_may_carry() {
+    let past_bound = TxFailure::TimestampPastBound {
+        timestamp: MAX_BLOCK_TIMESTAMP + 1,
+    };
+    // Each action that computes a due time: at the last timestamp it is judged as at any
+    // other, and one second later it is refused before any rule reads the state.
+    let (mut world, guardian, alice) = guarded_world();
+    let waits = transfer(&alice, 1, &[(fresh(0x51), 700)]).by_both(&guardian);
+    let by_owner = trivial_change(&alice, 1);
+    let by_both = trivial_change(&alice, 1).by_both(&guardian);
+    for tx in [&waits, &by_owner, &by_both] {
+        world.check(MAX_BLOCK_TIMESTAMP, tx).unwrap();
+        assert_eq!(world.check(MAX_BLOCK_TIMESTAMP + 1, tx), Err(past_bound));
+    }
+    let mut watchtowers = World::new();
+    watchtowers.declare(&tower(1));
     let raise = alert(&tower(1), 1, AlertLevel::High);
-    let latest = LAST_GRID_TIME - STEPS[2];
-    world.check(latest, &raise).unwrap();
+    watchtowers.check(MAX_BLOCK_TIMESTAMP, &raise).unwrap();
     assert_eq!(
-        world.check(latest + 1, &raise),
-        Err(TxFailure::AlertExpiryOverflow)
+        watchtowers.check(MAX_BLOCK_TIMESTAMP + 1, &raise),
+        Err(past_bound)
+    );
+    // A block stamped past the bound fails in its release phase, the first thing it runs,
+    // and writes nothing; one stamped at the bound applies, and its transfer is due in a
+    // `u64`.
+    let rows_before = world.storage.state_rows();
+    assert_eq!(
+        world.apply(MAX_BLOCK_TIMESTAMP + 1, &[]).map(|_| ()),
+        Err(StateFailure::Release {
+            failure: past_bound
+        })
+    );
+    assert_eq!(world.storage.state_rows(), rows_before);
+    world.apply(MAX_BLOCK_TIMESTAMP, &[waits]).unwrap();
+    assert_eq!(
+        world.queue()[0].0.release_time,
+        (MAX_BLOCK_TIMESTAMP + 2 * HOUR).next_multiple_of(GRID)
     );
 }
 
@@ -1433,7 +1773,7 @@ fn test_fees_follow_the_base_price_and_a_price_below_it_is_refused() {
     let tx = trivial_change(&carol, 1);
     assert_eq!(
         world.apply_at_price(START, 5, core::slice::from_ref(&tx)),
-        Err(crate::executor::StateFailure::Tx {
+        Err(StateFailure::Tx {
             index: 0,
             failure: TxFailure::PriceBelowBase
         })
@@ -1600,7 +1940,7 @@ fn valid_txs(world: &World, now: u64, actions: &[GeneratedAction]) -> Vec<Tx> {
             .count();
         let nonce = world.nonce(sender) + u64::try_from(num_kept_of_sender).unwrap();
         txs.push(generated_tx(generated, nonce, &mut num_new_addresses));
-        let (_, gas) = world.outcomes_and_gas(now, 1, &txs);
+        let (_, gas) = world.releases_and_gas(now, 1, &txs);
         if gas.len() < txs.len() {
             txs.pop();
         }
@@ -1694,4 +2034,115 @@ proptest! {
             world.apply(now, &txs).unwrap();
         }
     }
+}
+
+fn signer_keys(owner_byte: u8, custody_byte: u8) -> SignerKeys {
+    SignerKeys {
+        owner_keys: KeyBits::from_byte(owner_byte),
+        custody_keys: KeyBits::from_byte(custody_byte),
+    }
+}
+
+/// A chain with a guardian of three keys, 7 to 9, any one of which signs, and an account it
+/// guards of three keys, 1 to 3, two of which sign. Returns the guarded account's transfer
+/// signed by both: by its keys 3 and 1, in that order, and by the guardian's key 8.
+fn world_of_several_keys() -> (World, TestAccount, Tx) {
+    let keys = |seeds: [u8; 3]| seeds.map(key_hash).to_vec();
+    let guardian = account_of(
+        9,
+        AccountDefinition::new(keys([7, 8, 9]), 1, AccountDelays::NONE, vec![], None).unwrap(),
+    );
+    let alice = account_of(
+        1,
+        AccountDefinition::new(
+            keys([1, 2, 3]),
+            1,
+            AccountDelays::new(MIN_TRANSFER_DELAY, DAY, RecoveryDelay::Never).unwrap(),
+            vec![],
+            Some(guardian.address),
+        )
+        .unwrap(),
+    );
+    let mut world = World::new();
+    world.declare(&guardian);
+    world.declare(&alice);
+    let tx = transfer(&alice, 1, &[(fresh(0x51), 5)])
+        .with_body(|body| body.signer_set = SignerSet::Both)
+        .signed_as(Signers::Both {
+            owner: key_hash(3),
+            custodian: key_hash(8),
+        });
+    (world, alice, tx)
+}
+
+#[test]
+fn test_execution_names_each_signer_by_its_place_in_the_config_in_force() {
+    let (mut world, _alice, tx) = world_of_several_keys();
+    let applied = world.header_of(START, 1, core::slice::from_ref(&tx));
+    let resolved = world
+        .apply_signed_under(&applied.header, &[tx.signed()])
+        .unwrap();
+    // The owner's third key and the guardian's second.
+    let expected = vec![ResolvedSigners {
+        signer_keys: signer_keys(0b100, 0b010),
+        key_hashes: RecordSigners {
+            owner: vec![key_hash(3)],
+            custodian: vec![key_hash(8)],
+        },
+    }];
+    assert_eq!(resolved, expected);
+    // The block's bits are stored with it, and go with it.
+    let block_hash = applied.header.hash();
+    assert_eq!(
+        world.storage.block_signer_keys(block_hash),
+        Some(vec![signer_keys(0b100, 0b010)])
+    );
+    world.revert(&applied);
+    assert_eq!(world.storage.block_signer_keys(block_hash), None);
+}
+
+#[test]
+fn test_the_same_key_has_other_bits_once_another_config_is_in_force() {
+    // The account's one key is 5; it adds key 1, which sorts before it. The change is due an
+    // hour later.
+    let bob = account(
+        5,
+        AccountDelays::without_recovery(HOUR).unwrap(),
+        vec![],
+        None,
+    );
+    let mut world = World::new();
+    world.declare(&bob);
+    let two_keys = DefinitionChange {
+        key_hashes: Some(BoundedVec::new(vec![key_hash(1), key_hash(5)]).unwrap()),
+        ..DefinitionChange::default()
+    };
+    let requested = change(&bob, 1, two_keys);
+    let header = world
+        .header_of(START, 1, core::slice::from_ref(&requested))
+        .header;
+    let resolved = world
+        .apply_signed_under(&header, &[requested.signed()])
+        .unwrap();
+    assert_eq!(resolved[0].signer_keys, signer_keys(0b01, 0));
+
+    let due_time = START + HOUR;
+    let later = transfer(&bob, 2, &[(fresh(0x51), 5)]);
+    // At the time, key 5 is the config's second key, the second bit.
+    let header = world
+        .header_of(due_time, 1, core::slice::from_ref(&later))
+        .header;
+    let resolved = world
+        .apply_signed_under(&header, &[later.signed()])
+        .unwrap();
+    assert_eq!(
+        resolved,
+        vec![ResolvedSigners {
+            signer_keys: signer_keys(0b10, 0),
+            key_hashes: RecordSigners {
+                owner: vec![key_hash(5)],
+                custodian: vec![],
+            },
+        }]
+    );
 }

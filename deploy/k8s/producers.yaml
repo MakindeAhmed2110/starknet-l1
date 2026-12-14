@@ -13,6 +13,9 @@ spec:
   ports:
     - name: p2p
       port: 9000
+    # Open only on producers given the `auth` key of the `spq-mining` Secret.
+    - name: mining
+      port: 9550
 ---
 apiVersion: apps/v1
 kind: StatefulSet
@@ -63,6 +66,14 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.name
+            # Who may call the mining port: `user:salt$hash`, from a Secret the operator
+            # makes before the first apply (README, "The mining credential"). Without the
+            # Secret the pod does not start: a producer nobody can mine on makes no blocks.
+            - name: MINING_AUTH
+              valueFrom:
+                secretKeyRef:
+                  name: spq-mining
+                  key: auth
           envFrom:
             - configMapRef:
                 name: spq-network
@@ -72,6 +83,9 @@ spec:
             # Keep equal to METRICS_PORT in config.yaml.
             - name: metrics
               containerPort: 9464
+            # Keep equal to MINING_PORT in config.yaml.
+            - name: mining
+              containerPort: 9550
           resources:
             # A producer does no proof of work (the miner does): the core is for the network,
             # signature verification and execution.

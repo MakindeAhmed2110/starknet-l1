@@ -1,104 +1,170 @@
 //! What JavaScript calls: a key type, and free functions that take and return JSON strings.
 //! Each is a thin wrapper over the crate's Rust functions, which the native tests cover.
 
-use ledger_core::{MAX_TRANSACTION_BYTES, SignatureScheme, SigningKey};
+use ledger_core::{MAX_DELAY_BOUND_SECONDS, SignatureScheme, Transaction};
 use wasm_bindgen::prelude::*;
-use zeroize::Zeroizing;
 
-use crate::decimal_amount::parse_amount;
-use crate::funded_seed::funded_seed;
-use crate::hex_bytes::{from_hex_capped, parse_address, to_hex};
-use crate::seed_key::key_from_seed_hex;
+use crate::action::{
+    ActionRequest, PreviewContext, SignerSetName, action_body, preview_action, sign_action,
+};
+use crate::funded_account::FundedDelays;
+use crate::hex_bytes::{from_hex_capped, to_hex};
 use crate::transaction_view::view_transaction;
-use crate::transfer::{TransferRequest, preview_transfer, sign_transfer, transfer_body};
+use crate::wallet_account::WalletAccount;
 
-/// A devnet account's signing key, held in the browser's memory. This type gives JavaScript the
-/// address and the public key and not the signing key, but JavaScript made the key from a seed
-/// it holds (or from a funded account's public seed), so the key is no secret from the page.
-/// The signer worker keeps every key it loads until the worker ends, so it never calls
-/// `free()`; a caller that drops a key early frees it with `free()`.
+/// A devnet account's signing key with the account it signs for, held in the browser's memory.
+/// This type gives JavaScript the address and the public key and not the signing key, but
+/// JavaScript made the key from a seed it holds (or from a funded account's public seed), so
+/// the key is no secret from the page. The signer worker keeps every key it loads until the
+/// worker ends, so it never calls `free()`; a caller that drops a key early frees it with
+/// `free()`.
 #[wasm_bindgen]
 pub struct WalletKey {
-    signing_key: SigningKey,
+    account: WalletAccount,
 }
 
 #[wasm_bindgen]
 impl WalletKey {
-    /// The key of funded account `index` of the devnet with network id `network`, under the
-    /// signature scheme its standard names `scheme_name` (for example `SLH-BLAKE2s-128s`).
-    pub fn funded(network: u64, index: u32, scheme_name: &str) -> Result<WalletKey, JsError> {
+    /// Funded account `index` of the devnet with network id `network`, under the signature
+    /// scheme its standard names `scheme_name` (for example `SLH-BLAKE2s-128s`), whose blocks
+    /// come every `block_interval_secs` seconds and whose transfer delays run from
+    /// `min_transfer_delay_secs` to `max_transfer_delay_secs`: its key, and the declaration
+    /// whose address the devnet's genesis state funds. One of odd index names funded account 0
+    /// as its guardian.
+    ///
+    /// # Errors
+    ///
+    /// An unknown scheme, a shortest transfer delay above the longest, or a longest above
+    /// 365 days, which no network allows.
+    pub fn funded(
+        network: u64,
+        index: u32,
+        scheme_name: &str,
+        block_interval_secs: u64,
+        min_transfer_delay_secs: u64,
+        max_transfer_delay_secs: u64,
+    ) -> Result<WalletKey, JsError> {
         let scheme = scheme_named(scheme_name)?;
-        // A funded seed is public, but `from_seed` leaves wiping it to its caller all the same.
-        let seed = Zeroizing::new(funded_seed(network, u64::from(index), scheme));
-        let signing_key = SigningKey::from_seed(scheme, &seed).map_err(to_js_error)?;
-        Ok(Self { signing_key })
+        if min_transfer_delay_secs > max_transfer_delay_secs {
+            return Err(JsError::new(&format!(
+                "a shortest transfer delay of {min_transfer_delay_secs} s is above the longest, \
+                 {max_transfer_delay_secs} s"
+            )));
+        }
+        if max_transfer_delay_secs > MAX_DELAY_BOUND_SECONDS {
+            return Err(JsError::new(&format!(
+                "a longest transfer delay of {max_transfer_delay_secs} s is above \
+                 {MAX_DELAY_BOUND_SECONDS} s, the longest any network allows"
+            )));
+        }
+        let delays = FundedDelays {
+            block_interval_secs,
+            min_transfer_delay_secs,
+            max_transfer_delay_secs,
+        };
+        Ok(Self {
+            account: WalletAccount::funded(network, u64::from(index), scheme, delays),
+        })
     }
 
-    /// The key that `seed_hex` (`0x` and the scheme's seed length in hex, drawn at random by the
-    /// browser) gives under the scheme named `scheme_name`: an account made in the wallet.
+    /// The account of the key that `seed_hex` (`0x` and the scheme's seed length in hex, drawn
+    /// at random by the browser) gives under the scheme named `scheme_name`: an account made
+    /// in the wallet, a single-key account under the wallet's fixed salt.
     #[wasm_bindgen(js_name = fromSeed)]
     pub fn from_seed(scheme_name: &str, seed_hex: &str) -> Result<WalletKey, JsError> {
         let scheme = scheme_named(scheme_name)?;
-        let signing_key = key_from_seed_hex(scheme, seed_hex).map_err(to_js_error)?;
-        Ok(Self { signing_key })
+        let account = WalletAccount::from_seed_hex(scheme, seed_hex).map_err(to_js_error)?;
+        Ok(Self { account })
     }
 
-    /// The account's address, `0x` and 64 hex digits.
+    /// The account's address, `0x` and 64 hex digits: the address of its declaration, not of
+    /// its key.
     #[wasm_bindgen(getter)]
     pub fn address(&self) -> String {
-        to_hex(self.signing_key.address().as_bytes())
+        to_hex(self.account.address().as_bytes())
+    }
+
+    /// The account's guardian, `0x` hex, which co-signs its transfers; `undefined` for none.
+    #[wasm_bindgen(getter)]
+    pub fn guardian(&self) -> Option<String> {
+        self.account
+            .guardian()
+            .map(|guardian| to_hex(guardian.as_bytes()))
     }
 
     /// The public key, `0x` hex.
     #[wasm_bindgen(getter, js_name = publicKey)]
     pub fn public_key(&self) -> String {
-        to_hex(self.signing_key.public_key().as_bytes())
+        to_hex(self.account.signing_key().public_key().as_bytes())
     }
 
     /// The signature scheme, as its standard names it.
     #[wasm_bindgen(getter)]
     pub fn scheme(&self) -> String {
-        self.signing_key.scheme().name().to_owned()
+        self.account.signing_key().scheme().name().to_owned()
     }
 
-    /// The transfer `request_json` (a `TransferRequest`) asks for, from this key's account,
-    /// signed: a `SignedTransfer` as JSON.
-    #[wasm_bindgen(js_name = signTransfer)]
-    pub fn sign_transfer(&self, request_json: &str) -> Result<String, JsError> {
-        let request = parse_request(request_json)?;
-        let body = transfer_body(self.signing_key.address(), &request).map_err(to_js_error)?;
-        let signed = sign_transfer(&self.signing_key, body).map_err(to_js_error)?;
-        to_json(&signed)
+    /// The action `request_json` (an `ActionRequest`) asks for, signed by this key alone: a
+    /// `SignedAction` as JSON. The key signs as the owner of its own account for the signer
+    /// set `owner`, and as the guardian of the request's `sender` for `guardian`, a recovery.
+    /// The set `both` needs the guardian's key too ([`Self::co_sign_action`]).
+    #[wasm_bindgen(js_name = signAction)]
+    pub fn sign_action(&self, request_json: &str) -> Result<String, JsError> {
+        self.signed(request_json, None)
+    }
+
+    /// The action `request_json` asks for, signed by this key as the owner of its own account
+    /// and by `guardian`'s as its guardian: what the signer set `both` carries. A request of
+    /// another set is signed as [`Self::sign_action`] signs it, without `guardian`.
+    #[wasm_bindgen(js_name = coSignAction)]
+    pub fn co_sign_action(
+        &self,
+        request_json: &str,
+        guardian: &WalletKey,
+    ) -> Result<String, JsError> {
+        self.signed(request_json, Some(guardian))
+    }
+
+    /// The cost of the action `request_json` (an `ActionRequest`) asks for, in the state
+    /// `context_json` (a `PreviewContext`) describes: an `ActionPreview` as JSON. Amounts are
+    /// decimal strings.
+    #[wasm_bindgen(js_name = previewAction)]
+    pub fn preview_action(
+        &self,
+        request_json: &str,
+        context_json: &str,
+    ) -> Result<String, JsError> {
+        let request = parse_json::<ActionRequest>(request_json)?;
+        let context = parse_json::<PreviewContext>(context_json)?;
+        let declaration = self.account.declaration();
+        let body = action_body(declaration, &request).map_err(to_js_error)?;
+        let preview = preview_action(declaration, &body, &context).map_err(to_js_error)?;
+        to_json(&preview)
     }
 }
 
-/// The cost of the transfer `request_json` asks for from `sender`, an account holding
-/// `balance`, where `num_created_records` recipients have no record, in a block at
-/// `base_price`: a `TransferPreview` as JSON. Amounts are decimal strings.
-#[wasm_bindgen(js_name = previewTransfer)]
-pub fn preview_transfer_json(
-    sender: &str,
-    request_json: &str,
-    num_created_records: u32,
-    base_price: &str,
-    balance: &str,
-) -> Result<String, JsError> {
-    let sender = parse_address(sender).map_err(to_js_error)?;
-    let request = parse_request(request_json)?;
-    let base_price = parse_amount(base_price).map_err(to_js_error)?;
-    let balance = parse_amount(balance).map_err(to_js_error)?;
-    let body = transfer_body(sender, &request).map_err(to_js_error)?;
-    let num_created_records =
-        usize::try_from(num_created_records).map_err(|error| JsError::new(&error.to_string()))?;
-    let preview =
-        preview_transfer(&body, num_created_records, base_price, balance).map_err(to_js_error)?;
-    to_json(&preview)
+impl WalletKey {
+    fn signed(&self, request_json: &str, guardian: Option<&WalletKey>) -> Result<String, JsError> {
+        let request = parse_json::<ActionRequest>(request_json)?;
+        let body = action_body(self.account.declaration(), &request).map_err(to_js_error)?;
+        let own_key = self.account.signing_key();
+        let (owner_key, guardian_key) = match request.signer_set {
+            SignerSetName::Owner => (Some(own_key), None),
+            SignerSetName::Both => (
+                Some(own_key),
+                guardian.map(|guardian| guardian.account.signing_key()),
+            ),
+            SignerSetName::Guardian => (None, Some(own_key)),
+        };
+        let signed = sign_action(body, owner_key, guardian_key).map_err(to_js_error)?;
+        to_json(&signed)
+    }
 }
 
 /// The transaction `raw_hex` encodes, as a `TransactionView` in JSON.
 #[wasm_bindgen(js_name = decodeTransaction)]
 pub fn decode_transaction_json(raw_hex: &str) -> Result<String, JsError> {
-    let raw = from_hex_capped(raw_hex, MAX_TRANSACTION_BYTES).map_err(to_js_error)?;
+    let raw = from_hex_capped(raw_hex, Transaction::MAX_ENCODED_BYTES).map_err(to_js_error)?;
     let view = view_transaction(&raw).map_err(to_js_error)?;
     to_json(&view)
 }
@@ -124,8 +190,8 @@ fn scheme_named(name: &str) -> Result<SignatureScheme, JsError> {
         .ok_or_else(|| JsError::new(&format!("no signature scheme is named {name}")))
 }
 
-fn parse_request(request_json: &str) -> Result<TransferRequest, JsError> {
-    serde_json::from_str(request_json).map_err(|error| JsError::new(&error.to_string()))
+fn parse_json<T: serde::de::DeserializeOwned>(json: &str) -> Result<T, JsError> {
+    serde_json::from_str(json).map_err(|error| JsError::new(&error.to_string()))
 }
 
 fn to_json(value: &impl serde::Serialize) -> Result<String, JsError> {

@@ -756,7 +756,7 @@ dependencies = [
  "circuits-stark-verifier",
  "fakes",
  "ledger_core",
- "starknet-pq-p2p",
+ "starknet-pq-authorization-proof",
  "starknet-pq-proof-verifier",
  "stwo",
  "stwo-constraint-framework",
@@ -2296,6 +2296,7 @@ dependencies = [
  "circuit_proofs",
  "fakes",
  "ledger_core",
+ "starknet-pq-authorization-proof",
  "starknet-pq-devnet",
  "starknet-pq-net",
  "starknet-pq-p2p",
@@ -3122,16 +3123,32 @@ dependencies = [
 name = "starknet-pq-api"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
+ "getrandom 0.3.4",
+ "hmac 0.13.0",
  "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "jsonrpsee",
  "ledger_core",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
  "starknet-pq-net",
  "starknet-pq-p2p",
+ "subtle",
  "tokio",
  "tower",
  "tracing",
+ "zeroize",
+]
+
+[[package]]
+name = "starknet-pq-authorization-proof"
+version = "0.1.0"
+dependencies = [
+ "ledger_core",
 ]
 
 [[package]]
@@ -3151,6 +3168,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "zeroize",
 ]
 
 [[package]]
@@ -3166,8 +3184,8 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "ledger_core",
  "serde_json",
- "starknet-pq-net",
  "starknet-pq-p2p",
  "tokio",
  "tracing",
@@ -3180,6 +3198,7 @@ version = "0.1.0"
 dependencies = [
  "ledger_core",
  "socket2",
+ "starknet-pq-authorization-proof",
  "starknet-pq-p2p",
  "tokio",
  "tracing",
@@ -3190,13 +3209,16 @@ name = "starknet-pq-p2p"
 version = "0.1.0"
 dependencies = [
  "ledger_core",
+ "ruint",
  "sha2 0.11.1",
+ "starknet-pq-authorization-proof",
 ]
 
 [[package]]
 name = "starknet-pq-producer"
 version = "0.1.0"
 dependencies = [
+ "starknet-pq-authorization-proof",
  "starknet-pq-metrics",
  "starknet-pq-net",
  "starknet-pq-p2p",
@@ -3215,7 +3237,7 @@ dependencies = [
  "circuits",
  "circuits-stark-verifier",
  "ledger_core",
- "starknet-pq-p2p",
+ "starknet-pq-authorization-proof",
  "stwo",
  "stwo-constraint-framework",
 ]

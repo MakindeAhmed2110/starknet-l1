@@ -102,16 +102,6 @@ impl SessionAuthenticator for NoSessionAuth {
     }
 }
 
-/// Sets the socket options of a peer connection: no Nagle delay, and a limit on the unsent data
-/// the kernel holds ([`SEND_QUEUE_LOW_WATER`]; Linux only, elsewhere a message can wait behind
-/// more data than the service's send queue holds).
-fn tune(stream: &TcpStream) -> io::Result<()> {
-    stream.set_nodelay(true)?;
-    #[cfg(target_os = "linux")]
-    socket2::SockRef::from(stream).set_tcp_notsent_lowat(SEND_QUEUE_LOW_WATER)?;
-    Ok(())
-}
-
 /// Opens the connection to `addr` and sends the preamble, within `timeout` in all.
 pub async fn dial(
     addr: SocketAddr,
@@ -170,14 +160,25 @@ pub async fn accept_peer(
     })
 }
 
+/// Sets the socket options of a peer connection: no Nagle delay, and a limit on the unsent data
+/// the kernel holds ([`SEND_QUEUE_LOW_WATER`]; Linux only, elsewhere a message can wait behind
+/// more data than the service's send queue holds).
+fn tune(stream: &TcpStream) -> io::Result<()> {
+    stream.set_nodelay(true)?;
+    #[cfg(target_os = "linux")]
+    socket2::SockRef::from(stream).set_tcp_notsent_lowat(SEND_QUEUE_LOW_WATER)?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
+    use ledger_core::Encode;
     use starknet_pq_p2p::hash::TxHash;
     use starknet_pq_p2p::message::Message;
     use tokio::io::AsyncWriteExt;
 
     use super::*;
-    use crate::framing::{read_message, write_message};
+    use crate::framing::{MAGIC, read_message, write_message};
 
     const NETWORK: NetworkId = NetworkId(1);
     const TIMEOUT: Duration = Duration::from_secs(2);
@@ -211,6 +212,28 @@ mod tests {
         write_message(&mut accepted.stream, &back).await.unwrap();
         assert_eq!(read_message(&mut accepted.stream).await.unwrap().0, there);
         assert_eq!(read_message(&mut dialed.stream).await.unwrap().0, back);
+    }
+
+    #[tokio::test]
+    async fn test_a_build_of_an_earlier_generation_is_refused_at_the_preamble() {
+        assert_eq!(MAGIC, *b"SPQ3");
+        let listener = listener().await;
+        let addr = listener.local_addr().unwrap();
+        // The magics of the builds before the protocol version restarted at 1, each with the
+        // network ID of this node.
+        for earlier_magic in [b"SPQ1", b"SPQ2"] {
+            let mut earlier = TcpStream::connect(addr).await.unwrap();
+            let mut preamble = earlier_magic.to_vec();
+            preamble.extend_from_slice(&NETWORK.encode());
+            earlier.write_all(&preamble).await.unwrap();
+            assert!(
+                matches!(
+                    accept(&listener, TIMEOUT).await,
+                    Err(TransportError::Frame(FrameError::BadMagic))
+                ),
+                "{earlier_magic:?}"
+            );
+        }
     }
 
     #[tokio::test]

@@ -1,6 +1,8 @@
 use std::collections::HashMap;
+use std::num::NonZeroU64;
 
 use starknet_pq_p2p::block::BlockHeader;
+use starknet_pq_p2p::compact_target::{CompactTarget, FullTarget};
 use starknet_pq_p2p::hash::{Address, Digest};
 use starknet_pq_p2p::storage::BlockStatus;
 use starknet_pq_p2p::units::{Height, Work};
@@ -21,7 +23,7 @@ struct Chain {
 
 impl Chain {
     /// A chain of the genesis block alone, at `target`.
-    fn new(adjustment: DifficultyAdjustment, target: Target) -> Self {
+    fn new(adjustment: DifficultyAdjustment, target: CompactTarget) -> Self {
         let genesis = StoredHeader {
             header: BlockHeader {
                 parent_hash: BlockHash::default(),
@@ -48,20 +50,20 @@ impl Chain {
 
     /// The target the rule gives the next block; `None` if the rule reads a header the chain
     /// does not hold.
-    fn next_target_if_known(&self) -> Option<Target> {
+    fn next_target_if_known(&self) -> Option<CompactTarget> {
         self.adjustment
             .next_target(&self.tip, &|hash| self.headers.get(&hash).copied())
     }
 
     /// The target the rule gives the next block of a chain that holds all its headers.
-    fn next_target(&self) -> Target {
+    fn next_target(&self) -> CompactTarget {
         self.next_target_if_known()
             .expect("the chain holds all its headers")
     }
 
     /// Adds a block stamped `timestamp` with the target the rule gives it, and returns that
     /// target.
-    fn mine(&mut self, timestamp: u64) -> Target {
+    fn mine(&mut self, timestamp: u64) -> CompactTarget {
         let target = self.next_target();
         let header = BlockHeader {
             parent_hash: self.tip.header.hash(),
@@ -81,7 +83,12 @@ impl Chain {
 
     /// Adds blocks up to `height`, the first of them at `first_timestamp` and each
     /// `interval_secs` after the one before, and returns their targets.
-    fn mine_to(&mut self, height: u64, first_timestamp: u64, interval_secs: u64) -> Vec<Target> {
+    fn mine_to(
+        &mut self,
+        height: u64,
+        first_timestamp: u64,
+        interval_secs: u64,
+    ) -> Vec<CompactTarget> {
         let mut timestamp = first_timestamp;
         let mut targets = Vec::new();
         while self.tip.height.0 < height {
@@ -97,37 +104,52 @@ const ADJUSTMENT: DifficultyAdjustment = DifficultyAdjustment {
     block_interval_secs: 60,
     period_blocks: 10,
 };
-const START_TARGET: Target = Target(1 << 100);
+/// The starting target of most tests, in the units of [`target`]: 2^200.
+const START_UNITS: u64 = 1 << 8;
+
+/// The target `units * 2^192`. `units` is below 2^23, so the compact form holds it exactly.
+fn target(units: u64) -> CompactTarget {
+    assert!(units < 1 << 23);
+    let mut bytes = [0u8; 32];
+    bytes[..8].copy_from_slice(&units.to_be_bytes());
+    FullTarget::from_be_bytes(bytes)
+        .to_compact_rounded_down()
+        .expect("between the hardest target and the easiest")
+}
+
+fn start_target() -> CompactTarget {
+    target(START_UNITS)
+}
 
 #[test]
 fn the_first_period_keeps_the_genesis_target() {
-    let mut chain = Chain::new(ADJUSTMENT, START_TARGET);
+    let mut chain = Chain::new(ADJUSTMENT, start_target());
     // Whatever the blocks' times: a second apart here, where a minute is asked for.
     let targets = chain.mine_to(10, START, 1);
-    assert_eq!(targets, vec![START_TARGET; 10]);
+    assert_eq!(targets, vec![start_target(); 10]);
 }
 
 #[test]
 fn the_first_period_is_measured_from_its_first_block_not_from_genesis() {
-    let mut chain = Chain::new(ADJUSTMENT, START_TARGET);
+    let mut chain = Chain::new(ADJUSTMENT, start_target());
     // Blocks 1 to 10 are 30 seconds apart: 9 intervals took 270 seconds where 540 were
     // expected. Measured from genesis the period would have taken eleven days.
     chain.mine_to(10, START, 30);
-    assert_eq!(chain.next_target(), Target(START_TARGET.0 / 2));
+    assert_eq!(chain.next_target(), target(START_UNITS / 2));
 }
 
 #[test]
 fn a_later_period_is_measured_from_the_last_block_of_the_one_before() {
-    let mut chain = Chain::new(ADJUSTMENT, START_TARGET);
+    let mut chain = Chain::new(ADJUSTMENT, start_target());
     // The first period is on time: its target stands.
     chain.mine_to(10, START, 60);
     let block_10 = START + 9 * 60;
-    assert_eq!(chain.next_target(), START_TARGET);
+    assert_eq!(chain.next_target(), start_target());
     // Blocks 11 to 20 follow block 10 at 90 seconds each: 10 intervals took 900 seconds
     // where 600 were expected.
     let targets = chain.mine_to(20, block_10 + 90, 90);
-    assert_eq!(targets, vec![START_TARGET; 10]);
-    let eased = Target(START_TARGET.0 / 2 * 3);
+    assert_eq!(targets, vec![start_target(); 10]);
+    let eased = target(START_UNITS / 2 * 3);
     assert_eq!(chain.next_target(), eased);
     // The new target holds for the whole third period, and its on-time blocks keep it.
     let block_20 = block_10 + 10 * 90;
@@ -138,7 +160,7 @@ fn a_later_period_is_measured_from_the_last_block_of_the_one_before() {
 
 #[test]
 fn only_the_ends_of_a_period_count() {
-    let mut chain = Chain::new(ADJUSTMENT, START_TARGET);
+    let mut chain = Chain::new(ADJUSTMENT, start_target());
     chain.mine_to(10, START, 60);
     let block_10 = START + 9 * 60;
     // Nine blocks in a burst, out of order even, and the tenth 600 seconds after block 10.
@@ -146,31 +168,31 @@ fn only_the_ends_of_a_period_count() {
         chain.mine(block_10 + timestamp);
     }
     chain.mine(block_10 + 600);
-    assert_eq!(chain.next_target(), START_TARGET);
+    assert_eq!(chain.next_target(), start_target());
 }
 
 #[test]
 fn one_adjustment_moves_the_target_by_at_most_four() {
     // A period 100 times too slow eases the target four times, not a hundred.
-    let mut slow = Chain::new(ADJUSTMENT, START_TARGET);
+    let mut slow = Chain::new(ADJUSTMENT, start_target());
     slow.mine_to(10, START, 6_000);
-    assert_eq!(slow.next_target(), Target(START_TARGET.0 * 4));
+    assert_eq!(slow.next_target(), target(START_UNITS * 4));
     // Just inside the limit: 9 intervals in 2159 seconds where 540 were expected. The target
     // is a multiple of 540, so the scaled one is exact.
-    let mut nearly = Chain::new(ADJUSTMENT, Target(540 << 90));
+    let mut nearly = Chain::new(ADJUSTMENT, target(540));
     nearly.mine_to(9, START, 60);
     nearly.mine(START + 2_159);
-    assert_eq!(nearly.next_target(), Target(2_159 << 90));
+    assert_eq!(nearly.next_target(), target(2_159));
 
     // A period that took no time tightens it four times.
-    let mut burst = Chain::new(ADJUSTMENT, START_TARGET);
+    let mut burst = Chain::new(ADJUSTMENT, start_target());
     burst.mine_to(10, START, 0);
-    assert_eq!(burst.next_target(), Target(START_TARGET.0 / 4));
+    assert_eq!(burst.next_target(), target(START_UNITS / 4));
     // So does one whose last block is stamped before its first.
-    let mut backwards = Chain::new(ADJUSTMENT, START_TARGET);
+    let mut backwards = Chain::new(ADJUSTMENT, start_target());
     backwards.mine_to(9, START, 60);
     backwards.mine(START - 1_000);
-    assert_eq!(backwards.next_target(), Target(START_TARGET.0 / 4));
+    assert_eq!(backwards.next_target(), target(START_UNITS / 4));
 }
 
 #[test]
@@ -193,54 +215,99 @@ fn the_limit_holds_where_the_expected_time_is_not_a_multiple_of_four() {
             period_blocks,
         };
         // A multiple of the expected time, so that the scaled target is exact.
-        let start = u128::from(expected_secs) << 90;
-        let mut burst = Chain::new(adjustment, Target(start));
+        let mut burst = Chain::new(adjustment, target(expected_secs));
         burst.mine_to(period_blocks, START, 0);
-        let tightened = burst.next_target().0;
         assert_eq!(
-            tightened,
-            u128::from(least_secs) << 90,
+            burst.next_target(),
+            target(least_secs),
             "period {period_blocks}, interval {block_interval_secs}"
         );
-        assert!(tightened >= start / 4);
+        assert!(least_secs * 4 >= expected_secs);
     }
     // Later periods cover a whole number of intervals: 8 seconds expected, 2 at least.
     let adjustment = DifficultyAdjustment {
         block_interval_secs: 1,
         period_blocks: 8,
     };
-    let mut chain = Chain::new(adjustment, Target(7 << 90));
+    let mut chain = Chain::new(adjustment, target(28));
     chain.mine_to(16, START, 1);
     // The first period took its 7 seconds; the second, blocks 9 to 16, took 8.
-    assert_eq!(chain.next_target(), Target(7 << 90));
+    assert_eq!(chain.next_target(), target(28));
     let block_16 = START + 15;
     chain.mine_to(24, block_16, 0);
-    assert_eq!(chain.next_target(), Target((7 << 90) / 4));
+    assert_eq!(chain.next_target(), target(7));
 }
 
 #[test]
-fn the_target_stays_between_one_and_the_easiest() {
+fn the_target_stays_between_the_hardest_and_the_easiest() {
     // The easiest target cannot be eased.
-    let mut easiest = Chain::new(ADJUSTMENT, Target::EASIEST);
+    let mut easiest = Chain::new(ADJUSTMENT, CompactTarget::EASIEST);
     easiest.mine_to(10, START, 6_000);
-    assert_eq!(easiest.next_target(), Target::EASIEST);
-    // A target of 1 or 2 tightened four times is 1, not 0: a target of 0 is met by no hash.
-    for target in [1, 2, 4, 7] {
-        let mut hardest = Chain::new(ADJUSTMENT, Target(target));
-        hardest.mine_to(10, START, 0);
-        assert_eq!(hardest.next_target(), Target(1), "from {target}");
+    assert_eq!(easiest.next_target(), CompactTarget::EASIEST);
+    // 2^253 eased four times is 2^255, above the easiest target; 2^254 eased four times does
+    // not fit 256 bits. Both take the easiest.
+    for bits in [0x2020_0000, 0x2040_0000] {
+        let mut easy = Chain::new(ADJUSTMENT, CompactTarget::from_bits(bits).unwrap());
+        easy.mine_to(10, START, 6_000);
+        assert_eq!(
+            easy.next_target(),
+            CompactTarget::EASIEST,
+            "from {bits:08x}"
+        );
     }
+    // 2^62 * 2^192 eased four times is the largest power of two below the easiest target.
+    let mut below = Chain::new(ADJUSTMENT, CompactTarget::from_bits(0x2010_0000).unwrap());
+    below.mine_to(10, START, 6_000);
+    assert_eq!(
+        below.next_target(),
+        CompactTarget::from_bits(0x2040_0000).unwrap()
+    );
+
+    // 2^64, 2^65 and 3 * 2^64 tightened four times are below the hardest target, 2^64: they
+    // take it.
+    for bits in [0x0901_0000, 0x0902_0000, 0x0903_0000] {
+        let mut hard = Chain::new(ADJUSTMENT, CompactTarget::from_bits(bits).unwrap());
+        hard.mine_to(10, START, 0);
+        assert_eq!(
+            hard.next_target(),
+            CompactTarget::HARDEST,
+            "from {bits:08x}"
+        );
+    }
+    // 2^66 tightened four times is the hardest target itself, and 2^67 twice it.
+    let mut at = Chain::new(ADJUSTMENT, CompactTarget::from_bits(0x0904_0000).unwrap());
+    at.mine_to(10, START, 0);
+    assert_eq!(at.next_target(), CompactTarget::HARDEST);
+    let mut above = Chain::new(ADJUSTMENT, CompactTarget::from_bits(0x0908_0000).unwrap());
+    above.mine_to(10, START, 0);
+    assert_eq!(
+        above.next_target(),
+        CompactTarget::from_bits(0x0902_0000).unwrap()
+    );
+}
+
+#[test]
+fn the_new_target_is_computed_in_full_and_rounded_down_to_compact() {
+    // 0x7fffff units eased by half is 0xbffffe.8 units. The compact form holds 0x00bfff at
+    // one byte higher, so the target is 0xbfff00 units: below the exact one, never above.
+    let mut chain = Chain::new(ADJUSTMENT, target(0x7f_ffff));
+    chain.mine_to(9, START, 60);
+    chain.mine(START + 810);
+    let mut bytes = [0u8; 32];
+    bytes[..8].copy_from_slice(&0xbf_ff00u64.to_be_bytes());
+    assert_eq!(chain.next_target().full(), FullTarget::from_be_bytes(bytes));
+    assert_eq!(
+        chain.next_target(),
+        CompactTarget::from_bits(0x1c00_bfff).unwrap()
+    );
 }
 
 #[test]
 fn a_period_with_an_unknown_header_has_no_known_target() {
-    let mut chain = Chain::new(ADJUSTMENT, START_TARGET);
+    let mut chain = Chain::new(ADJUSTMENT, start_target());
     chain.mine_to(10, START, 30);
     // With every header, the period's blocks came twice too fast.
-    assert_eq!(
-        chain.next_target_if_known(),
-        Some(Target(START_TARGET.0 / 2))
-    );
+    assert_eq!(chain.next_target_if_known(), Some(target(START_UNITS / 2)));
     // The node does not know block 4.
     let block_4 = chain
         .headers
@@ -260,36 +327,16 @@ fn a_period_of_one_block_keeps_the_target_after_genesis() {
         block_interval_secs: 60,
         period_blocks: 1,
     };
-    let mut chain = Chain::new(every_block, START_TARGET);
+    let mut chain = Chain::new(every_block, start_target());
     chain.mine(START);
-    assert_eq!(chain.next_target(), START_TARGET);
+    assert_eq!(chain.next_target(), start_target());
     // After it, every block is a period of one interval.
     chain.mine(START + 30);
-    assert_eq!(chain.next_target(), Target(START_TARGET.0 / 2));
+    assert_eq!(chain.next_target(), target(START_UNITS / 2));
 }
 
-#[test]
-fn scaling_is_exact_where_the_product_does_not_fit() {
-    assert_eq!(mul_div(10, 3, 4), 7);
-    assert_eq!(mul_div(0, 3, 4), 0);
-    assert_eq!(mul_div(u128::MAX, 1, 1), u128::MAX);
-    assert_eq!(mul_div(u128::MAX, 1, 2), u128::MAX / 2);
-    // 2^100 + 5 is a multiple of 3, and seven times it overflows nothing but is far above
-    // what a single multiplication before the division could hold with larger factors.
-    let value = (1u128 << 100) + 5;
-    assert_eq!(value % 3, 0);
-    assert_eq!(mul_div(value, 7, 3), value / 3 * 7);
-    // (2^127 + 1) * 3 does not fit in a u128; its half does: 2^127 + 2^126 + 1.
-    assert_eq!(mul_div((1 << 127) + 1, 3, 2), (1 << 127) + (1 << 126) + 1);
-    // A result above the largest value saturates.
-    assert_eq!(mul_div(u128::MAX, 4, 1), u128::MAX);
-    assert_eq!(mul_div(u128::MAX - 1, 3, 2), u128::MAX);
-}
-
-// -------------------------------------------------------------------------------------------
 // Mining simulated: block times drawn at random around what the difficulty and the hash rate
 // give, to see the rule hold the interval.
-// -------------------------------------------------------------------------------------------
 
 /// SplitMix64 (Steele, Lea and Flood, 2014): a small generator with a fixed seed, so that the
 /// simulation is the same on every run.
@@ -315,12 +362,21 @@ const MINUTE_BLOCKS: DifficultyAdjustment = DifficultyAdjustment {
 /// Hashes a second of the simulated network.
 const HASH_RATE: f64 = 2_000_000.0;
 
-fn target_of(difficulty: f64) -> Target {
-    Target((u128::MAX as f64 / difficulty) as u128)
+fn target_of(difficulty: f64) -> CompactTarget {
+    let difficulty = NonZeroU64::new(difficulty as u64).expect("a difficulty of 1 or more");
+    FullTarget::from_be_bytes([0xff; 32])
+        .mul_div(1, difficulty)
+        .expect("a quotient is no larger")
+        .to_compact_rounded_down()
+        .expect("between the hardest target and the easiest")
 }
 
-fn difficulty_of(target: Target) -> f64 {
-    u128::MAX as f64 / target.0 as f64
+fn difficulty_of(target: CompactTarget) -> f64 {
+    target
+        .work()
+        .to_be_bytes()
+        .iter()
+        .fold(0.0, |hashes, byte| hashes * 256.0 + f64::from(*byte))
 }
 
 /// Mines `num_periods` periods from a starting `difficulty` at the hash rate `hash_rate`

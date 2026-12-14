@@ -12,6 +12,8 @@
 
 use std::collections::{BTreeSet, HashMap};
 
+use ledger_core::SignerSet;
+
 use crate::hash::{Address, TxHash};
 use crate::units::PeerId;
 
@@ -20,6 +22,9 @@ use crate::units::PeerId;
 pub struct PoolEntry {
     pub sender: Address,
     pub nonce: u64,
+    /// The signer set its body names: a transaction of the same account signed by a stronger
+    /// one takes its place (`ACCOUNT_TX_DESIGN.md`, 4.5).
+    pub signer_set: SignerSet,
     /// Its gas at the tip's state when it was last placed. Along one chain the gas of a pool
     /// transaction never rises, so this bounds its gas in the next block.
     pub gas: u64,

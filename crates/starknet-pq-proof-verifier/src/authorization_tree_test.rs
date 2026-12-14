@@ -8,7 +8,7 @@ use ledger_core::{Digest, KeyHash, TxHash};
 use crate::authorization_tree::{
     NodeOutput, TreeBuilder, TreeHashes, fold_output, leaves, reduce, root_output,
 };
-use starknet_pq_p2p::authorization_proof::{AuthorizationEntry, authorization_list_hash};
+use starknet_pq_authorization_proof::{AuthorizationEntry, authorization_list_hash};
 
 #[test]
 fn test_leaves_cut_in_order_and_fill_the_last_with_the_last_item() {

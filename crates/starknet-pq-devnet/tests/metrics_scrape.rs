@@ -8,16 +8,27 @@
 //! scrape, and runs a task on the node's handle that stops with the process, however the
 //! process ends; a task that stops first ends the process with its reason.
 
+#![expect(
+    clippy::unwrap_used,
+    reason = "a helper of a flow test fails the test by panicking"
+)]
+
 use std::io::{self, Write};
 use std::net::SocketAddr;
+use std::num::NonZeroU16;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use starknet_pq_devnet::chain_params::{ChainParams, GENESIS_TIMESTAMP};
+use starknet_pq_api::aux_calls::TargetName;
+use starknet_pq_devnet::chain_params::{ChainParams, GENESIS_TIMESTAMP, reward_address};
 use starknet_pq_devnet::devnet_producer::{
-    DevnetConfig, RunExtras, STORAGE_FILE_NAME, TaskStopped, launch, run, run_with,
+    DevnetConfig, RunExtras, STORAGE_FILE_NAME, TaskStopped, run, run_with,
 };
 use starknet_pq_devnet::metrics_endpoint::{MAX_CONCURRENT_SCRAPES, MAX_REQUEST_BYTES, Role};
+use starknet_pq_devnet::mining_rpc_config::MiningRpcConfig;
+use starknet_pq_devnet::rpc_miner::RpcMiner;
+use starknet_pq_devnet::rpc_miner_config::{RpcMinerConfig, RpcMinerCredential};
+use starknet_pq_miner::aux_rpc_endpoint::AuxRpcEndpoint;
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::NetworkId;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -49,12 +60,13 @@ impl Printed {
             .find_map(|line| line.strip_prefix("metrics on ")?.parse().ok())
     }
 
-    /// The address in the `listening on` line, once it is printed.
-    fn listen_addr(&self) -> Option<SocketAddr> {
+    /// The address in the `mining calls on` line, once the whole line is printed.
+    fn mining_addr(&self) -> Option<SocketAddr> {
         let printed = String::from_utf8(self.0.lock().unwrap().clone()).unwrap();
-        printed
+        let (whole_lines, _) = printed.rsplit_once('\n')?;
+        whole_lines
             .lines()
-            .find_map(|line| line.strip_prefix("listening on ")?.parse().ok())
+            .find_map(|line| line.strip_prefix("mining calls on ")?.parse().ok())
     }
 }
 
@@ -77,14 +89,13 @@ fn relay_config() -> DevnetConfig {
         },
         relay_txs: true,
         producer_id: None,
-        miner: false,
-        job_refresh: Duration::from_secs(1),
         payment_interval: None,
         split_accounts: false,
         seed: 1,
         data_dir: None,
         metrics_listen: Some(SocketAddr::from(([127, 0, 0, 1], 0))),
         api_listen: None,
+        mining_rpc: None,
         wallet_accounts: None,
         status_interval: Duration::from_secs(1),
         run_for: None,
@@ -140,7 +151,7 @@ async fn scrape_a_relay_at_genesis(printed: Printed) {
         ),
         "1"
     );
-    assert_eq!(sample(exposition, "spq_difficulty_hashes"), "100000");
+    assert_eq!(sample(exposition, "spq_difficulty_hashes"), "100001");
     assert_eq!(sample(exposition, "spq_chain_height"), "0");
     assert_eq!(
         sample(exposition, "spq_chain_tip_timestamp_seconds"),
@@ -150,7 +161,6 @@ async fn scrape_a_relay_at_genesis(printed: Printed) {
     assert_eq!(sample(exposition, "spq_chain_gas"), "0");
     assert_eq!(sample(exposition, "spq_peers"), "0");
     assert_eq!(sample(exposition, "spq_pool_txs"), "0");
-    assert_eq!(sample(exposition, "spq_miner_hashes_total"), "0");
     assert_eq!(sample(exposition, "spq_signatures_verified_total"), "0");
     // The process started within this test.
     let start_time: u64 = sample(exposition, "spq_process_start_time_seconds")
@@ -405,6 +415,7 @@ async fn a_taken_metrics_address_fails_the_start() {
     let config = DevnetConfig {
         metrics_listen: Some(taken.local_addr().unwrap()),
         api_listen: None,
+        mining_rpc: None,
         wallet_accounts: None,
         ..relay_config()
     };
@@ -438,20 +449,29 @@ async fn wait_for_metrics_addr(printed: &Printed) -> SocketAddr {
     }
 }
 
-/// Starts a miner for the producer of `config`, scrapes the producer until it has three
-/// blocks, then checks what the chain's figures say about them.
-async fn scrape_a_producer_on_disk(
-    printed: Printed,
-    storage_file: std::path::PathBuf,
-    config: DevnetConfig,
-) {
+/// Starts a miner on the mining calls of the producer that prints to `printed`, scrapes the
+/// producer until it has three blocks, then checks what the chain's figures say about them.
+async fn scrape_a_producer_on_disk(printed: Printed, storage_file: std::path::PathBuf) {
     let metrics_addr = wait_for_metrics_addr(&printed).await;
-    let listen_addr = printed
-        .listen_addr()
-        .expect("`listening on` is printed before `metrics on`");
-    let miner = launch(&config.miner_of_network(vec![listen_addr]))
-        .await
-        .unwrap();
+    let started = Instant::now();
+    let mining_addr = loop {
+        if let Some(mining_addr) = printed.mining_addr() {
+            break mining_addr;
+        }
+        assert!(started.elapsed() < WAIT, "no `mining calls on` line");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    let miner = RpcMiner::launch(RpcMinerConfig {
+        endpoint: AuxRpcEndpoint::from_url(&format!("http://{mining_addr}/")).unwrap(),
+        credential: RpcMinerCredential::None,
+        // The producer's own address, so that the blocks count as its own.
+        reward_address: reward_address(1),
+        num_threads: Some(NonZeroU16::MIN),
+        status_interval: Duration::from_secs(1),
+        run_for: None,
+        verbose: false,
+    })
+    .unwrap();
     let started = Instant::now();
     let exposition = loop {
         let exposition = scrape(metrics_addr).await;
@@ -491,12 +511,17 @@ async fn scrape_a_producer_on_disk(
     );
     // Read together with the height.
     assert_eq!(number("spq_chain_own_blocks"), height);
-    // The producer hashed nothing: the miner sealed its blocks.
-    assert_eq!(number("spq_miner_hashes_total"), 0);
-    assert_eq!(number("spq_miner_seals_sent_total"), 0);
-    let sealing = miner.status().await.unwrap().miner.unwrap();
-    assert!(sealing.seals_sent >= height, "{sealing} at {height}");
-    assert!(sealing.hashes >= sealing.seals_sent, "{sealing}");
+    // The miner mined its blocks. It counts a proof once the producer's answer reaches it, after the block is stored.
+    let started = Instant::now();
+    let mining = loop {
+        let mining = miner.status();
+        if mining.proofs_accepted >= height {
+            break mining;
+        }
+        assert!(started.elapsed() < WAIT, "{mining} at {height}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert!(mining.hashes >= mining.proofs_accepted, "{mining}");
     assert_eq!(
         sample(
             &exposition,
@@ -520,12 +545,21 @@ async fn a_mining_producer_on_disk_reports_its_blocks_and_its_storage() {
     let config = DevnetConfig {
         producer_id: Some(1),
         data_dir: Some(data_dir.path().to_path_buf()),
+        // Loopback, for this test's own miner: every caller is served.
+        mining_rpc: Some(MiningRpcConfig {
+            listen: SocketAddr::from(([127, 0, 0, 1], 0)),
+            auth: false,
+            user_password: None,
+            salted_hashes: vec![],
+            cookie_file: None,
+            target_name: TargetName::default(),
+        }),
         ..relay_config()
     };
     let storage_file = data_dir.path().join(STORAGE_FILE_NAME);
     let mut out = printed.clone();
     tokio::select! {
         stopped = run(&config, &mut out) => panic!("the process stopped: {:?}", stopped.map(|_| ())),
-        () = scrape_a_producer_on_disk(printed, storage_file, config.clone()) => {}
+        () = scrape_a_producer_on_disk(printed, storage_file) => {}
     }
 }

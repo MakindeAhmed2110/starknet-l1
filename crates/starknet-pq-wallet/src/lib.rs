@@ -3,7 +3,7 @@
 //! (design §4.4).
 //!
 //! [`wallet`] holds the keys and pending transactions. [`wallet_loop`] reads account state,
-//! submits payments, and reannounces pending transactions to peers.
+//! sends orders, and reannounces pending transactions to peers.
 
 pub mod wallet;
 pub mod wallet_loop;

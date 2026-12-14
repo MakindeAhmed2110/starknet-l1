@@ -33,7 +33,7 @@ for holding and moving STRK. The background and motivation for the network are a
 
 The node does not run these account rules yet: see [Status](#status).
 
-Blocks are sealed by proof of work. Nodes check signatures as transactions arrive, and STARK proofs
+Blocks are mined by proof of work. Nodes check signatures as transactions arrive, and STARK proofs
 then cover the signatures of whole ranges of blocks. A node that joins later verifies those proofs
 instead of the signatures they cover, so it does not download those signatures (fast sync, in
 section 8 of the [design notes](docs/agents/WORKING_DESIGN.md)).
@@ -45,10 +45,10 @@ once.
 
 | Area | Built | Not yet |
 |---|---|---|
-| Consensus | Proof-of-work chain with difficulty adjustment. Blocks are sealed with a Bitcoin-format header and coinbase, verified as AuxPoW. | Real mining pools (the miner uses a simulated Bitcoin job). A limit on how deep a reorg can go (an open question). |
+| Consensus | Proof-of-work chain with difficulty adjustment. Blocks are mined with a Bitcoin-format header and coinbase, verified as AuxPoW. | Real mining pools (the miner uses a simulated Bitcoin job). A limit on how deep a reorg can go (an open question). |
 | Networking | Transaction and block relay, header sync, transaction pool. One TCP connection per peer. | Peer discovery (vendored in `third_party/reth-discv5`, not yet wired in; peers are given by address). Session authentication. |
 | Transactions and fees | Transfers from one account to many. The base fee is burned, the priority fee goes to the block producer, plus a fixed block reward. | Open fee questions, such as a maximum fee. |
-| Signatures | Two hash-based schemes: SLH-DSA-SHA2-128s, and SLH-BLAKE2s-128s (our FIPS 205 implementation, checked against the official SHAKE vectors, then instantiated with BLAKE2s, which has no official vectors and is not a NIST parameter set). A network uses one. | Final choice of scheme. |
+| Signatures | Three hash-based schemes: SLH-DSA-SHA2-128s, and SLH-BLAKE2s at the 128s and 128f parameters (our FIPS 205 implementation, checked against the official SHAKE vectors for both parameter sets, then instantiated with BLAKE2s, which has no official vectors and is not a NIST parameter set). A network uses one. | Final choice of scheme. |
 | Accounts | The account transaction (transfers, a config change or an alert), account configs with key hashes, a guardian, delays and watchtowers, and a queue of delayed transfers in storage. The rules for executing them, tested. | Running those rules on the node. Authorizations with several signatures, for a threshold above one. Recovery by the guardian. |
 | Authorization proofs | Recursive STARK proofs that a range of blocks is correctly signed, a prover that follows the chain, and proving workers that spread the work across machines. Fast sync from the prover's checkpoints. | Proofs of state. |
 | STRK bridge | — | Not started. |
@@ -66,14 +66,14 @@ Run the tests:
 cargo nextest run --workspace --all-targets --locked
 ```
 
-Start a local development network (three block producers, a miner, a wallet and a late-joining
+Start a local development network (three block producers, a miner on each, a wallet and a late-joining
 node). Logs go to `devnet-logs/`; stop it with Ctrl-C:
 
 ```bash
 scripts/devnet.sh 3
 ```
 
-Run an end-to-end check on a small network (about 15 seconds after the build):
+Run an end-to-end check on a small network (under a minute after the build):
 
 ```bash
 scripts/verify-devnet.sh
@@ -98,6 +98,7 @@ See [`docs/DEVNET.md`](docs/DEVNET.md) for more on running a devnet.
 | `crates/starknet-pq-producer`, `-miner`, `-wallet` | Block producer, miner and wallet, as libraries. |
 | `crates/starknet-pq-storage` | Chain and state storage on disk. |
 | `crates/starknet-pq-api` | JSON-RPC API for wallets and explorers. |
+| `crates/starknet-pq-authorization-proof` | Authorization proof values and the verifier trait, shared by the protocol, the prover and the verifier. |
 | `crates/starknet-pq-proof-verifier` | Verifier for authorization proofs. |
 | `crates/starknet-pq-devnet` | The `spq-devnet` binary. |
 | `crates/fakes`, `crates/starknet-pq-metrics` | Test fixtures and shared metric types. |

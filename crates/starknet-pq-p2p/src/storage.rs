@@ -23,13 +23,16 @@ pub use ledger_core::{
     DelayedTransferKey,
 };
 
-use crate::authorization_record::AuthorizationRecord;
+use crate::authorization_record::{AuthorizationRecord, RecordSigners, SignerKeys};
+use crate::aux_pow::AuxPow;
 use crate::block::BlockHeader;
 use crate::chain_proof::ChainProof;
 use crate::hash::{Address, BlockHash, TxHash};
 use crate::proven_range::ProvenRange;
-use crate::seal::Seal;
-use crate::transaction::{Transaction, TxBody};
+use crate::release_outcome::ReleaseListEntry;
+use crate::transaction::{Transaction, TransactionBody};
+use crate::transfer_status::TransferStatusEntry;
+use crate::tx_list_entry::{TxListEntry, listed_tx_ids};
 use crate::units::{Height, Work};
 
 /// What is known about a stored block's validity (design §5.1, `headers.status`).
@@ -138,11 +141,14 @@ pub enum WriteOp {
         transaction: Transaction,
     },
     /// `txs[body.tx_hash()] = body`, without an authorization, marked with the block hash
-    /// `after` (design §8.7). It replaces a row with an authorization, which is then
-    /// discarded. Fast sync writes it for a transaction a chain proof covers, with the block
-    /// the transaction's range starts after as the mark (design §8.5, §8.7).
+    /// `after` and with `signers`, the keys that signed it (design §8.7). It replaces a row
+    /// with an authorization, which is then discarded. Fast sync writes it for a transaction a
+    /// chain proof covers, with the block the transaction's range starts after as the mark
+    /// (design §8.5, §8.7) and the keys the proof covers: what executing the transaction
+    /// checks in place of its signatures, in whichever block holds it.
     PutProvenBody {
-        body: TxBody,
+        body: TransactionBody,
+        signers: RecordSigners,
         after: BlockHash,
     },
     DeleteTx {
@@ -156,14 +162,17 @@ pub enum WriteOp {
     DeletePoolMember {
         tx_id: TxHash,
     },
-    /// A block that passed stateless validation: `headers`, `seals`, `block_txs` and the
+    /// A block that passed stateless validation: `headers`, `aux_pows`, `block_txs` and the
     /// `tx_blocks` reverse index.
     PutBlock {
         block_hash: BlockHash,
         stored: StoredHeader,
         /// The block's proof of work; `None` for genesis alone, which has none.
-        seal: Option<Box<Seal>>,
-        tx_ids: Vec<TxHash>,
+        aux_pow: Option<Box<AuxPow>>,
+        /// The block's transaction list, each ID with the key hashes of the block's copy:
+        /// kept so that the commitment can be recomputed and served once the signatures are
+        /// gone.
+        tx_list: Vec<TxListEntry>,
     },
     /// `headers[block_hash].status = status` (design §5.3 E8).
     SetBlockStatus {
@@ -191,6 +200,42 @@ pub enum WriteOp {
     /// Deletes `block_undo[block_hash]`, in the write that disconnects the block (design §5.3
     /// E5).
     DeleteBlockUndo {
+        block_hash: BlockHash,
+    },
+    /// `block_signer_keys[block_hash] = signer_keys`, in the write that connects the block:
+    /// the keys that signed each of its transactions, in block order, as bits under the
+    /// configs in force at the transaction's point in the block (design §8.2).
+    PutBlockSignerKeys {
+        block_hash: BlockHash,
+        signer_keys: Vec<SignerKeys>,
+    },
+    /// Deletes `block_signer_keys[block_hash]`, in the write that disconnects the block.
+    DeleteBlockSignerKeys {
+        block_hash: BlockHash,
+    },
+    /// `block_releases[block_hash] = releases`, in the write that connects the block: each
+    /// delayed transfer its release phase examined, in order, with its sender and what became
+    /// of it (`docs/agents/ACCOUNT_TX_DESIGN.md`, 4.4). A local table, not state.
+    PutBlockReleases {
+        block_hash: BlockHash,
+        releases: Vec<ReleaseListEntry>,
+    },
+    /// Deletes `block_releases[block_hash]`, in the write that disconnects the block.
+    DeleteBlockReleases {
+        block_hash: BlockHash,
+    },
+    /// `transfer_status[(tx_id, block_hash)] = entry`, in the write that connects the block:
+    /// what it did with the delayed transfer `tx_id` requested, its request or its release
+    /// phase's outcome (`docs/agents/ACCOUNT_TX_DESIGN.md`, 4.4). A local table, not state.
+    PutTransferStatus {
+        tx_id: TxHash,
+        block_hash: BlockHash,
+        entry: TransferStatusEntry,
+    },
+    /// Deletes `transfer_status[(tx_id, block_hash)]`, if it is there, in the write that
+    /// disconnects the block.
+    DeleteTransferStatus {
+        tx_id: TxHash,
         block_hash: BlockHash,
     },
     /// `bans[ip] = banned_at` (seconds since the Unix epoch).
@@ -276,11 +321,11 @@ pub trait Storage: StateStorage {
     }
 
     /// The transaction's body, with or without its authorization; `None` for no row.
-    fn tx_body(&self, tx_id: TxHash) -> Option<TxBody>;
+    fn tx_body(&self, tx_id: TxHash) -> Option<TransactionBody>;
 
     /// [`Self::tx_body`] of each of `tx_ids`, in their order: an implementation on disk reads
     /// them in one go.
-    fn tx_bodies(&self, tx_ids: &[TxHash]) -> Vec<Option<TxBody>> {
+    fn tx_bodies(&self, tx_ids: &[TxHash]) -> Vec<Option<TransactionBody>> {
         tx_ids.iter().map(|tx_id| self.tx_body(*tx_id)).collect()
     }
 
@@ -294,6 +339,33 @@ pub trait Storage: StateStorage {
     /// authorization; `None` for a row authorized by its signature, or no row (design §8.7).
     fn proven_by(&self, tx_id: TxHash) -> Option<BlockHash>;
 
+    /// The keys that signed the transaction whose `txs` row holds no authorization, as the
+    /// row was written with them; `None` for a row authorized by its signature, or no row
+    /// (design §8.7).
+    fn proven_signers(&self, tx_id: TxHash) -> Option<RecordSigners>;
+
+    /// Each of `tx_ids`, in their order, as a block executes it: its body and the keys that
+    /// signed it; `None` for no row. The keys of a row with its authorization are those of
+    /// its signatures, which the node verified before it wrote the row. A row without one has
+    /// the keys it was written with ([`Self::proven_signers`]), which a proof the node
+    /// verified covers. An implementation on disk reads them in one go.
+    fn signed_bodies(&self, tx_ids: &[TxHash]) -> Vec<Option<(TransactionBody, RecordSigners)>> {
+        tx_ids
+            .iter()
+            .map(|tx_id| {
+                if let Some(transaction) = self.tx(*tx_id) {
+                    let signers = RecordSigners::of_transaction(&transaction);
+                    return Some((transaction.into_body(), signers));
+                }
+                let body = self.tx_body(*tx_id)?;
+                let signers = self
+                    .proven_signers(*tx_id)
+                    .expect("a row without an authorization is written with the keys that signed");
+                Some((body, signers))
+            })
+            .collect()
+    }
+
     /// Every `pool_members` entry with its `first_seen`.
     fn pool_members(&self) -> Vec<(TxHash, u64)>;
 
@@ -304,14 +376,30 @@ pub trait Storage: StateStorage {
 
     fn header(&self, block_hash: BlockHash) -> Option<StoredHeader>;
 
-    /// The seal a stored block was written with; `None` for genesis and for a block not stored.
-    fn seal(&self, block_hash: BlockHash) -> Option<Seal>;
+    /// The AuxPoW a stored block was written with; `None` for genesis and for a block not stored.
+    fn aux_pow(&self, block_hash: BlockHash) -> Option<AuxPow>;
 
     /// Every stored block, current chain and side chains, in no particular order.
     fn headers(&self) -> Vec<(BlockHash, StoredHeader)>;
 
-    /// The ordered transaction IDs of a stored block.
-    fn block_txs(&self, block_hash: BlockHash) -> Option<Vec<TxHash>>;
+    /// The ordered transaction list of a stored block, each ID with the key hashes of the
+    /// block's copy.
+    fn block_txs(&self, block_hash: BlockHash) -> Option<Vec<TxListEntry>>;
+
+    /// A stored block's transactions, in block order, each the copy its entry names, with its
+    /// authorization: what a prover proves the block from. `None` for a block not stored, or
+    /// one of whose transactions no row holds that copy: the row holds the body alone (design
+    /// §8.7), or a copy signed by other keys than the entry names (item 35, E3).
+    fn block_copies(&self, block_hash: BlockHash) -> Option<Vec<Transaction>> {
+        let tx_list = self.block_txs(block_hash)?;
+        self.txs(&listed_tx_ids(&tx_list))
+            .into_iter()
+            .zip(&tx_list)
+            .map(|(copy, entry)| {
+                copy.filter(|copy| RecordSigners::of_transaction(copy) == entry.signers())
+            })
+            .collect()
+    }
 
     /// The stored blocks that include `tx_id`, in no particular order.
     fn blocks_including(&self, tx_id: TxHash) -> Vec<BlockHash>;
@@ -323,6 +411,23 @@ pub trait Storage: StateStorage {
 
     /// The undo record of a block of the current chain; `None` for any other block.
     fn block_undo(&self, block_hash: BlockHash) -> Option<BlockUndo>;
+
+    /// The keys that signed each transaction of a block of the current chain above genesis,
+    /// in block order (design §8.2); `None` for genesis, which holds no transaction, and for
+    /// any other block.
+    fn block_signer_keys(&self, block_hash: BlockHash) -> Option<Vec<SignerKeys>>;
+
+    /// Each delayed transfer the release phase of a block of the current chain above genesis
+    /// examined, in order, with its sender and what became of it: the outcomes are the list
+    /// its header's `release_commitment` is the root of (`docs/agents/ACCOUNT_TX_DESIGN.md`,
+    /// 4.4). `None` for genesis and for any other block.
+    fn block_releases(&self, block_hash: BlockHash) -> Option<Vec<ReleaseListEntry>>;
+
+    /// What each block of the current chain did with the delayed transfer `tx_id` requested,
+    /// with the block's hash, in the order of the hashes, not of the chain
+    /// (`docs/agents/ACCOUNT_TX_DESIGN.md`, 4.4): empty for a transaction that requested no
+    /// transfer that waits, or one no block of the chain included.
+    fn transfer_status(&self, tx_id: TxHash) -> Vec<(BlockHash, TransferStatusEntry)>;
 
     fn bans(&self) -> Vec<(IpAddr, u64)>;
 
@@ -349,18 +454,18 @@ pub struct MemoryStorage {
     /// The `txs` rows with their authorization.
     txs: HashMap<TxHash, Transaction>,
     /// The `txs` rows without one: bodies a proof authorized (design §8.7).
-    tx_bodies: HashMap<TxHash, TxBody>,
+    tx_bodies: HashMap<TxHash, TransactionBody>,
     /// `tx_id` → the block hash its row without an authorization is marked with; absent for
     /// a row authorized by its signature.
-    proven_txs: HashMap<TxHash, BlockHash>,
+    proven_txs: HashMap<TxHash, (BlockHash, RecordSigners)>,
     proven_ranges: HashMap<BlockHash, ProvenRange>,
     block_records: HashMap<BlockHash, Vec<AuthorizationRecord>>,
     checkpoints: BTreeMap<Height, ChainProof>,
     chain_proof: Option<ChainProof>,
     pool_members: HashMap<TxHash, u64>,
     headers: HashMap<BlockHash, StoredHeader>,
-    seals: HashMap<BlockHash, Seal>,
-    block_txs: HashMap<BlockHash, Vec<TxHash>>,
+    aux_pows: HashMap<BlockHash, AuxPow>,
+    block_txs: HashMap<BlockHash, Vec<TxListEntry>>,
     tx_blocks: HashMap<TxHash, HashSet<BlockHash>>,
     main_chain: BTreeMap<Height, BlockHash>,
     tip: Option<ChainTip>,
@@ -370,6 +475,9 @@ pub struct MemoryStorage {
     delayed_transfers: BTreeMap<DelayedTransferKey, DelayedTransfer>,
     next_delayed_sequence_number: u64,
     block_undo: HashMap<BlockHash, BlockUndo>,
+    block_signer_keys: HashMap<BlockHash, Vec<SignerKeys>>,
+    block_releases: HashMap<BlockHash, Vec<ReleaseListEntry>>,
+    transfer_status: BTreeMap<(TxHash, BlockHash), TransferStatusEntry>,
     bans: HashMap<IpAddr, u64>,
 }
 
@@ -453,9 +561,13 @@ impl Storage for MemoryStorage {
                     self.tx_bodies.remove(&tx_id);
                     self.txs.insert(tx_id, transaction);
                 }
-                WriteOp::PutProvenBody { body, after } => {
+                WriteOp::PutProvenBody {
+                    body,
+                    signers,
+                    after,
+                } => {
                     let tx_id = body.tx_hash();
-                    self.proven_txs.insert(tx_id, after);
+                    self.proven_txs.insert(tx_id, (after, signers));
                     self.txs.remove(&tx_id);
                     self.tx_bodies.insert(tx_id, body);
                 }
@@ -473,17 +585,20 @@ impl Storage for MemoryStorage {
                 WriteOp::PutBlock {
                     block_hash,
                     stored,
-                    seal,
-                    tx_ids,
+                    aux_pow,
+                    tx_list,
                 } => {
-                    for tx_id in &tx_ids {
-                        self.tx_blocks.entry(*tx_id).or_default().insert(block_hash);
+                    for entry in &tx_list {
+                        self.tx_blocks
+                            .entry(entry.tx_id)
+                            .or_default()
+                            .insert(block_hash);
                     }
                     self.headers.insert(block_hash, stored);
-                    if let Some(seal) = seal {
-                        self.seals.insert(block_hash, *seal);
+                    if let Some(aux_pow) = aux_pow {
+                        self.aux_pows.insert(block_hash, *aux_pow);
                     }
-                    self.block_txs.insert(block_hash, tx_ids);
+                    self.block_txs.insert(block_hash, tx_list);
                 }
                 WriteOp::SetBlockStatus { block_hash, status } => {
                     if let Some(stored) = self.headers.get_mut(&block_hash) {
@@ -531,6 +646,34 @@ impl Storage for MemoryStorage {
                 WriteOp::DeleteBlockUndo { block_hash } => {
                     self.block_undo.remove(&block_hash);
                 }
+                WriteOp::PutBlockSignerKeys {
+                    block_hash,
+                    signer_keys,
+                } => {
+                    self.block_signer_keys.insert(block_hash, signer_keys);
+                }
+                WriteOp::DeleteBlockSignerKeys { block_hash } => {
+                    self.block_signer_keys.remove(&block_hash);
+                }
+                WriteOp::PutBlockReleases {
+                    block_hash,
+                    releases,
+                } => {
+                    self.block_releases.insert(block_hash, releases);
+                }
+                WriteOp::DeleteBlockReleases { block_hash } => {
+                    self.block_releases.remove(&block_hash);
+                }
+                WriteOp::PutTransferStatus {
+                    tx_id,
+                    block_hash,
+                    entry,
+                } => {
+                    self.transfer_status.insert((tx_id, block_hash), entry);
+                }
+                WriteOp::DeleteTransferStatus { tx_id, block_hash } => {
+                    self.transfer_status.remove(&(tx_id, block_hash));
+                }
                 WriteOp::PutBan { ip, banned_at } => {
                     self.bans.insert(ip, banned_at);
                 }
@@ -570,10 +713,10 @@ impl Storage for MemoryStorage {
         self.txs.get(&tx_id).cloned()
     }
 
-    fn tx_body(&self, tx_id: TxHash) -> Option<TxBody> {
+    fn tx_body(&self, tx_id: TxHash) -> Option<TransactionBody> {
         self.txs
             .get(&tx_id)
-            .map(|transaction| transaction.body.clone())
+            .map(Transaction::body)
             .or_else(|| self.tx_bodies.get(&tx_id).cloned())
     }
 
@@ -582,7 +725,13 @@ impl Storage for MemoryStorage {
     }
 
     fn proven_by(&self, tx_id: TxHash) -> Option<BlockHash> {
-        self.proven_txs.get(&tx_id).copied()
+        self.proven_txs.get(&tx_id).map(|(after, _)| *after)
+    }
+
+    fn proven_signers(&self, tx_id: TxHash) -> Option<RecordSigners> {
+        self.proven_txs
+            .get(&tx_id)
+            .map(|(_, signers)| signers.clone())
     }
 
     fn pool_members(&self) -> Vec<(TxHash, u64)> {
@@ -604,8 +753,8 @@ impl Storage for MemoryStorage {
         self.headers.get(&block_hash).copied()
     }
 
-    fn seal(&self, block_hash: BlockHash) -> Option<Seal> {
-        self.seals.get(&block_hash).cloned()
+    fn aux_pow(&self, block_hash: BlockHash) -> Option<AuxPow> {
+        self.aux_pows.get(&block_hash).cloned()
     }
 
     fn headers(&self) -> Vec<(BlockHash, StoredHeader)> {
@@ -615,7 +764,7 @@ impl Storage for MemoryStorage {
             .collect()
     }
 
-    fn block_txs(&self, block_hash: BlockHash) -> Option<Vec<TxHash>> {
+    fn block_txs(&self, block_hash: BlockHash) -> Option<Vec<TxListEntry>> {
         self.block_txs.get(&block_hash).cloned()
     }
 
@@ -636,6 +785,21 @@ impl Storage for MemoryStorage {
 
     fn block_undo(&self, block_hash: BlockHash) -> Option<BlockUndo> {
         self.block_undo.get(&block_hash).cloned()
+    }
+
+    fn block_signer_keys(&self, block_hash: BlockHash) -> Option<Vec<SignerKeys>> {
+        self.block_signer_keys.get(&block_hash).cloned()
+    }
+
+    fn block_releases(&self, block_hash: BlockHash) -> Option<Vec<ReleaseListEntry>> {
+        self.block_releases.get(&block_hash).cloned()
+    }
+
+    fn transfer_status(&self, tx_id: TxHash) -> Vec<(BlockHash, TransferStatusEntry)> {
+        self.transfer_status
+            .range((tx_id, BlockHash::from([0; 32]))..=(tx_id, BlockHash::from([0xff; 32])))
+            .map(|(&(_, block_hash), &entry)| (block_hash, entry))
+            .collect()
     }
 
     fn bans(&self) -> Vec<(IpAddr, u64)> {

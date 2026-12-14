@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use ledger_core::{
     DefinitionChange, DelayedTransfer, DelayedTransferKey, Digest, MAX_DELAYED_TRANSFER_WEIGHT,
     delayed_transfer_weight,
@@ -5,14 +7,17 @@ use ledger_core::{
 use proptest::prelude::*;
 
 use crate::executor::StateFailure;
-use crate::hash::{Address, TxHash};
-use crate::release_outcome::{ReleaseEffect, ReleaseOutcome, release_commitment};
-use crate::storage::{AccountConfig, AccountRecord, AlertLevel, StateRow};
+use crate::hash::{Address, BlockHash, TxHash};
+use crate::release_outcome::{
+    ReleaseEffect, ReleaseListEntry, ReleaseOutcome, outcomes_of, release_commitment,
+};
+use crate::storage::{AccountConfig, AccountRecord, AlertLevel, StateRow, Storage};
 use crate::test_world::{
     DAY, FUNDS, GRID, HOUR, PRODUCER, REWARD, START, STEPS, TestAccount, Tx, World, alert, change,
     fee, fresh, guarded, params_with, plain, record, tower, transfer, transfers, trivial_change,
 };
-use crate::tx_execution::TxFailure;
+use crate::transfer_status::{DelayedRequest, TransferStatusEntry};
+use crate::tx_execution::BrokenInvariant;
 
 /// A chain on which these have sent their first action: the guardian, an account it guards
 /// that names tower 1, and tower 1. Returns the guardian and the guarded account.
@@ -29,10 +34,22 @@ fn guarded_world() -> (World, TestAccount, TestAccount) {
 /// The time a transfer of the guarded account requested at [`START`] is due, with no alert.
 const DUE_TIME: u64 = START + 2 * HOUR;
 
-fn outcome(tx: &Tx, effect: ReleaseEffect) -> ReleaseOutcome {
-    ReleaseOutcome {
-        tx_id: tx.tx_id(),
-        effect,
+/// What the status index holds for the transfer `tx` requested, by block.
+fn status(world: &World, tx: &Tx) -> HashMap<BlockHash, TransferStatusEntry> {
+    world
+        .storage
+        .transfer_status(tx.tx_id())
+        .into_iter()
+        .collect()
+}
+
+fn release(tx: &Tx, effect: ReleaseEffect) -> ReleaseListEntry {
+    ReleaseListEntry {
+        sender: tx.action_body().sender,
+        outcome: ReleaseOutcome {
+            tx_id: tx.tx_id(),
+            effect,
+        },
     }
 }
 
@@ -43,6 +60,16 @@ fn test_a_row_is_released_by_the_first_block_stamped_at_its_release_time() {
     let tx = transfer(&alice, 1, &[(recipient, 700)]).by_both(&guardian);
     let requested = world.apply(START, core::slice::from_ref(&tx)).unwrap();
     let balance_after_request = FUNDS - fee(requested.gas[0]);
+    // The status index holds the request, with its sender, its count and its time.
+    let request_entry = (
+        requested.header.hash(),
+        TransferStatusEntry::Requested(DelayedRequest {
+            sender: alice.address,
+            cancel_count: 0,
+            release_time: DUE_TIME,
+        }),
+    );
+    assert_eq!(status(&world, &tx), HashMap::from([request_entry]));
 
     // A second before its release time the row is not examined: the header commits to no
     // outcome.
@@ -55,7 +82,7 @@ fn test_a_row_is_released_by_the_first_block_stamped_at_its_release_time() {
     // At its release time it is paid: the sender debited, the recipient's record created.
     let rows_before = world.storage.state_rows();
     let supply_before = world.total_supply();
-    let released = outcome(&tx, ReleaseEffect::Released);
+    let released = release(&tx, ReleaseEffect::Released);
     let at_due_time = world.header_of(DUE_TIME, 1, &[]);
     assert_eq!(at_due_time.releases, vec![released]);
     // A header that commits to no outcome is refused, and writes nothing.
@@ -64,11 +91,21 @@ fn test_a_row_is_released_by_the_first_block_stamped_at_its_release_time() {
     assert_eq!(
         world.apply_under(&no_outcome, &[]),
         Err(StateFailure::ReleaseCommitmentMismatch {
-            expected: release_commitment(&[released])
+            expected: release_commitment(&[released.outcome])
         })
     );
     assert_eq!(world.storage.state_rows(), rows_before);
     world.apply_under(&at_due_time.header, &[]).unwrap();
+    assert_eq!(
+        status(&world, &tx),
+        HashMap::from([
+            request_entry,
+            (
+                at_due_time.header.hash(),
+                TransferStatusEntry::Examined(ReleaseEffect::Released)
+            ),
+        ])
+    );
     assert_eq!(world.balance(alice.address), balance_after_request - 700);
     assert_eq!(world.record(recipient), record(700, 0));
     assert_eq!(world.queue(), vec![]);
@@ -83,19 +120,20 @@ fn test_a_row_is_released_by_the_first_block_stamped_at_its_release_time() {
     // The reads that a producer makes of the phase agree with the block.
     world.revert(&at_due_time);
     assert_eq!(world.storage.state_rows(), rows_before);
+    assert_eq!(status(&world, &tx), HashMap::from([request_entry]));
     assert_eq!(
         world
             .executor
-            .release_outcomes(&world.storage, &world.params, DUE_TIME),
+            .releases(&world.storage, &world.params, DUE_TIME),
         Ok(vec![released])
     );
     let fields = world
         .executor
-        .block_fields(&world.storage, &world.params, 1, DUE_TIME, &[])
+        .block_fields(&world.storage, &world.params, u64::MAX, 1, DUE_TIME, &[])
         .unwrap();
     assert_eq!(
         (fields.gas, fields.release_commitment),
-        (0, release_commitment(&[released]))
+        (0, release_commitment(&[released.outcome]))
     );
 }
 
@@ -140,7 +178,14 @@ fn test_a_transfer_is_dropped_as_canceled_whatever_became_of_the_change_that_can
         let applied = world.apply(read_at, &[]).unwrap();
         assert_eq!(
             applied.releases,
-            vec![outcome(&tx, ReleaseEffect::DroppedCanceled)],
+            vec![release(&tx, ReleaseEffect::DroppedCanceled)],
+            "{case}"
+        );
+        assert_eq!(
+            status(&world, &tx).get(&applied.header.hash()),
+            Some(&TransferStatusEntry::Examined(
+                ReleaseEffect::DroppedCanceled
+            )),
             "{case}"
         );
         assert_eq!(world.queue(), vec![], "{case}");
@@ -155,13 +200,25 @@ fn test_a_transfer_requested_after_a_change_is_not_canceled_by_it() {
     world
         .apply(START, &[trivial_change(&alice, 1).by_both(&guardian)])
         .unwrap();
-    // Requested once the change is due: the row carries the count the change left.
+    // Requested once the change is due: the row carries the count the change left, and so
+    // does the request in the status index.
     let tx = transfer(&alice, 2, &[(fresh(0x51), 700)]).by_both(&guardian);
-    world.apply(DUE_TIME, core::slice::from_ref(&tx)).unwrap();
+    let requested = world.apply(DUE_TIME, core::slice::from_ref(&tx)).unwrap();
+    assert_eq!(
+        status(&world, &tx),
+        HashMap::from([(
+            requested.header.hash(),
+            TransferStatusEntry::Requested(DelayedRequest {
+                sender: alice.address,
+                cancel_count: 1,
+                release_time: DUE_TIME + 2 * HOUR,
+            })
+        )])
+    );
     let applied = world.apply(DUE_TIME + 2 * HOUR, &[]).unwrap();
     assert_eq!(
         applied.releases,
-        vec![outcome(&tx, ReleaseEffect::Released)]
+        vec![release(&tx, ReleaseEffect::Released)]
     );
     assert_eq!(world.balance(fresh(0x51)), 700);
 }
@@ -174,11 +231,11 @@ fn test_a_row_whose_sender_cannot_pay_its_amounts_is_dropped_and_pays_nothing() 
     // A unit short of the two amounts: nothing is paid, not the first of them.
     world.set_balance(alice.address, 699);
     let dropped = world.apply(DUE_TIME, &[]).unwrap();
-    let dropped_for_funds = outcome(&tx, ReleaseEffect::DroppedInsufficientFunds);
+    let dropped_for_funds = release(&tx, ReleaseEffect::DroppedInsufficientFunds);
     assert_eq!(dropped.releases, vec![dropped_for_funds]);
     assert_eq!(
         dropped.header.release_commitment,
-        release_commitment(&[dropped_for_funds])
+        release_commitment(&[dropped_for_funds.outcome])
     );
     assert_eq!(world.balance(alice.address), 699);
     assert_eq!(world.record(fresh(0x51)), AccountRecord::default());
@@ -191,7 +248,7 @@ fn test_a_row_whose_sender_cannot_pay_its_amounts_is_dropped_and_pays_nothing() 
     let released = world.apply(DUE_TIME, &[]).unwrap();
     assert_eq!(
         released.releases,
-        vec![outcome(&tx, ReleaseEffect::Released)]
+        vec![release(&tx, ReleaseEffect::Released)]
     );
     assert_eq!(world.balance(alice.address), 0);
     assert_eq!(world.balance(fresh(0x51)), 300);
@@ -212,7 +269,7 @@ fn test_an_alert_raised_after_the_request_reschedules_the_row_once_per_step() {
     let rescheduled = world.apply(DUE_TIME, &[]).unwrap();
     assert_eq!(
         rescheduled.releases,
-        vec![outcome(
+        vec![release(
             &tx,
             ReleaseEffect::Rescheduled {
                 release_time: low_release
@@ -241,7 +298,7 @@ fn test_an_alert_raised_after_the_request_reschedules_the_row_once_per_step() {
     let medium_release = START + 2 * DAY;
     assert_eq!(
         world.apply(low_release, &[]).unwrap().releases,
-        vec![outcome(
+        vec![release(
             &tx,
             ReleaseEffect::Rescheduled {
                 release_time: medium_release
@@ -253,7 +310,7 @@ fn test_an_alert_raised_after_the_request_reschedules_the_row_once_per_step() {
     assert!(medium_release < START + HOUR + 2 * DAY);
     assert_eq!(
         world.apply(medium_release, &[]).unwrap().releases,
-        vec![outcome(&tx, ReleaseEffect::Released)]
+        vec![release(&tx, ReleaseEffect::Released)]
     );
     assert_eq!(world.balance(fresh(0x51)), 700);
 }
@@ -271,13 +328,13 @@ fn test_a_row_that_has_waited_the_active_step_is_released() {
     let applied = world.apply(START + DAY, &[]).unwrap();
     assert_eq!(
         applied.releases,
-        vec![outcome(&tx, ReleaseEffect::Released)]
+        vec![release(&tx, ReleaseEffect::Released)]
     );
     // A second earlier it would have been rescheduled to that time.
     world.revert(&applied);
     assert_eq!(
         world.apply(START + DAY - 1, &[]).unwrap().releases,
-        vec![outcome(
+        vec![release(
             &tx,
             ReleaseEffect::Rescheduled {
                 release_time: START + DAY
@@ -302,7 +359,7 @@ fn test_a_release_point_off_the_grid_is_rounded_up_to_it() {
     let rescheduled_to = START + DAY + GRID;
     assert_eq!(
         world.apply(release_time, &[]).unwrap().releases,
-        vec![outcome(
+        vec![release(
             &tx,
             ReleaseEffect::Rescheduled {
                 release_time: rescheduled_to
@@ -316,7 +373,7 @@ fn test_a_release_point_off_the_grid_is_rounded_up_to_it() {
     );
     assert_eq!(
         world.apply(rescheduled_to, &[]).unwrap().releases,
-        vec![outcome(&tx, ReleaseEffect::Released)]
+        vec![release(&tx, ReleaseEffect::Released)]
     );
 }
 
@@ -342,7 +399,7 @@ fn test_in_the_block_stamped_at_an_alerts_expiry_the_alert_reschedules_nothing()
     let before_expiry = world.apply(expiry - 1, &[]).unwrap();
     assert_eq!(
         before_expiry.releases,
-        vec![outcome(
+        vec![release(
             &tx,
             ReleaseEffect::Rescheduled {
                 release_time: requested_at + STEPS[2]
@@ -353,7 +410,42 @@ fn test_in_the_block_stamped_at_an_alerts_expiry_the_alert_reschedules_nothing()
     world.revert(&before_expiry);
     assert_eq!(
         world.apply(expiry, &[]).unwrap().releases,
-        vec![outcome(&tx, ReleaseEffect::Released)]
+        vec![release(&tx, ReleaseEffect::Released)]
+    );
+}
+
+#[test]
+fn test_a_block_holds_and_commits_to_the_same_at_every_timestamp_of_a_grid_cell() {
+    let (mut world, guardian, alice) = guarded_world();
+    let tx = transfer(&alice, 1, &[(fresh(0x51), 700)]).by_both(&guardian);
+    world.apply(START, core::slice::from_ref(&tx)).unwrap();
+    // A low alert raised an hour later: the row is due a day after its request, at the
+    // start of a cell.
+    world
+        .apply(START + HOUR, &[alert(&tower(1), 1, AlertLevel::Low)])
+        .unwrap();
+    world.apply(DUE_TIME, &[]).unwrap();
+    let release_time = START + DAY;
+    assert_eq!(release_time % GRID, 0);
+    // A block that also holds a transfer of the guardian: what it releases, its gas and its
+    // commitment are the same from the first second of the cell to the last, which is what
+    // lets a producer keep a block it worked out for the whole cell.
+    let in_block = [transfer(&guardian, 1, &[(fresh(0x52), 5)])];
+    let first = world.header_of(release_time, 1, &in_block);
+    assert_eq!(first.releases, vec![release(&tx, ReleaseEffect::Released)]);
+    for timestamp in [release_time + 1, release_time + GRID - 1] {
+        let later = world.header_of(timestamp, 1, &in_block);
+        assert_eq!(later.releases, first.releases, "at {timestamp}");
+        assert_eq!(later.gas, first.gas, "at {timestamp}");
+        assert_eq!(
+            later.header.release_commitment, first.header.release_commitment,
+            "at {timestamp}"
+        );
+    }
+    // The last second of the cell before releases nothing.
+    assert_eq!(
+        world.header_of(release_time - 1, 1, &in_block).releases,
+        vec![]
     );
 }
 
@@ -386,18 +478,18 @@ fn test_the_phase_stops_at_the_first_row_that_does_not_fit_its_budget() {
     // past it for the light row behind, which would fit.
     assert_eq!(
         world.apply(DUE_TIME, &[]).unwrap().releases,
-        vec![outcome(&light_first, ReleaseEffect::Released)]
+        vec![release(&light_first, ReleaseEffect::Released)]
     );
     assert_eq!(world.queue().len(), 2);
     // What was ready and not reached is first in the next block: the heaviest takes the
     // whole budget, and the light row waits one block more.
     assert_eq!(
         world.apply(DUE_TIME + 1, &[]).unwrap().releases,
-        vec![outcome(&heaviest, ReleaseEffect::Released)]
+        vec![release(&heaviest, ReleaseEffect::Released)]
     );
     assert_eq!(
         world.apply(DUE_TIME + 2, &[]).unwrap().releases,
-        vec![outcome(&light_behind, ReleaseEffect::Released)]
+        vec![release(&light_behind, ReleaseEffect::Released)]
     );
     assert_eq!(world.queue(), vec![]);
     assert_eq!(world.balance(fresh(0x6f)), 1);
@@ -430,20 +522,20 @@ fn test_a_queue_row_whose_sender_has_no_config_row_fails_the_block() {
     ]);
     let rows_before = world.storage.state_rows();
     let failure = StateFailure::Release {
-        failure: TxFailure::DelayedTransferSenderHasNoConfig { tx_id },
+        failure: BrokenInvariant::DelayedTransferSenderHasNoConfig { tx_id }.into(),
     };
     assert_eq!(world.apply(START, &[]), Err(failure));
     assert_eq!(world.storage.state_rows(), rows_before);
     assert_eq!(
         world
             .executor
-            .release_outcomes(&world.storage, &world.params, START),
+            .releases(&world.storage, &world.params, START),
         Err(failure)
     );
     assert_eq!(
         world
             .executor
-            .block_fields(&world.storage, &world.params, 1, START, &[]),
+            .block_fields(&world.storage, &world.params, u64::MAX, 1, START, &[]),
         Err(failure)
     );
     // The row is not ready a second earlier, and the block is valid.
@@ -590,12 +682,16 @@ proptest! {
         let supply_before = world.total_supply();
         let applied = world.apply(now, &[]).unwrap();
 
-        // The rows examined are the head of the queue, in order.
+        // The rows examined are the head of the queue, in order, each with its own sender.
         let num_examined = applied.releases.len();
         prop_assert!(num_examined <= queue_before.len());
         let mut budget_left = block_release_gas_limit;
-        for (outcome, (key, delayed_transfer)) in applied.releases.iter().zip(&queue_before) {
-            prop_assert_eq!(outcome.tx_id, delayed_transfer.tx_id());
+        for (release, (key, delayed_transfer)) in applied.releases.iter().zip(&queue_before) {
+            let outcome = release.outcome;
+            prop_assert_eq!(
+                (release.sender, outcome.tx_id),
+                (delayed_transfer.sender(), delayed_transfer.tx_id())
+            );
             prop_assert!(key.release_time <= now);
             let weight = delayed_transfer_weight(delayed_transfer);
             prop_assert!(weight <= budget_left, "the phase went over its budget");
@@ -629,7 +725,7 @@ proptest! {
         prop_assert_eq!(world.total_supply(), supply_before + REWARD);
         prop_assert_eq!(
             applied.header.release_commitment,
-            release_commitment(&applied.releases)
+            release_commitment(&outcomes_of(&applied.releases))
         );
         world.revert(&applied);
         prop_assert_eq!(world.storage.state_rows(), rows_before);

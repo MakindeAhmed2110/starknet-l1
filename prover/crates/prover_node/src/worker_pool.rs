@@ -20,8 +20,8 @@ use tokio::sync::{Notify, Semaphore, mpsc, oneshot, watch};
 use tracing::{info, warn};
 
 use crate::worker_protocol::{
-    JobId, MAX_WORKER_MESSAGE_BYTES, NotProvenReason, ProofToCombine, ProverMessage, WorkerMessage,
-    read_message, write_message,
+    JobId, MAX_WORKER_MESSAGE_BYTES, NotProvenReason, ProofToCombine, ProtocolError, ProverMessage,
+    WorkerMessage, read_message, write_message,
 };
 
 /// What a connection gets to greet as a worker before the prover closes it.
@@ -314,7 +314,7 @@ async fn serve_worker(shared: Arc<Shared>, stream: TcpStream, addr: SocketAddr) 
 async fn give_jobs(
     shared: &Shared,
     writer: &mut OwnedWriteHalf,
-    received: &mut mpsc::Receiver<Result<WorkerMessage, crate::worker_protocol::ProtocolError>>,
+    received: &mut mpsc::Receiver<Result<WorkerMessage, ProtocolError>>,
 ) -> Option<Job> {
     let mut first_live_job = shared.first_live_job.clone();
     loop {

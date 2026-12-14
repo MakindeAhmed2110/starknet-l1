@@ -7,6 +7,9 @@
 use core::fmt::{self, Write as _};
 use std::time::Duration;
 
+use starknet_pq_api::mining_counters::{
+    CalledMethod, MiningCounts, RequestRefusal, SubmissionOutcome,
+};
 use starknet_pq_metrics::histogram::Histogram;
 use starknet_pq_net::message_stats::{MessageKindStats, NUM_MESSAGE_KINDS, SEND_WAIT_BOUNDS_MS};
 use starknet_pq_net::proof_check_stats::ProofCheckCounts;
@@ -15,7 +18,7 @@ use starknet_pq_p2p::hash::BlockHash;
 use starknet_pq_p2p::message::Message;
 use starknet_pq_p2p::node::NodeMetrics;
 use starknet_pq_p2p::transaction::SignatureScheme;
-use starknet_pq_p2p::units::NetworkId;
+use starknet_pq_p2p::units::{NetworkId, Work};
 use starknet_pq_wallet::wallet::WalletTimings;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -39,8 +42,6 @@ const HEAD_END: &[u8] = b"\r\n\r\n";
 pub enum Role {
     /// Produces blocks.
     Producer,
-    /// Seals the block candidates of producers.
-    Miner,
     /// Relays and validates without producing blocks.
     Relay,
     /// Follows the chain and sends payments.
@@ -54,7 +55,6 @@ impl Role {
     pub const fn name(self) -> &'static str {
         match self {
             Self::Producer => "producer",
-            Self::Miner => "miner",
             Self::Relay => "relay",
             Self::Wallet => "wallet",
             Self::Prover => "prover",
@@ -122,22 +122,6 @@ pub fn tip_hash_prefix(block_hash: BlockHash) -> u64 {
     let mut bytes = [0; 8];
     bytes[2..].copy_from_slice(&digest[..6]);
     u64::from_be_bytes(bytes)
-}
-
-/// `millis` milliseconds in seconds, without trailing zeros: `1500` is `1.5`.
-fn seconds_from_millis(millis: u64) -> String {
-    let fraction = format!("{:03}", millis % 1_000);
-    let fraction = fraction.trim_end_matches('0');
-    if fraction.is_empty() {
-        format!("{}", millis / 1_000)
-    } else {
-        format!("{}.{fraction}", millis / 1_000)
-    }
-}
-
-/// `nanos` nanoseconds in seconds, with all nine decimals.
-fn seconds_from_nanos(nanos: u64) -> String {
-    format!("{}.{:09}", nanos / 1_000_000_000, nanos % 1_000_000_000)
 }
 
 /// The text of a scrape under construction, for [`render`] and for the lines a process built on
@@ -260,6 +244,43 @@ impl Exposition {
     }
 }
 
+/// The counts of a mining calls' port in the Prometheus text exposition format: what a
+/// process that serves the port adds to [`render`]'s text. Every label is there from the
+/// start, at zero.
+pub fn render_mining_port(counts: &MiningCounts) -> String {
+    let mut out = Exposition::new();
+    let name = "spq_mining_calls_total";
+    out.open(
+        name,
+        "counter",
+        "Calls on the mining port that reached a method, by method; other is every method \
+         the port does not serve.",
+    );
+    for (method, count) in CalledMethod::ALL.into_iter().zip(counts.calls) {
+        out.sample(name, &format!("method=\"{}\"", method.label()), count);
+    }
+    let name = "spq_mining_submissions_total";
+    out.open(
+        name,
+        "counter",
+        "Calls of submitauxblock, by outcome: stored, the block joined the chain; else the \
+         one reason it did not.",
+    );
+    for (outcome, count) in SubmissionOutcome::ALL.into_iter().zip(counts.submissions) {
+        out.sample(name, &format!("outcome=\"{}\"", outcome.label()), count);
+    }
+    let name = "spq_mining_requests_refused_total";
+    out.open(
+        name,
+        "counter",
+        "Requests the mining port refused before it read a method, by reason.",
+    );
+    for (reason, count) in RequestRefusal::ALL.into_iter().zip(counts.refusals) {
+        out.sample(name, &format!("reason=\"{}\"", reason.label()), count);
+    }
+    out.0
+}
+
 /// `snapshot` and `info` in the Prometheus text exposition format: the body of the answer to
 /// a scrape. Counters and histograms count since the process started. The wallet's metrics
 /// are there only for a process with a wallet, the tip header's only when
@@ -289,8 +310,8 @@ pub fn render(info: &ProcessInfo, snapshot: &MetricsSnapshot) -> String {
     // The tip's difficulty; the one the chain started at while the tip's header is unknown.
     let difficulty = snapshot
         .tip_header
-        .map_or(u128::from(info.difficulty), |tip_header| {
-            u128::MAX / tip_header.difficulty_target.0.max(1)
+        .map_or(Work::from(u128::from(info.difficulty)), |tip_header| {
+            tip_header.difficulty_target.work()
         });
     out.gauge(
         "spq_difficulty_hashes",
@@ -363,30 +384,6 @@ pub fn render(info: &ProcessInfo, snapshot: &MetricsSnapshot) -> String {
         status.proven_height.0,
     );
 
-    // Zero on a process that is not a miner.
-    let miner = snapshot.status.miner;
-    out.counter(
-        "spq_miner_seals_sent_total",
-        "Seals a miner found and sent to the producer whose block candidate they seal.",
-        miner.map_or(0, |miner| miner.seals_sent),
-    );
-    out.counter(
-        "spq_miner_seals_stale_total",
-        "Seals a miner found after the candidate was gone: the tip changed, or its producer \
-         replaced it or left.",
-        miner.map_or(0, |miner| miner.seals_stale),
-    );
-    out.counter(
-        "spq_miner_jobs_started_total",
-        "Times a miner drew a block candidate to seal.",
-        miner.map_or(0, |miner| miner.jobs_started),
-    );
-    out.counter(
-        "spq_miner_hashes_total",
-        "Proof-of-work hashes a miner computed.",
-        miner.map_or(0, |miner| miner.hashes),
-    );
-
     out.gauge("spq_peers", "Connected peers.", status.num_peers);
     out.gauge(
         "spq_pool_txs",
@@ -417,6 +414,11 @@ pub fn render(info: &ProcessInfo, snapshot: &MetricsSnapshot) -> String {
         "spq_txs_refused_total",
         "Transactions that entered neither the pool nor the waiting cache.",
         node.txs_refused,
+    );
+    out.counter(
+        "spq_txs_dropped_in_template_total",
+        "Pool transactions dropped because they failed in a block built for a template.",
+        node.txs_dropped_in_template,
     );
     out.counter(
         "spq_signatures_verified_total",
@@ -480,6 +482,23 @@ pub fn render(info: &ProcessInfo, snapshot: &MetricsSnapshot) -> String {
         "Transactions of the blocks reverted off the chain.",
         node.txs_disconnected,
     );
+    out.open(
+        "spq_releases_total",
+        "counter",
+        "Delayed transfers the release phases of the blocks that joined the chain examined, by \
+         what they did with each.",
+    );
+    for (effect, count) in [
+        ("released", node.releases_released),
+        ("rescheduled", node.releases_rescheduled),
+        ("dropped_canceled", node.releases_dropped_canceled),
+        (
+            "dropped_insufficient_funds",
+            node.releases_dropped_insufficient_funds,
+        ),
+    ] {
+        out.sample("spq_releases_total", &format!("effect=\"{effect}\""), count);
+    }
     out.histogram(
         "spq_block_interval_seconds",
         "Time between the timestamps of a block that joined the chain and of its parent.",
@@ -559,6 +578,21 @@ pub fn render(info: &ProcessInfo, snapshot: &MetricsSnapshot) -> String {
             "Times a reorg took a confirmed transaction out of the chain.",
             wallet.reverted,
         );
+        out.gauge(
+            "spq_wallet_transfers_waiting",
+            "Delayed transfers the chain includes that no release phase released or dropped yet.",
+            wallet.waiting,
+        );
+        out.gauge(
+            "spq_wallet_transfers_released",
+            "Delayed transfers the chain released now; a reorg can lower it.",
+            wallet.released,
+        );
+        out.gauge(
+            "spq_wallet_transfers_dropped",
+            "Delayed transfers the chain dropped now; a reorg can lower it.",
+            wallet.dropped,
+        );
     }
     if let Some(wallet_load) = &info.wallet_load {
         let payment_interval_ms =
@@ -571,8 +605,10 @@ pub fn render(info: &ProcessInfo, snapshot: &MetricsSnapshot) -> String {
         );
         out.gauge(
             "spq_wallet_payment_gas",
-            "Gas of each of the wallet's payments: times the payments per block, the gas per \
-             block the wallet asks for.",
+            "Gas of each of the wallet's payments from an account that pays in its block; one \
+             from an account whose transfers wait has its guardian's signature and the weight \
+             of its release on top. Times the payments per block, about the gas per block the \
+             wallet asks for.",
             wallet_load.payment_gas,
         );
     }
@@ -591,14 +627,20 @@ pub fn render(info: &ProcessInfo, snapshot: &MetricsSnapshot) -> String {
     out.0
 }
 
-/// A complete HTTP/1.1 response that closes the connection.
-fn response(status: &str, content_type: &str, body: &str) -> Vec<u8> {
-    format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n\
-         Connection: close\r\n\r\n{body}",
-        body.len()
-    )
-    .into_bytes()
+/// `millis` milliseconds in seconds, without trailing zeros: `1500` is `1.5`.
+fn seconds_from_millis(millis: u64) -> String {
+    let fraction = format!("{:03}", millis % 1_000);
+    let fraction = fraction.trim_end_matches('0');
+    if fraction.is_empty() {
+        format!("{}", millis / 1_000)
+    } else {
+        format!("{}.{fraction}", millis / 1_000)
+    }
+}
+
+/// `nanos` nanoseconds in seconds, with all nine decimals.
+fn seconds_from_nanos(nanos: u64) -> String {
+    format!("{}.{:09}", nanos / 1_000_000_000, nanos % 1_000_000_000)
 }
 
 /// The HTTP response to the request whose head (the request line and the headers, as far as
@@ -639,6 +681,16 @@ pub fn respond(request_head: &[u8], metrics: &str) -> Vec<u8> {
         "text/plain; version=0.0.4; charset=utf-8",
         metrics,
     )
+}
+
+/// A complete HTTP/1.1 response that closes the connection.
+fn response(status: &str, content_type: &str, body: &str) -> Vec<u8> {
+    format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n\
+         Connection: close\r\n\r\n{body}",
+        body.len()
+    )
+    .into_bytes()
 }
 
 /// Reads one request from `stream` and answers it with [`respond`], then closes the

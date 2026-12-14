@@ -11,17 +11,15 @@ use core::fmt;
 
 use crate::account::AccountRecord;
 use crate::alert_delays::AlertDelays;
-use crate::time_grid::{DueTimeOverflow, TimeGrid};
+use crate::time_grid::TimeGrid;
 use crate::transaction_kinds::AlertLevel;
 
 /// Why the alert a record holds is not one an alert action writes: the state breaks its own
-/// rule, since an alert is refused unless its level names a step and its expiry fits a `u64`.
+/// rule, since an alert is refused unless its level names a step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AlertRecordError {
     /// The record's `level` names no step of the network's table.
     LevelNamesNoStep { level: AlertLevel },
-    /// The time the record's alert expires does not fit a `u64`.
-    ExpiryOverflow(DueTimeOverflow),
 }
 
 impl fmt::Display for AlertRecordError {
@@ -31,9 +29,6 @@ impl fmt::Display for AlertRecordError {
                 formatter,
                 "a record at alert level {level}, which names no step of the network"
             ),
-            Self::ExpiryOverflow(overflow) => {
-                write!(formatter, "the alert of a record: {overflow}")
-            }
         }
     }
 }
@@ -76,9 +71,7 @@ pub fn active_alert(
     let step_seconds = alert_delays
         .step_seconds(level)
         .ok_or(AlertRecordError::LevelNamesNoStep { level })?;
-    let expires_at = time_grid
-        .due(record.alert_raised_at, step_seconds)
-        .map_err(AlertRecordError::ExpiryOverflow)?;
+    let expires_at = time_grid.due(record.alert_raised_at, step_seconds);
     Ok((timestamp < expires_at).then_some(ActiveAlert {
         level,
         step_seconds,

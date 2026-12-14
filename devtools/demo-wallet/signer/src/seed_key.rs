@@ -1,7 +1,6 @@
 //! The signing key of an account made in the wallet, from a seed the browser drew: random bytes
-//! of the scheme's seed length, kept in the browser's storage. Today's transaction format
-//! needs nothing more: the account's address is its key's hash, and its first transfer in
-//! creates its record.
+//! of the scheme's seed length, kept in the browser's storage. The account itself is the key
+//! with its declaration ([`crate::WalletAccount`]).
 
 use std::fmt;
 

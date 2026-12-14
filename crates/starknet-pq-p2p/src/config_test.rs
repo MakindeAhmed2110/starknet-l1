@@ -1,5 +1,5 @@
 use ledger_core::{
-    AlertDelays, Amount, BLOCK_GAS_LIMIT, DelayBounds, TipCaps, WatchtowerWhitelist,
+    AlertDelays, Amount, BLOCK_GAS_LIMIT, DelayBounds, KIND_GAS_MAX, TipCaps, WatchtowerWhitelist,
 };
 
 use super::test_support::config;
@@ -12,7 +12,7 @@ fn default_test_config_is_valid() {
 }
 
 #[test]
-fn the_execution_params_are_the_network_the_gas_cap_and_the_delay_parameters() {
+fn the_execution_params_are_the_network_and_the_delay_parameters() {
     let alert_delays = AlertDelays::new(&[10, 20, 30])
         .expect("each step is at least a second and longer than the one before");
     let delay_params = DelayParams::new(
@@ -26,16 +26,14 @@ fn the_execution_params_are_the_network_the_gas_cap_and_the_delay_parameters() {
         },
         BLOCK_GAS_LIMIT,
     )
-    .expect("the alert delays are within the longest transfer delay");
+    .expect("a full block covers the heaviest delayed transfer");
     let mut config = config();
     config.network = NetworkId(7);
-    config.gas_max = 1_234;
     config.delay_params = delay_params;
     assert_eq!(
         config.execution_params(),
         ExecutionParams {
             network: NetworkId(7),
-            gas_max: 1_234,
             delay_params,
         }
     );
@@ -58,14 +56,30 @@ fn invalid_configs_are_named() {
         Err(ConfigError::HeadersPerReply { value: 0 })
     );
     let mut versions = config();
-    versions.min_version = ProtocolVersion(10);
+    // A lowest version above the highest.
+    versions.min_version = ProtocolVersion(versions.max_version.0 + 1);
     assert_eq!(versions.validate(), Err(ConfigError::VersionRange));
-    let mut gas_max = config();
-    gas_max.gas_max = gas_max.block_gas_limit + 1;
+    // A block holds the transaction with the most gas; a limit one below that holds no
+    // such transaction, so no node runs with it.
+    let mut block_gas = config();
+    block_gas.block_gas_limit = KIND_GAS_MAX;
+    assert_eq!(block_gas.validate(), Ok(()));
+    block_gas.block_gas_limit = KIND_GAS_MAX - 1;
     assert_eq!(
-        gas_max.validate(),
-        Err(ConfigError::GasMax {
-            value: gas_max.block_gas_limit + 1
+        block_gas.validate(),
+        Err(ConfigError::BlockGasLimit {
+            value: KIND_GAS_MAX - 1
+        })
+    );
+    // The last timestamp a block may carry is a genesis's too; the next second is not.
+    let mut genesis = config();
+    genesis.genesis.timestamp = MAX_BLOCK_TIMESTAMP;
+    assert_eq!(genesis.validate(), Ok(()));
+    genesis.genesis.timestamp = MAX_BLOCK_TIMESTAMP + 1;
+    assert_eq!(
+        genesis.validate(),
+        Err(ConfigError::GenesisTimestamp {
+            timestamp: MAX_BLOCK_TIMESTAMP + 1
         })
     );
     let mut zero = config();

@@ -128,33 +128,6 @@ fn json_response(status: StatusCode, body: String) -> HttpResponse {
     response
 }
 
-/// The answer to a CORS preflight.
-fn preflight() -> HttpResponse {
-    let mut response = response(StatusCode::NO_CONTENT, HttpBody::empty());
-    let headers = response.headers_mut();
-    headers.insert(
-        ACCESS_CONTROL_ALLOW_METHODS,
-        HeaderValue::from_static("POST, GET, OPTIONS"),
-    );
-    headers.insert(
-        ACCESS_CONTROL_ALLOW_HEADERS,
-        HeaderValue::from_static("content-type"),
-    );
-    headers.insert(
-        ACCESS_CONTROL_MAX_AGE,
-        HeaderValue::from_static(PREFLIGHT_MAX_AGE_SECS),
-    );
-    response
-}
-
-fn method_not_allowed(allowed: &'static str) -> HttpResponse {
-    let mut response = response(StatusCode::METHOD_NOT_ALLOWED, HttpBody::empty());
-    response
-        .headers_mut()
-        .insert(ALLOW, HeaderValue::from_static(allowed));
-    response
-}
-
 async fn health(node: NodeHandle) -> HttpResponse {
     match node.sync_state().await {
         Ok(state) => {
@@ -214,6 +187,33 @@ where
             Ok(response)
         })
     }
+}
+
+/// The answer to a CORS preflight.
+fn preflight() -> HttpResponse {
+    let mut response = response(StatusCode::NO_CONTENT, HttpBody::empty());
+    let headers = response.headers_mut();
+    headers.insert(
+        ACCESS_CONTROL_ALLOW_METHODS,
+        HeaderValue::from_static("POST, GET, OPTIONS"),
+    );
+    headers.insert(
+        ACCESS_CONTROL_ALLOW_HEADERS,
+        HeaderValue::from_static("content-type"),
+    );
+    headers.insert(
+        ACCESS_CONTROL_MAX_AGE,
+        HeaderValue::from_static(PREFLIGHT_MAX_AGE_SECS),
+    );
+    response
+}
+
+fn method_not_allowed(allowed: &'static str) -> HttpResponse {
+    let mut response = response(StatusCode::METHOD_NOT_ALLOWED, HttpBody::empty());
+    response
+        .headers_mut()
+        .insert(ALLOW, HeaderValue::from_static(allowed));
+    response
 }
 
 #[cfg(test)]

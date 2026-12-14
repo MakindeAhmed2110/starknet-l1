@@ -58,11 +58,6 @@ pub struct MessageStats {
     kinds: [KindCounters; NUM_MESSAGE_KINDS],
 }
 
-/// `num_bytes` as a counter increment.
-fn bytes_u64(num_bytes: usize) -> u64 {
-    u64::try_from(num_bytes).unwrap_or(u64::MAX)
-}
-
 impl MessageStats {
     /// A message of `kind` was read, in a frame that took `wire_bytes` bytes.
     ///
@@ -130,6 +125,11 @@ impl MessageStats {
             }
         })
     }
+}
+
+/// `num_bytes` as a counter increment.
+fn bytes_u64(num_bytes: usize) -> u64 {
+    u64::try_from(num_bytes).unwrap_or(u64::MAX)
 }
 
 #[cfg(test)]

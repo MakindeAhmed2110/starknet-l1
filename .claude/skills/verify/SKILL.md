@@ -12,15 +12,19 @@ running node is made of, run the real binary:
 scripts/verify-devnet.sh
 ```
 
-It builds `spq-devnet`, starts two block producers, a miner and a wallet on localhost, and prints one line
-per step. It takes 10 to 15 seconds after the build, most of it the wait for ten blocks at about
-one a second. A pass looks like this:
+It builds `spq-devnet`, starts two block producers, a miner on the first one's mining calls and a wallet on localhost, and prints one line
+per step. It takes 10 to 20 seconds after the build, most of it waiting for ten blocks at about
+one a second. A devnet's delays are minutes, so the run sees delayed payments and a recovery
+requested, not released or in force: the executor's tests cover those. A pass looks like this:
 
 ```
 ok    every process answers on its metrics endpoint (...)
 ok    the chain reaches height 10 on every process (...)
-ok    the miner sealed the chain's blocks and the producers hashed nothing (...)
+ok    the second producer's API passes its health check and names the tip (...)
+ok    the miner's proofs were accepted for the chain's blocks, which pay its producer (...)
 ok    the wallet's payments are included in blocks (...)
+ok    the wallet's delayed payments wait for their release (...)
+ok    the wallet's recovery is pending, signed by the guardian, and its key not yet in force (...)
 ok    both producers are on the same tip (...)
 ok    no signature or block was judged invalid (...)
 PASS
@@ -35,14 +39,17 @@ process's log and the directory where the full logs are kept.
 |---|---|
 | any step, ending in `(<name> exited)` | That process's log, which ends with the error. `Address already in use` means another run holds the ports; set `BASE_PORT`. |
 | every process answers | A process that started but does not serve its metrics endpoint. |
-| the chain reaches height | The miner (its log has a `sealed a candidate` line per seal; without one, the candidates do not reach it or it finds no seal), block relay or validation. `new tip` lines show whose block each is; `spq_blocks_invalid_total` shows a rejected block. |
-| the miner sealed | The miner's counters, or a producer that hashes. |
+| the chain reaches height | The miner's status lines in its log (see the miner's step below), block relay or validation. `new tip` lines in the producers' logs show whose block each is; `spq_blocks_invalid_total` shows a rejected block. |
+| the second producer's API | The second producer's log. The step's line shows the HTTP status of `/health` and the answer to `spq_getTip`: status `000` and `no answer` mean nothing answered on the API port. |
+| the miner's proofs were accepted | The miner's status lines in its log: `polls failed` rising means the first producer's mining port is not reached or refuses the cookie; `refused` means a proof the producer judged wrong. `own blocks` in the step's own line, below the height, means blocks that pay another address than the first producer's, which the miner names. |
 | payments are included | The wallet, transaction relay or the pool. The wallet's status line reports `sent`, `confirmed` and `pending`. |
+| delayed payments wait | The wallet's co-signed transfers of the accounts with a guardian, or its following of them through the node's status index (`spq_wallet_transfers_waiting`). `docs/DEVNET.md` says which accounts wait and for how long. |
+| recovery is pending | The wallet's recovery of account 5, signed by its guardian alone; the step's line shows what `spq_getAccount` returned for the account. |
 | both producers are on the same tip | Block relay or fork choice. Compare the `new tip` lines of the two producers. |
 | no signature or block was judged invalid | Signature verification or the validation rules. An honest network never produces either. |
 
 Fix the cause and run it again. Do not raise `STEP_TIMEOUT_SECS` to get a pass: on a development
-machine the whole run takes 10 to 15 seconds.
+machine the whole run takes 10 to 20 seconds.
 
 ## What it does not cover
 

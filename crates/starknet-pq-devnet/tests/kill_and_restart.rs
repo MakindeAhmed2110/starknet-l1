@@ -1,11 +1,17 @@
-//! The `spq-devnet` binary as real processes on disk: two producers and a wallet. Each producer
-//! in turn is killed with SIGKILL while the rest keep running and is started again on its data
-//! directory: it comes back at the height it had stored, the others reach it again on the
-//! address it had, all processes converge on one tip, and the wallet's payments keep being
-//! included.
+//! The `spq-devnet` binary as real processes on disk: two producers, a miner on the mining
+//! calls of each and a wallet. Each producer in turn is killed with SIGKILL while the rest keep
+//! running and is started again on its data directory: it comes back at the height it had
+//! stored, the others reach it again on the address it had, its miner on the mining port it
+//! had, all processes converge on one tip, and the wallet's payments keep being included.
 //!
-//! The processes are observed through what they print: the `listening on` line and the status
-//! lines on stdout, and the `block producer started` log line on stderr.
+//! The processes are observed through what they print: the `listening on` and `mining calls
+//! on` lines and the status lines on stdout, and the `block producer started` log line on
+//! stderr.
+
+#![expect(
+    clippy::unwrap_used,
+    reason = "a helper of a flow test fails the test by panicking"
+)]
 
 use std::fs::File;
 use std::io::{BufRead, BufReader};
@@ -26,6 +32,8 @@ const DIFFICULTY: &str = "500000";
 #[derive(Clone, Debug, Default)]
 struct Printed {
     listen: Option<SocketAddr>,
+    /// Where a producer serves the mining calls.
+    mining: Option<SocketAddr>,
     /// Height and short tip of the last status line.
     status: Option<(u64, String)>,
     /// `confirmed` of the wallet figures on the last status line.
@@ -39,29 +47,49 @@ struct Process {
     stderr_path: PathBuf,
 }
 
+/// The `spq-devnet` binary. cargo sets its path at compile time; nextest also sets it at run time
+/// to where it unpacked an archive of the tests, which may be another machine than the build.
+fn spq_devnet_binary() -> PathBuf {
+    std::env::var_os("CARGO_BIN_EXE_spq-devnet").map_or_else(
+        || PathBuf::from(env!("CARGO_BIN_EXE_spq-devnet")),
+        PathBuf::from,
+    )
+}
+
 impl Process {
-    /// Starts `spq-devnet <command>` with the network's flags, `--data-dir <data_dir>` and
-    /// `flags`; its stderr goes to `<data_dir>.<run>.log`.
+    /// Starts a node, `spq-devnet <command>` with the network's flags, `--data-dir <data_dir>`
+    /// and `flags`; its stderr goes to `<data_dir>.<run>.log`.
     fn start(command: &str, data_dir: &Path, run: u32, flags: &[String]) -> Self {
-        let stderr_path = data_dir.with_extension(format!("{run}.log"));
-        let mut child = Command::new(env!("CARGO_BIN_EXE_spq-devnet"))
-            .arg(command)
+        let mut args: Vec<String> = [
+            command,
             // Fast blocks at a low difficulty: the adjustment would slow them to seconds.
-            .args([
-                "--network",
-                "46",
-                "--difficulty",
-                DIFFICULTY,
-                "--fixed-difficulty",
-            ])
+            "--network",
+            "46",
+            "--difficulty",
+            DIFFICULTY,
+            "--fixed-difficulty",
             // The scheme the devnet runs by default.
-            .args(["--scheme", "SLH-BLAKE2s-128s", "--status-secs", "1"])
-            // Every process derives the funded accounts' keys each time it starts, 256 of them
+            "--scheme",
+            "SLH-BLAKE2s-128s",
+            "--status-secs",
+            "1",
+            // Every node derives the funded accounts' keys each time it starts, 256 of them
             // by default, and the wallet needs few.
-            .args(["--funded-accounts", "8"])
-            .arg("--data-dir")
-            .arg(data_dir)
-            .args(flags)
+            "--funded-accounts",
+            "8",
+            "--data-dir",
+        ]
+        .map(String::from)
+        .to_vec();
+        args.push(data_dir.to_str().expect("a UTF-8 path").to_string());
+        args.extend_from_slice(flags);
+        Self::spawn(&args, data_dir.with_extension(format!("{run}.log")))
+    }
+
+    /// Starts `spq-devnet` with `args`; its stderr goes to `stderr_path`.
+    fn spawn(args: &[String], stderr_path: PathBuf) -> Self {
+        let mut child = Command::new(spq_devnet_binary())
+            .args(args)
             .stdout(Stdio::piped())
             .stderr(File::create(&stderr_path).unwrap())
             .spawn()
@@ -96,6 +124,13 @@ impl Process {
     /// The address the process listens on, once it printed it.
     fn listen(&self) -> SocketAddr {
         wait_for("a process to listen", || self.printed().listen)
+    }
+
+    /// Where the producer serves the mining calls, once it printed it.
+    fn mining(&self) -> SocketAddr {
+        wait_for("a producer to serve the mining calls", || {
+            self.printed().mining
+        })
     }
 
     /// The height the process logged it started at: what its storage held, before it heard
@@ -149,6 +184,8 @@ fn field<'a>(line: &'a str, name: &str) -> Option<&'a str> {
 fn read_stdout_line(line: &str, printed: &mut Printed) {
     if let Some(addr) = line.strip_prefix("listening on ") {
         printed.listen = addr.parse().ok();
+    } else if let Some(addr) = line.strip_prefix("mining calls on ") {
+        printed.mining = addr.parse().ok();
     } else if let (Some(height), Some(tip)) = (field(line, "h"), field(line, "tip")) {
         printed.status = height.parse().ok().map(|height| (height, tip.to_string()));
         printed.confirmed = field(line, "confirmed").and_then(|confirmed| confirmed.parse().ok());
@@ -178,11 +215,13 @@ fn wait_for_one_tip(what: &str, processes: &[&Process], min_height: u64) -> u64 
     })
 }
 
+/// Producer `id`, which serves the mining calls on `mining` to every caller: the port is on
+/// the loopback interface, for this test's miner.
 fn producer(
     data_dir: &Path,
     run: u32,
     id: u32,
-    listen: SocketAddr,
+    (listen, mining): (SocketAddr, SocketAddr),
     peers: &[SocketAddr],
 ) -> Process {
     let mut flags = vec![
@@ -190,6 +229,9 @@ fn producer(
         id.to_string(),
         "--listen".to_string(),
         listen.to_string(),
+        "--mining-listen".to_string(),
+        mining.to_string(),
+        "--mining-no-auth".to_string(),
     ];
     for peer in peers {
         flags.extend(["--peer".to_string(), peer.to_string()]);
@@ -197,13 +239,20 @@ fn producer(
     Process::start("run", data_dir, run, &flags)
 }
 
-/// A miner that dials `producers` and seals their candidates.
-fn miner(data_dir: &Path, producers: &[SocketAddr]) -> Process {
-    let mut flags = Vec::new();
-    for producer in producers {
-        flags.extend(["--peer".to_string(), producer.to_string()]);
-    }
-    Process::start("miner", data_dir, 0, &flags)
+/// A miner on the mining calls at `mining`, the port of producer `id`, whose reward address
+/// its blocks pay: the producer's number in 64 hex digits. It is no node and keeps nothing;
+/// its stderr goes to `log`.
+fn miner(log: PathBuf, id: u32, mining: SocketAddr) -> Process {
+    let args = [
+        "miner".to_string(),
+        "--mining-rpc".to_string(),
+        format!("http://{mining}/"),
+        "--reward-address".to_string(),
+        format!("{id:064x}"),
+        "--threads".to_string(),
+        "1".to_string(),
+    ];
+    Process::spawn(&args, log)
 }
 
 #[test]
@@ -212,13 +261,14 @@ fn killed_producers_come_back_from_disk_and_the_network_converges() {
     let dir = |name: &str| directory.path().join(name);
     let any_port: SocketAddr = "127.0.0.1:0".parse().unwrap();
 
-    let first = producer(&dir("first"), 0, 1, any_port, &[]);
-    let first_addr = first.listen();
-    let second = producer(&dir("second"), 0, 2, any_port, &[first_addr]);
-    let second_addr = second.listen();
-    // One miner for both producers. It is never killed: it dials a producer that comes back
-    // on its address again.
-    let _miner = miner(&dir("miner"), &[first_addr, second_addr]);
+    let first = producer(&dir("first"), 0, 1, (any_port, any_port), &[]);
+    let (first_addr, first_mining) = (first.listen(), first.mining());
+    let second = producer(&dir("second"), 0, 2, (any_port, any_port), &[first_addr]);
+    let (second_addr, second_mining) = (second.listen(), second.mining());
+    // A miner on each producer's mining calls. Neither is ever killed: its calls fail while
+    // its producer is down, and are answered again once the producer is back on its port.
+    let _first_miner = miner(dir("first-miner.log"), 1, first_mining);
+    let _second_miner = miner(dir("second-miner.log"), 2, second_mining);
     // The wallet knows only the first producer.
     let wallet = Process::start(
         "wallet",
@@ -246,7 +296,13 @@ fn killed_producers_come_back_from_disk_and_the_network_converges() {
     });
     // It comes back on its address with what it had stored, which is at least the last height
     // it printed, and catches up.
-    let second = producer(&dir("second"), 1, 2, second_addr, &[first_addr]);
+    let second = producer(
+        &dir("second"),
+        1,
+        2,
+        (second_addr, second_mining),
+        &[first_addr],
+    );
     let started_at = second.started_at_height();
     assert!(
         started_at >= killed_at && started_at > 0,
@@ -267,7 +323,7 @@ fn killed_producers_come_back_from_disk_and_the_network_converges() {
         (second.height() >= height.max(killed_at) + 3).then_some(())
     });
     // The second producer dials it again and the wallet too; the payments resume.
-    let first = producer(&dir("first"), 1, 1, first_addr, &[]);
+    let first = producer(&dir("first"), 1, 1, (first_addr, first_mining), &[]);
     let started_at = first.started_at_height();
     assert!(
         started_at >= killed_at,
@@ -291,8 +347,8 @@ fn a_terminated_producer_stops_cleanly_and_continues_on_the_next_run() {
     let data_dir = directory.path().join("producer");
     let any_port: SocketAddr = "127.0.0.1:0".parse().unwrap();
 
-    let first_run = producer(&data_dir, 0, 1, any_port, &[]);
-    let _miner = miner(&directory.path().join("miner"), &[first_run.listen()]);
+    let first_run = producer(&data_dir, 0, 1, (any_port, any_port), &[]);
+    let _miner = miner(directory.path().join("miner.log"), 1, first_run.mining());
     wait_for("the first blocks", || {
         (first_run.height() >= 3).then_some(())
     });
@@ -301,6 +357,6 @@ fn a_terminated_producer_stops_cleanly_and_continues_on_the_next_run() {
     assert!(success, "{log}");
     assert!(log.contains("stopped"), "{log}");
 
-    let second_run = producer(&data_dir, 1, 1, any_port, &[]);
+    let second_run = producer(&data_dir, 1, 1, (any_port, any_port), &[]);
     assert!(second_run.started_at_height() >= height);
 }

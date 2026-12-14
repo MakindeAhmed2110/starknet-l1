@@ -223,3 +223,52 @@ fn test_a_prover_does_not_mine_and_needs_the_scheme_the_proofs_cover() {
         Err(ProverCliError::Flag(_))
     ));
 }
+
+#[test]
+fn a_mining_password_misplaced_on_the_command_line_is_never_shown() {
+    // As the command, and as the value of a flag of the prover's own.
+    for args in [
+        &["--mining-password=hunter2", "prove"][..],
+        &["prove", "--workers-listen", "--mining-password=hunter2"],
+        &["work", "--prover", "--mining-password=hunter2"],
+    ] {
+        assert_eq!(
+            parse_args(args.iter().map(OsString::from)).err(),
+            Some(ProverCliError::Flag(CliError::MiningPasswordInline)),
+            "{args:?}"
+        );
+    }
+    // After a flag of the prover's own that takes a value, the flag is no value: the
+    // password after it is not read as an argument, which an error would show.
+    for (args, flag) in [
+        (
+            &["work", "--prover", "--mining-password", "hunter2"][..],
+            "--prover",
+        ),
+        (
+            &["prove", "--workers-listen", "--mining-password", "hunter2"],
+            "--workers-listen",
+        ),
+        (
+            &["prove", "--range-blocks", "--mining-password", "hunter2"],
+            "--range-blocks",
+        ),
+    ] {
+        let error = parse_args(args.iter().map(OsString::from)).unwrap_err();
+        assert_eq!(
+            error,
+            ProverCliError::Flag(CliError::MissingValue {
+                flag: flag.to_string()
+            }),
+            "{args:?}"
+        );
+        assert!(!error.to_string().contains("hunter2"), "{error}");
+    }
+    // `work` takes no mining flag: it is refused by name before its value is read.
+    let error =
+        parse_args(["work", "--mining-password", "hunter2"].map(OsString::from)).unwrap_err();
+    assert_eq!(
+        error,
+        ProverCliError::NotForWork("--mining-password".to_string())
+    );
+}

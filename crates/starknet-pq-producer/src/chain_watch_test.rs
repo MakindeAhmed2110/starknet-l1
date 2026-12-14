@@ -1,3 +1,4 @@
+use starknet_pq_p2p::compact_target::CompactTarget;
 use std::collections::{HashMap, HashSet};
 
 use proptest::collection::vec;
@@ -5,7 +6,7 @@ use proptest::prelude::*;
 use proptest::sample::Index;
 use starknet_pq_p2p::hash::Digest;
 use starknet_pq_p2p::storage::BlockStatus;
-use starknet_pq_p2p::units::{Target, Work};
+use starknet_pq_p2p::units::Work;
 
 use super::*;
 
@@ -22,7 +23,7 @@ impl Headers {
             base_price: 1,
             reward_address: Address::default(),
             timestamp: 1,
-            difficulty_target: Target::EASIEST,
+            difficulty_target: CompactTarget::EASIEST,
         };
         let mut headers = HashMap::new();
         headers.insert(
@@ -63,7 +64,7 @@ impl Headers {
             StoredHeader {
                 header,
                 height: parent_stored.height.plus(1),
-                total_work: parent_stored.total_work.plus(Work(1)),
+                total_work: parent_stored.total_work.plus(Work::from(1)),
                 status: BlockStatus::Stored,
             },
         );
@@ -198,7 +199,7 @@ async fn a_missing_header_and_a_foreign_genesis_are_errors() {
     let unknown_tip = ChainTip {
         hash: unknown,
         height: Height(1),
-        total_work: Work(1),
+        total_work: Work::from(1),
     };
     assert_eq!(
         watch

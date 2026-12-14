@@ -1,4 +1,4 @@
-//! Building a config's two circuits: the standard config's fit one shared 2^20-row layout, and a
+//! Building a config's two circuits: the standard config's fit one shared 2^23-row layout, and a
 //! config whose circuits do not fit is refused with the component at fault.
 
 use circuit_common::finalize::{ComponentSizes, raw_component_sizes};
@@ -76,8 +76,9 @@ fn test_a_leaf_of_no_signatures_is_refused() {
 
 #[test]
 fn test_a_leaf_over_the_target_is_refused() {
-    // 23 signatures need 134,987 eq rows, over 2^17, though their 7,785,040 G-gate rows fit
-    // 2^23: components are checked in the order padding visits them.
+    // The standard leaf holds 22, the most that fit: 23 signatures need 134,987 eq rows, over
+    // 2^17, though their 7,783,280 G-gate rows fit 2^23. Components are checked in the order
+    // padding visits them.
     let config = AuthorizationProofConfig {
         leaf_signatures: 23,
         ..AuthorizationProofConfig::STANDARD

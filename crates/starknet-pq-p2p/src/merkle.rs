@@ -1,15 +1,20 @@
 //! The transaction-list commitment: a simple Merkle root over a block's ordered transaction
-//! IDs (design §6.1).
+//! list, each entry a transaction's ID with the hashes of the keys that signed it (design
+//! §6.1).
 //!
 //! The hash function is a placeholder until the protocol's is decided. The tree is RFC
 //! 6962-shaped: leaves and inner nodes hash under different tags, and an unpaired node is
 //! carried up unchanged instead of being duplicated, so no two lists share a root. An empty
 //! list has its own constant root.
 
-use crate::hash::{Digest, DomainTag, TxHash, ledger_hash};
+use ledger_core::Encode;
 
-/// Domain tag of a leaf: `H(tag, tx_id)`.
-pub const LEAF_TAG: DomainTag = DomainTag::new("SNPQ/TX-LIST/LEAF/v0");
+use crate::hash::{Digest, DomainTag, ledger_hash};
+use crate::tx_list_entry::TxListEntry;
+
+/// Domain tag of a leaf: `H(tag, entry)`, over the entry's encoding. Version 1 since the leaf
+/// holds the signers' key hashes beside the ID; version 0 held the ID alone.
+pub const LEAF_TAG: DomainTag = DomainTag::new("SNPQ/TX-LIST/LEAF/v1");
 /// Domain tag of an inner node: `H(tag, left || right)`.
 pub const NODE_TAG: DomainTag = DomainTag::new("SNPQ/TX-LIST/NODE/v0");
 /// Domain tag of the root of an empty list: `H(tag)`.
@@ -127,20 +132,27 @@ pub(crate) fn root_of_path(leaf: &[u8], path: &[PathSibling], tags: ListTags) ->
         })
 }
 
-/// The commitment to `tx_ids` in that order.
-pub fn tx_list_root(tx_ids: &[TxHash]) -> Digest {
-    list_root(
-        tx_ids.iter().map(|tx_id| tx_id.as_bytes().as_slice()),
-        TX_LIST_TAGS,
-    )
+/// The commitment to `tx_list` in that order: each leaf is an entry's encoding, the ID with
+/// the key hashes of the copy the block holds.
+pub fn tx_list_root(tx_list: &[TxListEntry]) -> Digest {
+    let leaves: Vec<Vec<u8>> = tx_list.iter().map(Encode::encode).collect();
+    list_root(leaves.iter().map(Vec::as_slice), TX_LIST_TAGS)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use ledger_core::KeyHash;
 
-    fn id(byte: u8) -> TxHash {
-        TxHash::from([byte; 32])
+    use super::*;
+    use crate::hash::TxHash;
+    use crate::tx_list_entry::EntryKeys;
+
+    /// The entry of ID `[byte; 32]` signed by the owner's key with hash `[0xaa; 32]` alone.
+    fn id(byte: u8) -> TxListEntry {
+        TxListEntry {
+            tx_id: TxHash::from([byte; 32]),
+            keys: EntryKeys::Owner(KeyHash(Digest([0xaa; 32]))),
+        }
     }
 
     #[test]
@@ -150,16 +162,43 @@ mod tests {
     }
 
     #[test]
-    fn single_leaf_root_is_the_leaf_hash() {
-        assert_eq!(
-            tx_list_root(&[id(1)]),
-            ledger_hash(LEAF_TAG, &[id(1).as_bytes()])
-        );
+    fn single_leaf_root_is_the_hash_of_the_whole_entry() {
+        // The ID, the signer set's byte, then the key hashes of its form.
+        let cases = [
+            (
+                EntryKeys::Owner(KeyHash(Digest([0xaa; 32]))),
+                0,
+                vec![[0xaa; 32]],
+            ),
+            (
+                EntryKeys::Both {
+                    owner: KeyHash(Digest([0xaa; 32])),
+                    custodian: KeyHash(Digest([0xbb; 32])),
+                },
+                1,
+                vec![[0xaa; 32], [0xbb; 32]],
+            ),
+            (
+                EntryKeys::Guardian(KeyHash(Digest([0xbb; 32]))),
+                2,
+                vec![[0xbb; 32]],
+            ),
+        ];
+        for (keys, signer_set_byte, key_hashes) in cases {
+            let mut entry_bytes = vec![1; 32];
+            entry_bytes.push(signer_set_byte);
+            entry_bytes.extend(key_hashes.concat());
+            assert_eq!(
+                tx_list_root(&[TxListEntry { keys, ..id(1) }]),
+                ledger_hash(LEAF_TAG, &[&entry_bytes]),
+                "{keys:?}"
+            );
+        }
     }
 
     #[test]
     fn three_leaves_carry_the_odd_leaf_up() {
-        let leaf = |byte| ledger_hash(LEAF_TAG, &[id(byte).as_bytes()]);
+        let leaf = |byte| ledger_hash(LEAF_TAG, &[&id(byte).encode()]);
         let node = |left: Digest, right: Digest| {
             ledger_hash(NODE_TAG, &[left.as_bytes(), right.as_bytes()])
         };

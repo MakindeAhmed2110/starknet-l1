@@ -3,9 +3,9 @@
 
 use ledger_core::{Decode, DecodeError, Encode, Reader};
 
-use crate::authorization_proof::{ProofBytes, ProofOutput};
 use crate::hash::BlockHash;
 use crate::units::Height;
+use starknet_pq_authorization_proof::{ProofBytes, ProofOutput};
 
 /// A chain proof a node verified: the proof of every range from genesis to the one that ends
 /// at `last`, with the output it was verified for. A node that holds it checks the next one

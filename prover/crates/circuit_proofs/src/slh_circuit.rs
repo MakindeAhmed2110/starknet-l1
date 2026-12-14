@@ -24,8 +24,8 @@ use ledger_core::slh_dsa::{
 };
 
 use crate::byte_wires::{
-    Byte, Message, WORD_BYTES, Word, assert_bit, assert_equal_words, bits, constant_word,
-    from_bits, pack_limbs, small_word, word_bits, word_from_bits, word_limbs, words,
+    Byte, Message, WORD_BYTES, Word, assert_bit, assert_equal_words, bits, constant_bytes,
+    constant_word, from_bits, pack_limbs, small_word, word_bits, word_from_bits, word_limbs, words,
 };
 
 /// Words of an n-byte node.
@@ -192,7 +192,7 @@ pub fn verify_signature<Value: IValue>(
 
     // H_msg(R, PK.seed, PK.root, M), and its bits as one big-endian stream.
     let mut digest_message = Message::new();
-    let h_msg_prefix = crate::byte_wires::constant_bytes(&domain_prefix(H_MSG_TAG));
+    let h_msg_prefix = constant_bytes(&domain_prefix(H_MSG_TAG));
     digest_message.push_bytes(context, &h_msg_prefix);
     digest_message.push_words(&node(signature, 0));
     digest_message.push_words(&key.pk_seed);

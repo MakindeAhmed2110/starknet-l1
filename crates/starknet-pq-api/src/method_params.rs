@@ -73,6 +73,9 @@ pub struct BlockParams {
     /// Whether to return the transactions' bodies beside their hashes.
     #[serde(default)]
     pub bodies: bool,
+    /// Whether to return the list of the block's releases.
+    #[serde(default)]
+    pub releases: bool,
 }
 
 #[cfg(test)]

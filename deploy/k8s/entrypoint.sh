@@ -1,20 +1,21 @@
 #!/usr/bin/env bash
-# Starts one process of a Starknet L1 devnet in a pod, by ROLE: a block producer, a miner, the
-# wallet, a node that serves the API or a node that only syncs (`spq-devnet`, in the devnet
-# image), or the prover or one of its proving workers (`spq-prover`, in the prover image,
-# prover/Dockerfile).
+# Starts one process of a Starknet L1 devnet in a pod, by ROLE: a block producer, a miner on
+# a producer's mining calls, the wallet, a node that serves the API or a node that
+# only syncs (`spq-devnet`, in the devnet image), or the prover or one of its proving workers
+# (`spq-prover`, in the prover image, prover/Dockerfile).
 #
 # Producers are the pods of one StatefulSet, so producer <i> is reachable by the others at
 # <PRODUCER_PREFIX>-<i>.<PEER_DOMAIN>:<PORT>, whatever its address is after a restart. Producer
-# <i> dials the producers before it; a miner, the wallet, an API node, a syncing node and the
+# <i> dials the producers before it; the wallet, an API node, a syncing node and the
 # prover dial all of them. A proving worker has no node: it dials the prover's port for
-# workers, <PROVER_PREFIX>-0.<PROVER_DOMAIN>:<PROVER_WORKERS_PORT>.
+# workers, <PROVER_PREFIX>-0.<PROVER_DOMAIN>:<PROVER_WORKERS_PORT>. A miner
+# has no node either: miner <i> calls producer <i modulo PRODUCERS> at its MINING_PORT.
 #
 # Environment:
 #   ROLE              producer | miner | wallet | api | sync | prover | prover-worker
-#   POD_NAME          (producer, miner) the pod's name; its ordinal + 1 is the producer's number,
-#                     and a miner's seed is made from its ordinal. A miner without it is
-#                     miner-0
+#   POD_NAME          (producer, miner) the pod's name; its ordinal + 1 is the producer's
+#                     number, and a miner takes the producer of its ordinal modulo PRODUCERS.
+#                     A miner without it is miner-0
 #   PRODUCERS         number of producers in the network
 #   NETWORK, SCHEME   the network's id and signature scheme, the same in every process
 #   BLOCK_INTERVAL_SECS  the block interval the network holds (default 10), the same in every
@@ -25,13 +26,21 @@
 #                     in every process
 #   PRODUCER_PREFIX   the producers' StatefulSet name (default producer)
 #   PEER_DOMAIN       the producers' headless Service (default producers)
-#   PORT              the port every process listens on (default 9000)
+#   PORT              the port every node listens on (default 9000)
 #   DATA_DIR          where the chain and the state are kept (default /data)
 #   STATUS_SECS       seconds between status lines (default 30)
 #   METRICS_PORT      the port that answers GET /metrics for Prometheus (default 9464); 0 for
 #                     no metrics endpoint
-#   JOB_REFRESH_SECS  (miner) seconds after which the candidate to seal is drawn again
-#                     (default: the binary's)
+#   MINING_PORT       (producer, miner) the port a producer serves the mining calls on
+#                     (default 9550). A producer serves it only with MINING_AUTH
+#   MINING_AUTH       (producer) who may call the mining port: `user:salt$hash`, a user and a
+#                     salted hash of its password (`--mining-auth`). Unset: no mining port
+#   MINING_COOKIE_FILE
+#                     (miner) the file with the miner's credential, one line of
+#                     `user:password` (default /mining/cookie)
+#   REWARD_ADDRESS    (miner) the address the miner's blocks pay, 64 hex digits (default:
+#                     the reward address of the producer it mines on)
+#   MINER_THREADS     (miner) hashing threads (default 1)
 #   TXS_PER_BLOCK     (wallet) payments per block interval (default 5)
 #   SPLIT_ACCOUNTS    (wallet) true: each account's payments go to one producer (default true)
 #   WALLET_ACCOUNTS   (wallet) pay only between the first WALLET_ACCOUNTS funded accounts and
@@ -45,7 +54,7 @@
 #   REPLACE_SIGNATURES
 #                     (producer, wallet, api, sync) true: the node drops the signatures its
 #                     proven chain covers (`--replace-signatures`; default false). Producer 0
-#                     keeps them, for the miner, which syncs by signatures. Ignored with
+#                     keeps them, for a node that syncs by signatures. Ignored with
 #                     PROOFS=none, where no node holds a proof to replace them by
 #   PROVER_WORKERS_PORT
 #                     (prover, prover-worker) the prover's port that its proving workers
@@ -66,6 +75,7 @@ scheme=${SCHEME:?SCHEME must be the signature scheme}
 prefix=${PRODUCER_PREFIX:-producer}
 domain=${PEER_DOMAIN:-producers}
 port=${PORT:-9000}
+mining_port=${MINING_PORT:-9550}
 
 args=(--listen "0.0.0.0:$port" --network "$network" --scheme "$scheme"
     --block-interval-secs "${BLOCK_INTERVAL_SECS:-10}"
@@ -86,7 +96,7 @@ peer() {
     args+=(--peer "$prefix-$1.$domain:$port")
 }
 
-# The proof format, which every node of the network must agree on. A miner takes no proof.
+# The proof format, which every node of the network must agree on. A miner is no node.
 proofs=${PROOFS:-standard}
 case "$proofs" in
 standard | insecure-test | none) ;;
@@ -102,8 +112,8 @@ proof_format() {
     esac
 }
 
-# Whether a node drops the signatures its proven chain covers. Not the miner's or the prover's:
-# they take no such flag. With PROOFS=none no node holds a proof, so there is nothing to
+# Whether a node drops the signatures its proven chain covers. Not the prover's, which takes
+# no such flag. With PROOFS=none no node holds a proof, so there is nothing to
 # replace, and the node would refuse the flag.
 replace=${REPLACE_SIGNATURES:-false}
 case "$replace" in
@@ -146,12 +156,16 @@ producer)
     fi
     command=run
     proof_format
-    # Producer 0 keeps every signature: every other node dials it, and the miner, which has
-    # no verifier, syncs the proven blocks by their signatures.
+    # Producer 0 keeps every signature: every other node dials it, and one that syncs the
+    # proven blocks by their signatures finds them there.
     if [ "$ordinal" -gt 0 ]; then
         replace_signatures
     fi
     args+=(--producer "$((ordinal + 1))")
+    # The mining calls, for the callers that hold the password MINING_AUTH is the hash of.
+    if [ -n "${MINING_AUTH:-}" ]; then
+        args+=(--mining-listen "0.0.0.0:$mining_port" --mining-auth "$MINING_AUTH")
+    fi
     for ((i = 0; i < ordinal; i++)); do
         peer "$i"
     done
@@ -160,19 +174,18 @@ miner)
     pod=${POD_NAME:-miner-0}
     ordinal=${pod##*-}
     if ! [[ "$ordinal" =~ ^[0-9]+$ ]]; then
-        echo "pod $pod does not end in a number: the miner's seed is made from its ordinal" >&2
+        echo "pod $pod does not end in a number: its ordinal chooses the producer it mines on" >&2
         exit 1
     fi
     command=miner
-    # Its own draws: two miners with one seed would seal the same candidates.
-    args+=(--seed "$((2026 + ordinal))")
-    if [ -n "${JOB_REFRESH_SECS:-}" ]; then
-        args+=(--job-refresh-secs "$JOB_REFRESH_SECS")
-    fi
-    # Candidates are not relayed: a miner is connected to every producer.
-    for ((i = 0; i < producers; i++)); do
-        peer "$i"
-    done
+    # Not a node: none of the node's flags. It asks one producer for work and hands its
+    # proofs in there, so the miners are spread over the producers. Its blocks pay that
+    # producer's reward address, the producer's number in 64 hex digits, unless told another:
+    # the producer then counts them as its own.
+    args=(--mining-rpc "http://$prefix-$((ordinal % producers)).$domain:$mining_port/"
+        --mining-cookie-file "${MINING_COOKIE_FILE:-/mining/cookie}"
+        --reward-address "${REWARD_ADDRESS:-$(printf '%064x' "$((ordinal % producers + 1))")}"
+        --threads "${MINER_THREADS:-1}" --status-secs "${STATUS_SECS:-30}")
     ;;
 wallet)
     command=wallet

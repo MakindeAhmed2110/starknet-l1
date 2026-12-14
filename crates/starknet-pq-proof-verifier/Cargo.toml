@@ -18,7 +18,7 @@ circuit-verifier.workspace = true
 circuits.workspace = true
 circuits-stark-verifier.workspace = true
 ledger_core = { path = "../ledger_core" }
-starknet-pq-p2p = { path = "../starknet-pq-p2p" }
+starknet-pq-authorization-proof = { path = "../starknet-pq-authorization-proof" }
 stwo.workspace = true
 stwo-constraint-framework.workspace = true
 

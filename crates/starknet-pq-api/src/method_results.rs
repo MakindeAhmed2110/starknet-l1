@@ -1,14 +1,21 @@
 //! What the methods return, as JSON: field names in snake case, hashes and addresses as hex,
 //! amounts and prices as decimal strings.
 
+use ledger_core::{AlertDelays, AlertLevel, KeyHash, TimeGrid};
 use serde::Serialize;
-use starknet_pq_net::service::{AccountAtTip, BlockContents, TipWithHeader, TxStatus};
+use starknet_pq_net::service::{AccountAtTip, BlockContents, BlockParts, TipWithHeader, TxStatus};
 use starknet_pq_p2p::hash::{Address, TxHash};
+use starknet_pq_p2p::release_outcome::{ReleaseEffect, ReleaseListEntry};
 use starknet_pq_p2p::storage::{AccountRecord, ChainTip};
-use starknet_pq_p2p::transaction::TxBody;
+use starknet_pq_p2p::transaction::{Action, TransactionBody};
+use starknet_pq_p2p::transfer_status::{DelayedState, DelayedStatus, DropReason, TransferEffect};
+use starknet_pq_p2p::tx_list_entry::TxListEntry;
 use starknet_pq_p2p::tx_placement::TxPlacement;
 
+use crate::api_error::ApiError;
+use crate::config_result::ConfigResult;
 use crate::hex_param::to_hex;
+use crate::network_info::DelayParamsInfo;
 
 /// The tip a read was made at.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -58,22 +65,97 @@ pub struct AccountResult {
     pub exists: bool,
     pub balance: String,
     pub nonce: u64,
+    /// The account's config row with the config in force at the tip; `null` for an account
+    /// that set no definition.
+    pub config: Option<ConfigResult>,
     /// The account's transaction in the pool; `null` when it has none.
     pub pool_tx: Option<String>,
+    /// The account's last alert, active or expired; `null` for an account that never raised
+    /// one. Only a watchtower of the network raises one.
+    pub alert: Option<AlertResult>,
+}
+
+/// An account's alert as its record holds it (`docs/agents/ACCOUNT_TX_DESIGN.md`, 6.3). The
+/// record keeps an alert after it expires, since nothing lowers one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AlertResult {
+    /// Its level, 1 to the number of the network's alert steps (`spq_getNetwork`'s
+    /// `delay_params.alert_delays_seconds`).
+    pub level: u8,
+    /// The timestamp, in seconds, of the block that first raised it. An alert that rose while
+    /// it was active keeps this time.
+    pub raised_at: u64,
+    /// The first block timestamp, in seconds, at which it is not active: `raised_at` plus its
+    /// level's step, rounded up to the network's time grid. It is active in a block stamped
+    /// before this time. While it is active, a transfer that an account naming it as a
+    /// watchtower requests waits at least the step from its own request, and that account's
+    /// pending change is held until this time if the alert was raised before the change's own
+    /// due time (`docs/agents/ACCOUNT_TX_DESIGN.md`, 6.3).
+    pub expires_at: u64,
+}
+
+impl AlertResult {
+    /// The alert `record` holds, on a network with `delay_params`; `None` for a record that
+    /// never raised one.
+    ///
+    /// # Errors
+    ///
+    /// [`ApiError::BrokenState`] for a record whose level names no step of the network, or a
+    /// network whose parameters are not ones the node runs with.
+    fn new(
+        record: &AccountRecord,
+        delay_params: &DelayParamsInfo,
+    ) -> Result<Option<Self>, ApiError> {
+        let level = record.alert_level;
+        if level == AlertLevel::None {
+            return Ok(None);
+        }
+        let broken = |reason: String| ApiError::BrokenState { reason };
+        let alert_delays = AlertDelays::new(&delay_params.alert_delays_seconds)
+            .map_err(|error| broken(format!("the network's alert steps: {error}")))?;
+        let time_grid = TimeGrid::new(delay_params.time_grid_seconds)
+            .map_err(|error| broken(format!("the network's time grid: {error}")))?;
+        let step_seconds = alert_delays
+            .step_seconds(level)
+            .ok_or_else(|| broken(format!("an alert at level {level}, which names no step")))?;
+        Ok(Some(Self {
+            level: level.number(),
+            raised_at: record.alert_raised_at,
+            expires_at: time_grid.due(record.alert_raised_at, step_seconds),
+        }))
+    }
 }
 
 impl AccountResult {
-    /// The account at `address` as the node read it.
-    pub fn new(address: Address, account: &AccountAtTip) -> Self {
-        Self {
+    /// The account at `address` as the node read it, on a network with `delay_params`.
+    ///
+    /// # Errors
+    ///
+    /// [`ApiError::BrokenState`] for a config row that gives no config in force, or a record
+    /// whose alert names no step of the network.
+    pub fn new(
+        address: Address,
+        account: &AccountAtTip,
+        delay_params: &DelayParamsInfo,
+    ) -> Result<Self, ApiError> {
+        let address = to_hex(address.as_bytes());
+        let config = account
+            .config
+            .as_ref()
+            .map_err(|error| ApiError::BrokenState {
+                reason: format!("the config row of {address}: {error}"),
+            })?;
+        Ok(Self {
             tip: account.tip.into(),
-            address: to_hex(address.as_bytes()),
+            address,
             // A record exists exactly when it is not the empty one (design §4.2).
             exists: account.record != AccountRecord::default(),
             balance: account.record.balance.to_string(),
             nonce: account.record.nonce.0,
+            config: config.as_ref().map(ConfigResult::from),
             pool_tx: account.pool_tx.map(|tx_id| to_hex(tx_id.as_bytes())),
-        }
+            alert: AlertResult::new(&account.record, delay_params)?,
+        })
     }
 }
 
@@ -110,8 +192,8 @@ impl SubmitResult {
 }
 
 /// The result of `spq_getTransactionStatus`. `price_below_base` comes with
-/// [`StatusName::Pool`] alone, and `block_hash`, `height`, `position` and `depth` with
-/// [`StatusName::Included`] alone.
+/// [`StatusName::Pool`] alone, and `block_hash`, `height`, `position`, `depth` and `delayed`
+/// with [`StatusName::Included`] alone.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct TxStatusResult {
     pub tip: TipRef,
@@ -132,10 +214,26 @@ pub struct TxStatusResult {
     /// counted: 1 for a transaction in the tip.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub depth: Option<u64>,
+    /// Where the delayed transfer it requested stands: waiting, released or dropped; `null`
+    /// for a transaction that requested no delayed transfer, such as one paid at once.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delayed: Option<Option<DelayedResult>>,
 }
 
-impl From<TxStatus> for TxStatusResult {
-    fn from(status: TxStatus) -> Self {
+impl TxStatusResult {
+    /// The status of `tx_id` as the node read it.
+    ///
+    /// # Errors
+    ///
+    /// [`ApiError::BrokenState`] for entries of the status index, or a sender's config row,
+    /// that break their rules.
+    pub fn new(tx_id: TxHash, status: TxStatus) -> Result<Self, ApiError> {
+        let delayed = status.delayed.map_err(|error| ApiError::BrokenState {
+            reason: format!(
+                "the delayed transfer of {}: {error}",
+                to_hex(tx_id.as_bytes())
+            ),
+        })?;
         let mut result = Self {
             tip: status.tip.into(),
             status: StatusName::Unknown,
@@ -144,6 +242,7 @@ impl From<TxStatus> for TxStatusResult {
             height: None,
             position: None,
             depth: None,
+            delayed: None,
         };
         match status.placement {
             TxPlacement::Unknown => {}
@@ -163,9 +262,57 @@ impl From<TxStatus> for TxStatusResult {
                 result.position = Some(position);
                 // A block of the current chain is at or below the tip.
                 result.depth = Some(status.tip.height.0.saturating_sub(height.0) + 1);
+                result.delayed = Some(delayed.map(DelayedResult::from));
             }
         }
-        result
+        Ok(result)
+    }
+}
+
+/// What became of a delayed transfer, at the tip.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DelayedStateName {
+    /// It waits for its release time.
+    Waiting,
+    /// A block released it: the sender was debited and every recipient credited.
+    Released,
+    /// It was dropped, and nothing was paid.
+    Dropped,
+}
+
+/// Where a delayed transfer stands at the tip (`docs/agents/ACCOUNT_TX_DESIGN.md`, 4.4).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DelayedResult {
+    pub state: DelayedStateName,
+    /// Why it was dropped; `null` unless `state` is `dropped`.
+    pub reason: Option<DropReasonName>,
+    /// The release time it has or last had, in seconds: the first block timestamp at which it
+    /// may be, or for a dropped transfer could have been, released; its request's, or its last
+    /// reschedule's.
+    pub release_time: u64,
+    /// The block that released or dropped it; `null` while it waits, and for a transfer a
+    /// config change canceled that no block has dropped yet.
+    pub block_hash: Option<String>,
+}
+
+impl From<DelayedStatus> for DelayedResult {
+    fn from(status: DelayedStatus) -> Self {
+        let (state, reason, block_hash) = match status.state {
+            DelayedState::Waiting => (DelayedStateName::Waiting, None, None),
+            DelayedState::Released { block_hash } => {
+                (DelayedStateName::Released, None, Some(block_hash))
+            }
+            DelayedState::Dropped { reason, block_hash } => {
+                (DelayedStateName::Dropped, Some(reason.into()), block_hash)
+            }
+        };
+        Self {
+            state,
+            reason,
+            release_time: status.release_time,
+            block_hash: block_hash.map(|hash| to_hex(hash.as_bytes())),
+        }
     }
 }
 
@@ -186,32 +333,174 @@ pub struct BodyResult {
     pub price: String,
     /// The most of `price`, per unit of gas, that goes to the block's producer.
     pub priority: String,
+    /// What the transaction does.
+    pub action: ActionName,
+    /// The transfers of a body whose `action` is `transfers`; empty for any other action.
     pub transfers: Vec<TransferResult>,
-    /// The new definition the body carries, as hex; `null` for none.
+    /// The encoded definition the body declares for its account, as hex: an account's first
+    /// transaction carries one. `null` for any later transaction.
     pub definition: Option<String>,
+    /// What the block did with a transfer: `paid` at once, or `delayed`, queued until
+    /// `release_time`. `null` for any other action, and in a block off the current chain.
+    pub effect: Option<EffectName>,
+    /// For a `delayed` transfer, the release time the block queued it with, in seconds: its
+    /// request's. A later reschedule moves it, which `spq_getTransactionStatus` shows. `null`
+    /// for any other.
+    pub release_time: Option<u64>,
 }
 
-impl From<&TxBody> for BodyResult {
-    fn from(body: &TxBody) -> Self {
+/// What a block did with a transfer it includes, as `spq_getBlock` names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EffectName {
+    Paid,
+    Delayed,
+}
+
+/// What a transaction does, as `spq_getBlock` names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActionName {
+    Transfers,
+    ChangeDefinition,
+    Alert,
+}
+
+impl BodyResult {
+    /// `body`, with what its block did with it if it transfers (`None` for any other action,
+    /// and for a block off the current chain).
+    pub fn new(body: &TransactionBody, effect: Option<TransferEffect>) -> Self {
+        let action = body.action_body();
+        let (effect, release_time) = match effect {
+            None => (None, None),
+            Some(TransferEffect::Paid) => (Some(EffectName::Paid), None),
+            Some(TransferEffect::Delayed { release_time }) => {
+                (Some(EffectName::Delayed), Some(release_time))
+            }
+        };
+        let (action_name, transfers) = match &action.action {
+            Action::Transfers(transfers) => (ActionName::Transfers, transfers.as_slice()),
+            Action::ChangeDefinition(_) => (ActionName::ChangeDefinition, [].as_slice()),
+            Action::Alert(_) => (ActionName::Alert, [].as_slice()),
+        };
         Self {
             hash: to_hex(body.tx_hash().as_bytes()),
-            sender: to_hex(body.sender.as_bytes()),
-            nonce: body.nonce.0,
-            price: body.price.to_string(),
-            priority: body.priority.to_string(),
-            transfers: body
-                .transfers
-                .as_slice()
+            sender: to_hex(action.sender.as_bytes()),
+            nonce: action.nonce.0,
+            price: action.price.to_string(),
+            priority: action.priority.to_string(),
+            action: action_name,
+            transfers: transfers
                 .iter()
                 .map(|transfer| TransferResult {
                     recipient: to_hex(transfer.recipient.as_bytes()),
                     amount: transfer.amount.to_string(),
                 })
                 .collect(),
-            definition: body
-                .definition
+            definition: action
+                .declaration
                 .as_ref()
-                .map(|definition| to_hex(definition.as_slice())),
+                .map(|declaration| to_hex(&ledger_core::Encode::encode(&declaration.definition))),
+            effect,
+            release_time,
+        }
+    }
+}
+
+/// The hashes of the keys that signed a block's copy of a transaction, as the block's
+/// transaction list names them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct TxKeyHashesResult {
+    /// The hash of the owner's key that signed; `null` for a recovery, which the guardian
+    /// signs alone.
+    pub owner: Option<String>,
+    /// The hash of the guardian's key that signed; `null` when the guardian did not sign.
+    pub guardian: Option<String>,
+}
+
+impl From<&TxListEntry> for TxKeyHashesResult {
+    fn from(entry: &TxListEntry) -> Self {
+        let hex = |key_hash: &KeyHash| to_hex(key_hash.as_bytes());
+        Self {
+            owner: entry.keys.owner().map(hex),
+            guardian: entry.keys.custodian().map(hex),
+        }
+    }
+}
+
+/// What the release phase did with a delayed transfer, as `spq_getBlock` names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReleaseOutcomeName {
+    /// The sender was debited and every recipient credited.
+    Released,
+    /// An active alert of one of the sender's watchtowers moved the transfer to a later
+    /// release time.
+    Rescheduled,
+    /// The transfer was deleted and nothing was paid.
+    Dropped,
+}
+
+/// Why the release phase dropped a delayed transfer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DropReasonName {
+    /// A config change of the sender canceled it.
+    Canceled,
+    /// The sender's balance did not cover its amounts.
+    InsufficientFunds,
+}
+
+impl From<DropReason> for DropReasonName {
+    fn from(reason: DropReason) -> Self {
+        match reason {
+            DropReason::Canceled => Self::Canceled,
+            DropReason::InsufficientFunds => Self::InsufficientFunds,
+        }
+    }
+}
+
+/// One delayed transfer a block's release phase examined
+/// (`docs/agents/ACCOUNT_TX_DESIGN.md`, 4.4).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ReleaseResult {
+    /// The ID of the transaction that requested the transfer.
+    pub hash: String,
+    /// The account that requested it.
+    pub sender: String,
+    /// What became of it.
+    pub outcome: ReleaseOutcomeName,
+    /// Why it was dropped; `null` unless `outcome` is `dropped`.
+    pub reason: Option<DropReasonName>,
+    /// Its new release time, the first block timestamp at which it may be released, in
+    /// seconds; `null` unless `outcome` is `rescheduled`.
+    pub release_time: Option<u64>,
+}
+
+impl From<&ReleaseListEntry> for ReleaseResult {
+    fn from(entry: &ReleaseListEntry) -> Self {
+        let (outcome, reason, release_time) = match entry.outcome.effect {
+            ReleaseEffect::Released => (ReleaseOutcomeName::Released, None, None),
+            ReleaseEffect::Rescheduled { release_time } => {
+                (ReleaseOutcomeName::Rescheduled, None, Some(release_time))
+            }
+            ReleaseEffect::DroppedCanceled => (
+                ReleaseOutcomeName::Dropped,
+                Some(DropReasonName::Canceled),
+                None,
+            ),
+            ReleaseEffect::DroppedInsufficientFunds => (
+                ReleaseOutcomeName::Dropped,
+                Some(DropReasonName::InsufficientFunds),
+                None,
+            ),
+        };
+        Self {
+            hash: to_hex(entry.outcome.tx_id.as_bytes()),
+            sender: to_hex(entry.sender.as_bytes()),
+            outcome,
+            reason,
+            release_time,
         }
     }
 }
@@ -230,19 +519,42 @@ pub struct BlockResult {
     pub base_price: String,
     pub reward_address: String,
     pub tx_list_commitment: String,
+    /// The root of the list of the block's releases, as the header carries it: over each
+    /// entry's outcome alone (`hash`, `outcome`, `reason`, `release_time`), without its
+    /// `sender`.
+    pub release_commitment: String,
     /// The block's transactions, in block order.
     pub tx_hashes: Vec<String>,
+    /// The keys that signed each, in the same order: those the block's transaction list names
+    /// with its ID, which `tx_list_commitment` commits to.
+    pub tx_key_hashes: Vec<TxKeyHashesResult>,
     /// Their bodies, in the same order: present when `bodies` was asked for, and `null` if the
     /// node does not hold them all.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub transactions: Option<Option<Vec<BodyResult>>>,
+    /// Each delayed transfer the block's release phase examined, in order: present when
+    /// `releases` was asked for, and `null` for a block off the current chain, whose list the
+    /// node does not hold.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub releases: Option<Option<Vec<ReleaseResult>>>,
 }
 
 impl BlockResult {
-    /// `block` as the node read it; `with_bodies` is whether the bodies were asked for.
-    pub fn new(block: &BlockContents, with_bodies: bool) -> Self {
+    /// `block` as the node read it, with the `parts` that were asked for.
+    ///
+    /// # Errors
+    ///
+    /// [`ApiError::BrokenState`] for a block of the current chain whose list of releases,
+    /// which was asked for, is not stored.
+    pub fn new(block: &BlockContents, parts: BlockParts) -> Result<Self, ApiError> {
+        let releases = block
+            .releases
+            .as_ref()
+            .map_err(|error| ApiError::BrokenState {
+                reason: error.to_string(),
+            })?;
         let header = &block.stored.header;
-        Self {
+        Ok(Self {
             hash: to_hex(block.hash.as_bytes()),
             height: block.stored.height.0,
             parent_hash: to_hex(header.parent_hash.as_bytes()),
@@ -251,18 +563,35 @@ impl BlockResult {
             base_price: header.base_price.to_string(),
             reward_address: to_hex(header.reward_address.as_bytes()),
             tx_list_commitment: to_hex(header.tx_list_commitment.as_bytes()),
+            release_commitment: to_hex(header.release_commitment.as_bytes()),
             tx_hashes: block
-                .tx_ids
+                .tx_list
                 .iter()
-                .map(|tx_id| to_hex(tx_id.as_bytes()))
+                .map(|entry| to_hex(entry.tx_id.as_bytes()))
                 .collect(),
-            transactions: with_bodies.then(|| {
+            tx_key_hashes: block.tx_list.iter().map(TxKeyHashesResult::from).collect(),
+            transactions: parts.bodies.then(|| {
                 block
                     .bodies
                     .as_ref()
-                    .map(|bodies| bodies.iter().map(BodyResult::from).collect())
+                    .map(|bodies| match &block.transfer_effects {
+                        Some(effects) => bodies
+                            .iter()
+                            .zip(effects)
+                            .map(|(body, effect)| BodyResult::new(body, *effect))
+                            .collect(),
+                        None => bodies
+                            .iter()
+                            .map(|body| BodyResult::new(body, None))
+                            .collect(),
+                    })
             }),
-        }
+            releases: parts.releases.then(|| {
+                releases
+                    .as_ref()
+                    .map(|releases| releases.iter().map(ReleaseResult::from).collect())
+            }),
+        })
     }
 }
 

@@ -17,7 +17,7 @@ use circuit_proofs::{
 };
 use fakes::FakeTxGenerator;
 use ledger_core::SignatureScheme;
-use starknet_pq_p2p::authorization_proof::AuthorizationEntry;
+use starknet_pq_authorization_proof::AuthorizationEntry;
 
 /// Seed of the fake transactions both phases generate.
 const SEED: u64 = 0xa17;
@@ -44,9 +44,9 @@ fn prove(num_signatures: usize, proof_path: &str) -> Result<(), Box<dyn std::err
     let mut generator = FakeTxGenerator::with_scheme(SEED, SignatureScheme::SlhBlake2s128s);
     let signatures = (0..num_signatures)
         .map(|_| {
-            generator
-                .transaction()
-                .map(|fake| TxSignature::of_transaction(&fake.transaction))
+            generator.action_transaction().map(|fake| {
+                TxSignature::of_transaction(&fake.transaction).expect("the owner signs alone")
+            })
         })
         .collect::<Result<Vec<_>, _>>()?;
     let start = Instant::now();
@@ -76,7 +76,7 @@ fn verify(num_signatures: usize, proof_path: &str) -> Result<(), Box<dyn std::er
         .map(|_| {
             let account = generator.account();
             AuthorizationEntry {
-                tx_id: generator.body(account.address()).tx_hash(),
+                tx_id: generator.action_body(&account).action_hash(),
                 key_hash: account.signing_key().public_key().key_hash(),
             }
         })

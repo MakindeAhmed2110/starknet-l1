@@ -16,16 +16,17 @@ data:
   # are multiples of it.
   BLOCK_INTERVAL_SECS: "60"
   # Expected hashes per block at the start: about (hashes per second of all the miners
-  # together) × BLOCK_INTERVAL_SECS. It only decides the pace of the first hour: the
-  # adjustment corrects it, four times per period at most. Only the miner hashes (miner.yaml),
-  # one thread of SHA-256d. On a GKE core expect about 564,000 hashes a second, at which the
-  # adjustment holds the difficulty near 30 million; at this value the first blocks take
-  # about 64 seconds. Changing it on a running devnet makes another chain.
+  # together) × BLOCK_INTERVAL_SECS. It only decides the pace of the first period of 60 blocks: the
+  # adjustment corrects it, four times per period at most. Only the miners hash (miner.yaml),
+  # one thread of SHA-256d each. On a GKE core expect about 564,000 hashes a second: with one
+  # miner the first blocks take about 64 seconds at this value, and with the three shipped
+  # about 21, until the adjustment holds the interval. Changing it on a running devnet makes
+  # another chain.
   DIFFICULTY: "36000000"
   # Accounts the genesis state funds and the wallet pays from, 2 to 1024 (256 if unset). A
   # block holds at most one payment per account, and block times are spread out, so the
   # accounts must cover the payments of a block that takes several intervals: 512 cover
-  # 3.6 intervals of 141 payments. Every pod derives their keys before it listens, about 45
+  # 3.6 intervals of 141 payments. Every node pod derives their keys before it listens, about 45
   # ms of one core each under SLH-BLAKE2s-128s.
   FUNDED_ACCOUNTS: "512"
   SCHEME: SLH-BLAKE2s-128s
@@ -49,7 +50,11 @@ data:
   # API node only (api.yaml): the port of the JSON-RPC API; keep equal to its `api`
   # container port and to the Services' target port.
   API_PORT: "9545"
-  # Every node but the miner: the proof format, "standard", "insecure-test" or "none". A node
+  # Producers and the miners (miner.yaml): the port a producer
+  # serves `createauxblock` and `submitauxblock` on, once it is given the `auth` key of the
+  # `spq-mining` Secret; keep equal to the `mining` ports of producers.yaml.
+  MINING_PORT: "9550"
+  # Every node: the proof format, "standard", "insecure-test" or "none". A node
   # verifies the proofs of its format and asks its peers for proven ranges; with "none" it
   # verifies every signature. "insecure-test" has no security at all: it is for trying the
   # prover on small machines (a worker proves in up to 3.8 GB in place of 29). Every node
@@ -58,7 +63,7 @@ data:
   PROOFS: "standard"
   # Producers but producer-0, the wallet, the API node and the syncer: "true" drops the 7.9 KB
   # signature of each transaction a verified proof covers and keeps its record (docs/DEVNET.md).
-  # producer-0 keeps them for the miner, which syncs by signatures, and so does the prover.
+  # producer-0 keeps them for a node that syncs by signatures, and so does the prover.
   # A restart applies a change, also to the blocks proven before it. Ignored with PROOFS
   # "none", where no node holds a proof.
   REPLACE_SIGNATURES: "true"

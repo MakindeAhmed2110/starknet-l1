@@ -1,17 +1,24 @@
-//! Transactions as the peer protocol relays them: the ledger crate's transaction, a body with
-//! the sender's signature on it (design §2.0), in the ledger crate's own encoding.
+//! Transactions as the peer protocol relays them: the ledger crate's transaction of the
+//! account design, an action's body with the authorization of its signer set
+//! (`docs/agents/WORKING_DESIGN.md`, items 28 and 31), in the ledger crate's own encoding.
 //!
 //! A transaction's ID is the hash of its body alone, so a block commits to which transactions
 //! it holds, not to which signature bytes were relayed.
 
+pub use ledger_core::transaction::have_positive_amounts;
+pub use ledger_core::transaction_kinds::{MAX_ACTION_BODY_BYTES, Transaction};
 pub use ledger_core::{
-    Amount, MAX_TRANSACTION_BYTES, MAX_TX_BODY_BYTES, Nonce, SignatureScheme, Transaction,
-    TransactionBody, Transfer, Transfers, TxBody, num_created_records, tx_debit, tx_gas,
-    tx_max_cost, tx_max_gas, tx_min_gas,
+    Action, ActionBody, Amount, Nonce, SignatureScheme, SignerKeyHashes, TransactionBody, Transfer,
+    Transfers, action_least_gas,
 };
 
 use crate::hash::{AuthorizationDigest, DomainTag, ledger_hash};
 use ledger_core::Encode;
+
+/// Longest encoded transaction, in bytes.
+pub const MAX_TRANSACTION_BYTES: usize = Transaction::MAX_ENCODED_BYTES;
+/// Longest encoded transaction body, in bytes.
+pub const MAX_TX_BODY_BYTES: usize = TransactionBody::MAX_ENCODED_BYTES;
 
 /// Domain tag of the digest that keys invalid-signature verdicts.
 pub const AUTHORIZATION_DIGEST_TAG: DomainTag = DomainTag::new("SNPQ/AUTHORIZATION-BYTES/v0");
@@ -19,8 +26,11 @@ pub const AUTHORIZATION_DIGEST_TAG: DomainTag = DomainTag::new("SNPQ/AUTHORIZATI
 /// `H` over the transaction's authorization bytes: with the transaction hash, the key of an
 /// invalid verdict (design §5.2), so that only the exact combination that failed is blocked.
 pub fn authorization_digest(transaction: &Transaction) -> AuthorizationDigest {
-    let bytes = transaction.authorization.encode();
-    AuthorizationDigest(ledger_hash(AUTHORIZATION_DIGEST_TAG, &[&bytes]))
+    let Transaction::Action { authorization, .. } = transaction;
+    AuthorizationDigest(ledger_hash(
+        AUTHORIZATION_DIGEST_TAG,
+        &[&authorization.encode()],
+    ))
 }
 
 /// Encoded size, in bytes: what the pool's byte limit counts.
@@ -43,10 +53,17 @@ pub(crate) mod test_support {
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
 
-    use ledger_core::{Authorization, SigningKey};
+    use ledger_core::{
+        AccountAuthorization, AccountDeclaration, AccountDefinition, Authorization, GasEffect,
+        KeyHash, NetworkId, Salt, SignerSet, SigningKey, TransactionVersion, action_gas,
+        num_required_signatures,
+    };
 
     use super::*;
-    use crate::hash::{Address, TxHash};
+    use crate::hash::{Address, Digest, TxHash};
+
+    /// The network of the test transactions: the one of the test config.
+    pub const TEST_NETWORK: NetworkId = NetworkId(1);
 
     pub const TEST_SCHEME: SignatureScheme = SignatureScheme::SlhBlake2s128s;
     /// The highest base price at which a test transaction pays its whole priority: its price
@@ -82,11 +99,11 @@ pub(crate) mod test_support {
         authorization
     }
 
-    /// The addresses of the test accounts the crate's tests name, as `(seed, address hex)`: the
-    /// address of [`signing_key`] of each seed, which `the_pinned_addresses_are_the_keys` in
-    /// `transaction_test.rs` derives and compares.
+    /// The key hashes of the test accounts the crate's tests name, as `(seed, key hash hex)`:
+    /// the hash of the public key of [`signing_key`] of each seed, which
+    /// `the_pinned_key_hashes_are_the_keys` in `transaction_test.rs` derives and compares.
     #[rustfmt::skip]
-    pub const PINNED_ADDRESSES: &[(u8, &str)] = &[
+    pub const PINNED_KEY_HASHES: &[(u8, &str)] = &[
         (1, "75e91527cdda232d38a1e48d19fcf8f4ca1becd044343f0458c750fa8cb166ee"),
         (2, "4eaa2001110e37631fe0961d72d21f5959fe36db4bc11f92ae5a1c605ffe84b3"),
         (3, "877bd109ee4a6a884bca3c50244e791bd60cb6b9c5ed5255e10dca2e8f9c99ca"),
@@ -132,50 +149,70 @@ pub(crate) mod test_support {
         (200, "7c69c5d1c25483132a247e336b4bbc0c90461ee773d78f356c08076e619c5c81"),
     ];
 
-    /// The address of test account `seed`, the address of [`signing_key`] of `seed`. Read from
-    /// [`PINNED_ADDRESSES`] without deriving the key; a seed the table does not hold has its
-    /// key derived.
-    pub fn address(seed: u8) -> Address {
-        let Some((_, address_hex)) = PINNED_ADDRESSES
+    /// The hash of the key of test account `seed`, the key of [`signing_key`] of `seed`. Read
+    /// from [`PINNED_KEY_HASHES`] without deriving the key; a seed the table does not hold has
+    /// its key derived.
+    pub fn key_hash(seed: u8) -> KeyHash {
+        let Some((_, key_hash_hex)) = PINNED_KEY_HASHES
             .iter()
             .find(|(pinned_seed, _)| *pinned_seed == seed)
         else {
-            return signing_key(seed).address();
+            return signing_key(seed).public_key().key_hash();
         };
-        assert_eq!(address_hex.len(), 64, "an address is 32 bytes");
+        assert_eq!(key_hash_hex.len(), 64, "a key hash is 32 bytes");
         let mut bytes = [0; 32];
-        let (digit_pairs, _) = address_hex.as_bytes().as_chunks::<2>();
+        let (digit_pairs, _) = key_hash_hex.as_bytes().as_chunks::<2>();
         for (byte, digits) in bytes.iter_mut().zip(digit_pairs) {
             let digits = std::str::from_utf8(digits).expect("the table is ASCII");
             *byte = u8::from_str_radix(digits, 16).expect("the table is hex");
         }
-        Address::from(bytes)
+        KeyHash(Digest(bytes))
+    }
+
+    /// What test account `seed` declares in its first transaction: its one key signs alone,
+    /// with no delay, no watchtower and no guardian, under the salt of `seed` in every byte.
+    pub fn declaration(seed: u8) -> AccountDeclaration {
+        AccountDeclaration {
+            definition: AccountDefinition::single_key(key_hash(seed)),
+            salt: Salt([seed; 32]),
+        }
+    }
+
+    /// The address of test account `seed`: the address of its [`declaration`].
+    pub fn address(seed: u8) -> Address {
+        declaration(seed).address()
     }
 
     /// A body of account `from` paying `amount` to account `to`, with a `priority` per unit of
     /// gas and a price that leaves room for all of it at any base price up to
-    /// [`MAX_BASE_PRICE`].
-    pub fn body(from: u8, nonce: u64, priority: u128, to: u8, amount: u128) -> TxBody {
-        TxBody {
+    /// [`MAX_BASE_PRICE`]. Signed by the owner alone, for [`TEST_NETWORK`]. At nonce 0 it
+    /// carries the account's [`declaration`], as an account's first transaction must.
+    pub fn body(from: u8, nonce: u64, priority: u128, to: u8, amount: u128) -> ActionBody {
+        ActionBody {
+            version: TransactionVersion::V1,
+            network: TEST_NETWORK,
             sender: address(from),
             nonce: Nonce(nonce),
             price: Amount(MAX_BASE_PRICE + priority),
             priority: Amount(priority),
-            transfers: Transfers::new(vec![Transfer {
-                recipient: address(to),
-                amount: Amount(amount),
-            }])
-            .unwrap(),
-            definition: None,
+            signer_set: SignerSet::Owner,
+            declaration: (nonce == 0).then(|| declaration(from)),
+            action: Action::Transfers(
+                Transfers::new(vec![Transfer {
+                    recipient: address(to),
+                    amount: Amount(amount),
+                }])
+                .unwrap(),
+            ),
         }
     }
 
-    /// `body` signed by test account `signer`.
-    pub fn signed_by(signer: u8, body: TxBody) -> Transaction {
-        let authorization = authorization_by(signer, body.tx_hash());
-        Transaction {
-            body,
-            authorization,
+    /// `body` signed by test account `signer` as the owner, with no custody authorization.
+    pub fn signed_by(signer: u8, body: ActionBody) -> Transaction {
+        let owner = authorization_by(signer, body.action_hash());
+        Transaction::Action {
+            body: Box::new(body),
+            authorization: AccountAuthorization::Owner(owner),
         }
     }
 
@@ -186,27 +223,60 @@ pub(crate) mod test_support {
 
     /// `body` under a signature of its sender's that is on another transaction: the key is
     /// the sender's, the signature does not verify.
-    pub fn forged(from: u8, body: TxBody) -> Transaction {
-        let other = TxBody {
-            nonce: Nonce(*body.nonce + 1_000),
+    pub fn forged(from: u8, body: ActionBody) -> Transaction {
+        let other = ActionBody {
+            price: Amount(*body.price + 1_000),
             ..body.clone()
         };
-        let authorization = authorization_by(from, other.tx_hash());
-        Transaction {
-            body,
-            authorization,
+        let owner = authorization_by(from, other.action_hash());
+        Transaction::Action {
+            body: Box::new(body),
+            authorization: AccountAuthorization::Owner(owner),
         }
     }
 
-    /// The gas of a test transaction, one transfer and no definition, where the recipient has
-    /// a record already.
-    pub fn one_transfer_gas() -> u64 {
-        tx_gas(&body(1, 0, 0, 2, 1), 0)
+    /// The gas of `body`, a transfer of a single-key test account with no delay, where
+    /// `num_created_records` of its recipients have no record yet.
+    pub fn gas_of(body: &ActionBody, num_created_records: usize) -> u64 {
+        let Action::Transfers(transfers) = &body.action else {
+            panic!("a test transfer");
+        };
+        let mut num_to_create = num_created_records;
+        let effect = GasEffect::pays(transfers, |_| {
+            let exists = num_to_create == 0;
+            num_to_create = num_to_create.saturating_sub(1);
+            exists
+        });
+        let definition = declaration(1).definition;
+        action_gas(
+            body,
+            num_required_signatures(Some(&definition), None),
+            effect,
+        )
     }
 
-    /// The gas of a test transaction whose transfer creates the recipient's record.
+    /// The gas of a test account's first transaction, one transfer and its declaration, where
+    /// the recipient has a record already.
+    pub fn one_transfer_gas() -> u64 {
+        gas_of(&body(1, 0, 0, 2, 1), 0)
+    }
+
+    /// The gas of a test account's first transaction whose transfer creates the recipient's
+    /// record: the most gas a test transaction has.
     pub fn one_transfer_gas_creating() -> u64 {
-        tx_gas(&body(1, 0, 0, 2, 1), 1)
+        gas_of(&body(1, 0, 0, 2, 1), 1)
+    }
+
+    /// The gas of a later transaction of a test account, one transfer and no declaration,
+    /// where the recipient has a record already.
+    pub fn later_transfer_gas() -> u64 {
+        gas_of(&body(1, 1, 0, 2, 1), 0)
+    }
+
+    /// The gas of a later transaction of a test account whose transfer creates the
+    /// recipient's record.
+    pub fn later_transfer_gas_creating() -> u64 {
+        gas_of(&body(1, 1, 0, 2, 1), 1)
     }
 }
 

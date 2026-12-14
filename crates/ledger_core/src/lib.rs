@@ -19,6 +19,7 @@ pub mod encoding;
 pub mod fee;
 pub mod gas;
 pub mod hash;
+pub mod lower_hex;
 pub mod pending_change;
 pub mod signer_set;
 pub mod slh_blake2s;
@@ -29,7 +30,9 @@ pub mod transaction_kinds;
 pub mod watchtower_whitelist;
 
 pub use account::AccountRecord;
-pub use account_config::{AccountConfig, ConfigInForce, ConfigRowError, PendingNotDue};
+pub use account_config::{
+    AccountConfig, ConfigInForce, ConfigRowError, PendingChangeTiming, PendingNotDue,
+};
 pub use account_definition::{
     AccountDeclaration, AccountDefinition, AccountDefinitionError, DefinitionChange,
     MAX_ACCOUNT_DECLARATION_BYTES, MAX_ACCOUNT_DEFINITION_BYTES, MAX_DEFINITION_CHANGE_BYTES,
@@ -39,7 +42,7 @@ pub use account_delays::{
     AccountDelays, AccountDelaysError, MAX_ACCOUNT_DELAYS_BYTES, MAX_RECOVERY_DELAY_BYTES,
     RecoveryDelay,
 };
-pub use action_wait::{change_delay_seconds, longest_transfer_wait_seconds, transfer_wait_seconds};
+pub use action_wait::{change_delay_seconds, transfer_wait_seconds};
 pub use active_alert::{ActiveAlert, AlertRecordError, active_alert};
 pub use alert_delays::{AlertDelays, AlertDelaysError, MAX_ALERT_STEPS};
 pub use authorization::{
@@ -55,28 +58,26 @@ pub use delayed_transfer::{
 };
 pub use encoding::{
     BoundedBytes, BoundedVec, Decode, DecodeError, Encode, OverCapError, Reader, decode_exact,
-    decode_list, encode_len, encode_list,
+    decode_list, decode_option, decode_option_with, encode_len, encode_list, encode_option,
+    encode_option_with,
 };
 pub use fee::{BalanceError, balance_after, fee_in_block, max_fee, priority_fee_per_gas};
 pub use gas::{
-    BLOCK_GAS_LIMIT, DELAYED_ROW_GAS, GAS_MAX, GasEffect, KIND_GAS_MAX,
-    MAX_DELAYED_TRANSFER_WEIGHT, NumRequiredSignatures, action_gas, action_max_cost,
-    action_max_gas, delayed_transfer_weight, least_gas, num_created_records, num_new_recipients,
-    num_required_signatures, tx_debit, tx_gas, tx_max_cost, tx_max_gas, tx_min_gas,
+    BLOCK_GAS_LIMIT, DELAYED_ROW_GAS, GasEffect, KIND_GAS_MAX, MAX_DELAYED_TRANSFER_WEIGHT,
+    NumRequiredSignatures, action_gas, action_least_gas, action_max_cost, action_max_gas,
+    delayed_transfer_weight, num_new_recipients, num_required_signatures,
 };
 pub use hash::{
     Blake2s256, DIGEST_LEN, Digest, DomainTag, LedgerHash, LedgerHasher, MAX_DOMAIN_TAG_LEN,
 };
+pub use lower_hex::lower_hex_digit_value;
 pub use pending_change::PendingChange;
-pub use signer_set::SignerSet;
-pub use time_grid::{DueTimeOverflow, TimeGrid, ZeroTimeGrid};
-pub use transaction::{
-    Address, Amount, Definition, DefinitionError, KeyHash, MAX_TRANSACTION_BYTES,
-    MAX_TX_BODY_BYTES, Nonce, Transaction, Transfer, Transfers, TxBody, TxHash,
-};
+pub use signer_set::{BySignerSet, SignerSet};
+pub use time_grid::{MAX_BLOCK_TIMESTAMP, TimeGrid, ZeroTimeGrid, read_block_timestamp};
+pub use transaction::{Address, Amount, KeyHash, Nonce, Transfer, Transfers, TxHash};
 pub use transaction_kinds::{
     AccountAuthorization, Action, ActionBody, ActionBodyError, AlertLevel, MAX_ALERT_LEVEL,
-    NetworkId, SignerKeyHashes, TransactionBody, TransactionVersion, VerifyError,
+    NetworkId, SignerKeyHashes, Transaction, TransactionBody, TransactionVersion, VerifyError,
 };
 pub use watchtower_whitelist::{
     MAX_WHITELISTED_WATCHTOWERS, WatchtowerWhitelist, WatchtowerWhitelistError,

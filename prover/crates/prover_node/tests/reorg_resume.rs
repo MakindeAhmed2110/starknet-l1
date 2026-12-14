@@ -14,6 +14,11 @@
 //! proving the first stretch again; had it none, it would take its node's proven chain back
 //! to genesis, which the test watches for.
 
+#![expect(
+    clippy::unwrap_used,
+    reason = "a helper of a flow test fails the test by panicking"
+)]
+
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -24,10 +29,11 @@ use prover_node::chain_prover::{ChainProver, PROVEN_SCHEME};
 use prover_node::range_policy::RangePolicy;
 use prover_node::worker_pool::WorkerPool;
 use prover_node::worker_process::{WorkerConfig, run_worker};
-use starknet_pq_devnet::chain_params::ChainParams;
+use starknet_pq_authorization_proof::AuthorizationEntry;
+use starknet_pq_devnet::chain_params::{ChainParams, reward_address};
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, DevnetProducer, launch};
+use starknet_pq_devnet::local_miner::LocalMiner;
 use starknet_pq_net::service::NodeHandle;
-use starknet_pq_p2p::authorization_proof::AuthorizationEntry;
 use starknet_pq_p2p::hash::BlockHash;
 use starknet_pq_p2p::units::{Height, NetworkId};
 use starknet_pq_proof_verifier::{AuthorizationVerifier, ProofFormat};
@@ -64,8 +70,6 @@ fn config(
         params: PARAMS,
         relay_txs: producer_id.is_some(),
         producer_id,
-        miner: false,
-        job_refresh: Duration::from_secs(1),
         payment_interval,
         split_accounts: false,
         seed: 5,
@@ -74,6 +78,7 @@ fn config(
         data_dir: None,
         metrics_listen: None,
         api_listen: None,
+        mining_rpc: None,
         wallet_accounts: None,
         verbose: false,
         proof_format: None,
@@ -87,8 +92,9 @@ async fn producer(producer_id: u64, peers: Vec<SocketAddr>) -> DevnetProducer {
         .unwrap()
 }
 
-async fn miner_of(producer: SocketAddr) -> DevnetProducer {
-    launch(&config(vec![], None, None).miner_of_network(vec![producer]))
+/// A miner on the mining calls of `producer`, whose blocks pay the address of `producer_id`.
+async fn miner_of(producer: &DevnetProducer, producer_id: u64) -> LocalMiner {
+    LocalMiner::launch(producer, reward_address(producer_id))
         .await
         .unwrap()
 }
@@ -125,11 +131,22 @@ async fn blocks_with_txs(handle: &NodeHandle) -> Vec<(BlockHash, Height, Vec<Aut
             .unwrap()
             .expect("a node that verified signatures holds them");
         if !transactions.is_empty() {
+            // The sender's one key, then, for a transfer its guardian co-signs, the
+            // guardian's.
             let entries = transactions
                 .iter()
-                .map(|transaction| AuthorizationEntry {
-                    tx_id: transaction.tx_hash(),
-                    key_hash: transaction.authorization.public_key().key_hash(),
+                .flat_map(|transaction| {
+                    let signers = transaction.signer_key_hashes();
+                    let owner = signers
+                        .owner
+                        .expect("an action carries its owner's authorization");
+                    [Some(owner), signers.custodian]
+                        .into_iter()
+                        .flatten()
+                        .map(|key_hash| AuthorizationEntry {
+                            tx_id: transaction.tx_hash(),
+                            key_hash,
+                        })
                 })
                 .collect();
             blocks.push((block_hash, Height(height), entries));
@@ -163,7 +180,7 @@ async fn a_prover_resumes_from_the_chain_proof_it_kept_at_the_range_end_before_a
     // The first stretch: one producer mines, two follow it, and so does the prover's node.
     let first = producer(1, vec![]).await;
     let first_addr = first.handle().local_addr().unwrap();
-    let first_miner = miner_of(first_addr).await;
+    let first_miner = miner_of(&first, 1).await;
     let on_a = producer(2, vec![first_addr]).await;
     let a_addr = on_a.handle().local_addr().unwrap();
     let on_b = producer(3, vec![first_addr]).await;
@@ -239,7 +256,7 @@ async fn a_prover_resumes_from_the_chain_proof_it_kept_at_the_range_end_before_a
     first.shutdown().await;
 
     // Branch A, with a payment, which the prover's node follows and the prover proves.
-    let a_miner = miner_of(a_addr).await;
+    let a_miner = miner_of(&on_a, 2).await;
     let a_wallet = wallet_of(a_addr).await;
     wait_for("a payment in a block of branch A", || async {
         blocks_with_txs(&handle)
@@ -254,7 +271,7 @@ async fn a_prover_resumes_from_the_chain_proof_it_kept_at_the_range_end_before_a
     a_miner.shutdown().await;
 
     // Branch B grows longer, unseen by the prover's node.
-    let b_miner = miner_of(b_addr).await;
+    let b_miner = miner_of(&on_b, 3).await;
     wait_for("branch B to be longer than branch A", || async {
         let a_height = handle.tip().await.unwrap().height;
         on_b.handle().tip().await.unwrap().height.0 >= a_height.0 + LEAD

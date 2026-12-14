@@ -12,8 +12,12 @@ workspace = true
 
 [dependencies]
 ledger_core = { path = "../ledger_core" }
+ruint.workspace = true
 sha2.workspace = true
+starknet-pq-authorization-proof = { path = "../starknet-pq-authorization-proof" }
 
 [dev-dependencies]
 blake2.workspace = true
+# Fake accounts and signed transactions for node-level flows; never a normal dependency.
+fakes = { path = "../fakes" }
 proptest.workspace = true

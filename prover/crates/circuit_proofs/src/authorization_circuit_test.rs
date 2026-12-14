@@ -11,7 +11,7 @@ use stwo::core::fields::qm31::QM31;
 use crate::authorization_circuit::{AuthorizationWitness, leaf_shape, leaf_with_witness};
 use crate::stwo_backend::pad_and_preprocess;
 use crate::tx_signature::TxSignature;
-use starknet_pq_p2p::authorization_proof::{AuthorizationEntry, authorization_list_hash};
+use starknet_pq_authorization_proof::{AuthorizationEntry, authorization_list_hash};
 use starknet_pq_proof_verifier::AuthorizationProofConfig;
 
 /// Address of the first reserved wire; the circuit's eight output words sit there in order.
@@ -79,9 +79,10 @@ fn test_any_key_s_signature_holds_under_its_own_hash_and_under_no_other() {
     let mut generator = FakeTxGenerator::with_scheme(9, SignatureScheme::SlhBlake2s128s);
     let sender = generator.account();
     let signer = generator.account();
-    let body = generator.body(sender.address());
-    let transaction = signer.sign(body).expect("signs");
-    let witness = AuthorizationWitness::of(&TxSignature::of_transaction(&transaction));
+    let transaction = signer
+        .sign_action(generator.action_body(&sender))
+        .expect("signs");
+    let witness = AuthorizationWitness::of(&signature_of(&transaction));
     assert_eq!(
         witness.key_hash,
         signer.signing_key().public_key().key_hash().0.0
@@ -100,9 +101,8 @@ fn test_a_signature_on_another_transaction_fails_the_circuit() {
     let account = generator.account();
     let first = sign(&account, &mut generator);
     let second = sign(&account, &mut generator);
-    let mut witness = AuthorizationWitness::of(&TxSignature::of_transaction(&first));
-    witness.signature_words =
-        AuthorizationWitness::of(&TxSignature::of_transaction(&second)).signature_words;
+    let mut witness = AuthorizationWitness::of(&signature_of(&first));
+    witness.signature_words = AuthorizationWitness::of(&signature_of(&second)).signature_words;
     assert!(!holds(&[witness]).is_circuit_valid());
 }
 
@@ -127,8 +127,8 @@ fn test_shape_depends_only_on_the_count() {
 
 #[test]
 fn test_each_signature_adds_the_same_rows() {
-    // What the standard config's target is sized from: 338,480 BLAKE2s G-gate rows per
-    // signature, plus the list hash's.
+    // What the standard config's leaf is sized from: 338,400 BLAKE2s G-gate rows per
+    // signature, plus 80 for the list hash.
     assert_eq!(
         raw_component_sizes(&leaf_shape(1)),
         ComponentSizes {
@@ -149,6 +149,17 @@ fn test_each_signature_adds_the_same_rows() {
             blake_g_gate: 1_015_280,
         }
     );
+    // The standard leaf: 22 signatures, the most the targets hold (`eq` is the first to fill).
+    assert_eq!(
+        raw_component_sizes(&leaf_shape(22)),
+        ComponentSizes {
+            eq: 129_118,
+            qm31_ops: 1_558_688,
+            m31_to_u32: 92_224,
+            triple_xor: 744_488,
+            blake_g_gate: 7_444_880,
+        }
+    );
 }
 
 /// The leaf circuit for `witnesses`, with values.
@@ -161,14 +172,19 @@ fn signed_witnesses(count: usize) -> Vec<AuthorizationWitness> {
     let mut generator = FakeTxGenerator::with_scheme(5, SignatureScheme::SlhBlake2s128s);
     (0..count)
         .map(|_| {
-            let fake = generator.transaction().expect("signs");
-            AuthorizationWitness::of(&TxSignature::of_transaction(&fake.transaction))
+            let fake = generator.action_transaction().expect("signs");
+            AuthorizationWitness::of(&signature_of(&fake.transaction))
         })
         .collect()
 }
 
-/// A random body from `account`, signed by it.
+/// A random action of `account`, signed by it.
 fn sign(account: &FakeAccount, generator: &mut FakeTxGenerator) -> Transaction {
-    let body = generator.body(account.address());
-    account.sign(body).expect("signs")
+    let body = generator.action_body(account);
+    account.sign_action(body).expect("signs")
+}
+
+/// The one signature of `transaction`, which its owner signs alone.
+fn signature_of(transaction: &Transaction) -> TxSignature {
+    TxSignature::of_transaction(transaction).expect("the owner signs alone")
 }

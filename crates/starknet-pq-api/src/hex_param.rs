@@ -3,6 +3,7 @@
 
 use core::fmt;
 
+use ledger_core::lower_hex_digit_value;
 use serde::Serializer;
 use serde::de::{Deserialize, Deserializer, Error as _};
 use starknet_pq_p2p::hash::{Address, BlockHash, DIGEST_LEN, Digest, TxHash};
@@ -58,14 +59,6 @@ pub fn to_hex(bytes: &[u8]) -> String {
     hex
 }
 
-const fn digit_value(digit: u8) -> Option<u8> {
-    match digit {
-        b'0'..=b'9' => Some(digit - b'0'),
-        b'a'..=b'f' => Some(digit - b'a' + 10),
-        _ => None,
-    }
-}
-
 /// The bytes `hex` encodes, at most `max_bytes` of them. The length is checked before any
 /// byte is decoded, so a long string costs nothing.
 ///
@@ -86,10 +79,10 @@ pub fn from_hex(hex: &str, max_bytes: usize) -> Result<Vec<u8>, HexError> {
     let mut bytes = Vec::with_capacity(digits.len() / 2);
     for (pair_index, pair) in digits.as_chunks::<2>().0.iter().enumerate() {
         let [high, low] = *pair;
-        let high = digit_value(high).ok_or(HexError::NotLowercaseHex {
+        let high = lower_hex_digit_value(high).ok_or(HexError::NotLowercaseHex {
             index: 2 * pair_index,
         })?;
-        let low = digit_value(low).ok_or(HexError::NotLowercaseHex {
+        let low = lower_hex_digit_value(low).ok_or(HexError::NotLowercaseHex {
             index: 2 * pair_index + 1,
         })?;
         bytes.push((high << 4) | low);

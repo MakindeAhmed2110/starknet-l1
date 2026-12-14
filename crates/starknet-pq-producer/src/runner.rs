@@ -1,21 +1,22 @@
 //! One block producer as a process: the service with its peers and the chain watch, with the
 //! status that sums them up. The consensus rules and the `NodeConfig` (genesis included) are the
-//! caller's. A producer seals nothing: its block candidates go to the miners among its peers.
+//! caller's. A producer mines nothing: its block candidates go to the miners that ask for them.
 
 use core::fmt;
 use std::collections::BTreeSet;
 use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
+use starknet_pq_authorization_proof::ProofVerifier;
 use starknet_pq_net::service::{NodeEvent, NodeHandle, ServiceConfig, ServiceStopped, start};
 use starknet_pq_net::transport::NoSessionAuth;
+use starknet_pq_net::unix_clock::now_secs;
 use starknet_pq_p2p::config::NodeConfig;
 use starknet_pq_p2p::hash::{Address, BlockHash};
 use starknet_pq_p2p::node::Node;
 use starknet_pq_p2p::producer::Template;
-use starknet_pq_p2p::proof_verifier::ProofVerifier;
 use starknet_pq_p2p::rules::ConsensusRules;
 use starknet_pq_p2p::storage::{ChainTip, MemoryStorage, Storage};
 use starknet_pq_p2p::units::Height;
@@ -122,12 +123,6 @@ impl From<ServiceStopped> for RunError {
     fn from(ServiceStopped: ServiceStopped) -> Self {
         Self::Stopped
     }
-}
-
-fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_secs())
 }
 
 /// [`launch_on_storage`] on a new [`MemoryStorage`] and without a proof verifier: a producer
@@ -340,8 +335,6 @@ fn spawn_event_log(
                 Ok(NodeEvent::Template(template)) => {
                     log_template(template.as_ref(), &mut producing);
                 }
-                // A miner's candidates are its sealing loop's to log.
-                Ok(NodeEvent::BlockCandidates(_)) => {}
                 Ok(NodeEvent::PeerConnected {
                     peer,
                     addr,
@@ -423,7 +416,7 @@ fn log_template(template: Option<&Template>, producing: &mut bool) {
         Some(template) => debug!(
             target: "producer::chain",
             height = %template.height,
-            txs = template.tx_ids.len(),
+            txs = template.tx_list.len(),
             "new template"
         ),
         None => {}

@@ -6,9 +6,8 @@
 use core::fmt;
 use std::sync::Arc;
 
-use crate::authorization_proof::{CHECKPOINT_ENTRIES, ProofBytes, ProofOutput};
 use crate::authorization_record::{
-    AuthorizationRecord, DefaultRecordError, default_definition_entries,
+    AuthorizationRecord, NotTheSigners, RecordSigners, SignerKeys, check_record, covered_entries,
 };
 use crate::chain::ChainIndex;
 use crate::chain_proof::ChainProof;
@@ -16,7 +15,7 @@ use crate::hash::{BlockHash, TxHash};
 use crate::interval_size::IntervalSize;
 use crate::message::Message;
 use crate::node::{Action, DisconnectReason, Node};
-use crate::proof_verifier::{ProofCheckId, ProofVerifier};
+use crate::proof_check::ProofCheckId;
 use crate::proven_range::ProvenRange;
 use crate::proven_ranges_reply::{
     ListedRange, MAX_PROVEN_RANGES_PER_REPLY, MAX_RECORDS_PER_REPLY, ProvenRangesReply,
@@ -24,8 +23,10 @@ use crate::proven_ranges_reply::{
 };
 use crate::rules::ConsensusRules;
 use crate::storage::{Storage, WriteOp};
-use crate::transaction::TxBody;
+use crate::tx_list_entry::{TxListEntry, listed_tx_ids};
 use crate::units::{Height, PeerId};
+use starknet_pq_authorization_proof::ProofVerifier;
+use starknet_pq_authorization_proof::{CHECKPOINT_ENTRIES, ProofBytes, ProofOutput};
 
 /// `PROOF_REQUEST_TIMEOUT` of design §8.10: how long a peer has to answer a request for proven
 /// ranges before the node asks another.
@@ -41,12 +42,6 @@ pub const PROVEN_RANGES_ASK_INTERVAL_SECS: u64 = 10;
 /// it reads this many and at most one range more. A local bound on the work of a tick: a node
 /// set to replace them over a long proven chain goes through it a few ticks at a time.
 pub const REPLACE_SIGNATURES_TXS_PER_TICK: usize = 8_192;
-
-/// Whether [`PROVEN_RANGES_ASK_INTERVAL_SECS`] have passed at `now` since `asked_at`, both in
-/// seconds since the Unix epoch.
-const fn ask_interval_passed(asked_at: u64, now: u64) -> bool {
-    now >= asked_at.saturating_add(PROVEN_RANGES_ASK_INTERVAL_SECS)
-}
 
 /// A request for proven ranges that waits for its reply.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -133,10 +128,13 @@ pub enum ExtendProvenChainError {
     /// A record says the proof does not cover the transaction, and the node holds no
     /// signature of it.
     NotCoveredWithoutSignature { tx_id: TxHash },
-    /// A covered record is not one the transaction's account can have.
-    Record {
+    /// A covered record does not name `signer_keys`: the keys the block's transaction list
+    /// names for the transaction, as bits under the configs in force at its point in its
+    /// block, as executing the block found them. The header commits to the list, so the
+    /// record is not the block's (design §8.4).
+    NotTheListedKeys {
         tx_id: TxHash,
-        error: DefaultRecordError,
+        signer_keys: SignerKeys,
     },
     /// The range at `index` has no entry: no proof covers it, and a prover closes no such
     /// range (design §8.4).
@@ -180,7 +178,13 @@ impl fmt::Display for ExtendProvenChainError {
                 formatter,
                 "{tx_id} is listed as not covered, and the node holds no signature of it"
             ),
-            Self::Record { tx_id, error } => write!(formatter, "the record of {tx_id}: {error}"),
+            Self::NotTheListedKeys { tx_id, signer_keys } => write!(
+                formatter,
+                "the record of {tx_id}: {}",
+                NotTheSigners {
+                    signer_keys: *signer_keys
+                }
+            ),
             Self::EmptyRange { index } => write!(formatter, "range {index} has no entry"),
             Self::TooManyEntries { num_entries } => write!(
                 formatter,
@@ -204,7 +208,7 @@ impl ExtendProvenChainError {
         match self {
             Self::WrongFormat { .. }
             | Self::RecordCount { .. }
-            | Self::Record { .. }
+            | Self::NotTheListedKeys { .. }
             | Self::EmptyRange { .. }
             | Self::TooManyEntries { .. }
             | Self::ProofRejected => true,
@@ -238,6 +242,16 @@ pub(crate) fn count_of(num_items: usize) -> u64 {
     u64::try_from(num_items).expect("a count of items in memory fits a u64")
 }
 
+/// One block of a range a node derives: its transactions' IDs, the keys that signed each,
+/// and the record of each, all in block order.
+#[derive(Clone, Copy)]
+pub(crate) struct RangeBlock<'a> {
+    pub(crate) block_hash: BlockHash,
+    pub(crate) tx_ids: &'a [TxHash],
+    pub(crate) signers: &'a [RecordSigners],
+    pub(crate) records: &'a [AuthorizationRecord],
+}
+
 /// A range of a listing as the node derived it from its own blocks.
 pub(crate) struct DerivedRange {
     pub(crate) range: ProvenRange,
@@ -248,28 +262,27 @@ pub(crate) struct DerivedRange {
 impl DerivedRange {
     /// The range at `index` of a listing, which starts after the block `after` and ends at
     /// `last`: its row, with the digest of its entries, and the records of its blocks.
-    /// `blocks` are the range's blocks in chain order, each with the bodies of its
-    /// transactions and one record per body; the entries are derived from them under the
-    /// default definition (design §8.3).
+    /// `blocks` are the range's blocks in chain order, each with the IDs of its
+    /// transactions, the keys that signed each and one record per transaction; the entries
+    /// are those of the covered ones ([`covered_entries`], design §8.3). The caller has the
+    /// keys of a transaction be the ones its block's transaction list names, and has checked
+    /// each covered record against their bits ([`check_record`]).
     pub(crate) fn derive<'a>(
         verifier: &dyn ProofVerifier,
         index: usize,
         after: BlockHash,
         (last, last_height): (BlockHash, Height),
-        blocks: impl IntoIterator<Item = (BlockHash, &'a [TxBody], &'a [AuthorizationRecord])>,
+        blocks: impl IntoIterator<Item = RangeBlock<'a>>,
     ) -> Result<Self, ExtendProvenChainError> {
         let mut entries = Vec::new();
         let mut block_records = Vec::new();
-        for (block_hash, bodies, records) in blocks {
-            for (body, record) in bodies.iter().zip(records) {
-                entries.extend(default_definition_entries(body, *record).map_err(|error| {
-                    ExtendProvenChainError::Record {
-                        tx_id: body.tx_hash(),
-                        error,
-                    }
-                })?);
+        for block in blocks {
+            for ((tx_id, signers), record) in
+                block.tx_ids.iter().zip(block.signers).zip(block.records)
+            {
+                entries.extend(covered_entries(*tx_id, *record, signers));
             }
-            block_records.push((block_hash, records.to_vec()));
+            block_records.push((block.block_hash, block.records.to_vec()));
         }
         let digest = verifier
             .range_digest(&entries)
@@ -420,7 +433,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// Whether `proof`, which the node asked to have verified under the name `check`
     /// ([`Action::VerifyProof`]), verifies with the output it named. If it does, the node
     /// writes what it derived of the listing, provided its chain is still the one the
-    /// listing was derived on; for an interval it first executes the blocks (design §8.5).
+    /// listing was derived on; for an interval that includes the writes of the blocks, which
+    /// it executed before it asked (design §8.5).
     /// A proof that does not verify is the fault of the peer that sent it, which is
     /// disconnected if it is still connected. A peer that left meanwhile changes nothing
     /// else: a listing whose proof verifies holds whoever sent it.
@@ -839,28 +853,36 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 let records = self.storage.block_records(block_hash).expect(
                     "a stored range's blocks have their records, written and dropped with it",
                 );
-                let tx_ids = self.stored_block_tx_ids(block_hash);
+                let tx_list = self
+                    .storage
+                    .block_txs(block_hash)
+                    .expect("a stored block's transaction list is stored with it");
                 assert_eq!(
                     records.len(),
-                    tx_ids.len(),
+                    tx_list.len(),
                     "a block's records are one per transaction, checked when they are written"
                 );
-                num_txs += tx_ids.len();
-                let signed_covered: Vec<TxHash> = tx_ids
+                num_txs += tx_list.len();
+                let signed_covered: Vec<TxListEntry> = tx_list
                     .into_iter()
                     .zip(records)
-                    .filter(|(tx_id, record)| {
+                    .filter(|(entry, record)| {
                         *record != AuthorizationRecord::NotCovered
-                            && self.storage.proven_by(*tx_id).is_none()
+                            && self.storage.proven_by(entry.tx_id).is_none()
                     })
-                    .map(|(tx_id, _)| tx_id)
+                    .map(|(entry, _)| entry)
                     .collect();
-                ops.extend(self.block_bodies(&signed_covered).into_iter().map(|body| {
-                    WriteOp::PutProvenBody {
+                // Each is held with signatures, which the node verified, of the keys the block
+                // lists or of other keys: the row keeps the keys the proof covers, which are
+                // the list's, checked against the record when the range was stored.
+                let signed_bodies = self.stored_signed_bodies(&listed_tx_ids(&signed_covered));
+                ops.extend(signed_bodies.into_iter().zip(&signed_covered).map(
+                    |((body, _), entry)| WriteOp::PutProvenBody {
                         body,
+                        signers: entry.signers(),
                         after: range.after,
-                    }
-                }));
+                    },
+                ));
             }
             (range_start, range_start_height) = (range.last, range.last_height);
         }
@@ -981,8 +1003,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
 
     /// One range of a listing, the one at `index`, which starts after the block `range_start`
     /// at `range_start_height`: its row with the digest of its entries, and the records of
-    /// each of its blocks. The entries are derived from the bodies the node holds (design
-    /// §8.3), under the default definition.
+    /// each of its blocks. The entries are derived from the keys each block's transaction list
+    /// names (design §8.3), whichever copy of a transaction the node holds.
     fn derive_range(
         &self,
         verifier: &dyn ProofVerifier,
@@ -1006,18 +1028,43 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 .chain
                 .main_chain_at(Height(height))
                 .expect("a height at or below a block of the current chain");
-            let tx_ids = self.stored_block_tx_ids(block_hash);
+            let tx_list = self
+                .storage
+                .block_txs(block_hash)
+                .expect("a stored block's transaction list is stored with it");
+            let tx_ids = listed_tx_ids(&tx_list);
             let (records, rest) = records_left
                 .split_at_checked(tx_ids.len())
                 .ok_or(ExtendProvenChainError::RecordCount { index })?;
             records_left = rest;
+            // A covered record names exactly the keys the block lists for the transaction, as
+            // executing the block found them under the configs in force at its point.
+            let signer_keys = self.storage.block_signer_keys(block_hash).expect(
+                "a block of the current chain above genesis has the keys that signed its \
+                 transactions, written when it connected",
+            );
+            assert_eq!(
+                signer_keys.len(),
+                tx_ids.len(),
+                "a block's signer keys are one per transaction, as execution wrote them"
+            );
+            for ((tx_id, record), signer_keys) in tx_ids.iter().zip(records).zip(signer_keys) {
+                check_record(*record, signer_keys).map_err(|NotTheSigners { signer_keys }| {
+                    ExtendProvenChainError::NotTheListedKeys {
+                        tx_id: *tx_id,
+                        signer_keys,
+                    }
+                })?;
+            }
             if let Some((tx_id, _)) = tx_ids.iter().zip(records).find(|(tx_id, record)| {
                 **record == AuthorizationRecord::NotCovered
                     && self.storage.proven_by(**tx_id).is_some()
             }) {
                 return Err(ExtendProvenChainError::NotCoveredWithoutSignature { tx_id: *tx_id });
             }
-            blocks.push((block_hash, self.block_bodies(&tx_ids), records));
+            // The entries are of the keys the block lists, whichever copy the node holds.
+            let signers: Vec<RecordSigners> = tx_list.iter().map(TxListEntry::signers).collect();
+            blocks.push((block_hash, tx_ids, signers, records));
         }
         if !records_left.is_empty() {
             return Err(ExtendProvenChainError::RecordCount { index });
@@ -1029,7 +1076,12 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             (listed_range.last, last_height),
             blocks
                 .iter()
-                .map(|(block_hash, bodies, records)| (*block_hash, bodies.as_slice(), *records)),
+                .map(|(block_hash, tx_ids, signers, records)| RangeBlock {
+                    block_hash: *block_hash,
+                    tx_ids,
+                    signers,
+                    records,
+                }),
         )
     }
 
@@ -1168,6 +1220,12 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     fn is_on_current_chain(&self, block_hash: BlockHash, height: Height) -> bool {
         self.storage.main_chain_at(height) == Some(block_hash)
     }
+}
+
+/// Whether [`PROVEN_RANGES_ASK_INTERVAL_SECS`] have passed at `now` since `asked_at`, both in
+/// seconds since the Unix epoch.
+const fn ask_interval_passed(asked_at: u64, now: u64) -> bool {
+    now >= asked_at.saturating_add(PROVEN_RANGES_ASK_INTERVAL_SECS)
 }
 
 #[cfg(test)]

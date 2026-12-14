@@ -73,11 +73,11 @@ fn test_two_keys_may_sign_one_transaction() {
     // entry, as for an account whose definition has two keys.
     let mut generator = FakeTxGenerator::with_scheme(3, SignatureScheme::SlhBlake2s128s);
     let (first, second) = (generator.account(), generator.account());
-    let body = generator.body(first.address());
-    let signatures = [
-        TxSignature::of_transaction(&first.sign(body.clone()).expect("signs")),
-        TxSignature::of_transaction(&second.sign(body).expect("signs")),
-    ];
+    let body = generator.action_body(&first);
+    let signatures = [&first, &second].map(|account| {
+        TxSignature::of_transaction(&account.sign_action(body.clone()).expect("signs"))
+            .expect("the owner signs alone")
+    });
     assert_eq!(check_signatures(&signatures), Ok(()));
     assert_eq!(signatures[0].tx_id, signatures[1].tx_id);
     assert_eq!(
@@ -94,6 +94,9 @@ fn test_two_keys_may_sign_one_transaction() {
 fn signed(scheme: SignatureScheme, count: usize) -> Vec<TxSignature> {
     let mut generator = FakeTxGenerator::with_scheme(3, scheme);
     (0..count)
-        .map(|_| TxSignature::of_transaction(&generator.transaction().expect("signs").transaction))
+        .map(|_| {
+            TxSignature::of_transaction(&generator.action_transaction().expect("signs").transaction)
+                .expect("the owner signs alone")
+        })
         .collect()
 }

@@ -40,9 +40,9 @@ fn aux_block() -> AuxBlock {
         chain_id: ChainId(0x5350),
         previous_block_hash: BlockHash(Digest(reversed(counting_bytes(0xa1)))),
         coinbase_value: 5_000_000_000,
-        bits: CompactTarget(0x1d00_ffff),
+        bits: CompactTarget::from_bits(0x1d00_ffff).unwrap(),
         height: Height(1_234_567),
-        full_target: FullTarget(full_target),
+        full_target: FullTarget::from_be_bytes(full_target),
     }
 }
 
@@ -171,14 +171,54 @@ fn the_largest_numbers_of_each_field_are_accepted() {
     answer["chainid"] = json!(u32::MAX);
     answer["coinbasevalue"] = json!(u64::MAX);
     answer["height"] = json!(u64::MAX);
-    answer["bits"] = json!("ffffffff");
     assert_eq!(
         AuxBlock::from_json(&answer),
         Ok(AuxBlock {
             chain_id: ChainId(u32::MAX),
             coinbase_value: u64::MAX,
             height: Height(u64::MAX),
-            bits: CompactTarget(u32::MAX),
+            ..aux_block()
+        })
+    );
+}
+
+#[test]
+fn bits_are_the_compact_target_of_a_header_from_the_hardest_to_the_easiest() {
+    for accepted in [CompactTarget::HARDEST, CompactTarget::EASIEST] {
+        assert_eq!(
+            AuxBlock::from_json(&answer_with("bits", json!(accepted.to_string()))),
+            Ok(AuxBlock {
+                bits: accepted,
+                ..aux_block()
+            })
+        );
+    }
+    let refused = [
+        ("00000000", CompactTargetError::Zero),
+        ("ffffffff", CompactTargetError::Negative),
+        ("23000100", CompactTargetError::Overflow),
+        // The hardest target's mantissa with a size one lower: 2^56, where the hardest is 2^64.
+        ("08010000", CompactTargetError::HarderThanHardest),
+        ("2100ffff", CompactTargetError::EasierThanEasiest),
+        // The target of `1d00ff00`, written with a size one larger.
+        ("1e0000ff", CompactTargetError::NotCanonical),
+    ];
+    for (bits_hex, error) in refused {
+        assert_eq!(
+            AuxBlock::from_json(&answer_with("bits", json!(bits_hex))),
+            Err(AuxBlockError::Bits(error)),
+            "{bits_hex}"
+        );
+    }
+}
+
+#[test]
+fn the_full_target_is_any_256_bit_number_whatever_the_bits() {
+    let answer = answer_with("target", json!("ff".repeat(32)));
+    assert_eq!(
+        AuxBlock::from_json(&answer),
+        Ok(AuxBlock {
+            full_target: FullTarget::from_be_bytes([0xff; 32]),
             ..aux_block()
         })
     );

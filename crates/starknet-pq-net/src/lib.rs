@@ -10,6 +10,7 @@
 //! - [`proof_check_stats`]: the authorization proofs the service verified for its node, off
 //!   its own task.
 //! - [`service`]: the loop that runs a node on its peers, and the handle to it.
+//! - [`unix_clock`]: the wall clock every process of a node reads the time from.
 //!
 //! Not here yet:
 //! - Discovery (design §1). The `starknet-pq-discv5` crate is vendored in
@@ -26,3 +27,4 @@ pub mod peer_manager;
 pub mod proof_check_stats;
 pub mod service;
 pub mod transport;
+pub mod unix_clock;

@@ -2,6 +2,12 @@
 //! that holds a ban does not dial the banned address while the ban lasts, even when the
 //! address is one of its configured peers, and refuses a connection from it at accept.
 
+#![expect(
+    clippy::unwrap_used,
+    reason = "a helper of a flow test fails the test by panicking"
+)]
+
+use starknet_pq_p2p::compact_target::CompactTarget;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::num::NonZeroU64;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -11,6 +17,7 @@ use ledger_core::{
 };
 use starknet_pq_net::service::{NodeHandle, ServiceConfig, start};
 use starknet_pq_net::transport::NoSessionAuth;
+use starknet_pq_p2p::aux_pow::ChainId;
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::config::NodeConfig;
 use starknet_pq_p2p::hash::{Address, BlockHash};
@@ -18,10 +25,9 @@ use starknet_pq_p2p::merkle::tx_list_root;
 use starknet_pq_p2p::node::Node;
 use starknet_pq_p2p::pool::PoolLimits;
 use starknet_pq_p2p::rules::{BasePriceRule, FixedTargetRules};
-use starknet_pq_p2p::seal::ChainId;
 use starknet_pq_p2p::storage::{MemoryStorage, Storage, WriteOp};
 use starknet_pq_p2p::transaction::SignatureScheme;
-use starknet_pq_p2p::units::{NetworkId, ProtocolVersion, Target};
+use starknet_pq_p2p::units::{NetworkId, ProtocolVersion};
 use starknet_pq_p2p::waiting::WaitingLimits;
 use tokio::io::AsyncReadExt;
 use tokio::net::{TcpListener, TcpStream};
@@ -47,15 +53,15 @@ fn delay_params() -> DelayParams {
         },
         BLOCK_GAS_LIMIT,
     )
-    .expect("the alert delays are within the longest transfer delay")
+    .expect("a full block covers the heaviest delayed transfer")
 }
 
 fn node_config() -> NodeConfig {
     NodeConfig {
         network: NETWORK,
         relay_txs: true,
-        min_version: ProtocolVersion::V9,
-        max_version: ProtocolVersion::V9,
+        min_version: ProtocolVersion::V5,
+        max_version: ProtocolVersion::V5,
         genesis: BlockHeader {
             parent_hash: BlockHash::default(),
             tx_list_commitment: tx_list_root(&[]),
@@ -64,12 +70,11 @@ fn node_config() -> NodeConfig {
             base_price: 1,
             reward_address: Address::default(),
             timestamp: 1_700_000_000,
-            difficulty_target: Target::EASIEST,
+            difficulty_target: CompactTarget::EASIEST,
         },
         genesis_accounts: Vec::new(),
         signature_scheme: SignatureScheme::SlhBlake2s128s,
         block_gas_limit: 10_000_000,
-        gas_max: 1_000_000,
         delay_params: delay_params(),
         max_txs_per_block: 64,
         max_headers_per_reply: 100,
@@ -98,7 +103,6 @@ fn node_config() -> NodeConfig {
         invalid_cache_size: 64,
         known_inventory_size: 256,
         producer: None,
-        seals_candidates: false,
         replace_proven_signatures: false,
     }
 }
@@ -128,7 +132,7 @@ async fn start_listening_with_localhost_banned_at(
     }]);
     let rules = FixedTargetRules {
         chain_id: ChainId(0x5350),
-        target: Target::EASIEST,
+        target: CompactTarget::EASIEST,
         base_price: BasePriceRule::constant(NonZeroU64::MIN),
         reward: 1,
     };

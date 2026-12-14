@@ -4,8 +4,9 @@ use circuit_proofs::TxSignature;
 use fakes::FakeTxGenerator;
 use ledger_core::{DecodeError, Encode, SignatureScheme, decode_exact};
 
-use starknet_pq_p2p::authorization_proof::MAX_AUTHORIZATION_PROOF_BYTES;
+use starknet_pq_authorization_proof::MAX_AUTHORIZATION_PROOF_BYTES;
 
+use crate::range_policy::MAX_RANGE_SIGNATURES;
 use crate::worker_protocol::{
     JobId, MAX_PROVER_MESSAGE_BYTES, MAX_WORKER_MESSAGE_BYTES, NotProvenReason, ProofToCombine,
     ProtocolError, ProverMessage, WorkerMessage, read_message, write_message,
@@ -16,7 +17,13 @@ fn signatures(count: usize) -> Vec<TxSignature> {
     let mut generator = FakeTxGenerator::with_scheme(7, SignatureScheme::SlhBlake2s128s);
     (0..count)
         .map(|_| {
-            TxSignature::of_transaction(&generator.transaction().expect("a fake signs").transaction)
+            TxSignature::of_transaction(
+                &generator
+                    .action_transaction()
+                    .expect("a fake signs")
+                    .transaction,
+            )
+            .expect("the owner signs alone")
         })
         .collect()
 }
@@ -138,7 +145,7 @@ fn test_malformed_messages_are_refused() {
         Err(DecodeError::LengthOverCap {
             type_name: "ProverMessage.signatures",
             len: u64::from(u32::MAX),
-            cap: crate::range_policy::MAX_RANGE_SIGNATURES,
+            cap: MAX_RANGE_SIGNATURES,
         })
     );
     // A proof of no bytes, and one cut short.

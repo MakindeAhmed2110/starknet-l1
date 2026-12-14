@@ -7,6 +7,8 @@
 
 use core::fmt;
 
+use crate::delay_bounds::MAX_DELAY_BOUND_SECONDS;
+use crate::encoding::{Encode, encode_list};
 use crate::transaction_kinds::{AlertLevel, MAX_ALERT_LEVEL};
 
 /// The most steps a network's table holds: one per alert level above [`AlertLevel::None`],
@@ -23,6 +25,9 @@ pub enum AlertDelaysError {
     ZeroStep { level: AlertLevel },
     /// The step of `level` is not longer than the step of the level below it.
     NotLongerThanLowerLevel { level: AlertLevel },
+    /// The step of `level` is above [`MAX_DELAY_BOUND_SECONDS`], the longest delay any
+    /// network allows.
+    StepAboveMaxDelayBound { level: AlertLevel },
 }
 
 impl fmt::Display for AlertDelaysError {
@@ -40,6 +45,11 @@ impl fmt::Display for AlertDelaysError {
                 "the step of alert level {level} is not longer than the step of the level \
                  below it"
             ),
+            Self::StepAboveMaxDelayBound { level } => write!(
+                formatter,
+                "the step of alert level {level} is above {MAX_DELAY_BOUND_SECONDS} s, the \
+                 longest delay any network allows"
+            ),
         }
     }
 }
@@ -47,12 +57,13 @@ impl fmt::Display for AlertDelaysError {
 impl std::error::Error for AlertDelaysError {}
 
 /// The steps of a network's alerts, in seconds of block time: the step of level 1 first.
-/// Built only through [`Self::new`], which keeps three rules: at most [`MAX_ALERT_STEPS`]
-/// steps, each of at least a second, each longer than the one before. So a higher level
-/// always lasts longer, and the longest step is the last.
+/// Built only through [`Self::new`], which keeps four rules: at most [`MAX_ALERT_STEPS`]
+/// steps, each of at least a second and at most [`MAX_DELAY_BOUND_SECONDS`], each longer than
+/// the one before. So a higher level always lasts longer, and the longest step is the last.
 ///
-/// That the longest step is at most the longest transfer delay of the network is checked
-/// where the two are put together ([`DelayParams::new`](crate::DelayParams::new)).
+/// The longest step is the most an alert can make a transfer wait after its request
+/// (`MAX_DELAY_PERIOD` of the requirements). It is not bound by the longest transfer delay an
+/// account may set: an alert may hold a transfer longer than its owner could.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct AlertDelays {
     /// The steps, then 0 in every entry past `num_steps`, so that two tables of the same
@@ -75,8 +86,9 @@ impl AlertDelays {
     ///
     /// [`AlertDelaysError::TooManySteps`] for more than [`MAX_ALERT_STEPS`] entries, and
     /// otherwise, for the lowest level that breaks one, [`AlertDelaysError::ZeroStep`] when
-    /// its step is 0 and [`AlertDelaysError::NotLongerThanLowerLevel`] when its step is not
-    /// above the step of the level below it.
+    /// its step is 0, [`AlertDelaysError::StepAboveMaxDelayBound`] when its step is above
+    /// [`MAX_DELAY_BOUND_SECONDS`], and [`AlertDelaysError::NotLongerThanLowerLevel`] when its
+    /// step is not above the step of the level below it.
     pub fn new(step_seconds: &[u64]) -> Result<Self, AlertDelaysError> {
         if step_seconds.len() > MAX_ALERT_STEPS {
             return Err(AlertDelaysError::TooManySteps {
@@ -88,6 +100,9 @@ impl AlertDelays {
         for (step, level) in step_seconds.iter().zip(&AlertLevel::ALL[1..]) {
             if *step == 0 {
                 return Err(AlertDelaysError::ZeroStep { level: *level });
+            }
+            if *step > MAX_DELAY_BOUND_SECONDS {
+                return Err(AlertDelaysError::StepAboveMaxDelayBound { level: *level });
             }
             if *step <= shorter_step_seconds {
                 return Err(AlertDelaysError::NotLongerThanLowerLevel { level: *level });
@@ -121,6 +136,17 @@ impl AlertDelays {
             Some(last_step_index) => self.step_seconds[last_step_index],
             None => 0,
         }
+    }
+}
+
+/// The steps as a list: a `u32` count, then each step in seconds as a `u64`.
+impl Encode for AlertDelays {
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        let Self {
+            step_seconds,
+            num_steps,
+        } = self;
+        encode_list(&step_seconds[..*num_steps], out);
     }
 }
 

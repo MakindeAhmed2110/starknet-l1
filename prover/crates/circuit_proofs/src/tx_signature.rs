@@ -1,7 +1,7 @@
 //! One signature for a proof to cover: the transaction it signs, and the key with its signature.
 
 use ledger_core::{Authorization, Decode, DecodeError, Encode, Reader, Transaction, TxHash};
-use starknet_pq_p2p::authorization_proof::AuthorizationEntry;
+use starknet_pq_authorization_proof::AuthorizationEntry;
 
 /// A signature on a transaction, as a prover takes it: the transaction's ID, which the
 /// signature signs, and the key with its signature. Whose key it is, and whether it may sign
@@ -17,12 +17,14 @@ pub struct TxSignature {
 }
 
 impl TxSignature {
-    /// The one signature of `transaction`, a transaction of the default definition.
-    pub fn of_transaction(transaction: &Transaction) -> Self {
-        Self {
-            tx_id: transaction.body.tx_hash(),
-            authorization: transaction.authorization.clone(),
-        }
+    /// The signature of `transaction` when it carries exactly one, the owner's alone or the
+    /// guardian's alone (`Transaction::sole_signature`), on the transaction's ID. `None` for
+    /// a transaction both sign: it has two signatures, each a [`TxSignature`] of its own.
+    pub fn of_transaction(transaction: &Transaction) -> Option<Self> {
+        Some(Self {
+            tx_id: transaction.tx_hash(),
+            authorization: transaction.sole_signature()?.clone(),
+        })
     }
 
     /// What a proof states of this signature: the transaction ID with the hash of the key.

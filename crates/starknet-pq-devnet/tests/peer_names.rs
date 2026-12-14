@@ -3,8 +3,9 @@
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
-use starknet_pq_devnet::chain_params::ChainParams;
+use starknet_pq_devnet::chain_params::{ChainParams, reward_address};
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, launch};
+use starknet_pq_devnet::local_miner::LocalMiner;
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::{Height, NetworkId};
 
@@ -27,14 +28,13 @@ fn config(producer_id: Option<u64>, peer_names: Vec<String>) -> DevnetConfig {
         },
         relay_txs: true,
         producer_id,
-        miner: false,
-        job_refresh: Duration::from_secs(1),
         payment_interval: None,
         split_accounts: false,
         seed: 1,
         data_dir: None,
         metrics_listen: None,
         api_listen: None,
+        mining_rpc: None,
         wallet_accounts: None,
         status_interval: Duration::from_secs(1),
         run_for: None,
@@ -49,7 +49,7 @@ async fn a_peer_given_by_name_is_resolved_and_dialed() {
     let producer = launch(&config(Some(1), vec![])).await.unwrap();
     let producer_addr = producer.handle().local_addr().unwrap();
     let port = producer_addr.port();
-    let miner = launch(&config(None, vec![]).miner_of_network(vec![producer_addr]))
+    let miner = LocalMiner::launch(&producer, reward_address(1))
         .await
         .unwrap();
     // `localhost` may resolve to an IPv6 address too, where nothing listens: the IPv4 one

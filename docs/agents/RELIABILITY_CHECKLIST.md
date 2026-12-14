@@ -19,12 +19,16 @@ mistakes into questions a diff can answer.
 | 8 | A message of the peer protocol, or the order in which messages are handled | A peer that sends the message at the wrong time, twice, or never cannot stall the node or grow its memory without bound. | `docs/agents/WORKING_DESIGN.md` |
 | 9 | A CI workflow, a gate script, `deny.toml`, or a rule or instruction file | The PR description says so in its first line and gives the reason. A change that makes a check weaker is never bundled with the change the check would judge. | `AGENTS.md` (How changes land: a change merges once its gates pass, so it must not relax its own) |
 | 10 | A test that waits on time, sockets or another process | It polls a condition with a deadline and has no retry around the assertion. A fixed wait appears only to show that something has not happened, with a comment saying so. | `.claude/rules/testing.md` (flaky tests) |
+| 11 | Anything: every change, its title and its description | Nothing in them is private: no link to a page that is not public (shared chats or documents, a Claude Code session link, Slack, Google Docs, Notion, share sites, a private repository or its CI runs; the `pr-title` check refuses the known ones in a title or description), no name of a private repository or organization, no person named except by their public GitHub handle, no internal hostname, IP address or cloud project ID (the devnet cluster `dev-01` may be named), no credential, and no reference to an unpublished document beyond saying that it exists. The title and description are checked too, since they become the squash commit's message. | `AGENTS.md` (golden rules: `main` is published read-only, every merged commit included) |
 
 ## Adding and removing rows
 
 - The rows above are the starting set. Rows 1 to 9 restate rules the repository already had,
-  and row 10 the rule on flaky tests that was added with this list; each names its source in
-  the last column. Only row 3 comes from a mistake that happened.
+  row 10 the rule on flaky tests that was added with this list, and row 11 the rule that
+  nothing private is published; each names its source in the last column. Only row 3 comes
+  from a mistake that happened.
+- A row is also added when a rule of `AGENTS.md` asks reviewers for a check a diff can show;
+  its last column names the rule.
 - From here on, a row is added when the same kind of mistake reached review or `main` in two
   PRs and its trigger can be read from a diff. Its last column names those PRs. A mistake seen
   once gets a test, not a row.

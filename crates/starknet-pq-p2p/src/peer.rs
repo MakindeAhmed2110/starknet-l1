@@ -4,11 +4,11 @@
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::net::IpAddr;
 
-use crate::block::BlockHeader;
+use crate::aux_pow::AuxPow;
 use crate::hash::{BlockHash, Digest};
 use crate::recent::RecentSet;
-use crate::seal::Seal;
 use crate::storage::StoredHeader;
+use crate::tx_list_entry::TxListEntry;
 use crate::units::{PeerId, ProtocolVersion, Work};
 
 /// Who opened the connection.
@@ -16,6 +16,14 @@ use crate::units::{PeerId, ProtocolVersion, Work};
 pub enum Direction {
     Inbound,
     Outbound,
+}
+
+/// How many peers a node is connected to, by who opened the connection. A peer is counted
+/// from the moment its connection is up, before its handshake.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PeerCounts {
+    pub num_inbound: usize,
+    pub num_outbound: usize,
 }
 
 /// A connected peer.
@@ -26,12 +34,6 @@ pub struct Peer {
     /// Whether the peer wants transaction announcements (a pool peer). Set by its `Handshake`;
     /// `None` until then.
     pub relay_txs: Option<bool>,
-    /// Whether the peer is a miner: it is sent this node's block candidates. Set by its
-    /// `Handshake`.
-    pub seals_candidates: bool,
-    /// The newest block candidate the peer sent that extends this node's tip. Kept only by a
-    /// miner.
-    pub candidate: Option<BlockHeader>,
     /// The protocol version agreed with the peer.
     pub version: Option<ProtocolVersion>,
     pub claimed_tip: Option<BlockHash>,
@@ -54,13 +56,13 @@ pub struct Peer {
     /// sync resumes, and the parent the next page must link to.
     pub last_header: Option<StoredHeader>,
     /// Headers from this peer's header sync, checked for links and proof of work (design §3.5
-    /// step 1), whose transaction-ID lists are still to be requested, in chain order (step 4).
+    /// step 1), whose transaction lists are still to be requested, in chain order (step 4).
     pub header_queue: VecDeque<StoredHeader>,
-    /// Headers whose transaction-ID lists were requested with `GetBlockTxIds`, in chain order.
+    /// Headers whose transaction lists were requested with `GetBlockTxIds`, in chain order.
     pub tx_ids_in_flight: VecDeque<StoredHeader>,
-    /// The seals of the headers in `header_queue` and `tx_ids_in_flight`, by block hash: a
-    /// queued header becomes a block with the seal it came with.
-    pub queued_seals: HashMap<BlockHash, Seal>,
+    /// The AuxPoWs of the headers in `header_queue` and `tx_ids_in_flight`, by block hash: a
+    /// queued header becomes a block with the AuxPoW it came with.
+    pub queued_aux_pows: HashMap<BlockHash, AuxPow>,
     /// Seconds since the Unix epoch by which the `GetBlockTxIds` in flight must be answered.
     /// Read only while `tx_ids_in_flight` is not empty.
     pub tx_ids_deadline: u64,
@@ -81,8 +83,6 @@ impl Peer {
             ip,
             direction,
             relay_txs: None,
-            seals_candidates: false,
-            candidate: None,
             version: None,
             claimed_tip: None,
             claimed_work: Work::ZERO,
@@ -95,7 +95,7 @@ impl Peer {
             last_header: None,
             header_queue: VecDeque::new(),
             tx_ids_in_flight: VecDeque::new(),
-            queued_seals: HashMap::new(),
+            queued_aux_pows: HashMap::new(),
             tx_ids_deadline: 0,
             sync_queue: VecDeque::new(),
             sync_in_flight: BTreeSet::new(),
@@ -141,14 +141,22 @@ pub struct InFlightRequest {
     pub fallbacks: VecDeque<PeerId>,
     /// Seconds since the Unix epoch after which the request is considered lost.
     pub deadline: u64,
+    /// The copy asked of `asked`: the one signed by this entry's keys, asked with
+    /// `GetListedTxs`, or `None` for any copy, asked with `GetTxs` (design §4.5 step 5).
+    pub entry: Option<TxListEntry>,
+    /// The entries `asked` answered without a copy, so that it is not asked for them again.
+    /// Emptied when the request moves to a fallback.
+    pub declined: Vec<TxListEntry>,
 }
 
 impl InFlightRequest {
-    pub fn new(asked: PeerId, deadline: u64) -> Self {
+    pub fn new(asked: PeerId, deadline: u64, entry: Option<TxListEntry>) -> Self {
         Self {
             asked,
             fallbacks: VecDeque::new(),
             deadline,
+            entry,
+            declined: Vec::new(),
         }
     }
 

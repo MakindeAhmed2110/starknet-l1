@@ -14,6 +14,11 @@ license = "Apache-2.0"
 [workspace.lints.rust]
 unsafe_code = "forbid"
 
+# Tests may unwrap (`clippy.toml`); other code returns a typed error or names the guarantee in
+# an `expect`.
+[workspace.lints.clippy]
+unwrap_used = "deny"
+
 [workspace.dependencies]
 blake2 = "0.10.6"
 # The verifier crates of the public proving repo, pinned to the revision the prover workspace
@@ -33,9 +38,12 @@ stwo-constraint-framework = { git = "https://github.com/starkware-libs/proving",
 # uses it.
 slh-dsa = { version = "=0.2.0-rc.5", default-features = false, features = ["zeroize"] }
 proptest = "1.6.0"
+# 256-bit integers, for chain work and targets as Bitcoin computes them. Already in the tree
+# through the proving repo's verifier crates.
+ruint = { version = "1.21", default-features = false }
 # SHAKE, for the FIPS 205 known-answer tests of the generic SLH-DSA in ledger_core. Test-only.
 sha3 = { version = "0.11", default-features = false }
-# SHA-256, for the Bitcoin-format proof of work that seals a merge-mined block. Already in the
+# SHA-256, for the Bitcoin-format proof of work of a merge-mined block. Already in the
 # tree through slh-dsa.
 sha2 = { version = "0.11", default-features = false }
 zeroize = "1.8"

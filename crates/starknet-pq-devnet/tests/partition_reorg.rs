@@ -5,13 +5,19 @@
 //!
 //! The partition is made deterministic by shutting the first producer down before the
 //! second one is started, so the follower's chain stands still while the heavier one grows.
-//! Each side has its own miner, connected to that side's producer alone.
+//! Each side has its own miner, on the mining calls of that side's producer.
+
+#![expect(
+    clippy::unwrap_used,
+    reason = "a helper of a flow test fails the test by panicking"
+)]
 
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use starknet_pq_devnet::chain_params::{BLOCK_REWARD, ChainParams, FUNDED_BALANCE, reward_address};
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, DevnetProducer, launch};
+use starknet_pq_devnet::local_miner::LocalMiner;
 use starknet_pq_p2p::storage::{AccountRecord, AlertLevel};
 use starknet_pq_p2p::transaction::{Amount, Nonce, SignatureScheme};
 use starknet_pq_p2p::units::{Height, NetworkId};
@@ -46,8 +52,6 @@ fn config(peers: Vec<SocketAddr>, producer_id: Option<u64>) -> DevnetConfig {
         params: PARAMS,
         relay_txs: true,
         producer_id,
-        miner: false,
-        job_refresh: Duration::from_secs(1),
         payment_interval: None,
         split_accounts: false,
         seed: 2,
@@ -56,6 +60,7 @@ fn config(peers: Vec<SocketAddr>, producer_id: Option<u64>) -> DevnetConfig {
         data_dir: None,
         metrics_listen: None,
         api_listen: None,
+        mining_rpc: None,
         wallet_accounts: None,
         verbose: false,
         proof_format: None,
@@ -92,7 +97,7 @@ async fn a_follower_switches_to_a_heavier_chain_mined_apart_and_reverts_its_stat
     // chain.
     let first_producer = launch(&config(vec![], Some(FIRST_PRODUCER))).await.unwrap();
     let first_addr = first_producer.handle().local_addr().unwrap();
-    let first_miner = launch(&config(vec![], None).miner_of_network(vec![first_addr]))
+    let first_miner = LocalMiner::launch(&first_producer, reward_address(FIRST_PRODUCER))
         .await
         .unwrap();
     let follower = launch(&config(vec![first_addr], None)).await.unwrap();
@@ -152,7 +157,7 @@ async fn a_follower_switches_to_a_heavier_chain_mined_apart_and_reverts_its_stat
         .await
         .unwrap();
     let second_addr = second_producer.handle().local_addr().unwrap();
-    let second_miner = launch(&config(vec![], None).miner_of_network(vec![second_addr]))
+    let second_miner = LocalMiner::launch(&second_producer, reward_address(SECOND_PRODUCER))
         .await
         .unwrap();
     wait_for("the second producer's lead", || async {

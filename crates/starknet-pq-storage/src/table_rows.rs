@@ -10,12 +10,14 @@ use ledger_core::encoding::{
 };
 use ledger_core::{
     AccountConfig, AccountRecord, AlertLevel, Amount, DELAYED_TRANSFER_KEY_BYTES, DelayedTransfer,
-    DelayedTransferKey, Nonce,
+    DelayedTransferKey, Nonce, read_block_timestamp,
 };
-use starknet_pq_p2p::authorization_record::AuthorizationRecord;
+use starknet_pq_p2p::authorization_record::{AuthorizationRecord, SignerKeys};
 use starknet_pq_p2p::block::BlockHeader;
-use starknet_pq_p2p::hash::{Address, BlockHash, TxHash};
+use starknet_pq_p2p::hash::{Address, BlockHash};
+use starknet_pq_p2p::release_outcome::ReleaseListEntry;
 use starknet_pq_p2p::storage::{BlockStatus, BlockUndo, ChainTip, StateRow, StoredHeader};
+use starknet_pq_p2p::tx_list_entry::TxListEntry;
 use starknet_pq_p2p::units::{Height, Work};
 
 const STATUS_STORED: u8 = 0;
@@ -82,15 +84,17 @@ pub fn decode_chain_tip(reader: &mut Reader<'_>) -> Result<ChainTip, DecodeError
     })
 }
 
-pub fn encode_tx_ids(tx_ids: &[TxHash]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(4 + tx_ids.len() * 32);
-    encode_list(tx_ids, &mut out);
+/// A `block_txs` row: a `u32` count, then each entry of the block's transaction list, in block
+/// order ([`TxListEntry`]).
+pub fn encode_tx_list(tx_list: &[TxListEntry]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(4 + tx_list.len() * TxListEntry::MAX_ENCODED_BYTES);
+    encode_list(tx_list, &mut out);
     out
 }
 
-pub fn decode_tx_ids(reader: &mut Reader<'_>) -> Result<Vec<TxHash>, DecodeError> {
+pub fn decode_tx_list(reader: &mut Reader<'_>) -> Result<Vec<TxListEntry>, DecodeError> {
     // The row was written by this process from a validated block: the input bounds the count.
-    decode_list(reader, "block transaction IDs", usize::MAX)
+    decode_list(reader, "block transaction list", usize::MAX)
 }
 
 /// A `block_records` row: a `u32` count, then each record of the block, in block order.
@@ -105,6 +109,35 @@ pub fn decode_block_records(
 ) -> Result<Vec<AuthorizationRecord>, DecodeError> {
     // The row was written by this process for a validated block: the input bounds the count.
     decode_list(reader, "block records", usize::MAX)
+}
+
+/// A `block_signer_keys` row: a `u32` count, then the keys that signed each transaction of
+/// the block, in block order, two bytes each.
+pub fn encode_block_signer_keys(signer_keys: &[SignerKeys]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(4 + signer_keys.len() * 2);
+    encode_list(signer_keys, &mut out);
+    out
+}
+
+pub fn decode_block_signer_keys(reader: &mut Reader<'_>) -> Result<Vec<SignerKeys>, DecodeError> {
+    // The row was written by this process for a block it executed: the input bounds the count.
+    decode_list(reader, "block signer keys", usize::MAX)
+}
+
+/// A `block_releases` row: a `u32` count, then each row the block's release phase examined,
+/// in order: its sender, then its outcome as a leaf of the release commitment encodes it (65
+/// bytes, 73 for a reschedule).
+pub fn encode_block_releases(releases: &[ReleaseListEntry]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(4 + releases.len() * 73);
+    encode_list(releases, &mut out);
+    out
+}
+
+pub fn decode_block_releases(
+    reader: &mut Reader<'_>,
+) -> Result<Vec<ReleaseListEntry>, DecodeError> {
+    // The row was written by this process for a block it executed: the input bounds the count.
+    decode_list(reader, "block releases", usize::MAX)
 }
 
 /// An `accounts` row: the balance, the nonce, the alert level and the time the alert was
@@ -122,7 +155,7 @@ pub fn decode_account(reader: &mut Reader<'_>) -> Result<AccountRecord, DecodeEr
         balance: Amount::decode_from(reader)?,
         nonce: Nonce::decode_from(reader)?,
         alert_level: AlertLevel::decode_from(reader)?,
-        alert_raised_at: reader.read_u64()?,
+        alert_raised_at: read_block_timestamp(reader, "AccountRecord")?,
     })
 }
 
@@ -220,31 +253,6 @@ pub fn encode_block_undo(undo: &BlockUndo) -> Vec<u8> {
     out
 }
 
-/// The earlier value of a `block_undo` entry: `None` for the absent mark, or the row decoded
-/// by `decode_row`, which must use every byte of the row's length.
-fn decode_row_before<T>(
-    reader: &mut Reader<'_>,
-    row_name: &'static str,
-    decode_row: impl FnOnce(&mut Reader<'_>) -> Result<T, DecodeError>,
-) -> Result<Option<T>, DecodeError> {
-    match reader.read_u8()? {
-        ROW_ABSENT => Ok(None),
-        ROW_PRESENT => {
-            let row_len = reader.read_len(row_name, usize::MAX)?;
-            let mut row = Reader::new(reader.take(row_len)?);
-            let value = decode_row(&mut row)?;
-            match row.remaining_len() {
-                0 => Ok(Some(value)),
-                num_bytes => Err(DecodeError::TrailingBytes { num_bytes }),
-            }
-        }
-        tag => Err(DecodeError::UnknownTag {
-            type_name: "undo entry presence",
-            tag,
-        }),
-    }
-}
-
 /// Reads a `block_undo` row. The entries must be in key order with no key twice, and an
 /// absent row has one encoding, the absent mark.
 ///
@@ -319,6 +327,31 @@ pub fn decode_block_undo(reader: &mut Reader<'_>) -> Result<BlockUndo, BlockUndo
         rows_before.push(row_before);
     }
     Ok(BlockUndo { rows_before })
+}
+
+/// The earlier value of a `block_undo` entry: `None` for the absent mark, or the row decoded
+/// by `decode_row`, which must use every byte of the row's length.
+fn decode_row_before<T>(
+    reader: &mut Reader<'_>,
+    row_name: &'static str,
+    decode_row: impl FnOnce(&mut Reader<'_>) -> Result<T, DecodeError>,
+) -> Result<Option<T>, DecodeError> {
+    match reader.read_u8()? {
+        ROW_ABSENT => Ok(None),
+        ROW_PRESENT => {
+            let row_len = reader.read_len(row_name, usize::MAX)?;
+            let mut row = Reader::new(reader.take(row_len)?);
+            let value = decode_row(&mut row)?;
+            match row.remaining_len() {
+                0 => Ok(Some(value)),
+                num_bytes => Err(DecodeError::TrailingBytes { num_bytes }),
+            }
+        }
+        tag => Err(DecodeError::UnknownTag {
+            type_name: "undo entry presence",
+            tag,
+        }),
+    }
 }
 
 /// The key of a `bans` row: the address as text, which keeps IPv4 and IPv6 apart.

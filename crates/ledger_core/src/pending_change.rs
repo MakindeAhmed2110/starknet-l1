@@ -5,6 +5,7 @@
 use crate::account_definition::DefinitionChange;
 use crate::encoding::{Decode, DecodeError, Encode, Reader};
 use crate::signer_set::SignerSet;
+use crate::time_grid::read_block_timestamp;
 
 /// A config change that an account requested: three fields, and no more.
 ///
@@ -41,7 +42,7 @@ impl Decode for PendingChange {
         Ok(Self {
             change: DefinitionChange::decode_from(reader)?,
             signer_set: SignerSet::decode_from(reader)?,
-            requested_at: reader.read_u64()?,
+            requested_at: read_block_timestamp(reader, "PendingChange")?,
         })
     }
 }

@@ -1,8 +1,8 @@
 //! How much of the proven chain lies between two checkpoints (design §8.4), and whether that
 //! fits one reply.
 
-use crate::authorization_proof::CHECKPOINT_ENTRIES;
 use crate::proven_ranges_reply::{MAX_PROVEN_RANGES_PER_REPLY, MAX_RECORDS_PER_REPLY};
+use starknet_pq_authorization_proof::CHECKPOINT_ENTRIES;
 
 /// The size of a run of consecutive ranges: an interval between two checkpoints, or a part of
 /// one.

@@ -11,8 +11,11 @@ use starknet_pq_p2p::message::{MAX_MESSAGE_BYTES, Message};
 use starknet_pq_p2p::units::NetworkId;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-/// The first bytes of every connection: protocol name and framing version.
-pub const MAGIC: [u8; 4] = *b"SPQ2";
+/// The first bytes of every connection: the protocol's name and its generation. A build of
+/// another generation is refused before its first message. Generation 3 restarted the
+/// protocol version at 1, so a build before it, whatever version it speaks, gets no further
+/// than the preamble.
+pub const MAGIC: [u8; 4] = *b"SPQ3";
 
 /// Why a frame could not be read.
 #[derive(Debug)]
@@ -161,8 +164,10 @@ pub async fn read_message<R: AsyncRead + Unpin>(
 
 #[cfg(test)]
 mod tests {
-    use starknet_pq_p2p::hash::{BlockHash, TxHash};
+    use ledger_core::KeyHash;
+    use starknet_pq_p2p::hash::{BlockHash, Digest, TxHash};
     use starknet_pq_p2p::message::{BlockTxIds, BlockTxIdsReply};
+    use starknet_pq_p2p::tx_list_entry::{EntryKeys, TxListEntry};
 
     use super::*;
 
@@ -176,12 +181,18 @@ mod tests {
         Message::TxAnnounce((0..num_ids).map(|i| TxHash::from([i as u8; 32])).collect())
     }
 
-    /// A message of a few hundred kilobytes: the ID list of a block of 8,192 transactions.
+    /// A message of a few hundred kilobytes: the transaction list of a block of 8,192
+    /// transactions.
     fn big_reply() -> Message {
         Message::BlockTxIds(BlockTxIdsReply {
             blocks: vec![BlockTxIds {
                 block_hash: BlockHash::from([1; 32]),
-                tx_ids: (0..8_192).map(|i| TxHash::from([i as u8; 32])).collect(),
+                tx_list: (0..8_192)
+                    .map(|i| TxListEntry {
+                        tx_id: TxHash::from([i as u8; 32]),
+                        keys: EntryKeys::Owner(KeyHash(Digest([0; 32]))),
+                    })
+                    .collect(),
             }],
             not_found: vec![],
         })

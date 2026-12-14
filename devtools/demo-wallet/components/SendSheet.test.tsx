@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ActiveAccount } from "@/lib/accounts";
 import { type AccountState, NodeApi } from "@/lib/nodeApi";
 import type { SentTransaction } from "@/lib/sentLog";
-import type { SignedTransfer, TransferPreview } from "@/lib/signer/protocol";
+import { type SignedTransfer, type TransferPreview, paymentAction } from "@/lib/signer/protocol";
 import type { SignerClient } from "@/lib/signer/signerClient";
 
 import { SendSheet } from "./SendSheet";
@@ -29,23 +29,29 @@ const polled: AccountState = {
   poolTx: undefined,
   tipHeight: 118,
   tipHash: undefined,
+  config: undefined,
 };
 
+/** One transfer to an account that has a record, from an account past its first transaction. */
 const preview: TransferPreview = {
-  bodyBytes: 128,
-  gas: 53_048,
+  waits: false,
+  bodyBytes: 136,
+  declarationGas: null,
+  gas: 53_176,
+  leastGas: 53_176,
+  maxGas: 73_176,
   totalAmount: "1",
-  maxFee: "106096",
-  feeAtBasePrice: "106096",
-  burnedAtBasePrice: "53048",
-  tipAtBasePrice: "53048",
-  balanceAfter: "999787807",
+  maxFee: "106352",
+  feeAtBasePrice: "106352",
+  burnedAtBasePrice: "53176",
+  tipAtBasePrice: "53176",
+  balanceAfter: "999787550",
 };
 const signed: SignedTransfer = {
   hash: "0x" + "cd".repeat(32),
-  raw: "0x00",
-  bodyBytes: 128,
-  transactionBytes: 7_984,
+  raw: "0x0a0b0c",
+  bodyBytes: 136,
+  transactionBytes: 8_027,
   signingMs: 260,
 };
 
@@ -53,37 +59,65 @@ const signed: SignedTransfer = {
  * A node at height 119, where `me` is at nonce 2, with `myPoolTx` in its pool; the addresses in
  * `newAccounts` have no record yet.
  */
-function node(myPoolTx: string | null = null, newAccounts: ReadonlySet<string> = new Set()): typeof fetch {
+function node(
+  myPoolTx: string | null = null,
+  newAccounts: ReadonlySet<string> = new Set(),
+  submit: { error?: { code: number; message: string; data?: unknown }; submitted?: string[] } = {},
+): typeof fetch {
   return (async (_url: string | URL | Request, init?: RequestInit) => {
-    const calls = JSON.parse(String(init?.body)) as { id: number; method: string; params?: { address?: string } }[];
-    const answers = calls.map((call) => ({
-      jsonrpc: "2.0",
-      id: call.id,
-      result:
-        call.method === "spq_submitTransaction"
-          ? { hash: signed.hash, status: "pool" }
-          : call.params?.address === me.address
+    const calls = JSON.parse(String(init?.body)) as {
+      id: number;
+      method: string;
+      params?: { address?: string; transaction?: string; hash?: string };
+    }[];
+    const answers = calls.map((call) => {
+      if (call.method === "spq_getTransactionStatus") {
+        const held = call.params?.hash === myPoolTx;
+        return { jsonrpc: "2.0", id: call.id, result: { tip: { hash: "0x" + "22".repeat(32), height: 119 }, status: held ? "pool" : "unknown" } };
+      }
+      if (call.method === "spq_submitTransaction") {
+        submit.submitted?.push(String(call.params?.transaction));
+        return submit.error === undefined
+          ? { jsonrpc: "2.0", id: call.id, result: { hash: signed.hash, status: "pool" } }
+          : { jsonrpc: "2.0", id: call.id, error: submit.error };
+      }
+      return {
+        jsonrpc: "2.0",
+        id: call.id,
+        result:
+          call.params?.address === me.address
             ? { tip: { hash: "0x" + "22".repeat(32), height: 119 }, exists: true, balance: "999893903", nonce: 2, pool_tx: myPoolTx }
             : newAccounts.has(String(call.params?.address))
               ? { tip: { hash: "0x" + "22".repeat(32), height: 119 }, exists: false, balance: "0", nonce: 0, pool_tx: null }
               : { tip: { hash: "0x" + "22".repeat(32), height: 119 }, exists: true, balance: "5", nonce: 0, pool_tx: null },
-    }));
+      };
+    });
     return new Response(JSON.stringify(answers), { status: 200 });
   }) as typeof fetch;
 }
 
-function renderSheet(signer: Partial<SignerClient>, fetchImpl: typeof fetch, onSent = vi.fn()) {
+function renderSheet(
+  signer: Partial<SignerClient>,
+  fetchImpl: typeof fetch,
+  onSent = vi.fn(),
+  checksOff = false,
+  myAccount: AccountState = polled,
+  account: ActiveAccount = me,
+) {
   render(
     <SendSheet
       api={new NodeApi("https://node.test/v0", fetchImpl)}
       signer={signer as SignerClient}
       networkId={1}
       scheme={scheme}
+      blockIntervalSecs={10}
+      transferDelays={{ minSecs: 2, maxSecs: 172_800 }}
       numFundedAccounts={512}
-      me={me}
-      myAccount={polled}
+      me={account}
+      myAccount={myAccount}
       nextBasePrice="1"
       blockedReason={undefined}
+      checksOff={checksOff}
       onClose={() => {}}
       onSent={onSent}
     />,
@@ -99,28 +133,65 @@ function fillAndReview() {
 
 describe("SendSheet", () => {
   it("signs at the nonce and balance the node has now, not at the last poll's", async () => {
-    const previewTransfer = vi.fn<SignerClient["previewTransfer"]>().mockResolvedValue(preview);
-    const signTransfer = vi.fn<SignerClient["signTransfer"]>().mockResolvedValue(signed);
-    const onSent = renderSheet({ previewTransfer, signTransfer }, node());
+    const previewAction = vi.fn<SignerClient["previewAction"]>().mockResolvedValue(preview);
+    const signAction = vi.fn<SignerClient["signAction"]>().mockResolvedValue(signed);
+    const onSent = renderSheet({ previewAction, signAction }, node());
 
     fillAndReview();
     fireEvent.click(await screen.findByRole("button", { name: "Confirm" }));
     await waitFor(() => expect(onSent).toHaveBeenCalledTimes(1));
 
-    expect(previewTransfer.mock.calls[0]?.[4]).toBe("999893903");
-    expect(signTransfer.mock.calls[0]?.[1]).toEqual({
-      nonce: 2,
-      price: "2",
-      priority: "1",
-      transfers: [{ recipient, amount: "1" }],
-    });
+    // Priced for the sending account's own key, with no new recipient, at the balance read now.
+    expect(previewAction.mock.calls[0]).toEqual([
+      me.key,
+      signAction.mock.calls[0]?.[1],
+      { definition: undefined, guardianDefinition: undefined, newRecipients: [], basePrice: "1", balance: "999893903" },
+    ]);
+    expect(signAction.mock.calls[0]?.[0]).toEqual(me.key);
+    expect(signAction.mock.calls[0]?.[1]).toEqual(
+      paymentAction({
+        network: 1,
+        nonce: 2,
+        price: "2",
+        priority: "1",
+        transfers: [{ recipient, amount: "1" }],
+      }),
+    );
     expect((onSent.mock.calls[0]?.[0] as SentTransaction).nonce).toBe(2);
+  });
+
+  it("says what declaring the account adds to the gas of its first transaction", async () => {
+    // The signer's figures for a first payment of 1 at price 2, from the balance the node has now.
+    const first: TransferPreview = {
+      waits: false,
+      bodyBytes: 227,
+      declarationGas: 5_232,
+      gas: 58_408,
+      leastGas: 58_408,
+      maxGas: 98_408,
+      totalAmount: "1",
+      maxFee: "116816",
+      feeAtBasePrice: "116816",
+      burnedAtBasePrice: "58408",
+      tipAtBasePrice: "58408",
+      balanceAfter: "999777086",
+    };
+    renderSheet({ previewAction: vi.fn<SignerClient["previewAction"]>().mockResolvedValue(first) }, node());
+    fillAndReview();
+    await screen.findByText("58,408, 5,232 of it to declare this account, once");
+  });
+
+  it("says nothing of a declaration for a later transaction", async () => {
+    renderSheet({ previewAction: vi.fn<SignerClient["previewAction"]>().mockResolvedValue(preview) }, node());
+    fillAndReview();
+    await screen.findByText("53,176");
+    expect(screen.queryByText(/to declare this account/)).toBeNull();
   });
 
   it("does not sign while the account has a transaction in the pool", async () => {
     const signer: Partial<SignerClient> = {
-      previewTransfer: vi.fn<SignerClient["previewTransfer"]>().mockResolvedValue(preview),
-      signTransfer: vi.fn<SignerClient["signTransfer"]>().mockResolvedValue(signed),
+      previewAction: vi.fn<SignerClient["previewAction"]>().mockResolvedValue(preview),
+      signAction: vi.fn<SignerClient["signAction"]>().mockResolvedValue(signed),
     };
     renderSheet(signer, node("0x" + "ee".repeat(32)));
 
@@ -128,7 +199,7 @@ describe("SendSheet", () => {
     await screen.findByText(
       "This account has a transaction in the pool. The pool holds one per account: send once it is in a block.",
     );
-    expect(signer.previewTransfer).not.toHaveBeenCalled();
+    expect(signer.previewAction).not.toHaveBeenCalled();
   });
 
   it("sends to several recipients in one transaction, counting a new account once", async () => {
@@ -138,11 +209,12 @@ describe("SendSheet", () => {
       address: account500,
       publicKey: "0x00",
       scheme,
+      guardian: null,
       loadMs: 0,
     });
-    const previewTransfer = vi.fn<SignerClient["previewTransfer"]>().mockResolvedValue(preview);
-    const signTransfer = vi.fn<SignerClient["signTransfer"]>().mockResolvedValue(signed);
-    const onSent = renderSheet({ loadKey, previewTransfer, signTransfer }, node(null, new Set([fresh])));
+    const previewAction = vi.fn<SignerClient["previewAction"]>().mockResolvedValue(preview);
+    const signAction = vi.fn<SignerClient["signAction"]>().mockResolvedValue(signed);
+    const onSent = renderSheet({ loadKey, previewAction, signAction }, node(null, new Set([fresh])));
 
     fireEvent.change(screen.getByLabelText("To"), { target: { value: "500" } });
     fireEvent.change(screen.getByLabelText("Amount"), { target: { value: "1,000" } });
@@ -158,11 +230,13 @@ describe("SendSheet", () => {
     await screen.findByText(/appears more than once\. The chain allows it/);
     expect(screen.getByText("1,023")).toBeDefined();
     // One new account though it is paid twice.
-    expect(previewTransfer.mock.calls[0]?.[2]).toBe(1);
+    expect(previewAction.mock.calls[0]?.[2].newRecipients).toEqual([fresh]);
+    expect(screen.getByText(/20,000 of it for a new account/)).toBeDefined();
     fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
     await waitFor(() => expect(onSent).toHaveBeenCalledTimes(1));
 
-    expect(signTransfer.mock.calls[0]?.[1].transfers).toEqual([
+    expect(signAction.mock.calls[0]?.[1].action).toMatchObject({ kind: "transfers" });
+    expect((signAction.mock.calls[0]?.[1].action as { transfers: unknown }).transfers).toEqual([
       { recipient: account500, amount: "1000" },
       { recipient: fresh, amount: "20" },
       { recipient: fresh, amount: "3" },
@@ -177,8 +251,8 @@ describe("SendSheet", () => {
   });
 
   it("takes a pasted list as rows, and names the row that is wrong", async () => {
-    const previewTransfer = vi.fn<SignerClient["previewTransfer"]>().mockResolvedValue(preview);
-    renderSheet({ previewTransfer }, node());
+    const previewAction = vi.fn<SignerClient["previewAction"]>().mockResolvedValue(preview);
+    renderSheet({ previewAction }, node());
 
     fireEvent.click(screen.getByRole("button", { name: "Paste a list" }));
     fireEvent.change(screen.getByLabelText("Transfers, one per line"), {
@@ -188,7 +262,7 @@ describe("SendSheet", () => {
     expect(screen.getByLabelText("To, transfer 2")).toHaveProperty("value", me.address);
     fireEvent.click(screen.getByRole("button", { name: "Review" }));
     await screen.findByText("Transfer 2: That is this account.");
-    expect(previewTransfer).not.toHaveBeenCalled();
+    expect(previewAction).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole("button", { name: "Remove transfer 2" }));
     fireEvent.click(screen.getByRole("button", { name: "Paste a list" }));
@@ -203,5 +277,298 @@ describe("SendSheet", () => {
     for (let row = 1; row < 16; row++) fireEvent.click(add);
     expect(screen.getByLabelText("To, transfer 16")).toBeDefined();
     expect(add).toHaveProperty("disabled", true);
+  });
+
+  it("shows no faults while the checks are on", () => {
+    renderSheet({}, node());
+    expect(screen.queryByRole("group", { name: "Break it" })).toBeNull();
+  });
+});
+
+describe("SendSheet with the checks off", () => {
+  const short: TransferPreview = { ...preview, balanceAfter: null };
+
+  it("sends a transfer the balance does not cover, and shows the node refused it as its rules say", async () => {
+    const previewAction = vi.fn<SignerClient["previewAction"]>().mockResolvedValue(short);
+    const signAction = vi.fn<SignerClient["signAction"]>().mockResolvedValue(signed);
+    const submitted: string[] = [];
+    const onSent = renderSheet(
+      { previewAction, signAction },
+      node(null, new Set(), { error: { code: 7, message: "BALANCE_NOT_COVERED", data: null }, submitted }),
+      vi.fn(),
+      true,
+    );
+
+    fillAndReview();
+    await screen.findByText("Refused: the balance does not cover the amounts and the fee.");
+    fireEvent.click(screen.getByRole("button", { name: "Send unchecked" }));
+
+    await screen.findByText("As expected");
+    expect(submitted).toEqual([signed.raw]);
+    expect(screen.getByText("BALANCE_NOT_COVERED")).toBeDefined();
+    const entry = onSent.mock.calls[0]?.[0] as SentTransaction;
+    expect(entry.answer).toMatchObject({ kind: "refused", code: "BALANCE_NOT_COVERED" });
+    expect(entry.fault).toBeUndefined();
+  });
+
+  it("puts the picked fault in the bytes it submits, and records it", async () => {
+    const signAction = vi.fn<SignerClient["signAction"]>().mockResolvedValue(signed);
+    const submitted: string[] = [];
+    const onSent = renderSheet(
+      { previewAction: vi.fn<SignerClient["previewAction"]>().mockResolvedValue(preview), signAction },
+      node(null, new Set(), { error: { code: 2, message: "INVALID_SIGNATURE", data: null }, submitted }),
+      vi.fn(),
+      true,
+    );
+
+    fireEvent.click(screen.getByLabelText(/Broken signature/));
+    fillAndReview();
+    await screen.findByText("Refused: the signature does not verify.");
+    fireEvent.click(screen.getByRole("button", { name: "Send unchecked" }));
+
+    await screen.findByText("As expected");
+    // The signer signed the transfer as built; the last bit of its signature, the encoding's last
+    // byte (here 0x0c), went out flipped.
+    expect(signAction.mock.calls[0]?.[1]).toEqual(
+      paymentAction({
+        network: 1,
+        nonce: 2,
+        price: "2",
+        priority: "1",
+        transfers: [{ recipient, amount: "1" }],
+      }),
+    );
+    expect(submitted).toEqual(["0x0a0b0d"]);
+    expect((onSent.mock.calls[0]?.[0] as SentTransaction).fault).toBe("Broken signature");
+  });
+
+  it("signs a fault in the body, at the nonce and balance the node has now", async () => {
+    const previewAction = vi.fn<SignerClient["previewAction"]>().mockResolvedValue(short);
+    const signAction = vi.fn<SignerClient["signAction"]>().mockResolvedValue(signed);
+    renderSheet(
+      { previewAction, signAction },
+      node(null, new Set(), { error: { code: 7, message: "BALANCE_NOT_COVERED", data: null } }),
+      vi.fn(),
+      true,
+    );
+
+    fireEvent.click(screen.getByLabelText(/Amount above the balance/));
+    fillAndReview();
+    await screen.findByRole("button", { name: "Send unchecked" });
+    // The balance read now, 999,893,903, plus 1; not the polled 1,000,000,000.
+    const faulted = { network: 1, nonce: 2, price: "2", priority: "1", transfers: [{ recipient, amount: "999893904" }] };
+    expect(previewAction.mock.calls[0]?.[1]).toEqual(paymentAction(faulted));
+    expect(screen.getByText("999,893,904")).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Send unchecked" }));
+    await screen.findByText("As expected");
+    expect(signAction.mock.calls[0]?.[1]).toEqual(paymentAction(faulted));
+  });
+
+  it("replaces a pool transaction without outbidding it, which the checks would stop", async () => {
+    const poolTx = "0x" + "ee".repeat(32);
+    const signAction = vi.fn<SignerClient["signAction"]>().mockResolvedValue(signed);
+    renderSheet(
+      { previewAction: vi.fn<SignerClient["previewAction"]>().mockResolvedValue(preview), signAction },
+      node(poolTx, new Set(), { error: { code: 9, message: "MARGIN_NOT_MET", data: { pool_tx: poolTx } } }),
+      vi.fn(),
+      true,
+      { ...polled, nonce: 2, poolTx },
+    );
+
+    fireEvent.click(screen.getByLabelText(/Replace without outbidding/));
+    fillAndReview();
+    await screen.findByText(
+      "This account has a transaction in the pool. The pool holds one per account: send once it is in a block.",
+    );
+    expect(screen.getByText("Refused: it does not outbid the account's pool transaction.")).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Send unchecked" }));
+
+    await screen.findByText("As expected");
+    expect(signAction.mock.calls[0]?.[1]).toMatchObject({ nonce: 2, price: "0", priority: "0" });
+  });
+
+  it("expects the node to take a transfer it already holds, the same body as the pool transaction", async () => {
+    // The pool transaction is this very transfer: the same body, so the same hash.
+    const poolTx = signed.hash;
+    renderSheet(
+      {
+        previewAction: vi.fn<SignerClient["previewAction"]>().mockResolvedValue(preview),
+        signAction: vi.fn<SignerClient["signAction"]>().mockResolvedValue(signed),
+      },
+      node(poolTx),
+      vi.fn(),
+      true,
+      { ...polled, nonce: 2, poolTx },
+    );
+
+    fireEvent.click(screen.getByLabelText(/Replace without outbidding/));
+    fillAndReview();
+    fireEvent.click(await screen.findByRole("button", { name: "Send unchecked" }));
+
+    await screen.findByText("As expected");
+    expect(
+      screen.getByText("Accepted: the node already holds this very transaction in its pool (the same body, so the same hash)."),
+    ).toBeDefined();
+  });
+
+  it("does not offer a replacement for an open transfer the node no longer holds in its pool", () => {
+    // The wallet's last transfer is open (its answer was lost), but the node reports no pool
+    // transaction: the review would refuse the fault, so the picker does too.
+    render(
+      <SendSheet
+        api={new NodeApi("https://node.test/v0", node())}
+        signer={{} as SignerClient}
+        networkId={1}
+        scheme={scheme}
+        blockIntervalSecs={10}
+        transferDelays={{ minSecs: 2, maxSecs: 172_800 }}
+        numFundedAccounts={512}
+        me={me}
+        myAccount={polled}
+        nextBasePrice="1"
+        blockedReason="Your last transfer is still waiting for a block."
+        checksOff
+        onClose={() => {}}
+        onSent={() => {}}
+      />,
+    );
+    expect((screen.getByLabelText(/Replace without outbidding/) as HTMLInputElement).disabled).toBe(true);
+  });
+
+  it("offers a fault only where it can apply", () => {
+    renderSheet({}, node(), vi.fn(), true, { ...polled, nonce: 0 });
+    const radio = (name: RegExp) => screen.getByLabelText(name) as HTMLInputElement;
+    expect(radio(/Spent nonce/).disabled).toBe(true);
+    expect(screen.getByText("The account has sent nothing yet, so it has no spent nonce.")).toBeDefined();
+    expect(radio(/Replace without outbidding/).disabled).toBe(true);
+    expect(radio(/Nonce ahead/).disabled).toBe(false);
+    expect(radio(/No fault/).checked).toBe(true);
+  });
+
+  it("says when the node answers otherwise than its rules", async () => {
+    // A spent nonce the node took: the rules say NONCE_EXPIRED.
+    renderSheet(
+      {
+        previewAction: vi.fn<SignerClient["previewAction"]>().mockResolvedValue(preview),
+        signAction: vi.fn<SignerClient["signAction"]>().mockResolvedValue(signed),
+      },
+      node(),
+      vi.fn(),
+      true,
+    );
+
+    fireEvent.click(screen.getByLabelText(/Spent nonce/));
+    fillAndReview();
+    fireEvent.click(await screen.findByRole("button", { name: "Send unchecked" }));
+
+    await screen.findByText("Not what the rules say");
+    expect(screen.getByText("accepted, in the pool")).toBeDefined();
+  });
+});
+
+describe("SendSheet on an account with a guardian", () => {
+  const guardianAddress = "0x" + "00".repeat(32);
+  const delays = { minTransferDelaySecs: 2, maxTransferDelaySecs: 172_800 };
+  const guardianKey = { kind: "funded", network: 1, scheme, index: 0, blockIntervalSecs: 10, ...delays } as const;
+  const guarded: ActiveAccount = {
+    label: "Account 501",
+    badge: "501",
+    address: "0x" + "01f5".repeat(16),
+    key: { kind: "funded", network: 1, scheme, index: 501, blockIntervalSecs: 10, ...delays },
+    guardian: { address: guardianAddress, label: "Account 0", key: guardianKey },
+  };
+  const definition = (keyHash: string, transferDelay: number, guardian: string | null) => ({
+    key_hashes: [keyHash],
+    threshold: 1,
+    transfer_delay_seconds: transferDelay,
+    owner_delay_seconds: transferDelay,
+    recovery_delay_seconds: null,
+    watchtowers: [],
+    guardian,
+  });
+  const configOf = (inForce: object) => ({
+    timestamp: 1,
+    stored: inForce,
+    in_force: inForce,
+    cancel_count: 0,
+    pending_change: null,
+    transfers_blocked: false,
+  });
+  const tip = { hash: "0x" + "22".repeat(32), height: 119 };
+
+  /** A node where the guarded account waits 180 s, and its guardian has a config unless `undeclared`. */
+  function guardedNode(undeclared = false, submit: { error?: { code: number; message: string; data?: unknown } } = {}) {
+    return (async (_url: string | URL | Request, init?: RequestInit) => {
+      const calls = JSON.parse(String(init?.body)) as { id: number; method: string; params?: { address?: string } }[];
+      const answers = calls.map((call) => {
+        if (call.method === "spq_getTransactionStatus") {
+          return { jsonrpc: "2.0", id: call.id, result: { tip, status: "unknown" } };
+        }
+        if (call.method === "spq_submitTransaction") {
+          return submit.error === undefined
+            ? { jsonrpc: "2.0", id: call.id, result: { hash: signed.hash, status: "pool" } }
+            : { jsonrpc: "2.0", id: call.id, error: submit.error };
+        }
+        const address = call.params?.address;
+        const result =
+          address === guarded.address
+            ? { tip, exists: true, balance: "1000000", nonce: 4, pool_tx: null, config: configOf(definition("0x" + "aa".repeat(32), 180, guardianAddress)) }
+            : address === guardianAddress
+              ? { tip, exists: true, balance: "5", nonce: 9, pool_tx: null, config: undeclared ? null : configOf(definition("0x" + "cc".repeat(32), 0, null)) }
+              : { tip, exists: true, balance: "5", nonce: 0, pool_tx: null, config: null };
+        return { jsonrpc: "2.0", id: call.id, result };
+      });
+      return new Response(JSON.stringify(answers), { status: 200 });
+    }) as typeof fetch;
+  }
+
+  it("co-signs with the guardian's key, priced with its definition, and says the transfer waits", async () => {
+    const previewAction = vi.fn<SignerClient["previewAction"]>().mockResolvedValue({ ...preview, waits: true });
+    const signAction = vi.fn<SignerClient["signAction"]>().mockResolvedValue(signed);
+    const onSent = renderSheet({ previewAction, signAction }, guardedNode(), vi.fn(), false, polled, guarded);
+
+    fillAndReview();
+    await screen.findByText(/This transfer waits out its transfer delay, 3 min, and a block then pays it\./);
+    expect(screen.getByText(/co-signed by its guardian, Account 0/)).toBeDefined();
+    const [, request, context] = previewAction.mock.calls[0] ?? [];
+    expect(request?.signerSet).toBe("both");
+    expect(context?.definition?.transferDelaySeconds).toBe(180);
+    expect(context?.guardianDefinition?.keyHashes).toEqual(["0x" + "cc".repeat(32)]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Sign with both keys" }));
+    await waitFor(() => expect(onSent).toHaveBeenCalledTimes(1));
+    expect(signAction.mock.calls[0]?.[0]).toEqual(guarded.key);
+    expect(signAction.mock.calls[0]?.[1].signerSet).toBe("both");
+    expect(signAction.mock.calls[0]?.[2]).toEqual(guardianKey);
+    const entry = onSent.mock.calls[0]?.[0] as SentTransaction;
+    expect(entry).toMatchObject({ waits: true, coSignedBy: "Account 0", nonce: 4 });
+  });
+
+  it("does not sign while the guardian has declared no config, which names its key", async () => {
+    const previewAction = vi.fn<SignerClient["previewAction"]>().mockResolvedValue(preview);
+    renderSheet({ previewAction }, guardedNode(true), vi.fn(), false, polled, guarded);
+
+    fillAndReview();
+    await screen.findByText(
+      "Account 0, this account's guardian, has declared no config on this network yet, so no key of it can co-sign. It declares one with its first transaction.",
+    );
+    expect(previewAction).not.toHaveBeenCalled();
+  });
+
+  it("signs as the owner alone with the fault on, and expects the node to refuse the signer set", async () => {
+    const previewAction = vi.fn<SignerClient["previewAction"]>().mockResolvedValue({ ...preview, waits: true });
+    const signAction = vi.fn<SignerClient["signAction"]>().mockResolvedValue(signed);
+    const error = { code: 34, message: "SIGNER_SET_NOT_ALLOWED", data: { signer_set: "owner" } };
+    const onSent = renderSheet({ previewAction, signAction }, guardedNode(false, { error }), vi.fn(), true, polled, guarded);
+
+    fireEvent.click(screen.getByLabelText(/Without the guardian/));
+    fillAndReview();
+    await screen.findByText("Refused: on an account with a guardian, the owner and the guardian sign a transfer together.");
+    expect(previewAction.mock.calls[0]?.[2].guardianDefinition).toBeUndefined();
+    fireEvent.click(screen.getByRole("button", { name: "Send unchecked" }));
+    await screen.findByText("As expected");
+    expect(signAction.mock.calls[0]?.[1].signerSet).toBe("owner");
+    expect(signAction.mock.calls[0]?.[2]).toBeUndefined();
+    expect((onSent.mock.calls[0]?.[0] as SentTransaction).coSignedBy).toBeUndefined();
   });
 });

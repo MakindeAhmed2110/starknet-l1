@@ -54,10 +54,19 @@ fn parameters_are_read_by_name_and_unknown_names_are_refused() {
 
     let block: BlockParams = serde_json::from_value(json!({"block_id": 3})).unwrap();
     assert_eq!(block.block_id.0, BlockSelector::Height(Height(3)));
-    assert!(!block.bodies);
+    assert_eq!((block.bodies, block.releases), (false, false));
     let with_bodies: BlockParams =
         serde_json::from_value(json!({"block_id": "latest", "bodies": true})).unwrap();
-    assert!(with_bodies.bodies);
+    assert_eq!((with_bodies.bodies, with_bodies.releases), (true, false));
+    let with_releases: BlockParams =
+        serde_json::from_value(json!({"block_id": "latest", "releases": true})).unwrap();
+    assert_eq!(
+        (with_releases.bodies, with_releases.releases),
+        (false, true)
+    );
+    assert!(
+        serde_json::from_value::<BlockParams>(json!({"block_id": 3, "releases": "yes"})).is_err()
+    );
     assert!(serde_json::from_value::<BlockParams>(json!({"bodies": true})).is_err());
 
     let status: StatusParams = serde_json::from_value(json!({"hash": hex_of(4)})).unwrap();

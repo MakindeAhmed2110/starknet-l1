@@ -5,8 +5,9 @@
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
-use starknet_pq_devnet::chain_params::{ChainParams, FUNDED_BALANCE};
+use starknet_pq_devnet::chain_params::{ChainParams, FUNDED_BALANCE, reward_address};
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, launch};
+use starknet_pq_devnet::local_miner::LocalMiner;
 use starknet_pq_p2p::storage::AccountRecord;
 use starknet_pq_p2p::transaction::{Amount, Nonce, SignatureScheme};
 use starknet_pq_p2p::units::NetworkId;
@@ -40,8 +41,6 @@ fn config(peers: Vec<SocketAddr>, producer_id: Option<u64>) -> DevnetConfig {
         params: PARAMS,
         relay_txs: producer_id.is_some(),
         producer_id,
-        miner: false,
-        job_refresh: Duration::from_secs(1),
         payment_interval: producer_id.is_none().then_some(Duration::from_millis(50)),
         split_accounts: false,
         seed: 3,
@@ -50,6 +49,7 @@ fn config(peers: Vec<SocketAddr>, producer_id: Option<u64>) -> DevnetConfig {
         data_dir: None,
         metrics_listen: None,
         api_listen: None,
+        mining_rpc: None,
         wallet_accounts: producer_id.is_none().then_some(NUM_WALLET_ACCOUNTS as u64),
         verbose: false,
         proof_format: None,
@@ -61,7 +61,7 @@ fn config(peers: Vec<SocketAddr>, producer_id: Option<u64>) -> DevnetConfig {
 async fn a_limited_wallet_leaves_the_other_funded_accounts_untouched() {
     let producer = launch(&config(vec![], Some(1))).await.unwrap();
     let producer_addr = producer.handle().local_addr().unwrap();
-    let miner = launch(&config(vec![], Some(1)).miner_of_network(vec![producer_addr]))
+    let miner = LocalMiner::launch(&producer, reward_address(1))
         .await
         .unwrap();
     let wallet = launch(&config(vec![producer_addr], None)).await.unwrap();

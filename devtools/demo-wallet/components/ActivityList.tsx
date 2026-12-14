@@ -30,6 +30,9 @@ const PILL_CLASS: Record<SentPill, string> = {
   Replaced: "can",
   Unknown: "can",
   Refused: "bad",
+  Delayed: "wait",
+  Released: "now",
+  Dropped: "can",
 };
 
 interface ActivityListProps {
@@ -245,7 +248,8 @@ function sentView(entry: SentTransaction, mint: boolean, props: ActivityListProp
   // A mint's sender is the faucet, whose nonce the wallet does not read.
   const state = sentState(entry, mint ? undefined : props.senderNonce);
   const sign = mint ? "+" : "−";
-  const void_ = state.pill === "Replaced" || state.pill === "Refused" || state.pill === "Unknown";
+  const void_ =
+    state.pill === "Replaced" || state.pill === "Refused" || state.pill === "Unknown" || state.pill === "Dropped";
   const status = entry.status?.kind === "included" ? entry.status : undefined;
   const recipients = recipientsOf(entry);
   const first = recipients[0] ?? "";
@@ -319,6 +323,8 @@ function sentView(entry: SentTransaction, mint: boolean, props: ActivityListProp
         <Cell label="Signed in">
           <span className="num">{(entry.signingMs / 1_000).toFixed(2)} s</span>
         </Cell>
+        {entry.coSignedBy !== undefined && <Cell label="Co-signed by">{entry.coSignedBy}, its guardian</Cell>}
+        {entry.fault !== undefined && <Cell label="Fault, on purpose">{entry.fault}</Cell>}
       </>
     ),
   };
@@ -408,7 +414,7 @@ function TransferCells(props: ActivityListProps & { transfer: IncomingTransfer }
       <Cell label="Amount">
         <span className="num">{formatAmount(transfer.amount)}</span>
       </Cell>
-      <Cell label="Block">
+      <Cell label={transfer.releasedAt === undefined ? "Block" : "Included in block"}>
         <BlockLink
           height={transfer.height}
           text={`${transfer.height.toLocaleString("en-US")} · position ${transfer.position}${depthText(
@@ -418,6 +424,15 @@ function TransferCells(props: ActivityListProps & { transfer: IncomingTransfer }
           onOpenBlock={props.onOpenBlock}
         />
       </Cell>
+      {transfer.releasedAt !== undefined && (
+        <Cell label="Released in block">
+          <BlockLink
+            height={transfer.releasedAt}
+            text={`${transfer.releasedAt.toLocaleString("en-US")}${depthText(transfer.releasedAt, props.tipHeight)}`}
+            onOpenBlock={props.onOpenBlock}
+          />
+        </Cell>
+      )}
     </>
   );
 }
@@ -448,11 +463,12 @@ function Cell(props: { label: string; wide?: boolean; children: ReactNode }) {
 }
 
 /**
- * Where a received change happened: the block of the transfers found for it, else its block, or
- * the blocks it may have come in when the wallet read the account across several.
+ * Where a received change happened: the block that paid the transfers found for it (the one
+ * that released a transfer that waited), else its block, or the blocks it may have come in when
+ * the wallet read the account across several.
  */
 function receivedWhere(change: BalanceChange, transfers: IncomingTransfer[] | undefined): string {
-  const heights = [...new Set(transfers?.map((transfer) => transfer.height))];
+  const heights = [...new Set(transfers?.map((transfer) => transfer.releasedAt ?? transfer.height))];
   if (heights.length === 1 && heights[0] !== undefined) return blockWhere(heights[0]);
   if (heights.length > 1) return `blocks ${heights.map((height) => height.toLocaleString("en-US")).join(", ")}`;
   return change.height - change.heightBefore > 1

@@ -15,20 +15,49 @@
 //! block. A block is read by its own hash or height, and takes no `at`.
 //!
 //! - [`rpc_methods`]: the methods, on a node's [`starknet_pq_net::service::NodeHandle`].
-//! - [`method_params`] and [`method_results`]: what they take and return, as JSON.
+//! - [`method_params`] and [`method_results`]: what they take and return, as JSON; an
+//!   account's config is [`config_result`]'s.
 //! - [`api_error`]: the errors, one code per reason the node refuses a transaction.
 //! - [`network_info`]: what `spq_getNetwork` answers, which the process supplies.
 //! - [`http_layer`]: the paths, the health check and the CORS headers in front of the methods.
 //! - [`api_server`]: the server and its limits.
+//!
+//! The calls of mining pools (design §6.8) are served apart, on a port of their own that asks
+//! its callers for a credential:
+//!
+//! - [`mining_credential`]: what a caller presents, and whether it is asked to.
+//! - [`aux_calls`]: the calls of the mining port: `createauxblock` and `submitauxblock`, and
+//!   beside them `help` and `getnetworkinfo`.
+//! - [`help_call`]: `help`, which tells a caller the methods the port serves.
+//! - [`mining_call`]: one call on the mining port and its answer, as pool software writes
+//!   and reads them.
+//! - [`mining_call_service`]: the HTTP service that reads a call, hands it to what answers
+//!   the port's calls and writes the answer.
+//! - [`mining_cookie`]: a credential the process makes for itself and writes to a file.
+//! - [`mining_counters`]: counts of the port's calls, their outcomes and its refusals.
+//! - [`mining_http_layer`]: the path, the method and HTTP basic authentication in front of them.
+//! - [`mining_server`]: their server.
+//! - [`node_build`]: `getnetworkinfo`, which tells a caller the node's build and connections.
 //!
 //! Every read takes one turn of the node's service loop, so its answer belongs to one tip.
 //! Reads from a database snapshot, and the block stream over WebSocket, come later.
 
 pub mod api_error;
 pub mod api_server;
+pub mod aux_calls;
+pub mod config_result;
+pub mod help_call;
 pub mod hex_param;
 pub mod http_layer;
 pub mod method_params;
 pub mod method_results;
+pub mod mining_call;
+pub mod mining_call_service;
+pub mod mining_cookie;
+pub mod mining_counters;
+pub mod mining_credential;
+pub mod mining_http_layer;
+pub mod mining_server;
 pub mod network_info;
+pub mod node_build;
 pub mod rpc_methods;

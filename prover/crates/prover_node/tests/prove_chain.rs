@@ -17,6 +17,11 @@
 //! that starts once the chain is proven syncs it from the proof, with no signature of the
 //! proven blocks, and ends in the same state.
 
+#![expect(
+    clippy::unwrap_used,
+    reason = "a helper of a flow test fails the test by panicking"
+)]
+
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
@@ -29,10 +34,11 @@ use prover_node::worker_protocol::{
     JobId, MAX_PROVER_MESSAGE_BYTES, NotProvenReason, ProverMessage, WorkerMessage, read_message,
     write_message,
 };
-use starknet_pq_devnet::chain_params::ChainParams;
+use starknet_pq_authorization_proof::AuthorizationEntry;
+use starknet_pq_devnet::chain_params::{ChainParams, reward_address};
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, launch};
+use starknet_pq_devnet::local_miner::LocalMiner;
 use starknet_pq_net::service::NodeHandle;
-use starknet_pq_p2p::authorization_proof::AuthorizationEntry;
 use starknet_pq_p2p::hash::BlockHash;
 use starknet_pq_p2p::interval_size::IntervalSize;
 use starknet_pq_p2p::node::ProvenTip;
@@ -47,8 +53,10 @@ const WAIT: Duration = Duration::from_secs(300);
 const FORMAT: ProofFormat = ProofFormat::InsecureTest;
 /// Slow enough that the wallet is stopped after a few payments.
 const PAYMENT_INTERVAL: Duration = Duration::from_secs(2);
-/// Payments in blocks before the wallet is stopped.
-const MIN_PAYMENTS: usize = 3;
+/// Payments in blocks before the wallet is stopped: more than the funded accounts, from each
+/// of which the wallet pays in turn, so that a later transaction of an account is proven too,
+/// under the keys of its config in force.
+const MIN_PAYMENTS: usize = 5;
 
 const PARAMS: ChainParams = ChainParams {
     network: NetworkId(44),
@@ -73,8 +81,6 @@ fn config(
         params: PARAMS,
         relay_txs: producer_id.is_some(),
         producer_id,
-        miner: false,
-        job_refresh: Duration::from_secs(1),
         payment_interval,
         split_accounts: false,
         seed: 3,
@@ -83,6 +89,7 @@ fn config(
         data_dir: None,
         metrics_listen: None,
         api_listen: None,
+        mining_rpc: None,
         wallet_accounts: None,
         verbose: false,
         proof_format: None,
@@ -103,9 +110,17 @@ where
     }
 }
 
-/// The blocks of the node's chain that hold transactions, in chain order, each with the
-/// entries of its transactions: every one is signed by its sender's one key.
-async fn blocks_with_txs(handle: &NodeHandle) -> Vec<(BlockHash, Vec<AuthorizationEntry>)> {
+/// A block of the node's chain that holds transactions.
+struct BlockWithTxs {
+    block_hash: BlockHash,
+    num_txs: usize,
+    /// The entries of its transactions' signatures, in block order: the sender's one key,
+    /// then, for a transfer its guardian co-signs, the guardian's.
+    entries: Vec<AuthorizationEntry>,
+}
+
+/// The blocks of the node's chain that hold transactions, in chain order.
+async fn blocks_with_txs(handle: &NodeHandle) -> Vec<BlockWithTxs> {
     let tip = handle.tip().await.unwrap();
     let mut blocks = Vec::new();
     for height in 1..=tip.height.0 {
@@ -118,12 +133,25 @@ async fn blocks_with_txs(handle: &NodeHandle) -> Vec<(BlockHash, Vec<Authorizati
         if !transactions.is_empty() {
             let entries = transactions
                 .iter()
-                .map(|transaction| AuthorizationEntry {
-                    tx_id: transaction.tx_hash(),
-                    key_hash: transaction.authorization.public_key().key_hash(),
+                .flat_map(|transaction| {
+                    let signers = transaction.signer_key_hashes();
+                    let owner = signers
+                        .owner
+                        .expect("an action carries its owner's authorization");
+                    [Some(owner), signers.custodian]
+                        .into_iter()
+                        .flatten()
+                        .map(|key_hash| AuthorizationEntry {
+                            tx_id: transaction.tx_hash(),
+                            key_hash,
+                        })
                 })
                 .collect();
-            blocks.push((block_hash, entries));
+            blocks.push(BlockWithTxs {
+                block_hash,
+                num_txs: transactions.len(),
+                entries,
+            });
         }
     }
     blocks
@@ -134,7 +162,7 @@ async fn blocks_with_txs(handle: &NodeHandle) -> Vec<(BlockHash, Vec<Authorizati
 async fn a_prover_proves_its_node_s_chain_into_one_chain_proof() {
     let producer = launch(&config(vec![], Some(1), None)).await.unwrap();
     let producer_addr = producer.handle().local_addr().unwrap();
-    let miner = launch(&config(vec![], Some(1), None).miner_of_network(vec![producer_addr]))
+    let miner = LocalMiner::launch(&producer, reward_address(1))
         .await
         .unwrap();
     let wallet = launch(&config(vec![producer_addr], None, Some(PAYMENT_INTERVAL)))
@@ -161,7 +189,7 @@ async fn a_prover_proves_its_node_s_chain_into_one_chain_proof() {
     // In two blocks at least, so that the chain proof is a fold.
     wait_for("payments in blocks on the prover's node", || async {
         let blocks = blocks_with_txs(&handle).await;
-        let payments: usize = blocks.iter().map(|(_, entries)| entries.len()).sum();
+        let payments: usize = blocks.iter().map(|block| block.num_txs).sum();
         blocks.len() >= 2 && payments >= MIN_PAYMENTS
     })
     .await;
@@ -172,13 +200,20 @@ async fn a_prover_proves_its_node_s_chain_into_one_chain_proof() {
         let tip = handle.tip().await.unwrap();
         let producer_tip = producer.handle().tip().await.unwrap();
         let pool_empty = producer.handle().pool_size().await.unwrap() == 0;
-        let last_with_txs = blocks_with_txs(&handle).await.last().map(|(hash, _)| *hash);
+        let last_with_txs = blocks_with_txs(&handle)
+            .await
+            .last()
+            .map(|block| block.block_hash);
         pool_empty && tip.hash == producer_tip.hash && last_with_txs != Some(tip.hash)
     })
     .await;
     let proven_blocks = blocks_with_txs(&handle).await;
-    let num_entries: usize = proven_blocks.iter().map(|(_, entries)| entries.len()).sum();
-    let (last_proven, _) = *proven_blocks.last().expect("blocks with transactions");
+    let num_txs: usize = proven_blocks.iter().map(|block| block.num_txs).sum();
+    let num_entries: usize = proven_blocks.iter().map(|block| block.entries.len()).sum();
+    let last_proven = proven_blocks
+        .last()
+        .expect("blocks with transactions")
+        .block_hash;
 
     // The prover: a pool with one worker of the same format, and the loop on the node.
     let pool = WorkerPool::listen(SocketAddr::from(([127, 0, 0, 1], 0)), FORMAT.tag())
@@ -232,8 +267,9 @@ async fn a_prover_proves_its_node_s_chain_into_one_chain_proof() {
     )
     .await;
 
-    // One range per block with transactions, whatever lies between them, and one record and
-    // one entry per transaction.
+    // One range per block with transactions, whatever lies between them, one record per
+    // transaction, and one entry per key that signed: two for a transfer its guardian
+    // co-signs.
     let last_proven_height = handle
         .header(last_proven)
         .await
@@ -247,7 +283,7 @@ async fn a_prover_proves_its_node_s_chain_into_one_chain_proof() {
             end_height: last_proven_height,
             since_checkpoint: IntervalSize {
                 num_ranges: u64::try_from(proven_blocks.len()).unwrap(),
-                num_records: u64::try_from(num_entries).unwrap(),
+                num_records: u64::try_from(num_txs).unwrap(),
                 num_entries: u64::try_from(num_entries).unwrap(),
             },
         }
@@ -265,7 +301,7 @@ async fn a_prover_proves_its_node_s_chain_into_one_chain_proof() {
     let verifier = AuthorizationVerifier::of_format(FORMAT);
     let digests: Vec<Digest> = proven_blocks
         .iter()
-        .map(|(_, entries)| verifier.list_output(entries).expect("entries"))
+        .map(|block| verifier.list_output(&block.entries).expect("entries"))
         .collect();
     let output = verifier.chain_output(&digests).expect("ranges");
     assert_eq!(chain_proof.output.0, output.0);
@@ -303,22 +339,25 @@ async fn a_prover_proves_its_node_s_chain_into_one_chain_proof() {
         "the asking node to replace the proven signatures",
         || async {
             let mut replaced = true;
-            for (block_hash, _) in &proven_blocks {
-                let transactions = asking_node.handle().block_transactions(*block_hash).await;
+            for block in &proven_blocks {
+                let transactions = asking_node
+                    .handle()
+                    .block_transactions(block.block_hash)
+                    .await;
                 replaced &= transactions.unwrap().is_none();
             }
             replaced
         },
     )
     .await;
-    for (block_hash, entries) in &proven_blocks {
+    for block in &proven_blocks {
         assert_eq!(
             asking_node
                 .handle()
-                .num_block_txs(*block_hash)
+                .num_block_txs(block.block_hash)
                 .await
                 .unwrap(),
-            Some(entries.len())
+            Some(block.num_txs)
         );
     }
     asking_node.shutdown().await;
@@ -341,16 +380,20 @@ async fn a_prover_proves_its_node_s_chain_into_one_chain_proof() {
         late_node.handle().chain_proof().await.unwrap(),
         Some(chain_proof.clone())
     );
-    for (block_hash, entries) in &proven_blocks {
+    for block in &proven_blocks {
         // The block is there with its transactions, and none of them has a signature.
         assert_eq!(
-            late_node.handle().num_block_txs(*block_hash).await.unwrap(),
-            Some(entries.len())
+            late_node
+                .handle()
+                .num_block_txs(block.block_hash)
+                .await
+                .unwrap(),
+            Some(block.num_txs)
         );
         assert_eq!(
             late_node
                 .handle()
-                .block_transactions(*block_hash)
+                .block_transactions(block.block_hash)
                 .await
                 .unwrap(),
             None

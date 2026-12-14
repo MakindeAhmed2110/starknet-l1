@@ -1,8 +1,8 @@
 use ledger_core::{AccountDefinition, AccountDelays};
 
 use super::*;
-use crate::hash::TxHash;
-use crate::storage::MemoryStorage;
+use crate::hash::{Digest, TxHash};
+use crate::storage::{MemoryStorage, Storage, WriteOp};
 
 #[test]
 fn a_table_in_a_block_reads_the_tip_once_and_then_what_the_block_wrote() {
@@ -94,7 +94,7 @@ fn a_rollback_with_no_checkpoint_takes_back_every_write() {
 }
 
 fn address(byte: u8) -> Address {
-    Address(crate::hash::Digest([byte; 32]))
+    Address(Digest([byte; 32]))
 }
 
 #[test]
@@ -117,7 +117,7 @@ fn test_a_block_state_holds_the_tables_read_by_key_and_gives_their_undo_rows_in_
     state.set_account(address(1), funded(3));
     assert!(state.account_exists(address(1)));
     let definition = AccountDefinition::new(
-        vec![ledger_core::KeyHash(crate::hash::Digest([9; 32]))],
+        vec![ledger_core::KeyHash(Digest([9; 32]))],
         1,
         AccountDelays::without_recovery(0).unwrap(),
         vec![],
@@ -171,7 +171,7 @@ fn test_a_block_state_holds_the_tables_read_by_key_and_gives_their_undo_rows_in_
 /// A transfer of 500 that the account at `sender` requested, which waits in the queue.
 fn queued_transfer(sender: Address) -> DelayedTransfer {
     DelayedTransfer::new(
-        TxHash(crate::hash::Digest([7; 32])),
+        TxHash(Digest([7; 32])),
         sender,
         1_000,
         0,
@@ -197,14 +197,14 @@ fn test_a_block_state_holds_the_queue_under_the_checkpoints_of_the_tables_and_gi
     let executor = Executor::new(16);
     let mut storage = MemoryStorage::default();
     // The tip's queue holds one transfer, which took sequence number 0.
-    crate::storage::Storage::write(
+    Storage::write(
         &mut storage,
         vec![
-            crate::storage::WriteOp::PutStateRow(StateRow::DelayedTransfer(
+            WriteOp::PutStateRow(StateRow::DelayedTransfer(
                 key(120, 0),
                 Some(queued_transfer(address(1))),
             )),
-            crate::storage::WriteOp::PutStateRow(StateRow::DelayedSequence(1)),
+            WriteOp::PutStateRow(StateRow::DelayedSequence(1)),
         ],
     );
     let mut state = BlockState::new(&executor, &storage);
