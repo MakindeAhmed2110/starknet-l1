@@ -1,0 +1,147 @@
+name: Publish images
+
+# Builds the devnet image (Dockerfile) and the prover image (prover/Dockerfile) and pushes them
+# to the project's Artifact Registry repository, on a version tag (v0.1.0, v0.2.0-rc.1) or by
+# hand from the Actions tab.
+#
+# A tag v0.1.0 pushes <image>:v0.1.0 and <image>:<short commit>; a run by hand pushes only
+# <image>:<short commit>. A version tag never moves once pushed, so there is no `latest`; the
+# commit's tag may be pushed again by a later run at the same commit.
+#
+# Where to push and how to log in are repository variables, since this repository is published:
+#   IMAGE_REPOSITORY  the Artifact Registry repository, <location>-docker.pkg.dev/<project>/<name>
+#   GCP_WIF_PROVIDER  the Workload Identity Federation provider,
+#                     projects/<number>/locations/global/workloadIdentityPools/<pool>/providers/<id>
+# Google login is direct federation, with no key and no service account, and this repository
+# holds roles/artifactregistry.writer on the Artifact Registry repository. Its token lasts five
+# minutes, which a Rust build outlives, so each job builds first and logs in only to push.
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+"
+      - "v[0-9]+.[0-9]+.[0-9]+-*"
+  workflow_dispatch:
+
+# A run may already have pushed: never cancel one.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      # Lets the runner mint the OIDC token that Google exchanges for its own.
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Only the devnet's Dockerfile takes the commit it reports (`spq_getNetwork`).
+          - image: spq-devnet
+            dockerfile: Dockerfile
+            commit_build_arg: true
+          - image: spq-prover
+            dockerfile: prover/Dockerfile
+            commit_build_arg: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Name the tags
+        id: tags
+        env:
+          IMAGE_REPOSITORY: ${{ vars.IMAGE_REPOSITORY }}
+          GCP_WIF_PROVIDER: ${{ vars.GCP_WIF_PROVIDER }}
+          IMAGE_NAME: ${{ matrix.image }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$IMAGE_REPOSITORY" || -z "$GCP_WIF_PROVIDER" ]]; then
+            echo "Set the repository variables IMAGE_REPOSITORY and GCP_WIF_PROVIDER." >&2
+            exit 1
+          fi
+          IMAGE="${IMAGE_REPOSITORY}/${IMAGE_NAME}"
+          short_commit=$(git rev-parse --short=8 HEAD)
+          tags="${IMAGE}:${short_commit}"
+          if [[ "$EVENT_NAME" == push ]]; then
+            # The trigger's glob also matches names Docker refuses as a tag, such as semver
+            # build metadata (v1.2.3-rc.1+build.5): say so here rather than fail in docker build.
+            if ! [[ "$REF_NAME" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
+              echo "The git tag $REF_NAME is not a valid image tag: letters, digits, '.', '_' and '-' only." >&2
+              exit 1
+            fi
+            tags+=" ${IMAGE}:${REF_NAME}"
+            version_tag="${IMAGE}:${REF_NAME}"
+          fi
+          {
+            echo "registry=${IMAGE_REPOSITORY%%/*}"
+            echo "version_tag=${version_tag:-}"
+            echo "short_commit=${short_commit}"
+            echo "tags=${tags}"
+          } >> "$GITHUB_OUTPUT"
+
+      # No credentials here, however long it takes.
+      - name: Build ${{ matrix.image }}
+        env:
+          DOCKERFILE: ${{ matrix.dockerfile }}
+          TAGS: ${{ steps.tags.outputs.tags }}
+          SHORT_COMMIT: ${{ steps.tags.outputs.short_commit }}
+          COMMIT_BUILD_ARG: ${{ matrix.commit_build_arg }}
+        run: |
+          set -euo pipefail
+          build_args=()
+          for tag in $TAGS; do build_args+=(-t "$tag"); done
+          if [[ "$COMMIT_BUILD_ARG" == true ]]; then
+            build_args+=(--build-arg "SPQ_NODE_COMMIT=$SHORT_COMMIT")
+          fi
+          docker build -f "$DOCKERFILE" "${build_args[@]}" .
+
+      - name: Authenticate to Google Cloud
+        id: gcp-auth
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+
+      - name: Log in to Artifact Registry
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ${{ steps.tags.outputs.registry }}
+          # Direct federation fills `auth_token`; `access_token` is empty without a service
+          # account.
+          username: oauth2accesstoken
+          password: ${{ steps.gcp-auth.outputs.auth_token }}
+          logout: true
+
+      # A version tag names one image for good: a git tag deleted and pushed again does not move
+      # it. The commit's tag may be pushed again, as by a manual run, since it is built from the
+      # same commit.
+      - name: Push ${{ matrix.image }}
+        env:
+          TAGS: ${{ steps.tags.outputs.tags }}
+          VERSION_TAG: ${{ steps.tags.outputs.version_tag }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$VERSION_TAG" ]]; then
+            # Push only when the registry says the tag is unknown; any other answer, an error
+            # included, stops the run rather than risk moving the tag.
+            if inspect_error=$(docker manifest inspect "$VERSION_TAG" 2>&1 >/dev/null); then
+              echo "$VERSION_TAG is already in the registry; push a new version tag instead." >&2
+              exit 1
+            fi
+            if ! grep -qiE 'manifest unknown|no such manifest|not found' <<<"$inspect_error"; then
+              echo "could not tell whether $VERSION_TAG is in the registry: $inspect_error" >&2
+              exit 1
+            fi
+          fi
+          for tag in $TAGS; do docker push "$tag"; done
+          {
+            echo "### ${{ matrix.image }}"
+            for tag in $TAGS; do echo "- \`$tag\`"; done
+          } >> "$GITHUB_STEP_SUMMARY"

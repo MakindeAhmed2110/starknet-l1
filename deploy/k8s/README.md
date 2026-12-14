@@ -83,6 +83,11 @@ answers 308, and a browser's preflight 204.
 
 ## Deploy
 
+CI builds both images and pushes them to the Artifact Registry repository that the repository
+variable `IMAGE_REPOSITORY` names (`.github/workflows/publish-images.yml`): on a version tag
+such as `v0.1.0`, as `<image>:v0.1.0` and `<image>:<short commit>`, and on a run by hand from
+the Actions tab, as `<image>:<short commit>` alone. To build one yourself:
+
 `start-devnet-over.sh` does all of this section and "Start over" in one run, on a namespace
 that has a devnet and on one that has none:
 
