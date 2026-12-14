@@ -336,8 +336,8 @@ overview:
   time up and, for a miner, hashes per second.
 
 Under it are six groups of panels that start collapsed: chain and mining, transactions,
-what the signature scheme costs, peer-to-peer traffic, mining (the miners and the producers'
-mining port), and the pods' resources. A panel that draws one line per process where the lines should overlap, or a line
+what the signature scheme costs, peer-to-peer traffic, the miners and the producers' mining
+port, and the pods' resources. A panel that draws one line per process where the lines should overlap, or a line
 that should stay at zero, belongs in the overview as a number or a table column, not in a
 group as a chart.
 
@@ -421,8 +421,8 @@ Rates over a window need the window full of samples: after the pods restart or c
 starts, a panel that divides one rate by another can be off by a factor of a few until its
 window (the range in brackets in its query, from 5 minutes to an hour) has passed.
 The miners' panels read what each miner counts. A pool that calls the mining port is not
-scraped, so for it there is only the hash rate the blocks imply, the second line of "Hash
-rate: the miners' sum against what the blocks imply".
+scraped, so for it there are only the producers' panels of the mining port, under the
+miners' ones.
 
 The metric names in the file are checked by a test of `starknet-pq-devnet`, since a panel on
 a name no process exposes stays empty without anyone noticing.
