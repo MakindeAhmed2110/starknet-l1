@@ -28,8 +28,7 @@ pub struct FakeAction {
     pub transaction: Transaction,
     /// The sender's record in a state where the action is valid: see [`funded_action_record`].
     pub sender_record: AccountRecord,
-    /// The sender's definition. The action declares it at nonce 0, where the state holds none
-    /// for the sender yet; at a later nonce the state must hold it.
+    /// The policy expected in the test state.
     pub sender_definition: AccountDefinition,
 }
 
@@ -69,8 +68,7 @@ pub fn funded_guarded_action_record(
 ///
 /// The shape of a generated action ([`Self::action_body`]): for [`FAKE_NETWORK`], signed by
 /// the owner alone, with a nonce of 0 to 3, a price of [`MIN_FAKE_PRICE`] (1) to
-/// [`MAX_FAKE_PRICE`] (10), a priority of 0 to [`MAX_FAKE_PRIORITY`] (9), and the account's
-/// declaration exactly at nonce 0. One time in eight it changes the account's transfer delay
+/// [`MAX_FAKE_PRICE`] (10), a priority of 0 to [`MAX_FAKE_PRIORITY`] (9). One time in eight it changes the account's transfer delay
 /// and owner delay, both to the same 16 to 128 seconds; otherwise it holds zero to three
 /// transfers of 1 to 10,000 to random addresses. All bounds are inclusive.
 ///
@@ -143,7 +141,7 @@ impl FakeTxGenerator {
         Transfers::new(transfers).expect("at most 3 transfers")
     }
 
-    /// A random action of the account design from `account`'s declared account.
+    /// A random action of the account design from `account`.
     pub fn action_body(&mut self, account: &FakeAccount) -> ActionBody {
         let action = if self.rng.below(8) == 0 {
             let delay_seconds = 16 + self.rng.below(113);
@@ -160,9 +158,9 @@ impl FakeTxGenerator {
         self.action_body_with(account, nonce, SignerSet::Owner, action)
     }
 
-    /// An action of `account`'s declared account at `nonce`, signed by `signer_set`, that
+    /// An action of `account` at `nonce`, signed by `signer_set`, that
     /// does `action`: for [`FAKE_NETWORK`], with a random price and priority in the ranges of
-    /// [`Self::action_body`], and the account's declaration exactly at nonce 0. Nothing
+    /// [`Self::action_body`]. Nothing
     /// checks that the account may send `action` with `signer_set`: execution does.
     pub fn action_body_with(
         &mut self,
@@ -174,12 +172,11 @@ impl FakeTxGenerator {
         ActionBody {
             version: TransactionVersion::V1,
             network: FAKE_NETWORK,
-            sender: account.declaration().address(),
+            sender: account.address(),
             nonce,
             price: Amount(*MIN_FAKE_PRICE + u128::from(self.rng.below(10))),
             priority: Amount(u128::from(self.rng.below(10))),
             signer_set,
-            declaration: (*nonce == 0).then(|| account.declaration().clone()),
             action,
         }
     }

@@ -16,8 +16,7 @@
 //!    names a recipient;
 //! 2. the nonce;
 //! 3. the sender's config in force at the block's timestamp
-//!    ([`AccountConfig::in_force`](ledger_core::AccountConfig::in_force)): the config its
-//!    first action declares, or the one its row gives, or its initial config
+//!    ([`AccountConfig::in_force`](ledger_core::AccountConfig::in_force)) or its initial config
 //!    ([`ConfigInForce::initial`]) when it has no row. Every rule below reads this config,
 //!    and none reads the stored one;
 //! 4. the signers, one key per signer of the body's signer set: the set is one the action
@@ -46,7 +45,7 @@ use crate::authorization_record::{KeyBits, RecordSigners, SignerKeys};
 use crate::block_state::BlockState;
 pub use crate::broken_invariant::{BrokenInvariant, DelayedQueueError};
 use crate::hash::Address;
-use crate::storage::{AccountConfig, AccountDefinition, AccountRecord, StateStorage};
+use crate::storage::{AccountDefinition, AccountRecord, StateStorage};
 use crate::transaction::{Amount, Nonce, Transfers};
 use crate::transfer_status::DelayedRequest;
 use crate::tx_list_entry::EntryKeys;
@@ -109,11 +108,9 @@ pub enum TxFailure {
     NoRecipient,
     /// An action's nonce is not its sender's.
     Nonce { expected: u64, found: u64 },
-    /// A config has a delay outside the network's bounds: the config an account's first
-    /// action declares, or the one a config change gives.
+    /// A changed config has a delay outside the network's bounds.
     DelayNotAllowed(DefinitionDelayError),
-    /// A config names its own account as its guardian or among its watchtowers: the config an
-    /// account's first action declares, or the one a config change gives.
+    /// A changed config names its own account as guardian or watchtower.
     ConfigNamesItself,
     /// A config names `watchtower`, which is not on the network's whitelist; or an alert was
     /// sent by `watchtower`, which is not on it.
@@ -243,8 +240,7 @@ pub(crate) fn config_in_force(
         .unwrap_or_else(|| ConfigInForce::initial(address)))
 }
 
-/// [`config_in_force`] of an account that has a config row, whether it declared or changed
-/// its config; `None` for one with none. For the release phase, where a sender with no row
+/// [`config_in_force`] for a stored row, or `None` if absent. For the release phase, where a sender with no row
 /// is a broken invariant that the initial config would hide.
 pub(crate) fn stored_config_in_force(
     state: &mut BlockState<'_, impl StateStorage>,
@@ -434,23 +430,7 @@ fn execute_action(
             found: *body.nonce,
         });
     }
-    // An account's first action may declare its config, which is written whatever the action
-    // then does, and is in force from this transaction on. The body's own check bound it to
-    // the sender.
-    let config = match &body.declaration {
-        Some(declaration) => {
-            let definition = &declaration.definition;
-            check_config(params, body.sender, definition)?;
-            let config = AccountConfig::new(definition.clone());
-            state.set_account_config(body.sender, Some(config));
-            ConfigInForce {
-                definition: definition.clone(),
-                cancel_count: 0,
-                pending_change: None,
-            }
-        }
-        None => config_in_force(state, params, now, body.sender)?,
-    };
+    let config = config_in_force(state, params, now, body.sender)?;
     let (guardian_definition, resolved_signers) =
         check_signers(state, params, now, &config.definition, body, signers)?;
     // The guardian alone signs a recovery, and the account's threshold counts for no key.
@@ -663,8 +643,7 @@ fn fee_of(pricing: Pricing, gas: u64, price: Amount, priority: Amount) -> Result
 }
 
 /// Whether the account at `address` may hold `definition` as its config
-/// (`docs/agents/ACCOUNT_TX_DESIGN.md`, 3.1): what a declaration and the config a change
-/// gives are held to. Its delays are within the network's bounds, it names its own account
+/// (`docs/agents/ACCOUNT_TX_DESIGN.md`, 3.1). Its delays are within the network's bounds, it names its own account
 /// neither as its guardian nor among its watchtowers, and every watchtower it names is on the
 /// network's whitelist.
 fn check_config(

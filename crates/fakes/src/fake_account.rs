@@ -3,35 +3,26 @@
 use core::fmt;
 
 use ledger_core::{
-    AccountAuthorization, AccountDeclaration, AccountDefinition, AccountDefinitionError,
-    AccountDelays, ActionBody, Address, DomainTag, LedgerHash, LedgerHasher, Salt,
-    SchemeLengthError, SignatureScheme, SigningError, SigningKey, Transaction,
+    AccountAuthorization, AccountDefinition, AccountDefinitionError, AccountDelays, ActionBody,
+    Address, SchemeLengthError, SignatureScheme, SigningError, SigningKey, Transaction,
 };
 
-/// Domain tag of a fake account's salt: the salt is `H(FAKE_SALT_TAG, seed)`.
-pub const FAKE_SALT_TAG: DomainTag = DomainTag::new("SNPQ/FAKE-SALT/v0");
-
-/// A signing key and the two accounts it controls: the one under the default definition, at
-/// [`Self::address`], and the account design's, at the address of [`Self::declaration`].
+/// A fake signing key and the policy a test can install for it.
 /// Its seed comes from fake, non-secret randomness, so the key protects nothing.
 pub struct FakeAccount {
     signing_key: SigningKey,
-    declaration: AccountDeclaration,
+    definition: AccountDefinition,
 }
 
 impl FakeAccount {
     /// The account whose `scheme` key derives from `seed`, which must be `scheme.seed_bytes()`
-    /// long. Its declaration is a single-key definition of that key
-    /// ([`AccountDefinition::single_key`]) with the salt `H(FAKE_SALT_TAG, seed)`.
+    /// long. The account starts with the single-key policy.
     pub fn from_seed(scheme: SignatureScheme, seed: &[u8]) -> Result<Self, SchemeLengthError> {
         let signing_key = SigningKey::from_seed(scheme, seed)?;
-        let declaration = AccountDeclaration {
-            definition: AccountDefinition::single_key(signing_key.public_key().key_hash()),
-            salt: Salt(LedgerHasher::hash(FAKE_SALT_TAG, seed).0),
-        };
+        let definition = AccountDefinition::initial(signing_key.address());
         Ok(Self {
             signing_key,
-            declaration,
+            definition,
         })
     }
 
@@ -40,28 +31,18 @@ impl FakeAccount {
         self.signing_key.scheme()
     }
 
-    /// The account's address under the default definition: H(`ADDRESS_TAG`, scheme tag ||
-    /// public key). The account of the account design is at another address, its
-    /// declaration's ([`AccountDeclaration::address`]).
+    /// The original signing key hash.
     pub fn address(&self) -> Address {
         self.signing_key.address()
     }
 
-    /// The declaration of the account design's account: what its first action carries, and
-    /// what its address is the hash of.
-    pub fn declaration(&self) -> &AccountDeclaration {
-        &self.declaration
-    }
-
-    /// The definition the account declares: this account's key signs alone, with no delay and
-    /// no watchtowers or guardian unless [`Self::with_policy`] gave it some.
+    /// The policy used by the fixture.
     pub fn definition(&self) -> &AccountDefinition {
-        &self.declaration.definition
+        &self.definition
     }
 
     /// This account with a definition of its one key that has `delays`, the watchtowers
-    /// `watchtowers` and the guardian `guardian`, under the same salt: its account of the
-    /// account design is then at that definition's address. `watchtowers` are sorted with no
+    /// `watchtowers` and the guardian `guardian`, with the same address. Watchtowers are sorted with no
     /// address twice, and a recovery delay needs a guardian.
     ///
     /// # Errors
@@ -73,7 +54,7 @@ impl FakeAccount {
         watchtowers: Vec<Address>,
         guardian: Option<Address>,
     ) -> Result<Self, AccountDefinitionError> {
-        self.declaration.definition = AccountDefinition::new(
+        self.definition = AccountDefinition::new(
             vec![self.signing_key.public_key().key_hash()],
             1,
             delays,

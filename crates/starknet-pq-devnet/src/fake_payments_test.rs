@@ -2,8 +2,8 @@ use ledger_core::{AccountRecord, BoundedVec, ConfigInForce, DefinitionChange, Si
 use starknet_pq_p2p::transaction::SignatureScheme;
 
 /// The gas of a fabricated payment signed by the owner alone: one signature verification, the
-/// fee's balance change and the transfer's, and a body of 136 bytes at 16 gas a byte.
-const PINNED_GAS: u64 = 50_000 + 2 * 500 + 136 * 16;
+/// fee's balance change and the transfer's, and a body of 135 bytes at 16 gas a byte.
+const PINNED_GAS: u64 = 50_000 + 2 * 500 + 135 * 16;
 
 use starknet_pq_wallet::wallet::{Wallet, WalletConfig};
 
@@ -72,7 +72,6 @@ fn every_payment_has_the_fake_payment_gas() {
             price: payment.price,
             priority: payment.priority,
             signer_set: SignerSet::Owner,
-            declaration: None,
             action: Action::Transfers(payment.transfers),
         }
     };

@@ -48,7 +48,7 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
         network_id: 1,
         genesis_hash: hash,
         scheme: "SLH-BLAKE2s-128s",
-        tx_format: "action",
+        tx_format: "action_v1",
         block_interval_secs: 60,
         max_future_timestamp_secs: 60,
         funded_accounts: 512,
@@ -60,7 +60,7 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
       networkId: 1,
       genesisHash: hash,
       scheme: "SLH-BLAKE2s-128s",
-      txFormat: "action",
+      txFormat: "action_v1",
       blockIntervalSecs: 60,
       maxFutureTimestampSecs: 60,
       fundedAccounts: 512,
@@ -771,7 +771,7 @@ describe("NodeApi.account", () => {
 
 /**
  * Block 1 of a local devnet of the action format, as spq-devnet answered it with bodies: the
- * first payment of a funded account, which declares it (`definition`).
+ * first payment of a funded account.
  */
 const PAYMENT = {
   hash: "0xf67dd043a92e26893edc8ccff945fd19fe68800732450cfca956b32209553a45",
@@ -781,7 +781,6 @@ const PAYMENT = {
   priority: "1",
   action: "transfers",
   transfers: [{ recipient: "0xfd3c701871f975836fd8fcfa5567c515a3cf80557a9f14fb2331aa7de19feabc", amount: "10000000" }],
-  definition: "0x010000005fffaf9bccfbf9c85217485ec5c907dc0ca36bcd4c57f9a777bf5fae4c1dc31d0100000000000000000000000000000000000000000000",
   effect: "paid",
   release_time: null,
 };
@@ -806,12 +805,8 @@ const BLOCK_1 = {
 };
 
 describe("parseBlockTx", () => {
-  it("reads a payment as the node answers it, with the declaration of an account's first", () => {
+  it("reads a payment as the node answers it", () => {
     expect(parseBlockTx(PAYMENT)).toEqual(parsedTx(PAYMENT));
-    // A later payment declares nothing, and the node may leave the field out.
-    const later = { ...PAYMENT, nonce: 1, definition: null };
-    expect(parseBlockTx(later)).toEqual(parsedTx(later));
-    expect(parseBlockTx({ ...later, definition: undefined })).toEqual(parsedTx(later));
   });
 
   it("reads whether a payment's transfers wait for their release", () => {
@@ -855,7 +850,6 @@ describe("parseBlockTx", () => {
     for (const tooLarge of [(2n ** 128n).toString(), `${largestU128}0`]) {
       expect(() => parseBlockTx({ ...PAYMENT, price: tooLarge })).toThrow("the node's price is not a decimal amount");
     }
-    expect(() => parseBlockTx({ ...PAYMENT, definition: "zz" })).toThrow("the node's declared definition is not 0x hex");
     expect(() => parseBlockTx({ ...PAYMENT, action: "alert" })).toThrow(
       "the node's transfers are in a transaction that is not a payment",
     );

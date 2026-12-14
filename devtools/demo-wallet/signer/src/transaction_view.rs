@@ -6,8 +6,8 @@
 
 use ledger_core::transaction_kinds::Transaction;
 use ledger_core::{
-    AccountDeclaration, AccountDefinition, Action, Authorization, DecodeError, DefinitionChange,
-    RecoveryDelay, TransactionBody, decode_exact,
+    AccountDefinition, Action, Authorization, DecodeError, DefinitionChange, RecoveryDelay,
+    TransactionBody, decode_exact,
 };
 use serde::{Deserialize, Serialize};
 
@@ -41,16 +41,13 @@ pub struct TransactionView {
     pub change: Option<ChangeView>,
     /// The level an alert sets, 0 to 3; `None` for any other action.
     pub alert_level: Option<u8>,
-    /// A legacy declaration, if present.
-    pub declaration: Option<DeclarationView>,
     /// The owner's signature; `None` for a recovery, which the guardian signs alone.
     pub owner: Option<SignerView>,
     /// The guardian's signature; `None` where the transaction carries none.
     pub custody: Option<SignerView>,
     /// Whether the signatures are good as far as the transaction alone says
     /// (`Transaction::verify_signatures`): each verifies on the hash under its own key, the
-    /// guardian signs when required by the signer set, and a legacy declaration, if present,
-    /// lists the signing key. Otherwise the node checks key membership against state.
+    /// guardian signs when required. Execution checks key membership against state.
     pub signatures_verify: bool,
     /// Bytes of the encoded body, without the kind byte.
     pub body_bytes: usize,
@@ -88,21 +85,6 @@ pub struct DefinitionView {
     pub watchtowers: Vec<String>,
     /// The account that co-signs; `None` for none.
     pub guardian: Option<String>,
-}
-
-/// The declaration of a [`TransactionView`]: the definition the account starts with, and the
-/// salt that with it gives the account's address.
-#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct DeclarationView {
-    /// The address the declaration hashes to. The node takes the action only if it is the
-    /// sender.
-    pub address: String,
-    pub definition: DefinitionView,
-    /// The salt, `0x` hex.
-    pub salt: String,
-    /// Bytes of the encoded declaration.
-    pub declaration_bytes: usize,
 }
 
 /// The fields a definition change sets; each `None` is a field the change leaves as it is. A
@@ -205,7 +187,6 @@ pub fn view_transaction(raw: &[u8]) -> Result<TransactionView, DecodeError> {
         transfers,
         change,
         alert_level,
-        declaration: body.declaration.as_ref().map(declaration_view),
         owner: authorization.owner().map(signer_view),
         custody: authorization.custodian().map(signer_view),
         signatures_verify,
@@ -241,15 +222,6 @@ pub fn definition_view(definition: &AccountDefinition) -> DefinitionView {
         guardian: definition
             .guardian()
             .map(|guardian| to_hex(guardian.as_bytes())),
-    }
-}
-
-fn declaration_view(declaration: &AccountDeclaration) -> DeclarationView {
-    DeclarationView {
-        address: to_hex(declaration.address().as_bytes()),
-        definition: definition_view(&declaration.definition),
-        salt: to_hex(&declaration.salt.0),
-        declaration_bytes: declaration.encoded_len(),
     }
 }
 

@@ -90,7 +90,6 @@ async function pay(what, network, key, recipient, amount) {
   const signed = JSON.parse(key.signAction(JSON.stringify(payment)));
   const { status, body } = await submitAndCheck(what, key, sender, request, signed, preview.gas, amount);
   check(body.action === "transfers", `${what}: the block shows an action of ${body.action}`);
-  check(body.definition === null, `${what}: unexpected declaration`);
   console.log(`ok  ${what}: nonce ${request.nonce}, body ${preview.bodyBytes} bytes, gas ${preview.gas}, block ${status.height}`);
   return preview;
 }
@@ -240,7 +239,7 @@ async function changeConfig(what, network, key, guardian, change) {
 
 await init({ module_or_path: readFileSync(new URL("../signer-pkg/demo_wallet_signer_bg.wasm", import.meta.url)) });
 const network = await call("spq_getNetwork");
-check(network.tx_format === "action", `the node takes the "${network.tx_format}" transaction format`);
+check(network.tx_format === "action_v1", `the node takes the "${network.tx_format}" transaction format`);
 console.log(`network ${network.network_id}, ${network.scheme}, ${network.funded_accounts} funded accounts, API ${network.api_version}`);
 
 // One of odd index has a guardian, which co-signs its transfers; the faucet is even, so its
@@ -264,7 +263,6 @@ const own = WalletKey.fromSeed(network.scheme, `0x${Buffer.from(seed).toString("
 const mint = await pay("mint to a new account", network, faucet, own.address, 10_000_000n);
 const first = await pay("the account's first payment", network, own, faucet.address, 1_000n);
 const second = await pay("the account's second payment", network, own, faucet.address, 1_000n);
-check(first.declarationGas === null && second.declarationGas === null, "unexpected declaration fee");
 check(first.gas === second.gas, "first and second payments must cost the same");
 // 20,000 of gas for the record the mint creates, whatever nonce the faucet is at.
 check(mint.gas === second.gas + 20_000, "the mint costs a new record more than a payment");

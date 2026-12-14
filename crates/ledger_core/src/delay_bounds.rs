@@ -5,7 +5,7 @@
 //! judges the same block differently. They are checked together, where a network's
 //! configuration is built. A devnet sets seconds where a production network sets hours.
 //!
-//! A definition is held to the bounds where it enters a network's state, a declaration or a
+//! A definition is held to the bounds where it enters a network's state through a
 //! definition change ([`DelayBounds::check_definition`], design 3.1). The time
 //! grid rounds every time a rule computes: when a change is due, when an alert expires, when
 //! a transfer is released.

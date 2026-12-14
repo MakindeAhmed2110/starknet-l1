@@ -25,8 +25,8 @@ fn guarded_world() -> (World, TestAccount, TestAccount) {
     let guardian = plain(9);
     let alice = guarded(1, &guardian, vec![tower(1).address]);
     let mut world = World::new();
-    for declared in [&guardian, &alice, &tower(1)] {
-        world.declare(declared);
+    for configured in [&guardian, &alice, &tower(1)] {
+        world.seed_configured(configured);
     }
     (world, guardian, alice)
 }
@@ -455,8 +455,8 @@ fn test_the_phase_stops_at_the_first_row_that_does_not_fit_its_budget() {
     let guardian = plain(9);
     let alice = guarded(1, &guardian, vec![]);
     let mut world = World::on(params_with(&STEPS, MAX_DELAYED_TRANSFER_WEIGHT));
-    world.declare(&guardian);
-    world.declare(&alice);
+    world.seed_configured(&guardian);
+    world.seed_configured(&alice);
     // A light row, the heaviest row, and a light row behind it, due at the same time.
     let sixteen_new: Vec<(Address, u128)> = (0..16).map(|index| (fresh(0x60 + index), 1)).collect();
     let light_first = transfer(&alice, 1, &[(guardian.address, 5)]).by_both(&guardian);

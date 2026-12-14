@@ -1094,7 +1094,6 @@ impl Wallet {
             price,
             priority,
             signer_set: signers.signer_set(),
-            declaration: None,
             action,
         };
         // The wallet does not know which recipients have a record: it budgets for all of

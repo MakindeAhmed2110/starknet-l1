@@ -43,7 +43,7 @@ pub const DELAY_PARAMS_TAG: DomainTag = DomainTag::new("SNPQ/DEVNET-DELAY-PARAMS
 /// to use it.
 pub const CHAIN_ID: ChainId = ChainId(0x5350);
 /// The one version of the peer protocol a devnet node speaks.
-pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::V5;
+pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::V1;
 pub const BASE_PRICE: u64 = 1;
 /// The reward minted per block, on top of the priority fees of its transactions.
 pub const BLOCK_REWARD: u128 = 1_000_000;

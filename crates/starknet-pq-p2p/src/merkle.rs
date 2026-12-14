@@ -12,9 +12,8 @@ use ledger_core::Encode;
 use crate::hash::{Digest, DomainTag, ledger_hash};
 use crate::tx_list_entry::TxListEntry;
 
-/// Domain tag of a leaf: `H(tag, entry)`, over the entry's encoding. Version 1 since the leaf
-/// holds the signers' key hashes beside the ID; version 0 held the ID alone.
-pub const LEAF_TAG: DomainTag = DomainTag::new("SNPQ/TX-LIST/LEAF/v1");
+/// Domain tag of a leaf: `H(tag, entry)`, over the entry's encoding.
+pub const LEAF_TAG: DomainTag = DomainTag::new("SNPQ/TX-LIST/LEAF/v0");
 /// Domain tag of an inner node: `H(tag, left || right)`.
 pub const NODE_TAG: DomainTag = DomainTag::new("SNPQ/TX-LIST/NODE/v0");
 /// Domain tag of the root of an empty list: `H(tag)`.

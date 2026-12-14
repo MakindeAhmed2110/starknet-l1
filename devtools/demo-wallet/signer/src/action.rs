@@ -1,5 +1,5 @@
 //! An action in the account design's transaction format (`ledger_core::transaction_kinds`,
-//! the API's `action`), built from the wallet's request: transfers, a definition change or an
+//! the API's `action_v1`), built from the wallet's request: transfers, a definition change or an
 //! alert, signed by the signer set the request names. Also its gas and fee as the node
 //! computes them, and its signed canonical encoding, which is what `spq_submitTransaction`
 //! takes.
@@ -236,7 +236,6 @@ pub fn action_body(
         price: Amount(amount_field("price", &request.price)?),
         priority: Amount(amount_field("priority", &request.priority)?),
         signer_set,
-        declaration: None,
         action: action(&request.action)?,
     })
 }
@@ -333,8 +332,6 @@ pub struct ActionPreview {
     pub waits: bool,
     /// Bytes of the encoded body.
     pub body_bytes: usize,
-    /// Additional gas for a legacy declaration, if present.
-    pub declaration_gas: Option<u64>,
     /// The gas the node charges in the state the context describes ([`action_gas`]).
     pub gas: u64,
     /// The least gas any state charges ([`action_least_gas`]).
@@ -460,19 +457,9 @@ pub fn preview_action(
         fee.checked_sub(burned)
             .expect("the fee in the block is at least gas times the base price")
     });
-    // What the same action costs without the declaration, as it does at any later nonce.
-    let declaration_gas = body.declaration.is_some().then(|| {
-        let undeclared = ActionBody {
-            declaration: None,
-            ..body.clone()
-        };
-        gas.checked_sub(action_gas(&undeclared, num_signatures, effect))
-            .expect("a declaration adds gas for its bytes and its definition, and takes none away")
-    });
     Ok(ActionPreview {
         waits,
         body_bytes: body.encoded_len(),
-        declaration_gas,
         gas,
         least_gas: action_least_gas(body),
         max_gas: action_max_gas(body, num_signatures),

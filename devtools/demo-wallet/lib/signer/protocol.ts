@@ -116,10 +116,6 @@ export interface ActionPreview {
   /** Whether it was priced as transfers that wait for their release; `false` for a change or an alert. */
   waits: boolean;
   bodyBytes: number;
-  /**
-   * Additional gas for a legacy declaration, or `null` for key-hash accounts.
-   */
-  declarationGas: number | null;
   /** The gas in the state the context describes. */
   gas: number;
   /** The least gas any state charges. */
@@ -167,15 +163,6 @@ export interface DefinitionView {
   guardian: string | null;
 }
 
-/** A legacy declaration (the signer crate's `DeclarationView`). */
-export interface DeclarationView {
-  /** The address the declaration hashes to. */
-  address: string;
-  definition: DefinitionView;
-  salt: string;
-  declarationBytes: number;
-}
-
 /**
  * The fields a definition change sets (the signer crate's `ChangeView`); `null` is a field it
  * leaves as it is.
@@ -208,7 +195,6 @@ export interface TransactionView {
   change: ChangeView | null;
   /** The level an alert sets, 0 to 3. */
   alertLevel: number | null;
-  declaration: DeclarationView | null;
   /** The owner's signature; null for a recovery, which the guardian signs alone. */
   owner: SignerView | null;
   custody: SignerView | null;

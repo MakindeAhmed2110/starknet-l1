@@ -8,8 +8,7 @@
 //! extending run on blocks with transactions, with a verifier of their own.
 
 use ledger_core::{
-    AccountAuthorization, AccountDeclaration, AccountDefinition, AccountDelays, RecoveryDelay,
-    Salt, SignerSet,
+    AccountAuthorization, AccountDefinition, AccountDelays, RecoveryDelay, SignerSet,
 };
 
 use crate::authorization_record::{AuthorizationRecord, KeyBits, RecordSigners, SignerKeys};
@@ -435,32 +434,21 @@ pub(crate) fn node_on_blocks_with_transactions() -> (TestNode, Vec<BlockHash>, V
     (node, hashes, txs)
 }
 
-/// The declaration of the account that test account 9 guards: the key of test account 8
-/// signs for it, its transfers wait an hour and its owner's changes a day.
-pub(crate) fn guarded_declaration() -> AccountDeclaration {
-    AccountDeclaration {
-        definition: AccountDefinition::new(
-            vec![key_hash(8)],
-            1,
-            AccountDelays::new(3_600, 86_400, RecoveryDelay::Never).expect("an hour, a day"),
-            vec![],
-            Some(address(9)),
-        )
-        .expect("one key of one, a guardian"),
-        salt: Salt([8; 32]),
-    }
+/// Account 8 has already installed account 9 as its guardian.
+pub(crate) fn guarded_node(config: NodeConfig) -> TestNode {
+    let policy = AccountDefinition::new(
+        vec![key_hash(8)],
+        1,
+        AccountDelays::new(3_600, 86_400, RecoveryDelay::Never).expect("an hour, a day"),
+        vec![],
+        Some(address(9)),
+    )
+    .expect("one key of one, a guardian");
+    crate::node::tests::node_with_policy(config, 8, policy)
 }
 
-/// The config of [`node_on_blocks_with_a_guarded_account`]: its genesis state funds the
-/// guardian, the account it guards and their recipient, and its block gas
-/// limit lets through every transaction of the account design, an account's first one signed
-/// by both included.
 pub(crate) fn config_with_a_guarded_account() -> NodeConfig {
-    let mut config = funded(&[(2, FUNDS), (9, FUNDS)]);
-    config
-        .genesis_accounts
-        .push((guarded_declaration().address(), FUNDS));
-    config
+    funded(&[(2, FUNDS), (8, FUNDS), (9, FUNDS)])
 }
 
 /// A node with the hashing verifier on a chain of two blocks after genesis, and the hashes
@@ -470,14 +458,11 @@ pub(crate) fn config_with_a_guarded_account() -> NodeConfig {
 /// order.
 pub(crate) fn node_on_blocks_with_a_guarded_account() -> (TestNode, Vec<BlockHash>, Vec<Transaction>)
 {
-    let mut node = node_with(config_with_a_guarded_account());
+    let mut node = guarded_node(config_with_a_guarded_account());
     node.set_proof_verifier(Box::new(HashingVerifier));
     let peer = pool_peer(&mut node, 1);
-    let declaration = guarded_declaration();
     let guarded_body = ActionBody {
-        sender: declaration.address(),
         signer_set: SignerSet::Both,
-        declaration: Some(declaration),
         ..body(8, 0, 1, 2, 10)
     };
     let tx_id = guarded_body.action_hash();
@@ -566,29 +551,17 @@ pub(crate) fn guarded_account_digests(txs: &[Transaction]) -> [ProofOutput; 2] {
     ]
 }
 
-/// The declaration of an account of two keys, 5 and 6, either of which signs alone.
-pub(crate) fn two_key_declaration() -> AccountDeclaration {
-    AccountDeclaration {
-        definition: AccountDefinition::new(
-            vec![key_hash(5), key_hash(6)],
-            1,
-            AccountDelays::NONE,
-            vec![],
-            None,
-        )
-        .expect("two keys, either of which signs"),
-        salt: Salt([5; 32]),
-    }
+/// Account 5 has already added key 6. Either key can sign alone.
+pub(crate) fn two_key_node(config: NodeConfig) -> TestNode {
+    let mut keys = vec![key_hash(5), key_hash(6)];
+    keys.sort();
+    let policy = AccountDefinition::new(keys, 1, AccountDelays::NONE, vec![], None)
+        .expect("two keys, either of which signs");
+    crate::node::tests::node_with_policy(config, 5, policy)
 }
 
-/// A node config whose genesis state funds the account of [`two_key_declaration`] and its
-/// recipient, test account 2.
 pub(crate) fn config_with_a_two_key_account() -> NodeConfig {
-    let mut config = funded(&[(2, FUNDS)]);
-    config
-        .genesis_accounts
-        .push((two_key_declaration().address(), FUNDS));
-    config
+    funded(&[(2, FUNDS), (5, FUNDS)])
 }
 
 #[test]
@@ -1955,12 +1928,7 @@ fn test_a_record_of_other_keys_than_its_block_lists_disconnects_its_sender() {
 
 #[test]
 fn test_a_range_covers_the_keys_its_block_lists_whatever_copy_the_node_holds() {
-    let declaration = two_key_declaration();
-    let account_body = ActionBody {
-        sender: declaration.address(),
-        declaration: Some(declaration),
-        ..body(5, 0, 1, 2, 10)
-    };
+    let account_body = body(5, 0, 1, 2, 10);
     let tx_id = account_body.action_hash();
     let signed_by = |seed: u8| Transaction::Action {
         body: Box::new(account_body.clone()),
@@ -1972,7 +1940,7 @@ fn test_a_range_covers_the_keys_its_block_lists_whatever_copy_the_node_holds() {
     // The node pools the copy the account's first key signed, and a block lists the one its
     // second key signed: the node holds that copy for the block, and its row stays the
     // pool's copy.
-    let mut node = node_with(config_with_a_two_key_account());
+    let mut node = two_key_node(config_with_a_two_key_account());
     node.set_proof_verifier(Box::new(HashingVerifier));
     node.config.replace_proven_signatures = true;
     let peer = pool_peer(&mut node, 3);

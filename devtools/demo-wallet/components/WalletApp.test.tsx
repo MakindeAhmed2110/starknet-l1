@@ -11,7 +11,7 @@ const watchedAddress = "0x" + "ab".repeat(32);
 /** How many accounts the fake node says it funds. */
 let fundedAccounts = 512;
 /** The transaction format the fake node says it takes. */
-let txFormat = "action";
+let txFormat = "action_v1";
 /** Whether the fake node answers spq_getBlock with its blocks, a minute apart. */
 let servesBlocks = false;
 /** Whether the fake node's block reads fail, while every other read answers. */
@@ -76,7 +76,6 @@ function fakeBlock(height: number): unknown {
               priority: "1",
               action: "transfers",
               transfers: [{ recipient: releaseRecipient, amount: "700" }],
-              definition: null,
               effect: "delayed",
               release_time: Math.floor(Date.now() / 1_000),
             },
@@ -103,7 +102,7 @@ function fakeBlock(height: number): unknown {
     // Genesis has no parent; its field holds a hash all the same.
     parent_hash: height === 0 ? "0x" + "ff".repeat(32) : blockHash(height - 1),
     timestamp: Math.floor(Date.now() / 1_000) - (chainTip - height) * 60,
-    gas: 53_176 * transactions.length,
+    gas: 53_160 * transactions.length,
     base_price: "1",
     reward_address: "0x" + "00".repeat(31) + "01",
     tx_list_commitment: "0x" + "00".repeat(32),
@@ -304,7 +303,7 @@ describe("WalletApp", () => {
     vi.stubGlobal("Worker", SilentWorker);
     window.localStorage.clear();
     fundedAccounts = 512;
-    txFormat = "action";
+    txFormat = "action_v1";
     servesBlocks = false;
     blocksDown = false;
     blockReadMs = 0;
@@ -777,46 +776,46 @@ describe("WalletApp", () => {
     expect(within(watching).queryByTitle(mine)).toBeNull();
   });
 
-  it("gives an account stored under its key's own address the address its seed gives now", async () => {
+  it("gives an account stored under a legacy address the address its seed gives now", async () => {
     // As a wallet of the earlier transaction format stored it, and chose it. The signer derives
-    // the address of the account's declaration, "0xaa…", from the same seed.
+    // the original key hash, "0xaa…", from the same seed.
     vi.stubGlobal("Worker", FundedKeysFailWorker);
     const genesis = "0x" + "11".repeat(32);
-    const keysOwnAddress = "0x" + "0d".repeat(32);
-    const declared = "0x" + "aa".repeat(32);
+    const legacyAddress = "0x" + "0d".repeat(32);
+    const keyAddress = "0x" + "aa".repeat(32);
     const stored = { label: "My account 1", scheme: "SLH-BLAKE2s-128s", seed: "0x" + "09".repeat(48), createdAt: 1 };
     window.localStorage.setItem(
       `spq-demo-wallet:1:${genesis}:own-accounts`,
-      JSON.stringify([{ ...stored, address: keysOwnAddress }]),
+      JSON.stringify([{ ...stored, address: legacyAddress }]),
     );
     window.localStorage.setItem(
       `spq-demo-wallet:1:${genesis}:choice`,
-      JSON.stringify({ kind: "own", address: keysOwnAddress }),
+      JSON.stringify({ kind: "own", address: legacyAddress }),
     );
     const { node, fetchImpl } = fakeNode();
     node.accountsDown = false;
     vi.stubGlobal("fetch", fetchImpl);
     render(<WalletApp />);
 
-    // The account is the active one, at its declared address, and is read there.
-    await waitFor(() => expect(screen.getByLabelText("Switch account")).toHaveProperty("value", `own:${declared}`));
+    // The account is the active one, at its key hash, and is read there.
+    await waitFor(() => expect(screen.getByLabelText("Switch account")).toHaveProperty("value", `own:${keyAddress}`));
     await screen.findByText("250,000");
     expect(screen.queryByText(/The signer failed/)).toBeNull();
-    // Storage holds the account once, at the declared address, and the choice of it.
+    // Storage holds the account once, at the key hash, and the choice of it.
     expect(JSON.parse(window.localStorage.getItem(`spq-demo-wallet:1:${genesis}:own-accounts`) ?? "null")).toEqual([
-      { ...stored, address: declared },
+      { ...stored, address: keyAddress },
     ]);
     expect(JSON.parse(window.localStorage.getItem(`spq-demo-wallet:1:${genesis}:choice`) ?? "null")).toEqual({
       kind: "own",
-      address: declared,
+      address: keyAddress,
     });
   });
 
   it("says the wallet needs an update when the node takes another transaction format", async () => {
-    txFormat = "transfer";
+    txFormat = "action";
     vi.stubGlobal("fetch", fakeNode().fetchImpl);
     render(<WalletApp />);
-    await screen.findByText(/The node takes the “transfer” transaction format, and this wallet signs “action”/);
+    await screen.findByText(/The node takes the “action” transaction format, and this wallet signs “action_v1”/);
   });
 
   it("shows no update notice for a node of the wallet's transaction format", async () => {

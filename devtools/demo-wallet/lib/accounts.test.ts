@@ -112,8 +112,7 @@ describe("mergeOwnAccounts", () => {
   });
 
   it("takes two entries of one seed as one account, at the address this tab holds", () => {
-    // Stored under its key's own address by a wallet of the earlier transaction format; this tab
-    // derived the address of its declaration.
+    // This tab has re-derived the key hash from the stored seed.
     const stored = account("0x01", 1);
     const held = { ...stored, address: "0x0a" };
     const other = account("0x02", 2);

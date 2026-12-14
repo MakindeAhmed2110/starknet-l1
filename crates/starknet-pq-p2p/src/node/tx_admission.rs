@@ -145,11 +145,12 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// skipped for a copy a pending block lists, signed by the keys the block names (step 3):
     /// the block needs it whatever the tip's state says of it, and the block's state
     /// validation checks those keys. A copy signed by other keys is not the block's and is
-    /// checked as any other. They are skipped too for one whose signing keys fail the
-    /// check that reads no state ([`Transaction::check_signer_keys`]), so that step 5 judges
-    /// it an invalid signature and not a state refusal. Step 5 (and step 3): the
-    /// authorization. An invalid one is
-    /// never held: the ID covers the body alone, so it would stand in for the real
+    /// checked as any other. A transaction built in memory can name a different signer set
+    /// in its body and authorization. It skips the state checks and fails authorization in
+    /// step 5. Decoding rejects that mismatch before admission.
+    ///
+    /// Steps 3 and 5 never keep an invalid authorization. The ID covers the body alone,
+    /// so keeping an invalid copy would let it stand in for the real
     /// transaction in every block that lists the ID. `metrics.txs_refused` and
     /// `metrics.invalid_signatures` are counted here.
     pub(super) fn check_offered_tx(
@@ -161,7 +162,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         }
         // A copy a pending block lists skips the state checks, since the block may hold its
         // sender's earlier transactions.
-        if transaction.check_signer_keys().is_ok()
+        if transaction.check_signer_set_matches().is_ok()
             && !self
                 .pending
                 .lists_entry(&TxListEntry::of_transaction(transaction))

@@ -67,7 +67,7 @@ fn signed(transactions: &[Tx]) -> Vec<SignedBody<'_>> {
     transactions.iter().map(Tx::signed).collect()
 }
 
-/// A body of `sender` at `nonce` paying each (recipient, amount) of `list`, with no declaration,
+/// A body of `sender` at `nonce` paying each (recipient, amount) of `list`,
 /// a `priority` per unit of gas and a price that leaves room for all of it at any base price up
 /// to [`MAX_BASE_PRICE`].
 fn transfer_body(
@@ -91,7 +91,6 @@ fn transfer_body(
         price: Amount(MAX_BASE_PRICE + priority),
         priority: Amount(priority),
         signer_set: SignerSet::Owner,
-        declaration: None,
         action: Action::Transfers(Transfers::new(transfers).expect("within the cap")),
     }
 }
@@ -1114,7 +1113,7 @@ fn total_balance(storage: &MemoryStorage) -> u128 {
         .map(|row| match row {
             StateRow::Account(_, record) => *record.balance,
             // No generated block writes these: the rules that do come with the
-            // transactions that declare or change a definition and those that delay a
+            // transactions that change a definition and those that delay a
             // transfer.
             StateRow::AccountConfig(..)
             | StateRow::DelayedTransfer(..)

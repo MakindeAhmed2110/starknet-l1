@@ -73,7 +73,7 @@ export async function staleAddresses(
  * The funded indexes among `entries` whose stored address is not what `addressOf` derives for
  * the index now, each with the derived address. A watch entry added by index keeps the address
  * of the derivation it was added under; when the derivation changes, as it did when funded
- * accounts gained declarations and odd ones a guardian, the index names another address. An
+ * accounts moved to key hashes, the index names another address. An
  * entry added by address names that address, whatever derives it, and is left out, and so is an
  * index whose derivation fails (such as one whose address needs a block interval the node does
  * not report): it keeps its address, and the others move all the same.

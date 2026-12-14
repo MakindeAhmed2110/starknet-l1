@@ -1,7 +1,4 @@
-use ledger_core::{
-    AccountDeclaration, AccountDefinition, Decode, DecodeError, Reader, Salt, action_max_cost,
-    decode_exact,
-};
+use ledger_core::{Decode, DecodeError, Reader, action_max_cost, decode_exact};
 
 use super::test_support::*;
 use super::*;
@@ -57,31 +54,11 @@ fn the_id_covers_the_body_and_the_digest_covers_the_authorization() {
 }
 
 #[test]
-fn the_gas_of_a_transaction_counts_its_declaration() {
+fn the_first_transfer_costs_the_same_as_a_later_one() {
     let first = body(1, 0, 5, 2, 100);
-    assert_eq!(first.declaration, None);
-    let declaration = AccountDeclaration {
-        definition: AccountDefinition::single_key(key_hash(1)),
-        salt: Salt([1; 32]),
-    };
-    let declaring = ActionBody {
-        sender: declaration.address(),
-        declaration: Some(declaration),
-        ..first.clone()
-    };
     // The least gas of a body is its gas where it creates no record.
     assert_eq!(action_least_gas(&first), one_transfer_gas());
     assert_eq!(gas_of(&first, 1), one_transfer_gas_creating());
-    // A declaration is 91 bytes of the body, and the 59 bytes of its definition are stored.
-    let declaration_gas = 91 * 16 + 59 * 64;
-    assert_eq!(
-        action_least_gas(&declaring),
-        one_transfer_gas() + declaration_gas
-    );
-    assert_eq!(
-        gas_of(&declaring, 1),
-        one_transfer_gas_creating() + declaration_gas
-    );
     // The test body's price leaves room for its whole priority at the highest base price.
     assert_eq!(*first.price, MAX_BASE_PRICE + 5);
     let gas = u128::from(one_transfer_gas_creating());

@@ -35,23 +35,22 @@ const polled: AccountState = {
 /** One transfer to an account that has a record, from an account past its first transaction. */
 const preview: TransferPreview = {
   waits: false,
-  bodyBytes: 136,
-  declarationGas: null,
-  gas: 53_176,
-  leastGas: 53_176,
-  maxGas: 73_176,
+  bodyBytes: 135,
+  gas: 53_160,
+  leastGas: 53_160,
+  maxGas: 93_160,
   totalAmount: "1",
-  maxFee: "106352",
-  feeAtBasePrice: "106352",
-  burnedAtBasePrice: "53176",
-  tipAtBasePrice: "53176",
-  balanceAfter: "999787550",
+  maxFee: "106320",
+  feeAtBasePrice: "106320",
+  burnedAtBasePrice: "53160",
+  tipAtBasePrice: "53160",
+  balanceAfter: "999893679",
 };
 const signed: SignedTransfer = {
   hash: "0x" + "cd".repeat(32),
   raw: "0x0a0b0c",
-  bodyBytes: 136,
-  transactionBytes: 8_027,
+  bodyBytes: 135,
+  transactionBytes: 8_026,
   signingMs: 260,
 };
 
@@ -160,32 +159,10 @@ describe("SendSheet", () => {
     expect((onSent.mock.calls[0]?.[0] as SentTransaction).nonce).toBe(2);
   });
 
-  it("says what declaring the account adds to the gas of its first transaction", async () => {
-    // The signer's figures for a first payment of 1 at price 2, from the balance the node has now.
-    const first: TransferPreview = {
-      waits: false,
-      bodyBytes: 227,
-      declarationGas: 5_232,
-      gas: 58_408,
-      leastGas: 58_408,
-      maxGas: 98_408,
-      totalAmount: "1",
-      maxFee: "116816",
-      feeAtBasePrice: "116816",
-      burnedAtBasePrice: "58408",
-      tipAtBasePrice: "58408",
-      balanceAfter: "999777086",
-    };
-    renderSheet({ previewAction: vi.fn<SignerClient["previewAction"]>().mockResolvedValue(first) }, node());
-    fillAndReview();
-    await screen.findByText("58,408, 5,232 of it to declare this account, once");
-  });
-
-  it("says nothing of a declaration for a later transaction", async () => {
+  it("shows the gas of the payment", async () => {
     renderSheet({ previewAction: vi.fn<SignerClient["previewAction"]>().mockResolvedValue(preview) }, node());
     fillAndReview();
-    await screen.findByText("53,176");
-    expect(screen.queryByText(/to declare this account/)).toBeNull();
+    await screen.findByText("53,160");
   });
 
   it("does not sign while the account has a transaction in the pool", async () => {

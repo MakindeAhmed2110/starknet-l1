@@ -14,14 +14,11 @@ use crate::{
 #[test]
 fn test_generated_transactions_are_authorized_and_funded_exactly() {
     let mut generator = FakeTxGenerator::new(8);
-    let (mut num_declaring, mut num_transfers, mut num_changes) = (0, 0, 0);
-    // Five signed actions: the first five of this seed hold a first action with its
-    // declaration and later ones without, transfers and a definition change, which is checked
-    // below.
+    let (mut num_first, mut num_transfers, mut num_changes) = (0, 0, 0);
     for _ in 0..5 {
         let fake = generator.action_transaction().expect("signs");
         let body = fake.transaction.action_body();
-        num_declaring += usize::from(body.declaration.is_some());
+        num_first += usize::from(*body.nonce == 0);
         match &body.action {
             Action::Transfers(_) => num_transfers += 1,
             Action::ChangeDefinition(_) => num_changes += 1,
@@ -47,7 +44,7 @@ fn test_generated_transactions_are_authorized_and_funded_exactly() {
         );
         assert_eq!(fake.sender_record.alert_level, AlertLevel::None);
     }
-    assert_eq!((num_declaring, num_transfers, num_changes), (1, 4, 1));
+    assert_eq!((num_first, num_transfers, num_changes), (1, 4, 1));
 }
 
 #[test]
@@ -82,14 +79,9 @@ fn test_generated_bodies_stay_within_the_documented_ranges() {
         let body = generator.action_body(&account);
         assert_eq!(body.version, TransactionVersion::V1);
         assert_eq!(body.network, FAKE_NETWORK);
-        assert_eq!(body.sender, account.declaration().address());
+        assert_eq!(body.sender, account.address());
         assert_eq!(body.signer_set, SignerSet::Owner);
         assert!(*body.nonce <= 3, "nonce {}", body.nonce);
-        // The declaration is present exactly at nonce 0, and is the account's.
-        assert_eq!(
-            body.declaration.as_ref(),
-            (*body.nonce == 0).then_some(account.declaration())
-        );
         assert_eq!(body.check(), Ok(()));
         assert!(
             (MIN_FAKE_PRICE..=MAX_FAKE_PRICE).contains(&body.price),
@@ -174,7 +166,7 @@ fn test_every_transaction_comes_from_a_fresh_account() {
     assert_eq!(senders.len(), 3);
     // An action's sender is the generator's next account, and the accounts do not repeat:
     // twenty more, taken without signing, are twenty other addresses.
-    senders.extend((0..20).map(|_| generator.account().declaration().address()));
+    senders.extend((0..20).map(|_| generator.account().address()));
     assert_eq!(senders.len(), 23);
 }
 
@@ -213,8 +205,8 @@ fn test_a_guarded_account_with_watchtowers_sends_a_co_signed_transfer_funded_exa
     let mut generator = FakeTxGenerator::new(8);
     let guardian = generator.account();
     let watchtower = generator.account();
-    let watchtowers = vec![watchtower.declaration().address()];
-    let guardian_address = guardian.declaration().address();
+    let watchtowers = vec![watchtower.address()];
+    let guardian_address = guardian.address();
     let owner = generator
         .account_with_policy(hour_and_day(), watchtowers.clone(), Some(guardian_address))
         .expect("a valid definition");
@@ -230,7 +222,6 @@ fn test_a_guarded_account_with_watchtowers_sends_a_co_signed_transfer_funded_exa
         SignerSet::Both,
         Action::Transfers(transfers.clone()),
     );
-    assert_eq!(body.declaration.as_ref(), Some(owner.declaration()));
     assert_eq!(body.action, Action::Transfers(transfers));
     assert_eq!(body.check(), Ok(()));
     let transaction = owner
@@ -295,13 +286,9 @@ fn test_an_action_body_with_a_chosen_action_keeps_it_and_draws_the_rest_in_range
                 generator.action_body_with(account, Nonce(nonce), SignerSet::Owner, action.clone());
             assert_eq!(body.version, TransactionVersion::V1);
             assert_eq!(body.network, FAKE_NETWORK);
-            assert_eq!(body.sender, account.declaration().address());
+            assert_eq!(body.sender, account.address());
             assert_eq!(body.nonce, Nonce(nonce));
             assert_eq!(body.signer_set, SignerSet::Owner);
-            assert_eq!(
-                body.declaration.as_ref(),
-                (nonce == 0).then_some(account.declaration())
-            );
             assert_eq!(&body.action, action);
             assert_eq!(body.check(), Ok(()));
             prices.insert(*body.price);

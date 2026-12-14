@@ -423,7 +423,7 @@ async fn getnetworkinfo_answers_the_build_and_the_number_of_connected_peers() {
     // Every connection of this node is one a peer opened.
     let answer_with = |num_connections: u32| {
         format!(
-            r#"{{"error":null,"id":"1","result":{{"connections":{num_connections},"connections_in":{num_connections},"connections_out":0,"protocolversion":5,"subversion":"/starknet-pq-devnet:{}/","version":{version}}}}}"#,
+            r#"{{"error":null,"id":"1","result":{{"connections":{num_connections},"connections_in":{num_connections},"connections_out":0,"protocolversion":1,"subversion":"/starknet-pq-devnet:{}/","version":{version}}}}}"#,
             env!("CARGO_PKG_VERSION")
         )
     };

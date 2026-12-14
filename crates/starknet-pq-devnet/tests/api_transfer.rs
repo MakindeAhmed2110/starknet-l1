@@ -253,7 +253,6 @@ fn transfer_body(
         price: Amount(u128::from(BASE_PRICE) + PRIORITY),
         priority: Amount(PRIORITY),
         signer_set: SignerSet::Owner,
-        declaration: None,
         action: Action::Transfers(
             Transfers::new(vec![Transfer {
                 recipient,
@@ -340,7 +339,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             "network_id": 45,
             "genesis_hash": genesis_hash,
             "scheme": "SLH-BLAKE2s-128s",
-            "tx_format": "action",
+            "tx_format": "action_v1",
             "block_interval_secs": 10,
             "max_future_timestamp_secs": 60,
             "funded_accounts": 8,
@@ -573,7 +572,6 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             "priority": PRIORITY.to_string(),
             "action": "transfers",
             "transfers": [{"recipient": recipient, "amount": AMOUNT.to_string()}],
-            "definition": null,
             // The payer's transfers wait for nothing: the block paid it.
             "effect": "paid",
             "release_time": null,

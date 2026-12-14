@@ -71,7 +71,6 @@ function accountJson(guardian: string | null, delay: number, pending: unknown = 
 const preview: ActionPreview = {
   waits: false,
   bodyBytes: 100,
-  declarationGas: null,
   gas: 60_000,
   leastGas: 60_000,
   maxGas: 80_000,

@@ -453,7 +453,7 @@ pub fn api_network_info(params: &ChainParams) -> NetworkInfo {
         network_id: params.network.0,
         genesis_hash: params.genesis().hash(),
         scheme: params.scheme.name(),
-        tx_format: TxFormat::Action,
+        tx_format: TxFormat::ActionV1,
         block_interval_secs: params.block_interval_secs,
         max_future_timestamp_secs: MAX_FUTURE_TIMESTAMP_SECS,
         funded_accounts: Some(params.num_funded_accounts),

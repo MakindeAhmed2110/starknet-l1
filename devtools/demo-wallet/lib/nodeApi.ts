@@ -16,7 +16,7 @@ export const NODE_API_URL = process.env.NEXT_PUBLIC_SPQ_RPC_URL ?? "http://127.0
  * (`ledger_core::transaction_kinds`). A node that names
  * another format refuses what the wallet sends.
  */
-export const WALLET_TX_FORMAT = "action";
+export const WALLET_TX_FORMAT = "action_v1";
 
 /** The most calls the node takes in one batch (the part's "Limits"); longer lists go in several. */
 export const MAX_BATCH_CALLS = 50;
@@ -30,7 +30,7 @@ export interface NetworkInfo {
   genesisHash: string | undefined;
   /** The signature scheme of the network's accounts, as its standard names it. */
   scheme: string;
-  /** The transaction format the node accepts, `action`; the wallet signs `WALLET_TX_FORMAT`. */
+  /** The transaction format the node accepts, `action_v1`; the wallet signs `WALLET_TX_FORMAT`. */
   txFormat: string | undefined;
   /** The block interval the network targets, in seconds. */
   blockIntervalSecs: number | undefined;
@@ -179,10 +179,6 @@ export interface BlockTx {
   action: ActionName;
   /** The transfers of an action of transfers, in order; empty for anything else. */
   transfers: BlockTransfer[];
-  /**
-   * Legacy declared definition in hex, or `null` for key-hash accounts.
-   */
-  definition: string | null;
   /**
    * Whether its transfers wait for a release: their amounts move in the block that releases
    * them, not in this one. False for any other action, and in a block off the current chain,
@@ -785,15 +781,8 @@ function asDecimal(value: unknown, what: string): string {
   return value;
 }
 
-/** The bytes of a hash, key hash or address: the longest hex value the node sends but a definition. */
+/** The bytes of a hash, key hash or address: the longest hex value the node sends. */
 const DIGEST_BYTES = 32;
-
-/**
- * The most bytes a declared definition's encoding is taken at: well above the largest one, with
- * `MAX_KEYS` key hashes and `MAX_WATCHTOWERS` watchtowers of 32 bytes each, a guardian and the
- * numbers.
- */
-const MAX_DEFINITION_BYTES = 1024;
 
 /** The most key hashes a definition lists, as `ledger_core`'s `MAX_KEYS`. */
 export const MAX_KEYS = 8;
@@ -1082,7 +1071,7 @@ function asName<Name extends string>(value: unknown, names: readonly Name[], wha
 
 /**
  * An action's body as spq_getBlock gives it: its sender, nonce, two prices and what it does, with
- * its transfers and any legacy definition. A body missing a required field or carrying transfers in a non-payment is
+ * its transfers. A body missing a required field or carrying transfers in a non-payment is
  * malformed.
  */
 export function parseBlockTx(value: unknown): BlockTx {
@@ -1095,7 +1084,6 @@ export function parseBlockTx(value: unknown): BlockTx {
   if (action !== "transfers" && transfers.length > 0) {
     throw new NodeApiError(-32603, "the node's transfers are in a transaction that is not a payment", value);
   }
-  const definition = field(record, "definition");
   const effect = field(record, "effect");
   return {
     hash: asHex(field(record, "hash"), "transaction hash"),
@@ -1105,7 +1093,6 @@ export function parseBlockTx(value: unknown): BlockTx {
     priority: asDecimal(field(record, "priority"), "priority"),
     action,
     transfers: transfers.map(parseTransfer),
-    definition: definition === null || definition === undefined ? null : asHex(definition, "declared definition", MAX_DEFINITION_BYTES),
     delayed: effect === null || effect === undefined ? false : asName(effect, ["paid", "delayed"] as const, "transfer effect") === "delayed",
   };
 }

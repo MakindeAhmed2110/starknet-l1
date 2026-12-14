@@ -1,11 +1,11 @@
 use ledger_core::{
-    AccountDeclaration, AccountDefinition, AccountDefinitionError, AccountDelays, Action,
-    ActionBody, Address, Amount, BoundedVec, DefinitionChange, Digest, KeyHash, LedgerHash,
-    LedgerHasher, NetworkId, Nonce, RecoveryDelay, Salt, SchemeLengthError, SignatureScheme,
-    SignerKeyHashes, SignerSet, SigningKey, TransactionVersion, Transfers, VerifyError,
+    AccountDefinition, AccountDefinitionError, AccountDelays, Action, ActionBody, Address, Amount,
+    BoundedVec, DefinitionChange, Digest, KeyHash, NetworkId, Nonce, RecoveryDelay,
+    SchemeLengthError, SignatureScheme, SignerKeyHashes, SignerSet, SigningKey, TransactionVersion,
+    Transfers, VerifyError,
 };
 
-use crate::{FAKE_SALT_TAG, FakeAccount};
+use crate::FakeAccount;
 
 #[test]
 fn test_account_is_the_key_from_its_seed() {
@@ -20,26 +20,20 @@ fn test_account_is_the_key_from_its_seed() {
 }
 
 #[test]
-fn test_declaration_is_the_keys_single_key_definition_salted_from_the_seed() {
+fn test_account_starts_with_the_original_key() {
     for scheme in SignatureScheme::ALL {
         let seed = vec![4; scheme.seed_bytes()];
         let account = FakeAccount::from_seed(scheme, &seed).expect("the scheme's length");
         let key_hash = account.signing_key().public_key().key_hash();
-        let declaration = AccountDeclaration {
-            definition: AccountDefinition::single_key(key_hash),
-            salt: Salt(LedgerHasher::hash(FAKE_SALT_TAG, &seed).0),
-        };
-        assert_eq!(account.declaration(), &declaration);
-        assert_eq!(account.definition(), &declaration.definition);
-        // The declared account is not the key's account under the default definition.
-        assert_ne!(declaration.address(), account.address());
+        assert_eq!(
+            account.definition(),
+            &AccountDefinition::single_key(key_hash)
+        );
     }
-    // Another seed gives another salt, and another key.
     let first =
         FakeAccount::from_seed(SignatureScheme::SlhBlake2s128s, &[4; 48]).expect("48 bytes");
     let other =
         FakeAccount::from_seed(SignatureScheme::SlhBlake2s128s, &[5; 48]).expect("48 bytes");
-    assert_ne!(first.declaration().salt, other.declaration().salt);
     assert_ne!(first.definition(), other.definition());
 }
 
@@ -59,7 +53,7 @@ fn test_seed_of_the_wrong_length_is_rejected() {
 fn test_signed_action_is_authorized_for_its_sender() {
     let account = account();
     for nonce in [0, 1] {
-        let body = action_body(&account, account.declaration().address(), nonce);
+        let body = action_body(account.address(), nonce);
         let transaction = account.sign_action(body.clone()).expect("signs");
         assert_eq!(transaction.action_body(), &body);
         assert_eq!(transaction.num_signatures(), 1);
@@ -82,20 +76,15 @@ fn test_action_of_another_sender_is_signed_but_not_authorized() {
     let account = account();
     let other =
         FakeAccount::from_seed(SignatureScheme::SlhBlake2s128s, &[5; 48]).expect("48 bytes");
-    let not_a_key = VerifyError::NotAnAccountKey {
-        key_address: account.address(),
-    };
-    // The other account's first action: its declaration does not list this account's key,
-    // which needs no state to see.
     let first = account
-        .sign_action(action_body(&other, other.declaration().address(), 0))
+        .sign_action(action_body(other.address(), 0))
         .expect("signs");
-    assert_eq!(first.verify_signatures(), Err(not_a_key));
+    assert_eq!(first.verify_signatures(), Ok(first.signer_key_hashes()));
     // A later action of the other account: the signature is this account's key's, and only
     // the other account's definition, which lists its own key alone, says the key is not one
     // of its own.
     let later = account
-        .sign_action(action_body(&other, other.declaration().address(), 1))
+        .sign_action(action_body(other.address(), 1))
         .expect("signs");
     assert_eq!(
         later.verify_signatures().map(|signers| signers.owner),
@@ -108,11 +97,10 @@ fn test_action_of_another_sender_is_signed_but_not_authorized() {
 }
 
 #[test]
-fn test_a_policy_replaces_the_definition_and_keeps_the_key_and_the_salt() {
+fn test_a_policy_replaces_the_definition_and_keeps_the_key_and_the_address() {
     let plain = account();
     let key_hash = plain.signing_key().public_key().key_hash();
-    let salt = plain.declaration().salt;
-    let plain_address = plain.declaration().address();
+    let plain_address = plain.address();
     let delays = AccountDelays::new(3_600, 86_400, RecoveryDelay::After(172_800)).unwrap();
     let (first_tower, second_tower) = (Address(Digest([1; 32])), Address(Digest([2; 32])));
     let guardian = Address(Digest([3; 32]));
@@ -128,13 +116,8 @@ fn test_a_policy_replaces_the_definition_and_keeps_the_key_and_the_salt() {
     )
     .unwrap();
     assert_eq!(guarded.definition(), &definition);
-    assert_eq!(
-        guarded.declaration(),
-        &AccountDeclaration { definition, salt }
-    );
     assert_eq!(guarded.signing_key().public_key().key_hash(), key_hash);
-    // Another definition under the same salt is another account.
-    assert_ne!(guarded.declaration().address(), plain_address);
+    assert_eq!(guarded.address(), plain_address);
 }
 
 #[test]
@@ -164,12 +147,12 @@ fn test_a_co_signed_action_carries_the_owners_signature_and_the_guardians() {
         .with_policy(
             AccountDelays::new(3_600, 86_400, RecoveryDelay::Never).unwrap(),
             vec![],
-            Some(guardian.declaration().address()),
+            Some(guardian.address()),
         )
         .expect("a valid definition");
     let body = ActionBody {
         signer_set: SignerSet::Both,
-        ..action_body(&owner, owner.declaration().address(), 0)
+        ..action_body(owner.address(), 0)
     };
     let transaction = owner
         .co_sign_action(body.clone(), &guardian)
@@ -184,7 +167,7 @@ fn test_a_co_signed_action_carries_the_owners_signature_and_the_guardians() {
         })
     );
     // A body that names the owner alone is co-signed all the same, and refused for it.
-    let owner_alone = action_body(&owner, owner.declaration().address(), 0);
+    let owner_alone = action_body(owner.address(), 0);
     let mismatched = owner.co_sign_action(owner_alone, &guardian).expect("signs");
     assert_eq!(
         mismatched.verify_signatures().map(|_| ()),
@@ -203,19 +186,18 @@ fn test_a_recovery_signed_as_guardian_carries_the_guardians_signature_alone() {
         .with_policy(
             AccountDelays::new(3_600, 86_400, RecoveryDelay::After(172_800)).unwrap(),
             vec![],
-            Some(guardian.declaration().address()),
+            Some(guardian.address()),
         )
         .expect("a valid definition");
     let new_key_hash = KeyHash(Digest([0x99; 32]));
     let recovery = ActionBody {
         signer_set: SignerSet::Guardian,
-        declaration: None,
         action: Action::ChangeDefinition(DefinitionChange {
             key_hashes: Some(BoundedVec::new(vec![new_key_hash]).expect("one key hash")),
             threshold: Some(1),
             ..DefinitionChange::default()
         }),
-        ..action_body(&owner, owner.declaration().address(), 3)
+        ..action_body(owner.address(), 3)
     };
     let transaction = guardian.sign_as_guardian(recovery.clone()).expect("signs");
     assert_eq!(transaction.action_body(), &recovery);
@@ -233,7 +215,7 @@ fn test_a_recovery_signed_as_guardian_carries_the_guardians_signature_alone() {
         })
     );
     // A body that names the owner alone is signed all the same, and refused for it.
-    let owner_alone = action_body(&owner, owner.declaration().address(), 3);
+    let owner_alone = action_body(owner.address(), 3);
     let mismatched = guardian.sign_as_guardian(owner_alone).expect("signs");
     assert_eq!(
         mismatched.verify_signatures().map(|_| ()),
@@ -260,9 +242,7 @@ fn account() -> FakeAccount {
     FakeAccount::from_seed(SignatureScheme::SlhBlake2s128s, &[4; 48]).expect("48 bytes")
 }
 
-/// An action of `declared`'s account, sent from `sender` at `nonce`, with no transfers: the
-/// declaration is `declared`'s at nonce 0.
-fn action_body(declared: &FakeAccount, sender: Address, nonce: u64) -> ActionBody {
+fn action_body(sender: Address, nonce: u64) -> ActionBody {
     ActionBody {
         version: TransactionVersion::V1,
         network: NetworkId(1),
@@ -271,7 +251,6 @@ fn action_body(declared: &FakeAccount, sender: Address, nonce: u64) -> ActionBod
         price: Amount(1),
         priority: Amount(0),
         signer_set: SignerSet::Owner,
-        declaration: (nonce == 0).then(|| declared.declaration().clone()),
         action: Action::Transfers(Transfers::new(Vec::new()).expect("empty")),
     }
 }

@@ -12,7 +12,7 @@ browser's storage, and must never touch anything of value.
 It signs and prices transactions with `ledger_core` itself, compiled to WebAssembly, so its
 encoding, hashes, signatures and gas are the node's.
 
-It signs the account design's transaction format, which the node API names `action`
+It signs the account design's transaction format, which the node API names `action_v1`
 (`tx_format` of `spq_getNetwork`): a payment is an action of transfers, signed by the owner, or
 on an account with a guardian by the owner and the guardian together. Against a node that names
 another format it says it needs an update, and sends nothing the node would take.
@@ -20,7 +20,7 @@ another format it says it needs an update, and sends nothing the node would take
 ## Accounts and Mint
 
 - **Addresses.** Genesis funds the hash of each original public key. An account starts with
-  one key, no guardian and no delay. A payment to an existing recipient costs 53,176 gas
+  one key, no guardian and no delay. A payment to an existing recipient costs 53,160 gas
   whether it is the first payment or a later one.
 - **Accounts made in the browser.** The wallet draws the seed with `crypto.getRandomValues`
   and stores it in this browser. On load it re-derives addresses from saved seeds. Start a

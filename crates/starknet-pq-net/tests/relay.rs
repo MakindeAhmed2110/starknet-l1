@@ -15,8 +15,8 @@ use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use ledger_core::{
-    AccountAuthorization, AccountDeclaration, AccountDefinition, AlertDelays, BLOCK_GAS_LIMIT,
-    DelayBounds, DelayParams, GasEffect, Salt, SignerSet, SigningKey, TipCaps, TransactionVersion,
+    AccountAuthorization, AccountDefinition, AlertDelays, BLOCK_GAS_LIMIT, DelayBounds,
+    DelayParams, GasEffect, SignerSet, SigningKey, TipCaps, TransactionVersion,
     WatchtowerWhitelist, action_gas, num_required_signatures,
 };
 use starknet_pq_authorization_proof::ProofVerifier;
@@ -60,18 +60,8 @@ const WAIT: Duration = Duration::from_secs(20);
 static PAYER: LazyLock<SigningKey> = LazyLock::new(|| SigningKey::slh_blake2s_128s(&[1; 48]));
 const PAYER_FUNDS: u128 = 1_000_000_000;
 
-/// What the funded account declares in its first transaction: its one key signs alone, with
-/// no delay.
-fn payer_declaration() -> AccountDeclaration {
-    AccountDeclaration {
-        definition: AccountDefinition::single_key(PAYER.public_key().key_hash()),
-        salt: Salt([1; 32]),
-    }
-}
-
-/// The funded account's address: the address of its declaration.
 fn payer_address() -> Address {
-    payer_declaration().address()
+    PAYER.address()
 }
 const REWARD: u128 = 1_000_000;
 
@@ -110,8 +100,8 @@ fn node_config(relay_txs: bool, producer: bool) -> NodeConfig {
     NodeConfig {
         network: NETWORK,
         relay_txs,
-        min_version: ProtocolVersion::V5,
-        max_version: ProtocolVersion::V5,
+        min_version: ProtocolVersion::V1,
+        max_version: ProtocolVersion::V1,
         genesis: genesis(),
         genesis_accounts: vec![(payer_address(), PAYER_FUNDS)],
         signature_scheme: SignatureScheme::SlhBlake2s128s,
@@ -191,8 +181,7 @@ async fn serve(node: Node<MemoryStorage, FixedTargetRules>) -> NodeHandle {
 }
 
 /// A body of the funded account paying `amount` to `to` with a `priority` per unit of gas,
-/// under a price that leaves room for all of it at a base price up to 2. At nonce 0 it
-/// carries the account's declaration.
+/// under a price that leaves room for all of it at a base price up to 2.
 fn payment_body(nonce: u64, priority: u128, to: Address, amount: u128) -> ActionBody {
     ActionBody {
         version: TransactionVersion::V1,
@@ -202,7 +191,6 @@ fn payment_body(nonce: u64, priority: u128, to: Address, amount: u128) -> Action
         price: Amount(2 + priority),
         priority: Amount(priority),
         signer_set: SignerSet::Owner,
-        declaration: (nonce == 0).then(payer_declaration),
         action: Action::Transfers(
             Transfers::new(vec![Transfer {
                 recipient: to,
@@ -231,7 +219,7 @@ fn gas_creating_a_record(transaction: &Transaction) -> u64 {
     };
     action_gas(
         body,
-        num_required_signatures(Some(&payer_declaration().definition), None),
+        num_required_signatures(Some(&AccountDefinition::initial(payer_address())), None),
         GasEffect::pays(transfers, |_| false),
     )
 }
@@ -546,7 +534,7 @@ async fn a_burst_of_requests_larger_than_the_send_queue_is_answered_in_full() {
     let (mut replies, mut control) = link.stream.into_split();
     let genesis_hash = genesis().hash();
     let handshake = Message::Handshake(Handshake {
-        version: ProtocolVersion::V5,
+        version: ProtocolVersion::V1,
         network: NETWORK,
         relay_txs: false,
         tip: genesis_hash,

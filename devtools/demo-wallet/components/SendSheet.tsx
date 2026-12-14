@@ -576,8 +576,6 @@ function ReviewStep(props: {
             : review.createdRecords > 1
               ? `, ${formatAmount(String(review.createdRecords * 20_000))} of it for ${review.createdRecords} new accounts`
               : ""}
-          {preview.declarationGas !== null &&
-            `, ${formatAmount(String(preview.declarationGas))} of it to declare this account, once`}
         </dd>
         <dt>Balance after</dt>
         <dd>{covered ? formatAmount(preview.balanceAfter ?? "0") : "Not enough"}</dd>

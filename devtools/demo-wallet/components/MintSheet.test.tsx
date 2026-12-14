@@ -34,23 +34,22 @@ const faucetState: AccountState = {
 
 const preview: TransferPreview = {
   waits: false,
-  bodyBytes: 136,
-  declarationGas: null,
-  gas: 53_176,
-  leastGas: 53_176,
-  maxGas: 73_176,
+  bodyBytes: 135,
+  gas: 53_160,
+  leastGas: 53_160,
+  maxGas: 93_160,
   totalAmount: "1000000000",
-  maxFee: "106352",
-  feeAtBasePrice: "106352",
-  burnedAtBasePrice: "53176",
-  tipAtBasePrice: "53176",
-  balanceAfter: "998999999893648",
+  maxFee: "106320",
+  feeAtBasePrice: "106320",
+  burnedAtBasePrice: "53160",
+  tipAtBasePrice: "53160",
+  balanceAfter: "998999999893680",
 };
 const signed: SignedTransfer = {
   hash: "0x" + "cd".repeat(32),
   raw: "0x00",
-  bodyBytes: 136,
-  transactionBytes: 8_027,
+  bodyBytes: 135,
+  transactionBytes: 8_026,
   signingMs: 260,
 };
 

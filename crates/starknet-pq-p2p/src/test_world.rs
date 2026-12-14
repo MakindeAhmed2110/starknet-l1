@@ -3,10 +3,10 @@
 //! keys, the transactions they send, and a chain's state with the blocks a test applies to it.
 
 use ledger_core::{
-    AccountDeclaration, AccountDelays, Action, ActionBody, AlertDelays, BLOCK_GAS_LIMIT,
-    ConfigInForce, DefinitionChange, DelayBounds, DelayParams, DelayedTransfer, DelayedTransferKey,
-    Digest, KeyHash, NetworkId, RecoveryDelay, SignerSet, TipCaps, TransactionBody,
-    TransactionVersion, WatchtowerWhitelist,
+    AccountDelays, Action, ActionBody, AlertDelays, BLOCK_GAS_LIMIT, ConfigInForce,
+    DefinitionChange, DelayBounds, DelayParams, DelayedTransfer, DelayedTransferKey, Digest,
+    KeyHash, NetworkId, RecoveryDelay, SignerSet, TipCaps, TransactionBody, TransactionVersion,
+    WatchtowerWhitelist,
 };
 
 use crate::block::BlockHeader;
@@ -94,7 +94,7 @@ pub(crate) fn key_hash(seed: u8) -> KeyHash {
 
 /// A test account: its keys are named by their hashes alone, since execution reads no key.
 /// Its address is the hash of its first key, so with no config row it has the initial config
-/// of that key; `definition` is the config a test gives it with [`World::declare`].
+/// of that key; `definition` is the config a test gives it with [`World::seed_configured`].
 #[derive(Clone, Debug)]
 pub(crate) struct TestAccount {
     /// The hash of its one key, unless a test builds it with more.
@@ -184,14 +184,6 @@ impl Tx {
         self
     }
 
-    /// The same transaction as its sender's first that declares `declaration`: at nonce 0.
-    pub(crate) fn first(self, declaration: &AccountDeclaration) -> Self {
-        self.with_body(|body| {
-            body.nonce = Nonce(0);
-            body.declaration = Some(declaration.clone());
-        })
-    }
-
     /// The same transaction signed by both: its body says so, and the key of `guardian`
     /// signs beside the owner's.
     pub(crate) fn by_both(self, guardian: &TestAccount) -> Self {
@@ -253,7 +245,7 @@ pub(crate) fn transfers(list: &[(Address, u128)]) -> Transfers {
     .expect("within the cap")
 }
 
-/// The action `action` of `sender` at `nonce`, at the test prices, with no declaration,
+/// The action `action` of `sender` at `nonce`, at the test prices,
 /// signed by the owner alone: by the key of `sender`.
 pub(crate) fn action(sender: &TestAccount, nonce: u64, action: Action) -> Tx {
     Tx {
@@ -265,7 +257,6 @@ pub(crate) fn action(sender: &TestAccount, nonce: u64, action: Action) -> Tx {
             price: Amount(PRICE),
             priority: Amount(PRIORITY),
             signer_set: SignerSet::Owner,
-            declaration: None,
             action,
         })),
         signers: Signers::Owner(sender.key_hash),
@@ -346,7 +337,7 @@ impl World {
 
     /// Makes `account` one that already changed its config to its definition: [`FUNDS`],
     /// nonce 1, and its config row in the state.
-    pub(crate) fn declare(&mut self, account: &TestAccount) {
+    pub(crate) fn seed_configured(&mut self, account: &TestAccount) {
         self.seed(vec![
             StateRow::Account(account.address, record(FUNDS, 1)),
             StateRow::AccountConfig(

@@ -2,10 +2,10 @@
 
 use fakes::{FAKE_NETWORK, FakeTxGenerator};
 use ledger_core::{
-    AccountAuthorization, AccountDeclaration, AccountDefinition, AccountDelays, ConfigInForce,
-    ConfigRowError, DecodeError, DefinitionChange, DelayParams, Encode as _, NetworkId,
-    PendingChange, PendingChangeTiming, PendingNotDue, RecoveryDelay, Salt, SignerSet, SigningKey,
-    WatchtowerWhitelist, decode_exact,
+    AccountAuthorization, AccountDefinition, AccountDelays, ConfigInForce, ConfigRowError,
+    DecodeError, DefinitionChange, DelayParams, Encode as _, NetworkId, PendingChange,
+    PendingChangeTiming, PendingNotDue, RecoveryDelay, SignerSet, SigningKey, WatchtowerWhitelist,
+    decode_exact,
 };
 use std::collections::VecDeque;
 use std::net::{IpAddr, Ipv4Addr};
@@ -87,6 +87,21 @@ pub(super) fn node_with(config: NodeConfig) -> TestNode {
     node
 }
 
+/// Start a test at a state where a policy change has already taken effect.
+pub(super) fn node_with_policy(
+    config: NodeConfig,
+    seed: u8,
+    definition: AccountDefinition,
+) -> TestNode {
+    let mut node = node_with(config);
+    node.storage
+        .write(vec![WriteOp::PutStateRow(StateRow::AccountConfig(
+            address(seed),
+            Some(AccountConfig::new(definition)),
+        ))]);
+    node
+}
+
 /// A node where accounts 1, 2 and 3 hold [`FUNDS`] each.
 fn new_node() -> TestNode {
     node_with(funded(&[(1, FUNDS), (2, FUNDS), (3, FUNDS)]))
@@ -109,7 +124,7 @@ fn ip(id: u64) -> IpAddr {
 
 fn handshake<S: Storage>(node: &Node<S, FixedTargetRules>, relay_txs: bool, work: Work) -> Message {
     Message::Handshake(Handshake {
-        version: ProtocolVersion::V5,
+        version: ProtocolVersion::V1,
         network: node.config().network,
         relay_txs,
         tip: node.tip().hash,
@@ -314,7 +329,7 @@ fn handshake_is_sent_first_and_mismatches_disconnect() {
     let Message::Handshake(mut expected) = handshake(&node, true, Work::from(2)) else {
         unreachable!("a handshake");
     };
-    expected.version = ProtocolVersion::V5;
+    expected.version = ProtocolVersion::V1;
     assert_eq!(sent, vec![Message::Handshake(expected)]);
 
     // A message before the handshake.
@@ -326,7 +341,7 @@ fn handshake_is_sent_first_and_mismatches_disconnect() {
 
     node.peer_connected(PeerId(2), ip(2), Direction::Inbound, NOW);
     let wrong_network = Message::Handshake(Handshake {
-        version: ProtocolVersion::V5,
+        version: ProtocolVersion::V1,
         network: NetworkId(99),
         relay_txs: true,
         tip: node.tip().hash,
@@ -382,7 +397,7 @@ fn a_peer_of_an_earlier_version_is_refused_and_a_later_one_speaks_this_one() {
     let later = PeerId(2);
     node.peer_connected(later, ip(2), Direction::Inbound, NOW);
     node.drain_actions();
-    node.handle_message(later, says(&node, ProtocolVersion::V5.0 + 1), NOW);
+    node.handle_message(later, says(&node, ProtocolVersion::V1.0 + 1), NOW);
     assert_eq!(disconnects(&node.drain_actions()), vec![]);
     assert_eq!(node.num_peers(), 1);
     // Peers are counted by who opened the connection, one whose handshake is not done too.
@@ -405,7 +420,7 @@ fn a_peer_of_an_earlier_version_is_refused_and_a_later_one_speaks_this_one() {
     );
     assert_eq!(node.num_peers(), 3);
     // The two speak the highest version both support.
-    assert_eq!(node.peer(later).unwrap().version, Some(ProtocolVersion::V5));
+    assert_eq!(node.peer(later).unwrap().version, Some(ProtocolVersion::V1));
 }
 
 // Transactions (design §2.2, §4.3, §4.4).
@@ -885,15 +900,10 @@ fn the_same_failed_authorization_is_not_verified_twice() {
 
 #[test]
 fn a_transaction_outside_the_networks_limits_disconnects_its_sender() {
-    // Signed under a scheme that is not the network's, by the key its declaration names.
+    // Signed under a scheme that is not the network's.
     let key = SigningKey::slh_dsa_sha2_128s(&[5; 48]);
-    let declaration = AccountDeclaration {
-        definition: AccountDefinition::single_key(key.public_key().key_hash()),
-        salt: Salt([5; 32]),
-    };
     let other_scheme_body = ActionBody {
-        sender: declaration.address(),
-        declaration: Some(declaration),
+        sender: key.address(),
         ..body(1, 0, 2, 2, 100)
     };
     let owner = key.authorize_tx(&other_scheme_body.action_hash()).unwrap();
@@ -963,30 +973,19 @@ fn transactions_not_valid_on_the_state_are_refused_without_penalty() {
 }
 
 #[test]
-fn a_payload_under_a_key_that_is_not_the_senders_is_an_invalid_authorization() {
-    // An account whose first transaction declares the key of test account 3.
-    let declaration = AccountDeclaration {
-        definition: AccountDefinition::single_key(key_hash(3)),
-        salt: Salt([3; 32]),
-    };
-    let sender = declaration.address();
-    let mut node = node_with(funded(&[(2, FUNDS)]));
+fn a_valid_signature_by_a_foreign_key_is_refused_by_state_without_banning_the_peer() {
+    let mut node = new_node();
     let peer = pool_peer(&mut node, 1);
-    // A valid signature under a key that is not the one the body declares: the body's own
-    // definition does not accept it. That is judged on the transaction alone, before any
-    // state is read, so the authorization is counted as verified, and fails.
-    let declaring = ActionBody {
-        sender,
-        declaration: Some(declaration),
-        ..body(3, 0, 2, 2, 1)
-    };
-    let wrong_key = signed_by(77, declaring);
+    let wrong_key = signed_by(77, body(3, 0, 2, 2, 1));
+    assert_eq!(
+        wrong_key.verify_signatures(),
+        Ok(wrong_key.signer_key_hashes())
+    );
     let actions = deliver(&mut node, peer, &wrong_key);
-    assert_eq!(bans(&actions), vec![peer]);
+    assert!(bans(&actions).is_empty());
     assert!(!node.pool().contains(wrong_key.tx_hash()));
     assert!(!node.storage().has_tx(wrong_key.tx_hash()));
-    assert_eq!(node.metrics().invalid_signatures, 1);
-    assert_eq!(node.metrics().signatures_verified, 1);
+    assert_eq!(node.metrics().invalid_signatures, 0);
 }
 
 #[test]
@@ -7973,21 +7972,18 @@ fn test_a_delayed_transfer_is_released_by_a_later_block_that_commits_to_the_outc
     // network.
     const DELAY_SECONDS: u64 = 60;
     const AMOUNT: u128 = 1_000;
-    let declaration = AccountDeclaration {
-        definition: AccountDefinition::new(
-            vec![key_hash(1)],
-            1,
-            AccountDelays::without_recovery(DELAY_SECONDS).unwrap(),
-            vec![],
-            None,
-        )
-        .unwrap(),
-        salt: Salt([1; 32]),
-    };
-    let sender = declaration.address();
+    let definition = AccountDefinition::new(
+        vec![key_hash(1)],
+        1,
+        AccountDelays::without_recovery(DELAY_SECONDS).unwrap(),
+        vec![],
+        None,
+    )
+    .unwrap();
+    let sender = address(1);
     let mut config = with_producer(funded(&[]));
     config.genesis_accounts = vec![(sender, FUNDS)];
-    let mut node = node_with(config);
+    let mut node = node_with_policy(config, 1, definition);
     node.tick(NOW);
     node.drain_actions();
     let peer = pool_peer(&mut node, 1);
@@ -7995,7 +7991,6 @@ fn test_a_delayed_transfer_is_released_by_a_later_block_that_commits_to_the_outc
         1,
         ActionBody {
             sender,
-            declaration: Some(declaration),
             ..body(1, 0, 2, 9, AMOUNT)
         },
     );
@@ -8100,18 +8095,15 @@ fn node_with_a_waiting_transfer() -> (TestNode, PeerId, Transaction, u64) {
 fn node_with_a_waiting_transfer_and_candidate_cap(
     candidate_cap: CandidateCap,
 ) -> (TestNode, PeerId, Transaction, u64) {
-    let declaration = AccountDeclaration {
-        definition: AccountDefinition::new(
-            vec![key_hash(1)],
-            1,
-            AccountDelays::without_recovery(WAITING_TRANSFER_DELAY_SECONDS).unwrap(),
-            vec![],
-            None,
-        )
-        .unwrap(),
-        salt: Salt([1; 32]),
-    };
-    let sender = declaration.address();
+    let definition = AccountDefinition::new(
+        vec![key_hash(1)],
+        1,
+        AccountDelays::without_recovery(WAITING_TRANSFER_DELAY_SECONDS).unwrap(),
+        vec![],
+        None,
+    )
+    .unwrap();
+    let sender = address(1);
     let mut config = with_producer(funded(&[]));
     config.genesis_accounts = vec![(sender, FUNDS)];
     config
@@ -8119,7 +8111,7 @@ fn node_with_a_waiting_transfer_and_candidate_cap(
         .as_mut()
         .expect("a producer's config")
         .candidate_cap = candidate_cap;
-    let mut node = node_with(config);
+    let mut node = node_with_policy(config, 1, definition);
     node.tick(NOW);
     node.drain_actions();
     let peer = pool_peer(&mut node, 1);
@@ -8127,7 +8119,6 @@ fn node_with_a_waiting_transfer_and_candidate_cap(
         1,
         ActionBody {
             sender,
-            declaration: Some(declaration),
             ..body(1, 0, 2, 9, WAITING_TRANSFER_AMOUNT)
         },
     );
@@ -8554,21 +8545,18 @@ fn test_admission_judges_a_transaction_at_the_tips_timestamp_and_not_at_the_cloc
     // An account of key 1 whose config changes wait a minute, the cell of the test network's
     // time grid. Its first transaction requests the trivial change.
     const DELAY_SECONDS: u64 = 60;
-    let declaration = AccountDeclaration {
-        definition: AccountDefinition::new(
-            vec![key_hash(1)],
-            1,
-            AccountDelays::without_recovery(DELAY_SECONDS).unwrap(),
-            vec![],
-            None,
-        )
-        .unwrap(),
-        salt: Salt([1; 32]),
-    };
-    let sender = declaration.address();
+    let definition = AccountDefinition::new(
+        vec![key_hash(1)],
+        1,
+        AccountDelays::without_recovery(DELAY_SECONDS).unwrap(),
+        vec![],
+        None,
+    )
+    .unwrap();
+    let sender = address(1);
     let mut config = with_producer(funded(&[]));
     config.genesis_accounts = vec![(sender, FUNDS)];
-    let mut node = node_with(config);
+    let mut node = node_with_policy(config, 1, definition);
     node.tick(NOW);
     node.drain_actions();
     let peer = pool_peer(&mut node, 1);
@@ -8576,7 +8564,6 @@ fn test_admission_judges_a_transaction_at_the_tips_timestamp_and_not_at_the_cloc
         1,
         ActionBody {
             sender,
-            declaration: Some(declaration),
             action: TxAction::ChangeDefinition(DefinitionChange::default()),
             ..body(1, 0, 2, 9, 1)
         },
@@ -8647,14 +8634,11 @@ fn test_a_fake_guarded_accounts_co_signed_transfer_waits_and_is_released() {
     let owner = generator
         .account_with_policy(
             AccountDelays::new(DELAY_SECONDS, 3_600, RecoveryDelay::Never).unwrap(),
-            vec![watchtower.declaration().address()],
-            Some(guardian.declaration().address()),
+            vec![watchtower.address()],
+            Some(guardian.address()),
         )
         .expect("a valid definition");
-    let (owner_address, guardian_address) = (
-        owner.declaration().address(),
-        guardian.declaration().address(),
-    );
+    let (owner_address, guardian_address) = (owner.address(), guardian.address());
     let mut config = with_producer(funded(&[]));
     config.network = FAKE_NETWORK;
     config.genesis_accounts = vec![(owner_address, FUNDS), (guardian_address, FUNDS)];
@@ -8663,7 +8647,7 @@ fn test_a_fake_guarded_accounts_co_signed_transfer_waits_and_is_released() {
     config.delay_params = DelayParams::new(
         *test_params.delay_bounds(),
         *test_params.alert_delays(),
-        WatchtowerWhitelist::new(&[watchtower.declaration().address()]).expect("one address"),
+        WatchtowerWhitelist::new(&[watchtower.address()]).expect("one address"),
         test_params.tip_caps(),
         test_params.block_release_gas_limit(),
     )
@@ -8672,6 +8656,11 @@ fn test_a_fake_guarded_accounts_co_signed_transfer_waits_and_is_released() {
     node.tick(NOW);
     node.drain_actions();
     let peer = pool_peer(&mut node, 1);
+    node.storage
+        .write(vec![WriteOp::PutStateRow(StateRow::AccountConfig(
+            owner_address,
+            Some(AccountConfig::new(owner.definition().clone())),
+        ))]);
     // Priced for every base price of the test chain.
     let priced = |body: ActionBody| ActionBody {
         price: Amount(MAX_BASE_PRICE),
@@ -8679,7 +8668,7 @@ fn test_a_fake_guarded_accounts_co_signed_transfer_waits_and_is_released() {
         ..body
     };
 
-    // The guardian's first transaction declares it, so that its keys are known.
+    // The guardian spends once before co-signing.
     let guardian_transfers = generator.transfers();
     let guardian_first = guardian
         .sign_action(priced(generator.action_body_with(
@@ -8691,22 +8680,22 @@ fn test_a_fake_guarded_accounts_co_signed_transfer_waits_and_is_released() {
         .expect("signs");
     deliver(&mut node, peer, &guardian_first);
     node.tick(NOW + 1);
-    let declaring = templates(&node.drain_actions())
+    let guardian_template = templates(&node.drain_actions())
         .pop()
         .flatten()
         .expect("a template with the guardian's transaction");
     assert_eq!(
-        listed_tx_ids(&declaring.tx_list),
+        listed_tx_ids(&guardian_template.tx_list),
         vec![guardian_first.tx_hash()]
     );
-    let declaring_block = relayed(declaring.header, declaring.tx_list);
+    let guardian_block = relayed(guardian_template.header, guardian_template.tx_list);
     node.handle_message(
         peer,
-        Message::BlockAnnounce(declaring_block.clone()),
+        Message::BlockAnnounce(guardian_block.clone()),
         NOW + 1,
     );
     node.drain_actions();
-    assert_eq!(node.tip().hash, declaring_block.hash());
+    assert_eq!(node.tip().hash, guardian_block.hash());
 
     // The guarded account's first transaction: a transfer, which the guardian co-signs and
     // which waits.

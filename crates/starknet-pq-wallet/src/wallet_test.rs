@@ -260,7 +260,6 @@ fn test_setup_uses_the_initial_key_and_the_guardian_can_cosign_at_nonce_zero() {
     let body = body_of(&tx);
     assert_eq!(body.sender, key(3).address());
     assert_eq!(body.nonce, Nonce(0));
-    assert_eq!(body.declaration, None);
     assert_eq!(body.signer_set, SignerSet::Owner);
     assert_eq!(
         tx.verify_signatures().unwrap(),
@@ -317,8 +316,6 @@ fn a_payment_is_signed_by_the_account_at_its_nonce() {
             price: Amount(3),
             priority: Amount(1),
             signer_set: SignerSet::Owner,
-            // Past the account's first transaction, the body declares nothing.
-            declaration: None,
             action: Action::Transfers(payment(100).transfers),
         }
     );
@@ -334,11 +331,10 @@ fn a_payment_is_signed_by_the_account_at_its_nonce() {
 }
 
 #[test]
-fn test_an_accounts_first_payment_needs_no_declaration() {
+fn test_an_accounts_first_payment_uses_nonce_zero() {
     let mut wallet = wallet();
     let first = wallet.send(0, payment(100), 1_000).unwrap();
     assert_eq!(body_of(&first).nonce, Nonce(0));
-    assert_eq!(body_of(&first).declaration, None);
     // The signature is by the key the requested definition lists.
     assert_eq!(
         first.verify_signatures().map(|key_hashes| key_hashes.owner),
@@ -348,7 +344,6 @@ fn test_an_accounts_first_payment_needs_no_declaration() {
     wallet.observe(0, record(FUNDS - 500, 1), 1_000);
     let second = wallet.send(0, payment(100), 1_010).unwrap();
     assert_eq!(body_of(&second).nonce, Nonce(1));
-    assert_eq!(body_of(&second).declaration, None);
 }
 
 #[test]
@@ -377,7 +372,6 @@ fn the_balance_must_cover_the_most_the_payment_can_cost() {
         price: Amount(3),
         priority: Amount(1),
         signer_set: SignerSet::Owner,
-        declaration: None,
         action: Action::Transfers(payment(100).transfers),
     };
     // The wallet budgets for the recipient being a new record, under its one signature.
@@ -959,7 +953,6 @@ fn test_a_cancel_is_a_change_that_changes_nothing_signed_by_the_owner_alone() {
         (body.sender, body.nonce, body.price, body.priority),
         (key(3).address(), Nonce(4), Amount(3), Amount(1))
     );
-    assert_eq!(body.declaration, None);
     assert_eq!(
         tx.verify_signatures(),
         Ok(SignerKeyHashes {
@@ -976,7 +969,7 @@ fn test_a_cancel_is_a_change_that_changes_nothing_signed_by_the_owner_alone() {
     let mut first = Wallet::new(vec![self::account(5)], CONFIG);
     first.observe(0, record(FUNDS, 0), 1_000);
     let tx = first.send(0, CANCEL, 1_000).unwrap();
-    assert_eq!(body_of(&tx).declaration, None);
+    assert_eq!(body_of(&tx).nonce, Nonce(0));
 }
 
 #[test]
@@ -1396,7 +1389,6 @@ fn test_a_recovery_is_signed_by_the_guardian_alone_and_paid_at_its_threshold_alo
             price: Amount(3),
             priority: Amount(1),
             signer_set: SignerSet::Guardian,
-            declaration: None,
             action: Action::ChangeDefinition(recovery_change()),
         }
     );

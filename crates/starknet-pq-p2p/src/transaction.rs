@@ -176,8 +176,7 @@ pub(crate) mod test_support {
 
     /// A body of account `from` paying `amount` to account `to`, with a `priority` per unit of
     /// gas and a price that leaves room for all of it at any base price up to
-    /// [`MAX_BASE_PRICE`]. Signed by the owner alone, for [`TEST_NETWORK`], with no
-    /// declaration.
+    /// [`MAX_BASE_PRICE`]. Signed by the owner alone, for [`TEST_NETWORK`].
     pub fn body(from: u8, nonce: u64, priority: u128, to: u8, amount: u128) -> ActionBody {
         ActionBody {
             version: TransactionVersion::V1,
@@ -187,7 +186,6 @@ pub(crate) mod test_support {
             price: Amount(MAX_BASE_PRICE + priority),
             priority: Amount(priority),
             signer_set: SignerSet::Owner,
-            declaration: None,
             action: Action::Transfers(
                 Transfers::new(vec![Transfer {
                     recipient: address(to),

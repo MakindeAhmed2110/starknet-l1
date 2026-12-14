@@ -1,6 +1,6 @@
 use ledger_core::{
-    AccountConfig, AccountDeclaration, AccountDefinition, AlertLevel, ConfigInForce,
-    ConfigRowError, Encode, KeyHash, NetworkId, Salt, SignerSet, TransactionVersion,
+    AccountConfig, AccountDefinition, AlertLevel, ConfigInForce, ConfigRowError, KeyHash,
+    NetworkId, SignerSet, TransactionVersion,
 };
 use serde_json::json;
 use starknet_pq_net::service::MissingReleaseList;
@@ -375,7 +375,7 @@ fn a_submission_names_the_hash_and_the_place() {
     );
 }
 
-/// A body of account 7 at nonce 3 that does `action`, with no declaration.
+/// A body of account 7 at nonce 3 that does `action`.
 fn body_with(action: Action) -> TransactionBody {
     TransactionBody::Action(Box::new(ActionBody {
         version: TransactionVersion::V1,
@@ -385,7 +385,6 @@ fn body_with(action: Action) -> TransactionBody {
         price: Amount(30),
         priority: Amount(2),
         signer_set: SignerSet::Owner,
-        declaration: None,
         action,
     }))
 }
@@ -407,26 +406,16 @@ fn body() -> TransactionBody {
 }
 
 #[test]
-fn test_a_body_names_its_action_and_the_definition_it_declares() {
-    // An account's first transaction: its declaration's definition, as hex.
-    let declaration = AccountDeclaration {
-        definition: AccountDefinition::single_key(KeyHash(Digest([4; 32]))),
-        salt: Salt([5; 32]),
-    };
+fn test_a_body_names_its_action_and_sender() {
     let TransactionBody::Action(transfers) = body();
     let first = TransactionBody::Action(Box::new(ActionBody {
-        sender: declaration.address(),
+        sender: Address(Digest([4; 32])),
         nonce: Nonce(0),
-        declaration: Some(declaration.clone()),
         ..*transfers
     }));
     let result = BodyResult::new(&first, None);
     assert_eq!(result.action, ActionName::Transfers);
-    assert_eq!(result.sender, to_hex(declaration.address().as_bytes()));
-    assert_eq!(
-        result.definition,
-        Some(to_hex(&declaration.definition.encode()))
-    );
+    assert_eq!(result.sender, to_hex(Address(Digest([4; 32])).as_bytes()));
     // An alert moves nothing: no transfers, and its own name.
     let alert = body_with(Action::Alert(AlertLevel::Low));
     let result = BodyResult::new(&alert, None);
@@ -514,7 +503,6 @@ fn a_block_lists_its_hashes_and_its_bodies_only_when_asked() {
             {"recipient": hex_of(8), "amount": "340282366920938463463374607431768211455"},
             {"recipient": hex_of(9), "amount": "1"},
         ],
-        "definition": null,
         // No effects read: a block off the current chain.
         "effect": null,
         "release_time": null,

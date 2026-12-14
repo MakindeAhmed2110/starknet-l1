@@ -60,7 +60,6 @@ pub fn fake_payment_gas() -> u64 {
         price: Amount(FAKE_MAX_BASE_PRICE + 1),
         priority: Amount(1),
         signer_set: SignerSet::Owner,
-        declaration: None,
         action: Action::Transfers(
             Transfers::new(vec![Transfer {
                 recipient: Address::default(),

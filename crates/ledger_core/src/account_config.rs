@@ -138,10 +138,8 @@ pub struct PendingChangeTiming {
     pub alert_hold_end: Option<u64>,
 }
 
-/// An account's config row: its definition as its last folded change left it (the one it
-/// declared, or its initial one, until a change is folded in), how many times its delayed
-/// transfers were canceled, and the config change it has pending, if any. An account that
-/// neither declared nor changed a config has no row, and has its initial config
+/// The stored definition (initial until the first change is folded in), cancellation
+/// count and pending config change. An account without a row uses its initial config
 /// ([`ConfigInForce::initial`]).
 ///
 /// Encoded as its fields in declaration order; the pending change is one byte, 0 for none or
@@ -168,9 +166,8 @@ impl AccountConfig {
         }
     }
 
-    /// The row with these fields, as a storage decodes it or a test seeds it. No rule builds
-    /// a row this way: a declaration gives [`Self::new`] and a change request
-    /// [`ConfigInForce::with_change_requested`].
+    /// The row as decoded from storage or seeded by a test. Execution requests changes
+    /// with [`ConfigInForce::with_change_requested`].
     pub const fn from_parts(
         definition: AccountDefinition,
         cancel_count: u64,

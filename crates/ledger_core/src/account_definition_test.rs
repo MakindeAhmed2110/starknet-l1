@@ -4,7 +4,7 @@ use super::*;
 use crate::account_delays::{AccountDelays, AccountDelaysError, RecoveryDelay};
 use crate::delay_bounds::MAX_DELAY_BOUND_SECONDS;
 use crate::encoding::{OverCapError, decode_exact};
-use crate::hash::{Digest, DomainTag};
+use crate::hash::Digest;
 
 /// A key hash of `byte` repeated. A definition holds key hashes and never the keys, so any 32
 /// bytes stand for a key here and no key is derived.
@@ -35,10 +35,6 @@ fn sorted_addresses(bytes: &[u8]) -> Vec<Address> {
     addresses
 }
 
-fn salt(byte: u8) -> Salt {
-    Salt([byte; SALT_BYTES])
-}
-
 /// One key, threshold 1, no delay, no watchtowers or guardian: a single-key account.
 fn single_key() -> AccountDefinition {
     AccountDefinition::new(
@@ -62,14 +58,6 @@ fn guarded() -> AccountDefinition {
         Some(address(0xc1)),
     )
     .expect("valid")
-}
-
-/// `definition` declared under `salt_byte`.
-fn declared(definition: AccountDefinition, salt_byte: u8) -> AccountDeclaration {
-    AccountDeclaration {
-        definition,
-        salt: salt(salt_byte),
-    }
 }
 
 #[test]
@@ -205,17 +193,6 @@ fn the_encoding_is_the_fields_in_order() {
     assert_eq!(encoded[encoded.len() - 1], 0);
     assert_eq!(single.encoded_len(), encoded.len());
     assert_eq!(decode_exact::<AccountDefinition>(&encoded), Ok(single));
-
-    // A declaration is the definition then the salt.
-    let declaration = declared(definition, 7);
-    expected.extend([7; SALT_BYTES]);
-    assert_eq!(declaration.encode(), expected);
-    assert_eq!(declaration.encoded_len(), expected.len());
-    assert!(expected.len() <= MAX_ACCOUNT_DECLARATION_BYTES);
-    assert_eq!(
-        decode_exact::<AccountDeclaration>(&expected),
-        Ok(declaration)
-    );
 }
 
 #[test]
@@ -236,10 +213,6 @@ fn the_fullest_definition_fits_the_cap() {
     )
     .expect("valid");
     assert_eq!(fullest.encode().len(), MAX_ACCOUNT_DEFINITION_BYTES);
-    assert_eq!(
-        declared(fullest, 0xff).encode().len(),
-        MAX_ACCOUNT_DECLARATION_BYTES
-    );
 }
 
 #[test]
@@ -317,66 +290,6 @@ fn a_single_key_definition_is_the_one_new_gives_for_one_key_alone() {
     assert_eq!(single.encoded_len(), 59);
     // Decoding, which checks every rule `new` checks, gives it back.
     assert_eq!(decode_exact::<AccountDefinition>(&expected), Ok(single));
-}
-
-#[test]
-fn the_address_is_the_hash_of_the_declaration_under_its_tag() {
-    // The tag and the preimage spelled out, independently of the constants and encoders under
-    // test: the keys, the threshold, the three delays, the watchtowers, the guardian, the salt.
-    let declaration = declared(guarded(), 7);
-    let mut preimage = Vec::new();
-    preimage.extend(2u32.to_le_bytes());
-    for key_hash in sorted_key_hashes(&[1, 2]) {
-        preimage.extend(key_hash.as_bytes());
-    }
-    preimage.push(2);
-    preimage.extend(60u64.to_le_bytes());
-    preimage.extend(90u64.to_le_bytes());
-    preimage.push(1);
-    preimage.extend(120u64.to_le_bytes());
-    preimage.extend(2u32.to_le_bytes());
-    for watchtower in sorted_addresses(&[0xa1, 0xa2]) {
-        preimage.extend(watchtower.as_bytes());
-    }
-    preimage.push(1);
-    preimage.extend([0xc1; 32]);
-    preimage.extend([7; SALT_BYTES]);
-    assert_eq!(
-        declaration.address(),
-        Address(LedgerHasher::hash(
-            DomainTag::new("SNPQ/ACCOUNT/v0"),
-            &preimage
-        ))
-    );
-    // Every delay is part of the address: definitions that differ in one delay alone are
-    // different accounts.
-    let with_delays = |delays: AccountDelays| {
-        declared(
-            AccountDefinition::new(
-                sorted_key_hashes(&[1, 2]),
-                2,
-                delays,
-                sorted_addresses(&[0xa1, 0xa2]),
-                Some(address(0xc1)),
-            )
-            .unwrap(),
-            7,
-        )
-        .address()
-    };
-    let addresses = [
-        declaration.address(),
-        with_delays(AccountDelays::new(59, 90, RecoveryDelay::After(120)).unwrap()),
-        with_delays(AccountDelays::new(60, 91, RecoveryDelay::After(120)).unwrap()),
-        with_delays(AccountDelays::new(60, 90, RecoveryDelay::After(121)).unwrap()),
-        with_delays(AccountDelays::new(60, 90, RecoveryDelay::Never).unwrap()),
-    ];
-    let distinct: std::collections::BTreeSet<Address> = addresses.into_iter().collect();
-    assert_eq!(distinct.len(), 5);
-    // The same definition under another salt is another account.
-    assert_ne!(declaration.address(), declared(guarded(), 8).address());
-    // Not the default definition's address of its one key, which is the key's hash.
-    assert_ne!(declared(single_key(), 0).address(), Address(key_hash(1).0));
 }
 
 #[test]
@@ -778,15 +691,6 @@ fn arb_definition() -> impl Strategy<Value = AccountDefinition> {
         )
 }
 
-fn arb_declaration() -> impl Strategy<Value = AccountDeclaration> {
-    (arb_definition(), any::<[u8; SALT_BYTES]>()).prop_map(|(definition, salt)| {
-        AccountDeclaration {
-            definition,
-            salt: Salt(salt),
-        }
-    })
-}
-
 #[test]
 fn a_change_replaces_only_the_fields_it_names() {
     let before = guarded();
@@ -1028,14 +932,6 @@ proptest! {
         prop_assert_eq!(encoded.len(), definition.encoded_len());
         prop_assert!(encoded.len() <= MAX_ACCOUNT_DEFINITION_BYTES);
         prop_assert_eq!(decode_exact::<AccountDefinition>(&encoded), Ok(definition));
-    }
-
-    #[test]
-    fn declarations_round_trip(declaration in arb_declaration()) {
-        let encoded = declaration.encode();
-        prop_assert_eq!(encoded.len(), declaration.encoded_len());
-        prop_assert!(encoded.len() <= MAX_ACCOUNT_DECLARATION_BYTES);
-        prop_assert_eq!(decode_exact::<AccountDeclaration>(&encoded), Ok(declaration));
     }
 
     #[test]

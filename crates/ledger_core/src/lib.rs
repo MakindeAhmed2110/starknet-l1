@@ -37,9 +37,8 @@ pub use account_config::{
     AccountConfig, ConfigInForce, ConfigRowError, PendingChangeTiming, PendingNotDue,
 };
 pub use account_definition::{
-    AccountDeclaration, AccountDefinition, AccountDefinitionError, DefinitionChange,
-    MAX_ACCOUNT_DECLARATION_BYTES, MAX_ACCOUNT_DEFINITION_BYTES, MAX_DEFINITION_CHANGE_BYTES,
-    MAX_KEYS, MAX_WATCHTOWERS, Salt,
+    AccountDefinition, AccountDefinitionError, DefinitionChange, MAX_ACCOUNT_DEFINITION_BYTES,
+    MAX_DEFINITION_CHANGE_BYTES, MAX_KEYS, MAX_WATCHTOWERS,
 };
 pub use account_delays::{
     AccountDelays, AccountDelaysError, MAX_ACCOUNT_DELAYS_BYTES, MAX_RECOVERY_DELAY_BYTES,

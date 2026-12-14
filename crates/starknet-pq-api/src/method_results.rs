@@ -336,8 +336,6 @@ pub struct BodyResult {
     pub action: ActionName,
     /// The transfers of a body whose `action` is `transfers`; empty for any other action.
     pub transfers: Vec<TransferResult>,
-    /// The optional definition declared at nonce zero, as hex. Otherwise `null`.
-    pub definition: Option<String>,
     /// What the block did with a transfer: `paid` at once, or `delayed`, queued until
     /// `release_time`. `null` for any other action, and in a block off the current chain.
     pub effect: Option<EffectName>,
@@ -395,10 +393,6 @@ impl BodyResult {
                     amount: transfer.amount.to_string(),
                 })
                 .collect(),
-            definition: action
-                .declaration
-                .as_ref()
-                .map(|declaration| to_hex(&ledger_core::Encode::encode(&declaration.definition))),
             effect,
             release_time,
         }

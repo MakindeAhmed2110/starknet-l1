@@ -215,23 +215,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_a_build_of_an_earlier_generation_is_refused_at_the_preamble() {
-        assert_eq!(MAGIC, *b"SPQ3");
+    async fn test_the_preamble_rejects_the_wrong_magic_on_the_same_network() {
+        assert_eq!(MAGIC, *b"SNPQ");
         let listener = listener().await;
         let addr = listener.local_addr().unwrap();
-        // The magics of the builds before the protocol version restarted at 1, each with the
-        // network ID of this node.
-        for earlier_magic in [b"SPQ1", b"SPQ2"] {
-            let mut earlier = TcpStream::connect(addr).await.unwrap();
-            let mut preamble = earlier_magic.to_vec();
+        for wrong_magic in [b"XXXX", b"SNP0"] {
+            let mut stream = TcpStream::connect(addr).await.unwrap();
+            let mut preamble = wrong_magic.to_vec();
             preamble.extend_from_slice(&NETWORK.encode());
-            earlier.write_all(&preamble).await.unwrap();
+            stream.write_all(&preamble).await.unwrap();
             assert!(
                 matches!(
                     accept(&listener, TIMEOUT).await,
                     Err(TransportError::Frame(FrameError::BadMagic))
                 ),
-                "{earlier_magic:?}"
+                "{wrong_magic:?}"
             );
         }
     }

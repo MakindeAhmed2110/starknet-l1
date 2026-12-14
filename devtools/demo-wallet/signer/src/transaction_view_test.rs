@@ -1,12 +1,12 @@
 use ledger_core::transaction_kinds::Transaction;
 use ledger_core::{
     AccountAuthorization, Action, ActionBody, AlertLevel, BoundedVec, DefinitionChange, Encode,
-    RecoveryDelay, Salt, SignatureScheme, SigningKey,
+    RecoveryDelay, SignatureScheme, SigningKey,
 };
 
 use super::{
-    ChangeView, DeclarationView, DefinitionView, GuardianChange, RecoveryChange, SignerView,
-    TransactionView, TransferView, view_transaction,
+    ChangeView, GuardianChange, RecoveryChange, SignerView, TransactionView, TransferView,
+    view_transaction,
 };
 use crate::action::{
     ActionKindRequest, ActionRequest, SignerSetName, TransferLine, action_body, sign_action,
@@ -74,7 +74,7 @@ fn owner_view() -> SignerView {
     }
 }
 
-/// The view of a payment of [`account`] at nonce 7, which carries no declaration.
+/// The view of a payment of [`account`] at nonce 7.
 fn later_payment_view(raw: &[u8], hash: String) -> TransactionView {
     TransactionView {
         hash,
@@ -92,7 +92,6 @@ fn later_payment_view(raw: &[u8], hash: String) -> TransactionView {
         }],
         change: None,
         alert_level: None,
-        declaration: None,
         owner: Some(owner_view()),
         custody: None,
         signatures_verify: true,
@@ -114,50 +113,6 @@ fn test_shows_every_field_of_a_signed_payment() {
     let view = view_transaction(&raw).unwrap();
     assert_eq!(view, later_payment_view(&raw, hash));
     assert_eq!(view.body_bytes, payment_body(7).encoded_len());
-}
-
-#[test]
-fn test_shows_a_legacy_declaration() {
-    let declaration = ledger_core::AccountDeclaration {
-        definition: account().definition().clone(),
-        salt: Salt([6; 32]),
-    };
-    let body = ActionBody {
-        sender: declaration.address(),
-        declaration: Some(declaration.clone()),
-        ..payment_body(0)
-    };
-    let body_bytes = body.encoded_len();
-    let (raw, hash) = signed_body(body);
-    let account = account();
-    let key_hash = account.signing_key().public_key().key_hash();
-    let view = view_transaction(&raw).unwrap();
-    assert_eq!(
-        view,
-        TransactionView {
-            nonce: 0,
-            sender: to_hex(declaration.address().as_bytes()),
-            declaration: Some(DeclarationView {
-                address: to_hex(declaration.address().as_bytes()),
-                definition: DefinitionView {
-                    key_hashes: vec![to_hex(key_hash.as_bytes())],
-                    threshold: 1,
-                    transfer_delay_seconds: 0,
-                    owner_delay_seconds: account.definition().owner_delay_seconds(),
-                    recovery_delay_seconds: match account.definition().recovery_delay() {
-                        RecoveryDelay::Never => None,
-                        RecoveryDelay::After(seconds) => Some(seconds),
-                    },
-                    watchtowers: vec![],
-                    guardian: None,
-                },
-                salt: to_hex(&[6; 32]),
-                declaration_bytes: declaration.encoded_len(),
-            }),
-            body_bytes,
-            ..later_payment_view(&raw, hash)
-        }
-    );
 }
 
 #[test]
@@ -228,7 +183,7 @@ fn test_says_a_tampered_signature_does_not_verify() {
 }
 
 #[test]
-fn test_signature_verification_leaves_undeclared_key_membership_to_state() {
+fn test_signature_verification_leaves_key_membership_to_state() {
     let other_key = SigningKey::from_seed(SCHEME, &[4; 48]).expect("48 bytes is SLH-DSA's seed");
     let signed = sign_action(payment_body(0), Some(&other_key), None).unwrap();
     let view = view_transaction(&from_hex(&signed.raw).unwrap()).unwrap();

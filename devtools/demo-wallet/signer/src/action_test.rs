@@ -1,8 +1,8 @@
 use ledger_core::transaction_kinds::Transaction;
 use ledger_core::{
-    AccountDeclaration, AccountDefinition, Action, ActionBody, ActionBodyError, Address,
-    AlertLevel, Amount, Digest, KeyHash, NetworkId, Nonce, Salt, SignatureScheme, SignerKeyHashes,
-    SignerSet, SigningKey, TransactionVersion, Transfer, Transfers, VerifyError, decode_exact,
+    AccountDefinition, Action, ActionBody, ActionBodyError, Address, AlertLevel, Amount, Digest,
+    KeyHash, NetworkId, Nonce, SignatureScheme, SignerKeyHashes, SignerSet, SigningKey,
+    TransactionVersion, Transfer, Transfers, decode_exact,
 };
 
 use super::{
@@ -15,7 +15,6 @@ use crate::transaction_view::{ChangeView, definition_view};
 use crate::wallet_account::WalletAccount;
 
 const NETWORK: u64 = 45;
-/// A nonce past the account's first: a payment at it carries no declaration.
 const LATER_NONCE: u64 = 7;
 
 fn address(byte: u8) -> Address {
@@ -121,21 +120,19 @@ fn test_builds_the_action_the_request_names() {
             price: Amount(2),
             priority: Amount(1),
             signer_set: SignerSet::Owner,
-            declaration: None,
             action: Action::Transfers(transfers(&[(2, 250_000), (3, 5)])),
         }
     );
 }
 
 #[test]
-fn test_omits_the_declaration_at_every_nonce() {
+fn test_uses_the_same_sender_at_every_nonce() {
     let first = body(0, &[(2, "1")]);
-    assert_eq!(first.declaration, None);
     assert_eq!(first.sender, sender());
     assert_eq!(first.check(), Ok(()));
     for nonce in [1, LATER_NONCE, u64::MAX] {
         let later = body(nonce, &[(2, "1")]);
-        assert_eq!(later.declaration, None, "nonce {nonce}");
+        assert_eq!(later.sender, sender());
         assert_eq!(later.check(), Ok(()), "nonce {nonce}");
     }
 }
@@ -156,7 +153,7 @@ fn test_refuses_a_request_the_node_would_refuse() {
     let sixteen: Vec<(u8, &str)> = (0..16).map(|index| (index, "1")).collect();
     assert_eq!(
         body_of(&sixteen).map(|body| body.encoded_len()),
-        Ok(84 + 4 + 16 * 48)
+        Ok(83 + 4 + 16 * 48)
     );
     let max = u128::MAX.to_string();
     assert_eq!(body_of(&[(2, &max), (3, "1")]), Err(ActionError::Overflow));
@@ -240,7 +237,7 @@ fn test_reads_the_request_the_page_sends_and_no_other_field() {
 
 #[test]
 fn test_prices_a_later_payment_as_the_node_does() {
-    // A body without a declaration is 84 bytes and 4 + 48 per transfer. Gas: one signature
+    // An action body is 83 bytes and 4 + 48 per transfer. Gas: one signature
     // (50,000), 16 per body byte, the sender's balance change and one per transfer (500 each),
     // and 20,000 per record the payment creates. `ledger_core`'s bound on the most it can cost,
     // over every state at this definition's one signature, counts a new record for every
@@ -249,37 +246,35 @@ fn test_prices_a_later_payment_as_the_node_does() {
 
     let body = body(LATER_NONCE, &[(2, "250000")]);
     let preview = preview_transfer(sender(), &body, &[], 1, 1_000_000).unwrap();
-    assert_eq!(preview.body_bytes, 136);
-    assert_eq!(preview.declaration_gas, None);
-    assert_eq!(preview.gas, 50_000 + 136 * 16 + 500 + 500);
-    assert_eq!(preview.gas, 53_176);
-    assert_eq!(preview.least_gas, 53_176);
-    assert_eq!(preview.max_gas, 53_176 + 20_000 + 20_000);
+    assert_eq!(preview.body_bytes, 135);
+    assert_eq!(preview.gas, 50_000 + 135 * 16 + 500 + 500);
+    assert_eq!(preview.gas, 53_160);
+    assert_eq!(preview.least_gas, 53_160);
+    assert_eq!(preview.max_gas, 53_160 + 20_000 + 20_000);
     assert_eq!(preview.total_amount, "250000");
-    assert_eq!(preview.max_fee, "106352");
-    assert_eq!(preview.fee_at_base_price.as_deref(), Some("106352"));
-    assert_eq!(preview.burned_at_base_price.as_deref(), Some("53176"));
-    assert_eq!(preview.tip_at_base_price.as_deref(), Some("53176"));
-    assert_eq!(preview.balance_after.as_deref(), Some("643648"));
+    assert_eq!(preview.max_fee, "106320");
+    assert_eq!(preview.fee_at_base_price.as_deref(), Some("106320"));
+    assert_eq!(preview.burned_at_base_price.as_deref(), Some("53160"));
+    assert_eq!(preview.tip_at_base_price.as_deref(), Some("53160"));
+    assert_eq!(preview.balance_after.as_deref(), Some("643680"));
 
     let creating = preview_transfer(sender(), &body, &[address(2)], 1, 1_000_000).unwrap();
-    assert_eq!(creating.gas, 73_176);
-    assert_eq!(creating.least_gas, 53_176);
-    assert_eq!(creating.max_gas, 93_176);
-    assert_eq!(creating.max_fee, "146352");
+    assert_eq!(creating.gas, 73_160);
+    assert_eq!(creating.least_gas, 53_160);
+    assert_eq!(creating.max_gas, 93_160);
+    assert_eq!(creating.max_fee, "146320");
 }
 
 #[test]
-fn test_prices_the_first_payment_without_a_declaration() {
+fn test_prices_the_first_payment_at_the_regular_rate() {
     let body = body(0, &[(2, "250000")]);
     let preview = preview_transfer(sender(), &body, &[], 1, 1_000_000).unwrap();
-    assert_eq!(preview.body_bytes, 136);
-    assert_eq!(preview.declaration_gas, None);
-    assert_eq!(preview.gas, 53_176);
-    assert_eq!(preview.least_gas, 53_176);
-    assert_eq!(preview.max_gas, 53_176 + 20_000 + 20_000);
-    assert_eq!(preview.max_fee, "106352");
-    assert_eq!(preview.balance_after.as_deref(), Some("643648"));
+    assert_eq!(preview.body_bytes, 135);
+    assert_eq!(preview.gas, 53_160);
+    assert_eq!(preview.least_gas, 53_160);
+    assert_eq!(preview.max_gas, 53_160 + 20_000 + 20_000);
+    assert_eq!(preview.max_fee, "106320");
+    assert_eq!(preview.balance_after.as_deref(), Some("643680"));
 }
 
 #[test]
@@ -287,7 +282,7 @@ fn test_charges_a_new_record_once_per_distinct_recipient_the_payment_names() {
     // Three transfers, the first recipient paid twice: 96 more body bytes and two more balance
     // changes than one transfer.
     let body = body(LATER_NONCE, &[(2, "1000"), (3, "20"), (2, "3")]);
-    let three_transfers = 53_176 + 96 * 16 + 2 * 500;
+    let three_transfers = 53_160 + 96 * 16 + 2 * 500;
     let gas = |new_recipients: &[Address]| {
         preview_transfer(sender(), &body, new_recipients, 1, 1_000_000)
             .unwrap()
@@ -314,16 +309,16 @@ fn test_says_when_the_price_is_below_the_base_price_or_the_balance_is_short() {
     assert_eq!(above_price.fee_at_base_price, None);
     assert_eq!(above_price.burned_at_base_price, None);
     assert_eq!(above_price.tip_at_base_price, None);
-    // 250,000 plus the most the fee can be, 106,352, is 356,352.
-    let short = preview_transfer(sender(), &body, &[], 1, 356_351).unwrap();
+    // 250,000 plus the most the fee can be, 106,320, is 356,320.
+    let short = preview_transfer(sender(), &body, &[], 1, 356_319).unwrap();
     assert_eq!(short.balance_after, None);
-    let exact = preview_transfer(sender(), &body, &[], 1, 356_352).unwrap();
+    let exact = preview_transfer(sender(), &body, &[], 1, 356_320).unwrap();
     assert_eq!(exact.balance_after.as_deref(), Some("0"));
 }
 
 #[test]
 fn test_refuses_a_payment_whose_amount_and_fee_do_not_fit_a_u128() {
-    // The amount fits, and so does the most the fee can be, 106,352; their sum does not.
+    // The amount fits, and so does the most the fee can be, 106,320; their sum does not.
     let amount = (u128::MAX - 100_000).to_string();
     let body = body(LATER_NONCE, &[(2, &amount)]);
     assert_eq!(
@@ -344,14 +339,14 @@ fn test_signs_a_first_payment_the_node_decodes_and_verifies() {
     assert_eq!(signed.hash, to_hex(body.action_hash().as_bytes()));
     let raw = from_hex(&signed.raw).unwrap();
     assert_eq!(raw.len(), signed.transaction_bytes);
-    assert_eq!(signed.body_bytes, 136);
+    assert_eq!(signed.body_bytes, 135);
     // The kind byte of an action, the body, the byte of the owner's signer set and the owner's
     // authorization (the scheme's tag, the key and the signature).
     assert_eq!(raw[0], 0);
     let scheme = SignatureScheme::SlhDsaSha2_128s;
     assert_eq!(
         signed.transaction_bytes,
-        1 + 136 + 1 + 1 + scheme.public_key_bytes() + scheme.signature_bytes()
+        1 + 135 + 1 + 1 + scheme.public_key_bytes() + scheme.signature_bytes()
     );
     let transaction = decoded(&signed.raw);
     assert_eq!(transaction.action_body(), &body);
@@ -376,7 +371,7 @@ fn test_signs_a_later_payment_with_the_key_the_account_s_definition_lists() {
     let account = slh_sha2_account();
     let body = action_body(account.address(), &request(LATER_NONCE, &[(2, "250000")])).unwrap();
     let signed = sign_transfer(account.signing_key(), body.clone()).unwrap();
-    assert_eq!(signed.body_bytes, 136);
+    assert_eq!(signed.body_bytes, 135);
     let transaction = decoded(&signed.raw);
     assert_eq!(transaction.action_body(), &body);
     assert_eq!(
@@ -414,27 +409,10 @@ fn test_signs_under_the_devnet_scheme() {
 }
 
 #[test]
-fn test_a_payment_signed_by_a_key_the_account_does_not_list_does_not_verify() {
+fn test_signature_verification_returns_the_key_for_execution_to_check() {
     let account = slh_sha2_account();
     let other_key = SigningKey::from_seed(SignatureScheme::SlhDsaSha2_128s, &[8; 48])
         .expect("48 bytes is SLH-DSA's seed");
-    let not_a_key = Err(VerifyError::NotAnAccountKey {
-        key_address: other_key.public_key().address(),
-    });
-    // Legacy declared payments can reject the wrong key before reading state.
-    let declaration = AccountDeclaration {
-        definition: account.definition().clone(),
-        salt: Salt([4; 32]),
-    };
-    let first = ActionBody {
-        sender: declaration.address(),
-        declaration: Some(declaration),
-        ..action_body(account.address(), &request(0, &[(2, "1")])).unwrap()
-    };
-    let transaction = decoded(&sign_transfer(&other_key, first).unwrap().raw);
-    assert_eq!(transaction.verify_signatures().map(|_| ()), not_a_key);
-    // A later one does not: the signature is good under its own key, which the definition
-    // the state holds for the sender does not list.
     let later = action_body(account.address(), &request(LATER_NONCE, &[(2, "1")])).unwrap();
     let transaction = decoded(&sign_transfer(&other_key, later).unwrap().raw);
     assert_eq!(
@@ -568,7 +546,7 @@ fn test_counts_the_guardian_s_signature_beside_the_owner_s() {
     };
     // One more signature, 50,000 gas; the body is the same size, its signer set a byte.
     assert_eq!(gas_of(&both), Ok(gas_of(&owner_alone).unwrap() + 50_000));
-    assert_eq!(gas_of(&both), Ok(103_176));
+    assert_eq!(gas_of(&both), Ok(103_160));
     assert_eq!(
         preview_action(sender(), &both, &context_with(None, None)),
         Err(ActionError::NoGuardianDefinition)
@@ -625,15 +603,12 @@ fn test_a_recovery_is_the_guardian_s_alone_for_the_account_it_names() {
         action_body(guardian.address(), &recovery(None, LATER_NONCE)),
         Err(ActionError::RecoveryWithoutSender)
     );
-    // Its sender is the guarded account, and it carries no declaration, even at nonce 0:
-    // the guardian's own config is not the account's.
     let at_zero = action_body(
         guardian.address(),
         &recovery(Some(to_hex(guarded.as_bytes())), 0),
     )
     .unwrap();
     assert_eq!(at_zero.sender, guarded);
-    assert_eq!(at_zero.declaration, None);
     let body = action_body(
         guardian.address(),
         &recovery(Some(to_hex(guarded.as_bytes())), LATER_NONCE),
@@ -654,12 +629,7 @@ fn test_a_recovery_is_the_guardian_s_alone_for_the_account_it_names() {
         Err(ActionError::NoSenderDefinition)
     );
     recovery_context.definition = Some(guardian_view);
-    // A recovery carries no declaration, and so pays for none.
-    assert_eq!(
-        preview_action(guardian.address(), &body, &recovery_context)
-            .map(|preview| preview.declaration_gas),
-        Ok(None)
-    );
+    preview_action(guardian.address(), &body, &recovery_context).unwrap();
     let signed = sign_action(body, None, Some(guardian.signing_key())).unwrap();
     assert_eq!(
         decoded(&signed.raw).verify_signatures(),

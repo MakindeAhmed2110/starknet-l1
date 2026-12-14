@@ -8,7 +8,7 @@ fn counts(num_inbound: usize, num_outbound: usize) -> PeerCounts {
 }
 
 fn build() -> NodeBuild {
-    NodeBuild::new("spq-test", 1, 2, 3, ProtocolVersion(5)).unwrap()
+    NodeBuild::new("spq-test", 1, 2, 3, ProtocolVersion::V1).unwrap()
 }
 
 #[test]
@@ -17,7 +17,7 @@ fn getnetworkinfo_answers_the_build_the_protocol_version_and_the_connections() {
     // The answer's bytes: the six fields and no other.
     assert_eq!(
         serde_json::to_string(&answer).unwrap(),
-        r#"{"connections":4,"connections_in":3,"connections_out":1,"protocolversion":5,"subversion":"/spq-test:1.2.3/","version":10203}"#
+        r#"{"connections":4,"connections_in":3,"connections_out":1,"protocolversion":1,"subversion":"/spq-test:1.2.3/","version":10203}"#
     );
     // A node with no peer says so: pool software refuses it, which is the point of the call.
     let alone = network_info(&build(), counts(0, 0), &[]).unwrap();
@@ -53,7 +53,7 @@ fn getnetworkinfo_takes_no_parameter() {
 #[test]
 fn a_version_is_one_number_with_two_digits_for_the_minor_and_the_patch() {
     let numbered = |major, minor, patch| {
-        NodeBuild::new("node", major, minor, patch, ProtocolVersion(5))
+        NodeBuild::new("node", major, minor, patch, ProtocolVersion::V1)
             .map(|build| (build.client_version, build.subversion))
     };
     assert_eq!(numbered(0, 1, 0), Ok((100, "/node:0.1.0/".to_string())));
