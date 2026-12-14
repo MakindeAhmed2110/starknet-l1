@@ -4,10 +4,10 @@
 - Never skip tests: no commented-out tests, and no `#[ignore]` but on a test of the prover
   workspace that proves, since each takes minutes on a CI runner, or that needs more memory than
   a CI runner's 7 GB, such as one that builds or commits to circuits on a 2^25-row trace. It
-  carries `#[ignore = "<why>"]`, with the memory it takes if that is the reason; pull requests
-  skip it, the merge queue runs one that proves, and its author runs every one before pushing
-  (`--run-ignored all`): no CI runner holds one that needs more memory. Fix the root cause of a
-  failure.
+  carries `#[ignore = "<why>"]`, with the memory it takes if that is the reason. For now CI
+  skips every one, the merge queue included, until a larger runner is ready, so its author runs
+  every one before pushing (`--run-ignored all`); no CI runner holds one that needs more memory.
+  Fix the root cause of a failure.
 - There are no "pre-existing" failures. A failing test blocks done until it is fixed or proven
   unrelated with evidence.
 - Crypto primitives implemented in this repo (KEMs, signatures, hashes, encodings) need
