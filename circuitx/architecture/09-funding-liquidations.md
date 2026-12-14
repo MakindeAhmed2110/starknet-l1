@@ -28,14 +28,17 @@ OI imbalance in AMM phase also feeds **skew**; funding remains the continuous re
 ## Liquidations
 
 ```text
-mark update
+confirmed mark update
   → risk.margin_state
-  → if equity < MM: liquidatable
+  → liquidatable only if the mark is valid, the breach is below MM,
+    and the confirmation rule in 05-risk-margin.md has completed
   → LiquidationHandler
        close/reduce via matching path
        penalty → insurance / vault
        reward → liquidator (if any)
 ```
+
+An invalid or unconfirmed mark pauses liquidations. A breach that recovers before confirmation does not liquidate.
 
 ### Matching path for liq fills
 
@@ -60,7 +63,8 @@ Pool Phase A may treat LP buffer as first-loss; CLOB Phase C leans on insurance 
 
 ## Halt conditions
 
-- Mark stale / deviant
+- Mark stale, thin, zero, divergent, or otherwise invalid
+- Mark jump still inside the confirmation window
 - Insurance below floor
 - Book empty and pool paused (hybrid)
 - Settlement / L1 halt

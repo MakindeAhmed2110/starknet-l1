@@ -124,7 +124,7 @@ The on-settlement design reuses CircuitX’s modular handler model, retargeted a
 | **Funding** | Periodic funding rate from mark vs index, long/short OI |
 | **DataStore** | Canonical exchange state: commitments, markets, OI, config |
 | **CollateralVault** | Holds collateral; credits/debits realized PnL and fees |
-| **Oracle adapter** | Freshness-checked marks; never trusts a single stale tick |
+| **Oracle adapter** | Validates Pragma and other feeds; mark moves only after confirmation. See [architecture/04-oracle-marks.md](./architecture/04-oracle-marks.md) and [architecture/13-pragma-feeds.md](./architecture/13-pragma-feeds.md) |
 | **Privacy circuit (optional phase)** | Prove valid position transition without revealing size/side/margin |
 | **Settlement coordinator** | Off-chain service that batches deposits/withdrawals/settlements onto L1 |
 
@@ -377,7 +377,7 @@ Record resolutions here when made; do not leave silent forks.
 2. **Matching locus** — see [architecture/01-market-models.md](./architecture/01-market-models.md) and [architecture/07-clob-matching.md](./architecture/07-clob-matching.md) (AMM → hybrid → onchain CLOB).
 3. **Commitment hash** — which STARK-friendly hash and encoding endianness.
 4. **Privacy timing** — P3 before or after native settlement volume.
-5. **Oracle set** — Pragma / venue mids / multi-source median for stocks & TradFi.
+5. **Oracle set** — Pragma spot median for listed crypto, with consumer checks, confirmation, and TWAP as a lagging bound. Stocks and TradFi use their own session feeds. See [architecture/13-pragma-feeds.md](./architecture/13-pragma-feeds.md).
 6. **Escape hatch delay** — deliberation window aligned with L1 account alert model where applicable.
 
 ---

@@ -16,8 +16,9 @@ Same product surface. Same vault, risk, and Starknet L1 settlement story. Differ
 | [01 — Market models](./01-market-models.md) | Peer-to-pool AMM → hybrid → onchain CLOB |
 | [02 — Accounts & auth](./02-accounts-auth.md) | Wallets, sessions, PQ authorization |
 | [03 — Collateral & vault](./03-collateral-vault.md) | Deposits, equity, PnL, custody |
-| [04 — Oracle & marks](./04-oracle-marks.md) | Index, mark, freshness, deviation |
-| [05 — Risk & margin](./05-risk-margin.md) | Leverage, IM/MM, OI caps |
+| [04 — Oracle & marks](./04-oracle-marks.md) | Feed choice, validation, mark confirmation, manipulation guards |
+| [13 — Pragma data feeds](./13-pragma-feeds.md) | Pragma median, response checks, TWAP, volatility, risk tiers |
+| [05 — Risk & margin](./05-risk-margin.md) | Collateral haircuts, IM/MM, leverage, liquidation confirmation |
 | [06 — AMM pool](./06-amm-pool.md) | Peer-to-pool liquidity engine (Phase A) |
 | [07 — CLOB matching](./07-clob-matching.md) | Book, priority, match loop, bands, fees, liquidations on the book |
 | [12 — Market makers](./12-market-makers.md) | Quoting, inventory, margin, incentives, bootstrap |
