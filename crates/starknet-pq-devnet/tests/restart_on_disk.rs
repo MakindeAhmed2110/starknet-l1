@@ -1,8 +1,8 @@
-//! A producer and a wallet that keep their tables on disk are stopped and started again: the
-//! producer comes back with the tip and the account state it stopped at, without a peer to
-//! sync from, and that state is what a new node computes by validating the stored chain; then
-//! the two continue the chain. A data directory of another network is refused. And the order
-//! in which processes start does not matter.
+//! A producer and the transaction simulator that keep their tables on disk are stopped and started
+//! again: the producer comes back with the tip and the account state it stopped at, without a peer
+//! to sync from, and that state is what a new node computes by validating the stored chain; then
+//! the two continue the chain. A data directory of another network is refused. And the order in
+//! which processes start does not matter.
 
 #![expect(
     clippy::unwrap_used,
@@ -33,7 +33,8 @@ const PARAMS: ChainParams = ChainParams {
     difficulty: 100_000,
     // The scheme the devnet runs by default.
     schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
-    // Every process derives the funded accounts' keys when it starts, and the wallet needs few.
+    // Every process derives the funded accounts' keys when it starts, and the transaction simulator
+    // needs few.
     num_funded_accounts: 8,
     block_interval_secs: 10,
     difficulty_period_blocks: None,
@@ -55,7 +56,7 @@ fn config(peers: Vec<SocketAddr>, data_dir: Option<&Path>) -> DevnetConfig {
         metrics_listen: None,
         api_listen: None,
         mining_rpc: None,
-        wallet_accounts: None,
+        tx_simulator_accounts: None,
         status_interval: Duration::from_secs(1),
         run_for: None,
         verbose: false,
@@ -71,7 +72,7 @@ fn producer_config(data_dir: &Path) -> DevnetConfig {
     }
 }
 
-fn wallet_config(producer: SocketAddr, data_dir: &Path) -> DevnetConfig {
+fn tx_simulator_config(producer: SocketAddr, data_dir: &Path) -> DevnetConfig {
     DevnetConfig {
         relay_txs: false,
         payment_interval: Some(Duration::from_millis(100)),
@@ -111,13 +112,13 @@ async fn snapshot(node: &DevnetProducer) -> (ChainTip, Vec<AccountRecord>) {
     (tip, accounts)
 }
 
-async fn confirmed(wallet: &DevnetProducer) -> u64 {
-    wallet
+async fn confirmed(tx_simulator: &DevnetProducer) -> u64 {
+    tx_simulator
         .status()
         .await
         .unwrap()
-        .wallet
-        .expect("the process runs a wallet")
+        .tx_simulator
+        .expect("the process runs the transaction simulator")
         .confirmed
 }
 
@@ -125,24 +126,26 @@ async fn confirmed(wallet: &DevnetProducer) -> u64 {
 async fn a_restarted_producer_continues_from_its_stored_tip_and_state() {
     let directory = TempDir::new().unwrap();
     let producer_dir = directory.path().join("producer");
-    let wallet_dir = directory.path().join("wallet");
+    let tx_simulator_dir = directory.path().join("tx-simulator");
 
-    // First run: the producer's blocks, which a miner mines, hold the wallet's payments.
+    // First run: the producer's blocks, which a miner mines, hold the transaction simulator's
+    // payments.
     let producer = launch(&producer_config(&producer_dir)).await.unwrap();
     let producer_addr = producer.handle().local_addr().unwrap();
     let miner = LocalMiner::launch(&producer, reward_address(PRODUCER))
         .await
         .unwrap();
-    let wallet = launch(&wallet_config(producer_addr, &wallet_dir))
+    let tx_simulator = launch(&tx_simulator_config(producer_addr, &tx_simulator_dir))
         .await
         .unwrap();
     wait_for("payments in blocks", || async {
-        confirmed(&wallet).await >= 5 && producer.handle().tip().await.unwrap().height >= Height(5)
+        confirmed(&tx_simulator).await >= 5
+            && producer.handle().tip().await.unwrap().height >= Height(5)
     })
     .await;
     let seen_tip = producer.handle().tip().await.unwrap();
-    let num_confirmed = confirmed(&wallet).await;
-    wallet.shutdown().await;
+    let num_confirmed = confirmed(&tx_simulator).await;
+    tx_simulator.shutdown().await;
     miner.shutdown().await;
     producer.shutdown().await;
 
@@ -166,15 +169,15 @@ async fn a_restarted_producer_continues_from_its_stored_tip_and_state() {
             .is_some(),
         "the tip seen before the stop is not stored"
     );
-    // The wallet's node had the producer's chain or a prefix of it, so the stored state holds
-    // every transaction the wallet saw confirmed, each of which raised its account's nonce by
-    // one. They need not be of different accounts: an account's urgent order goes before the
-    // other accounts' turns.
+    // The transaction simulator's node had the producer's chain or a prefix of it, so the stored
+    // state holds every transaction the transaction simulator saw confirmed, each of which raised
+    // its account's nonce by one. They need not be of different accounts: an account's urgent order
+    // goes before the other accounts' turns.
     let num_transactions: u64 = accounts.iter().map(|record| *record.nonce).sum();
     assert!(
         num_transactions >= num_confirmed,
         "the payments are not in the stored state: the nonces add up to {num_transactions}, \
-         and the wallet saw {num_confirmed} confirmed"
+         and the transaction simulator saw {num_confirmed} confirmed"
     );
     let reward_account = accounts.last().unwrap();
     assert!(
@@ -194,27 +197,29 @@ async fn a_restarted_producer_continues_from_its_stored_tip_and_state() {
     verifier.shutdown().await;
     restarted.shutdown().await;
 
-    // Third run: the same again from the disk, then the producer and the wallet continue.
+    // Third run: the same again from the disk, then the producer and the transaction simulator
+    // continue.
     let producer = launch(&producer_config(&producer_dir)).await.unwrap();
     let producer_addr = producer.handle().local_addr().unwrap();
     let miner = LocalMiner::launch(&producer, reward_address(PRODUCER))
         .await
         .unwrap();
-    let wallet = launch(&wallet_config(producer_addr, &wallet_dir))
+    let tx_simulator = launch(&tx_simulator_config(producer_addr, &tx_simulator_dir))
         .await
         .unwrap();
-    // The wallet's node kept its own copy of the chain, at most a block behind the producer's.
-    assert!(wallet.handle().tip().await.unwrap().height + 1 >= seen_tip.height);
+    // The transaction simulator's node kept its own copy of the chain, at most a block behind the
+    // producer's.
+    assert!(tx_simulator.handle().tip().await.unwrap().height + 1 >= seen_tip.height);
     wait_for("the chain and the payments continuing", || async {
         let now = producer.handle().tip().await.unwrap();
         now.height >= Height(tip.height.0 + 3)
-            && wallet.handle().tip().await.unwrap().height >= Height(tip.height.0 + 3)
-            && confirmed(&wallet).await >= 3
+            && tx_simulator.handle().tip().await.unwrap().height >= Height(tip.height.0 + 3)
+            && confirmed(&tx_simulator).await >= 3
     })
     .await;
     // The continued chain is on top of the stored one.
     assert!(producer.handle().header(tip.hash).await.unwrap().is_some());
-    wallet.shutdown().await;
+    tx_simulator.shutdown().await;
     miner.shutdown().await;
     producer.shutdown().await;
 
@@ -317,8 +322,8 @@ async fn moving_snapshot(node: &DevnetProducer) -> (ChainTip, Vec<AccountRecord>
 }
 
 /// A producer on disk is stopped and started again while another producer keeps mining the
-/// wallet's payments: it comes back at its stored tip or later, catches up, mines again, and
-/// the two agree on the account state.
+/// transaction simulator's payments: it comes back at its stored tip or later, catches up, mines
+/// again, and the two agree on the account state.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_producer_restarted_while_another_mines_catches_up_and_mines_again() {
     let directory = TempDir::new().unwrap();
@@ -331,7 +336,7 @@ async fn a_producer_restarted_while_another_mines_catches_up_and_mines_again() {
     .await
     .unwrap();
     let running_addr = running.handle().local_addr().unwrap();
-    let wallet = launch(&DevnetConfig {
+    let tx_simulator = launch(&DevnetConfig {
         relay_txs: false,
         payment_interval: Some(Duration::from_millis(100)),
         ..config(vec![running_addr], None)
@@ -352,7 +357,9 @@ async fn a_producer_restarted_while_another_mines_catches_up_and_mines_again() {
         .unwrap();
     wait_for("both producers mining payments", || async {
         let status = first_run.status().await.unwrap().producer;
-        status.own_in_chain >= 2 && status.height >= Height(6) && confirmed(&wallet).await >= 3
+        status.own_in_chain >= 2
+            && status.height >= Height(6)
+            && confirmed(&tx_simulator).await >= 3
     })
     .await;
     let stopped_at = first_run.handle().tip().await.unwrap();
@@ -395,7 +402,7 @@ async fn a_producer_restarted_while_another_mines_catches_up_and_mines_again() {
             .unwrap()
             .is_some()
     );
-    wallet.shutdown().await;
+    tx_simulator.shutdown().await;
     second_run_miner.shutdown().await;
     running_miner.shutdown().await;
     second_run.shutdown().await;

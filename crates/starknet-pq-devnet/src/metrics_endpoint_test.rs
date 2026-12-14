@@ -23,7 +23,7 @@ fn info(role: Role) -> ProcessInfo {
         block_interval_secs: 180,
         start_time_secs: 1_794_750_000,
         // 141 payments per block interval of 180 seconds.
-        wallet_load: (role == Role::Wallet).then_some(WalletLoad {
+        tx_simulator_load: (role == Role::TxSimulator).then_some(TxSimulatorLoad {
             payment_interval: Duration::from_millis(1_276),
             payment_gas: 53_048,
         }),
@@ -31,7 +31,7 @@ fn info(role: Role) -> ProcessInfo {
 }
 
 /// A snapshot whose every figure is a different number, so a swapped pair shows.
-fn snapshot(wallet: Option<WalletStats>, tip_header: Option<BlockHeader>) -> MetricsSnapshot {
+fn snapshot(tx_simulator: Option<WalletStats>, tip_header: Option<BlockHeader>) -> MetricsSnapshot {
     MetricsSnapshot {
         status: DevnetStatus {
             producer: Status {
@@ -46,7 +46,7 @@ fn snapshot(wallet: Option<WalletStats>, tip_header: Option<BlockHeader>) -> Met
                 txs_pooled: 59,
                 proven_height: Height(24),
             },
-            wallet,
+            tx_simulator,
         },
         node: NodeMetrics {
             signatures_verified: 61,
@@ -85,7 +85,7 @@ fn snapshot(wallet: Option<WalletStats>, tip_header: Option<BlockHeader>) -> Met
             verification_nanos: 250_000_000,
         },
         storage_file_bytes: None,
-        wallet_timings: wallet.map(|_| wallet_timings()),
+        tx_simulator_timings: tx_simulator.map(|_| tx_simulator_timings()),
     }
 }
 
@@ -99,7 +99,7 @@ fn block_intervals() -> Histogram {
 }
 
 /// Two inclusions, after 3 and 12 seconds, and one signing of 90 milliseconds.
-fn wallet_timings() -> WalletTimings {
+fn tx_simulator_timings() -> WalletTimings {
     let mut inclusion = Histogram::new(INCLUSION_BOUNDS_MS);
     inclusion.observe_ms(3_000);
     inclusion.observe_ms(12_000);
@@ -407,13 +407,13 @@ fn the_storage_file_size_is_there_for_a_process_with_a_data_directory() {
 
 #[test]
 fn every_metric_has_a_help_and_a_type_line_before_its_samples() {
-    let wallet = WalletStats {
+    let tx_simulator = WalletStats {
         num_accounts: 32,
         ..WalletStats::default()
     };
     let exposition = render(
-        &info(Role::Wallet),
-        &snapshot(Some(wallet), Some(tip_header())),
+        &info(Role::TxSimulator),
+        &snapshot(Some(tx_simulator), Some(tip_header())),
     );
     assert!(exposition.ends_with('\n'));
     let lines: Vec<&str> = exposition.lines().collect();
@@ -453,13 +453,13 @@ fn every_metric_has_a_help_and_a_type_line_before_its_samples() {
         num_metrics += 1;
     }
     // 28 of every process, 9 new with the chain's and the messages', 4 of the proofs and the
-    // interval syncs, and 12 and 2 of the wallet.
+    // interval syncs, and 12 and 2 of the transaction simulator.
     assert_eq!(num_metrics, 28 + 9 + 4 + 12 + 2);
 }
 
 #[test]
-fn a_wallet_adds_its_figures_and_a_missing_tip_header_drops_its_three() {
-    let wallet = WalletStats {
+fn the_tx_simulator_adds_its_figures_and_a_missing_tip_header_drops_its_three() {
+    let tx_simulator = WalletStats {
         num_accounts: 32,
         // Above what a double holds exactly: printed in full all the same.
         balance: 32_000_000_000_000_000_001,
@@ -472,52 +472,61 @@ fn a_wallet_adds_its_figures_and_a_missing_tip_header_drops_its_three() {
         released: 40,
         dropped: 2,
     };
-    let exposition = render(&info(Role::Wallet), &snapshot(Some(wallet), None));
+    let exposition = render(
+        &info(Role::TxSimulator),
+        &snapshot(Some(tx_simulator), None),
+    );
     let samples = samples(&exposition);
     assert_eq!(
         samples[0],
-        "spq_info{network=\"7\",scheme=\"SLH-BLAKE2s-128s\",role=\"wallet\"} 1"
+        "spq_info{network=\"7\",scheme=\"SLH-BLAKE2s-128s\",role=\"tx-simulator\"} 1"
     );
-    let mut wallet_samples: Vec<String> = [
-        "spq_wallet_accounts 32",
-        "spq_wallet_balance 32000000000000000001",
-        "spq_wallet_txs_sent_total 59",
-        "spq_wallet_txs_confirmed 56",
-        "spq_wallet_txs_pending 3",
-        "spq_wallet_rebroadcasts_total 4",
-        "spq_wallet_txs_reverted_total 1",
-        "spq_wallet_transfers_waiting 5",
-        "spq_wallet_transfers_released 40",
-        "spq_wallet_transfers_dropped 2",
-        "spq_wallet_payment_interval_seconds 1.276",
-        "spq_wallet_payment_gas 53048",
+    let mut tx_simulator_samples: Vec<String> = [
+        "spq_tx_simulator_accounts 32",
+        "spq_tx_simulator_balance 32000000000000000001",
+        "spq_tx_simulator_txs_sent_total 59",
+        "spq_tx_simulator_txs_confirmed 56",
+        "spq_tx_simulator_txs_pending 3",
+        "spq_tx_simulator_rebroadcasts_total 4",
+        "spq_tx_simulator_txs_reverted_total 1",
+        "spq_tx_simulator_transfers_waiting 5",
+        "spq_tx_simulator_transfers_released 40",
+        "spq_tx_simulator_transfers_dropped 2",
+        "spq_tx_simulator_payment_interval_seconds 1.276",
+        "spq_tx_simulator_payment_gas 53048",
     ]
     .map(str::to_string)
     .to_vec();
-    wallet_samples.extend(histogram_samples(
-        "spq_wallet_inclusion_seconds",
+    tx_simulator_samples.extend(histogram_samples(
+        "spq_tx_simulator_inclusion_seconds",
         INCLUSION_BOUNDS_MS,
         &[3_000, 12_000],
     ));
-    wallet_samples.extend(histogram_samples(
-        "spq_wallet_signing_seconds",
+    tx_simulator_samples.extend(histogram_samples(
+        "spq_tx_simulator_signing_seconds",
         SIGNING_BOUNDS_MS,
         &[90],
     ));
     assert_eq!(
-        samples[samples.len() - wallet_samples.len()..],
-        wallet_samples
-    );
-    assert!(wallet_samples.contains(&"spq_wallet_inclusion_seconds_sum 15".to_string()));
-    assert!(
-        wallet_samples.contains(&"spq_wallet_signing_seconds_bucket{le=\"0.1\"} 1".to_string())
+        samples[samples.len() - tx_simulator_samples.len()..],
+        tx_simulator_samples
     );
     assert!(
-        wallet_samples.contains(&"spq_wallet_signing_seconds_bucket{le=\"0.05\"} 0".to_string())
+        tx_simulator_samples.contains(&"spq_tx_simulator_inclusion_seconds_sum 15".to_string())
     );
-    assert!(wallet_samples.contains(&"spq_wallet_signing_seconds_sum 0.09".to_string()));
-    // Without a wallet there are no wallet timings either.
-    assert!(!render(&info(Role::Producer), &snapshot(None, None)).contains("spq_wallet_"));
+    assert!(
+        tx_simulator_samples
+            .contains(&"spq_tx_simulator_signing_seconds_bucket{le=\"0.1\"} 1".to_string())
+    );
+    assert!(
+        tx_simulator_samples
+            .contains(&"spq_tx_simulator_signing_seconds_bucket{le=\"0.05\"} 0".to_string())
+    );
+    assert!(
+        tx_simulator_samples.contains(&"spq_tx_simulator_signing_seconds_sum 0.09".to_string())
+    );
+    // Without a transaction simulator there are no timings of its wallet either.
+    assert!(!render(&info(Role::Producer), &snapshot(None, None)).contains("spq_tx_simulator_"));
     // Without the tip's header, the difficulty is the one the chain started at.
     assert!(exposition.contains("\nspq_difficulty_hashes 75000000\n"));
     assert!(!exposition.contains("spq_chain_tip_timestamp_seconds"));
@@ -530,7 +539,7 @@ fn a_wallet_adds_its_figures_and_a_missing_tip_header_drops_its_three() {
 fn roles_are_named_in_the_info_metric() {
     assert_eq!(Role::Producer.name(), "producer");
     assert_eq!(Role::Relay.name(), "relay");
-    assert_eq!(Role::Wallet.name(), "wallet");
+    assert_eq!(Role::TxSimulator.name(), "tx-simulator");
     assert_eq!(Role::Prover.name(), "prover");
     assert_eq!(Role::Miner.name(), "miner");
 }
@@ -708,12 +717,12 @@ fn a_mining_port_exposes_every_count_under_its_label() {
 /// in it must be one a process exposes, or its panel stays empty without anyone noticing.
 #[test]
 fn the_dashboard_queries_only_metrics_a_process_exposes() {
-    let wallet = WalletStats::default();
+    let tx_simulator = WalletStats::default();
     let everything = MetricsSnapshot {
         storage_file_bytes: Some(1),
-        ..snapshot(Some(wallet), Some(tip_header()))
+        ..snapshot(Some(tx_simulator), Some(tip_header()))
     };
-    let mut exposition = render(&info(Role::Wallet), &everything);
+    let mut exposition = render(&info(Role::TxSimulator), &everything);
     exposition.push_str(&render_mining_port(&MiningCounts::default()));
     let miner_info = MinerInfo {
         num_threads: NonZeroU16::MIN,

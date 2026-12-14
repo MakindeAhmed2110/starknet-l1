@@ -1,6 +1,6 @@
-//! A devnet's wallet told to pay between its first accounts only leaves the others alone: it
-//! neither spends from them nor pays them, so a person who uses one sees no nonce or balance
-//! move but by what they sent.
+//! A devnet's transaction simulator told to pay between its first accounts only leaves the others
+//! alone: it neither spends from them nor pays them, so a person who uses one sees no nonce or
+//! balance move but by what they sent.
 
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
@@ -16,10 +16,11 @@ use starknet_pq_producer::runner::RunError;
 
 const WAIT: Duration = Duration::from_secs(120);
 const NUM_FUNDED_ACCOUNTS: usize = 8;
-/// The accounts the wallet pays between: the first ones.
-const NUM_WALLET_ACCOUNTS: usize = 3;
-/// Transactions of the wallet that must be included before the check: several per account.
-const TARGET_WALLET_TXS: u64 = 12;
+/// The accounts the transaction simulator pays between: the first ones.
+const NUM_TX_SIMULATOR_ACCOUNTS: usize = 3;
+/// Transactions of the transaction simulator that must be included before the check: several per
+/// account.
+const TARGET_TX_SIMULATOR_TXS: u64 = 12;
 
 const PARAMS: ChainParams = ChainParams {
     network: NetworkId(46),
@@ -32,8 +33,8 @@ const PARAMS: ChainParams = ChainParams {
     difficulty_period_blocks: None,
 };
 
-/// A producer when `producer_id` is given; otherwise the network's wallet, limited to its
-/// first accounts.
+/// A producer when `producer_id` is given; otherwise the network's transaction simulator, limited
+/// to its first accounts.
 fn config(peers: Vec<SocketAddr>, producer_id: Option<u64>) -> DevnetConfig {
     DevnetConfig {
         listen: SocketAddr::from(([127, 0, 0, 1], 0)),
@@ -51,7 +52,9 @@ fn config(peers: Vec<SocketAddr>, producer_id: Option<u64>) -> DevnetConfig {
         metrics_listen: None,
         api_listen: None,
         mining_rpc: None,
-        wallet_accounts: producer_id.is_none().then_some(NUM_WALLET_ACCOUNTS as u64),
+        tx_simulator_accounts: producer_id
+            .is_none()
+            .then_some(NUM_TX_SIMULATOR_ACCOUNTS as u64),
         verbose: false,
         proof_format: None,
         replace_proven_signatures: false,
@@ -59,34 +62,35 @@ fn config(peers: Vec<SocketAddr>, producer_id: Option<u64>) -> DevnetConfig {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_limited_wallet_leaves_the_other_funded_accounts_untouched() {
+async fn a_limited_tx_simulator_leaves_the_other_funded_accounts_untouched() {
     let producer = launch(&config(vec![], Some(1))).await.unwrap();
     let producer_addr = producer.handle().local_addr().unwrap();
     let miner = LocalMiner::launch(&producer, reward_address(1))
         .await
         .unwrap();
-    let wallet = launch(&config(vec![producer_addr], None)).await.unwrap();
+    let tx_simulator = launch(&config(vec![producer_addr], None)).await.unwrap();
 
-    // Wait until the wallet's accounts have had several transactions included each.
+    // Wait until the transaction simulator's accounts have had several transactions included each.
     let started = Instant::now();
     loop {
-        let mut wallet_txs_included = 0;
-        for index in 0..NUM_WALLET_ACCOUNTS {
+        let mut tx_simulator_txs_included = 0;
+        for index in 0..NUM_TX_SIMULATOR_ACCOUNTS {
             let address = producer.accounts.address(index);
-            wallet_txs_included += producer.handle().account(address).await.unwrap().nonce.0;
+            tx_simulator_txs_included += producer.handle().account(address).await.unwrap().nonce.0;
         }
-        if wallet_txs_included >= TARGET_WALLET_TXS {
+        if tx_simulator_txs_included >= TARGET_TX_SIMULATOR_TXS {
             break;
         }
         assert!(
             started.elapsed() < WAIT,
-            "timed out waiting for the wallet's payments: {wallet_txs_included} included"
+            "timed out waiting for the transaction simulator's payments: {tx_simulator_txs_included} included"
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 
-    // The wallet's accounts moved; every other funded account is exactly as the genesis made it.
-    for index in NUM_WALLET_ACCOUNTS..NUM_FUNDED_ACCOUNTS {
+    // The transaction simulator's accounts moved; every other funded account is exactly as the
+    // genesis made it.
+    for index in NUM_TX_SIMULATOR_ACCOUNTS..NUM_FUNDED_ACCOUNTS {
         let address = producer.accounts.address(index);
         assert_eq!(
             producer.handle().account(address).await.unwrap(),
@@ -95,22 +99,22 @@ async fn a_limited_wallet_leaves_the_other_funded_accounts_untouched() {
                 nonce: Nonce(0),
                 ..AccountRecord::default()
             },
-            "funded account {index} is outside the wallet's"
+            "funded account {index} is outside the transaction simulator's"
         );
     }
-    wallet.shutdown().await;
+    tx_simulator.shutdown().await;
     miner.shutdown().await;
     producer.shutdown().await;
 }
 
 #[tokio::test]
-async fn a_wallet_limited_to_one_account_does_not_start() {
+async fn a_tx_simulator_limited_to_one_account_does_not_start() {
     let config = DevnetConfig {
-        wallet_accounts: Some(1),
+        tx_simulator_accounts: Some(1),
         ..config(vec![], None)
     };
     let Err(error) = launch(&config).await else {
-        panic!("a wallet with one account started");
+        panic!("the transaction simulator with one account started");
     };
     assert!(
         matches!(&error, RunError::Io(io_error)
@@ -119,6 +123,6 @@ async fn a_wallet_limited_to_one_account_does_not_start() {
     );
     assert_eq!(
         error.to_string(),
-        "a wallet needs two accounts to pay between, and has 1"
+        "a transaction simulator needs two accounts to pay between, and has 1"
     );
 }

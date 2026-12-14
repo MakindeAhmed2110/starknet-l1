@@ -1,8 +1,8 @@
 //! The pod entrypoint (`deploy/k8s/entrypoint.sh`) builds command lines the binary accepts:
-//! producer <i> produces as number i + 1 and dials the producers before it by name, and
-//! the wallet, an API node, a syncing node and the prover dial all of them. A proving
-//! worker dials the prover alone. A producer given who may call it serves the mining calls,
-//! and a miner is no node: it is given one producer's mining port and a credential.
+//! producer <i> produces as number i + 1 and dials the producers before it by name, and the
+//! transaction simulator, an API node, a syncing node and the prover dial all of them. A proving
+//! worker dials the prover alone. A producer given who may call it serves the mining calls, and a
+//! miner is no node: it is given one producer's mining port and a credential.
 
 #![expect(
     clippy::unwrap_used,
@@ -100,14 +100,14 @@ fn a_producer_pod_mines_and_dials_the_producers_before_it() {
 }
 
 #[test]
-fn the_wallet_pod_dials_every_producer_and_splits_its_accounts() {
-    let wallet = parsed(&[("ROLE", "wallet"), ("TXS_PER_BLOCK", "2")]);
-    assert_eq!(wallet.producer_id, None);
-    assert!(!wallet.relay_txs && wallet.split_accounts);
+fn the_tx_simulator_pod_dials_every_producer_and_splits_its_accounts() {
+    let tx_simulator = parsed(&[("ROLE", "tx-simulator"), ("TXS_PER_BLOCK", "2")]);
+    assert_eq!(tx_simulator.producer_id, None);
+    assert!(!tx_simulator.relay_txs && tx_simulator.split_accounts);
     // Two payments per block of the default 10 seconds.
-    assert_eq!(wallet.payment_interval, Some(Duration::from_secs(5)));
+    assert_eq!(tx_simulator.payment_interval, Some(Duration::from_secs(5)));
     assert_eq!(
-        wallet.peer_names,
+        tx_simulator.peer_names,
         vec![
             "producer-0.producers:9000",
             "producer-1.producers:9000",
@@ -116,7 +116,7 @@ fn the_wallet_pod_dials_every_producer_and_splits_its_accounts() {
     );
     // The names follow the StatefulSet, the Service and the port.
     let renamed = parsed(&[
-        ("ROLE", "wallet"),
+        ("ROLE", "tx-simulator"),
         ("SPLIT_ACCOUNTS", "false"),
         ("PRODUCER_PREFIX", "bp"),
         ("PEER_DOMAIN", "bps.spq.svc.cluster.local"),
@@ -128,28 +128,31 @@ fn the_wallet_pod_dials_every_producer_and_splits_its_accounts() {
 }
 
 #[test]
-fn the_wallet_pod_leaves_the_accounts_above_its_own_to_people() {
+fn the_tx_simulator_pod_leaves_the_accounts_above_its_own_to_people() {
     // Unset, it pays between all the funded accounts.
-    assert_eq!(parsed(&[("ROLE", "wallet")]).wallet_accounts, None);
-    let wallet = parsed(&[
-        ("ROLE", "wallet"),
+    assert_eq!(
+        parsed(&[("ROLE", "tx-simulator")]).tx_simulator_accounts,
+        None
+    );
+    let tx_simulator = parsed(&[
+        ("ROLE", "tx-simulator"),
         ("FUNDED_ACCOUNTS", "512"),
-        ("WALLET_ACCOUNTS", "500"),
+        ("TX_SIMULATOR_ACCOUNTS", "500"),
     ]);
-    assert_eq!(wallet.wallet_accounts, Some(500));
-    assert_eq!(wallet.params.num_funded_accounts, 512);
+    assert_eq!(tx_simulator.tx_simulator_accounts, Some(500));
+    assert_eq!(tx_simulator.params.num_funded_accounts, 512);
     // More than the genesis state funds: the binary refuses the command line, so the pod
     // does not start.
     let words = entrypoint(&[
-        ("ROLE", "wallet"),
+        ("ROLE", "tx-simulator"),
         ("FUNDED_ACCOUNTS", "256"),
-        ("WALLET_ACCOUNTS", "500"),
+        ("TX_SIMULATOR_ACCOUNTS", "500"),
     ])
     .unwrap();
     assert_eq!(
         parse_args(words.iter().map(Into::into)),
-        Err(CliError::WalletAccountsAboveFunded {
-            wallet_accounts: 500,
+        Err(CliError::TxSimulatorAccountsAboveFunded {
+            tx_simulator_accounts: 500,
             funded_accounts: 256,
         })
     );
@@ -159,8 +162,8 @@ fn the_wallet_pod_leaves_the_accounts_above_its_own_to_people() {
         &[("ROLE", "producer"), ("POD_NAME", "producer-0")],
     ] {
         let mut env = role.to_vec();
-        env.push(("WALLET_ACCOUNTS", "500"));
-        assert_eq!(parsed(&env).wallet_accounts, None);
+        env.push(("TX_SIMULATOR_ACCOUNTS", "500"));
+        assert_eq!(parsed(&env).tx_simulator_accounts, None);
     }
 }
 
@@ -168,7 +171,7 @@ fn the_wallet_pod_leaves_the_accounts_above_its_own_to_people() {
 fn an_api_pod_serves_the_api_relays_and_produces_nothing() {
     let api = parsed(&[("ROLE", "api")]);
     assert_eq!(api.api_listen, Some("0.0.0.0:9545".parse().unwrap()));
-    // Not a producer or the wallet: a node that follows the chain and relays the
+    // Not a producer or the transaction simulator: a node that follows the chain and relays the
     // transactions it is sent.
     assert_eq!(api.producer_id, None);
     assert!(api.relay_txs && api.payment_interval.is_none());
@@ -191,7 +194,7 @@ fn an_api_pod_serves_the_api_relays_and_produces_nothing() {
     assert_eq!(moved.api_listen, Some("0.0.0.0:8080".parse().unwrap()));
     // No other pod serves the API, whatever the shared configuration says.
     for role in [
-        &[("ROLE", "wallet")][..],
+        &[("ROLE", "tx-simulator")][..],
         &[("ROLE", "producer"), ("POD_NAME", "producer-0")],
         &[("ROLE", "sync")],
     ] {
@@ -210,12 +213,15 @@ fn an_api_pod_serves_the_api_relays_and_produces_nothing() {
 
 #[test]
 fn every_node_s_pod_serves_metrics_unless_the_port_is_zero() {
-    let wallet = parsed(&[("ROLE", "wallet")]);
-    assert_eq!(wallet.metrics_listen, Some("0.0.0.0:9464".parse().unwrap()));
-    let moved = parsed(&[("ROLE", "wallet"), ("METRICS_PORT", "9500")]);
+    let tx_simulator = parsed(&[("ROLE", "tx-simulator")]);
+    assert_eq!(
+        tx_simulator.metrics_listen,
+        Some("0.0.0.0:9464".parse().unwrap())
+    );
+    let moved = parsed(&[("ROLE", "tx-simulator"), ("METRICS_PORT", "9500")]);
     assert_eq!(moved.metrics_listen, Some("0.0.0.0:9500".parse().unwrap()));
     for role in [
-        &[("ROLE", "wallet")][..],
+        &[("ROLE", "tx-simulator")][..],
         &[("ROLE", "producer"), ("POD_NAME", "producer-1")],
         &[("ROLE", "api")],
     ] {
@@ -233,7 +239,7 @@ fn the_manifests_agree_on_the_metrics_port() {
     for pods in [
         "producers.yaml",
         "miner.yaml",
-        "wallet.yaml",
+        "tx-simulator.yaml",
         "api.yaml",
         "prover/prover.yaml",
         "prover/syncer.yaml",
@@ -249,7 +255,7 @@ fn the_manifests_agree_on_the_metrics_port() {
     assert!(!miner.contains("Probe:"));
 }
 
-/// Each pod with a node (producers, wallet, API node, prover) keeps its chain on a
+/// Each pod with a node (producers, transaction simulator, API node, prover) keeps its chain on a
 /// persistent volume and reads it back before it opens its port, so each has the same startup
 /// probe: 15 minutes before the kubelet restarts it. A liveness probe alone would restart a pod
 /// that is still reading a long chain. The syncer starts from an empty chain, with the same
@@ -259,7 +265,7 @@ fn every_pod_has_fifteen_minutes_to_open_its_port() {
     let startup_probe = "          startupProbe:\n            tcpSocket:\n              port: p2p\n            periodSeconds: 10\n            failureThreshold: 90\n";
     for pods in [
         "producers.yaml",
-        "wallet.yaml",
+        "tx-simulator.yaml",
         "api.yaml",
         "prover/prover.yaml",
         "prover/syncer.yaml",
@@ -307,7 +313,7 @@ fn every_kind_of_pod_is_deployed_and_scraped() {
     for (pods, role, app) in [
         ("producers.yaml", "producer", "spq-producer"),
         ("miner.yaml", "miner", "spq-miner"),
-        ("wallet.yaml", "wallet", "spq-wallet"),
+        ("tx-simulator.yaml", "tx-simulator", "spq-tx-simulator"),
         ("api.yaml", "api", "spq-api"),
     ] {
         assert!(kustomization.contains(&format!("\n  - {pods}\n")), "{pods}");
@@ -337,7 +343,8 @@ fn every_kind_of_pod_is_deployed_and_scraped() {
     }
     // Every pod with a node is scraped, and so is a miner; a proving worker serves no metrics.
     assert!(manifest("pod-monitoring.yaml").contains(
-        "        values: [spq-producer, spq-miner, spq-wallet, spq-api, spq-prover, spq-syncer]\n"
+        "        values: [spq-producer, spq-miner, spq-tx-simulator, spq-api, spq-prover, \
+         spq-syncer]\n"
     ));
 }
 
@@ -350,22 +357,25 @@ fn the_network_s_block_interval_accounts_and_start_difficulty_reach_every_pod() 
     ];
     let mut producer_env = vec![("ROLE", "producer"), ("POD_NAME", "producer-1")];
     producer_env.extend(settings);
-    let mut wallet_env = vec![("ROLE", "wallet")];
-    wallet_env.extend(settings);
-    let (producer, wallet) = (parsed(&producer_env), parsed(&wallet_env));
+    let mut tx_simulator_env = vec![("ROLE", "tx-simulator")];
+    tx_simulator_env.extend(settings);
+    let (producer, tx_simulator) = (parsed(&producer_env), parsed(&tx_simulator_env));
     // All are of the same network.
-    assert_eq!(producer.params, wallet.params);
+    assert_eq!(producer.params, tx_simulator.params);
     assert_eq!(producer.params.block_interval_secs, 60);
     assert_eq!(producer.params.num_funded_accounts, 300);
     assert_eq!(producer.params.difficulty, 5000);
     // A pod's difficulty is adjusted: the entrypoint has no way to fix it.
     assert_eq!(producer.params.difficulty_period_blocks, Some(60));
     // 141 payments per block of a minute.
-    assert_eq!(wallet.payment_interval, Some(Duration::from_millis(425)));
+    assert_eq!(
+        tx_simulator.payment_interval,
+        Some(Duration::from_millis(425))
+    );
     assert_eq!(producer.payment_interval, None);
 
     // What is not set is the binary's default.
-    let default = parsed(&[("ROLE", "wallet"), ("DIFFICULTY", "")]);
+    let default = parsed(&[("ROLE", "tx-simulator"), ("DIFFICULTY", "")]);
     assert_eq!(default.params.block_interval_secs, 10);
     assert_eq!(default.params.num_funded_accounts, 256);
     assert_eq!(default.params.difficulty, 90_000_000);
@@ -404,7 +414,7 @@ fn the_shipped_configuration_is_a_minute_a_block_and_141_payments_per_block() {
             "METRICS_PORT",
             "TXS_PER_BLOCK",
             "SPLIT_ACCOUNTS",
-            "WALLET_ACCOUNTS",
+            "TX_SIMULATOR_ACCOUNTS",
             "API_PORT",
             "MINING_PORT",
             "PROOFS",
@@ -412,26 +422,32 @@ fn the_shipped_configuration_is_a_minute_a_block_and_141_payments_per_block() {
             "PROVER_WORKERS_PORT",
         ]
     );
-    let mut wallet_env = vec![("ROLE", "wallet")];
-    wallet_env.extend(entries.iter().copied());
-    let wallet = parsed(&wallet_env);
-    assert_eq!(wallet.params.network, NetworkId(1));
+    let mut tx_simulator_env = vec![("ROLE", "tx-simulator")];
+    tx_simulator_env.extend(entries.iter().copied());
+    let tx_simulator = parsed(&tx_simulator_env);
+    assert_eq!(tx_simulator.params.network, NetworkId(1));
     assert_eq!(
-        wallet.params.schemes,
+        tx_simulator.params.schemes,
         SchemeSet::single(SignatureScheme::SlhBlake2s128s)
     );
-    assert_eq!(wallet.params.block_interval_secs, 60);
-    assert_eq!(wallet.params.difficulty_period_blocks, Some(60));
-    assert_eq!(wallet.params.difficulty, 36_000_000);
-    assert_eq!(wallet.params.num_funded_accounts, 512);
+    assert_eq!(tx_simulator.params.block_interval_secs, 60);
+    assert_eq!(tx_simulator.params.difficulty_period_blocks, Some(60));
+    assert_eq!(tx_simulator.params.difficulty, 36_000_000);
+    assert_eq!(tx_simulator.params.num_funded_accounts, 512);
     // 141 payments per block of a minute, each announced to one producer of the three.
-    assert_eq!(wallet.payment_interval, Some(Duration::from_millis(425)));
-    assert!(wallet.split_accounts);
+    assert_eq!(
+        tx_simulator.payment_interval,
+        Some(Duration::from_millis(425))
+    );
+    assert!(tx_simulator.split_accounts);
     // The last twelve accounts are left to people.
-    assert_eq!(wallet.wallet_accounts, Some(500));
-    assert_eq!(wallet.api_listen, None);
-    assert_eq!(wallet.peer_names.len(), 3);
-    assert_eq!(wallet.metrics_listen, Some("0.0.0.0:9464".parse().unwrap()));
+    assert_eq!(tx_simulator.tx_simulator_accounts, Some(500));
+    assert_eq!(tx_simulator.api_listen, None);
+    assert_eq!(tx_simulator.peer_names.len(), 3);
+    assert_eq!(
+        tx_simulator.metrics_listen,
+        Some("0.0.0.0:9464".parse().unwrap())
+    );
     // A miner pod takes the same file: of its entries it reads the number of producers, the
     // mining port and the status interval.
     let mut miner_env = vec![("ROLE", "miner"), ("POD_NAME", "miner-0")];
@@ -442,11 +458,11 @@ fn the_shipped_configuration_is_a_minute_a_block_and_141_payments_per_block() {
     let mut api_env = vec![("ROLE", "api")];
     api_env.extend(entries.iter().copied());
     let api = parsed(&api_env);
-    assert_eq!(api.params, wallet.params);
+    assert_eq!(api.params, tx_simulator.params);
     assert_eq!(api.api_listen, Some("0.0.0.0:9545".parse().unwrap()));
-    assert_eq!(api.wallet_accounts, None);
+    assert_eq!(api.tx_simulator_accounts, None);
     // Every node verifies proofs of the standard format, and drops the signatures they cover.
-    for node in [&wallet, &api] {
+    for node in [&tx_simulator, &api] {
         assert_eq!(node.proof_format, Some(ProofFormat::Standard));
         assert!(node.replace_proven_signatures);
     }
@@ -508,7 +524,7 @@ fn a_sync_pod_follows_every_producer_and_serves_nothing() {
 fn every_node_takes_the_network_s_proof_format() {
     let nodes = [
         &[("ROLE", "producer"), ("POD_NAME", "producer-1")][..],
-        &[("ROLE", "wallet")],
+        &[("ROLE", "tx-simulator")],
         &[("ROLE", "api")],
         &[("ROLE", "sync")],
     ];
@@ -560,7 +576,7 @@ fn every_node_but_producer_0_replaces_signatures_when_set() {
         for node in [
             &[("ROLE", "producer"), ("POD_NAME", "producer-1")][..],
             &[("ROLE", "producer"), ("POD_NAME", "producer-2")],
-            &[("ROLE", "wallet")],
+            &[("ROLE", "tx-simulator")],
             &[("ROLE", "api")],
             &[("ROLE", "sync")],
         ] {
@@ -587,7 +603,7 @@ fn every_node_but_producer_0_replaces_signatures_when_set() {
     // starts.
     for node in [
         &[("ROLE", "producer"), ("POD_NAME", "producer-1")][..],
-        &[("ROLE", "wallet")],
+        &[("ROLE", "tx-simulator")],
         &[("ROLE", "api")],
         &[("ROLE", "sync")],
     ] {
@@ -761,7 +777,7 @@ fn a_producer_pod_serves_the_mining_calls_only_when_told_who_may_call() {
     );
 
     // No other node serves them, whatever its environment holds.
-    for role in ["api", "sync", "wallet"] {
+    for role in ["api", "sync", "tx-simulator"] {
         let node = parsed(&[("ROLE", role), ("MINING_AUTH", MINING_AUTH)]);
         assert!(node.mining_rpc.is_none(), "{role}");
     }

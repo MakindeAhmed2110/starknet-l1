@@ -52,7 +52,7 @@ pub enum Role {
     /// Relays and validates without producing blocks.
     Relay,
     /// Follows the chain and sends payments.
-    Wallet,
+    TxSimulator,
     /// Follows the chain and proves its authorizations (design §8.9): `spq-prover prove`.
     Prover,
     /// Hashes the work of one producer's mining calls and runs no node: `spq-miner`.
@@ -65,7 +65,7 @@ impl Role {
         match self {
             Self::Producer => "producer",
             Self::Relay => "relay",
-            Self::Wallet => "wallet",
+            Self::TxSimulator => "tx-simulator",
             Self::Prover => "prover",
             Self::Miner => "miner",
         }
@@ -85,13 +85,13 @@ pub struct ProcessInfo {
     pub block_interval_secs: u64,
     /// When the process started, in seconds since the Unix epoch.
     pub start_time_secs: u64,
-    /// The payments the wallet sends; `None` for a process without a wallet.
-    pub wallet_load: Option<WalletLoad>,
+    /// The payments the transaction simulator sends; `None` for a process that is not one.
+    pub tx_simulator_load: Option<TxSimulatorLoad>,
 }
 
-/// The payments a wallet sends: what it asks of the chain.
+/// The payments the transaction simulator sends: what it asks of the chain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct WalletLoad {
+pub struct TxSimulatorLoad {
     /// The time between two payments, to the millisecond.
     pub payment_interval: Duration,
     /// The gas of each payment.
@@ -121,8 +121,9 @@ pub struct MetricsSnapshot {
     /// Size of the database file; `None` for a process that keeps its chain in memory, or if
     /// the file could not be read.
     pub storage_file_bytes: Option<u64>,
-    /// How long the wallet's transactions took; `None` for a process without a wallet.
-    pub wallet_timings: Option<WalletTimings>,
+    /// How long the transaction simulator's transactions took; `None` for a process that is not
+    /// one.
+    pub tx_simulator_timings: Option<WalletTimings>,
 }
 
 /// The first six bytes of `block_hash` as a big-endian number. Six bytes are exact in the
@@ -351,8 +352,8 @@ pub fn render_miner(info: &MinerInfo, status: &RpcMinerStatus) -> String {
 }
 
 /// `snapshot` and `info` in the Prometheus text exposition format: the body of the answer to
-/// a scrape. Counters and histograms count since the process started. The wallet's metrics
-/// are there only for a process with a wallet, the tip header's only when
+/// a scrape. Counters and histograms count since the process started. The transaction
+/// simulator's metrics are there only for the transaction simulator, the tip header's only when
 /// `snapshot.tip_header` is set, and the storage's only when `snapshot.storage_file_bytes` is.
 pub fn render(info: &ProcessInfo, snapshot: &MetricsSnapshot) -> String {
     let mut out = Exposition::new();
@@ -630,86 +631,86 @@ pub fn render(info: &ProcessInfo, snapshot: &MetricsSnapshot) -> String {
         );
     }
 
-    if let Some(wallet) = &snapshot.status.wallet {
+    if let Some(tx_simulator) = &snapshot.status.tx_simulator {
         out.gauge(
-            "spq_wallet_accounts",
-            "Accounts the wallet holds keys of.",
-            wallet.num_accounts,
+            "spq_tx_simulator_accounts",
+            "Accounts the transaction simulator holds keys of.",
+            tx_simulator.num_accounts,
         );
         out.gauge(
-            "spq_wallet_balance",
-            "Sum of the wallet's balances at the tip.",
-            wallet.balance,
+            "spq_tx_simulator_balance",
+            "Sum of the transaction simulator's balances at the tip.",
+            tx_simulator.balance,
         );
         out.counter(
-            "spq_wallet_txs_sent_total",
-            "Transactions the wallet signed and sent.",
-            wallet.sent,
+            "spq_tx_simulator_txs_sent_total",
+            "Transactions the transaction simulator signed and sent.",
+            tx_simulator.sent,
         );
         out.gauge(
-            "spq_wallet_txs_confirmed",
+            "spq_tx_simulator_txs_confirmed",
             "Sent transactions the chain includes now; a reorg can lower it.",
-            wallet.confirmed,
+            tx_simulator.confirmed,
         );
         out.gauge(
-            "spq_wallet_txs_pending",
+            "spq_tx_simulator_txs_pending",
             "Sent transactions waiting for a block.",
-            wallet.pending,
+            tx_simulator.pending,
         );
         out.counter(
-            "spq_wallet_rebroadcasts_total",
+            "spq_tx_simulator_rebroadcasts_total",
             "Announcements repeated because a transaction was not included in time.",
-            wallet.rebroadcasts,
+            tx_simulator.rebroadcasts,
         );
         out.counter(
-            "spq_wallet_txs_reverted_total",
+            "spq_tx_simulator_txs_reverted_total",
             "Times a reorg took a confirmed transaction out of the chain.",
-            wallet.reverted,
+            tx_simulator.reverted,
         );
         out.gauge(
-            "spq_wallet_transfers_waiting",
+            "spq_tx_simulator_transfers_waiting",
             "Delayed transfers the chain includes that no release phase released or dropped yet.",
-            wallet.waiting,
+            tx_simulator.waiting,
         );
         out.gauge(
-            "spq_wallet_transfers_released",
+            "spq_tx_simulator_transfers_released",
             "Delayed transfers the chain released now; a reorg can lower it.",
-            wallet.released,
+            tx_simulator.released,
         );
         out.gauge(
-            "spq_wallet_transfers_dropped",
+            "spq_tx_simulator_transfers_dropped",
             "Delayed transfers the chain dropped now; a reorg can lower it.",
-            wallet.dropped,
+            tx_simulator.dropped,
         );
     }
-    if let Some(wallet_load) = &info.wallet_load {
+    if let Some(tx_simulator_load) = &info.tx_simulator_load {
         let payment_interval_ms =
-            u64::try_from(wallet_load.payment_interval.as_millis()).unwrap_or(u64::MAX);
+            u64::try_from(tx_simulator_load.payment_interval.as_millis()).unwrap_or(u64::MAX);
         out.gauge(
-            "spq_wallet_payment_interval_seconds",
-            "Time between two of the wallet's payments: the block interval over it is the \
-             payments per block the wallet asks for.",
+            "spq_tx_simulator_payment_interval_seconds",
+            "Time between two of the transaction simulator's payments: the block interval over \
+             it is the payments per block the simulator asks for.",
             seconds_from_millis(payment_interval_ms),
         );
         out.gauge(
-            "spq_wallet_payment_gas",
-            "Gas of each of the wallet's payments from an account that pays in its block; one \
-             from an account whose transfers wait has its guardian's signature and the weight \
-             of its release on top. Times the payments per block, about the gas per block the \
-             wallet asks for.",
-            wallet_load.payment_gas,
+            "spq_tx_simulator_payment_gas",
+            "Gas of each of the transaction simulator's payments from an account that pays in \
+             its block; one from an account whose transfers wait has its guardian's signature \
+             and the weight of its release on top. Times the payments per block, about the gas \
+             per block the simulator asks for.",
+            tx_simulator_load.payment_gas,
         );
     }
-    if let Some(wallet_timings) = &snapshot.wallet_timings {
+    if let Some(tx_simulator_timings) = &snapshot.tx_simulator_timings {
         out.histogram(
-            "spq_wallet_inclusion_seconds",
+            "spq_tx_simulator_inclusion_seconds",
             "Time from sending a transaction to first observing it included.",
-            &wallet_timings.inclusion,
+            &tx_simulator_timings.inclusion,
         );
         out.histogram(
-            "spq_wallet_signing_seconds",
+            "spq_tx_simulator_signing_seconds",
             "Time to sign a transaction.",
-            &wallet_timings.signing,
+            &tx_simulator_timings.signing,
         );
     }
     out.0

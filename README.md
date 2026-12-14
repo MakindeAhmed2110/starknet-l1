@@ -66,8 +66,8 @@ Run the tests:
 cargo nextest run --workspace --all-targets --locked
 ```
 
-Start a local development network (three block producers, a miner on each, a wallet and a late-joining
-node). Logs go to `devnet-logs/`; stop it with Ctrl-C:
+Start a local development network (three block producers, a miner on each, the transaction
+simulator and a late-joining node). Logs go to `devnet-logs/`; stop it with Ctrl-C:
 
 ```bash
 scripts/devnet.sh 3

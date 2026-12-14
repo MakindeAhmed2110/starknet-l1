@@ -487,7 +487,7 @@ step):
       an owner-signed change under the initial config, whose owner delay is zero.
       An account of even index has no delay and no guardian, and
       pays in its block. One of odd index has account 0 as its guardian and transfers that wait the
-      network's shortest transfer delay, or ten block intervals within its transfer delays at index 3 modulo 4: the wallet signs its payments with `both`, its own key and
+      network's shortest transfer delay, or ten block intervals within its transfer delays at index 3 modulo 4: the transaction simulator signs its payments with `both`, its own key and
       account 0's, even while account 0 has nonce zero, and follows each to its release or
       drop by the node's status index (`Node::delayed_status`). It follows each payment of an account with the long delay, ahead of
       the other accounts' turns, by a config change that changes nothing, signed by the owner alone, which
@@ -497,7 +497,7 @@ step):
       fees, which spends the payment's amount while that one waits. The release phase pays the payment and
       drops the overdraft for insufficient funds, unless the account received enough meanwhile to cover
       both. Account 5 alone has recovery on, after its owner delay, the shortest delay, and a recovery key anyone
-      can derive (`RECOVERY_KEY_TAG`): the wallet sends one recovery of it at nonce 1, the transaction
+      can derive (`RECOVERY_KEY_TAG`): the transaction simulator sends one recovery of it at nonce 1, the transaction
       after setup, signed by account 0's key alone, and pays from it with the recovery key
       once the recovery is in force. Every other account's recovery delay is "never".
     - **Wallet.** It reads each account's config in force at the node's tip with its record, in one
@@ -518,8 +518,8 @@ step):
       wallet's accounts, whose threshold the gas counts; a transfer under a config that names no
       guardian is signed by the owner alone, and the wallet sends nothing a guardian signs under a
       config naming one it holds no key of, and no recovery under a config with no guardian or a
-      recovery delay of never. The devnet's wallet sends one recovery, of one account (the
-      **Devnet** bullet).
+      recovery delay of never. The devnet's transaction simulator sends one recovery, of one
+      account (the **Devnet** bullet).
     - **API.** `spq_getNetwork` reports the transaction format `action_v1`; a body names its action.
       Each refusal of the account design's 4.4 has a code of its own (30 to 41, `docs/DEVNET.md`),
       and a refusal by any other rule has `RULE_NOT_MET`. A rule of the state that execution
@@ -564,7 +564,7 @@ only when its nonce is used (a node still drops what it holds after a TTL); no L
 skipped transactions and no record of charges; the base price is computed from the parent's gas, since every included
 transaction executes.
 
-**First version (demo):** the accounts a devnet funds and its wallet pays from are single-key accounts, each at the hash of its original key (item 34); every other one has account 0 as its guardian and transfers that wait the network's shortest transfer delay, 3 minutes, or ten block intervals held within the transfer delays for every fourth, which the wallet co-signs with account 0's key. A node applies every transaction kind of item 30; the wallet and the fabricated payments send transfers, config changes that change nothing to cancel the long-waiting ones, and overdrafts that a release phase drops for funds.
+**First version (demo):** the accounts a devnet funds and its transaction simulator pays from are single-key accounts, each at the hash of its original key (item 34); every other one has account 0 as its guardian and transfers that wait the network's shortest transfer delay, 3 minutes, or ten block intervals held within the transfer delays for every fourth, which the transaction simulator co-signs with account 0's key. A node applies every transaction kind of item 30; the transaction simulator's wallet and fabricated payments send transfers, config changes that change nothing to cancel the long-waiting ones, and overdrafts that a release phase drops for funds.
 
 *Implementation status:* the crates (`starknet-pq-p2p`, `-net`, `-producer`, `-miner`, `-devnet`) implement this design, with
 real signatures, on storage in memory or on disk (`starknet-pq-storage`: a redb database file; a production network

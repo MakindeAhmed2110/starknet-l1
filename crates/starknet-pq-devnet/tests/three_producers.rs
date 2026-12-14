@@ -1,9 +1,8 @@
-//! Three producers on localhost, each with a miner on its mining calls, make one chain:
-//! their tips converge, every main-chain block is one of theirs, more than one producer's
-//! blocks survive, the fabricated
-//! transactions a wallet node sends end up in blocks on all of them, the wallet sees its
-//! delayed ones wait in the chain's queue, and applying those blocks leaves all of them with
-//! the same account state.
+//! Three producers on localhost, each with a miner on its mining calls, make one chain: their tips
+//! converge, every main-chain block is one of theirs, more than one producer's blocks survive, the
+//! fabricated transactions the transaction simulator's node sends end up in blocks on all of them,
+//! the transaction simulator sees its delayed ones wait in the chain's queue, and applying those
+//! blocks leaves all of them with the same account state.
 
 #![expect(
     clippy::unwrap_used,
@@ -34,14 +33,15 @@ const PARAMS: ChainParams = ChainParams {
     difficulty: TEST_DIFFICULTY,
     // The scheme the devnet runs by default.
     schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
-    // Every process derives the funded accounts' keys when it starts, and the wallet needs few.
+    // Every process derives the funded accounts' keys when it starts, and the transaction simulator
+    // needs few.
     num_funded_accounts: 8,
     block_interval_secs: 10,
     difficulty_period_blocks: None,
 };
 
-/// A producer when `producer_id` is given; otherwise the network's wallet, a node that does not
-/// mine or keep a pool and sends ten payments a second.
+/// A producer when `producer_id` is given; otherwise the network's transaction simulator, a node
+/// that does not mine or keep a pool and sends ten payments a second.
 fn config(peers: Vec<SocketAddr>, producer_id: Option<u64>) -> DevnetConfig {
     DevnetConfig {
         listen: SocketAddr::from(([127, 0, 0, 1], 0)),
@@ -51,7 +51,7 @@ fn config(peers: Vec<SocketAddr>, producer_id: Option<u64>) -> DevnetConfig {
         relay_txs: producer_id.is_some(),
         producer_id,
         payment_interval: producer_id.is_none().then_some(Duration::from_millis(100)),
-        // Each account's payments go to one of the wallet's two producers only.
+        // Each account's payments go to one of the transaction simulator's two producers only.
         split_accounts: producer_id.is_none(),
         seed: 1,
         status_interval: Duration::from_secs(1),
@@ -60,7 +60,7 @@ fn config(peers: Vec<SocketAddr>, producer_id: Option<u64>) -> DevnetConfig {
         metrics_listen: None,
         api_listen: None,
         mining_rpc: None,
-        wallet_accounts: None,
+        tx_simulator_accounts: None,
         verbose: false,
         proof_format: None,
         replace_proven_signatures: false,
@@ -126,15 +126,15 @@ async fn three_producers_converge_on_one_chain_and_one_state() {
             .unwrap();
         miners.push(miner);
     }
-    // The wallet reaches the network through two of the producers; the third learns the
-    // transactions from them.
-    let wallet = launch(&config(vec![addr_0, addr_1], None)).await.unwrap();
+    // The transaction simulator reaches the network through two of the producers; the third learns
+    // the transactions from them.
+    let tx_simulator = launch(&config(vec![addr_0, addr_1], None)).await.unwrap();
 
     wait_for("full mesh", || async {
         producers[0].handle().num_peers().await.unwrap() == 3
             && producers[1].handle().num_peers().await.unwrap() == 3
             && producers[2].handle().num_peers().await.unwrap() == 2
-            && wallet.handle().num_peers().await.unwrap() == 2
+            && tx_simulator.handle().num_peers().await.unwrap() == 2
     })
     .await;
     wait_for("tips agreeing at the target height", || {
@@ -202,41 +202,55 @@ async fn three_producers_converge_on_one_chain_and_one_state() {
             "{per_producer:?}"
         );
     }
-    // The wallet: its payments were included, and what it tracks is the chain's state.
-    wait_for("the wallet seeing its payments confirmed", || async {
-        wallet
-            .status()
-            .await
-            .unwrap()
-            .wallet
-            .is_some_and(|stats| stats.confirmed >= 3)
-    })
+    // The transaction simulator: its payments were included, and what it tracks is the chain's
+    // state.
+    wait_for(
+        "the transaction simulator seeing its payments confirmed",
+        || async {
+            tx_simulator
+                .status()
+                .await
+                .unwrap()
+                .tx_simulator
+                .is_some_and(|stats| stats.confirmed >= 3)
+        },
+    )
     .await;
     // The payments of every other account wait 3 minutes, longer than the test runs: the
-    // wallet, refreshing on each tip, sees one included and waiting. The executor's tests
-    // follow a delayed transfer to its release.
-    wait_for("the wallet seeing a delayed payment wait", || async {
-        wallet
-            .status()
-            .await
-            .unwrap()
-            .wallet
-            .is_some_and(|stats| stats.waiting >= 1)
-    })
+    // transaction simulator, refreshing on each tip, sees one included and waiting. The executor's
+    // tests follow a delayed transfer to its release.
+    wait_for(
+        "the transaction simulator seeing a delayed payment wait",
+        || async {
+            tx_simulator
+                .status()
+                .await
+                .unwrap()
+                .tx_simulator
+                .is_some_and(|stats| stats.waiting >= 1)
+        },
+    )
     .await;
-    let wallet_status = wallet.status().await.unwrap();
-    let wallet_stats = wallet_status.wallet.expect("the process runs a wallet");
-    assert_eq!(wallet_stats.num_accounts, wallet.accounts.len());
+    let tx_simulator_status = tx_simulator.status().await.unwrap();
+    let tx_simulator_stats = tx_simulator_status
+        .tx_simulator
+        .expect("the process runs the transaction simulator");
+    assert_eq!(tx_simulator_stats.num_accounts, tx_simulator.accounts.len());
     assert!(
-        wallet_stats.sent >= wallet_stats.confirmed,
-        "{wallet_status}"
+        tx_simulator_stats.sent >= tx_simulator_stats.confirmed,
+        "{tx_simulator_status}"
     );
-    assert!(wallet_stats.balance > 0, "{wallet_status}");
-    assert!(wallet_status.to_string().contains("| wallet: accounts="));
-    // Every producer pooled the wallet's transactions, the one it is not connected to included.
+    assert!(tx_simulator_stats.balance > 0, "{tx_simulator_status}");
+    assert!(
+        tx_simulator_status
+            .to_string()
+            .contains("| tx-simulator: accounts=")
+    );
+    // Every producer pooled the transaction simulator's transactions, the one it is not connected
+    // to included.
     for producer in &producers {
         let status = producer.status().await.unwrap();
-        assert_eq!(status.wallet, None);
+        assert_eq!(status.tx_simulator, None);
         assert!(status.producer.txs_pooled > 0, "{status}");
     }
     // The miners mined every block of the chain, and more when two candidates were mined on
@@ -270,7 +284,7 @@ async fn three_producers_converge_on_one_chain_and_one_state() {
         proofs_accepted >= own_blocks,
         "{proofs_accepted} of {own_blocks}"
     );
-    wallet.shutdown().await;
+    tx_simulator.shutdown().await;
     for miner in miners {
         miner.shutdown().await;
     }

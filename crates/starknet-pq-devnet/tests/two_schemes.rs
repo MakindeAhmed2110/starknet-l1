@@ -1,5 +1,5 @@
 //! A devnet that accepts two signature schemes funds accounts of both, in turn, and its
-//! wallet's payments from accounts of each scheme are included in its chain.
+//! transaction simulator's payments from accounts of each scheme are included in its chain.
 
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
@@ -35,7 +35,7 @@ fn params() -> ChainParams {
     }
 }
 
-/// A producer when `producer_id` is given; otherwise the network's wallet.
+/// A producer when `producer_id` is given; otherwise the network's transaction simulator.
 fn config(peers: Vec<SocketAddr>, producer_id: Option<u64>) -> DevnetConfig {
     DevnetConfig {
         listen: SocketAddr::from(([127, 0, 0, 1], 0)),
@@ -53,7 +53,7 @@ fn config(peers: Vec<SocketAddr>, producer_id: Option<u64>) -> DevnetConfig {
         metrics_listen: None,
         api_listen: None,
         mining_rpc: None,
-        wallet_accounts: None,
+        tx_simulator_accounts: None,
         verbose: false,
         proof_format: None,
         replace_proven_signatures: false,
@@ -77,7 +77,7 @@ async fn accounts_of_both_schemes_are_funded_in_turn_and_their_payments_included
     let miner = LocalMiner::launch(&producer, reward_address(1))
         .await
         .unwrap();
-    let wallet = launch(&config(vec![producer_addr], None)).await.unwrap();
+    let tx_simulator = launch(&config(vec![producer_addr], None)).await.unwrap();
 
     // Every account, of either scheme, has had payments included.
     let started = Instant::now();
@@ -101,7 +101,7 @@ async fn accounts_of_both_schemes_are_funded_in_turn_and_their_payments_included
     assert_eq!(metrics.invalid_signatures, 0);
     assert_eq!(metrics.invalid_blocks, 0);
 
-    wallet.shutdown().await;
+    tx_simulator.shutdown().await;
     miner.shutdown().await;
     producer.shutdown().await;
 }

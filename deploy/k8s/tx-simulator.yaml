@@ -1,14 +1,14 @@
-# The wallet: one pod that follows the chain without producing blocks, holds the keys of the funded
-# accounts and pays between them. Run exactly one per network: two would sign different
-# transactions for the same accounts and nonces.
+# The transaction simulator: one pod that follows the chain without producing blocks, holds the keys
+# of the funded accounts and pays between them. Run exactly one per network: two would sign
+# different transactions for the same accounts and nonces.
 apiVersion: v1
 kind: Service
 metadata:
-  name: wallet
+  name: tx-simulator
 spec:
   clusterIP: None
   selector:
-    app: spq-wallet
+    app: spq-tx-simulator
   ports:
     - name: p2p
       port: 9000
@@ -16,17 +16,17 @@ spec:
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
-  name: wallet
+  name: tx-simulator
 spec:
-  serviceName: wallet
+  serviceName: tx-simulator
   replicas: 1
   selector:
     matchLabels:
-      app: spq-wallet
+      app: spq-tx-simulator
   template:
     metadata:
       labels:
-        app: spq-wallet
+        app: spq-tx-simulator
       # For a Prometheus that finds its targets by annotation. Google Managed Prometheus
       # does not read these: it takes pod-monitoring.yaml.
       annotations:
@@ -50,11 +50,11 @@ spec:
                     operator: NotIn
                     values: [n4]
       containers:
-        - name: wallet
+        - name: tx-simulator
           image: spq-devnet
           env:
             - name: ROLE
-              value: wallet
+              value: tx-simulator
           envFrom:
             - configMapRef:
                 name: spq-network

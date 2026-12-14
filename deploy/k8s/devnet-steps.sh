@@ -41,7 +41,7 @@
 
 mining_secret=spq-mining
 # The devnet's StatefulSets, in the order their pods are waited for.
-devnet_workloads=(producer miner wallet api)
+devnet_workloads=(producer miner tx-simulator api)
 # The pod whose metrics say how high the chain is. It is ready only once it has synced.
 height_pod=api-0
 height_metric=spq_chain_height

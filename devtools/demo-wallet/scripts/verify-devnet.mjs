@@ -23,10 +23,11 @@
 //
 //   node scripts/verify-devnet.mjs [node API URL, default http://127.0.0.1:9545/v0]
 //
-// The devnet's own wallet must leave alone the accounts this script signs for: the faucet, the
-// odd account beside it and the watchtower, one of the three even accounts below the faucet. So
-// WALLET_ACCOUNTS is at most the lowest watchtower's index, ((funded - 1) & ~1) - 6: 504 of 512,
-// 248 of 256. Otherwise the wallet races this script for their nonces.
+// The devnet's transaction simulator must leave alone the accounts this script signs for: the
+// faucet, the odd account beside it and the watchtower, one of the three even accounts below the
+// faucet. So TX_SIMULATOR_ACCOUNTS is at most the lowest watchtower's index,
+// ((funded - 1) & ~1) - 6: 504 of 512, 248 of 256. Otherwise the simulator races this script for
+// their nonces.
 import { webcrypto } from "node:crypto";
 import { readFileSync } from "node:fs";
 

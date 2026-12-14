@@ -447,7 +447,7 @@ fn a_dry_run_prints_every_change_and_makes_none() {
         ),
         format!("would run: {NEW} apply -k {COPY}"),
     ];
-    for workload in ["producer", "miner", "wallet", "api"] {
+    for workload in ["producer", "miner", "tx-simulator", "api"] {
         expected.push(format!(
             "would run: {NEW} rollout status statefulset/{workload} --timeout=1200s"
         ));

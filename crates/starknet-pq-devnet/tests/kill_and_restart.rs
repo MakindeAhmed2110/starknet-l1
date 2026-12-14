@@ -1,8 +1,9 @@
-//! The `spq-devnet` and `spq-miner` binaries as real processes on disk: two producers, a miner
-//! on the mining calls of each and a wallet. Each producer in turn is killed with SIGKILL while the rest keep
-//! running and is started again on its data directory: it comes back at the height it had
-//! stored, the others reach it again on the address it had, its miner on the mining port it
-//! had, all processes converge on one tip, and the wallet's payments keep being included.
+//! The `spq-devnet` and `spq-miner` binaries as real processes on disk: two producers, a miner on
+//! the mining calls of each and the transaction simulator. Each producer in turn is killed with
+//! SIGKILL while the rest keep running and is started again on its data directory: it comes back at
+//! the height it had stored, the others reach it again on the address it had, its miner on the
+//! mining port it had, all processes converge on one tip, and the transaction simulator's payments
+//! keep being included.
 //!
 //! The processes are observed through what they print: the `listening on` and `mining calls
 //! on` lines and the status lines on stdout, and the `block producer started` log line on
@@ -36,7 +37,7 @@ struct Printed {
     mining: Option<SocketAddr>,
     /// Height and short tip of the last status line.
     status: Option<(u64, String)>,
-    /// `confirmed` of the wallet figures on the last status line.
+    /// `confirmed` of the transaction simulator's figures on the last status line.
     confirmed: Option<u64>,
 }
 
@@ -82,7 +83,7 @@ impl Process {
             "--status-secs",
             "1",
             // Every node derives the funded accounts' keys each time it starts, 256 of them
-            // by default, and the wallet needs few.
+            // by default, and the transaction simulator needs few.
             "--funded-accounts",
             "8",
             "--data-dir",
@@ -280,10 +281,10 @@ fn killed_producers_come_back_from_disk_and_the_network_converges() {
     // its producer is down, and are answered again once the producer is back on its port.
     let _first_miner = miner(dir("first-miner.log"), 1, first_mining);
     let _second_miner = miner(dir("second-miner.log"), 2, second_mining);
-    // The wallet knows only the first producer.
-    let wallet = Process::start(
-        "wallet",
-        &dir("wallet"),
+    // The transaction simulator knows only the first producer.
+    let tx_simulator = Process::start(
+        "tx-simulator",
+        &dir("tx-simulator"),
         0,
         &[
             // Ten payments a second, at the default block interval of 10 seconds.
@@ -294,9 +295,9 @@ fn killed_producers_come_back_from_disk_and_the_network_converges() {
         ],
     );
     assert_eq!(first.started_at_height(), 0);
-    wait_for_one_tip("the first blocks", &[&first, &second, &wallet], 3);
+    wait_for_one_tip("the first blocks", &[&first, &second, &tx_simulator], 3);
     wait_for("the first payments in blocks", || {
-        (wallet.confirmed() >= 3).then_some(())
+        (tx_simulator.confirmed() >= 3).then_some(())
     });
 
     // The second producer is killed, and the first continues.
@@ -321,19 +322,19 @@ fn killed_producers_come_back_from_disk_and_the_network_converges() {
     );
     let height = wait_for_one_tip(
         "the restarted second producer catching up",
-        &[&first, &second, &wallet],
+        &[&first, &second, &tx_simulator],
         first.height() + 2,
     );
 
-    // The first producer, the only one the wallet knows, is killed: the wallet has nobody to
-    // send to, and the second continues.
-    let confirmed_before = wallet.confirmed();
+    // The first producer, the only one the transaction simulator knows, is killed: the transaction
+    // simulator has nobody to send to, and the second continues.
+    let confirmed_before = tx_simulator.confirmed();
     let killed_at = first.height();
     first.kill();
     wait_for("the second producer continuing alone", || {
         (second.height() >= height.max(killed_at) + 3).then_some(())
     });
-    // The second producer dials it again and the wallet too; the payments resume.
+    // The second producer dials it again and the transaction simulator too; the payments resume.
     let first = producer(&dir("first"), 1, 1, (first_addr, first_mining), &[]);
     let started_at = first.started_at_height();
     assert!(
@@ -342,11 +343,11 @@ fn killed_producers_come_back_from_disk_and_the_network_converges() {
     );
     wait_for_one_tip(
         "the restarted first producer catching up",
-        &[&first, &second, &wallet],
+        &[&first, &second, &tx_simulator],
         second.height() + 2,
     );
     wait_for("payments included after the restarts", || {
-        (wallet.confirmed() >= confirmed_before + 3).then_some(())
+        (tx_simulator.confirmed() >= confirmed_before + 3).then_some(())
     });
 }
 

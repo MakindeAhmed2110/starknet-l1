@@ -1,9 +1,9 @@
-//! Fabricated payments for a development network's wallet: small amounts between the accounts
-//! the devnet's genesis funds ([`crate::chain_params`]), and for the accounts whose transfers
-//! wait long, config changes that cancel their payments and overdrafts that a release phase
-//! drops for insufficient funds unless the account received enough meanwhile, and for the
-//! account with recovery on, one recovery by its guardian. They exercise relay, signature
-//! verification, the pool, templates, the executor and its release phase.
+//! Fabricated payments for a development network's transaction simulator: small amounts
+//! between the accounts the devnet's genesis funds ([`crate::chain_params`]), and for the
+//! accounts whose transfers wait long, config changes that cancel their payments and overdrafts
+//! that a release phase drops for insufficient funds unless the account received enough
+//! meanwhile, and for the account with recovery on, one recovery by its guardian. They exercise
+//! relay, signature verification, the pool, templates, the executor and its release phase.
 //! The `MAX_FAKE_*` bounds and [`OVERDRAWN_AMOUNT`] shape the fabricated payments; they are
 //! not protocol values.
 
@@ -38,7 +38,7 @@ pub const FAKE_MAX_BASE_PRICE: u128 = 2 * BASE_PRICE as u128;
 /// amount from another account with a long delay can cover it, and the overdraft is then
 /// paid. A millionth of a funded balance.
 pub const OVERDRAWN_AMOUNT: u128 = 1_000_000_000;
-/// The least time between two payments of a wallet: 6000 a minute.
+/// The least time between two payments of the transaction simulator: 6000 a minute.
 pub const MIN_PAYMENT_INTERVAL: Duration = Duration::from_millis(10);
 /// The nonce of the one recovery of [`RECOVERED_ACCOUNT_INDEX`] ([`Order::Recover`]): the one
 /// after its owner installs the guardian and recovery delay.
@@ -124,11 +124,11 @@ impl FakePayments {
         }
     }
 
-    /// Odd accounts first install their policy at nonce zero. Account
-    /// [`RECOVERED_ACCOUNT_INDEX`] sends, at [`RECOVERY_NONCE`], a recovery
-    /// ([`Order::Recover`]): its guardian alone makes the account's recovery key its one key,
-    /// and the wallet signs its later payments with that key once the recovery is in force.
-    /// One whose transfers wait long ([`has_long_delay`]) runs a cycle of four nonces:
+    /// Odd accounts first install their policy at nonce zero. Account [`RECOVERED_ACCOUNT_INDEX`]
+    /// sends, at [`RECOVERY_NONCE`], a recovery ([`Order::Recover`]): its guardian alone makes the
+    /// account's recovery key its one key, and the transaction simulator's wallet signs its later
+    /// payments with that key once the recovery is in force. One whose transfers wait long
+    /// ([`has_long_delay`]) runs a cycle of four nonces:
     ///
     /// 1. the payment;
     /// 2. a config change that changes nothing, which cancels that payment while it waits

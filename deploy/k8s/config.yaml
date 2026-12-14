@@ -4,7 +4,7 @@
 # Two of them are what to tune: BLOCK_INTERVAL_SECS and TXS_PER_BLOCK. A change to
 # BLOCK_INTERVAL_SECS, DIFFICULTY, SCHEME, NETWORK or FUNDED_ACCOUNTS makes another chain: the
 # volumes of the old one refuse it (README, "Start over"). TXS_PER_BLOCK and SPLIT_ACCOUNTS
-# need only a restart of the wallet, and so does WALLET_ACCOUNTS.
+# need only a restart of the transaction simulator, and so does TX_SIMULATOR_ACCOUNTS.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -12,8 +12,8 @@ metadata:
 data:
   NETWORK: "1"
   # The block interval. Every 60 blocks the difficulty is set again from the time they took,
-  # so as to hold it whatever the miners' hash rate; the pool's and the wallet's timeouts
-  # are multiples of it.
+  # so as to hold it whatever the miners' hash rate; the pool's and the transaction
+  # simulator's timeouts are multiples of it.
   BLOCK_INTERVAL_SECS: "60"
   # Expected hashes per block at the start: about (hashes per second of all the miners
   # together) × BLOCK_INTERVAL_SECS. It only decides the pace of the first period of 60 blocks: the
@@ -23,9 +23,9 @@ data:
   # about 21, until the adjustment holds the interval. Changing it on a running devnet makes
   # another chain.
   DIFFICULTY: "36000000"
-  # Accounts the genesis state funds and the wallet pays from, 2 to 1024 (256 if unset). A
-  # block holds at most one payment per account, and block times are spread out, so the
-  # accounts must cover the payments of a block that takes several intervals: 512 cover
+  # Accounts the genesis state funds and the transaction simulator pays from, 2 to 1024 (256
+  # if unset). A block holds at most one payment per account, and block times are spread out,
+  # so the accounts must cover the payments of a block that takes several intervals: 512 cover
   # 3.6 intervals of 141 payments. Every node pod derives their keys before it listens, about 45
   # ms of one core each under SLH-BLAKE2s-128s.
   FUNDED_ACCOUNTS: "512"
@@ -35,18 +35,19 @@ data:
   STATUS_SECS: "30"
   # Where each pod answers GET /metrics; keep equal to the `metrics` container port.
   METRICS_PORT: "9464"
-  # Wallet only: payments per block interval, spread evenly over it. A block has room for
-  # about 565 payments (30 million gas at about 53,000 each), so 141 is a quarter of it. The
-  # blocks come out a little under that: in a block that takes longer than FUNDED_ACCOUNTS
-  # cover, the wallet runs out of accounts free to pay, and it signs one payment at a time,
-  # about 0.4 seconds each, which 141 a minute nearly fills.
+  # Transaction simulator only: payments per block interval, spread evenly over it. A block has
+  # room for about 565 payments (30 million gas at about 53,000 each), so 141 is a quarter of
+  # it. The blocks come out a little under that: in a block that takes longer than
+  # FUNDED_ACCOUNTS cover, the simulator runs out of accounts free to pay, and it signs one
+  # payment at a time, about 0.4 seconds each, which 141 a minute nearly fills.
   TXS_PER_BLOCK: "141"
   SPLIT_ACCOUNTS: "true"
-  # Wallet only: it pays between the first WALLET_ACCOUNTS funded accounts and never touches
-  # the others, which are left to people who sign for them through the API (api.yaml): a
-  # nonce the wallet also spent would refuse their transactions. 500 of the 512 leave twelve,
-  # and cover 3.5 intervals of 141 payments. Unset, the wallet pays between all of them.
-  WALLET_ACCOUNTS: "500"
+  # Transaction simulator only: it pays between the first TX_SIMULATOR_ACCOUNTS funded accounts
+  # and never touches the others, which are left to people who sign for them through the API
+  # (api.yaml): a nonce the simulator also spent would refuse their transactions. 500 of the
+  # 512 leave twelve, and cover 3.5 intervals of 141 payments. Unset, the simulator pays
+  # between all of them.
+  TX_SIMULATOR_ACCOUNTS: "500"
   # API node only (api.yaml): the port of the JSON-RPC API; keep equal to its `api`
   # container port and to the Services' target port.
   API_PORT: "9545"
@@ -61,10 +62,10 @@ data:
   # and the prover must agree. A node's volume keeps the proofs it took, and a prover stops on
   # a volume whose chain proof is of another format, so change it with "Start over" (README).
   PROOFS: "standard"
-  # Producers but producer-0, the wallet, the API node and the syncer: "true" drops the 7.9 KB
-  # signature of each transaction a verified proof covers and keeps its record (docs/DEVNET.md).
-  # producer-0 keeps them for a node that syncs by signatures, and so does the prover.
-  # A restart applies a change, also to the blocks proven before it. Ignored with PROOFS
+  # Producers but producer-0, the transaction simulator, the API node and the syncer: "true" drops
+  # the 7.9 KB signature of each transaction a verified proof covers and keeps its record
+  # (docs/DEVNET.md). producer-0 keeps them for a node that syncs by signatures, and so does the
+  # prover. A restart applies a change, also to the blocks proven before it. Ignored with PROOFS
   # "none", where no node holds a proof.
   REPLACE_SIGNATURES: "true"
   # Prover and proving workers (deploy/k8s/prover): the prover's port that the workers

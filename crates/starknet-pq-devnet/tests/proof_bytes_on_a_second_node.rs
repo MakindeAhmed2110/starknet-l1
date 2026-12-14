@@ -63,7 +63,7 @@ fn config(peers: Vec<SocketAddr>, producer_id: Option<u64>, data_dir: &Path) -> 
         metrics_listen: None,
         api_listen: None,
         mining_rpc: None,
-        wallet_accounts: None,
+        tx_simulator_accounts: None,
         verbose: false,
         proof_format: None,
         replace_proven_signatures: false,

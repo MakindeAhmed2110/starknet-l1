@@ -5,8 +5,9 @@
 #   1. builds the devnet image from the working tree, with the commit as SPQ_NODE_COMMIT, and
 #      pushes it to <registry>/spq-devnet:<tag>;
 #   2. makes the Secret `spq-mining` if the namespace has none (an existing one is kept);
-#   3. deletes the devnet's workloads and the volumes of the producers, the wallet and the API
-#      node, so the chain and every account's history are gone;
+#   3. deletes the devnet's workloads and the volumes of the producers, the transaction
+#      simulator and the API node, so the chain and every account's history are gone, and the
+#      transaction simulator of a devnet applied before it was renamed from `wallet`;
 #   4. applies the manifests with the new image;
 #   5. waits until every pod is ready and the chain has grown by a few blocks.
 #
@@ -46,8 +47,13 @@ unset CDPATH
 # shellcheck source-path=SCRIPTDIR source=devnet-steps.sh
 . "$(dirname "$0")/devnet-steps.sh"
 
-# The volumes that hold a chain: the labels of the pods whose claims are deleted.
-devnet_volume_selector='app in (spq-producer,spq-wallet,spq-api)'
+# The volumes that hold a chain: the labels of the pods whose claims are deleted. `spq-wallet`
+# is the transaction simulator's label from before it was renamed.
+devnet_volume_selector='app in (spq-producer,spq-tx-simulator,spq-wallet,spq-api)'
+# The transaction simulator of a devnet applied before it was renamed from `wallet`. This
+# directory no longer holds it, so `delete -k` leaves it, and it would go on signing for the
+# funded accounts beside the new one.
+renamed_objects=(statefulset/wallet service/wallet)
 prover_volume_selector='app=spq-prover'
 
 usage() {
@@ -120,6 +126,7 @@ image_now=$(in_namespace "$namespace" get statefulset producer --ignore-not-foun
     -o jsonpath='{.spec.template.spec.containers[0].image}')
 secret_now=$(in_namespace "$namespace" get secret "$mining_secret" --ignore-not-found -o name)
 objects_to_delete=$(in_namespace "$namespace" get -k "$devnet_dir" --ignore-not-found -o name)
+renamed_objects_to_delete=$(in_namespace "$namespace" get "${renamed_objects[@]}" --ignore-not-found -o name)
 volumes_to_delete=$(in_namespace "$namespace" get persistentvolumeclaim -l "$devnet_volume_selector" -o name)
 if "$with_prover"; then
     prover_objects_to_delete=$(in_namespace "$namespace" get -k "$prover_dir" --ignore-not-found -o name)
@@ -141,6 +148,7 @@ else
 fi
 echo "Deleted, with the chain and every account's history on it:"
 list "$objects_to_delete"
+[ -z "$renamed_objects_to_delete" ] || list "$renamed_objects_to_delete"
 list "$volumes_to_delete"
 if "$with_prover"; then
     echo "prover:     $prover_image"
@@ -162,17 +170,17 @@ build_and_push
 
 [ -n "$secret_now" ] || make_mining_secret "$namespace"
 
-# Deletes the volume claims named, one per line: the ones that were shown and confirmed. A
-# claim made after the check below is not deleted; a pod that starts on one refuses the new
-# chain, and the wait for the pods fails on it.
-delete_volumes() {
+# Deletes the objects named, one per line: the ones that were shown and confirmed. A claim
+# made after the check below is not deleted; a pod that starts on one refuses the new chain,
+# and the wait for the pods fails on it.
+delete_named() {
     local name names=()
     [ -n "$1" ] || return 0
     while IFS= read -r name; do
         names+=("$name")
     done <<<"$1"
-    # A claim that went away since it was listed is what this step wants: not a failure, which
-    # would stop the run between the deletion and the apply.
+    # An object that went away since it was listed is what this step wants: not a failure,
+    # which would stop the run between the deletion and the apply.
     change_in_namespace "$namespace" delete "${names[@]}" --ignore-not-found \
         --timeout="$(seconds_left "$deadline")s"
 }
@@ -195,16 +203,25 @@ check_volumes_unchanged "$devnet_volume_selector" "$volumes_to_delete"
 if "$with_prover"; then
     check_volumes_unchanged "$prover_volume_selector" "$prover_volumes_to_delete"
 fi
+begin "check that the transaction simulator's objects from before its rename are the ones shown"
+renamed_objects_now=$(in_namespace "$namespace" get "${renamed_objects[@]}" --ignore-not-found -o name)
+if [ "$renamed_objects_now" != "$renamed_objects_to_delete" ]; then
+    echo "the objects of the transaction simulator from before its rename changed since they were shown; nothing was deleted. Now:" >&2
+    list "$renamed_objects_now" >&2
+    echo "run again to see and confirm them" >&2
+    exit 1
+fi
 
 start_deadline
 if "$with_prover"; then
     begin "delete the prover, its workers, the syncer and the prover's volume"
     change_in_namespace "$namespace" delete -k "$prover_dir" --ignore-not-found --timeout="$(seconds_left "$deadline")s"
-    delete_volumes "$prover_volumes_to_delete"
+    delete_named "$prover_volumes_to_delete"
 fi
 begin "delete the devnet's workloads and volumes"
 change_in_namespace "$namespace" delete -k "$devnet_dir" --ignore-not-found --timeout="$(seconds_left "$deadline")s"
-delete_volumes "$volumes_to_delete"
+delete_named "$renamed_objects_to_delete"
+delete_named "$volumes_to_delete"
 
 apply_manifests "$namespace"
 wait_for_devnet "$namespace"

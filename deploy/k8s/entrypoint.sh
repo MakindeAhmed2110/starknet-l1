@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
 # Starts one process of a Starknet L1 devnet in a pod, by ROLE: a block producer, a miner on
-# a producer's mining calls, the wallet, a node that serves the API or a node that
-# only syncs (`spq-devnet`, in the devnet image), or the prover or one of its proving workers
-# (`spq-prover`, in the prover image, prover/Dockerfile).
+# a producer's mining calls, the transaction simulator, a node that serves the API or a node
+# that only syncs (`spq-devnet`, in the devnet image), or the prover or one of its proving
+# workers (`spq-prover`, in the prover image, prover/Dockerfile).
 #
 # Producers are the pods of one StatefulSet, so producer <i> is reachable by the others at
 # <PRODUCER_PREFIX>-<i>.<PEER_DOMAIN>:<PORT>, whatever its address is after a restart. Producer
-# <i> dials the producers before it; the wallet, an API node, a syncing node and the
-# prover dial all of them. A proving worker has no node: it dials the prover's port for
-# workers, <PROVER_PREFIX>-0.<PROVER_DOMAIN>:<PROVER_WORKERS_PORT>. A miner
-# has no node either: miner <i> calls producer <i modulo PRODUCERS> at its MINING_PORT.
+# <i> dials the producers before it; the transaction simulator, an API node, a syncing node
+# and the prover dial all of them. A proving worker has no node: it dials the prover's port
+# for workers, <PROVER_PREFIX>-0.<PROVER_DOMAIN>:<PROVER_WORKERS_PORT>. A miner has no node
+# either: miner <i> calls producer <i modulo PRODUCERS> at its MINING_PORT.
 #
 # Environment:
-#   ROLE              producer | miner | wallet | api | sync | prover | prover-worker
+#   ROLE              producer | miner | tx-simulator | api | sync | prover | prover-worker
 #   POD_NAME          (producer, miner) the pod's name; its ordinal + 1 is the producer's
 #                     number, and a miner takes the producer of its ordinal modulo PRODUCERS.
 #                     A miner without it is miner-0
@@ -42,10 +42,12 @@
 #   REWARD_ADDRESS    (miner) the address the miner's blocks pay, 64 hex digits (default:
 #                     the reward address of the producer it mines on)
 #   MINER_THREADS     (miner) hashing threads (default 1)
-#   TXS_PER_BLOCK     (wallet) payments per block interval (default 5)
-#   SPLIT_ACCOUNTS    (wallet) true: each account's payments go to one producer (default true)
-#   WALLET_ACCOUNTS   (wallet) pay only between the first WALLET_ACCOUNTS funded accounts and
-#                     leave the others to people (default: all of them)
+#   TXS_PER_BLOCK     (tx-simulator) payments per block interval (default 5)
+#   SPLIT_ACCOUNTS    (tx-simulator) true: each account's payments go to one producer
+#                     (default true)
+#   TX_SIMULATOR_ACCOUNTS
+#                     (tx-simulator) pay only between the first TX_SIMULATOR_ACCOUNTS funded
+#                     accounts and leave the others to people (default: all of them)
 #   API_PORT          (api) the port that serves the JSON-RPC API, POST /v0, and GET /health
 #                     (default 9545)
 #   PROOFS            (every role but miner) the proof format: standard (the default),
@@ -53,7 +55,7 @@
 #                     machines) or none (a node that verifies no proof and asks for none; not
 #                     for the prover or its workers). Every node of a network must agree
 #   REPLACE_SIGNATURES
-#                     (producer, wallet, api, sync) true: the node drops the signatures its
+#                     (producer, tx-simulator, api, sync) true: the node drops the signatures its
 #                     proven chain covers (`--replace-signatures`; default false). Producer 0
 #                     keeps them, for a node that syncs by signatures. Ignored with
 #                     PROOFS=none, where no node holds a proof to replace them by
@@ -69,7 +71,7 @@
 #   SPQ_PRINT_COMMAND 1: print the command line and exit, to check a configuration
 set -euo pipefail
 
-role=${ROLE:?ROLE must be producer, miner, wallet, api, sync, prover or prover-worker}
+role=${ROLE:?ROLE must be producer, miner, tx-simulator, api, sync, prover or prover-worker}
 producers=${PRODUCERS:?PRODUCERS must be the number of producers}
 network=${NETWORK:?NETWORK must be the network id}
 scheme=${SCHEME:?SCHEME must be the signature schemes}
@@ -193,16 +195,16 @@ miner)
         args+=(--metrics-listen "0.0.0.0:$metrics_port")
     fi
     ;;
-wallet)
-    command=wallet
+tx-simulator)
+    command=tx-simulator
     proof_format
     replace_signatures
     args+=(--txs-per-block "${TXS_PER_BLOCK:-5}")
     if [ "${SPLIT_ACCOUNTS:-true}" = true ]; then
         args+=(--split-accounts)
     fi
-    if [ -n "${WALLET_ACCOUNTS:-}" ]; then
-        args+=(--wallet-accounts "$WALLET_ACCOUNTS")
+    if [ -n "${TX_SIMULATOR_ACCOUNTS:-}" ]; then
+        args+=(--tx-simulator-accounts "$TX_SIMULATOR_ACCOUNTS")
     fi
     for ((i = 0; i < producers; i++)); do
         peer "$i"
@@ -253,7 +255,7 @@ prover-worker)
     proof_format
     ;;
 *)
-    echo "ROLE must be producer, miner, wallet, api, sync, prover or prover-worker, got $role" >&2
+    echo "ROLE must be producer, miner, tx-simulator, api, sync, prover or prover-worker, got $role" >&2
     exit 1
     ;;
 esac

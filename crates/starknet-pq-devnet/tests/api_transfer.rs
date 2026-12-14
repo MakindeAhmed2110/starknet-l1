@@ -59,7 +59,8 @@ const PRIORITY: u128 = 3;
 const AMOUNT: u128 = 1_234;
 
 /// A node of the test network: a producer when `producer_id` is given, else one that relays
-/// and keeps a pool. No process has a wallet, so the only transactions are the test's.
+/// and keeps a pool. No process is a transaction simulator, so the only transactions are the
+/// test's.
 fn config(peers: Vec<SocketAddr>, producer_id: Option<u64>) -> DevnetConfig {
     DevnetConfig {
         listen: SocketAddr::from(([127, 0, 0, 1], 0)),
@@ -77,7 +78,7 @@ fn config(peers: Vec<SocketAddr>, producer_id: Option<u64>) -> DevnetConfig {
         metrics_listen: None,
         api_listen: None,
         mining_rpc: None,
-        wallet_accounts: None,
+        tx_simulator_accounts: None,
         verbose: false,
         proof_format: None,
         replace_proven_signatures: false,

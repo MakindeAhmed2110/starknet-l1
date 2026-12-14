@@ -46,7 +46,7 @@ fn a_node_takes_another_proof_format_or_none() {
         Ok(Command::Run(config)) => config.proof_format,
         other => panic!("a config, got {other:?}"),
     };
-    for process in ["run", "wallet"] {
+    for process in ["run", "tx-simulator"] {
         assert_eq!(proof_format(&[process]), Some(ProofFormat::Standard));
         assert_eq!(
             proof_format(&[process, "--insecure-test-proofs"]),
@@ -62,7 +62,7 @@ fn a_node_with_a_verifier_may_replace_the_signatures_its_proofs_cover() {
         Ok(Command::Run(config)) => config.replace_proven_signatures,
         other => panic!("a config, got {other:?}"),
     };
-    for process in ["run", "wallet"] {
+    for process in ["run", "tx-simulator"] {
         assert!(!replaces(&[process]));
         assert!(replaces(&[process, "--replace-signatures"]));
         assert!(replaces(&[
@@ -140,7 +140,7 @@ fn every_flag_applies() {
             metrics_listen: Some(addr("0.0.0.0:9100")),
             api_listen: Some(addr("127.0.0.1:9545")),
             mining_rpc: None,
-            wallet_accounts: None,
+            tx_simulator_accounts: None,
             status_interval: Duration::from_secs(2),
             run_for: Some(Duration::from_secs(60)),
             verbose: true,
@@ -239,7 +239,7 @@ fn numbers_are_checked_for_shape_and_range() {
         config.params.target();
     }
     assert_eq!(
-        parse(&["wallet", "--txs-per-block", "1025"]),
+        parse(&["tx-simulator", "--txs-per-block", "1025"]),
         Err(CliError::OutOfRange {
             flag: "--txs-per-block".to_string(),
             min: 1,
@@ -268,7 +268,7 @@ fn numbers_are_checked_for_shape_and_range() {
     }
     for out_of_range in ["0", "86401"] {
         assert_eq!(
-            parse(&["wallet", "--block-interval-secs", out_of_range]),
+            parse(&["tx-simulator", "--block-interval-secs", out_of_range]),
             Err(CliError::OutOfRange {
                 flag: "--block-interval-secs".to_string(),
                 min: 1,
@@ -336,12 +336,12 @@ fn a_peer_is_an_address_or_a_name_to_resolve() {
 }
 
 #[test]
-fn only_a_wallet_splits_its_accounts_over_the_producers() {
-    let Ok(Command::Run(config)) = parse(&["wallet", "--split-accounts"]) else {
+fn only_the_tx_simulator_splits_its_accounts_over_the_producers() {
+    let Ok(Command::Run(config)) = parse(&["tx-simulator", "--split-accounts"]) else {
         panic!("not a run command");
     };
     assert!(config.split_accounts);
-    let Ok(Command::Run(config)) = parse(&["wallet"]) else {
+    let Ok(Command::Run(config)) = parse(&["tx-simulator"]) else {
         panic!("not a run command");
     };
     assert!(!config.split_accounts);
@@ -398,7 +398,7 @@ fn usage_names_the_default_difficulty() {
     assert!(USAGE.contains(&format!("(default {DEFAULT_NUM_FUNDED_ACCOUNTS})")));
     assert!(USAGE.contains(&format!("(default {DEFAULT_BLOCK_INTERVAL_SECS})")));
     assert!(USAGE.contains(&format!("Every {DIFFICULTY_PERIOD_BLOCKS} blocks")));
-    assert!(USAGE.contains(&format!("(default {DEFAULT_WALLET_TXS_PER_BLOCK})")));
+    assert!(USAGE.contains(&format!("(default {DEFAULT_TX_SIMULATOR_TXS_PER_BLOCK})")));
     // The name the mining port answers the full target under when it is told none.
     assert!(USAGE.contains(&format!(
         "answers the full target under: {}\n                        (default)",
@@ -459,7 +459,7 @@ fn the_scheme_flag_takes_several_schemes_separated_by_commas() {
     }
 
     // The usage names the flag's list form on both commands that take it (`run` and
-    // `wallet`; a miner is no node), and its example parses.
+    // `tx-simulator`), and its example parses.
     assert_eq!(USAGE.matches("[--scheme NAME[,NAME]]").count(), 2);
     let example = "SLH-DSA-SHA2-128s,SLH-BLAKE2s-128s";
     assert!(USAGE.contains(&format!("--scheme {example}")));
@@ -481,9 +481,9 @@ fn the_scheme_flag_takes_several_schemes_separated_by_commas() {
 }
 
 #[test]
-fn wallet_is_a_node_without_a_pool_that_sends_payments() {
-    let Ok(Command::Run(config)) = parse(&["wallet", "--peer", "127.0.0.1:9000"]) else {
-        panic!("wallet parses");
+fn the_tx_simulator_is_a_node_without_a_pool_that_sends_payments() {
+    let Ok(Command::Run(config)) = parse(&["tx-simulator", "--peer", "127.0.0.1:9000"]) else {
+        panic!("tx-simulator parses");
     };
     assert!(!config.relay_txs);
     assert_eq!(config.producer_id, None);
@@ -492,17 +492,17 @@ fn wallet_is_a_node_without_a_pool_that_sends_payments() {
     assert_eq!(config.seed, DEFAULT_SEED);
     assert_eq!(config.peers, vec![addr("127.0.0.1:9000")]);
 
-    let Ok(Command::Run(config)) = parse(&["wallet", "--txs-per-block", "20", "--seed", "7"])
+    let Ok(Command::Run(config)) = parse(&["tx-simulator", "--txs-per-block", "20", "--seed", "7"])
     else {
-        panic!("wallet flags parse");
+        panic!("tx-simulator flags parse");
     };
     // 20 payments per block of 10 seconds.
     assert_eq!(config.payment_interval, Some(Duration::from_millis(500)));
     assert_eq!(config.seed, 7);
 
-    // A wallet does not mine, and a producer sends no payments.
+    // The transaction simulator does not mine, and a producer sends no payments.
     assert_eq!(
-        parse(&["wallet", "--producer", "1"]),
+        parse(&["tx-simulator", "--producer", "1"]),
         Err(CliError::UnknownFlag("--producer".to_string()))
     );
     assert_eq!(
@@ -514,7 +514,7 @@ fn wallet_is_a_node_without_a_pool_that_sends_payments() {
         Err(CliError::UnknownFlag("--seed".to_string()))
     );
     assert!(matches!(
-        parse(&["wallet", "--txs-per-block", "0"]),
+        parse(&["tx-simulator", "--txs-per-block", "0"]),
         Err(CliError::OutOfRange { .. })
     ));
 }
@@ -534,7 +534,7 @@ fn the_miner_command_is_not_a_node_s() {
         );
     }
     // The flags the miner that was a node took are no command's.
-    for command in ["run", "wallet"] {
+    for command in ["run", "tx-simulator"] {
         assert_eq!(
             parse(&[command, "--job-refresh-secs", "1"]),
             Err(CliError::UnknownFlag("--job-refresh-secs".to_string())),
@@ -544,8 +544,8 @@ fn the_miner_command_is_not_a_node_s() {
 }
 
 #[test]
-fn the_metrics_address_is_an_ip_and_a_port_for_a_producer_or_a_wallet() {
-    for command in ["run", "wallet"] {
+fn the_metrics_address_is_an_ip_and_a_port_for_a_producer_or_the_tx_simulator() {
+    for command in ["run", "tx-simulator"] {
         let Ok(Command::Run(config)) = parse(&[command, "--metrics-listen", "[::]:9100"]) else {
             panic!("{command} takes --metrics-listen");
         };
@@ -568,18 +568,18 @@ fn the_metrics_address_is_an_ip_and_a_port_for_a_producer_or_a_wallet() {
 }
 
 #[test]
-fn the_wallet_spreads_its_payments_per_block_over_the_block_interval() {
+fn the_tx_simulator_spreads_its_payments_per_block_over_the_block_interval() {
     // Whichever of the two flags comes first.
     for args in [
         [
-            "wallet",
+            "tx-simulator",
             "--txs-per-block",
             "141",
             "--block-interval-secs",
             "60",
         ],
         [
-            "wallet",
+            "tx-simulator",
             "--block-interval-secs",
             "60",
             "--txs-per-block",
@@ -606,7 +606,7 @@ fn the_wallet_spreads_its_payments_per_block_over_the_block_interval() {
     assert_eq!(payment_interval(1, 600), Duration::from_secs(600));
     assert_eq!(payment_interval(5, 3_600), Duration::from_secs(720));
     assert_eq!(payment_interval(1, 86_400), Duration::from_secs(86_400));
-    // And no faster than the wallet sends.
+    // And no faster than the transaction simulator sends.
     assert_eq!(payment_interval(1_024, 1), MIN_PAYMENT_INTERVAL);
     assert_eq!(payment_interval(100, 1), MIN_PAYMENT_INTERVAL);
     assert_eq!(payment_interval(99, 1), Duration::from_millis(10));
@@ -616,7 +616,7 @@ fn the_wallet_spreads_its_payments_per_block_over_the_block_interval() {
 
 #[test]
 fn the_difficulty_is_fixed_only_when_asked() {
-    for command in ["run", "wallet"] {
+    for command in ["run", "tx-simulator"] {
         let Ok(Command::Run(adjusted)) = parse(&[command]) else {
             panic!("{command} parses");
         };
@@ -638,7 +638,7 @@ fn the_difficulty_is_fixed_only_when_asked() {
 
 #[test]
 fn there_is_no_api_unless_an_address_is_given_and_every_process_takes_one() {
-    for command in ["run", "wallet"] {
+    for command in ["run", "tx-simulator"] {
         let Ok(Command::Run(config)) = parse(&[command]) else {
             panic!("{command} parses");
         };
@@ -665,42 +665,46 @@ fn there_is_no_api_unless_an_address_is_given_and_every_process_takes_one() {
 }
 
 #[test]
-fn a_wallet_pays_between_all_funded_accounts_unless_told_how_many() {
-    let Ok(Command::Run(config)) = parse(&["wallet"]) else {
-        panic!("wallet parses");
+fn the_tx_simulator_pays_between_all_funded_accounts_unless_told_how_many() {
+    let Ok(Command::Run(config)) = parse(&["tx-simulator"]) else {
+        panic!("tx-simulator parses");
     };
-    assert_eq!(config.wallet_accounts, None);
-    let Ok(Command::Run(config)) = parse(&["wallet", "--wallet-accounts", "200"]) else {
-        panic!("wallet takes --wallet-accounts");
+    assert_eq!(config.tx_simulator_accounts, None);
+    let Ok(Command::Run(config)) = parse(&["tx-simulator", "--tx-simulator-accounts", "200"])
+    else {
+        panic!("tx-simulator takes --tx-simulator-accounts");
     };
-    assert_eq!(config.wallet_accounts, Some(200));
+    assert_eq!(config.tx_simulator_accounts, Some(200));
     // All of them, said outright, and the fewest that can pay each other.
-    for (funded, wallet_accounts) in [("512", "512"), ("512", "2"), ("2", "2")] {
+    for (funded, tx_simulator_accounts) in [("512", "512"), ("512", "2"), ("2", "2")] {
         let Ok(Command::Run(config)) = parse(&[
-            "wallet",
+            "tx-simulator",
             "--funded-accounts",
             funded,
-            "--wallet-accounts",
-            wallet_accounts,
+            "--tx-simulator-accounts",
+            tx_simulator_accounts,
         ]) else {
-            panic!("{wallet_accounts} of {funded} parses");
+            panic!("{tx_simulator_accounts} of {funded} parses");
         };
-        assert_eq!(config.wallet_accounts, wallet_accounts.parse().ok());
+        assert_eq!(
+            config.tx_simulator_accounts,
+            tx_simulator_accounts.parse().ok()
+        );
     }
-    // Only a wallet has accounts to pay from.
+    // Only the transaction simulator has accounts to pay from.
     assert_eq!(
-        parse(&["run", "--wallet-accounts", "4"]),
-        Err(CliError::UnknownFlag("--wallet-accounts".to_string()))
+        parse(&["run", "--tx-simulator-accounts", "4"]),
+        Err(CliError::UnknownFlag("--tx-simulator-accounts".to_string()))
     );
 }
 
 #[test]
-fn a_wallet_cannot_pay_from_fewer_than_two_accounts_or_more_than_are_funded() {
+fn the_tx_simulator_cannot_pay_from_fewer_than_two_accounts_or_more_than_are_funded() {
     for out_of_range in ["0", "1", "1025"] {
         assert_eq!(
-            parse(&["wallet", "--wallet-accounts", out_of_range]),
+            parse(&["tx-simulator", "--tx-simulator-accounts", out_of_range]),
             Err(CliError::OutOfRange {
-                flag: "--wallet-accounts".to_string(),
+                flag: "--tx-simulator-accounts".to_string(),
                 min: 2,
                 max: 1_024,
                 value: out_of_range.to_string(),
@@ -709,41 +713,41 @@ fn a_wallet_cannot_pay_from_fewer_than_two_accounts_or_more_than_are_funded() {
     }
     // Above the default number of funded accounts.
     assert_eq!(
-        parse(&["wallet", "--wallet-accounts", "257"]),
-        Err(CliError::WalletAccountsAboveFunded {
-            wallet_accounts: 257,
+        parse(&["tx-simulator", "--tx-simulator-accounts", "257"]),
+        Err(CliError::TxSimulatorAccountsAboveFunded {
+            tx_simulator_accounts: 257,
             funded_accounts: 256,
         })
     );
     // Above the number given, whichever flag comes first.
     for flags in [
-        ["--wallet-accounts", "9", "--funded-accounts", "8"],
-        ["--funded-accounts", "8", "--wallet-accounts", "9"],
+        ["--tx-simulator-accounts", "9", "--funded-accounts", "8"],
+        ["--funded-accounts", "8", "--tx-simulator-accounts", "9"],
     ] {
-        let mut args = vec!["wallet"];
+        let mut args = vec!["tx-simulator"];
         args.extend(flags);
         assert_eq!(
             parse(&args),
-            Err(CliError::WalletAccountsAboveFunded {
-                wallet_accounts: 9,
+            Err(CliError::TxSimulatorAccountsAboveFunded {
+                tx_simulator_accounts: 9,
                 funded_accounts: 8,
             })
         );
     }
     assert_eq!(
-        CliError::WalletAccountsAboveFunded {
-            wallet_accounts: 9,
+        CliError::TxSimulatorAccountsAboveFunded {
+            tx_simulator_accounts: 9,
             funded_accounts: 8,
         }
         .to_string(),
-        "`--wallet-accounts` is 9, above the 8 accounts the network funds"
+        "`--tx-simulator-accounts` is 9, above the 8 accounts the network funds"
     );
 }
 
 #[test]
-fn usage_names_the_api_and_the_wallet_account_flags() {
+fn usage_names_the_api_and_the_tx_simulator_account_flags() {
     assert!(USAGE.contains("--api-listen ADDR"));
-    assert!(USAGE.contains("--wallet-accounts N"));
+    assert!(USAGE.contains("--tx-simulator-accounts N"));
 }
 
 #[test]
@@ -827,8 +831,8 @@ fn mining_flags_that_make_no_port_are_refused() {
         CliError::Mining(MiningFlagsError::UserWithoutPassword).to_string(),
         "`--mining-user` needs `--mining-password`"
     );
-    // A wallet does not serve the mining calls.
-    for command in ["wallet"] {
+    // The transaction simulator does not serve the mining calls.
+    for command in ["tx-simulator"] {
         for flag in [
             "--mining-listen",
             "--mining-user",
@@ -882,7 +886,7 @@ fn a_mining_password_misplaced_on_the_command_line_is_never_shown() {
     // would show a bad value, and as the command.
     for args in [
         &["run", "--mining-password=hunter2"][..],
-        &["wallet", "--mining-password=hunter2"],
+        &["tx-simulator", "--mining-password=hunter2"],
         &["miner", "--mining-password=hunter2"],
         &["run", "--mining-listen", "--mining-password=hunter2"],
         &["run", "--difficulty", "--mining-password=hunter2"],

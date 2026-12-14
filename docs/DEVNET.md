@@ -11,13 +11,13 @@ a set block interval, `BLOCK_INTERVAL_SECS`, and a genesis state that funds a se
 miner on each producer's mining calls (`spq-miner --mining-rpc`, a second binary of the same crate, below: it is given
 candidates by its producer and does SHA-256d work on a simulated Bitcoin header for them; the
 miners are the only processes that hash, and a network without one makes no blocks), a
-wallet (`spq-devnet wallet`: a node that produces no blocks, holds the keys of
+transaction simulator (`spq-devnet tx-simulator`: a node that produces no blocks, holds the keys of
 those accounts, sends signed payments to the producers and tracks the balances and nonces) and a
 late joiner; logs go to `devnet-logs/`. With `DATA_DIR=<dir>` every node keeps its chain and state on disk (`--data-dir`, a redb database file) and continues from them on the next run. The node checks the storage
 format and bound network parameters on open. Use a fresh data directory on each node
 when starting a new chain or changing incompatible network settings.
 
-To run a network on Kubernetes, one producer, miner or wallet per pod, see
+To run a network on Kubernetes, one producer, miner or transaction simulator per pod, see
 [`deploy/k8s`](../deploy/k8s/README.md).
 
 ## A miner on a producer's mining RPC
@@ -233,61 +233,61 @@ policy applies by the next block. Account 0 can co-sign without sending a transa
 Both keys sign each payment. The transfer waits at least 3 minutes and the first block at or
 after its due time, rounded up to the minute, releases it unless it was canceled or lacks funds.
 
-Account 5, one of these, is the one account with recovery on: its guardian, account 0, may
-replace its keys alone, the network's shortest transfer delay (its owner delay, the shortest
-recovery delay it may set) after the block that requests it. Its recovery key is derived as the funded keys are, under
-another tag (`RECOVERY_KEY_TAG` in `crates/starknet-pq-devnet/src/chain_params.rs`), so
-anyone can derive it too. At nonce 1 after setup, account 0 signs a recovery alone.
-That change makes the recovery key the account's one key, at a threshold of 1. Like every change it cancels the
-account's waiting payments, and the wallet sends nothing from the account until it is due; it
+Account 5, one of these, is the one account with recovery on: its guardian, account 0, may replace
+its keys alone, the network's shortest transfer delay (its owner delay, the shortest recovery delay
+it may set) after the block that requests it. Its recovery key is derived as the funded keys are,
+under another tag (`RECOVERY_KEY_TAG` in `crates/starknet-pq-devnet/src/chain_params.rs`), so anyone
+can derive it too. At nonce 1 after setup, account 0 signs a recovery alone. That change makes the
+recovery key the account's one key, at a threshold of 1. Like every change it cancels the account's
+waiting payments, and the transaction simulator sends nothing from the account until it is due; it
 then signs the account's payments with the recovery key, with account 0's. When it starts, the
-wallet logs the account it recovers (`the wallet recovers this account by its guardian
-account=5 address=… recovery_key_hash=… nonce=1`), so that `spq_getAccount` can show the
-recovery: a `pending_change` whose `signer_set` is `guardian`, `due` once in force, and the
-recovery key alone in the config `in_force`. A devnet of fewer than 6 accounts has no account 5,
-and no recovery.
+simulator logs the account it recovers (`the transaction simulator recovers this account by its
+guardian account=5 address=… recovery_key_hash=… nonce=1`), so that `spq_getAccount` can show the
+recovery: a `pending_change` whose `signer_set` is `guardian`, `due` once in force, and the recovery
+key alone in the config `in_force`. A devnet of fewer than 6 accounts has no account 5, and no
+recovery.
 
 Every fourth funded account, those of index 3 modulo 4, waits ten block intervals instead, held
-within the network's transfer delays (at least the shortest, so 3 minutes under 18-second
-blocks, and at most 2 days, the longest), for its transfers and for its owner's
-config changes, so that the wallet can cancel its payments. Once a block includes one, the
-wallet sends that account's next transaction ahead of the other accounts' turns: a config
-change that changes nothing, signed by the account's key alone. Like every change it raises the
-account's cancel count, and the release phase that reaches the payment drops it as canceled
-(`spq_releases_total{effect="dropped_canceled"}`). A node refuses the account's transfers until
-the change is due, that long delay after its block, and the wallet sends nothing from the
+within the network's transfer delays (at least the shortest, so 3 minutes under 18-second blocks,
+and at most 2 days, the longest), for its transfers and for its owner's config changes, so that the
+transaction simulator can cancel its payments. Once a block includes one, the simulator sends that
+account's next transaction ahead of the other accounts' turns: a config change that changes nothing,
+signed by the account's key alone. Like every change it raises the account's cancel count, and the
+release phase that reaches the payment drops it as canceled
+(`spq_releases_total{effect="dropped_canceled"}`). A node refuses the account's transfers until the
+change is due, that long delay after its block, and the transaction simulator sends nothing from the
 account while the node shows that change not yet due.
 
-The same accounts then overdraw: a payment of 1,000,000,000 and, once a block includes it and
-again ahead of the other accounts' turns, a transfer from the account to itself of all its
-balance but the most that transfer can cost in fees. A block takes the second, since a request
-needs the balance to cover only its own fee and amounts, and so it spends the first one's
-amount while that one waits. The release phase pays the first and drops the second for
-insufficient funds (`spq_releases_total{effect="dropped_insufficient_funds"}`), unless the
-account received enough meanwhile to cover both, as when another of these accounts pays it its
-1,000,000,000; if it reaches the second first, both being due in the same second, it pays both,
-the second to the account itself. The wallet sends nothing from the account until neither waits
-or its balance covers both again.
+The same accounts then overdraw: a payment of 1,000,000,000 and, once a block includes it and again
+ahead of the other accounts' turns, a transfer from the account to itself of all its balance but the
+most that transfer can cost in fees. A block takes the second, since a request needs the balance to
+cover only its own fee and amounts, and so it spends the first one's amount while that one waits.
+The release phase pays the first and drops the second for insufficient funds
+(`spq_releases_total{effect="dropped_insufficient_funds"}`), unless the account received enough
+meanwhile to cover both, as when another of these accounts pays it its 1,000,000,000; if it reaches
+the second first, both being due in the same second, it pays both, the second to the account itself.
+The transaction simulator sends nothing from the account until neither waits or its balance covers
+both again.
 
-The network's watchtowers, the only accounts whose alerts it takes and the only ones a config
-may name as watchtowers (code 36 otherwise), are up to three funded accounts: those of even index
-just below the last one of even index, account 0 left out (504, 506 and 508 of 512; 248, 250 and
-252 of 256). A devnet of 5 to 8 accounts has as many as fit above account 0, and one of 2 to 4
-has none. Each signs alone, and anyone can derive its key. The devnet's wallet sends no alert;
+The network's watchtowers, the only accounts whose alerts it takes and the only ones a config may
+name as watchtowers (code 36 otherwise), are up to three funded accounts: those of even index just
+below the last one of even index, account 0 left out (504, 506 and 508 of 512; 248, 250 and 252 of
+256). A devnet of 5 to 8 accounts has as many as fit above account 0, and one of 2 to 4 has none.
+Each signs alone, and anyone can derive its key. The devnet's transaction simulator sends no alert;
 the accounts are at the top of the funded range so that a person can use them next to it.
 
-To use funded accounts by hand next to the devnet's wallet, start the wallet with
-`--wallet-accounts N` (`WALLET_ACCOUNTS=N scripts/devnet.sh`): it pays between the first `N`
-funded accounts only, and neither spends from the others nor pays them. With `N` the funded
+To use funded accounts by hand next to the devnet's transaction simulator, start it with
+`--tx-simulator-accounts N` (`TX_SIMULATOR_ACCOUNTS=N scripts/devnet.sh`): it pays between the first
+`N` funded accounts only, and neither spends from the others nor pays them. With `N` the funded
 count less twelve (500 of 512), that leaves the watchtowers to people too.
 
 ## Reading the logs
 
-Each process prints a status line every few seconds (`h=… tip=… peers=… pool=…`, and
-`proven=…`, the height where its proven chain ends; for the wallet also `sent`, `confirmed`,
-`pending`, and `waiting`, `released`, `dropped` for the payments of accounts whose transfers
-wait) and logs these events; a miner, which is no node, prints the status line of "A miner on a
-producer's mining RPC" above:
+Each process prints a status line every few seconds (`h=… tip=… peers=… pool=…`, and `proven=…`, the
+height where its proven chain ends; for the transaction simulator also `sent`, `confirmed`,
+`pending`, and `waiting`, `released`, `dropped` for the payments of accounts whose transfers wait)
+and logs these events; a miner, which is no node, prints the status line of "A miner on a producer's
+mining RPC" above:
 
 | Line | Meaning |
 |---|---|
@@ -297,8 +297,8 @@ producer's mining RPC" above:
 | `block production paused: no template` / `block production resumed` | the producer is catching up, then announcing candidates again |
 | `peer connected` / `peer disconnected … peers=N` | a connection opened or closed, with the count after it |
 | `configured peer unreachable … attempts=N` (warning) | a `--peer` address refuses connections; it is dialed again every 5 s |
-| `no peer: payments paused` (warning) / `connected: payments running` | the wallet lost or regained its producers |
-| `the wallet recovers this account by its guardian account=5 address=… recovery_key_hash=… nonce=1` | at the wallet's start: the account it has recovered, the hash of the key the recovery installs and the nonce it is sent at (above) |
+| `no peer: payments paused` (warning) / `connected: payments running` | the transaction simulator lost or regained its producers |
+| `the transaction simulator recovers this account by its guardian account=5 address=… recovery_key_hash=… nonce=1` | at the transaction simulator's start: the account it has recovered, the hash of the key the recovery installs and the nonce it is sent at (above) |
 
 `--verbose` adds the per-transaction and per-connection detail.
 
@@ -313,7 +313,7 @@ The others are gauges.
 
 | Metric | Meaning |
 |---|---|
-| `spq_info{network, scheme, role}` | always 1; `scheme` is the names of the network's schemes joined by commas; `role` is `producer`, `relay`, `wallet`, `prover` or `miner`. A miner's has `role` alone: it runs no node and knows no network id or scheme |
+| `spq_info{network, scheme, role}` | always 1; `scheme` is the names of the network's schemes joined by commas; `role` is `producer`, `relay`, `tx-simulator`, `prover` or `miner`. A miner's has `role` alone: it runs no node and knows no network id or scheme |
 | `spq_process_start_time_seconds` | when the process started |
 | `spq_difficulty_hashes`, `spq_block_interval_target_seconds` | expected hashes per block at the tip's target; the network's block interval, which the difficulty adjustment holds and the timeouts are multiples of |
 | `spq_chain_height`, `spq_chain_tip_hash_prefix` | the tip: its height, and the first six bytes of its hash as a number, equal on processes with the same tip |
@@ -344,11 +344,11 @@ The others are gauges.
 | `spq_miner_threads`, `spq_miner_hashes_total` | (miner) threads that hash, and the SHA-256d hashes they computed: its rate is the miner's hash rate |
 | `spq_miner_proofs_total{outcome}` | (miner) proofs of work it found: `accepted` and `refused` (the producer answered `submitauxblock` with `true` and with `false`), and `failed` (the call failed or timed out, or the miner dropped the proof without calling: its work was no longer among the last `createauxblock` answers it remembers) |
 | `spq_miner_polls_failed_total` | (miner) calls of `createauxblock` that gave no work: the call failed, timed out or answered what is not work |
-| `spq_wallet_accounts`, `spq_wallet_balance` | (wallet) its accounts and the sum of their balances |
-| `spq_wallet_txs_sent_total`, `spq_wallet_txs_confirmed`, `spq_wallet_txs_pending` | (wallet) payments sent, included now, and waiting for a block |
-| `spq_wallet_rebroadcasts_total`, `spq_wallet_txs_reverted_total` | (wallet) announcements repeated; confirmed payments a reorg took out |
-| `spq_wallet_transfers_waiting`, `spq_wallet_transfers_released`, `spq_wallet_transfers_dropped` | (wallet) payments of accounts with a transfer delay that the chain includes: those no block has released or dropped yet (a config change's cancel included, until a release phase drops it), those released, and those dropped, as the node's status index tells (a reorg can lower the last two) |
-| `spq_wallet_payment_interval_seconds`, `spq_wallet_payment_gas` | (wallet) the time between two payments and the gas of each from an account that pays in its block (one from an account whose transfers wait pays its guardian's signature and the weight of its release on top): the block interval over the first is the payments per block it paces, and that times the second about the gas per block. That is `TXS_PER_BLOCK` up to the interval's rounding down to the millisecond and its floor of 10 ms: 141 a minute paces 141.18, 1024 per 10 seconds 1000 |
-| `spq_wallet_inclusion_seconds` | (wallet) histogram: from sending a payment to first seeing it included, to the second and no finer than the wallet reads its accounts |
-| `spq_wallet_signing_seconds` | (wallet) histogram: time to sign a payment |
+| `spq_tx_simulator_accounts`, `spq_tx_simulator_balance` | (tx-simulator) its accounts and the sum of their balances |
+| `spq_tx_simulator_txs_sent_total`, `spq_tx_simulator_txs_confirmed`, `spq_tx_simulator_txs_pending` | (tx-simulator) payments sent, included now, and waiting for a block |
+| `spq_tx_simulator_rebroadcasts_total`, `spq_tx_simulator_txs_reverted_total` | (tx-simulator) announcements repeated; confirmed payments a reorg took out |
+| `spq_tx_simulator_transfers_waiting`, `spq_tx_simulator_transfers_released`, `spq_tx_simulator_transfers_dropped` | (tx-simulator) payments of accounts with a transfer delay that the chain includes: those no block has released or dropped yet (a config change's cancel included, until a release phase drops it), those released, and those dropped, as the node's status index tells (a reorg can lower the last two) |
+| `spq_tx_simulator_payment_interval_seconds`, `spq_tx_simulator_payment_gas` | (tx-simulator) the time between two payments and the gas of each from an account that pays in its block (one from an account whose transfers wait pays its guardian's signature and the weight of its release on top): the block interval over the first is the payments per block it paces, and that times the second about the gas per block. That is `TXS_PER_BLOCK` up to the interval's rounding down to the millisecond and its floor of 10 ms: 141 a minute paces 141.18, 1024 per 10 seconds 1000 |
+| `spq_tx_simulator_inclusion_seconds` | (tx-simulator) histogram: from sending a payment to first seeing it included, to the second and no finer than the transaction simulator reads its accounts |
+| `spq_tx_simulator_signing_seconds` | (tx-simulator) histogram: time to sign a payment |
 

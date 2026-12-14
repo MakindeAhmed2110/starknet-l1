@@ -43,7 +43,7 @@ fn config(peers: Vec<SocketAddr>) -> DevnetConfig {
         metrics_listen: None,
         api_listen: None,
         mining_rpc: None,
-        wallet_accounts: None,
+        tx_simulator_accounts: None,
         status_interval: Duration::from_secs(1),
         run_for: None,
         verbose: false,

@@ -3,18 +3,18 @@
 # the flows it covers have tests of their own in crates/starknet-pq-devnet/tests, and the
 # executor's tests cover the recovery (crates/starknet-pq-p2p/src/tx_execution_test.rs).
 #
-# Starts two block producers, a miner on the first one's mining calls and a wallet on localhost,
-# in memory, and checks from the nodes' metrics endpoints and the miner's status lines that the
-# chain grows, the miner's proofs made its blocks and they pay its producer, the
-# wallet's payments are included and its delayed ones wait, both producers are on the same tip,
-# and no process judged a signature or a block invalid; and from the second producer's JSON-RPC
-# API that it answers its health check and names a tip at that height, and that the account the
-# wallet has its guardian recover has that recovery pending. A devnet's delays are minutes, so
-# the run sees no delay out: the executor's tests follow delayed transfers to their release,
-# cancel or drop, and a recovery into force. Prints one line per step, so a failure names the
-# step that failed, and then the last lines of every log.
-# A process of this run that exits fails the run at once, so the figures read always come
-# from the processes started here, never from an earlier run still holding the ports.
+# Starts two block producers, a miner on the first one's mining calls and the transaction simulator
+# on localhost, in memory, and checks from the nodes' metrics endpoints and the miner's status lines
+# that the chain grows, the miner's proofs made its blocks and they pay its producer, the
+# simulator's payments are included and its delayed ones wait, both producers are on the same tip,
+# and no process judged a signature or a block invalid; and from the second producer's JSON-RPC API
+# that it answers its health check and names a tip at that height, and that the account the
+# simulator has its guardian recover has that recovery pending. A devnet's delays are minutes, so
+# the run sees no delay out: the executor's tests follow delayed transfers to their release, cancel
+# or drop, and a recovery into force. Prints one line per step, so a failure names the step that
+# failed, and then the last lines of every log. A process of this run that exits fails the run at
+# once, so the figures read always come from the processes started here, never from an earlier run
+# still holding the ports.
 #
 #   scripts/verify-devnet.sh
 #
@@ -57,7 +57,7 @@ trap 'exit 143' TERM
 # during the run.
 common=(--network 4242 --difficulty 9000000 --fixed-difficulty --block-interval-secs 1
     --funded-accounts 16 --status-secs 2 --run-secs "$run_secs")
-names=(producer-0 producer-1 wallet miner)
+names=(producer-0 producer-1 tx-simulator miner)
 metrics_ports=("$((base_port + 100))" "$((base_port + 101))" "$((base_port + 199))")
 api_port=$((base_port + 150))
 mining_port=$((base_port + 140))
@@ -76,10 +76,10 @@ pids+=($!)
     --metrics-listen "127.0.0.1:${metrics_ports[1]}" "${common[@]}" \
     >"$log_dir/producer-1.log" 2>&1 &
 pids+=($!)
-"$node_bin" wallet --listen "127.0.0.1:$((base_port + 99))" --peer "127.0.0.1:$base_port" \
+"$node_bin" tx-simulator --listen "127.0.0.1:$((base_port + 99))" --peer "127.0.0.1:$base_port" \
     --txs-per-block 4 \
     --metrics-listen "127.0.0.1:${metrics_ports[2]}" "${common[@]}" \
-    >"$log_dir/wallet.log" 2>&1 &
+    >"$log_dir/tx-simulator.log" 2>&1 &
 pids+=($!)
 # The miner reads the cookie once, when it starts: wait for the producer to write it.
 cookie_deadline=$((SECONDS + step_timeout_secs))
@@ -186,37 +186,38 @@ miner_proofs_accepted() {
 
 payments_included() {
     local confirmed sent
-    confirmed=$(metric 2 spq_wallet_txs_confirmed)
-    sent=$(metric 2 spq_wallet_txs_sent_total)
-    seen="wallet sent=${sent:-?} confirmed=${confirmed:-?}"
+    confirmed=$(metric 2 spq_tx_simulator_txs_confirmed)
+    sent=$(metric 2 spq_tx_simulator_txs_sent_total)
+    seen="tx-simulator sent=${sent:-?} confirmed=${confirmed:-?}"
     [ "${confirmed:-0}" -ge "$target_confirmed_payments" ]
 }
 
 # Every other funded account's payments wait at least 3 minutes, longer than the run: the
-# wallet saw one included and waiting for its release.
+# transaction simulator saw one included and waiting for its release.
 delayed_payments_wait() {
     local waiting
-    waiting=$(metric 2 spq_wallet_transfers_waiting)
-    seen="waiting: wallet ${waiting:-?}"
+    waiting=$(metric 2 spq_tx_simulator_transfers_waiting)
+    seen="waiting: tx-simulator ${waiting:-?}"
     [ "${waiting:-0}" -ge 1 ]
 }
 
-# One funded account has recovery on: at the nonce after setup the wallet sends a
+# One funded account has recovery on: at the nonce after setup the transaction simulator sends a
 # recovery its guardian signs alone, which makes the account's recovery key its one key at its
-# block's time plus 3 minutes, rounded up to the 60-second grid: up to 4 minutes after it. The wallet logs the account's address, the key's hash and the
-# recovery's nonce when it starts. The second producer's API shows the account at the nonce
-# past the recovery's, a key other than the recovery key in force, and the recovery pending: a
-# change its guardian signed alone, not due yet.
+# block's time plus 3 minutes, rounded up to the 60-second grid: up to 4 minutes after it. The
+# simulator logs the account's address, the key's hash and the recovery's nonce when it starts. The
+# second producer's API shows the account at the nonce past the recovery's, a key other than the
+# recovery key in force, and the recovery pending: a change its guardian signed alone, not due yet.
 recovery_line=""
 recovery_pending() {
     local address key_hash recovery_nonce account nonce in_force signer_set due
     [ -n "$recovery_line" ] \
-        || recovery_line=$(grep 'the wallet recovers this account' "$log_dir/wallet.log" || true)
+        || recovery_line=$(grep 'the transaction simulator recovers this account' \
+            "$log_dir/tx-simulator.log" || true)
     address=$(printf '%s' "$recovery_line" | sed -n 's/.* address=\([0-9a-f]*\).*/\1/p')
     key_hash=$(printf '%s' "$recovery_line" | sed -n 's/.* recovery_key_hash=\([0-9a-f]*\).*/\1/p')
     recovery_nonce=$(printf '%s' "$recovery_line" | sed -n 's/.* nonce=\([0-9][0-9]*\).*/\1/p')
     if [ -z "$address" ] || [ -z "$key_hash" ] || [ -z "$recovery_nonce" ]; then
-        seen="the wallet logged no account it recovers"
+        seen="the transaction simulator logged no account it recovers"
         return 1
     fi
     account=$(curl --silent --max-time 2 --noproxy '*' --header 'Content-Type: application/json' \
@@ -282,9 +283,9 @@ step "the chain reaches height $target_height on every process" chain_grows
 step "the second producer's API passes its health check and names the tip" api_answers
 step "the miner's proofs were accepted for the chain's blocks, which pay its producer" \
     miner_proofs_accepted
-step "the wallet's payments are included in blocks" payments_included
-step "the wallet's delayed payments wait for their release" delayed_payments_wait
-step "the wallet's recovery is pending, signed by the guardian, and its key not yet in force" \
+step "the transaction simulator's payments are included in blocks" payments_included
+step "the transaction simulator's delayed payments wait for their release" delayed_payments_wait
+step "the transaction simulator's recovery is pending, signed by the guardian, and its key not yet in force" \
     recovery_pending
 step "both producers are on the same tip" producers_agree
 step "no signature or block was judged invalid" nothing_invalid

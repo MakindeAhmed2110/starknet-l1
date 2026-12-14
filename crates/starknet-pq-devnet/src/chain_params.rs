@@ -93,13 +93,14 @@ pub const MAX_ALERT_TIP: u128 = 1_000;
 /// seconds: the shortest an account with a guardian may set.
 pub const FUNDED_TRANSFER_DELAY_SECS: u64 = MIN_TRANSFER_DELAY_SECS;
 /// The transfer delay and the owner delay of a funded account of index 3 modulo 4, in block
-/// intervals ([`ChainParams::long_delay_secs`]): long enough that the network's wallet has a
-/// block include the account's next transaction, a config change that cancels the account's
-/// waiting transfer, before a block releases that transfer.
+/// intervals ([`ChainParams::long_delay_secs`]): long enough that the network's transaction
+/// simulator has a block include the account's next transaction, a config change that cancels
+/// the account's waiting transfer, before a block releases that transfer.
 pub const LONG_DELAY_BLOCK_INTERVALS: u64 = 10;
-/// The one funded account with recovery on: its guardian, account 0, may replace its key alone,
-/// and the network's wallet has it do so once ([`crate::fake_payments::RECOVERY_NONCE`]). It
-/// has the short delay. A devnet of fewer than six accounts has no recovery account.
+/// The one funded account with recovery on: its guardian, account 0, may replace its key alone, and
+/// the network's transaction simulator has it do so once
+/// ([`crate::fake_payments::RECOVERY_NONCE`]). It has the short delay. A devnet of fewer than six
+/// accounts has no recovery account.
 pub const RECOVERED_ACCOUNT_INDEX: u64 = 5;
 // It has a guardian, and the short delay.
 const _: () = assert!(RECOVERED_ACCOUNT_INDEX % 2 == 1 && !has_long_delay(RECOVERED_ACCOUNT_INDEX));
@@ -160,13 +161,14 @@ pub struct ChainParams {
     pub schemes: SchemeSet,
     /// Accounts the genesis state funds, [`MIN_FUNDED_ACCOUNTS`] to [`MAX_FUNDED_ACCOUNTS`], of
     /// all the schemes together. An account has one transaction waiting for a block at a time,
-    /// so this is also the most transactions of the network's wallet a block can hold.
+    /// so this is also the most transactions of the network's transaction simulator a block
+    /// can hold.
     pub num_funded_accounts: u64,
-    /// The block interval, in seconds, at least 1. The timeouts are multiples of it: how
-    /// long a transaction waits aside, when a pending block is forgotten, when the wallet
+    /// The block interval, in seconds, at least 1. The timeouts are multiples of it: how long a
+    /// transaction waits aside, when a pending block is forgotten, when the transaction simulator
     /// announces again. With a difficulty adjustment the network holds it; without one the
-    /// difficulty and the hash rate decide the real interval, and this should be set to what
-    /// they give.
+    /// difficulty and the hash rate decide the real interval, and this should be set to what they
+    /// give.
     pub block_interval_secs: u64,
     /// Blocks per difficulty adjustment, at least 2; `None` keeps the difficulty fixed at
     /// `difficulty`.
@@ -181,7 +183,8 @@ pub struct ChainParams {
 /// those of odd index, has account 0 as its guardian and transfers that wait
 /// [`FUNDED_TRANSFER_DELAY_SECS`], or [`ChainParams::long_delay_secs`] for those of index 3
 /// modulo 4. Account [`RECOVERED_ACCOUNT_INDEX`] alone has recovery on, and a recovery key
-/// anyone can derive too. The wallet installs non-default policies at nonce zero.
+/// anyone can derive too. The transaction simulator installs non-default policies at nonce
+/// zero.
 pub struct FundedAccounts {
     keys: Vec<Arc<SigningKey>>,
     /// The intended definition of each account, in account order.
@@ -282,7 +285,8 @@ impl FundedAccounts {
             .filter(|_| index as u64 == RECOVERED_ACCOUNT_INDEX)
     }
 
-    /// The address funded at genesis, independent of the wallet's policy.
+    /// The address funded at genesis, independent of the policy the transaction simulator
+    /// installs.
     pub fn address(&self, index: usize) -> Address {
         self.keys[index].address()
     }
@@ -292,7 +296,8 @@ impl FundedAccounts {
         &self.definitions[index]
     }
 
-    /// Wallet accounts with their intended definitions, guardians and recovery keys.
+    /// The accounts as a wallet of the `starknet-pq-wallet` library holds them, with their
+    /// intended definitions, guardians and recovery keys.
     pub fn wallet_accounts(&self) -> Vec<WalletAccount> {
         let mut accounts: Vec<WalletAccount> = Vec::with_capacity(self.keys.len());
         for (index, (key, definition)) in self.keys.iter().zip(&self.definitions).enumerate() {
@@ -432,10 +437,10 @@ impl ChainParams {
     /// highest first, account 0 left out (504, 506 and 508 of 512). A devnet of 5 to 8
     /// accounts has fewer, and one of 2 to 4 has none. An account of even index
     /// signs alone ([`funded_definition`]), so its key alone sends its alerts, and anyone can
-    /// derive it. They are at the top of the funded range, which the network's wallet leaves
-    /// to people when it runs with `--wallet-accounts` below the funded count, so a person who
-    /// raises an alert does not race that wallet for the account's nonce. The last even one is
-    /// left out: the demo wallet's faucet.
+    /// derive it. They are at the top of the funded range, which the network's transaction
+    /// simulator leaves to people when it runs with `--tx-simulator-accounts` below the funded
+    /// count, so a person who raises an alert does not race the simulator for the account's
+    /// nonce. The last even one is left out: the demo wallet's faucet.
     pub fn watchtower_indexes(&self) -> Vec<u64> {
         let last_even = self.num_funded_accounts.saturating_sub(1) & !1;
         (1..=NUM_WATCHTOWERS)

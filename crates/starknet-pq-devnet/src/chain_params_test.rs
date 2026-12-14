@@ -293,9 +293,9 @@ fn node_config_validates_for_a_relay_node_and_a_producer() {
     assert_eq!(relay.validate(), Ok(()));
     assert_eq!(relay.producer, None);
     assert!(relay.relay_txs);
-    let wallet = params(7, 10).node_config(accounts.genesis_accounts(), false, None);
-    assert_eq!(wallet.validate(), Ok(()));
-    assert!(!wallet.relay_txs);
+    let tx_simulator = params(7, 10).node_config(accounts.genesis_accounts(), false, None);
+    assert_eq!(tx_simulator.validate(), Ok(()));
+    assert!(!tx_simulator.relay_txs);
     assert_eq!(relay.genesis, params(7, 10).genesis());
     assert_eq!(relay.genesis_accounts, accounts.genesis_accounts());
     assert_eq!(

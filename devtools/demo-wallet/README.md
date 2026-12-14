@@ -64,9 +64,9 @@ another format it says it needs an update, and sends nothing the node would take
   account: when it is busy, Mint waits for the next block and tries again, up to 5 times.
 - **The last twelve funded accounts** (500 to 511 of 512) are left to people: the faucet and,
   for people who want a funded key, the other eleven. The wallet reads how many accounts the
-  devnet funds from the node. The devnet's load wallet stays off them when it runs with
-  `--wallet-accounts` set to the funded count less twelve (`WALLET_ACCOUNTS=500` of 512);
-  otherwise it races anyone using those accounts for their nonces, the faucet included.
+  devnet funds from the node. The devnet's transaction simulator stays off them when it runs
+  with `--tx-simulator-accounts` set to the funded count less twelve (`TX_SIMULATOR_ACCOUNTS=500`
+  of 512); otherwise it races anyone using those accounts for their nonces, the faucet included.
 
 ## Checks off
 
@@ -136,7 +136,7 @@ that serves the API at that URL, such as a devnet from the repository root, whos
 accounts leave 244 to 255 to people:
 
 ```bash
-API_PORT=9545 WALLET_ACCOUNTS=244 scripts/devnet.sh 1
+API_PORT=9545 TX_SIMULATOR_ACCOUNTS=244 scripts/devnet.sh 1
 ```
 
 | Variable | What | Default |

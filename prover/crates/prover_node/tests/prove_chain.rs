@@ -2,12 +2,12 @@
 //! ranges, the records and one chain proof, which the stable verifier accepts for the entries
 //! of the chain's transactions.
 //!
-//! A producer and a miner make blocks, and a wallet sends a few payments signed with
-//! SLH-BLAKE2s-128s and is then stopped, so the transactions are fixed while the chain goes
-//! on with empty blocks. The prover's node follows the chain, verifying signatures. The
-//! prover proves under the insecure test format on one proving worker that connects to it
-//! over localhost: one range per block with transactions (N = 1), each block taken once one
-//! block is above it (D = 1). Blocks without transactions close no range.
+//! A producer and a miner make blocks, and the transaction simulator sends a few payments signed
+//! with SLH-BLAKE2s-128s and is then stopped, so the transactions are fixed while the chain goes on
+//! with empty blocks. The prover's node follows the chain, verifying signatures. The prover proves
+//! under the insecure test format on one proving worker that connects to it over localhost: one
+//! range per block with transactions (N = 1), each block taken once one block is above it (D = 1).
+//! Blocks without transactions close no range.
 //!
 //! A false worker connects first, says of the first range it is given that it cannot be
 //! proven, and leaves: the prover gives that range to the workers again and loses nothing
@@ -52,11 +52,11 @@ use tokio::net::TcpStream;
 const TEST_DIFFICULTY: u64 = 100_000;
 const WAIT: Duration = Duration::from_secs(300);
 const FORMAT: ProofFormat = ProofFormat::InsecureTest;
-/// Slow enough that the wallet is stopped after a few payments.
+/// Slow enough that the transaction simulator is stopped after a few payments.
 const PAYMENT_INTERVAL: Duration = Duration::from_secs(2);
-/// Payments in blocks before the wallet is stopped: more than the funded accounts, from each
-/// of which the wallet pays in turn, so that a later transaction of an account is proven too,
-/// under the keys of its config in force.
+/// Payments in blocks before the transaction simulator is stopped: more than the funded accounts,
+/// from each of which the transaction simulator pays in turn, so that a later transaction of an
+/// account is proven too, under the keys of its config in force.
 const MIN_PAYMENTS: usize = 5;
 
 const PARAMS: ChainParams = ChainParams {
@@ -68,8 +68,8 @@ const PARAMS: ChainParams = ChainParams {
     difficulty_period_blocks: None,
 };
 
-/// A producer with `producer_id`, a wallet with `payment_interval`, or else a node that does
-/// neither.
+/// A producer with `producer_id`, the transaction simulator with `payment_interval`, or else a node
+/// that does neither.
 fn config(
     peers: Vec<SocketAddr>,
     producer_id: Option<u64>,
@@ -91,7 +91,7 @@ fn config(
         metrics_listen: None,
         api_listen: None,
         mining_rpc: None,
-        wallet_accounts: None,
+        tx_simulator_accounts: None,
         verbose: false,
         proof_format: None,
         replace_proven_signatures: false,
@@ -166,7 +166,7 @@ async fn a_prover_proves_its_node_s_chain_into_one_chain_proof() {
     let miner = LocalMiner::launch(&producer, reward_address(1))
         .await
         .unwrap();
-    let wallet = launch(&config(vec![producer_addr], None, Some(PAYMENT_INTERVAL)))
+    let tx_simulator = launch(&config(vec![producer_addr], None, Some(PAYMENT_INTERVAL)))
         .await
         .unwrap();
     // The prover's node: it does not mine and keeps no pool, and has the format's verifier.
@@ -194,7 +194,7 @@ async fn a_prover_proves_its_node_s_chain_into_one_chain_proof() {
         blocks.len() >= 2 && payments >= MIN_PAYMENTS
     })
     .await;
-    wallet.shutdown().await;
+    tx_simulator.shutdown().await;
     // The transactions are fixed once the node holds every block the producer does and a
     // block is above the last one with transactions.
     wait_for("the chain's transactions to settle", || async {
