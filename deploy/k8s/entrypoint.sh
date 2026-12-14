@@ -186,6 +186,10 @@ miner)
         --mining-cookie-file "${MINING_COOKIE_FILE:-/mining/cookie}"
         --reward-address "${REWARD_ADDRESS:-$(printf '%064x' "$((ordinal % producers + 1))")}"
         --threads "${MINER_THREADS:-1}" --status-secs "${STATUS_SECS:-30}")
+    # Its hashes, proofs and failed polls, on the same port as a node's metrics.
+    if [ "$metrics_port" != 0 ]; then
+        args+=(--metrics-listen "0.0.0.0:$metrics_port")
+    fi
     ;;
 wallet)
     command=wallet

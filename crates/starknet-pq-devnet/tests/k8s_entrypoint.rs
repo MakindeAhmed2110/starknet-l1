@@ -228,6 +228,7 @@ fn the_manifests_agree_on_the_metrics_port() {
     assert!(manifest("config.yaml").contains("\n  METRICS_PORT: \"9464\"\n"));
     for pods in [
         "producers.yaml",
+        "miner.yaml",
         "wallet.yaml",
         "api.yaml",
         "prover/prover.yaml",
@@ -238,9 +239,10 @@ fn the_manifests_agree_on_the_metrics_port() {
         assert!(pods.contains("        prometheus.io/port: \"9464\"\n"));
     }
     assert!(manifest("pod-monitoring.yaml").contains("    - port: metrics\n"));
-    // A miner is no node: it has no metrics port and no port to probe.
+    // A miner is no node: its one port is the metrics port, and it has none to probe.
     let miner = manifest("miner.yaml");
-    assert!(!miner.contains("containerPort") && !miner.contains("Probe:"));
+    assert_eq!(miner.matches("containerPort").count(), 1);
+    assert!(!miner.contains("Probe:"));
 }
 
 /// Each pod with a node (producers, wallet, API node, prover) keeps its chain on a
@@ -329,13 +331,10 @@ fn every_kind_of_pod_is_deployed_and_scraped() {
         )));
         assert!(pods.contains(&format!("        app: {app}\n")));
     }
-    // Every pod with a node is scraped; a miner and a proving worker have no node and serve
-    // no metrics.
-    assert!(
-        manifest("pod-monitoring.yaml").contains(
-            "        values: [spq-producer, spq-wallet, spq-api, spq-prover, spq-syncer]\n"
-        )
-    );
+    // Every pod with a node is scraped, and so is a miner; a proving worker serves no metrics.
+    assert!(manifest("pod-monitoring.yaml").contains(
+        "        values: [spq-producer, spq-miner, spq-wallet, spq-api, spq-prover, spq-syncer]\n"
+    ));
 }
 
 #[test]
@@ -758,14 +757,9 @@ fn a_miner_pod_is_no_node_and_mines_on_the_producer_of_its_ordinal_for_that_prod
     let env = [("ROLE", "miner")];
     let words = entrypoint(&env).unwrap();
     assert_eq!(words[0], "miner");
-    // None of a node's flags: the parser of this miner takes none and would refuse the line.
-    for node_flag in [
-        "--listen",
-        "--network",
-        "--data-dir",
-        "--peer",
-        "--metrics-listen",
-    ] {
+    // None of these flags of a node: the miner's parser takes none of them and would refuse
+    // the line. It takes `--metrics-listen`, checked below.
+    for node_flag in ["--listen", "--network", "--data-dir", "--peer"] {
         assert!(!words.contains(&node_flag.to_string()), "{words:?}");
     }
     let first = parsed_miner(&env);
@@ -782,6 +776,12 @@ fn a_miner_pod_is_no_node_and_mines_on_the_producer_of_its_ordinal_for_that_prod
     assert_eq!(first.num_threads.map(u16::from), Some(1));
     assert_eq!(first.status_interval, Duration::from_secs(30));
     assert_eq!(first.run_for, None);
+    // Its metrics on the port every node's are on, or none with that port at 0.
+    assert_eq!(first.metrics_listen, Some("0.0.0.0:9464".parse().unwrap()));
+    let moved = parsed_miner(&[("ROLE", "miner"), ("METRICS_PORT", "9500")]);
+    assert_eq!(moved.metrics_listen, Some("0.0.0.0:9500".parse().unwrap()));
+    let without = parsed_miner(&[("ROLE", "miner"), ("METRICS_PORT", "0")]);
+    assert_eq!(without.metrics_listen, None);
 
     // The replicas are spread over the three producers, and wrap around.
     for (pod, host_and_port, producer_id) in [

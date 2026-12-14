@@ -302,7 +302,7 @@ the wallet's `confirmed` follows `sent`.
 
 ## Metrics
 
-Every pod with a node, the prover's and the syncer's included, answers `GET /metrics` on
+Every pod with a node, the prover's and the syncer's included, and every miner answers `GET /metrics` on
 port 9464 (`METRICS_PORT` in `config.yaml`; `0` turns it off) with its figures in the Prometheus text format: the status line's and a few more, listed
 in [`docs/DEVNET.md`](../../docs/DEVNET.md#metrics). Counters count since the pod started, so they start over at a
 restart, which `rate()` and `increase()` allow for.
