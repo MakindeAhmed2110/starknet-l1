@@ -31,8 +31,9 @@ To run a network on Kubernetes, one producer, miner or wallet per pod, see
 is logged and the next one is made a second later; no proof is handed in twice.
 
 It prints what it mines on, then a status line every `--status-secs`:
-`miner: hashes … | proofs accepted … refused … failed … | polls failed …`. It has no metrics
-endpoint yet. A producer run with `--mining-listen` serves the two calls (below).
+`miner: hashes … | proofs accepted … refused … failed … | polls failed …`. With
+`--metrics-listen ADDR` it answers `GET /metrics` with the same figures ("Metrics", below). A
+producer run with `--mining-listen` serves the two calls (below).
 
 `scripts/devnet.sh 3` runs the network with such miners: every producer serves the mining calls
 on a port of its own (`BASE_PORT+40+i`) and writes its cookie to
@@ -296,14 +297,15 @@ producer's mining RPC" above:
 ## Metrics
 
 With `--metrics-listen ADDR` a process answers `GET /metrics` on `ADDR` with its figures in the
-Prometheus text format, read at the moment of the scrape. The endpoint is not authenticated.
+Prometheus text format, read at the moment of the scrape. A miner, which runs no node, has only
+`spq_info`, `spq_process_start_time_seconds` and the rows marked (miner). The endpoint is not authenticated.
 Names ending in `_total` are counters since the process started. The four marked as histograms
 count since the process started too, as `_bucket{le}`, `_sum` and `_count` series in seconds.
 The others are gauges.
 
 | Metric | Meaning |
 |---|---|
-| `spq_info{network, scheme, role}` | always 1; `role` is `producer`, `relay`, `wallet` or `prover` |
+| `spq_info{network, scheme, role}` | always 1; `role` is `producer`, `relay`, `wallet`, `prover` or `miner`. A miner's has `role` alone: it runs no node and knows no network id or scheme |
 | `spq_process_start_time_seconds` | when the process started |
 | `spq_difficulty_hashes`, `spq_block_interval_target_seconds` | expected hashes per block at the tip's target; the network's block interval, which the difficulty adjustment holds and the timeouts are multiples of |
 | `spq_chain_height`, `spq_chain_tip_hash_prefix` | the tip: its height, and the first six bytes of its hash as a number, equal on processes with the same tip |
@@ -331,6 +333,9 @@ The others are gauges.
 | `spq_mining_calls_total{method}` | (with `--mining-listen`) calls on the mining port that reached a method: `createauxblock`, `submitauxblock`, `help`, `getnetworkinfo`, and `other` for every method the port does not serve |
 | `spq_mining_submissions_total{outcome}` | (with `--mining-listen`) calls of `submitauxblock` that were answered (one whose caller hangs up first is counted by its method alone), by what became of them: `stored` (answered `true`, the block joined the chain); `proof_fails`, `transaction_gone` and `not_connected` (answered `false`: the proof fails, or passes and a transaction of the block is gone, or its state validation fails); and by error code `wrong_params` (-1), `wrong_type` (-3), `unknown_block` (-8), `syncing` (-10), `undecodable_proof` (-22) and `internal` (-32603) |
 | `spq_mining_requests_refused_total{reason}` | (with `--mining-listen`) requests the mining port refused before it read a method: `authentication` (401), `malformed` (what is not an HTTP request, another path or HTTP method, a body that broke off, or a body that is not one call), `too_large` (413), `timed_out` (a body that did not arrive in time, or a connection closed before its first request's head did) and `over_capacity` (429) |
+| `spq_miner_threads`, `spq_miner_hashes_total` | (miner) threads that hash, and the SHA-256d hashes they computed: its rate is the miner's hash rate |
+| `spq_miner_proofs_total{outcome}` | (miner) proofs of work it found: `accepted` and `refused` (the producer answered `submitauxblock` with `true` and with `false`), and `failed` (the call failed or timed out, or the miner dropped the proof without calling: its work was no longer among the last `createauxblock` answers it remembers) |
+| `spq_miner_polls_failed_total` | (miner) calls of `createauxblock` that gave no work: the call failed, timed out or answered what is not work |
 | `spq_wallet_accounts`, `spq_wallet_balance` | (wallet) its accounts and the sum of their balances |
 | `spq_wallet_txs_sent_total`, `spq_wallet_txs_confirmed`, `spq_wallet_txs_pending` | (wallet) payments sent, included now, and waiting for a block |
 | `spq_wallet_rebroadcasts_total`, `spq_wallet_txs_reverted_total` | (wallet) announcements repeated; confirmed payments a reorg took out |

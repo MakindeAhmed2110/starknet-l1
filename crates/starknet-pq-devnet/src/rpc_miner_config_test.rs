@@ -129,6 +129,7 @@ fn the_two_required_flags_give_the_defaults() {
     assert!(matches!(config.credential, RpcMinerCredential::None));
     assert_eq!(config.reward_address, reward_address());
     assert_eq!(config.num_threads, None);
+    assert_eq!(config.metrics_listen, None);
     assert_eq!(config.status_interval, Duration::from_secs(5));
     assert_eq!(config.run_for, None);
     assert!(!config.verbose);
@@ -143,6 +144,8 @@ fn every_flag_applies() {
         "s3cret",
         "--threads",
         "3",
+        "--metrics-listen",
+        "0.0.0.0:9464",
         "--status-secs",
         "9",
         "--run-secs",
@@ -155,6 +158,7 @@ fn every_flag_applies() {
     };
     assert_eq!(authorization(credentials), POOL_AUTHORIZATION);
     assert_eq!(config.num_threads, NonZeroU16::new(3));
+    assert_eq!(config.metrics_listen, Some("0.0.0.0:9464".parse().unwrap()));
     assert_eq!(config.status_interval, Duration::from_secs(9));
     assert_eq!(config.run_for, Some(Duration::from_secs(40)));
     assert!(config.verbose);
@@ -267,6 +271,17 @@ fn a_command_line_that_lacks_or_garbles_a_flag_starts_no_miner() {
             flag: "--mining-rpc".to_owned()
         })
     );
+    // The metrics endpoint is an `ip:port`: a name is not resolved.
+    for value in ["miner-0:9464", "9464", "0.0.0.0"] {
+        assert_eq!(
+            parse_with(&["--metrics-listen", value]).unwrap_err(),
+            RpcMinerCliError::Cli(CliError::NotAnAddress {
+                flag: "--metrics-listen".to_owned(),
+                value: value.to_owned(),
+            }),
+            "{value}"
+        );
+    }
     // The flags of the miner that is a peer are not this miner's.
     for flag in [
         "--peer",

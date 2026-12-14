@@ -42,8 +42,8 @@ use crate::chain_params::{
 use crate::difficulty_adjustment::DifficultyAdjustment;
 use crate::fake_payments::{FakePayments, MIN_PAYMENT_INTERVAL, RECOVERY_NONCE, fake_payment_gas};
 use crate::metrics_endpoint::{
-    MAX_CONCURRENT_SCRAPES, MetricsSnapshot, ProcessInfo, Role, WalletLoad, answer_scrape, render,
-    render_mining_port,
+    ACCEPT_RETRY_DELAY, MAX_CONCURRENT_SCRAPES, MetricsSnapshot, ProcessInfo, Role, WalletLoad,
+    answer_scrape, next_scrape, render, render_mining_port,
 };
 use crate::mining_rpc_config::MiningRpcConfig;
 
@@ -52,8 +52,6 @@ use crate::mining_rpc_config::MiningRpcConfig;
 pub const REBROADCAST_AFTER_INTERVALS: u64 = 6;
 /// A wallet remembers the transactions it sent this many nonces back, for reorgs.
 pub const WALLET_KEEP_NONCES: u64 = 16;
-/// How long the metrics endpoint waits after a connection it could not accept.
-const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(100);
 /// The database file inside a process's data directory.
 pub const STORAGE_FILE_NAME: &str = "chain.redb";
 
@@ -640,7 +638,6 @@ pub async fn run_with(
                     }
                     Err(error) => {
                         warn!(target: "devnet::metrics", %error, "metrics connection not accepted");
-                        // An accept that fails for lack of file descriptors fails again at once.
                         tokio::time::sleep(ACCEPT_RETRY_DELAY).await;
                     }
                 },
@@ -706,14 +703,6 @@ async fn task_end(task: Option<&mut JoinHandle<TaskStopped>>) -> String {
             Ok(stopped) => stopped.to_string(),
             Err(join_error) => join_error.to_string(),
         },
-        None => std::future::pending().await,
-    }
-}
-
-/// The next connection to the metrics endpoint; never, without an endpoint.
-async fn next_scrape(metrics_listener: Option<&TcpListener>) -> io::Result<tokio::net::TcpStream> {
-    match metrics_listener {
-        Some(metrics_listener) => metrics_listener.accept().await.map(|(stream, _)| stream),
         None => std::future::pending().await,
     }
 }

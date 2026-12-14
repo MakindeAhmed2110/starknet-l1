@@ -1,3 +1,4 @@
+use std::net::SocketAddr;
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -64,6 +65,7 @@ impl StubProducer {
             credential,
             reward_address: reward_address(),
             num_threads: NonZeroU16::new(1),
+            metrics_listen: None,
             status_interval: Duration::from_secs(3600),
             run_for: None,
             verbose: false,
@@ -294,6 +296,126 @@ async fn a_run_writes_a_status_line_at_every_interval() {
         lines.last().copied(),
         Some(last_status.to_string().as_str())
     );
+}
+
+/// A writer whose lines a test reads while a run writes them.
+#[derive(Clone, Default)]
+struct SharedOut(Arc<Mutex<Vec<u8>>>);
+
+impl SharedOut {
+    fn text(&self) -> String {
+        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+    }
+}
+
+impl Write for SharedOut {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The whole answer to `GET /metrics` at `metrics_addr`.
+async fn scrape(metrics_addr: &str) -> String {
+    let mut stream = TcpStream::connect(metrics_addr).await.unwrap();
+    stream
+        .write_all(b"GET /metrics HTTP/1.1\r\nHost: miner\r\n\r\n")
+        .await
+        .unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).await.unwrap();
+    answer
+}
+
+/// The value of the sample `series` in the answer to a scrape.
+fn sample_value(answer: &str, series: &str) -> u64 {
+    answer
+        .lines()
+        .find_map(|line| line.strip_prefix(series)?.strip_prefix(' '))
+        .unwrap_or_else(|| panic!("no sample {series}:\n{answer}"))
+        .parse()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_run_with_a_metrics_address_answers_scrapes_with_its_figures() {
+    // One hash in two meets the easiest target.
+    let producer = StubProducer::start(CompactTarget::EASIEST).await;
+    let mut config = producer.config(RpcMinerCredential::None);
+    config.metrics_listen = Some(SocketAddr::from(([127, 0, 0, 1], 0)));
+    config.run_for = Some(DEADLINE);
+    let out = SharedOut::default();
+    let mut run_out = out.clone();
+    let running = tokio::spawn(async move { run(config, &mut run_out).await });
+
+    let metrics_addr = eventually("the line that says where the metrics are", || {
+        out.text()
+            .lines()
+            .find_map(|line| line.strip_prefix("metrics on ").map(str::to_owned))
+    })
+    .await;
+    let accepted = "spq_miner_proofs_total{outcome=\"accepted\"}";
+    // Scraped again until the producer accepted a proof: then the counts have moved.
+    let answer = tokio::time::timeout(DEADLINE, async {
+        loop {
+            let answer = scrape(&metrics_addr).await;
+            if sample_value(&answer, accepted) >= 1 {
+                return answer;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("a scrape that counts an accepted proof");
+    running.abort();
+
+    assert!(answer.starts_with("HTTP/1.1 200 OK\r\n"), "{answer}");
+    assert!(
+        answer.contains("\nspq_info{role=\"miner\"} 1\n"),
+        "{answer}"
+    );
+    assert_eq!(sample_value(&answer, "spq_miner_threads"), 1);
+    assert!(
+        sample_value(&answer, "spq_miner_hashes_total") >= 1,
+        "{answer}"
+    );
+    assert_eq!(
+        sample_value(&answer, "spq_miner_proofs_total{outcome=\"refused\"}"),
+        0
+    );
+    assert_eq!(sample_value(&answer, "spq_miner_polls_failed_total"), 0);
+    assert_eq!(
+        out.text().lines().next(),
+        Some(format!("mining the work of {} on 1 threads", producer.host_and_port).as_str())
+    );
+}
+
+#[tokio::test]
+async fn a_run_whose_metrics_address_is_taken_starts_nothing() {
+    let producer = StubProducer::start(CompactTarget::HARDEST).await;
+    let taken = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    // A cookie file that is not there: a miner launched before the bind would fail on it
+    // first, so the error tells the order.
+    let directory = tempfile::tempdir().unwrap();
+    let mut config = producer.config(RpcMinerCredential::CookieFile(
+        directory.path().join("no-cookie"),
+    ));
+    config.metrics_listen = Some(taken.local_addr().unwrap());
+    let mut out = Vec::new();
+
+    let error = run(config, &mut out).await.unwrap_err();
+
+    assert!(
+        matches!(&error, RpcMinerError::Io(io_error) if io_error.kind() == io::ErrorKind::AddrInUse),
+        "{error}"
+    );
+    assert_eq!(out, b"");
+    // The port is bound before the miner starts: it never called.
+    assert_eq!(producer.calls(), []);
 }
 
 #[tokio::test]

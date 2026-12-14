@@ -5,6 +5,8 @@
 //! not encrypted, and it answers one small request per connection.
 
 use core::fmt::{self, Write as _};
+use core::num::NonZeroU16;
+use std::io;
 use std::time::Duration;
 
 use starknet_pq_api::mining_counters::{
@@ -22,9 +24,10 @@ use starknet_pq_p2p::units::NetworkId;
 use starknet_pq_pow::work::Work;
 use starknet_pq_wallet::wallet::WalletTimings;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
+use tokio::net::{TcpListener, TcpStream};
 
 use crate::devnet_producer::DevnetStatus;
+use crate::rpc_miner::RpcMinerStatus;
 
 /// The path a scrape asks for.
 pub const METRICS_PATH: &str = "/metrics";
@@ -34,6 +37,9 @@ pub const MAX_REQUEST_BYTES: usize = 8 * 1024;
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 /// Scrapes answered at the same time; a connection beyond them is closed unanswered.
 pub const MAX_CONCURRENT_SCRAPES: usize = 16;
+/// How long the endpoint waits after an accept that failed: one that fails for lack of file
+/// descriptors fails again at once.
+pub const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(100);
 
 /// The end of a request's head.
 const HEAD_END: &[u8] = b"\r\n\r\n";
@@ -49,6 +55,8 @@ pub enum Role {
     Wallet,
     /// Follows the chain and proves its authorizations (design §8.9): `spq-prover prove`.
     Prover,
+    /// Hashes the work of one producer's mining calls and runs no node: `spq-devnet miner`.
+    Miner,
 }
 
 impl Role {
@@ -59,6 +67,7 @@ impl Role {
             Self::Relay => "relay",
             Self::Wallet => "wallet",
             Self::Prover => "prover",
+            Self::Miner => "miner",
         }
     }
 }
@@ -279,6 +288,64 @@ pub fn render_mining_port(counts: &MiningCounts) -> String {
     for (reason, count) in RequestRefusal::ALL.into_iter().zip(counts.refusals) {
         out.sample(name, &format!("reason=\"{}\"", reason.label()), count);
     }
+    out.0
+}
+
+/// What does not change while a miner runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MinerInfo {
+    /// Threads that hash.
+    pub num_threads: NonZeroU16,
+    /// When the process started, in seconds since the Unix epoch.
+    pub start_time_secs: u64,
+}
+
+/// A miner's figures (`spq-devnet miner`) in the Prometheus text exposition format: the body
+/// of the answer to a scrape of a miner. A miner runs no node, so it has none of [`render`]'s
+/// figures, and its `spq_info` has the role alone: it knows no network id or signature scheme.
+/// The counters count since the process started and wrap, as the status line's do.
+pub fn render_miner(info: &MinerInfo, status: &RpcMinerStatus) -> String {
+    let mut out = Exposition::new();
+    out.open(
+        "spq_info",
+        "gauge",
+        "The process's role, miner; always 1. A miner runs no node: it has no network id or \
+         signature scheme.",
+    );
+    out.sample("spq_info", &format!("role=\"{}\"", Role::Miner.name()), 1);
+    out.gauge(
+        "spq_process_start_time_seconds",
+        "When the process started, in seconds since the Unix epoch.",
+        info.start_time_secs,
+    );
+    out.gauge("spq_miner_threads", "Threads that hash.", info.num_threads);
+    out.counter(
+        "spq_miner_hashes_total",
+        "SHA-256d hashes of simulated Bitcoin block headers, by all the threads.",
+        status.hashes,
+    );
+    let name = "spq_miner_proofs_total";
+    out.open(
+        name,
+        "counter",
+        "Proofs of work the miner found, by outcome: accepted and refused, the producer \
+         answered submitauxblock with true and with false; failed, the call failed or timed \
+         out, or the miner dropped the proof without a call because its work was no longer \
+         among the producer's answers it remembers.",
+    );
+    for (outcome, count) in [
+        ("accepted", status.proofs_accepted),
+        ("refused", status.proofs_refused),
+        ("failed", status.submits_failed),
+    ] {
+        out.sample(name, &format!("outcome=\"{outcome}\""), count);
+    }
+    out.counter(
+        "spq_miner_polls_failed_total",
+        "Calls of createauxblock that gave no work: the call failed, timed out or answered \
+         what is not work.",
+        status.polls_failed,
+    );
     out.0
 }
 
@@ -711,6 +778,18 @@ fn response(status: &str, content_type: &str, body: &str) -> Vec<u8> {
         body.len()
     )
     .into_bytes()
+}
+
+/// The next connection to the metrics endpoint `metrics_listener`; never, without an endpoint.
+///
+/// # Errors
+///
+/// The accept failed. The caller waits [`ACCEPT_RETRY_DELAY`] before it accepts again.
+pub async fn next_scrape(metrics_listener: Option<&TcpListener>) -> io::Result<TcpStream> {
+    match metrics_listener {
+        Some(metrics_listener) => metrics_listener.accept().await.map(|(stream, _)| stream),
+        None => std::future::pending().await,
+    }
 }
 
 /// Reads one request from `stream` and answers it with [`respond`], then closes the

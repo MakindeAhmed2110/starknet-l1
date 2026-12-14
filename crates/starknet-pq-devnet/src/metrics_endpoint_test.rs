@@ -507,6 +507,63 @@ fn roles_are_named_in_the_info_metric() {
     assert_eq!(Role::Producer.name(), "producer");
     assert_eq!(Role::Relay.name(), "relay");
     assert_eq!(Role::Wallet.name(), "wallet");
+    assert_eq!(Role::Prover.name(), "prover");
+    assert_eq!(Role::Miner.name(), "miner");
+}
+
+fn miner_status() -> RpcMinerStatus {
+    RpcMinerStatus {
+        hashes: 9_000_000_000,
+        proofs_accepted: 4,
+        proofs_refused: 3,
+        submits_failed: 2,
+        polls_failed: 1,
+    }
+}
+
+#[test]
+fn a_miner_exposes_its_role_threads_hashes_proofs_and_polls() {
+    let info = MinerInfo {
+        num_threads: NonZeroU16::new(6).unwrap(),
+        start_time_secs: 1_794_750_000,
+    };
+    let exposition = render_miner(&info, &miner_status());
+    assert_eq!(
+        samples(&exposition),
+        [
+            "spq_info{role=\"miner\"} 1",
+            "spq_process_start_time_seconds 1794750000",
+            "spq_miner_threads 6",
+            "spq_miner_hashes_total 9000000000",
+            "spq_miner_proofs_total{outcome=\"accepted\"} 4",
+            "spq_miner_proofs_total{outcome=\"refused\"} 3",
+            "spq_miner_proofs_total{outcome=\"failed\"} 2",
+            "spq_miner_polls_failed_total 1",
+        ]
+    );
+    let declared: Vec<&str> = exposition
+        .lines()
+        .filter(|line| line.starts_with("# TYPE "))
+        .collect();
+    assert_eq!(
+        declared,
+        [
+            "# TYPE spq_info gauge",
+            "# TYPE spq_process_start_time_seconds gauge",
+            "# TYPE spq_miner_threads gauge",
+            "# TYPE spq_miner_hashes_total counter",
+            "# TYPE spq_miner_proofs_total counter",
+            "# TYPE spq_miner_polls_failed_total counter",
+        ]
+    );
+    // Its info's help names only the label it has.
+    assert!(exposition.contains(
+        "# HELP spq_info The process's role, miner; always 1. A miner runs no node: it has no \
+         network id or signature scheme.\n"
+    ));
+    // A miner runs no node: nothing of the chain, its peers or its pool.
+    assert!(!exposition.contains("spq_chain_"), "{exposition}");
+    assert!(!exposition.contains("spq_peers"), "{exposition}");
 }
 
 fn text(answer: &[u8]) -> &str {
@@ -634,6 +691,11 @@ fn the_dashboard_queries_only_metrics_a_process_exposes() {
     };
     let mut exposition = render(&info(Role::Wallet), &everything);
     exposition.push_str(&render_mining_port(&MiningCounts::default()));
+    let miner_info = MinerInfo {
+        num_threads: NonZeroU16::MIN,
+        start_time_secs: 1,
+    };
+    exposition.push_str(&render_miner(&miner_info, &miner_status()));
     let mut exposed = Vec::new();
     for line in exposition.lines() {
         let Some(declared) = line.strip_prefix("# TYPE ") else {

@@ -192,6 +192,7 @@ async fn a_miner_on_the_mining_port_mines_blocks_a_second_node_accepts_and_is_pa
         credential: RpcMinerCredential::CookieFile(cookie_file),
         reward_address: miner_address,
         num_threads: Some(1.try_into().unwrap()),
+        metrics_listen: None,
         // Of the miner's process, which this test does not run.
         status_interval: Duration::from_secs(1),
         run_for: None,

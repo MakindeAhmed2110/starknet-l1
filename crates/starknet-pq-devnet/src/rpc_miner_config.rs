@@ -11,6 +11,7 @@ use core::num::NonZeroU16;
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, Read as _};
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -19,7 +20,7 @@ use starknet_pq_miner::aux_rpc_endpoint::{AuxRpcEndpoint, EndpointError};
 use starknet_pq_p2p::hash::Address;
 use zeroize::Zeroizing;
 
-use crate::cli::{CliError, DEFAULT_STATUS_SECS, MAX_STATUS_SECS, parse_in_range};
+use crate::cli::{CliError, DEFAULT_STATUS_SECS, MAX_STATUS_SECS, parse_addr, parse_in_range};
 
 /// The flag that names the mining RPC the miner is given its work by. Required.
 pub const MINING_RPC_FLAG: &str = "--mining-rpc";
@@ -140,6 +141,8 @@ pub struct RpcMinerConfig {
     pub reward_address: Address,
     /// How many threads hash; `None` for one per core the machine gives the process.
     pub num_threads: Option<NonZeroU16>,
+    /// Where to answer `GET /metrics`; `None` for no metrics endpoint.
+    pub metrics_listen: Option<SocketAddr>,
     /// The time between two status lines.
     pub status_interval: Duration,
     /// How long the miner runs; `None` until it is interrupted.
@@ -276,6 +279,7 @@ enum ValueFlag {
     MiningCookieFile,
     RewardAddress,
     Threads,
+    MetricsListen,
     StatusSecs,
     RunSecs,
 }
@@ -314,6 +318,7 @@ fn parse_rpc_miner_config(args: &[OsString]) -> Result<RpcMinerConfig, RpcMinerC
     let mut cookie_file = None;
     let mut reward_address = None;
     let mut num_threads = None;
+    let mut metrics_listen = None;
     let mut status_interval = Duration::from_secs(DEFAULT_STATUS_SECS);
     let mut run_for = None;
     let mut verbose = false;
@@ -331,6 +336,7 @@ fn parse_rpc_miner_config(args: &[OsString]) -> Result<RpcMinerConfig, RpcMinerC
             "--mining-cookie-file" => ValueFlag::MiningCookieFile,
             "--reward-address" => ValueFlag::RewardAddress,
             "--threads" => ValueFlag::Threads,
+            "--metrics-listen" => ValueFlag::MetricsListen,
             "--status-secs" => ValueFlag::StatusSecs,
             "--run-secs" => ValueFlag::RunSecs,
             other => return Err(CliError::UnknownFlag(other.to_owned()).into()),
@@ -372,6 +378,7 @@ fn parse_rpc_miner_config(args: &[OsString]) -> Result<RpcMinerConfig, RpcMinerC
                 let threads = u16::try_from(threads).expect("within the range just checked");
                 num_threads = Some(NonZeroU16::new(threads).expect("the range starts at 1"));
             }
+            ValueFlag::MetricsListen => metrics_listen = Some(parse_addr(flag, unicode(value)?)?),
             ValueFlag::StatusSecs => {
                 status_interval =
                     Duration::from_secs(parse_in_range(flag, unicode(value)?, 1, MAX_STATUS_SECS)?);
@@ -398,6 +405,7 @@ fn parse_rpc_miner_config(args: &[OsString]) -> Result<RpcMinerConfig, RpcMinerC
         credential,
         reward_address: reward_address.ok_or(RpcMinerCliError::MissingRewardAddress)?,
         num_threads,
+        metrics_listen,
         status_interval,
         run_for,
         verbose,

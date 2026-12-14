@@ -467,6 +467,7 @@ async fn scrape_a_producer_on_disk(printed: Printed, storage_file: std::path::Pa
         // The producer's own address, so that the blocks count as its own.
         reward_address: reward_address(1),
         num_threads: Some(NonZeroU16::MIN),
+        metrics_listen: None,
         status_interval: Duration::from_secs(1),
         run_for: None,
         verbose: false,

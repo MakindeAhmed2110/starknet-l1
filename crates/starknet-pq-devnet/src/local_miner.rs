@@ -90,6 +90,7 @@ impl LocalMiner {
             credential: RpcMinerCredential::None,
             reward_address,
             num_threads: Some(NonZeroU16::MIN),
+            metrics_listen: None,
             // Of the miner's own process, which this is not: nothing here reads them.
             status_interval: Duration::from_secs(1),
             run_for: None,

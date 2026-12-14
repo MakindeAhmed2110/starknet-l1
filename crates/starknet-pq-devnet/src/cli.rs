@@ -54,8 +54,8 @@ usage: spq-devnet run [--listen ADDR] [--peer ADDR]... [--producer N] [--data-di
                       [--replace-signatures]
        spq-devnet miner --mining-rpc URL --reward-address HEX [--threads N]
                       [--mining-user NAME --mining-password PASSWORD
-                      | --mining-cookie-file FILE] [--status-secs N] [--run-secs N]
-                      [--verbose]
+                      | --mining-cookie-file FILE] [--metrics-listen ADDR]
+                      [--status-secs N] [--run-secs N] [--verbose]
 
 `run` runs one block producer of a Starknet L1 development network: the real producer (relay,
 sync, templates, signature verification, execution) with the devnet's parameters. A producer
@@ -127,8 +127,9 @@ Logs go to stderr, status lines to stdout. Ctrl-C or SIGTERM stops the process.
   --funded-accounts N   accounts the genesis state funds and the wallet pays from, 2 to 1024
                         (default 256). Every process derives their keys when it starts
   --metrics-listen ADDR answer GET /metrics on ADDR (ip:port) with the process's figures in
-                        the Prometheus text format; without it there is no metrics endpoint.
-                        Not authenticated: keep it inside the deployment
+                        the Prometheus text format (a miner's: its hashes, proofs and failed
+                        polls); without it there is no metrics endpoint. Not authenticated:
+                        keep it inside the deployment
   --api-listen ADDR     serve the JSON-RPC API for wallets on ADDR (ip:port): POST /v0, and
                         GET /health for a load balancer; without it there is no API. Not
                         authenticated, and any web page may call it: give it a public
@@ -599,7 +600,8 @@ enum RunFlag {
     RunSecs,
 }
 
-fn parse_addr(flag: &str, value: &str) -> Result<SocketAddr, CliError> {
+/// The `ip:port` socket address `value` of `flag`.
+pub(crate) fn parse_addr(flag: &str, value: &str) -> Result<SocketAddr, CliError> {
     value.parse().map_err(|_| CliError::NotAnAddress {
         flag: flag.to_string(),
         value: value.to_string(),
