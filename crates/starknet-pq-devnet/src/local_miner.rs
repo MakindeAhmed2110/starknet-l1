@@ -1,7 +1,7 @@
 //! A miner on a launched process's own mining calls, in that process: the calls are served on a
 //! loopback port the operating system picks, without authentication, and a miner that is no
 //! node is given that port. It is what a flow or a demo that needs blocks starts beside a
-//! producer; a network of processes runs `spq-devnet miner` against a port with credentials.
+//! producer; a network of processes runs `spq-miner` against a port with credentials.
 
 use core::fmt;
 use std::io;

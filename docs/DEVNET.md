@@ -8,7 +8,7 @@ processes print and export. The [README](../README.md) has the short version.
 `scripts/devnet.sh 3` runs three block producers on localhost (the `spq-devnet` binary of
 `crates/starknet-pq-devnet`: the real producer with a difficulty adjusted every 60 blocks to hold
 a set block interval, `BLOCK_INTERVAL_SECS`, and a genesis state that funds a set of accounts), a
-miner on each producer's mining calls (`spq-devnet miner --mining-rpc`, below: it is given
+miner on each producer's mining calls (`spq-miner --mining-rpc`, a second binary of the same crate, below: it is given
 candidates by its producer and does SHA-256d work on a simulated Bitcoin header for them; the
 miners are the only processes that hash, and a network without one makes no blocks), a
 wallet (`spq-devnet wallet`: a node that produces no blocks, holds the keys of
@@ -22,7 +22,7 @@ To run a network on Kubernetes, one producer, miner or wallet per pod, see
 
 ## A miner on a producer's mining RPC
 
-`spq-devnet miner --mining-rpc URL --reward-address HEX` runs a miner that is no node: it calls
+`spq-miner --mining-rpc URL --reward-address HEX` runs a miner that is no node: it calls
 `createauxblock` at the mining RPC of one producer every second, hashes the work it is answered on
 `--threads` threads (default: one per core of the machine), and hands in each proof with
 `submitauxblock` (design section 6.8). Its blocks pay `--reward-address`. It authenticates with

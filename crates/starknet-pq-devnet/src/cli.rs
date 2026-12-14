@@ -52,10 +52,6 @@ usage: spq-devnet run [--listen ADDR] [--peer ADDR]... [--producer N] [--data-di
                       [--metrics-listen ADDR] [--api-listen ADDR] [--status-secs N]
                       [--run-secs N] [--verbose] [--insecure-test-proofs | --no-proofs]
                       [--replace-signatures]
-       spq-devnet miner --mining-rpc URL --reward-address HEX [--threads N]
-                      [--mining-user NAME --mining-password PASSWORD
-                      | --mining-cookie-file FILE] [--metrics-listen ADDR]
-                      [--status-secs N] [--run-secs N] [--verbose]
 
 `run` runs one block producer of a Starknet L1 development network: the real producer (relay,
 sync, templates, signature verification, execution) with the devnet's parameters. A producer
@@ -63,10 +59,7 @@ does no proof of work: with --mining-listen it hands block candidates to the min
 its mining RPC, and has a block once one of them hands in a proof of work for one. A network
 without a miner makes no blocks.
 
-`miner` runs a miner, which is no node: it asks the producer whose mining RPC is at
---mining-rpc for work every second, does SHA-256d work for it on a simulated Bitcoin block
-header, and hands in each proof it finds. Its blocks pay --reward-address. It takes the flags
-of its usage line above and no other.
+The miner is its own binary, `spq-miner` (`spq-miner --help`).
 
 `wallet` runs the network's wallet: a node that follows the chain without producing blocks,
 holds the keys of the accounts the genesis state funds, sends signed payments between them to
@@ -82,20 +75,6 @@ Logs go to stderr, status lines to stdout. Ctrl-C or SIGTERM stops the process.
                         repeatable. A peer that is not up yet is dialed again until it is
   --producer N          (run) produce blocks, with the reward address made from N (1 or more);
                         without it the process only relays
-  --mining-rpc URL      (miner) take work from the mining RPC at URL, an http URL. Required
-  --reward-address HEX  (miner) the address the miner's blocks pay: 64 hex
-                        digits, with or without 0x. Required
-  --threads N           (miner) threads that hash, 1 to 65535 (default: one
-                        per core of the machine)
-  --mining-user NAME, --mining-password PASSWORD
-                        (miner) what to authenticate with at the mining
-                        RPC, both or neither. Other users of the machine can read a command
-                        line
-  --mining-cookie-file FILE
-                        (miner) authenticate with the user and password in
-                        FILE, one line of user:password, such as the cookie file the server
-                        of a mining RPC writes. Read once, at the start: start the miner
-                        after that server. Not with --mining-user
   --txs-per-block N     (wallet) payments to send per block interval, 1 to 1024 (default 5),
                         spread evenly over it and at most 6000 a minute. A block holds at
                         most one payment per funded account, and about 565 by its gas
@@ -127,9 +106,8 @@ Logs go to stderr, status lines to stdout. Ctrl-C or SIGTERM stops the process.
   --funded-accounts N   accounts the genesis state funds and the wallet pays from, 2 to 1024
                         (default 256). Every process derives their keys when it starts
   --metrics-listen ADDR answer GET /metrics on ADDR (ip:port) with the process's figures in
-                        the Prometheus text format (a miner's: its hashes, proofs and failed
-                        polls); without it there is no metrics endpoint. Not authenticated:
-                        keep it inside the deployment
+                        the Prometheus text format; without it there is no metrics endpoint.
+                        Not authenticated: keep it inside the deployment
   --api-listen ADDR     serve the JSON-RPC API for wallets on ADDR (ip:port): POST /v0, and
                         GET /health for a load balancer; without it there is no API. Not
                         authenticated, and any web page may call it: give it a public
@@ -156,8 +134,7 @@ Logs go to stderr, status lines to stdout. Ctrl-C or SIGTERM stops the process.
                         software reads in its place
   --mining-no-auth      (run) serve the mining calls to every caller, with no credential
   --status-secs N       seconds between status lines, 1 to 3600 (default 5)
-  --run-secs N          stop after N seconds; 0 runs until Ctrl-C (default 0). With
-                        --mining-rpc, a year at most
+  --run-secs N          stop after N seconds; 0 runs until Ctrl-C (default 0)
   --verbose             log at debug level
   --insecure-test-proofs
                         (run, wallet) take proofs of the insecure test format in place of the
@@ -322,8 +299,8 @@ pub fn default_config() -> DevnetConfig {
     }
 }
 
-/// Parses the arguments after the program name, as the operating system passed them. The
-/// `miner` command is not read here: [`crate::rpc_miner_config::parse_rpc_miner_args`] reads it.
+/// Parses the arguments after the program name, as the operating system passed them. The miner
+/// is another binary, whose command line [`crate::rpc_miner_config::parse_rpc_miner_args`] reads.
 ///
 /// # Errors
 ///

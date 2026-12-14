@@ -1,5 +1,5 @@
-//! The `spq-devnet` binary as real processes on disk: two producers, a miner on the mining
-//! calls of each and a wallet. Each producer in turn is killed with SIGKILL while the rest keep
+//! The `spq-devnet` and `spq-miner` binaries as real processes on disk: two producers, a miner
+//! on the mining calls of each and a wallet. Each producer in turn is killed with SIGKILL while the rest keep
 //! running and is started again on its data directory: it comes back at the height it had
 //! stored, the others reach it again on the address it had, its miner on the mining port it
 //! had, all processes converge on one tip, and the wallet's payments keep being included.
@@ -40,7 +40,7 @@ struct Printed {
     confirmed: Option<u64>,
 }
 
-/// One `spq-devnet` process. Killed when dropped, so a failed assertion leaves none behind.
+/// One `spq-devnet` or `spq-miner` process. Killed when dropped, so a failed assertion leaves none behind.
 struct Process {
     child: Child,
     printed: Arc<Mutex<Printed>>,
@@ -52,6 +52,14 @@ struct Process {
 fn spq_devnet_binary() -> PathBuf {
     std::env::var_os("CARGO_BIN_EXE_spq-devnet").map_or_else(
         || PathBuf::from(env!("CARGO_BIN_EXE_spq-devnet")),
+        PathBuf::from,
+    )
+}
+
+/// The `spq-miner` binary, found as `spq-devnet` is.
+fn spq_miner_binary() -> PathBuf {
+    std::env::var_os("CARGO_BIN_EXE_spq-miner").map_or_else(
+        || PathBuf::from(env!("CARGO_BIN_EXE_spq-miner")),
         PathBuf::from,
     )
 }
@@ -83,12 +91,16 @@ impl Process {
         .to_vec();
         args.push(data_dir.to_str().expect("a UTF-8 path").to_string());
         args.extend_from_slice(flags);
-        Self::spawn(&args, data_dir.with_extension(format!("{run}.log")))
+        Self::spawn(
+            spq_devnet_binary(),
+            &args,
+            data_dir.with_extension(format!("{run}.log")),
+        )
     }
 
-    /// Starts `spq-devnet` with `args`; its stderr goes to `stderr_path`.
-    fn spawn(args: &[String], stderr_path: PathBuf) -> Self {
-        let mut child = Command::new(spq_devnet_binary())
+    /// Starts `binary` with `args`; its stderr goes to `stderr_path`.
+    fn spawn(binary: PathBuf, args: &[String], stderr_path: PathBuf) -> Self {
+        let mut child = Command::new(binary)
             .args(args)
             .stdout(Stdio::piped())
             .stderr(File::create(&stderr_path).unwrap())
@@ -244,7 +256,6 @@ fn producer(
 /// its stderr goes to `log`.
 fn miner(log: PathBuf, id: u32, mining: SocketAddr) -> Process {
     let args = [
-        "miner".to_string(),
         "--mining-rpc".to_string(),
         format!("http://{mining}/"),
         "--reward-address".to_string(),
@@ -252,7 +263,7 @@ fn miner(log: PathBuf, id: u32, mining: SocketAddr) -> Process {
         "--threads".to_string(),
         "1".to_string(),
     ];
-    Process::spawn(&args, log)
+    Process::spawn(spq_miner_binary(), &args, log)
 }
 
 #[test]

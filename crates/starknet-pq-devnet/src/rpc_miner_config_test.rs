@@ -10,10 +10,9 @@ fn os_args(args: &[&str]) -> Vec<OsString> {
     args.iter().map(OsString::from).collect()
 }
 
-/// Parses `miner --mining-rpc … --reward-address …` followed by `more_flags`.
+/// Parses `--mining-rpc … --reward-address …` followed by `more_flags`.
 fn parse_with(more_flags: &[&str]) -> Result<RpcMinerConfig, RpcMinerCliError> {
     let mut args = vec![
-        "miner",
         "--mining-rpc",
         "http://127.0.0.1:8332",
         "--reward-address",
@@ -48,39 +47,21 @@ fn credentials_in_file(contents: &[u8]) -> Result<String, CookieFileError> {
         .map(|credentials| authorization(&credentials.unwrap()))
 }
 
-#[test]
-fn every_miner_command_line_is_this_miner_s_and_no_other() {
-    for (args, is_miner) in [
-        (&["miner", "--mining-rpc", "http://h:1"][..], true),
-        (&["miner"], true),
-        // The flags of the miner that was a node: this parser's to refuse.
-        (&["miner", "--peer", "127.0.0.1:9000"], true),
-        (&["miner", "--mining-password", "s3cret"], true),
-        (&["run", "--mining-rpc", "http://h:1"], false),
-        (&["wallet", "--mining-rpc", "http://h:1"], false),
-        (&["--mining-rpc"], false),
-        (&["miner-0"], false),
-        (&[], false),
-    ] {
-        assert_eq!(is_miner_command(&os_args(args)), is_miner, "{args:?}");
-    }
-}
-
-/// A `miner` command line as the miner that was a node took it is refused, and its
+/// A miner's command line as the miner that was a node took it is refused, and its
 /// arguments are shown only when none may hold a secret.
 #[test]
 fn a_miner_command_line_without_the_mining_rpc_is_refused() {
     assert_eq!(
-        parse_rpc_miner_args(&os_args(&["miner"])).unwrap_err(),
+        parse_rpc_miner_args(&os_args(&[])).unwrap_err(),
         RpcMinerCliError::MissingMiningRpc
     );
     assert_eq!(
-        parse_rpc_miner_args(&os_args(&["miner", "--peer", "127.0.0.1:9000"])).unwrap_err(),
+        parse_rpc_miner_args(&os_args(&["--peer", "127.0.0.1:9000"])).unwrap_err(),
         RpcMinerCliError::Cli(CliError::UnknownFlag("--peer".to_string()))
     );
     for args in [
-        &["miner", "--peer", "http://pool:s3cret@h:1"][..],
-        &["miner", "--seed", "-mining-password=s3cret"],
+        &["--peer", "http://pool:s3cret@h:1"][..],
+        &["--seed", "-mining-password=s3cret"],
     ] {
         let error = parse_rpc_miner_args(&os_args(args)).unwrap_err();
         assert!(!error.to_string().contains("s3cret"), "{error}");
@@ -90,9 +71,9 @@ fn a_miner_command_line_without_the_mining_rpc_is_refused() {
 #[test]
 fn help_wins_anywhere_and_a_command_line_without_it_runs() {
     for args in [
-        &["miner", "--mining-rpc", "http://h:1", "--help"][..],
-        &["miner", "-h", "--mining-rpc"],
-        &["miner", "--no-such-flag", "--mining-rpc", "--help"],
+        &["--mining-rpc", "http://h:1", "--help"][..],
+        &["-h", "--mining-rpc"],
+        &["--no-such-flag", "--mining-rpc", "--help"],
     ] {
         assert!(
             matches!(
@@ -103,7 +84,6 @@ fn help_wins_anywhere_and_a_command_line_without_it_runs() {
         );
     }
     let command = parse_rpc_miner_args(&os_args(&[
-        "miner",
         "--mining-rpc",
         "http://h:1",
         "--reward-address",
@@ -114,7 +94,7 @@ fn help_wins_anywhere_and_a_command_line_without_it_runs() {
     };
     assert_eq!(config.reward_address, reward_address());
     assert_eq!(
-        parse_rpc_miner_args(&os_args(&["miner", "--mining-rpc", "http://h:1"])).unwrap_err(),
+        parse_rpc_miner_args(&os_args(&["--mining-rpc", "http://h:1"])).unwrap_err(),
         RpcMinerCliError::MissingRewardAddress
     );
 }
@@ -181,7 +161,6 @@ fn every_flag_applies() {
 fn the_reward_address_is_64_hex_digits_with_or_without_0x() {
     let parse_address = |value: &str| {
         parse_rpc_miner_config(&os_args(&[
-            "miner",
             "--mining-rpc",
             "http://h:1",
             "--reward-address",
@@ -250,23 +229,23 @@ fn threads_are_between_one_and_the_most_a_pool_takes() {
 fn a_command_line_that_lacks_or_garbles_a_flag_starts_no_miner() {
     let error = |args: &[&str]| parse_rpc_miner_config(&os_args(args)).unwrap_err();
     assert_eq!(
-        error(&["miner", "--reward-address", REWARD_ADDRESS_HEX]),
+        error(&["--reward-address", REWARD_ADDRESS_HEX]),
         RpcMinerCliError::MissingMiningRpc
     );
     assert_eq!(
-        error(&["miner", "--mining-rpc", "http://h:1"]),
+        error(&["--mining-rpc", "http://h:1"]),
         RpcMinerCliError::MissingRewardAddress
     );
     assert_eq!(
-        error(&["miner", "--mining-rpc", "https://h:1"]),
+        error(&["--mining-rpc", "https://h:1"]),
         RpcMinerCliError::MiningRpc(EndpointError::NotHttp)
     );
     assert_eq!(
-        error(&["miner", "--mining-rpc", "http://pool:s3cret@h:1"]),
+        error(&["--mining-rpc", "http://pool:s3cret@h:1"]),
         RpcMinerCliError::MiningRpc(EndpointError::UserInUrl)
     );
     assert_eq!(
-        error(&["miner", "--mining-rpc"]),
+        error(&["--mining-rpc"]),
         RpcMinerCliError::Cli(CliError::MissingValue {
             flag: "--mining-rpc".to_owned()
         })
@@ -357,13 +336,13 @@ fn an_argument_that_is_not_utf8_is_refused_and_a_password_is_not_shown() {
     use std::os::unix::ffi::OsStringExt as _;
 
     let not_unicode = || OsString::from_vec(b"s3cr\xffet".to_vec());
-    let mut args = os_args(&["miner", "--mining-user", "pool", "--mining-password"]);
+    let mut args = os_args(&["--mining-user", "pool", "--mining-password"]);
     args.push(not_unicode());
     let error = parse_rpc_miner_config(&args).unwrap_err();
     assert_eq!(error, RpcMinerCliError::PasswordNotUnicode);
     assert_eq!(error.to_string(), "`--mining-password` is not UTF-8");
 
-    let mut args = os_args(&["miner", "--mining-user"]);
+    let mut args = os_args(&["--mining-user"]);
     args.push(not_unicode());
     assert_eq!(
         parse_rpc_miner_config(&args).unwrap_err(),
@@ -373,7 +352,7 @@ fn an_argument_that_is_not_utf8_is_refused_and_a_password_is_not_shown() {
     );
 
     // A URL may hold a password: one that is not UTF-8 is refused and not shown.
-    let mut args = os_args(&["miner", "--mining-rpc"]);
+    let mut args = os_args(&["--mining-rpc"]);
     args.push(OsString::from_vec(b"http://pool:s3cr\xffet@h:1".to_vec()));
     assert_eq!(
         parse_rpc_miner_args(&args).unwrap_err(),
@@ -382,7 +361,6 @@ fn an_argument_that_is_not_utf8_is_refused_and_a_password_is_not_shown() {
 
     // A path is taken as it is.
     let mut args = os_args(&[
-        "miner",
         "--mining-rpc",
         "http://h:1",
         "--reward-address",
@@ -485,7 +463,7 @@ fn an_error_on_a_command_line_that_names_a_password_shows_no_argument() {
         &["--mining-password=s3cret"][..],
         &["--mining-user", "--mining-password", "s3cret"],
     ] {
-        let mut args = vec!["miner", "--mining-rpc", "http://h:1"];
+        let mut args = vec!["--mining-rpc", "http://h:1"];
         args.extend_from_slice(flags);
         let error = parse_rpc_miner_args(&os_args(&args)).unwrap_err();
         assert_eq!(error, RpcMinerCliError::ArgumentNotShown, "{flags:?}");
@@ -493,25 +471,19 @@ fn an_error_on_a_command_line_that_names_a_password_shows_no_argument() {
     }
     // Without `--mining-rpc` too, whatever else is there.
     for args in [
-        &["miner", "--mining-rpc=http://pool:s3cret@h:1"][..],
-        &["miner", "-mining-rpc=http://pool:s3cret@h:1"],
-        &["miner", "-mining-password=s3cret"],
-        &["miner", "-mining-password", "s3cret"],
-        &["miner", "--mining-password=s3cret"][..],
-        &[
-            "miner",
-            "--peer",
-            "127.0.0.1:9000",
-            "--mining-password=s3cret",
-        ],
-        &["miner", "--mining-user", "--mining-password", "s3cret"],
+        &["--mining-rpc=http://pool:s3cret@h:1"][..],
+        &["-mining-rpc=http://pool:s3cret@h:1"],
+        &["-mining-password=s3cret"],
+        &["-mining-password", "s3cret"],
+        &["--mining-password=s3cret"][..],
+        &["--peer", "127.0.0.1:9000", "--mining-password=s3cret"],
+        &["--mining-user", "--mining-password", "s3cret"],
     ] {
         let error = parse_rpc_miner_args(&os_args(args)).unwrap_err();
         assert_eq!(error, RpcMinerCliError::ArgumentNotShown, "{args:?}");
     }
     assert_eq!(
         parse_rpc_miner_args(&os_args(&[
-            "miner",
             "--mining-user",
             "pool",
             "--mining-password",
@@ -526,26 +498,15 @@ fn an_error_on_a_command_line_that_names_a_password_shows_no_argument() {
         RpcMinerCliError::PasswordWithoutUser
     );
     assert_eq!(
-        parse_rpc_miner_args(&os_args(&[
-            "miner",
-            "--mining-rpc",
-            "http://h",
-            "--mining-password"
-        ]))
-        .unwrap_err(),
+        parse_rpc_miner_args(&os_args(&["--mining-rpc", "http://h", "--mining-password"]))
+            .unwrap_err(),
         RpcMinerCliError::Cli(CliError::MissingValue {
             flag: "--mining-password".to_owned()
         })
     );
     // Without a password on the command line the argument is shown.
     assert_eq!(
-        parse_rpc_miner_args(&os_args(&[
-            "miner",
-            "--mining-rpc",
-            "http://h:1",
-            "--no-such"
-        ]))
-        .unwrap_err(),
+        parse_rpc_miner_args(&os_args(&["--mining-rpc", "http://h:1", "--no-such"])).unwrap_err(),
         RpcMinerCliError::Cli(CliError::UnknownFlag("--no-such".to_owned()))
     );
 }
@@ -572,52 +533,24 @@ fn a_run_lasts_a_year_at_most() {
 }
 
 #[test]
-fn a_command_that_is_not_miner_is_not_parsed() {
-    for args in [
-        &[
-            "run",
-            "--mining-rpc",
-            "http://h:1",
-            "--reward-address",
-            REWARD_ADDRESS_HEX,
-        ][..],
-        &["wallet", "--help"],
-        &["--mining-rpc"],
-        &[],
-    ] {
-        assert_eq!(
-            parse_rpc_miner_args(&os_args(args)).unwrap_err(),
-            RpcMinerCliError::NotTheMinerCommand,
-            "{args:?}"
-        );
-    }
-}
-
-#[test]
 fn a_url_with_a_user_in_the_place_of_another_argument_is_not_shown() {
     const URL: &str = "http://pool:s3cret@h:1";
     for args in [
         // After a flag that lost its value, where it is read as a flag.
-        &["miner", "--mining-user", "--mining-rpc", URL][..],
-        &["miner", "--mining-cookie-file", "--mining-rpc", URL],
+        &["--mining-user", "--mining-rpc", URL][..],
+        &["--mining-cookie-file", "--mining-rpc", URL],
         // As the value of another flag.
-        &[
-            "miner",
-            "--mining-rpc",
-            "http://h:1",
-            "--reward-address",
-            URL,
-        ],
-        &["miner", "--mining-rpc", "http://h:1", "--threads", URL],
+        &["--mining-rpc", "http://h:1", "--reward-address", URL],
+        &["--mining-rpc", "http://h:1", "--threads", URL],
         // On a line of the miner that is a peer.
-        &["miner", "--peer", URL],
+        &["--peer", URL],
     ] {
         let error = parse_rpc_miner_args(&os_args(args)).unwrap_err();
         assert_eq!(error, RpcMinerCliError::ArgumentNotShown, "{args:?}");
     }
     // In its own place it is refused for what it is, which shows none of it.
     assert_eq!(
-        parse_rpc_miner_args(&os_args(&["miner", "--mining-rpc", URL])).unwrap_err(),
+        parse_rpc_miner_args(&os_args(&["--mining-rpc", URL])).unwrap_err(),
         RpcMinerCliError::MiningRpc(EndpointError::UserInUrl)
     );
 }
@@ -638,4 +571,22 @@ fn a_flag_in_the_place_of_the_password_is_a_missing_password() {
     let config = parse_with(&["--mining-user", "pool", "--mining-password", "-s3cret"]).unwrap();
     let credentials = config.credential.into_credentials().unwrap().unwrap();
     assert_eq!(authorization(&credentials), "Basic cG9vbDotczNjcmV0");
+}
+
+/// `spq-miner` takes flags alone: the command of the binary it was part of is an unknown
+/// argument, so a command line written for `spq-devnet miner` is refused, not run.
+#[test]
+fn the_command_word_of_spq_devnet_is_refused() {
+    let error = parse_rpc_miner_args(&os_args(&[
+        "miner",
+        "--mining-rpc",
+        "http://h:1",
+        "--reward-address",
+        REWARD_ADDRESS_HEX,
+    ]))
+    .unwrap_err();
+    assert_eq!(
+        error,
+        RpcMinerCliError::Cli(CliError::UnknownFlag("miner".to_string()))
+    );
 }

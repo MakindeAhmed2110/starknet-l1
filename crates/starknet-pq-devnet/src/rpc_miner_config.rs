@@ -1,6 +1,6 @@
-//! What `spq-devnet miner` is started with: a miner that is given its work
-//! over one producer's mining RPC (design §6.8) and runs no node. The command line is read
-//! here, apart from [`crate::cli`], which reads a node's.
+//! What `spq-miner` is started with: a miner that is given its work over one producer's
+//! mining RPC (design §6.8) and runs no node. The command line is read here, apart from
+//! [`crate::cli`], which reads a node's.
 //!
 //! The credential is named as on the port that serves the calls: `--mining-user` with
 //! `--mining-password`, or `--mining-cookie-file`, a file of one line, `user:password`, as
@@ -22,14 +22,41 @@ use zeroize::Zeroizing;
 
 use crate::cli::{CliError, DEFAULT_STATUS_SECS, MAX_STATUS_SECS, parse_addr, parse_in_range};
 
+/// The usage text of `spq-miner`.
+pub const USAGE: &str = "\
+usage: spq-miner --mining-rpc URL --reward-address HEX [--threads N]
+                 [--mining-user NAME --mining-password PASSWORD | --mining-cookie-file FILE]
+                 [--metrics-listen ADDR] [--status-secs N] [--run-secs N] [--verbose]
+
+`spq-miner` runs a miner of a Starknet L1 development network, which is no node: it asks the
+producer whose mining RPC is at --mining-rpc for work every second, does SHA-256d work for it
+on a simulated Bitcoin block header, and hands in each proof it finds. Its blocks pay
+--reward-address. Logs go to stderr, status lines to stdout. Ctrl-C or SIGTERM stops it.
+
+  --mining-rpc URL      take work from the mining RPC at URL, an http URL. Required
+  --reward-address HEX  the address the miner's blocks pay: 64 hex digits, with or without
+                        0x. Required
+  --threads N           threads that hash, 1 to 65535 (default: one per core of the machine)
+  --mining-user NAME, --mining-password PASSWORD
+                        what to authenticate with at the mining RPC, both or neither. Other
+                        users of the machine can read a command line
+  --mining-cookie-file FILE
+                        authenticate with the user and password in FILE, one line of
+                        user:password, such as the cookie file the server of a mining RPC
+                        writes. Read once, at the start: start the miner after that server.
+                        Not with --mining-user
+  --metrics-listen ADDR answer GET /metrics on ADDR (ip:port) with the miner's hashes, proofs
+                        and failed polls in the Prometheus text format; without it there is
+                        no metrics endpoint. Not authenticated: keep it inside the deployment
+  --status-secs N       seconds between status lines, 1 to 3600 (default 5)
+  --run-secs N          stop after N seconds, a year at most; 0 runs until Ctrl-C (default 0)
+  --verbose             log at debug level";
+
 /// The flag that names the mining RPC the miner is given its work by. Required.
 pub const MINING_RPC_FLAG: &str = "--mining-rpc";
 
 /// The longest `--run-secs`: a year. It keeps the time the run ends within what a clock holds.
 pub const MAX_RUN_SECS: u64 = 365 * 24 * 60 * 60;
-
-/// The command this miner is a form of.
-const MINER_COMMAND: &str = "miner";
 
 /// The flag of the password.
 const MINING_PASSWORD_FLAG: &str = "--mining-password";
@@ -157,8 +184,6 @@ pub enum RpcMinerCliError {
     /// A flag is unknown, lacks its value, or holds a number that is malformed or out of
     /// range; or an argument other than the password is not UTF-8.
     Cli(CliError),
-    /// The command is not `miner`, or there is none. The command is not shown.
-    NotTheMinerCommand,
     /// No `--mining-rpc`.
     MissingMiningRpc,
     /// The value of `--mining-rpc` is not the URL of a mining RPC.
@@ -189,7 +214,6 @@ impl fmt::Display for RpcMinerCliError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Cli(error) => write!(formatter, "{error}"),
-            Self::NotTheMinerCommand => write!(formatter, "the command is not `miner`"),
             Self::MissingMiningRpc => write!(formatter, "`{MINING_RPC_FLAG}` is missing"),
             Self::MiningRpc(error) => {
                 write!(formatter, "`{MINING_RPC_FLAG}` needs an http URL: {error}")
@@ -236,8 +260,7 @@ impl RpcMinerCliError {
         match self {
             Self::Cli(error) => !matches!(error, CliError::MissingValue { .. }),
             Self::NotARewardAddress { .. } => true,
-            Self::NotTheMinerCommand
-            | Self::MissingMiningRpc
+            Self::MissingMiningRpc
             | Self::MiningRpc(_)
             | Self::MissingRewardAddress
             | Self::UserWithoutPassword
@@ -254,12 +277,6 @@ impl From<CliError> for RpcMinerCliError {
     fn from(error: CliError) -> Self {
         Self::Cli(error)
     }
-}
-
-/// Whether `args`, the arguments after the program name, are this miner's: the command is
-/// `miner`, the only miner the binary has.
-pub fn is_miner_command(args: &[OsString]) -> bool {
-    args.first().is_some_and(|command| command == MINER_COMMAND)
 }
 
 /// What this miner's command line asks for.
@@ -284,21 +301,14 @@ enum ValueFlag {
     RunSecs,
 }
 
-/// Parses `args`, the arguments after the program name, the first of which is the command,
-/// `miner`. `--help` or `-h` anywhere after it asks for the usage text, whatever else is there.
+/// Parses `args`, the arguments after the program name. `--help` or `-h` anywhere asks for the
+/// usage text, whatever else is there.
 ///
 /// # Errors
 ///
 /// See [`RpcMinerCliError`].
 pub fn parse_rpc_miner_args(args: &[OsString]) -> Result<RpcMinerCommand, RpcMinerCliError> {
-    if args.first().is_none_or(|command| command != MINER_COMMAND) {
-        return Err(RpcMinerCliError::NotTheMinerCommand);
-    }
-    if args
-        .iter()
-        .skip(1)
-        .any(|arg| arg == "--help" || arg == "-h")
-    {
+    if args.iter().any(|arg| arg == "--help" || arg == "-h") {
         return Ok(RpcMinerCommand::Help);
     }
     let may_hold_a_secret = args.iter().any(may_hold_a_secret);
@@ -322,7 +332,7 @@ fn parse_rpc_miner_config(args: &[OsString]) -> Result<RpcMinerConfig, RpcMinerC
     let mut status_interval = Duration::from_secs(DEFAULT_STATUS_SECS);
     let mut run_for = None;
     let mut verbose = false;
-    let mut flags = args.iter().skip(1);
+    let mut flags = args.iter();
     while let Some(flag) = flags.next() {
         let flag = unicode(flag)?;
         if flag == "--verbose" {

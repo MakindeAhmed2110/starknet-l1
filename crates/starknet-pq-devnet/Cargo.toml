@@ -5,11 +5,15 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
-description = "The spq-devnet binary: one block producer, miner or wallet of a Starknet L1 development network, the block producer library with the devnet's parameters, funded accounts and signed fabricated transactions"
+description = "The spq-devnet and spq-miner binaries: a block producer, the wallet or a miner of a Starknet L1 development network, the block producer library with the devnet's parameters, funded accounts and signed fabricated transactions"
 
 [[bin]]
 name = "spq-devnet"
 path = "src/main.rs"
+
+[[bin]]
+name = "spq-miner"
+path = "src/bin/spq-miner.rs"
 
 [lints]
 workspace = true

@@ -55,7 +55,7 @@ pub enum Role {
     Wallet,
     /// Follows the chain and proves its authorizations (design §8.9): `spq-prover prove`.
     Prover,
-    /// Hashes the work of one producer's mining calls and runs no node: `spq-devnet miner`.
+    /// Hashes the work of one producer's mining calls and runs no node: `spq-miner`.
     Miner,
 }
 
@@ -300,7 +300,7 @@ pub struct MinerInfo {
     pub start_time_secs: u64,
 }
 
-/// A miner's figures (`spq-devnet miner`) in the Prometheus text exposition format: the body
+/// A miner's figures (`spq-miner`) in the Prometheus text exposition format: the body
 /// of the answer to a scrape of a miner. A miner runs no node, so it has none of [`render`]'s
 /// figures, and its `spq_info` has the role alone: it knows no network id or signature scheme.
 /// The counters count since the process started and wrap, as the status line's do.

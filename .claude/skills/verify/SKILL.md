@@ -12,7 +12,7 @@ running node is made of, run the real binary:
 scripts/verify-devnet.sh
 ```
 
-It builds `spq-devnet`, starts two block producers, a miner on the first one's mining calls and a wallet on localhost, and prints one line
+It builds `spq-devnet` and `spq-miner`, starts two block producers, a miner on the first one's mining calls and a wallet on localhost, and prints one line
 per step. It takes 10 to 20 seconds after the build, most of it waiting for ten blocks at about
 one a second. A devnet's delays are minutes, so the run sees delayed payments and a recovery
 requested, not released or in force: the executor's tests cover those. A pass looks like this:

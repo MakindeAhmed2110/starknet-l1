@@ -101,7 +101,7 @@ See [`docs/DEVNET.md`](docs/DEVNET.md) for more on running a devnet.
 | `crates/starknet-pq-pow` | Proof of work: the merge-mined AuxPoW and its check, targets and work, a simulated mining job. |
 | `crates/starknet-pq-authorization-proof` | Authorization proof values and the verifier trait, shared by the protocol, the prover and the verifier. |
 | `crates/starknet-pq-proof-verifier` | Verifier for authorization proofs. |
-| `crates/starknet-pq-devnet` | The `spq-devnet` binary. |
+| `crates/starknet-pq-devnet` | The `spq-devnet` binary, a node, and the `spq-miner` binary, a miner. |
 | `crates/fakes`, `crates/starknet-pq-metrics` | Test fixtures and shared metric types. |
 | `prover/` | Separate workspace (nightly toolchain): authorization proofs and the `spq-prover` binary. |
 | `docs/` | Devnet guide and design notes. |

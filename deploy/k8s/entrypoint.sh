@@ -177,7 +177,8 @@ miner)
         echo "pod $pod does not end in a number: its ordinal chooses the producer it mines on" >&2
         exit 1
     fi
-    command=miner
+    binary=spq-miner
+    command=
     # Not a node: none of the node's flags. It asks one producer for work and hands its
     # proofs in there, so the miners are spread over the producers. Its blocks pay that
     # producer's reward address, the producer's number in 64 hex digits, unless told another:
@@ -257,8 +258,9 @@ prover-worker)
 esac
 
 if [ "${SPQ_PRINT_COMMAND:-}" = 1 ]; then
-    echo "$binary" "$command" "${args[@]}"
+    echo "$binary" ${command:+"$command"} "${args[@]}"
     exit 0
 fi
-# exec: the process must receive the pod's SIGTERM itself to stop cleanly.
-exec "$binary" "$command" "${args[@]}"
+# exec: the process must receive the pod's SIGTERM itself to stop cleanly. The miner has no
+# command word: `spq-miner` takes its flags alone.
+exec "$binary" ${command:+"$command"} "${args[@]}"

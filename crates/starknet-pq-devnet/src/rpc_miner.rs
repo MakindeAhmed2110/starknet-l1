@@ -1,4 +1,4 @@
-//! The miner `spq-devnet miner --mining-rpc URL` runs: the hashing threads and the task that
+//! The miner `spq-miner --mining-rpc URL` runs: the hashing threads and the task that
 //! fetches their work from one producer's mining RPC and hands in their proofs (design §6.8,
 //! `starknet-pq-miner`'s `aux_work_fetcher`), with status lines and, if asked, a metrics
 //! endpoint. It runs no node: all it knows of the chain is the work the producer answers.

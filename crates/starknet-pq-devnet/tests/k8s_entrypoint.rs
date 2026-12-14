@@ -523,7 +523,7 @@ fn every_node_takes_the_network_s_proof_format() {
         if let Some(proofs) = proofs {
             miner.push(("PROOFS", proofs));
         }
-        let words = entrypoint(&miner).unwrap();
+        let words = miner_entrypoint(&miner);
         assert!(
             !words
                 .iter()
@@ -694,9 +694,17 @@ const MINING_AUTH: &str =
 const OTHER_REWARD_ADDRESS: &str =
     "00000000000000000000000000000000000000000000000000000000000003e8";
 
+/// The words after the program name of the entrypoint's command line for `env`, whose program
+/// must be `spq-miner`.
+fn miner_entrypoint(env: &[(&str, &str)]) -> Vec<String> {
+    let mut words = command_line(env).unwrap().into_iter();
+    assert_eq!(words.next().as_deref(), Some("spq-miner"));
+    words.collect()
+}
+
 /// The miner that the entrypoint's command line for `env` runs.
 fn parsed_miner(env: &[(&str, &str)]) -> RpcMinerConfig {
-    let words = entrypoint(env).unwrap();
+    let words = miner_entrypoint(env);
     let args: Vec<_> = words.iter().map(Into::into).collect();
     match parse_rpc_miner_args(&args) {
         Ok(RpcMinerCommand::Run(config)) => *config,
@@ -755,8 +763,9 @@ fn a_producer_pod_serves_the_mining_calls_only_when_told_who_may_call() {
 #[test]
 fn a_miner_pod_is_no_node_and_mines_on_the_producer_of_its_ordinal_for_that_producer() {
     let env = [("ROLE", "miner")];
-    let words = entrypoint(&env).unwrap();
-    assert_eq!(words[0], "miner");
+    // `spq-miner` takes its flags alone, with no command word before them.
+    let words = miner_entrypoint(&env);
+    assert!(words[0].starts_with("--"), "{words:?}");
     // None of these flags of a node: the miner's parser takes none of them and would refuse
     // the line. It takes `--metrics-listen`, checked below.
     for node_flag in ["--listen", "--network", "--data-dir", "--peer"] {

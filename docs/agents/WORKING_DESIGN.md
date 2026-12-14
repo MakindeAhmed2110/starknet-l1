@@ -2687,7 +2687,7 @@ passed and made no tip: a transaction of the candidate is held nowhere any more 
 stored, or the block was stored and did not join the chain. It refuses a proof while it is syncing.
 
 **In the code: the miner that calls.** The client's side of the two calls is built as a library in
-`starknet-pq-miner`, and `spq-devnet miner --mining-rpc URL` runs it as a process that is no node, with one
+`starknet-pq-miner`, and `spq-miner --mining-rpc URL` runs it as a process that is no node, with one
 hashing thread per core unless told otherwise (step 3 of the order of work). A task
 (`aux_work_fetcher`) calls `createauxblock` every second with the miner's reward address and gives the answer's
 work, the block hash at the target of `bits`, to a pool of hashing threads (`hashing_pool`), each on extra

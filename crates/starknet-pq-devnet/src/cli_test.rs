@@ -460,8 +460,7 @@ fn wallet_is_a_node_without_a_pool_that_sends_payments() {
     ));
 }
 
-/// The `miner` command is the miner on a mining RPC, which another parser reads
-/// (`rpc_miner_config`): this one, a node's, does not know it.
+/// The miner is another binary, `spq-miner`: a node's parser does not know a `miner` command.
 #[test]
 fn the_miner_command_is_not_a_node_s() {
     for args in [

@@ -56,6 +56,7 @@ network=1
 cd "$(dirname "$0")/.."
 cargo build --release -p starknet-pq-devnet
 node_bin=target/release/spq-devnet
+miner_bin=target/release/spq-miner
 mkdir -p devnet-logs
 
 pids=()
@@ -127,7 +128,7 @@ for ((i = 0; i < miner_count; i++)); do
     wait_for_cookie "$mined_producer"
     # The reward address of producer number p is p in 64 hex digits.
     reward_address=$(printf '%064x' "$((mined_producer + 1))")
-    "$node_bin" miner --mining-rpc "http://127.0.0.1:$((base_port + 40 + mined_producer))/" \
+    "$miner_bin" --mining-rpc "http://127.0.0.1:$((base_port + 40 + mined_producer))/" \
         --mining-cookie-file "devnet-logs/producer-$mined_producer.cookie" \
         --reward-address "$reward_address" \
         --threads "$miner_threads" --run-secs "$run_secs" \

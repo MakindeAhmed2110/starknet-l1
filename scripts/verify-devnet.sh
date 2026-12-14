@@ -32,12 +32,15 @@ run_secs=$((step_timeout_secs * 6))
 cd "$(dirname "$0")/.."
 # Cargo says where it put the binary: the target directory and a build target (CARGO_TARGET_DIR,
 # CARGO_BUILD_TARGET or a config file) both move it. Compiler messages still go to the terminal.
-node_bin=$(cargo build --release -p starknet-pq-devnet --message-format=json-render-diagnostics \
-    | sed -n 's/.*"executable":"\([^"]*spq-devnet\)".*/\1/p' | tail -n 1)
-if [ ! -x "$node_bin" ]; then
-    echo "FAIL  the build reported no spq-devnet binary (got '$node_bin')"
-    exit 1
-fi
+build_messages=$(cargo build --release -p starknet-pq-devnet --message-format=json-render-diagnostics)
+node_bin=$(sed -n 's/.*"executable":"\([^"]*spq-devnet\)".*/\1/p' <<<"$build_messages" | tail -n 1)
+miner_bin=$(sed -n 's/.*"executable":"\([^"]*spq-miner\)".*/\1/p' <<<"$build_messages" | tail -n 1)
+for binary in "$node_bin" "$miner_bin"; do
+    if [ ! -x "$binary" ]; then
+        echo "FAIL  the build reported no spq-devnet or no spq-miner binary (got '$node_bin', '$miner_bin')"
+        exit 1
+    fi
+done
 log_dir=$(mktemp -d)
 
 pids=()
@@ -91,7 +94,7 @@ until [ -s "$cookie_file" ]; do
     sleep 1
 done
 # One thread. Its blocks pay the reward address of the producer it mines on, number 1.
-"$node_bin" miner --mining-rpc "http://127.0.0.1:$mining_port/" \
+"$miner_bin" --mining-rpc "http://127.0.0.1:$mining_port/" \
     --mining-cookie-file "$cookie_file" --reward-address "$(printf '%064x' 1)" \
     --threads 1 --status-secs 2 --run-secs "$run_secs" \
     >"$log_dir/miner.log" 2>&1 &

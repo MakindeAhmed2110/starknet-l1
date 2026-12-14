@@ -1,5 +1,5 @@
-//! `spq-devnet`: one process of a Starknet L1 development network, a block producer, a miner or a
-//! wallet.
+//! The processes of a Starknet L1 development network: `spq-devnet`, a block producer or the
+//! wallet, and `spq-miner`, a miner.
 //!
 //! The real block producer is the `starknet-pq-producer` library. This crate is everything a development
 //! network adds around it, none of which belongs in a real block producer:
@@ -20,11 +20,12 @@
 //!   HTTP for a monitoring system.
 //! - [`mining_rpc_config`]: the mining calls' port as the command line asks for it, and the
 //!   credentials it makes of that.
-//! - [`cli`]: the command line.
-//! - [`rpc_miner_config`]: the command line of a miner that is given its work over a producer's
-//!   mining RPC and runs no node, and where its credentials come from.
+//! - [`cli`]: the command line of `spq-devnet`.
+//! - [`rpc_miner_config`]: the command line of `spq-miner`, a miner that is given its work over
+//!   a producer's mining RPC and runs no node, and where its credentials come from.
 //! - [`rpc_miner`]: that miner as a process: the hashing threads and the task that fetches their
 //!   work (the `starknet-pq-miner` library), with status lines.
+//! - [`process_runtime`]: the logs and the runtime every binary starts with.
 //! - [`local_miner`]: that miner beside a launched process, on its mining calls served on a
 //!   loopback port, for flows and demos that need blocks.
 //!
@@ -40,5 +41,6 @@ pub mod fake_payments;
 pub mod local_miner;
 pub mod metrics_endpoint;
 pub mod mining_rpc_config;
+pub mod process_runtime;
 pub mod rpc_miner;
 pub mod rpc_miner_config;
