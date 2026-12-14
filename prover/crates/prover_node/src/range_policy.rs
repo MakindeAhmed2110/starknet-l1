@@ -37,11 +37,14 @@ pub enum NextBlock {
 }
 
 impl RangePolicy {
-    /// The policy of a prover that does not say: ranges of about a hundred signatures, where
-    /// a proof is well below the signatures it replaces (design §8.1), at most an hour of the
-    /// devnet's 10-second blocks, and 6 blocks deep.
+    /// The policy of a prover that does not say: ranges of about five leaves of the standard
+    /// format (480 signatures), at most an hour of the devnet's 10-second blocks, and 6 blocks
+    /// deep. Each range costs a fold onto the chain proof, and those folds run one after
+    /// another, so the chain proof advances by at most a range per fold (design §8.11); each
+    /// range also pads its last leaf. Ranges of several leaves keep both small, against a
+    /// longer wait before a range closes.
     pub const DEFAULT: Self = Self {
-        max_signatures: 96,
+        max_signatures: 480,
         max_blocks: 360,
         depth: 6,
     };

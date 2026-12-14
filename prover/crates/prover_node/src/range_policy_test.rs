@@ -1,4 +1,5 @@
 use starknet_pq_p2p::proven_ranges_reply::MAX_RECORDS_PER_REPLY;
+use starknet_pq_proof_verifier::ProofFormat;
 
 use crate::range_policy::{
     MAX_RANGE_BLOCKS, MAX_RANGE_SIGNATURES, NextBlock, RangePolicy, RecordsRoom, records_room,
@@ -70,6 +71,15 @@ fn test_the_default_policy_fits_the_caps() {
     let policy = RangePolicy::DEFAULT;
     assert!((1..=MAX_RANGE_SIGNATURES).contains(&policy.max_signatures));
     assert!((1..=MAX_RANGE_BLOCKS).contains(&policy.max_blocks));
+}
+
+#[test]
+fn test_the_default_range_holds_several_standard_leaves() {
+    // A range's proof pads its last leaf and costs a fold onto the chain proof, and those folds
+    // run one after another: ranges of several leaves keep both small (design §8.11).
+    let leaf_signatures = ProofFormat::Standard.config().leaf_signatures;
+    assert_eq!(RangePolicy::DEFAULT.max_signatures, 480);
+    assert_eq!(RangePolicy::DEFAULT.max_signatures / leaf_signatures, 4);
 }
 
 #[test]

@@ -509,12 +509,13 @@ proof a worker sends.
 
 **Settings.** `spq-prover prove`'s range flags are read from `RANGE_SIGNATURES`,
 `RANGE_BLOCKS`, `RANGE_DEPTH`, `RANGES_IN_FLIGHT` and `REORG_DEPTH`, which `config.yaml`
-leaves unset. By default a range closes at the first block that brings it to 96 signatures,
+leaves unset. By default a range closes at the first block that brings it to 480 signatures,
 or at its 360th block if it holds a signature by then (one with none stays open); a block is
 taken once 6 are above it; and 16 ranges wait for their proofs at once (`spq-prover --help`).
-Under the shipped load a block holds up to 141 payments, and usually somewhat fewer ("Tune"),
-about 210 signatures since an odd-indexed account's payment has two signatures, so a range is
-one block. A change needs only a restart of the prover pod.
+Under the shipped load a block of one interval holds up to 141 payments, and usually somewhat
+fewer ("Tune"), about 210 signatures since an odd-indexed account's payment has two signatures,
+so a range is about three blocks. A block that takes several intervals holds those intervals'
+payments, so a range of such blocks is fewer. A change needs only a restart of the prover pod.
 
 **What to expect** under the standard format. A worker's process peaks near 93 GiB, so each
 worker needs a machine of 32 vCPUs and 128 GB to itself (an e2-standard-32 or an n2-standard-32,
@@ -538,11 +539,11 @@ times of `authorization_proof_cost`.
   at most.
 - **How many workers.** The seconds of a worker that the ranges of a minute take / 60, and one
   more to catch up after a slow stretch. The shipped 141 payments a minute are about 210
-  signatures, since an odd-indexed account's payment has two. A block of them is a range of 3
-  leaves: 3 leaves and 3 folds, and one more fold onto the chain proof, about 270 seconds of a
-  worker (a leaf about 59 seconds, a fold about 24), so about 4.5 workers are busy and the
-  manifest has 6. At 22 a leaf, on the n2 workers, the wallet's 85 signatures a minute kept 1.3
-  of the 5 busy on average.
+  signatures, since an odd-indexed account's payment has two, so a range closes after about
+  three blocks, near 630 signatures: 7 leaves and 7 folds, and one more fold onto the chain
+  proof, about 600 seconds of a worker every three minutes (a leaf about 59 seconds, a fold
+  about 24), so about 3.3 workers are busy and the manifest has 4. At 22 a leaf, on the n2
+  workers, the wallet's 85 signatures a minute kept 1.3 of the 5 busy on average.
 - **Size.** A proof is 1,185,676 bytes whatever it covers: 151 signatures' worth. A node takes a
   range's records and the chain proof in one reply, and the bodies of its transactions
   (about 128 bytes each) in place of the signed transactions (about 8,000 bytes each).

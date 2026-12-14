@@ -43,7 +43,7 @@ The connection is not authenticated or encrypted; the prover's node verifies eve
 
   --workers-listen ADDR  (prove) the address its proving workers connect to
   --range-signatures N   (prove) close a range at the first block that brings it to N
-                         signatures, 1 to 16384 (default 96)
+                         signatures, 1 to 16384 (default 480)
   --range-blocks K       (prove) close a range that holds a signature at its Kth block, 1 to
                          1024 (default 360); a range with no signature stays open
   --range-depth D        (prove) take a block into a range once D blocks are above it, 0 to

@@ -124,10 +124,10 @@ metadata:
   name: prover-worker
 spec:
   # The shipped load, 141 payments a minute (about 210 signatures: an odd-indexed account's
-  # payment has two), keeps about 4.5 workers busy: a range of 3 leaves a minute and its fold onto
-  # the chain proof, about 270 seconds of a worker; the sixth catches up after a slow stretch
-  # (README, "The prover").
-  replicas: 6
+  # payment has two), keeps about 3.3 workers busy: a range of 7 leaves every three minutes and
+  # its fold onto the chain proof, about 600 seconds of a worker; the fourth catches up after a
+  # slow stretch (README, "The prover").
+  replicas: 4
   selector:
     matchLabels:
       app: spq-prover-worker

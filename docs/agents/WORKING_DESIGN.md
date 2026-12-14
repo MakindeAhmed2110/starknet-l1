@@ -3372,7 +3372,7 @@ protocol role: it is trusted by no one, and any node may run one.
 ```
 CHECKPOINT_ENTRIES      most entries between two checkpoints, and in one reply       262,144
 RANGE_DEPTH             blocks above a block before it enters a range                6
-RANGE_MAX_SIGNATURES    signatures at which a range closes                           96
+RANGE_MAX_SIGNATURES    signatures at which a range closes                           480
 RANGE_MAX_BLOCKS        blocks at which a range closes                               360
 PROVER_REORG_DEPTH      blocks back for which the prover keeps every chain proof     100
                         (and the last one at or before them), of the proof it last
@@ -3411,8 +3411,8 @@ The range and prover values are the prover's own and do not affect validity.
 - **Proving faster than the network fills blocks.** Ranges are proven in parallel, but folding is serial: one
   fold takes about 24 s at the standard format on the devnet's e2-standard-32 workers (8.1; 10.8 to 12.8 s
   onto the chain proof on the n2-standard-32 workers it had before) and each needs the one before, so the
-  chain proof advances by at most one range per fold, about 4 signatures a second at the initial range size
-  of 96. A busier network needs larger ranges.
+  chain proof advances by at most one range per fold, about 20 signatures a second at the default range size
+  of 480. A busier network needs larger ranges.
 - **Several provers.** A chain proof belongs to one prover's cut into ranges, so a node cannot extend one
   prover's ranges with another's chain proof.
 - **How a network moves from one proof format to the next.**
@@ -3421,8 +3421,8 @@ The range and prover values are the prover's own and do not affect validity.
   they bind the prover: an interval is one reply, so a prover must take a checkpoint before its ranges or its
   transactions pass them, whatever the entries count. A replier whose interval does not fit lists nothing.
 - **Requests for ranges are not limited per peer.** Each costs the replier the reads of one reply.
-- **What a range's row holds.** A stored range is 81 bytes without its digest, about 0.8 bytes per signature
-  at 96 signatures a range, against the few bytes per signature the design aims at: the height and the number
+- **What a range's row holds.** A stored range is 81 bytes without its digest, about 0.17 bytes per signature
+  at 480 signatures a range, against the few bytes per signature the design aims at: the height and the number
   of entries can be derived, and a node that serves needs the range ends alone.
 - **An interval a node cannot serve.** A node makes a checkpoint of the chain proof it replaces. After a reorg
   it may hold ranges past its last checkpoint with no chain proof at their end (8.6); if the ranges that follow
