@@ -16,13 +16,13 @@ pub const INSECURE_TEST_PROOF_FORMAT: u8 = 255;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProofFormat {
     /// [`AuthorizationProofConfig::STANDARD`]: 103.5 bits in the query phase of FRI, a
-    /// 1,185,676-byte proof, about 29 GB to prove.
+    /// 1,185,676-byte proof, about 31.5 GiB to prove.
     Standard,
-    /// One signature per leaf, a 2^19-row trace and 4 FRI queries with 10 bits of grinding: **no
-    /// security at all**. The same circuits and tree, a prover in up to 3.8 GB at its peak (on
-    /// lists of 1, 4 and 8 signatures, the prover holding both circuits' commitments), for tests
-    /// and local runs on a laptop; never for a network that settles anything. Its proof is
-    /// 33,056 bytes.
+    /// One signature per leaf padded to 2^19 G-gate rows, folds padded to 2^18, and 4 FRI queries
+    /// with 10 bits of grinding: **no security at all**. The same circuits and tree, with a leaf
+    /// of a larger layout than its folds', for tests and local runs on a laptop; never for a
+    /// network that settles anything. A prover peaks at up to 4.2 GB (on lists of 1, 4 and 8
+    /// signatures, holding the three circuits' commitments). Its proof is 33,056 bytes.
     InsecureTest,
 }
 
@@ -51,18 +51,27 @@ impl ProofFormat {
                     n_queries: 4,
                     fold_step: 4,
                 },
-                target_sizes: ComponentSizes {
+                leaf_target_sizes: ComponentSizes {
                     eq: 1 << 14,
                     qm31_ops: 1 << 18,
                     m31_to_u32: 1 << 15,
                     triple_xor: 1 << 17,
                     blake_g_gate: 1 << 19,
                 },
+                // At 4 queries, verifying two proofs takes 140,320 G-gate rows, 118,925 of
+                // `qm31_ops`, 25,752 of `m31_to_u32`, 14,032 of `triple_xor` and 4,810 of `eq`.
+                fold_target_sizes: ComponentSizes {
+                    eq: 1 << 13,
+                    qm31_ops: 1 << 17,
+                    m31_to_u32: 1 << 15,
+                    triple_xor: 1 << 14,
+                    blake_g_gate: 1 << 18,
+                },
             },
         }
     }
 
-    /// The keys of the two circuits of this format's tree, pinned: what the circuits built
+    /// The keys of the three circuits of this format's tree, pinned: what the circuits built
     /// from [`Self::config`] give at the proving revision of the workspace's `Cargo.toml`. A
     /// test of the prover workspace builds the circuits and compares
     /// (`test_the_pinned_circuit_keys_are_those_of_the_circuits`); a change to a circuit, to a
@@ -73,6 +82,10 @@ impl ProofFormat {
             Self::Standard => CircuitKeys {
                 leaf_circuit_hash: digest_of_hex(
                     b"97260c283b8c2c061c5e80d4588684afe7e3feaa1f5ca66c64c0b6833f048219",
+                ),
+                // The leaf has the fold's layout, so the leaf fold is the fold circuit.
+                leaf_fold_circuit_hash: digest_of_hex(
+                    b"47dc059e580744a000d4177cdc313bb85f7832ae91938de2f385abda83b0e373",
                 ),
                 fold_circuit_hash: digest_of_hex(
                     b"47dc059e580744a000d4177cdc313bb85f7832ae91938de2f385abda83b0e373",
@@ -85,11 +98,14 @@ impl ProofFormat {
                 leaf_circuit_hash: digest_of_hex(
                     b"c21865a758068824cc0d13a2f2a8c7f20c99d01bf5f079eb4ff252bf83c19acc",
                 ),
+                leaf_fold_circuit_hash: digest_of_hex(
+                    b"777da9c3eaff7272871f710b3853260ae40130ce56ef1438571393802d73da8c",
+                ),
                 fold_circuit_hash: digest_of_hex(
-                    b"cc9ea6760ef925ba707f7072602fcd57f915dbc1c8f452c12e4fd8f834f6c288",
+                    b"d05c42946ae2a7271304a153a6c9e4d994d1d6bfad27d0b4876163fd1b6123f2",
                 ),
                 fold_root: digest_of_hex(
-                    b"758f0f06b8b42698bcabb76b625f91079fcab8300ce7c1c955707d63bc0971b7",
+                    b"9edca0ae6d3b54f091a0c5231a513b362b3416191a04a21522966b69b5d5fe18",
                 ),
             },
         }

@@ -2,8 +2,8 @@
 //!
 //! A proof is made in the prover workspace, on the proving repo's nightly toolchain. Checking
 //! one needs none of that: this crate builds on the stable toolchain, on the proving repo's
-//! verifier crates alone, and builds no circuit. What it must know of a format's two circuits
-//! is three hashes, pinned here per format; a test in the prover workspace builds the circuits
+//! verifier crates alone, and builds no circuit. What it must know of a format's three circuits
+//! is four hashes, pinned here per format; a test in the prover workspace builds the circuits
 //! and checks that they still give them.
 //!
 //! - `proof_config`: [`AuthorizationProofConfig`], the parameters of a proof tree.

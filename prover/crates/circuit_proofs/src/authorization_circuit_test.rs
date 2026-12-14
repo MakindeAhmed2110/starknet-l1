@@ -108,7 +108,7 @@ fn test_a_signature_on_another_transaction_fails_the_circuit() {
 
 #[test]
 fn test_shape_depends_only_on_the_count() {
-    let target_sizes = &AuthorizationProofConfig::STANDARD.target_sizes;
+    let target_sizes = &AuthorizationProofConfig::STANDARD.leaf_target_sizes;
     let three = signed_witnesses(3);
     let shape = pad_and_preprocess(leaf_shape(3), target_sizes);
     assert_eq!(

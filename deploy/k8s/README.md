@@ -495,8 +495,8 @@ prove from. A change needs an image with `--replace-signatures` and a restart of
 not "Start over": a node goes through the blocks proven before as well, about 8,000
 transactions a second. The volumes' files do not shrink; later rows reuse the space.
 
-**Workers.** The prover proves nothing itself. Each worker asks for 28 cores and 30 GiB, with a
-limit of 34 GiB, a machine of 32 vCPUs with more than 32 GB to itself, and can be on a spot
+**Workers.** The prover proves nothing itself. Each worker asks for 28 cores and 34 GiB, with a
+limit of 36 GiB, a machine of 32 vCPUs with more than 36 GB to itself, and can be on a spot
 machine: a worker that goes away costs the
 range it was proving, which the prover gives to another. Add the node selector and toleration
 of the cluster's spot pool to the `prover-worker` Deployment. A worker serves no metrics and
@@ -514,24 +514,30 @@ so a range is one to four blocks. A change needs only a restart of the prover po
 
 **What to expect** under the standard format, with the shipped `config.yaml` and the workers on
 n2-standard-32 spot machines (Intel at 2.8 GHz), measured on a cluster over an hour with 5
-workers. A worker's process peaks near 27.5 GiB and its pod near 29 GiB, so the spot pool needs
-machines of 32 vCPUs with more than 32 GB (an n2-standard-32, not an n2-highcpu-32):
+workers, before the leaf fold was a circuit of its own. A worker's process now peaks near
+31.5 GiB (on an e2-standard-32, where the workers now run), and its pod above that, so the
+workers need machines of 32 vCPUs with more than 36 GB (an e2- or n2-standard-32, not an
+n2-highcpu-32):
 
-- **Proving.** A range's proof is a tree of leaves of 22 signatures and about as many folds. A
-  leaf takes about 9.7 seconds whatever it holds, and a fold about 12, so a worker spends about
-  a second per signature: 0.94 over 5,135 signatures in 30 ranges. A range of 100 to 180
-  signatures took 1.5 to 3 minutes, and one of 399 about 6.4. Folding a range's proof onto the
-  chain proof took 10.8 to 12.8 seconds. A worker uses about 23 cores while it proves. The same
-  machine, alone, proves 22 signatures in about 21.7 seconds and 44 in about 31.4 with
-  `authorization_proof_cost prove 22` (the example of `circuit_proofs`), and sets its circuits up
-  in about 6 seconds.
+- **Proving.** A range's proof is a tree of leaves of 22 signatures and about as many folds. On
+  an e2-standard-32, `authorization_proof_cost prove 22` (the example of `circuit_proofs`) takes
+  about 55 seconds and `prove 44` about 73, after a setup of about 17: a leaf takes about 17
+  seconds whatever it holds and a fold about 19, so a tree of full leaves costs a worker about
+  1.65 seconds per signature. Folding a range's proof onto the chain proof is one more fold. On
+  the n2 workers, before the leaf fold, a worker spent 0.94 seconds per signature over 5,135
+  signatures in 30 ranges, a range of 100 to 180 signatures took 1.5 to 3 minutes and one of 399
+  about 6.4, a fold onto the chain proof took 10.8 to 12.8 seconds, and a worker used about 23
+  cores while it proved.
 - **How far the proofs trail the tip.** A block is taken once 6 are above it, and a range is
   whole blocks proven by one worker. With 60-second blocks the proven chain trailed the tip by 7
   to 16 blocks, 10 at the median: a block was proven about 10 minutes after it arrived, and 14
   at most.
-- **How many workers.** The signatures the chain takes per minute / 60, in seconds of a worker,
-  and one more to catch up after a slow stretch. The shipped 141 payments a minute keep 2 to 3
-  workers busy, so the manifest has 4; the wallet's 85 a minute kept 1.3 of the 5 busy on average.
+- **How many workers.** The seconds of a worker that the ranges of a minute take / 60, and one
+  more to catch up after a slow stretch. At the shipped 141 payments a minute a block of up to
+  141 signatures is a range of 7 leaves of 22: 7 leaves and 7 folds, and one more fold onto the
+  chain proof, about 270 seconds of a worker on an e2-standard-32 (a leaf about 17 seconds, a
+  fold about 19), so about 4.5 workers are busy and the manifest has 6. On the n2 workers the
+  wallet's 85 a minute kept 1.3 of the 5 busy on average.
 - **Size.** A proof is 1,185,676 bytes whatever it covers: 151 signatures' worth. A node takes a
   range's records and the chain proof in one reply, and the bodies of its transactions
   (about 128 bytes each) in place of the signed transactions (about 8,000 bytes each).

@@ -1,6 +1,6 @@
 //! Proving a list of signatures: a leaf proof per `leaf_signatures` of them, folded two by two
-//! into one root proof (see `starknet_pq_proof_verifier::authorization_tree`), all at once or as
-//! the signatures arrive.
+//! by the leaf fold, then two by two by the fold, into one root proof (see
+//! `starknet_pq_proof_verifier::authorization_tree`), all at once or as the signatures arrive.
 
 use core::fmt;
 
@@ -35,7 +35,7 @@ pub enum ProveError {
     /// A circuit did not hold, or the proving backend failed, on a true statement: a fault of
     /// this crate or of the backend.
     ProvingFailed,
-    /// A proof given to combine is not exactly one proof in the tree's layout.
+    /// A proof given to combine is not exactly one proof in the folds' layout.
     MalformedProof { side: CombinedSide },
     /// A proof given to combine is not a proof of the tree's fold circuit with the output
     /// given for it.
@@ -92,9 +92,9 @@ impl fmt::Display for ProveError {
 
 impl std::error::Error for ProveError {}
 
-/// Makes authorization proofs under one config. Holds both circuits' preprocessed traces and the
-/// commitments to them, which every proof borrows. Under
-/// [`AuthorizationProofConfig::STANDARD`] a prover peaks near 29 GB while it proves.
+/// Makes authorization proofs under one config. Holds the three circuits' preprocessed traces and
+/// the commitments to them, which every proof borrows. Under
+/// [`AuthorizationProofConfig::STANDARD`] a prover peaks near 31.5 GiB while it proves.
 pub struct AuthorizationProver {
     circuits: CommittedTree,
     keys: TreeKeys,
@@ -104,7 +104,8 @@ pub struct AuthorizationProver {
 }
 
 impl AuthorizationProver {
-    /// A prover for `config`'s tree. Builds and commits to both circuits, which takes seconds.
+    /// A prover for `config`'s tree. Builds and commits to its three circuits, which takes
+    /// seconds.
     ///
     /// # Errors
     ///
@@ -131,10 +132,11 @@ impl AuthorizationProver {
     ///
     /// Each signature is first verified natively, so a false statement is reported with the
     /// signature it concerns rather than as a failed proof. Then the leaves are proven one by
-    /// one, each folded in as soon as its partner exists: `⌈n / leaf_signatures⌉` leaf proofs
-    /// and one fewer folds (one fold for a single leaf), each at the config's trace size. Beyond
-    /// `signatures`, the prover holds one leaf's witnesses, the circuit being proven, and at
-    /// most ⌊log2(leaves)⌋ + 1 finished proofs.
+    /// one, each folded in as soon as its partner exists: for `l = ⌈n / leaf_signatures⌉`
+    /// leaves, `l` leaf proofs at the leaf's trace size, then `⌈l / 2⌉` leaf folds and
+    /// `max(1, ⌈l / 2⌉ - 1)` folds at the folds' trace size. Beyond `signatures`, the prover
+    /// holds one leaf's witnesses, the circuit being proven, and at most ⌊log2(⌈l / 2⌉)⌋ + 2
+    /// finished proofs.
     ///
     /// # Errors
     ///
@@ -153,7 +155,7 @@ impl AuthorizationProver {
 
     /// A proof to which signatures are pushed as they arrive. Each leaf is proven, and folded
     /// in, as soon as its signatures are pushed, so [`ProofInProgress::finish`] has only the
-    /// last leaf and the folds of the trailing subtrees left to prove.
+    /// last leaf, its leaf fold and the folds of the trailing subtrees left to prove.
     pub fn start(&self) -> ProofInProgress<'_> {
         ProofInProgress {
             prover: self,
@@ -172,12 +174,12 @@ impl AuthorizationProver {
     /// attest: every entry of every list under them.
     ///
     /// Each proof is verified first, so one that is not what it is said to be is reported,
-    /// with its side, and not as a failed proof. Then one fold is proven, at the config's
-    /// trace size: the cost of one fold of a list's tree, whatever the proofs cover.
+    /// with its side, and not as a failed proof. Then one fold is proven, at the folds' trace
+    /// size: the cost of one fold of a list's tree, whatever the proofs cover.
     ///
     /// # Errors
     ///
-    /// [`ProveError::MalformedProof`] for bytes that are not one proof in the tree's layout;
+    /// [`ProveError::MalformedProof`] for bytes that are not one proof in the folds' layout;
     /// [`ProveError::RejectedProof`] for a proof that the fold circuit's verifier rejects for
     /// the output given; [`ProveError::ProvingFailed`] if the fold does not hold or the
     /// backend fails.
@@ -190,7 +192,7 @@ impl AuthorizationProver {
     ) -> Result<Vec<u8>, ProveError> {
         let left = self.fold_proof(CombinedSide::Left, left_proof, left_output)?;
         let right = self.fold_proof(CombinedSide::Right, right_proof, right_output)?;
-        let combined = self.prove_fold(&left, &right)?;
+        let combined = self.prove_fold(TreeFold::Fold, &left, &right)?;
         Ok(serialize_proof(&combined.proof))
     }
 
@@ -230,38 +232,60 @@ impl AuthorizationProver {
         }
         prove_padded(
             context,
-            &self.circuits.config.target_sizes,
+            &self.circuits.config.leaf_target_sizes,
             &self.circuits.leaf,
             &self.circuits.twiddles,
             &self.base_column_pool,
-            self.circuits.shared_config.pcs_config,
+            self.circuits.leaf_shared_config.pcs_config,
         )
         .map_err(|_| ProveError::ProvingFailed)
     }
 
-    fn prove_fold(&self, left: &ProvenNode, right: &ProvenNode) -> Result<ProvenNode, ProveError> {
-        // Each child was proven here, or accepted by the fold circuit's verifier for the output
-        // it is folded under (`fold_proof`), so the fold holds.
-        let context = fold_with_witness(left, right, &self.circuits.shared_config);
+    /// Proves `fold` of `left` and then `right`: two leaf proofs for the leaf fold, two proofs of
+    /// either fold for the fold.
+    fn prove_fold(
+        &self,
+        fold: TreeFold,
+        left: &ProvenNode,
+        right: &ProvenNode,
+    ) -> Result<ProvenNode, ProveError> {
+        let circuits = &self.circuits;
+        let (children_shared_config, circuit) = match fold {
+            TreeFold::LeafFold => (&circuits.leaf_shared_config, &circuits.leaf_fold),
+            TreeFold::Fold => (&circuits.fold_shared_config, &circuits.fold),
+        };
+        // Each child was proven here by the circuit `fold` takes its children from, or accepted
+        // by the fold circuit's verifier for the output it is folded under (`fold_proof`), so
+        // the fold holds.
+        let context = fold_with_witness(left, right, children_shared_config);
         if !context.is_circuit_valid() {
             return Err(ProveError::ProvingFailed);
         }
         prove_padded(
             context,
-            &self.circuits.config.target_sizes,
-            &self.circuits.fold,
-            &self.circuits.twiddles,
+            &circuits.config.fold_target_sizes,
+            circuit,
+            &circuits.twiddles,
             &self.base_column_pool,
-            self.circuits.shared_config.pcs_config,
+            circuits.fold_shared_config.pcs_config,
         )
         .map_err(|_| ProveError::ProvingFailed)
     }
 }
 
+/// One of the tree's two folds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TreeFold {
+    /// Verifies two leaf proofs.
+    LeafFold,
+    /// Verifies two proofs of either fold.
+    Fold,
+}
+
 /// The proof of a list of signatures pushed one by one: [`AuthorizationProver::prove`] of the
 /// same signatures in the same order gives the same proof.
 ///
-/// It holds the witnesses of the leaf being filled and at most ⌊log2(leaves)⌋ + 1 finished
+/// It holds the witnesses of the leaf being filled and at most ⌊log2(⌈leaves / 2⌉)⌋ + 2 finished
 /// proofs, not the signatures.
 pub struct ProofInProgress<'prover> {
     prover: &'prover AuthorizationProver,
@@ -318,9 +342,10 @@ impl ProofInProgress<'_> {
             self.prove_full_leaf()?;
         }
         let prover = self.prover;
-        let root = self
-            .tree
-            .finish(&mut |left, right| prover.prove_fold(left, right))?;
+        let root = self.tree.finish(
+            &mut |left, right| prover.prove_fold(TreeFold::LeafFold, left, right),
+            &mut |left, right| prover.prove_fold(TreeFold::Fold, left, right),
+        )?;
         Ok(serialize_proof(&root.proof))
     }
 
@@ -340,8 +365,11 @@ impl ProofInProgress<'_> {
         let prover = self.prover;
         let witnesses = std::mem::take(&mut self.leaf_witnesses);
         let result = prover.prove_leaf(&witnesses).and_then(|leaf| {
-            self.tree
-                .push_leaf(leaf, &mut |left, right| prover.prove_fold(left, right))
+            self.tree.push_leaf(
+                leaf,
+                &mut |left, right| prover.prove_fold(TreeFold::LeafFold, left, right),
+                &mut |left, right| prover.prove_fold(TreeFold::Fold, left, right),
+            )
         });
         self.failed = result.is_err();
         result

@@ -123,9 +123,10 @@ kind: Deployment
 metadata:
   name: prover-worker
 spec:
-  # The shipped load, 141 payments a minute, keeps 2 to 3 workers busy at about 1 second a
-  # signature; the fourth catches up after a slow stretch (README, "The prover").
-  replicas: 4
+  # The shipped load, 141 payments a minute, keeps about 4.5 workers busy: a range of 7 leaves
+  # a minute and its fold onto the chain proof, about 270 seconds of a worker; the sixth catches
+  # up after a slow stretch (README, "The prover").
+  replicas: 6
   selector:
     matchLabels:
       app: spq-prover-worker
@@ -158,12 +159,12 @@ spec:
             - configMapRef:
                 name: spq-network
           resources:
-            # A machine of 32 vCPUs to itself, with more than 32 GB: under the standard format
-            # a worker's process peaks near 27.5 GiB (27.4 GiB proving 22 signatures, 27.8 GiB
-            # for 44) and the pod near 29 GiB, so an n2-highcpu-32 (27.8 GiB allocatable) is too
-            # small; an n2-standard-32 fits it.
+            # A machine of 32 vCPUs to itself, with more than 36 GB: under the standard format
+            # a worker's process peaks near 31.5 GiB (31.2 to 31.5 GiB proving 22 or 44
+            # signatures on an e2-standard-32), and its pod above that, so an n2-highcpu-32
+            # (27.8 GiB allocatable) is too small; an e2- or n2-standard-32 fits it.
             requests:
               cpu: "28"
-              memory: 30Gi
-            limits:
               memory: 34Gi
+            limits:
+              memory: 36Gi

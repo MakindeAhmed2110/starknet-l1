@@ -2785,10 +2785,13 @@ leaf output   H("SNPQ/AUTHORIZATION-LIST/v0", SIGNATURES_PER_LEAF entries)
 fold output   BLAKE2s(circuit_hash_left ‖ output_left ‖ circuit_hash_right ‖ output_right)
 ```
 
-- **A leaf** verifies `SIGNATURES_PER_LEAF` signatures; **a fold** verifies two proofs. Both have one layout, so
-  any two proofs fold, and the result has the size of one. A list is cut, in order, into leaves; the last leaf is
-  filled by repeating the last entry; leaves fold two by two, left to right, layer by layer, and a last node
-  without a partner moves up a layer. A single leaf folds with itself.
+- **A leaf** verifies `SIGNATURES_PER_LEAF` signatures; **a leaf fold** verifies two leaf proofs; **a fold**
+  verifies two proofs of either fold. The two folds have one layout, so any two of their proofs fold, and the
+  result has the size of one. A leaf may have a larger layout than the folds, since a fold's rows grow little
+  with the size of the proofs it verifies. A list is cut, in order, into leaves; the last leaf is filled by
+  repeating the last entry. The leaf fold folds the leaves two by two, left to right, a last leaf with itself;
+  the fold then folds those two by two, left to right, layer by layer, and a last node without a partner moves
+  up a layer. A single leaf fold folds with itself, so the root is always a proof of the fold.
 - **Keys and signatures stay with the prover.** The one public output is the root's digest. A signature signs
   the body's hash, which is `tx_id`, so the proof never sees a body.
 - **Entries are never sent.** A node derives them from the block: the transaction ID and the key hashes its
@@ -2796,21 +2799,24 @@ fold output   BLAKE2s(circuit_hash_left ‖ output_left ‖ circuit_hash_right �
   force at the transaction's point in its block (8.3, item 34).
 - **Not a proof of execution.** This one proves which keys signed, and names no header and no state.
 - **Format.** A one-byte tag fixes the circuit and its parameters, and a node accepts only its network's. Tag 0
-  is the standard format (`AuthorizationProofConfig::STANDARD`: 22 signatures per leaf, the most its `eq` rows hold, a 2^23-row trace, FRI at
-  blowup 2 with 153 queries and 27 bits of grinding: 103.5 bits in the query phase in the Johnson radius regime,
-  0.5 bit a query; the commit phase is to gain 24 bits of grinding once the proving dependency offers it). It proves SLH-BLAKE2s-128s
-  signatures, the scheme of the circuit. Tag 255 (`crates/starknet-pq-proof-verifier`) is an insecure test format (one
-  signature per leaf, a 2^19-row trace, 4 queries) that proves in seconds on a laptop, for tests and local runs
-  only.
-- **Costs** under the standard format, measured with `authorization_proof_cost` on an n2-standard-32 (Intel at
-  2.8 GHz):
+  is the standard format (`AuthorizationProofConfig::STANDARD`: 22 signatures per leaf, the most its `eq` rows
+  hold, on the folds' 2^23-row trace, FRI at blowup 2 with 153 queries and 27 bits of grinding: 103.5 bits in
+  the query phase in the Johnson radius regime, 0.5 bit a query; the commit phase is to gain 24 bits of
+  grinding once the proving dependency offers it). It proves SLH-BLAKE2s-128s signatures, the scheme of the
+  circuit. Tag 255 (`crates/starknet-pq-proof-verifier`) is an insecure test format (one signature per leaf,
+  folds of a smaller layout than the leaf's, 4 queries) that proves in seconds on a laptop, for tests and local
+  runs only.
+- **Costs** under the standard format, measured with `authorization_proof_cost` on an e2-standard-32 (Intel at
+  2.2 GHz), the machine the devnet's workers run on:
   - a proof is 1,185,676 bytes whatever it covers, against 7,856 bytes per signature, so it is smaller than
     the signatures it covers from 151 of them; `MAX_AUTHORIZATION_PROOF_BYTES` is 2 MiB;
-  - verifying one takes about 0.5 s (about 314 ms on a faster 32-core machine);
-  - proving 22 signatures (one leaf and one fold) takes about 21.7 s and 44 (two leaves) about 31.4 s, so a
-    leaf takes about 9.7 s and a fold about 12 s, after a setup of about 6 s, with about 27.5 GiB of memory at
-    the peak whatever the list. A leaf is padded to the trace whatever it holds (3 signatures take 21.1 s), so
-    a tree of full leaves costs a worker about 1 s per signature.
+  - verifying one takes about 0.95 s;
+  - a leaf takes about 17 s and a fold of either kind about 19 s, after a setup of about 17 s, with about
+    31.5 GiB of memory at the peak whatever the list (31.2 to 31.5 GiB for 22 and 44 signatures). So 22
+    signatures (a leaf, its leaf fold and the root) take about 55 s and 44 (two leaves) about 73 s. A leaf is
+    padded to the trace whatever it holds, so a tree of full leaves costs a worker about 1.65 s per signature.
+    On an n2-standard-32 (Intel at 2.8 GHz), before the leaf fold was a circuit of its own, a leaf took about
+    9.7 s and a fold about 12 s, in 27.5 GiB, and verifying about 0.5 s.
 
 ### 8.2 Records
 
@@ -3047,7 +3053,7 @@ what its peers list, over blocks it already holds and verified by their signatur
 it fetches the headers of one interval and no more; what a node accepts is the same.)
 
 (A second departure: the code verifies the proof of step 5 off the event loop, and writes when the verdict
-comes. A proof takes about half a second to verify (8.1), during which the event loop serves no peer if it
+comes. A proof takes about a second to verify (8.1), during which the event loop serves no peer if it
 verifies there. Whether a block's records hold depends on the state before it, since their bits must name
 the listed keys under the configs in force (8.3), so the blocks are executed first, as the steps say, and
 the state they reach is kept in memory until the verdict. The rules a block must meet whatever the state
@@ -3246,18 +3252,18 @@ proofs.
 ### 8.8 A verifier in every node
 
 The prover builds on a nightly toolchain and nodes on stable, so the verifier must not need the prover's code.
-It needs five values per proof format: the fold circuit's preprocessed root, the two circuit hashes, the column
+It needs six values per proof format: the fold circuit's preprocessed root, the three circuit hashes, the column
 sizes and the proof-system configuration. They are pinned as constants in the node, keyed by the format tag, and
 a test on the prover's side checks that the circuits still give them. The verifier then depends only on the
 proving library's verifier crates, which build on stable.
 
 In the code (`starknet-pq-proof-verifier`):
 
-- **The config of a format** (`ProofFormat::config`) holds the column sizes, as the rows every circuit is
-  padded to, and the FRI parameters. The layout of a proof and its commitment config follow from them, by the
+- **The config of a format** (`ProofFormat::config`) holds the column sizes, as the rows the leaf and the
+  two folds are padded to, and the FRI parameters. The layout of a proof and its commitment config follow from them, by the
   proving library's own function, so they are not pinned a second time.
-- **The keys of a format** (`ProofFormat::circuit_keys`) are the three hashes: the leaf circuit's, the fold
-  circuit's and the fold circuit's preprocessed root. Only building the circuits gives them.
+- **The keys of a format** (`ProofFormat::circuit_keys`) are four hashes: the leaf circuit's, the leaf fold
+  circuit's, the fold circuit's and the fold circuit's preprocessed root. Only building the circuits gives them.
   `test_the_pinned_circuit_keys_are_those_of_the_circuits`, in the prover workspace, builds both formats'
   circuits and compares. A change to a circuit, to a config or to the proving revision changes the keys: that
   is a new format, unless no network runs the old one.
@@ -3343,19 +3349,21 @@ protocol role: it is trusted by no one, and any node may run one.
     proves nothing itself, so without a worker nothing is proven.
 - **What a prover computes once** (built: `tree_circuits`, `stwo_backend`). Every proof of a circuit opens the
   same commitment to the circuit's fixed columns (its preprocessed trace: the wiring of its gates and the lookup
-  tables). A prover makes it once for the leaf and once for the fold when it starts, with the FFT twiddles of
-  their one trace size, and each proof borrows them; the proofs are the same bytes as when each made its own.
+  tables). A prover makes it once for each of the three circuits when it starts, with the FFT twiddles of the
+  largest one's trace size, which serve the smaller ones too, and each proof borrows them; the proofs are the
+  same bytes as when each made its own.
   At the test format a proof takes 6 to 12% less time for it (on 4 cores: 2.45 s to 2.30 s
-  a proof built for AVX2, 4.7 s to 4.1 s built for no target CPU). The two commitments are held as long as the prover; their size at the standard
-  format's 2^23-row trace is to be measured.
+  a proof built for AVX2, 4.7 s to 4.1 s built for no target CPU). The three commitments are held as long as
+  the prover; their size at the standard format is to be measured.
 - **Building it for the machine's CPU.** The proving backend compiles its AVX2 and AVX-512 code only when the
   build's target has them. `prover/.cargo/config.toml` therefore builds x86-64 for `x86-64-v3` (AVX2): without a
   target CPU a proof takes 1.8 times as long (4.1 s against 2.30 s, same machine and format, both with the
   commitments kept). On a machine
   with AVX-512, `RUSTFLAGS="-C target-cpu=native"` takes a further fifth off (1.87 s), for a binary that runs
   only on such a CPU. An aarch64 build needs nothing.
-- **Memory.** About 27.5 GiB to prove at the standard format, the same for any range (27.4 GiB at the peak
-  for 22 signatures, 27.8 GiB for 44, on an n2-standard-32).
+- **Memory.** About 31.5 GiB to prove at the standard format, the same for any range (31.2 to 31.5 GiB at
+  the peak for 22 and 44 signatures, on an e2-standard-32): the three circuits' commitments and the
+  twiddles, which the prover keeps, and the proof it is making.
 
 ### 8.10 Parameters
 
@@ -3399,9 +3407,10 @@ The range and prover values are the prover's own and do not affect validity.
 - **When a definition change takes effect**, and what it does to delayed actions. The check follows the state
   as it is at each transaction.
 - **Proving faster than the network fills blocks.** Ranges are proven in parallel, but folding is serial: one
-  fold takes about 12 s at the standard format (8.1; 10.8 to 12.8 s onto the chain proof on the devnet's
-  workers) and each needs the one before, so the chain proof advances by at most one range per fold, about 8
-  signatures a second at the initial range size. A busier network needs larger ranges.
+  fold takes about 19 s at the standard format on the devnet's e2-standard-32 workers (8.1; 10.8 to 12.8 s
+  onto the chain proof on the n2-standard-32 workers it had before) and each needs the one before, so the
+  chain proof advances by at most one range per fold, about 5 signatures a second at the initial range size
+  of 96. A busier network needs larger ranges.
 - **Several provers.** A chain proof belongs to one prover's cut into ranges, so a node cannot extend one
   prover's ranges with another's chain proof.
 - **How a network moves from one proof format to the next.**

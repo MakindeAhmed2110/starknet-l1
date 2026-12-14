@@ -28,27 +28,28 @@ fn test_leaves_cut_in_order_and_fill_the_last_with_the_last_item() {
 }
 
 #[test]
-fn test_layers_fold_adjacent_pairs_and_carry_a_last_node_up() {
-    let shapes: Vec<String> = (1..=8).map(tree_shape).collect();
+fn test_leaves_fold_in_pairs_then_layers_fold_adjacent_pairs_and_carry_a_last_node_up() {
+    // A leaf fold is written `[left,right]`, a fold `(left,right)`.
+    let shapes: Vec<String> = (1..=9).map(tree_shape).collect();
     assert_eq!(
         shapes,
         [
-            "(0,0)",
-            "(0,1)",
-            "((0,1),2)",
-            "((0,1),(2,3))",
-            "(((0,1),(2,3)),4)",
-            "(((0,1),(2,3)),(4,5))",
-            "(((0,1),(2,3)),((4,5),6))",
-            "(((0,1),(2,3)),((4,5),(6,7)))",
+            "([0,0],[0,0])",
+            "([0,1],[0,1])",
+            "([0,1],[2,2])",
+            "([0,1],[2,3])",
+            "(([0,1],[2,3]),[4,4])",
+            "(([0,1],[2,3]),[4,5])",
+            "(([0,1],[2,3]),([4,5],[6,6]))",
+            "(([0,1],[2,3]),([4,5],[6,7]))",
+            "((([0,1],[2,3]),([4,5],[6,7])),[8,8])",
         ]
     );
 }
 
 #[test]
 fn test_streaming_builds_the_layered_tree() {
-    // The proving repo's tree, built layer by layer, against `reduce`, which folds as leaves
-    // arrive.
+    // The tree built layer by layer, against `reduce`, which folds as leaves arrive.
     for num_leaves in 1..=300 {
         assert_eq!(
             tree_shape(num_leaves),
@@ -65,24 +66,33 @@ fn test_each_fold_runs_as_soon_as_both_children_exist() {
         events.borrow_mut().push(format!("leaf {leaf}"));
         Ok::<_, ()>(leaf.to_string())
     });
-    let root = reduce(leaves, |left, right| {
-        let node = format!("({left},{right})");
-        events.borrow_mut().push(format!("fold {node}"));
-        Ok(node)
-    });
-    assert_eq!(root, Ok("(((0,1),(2,3)),4)".to_string()));
+    let root = reduce(
+        leaves,
+        |left, right| {
+            let node = format!("[{left},{right}]");
+            events.borrow_mut().push(format!("leaf fold {node}"));
+            Ok(node)
+        },
+        |left, right| {
+            let node = format!("({left},{right})");
+            events.borrow_mut().push(format!("fold {node}"));
+            Ok(node)
+        },
+    );
+    assert_eq!(root, Ok("(([0,1],[2,3]),[4,4])".to_string()));
     assert_eq!(
         events.into_inner(),
         [
             "leaf 0",
             "leaf 1",
-            "fold (0,1)",
+            "leaf fold [0,1]",
             "leaf 2",
             "leaf 3",
-            "fold (2,3)",
-            "fold ((0,1),(2,3))",
+            "leaf fold [2,3]",
+            "fold ([0,1],[2,3])",
             "leaf 4",
-            "fold (((0,1),(2,3)),4)",
+            "leaf fold [4,4]",
+            "fold (([0,1],[2,3]),[4,4])",
         ]
     );
 }
@@ -90,6 +100,11 @@ fn test_each_fold_runs_as_soon_as_both_children_exist() {
 #[test]
 fn test_a_builder_runs_on_each_push_the_folds_that_leaf_completes() {
     let folds = RefCell::new(Vec::new());
+    let mut fold_leaves = |left: &String, right: &String| {
+        let node = format!("[{left},{right}]");
+        folds.borrow_mut().push(node.clone());
+        Ok::<_, ()>(node)
+    };
     let mut fold = |left: &String, right: &String| {
         let node = format!("({left},{right})");
         folds.borrow_mut().push(node.clone());
@@ -98,30 +113,38 @@ fn test_a_builder_runs_on_each_push_the_folds_that_leaf_completes() {
     let mut tree = TreeBuilder::new();
     let mut num_folds_after_each_push = Vec::new();
     for leaf in 0..5 {
-        tree.push_leaf(leaf.to_string(), &mut fold)
+        tree.push_leaf(leaf.to_string(), &mut fold_leaves, &mut fold)
             .expect("no fold fails");
         num_folds_after_each_push.push(folds.borrow().len());
     }
     assert_eq!(num_folds_after_each_push, [0, 1, 1, 3, 3]);
-    let root = tree.finish(&mut fold);
-    assert_eq!(root, Ok("(((0,1),(2,3)),4)".to_string()));
+    let root = tree.finish(&mut fold_leaves, &mut fold);
+    assert_eq!(root, Ok("(([0,1],[2,3]),[4,4])".to_string()));
     assert_eq!(
         folds.into_inner(),
-        ["(0,1)", "(2,3)", "((0,1),(2,3))", "(((0,1),(2,3)),4)"]
+        [
+            "[0,1]",
+            "[2,3]",
+            "([0,1],[2,3])",
+            "[4,4]",
+            "(([0,1],[2,3]),[4,4])"
+        ]
     );
 }
 
 #[test]
 fn test_a_builder_builds_the_layered_tree() {
     for num_leaves in 1..=40 {
+        let mut fold_leaves =
+            |left: &String, right: &String| Ok::<_, ()>(format!("[{left},{right}]"));
         let mut fold = |left: &String, right: &String| Ok::<_, ()>(format!("({left},{right})"));
         let mut tree = TreeBuilder::new();
         for leaf in 0..num_leaves {
-            tree.push_leaf(leaf.to_string(), &mut fold)
+            tree.push_leaf(leaf.to_string(), &mut fold_leaves, &mut fold)
                 .expect("no fold fails");
         }
         assert_eq!(
-            tree.finish(&mut fold),
+            tree.finish(&mut fold_leaves, &mut fold),
             Ok(layered_tree_shape(num_leaves)),
             "{num_leaves} leaves"
         );
@@ -129,18 +152,73 @@ fn test_a_builder_builds_the_layered_tree() {
 }
 
 #[test]
+fn test_a_tree_has_half_as_many_leaf_folds_as_leaves_and_one_fold_fewer() {
+    for num_leaves in 1..=300_usize {
+        let num_leaf_folds = Cell::new(0);
+        let num_folds = Cell::new(0);
+        let root = reduce(
+            (0..num_leaves).map(Ok::<_, ()>),
+            |_, _| {
+                num_leaf_folds.set(num_leaf_folds.get() + 1);
+                Ok(0)
+            },
+            |_, _| {
+                num_folds.set(num_folds.get() + 1);
+                Ok(0)
+            },
+        );
+        assert_eq!(root, Ok(0));
+        let expected_leaf_folds = num_leaves.div_ceil(2);
+        assert_eq!(
+            num_leaf_folds.get(),
+            expected_leaf_folds,
+            "{num_leaves} leaves"
+        );
+        assert_eq!(
+            num_folds.get(),
+            (expected_leaf_folds - 1).max(1),
+            "{num_leaves} leaves"
+        );
+    }
+}
+
+#[test]
 fn test_reduce_stops_at_the_first_failed_fold() {
-    let mut num_folds = 0;
-    let result = reduce((0..4).map(Ok), |left, right| {
-        num_folds += 1;
+    let num_folds = Cell::new(0);
+    let fold = |left: &u32, right: &u32| {
+        num_folds.set(num_folds.get() + 1);
         if *left == 2 {
             Err("fold failed")
         } else {
             Ok(left + right)
         }
-    });
-    assert_eq!(result, Err("fold failed"));
-    assert_eq!(num_folds, 2);
+    };
+    // Leaves 0 to 7: the leaf folds give 1, 5, 9 and 13, the first fold 6, then 9 + 13, then
+    // 6 + 22; a failure from either fold stops it.
+    assert_eq!(
+        reduce((0..8).map(Ok), |left, right| Ok(left + right), fold),
+        Ok(28)
+    );
+    num_folds.set(0);
+    assert_eq!(
+        reduce((0..8).map(Ok), fold, |left, right| Ok(left + right)),
+        Err("fold failed")
+    );
+    assert_eq!(num_folds.get(), 2);
+    num_folds.set(0);
+    let fails_at_six = |left: &u32, right: &u32| {
+        num_folds.set(num_folds.get() + 1);
+        if left + right == 6 {
+            Err("fold failed")
+        } else {
+            Ok(left + right)
+        }
+    };
+    assert_eq!(
+        reduce((0..8).map(Ok), |left, right| Ok(left + right), fails_at_six),
+        Err("fold failed")
+    );
+    assert_eq!(num_folds.get(), 1);
 }
 
 #[test]
@@ -154,7 +232,11 @@ fn test_reduce_stops_at_the_first_failed_leaf_without_pulling_another() {
             Ok(leaf)
         }
     });
-    let result = reduce(leaves, |left, right| Ok(left + right));
+    let result = reduce(
+        leaves,
+        |left, right| Ok(left + right),
+        |left, right| Ok(left + right),
+    );
     assert_eq!(result, Err("leaf failed"));
     assert_eq!(num_pulled.get(), 3);
 }
@@ -173,70 +255,91 @@ fn test_root_output_folds_leaf_list_hashes_under_the_circuit_hashes() {
     let hashes = TreeHashes {
         leaf_signatures: 2,
         leaf_circuit_hash: [0x1e; 32],
+        leaf_fold_circuit_hash: [0x1f; 32],
         fold_circuit_hash: [0xf0; 32],
     };
     let [a, b, c] = [1, 2, 3].map(entry);
-    // Two leaves, [a, b] and [c, c], under one fold.
-    let first_leaf = node(0x1e, 0);
-    let first_leaf = NodeOutput {
-        output: authorization_list_hash(&[a, b]).0,
-        ..first_leaf
+    let leaf = |entries: &[AuthorizationEntry]| NodeOutput {
+        circuit_hash: [0x1e; 32],
+        output: authorization_list_hash(entries).0,
     };
-    let second_leaf = NodeOutput {
-        output: authorization_list_hash(&[c, c]).0,
-        ..first_leaf
+    let leaf_fold = |left: &NodeOutput, right: &NodeOutput| NodeOutput {
+        circuit_hash: [0x1f; 32],
+        output: fold_output(left, right),
     };
+    let fold = |left: &NodeOutput, right: &NodeOutput| NodeOutput {
+        circuit_hash: [0xf0; 32],
+        output: fold_output(left, right),
+    };
+    // Two leaves, [a, b] and [c, c], under one leaf fold, which the root folds with itself.
+    let pair = leaf_fold(&leaf(&[a, b]), &leaf(&[c, c]));
     assert_eq!(
         root_output(&[a, b, c], &hashes),
-        Digest(fold_output(&first_leaf, &second_leaf))
+        Digest(fold(&pair, &pair).output)
     );
     // A list that fills the last leaf with the same repeat has the same root.
     assert_eq!(
         root_output(&[a, b, c, c], &hashes),
         root_output(&[a, b, c], &hashes)
     );
-    // A single leaf is folded with itself.
-    let only_leaf = NodeOutput {
-        output: authorization_list_hash(&[a, a]).0,
-        ..first_leaf
-    };
+    // A single leaf is folded with itself by the leaf fold, and that by the fold.
+    let only_pair = leaf_fold(&leaf(&[a, a]), &leaf(&[a, a]));
     assert_eq!(
         root_output(&[a], &hashes),
-        Digest(fold_output(&only_leaf, &only_leaf))
+        Digest(fold(&only_pair, &only_pair).output)
     );
-    // Three leaves of one entry: the third is carried up and folded with the first fold.
+    // Three leaves of one entry: the third is folded with itself by the leaf fold, and the root
+    // folds the two leaf folds.
     let one_per_leaf = TreeHashes {
         leaf_signatures: 1,
         ..hashes
     };
-    let leaf = |entry: AuthorizationEntry| NodeOutput {
-        circuit_hash: [0x1e; 32],
-        output: authorization_list_hash(&[entry]).0,
-    };
-    let first_fold = NodeOutput {
-        circuit_hash: [0xf0; 32],
-        output: fold_output(&leaf(a), &leaf(b)),
-    };
     assert_eq!(
         root_output(&[a, b, c], &one_per_leaf),
-        Digest(fold_output(&first_fold, &leaf(c)))
+        Digest(
+            fold(
+                &leaf_fold(&leaf(&[a]), &leaf(&[b])),
+                &leaf_fold(&leaf(&[c]), &leaf(&[c]))
+            )
+            .output
+        )
     );
+    // Each circuit's hash is its own: the same tree under another leaf fold hash is another
+    // root.
+    let other_leaf_fold = TreeHashes {
+        leaf_fold_circuit_hash: [0xf0; 32],
+        ..hashes
+    };
+    assert!(root_output(&[a, b, c], &other_leaf_fold) != root_output(&[a, b, c], &hashes));
 }
 
-/// The tree `reduce` builds over leaves `0..num_leaves`, written with each fold as
-/// `(left,right)`.
+/// The tree `reduce` builds over leaves `0..num_leaves`, written with each leaf fold as
+/// `[left,right]` and each fold as `(left,right)`.
 fn tree_shape(num_leaves: usize) -> String {
     let leaf_names = (0..num_leaves).map(|leaf| Ok::<_, ()>(leaf.to_string()));
-    match reduce(leaf_names, |left, right| Ok(format!("({left},{right})"))) {
+    match reduce(
+        leaf_names,
+        |left, right| Ok(format!("[{left},{right}]")),
+        |left, right| Ok(format!("({left},{right})")),
+    ) {
         Ok(shape) => shape,
         Err(()) => unreachable!("neither a leaf nor a fold fails"),
     }
 }
 
-/// The proving repo's tree over leaves `0..num_leaves`, built layer by layer: adjacent nodes fold
-/// two by two, a last node without a partner moves up, and a single leaf folds with itself.
+/// The tree the module describes over leaves `0..num_leaves`, built layer by layer: leaves fold
+/// in pairs, a last leaf with itself; then adjacent nodes fold two by two, a last node without a
+/// partner moves up, and a single leaf fold folds with itself.
 fn layered_tree_shape(num_leaves: usize) -> String {
-    let mut layer: Vec<String> = (0..num_leaves).map(|leaf| leaf.to_string()).collect();
+    let leaves: Vec<String> = (0..num_leaves).map(|leaf| leaf.to_string()).collect();
+    let mut layer: Vec<String> = leaves
+        .chunks(2)
+        .map(|pair| match pair {
+            [left, right] => format!("[{left},{right}]"),
+            [last] => format!("[{last},{last}]"),
+            _ => unreachable!("chunks of two"),
+        })
+        .collect();
     if layer.len() == 1 {
         return format!("({0},{0})", layer[0]);
     }
