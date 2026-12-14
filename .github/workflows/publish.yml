@@ -1,0 +1,100 @@
+name: Publish
+
+# Publishes main to starkware-libs/starknet-l1 a delay after it merges, through the
+# starknet-l1-mirroring GitHub App (.github/scripts/publish.sh). For now it runs only by hand, and
+# a run is a dry run unless told otherwise: it shows what would be published and pushes nothing.
+# Each run's outcome is posted to Slack (.github/scripts/publish-notify.sh).
+#
+# Configuration, in the repository's settings: the variables STARKNET_L1_MIRRORING_CLIENT_ID (the
+# App's client ID), MIRROR_DELAY (the default delay, such as 2d) and MIRROR_SLACK_CHANNEL (a
+# channel ID); in the `public-mirror` environment, the secrets STARKNET_L1_MIRRORING_PRIVATE_KEY
+# and SLACK_BOT_TOKEN.
+on:
+  workflow_dispatch:
+    inputs:
+      delay:
+        description: "Publish what merged at least this long ago: now, 30m, 6h, 2d, 1w, 3mo, 1y, 1d12h, or a UTC date such as 2026-12-10 12:00. Empty: the MIRROR_DELAY variable."
+        type: string
+        default: ""
+      ref:
+        description: "Or publish up to this commit or tag of main (the delay is then ignored)."
+        type: string
+        default: ""
+      dry_run:
+        description: "Dry run: show what would be published, push nothing."
+        type: boolean
+        default: true
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+permissions: {}
+
+env:
+  PUBLIC_REPO: starkware-libs/starknet-l1
+
+jobs:
+  publish:
+    # This file is published too; the public repository's copy must do nothing.
+    if: github.repository != 'starkware-libs/starknet-l1'
+    runs-on: ubuntu-latest
+    environment: public-mirror
+    permissions:
+      contents: read
+    steps:
+      # Checked out first, with the workflow's own token, so that the Slack step has its script
+      # even when the App's token cannot be made. Every branch and tag is fetched here, and the
+      # token is not kept: git would send it to the public repository in place of the App's.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The App's token is limited to the public repository, the only one it writes to.
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: token
+        with:
+          client-id: ${{ vars.STARKNET_L1_MIRRORING_CLIENT_ID }}
+          private-key: ${{ secrets.STARKNET_L1_MIRRORING_PRIVATE_KEY }}
+          owner: starkware-libs
+          repositories: starknet-l1
+
+      - name: Publish main
+        id: publish
+        env:
+          PUBLIC_URL: https://x-access-token:${{ steps.token.outputs.token }}@github.com/${{ env.PUBLIC_REPO }}.git
+          DELAY: ${{ inputs.delay || vars.MIRROR_DELAY || '2d' }}
+          REF: ${{ inputs.ref }}
+          DRY_RUN: ${{ inputs.dry_run && 'true' || 'false' }}
+        run: .github/scripts/publish.sh
+
+      - name: Post to Slack
+        if: always()
+        env:
+          SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+          SLACK_CHANNEL: ${{ vars.MIRROR_SLACK_CHANNEL }}
+          STATUS: ${{ steps.publish.outputs.status || 'failed' }}
+          MODE: ${{ steps.publish.outputs.mode }}
+          SHA: ${{ steps.publish.outputs.sha }}
+          COUNT: ${{ steps.publish.outputs.count }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ -f .github/scripts/publish-notify.sh ]; then
+            exec .github/scripts/publish-notify.sh
+          fi
+          # The script is not here (the checkout failed, or main does not have it yet): post the
+          # bare outcome without it.
+          if [ -z "${SLACK_BOT_TOKEN:-}" ] || [ -z "${SLACK_CHANNEL:-}" ]; then
+            echo "::warning::SLACK_BOT_TOKEN or the MIRROR_SLACK_CHANNEL variable is not set; not posting"
+            exit 0
+          fi
+          text=":x: *Publishing to $PUBLIC_REPO failed: the publish scripts are missing (the checkout failed, or main does not have them yet)*"$'\n'"<$RUN_URL|Run log>"
+          jq -n --arg channel "$SLACK_CHANNEL" --arg text "$text" '{channel: $channel, text: $text}' |
+            curl -sS -X POST https://slack.com/api/chat.postMessage \
+              -H "Authorization: Bearer $SLACK_BOT_TOKEN" \
+              -H "Content-Type: application/json; charset=utf-8" \
+              --data @- | jq -e '.ok' >/dev/null ||
+            echo "::warning::Slack did not take the message"
+          exit 0
