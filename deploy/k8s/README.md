@@ -327,17 +327,18 @@ overview:
   container restarts of the last hour;
 - three charts: the block interval against its target, payments sent against payments
   included, and the tip's height;
-- a table with one row per scraped pod: height, peers, pool, CPU, memory, database size and
-  time up.
+- a table with one row per scraped pod: height, peers, pool, CPU, memory, database size,
+  time up and, for a miner, hashes per second.
 
-Under it are five groups of panels that start collapsed: chain and mining, transactions,
-what the signature scheme costs, peer-to-peer traffic, and the pods' resources. A panel that draws one line per process where the lines should overlap, or a line
+Under it are six groups of panels that start collapsed: chain and mining, transactions,
+what the signature scheme costs, peer-to-peer traffic, mining (the miners and the producers'
+mining port), and the pods' resources. A panel that draws one line per process where the lines should overlap, or a line
 that should stay at zero, belongs in the overview as a number or a table column, not in a
 group as a chart.
 
 It reads the metrics Managed Prometheus collects, so `pod-monitoring.yaml` must be applied
 first. A dashboard widget has a title and no description, so what each panel shows is written
-in "How to read this dashboard", a sixth collapsed group at the end; keep it in step with
+in "How to read this dashboard", a seventh collapsed group at the end; keep it in step with
 the panels.
 
 ```
@@ -369,8 +370,9 @@ them with it:
 - "Payments waiting" turns yellow at 423, three blocks of `TXS_PER_BLOCK`
   141. One slow block alone leaves more than a block's worth waiting.
 
-A threshold on a whole number sits half a step before it (`1.5` for red at 2 tips, `5.5` for
-red below 5 processes: three producers, the wallet and the API node, `422.5`): the API's reference says in one place that a
+A threshold on a whole number sits half a step before it (`1.5` for red at 2 tips, `7.5` for
+red below 8 processes: three producers, the wallet, the API node and three miners, `422.5`):
+the API's reference says in one place that a
 value equal to the threshold crosses it and in another that it must be beyond it.
 
 The numbers set `outputFullDuration`, without which the console shows a value minutes old
@@ -380,7 +382,7 @@ over a 15-minute range.
 (`min_over_time(count(...)[2m:15s])`). The pods are scraped a few seconds apart, so the count
 itself is 2 for a moment around every block.
 
-Each of the table's seven queries keeps the one label `pod`, and the table puts the values of
+Each of the table's eight queries keeps the one label `pod`, and the table puts the values of
 one pod on one row. The two `kubernetes_io:` queries rename `pod_name` to `pod` with
 `label_replace` and keep the scraped pods alone (`and on (pod) spq_info`): a pod of the
 namespace that exposes no metrics would add a row of two values and nothing else. The value
@@ -389,9 +391,9 @@ columns have the ids `value`, `value-1`, `value-2` and so on, in the order of th
 so on. A title of a number is cut at about 19 characters in a tile 6 columns wide.
 
 The two resource charts of the "Resources" group take the scraped pods alone, as the table
-does, so the proving workers are in none of them, and the prover and the syncer are in all of
-them. On the shipped devnet with the prover deployed and `syncer` scaled to 0, expect
-`count(spq_info)` to be 6: the five node pods and `prover-0`. To check a change to the file,
+does, so the proving workers are in none of them, and the miners, the prover and the syncer
+are in all of them. On the shipped devnet with the prover deployed and `syncer` scaled to 0,
+expect `count(spq_info)` to be 9: the five node pods, the three miners and `prover-0`. To check a change to the file,
 ask Managed Prometheus each of its queries directly (each should return data, and the
 table's should return `pod` as their only label), update the dashboard, and see that
 `describe` returns the file as it is.
@@ -413,7 +415,9 @@ project. A `kubectl diff` leaves the same audit entry as an apply, so it shows a
 Rates over a window need the window full of samples: after the pods restart or collection
 starts, a panel that divides one rate by another can be off by a factor of a few until its
 window (the range in brackets in its query, from 5 minutes to an hour) has passed.
-The miner has no metrics endpoint, so no panel shows its hash rate: its log does.
+The miners' panels read what each miner counts. A pool that calls the mining port is not
+scraped, so for it there is only the hash rate the blocks imply, the second line of "Hash
+rate: the miners' sum against what the blocks imply".
 
 The metric names in the file are checked by a test of `starknet-pq-devnet`, since a panel on
 a name no process exposes stays empty without anyone noticing.
