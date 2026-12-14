@@ -414,7 +414,11 @@ fn the_scheme_is_named_as_the_ledger_names_it() {
     }
     let error = parse(&["run", "--scheme", "rsa"]).unwrap_err();
     assert_eq!(error, CliError::UnknownScheme("rsa".to_string()));
-    assert!(error.to_string().contains("rsa"));
+    assert_eq!(
+        error.to_string(),
+        "unknown signature scheme `rsa`; the schemes: SLH-DSA-SHA2-128s SLH-BLAKE2s-128s \
+         SLH-BLAKE2s-128f SLH-DSA-SHA2-128f"
+    );
 }
 
 #[test]

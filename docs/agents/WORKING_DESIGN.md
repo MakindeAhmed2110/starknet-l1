@@ -410,7 +410,7 @@ Two more rules, numbered after the account design's: one of consensus and one of
     both (`MAX_ACCOUNT_AUTHORIZATION_BYTES`), each one key and one signature of a scheme the code supports, whose
     lengths the scheme fixes. `MAX_AUTHORIZATION_BYTES`, and through it `MAX_TRANSACTION_BYTES` and the
     Txs-reply bound, is the longest over all the schemes the code supports, not the configured one (about 17 KB
-    for one signature, set by SLH-BLAKE2s-128f). Anything longer does not decode and can be in no block. And a transaction's
+    for one signature, set by the 128f schemes). Anything longer does not decode and can be in no block. And a transaction's
     gas is at most `KIND_GAS_MAX` in every state, since every field it charges is capped; a network's
     `block_gas_limit` is at least that (a node refuses to start on a lower one, `ConfigError::BlockGasLimit`), so
     every transaction fits a block of its own and no rule bounds one transaction's gas (4.1, Gas rule). The values
@@ -1879,10 +1879,11 @@ The actions:
   definition differs: when the tip changes, when the transaction is included, and when a block holding it is
   validated.
 - **The signature scheme** (to change later). The scheme is a config value of
-  the network: SLH-BLAKE2s-128s, which the authorization proofs verify and the devnet runs by default,
-  SLH-BLAKE2s-128f, the same instantiation at the 128f parameters, which the proofs do not verify yet, or
-  SLH-DSA-SHA2-128s. All three rest on a hash function alone. Their tags in the encoding are 2, 3 and 1.
-  Tag 0 is no scheme's, and bytes that carry it do not decode. Which of them the network keeps is open.
+  the network: SLH-DSA over BLAKE2s or over SHA-2, each at the 128s and 128f parameters. SLH-BLAKE2s-128s
+  is the one the authorization proofs verify and the devnet runs by default; the proofs verify none of the
+  others yet. All four rest on a hash function alone. Their tags in the encoding are 1 (SLH-DSA-SHA2-128s),
+  2 (SLH-BLAKE2s-128s), 3 (SLH-BLAKE2s-128f) and 4 (SLH-DSA-SHA2-128f). Tag 0 is no scheme's, and bytes
+  that carry it do not decode. Which of them the network keeps is open.
 - `replace_bump`, and whether replacement is wanted at all.
 - `reconnect_backoff` after a disconnect; disconnect vs a misbehavior counter for the *policy* rows of 4.8.
 - Transactions held for validation are memory a peer can make the node use: at most the pending cap per peer × the

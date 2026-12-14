@@ -121,7 +121,8 @@ Logs go to stderr, status lines to stdout. Ctrl-C or SIGTERM stops the process.
                         is then what the hash rate gives, and --block-interval-secs should
                         be set to it
   --scheme NAME         signature scheme of the network's accounts: SLH-DSA-SHA2-128s,
-                        SLH-BLAKE2s-128s or SLH-BLAKE2s-128f (default SLH-BLAKE2s-128s)
+                        SLH-BLAKE2s-128s, SLH-BLAKE2s-128f or SLH-DSA-SHA2-128f
+                        (default SLH-BLAKE2s-128s)
   --network N           network id (default 1)
   --funded-accounts N   accounts the genesis state funds and the wallet pays from, 2 to 1024
                         (default 256). Every process derives their keys when it starts
@@ -255,11 +256,12 @@ impl fmt::Display for CliError {
                     "`{flag}` needs an {forms} address, got `{value}`"
                 )
             }
-            Self::UnknownScheme(name) => write!(
-                formatter,
-                "unknown signature scheme `{name}`: SLH-DSA-SHA2-128s, SLH-BLAKE2s-128s or \
-                 SLH-BLAKE2s-128f"
-            ),
+            Self::UnknownScheme(name) => {
+                write!(formatter, "unknown signature scheme `{name}`; the schemes:")?;
+                SignatureScheme::ALL
+                    .iter()
+                    .try_for_each(|scheme| write!(formatter, " {scheme}"))
+            }
             Self::WalletAccountsAboveFunded {
                 wallet_accounts,
                 funded_accounts,

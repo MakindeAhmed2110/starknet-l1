@@ -96,6 +96,7 @@ fn funded_accounts_are_distinct_reproducible_and_differ_per_network() {
 }
 
 const SLH_SHA2: SignatureScheme = SignatureScheme::SlhDsaSha2_128s;
+const SLH_SHA2_128F: SignatureScheme = SignatureScheme::SlhDsaSha2_128f;
 const SLH_BLAKE2S: SignatureScheme = SignatureScheme::SlhBlake2s128s;
 const SLH_BLAKE2S_128F: SignatureScheme = SignatureScheme::SlhBlake2s128f;
 

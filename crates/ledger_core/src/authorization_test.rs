@@ -1,13 +1,13 @@
-//! How this crate uses SLH-DSA-SHA2-128s and SLH-BLAKE2s-128s: the scheme tags and sizes, the
-//! address preimage, key derivation from seeds, the signed message and context strings, the
-//! encodings, and the errors. SLH-DSA-SHA2-128s itself is the `slh-dsa` crate's, tested against
-//! the FIPS 205 vectors there, and the algorithms under SLH-BLAKE2s-128s are tested against them
-//! in `slh_dsa_test.rs`; the expected framings below are spelled out, not taken from the constants
-//! under test.
+//! How this crate uses its four schemes, SLH-DSA-SHA2 and SLH-BLAKE2s at the 128s and 128f
+//! parameters: the scheme tags and sizes, the address preimage, key derivation from seeds, the
+//! signed message and context strings, the encodings, and the errors. SLH-DSA-SHA2 itself is the
+//! `slh-dsa` crate's, tested against the FIPS 205 vectors there, and the algorithms under
+//! SLH-BLAKE2s are tested against them in `slh_dsa_test.rs`; the expected framings below are
+//! spelled out, not taken from the constants under test.
 
 use crate::slh_blake2s::Blake2sSlh;
 use crate::slh_dsa as slh;
-use slh_dsa::Sha2_128s;
+use slh_dsa::{ParameterSet, Sha2_128f, Sha2_128s};
 
 use crate::authorization::{
     Authorization, AuthorizationError, MAX_AUTHORIZATION_BYTES, PublicKey, SchemeLengthError,
@@ -21,6 +21,7 @@ use crate::{
 const SLH_DSA: SignatureScheme = SignatureScheme::SlhDsaSha2_128s;
 const SLH_BLAKE2S: SignatureScheme = SignatureScheme::SlhBlake2s128s;
 const SLH_BLAKE2S_128F: SignatureScheme = SignatureScheme::SlhBlake2s128f;
+const SLH_DSA_128F: SignatureScheme = SignatureScheme::SlhDsaSha2_128f;
 
 #[test]
 fn test_scheme_sizes_are_the_standards() {
@@ -35,7 +36,10 @@ fn test_scheme_sizes_are_the_standards() {
     assert_eq!(SLH_BLAKE2S_128F.public_key_bytes(), 32);
     assert_eq!(SLH_BLAKE2S_128F.signature_bytes(), 17_088);
     assert_eq!(SLH_BLAKE2S_128F.seed_bytes(), 48);
-    // A tag, then an SLH-BLAKE2s-128f key and signature, 32 and 17,088 bytes, the longest pair.
+    assert_eq!(SLH_DSA_128F.public_key_bytes(), 32);
+    assert_eq!(SLH_DSA_128F.signature_bytes(), 17_088);
+    assert_eq!(SLH_DSA_128F.seed_bytes(), 48);
+    // A tag, then a 128f key and signature (either hash), 32 and 17,088 bytes, the longest pair.
     assert_eq!(MAX_AUTHORIZATION_BYTES, 1 + 32 + 17_088);
 }
 
@@ -47,20 +51,23 @@ fn test_scheme_tags_names_and_order_are_pinned() {
     assert_eq!(decode_exact::<SignatureScheme>(&[2]), Ok(SLH_BLAKE2S));
     assert_eq!(SLH_BLAKE2S_128F.encode(), vec![3]);
     assert_eq!(decode_exact::<SignatureScheme>(&[3]), Ok(SLH_BLAKE2S_128F));
+    assert_eq!(SLH_DSA_128F.encode(), vec![4]);
+    assert_eq!(decode_exact::<SignatureScheme>(&[4]), Ok(SLH_DSA_128F));
     assert_eq!(
-        decode_exact::<SignatureScheme>(&[4]),
+        decode_exact::<SignatureScheme>(&[5]),
         Err(DecodeError::UnknownTag {
             type_name: "SignatureScheme",
-            tag: 4
+            tag: 5
         })
     );
     assert_eq!(
         SignatureScheme::ALL,
-        [SLH_DSA, SLH_BLAKE2S, SLH_BLAKE2S_128F]
+        [SLH_DSA, SLH_BLAKE2S, SLH_BLAKE2S_128F, SLH_DSA_128F]
     );
     assert_eq!(SLH_DSA.to_string(), "SLH-DSA-SHA2-128s");
     assert_eq!(SLH_BLAKE2S.to_string(), "SLH-BLAKE2s-128s");
     assert_eq!(SLH_BLAKE2S_128F.to_string(), "SLH-BLAKE2s-128f");
+    assert_eq!(SLH_DSA_128F.to_string(), "SLH-DSA-SHA2-128f");
 }
 
 /// Tag 0 was a lattice scheme's, with a 1,312-byte key and a 2,420-byte signature. The scheme is
@@ -101,7 +108,12 @@ fn test_the_tag_of_the_removed_scheme_is_rejected() {
 
 #[test]
 fn test_address_is_the_tagged_hash_of_the_scheme_tag_then_the_key() {
-    for (scheme, tag) in [(SLH_DSA, 1u8), (SLH_BLAKE2S, 2), (SLH_BLAKE2S_128F, 3)] {
+    for (scheme, tag) in [
+        (SLH_DSA, 1u8),
+        (SLH_BLAKE2S, 2),
+        (SLH_BLAKE2S_128F, 3),
+        (SLH_DSA_128F, 4),
+    ] {
         let signing_key = key(scheme, 1);
         let mut preimage = vec![tag];
         preimage.extend(signing_key.public_key().as_bytes());
@@ -123,13 +135,32 @@ fn test_slh_dsa_seed_is_sk_seed_then_sk_prf_then_pk_seed() {
     seed[..16].fill(1);
     seed[16..32].fill(2);
     seed[32..].fill(3);
-    let expected =
-        slh_dsa::SigningKey::<Sha2_128s>::slh_keygen_internal(&[1; 16], &[2; 16], &[3; 16]);
-    let expected: &slh_dsa::VerifyingKey<Sha2_128s> = expected.as_ref();
-    let public_key = SigningKey::slh_dsa_sha2_128s(&seed).public_key().clone();
-    assert_eq!(public_key.as_bytes(), expected.to_bytes().as_slice());
-    // The public key is PK.seed || PK.root, so it starts with the seed's last third.
-    assert_eq!(&public_key.as_bytes()[..16], &[3; 16]);
+    for (public_key, expected) in [
+        (
+            SigningKey::slh_dsa_sha2_128s(&seed).public_key().clone(),
+            crate_public_key::<Sha2_128s>(),
+        ),
+        (
+            SigningKey::slh_dsa_sha2_128f(&seed).public_key().clone(),
+            crate_public_key::<Sha2_128f>(),
+        ),
+    ] {
+        assert_eq!(
+            public_key.as_bytes(),
+            expected.as_slice(),
+            "{}",
+            public_key.scheme()
+        );
+        // The public key is PK.seed || PK.root, so it starts with the seed's last third.
+        assert_eq!(&public_key.as_bytes()[..16], &[3; 16]);
+    }
+}
+
+/// The `slh-dsa` crate's public key of parameter set `P` for the seed parts 1, 2 and 3.
+fn crate_public_key<P: ParameterSet>() -> Vec<u8> {
+    let signing_key = slh_dsa::SigningKey::<P>::slh_keygen_internal(&[1; 16], &[2; 16], &[3; 16]);
+    let verifying_key: &slh_dsa::VerifyingKey<P> = signing_key.as_ref();
+    verifying_key.to_bytes().to_vec()
 }
 
 #[test]
@@ -176,6 +207,12 @@ fn test_from_seed_checks_the_seed_length_of_the_scheme() {
             .expect("48 bytes")
             .public_key(),
         SigningKey::slh_blake2s_128s(&[3; 48]).public_key()
+    );
+    assert_eq!(
+        SigningKey::from_seed(SLH_DSA_128F, &[3; 48])
+            .expect("48 bytes")
+            .public_key(),
+        SigningKey::slh_dsa_sha2_128f(&[3; 48]).public_key()
     );
     let error = SigningKey::from_seed(SLH_DSA, &[3; 32]).expect_err("32 bytes");
     assert_eq!(
@@ -340,6 +377,7 @@ fn test_authorization_encodes_as_the_tag_the_key_then_the_signature_and_round_tr
         (SLH_DSA, 1u8, 1 + 32 + 7_856),
         (SLH_BLAKE2S, 2, 1 + 32 + 7_856),
         (SLH_BLAKE2S_128F, 3, 1 + 32 + 17_088),
+        (SLH_DSA_128F, 4, 1 + 32 + 17_088),
     ] {
         let authorization = key(scheme, 1)
             .authorize_tx(&TxHash(Digest([0x4b; 32])))
@@ -378,12 +416,21 @@ fn test_truncated_or_unknown_authorizations_are_rejected() {
         decode_exact::<Authorization>(&bytes),
         Err(DecodeError::TrailingBytes { num_bytes: 1 })
     );
+    // Under the SLH-DSA-SHA2-128f tag, the signature is 128f's and far longer.
     bytes[0] = 4;
+    assert_eq!(
+        decode_exact::<Authorization>(&bytes),
+        Err(DecodeError::UnexpectedEnd {
+            needed: 17_088,
+            remaining: 7_857
+        })
+    );
+    bytes[0] = 5;
     assert_eq!(
         decode_exact::<Authorization>(&bytes),
         Err(DecodeError::UnknownTag {
             type_name: "SignatureScheme",
-            tag: 4
+            tag: 5
         })
     );
     assert_eq!(
@@ -474,13 +521,24 @@ fn scheme_verifies(authorization: &Authorization, message: &[u8], context: &[u8]
             )
         }
         SignatureScheme::SlhDsaSha2_128s => {
-            let verifying_key =
-                slh_dsa::VerifyingKey::<Sha2_128s>::try_from(key_bytes).expect("key size");
-            let signature =
-                slh_dsa::Signature::<Sha2_128s>::try_from(signature_bytes).expect("signature size");
-            verifying_key
-                .try_verify_with_context(message, context, &signature)
-                .is_ok()
+            crate_verifies::<Sha2_128s>(key_bytes, signature_bytes, message, context)
+        }
+        SignatureScheme::SlhDsaSha2_128f => {
+            crate_verifies::<Sha2_128f>(key_bytes, signature_bytes, message, context)
         }
     }
+}
+
+/// Whether the `slh-dsa` crate, at parameter set `P`, accepts the signature.
+fn crate_verifies<P: ParameterSet>(
+    key_bytes: &[u8],
+    signature_bytes: &[u8],
+    message: &[u8],
+    context: &[u8],
+) -> bool {
+    let verifying_key = slh_dsa::VerifyingKey::<P>::try_from(key_bytes).expect("key size");
+    let signature = slh_dsa::Signature::<P>::try_from(signature_bytes).expect("signature size");
+    verifying_key
+        .try_verify_with_context(message, context, &signature)
+        .is_ok()
 }
