@@ -84,3 +84,27 @@ jobs:
             printf '%s\n\n%s\n' "$PR_TITLE" "$PR_BODY" | python3 .github/scripts/pr_text.py --label "this PR" || rc=1
           fi
           exit "$rc"
+      - name: Title and description within their word limits
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          HEAD_REF: ${{ github.event.merge_group.head_ref }}
+        run: |
+          set -euo pipefail
+          if [ ! -f .github/scripts/pr_length.py ]; then
+            echo "::notice::The base has no pr_length.py yet; it checks from the next PR on."
+            exit 0
+          fi
+          python3 -m unittest discover -s .github/scripts -p 'pr_length_test.py'
+          rc=0
+          if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
+            mapfile -t pr_numbers < <(echo "$HEAD_REF" | grep -oE 'pr-[0-9]+' | grep -oE '[0-9]+' | sort -u)
+            for pr in "${pr_numbers[@]}"; do
+              gh pr view "$pr" -R "$GITHUB_REPOSITORY" --json title,body -q '.title + "\n\n" + (.body // "")' \
+                | python3 .github/scripts/pr_length.py --label "PR #$pr" || rc=1
+            done
+          else
+            printf '%s\n\n%s\n' "$PR_TITLE" "$PR_BODY" | python3 .github/scripts/pr_length.py --label "this PR" || rc=1
+          fi
+          exit "$rc"
