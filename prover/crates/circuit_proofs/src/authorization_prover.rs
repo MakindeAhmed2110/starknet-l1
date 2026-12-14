@@ -94,7 +94,7 @@ impl std::error::Error for ProveError {}
 
 /// Makes authorization proofs under one config. Holds the three circuits' preprocessed traces and
 /// the commitments to them, which every proof borrows. Under
-/// [`AuthorizationProofConfig::STANDARD`] a prover peaks near 31.5 GiB while it proves.
+/// [`AuthorizationProofConfig::STANDARD`] a prover peaks near 93 GiB while it proves.
 pub struct AuthorizationProver {
     circuits: CommittedTree,
     keys: TreeKeys,

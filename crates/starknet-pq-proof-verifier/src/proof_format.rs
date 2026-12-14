@@ -16,7 +16,7 @@ pub const INSECURE_TEST_PROOF_FORMAT: u8 = 255;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProofFormat {
     /// [`AuthorizationProofConfig::STANDARD`]: 103.5 bits in the query phase of FRI, a
-    /// 1,185,676-byte proof, about 31.5 GiB to prove.
+    /// 1,185,676-byte proof, about 93 GiB to prove.
     Standard,
     /// One signature per leaf padded to 2^19 G-gate rows, folds padded to 2^18, and 4 FRI queries
     /// with 10 bits of grinding: **no security at all**. The same circuits and tree, with a leaf
@@ -72,26 +72,26 @@ impl ProofFormat {
     }
 
     /// The keys of the three circuits of this format's tree, pinned: what the circuits built
-    /// from [`Self::config`] give at the proving revision of the workspace's `Cargo.toml`. A
-    /// test of the prover workspace builds the circuits and compares
-    /// (`test_the_pinned_circuit_keys_are_those_of_the_circuits`); a change to a circuit, to a
-    /// config or to the proving revision changes them, and is a new format unless no network
-    /// runs the old one.
+    /// from [`Self::config`] give at the proving revision of the workspace's `Cargo.toml`. Tests
+    /// of the prover workspace build the circuits and compare
+    /// (`test_the_pinned_insecure_test_keys_are_those_of_its_circuits`, and
+    /// `test_the_pinned_standard_keys_are_those_of_its_circuits`, ignored for the 19 GB it takes:
+    /// run it with `--run-ignored all`); a change to a circuit, to a config or to the proving
+    /// revision changes them, and is a new format unless no network runs the old one.
     pub const fn circuit_keys(self) -> CircuitKeys {
         match self {
             Self::Standard => CircuitKeys {
                 leaf_circuit_hash: digest_of_hex(
-                    b"97260c283b8c2c061c5e80d4588684afe7e3feaa1f5ca66c64c0b6833f048219",
+                    b"642d4aa2dea84ee881e1cfb29709aa216bb65d2f3f2de3120b789fa9143f8f69",
                 ),
-                // The leaf has the fold's layout, so the leaf fold is the fold circuit.
                 leaf_fold_circuit_hash: digest_of_hex(
-                    b"47dc059e580744a000d4177cdc313bb85f7832ae91938de2f385abda83b0e373",
+                    b"7cf9b20b1b473c1bbb5a89d57b4defb24d3ac447f451b3d970b38c11f4769478",
                 ),
                 fold_circuit_hash: digest_of_hex(
-                    b"47dc059e580744a000d4177cdc313bb85f7832ae91938de2f385abda83b0e373",
+                    b"b7f0ced025556b29319acf1ab7c17c34d139371cbc90dbf0498b08a2242d5444",
                 ),
                 fold_root: digest_of_hex(
-                    b"45ed9fbd98d286a67d1a08a5738b2ff97c9c115acc08879930264a1a4ea41b31",
+                    b"9078333e3bc05c104dd59459d800f5b5a79c9fc72df19cb1661f75935090a95c",
                 ),
             },
             Self::InsecureTest => CircuitKeys {

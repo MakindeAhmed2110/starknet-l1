@@ -33,15 +33,16 @@ impl AuthorizationProofConfig {
     ///   regime. At rate 1/2 a query gives log2(1 / sqrt(1/2)) = 0.5 bit, so the query phase
     ///   gives 153 × 0.5 + 27 bits of grinding = 103.5 bits. That count does not yet include the
     ///   commit phase, whose 24 bits of grinding the TODO below adds (design §8.1).
-    /// - Target: a 2^23-row trace, which the fold sets: verifying two proofs at this FRI config
-    ///   takes 5,336,800 BLAKE2s G-gate rows, 3,711,242 of `qm31_ops`, 978,654 of `m31_to_u32`,
-    ///   533,680 of `triple_xor` and 122,376 of `eq`, which the targets are sized for.
-    /// - Leaf: on the fold's layout, 22 signatures, the most it holds. A signature takes 5,869
-    ///   `eq` rows and 338,400 G-gate rows (and 80 for the list), so 22 take 129,118 of the 2^17
-    ///   `eq` rows and 7,444,880 of the 2^23 G-gate rows; 23 would not fit `eq`. A leaf is
-    ///   padded to its targets whatever it holds.
+    /// - Folds: a 2^23-row trace. Verifying two leaf proofs at this FRI config takes 5,998,080
+    ///   BLAKE2s G-gate rows, 4,068,061 of `qm31_ops`, 1,088,886 of `m31_to_u32`, 599,808 of
+    ///   `triple_xor` and 125,844 of `eq`, which the fold targets are sized for; verifying two
+    ///   fold proofs takes fewer (5,336,800 G-gate rows).
+    /// - Leaf: 99 signatures on a 2^25-row trace, the most it holds. A signature takes 338,400
+    ///   G-gate rows (and 80 for the list), so 99 take 33,501,680 of the 2^25; 100 would not
+    ///   fit. A leaf is padded to its targets whatever it holds, and its proof is folded at once
+    ///   by the leaf fold, so no proof a verifier sees has its size.
     pub const STANDARD: Self = Self {
-        leaf_signatures: 22,
+        leaf_signatures: 99,
         // TODO(leo-starkware): add 24 bit grinding in the commit phase of FRI once the stwo dependency is bumped.
         fri_config: FriConfig {
             pow_bits: 27,
@@ -50,16 +51,19 @@ impl AuthorizationProofConfig {
             n_queries: 153,
             fold_step: 4,
         },
-        leaf_target_sizes: Self::STANDARD_TARGET_SIZES,
-        fold_target_sizes: Self::STANDARD_TARGET_SIZES,
-    };
-
-    /// The rows both of the standard config's layouts are padded to: one layout, 2^23 rows.
-    const STANDARD_TARGET_SIZES: ComponentSizes = ComponentSizes {
-        eq: 1 << 17,
-        qm31_ops: 1 << 22,
-        m31_to_u32: 1 << 20,
-        triple_xor: 1 << 20,
-        blake_g_gate: 1 << 23,
+        leaf_target_sizes: ComponentSizes {
+            eq: 1 << 20,
+            qm31_ops: 1 << 23,
+            m31_to_u32: 1 << 19,
+            triple_xor: 1 << 22,
+            blake_g_gate: 1 << 25,
+        },
+        fold_target_sizes: ComponentSizes {
+            eq: 1 << 17,
+            qm31_ops: 1 << 22,
+            m31_to_u32: 1 << 21,
+            triple_xor: 1 << 20,
+            blake_g_gate: 1 << 23,
+        },
     };
 }

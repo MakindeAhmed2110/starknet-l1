@@ -12,7 +12,6 @@ use crate::authorization_circuit::{AuthorizationWitness, leaf_shape, leaf_with_w
 use crate::stwo_backend::pad_and_preprocess;
 use crate::tx_signature::TxSignature;
 use starknet_pq_authorization_proof::{AuthorizationEntry, authorization_list_hash};
-use starknet_pq_proof_verifier::AuthorizationProofConfig;
 
 /// Address of the first reserved wire; the circuit's eight output words sit there in order.
 const FIRST_OUTPUT_WIRE: usize = 3;
@@ -108,7 +107,14 @@ fn test_a_signature_on_another_transaction_fails_the_circuit() {
 
 #[test]
 fn test_shape_depends_only_on_the_count() {
-    let target_sizes = &AuthorizationProofConfig::STANDARD.leaf_target_sizes;
+    // Targets that hold three signatures, far below the standard leaf's 2^25 rows.
+    let target_sizes = &ComponentSizes {
+        eq: 1 << 15,
+        qm31_ops: 1 << 18,
+        m31_to_u32: 1 << 14,
+        triple_xor: 1 << 17,
+        blake_g_gate: 1 << 20,
+    };
     let three = signed_witnesses(3);
     let shape = pad_and_preprocess(leaf_shape(3), target_sizes);
     assert_eq!(
@@ -149,15 +155,16 @@ fn test_each_signature_adds_the_same_rows() {
             blake_g_gate: 1_015_280,
         }
     );
-    // The standard leaf: 22 signatures, the most the targets hold (`eq` is the first to fill).
+    // The standard leaf: 99 signatures, the most its targets hold (`blake_g_gate` is the first
+    // to fill).
     assert_eq!(
-        raw_component_sizes(&leaf_shape(22)),
+        raw_component_sizes(&leaf_shape(99)),
         ComponentSizes {
-            eq: 129_118,
-            qm31_ops: 1_558_688,
-            m31_to_u32: 92_224,
-            triple_xor: 744_488,
-            blake_g_gate: 7_444_880,
+            eq: 581_031,
+            qm31_ops: 7_012_377,
+            m31_to_u32: 415_008,
+            triple_xor: 3_350_168,
+            blake_g_gate: 33_501_680,
         }
     );
 }
