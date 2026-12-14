@@ -70,7 +70,9 @@ fn test_a_definition_view_that_gives_no_definition_names_why() {
         })
     );
     let too_many_keys = DefinitionView {
-        key_hashes: (0..=MAX_KEYS).map(|byte| hex_of(byte as u8)).collect(),
+        key_hashes: (0..=MAX_KEYS)
+            .map(|byte| hex_of(u8::try_from(byte).expect("the range ends at a bound below 256")))
+            .collect(),
         ..view()
     };
     assert_eq!(
@@ -81,7 +83,7 @@ fn test_a_definition_view_that_gives_no_definition_names_why() {
     );
     let too_many_watchtowers = DefinitionView {
         watchtowers: (0..=MAX_WATCHTOWERS)
-            .map(|byte| hex_of(byte as u8))
+            .map(|byte| hex_of(u8::try_from(byte).expect("the range ends at a bound below 256")))
             .collect(),
         ..view()
     };

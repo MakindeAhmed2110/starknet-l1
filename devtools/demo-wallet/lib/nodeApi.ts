@@ -6,7 +6,7 @@
  * camelCase.
  */
 
-import type { DefinitionView } from "./signer/protocol";
+import type { ChangeView, DefinitionView, SignerSetName } from "./signer/protocol";
 
 /** The node API's URL: dev-01's endpoint in a deployment, a local devnet's by default. */
 export const NODE_API_URL = process.env.NEXT_PUBLIC_SPQ_RPC_URL ?? "http://127.0.0.1:9545/v0";
@@ -43,6 +43,11 @@ export interface NetworkInfo {
    * `delay_params` the node reports; `undefined` from a node that reports none.
    */
   transferDelays: TransferDelays | undefined;
+  /**
+   * The rest of the node's `delay_params`, what a config change must keep to; `undefined` from a
+   * node that reports none, or none whole.
+   */
+  delayParams: DelayParams | undefined;
   /** The commit the node was built from, when the build recorded one. */
   nodeCommit: string | undefined;
 }
@@ -52,6 +57,24 @@ export interface TransferDelays {
   /** The shortest an account with a guardian may set. */
   minSecs: number;
   maxSecs: number;
+}
+
+/** The network's rules of delays and config changes, from `spq_getNetwork`'s `delay_params`. */
+export interface DelayParams {
+  /** The longest owner delay an account may set, in seconds. */
+  maxOwnerDelaySecs: number;
+  /** The longest recovery delay an account may set besides never, in seconds. */
+  maxRecoveryDelaySecs: number;
+  /** A due time is the request's time plus the delay, rounded up to a multiple of this, in seconds; a delay of 0 is not rounded. */
+  timeGridSecs: number;
+  /** How long each alert level delays a follower's transfers, level 1 first, in seconds. */
+  alertDelaysSecs: number[];
+  /** The only accounts a config may name as watchtowers, and whose alerts the network takes. */
+  watchtowers: string[];
+  /** The most a config change may name as its priority, in base units per unit of gas, a decimal string. */
+  maxConfigChangeTip: string;
+  /** The most an alert may name as its priority, likewise. */
+  maxAlertTip: string;
 }
 
 /** The chain's tip, from spq_getTip. */
@@ -85,10 +108,31 @@ export interface AccountState {
 
 /** An account's config at the tip, from spq_getAccount's `config`. */
 export interface AccountConfig {
+  /** The tip's timestamp, in seconds: the time the rest is at, and the time the node judges a submission at. */
+  timestamp: number;
   /** The definition in force: what signs for the account and how long its transfers wait. */
   inForce: DefinitionView;
+  /** How many times the account's delayed transfers were canceled: each config change cancels them. */
+  cancelCount: number;
+  /** The config change the account requested last, due or not; `undefined` for none. */
+  pendingChange: PendingChange | undefined;
   /** Whether a config change waits and is not due yet: the node refuses transfers until it is. */
   transfersBlocked: boolean;
+}
+
+/** A config change an account requested, from `spq_getAccount`'s `config.pending_change`. */
+export interface PendingChange {
+  /** The fields it sets; a change that sets none cancels the delayed transfers and does nothing else. */
+  change: ChangeView;
+  signerSet: SignerSetName;
+  /** The timestamp of the block that requested it, in seconds. */
+  requestedAt: number;
+  /** The first block timestamp at which it is due unless an alert holds it. */
+  ownDueTime: number;
+  /** While alerts hold it, the first block timestamp at which none is active; `undefined` when none holds it. */
+  heldUntil: number | undefined;
+  /** Whether it is due at the tip, and so in force. */
+  due: boolean;
 }
 
 /** Where a delayed transfer stands, from spq_getTransactionStatus's `delayed`. */
@@ -757,6 +801,12 @@ export const MAX_KEYS = 8;
 /** The most watchtowers a definition names, as `ledger_core`'s `MAX_WATCHTOWERS`. */
 export const MAX_WATCHTOWERS = 8;
 
+/** The most watchtowers a network lists, as `ledger_core`'s `MAX_WHITELISTED_WATCHTOWERS`. */
+export const MAX_WHITELISTED_WATCHTOWERS = 64;
+
+/** The most steps of a network's alert delays, as `ledger_core`'s `MAX_ALERT_STEPS`. */
+export const MAX_ALERT_STEPS = 3;
+
 /**
  * `value` as lowercase 0x hex of at most `maxBytes` bytes. The cap keeps a node's oversized value
  * out of the wallet's state, which it saves in the browser's storage.
@@ -768,7 +818,24 @@ function asHex(value: unknown, what: string, maxBytes = DIGEST_BYTES): string {
   if (value.length > 2 + 2 * maxBytes) {
     throw new NodeApiError(-32603, `the node's ${what} is longer than ${maxBytes} bytes`, value.slice(0, 80));
   }
+  if (value.length % 2 !== 0) {
+    throw new NodeApiError(-32603, `the node's ${what} is not a whole number of bytes`, value.slice(0, 80));
+  }
   return value.toLowerCase();
+}
+
+/** `list` as a list of at most `maxLength` values, each read by `read`. */
+function cappedList<T>(list: unknown, what: string, maxLength: number, read: (each: unknown) => T): T[] {
+  if (!Array.isArray(list)) throw new NodeApiError(-32603, `the node's ${what} is not a list`, list);
+  if (list.length > maxLength) {
+    throw new NodeApiError(-32603, `the node lists ${list.length} ${what}, above the ${maxLength} it may`, list.length);
+  }
+  return list.map(read);
+}
+
+/** A definition's list of hashes or addresses, at most `maxLength` of them. */
+function hexList(list: unknown, what: string, maxLength: number): string[] {
+  return cappedList(list, what, maxLength, (each) => asHex(each, what));
 }
 
 function optionalNumber(value: unknown): number | undefined {
@@ -793,7 +860,35 @@ export function parseNetwork(value: unknown): NetworkInfo {
     fundedAccounts: optionalNumber(field(record, "fundedAccounts")),
     nodeCommit: optionalString(field(record, "nodeCommit")),
     transferDelays: parseTransferDelays(field(record, "delayParams")),
+    delayParams: parseDelayParams(field(record, "delayParams")),
   };
+}
+
+/** The config-change rules of a network's `delay_params`, or `undefined` if any is missing or malformed. */
+function parseDelayParams(value: unknown): DelayParams | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return undefined;
+  }
+  const record = value as Record<string, unknown>;
+  try {
+    // The node's grid is a whole number of seconds above zero (`TimeGrid`): a grid of 0 is no
+    // grid, and the due times built on it would not be numbers.
+    const timeGridSecs = asNumber(field(record, "timeGridSeconds"), "time grid");
+    if (timeGridSecs < 1) return undefined;
+    return {
+      maxOwnerDelaySecs: asNumber(field(record, "maxOwnerDelaySeconds"), "owner delay bound"),
+      maxRecoveryDelaySecs: asNumber(field(record, "maxRecoveryDelaySeconds"), "recovery delay bound"),
+      timeGridSecs,
+      alertDelaysSecs: cappedList(field(record, "alertDelaysSeconds"), "alert delays", MAX_ALERT_STEPS, (each) =>
+        asNumber(each, "alert delays"),
+      ),
+      watchtowers: hexList(field(record, "watchtowers"), "watchtowers", MAX_WHITELISTED_WATCHTOWERS),
+      maxConfigChangeTip: asDecimal(field(record, "maxConfigChangeTip"), "config change tip cap"),
+      maxAlertTip: asDecimal(field(record, "maxAlertTip"), "alert tip cap"),
+    };
+  } catch {
+    return undefined;
+  }
 }
 
 /** The transfer delays of a network's `delay_params`, or `undefined` if it has no whole pair. */
@@ -842,22 +937,64 @@ function parseConfig(value: unknown): AccountConfig | undefined {
     return undefined;
   }
   const record = asRecord(value, "config");
+  const pending = field(record, "pendingChange");
   return {
+    timestamp: asNumber(field(record, "timestamp"), "config timestamp"),
     inForce: parseDefinition(field(record, "inForce")),
+    cancelCount: asNumber(field(record, "cancelCount"), "cancel count"),
+    pendingChange: pending === undefined || pending === null ? undefined : parsePendingChange(pending),
     transfersBlocked: field(record, "transfersBlocked") === true,
+  };
+}
+
+const SIGNER_SETS: readonly SignerSetName[] = ["owner", "both", "guardian"];
+
+function parsePendingChange(value: unknown): PendingChange {
+  const record = asRecord(value, "pending change");
+  const signerSet = field(record, "signerSet");
+  if (typeof signerSet !== "string" || !(SIGNER_SETS as readonly string[]).includes(signerSet)) {
+    throw new NodeApiError(-32603, "the node's pending change names no signer set the wallet knows", signerSet);
+  }
+  const heldUntil = field(record, "heldUntil");
+  return {
+    change: parseChange(field(record, "change")),
+    signerSet: signerSet as SignerSetName,
+    requestedAt: asNumber(field(record, "requestedAt"), "request time"),
+    ownDueTime: asNumber(field(record, "ownDueTime"), "due time"),
+    heldUntil: heldUntil === undefined || heldUntil === null ? undefined : asNumber(heldUntil, "hold end"),
+    due: field(record, "due") === true,
+  };
+}
+
+/**
+ * A change as the node shows it: a field it leaves as it is is absent, and a recovery delay or a
+ * guardian of `null` turns recovery off or removes the guardian.
+ */
+export function parseChange(value: unknown): ChangeView {
+  const record = asRecord(value, "change");
+  const has = (name: string) => field(record, name) !== undefined;
+  const recovery = field(record, "recoveryDelaySeconds");
+  const guardian = field(record, "guardian");
+  return {
+    keyHashes: has("keyHashes") ? hexList(field(record, "keyHashes"), "key hashes", MAX_KEYS) : null,
+    threshold: has("threshold") ? asNumber(field(record, "threshold"), "threshold") : null,
+    transferDelaySeconds: has("transferDelaySeconds")
+      ? asNumber(field(record, "transferDelaySeconds"), "transfer delay")
+      : null,
+    ownerDelaySeconds: has("ownerDelaySeconds") ? asNumber(field(record, "ownerDelaySeconds"), "owner delay") : null,
+    recoveryDelay: !has("recoveryDelaySeconds")
+      ? null
+      : recovery === null
+        ? "never"
+        : { after: asNumber(recovery, "recovery delay") },
+    watchtowers: has("watchtowers") ? hexList(field(record, "watchtowers"), "watchtowers", MAX_WATCHTOWERS) : null,
+    guardian: !has("guardian") ? null : guardian === null ? "clear" : { set: asHex(guardian, "guardian") },
   };
 }
 
 /** A definition as the node gives it, in the signer's shape. */
 export function parseDefinition(value: unknown): DefinitionView {
   const record = asRecord(value, "definition");
-  const hexList = (list: unknown, what: string, maxLength: number): string[] => {
-    if (!Array.isArray(list)) throw new NodeApiError(-32603, `the node's ${what} is not a list`, list);
-    if (list.length > maxLength) {
-      throw new NodeApiError(-32603, `the node lists ${list.length} ${what}, above the ${maxLength} a definition holds`, list.length);
-    }
-    return list.map((each) => asHex(each, what));
-  };
   const recovery = field(record, "recoveryDelaySeconds");
   const guardian = field(record, "guardian");
   return {

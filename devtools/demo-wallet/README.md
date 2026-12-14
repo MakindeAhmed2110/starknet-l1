@@ -40,6 +40,15 @@ another format it says it needs an update, and sends nothing the node would take
   it. A recipient's Activity shows the amount as received in the block that released it, and
   names its sender from the block that included it: the release block lists the transaction
   (`spq_getBlock` with `releases`), and its status gives that block's height.
+- **Config.** The account's Config sheet shows its config in force (its delays, recovery,
+  guardian and watchtowers) and the change it requested last. It sends a change of the
+  transfer delay, the owner delay or the watchtowers it follows, from the network's list, or the
+  change that sets nothing, which cancels the account's waiting transfers and does nothing else.
+  Every change cancels them, and waits its signers' delay: the transfer delay when the owner and
+  the guardian sign, the owner delay when the owner signs alone. Until it is due the node refuses
+  the account's transfers, and the account shows when that is. A later change replaces one that
+  waits: at once if stronger signers sign it, and if the same ones do, once the network's
+  shortest transfer delay has passed since the first, rounded up to the network's time grid.
 - **The faucet.** One account the genesis funds, the last even one by default (510 of 512), whose
   key every wallet derives, as anyone can derive a devnet's funded keys. Mint is a transfer from
   the faucet to your account; the faucet pays the fee. It sends one transaction per block, since the pool holds one per
@@ -61,7 +70,11 @@ refuses it when it is submitted, so the refusal is what there is to see.
   A **Break it** list puts one fault in the transfer on purpose: an amount above the balance or of
   0, a spent nonce or one ahead, a price below the base price, a replacement that does not
   outbid the pool transaction, a transfer of an account with a guardian signed by the owner
-  alone, a broken signature, or bytes one short or one too many (`lib/faults.ts`).
+  alone, a broken signature, or bytes one short or one too many (`lib/faults.ts`). Config has a
+  list of its own (`lib/configChange.ts`): a spent nonce or one ahead, a delay above the
+  network's longest, a config that names its own account or a watchtower the network does not
+  list, a change weaker than the one that waits or inside the spacing after it, a priority above
+  the network's cap for a change, a broken signature, or bytes one short.
 - **What it expects.** The review gives the answer the node's rules give the transfer, in the
   order `spq_submitTransaction` checks: the bytes, the signature, whether the node already holds
   this very transaction (the same body), the Amount rule, the nonce, the signer set, a pending
@@ -147,7 +160,9 @@ node scripts/verify-devnet.mjs
 It pays an account made on the spot from the last funded account, sends that account's first
 payment and its second, then a payment of the odd funded account beside the faucet, co-signed by
 account 0, and checks that each is included at the gas the signer previewed and that the
-co-signed one waits for its release. It takes the node API's URL as its argument when that is
+co-signed one waits for its release. Then that account cancels the transfer with a change that
+sets nothing, which the node must report dropped, and the account made on the spot sets an
+owner delay and follows a watchtower, in force from its block on. It takes the node API's URL as its argument when that is
 not the default.
 
 ## Deploy on Vercel

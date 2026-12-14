@@ -1,14 +1,29 @@
 "use client";
 
-import { FAULTS, type FaultContext, type FaultId, faultUnavailable } from "@/lib/faults";
+/** A fault a form can put in what it sends, with its checks off. */
+export interface PickableFault<Id extends string> {
+  id: Id;
+  /** What the fault is, as the picker names it. */
+  label: string;
+  /** What it changes. */
+  detail: string;
+}
 
-/** The faults the Send form can put in a transfer, with its checks off: one at a time. */
-export function FaultPicker(props: { fault: FaultId; context: FaultContext; onChange: (fault: FaultId) => void }) {
+/**
+ * The faults a form can put in what it sends, with its checks off: one at a time. `unavailable`
+ * says why one cannot apply now, or `undefined` when it can.
+ */
+export function FaultPicker<Id extends string>(props: {
+  faults: readonly PickableFault<Id>[];
+  fault: Id;
+  unavailable: (id: Id) => string | undefined;
+  onChange: (fault: Id) => void;
+}) {
   return (
     <fieldset className="faults">
       <legend>Break it</legend>
-      {FAULTS.map((fault) => {
-        const unavailable = faultUnavailable(fault.id, props.context);
+      {props.faults.map((fault) => {
+        const unavailable = props.unavailable(fault.id);
         return (
           <label key={fault.id} className={`fault${props.fault === fault.id ? " on" : ""}`}>
             <input

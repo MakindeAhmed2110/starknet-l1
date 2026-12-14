@@ -255,6 +255,7 @@ function sentView(entry: SentTransaction, mint: boolean, props: ActivityListProp
   const recipients = recipientsOf(entry);
   const first = recipients[0] ?? "";
   const whom = recipients.length > 1 ? ` ${recipients.length} accounts` : "";
+  if (entry.kind === "change") return changeView(entry, state, void_, status, props);
   return {
     icon: state.pill === "Refused" ? "x" : void_ ? "undo" : state.inFlight ? "clock" : mint ? "plus" : "out",
     tone: state.pill === "Refused" ? "refused" : void_ ? "replaced" : state.inFlight ? "pending" : mint ? "mint" : "out",
@@ -312,6 +313,72 @@ function sentView(entry: SentTransaction, mint: boolean, props: ActivityListProp
               height={status.height}
               // From the tip: the wallet stops reading a status once it is included. None past the
               // tip, as after a devnet restart to a shorter chain.
+              text={`${status.height.toLocaleString("en-US")} · position ${status.position}${depthText(
+                status.height,
+                props.tipHeight,
+                status.depth,
+              )}`}
+              onOpenBlock={props.onOpenBlock}
+            />
+          </Cell>
+        )}
+        <Cell label="Signed in">
+          <span className="num">{(entry.signingMs / 1_000).toFixed(2)} s</span>
+        </Cell>
+        {entry.coSignedBy !== undefined && <Cell label="Co-signed by">{entry.coSignedBy}, its guardian</Cell>}
+        {entry.fault !== undefined && <Cell label="Fault, on purpose">{entry.fault}</Cell>}
+      </>
+    ),
+  };
+}
+
+/** A config change this browser sent: it pays no one, and moves the account's nonce. */
+function changeView(
+  entry: SentTransaction,
+  state: ReturnType<typeof sentState>,
+  void_: boolean,
+  status: Extract<SentTransaction["status"], { kind: "included" }> | undefined,
+  props: ActivityListProps,
+): RowView {
+  return {
+    icon: state.pill === "Refused" ? "x" : void_ ? "undo" : state.inFlight ? "clock" : "out",
+    tone: state.pill === "Refused" ? "refused" : void_ ? "replaced" : state.inFlight ? "pending" : "out",
+    title:
+      state.pill === "Refused"
+        ? "Config change refused"
+        : void_
+          ? "Config change not included"
+          : state.inFlight
+            ? "Changing the config"
+            : "Changed the config",
+    party: undefined,
+    more: 0,
+    hash: entry.hash,
+    where: state.where,
+    at: entry.sentAt,
+    amount: "",
+    amountClass: "",
+    pill: state.pill,
+    pillClass: PILL_CLASS[state.pill],
+    note: state.pill === "Included" ? (entry.change ?? []).join(". ") : state.note,
+    details: (
+      <>
+        <Cell wide label="Transaction">
+          <CopyFull value={entry.hash} what="transaction hash" />
+        </Cell>
+        <Cell wide label="Change">
+          {(entry.change ?? []).join(". ")}
+        </Cell>
+        <Cell label="Nonce">
+          <span className="num">{entry.nonce}</span>
+        </Cell>
+        <Cell label="Fee, at most">
+          <span className="num">{formatAmount(entry.maxFee)}</span>
+        </Cell>
+        {status !== undefined && (
+          <Cell label="Block">
+            <BlockLink
+              height={status.height}
               text={`${status.height.toLocaleString("en-US")} · position ${status.position}${depthText(
                 status.height,
                 props.tipHeight,

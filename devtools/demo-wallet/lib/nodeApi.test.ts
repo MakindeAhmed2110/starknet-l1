@@ -6,12 +6,14 @@ import {
   MAX_KEYS,
   MAX_NODE_TEXT,
   MAX_WATCHTOWERS,
+  MAX_WHITELISTED_WATCHTOWERS,
   NodeApi,
   NodeApiError,
   TIMED_OUT,
   parseAccount,
   parseBlock,
   parseBlockTx,
+  parseChange,
   parseDefinition,
   parseNetwork,
   parseStatus,
@@ -186,6 +188,9 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
         watchtowers: ["0x" + "04".repeat(32)],
         guardian: "0x" + "00".repeat(32),
       },
+      timestamp: 1,
+      cancelCount: 0,
+      pendingChange: undefined,
       transfersBlocked: true,
     });
     expect(parseAccount("0x01", { ...account, config: null }).config).toBeUndefined();
@@ -199,6 +204,132 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
     expect(() =>
       parseAccount("0x01", { ...account, config: { ...account.config, in_force: { ...definition, threshold: -1 } } }),
     ).toThrow(NodeApiError);
+  });
+
+  it("reads a pending change: the fields it sets, absent for one it leaves, null to turn off or remove", () => {
+    const definition = {
+      key_hashes: ["0x" + "0a".repeat(32)],
+      threshold: 1,
+      transfer_delay_seconds: 0,
+      owner_delay_seconds: 0,
+      recovery_delay_seconds: null,
+      watchtowers: [],
+      guardian: null,
+    };
+    const pending = {
+      change: { owner_delay_seconds: 60, watchtowers: ["0x" + "04".repeat(32)], recovery_delay_seconds: null, guardian: null },
+      signer_set: "owner",
+      requested_at: 100,
+      own_due_time: 164,
+      held_until: null,
+      due: false,
+    };
+    const config = (pending_change: unknown) => ({
+      timestamp: 120,
+      stored: definition,
+      in_force: definition,
+      cancel_count: 2,
+      pending_change,
+      transfers_blocked: true,
+    });
+    const account = { exists: true, balance: "5", nonce: 3, pool_tx: null, config: config(pending) };
+    expect(parseAccount("0x01", account).config?.pendingChange).toEqual({
+      change: {
+        keyHashes: null,
+        threshold: null,
+        transferDelaySeconds: null,
+        ownerDelaySeconds: 60,
+        recoveryDelay: "never",
+        watchtowers: ["0x" + "04".repeat(32)],
+        guardian: "clear",
+      },
+      signerSet: "owner",
+      requestedAt: 100,
+      ownDueTime: 164,
+      heldUntil: undefined,
+      due: false,
+    });
+    expect(parseAccount("0x01", account).config?.cancelCount).toBe(2);
+    // The trivial change sets nothing.
+    expect(
+      parseAccount("0x01", { ...account, config: config({ ...pending, change: {}, held_until: 200 }) }).config
+        ?.pendingChange,
+    ).toMatchObject({
+      change: {
+        keyHashes: null,
+        threshold: null,
+        transferDelaySeconds: null,
+        ownerDelaySeconds: null,
+        recoveryDelay: null,
+        watchtowers: null,
+        guardian: null,
+      },
+      heldUntil: 200,
+    });
+    expect(
+      parseAccount("0x01", {
+        ...account,
+        config: config({ ...pending, change: { recovery_delay_seconds: 600, guardian: "0x" + "05".repeat(32) } }),
+      }).config?.pendingChange?.change,
+    ).toMatchObject({ recoveryDelay: { after: 600 }, guardian: { set: "0x" + "05".repeat(32) } });
+    expect(() => parseAccount("0x01", { ...account, config: config({ ...pending, signer_set: "anyone" }) })).toThrow(
+      NodeApiError,
+    );
+    expect(() =>
+      parseAccount("0x01", { ...account, config: config({ ...pending, change: { watchtowers: "0x04" } }) }),
+    ).toThrow(NodeApiError);
+    // Hex of an odd number of digits is no whole number of bytes: the signer refuses it too.
+    for (const change of [{ watchtowers: ["0x" + "04".repeat(31) + "0"] }, { guardian: "0x123" }]) {
+      expect(() => parseAccount("0x01", { ...account, config: config({ ...pending, change }) })).toThrow(
+        "is not a whole number of bytes",
+      );
+    }
+  });
+
+  it("reads the network's config-change rules, and none from a node that reports them partly", () => {
+    const delayParams = {
+      min_transfer_delay_seconds: 180,
+      max_transfer_delay_seconds: 172_800,
+      max_owner_delay_seconds: 172_800,
+      max_recovery_delay_seconds: 604_800,
+      time_grid_seconds: 60,
+      alert_delays_seconds: [600, 3_600, 86_400],
+      watchtowers: ["0x" + "AB".repeat(32)],
+      max_config_change_tip: "10",
+      max_alert_tip: "20",
+    };
+    const network = { api_version: "0.1.0", network_id: 1, scheme: "SLH-BLAKE2s-128s", delay_params: delayParams };
+    expect(parseNetwork(network).delayParams).toEqual({
+      maxOwnerDelaySecs: 172_800,
+      maxRecoveryDelaySecs: 604_800,
+      timeGridSecs: 60,
+      alertDelaysSecs: [600, 3_600, 86_400],
+      watchtowers: ["0x" + "ab".repeat(32)],
+      maxConfigChangeTip: "10",
+      maxAlertTip: "20",
+    });
+    const { time_grid_seconds: _grid, ...withoutGrid } = delayParams;
+    expect(parseNetwork({ ...network, delay_params: withoutGrid }).delayParams).toBeUndefined();
+    expect(parseNetwork({ ...network, delay_params: { ...delayParams, watchtowers: "0xab" } }).delayParams).toBeUndefined();
+    expect(parseNetwork({ ...network, delay_params: { ...delayParams, watchtowers: ["0xabc"] } }).delayParams).toBeUndefined();
+    expect(parseNetwork({ ...network, delay_params: null }).delayParams).toBeUndefined();
+    // A grid of 0 seconds is no grid.
+    expect(parseNetwork({ ...network, delay_params: { ...delayParams, time_grid_seconds: 0 } }).delayParams).toBeUndefined();
+    expect(parseNetwork({ ...network, delay_params: { ...delayParams, time_grid_seconds: 1 } }).delayParams?.timeGridSecs).toBe(1);
+    // A whitelist or alert delays longer than the ledger's are no rules at all.
+    const tower = "0x" + "04".repeat(32);
+    const whitelist = (length: number) => Array.from({ length }, () => tower);
+    expect(
+      parseNetwork({ ...network, delay_params: { ...delayParams, watchtowers: whitelist(MAX_WHITELISTED_WATCHTOWERS) } })
+        .delayParams?.watchtowers,
+    ).toHaveLength(MAX_WHITELISTED_WATCHTOWERS);
+    expect(
+      parseNetwork({ ...network, delay_params: { ...delayParams, watchtowers: whitelist(MAX_WHITELISTED_WATCHTOWERS + 1) } })
+        .delayParams,
+    ).toBeUndefined();
+    expect(
+      parseNetwork({ ...network, delay_params: { ...delayParams, alert_delays_seconds: [60, 120, 180, 240] } }).delayParams,
+    ).toBeUndefined();
   });
 
   it("refuse a node's definition or hex value longer than the ledger's", () => {
@@ -217,10 +348,10 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
     expect(parseDefinition(definition).watchtowers).toHaveLength(MAX_WATCHTOWERS);
     // One over either list's cap, or a hex value over 32 bytes, is refused.
     expect(() => parseDefinition({ ...definition, key_hashes: [...definition.key_hashes, keyHash] })).toThrow(
-      "the node lists 9 key hashes, above the 8 a definition holds",
+      "the node lists 9 key hashes, above the 8 it may",
     );
     expect(() => parseDefinition({ ...definition, watchtowers: [...definition.watchtowers, keyHash] })).toThrow(
-      "the node lists 9 watchtowers, above the 8 a definition holds",
+      "the node lists 9 watchtowers, above the 8 it may",
     );
     expect(() => parseDefinition({ ...definition, guardian: keyHash + "00" })).toThrow(
       "the node's guardian is longer than 32 bytes",
@@ -229,6 +360,14 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
     expect(() =>
       parseTip({ hash: "0x" + "ab".repeat(33), height: 1, timestamp: 1, next_base_price: "1" }),
     ).toThrow("the node's tip hash is longer than 32 bytes");
+    // A pending change's lists have the definition's caps.
+    expect(parseChange({ key_hashes: definition.key_hashes }).keyHashes).toHaveLength(MAX_KEYS);
+    expect(() => parseChange({ key_hashes: [...definition.key_hashes, keyHash] })).toThrow(
+      "the node lists 9 key hashes, above the 8 it may",
+    );
+    expect(() => parseChange({ watchtowers: [...definition.watchtowers, keyHash] })).toThrow(
+      "the node lists 9 watchtowers, above the 8 it may",
+    );
   });
 });
 

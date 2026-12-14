@@ -42,6 +42,21 @@ let releaseHeight: number | undefined;
 let crowdReleases = 0;
 /** Heights the fake node answers `null` for, as if it had no block there. */
 let missingHeights = new Set<number>();
+/** The change every account's config reports waiting, as `spq_getAccount` gives it; `null` for none. */
+let pendingChange: Record<string, unknown> | null = null;
+/** The network's `delay_params`, if the fake node reports any. */
+let delayParams: Record<string, unknown> | undefined;
+const FULL_DELAY_PARAMS = {
+  min_transfer_delay_seconds: 180,
+  max_transfer_delay_seconds: 172_800,
+  max_owner_delay_seconds: 172_800,
+  max_recovery_delay_seconds: 604_800,
+  time_grid_seconds: 60,
+  alert_delays_seconds: [600],
+  watchtowers: [],
+  max_config_change_tip: "10",
+  max_alert_tip: "10",
+};
 const delayedHash = "0x" + "88".repeat(32);
 
 function blockHash(height: number): string {
@@ -246,6 +261,7 @@ function answer(method: string, params: Record<string, unknown> | undefined): un
         max_future_timestamp_secs: 60,
         funded_accounts: fundedAccounts,
         node_commit: null,
+        ...(delayParams === undefined ? {} : { delay_params: delayParams }),
       };
     case "spq_getTip":
       return { hash: tipHash, height: chainTip, timestamp: Math.floor(Date.now() / 1_000), next_base_price: "1" };
@@ -258,6 +274,9 @@ function answer(method: string, params: Record<string, unknown> | undefined): un
         nonce: 0,
         pool_tx: null,
         config: {
+          timestamp: Math.floor(Date.now() / 1_000),
+          cancel_count: 0,
+          pending_change: pendingChange,
           in_force: {
             key_hashes: [params?.address], threshold: 1, guardian: null, watchtowers: [],
             transfer_delay_seconds: 0, owner_delay_seconds: 0, recovery_delay_seconds: null,
@@ -300,6 +319,8 @@ describe("WalletApp", () => {
     crowdReleases = 0;
     releaseHeight = undefined;
     missingHeights = new Set();
+    delayParams = undefined;
+    pendingChange = null;
   });
   afterEach(() => {
     cleanup();
@@ -410,6 +431,76 @@ describe("WalletApp", () => {
     fireEvent.click(pending);
     expect(submit).toHaveBeenCalledTimes(1);
     expect(screen.getByText("Guardian setup")).toBeDefined();
+  });
+
+  it("keeps Config closed while an account's guardian setup waits", async () => {
+    window.localStorage.setItem(
+      `spq-demo-wallet:1:${"0x" + "11".repeat(32)}:choice`,
+      JSON.stringify({ kind: "funded", index: 503 }),
+    );
+    vi.stubGlobal("Worker", FundedKeysWorker);
+    const { node, fetchImpl } = fakeNode();
+    node.accountsDown = false;
+    vi.stubGlobal("fetch", fetchImpl);
+    delayParams = FULL_DELAY_PARAMS;
+    render(<WalletApp />);
+    const setupButton = (await screen.findByRole("button", { name: "Set up guardian" })) as HTMLButtonElement;
+    await waitFor(() => expect(setupButton.disabled).toBe(false));
+    expect((screen.getByRole("button", { name: "Config" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("names a funded watchtower in the change that waits before Config opens", async () => {
+    window.localStorage.setItem(
+      `spq-demo-wallet:1:${"0x" + "11".repeat(32)}:choice`,
+      JSON.stringify({ kind: "funded", index: 502 }),
+    );
+    vi.stubGlobal("Worker", FundedKeysWorker);
+    const { node, fetchImpl } = fakeNode();
+    node.accountsDown = false;
+    vi.stubGlobal("fetch", fetchImpl);
+    const now = Math.floor(Date.now() / 1_000);
+    pendingChange = {
+      change: { watchtowers: ["0x" + (504).toString(16).padStart(64, "0")] },
+      signer_set: "owner",
+      requested_at: now,
+      own_due_time: now + 3_600,
+      held_until: null,
+      due: false,
+    };
+    render(<WalletApp />);
+    const note = await screen.findByText((_, element) => element?.tagName === "P" && /^A change waits/.test(element.textContent ?? ""));
+    await waitFor(() => expect(note.textContent).toContain("Watchtowers: Account 504"));
+  });
+
+  it("drops a review of one account's change when another account becomes the active one", async () => {
+    window.localStorage.setItem(
+      `spq-demo-wallet:1:${"0x" + "11".repeat(32)}:choice`,
+      JSON.stringify({ kind: "funded", index: 502 }),
+    );
+    vi.stubGlobal("Worker", FundedKeysWorker);
+    const { node, fetchImpl } = fakeNode();
+    node.accountsDown = false;
+    vi.stubGlobal("fetch", fetchImpl);
+    delayParams = FULL_DELAY_PARAMS;
+    render(<WalletApp />);
+    const configButton = async () => {
+      const config = (await screen.findByRole("button", { name: "Config" })) as HTMLButtonElement;
+      await waitFor(() => expect(config.disabled).toBe(false));
+      return config;
+    };
+    // Both accounts read once, so neither is missing its state when the other becomes active.
+    await configButton();
+    fireEvent.change(screen.getByLabelText("Switch account"), { target: { value: "funded:504" } });
+    await configButton();
+    fireEvent.change(screen.getByLabelText("Switch account"), { target: { value: "funded:502" } });
+    fireEvent.click(await configButton());
+    fireEvent.change(await screen.findByLabelText("Owner delay, in seconds"), { target: { value: "600" } });
+    fireEvent.click(screen.getByRole("button", { name: "Review" }));
+    await screen.findByRole("button", { name: "Confirm" });
+    fireEvent.change(screen.getByLabelText("Switch account"), { target: { value: "funded:504" } });
+    await waitFor(() => expect(screen.getByLabelText("Switch account")).toHaveProperty("value", "funded:504"));
+    // The review was of account 502's change: account 504 gets a form of its own, never 502's Confirm.
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Confirm" })).toBeNull());
   });
 
   it("acts as a stored account of odd index, with account 0 as the guardian it co-signs with", async () => {
@@ -532,6 +623,19 @@ describe("WalletApp", () => {
     await act(() => vi.advanceTimersByTimeAsync(10_000));
     expect(node.statusReads).toBe(50);
   });
+
+  for (const [reported, enabled] of [
+    [FULL_DELAY_PARAMS, true],
+    // Every config-change rule but the transfer delays: no stand-in bounds pass for the network's.
+    [{ ...FULL_DELAY_PARAMS, min_transfer_delay_seconds: undefined, max_transfer_delay_seconds: undefined }, false],
+  ] as const) {
+    it(`${enabled ? "opens" : "keeps closed"} Config on a network that reports ${enabled ? "every" : "no transfer delay among its"} delay bounds`, async () => {
+      delayParams = reported;
+      await renderBeforeRelease();
+      const config = (await screen.findByRole("button", { name: "Config" })) as HTMLButtonElement;
+      await waitFor(() => expect(config.disabled).toBe(!enabled));
+    });
+  }
 
   it("keeps a sender it read when newer releases fill RELEASED_LOOKUPS", async () => {
     releaseHeight = 11;

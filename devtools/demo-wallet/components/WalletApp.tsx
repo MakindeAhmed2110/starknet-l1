@@ -61,6 +61,7 @@ import { ActivityList } from "./ActivityList";
 import { ChainPanel, StatusStrip } from "./ChainPanel";
 import { CopyChip, CopyFull } from "./Copy";
 import { Icon } from "./Icons";
+import { ConfigSheet, PendingNote } from "./ConfigSheet";
 import { MintSheet } from "./MintSheet";
 import { SendSheet } from "./SendSheet";
 
@@ -110,7 +111,11 @@ export function WalletApp() {
   const [watched, setWatched] = useState<Watched[]>([]);
   const [tracked, setTracked] = useState<Record<string, Tracked>>({});
   const [sent, setSent] = useState<SentTransaction[]>([]);
-  const [sheet, setSheet] = useState<"send" | "receive" | "mint">();
+  const [sheet, setSheet] = useState<"send" | "receive" | "mint" | "config">();
+  // The funded accounts of the people's range that the config sheet and the dashboard's pending
+  // change name, the watchtowers among them, by address; derived once the signer, the network
+  // and the people's range are known, whether or not the sheet is open.
+  const [fundedLabels, setFundedLabels] = useState<ReadonlyMap<string, string>>(new Map());
   const [theme, setTheme] = useState<Theme>("auto");
   // Off only until the page reloads: nobody keeps sending broken transactions by forgetting it.
   const [checksOff, setChecksOff] = useState(false);
@@ -137,6 +142,37 @@ export function WalletApp() {
   const people = useMemo(
     () => (network === undefined ? undefined : peopleAccounts(network.fundedAccounts ?? NUM_FUNDED_ACCOUNTS)),
     [network],
+  );
+  // The config sheet and the pending change on the dashboard name the network's watchtowers,
+  // which are funded accounts of the people's range of even index: their addresses come from
+  // their keys, derived once per network.
+  useEffect(() => {
+    if (signer === undefined || network === undefined || people === undefined) return;
+    let live = true;
+    void (async () => {
+      const labels = new Map<string, string>();
+      for (const index of people.pickable.filter((each) => each % 2 === 0)) {
+        try {
+          const info = await signer.loadKey(
+            fundedKeyRef(network.networkId, scheme, index, network.blockIntervalSecs, network.transferDelays),
+          );
+          labels.set(info.address, `Account ${index}`);
+        } catch {
+          // A key that does not load leaves its address unnamed.
+        }
+      }
+      if (live) setFundedLabels(labels);
+    })();
+    return () => {
+      live = false;
+    };
+  }, [signer, network, people, scheme]);
+  const labelOf = useCallback(
+    (address: string) =>
+      fundedLabels.get(address) ??
+      (active?.guardian?.address === address ? active.guardian.label : undefined) ??
+      shortAddress(address),
+    [fundedLabels, active],
   );
   const storeKey = useCallback(
     (name: string) =>
@@ -882,6 +918,9 @@ export function WalletApp() {
                     )}
                   </span>
                 </div>
+                {myAccount?.config?.pendingChange !== undefined && !myAccount.config.pendingChange.due && (
+                  <PendingNote pending={myAccount.config.pendingChange} labelOf={labelOf} />
+                )}
                 {myAccount !== undefined && myAccount.balance === "0" && (
                   <p className="note" style={{ marginTop: 16, marginBottom: 0 }}>
                     No tokens yet: mint some from the devnet&apos;s faucet.
@@ -923,6 +962,22 @@ export function WalletApp() {
                   >
                     <Icon name="plus" />
                     Mint
+                  </button>
+                  <button
+                    className="btn"
+                    onClick={() => setSheet("config")}
+                    // The rules of a change need the network's delay bounds, its transfer delays among them.
+                    // While the guardian setup waits, its change takes nonce 0: another change there would
+                    // spend it and leave the account without the guardian the wallet co-signs with.
+                    disabled={
+                      !ready ||
+                      setup !== undefined ||
+                      myAccount === undefined ||
+                      network?.delayParams === undefined ||
+                      network.transferDelays === undefined
+                    }
+                  >
+                    Config
                   </button>
                 </div>
               </>
@@ -1037,6 +1092,35 @@ export function WalletApp() {
           onMinted={(entry) => setSent((previous) => withSent(previous, entry))}
         />
       )}
+
+      {sheet === "config" &&
+        !setup &&
+        active !== undefined &&
+        myAccount !== undefined &&
+        tip !== undefined &&
+        signer !== undefined &&
+        network?.delayParams !== undefined &&
+        network.transferDelays !== undefined && (
+          <ConfigSheet
+            // The form starts from the config in force: one that arrives after the sheet opened
+            // starts it again, so Review never builds a change from an empty form. Another
+            // account starts a sheet of its own, so a review never signs as an account it did not show.
+            key={`${active.address}:${myAccount.config === undefined ? "unreported" : "reported"}`}
+            api={api}
+            signer={signer}
+            networkId={network.networkId}
+            scheme={scheme}
+            transferDelays={network.transferDelays}
+            delayParams={network.delayParams}
+            me={active}
+            myAccount={myAccount}
+            nextBasePrice={tip.nextBasePrice}
+            checksOff={checksOff}
+            labelOf={labelOf}
+            onClose={() => setSheet(undefined)}
+            onSent={(entry) => setSent((previous) => withSent(previous, entry))}
+          />
+        )}
 
       {sheet === "receive" && active !== undefined && <ReceiveSheet me={active} onClose={() => setSheet(undefined)} />}
     </>

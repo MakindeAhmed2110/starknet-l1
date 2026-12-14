@@ -14,8 +14,13 @@ export interface SentTransfer {
 
 /** One transaction this browser sent. */
 export interface SentTransaction {
-  /** Payments and guardian setup come from the user account. Mints come from the faucet. */
-  kind: "transfer" | "mint" | "setup";
+  /**
+   * A transaction from the person's account, paying one or more recipients; a mint: one
+   * transfer from the faucet to them; a guardian setup, the owner-signed change at nonce 0 that
+   * installs the account's guardian and delays; or another change of the account's config. The
+   * last two pay no one.
+   */
+  kind: "transfer" | "mint" | "setup" | "change";
   /** The transaction's hash, 0x hex. */
   hash: string;
   /** The name of the account that sent it, as the wallet shows it. */
@@ -23,7 +28,10 @@ export interface SentTransaction {
   from: string;
   /** The sender's nonce the transaction used. */
   nonce: number;
-  /** Transfers in body order. Guardian setup has none. */
+  /**
+   * Its transfers in body order, 1 to `MAX_TRANSFERS`; a recipient may appear more than once.
+   * None for a guardian setup or a config change.
+   */
   transfers: SentTransfer[];
   /** The sum of the transfers' amounts, a decimal string. */
   amount: string;
@@ -47,6 +55,8 @@ export interface SentTransaction {
    * includes it takes the fee alone, and a later block the amounts. Absent: paid in its block.
    */
   waits?: boolean;
+  /** What a config change sets, one line per field, as the wallet described it when it was sent. */
+  change?: string[];
   /** The guardian that co-signed it, as the wallet names it; absent for one the owner signed alone. */
   coSignedBy?: string | undefined;
   /** The latest status read; `undefined` until the first read. */

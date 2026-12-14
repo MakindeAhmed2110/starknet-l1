@@ -167,7 +167,10 @@ export const UNREPORTED_TRANSFER_DELAYS: TransferDelays = { minSecs: 2, maxSecs:
 /**
  * The key of funded account `index` of network `network` under `scheme`, on a network whose
  * blocks come every `blockIntervalSecs` seconds and whose transfer delays are `transferDelays`,
- * as the node reports them. The block interval determines the requested delay for index 3 modulo 4.
+ * as the node reports them. The address is the key's alone; the delays set what an account of
+ * odd index's guardian setup requests: the shortest transfer delay, or at index 3 modulo 4 ten
+ * block intervals held within the transfer delays. Unreported delays are
+ * `UNREPORTED_TRANSFER_DELAYS`.
  */
 export function fundedKeyRef(
   network: number,

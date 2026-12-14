@@ -14,6 +14,7 @@
  */
 
 import { MAX_AMOUNT } from "./amounts";
+import type { ChangeFaultId } from "./configChange";
 import type { SubmitOutcome } from "./nodeApi";
 import type { TransferRequest } from "./signer/protocol";
 
@@ -128,7 +129,7 @@ export function applyFault(id: FaultId, request: TransferRequest, context: Fault
 }
 
 /** The signed encoding `raw` (`0x` hex) with the fault `id` put in its bytes. */
-export function tamperRaw(id: FaultId, raw: string): string {
+export function tamperRaw(id: FaultId | ChangeFaultId, raw: string): string {
   switch (id) {
     case "badSignature": {
       // The last signature ends the encoding: the owner's, or with a guardian the guardian's

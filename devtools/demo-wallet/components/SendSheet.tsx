@@ -423,7 +423,12 @@ export function SendSheet(props: SendSheetProps) {
               {MAX_TRANSFERS} transfers.
             </span>
             {props.checksOff && !pasting && (
-              <FaultPicker fault={pickedFault} context={polledContext} onChange={setFault} />
+              <FaultPicker
+                faults={FAULTS}
+                fault={pickedFault}
+                unavailable={(id) => faultUnavailable(id, polledContext)}
+                onChange={setFault}
+              />
             )}
             {step.error !== undefined && <p className="error">{step.error}</p>}
             <div className="sheet-actions">
