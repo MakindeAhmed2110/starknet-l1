@@ -7,6 +7,43 @@ the recommendations in part 7.
 
 ## Part 1. The model
 
+### Triplet encoding
+
+`ledger_core` defines the following types for the transition to configurable
+authorization. Transactions and stored accounts still use the roles and
+delays described below.
+
+A triplet occupies three bytes in order. The first byte says whether a
+guardian must sign (0 or 1). The second is the exact number of distinct
+owner keys required, from 0 through 12. Only a guardian can authorize an
+action with zero owner signatures. The third byte is the base delay tag.
+For example, `00 01 00` requires one owner and no delay, and `01 00 03`
+requires the guardian alone and a two-hour delay.
+
+The limit of 12 applies to logical keys in the new policy. Each can
+supply one signature. The policy must reject a threshold above its
+own key count. The current definition in section 3.1 still accepts
+at most eight key hashes.
+
+| Delay tag | Duration |
+|---|---|
+| 0 | Immediate |
+| 1, 2 | 10, 30 minutes |
+| 3, 4 | 2, 6 hours |
+| 5, 6, 7 | 1, 2, 4 days |
+| 8, 9, 10, 11 | 1, 2, 4, 8 weeks |
+
+A transfer permits tags 0 through 8. A configuration change permits all
+twelve. Unknown tags fail decoding. The planned watchtower rule uses
+tags 3 through 9 for positive durations and 0 to clear. The node still
+uses the three alert levels and automatic expiry in section 6.3.
+
+A `TripletIndex` encodes a position from 0 through 5 in one byte.
+The account policy determines which positions exist, whether a required
+guardian is present and whether there are enough keys.
+
+### Current account model
+
 **Roles.**
 
 | Role | What it is | Signs |

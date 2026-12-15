@@ -15,6 +15,7 @@ pub mod active_alert;
 pub mod alert_delays;
 pub mod authorization;
 pub mod block_hash;
+pub mod delay;
 pub mod delay_bounds;
 pub mod delay_params;
 pub mod delayed_transfer;
@@ -37,6 +38,7 @@ pub mod slh_dsa;
 pub mod time_grid;
 pub mod transaction;
 pub mod transaction_kinds;
+pub mod triplet;
 pub mod watchtower_whitelist;
 
 pub use account::AccountRecord;
@@ -59,6 +61,7 @@ pub use authorization::{
     SchemeMismatch, Signature, SignatureScheme, SigningError, SigningKey,
 };
 pub use block_hash::BlockHash;
+pub use delay::Delay;
 pub use delay_bounds::{
     DefinitionDelayError, DelayBounds, DelayBoundsError, MAX_DELAY_BOUND_SECONDS,
 };
@@ -94,6 +97,7 @@ pub use transaction_kinds::{
     AccountAuthorization, Action, ActionBody, ActionBodyError, AlertLevel, MAX_ALERT_LEVEL,
     NetworkId, SignerKeyHashes, Transaction, TransactionBody, TransactionVersion, VerifyError,
 };
+pub use triplet::{MAX_LOGICAL_KEYS, MAX_TRIPLETS, Triplet, TripletError, TripletIndex};
 pub use watchtower_whitelist::{
     MAX_WHITELISTED_WATCHTOWERS, WatchtowerWhitelist, WatchtowerWhitelistError,
 };

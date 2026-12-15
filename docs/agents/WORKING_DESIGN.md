@@ -170,6 +170,17 @@ item 34 says, with what of it is provisional):
     can be neither stripped nor added). One signature per authorization
     is what the code carries until the k-of-n authorization lands (item 17 then changes with it).
 
+    The planned policy allows up to twelve logical keys and checks each
+    threshold against its actual key count. Current definitions still allow
+    eight key hashes. The planned watchtower duration tags (3–9, or 0 to
+    clear) leave the current three levels and automatic expiry in force.
+
+    The ledger also defines the [triplet encoding](ACCOUNT_TX_DESIGN.md#triplet-encoding)
+    for the move to separate transfer and configuration rules. A row holds a
+    guardian flag, owner count and delay tag in three bytes. A one-byte index
+    can select one of six rows. These types do not yet change the transaction
+    or storage format.
+
 For the state of the account design (sections 4.2 and 5.1; the node storage layout design):
 
 29. **The state holds an alert, a config row and the queue of delayed transfers.** The account record is a
