@@ -1,6 +1,11 @@
 //! The byte, word and bit gadgets: range checks, packing, decompositions and the mixed message
 //! builder, each against native values.
 
+#![expect(
+    clippy::disallowed_types,
+    reason = "checks the BLAKE2s gadget against BLAKE2s itself"
+)]
+
 use blake2::{Blake2s256, Digest as _};
 use circuit_common::N_RESERVED;
 use circuits::context::{Context, Var};

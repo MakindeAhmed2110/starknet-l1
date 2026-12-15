@@ -27,14 +27,14 @@ use circuit_common::N_RESERVED;
 use circuits::context::{Context, FinalizedContext, Var};
 use circuits::ivalue::{IValue, NoValue};
 use ledger_core::authorization::{ADDRESS_TAG, TX_AUTHORIZATION_CONTEXT};
-use ledger_core::hash::domain_prefix;
 use ledger_core::{DIGEST_LEN, Encode, SignatureScheme};
 use starknet_pq_authorization_proof::AUTHORIZATION_LIST_TAG;
 use stwo::core::fields::qm31::QM31;
 
 use crate::byte_wires::{
-    Byte, assert_equal_words, constant_bytes, guess_bytes, guess_words, hash_bytes, words,
+    Byte, assert_equal_words, constant_bytes, guess_bytes, guess_words, words,
 };
+use crate::ledger_hash::ledger_hash;
 use crate::slh_circuit::{SIGNATURE_WORDS, key_words, verify_signature};
 use crate::tx_signature::TxSignature;
 
@@ -101,15 +101,15 @@ pub(crate) fn leaf_shape(num_signatures: usize) -> FinalizedContext<NoValue> {
 
 fn build<Value: IValue>(witnesses: &[AuthorizationWitness]) -> FinalizedContext<Value> {
     let mut context = Context::<Value>::new(N_RESERVED);
-    let mut list_preimage = constant_bytes(&domain_prefix(AUTHORIZATION_LIST_TAG));
+    let mut list_entries = Vec::new();
     for witness in witnesses {
         let tx_id = guess_bytes(&mut context, &witness.tx_id);
         let key_hash = guess_bytes(&mut context, &witness.key_hash);
         verify_signature_of_key(&mut context, witness, &tx_id, &key_hash);
-        list_preimage.extend_from_slice(&tx_id);
-        list_preimage.extend_from_slice(&key_hash);
+        list_entries.extend_from_slice(&tx_id);
+        list_entries.extend_from_slice(&key_hash);
     }
-    let list_hash = hash_bytes(&mut context, &list_preimage);
+    let list_hash = ledger_hash(&mut context, AUTHORIZATION_LIST_TAG, &list_entries);
     let output_words: Vec<Var> = list_hash.0.iter().map(|word| *word.raw()).collect();
     context.set_outputs(&output_words);
     context.finalize(false)
@@ -124,13 +124,12 @@ fn verify_signature_of_key<Value: IValue>(
     key_hash: &[Byte],
 ) {
     let public_key = guess_bytes(context, &witness.public_key);
-    let key_hash_preimage = [
-        constant_bytes(&domain_prefix(ADDRESS_TAG)),
+    let encoded_key = [
         constant_bytes(&SignatureScheme::SlhBlake2s128s.encode()),
         public_key.clone(),
     ]
     .concat();
-    let hash_of_key = hash_bytes(context, &key_hash_preimage);
+    let hash_of_key = ledger_hash(context, ADDRESS_TAG, &encoded_key);
     let key_hash_words = words(context, key_hash);
     assert_equal_words(context, &hash_of_key.0, &key_hash_words);
 

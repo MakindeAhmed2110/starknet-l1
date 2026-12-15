@@ -1,1 +1,8 @@
 allow-unwrap-in-tests = true
+# The protocol hashes through `ledger_core::LedgerHasher` alone, and a circuit through
+# `circuit_proofs`' `ledger_hash`, so that replacing the hash is one change in each. A place that
+# means BLAKE2s itself carries an `expect`.
+disallowed-types = [
+    { path = "blake2::Blake2s256", reason = "hash through `ledger_core::LedgerHasher`" },
+    { path = "ledger_core::hash::Blake2s256", reason = "hash through `ledger_core::LedgerHasher`" },
+]

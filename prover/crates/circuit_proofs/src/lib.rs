@@ -18,6 +18,7 @@
 //! recomputes from the lists' outputs in the order they were combined.
 //!
 //! - `byte_wires`: byte, word and bit gadgets, and BLAKE2s hashing of bytes.
+//! - `ledger_hash`: the protocol's hash in the circuit, the one place that follows it.
 //! - `slh_circuit`: SLH-BLAKE2s-128s verification in the circuit.
 //! - `tx_signature`: [`TxSignature`], a signature for a proof to cover, and its entry. The
 //!   entries and the digest of a list of them are the peer protocol's
@@ -35,6 +36,7 @@
 mod authorization_circuit;
 mod authorization_prover;
 pub mod byte_wires;
+mod ledger_hash;
 pub mod slh_circuit;
 mod stwo_backend;
 mod tree_circuits;
