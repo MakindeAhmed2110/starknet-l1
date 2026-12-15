@@ -10,8 +10,8 @@ let tipHash = "0x" + "22".repeat(32);
 const watchedAddress = "0x" + "ab".repeat(32);
 /** How many accounts the fake node says it funds. */
 let fundedAccounts = 512;
-/** The transaction format the fake node says it takes. */
-let txFormat = "action_v1";
+/** The transaction versions the fake node accepts. */
+let txVersions = [1];
 /** Whether the fake node answers spq_getBlock with its blocks, a minute apart. */
 let servesBlocks = false;
 /** Whether the fake node's block reads fail, while every other read answers. */
@@ -262,7 +262,7 @@ function answer(method: string, params: Record<string, unknown> | undefined): un
         network_id: 1,
         genesis_hash: "0x" + "11".repeat(32),
         scheme: "SLH-BLAKE2s-128s",
-        tx_format: txFormat,
+        tx_versions: txVersions,
         block_interval_secs: 60,
         max_future_timestamp_secs: 60,
         funded_accounts: fundedAccounts,
@@ -311,7 +311,7 @@ describe("WalletApp", () => {
     vi.stubGlobal("Worker", SilentWorker);
     window.localStorage.clear();
     fundedAccounts = 512;
-    txFormat = "action_v1";
+    txVersions = [1];
     servesBlocks = false;
     blocksDown = false;
     blockReadMs = 0;
@@ -906,14 +906,15 @@ describe("WalletApp", () => {
     });
   });
 
-  it("says the wallet needs an update when the node takes another transaction format", async () => {
-    txFormat = "action";
+  it("warns when none of the node's transaction versions match the wallet's", async () => {
+    txVersions = [2, 3];
     vi.stubGlobal("fetch", fakeNode().fetchImpl);
     render(<WalletApp />);
-    await screen.findByText(/The node takes the “action” transaction format, and this wallet signs “action_v1”/);
+    await screen.findByText(/This node does not accept transaction version 1.*The wallet needs an update/);
   });
 
-  it("shows no update notice for a node of the wallet's transaction format", async () => {
+  it("shows no update notice when the node accepts the wallet's version among others", async () => {
+    txVersions = [0, 1, 2];
     vi.stubGlobal("fetch", fakeNode().fetchImpl);
     render(<WalletApp />);
     await screen.findByRole("button", { name: /Block 10/ });

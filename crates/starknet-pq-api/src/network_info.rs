@@ -13,16 +13,6 @@ use crate::hex_param::{serialize_block_hash, to_hex};
 /// change and the version stays 0.1.0.
 pub const API_VERSION: &str = "0.1.0";
 
-/// The transaction format a node accepts in `spq_submitTransaction`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TxFormat {
-    /// `ledger_core::transaction_kinds::Transaction`: an action's body, which names its
-    /// version, network and signer set and ends with its optional metadata, with the
-    /// authorization of that signer set.
-    ActionV1,
-}
-
 /// The answer of `spq_getNetwork`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct NetworkInfo {
@@ -37,7 +27,8 @@ pub struct NetworkInfo {
     /// The first of `schemes`, for a client that reads one scheme. On a network of several
     /// schemes such a client sees only the accounts of this one.
     pub scheme: &'static str,
-    pub tx_format: TxFormat,
+    /// The transaction versions accepted by `spq_submitTransaction`, in strictly increasing order.
+    pub tx_versions: &'static [u8],
     /// The interval the network holds between blocks, in seconds.
     pub block_interval_secs: u64,
     /// How far ahead of a node's clock a block's timestamp may be, in seconds.

@@ -326,6 +326,8 @@ pub struct TransferResult {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct BodyResult {
     pub hash: String,
+    /// The version encoded in this transaction's signed body.
+    pub version: u8,
     pub sender: String,
     pub nonce: u64,
     /// The most the transaction pays per unit of gas.
@@ -383,6 +385,7 @@ impl BodyResult {
         };
         Self {
             hash: to_hex(body.tx_hash().as_bytes()),
+            version: action.version.number(),
             sender: to_hex(action.sender.as_bytes()),
             nonce: action.nonce.0,
             price: action.price.to_string(),

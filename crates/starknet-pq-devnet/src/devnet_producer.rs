@@ -9,12 +9,13 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use ledger_core::TransactionVersion;
 use starknet_pq_api::api_server::{ApiLimits, ApiServer};
 use starknet_pq_api::aux_calls::{AuxCalls, TargetName};
 use starknet_pq_api::mining_counters::MiningCounters;
 use starknet_pq_api::mining_credential::MiningAuth;
 use starknet_pq_api::mining_server::{MiningLimits, MiningServer, serve_mining};
-use starknet_pq_api::network_info::{API_VERSION, DelayParamsInfo, NetworkInfo, TxFormat};
+use starknet_pq_api::network_info::{API_VERSION, DelayParamsInfo, NetworkInfo};
 use starknet_pq_api::node_build::NodeBuild;
 use starknet_pq_net::service::{NodeHandle, ServiceStopped};
 use starknet_pq_net::unix_clock::now_secs;
@@ -456,6 +457,8 @@ impl DevnetProducer {
 /// image build does: see the `Dockerfile`).
 pub const NODE_COMMIT: Option<&str> = option_env!("SPQ_NODE_COMMIT");
 
+const TX_VERSIONS: &[u8] = &[TransactionVersion::V1.number()];
+
 /// What the API's `spq_getNetwork` answers for the devnet `params` describe.
 pub fn api_network_info(params: &ChainParams) -> NetworkInfo {
     NetworkInfo {
@@ -464,7 +467,7 @@ pub fn api_network_info(params: &ChainParams) -> NetworkInfo {
         genesis_hash: params.genesis().hash(),
         schemes: params.schemes.iter().map(SignatureScheme::name).collect(),
         scheme: params.schemes.first().name(),
-        tx_format: TxFormat::ActionV1,
+        tx_versions: TX_VERSIONS,
         block_interval_secs: params.block_interval_secs,
         max_future_timestamp_secs: MAX_FUTURE_TIMESTAMP_SECS,
         funded_accounts: Some(params.num_funded_accounts),

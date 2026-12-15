@@ -521,7 +521,9 @@ step):
       config naming one it holds no key of, and no recovery under a config with no guardian or a
       recovery delay of never. The devnet's transaction simulator sends one recovery, of one
       account (the **Devnet** bullet).
-    - **API.** `spq_getNetwork` reports the transaction format `action_v1`; a body names its action.
+    - **API.** `spq_getNetwork.tx_versions` lists the transaction versions the node accepts
+      in strictly increasing order, currently `[1]`. Each decoded body in `spq_getBlock`
+      reports its own numeric `version` and its `action`.
       Each refusal of the account design's 4.4 has a code of its own (30 to 41, `docs/DEVNET.md`),
       and a refusal by any other rule has `RULE_NOT_MET`. A rule of the state that execution
       finds broken (`BrokenInvariant`) has `BROKEN_STATE`: the node refuses the transaction

@@ -343,7 +343,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             "genesis_hash": genesis_hash,
             "schemes": ["SLH-BLAKE2s-128s"],
             "scheme": "SLH-BLAKE2s-128s",
-            "tx_format": "action_v1",
+            "tx_versions": [1],
             "block_interval_secs": 10,
             "max_future_timestamp_secs": 60,
             "funded_accounts": 8,
@@ -570,6 +570,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
         with_bodies["transactions"],
         json!([{
             "hash": paid_hash,
+            "version": 1,
             "sender": payer,
             "nonce": 0,
             "price": (u128::from(BASE_PRICE) + PRIORITY).to_string(),
@@ -829,6 +830,7 @@ async fn a_transfer_with_metadata_is_included_and_read_back_with_it() {
         block["transactions"],
         json!([{
             "hash": sent_hash,
+            "version": 1,
             "sender": payer,
             "nonce": 0,
             "price": (u128::from(BASE_PRICE) + PRIORITY).to_string(),

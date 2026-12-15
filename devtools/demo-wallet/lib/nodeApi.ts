@@ -11,12 +11,8 @@ import type { ChangeView, DefinitionView, SignerSetName } from "./signer/protoco
 /** The node API's URL: dev-01's endpoint in a deployment, a local devnet's by default. */
 export const NODE_API_URL = process.env.NEXT_PUBLIC_SPQ_RPC_URL ?? "http://127.0.0.1:9545/v0";
 
-/**
- * The transaction format this wallet signs: the account design's action
- * (`ledger_core::transaction_kinds`). A node that names
- * another format refuses what the wallet sends.
- */
-export const WALLET_TX_FORMAT = "action_v1";
+/** The version the signer puts in each transaction (`TransactionVersion::V1`). */
+export const WALLET_TX_VERSION = 1;
 
 /** The most calls the node takes in one batch (the part's "Limits"); longer lists go in several. */
 export const MAX_BATCH_CALLS = 50;
@@ -30,8 +26,8 @@ export interface NetworkInfo {
   genesisHash: string | undefined;
   /** The signature scheme of the network's accounts, as its standard names it. */
   scheme: string;
-  /** The transaction format the node accepts, `action_v1`; the wallet signs `WALLET_TX_FORMAT`. */
-  txFormat: string | undefined;
+  /** The transaction versions the node accepts, in strictly increasing order. */
+  txVersions: number[];
   /** The block interval the network targets, in seconds. */
   blockIntervalSecs: number | undefined;
   /** How far ahead of a node's clock a block's timestamp may run, in seconds. */
@@ -856,6 +852,21 @@ function optionalString(value: unknown): string | undefined {
   return typeof value === "string" ? value : undefined;
 }
 
+/** A transaction version occupies one byte, so at most 256 distinct versions can be listed. */
+const MAX_TX_VERSIONS = 256;
+
+function parseTxVersions(value: unknown): number[] {
+  let previous = -1;
+  return cappedList(value, "transaction versions", MAX_TX_VERSIONS, (each) => {
+    const version = asNumber(each, "transaction version");
+    if (version >= MAX_TX_VERSIONS || version <= previous) {
+      throw new NodeApiError(-32603, "the node's transaction versions must be strictly increasing bytes", value);
+    }
+    previous = version;
+    return version;
+  });
+}
+
 export function parseNetwork(value: unknown): NetworkInfo {
   const record = asRecord(value, "network");
   const genesisHash = field(record, "genesisHash");
@@ -864,7 +875,7 @@ export function parseNetwork(value: unknown): NetworkInfo {
     networkId: asNumber(field(record, "networkId"), "network id"),
     genesisHash: genesisHash === undefined || genesisHash === null ? undefined : asHex(genesisHash, "genesis hash"),
     scheme: optionalString(field(record, "scheme")) ?? "",
-    txFormat: optionalString(field(record, "txFormat")),
+    txVersions: parseTxVersions(field(record, "txVersions")),
     blockIntervalSecs: optionalNumber(field(record, "blockIntervalSecs")),
     maxFutureTimestampSecs: optionalNumber(field(record, "maxFutureTimestampSecs")),
     fundedAccounts: optionalNumber(field(record, "fundedAccounts")),

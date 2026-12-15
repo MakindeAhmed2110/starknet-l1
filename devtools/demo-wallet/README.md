@@ -14,10 +14,9 @@ browser's storage, and must never touch anything of value.
 It signs and prices transactions with `ledger_core` itself, compiled to WebAssembly, so its
 encoding, hashes, signatures and gas are the node's.
 
-It signs the account design's transaction format, which the node API names `action_v1`
-(`tx_format` of `spq_getNetwork`): a payment is an action of transfers, signed by the owner, or
-on an account with a guardian by the owner and the guardian together. Against a node that names
-another format it says it needs an update, and sends nothing the node would take.
+The wallet signs version 1 transactions. It warns that it needs an update if the node's
+`spq_getNetwork.tx_versions` list omits 1. The owner signs each payment, together with the
+guardian if the account has one.
 
 ## Accounts and Mint
 

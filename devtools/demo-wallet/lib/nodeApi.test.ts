@@ -50,7 +50,7 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
         network_id: 1,
         genesis_hash: hash,
         scheme: "SLH-BLAKE2s-128s",
-        tx_format: "action_v1",
+        tx_versions: [1],
         block_interval_secs: 60,
         max_future_timestamp_secs: 60,
         funded_accounts: 512,
@@ -62,7 +62,7 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
       networkId: 1,
       genesisHash: hash,
       scheme: "SLH-BLAKE2s-128s",
-      txFormat: "action_v1",
+      txVersions: [1],
       blockIntervalSecs: 60,
       maxFutureTimestampSecs: 60,
       fundedAccounts: 512,
@@ -71,11 +71,27 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
     });
     // A node that reports no delays, or not both bounds in order, gives none.
     for (const delayParams of [undefined, null, [], { min_transfer_delay_seconds: 180 }, { min_transfer_delay_seconds: 3, max_transfer_delay_seconds: 2 }]) {
-      expect(parseNetwork({ network_id: 1, scheme: "SLH-BLAKE2s-128s", delay_params: delayParams }).transferDelays).toBeUndefined();
+      const network = { network_id: 1, tx_versions: [1], scheme: "SLH-BLAKE2s-128s", delay_params: delayParams };
+      expect(parseNetwork(network).transferDelays).toBeUndefined();
     }
-    const offDevnet = parseNetwork({ network_id: 7, scheme: "SLH-DSA-SHA2-128s", funded_accounts: null, node_commit: null });
+    const offDevnet = parseNetwork({
+      network_id: 7,
+      tx_versions: [1],
+      scheme: "SLH-DSA-SHA2-128s",
+      funded_accounts: null,
+      node_commit: null,
+    });
     expect(offDevnet.fundedAccounts).toBeUndefined();
     expect(offDevnet.nodeCommit).toBeUndefined();
+  });
+
+  it("requires a strictly increasing list of one-byte transaction versions", () => {
+    expect(() => parseNetwork({ network_id: 1 })).toThrow(/transaction versions/);
+    const allVersions = Array.from({ length: 256 }, (_, index) => index);
+    expect(parseNetwork({ network_id: 1, tx_versions: allVersions }).txVersions).toEqual(allVersions);
+    for (const versions of [1, null, ["1"], [-1], [1.5], [256], [1, 1], [2, 1], [...allVersions, 256]]) {
+      expect(() => parseNetwork({ network_id: 1, tx_versions: versions })).toThrow(NodeApiError);
+    }
   });
 
   it("read a tip", () => {
@@ -314,7 +330,13 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
       max_config_change_tip: "10",
       max_alert_tip: "20",
     };
-    const network = { api_version: "0.1.0", network_id: 1, scheme: "SLH-BLAKE2s-128s", delay_params: delayParams };
+    const network = {
+      api_version: "0.1.0",
+      network_id: 1,
+      tx_versions: [1],
+      scheme: "SLH-BLAKE2s-128s",
+      delay_params: delayParams,
+    };
     expect(parseNetwork(network).delayParams).toEqual({
       maxOwnerDelaySecs: 172_800,
       maxRecoveryDelaySecs: 604_800,

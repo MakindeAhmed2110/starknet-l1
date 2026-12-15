@@ -1,9 +1,7 @@
-//! An action in the account design's transaction format (`ledger_core::transaction_kinds`,
-//! the API's `action_v1`), built from the wallet's request: transfers, a definition change or an
-//! alert, with the metadata the request names if any, signed by the signer set the request
-//! names. Also its gas and fee as the node
-//! computes them, and its signed canonical encoding, which is what `spq_submitTransaction`
-//! takes.
+//! Builds a version 1 transaction (`ledger_core::transaction_kinds`) from the wallet's request
+//! for transfers, a definition change or an alert. The request specifies the signer set and
+//! optional metadata. This module computes gas and fees as the node does and signs and encodes
+//! the transaction for `spq_submitTransaction`.
 //!
 //! Who signs what (`docs/agents/WORKING_DESIGN.md`, item 30): on an account with no guardian
 //! the owner signs everything; on one with a guardian a transfer is signed by both, a config

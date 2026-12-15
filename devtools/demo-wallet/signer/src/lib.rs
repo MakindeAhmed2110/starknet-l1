@@ -8,8 +8,7 @@
 //! decimal strings (a `u128` does not fit a JavaScript number), hashes, addresses and byte
 //! strings as `0x` and lowercase hex.
 //!
-//! It builds the transaction format the node runs, `ledger_core::transaction_kinds`, which
-//! the API names `action_v1`.
+//! It builds version 1 transactions with `ledger_core::transaction_kinds`.
 
 mod action;
 mod decimal_amount;

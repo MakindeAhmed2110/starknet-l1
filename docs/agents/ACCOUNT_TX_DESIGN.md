@@ -594,9 +594,10 @@ The owner of an odd-indexed account installs its delays and guardian at nonce ze
 demo wallet offers **Set up guardian** for this change. Once the policy is in force, the
 owner and account 0 co-sign payments. Account 0 can sign without having sent a transaction.
 
-The demo wallet checks `spq_getNetwork.tx_format` against `action_v1` and warns on a
-mismatch. It reads the policy through `spq_getAccount` (4.4). Peers speak protocol 1
-and nodes store the chain in storage format 1.
+The demo wallet warns when the list of versions in `spq_getNetwork.tx_versions` omits
+the version it signs (1). Each decoded body in `spq_getBlock` reports its own `version`.
+The wallet reads the policy through `spq_getAccount` (4.4). Peers speak protocol 1 and
+nodes store the chain in storage format 1.
 
 ### 5.3 Authorization and recovery checks
 

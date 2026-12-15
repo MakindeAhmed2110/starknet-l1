@@ -34,6 +34,7 @@ import { readFileSync } from "node:fs";
 import init, { WalletKey, seedLength } from "../signer-pkg/demo_wallet_signer.js";
 
 const url = process.argv[2] ?? "http://127.0.0.1:9545/v0";
+const WALLET_TX_VERSION = 1;
 const WAIT_MS = 180_000;
 let nextId = 1;
 
@@ -196,6 +197,8 @@ async function settleAction(what, address, sender, request, gas, signed, amount 
   check(submitted.hash === signed.hash, `${what}: the node names the transaction ${submitted.hash}, the signer ${signed.hash}`);
   const status = await included(signed.hash);
   const block = await call("spq_getBlock", { block_id: status.block_hash, bodies: true });
+  const body = block.transactions[status.position];
+  check(body.version === WALLET_TX_VERSION, `${what}: expected transaction version ${WALLET_TX_VERSION}, got ${body.version}`);
   inBlock?.(block);
   const aboveBase = BigInt(request.price) - BigInt(block.base_price);
   const priorityFee = aboveBase < BigInt(request.priority) ? aboveBase : BigInt(request.priority);
@@ -277,7 +280,10 @@ async function changeConfig(what, network, key, guardian, change) {
 
 await init({ module_or_path: readFileSync(new URL("../signer-pkg/demo_wallet_signer_bg.wasm", import.meta.url)) });
 const network = await call("spq_getNetwork");
-check(network.tx_format === "action_v1", `the node takes the "${network.tx_format}" transaction format`);
+check(
+  Array.isArray(network.tx_versions) && network.tx_versions.includes(WALLET_TX_VERSION),
+  `the node must accept transaction version ${WALLET_TX_VERSION}, got ${JSON.stringify(network.tx_versions)}`,
+);
 console.log(`network ${network.network_id}, ${network.scheme}, ${network.funded_accounts} funded accounts, API ${network.api_version}`);
 
 // One of odd index has a guardian, which co-signs its transfers; the faucet is even, so its

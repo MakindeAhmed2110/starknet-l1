@@ -45,7 +45,7 @@ import {
   type NetworkInfo,
   type Tip,
   type TxStatus,
-  WALLET_TX_FORMAT,
+  WALLET_TX_VERSION,
 } from "@/lib/nodeApi";
 import { activeAlert, isWatchtower, levelText, longestActiveStep } from "@/lib/alerts";
 import { formatDuration } from "@/lib/duration";
@@ -906,10 +906,10 @@ export function WalletApp() {
         {nodeError !== undefined && <div className="banner">{nodeError}</div>}
         {appError !== undefined && <div className="banner">{appError}</div>}
         {blockError !== undefined && nodeError === undefined && <div className="banner">{blockError}</div>}
-        {network?.txFormat !== undefined && network.txFormat !== WALLET_TX_FORMAT && (
+        {network !== undefined && !network.txVersions.includes(WALLET_TX_VERSION) && (
           <div className="banner">
-            The node takes the &ldquo;{network.txFormat}&rdquo; transaction format, and this wallet signs &ldquo;
-            {WALLET_TX_FORMAT}&rdquo;: the node would refuse what it sends. The wallet needs an update.
+            This node does not accept transaction version {WALLET_TX_VERSION}, which this wallet signs.
+            The wallet needs an update.
           </div>
         )}
 

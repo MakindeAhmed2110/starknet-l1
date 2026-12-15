@@ -549,6 +549,7 @@ fn a_block_lists_its_hashes_and_its_bodies_only_when_asked() {
     let mut with = without.clone();
     with["transactions"] = json!([{
         "hash": tx_hash,
+        "version": 1,
         "sender": hex_of(7),
         "nonce": 3,
         "price": "30",
