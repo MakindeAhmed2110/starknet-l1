@@ -539,6 +539,10 @@ step):
       config naming one it holds no key of, and no recovery under a config with no guardian or a
       recovery delay of never. The devnet's transaction simulator sends one recovery, of one
       account (the **Devnet** bullet).
+    - **Signature schemes.** `spq_getNetwork.schemes` lists enabled numeric wire
+      IDs in strictly increasing order. Even a single scheme is a list. The
+      network reports no preference or safety flags. Funded accounts cycle
+      through the list, using their index within a scheme for key derivation.
     - **API.** `spq_getNetwork.tx_versions` lists the transaction versions the node accepts
       in strictly increasing order, currently `[1]`. Each decoded body in `spq_getBlock`
       reports its own numeric `version` and its `action`.

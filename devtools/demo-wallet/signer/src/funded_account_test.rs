@@ -26,7 +26,7 @@ const PINNED_FUNDED_ADDRESSES: &[(u64, SignatureScheme, u64, &str)] =
 fn test_gives_the_devnet_s_pinned_addresses() {
     for &(network, scheme, index, address_hex) in PINNED_FUNDED_ADDRESSES {
         // `Display`: 64 lowercase hex digits, no `0x`.
-        let hex = WalletAccount::funded(network, index, scheme, devnet_delays(10))
+        let hex = WalletAccount::funded(network, index, &[scheme], devnet_delays(10))
             .address()
             .to_string();
         assert_eq!(

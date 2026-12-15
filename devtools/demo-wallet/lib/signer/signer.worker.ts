@@ -33,7 +33,7 @@ function loadKey(ref: KeyRef): { key: WalletKey; loadMs: number } {
       ? WalletKey.funded(
           BigInt(ref.network),
           ref.index,
-          ref.scheme,
+          [...ref.schemes],
           BigInt(ref.blockIntervalSecs),
           BigInt(ref.minTransferDelaySecs),
           BigInt(ref.maxTransferDelaySecs),

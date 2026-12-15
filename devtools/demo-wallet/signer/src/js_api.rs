@@ -25,24 +25,31 @@ pub struct WalletKey {
 
 #[wasm_bindgen]
 impl WalletKey {
-    /// Funded account `index` of the devnet with network id `network`, under the signature
-    /// scheme its standard names `scheme_name` (for example `SLH-BLAKE2s-128s`), whose blocks
-    /// come every `block_interval_secs` seconds and whose transfer delays run from
-    /// `min_transfer_delay_secs` to `max_transfer_delay_secs` with its requested policy.
+    /// Funded account `index` of the devnet with network id `network` and signature
+    /// schemes in the order reported by the node. Its initial policy depends on
+    /// `block_interval_secs`, `min_transfer_delay_secs` and `max_transfer_delay_secs`.
     ///
     /// # Errors
     ///
-    /// An unknown scheme, a shortest transfer delay above the longest, or a longest above
-    /// 365 days, which no network allows.
+    /// An empty scheme list, unknown schemes, scheme tags that do not strictly
+    /// increase, inverted delay bounds or a maximum delay of more than 365 days.
     pub fn funded(
         network: u64,
         index: u32,
-        scheme_name: &str,
+        scheme_names: Vec<String>,
         block_interval_secs: u64,
         min_transfer_delay_secs: u64,
         max_transfer_delay_secs: u64,
     ) -> Result<WalletKey, JsError> {
-        let scheme = scheme_named(scheme_name)?;
+        let schemes = scheme_names
+            .iter()
+            .map(|name| scheme_named(name))
+            .collect::<Result<Vec<_>, _>>()?;
+        if schemes.is_empty() || !schemes.is_sorted_by(|left, right| left.tag() < right.tag()) {
+            return Err(JsError::new(
+                "expected signature schemes in increasing tag order",
+            ));
+        }
         if min_transfer_delay_secs > max_transfer_delay_secs {
             return Err(JsError::new(&format!(
                 "a shortest transfer delay of {min_transfer_delay_secs} s is above the longest, \
@@ -61,7 +68,7 @@ impl WalletKey {
             max_transfer_delay_secs,
         };
         Ok(Self {
-            account: WalletAccount::funded(network, u64::from(index), scheme, delays),
+            account: WalletAccount::funded(network, u64::from(index), &schemes, delays),
         })
     }
 

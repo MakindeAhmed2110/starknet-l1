@@ -123,7 +123,8 @@ impl SignatureScheme {
         }
     }
 
-    const fn tag(self) -> u8 {
+    /// The one-byte wire ID used by public keys, signatures and network discovery.
+    pub const fn tag(self) -> u8 {
         match self {
             Self::SlhDsaSha2_128s => Self::SLH_DSA_SHA2_128S_TAG,
             Self::SlhBlake2s128s => Self::SLH_BLAKE2S_128S_TAG,

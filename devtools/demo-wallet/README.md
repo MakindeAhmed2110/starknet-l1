@@ -146,7 +146,7 @@ API_PORT=9545 TX_SIMULATOR_ACCOUNTS=244 scripts/devnet.sh 1
 | `NEXT_PUBLIC_FAUCET_INDEX` | The funded account Mint pays from, an even one of the last twelve; another is ignored | the last even funded account |
 | `NEXT_PUBLIC_NETWORK_LABEL` | The devnet's name in the top bar | `devnet` |
 | `NEXT_PUBLIC_FUNDED_ACCOUNTS` | How many accounts the devnet funds, when the node does not say | `512`, as on dev-01 |
-| `NEXT_PUBLIC_SCHEME` | The scheme to sign with, when the node does not say | `SLH-BLAKE2s-128s` |
+| `NEXT_PUBLIC_SCHEME` | Preferred scheme for new keys when enabled, otherwise the first supported tag | `SLH-BLAKE2s-128s` |
 
 ## Test it
 

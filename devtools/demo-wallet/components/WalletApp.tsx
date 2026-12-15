@@ -80,7 +80,7 @@ const POLL_MS = 5_000;
 const NETWORK_LABEL = process.env.NEXT_PUBLIC_NETWORK_LABEL ?? "devnet";
 /** How many accounts the devnet funds, when the node does not say: 512 on dev-01. */
 const NUM_FUNDED_ACCOUNTS = fundedAccountsSetting(process.env.NEXT_PUBLIC_FUNDED_ACCOUNTS);
-/** The scheme to sign with when the API does not name one: dev-01's. */
+/** Wallet preference for a new seed, when enabled by the network. */
 const DEFAULT_SCHEME = process.env.NEXT_PUBLIC_SCHEME ?? "SLH-BLAKE2s-128s";
 
 /** An account on the watch list. */
@@ -96,6 +96,9 @@ interface Tracked {
   account: AccountState | undefined;
   changes: BalanceChange[];
 }
+
+/** The signer reports the scheme of the loaded key, including for funded accounts. */
+type LoadedAccount = ActiveAccount & { scheme: string };
 
 type Theme = "auto" | "light" | "dark";
 
@@ -114,7 +117,7 @@ export function WalletApp() {
   const [unavailable, setUnavailable] = useState<ReadonlySet<number>>(() => new Set());
   const [ownAccounts, setOwnAccounts] = useState<OwnAccount[]>([]);
   const [choice, setChoice] = useState<AccountChoice>();
-  const [active, setActive] = useState<ActiveAccount>();
+  const [active, setActive] = useState<LoadedAccount>();
   const [watched, setWatched] = useState<Watched[]>([]);
   const [tracked, setTracked] = useState<Record<string, Tracked>>({});
   const [sent, setSent] = useState<SentTransaction[]>([]);
@@ -144,7 +147,10 @@ export function WalletApp() {
   // The block the chain panel shows; `undefined` follows the tip.
   const [selectedHeight, setSelectedHeight] = useState<number>();
 
-  const scheme = network?.scheme || DEFAULT_SCHEME;
+  const scheme = network === undefined || network.schemes.includes(DEFAULT_SCHEME)
+    ? DEFAULT_SCHEME
+    : network.schemes[0];
+  const activeScheme = active?.scheme ?? scheme;
   const numFunded = network?.fundedAccounts ?? NUM_FUNDED_ACCOUNTS;
   // Unknown until the node says how many accounts it funds: a range from the fallback could
   // name accounts a smaller devnet does not fund.
@@ -163,7 +169,7 @@ export function WalletApp() {
       for (const index of people.pickable.filter((each) => each % 2 === 0)) {
         try {
           const info = await signer.loadKey(
-            fundedKeyRef(network.networkId, scheme, index, network.blockIntervalSecs, network.transferDelays),
+            fundedKeyRef(network.networkId, network.schemes, index, network.blockIntervalSecs, network.transferDelays),
           );
           labels.set(info.address, `Account ${index}`);
         } catch {
@@ -175,7 +181,7 @@ export function WalletApp() {
     return () => {
       live = false;
     };
-  }, [signer, network, people, scheme]);
+  }, [signer, network, people]);
   const labelOf = useCallback(
     (address: string) =>
       fundedLabels.get(address) ??
@@ -185,8 +191,8 @@ export function WalletApp() {
   );
   const storeKey = useCallback(
     (name: string) =>
-      network === undefined ? undefined : networkKey(network.networkId, network.genesisHash ?? scheme, name),
-    [network, scheme],
+      network === undefined ? undefined : networkKey(network.networkId, network.genesisHash ?? network.schemes.join(","), name),
+    [network],
   );
 
   // The signer worker lives as long as the page.
@@ -263,7 +269,7 @@ export function WalletApp() {
     let cancelled = false;
     void (async () => {
       try {
-        let next: ActiveAccount;
+        let next: LoadedAccount;
         if (choice.kind === "own") {
           const own = ownAccounts.find((account) => account.address === choice.address);
           if (own === undefined) return;
@@ -272,7 +278,7 @@ export function WalletApp() {
           // A stored address the seed no longer gives is one of an earlier transaction format:
           // the effect below gives the account its address, and this one runs again.
           if (info.address !== own.address) return;
-          next = { label: own.label, badge: `M${own.label.replace(/\D/g, "")}`, address: own.address, key };
+          next = { label: own.label, badge: `M${own.label.replace(/\D/g, "")}`, address: own.address, scheme: info.scheme, key };
         } else {
           // A stored choice the devnet no longer offers (the faucet, or an index past the
           // accounts it funds) is dropped, from storage too, or the next load of what the wallet
@@ -284,10 +290,10 @@ export function WalletApp() {
             return;
           }
           const keyOf = (index: number) =>
-            fundedKeyRef(network.networkId, scheme, index, network.blockIntervalSecs, network.transferDelays);
+            fundedKeyRef(network.networkId, network.schemes, index, network.blockIntervalSecs, network.transferDelays);
           const key = keyOf(choice.index);
           const info = await signer.loadKey(key);
-          next = { label: `Account ${choice.index}`, badge: String(choice.index), address: info.address, key };
+          next = { label: `Account ${choice.index}`, badge: String(choice.index), address: info.address, scheme: info.scheme, key };
           if (info.setup) next.setup = info.setup;
           if (typeof info.guardian === "string") {
             // A devnet's funded account names funded account 0, whose key anyone can derive.
@@ -311,7 +317,7 @@ export function WalletApp() {
     return () => {
       cancelled = true;
     };
-  }, [signer, network, scheme, choice, ownAccounts, people, storeKey]);
+  }, [signer, network, choice, ownAccounts, people, storeKey]);
 
   // An account's address is derived from its seed, and the stored one may be of an earlier
   // transaction format, in which an address was its key's hash. Such an account gets the address
@@ -355,7 +361,7 @@ export function WalletApp() {
       const derived = await staleWatched(
         watched,
         async (index) =>
-          (await signer.loadKey(fundedKeyRef(network.networkId, scheme, index, network.blockIntervalSecs, network.transferDelays))).address,
+          (await signer.loadKey(fundedKeyRef(network.networkId, network.schemes, index, network.blockIntervalSecs, network.transferDelays))).address,
       );
       if (cancelled || derived.size === 0) return;
       // The list as it is now; an entry that moves onto an address already watched is one entry.
@@ -364,7 +370,7 @@ export function WalletApp() {
     return () => {
       cancelled = true;
     };
-  }, [signer, loaded, network, scheme, watched]);
+  }, [signer, loaded, network, watched]);
 
   // The block the chain panel shows: none above the tip, which a devnet restart can bring below
   // a height picked before it; the panel then follows the tip.
@@ -793,7 +799,7 @@ export function WalletApp() {
     if (signer === undefined || network === undefined) return "The signer is not ready yet.";
     let key: { address: string };
     try {
-      key = await signer.loadKey(fundedKeyRef(network.networkId, scheme, parsed.index, network.blockIntervalSecs, network.transferDelays));
+      key = await signer.loadKey(fundedKeyRef(network.networkId, network.schemes, parsed.index, network.blockIntervalSecs, network.transferDelays));
     } catch (error) {
       return `Could not derive account ${parsed.index}: ${errorText(error)}`;
     }
@@ -1072,7 +1078,7 @@ export function WalletApp() {
             <div className="facts-list">
               <Fact label="Endpoint" value={NODE_API_URL.replace(/^https?:\/\//, "")} />
               <Fact label="Network" value={network === undefined ? "…" : `${network.networkId} · ${NETWORK_LABEL}`} />
-              <Fact label="Signature scheme" value={scheme} />
+              <Fact label="Signature scheme" value={activeScheme} />
               <Fact
                 label="Target block time"
                 value={network?.blockIntervalSecs === undefined ? "–" : `${network.blockIntervalSecs} s`}
@@ -1110,10 +1116,11 @@ export function WalletApp() {
 
       {sheet === "send" && !setup && current !== undefined && myAccount !== undefined && tip !== undefined && signer !== undefined && network !== undefined && (
         <SendSheet
+          scheme={activeScheme}
           api={api}
           signer={signer}
           networkId={network.networkId}
-          scheme={scheme}
+          schemes={network.schemes}
           blockIntervalSecs={network.blockIntervalSecs}
           transferDelays={network.transferDelays}
           delayParams={network.delayParams}
@@ -1137,7 +1144,7 @@ export function WalletApp() {
           api={api}
           signer={signer}
           networkId={network.networkId}
-          scheme={scheme}
+          schemes={network.schemes}
           faucetIndex={people.faucet}
           blockIntervalSecs={network.blockIntervalSecs}
           transferDelays={network.transferDelays}
@@ -1164,7 +1171,7 @@ export function WalletApp() {
             api={api}
             signer={signer}
             networkId={network.networkId}
-            scheme={scheme}
+            scheme={activeScheme}
             transferDelays={network.transferDelays}
             delayParams={network.delayParams}
             me={active}
@@ -1189,7 +1196,7 @@ export function WalletApp() {
             api={api}
             signer={signer}
             networkId={network.networkId}
-            scheme={scheme}
+            scheme={activeScheme}
             delayParams={network.delayParams}
             me={active}
             myAccount={myAccount}

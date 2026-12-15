@@ -16,7 +16,7 @@ interface MintSheetProps {
   api: NodeApi;
   signer: SignerClient;
   networkId: number;
-  scheme: string;
+  schemes: readonly string[];
   /** The funded index of the faucet that pays the mint. */
   faucetIndex: number;
   /** The network's block interval in seconds, when the node reports it: how long to wait for a block. */
@@ -45,7 +45,7 @@ export function MintSheet(props: MintSheetProps) {
   // The faucet is of even index, whose address the block interval and the delays do not change.
   const faucetKey: KeyRef = fundedKeyRef(
     props.networkId,
-    props.scheme,
+    props.schemes,
     props.faucetIndex,
     props.blockIntervalSecs,
     props.transferDelays,

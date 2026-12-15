@@ -20,15 +20,25 @@ impl WalletAccount {
         }
     }
 
-    /// Funded account `index` of the devnet with network id `network`, whose accounts sign
-    /// under `scheme` and whose odd accounts wait by `delays`: the account the devnet's genesis
-    /// state funds. One of odd index names account 0 as its guardian, so account 0's key is
-    /// derived too.
-    pub fn funded(network: u64, index: u64, scheme: SignatureScheme, delays: FundedDelays) -> Self {
-        let signing_key = funded_key(network, index, scheme);
+    /// Derive a funded key using the same round-robin order as the devnet. The
+    /// global index sets the policy, while the per-scheme index selects the seed.
+    ///
+    /// # Panics
+    ///
+    /// If the scheme list is empty. The caller validates the network list.
+    pub fn funded(
+        network: u64,
+        index: u64,
+        schemes: &[SignatureScheme],
+        delays: FundedDelays,
+    ) -> Self {
+        let num_schemes = u64::try_from(schemes.len()).expect("at most four signature schemes");
+        let position =
+            usize::try_from(index % num_schemes).expect("position is below the list length");
+        let signing_key = funded_key(network, index / num_schemes, schemes[position]);
         let definition =
             funded_definition(index, signing_key.public_key().key_hash(), delays, || {
-                funded_key(network, 0, scheme).address()
+                funded_key(network, 0, schemes[0]).address()
             });
         Self {
             signing_key,

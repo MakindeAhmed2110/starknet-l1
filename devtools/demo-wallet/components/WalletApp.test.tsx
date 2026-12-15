@@ -261,7 +261,7 @@ function answer(method: string, params: Record<string, unknown> | undefined): un
         api_version: "0.2.0",
         network_id: 1,
         genesis_hash: "0x" + "11".repeat(32),
-        scheme: "SLH-BLAKE2s-128s",
+        schemes: [2],
         tx_versions: txVersions,
         block_interval_secs: 60,
         max_future_timestamp_secs: 60,

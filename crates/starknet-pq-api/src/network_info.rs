@@ -22,11 +22,8 @@ pub struct NetworkInfo {
     /// The hash of the genesis block: with `network_id`, what tells one devnet from another.
     #[serde(serialize_with = "serialize_block_hash")]
     pub genesis_hash: BlockHash,
-    /// The names of the signature schemes the network accepts, in tag order, at least one.
-    pub schemes: Vec<&'static str>,
-    /// The first of `schemes`, for a client that reads one scheme. On a network of several
-    /// schemes such a client sees only the accounts of this one.
-    pub scheme: &'static str,
+    /// Enabled signature scheme IDs in strictly increasing wire order, at least one.
+    pub schemes: Vec<u8>,
     /// The transaction versions accepted by `spq_submitTransaction`, in strictly increasing order.
     pub tx_versions: &'static [u8],
     /// The interval the network holds between blocks, in seconds.

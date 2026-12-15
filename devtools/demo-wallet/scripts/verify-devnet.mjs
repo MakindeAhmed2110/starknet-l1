@@ -31,6 +31,7 @@
 import { webcrypto } from "node:crypto";
 import { readFileSync } from "node:fs";
 
+import { networkSchemes } from "../lib/networkSchemes.mjs";
 import init, { WalletKey, seedLength } from "../signer-pkg/demo_wallet_signer.js";
 
 const url = process.argv[2] ?? "http://127.0.0.1:9545/v0";
@@ -284,7 +285,9 @@ check(
   Array.isArray(network.tx_versions) && network.tx_versions.includes(WALLET_TX_VERSION),
   `the node must accept transaction version ${WALLET_TX_VERSION}, got ${JSON.stringify(network.tx_versions)}`,
 );
-console.log(`network ${network.network_id}, ${network.scheme}, ${network.funded_accounts} funded accounts, API ${network.api_version}`);
+const schemes = networkSchemes(network.schemes);
+check(schemes !== undefined, "expected increasing, supported signature scheme IDs");
+console.log(`network ${network.network_id}, ${schemes.join(", ")}, ${network.funded_accounts} funded accounts, API ${network.api_version}`);
 
 // One of odd index has a guardian, which co-signs its transfers; the faucet is even, so its
 // owner signs alone.
@@ -293,7 +296,7 @@ const delays = network.delay_params;
 const faucet = WalletKey.funded(
   BigInt(network.network_id),
   faucetIndex,
-  network.scheme,
+  schemes,
   BigInt(network.block_interval_secs),
   BigInt(delays.min_transfer_delay_seconds),
   BigInt(delays.max_transfer_delay_seconds),
@@ -302,8 +305,8 @@ const faucetState = await call("spq_getAccount", { address: faucet.address });
 check(faucetState.exists && BigInt(faucetState.balance) > 0n, `funded account ${faucetIndex} holds nothing at ${faucet.address}`);
 console.log(`ok  funded account ${faucetIndex} holds ${faucetState.balance} at ${faucet.address}`);
 
-const seed = webcrypto.getRandomValues(new Uint8Array(seedLength(network.scheme)));
-const own = WalletKey.fromSeed(network.scheme, `0x${Buffer.from(seed).toString("hex")}`);
+const seed = webcrypto.getRandomValues(new Uint8Array(seedLength(schemes[0])));
+const own = WalletKey.fromSeed(schemes[0], `0x${Buffer.from(seed).toString("hex")}`);
 const mint = await pay("mint to a new account", network, faucet, own.address, 10_000_000n);
 const first = await pay("the account's first payment", network, own, faucet.address, 1_000n);
 const second = await pay("the account's second payment", network, own, faucet.address, 1_000n);
@@ -316,7 +319,7 @@ const fundedKey = (index) =>
   WalletKey.funded(
     BigInt(network.network_id),
     index,
-    network.scheme,
+    schemes,
     BigInt(network.block_interval_secs),
     BigInt(delays.min_transfer_delay_seconds),
     BigInt(delays.max_transfer_delay_seconds),

@@ -8,7 +8,7 @@ export type KeyRef =
   | {
       kind: "funded";
       network: number;
-      scheme: string;
+      schemes: readonly string[];
       index: number;
       /**
        * The network's block interval, in seconds: a funded account of index 3 modulo 4 waits ten
@@ -165,7 +165,7 @@ export interface Guardian {
 export const UNREPORTED_TRANSFER_DELAYS: TransferDelays = { minSecs: 2, maxSecs: 604_800 };
 
 /**
- * The key of funded account `index` of network `network` under `scheme`, on a network whose
+ * The key of funded account `index` of network `network` with its enabled schemes, on a network whose
  * blocks come every `blockIntervalSecs` seconds and whose transfer delays are `transferDelays`,
  * as the node reports them. The address is the key's alone; the delays set what an account of
  * odd index's guardian setup requests: the shortest transfer delay, or at index 3 modulo 4 ten
@@ -174,7 +174,7 @@ export const UNREPORTED_TRANSFER_DELAYS: TransferDelays = { minSecs: 2, maxSecs:
  */
 export function fundedKeyRef(
   network: number,
-  scheme: string,
+  schemes: readonly string[],
   index: number,
   blockIntervalSecs: number | undefined,
   transferDelays: TransferDelays | undefined,
@@ -186,7 +186,7 @@ export function fundedKeyRef(
   return {
     kind: "funded",
     network,
-    scheme,
+    schemes,
     index,
     blockIntervalSecs: blockIntervalSecs ?? 0,
     minTransferDelaySecs: delays.minSecs,
@@ -197,7 +197,7 @@ export function fundedKeyRef(
 /** The map key of a key in the signer worker. */
 export function keyName(ref: KeyRef): string {
   return ref.kind === "funded"
-    ? `funded/${ref.network}/${ref.scheme}/${ref.blockIntervalSecs}/${ref.minTransferDelaySecs}/${ref.maxTransferDelaySecs}/${ref.index}`
+    ? `funded/${ref.network}/${ref.schemes.join(",")}/${ref.blockIntervalSecs}/${ref.minTransferDelaySecs}/${ref.maxTransferDelaySecs}/${ref.index}`
     : `seed/${ref.scheme}/${ref.seed}`;
 }
 

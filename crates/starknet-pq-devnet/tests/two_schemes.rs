@@ -5,7 +5,7 @@ use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use starknet_pq_devnet::chain_params::{ChainParams, reward_address};
-use starknet_pq_devnet::devnet_producer::{DevnetConfig, launch};
+use starknet_pq_devnet::devnet_producer::{DevnetConfig, api_network_info, launch};
 use starknet_pq_devnet::local_miner::LocalMiner;
 use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::transaction::SignatureScheme;
@@ -65,6 +65,7 @@ async fn accounts_of_both_schemes_are_funded_in_turn_and_their_payments_included
     let producer = launch(&config(vec![], Some(1))).await.unwrap();
     let producer_addr = producer.handle().local_addr().unwrap();
 
+    assert_eq!(api_network_info(&params()).schemes, [1, 2]);
     // The schemes take the funded accounts in turn, in tag order.
     let schemes: Vec<SignatureScheme> = (0..NUM_FUNDED_ACCOUNTS)
         .map(|position| producer.accounts.key(position).scheme())

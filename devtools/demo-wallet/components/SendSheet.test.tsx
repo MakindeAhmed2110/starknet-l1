@@ -109,6 +109,7 @@ function renderSheet(
       signer={signer as SignerClient}
       networkId={1}
       scheme={scheme}
+      schemes={[scheme]}
       blockIntervalSecs={10}
       transferDelays={{ minSecs: 2, maxSecs: 172_800 }}
       numFundedAccounts={512}
@@ -476,6 +477,7 @@ describe("SendSheet with the checks off", () => {
         signer={{} as SignerClient}
         networkId={1}
         scheme={scheme}
+        schemes={[scheme]}
         blockIntervalSecs={10}
         transferDelays={{ minSecs: 2, maxSecs: 172_800 }}
         numFundedAccounts={512}
@@ -525,12 +527,12 @@ describe("SendSheet with the checks off", () => {
 describe("SendSheet on an account with a guardian", () => {
   const guardianAddress = "0x" + "00".repeat(32);
   const delays = { minTransferDelaySecs: 2, maxTransferDelaySecs: 172_800 };
-  const guardianKey = { kind: "funded", network: 1, scheme, index: 0, blockIntervalSecs: 10, ...delays } as const;
+  const guardianKey = { kind: "funded", network: 1, schemes: [scheme], index: 0, blockIntervalSecs: 10, ...delays } as const;
   const guarded: ActiveAccount = {
     label: "Account 501",
     badge: "501",
     address: "0x" + "01f5".repeat(16),
-    key: { kind: "funded", network: 1, scheme, index: 501, blockIntervalSecs: 10, ...delays },
+    key: { kind: "funded", network: 1, schemes: [scheme], index: 501, blockIntervalSecs: 10, ...delays },
     guardian: { address: guardianAddress, label: "Account 0", key: guardianKey },
   };
   const definition = (keyHash: string, transferDelay: number, guardian: string | null) => ({
@@ -691,6 +693,7 @@ describe("SendSheet on an account that follows a watchtower", () => {
         signer={{ previewAction } as SignerClient}
         networkId={1}
         scheme={scheme}
+        schemes={[scheme]}
         blockIntervalSecs={10}
         transferDelays={{ minSecs: 180, maxSecs: 172_800 }}
         delayParams={params}

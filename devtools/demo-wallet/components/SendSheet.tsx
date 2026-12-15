@@ -50,6 +50,7 @@ interface SendSheetProps {
   signer: SignerClient;
   networkId: number;
   scheme: string;
+  schemes: readonly string[];
   /** The network's block interval, in seconds, part of some funded accounts' addresses; `undefined` if the node reports none. */
   blockIntervalSecs: number | undefined;
   /** The network's transfer delays, part of some funded accounts' addresses; `undefined` if the node reports none. */
@@ -176,7 +177,7 @@ export function SendSheet(props: SendSheetProps) {
         let label: string;
         if (input.kind === "index") {
           const key = await props.signer.loadKey(
-            fundedKeyRef(props.networkId, props.scheme, input.index, props.blockIntervalSecs, props.transferDelays),
+            fundedKeyRef(props.networkId, props.schemes, input.index, props.blockIntervalSecs, props.transferDelays),
           );
           recipient = key.address;
           label = `Account ${input.index}`;

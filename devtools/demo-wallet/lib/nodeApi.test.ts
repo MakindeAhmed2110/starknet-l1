@@ -49,7 +49,7 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
         api_version: "0.2.0",
         network_id: 1,
         genesis_hash: hash,
-        scheme: "SLH-BLAKE2s-128s",
+        schemes: [2],
         tx_versions: [1],
         block_interval_secs: 60,
         max_future_timestamp_secs: 60,
@@ -61,7 +61,7 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
       apiVersion: "0.2.0",
       networkId: 1,
       genesisHash: hash,
-      scheme: "SLH-BLAKE2s-128s",
+      schemes: ["SLH-BLAKE2s-128s"],
       txVersions: [1],
       blockIntervalSecs: 60,
       maxFutureTimestampSecs: 60,
@@ -71,13 +71,13 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
     });
     // A node that reports no delays, or not both bounds in order, gives none.
     for (const delayParams of [undefined, null, [], { min_transfer_delay_seconds: 180 }, { min_transfer_delay_seconds: 3, max_transfer_delay_seconds: 2 }]) {
-      const network = { network_id: 1, tx_versions: [1], scheme: "SLH-BLAKE2s-128s", delay_params: delayParams };
+      const network = { network_id: 1, tx_versions: [1], schemes: [2], delay_params: delayParams };
       expect(parseNetwork(network).transferDelays).toBeUndefined();
     }
     const offDevnet = parseNetwork({
       network_id: 7,
       tx_versions: [1],
-      scheme: "SLH-DSA-SHA2-128s",
+      schemes: [1],
       funded_accounts: null,
       node_commit: null,
     });
@@ -85,10 +85,20 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
     expect(offDevnet.nodeCommit).toBeUndefined();
   });
 
+  it("requires enabled scheme IDs in wire order, even for one scheme", () => {
+    const network = { network_id: 1, tx_versions: [1] };
+    expect(parseNetwork({ ...network, schemes: [1, 2, 3, 4] }).schemes).toEqual([
+      "SLH-DSA-SHA2-128s", "SLH-BLAKE2s-128s", "SLH-BLAKE2s-128f", "SLH-DSA-SHA2-128f",
+    ]);
+    for (const schemes of [undefined, [], [0], [2, 1], [1, 1], [1, 5], [1.5], ["2"]]) {
+      expect(() => parseNetwork({ ...network, schemes, scheme: "SLH-BLAKE2s-128s" })).toThrow(/scheme IDs/);
+    }
+  });
+
   it("requires a strictly increasing list of one-byte transaction versions", () => {
     expect(() => parseNetwork({ network_id: 1 })).toThrow(/transaction versions/);
     const allVersions = Array.from({ length: 256 }, (_, index) => index);
-    expect(parseNetwork({ network_id: 1, tx_versions: allVersions }).txVersions).toEqual(allVersions);
+    expect(parseNetwork({ network_id: 1, schemes: [2], tx_versions: allVersions }).txVersions).toEqual(allVersions);
     for (const versions of [1, null, ["1"], [-1], [1.5], [256], [1, 1], [2, 1], [...allVersions, 256]]) {
       expect(() => parseNetwork({ network_id: 1, tx_versions: versions })).toThrow(NodeApiError);
     }
@@ -334,7 +344,7 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
       api_version: "0.1.0",
       network_id: 1,
       tx_versions: [1],
-      scheme: "SLH-BLAKE2s-128s",
+      schemes: [2],
       delay_params: delayParams,
     };
     expect(parseNetwork(network).delayParams).toEqual({

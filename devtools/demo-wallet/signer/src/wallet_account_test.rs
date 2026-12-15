@@ -32,7 +32,7 @@ fn test_an_account_is_its_key_alone() {
 #[test]
 fn test_a_funded_account_of_even_index_is_the_devnet_s_key_alone() {
     for scheme in SignatureScheme::ALL {
-        let account = WalletAccount::funded(7, 4, scheme, devnet_delays(10));
+        let account = WalletAccount::funded(7, 4, &[scheme], devnet_delays(10));
         let key = SigningKey::from_seed(scheme, &funded_seed(7, 4, scheme)).unwrap();
         assert_eq!(account.address(), key.address());
         assert_eq!(
@@ -45,7 +45,7 @@ fn test_a_funded_account_of_even_index_is_the_devnet_s_key_alone() {
 
 #[test]
 fn test_a_funded_account_of_odd_index_has_account_0_as_guardian_and_waits() {
-    let account_0 = WalletAccount::funded(7, 0, SLH_BLAKE2S, devnet_delays(10)).address();
+    let account_0 = WalletAccount::funded(7, 0, &[SLH_BLAKE2S], devnet_delays(10)).address();
     // Index 1 modulo 4 waits the shortest delay; index 3 modulo 4 ten block intervals, at
     // least the shortest delay. A node built when the delays were 2 seconds to 7 days gives
     // other ones.
@@ -61,7 +61,7 @@ fn test_a_funded_account_of_odd_index_has_account_0_as_guardian_and_waits() {
         (1, older, 2),
         (3, older, 100),
     ] {
-        let account = WalletAccount::funded(7, index, SLH_BLAKE2S, delays);
+        let account = WalletAccount::funded(7, index, &[SLH_BLAKE2S], delays);
         let definition = account.definition();
         assert_eq!(account.guardian(), Some(account_0), "account {index}");
         assert_eq!(
@@ -90,8 +90,8 @@ fn test_signs_a_transfer_of_an_odd_account_with_account_0_as_its_guardian() {
             allow_zero_amounts: false,
         },
     };
-    let odd = WalletAccount::funded(7, 1, SLH_BLAKE2S, devnet_delays(10));
-    let account_0 = WalletAccount::funded(7, 0, SLH_BLAKE2S, devnet_delays(10));
+    let odd = WalletAccount::funded(7, 1, &[SLH_BLAKE2S], devnet_delays(10));
+    let account_0 = WalletAccount::funded(7, 0, &[SLH_BLAKE2S], devnet_delays(10));
     assert_eq!(odd.guardian(), Some(account_0.address()));
     let body = action_body(odd.address(), &request).unwrap();
     assert_eq!(body.check(), Ok(()));
@@ -116,7 +116,7 @@ fn test_gives_the_address_the_browser_build_gives_for_a_funded_account() {
     // pins the same address for the WebAssembly build.
     assert_eq!(
         to_hex(
-            WalletAccount::funded(1, 450, SLH_BLAKE2S, devnet_delays(10))
+            WalletAccount::funded(1, 450, &[SLH_BLAKE2S], devnet_delays(10))
                 .address()
                 .as_bytes()
         ),

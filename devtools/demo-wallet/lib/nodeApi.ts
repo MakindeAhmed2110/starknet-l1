@@ -6,6 +6,7 @@
  * camelCase.
  */
 
+import { networkSchemes } from "./networkSchemes.mjs";
 import type { ChangeView, DefinitionView, SignerSetName } from "./signer/protocol";
 
 /** The node API's URL: dev-01's endpoint in a deployment, a local devnet's by default. */
@@ -24,8 +25,8 @@ export interface NetworkInfo {
   networkId: number;
   /** The genesis block's hash: a devnet that starts over has a new one. */
   genesisHash: string | undefined;
-  /** The signature scheme of the network's accounts, as its standard names it. */
-  scheme: string;
+  /** All enabled schemes, in the order used to derive funded accounts. */
+  schemes: [string, ...string[]];
   /** The transaction versions the node accepts, in strictly increasing order. */
   txVersions: number[];
   /** The block interval the network targets, in seconds. */
@@ -869,13 +870,18 @@ function parseTxVersions(value: unknown): number[] {
 
 export function parseNetwork(value: unknown): NetworkInfo {
   const record = asRecord(value, "network");
+  const txVersions = parseTxVersions(field(record, "txVersions"));
+  const schemes = networkSchemes(record.schemes);
+  if (schemes === undefined) {
+    throw new NodeApiError(-32603, "expected increasing, supported signature scheme IDs", record.schemes);
+  }
   const genesisHash = field(record, "genesisHash");
   return {
     apiVersion: optionalString(field(record, "apiVersion")),
     networkId: asNumber(field(record, "networkId"), "network id"),
     genesisHash: genesisHash === undefined || genesisHash === null ? undefined : asHex(genesisHash, "genesis hash"),
-    scheme: optionalString(field(record, "scheme")) ?? "",
-    txVersions: parseTxVersions(field(record, "txVersions")),
+    schemes,
+    txVersions,
     blockIntervalSecs: optionalNumber(field(record, "blockIntervalSecs")),
     maxFutureTimestampSecs: optionalNumber(field(record, "maxFutureTimestampSecs")),
     fundedAccounts: optionalNumber(field(record, "fundedAccounts")),

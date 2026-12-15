@@ -40,29 +40,29 @@ describe("fundedKeyRef", () => {
   const standard = { minSecs: 180, maxSecs: 172_800 };
 
   it("needs the block interval only for an account whose delay depends on it", () => {
-    expect(fundedKeyRef(1, "SLH-BLAKE2s-128s", 510, undefined, standard)).toEqual({
+    expect(fundedKeyRef(1, ["SLH-BLAKE2s-128s"], 510, undefined, standard)).toEqual({
       kind: "funded",
       network: 1,
-      scheme: "SLH-BLAKE2s-128s",
+      schemes: ["SLH-BLAKE2s-128s"],
       index: 510,
       blockIntervalSecs: 0,
       minTransferDelaySecs: 180,
       maxTransferDelaySecs: 172_800,
     });
-    expect(fundedKeyRef(1, "SLH-BLAKE2s-128s", 509, undefined, standard)).toMatchObject({ blockIntervalSecs: 0 });
-    expect(() => fundedKeyRef(1, "SLH-BLAKE2s-128s", 511, undefined, standard)).toThrow(
+    expect(fundedKeyRef(1, ["SLH-BLAKE2s-128s"], 509, undefined, standard)).toMatchObject({ blockIntervalSecs: 0 });
+    expect(() => fundedKeyRef(1, ["SLH-BLAKE2s-128s"], 511, undefined, standard)).toThrow(
       "the node reports no block interval, which account 511's setup delay depends on",
     );
-    expect(fundedKeyRef(1, "SLH-BLAKE2s-128s", 511, 60, standard)).toMatchObject({ blockIntervalSecs: 60 });
+    expect(fundedKeyRef(1, ["SLH-BLAKE2s-128s"], 511, 60, standard)).toMatchObject({ blockIntervalSecs: 60 });
   });
 
   it("takes the delays of a devnet built before its node reported them from a node that reports none", () => {
     expect(UNREPORTED_TRANSFER_DELAYS).toEqual({ minSecs: 2, maxSecs: 604_800 });
-    expect(fundedKeyRef(1, "SLH-BLAKE2s-128s", 509, 60, undefined)).toMatchObject({
+    expect(fundedKeyRef(1, ["SLH-BLAKE2s-128s"], 509, 60, undefined)).toMatchObject({
       minTransferDelaySecs: 2,
       maxTransferDelaySecs: 604_800,
     });
-    expect(fundedKeyRef(1, "SLH-BLAKE2s-128s", 509, 60, standard)).toMatchObject({
+    expect(fundedKeyRef(1, ["SLH-BLAKE2s-128s"], 509, 60, standard)).toMatchObject({
       minTransferDelaySecs: 180,
       maxTransferDelaySecs: 172_800,
     });
@@ -72,15 +72,15 @@ describe("fundedKeyRef", () => {
 describe("keyName", () => {
   it("names funded and seed keys apart", () => {
     const standard = { minSecs: 180, maxSecs: 172_800 };
-    expect(keyName(fundedKeyRef(1, "SLH-BLAKE2s-128s", 511, 60, standard))).toBe(
+    expect(keyName(fundedKeyRef(1, ["SLH-BLAKE2s-128s"], 511, 60, standard))).toBe(
       "funded/1/SLH-BLAKE2s-128s/60/180/172800/511",
     );
     // The interval and the delays are part of the name: account 511 has another address at
     // another interval, and account 509 under other delays.
-    expect(keyName(fundedKeyRef(1, "SLH-BLAKE2s-128s", 511, 10, standard))).toBe(
+    expect(keyName(fundedKeyRef(1, ["SLH-BLAKE2s-128s"], 511, 10, standard))).toBe(
       "funded/1/SLH-BLAKE2s-128s/10/180/172800/511",
     );
-    expect(keyName(fundedKeyRef(1, "SLH-BLAKE2s-128s", 509, 60, { minSecs: 2, maxSecs: 172_800 }))).toBe(
+    expect(keyName(fundedKeyRef(1, ["SLH-BLAKE2s-128s"], 509, 60, { minSecs: 2, maxSecs: 172_800 }))).toBe(
       "funded/1/SLH-BLAKE2s-128s/60/2/172800/509",
     );
     expect(keyName({ kind: "seed", scheme: "SLH-DSA-SHA2-128s", seed: "0xab" })).toBe("seed/SLH-DSA-SHA2-128s/0xab");
