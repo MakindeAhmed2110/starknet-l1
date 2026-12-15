@@ -100,11 +100,11 @@ fn test_a_change_names_a_guardian_it_sets_and_omits_every_field_it_keeps() {
         ..DefinitionChange::default()
     };
     assert_eq!(
-        serde_json::to_value(DefinitionChangeResult::from(&change)).unwrap(),
+        serde_json::to_value(&change).unwrap(),
         json!({"recovery_delay_seconds": 172_800, "guardian": hex_of(0xe2)})
     );
     assert_eq!(
-        serde_json::to_value(DefinitionChangeResult::from(&DefinitionChange::default())).unwrap(),
+        serde_json::to_value(DefinitionChange::default()).unwrap(),
         json!({})
     );
 }
@@ -116,10 +116,7 @@ fn test_every_signer_set_has_its_name() {
         (SignerSet::Both, "both"),
         (SignerSet::Guardian, "guardian"),
     ] {
-        assert_eq!(
-            serde_json::to_value(SignerSetName::from(signer_set)).unwrap(),
-            json!(name)
-        );
+        assert_eq!(serde_json::to_value(signer_set).unwrap(), json!(name));
     }
 }
 

@@ -18,7 +18,13 @@ const SIGNER_SET_GUARDIAN: u8 = 2;
 ///
 /// Encoded as one byte: 0 for [`Self::Owner`], 1 for [`Self::Both`], 2 for [`Self::Guardian`].
 /// The first two are the bytes of the flag "signed with the custodian" that this replaces.
+/// As JSON, `owner`, `both` or `guardian`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize),
+    serde(rename_all = "snake_case")
+)]
 pub enum SignerSet {
     /// The owner's keys at their threshold, and no other.
     Owner,

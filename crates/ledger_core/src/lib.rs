@@ -22,6 +22,8 @@ pub mod fee;
 pub mod gas;
 pub mod hash;
 pub mod height;
+#[cfg(feature = "serde")]
+mod json_form;
 pub mod lower_hex;
 pub mod metadata;
 pub mod pending_change;

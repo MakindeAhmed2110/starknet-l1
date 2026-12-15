@@ -7,7 +7,6 @@ use ledger_core::{AlertLevel, Amount, SignerSet};
 use serde_json::{Value, json};
 use starknet_pq_p2p::hash::{Address, TxHash};
 
-use crate::config_result::SignerSetName;
 use crate::hex_param::to_hex;
 use crate::method_results::TipRef;
 
@@ -156,13 +155,13 @@ impl ApiError {
             })),
             Self::RuleNotMet { rule } => Some(json!({ "rule": rule })),
             Self::ChangeWeakerThanPending { pending_signer_set } => Some(json!({
-                "pending_signer_set": SignerSetName::from(*pending_signer_set),
+                "pending_signer_set": pending_signer_set,
             })),
             Self::ChangeInsideSpacing { spacing_end } => {
                 Some(json!({ "spacing_end": spacing_end }))
             }
             Self::SignerSetNotAllowed { signer_set } => Some(json!({
-                "signer_set": SignerSetName::from(*signer_set),
+                "signer_set": signer_set,
             })),
             Self::PriorityAboveCap { priority, cap } => Some(json!({
                 "priority": priority.to_string(),

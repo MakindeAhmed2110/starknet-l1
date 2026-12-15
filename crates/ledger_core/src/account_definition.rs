@@ -396,19 +396,37 @@ impl Decode for AccountDefinition {
 /// address when set. A list is capped by its type, so no change encodes longer than
 /// [`MAX_DEFINITION_CHANGE_BYTES`]; its order, and every other rule, is checked when the change
 /// is applied to a definition.
+///
+/// As JSON, the fields the change sets and no other: a field the change leaves as it is is
+/// absent. The recovery delay is named `recovery_delay_seconds`, and `null` there sets it to
+/// never. `null` for `guardian` removes the guardian.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct DefinitionChange {
     /// The hashes of the keys that sign from the change on.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub key_hashes: Option<BoundedVec<KeyHash, MAX_KEYS>>,
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub threshold: Option<u8>,
     /// The transfer delay from the change on, in seconds.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub transfer_delay_seconds: Option<u64>,
     /// The owner delay from the change on, in seconds.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub owner_delay_seconds: Option<u64>,
     /// The recovery delay from the change on.
+    #[cfg_attr(
+        feature = "serde",
+        serde(
+            rename = "recovery_delay_seconds",
+            skip_serializing_if = "Option::is_none"
+        )
+    )]
     pub recovery_delay: Option<RecoveryDelay>,
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub watchtowers: Option<BoundedVec<Address, MAX_WATCHTOWERS>>,
     /// `Some(None)` clears the guardian; `Some(Some(address))` sets it.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub guardian: Option<Option<Address>>,
 }
 

@@ -406,6 +406,7 @@ impl<const MAX: usize> Decode for BoundedBytes<MAX> {
 
 /// A vector of at most `MAX` items.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize), serde(transparent))]
 pub struct BoundedVec<T, const MAX: usize>(Vec<T>);
 
 impl<T, const MAX: usize> BoundedVec<T, MAX> {

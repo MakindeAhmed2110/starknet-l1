@@ -41,8 +41,8 @@ impl From<&ConfigAtTip> for ConfigResult {
                 .pending_change_timing
                 .expect("a row with a pending change has its timing");
             PendingChangeResult {
-                change: DefinitionChangeResult::from(&slot.change),
-                signer_set: slot.signer_set.into(),
+                change: slot.change.clone(),
+                signer_set: slot.signer_set,
                 requested_at: slot.requested_at,
                 own_due_time: timing.own_due_time,
                 held_until: timing.alert_hold_end,
@@ -98,58 +98,14 @@ impl From<&AccountDefinition> for DefinitionResult {
     }
 }
 
-/// The fields a config change sets, each as [`DefinitionResult`] names it. A field the change
-/// leaves as it is is absent; `recovery_delay_seconds` or `guardian` present as `null` sets
-/// the recovery delay to never or removes the guardian.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct DefinitionChangeResult {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub key_hashes: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub threshold: Option<u8>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub transfer_delay_seconds: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub owner_delay_seconds: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub recovery_delay_seconds: Option<Option<u64>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub watchtowers: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub guardian: Option<Option<String>>,
-}
-
-impl From<&DefinitionChange> for DefinitionChangeResult {
-    fn from(change: &DefinitionChange) -> Self {
-        Self {
-            key_hashes: change.key_hashes.as_ref().map(|key_hashes| {
-                key_hashes
-                    .as_slice()
-                    .iter()
-                    .map(|key_hash| to_hex(key_hash.as_bytes()))
-                    .collect()
-            }),
-            threshold: change.threshold,
-            transfer_delay_seconds: change.transfer_delay_seconds,
-            owner_delay_seconds: change.owner_delay_seconds,
-            recovery_delay_seconds: change.recovery_delay.map(recovery_delay_seconds),
-            watchtowers: change
-                .watchtowers
-                .as_ref()
-                .map(|watchtowers| addresses(watchtowers.as_slice())),
-            guardian: change
-                .guardian
-                .map(|guardian| guardian.as_ref().map(address)),
-        }
-    }
-}
-
 /// The config change an account requested last, seen from the tip's timestamp.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct PendingChangeResult {
-    pub change: DefinitionChangeResult,
-    /// Who signed it.
-    pub signer_set: SignerSetName,
+    /// The fields the change sets, each as [`DefinitionResult`] names it, as
+    /// [`DefinitionChange`] writes its JSON.
+    pub change: DefinitionChange,
+    /// Who signed it: `owner`, `both` or `guardian`.
+    pub signer_set: SignerSet,
     /// The timestamp of the block that requested it, in seconds since the Unix epoch.
     pub requested_at: u64,
     /// Its own due time: the first block timestamp at which it is due unless an alert holds
@@ -163,28 +119,6 @@ pub struct PendingChangeResult {
     /// Whether it is due at the tip's timestamp, and so in force: it has reached
     /// `own_due_time`, and no alert holds it.
     pub due: bool,
-}
-
-/// Who signed a config change.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SignerSetName {
-    /// The owner's keys alone.
-    Owner,
-    /// The owner's keys and the guardian's.
-    Both,
-    /// The guardian's keys alone.
-    Guardian,
-}
-
-impl From<SignerSet> for SignerSetName {
-    fn from(signer_set: SignerSet) -> Self {
-        match signer_set {
-            SignerSet::Owner => Self::Owner,
-            SignerSet::Both => Self::Both,
-            SignerSet::Guardian => Self::Guardian,
-        }
-    }
 }
 
 const fn recovery_delay_seconds(recovery_delay: RecoveryDelay) -> Option<u64> {
