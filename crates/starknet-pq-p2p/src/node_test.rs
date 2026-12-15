@@ -4559,7 +4559,7 @@ fn a_failed_switch_returns_to_the_first_seen_block_when_the_rest_of_the_branch_t
 }
 
 #[test]
-fn fork_choice_searches_the_stored_blocks_only_in_the_first_fork_choice_after_a_start() {
+fn fork_choice_searches_the_stored_blocks_only_at_startup() {
     let mut node = new_node();
     let peer = pool_peer(&mut node, 1);
     let genesis = node.tip().hash;
@@ -4579,7 +4579,7 @@ fn fork_choice_searches_the_stored_blocks_only_in_the_first_fork_choice_after_a_
         assert_eq!(node.tip().hash, tip_after);
     }
     assert_eq!(node.metrics().reorgs, 1);
-    // The one search is the first fork choice after the start.
+    // The one search was at startup.
     assert_eq!(node.metrics().stored_block_scans, 1);
 
     // A branch from genesis that ties with the chain at three blocks, then a fourth block
@@ -4601,28 +4601,23 @@ fn fork_choice_searches_the_stored_blocks_only_in_the_first_fork_choice_after_a_
     assert_eq!(node.metrics().state_invalid_blocks, 1);
     assert_eq!(node.metrics().stored_block_scans, 1);
 
-    // After a restart the tip is not known to be the best stored block: a stop between
-    // storing a block and connecting it would have left a better one behind. So the first
-    // fork choice searches, and here it searches again when the switch it starts fails.
+    // A restart finds the tip immediately. Even a failed switch after that needs no scan.
     let mut node: TestNode = Node::new(node.config().clone(), node.into_storage(), rules(), NOW);
+    assert_eq!(node.metrics().stored_block_scans, 1);
     node.drain_actions();
     let peer = pool_peer(&mut node, 1);
-    let bad_again = transaction(1, 8, 2, 2, 100);
-    let invalid_again = block_on(side_c.hash(), &[&bad_again], 15);
-    announce(&mut node, peer, &invalid_again);
-    node.handle_message(peer, txs_reply(&[&bad_again]), NOW);
-    node.drain_actions();
-    assert!(node.chain().is_invalid(invalid_again.hash()));
+    let wrong_gas_block = block_with_gas(side_c.hash(), &[], 15, 1);
+    announce(&mut node, peer, &wrong_gas_block);
+    assert!(node.chain().is_invalid(wrong_gas_block.hash()));
     assert_eq!(node.tip().hash, heavier.hash());
-    assert_eq!(node.metrics().stored_block_scans, 2);
+    assert_eq!(node.metrics().stored_block_scans, 1);
 
-    // From then on the tip is known to be the best, and nothing searches.
     let next = block_on(heavier.hash(), &[], 5);
     let after = block_on(next.hash(), &[], 6);
     announce(&mut node, peer, &next);
     announce(&mut node, peer, &after);
     assert_eq!(node.tip().hash, after.hash());
-    assert_eq!(node.metrics().stored_block_scans, 2);
+    assert_eq!(node.metrics().stored_block_scans, 1);
 }
 
 #[test]
@@ -6950,53 +6945,90 @@ fn a_transaction_listed_only_off_the_current_chain_is_not_included() {
     );
 }
 
-#[test]
-fn a_start_that_finds_an_unconnected_stored_block_says_its_tip_is_not_the_best() {
-    // A node at genesis, and one that connected a block: each tip is its best stored block,
-    // at once after a start and before any fork choice has run.
-    let mut node = new_node();
-    assert!(node.tip_is_best_stored_block());
-    let peer = pool_peer(&mut node, 1);
-    let first = block_on(node.tip().hash, &[], 1);
-    announce(&mut node, peer, &first);
-    assert!(node.tip_is_best_stored_block());
-    let config = node.config().clone();
-    let node: TestNode = Node::new(config.clone(), node.into_storage(), rules(), NOW);
-    assert_eq!(node.tip().hash, first.hash());
-    assert!(node.tip_is_best_stored_block());
-
-    // A stop between storing a block and connecting it: the block is in the tables, and the
-    // tip is still its parent.
-    let second = block_on(first.hash(), &[], 2);
-    let first_stored = *node.chain().get(first.hash()).unwrap();
-    let mut storage = node.into_storage();
+/// The durable state after storing a block but before running fork choice.
+fn store_unconnected(storage: &mut MemoryStorage, block: &RelayedBlock) {
+    let parent = storage.header(block.header.parent_hash).unwrap();
     storage.write(vec![WriteOp::PutBlock {
-        block_hash: second.hash(),
+        block_hash: block.hash(),
         stored: StoredHeader {
-            header: second.header,
-            height: Height(2),
-            total_work: first_stored
+            header: block.header,
+            height: parent.height.plus(1),
+            total_work: parent
                 .total_work
-                .plus(second.header.difficulty_target.work()),
+                .plus(block.header.difficulty_target.work()),
             status: BlockStatus::Stored,
         },
-        aux_pow: Some(second.aux_pow.clone()),
-        tx_list: vec![],
+        aux_pow: Some(block.aux_pow.clone()),
+        tx_list: block.tx_list.clone(),
     }]);
-    let mut node: TestNode = Node::new(config, storage, rules(), NOW);
-    node.drain_actions();
-    assert_eq!(node.tip().hash, first.hash());
-    assert!(!node.tip_is_best_stored_block());
-    // The search at the start is not one of fork choice's.
-    assert_eq!(node.metrics().stored_block_scans, 0);
+}
 
-    // The next stored block makes fork choice run, which connects what was left behind.
+#[test]
+fn startup_connects_a_stored_block_before_publishing_the_tip() {
+    let mut node = new_node();
     let peer = pool_peer(&mut node, 1);
-    let third = block_on(second.hash(), &[], 3);
-    announce(&mut node, peer, &third);
-    assert_eq!(node.tip().hash, third.hash());
+    let first_block = block_on(node.tip().hash, &[], 1);
+    announce(&mut node, peer, &first_block);
+    let config = node.config().clone();
+    let second_block = block_on(first_block.hash(), &[], 2);
+    let mut storage = node.into_storage();
+    store_unconnected(&mut storage, &second_block);
+    let mut node: TestNode = Node::new(config.clone(), storage, rules(), NOW);
+    assert_eq!(node.tip().hash, second_block.hash());
     assert!(node.tip_is_best_stored_block());
-    assert_eq!(node.metrics().stored_block_scans, 1);
+    assert_eq!(tip_changes(&node.drain_actions()), [node.tip()]);
+    assert_eq!(node.metrics().blocks_connected, 1);
+
+    let mut restarted_node: TestNode = Node::new(config, node.into_storage(), rules(), NOW);
+    assert_eq!(restarted_node.tip().hash, second_block.hash());
+    assert_eq!(restarted_node.metrics().blocks_connected, 0);
+    assert_eq!(
+        tip_changes(&restarted_node.drain_actions()),
+        [restarted_node.tip()]
+    );
+}
+
+#[test]
+fn startup_resumes_a_reorg_from_the_last_committed_block() {
+    let mut node = new_node();
+    let peer = pool_peer(&mut node, 1);
+    let genesis = node.tip().hash;
+    let old_parent = block_on(genesis, &[], 1);
+    let old_tip = block_on(old_parent.hash(), &[], 2);
+    let new_first = block_on(genesis, &[], 3);
+    let tx = transaction(1, 0, 2, 2, 100);
+    let new_second = block_on(new_first.hash(), &[&tx], 4);
+    let new_tip = block_on(new_second.hash(), &[], 5);
+    // The old tip has been disconnected. Its parent is still canonical.
+    announce(&mut node, peer, &old_parent);
+    let config = node.config().clone();
+    let mut storage = node.into_storage();
+    storage.write(vec![WriteOp::PutTx { transaction: tx }]);
+    for block in [&old_tip, &new_first, &new_second, &new_tip] {
+        store_unconnected(&mut storage, block);
+    }
+    let mut node: TestNode = Node::new(config, storage, rules(), NOW);
+    assert_eq!(node.tip().hash, new_tip.hash());
+    assert_eq!(node.metrics().blocks_disconnected, 1);
+    assert_eq!(node.metrics().blocks_connected, 3);
+    assert_eq!(nonce(&node, 1), 1);
+    assert_eq!(tip_changes(&node.drain_actions()), [node.tip()]);
+}
+
+#[test]
+fn startup_searches_again_after_rejecting_the_heaviest_stored_branch() {
+    let node = new_node();
+    let valid_block = block_on(node.tip().hash, &[], 1);
+    let invalid_block = block_with_gas(valid_block.hash(), &[], 2, 1);
+    let config = node.config().clone();
+    let mut storage = node.into_storage();
+    store_unconnected(&mut storage, &valid_block);
+    store_unconnected(&mut storage, &invalid_block);
+    let mut node: TestNode = Node::new(config, storage, rules(), NOW);
+    assert!(node.chain().is_invalid(invalid_block.hash()));
+    assert_eq!(node.tip().hash, valid_block.hash());
+    assert_eq!(node.metrics().stored_block_scans, 2);
+    assert_eq!(tip_changes(&node.drain_actions()), [node.tip()]);
 }
 
 // Candidates for a reward address (design §6.8).

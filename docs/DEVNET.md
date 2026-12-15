@@ -156,11 +156,9 @@ is not published).
 `API_PORT=9545 scripts/devnet.sh` gives it to the first producer. It is JSON-RPC 2.0 at
 `POST /v0`, with parameters by name and batches of up to 50 calls. `GET /health` answers 200
 while no header sync or block download from a peer is under way and the tip is the best block
-the node stores, and 503 otherwise, for a load balancer. The tip is behind only after a start
-that found a stored block it had not connected, and stays behind until the node next stores a
-block, its own or a peer's. Having no peer does not by itself fail the check: a node alone at
-its tip answers 200, and one alone in that state after a start answers 503 until a peer gives
-it a block. The body says which: `"status"` is `"ok"`, `"syncing"` or `"tip_behind"`, beside
+the node stores, and 503 otherwise, for a load balancer. Startup runs fork choice on the stored
+blocks before serving requests, even without peers. A node alone at its best tip answers 200.
+The running node reports `"status"` as `"ok"` or `"syncing"`, alongside
 `"tip_height"` and `"peers"`. A node that is shutting down answers 503 with `{"status":"stopped"}`
 alone. The API is not authenticated, and it answers a browser's CORS preflight for any
 origin, so a web page can call it: give it a public address only behind a load balancer that

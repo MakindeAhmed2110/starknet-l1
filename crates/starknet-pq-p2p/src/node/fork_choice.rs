@@ -21,30 +21,29 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// marked invalid with its descendants and fork choice runs again over all stored chains;
     /// it ends because every round marks at least one block.
     ///
-    /// `stored_block` is the block just stored, the reason fork choice runs. The tip was the
-    /// best stored block when fork choice last ended, so `stored_block` is the only one that
-    /// can beat it now, and the stored blocks are not searched. If a block of its branch then
-    /// fails, the node goes back to where it stood, again without a search: nothing else had
-    /// more work, and the failed block takes `stored_block` with it. Only the first fork
-    /// choice after a start searches, when the tip is not yet known to be the best.
-    pub(super) fn activate_best_chain(&mut self, stored_block: BlockHash, now: u64) {
+    /// At startup (`None`), search all stored branches in case a stop interrupted a
+    /// switch. Afterwards only the newly stored block can beat the previous tip.
+    pub(super) fn activate_best_chain(&mut self, stored_block: Option<BlockHash>, now: u64) {
         let start = self.chain.tip().hash;
         let mut moved = false;
         let mut reorged = false;
         let mut connected = Vec::new();
-        let tip_was_best_stored_block = self.tip_is_best_stored_block;
-        let mut best = if !tip_was_best_stored_block {
-            self.best_stored_block(start)
-        } else if self.chain.beats_tip(stored_block) {
-            stored_block
-        } else {
-            start
+        let mut best = match stored_block {
+            None => self.best_stored_block(start),
+            Some(hash) => {
+                let candidate = if self.chain.beats_tip(hash) {
+                    hash
+                } else {
+                    start
+                };
+                debug_assert_eq!(
+                    candidate,
+                    self.chain.best_block(Some(start)),
+                    "only the newly stored block can beat the tip"
+                );
+                candidate
+            }
         };
-        debug_assert_eq!(
-            best,
-            self.chain.best_block(Some(start)),
-            "the block just stored and the tip are the only candidates"
-        );
         while let Some(path) = self.chain.path_to(best) {
             reorged |= !path.disconnect.is_empty();
             moved |= !path.disconnect.is_empty();
@@ -64,7 +63,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             if !failed {
                 break;
             }
-            best = if tip_was_best_stored_block {
+            best = if stored_block.is_some() {
                 // The switch was to the branch of `stored_block`. The failed block is marked
                 // invalid with its descendants, `stored_block` among them. What is left of
                 // the branch was stored before and did not beat `start` then, and a tie goes
@@ -76,14 +75,12 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 );
                 start
             } else {
-                // The first fork choice after a start: the search may have chosen a branch
-                // other than that of `stored_block`, and what the failed block left of it,
-                // or a third branch, can still beat `start`. So the search runs again.
+                // At startup a third branch or the valid prefix can still beat the old tip.
                 self.best_stored_block(start)
             };
         }
         self.tip_is_best_stored_block = true;
-        if !moved {
+        if !moved && stored_block.is_some() {
             return;
         }
         let new_tip = self.chain.tip().hash != start;
@@ -109,7 +106,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 self.send(peer, Message::BlockAnnounce(block.clone()));
             }
         }
-        self.tip_changed(new_tip, now);
+        // Startup publishes the final tip and builds its template once, even without a move.
+        self.tip_changed(new_tip || stored_block.is_none(), now);
     }
 
     /// The best stored block by a search of all of them, preferring `stood_on` among equals

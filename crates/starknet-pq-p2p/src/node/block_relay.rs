@@ -268,7 +268,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         self.storage.write(ops);
         self.chain.insert(block_hash, stored);
 
-        self.activate_best_chain(block_hash, now);
+        self.activate_best_chain(Some(block_hash), now);
         self.pending_resolved(block_hash, now);
         true
     }

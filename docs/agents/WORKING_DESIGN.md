@@ -1724,7 +1724,7 @@ Steps in the agreed order (2.5), with the local work.
     stored blocks. If a block of its branch then fails during the switch, the answer of 4.6 step 4 is known
     without a search as well: the chain the node was on. Nothing else stored had more work, the failed block
     takes the block just stored with it, and a tie goes to the chain the node was on. The stored blocks are
-    searched only in the first fork choice after a start, where the tip is not yet known to be the best: a stop
+    searched only at startup (E9), when the tip is not yet known to be the best: a stop
     between storing a block and connecting it leaves a better one behind. For
     the block just stored:
     - **It extends the tip** → state validation: `apply` (4.2). Valid → E4; forward it (2.5 step 7: to non-pool
@@ -1767,7 +1767,7 @@ validation; their nonces and balances have not been looked at. With `F` the last
    chain's blocks were valid on this state before, so they are valid again). A failure there repeats this step.
    It ends: every round marks at least one block invalid. In practice the answer is the old chain, known without
    looking at the stored chains, whenever the tip was the best stored block before the switch (4.5 step 10); the
-   other outcomes can arise only in the first fork choice after a start.
+   other outcomes can arise only during startup fork choice (E9).
 5. E6 once for the whole switch (returning transactions, pool revalidation, template). Announce the new tip's blocks
    as in 2.5 step 7: to all peers if not forwarded before, otherwise to non-pool peers.
 
@@ -2173,7 +2173,9 @@ newest first).
    block includes it.
 4. Load `bans`; a ban is active while `banned_at + ban_duration > now`. The connection manager is given the active
    bans before it dials or accepts anyone, so that a banned address is not dialed after a restart either (4.8).
-5. Run E6 (age, template).
+5. Run fork choice (4.5 step 10) from the stored tip before serving requests. Search all stored branches
+   again after each failed switch. Run E6 once for the final tip, even if it did not change, so the node
+   publishes its tip and builds its template without waiting for another block.
 6. Every other map in 5.2 starts empty. `txs` needs no cleanup: the transactions held only for pending blocks were
    in `held_for_pending`, and went with the blocks.
 

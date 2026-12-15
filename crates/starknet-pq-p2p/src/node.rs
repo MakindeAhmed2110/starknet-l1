@@ -228,8 +228,8 @@ pub struct NodeMetrics {
     /// Bytes of the transactions held for pending blocks alone, as encoded: a level, not a
     /// count.
     pub held_bytes: u64,
-    /// Times fork choice looked at every stored block. It does so only in the first fork
-    /// choice after a start: once to begin with, and once more for each block that fails state
+    /// Times fork choice looked at every stored block. It does so only at
+    /// startup: once to begin with, and once more for each block that fails state
     /// validation in it.
     pub stored_block_scans: u64,
     /// Delayed transfers released by the blocks counted in `blocks_connected`.
@@ -531,14 +531,9 @@ pub struct Node<S, R> {
     /// may have risen, so the whole pool is checked again (design §5.3 E6).
     undone_since_tip_change: bool,
     producer: Option<ProducerState>,
-    /// Whether the tip is known to be the best stored block (design §4.5 step 10). It is
-    /// after every fork choice; it is not at a start, since a stop between storing a block and
-    /// connecting it leaves a better block behind.
+    /// Startup fork choice sets this before `Node::new` returns. Each subsequent fork
+    /// choice preserves the best stored tip invariant (design §4.5 step 10).
     tip_is_best_stored_block: bool,
-    /// Whether the tip was the best stored block when the node started, found by one search
-    /// then. It was not if a stop landed between storing a block and connecting it; fork
-    /// choice does not read this, and searches in its first run either way.
-    tip_was_best_stored_block_at_start: bool,
     metrics: NodeMetrics,
     actions: Vec<Action>,
     /// For each peer, the index in `actions` of the last message queued to its control
@@ -644,8 +639,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             .collect();
         let proven_tip = ProvenTip::from_storage(&storage, &chain);
         let genesis = (chain.genesis_hash(), Height::GENESIS);
-        let start_tip = chain.tip().hash;
-        let tip_was_best_stored_block_at_start = chain.best_block(Some(start_tip)) == start_tip;
         let mut node = Self {
             executor: Executor::new(config.account_cache_size),
             pool: TxPool::new(config.pool_limits),
@@ -671,7 +664,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             undone_since_tip_change: false,
             producer,
             tip_is_best_stored_block: false,
-            tip_was_best_stored_block_at_start,
             metrics: NodeMetrics::default(),
             actions: Vec::new(),
             last_control_send: HashMap::new(),
@@ -723,7 +715,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         }
         // Nothing to clean up: the transactions held only for pending blocks were in memory,
         // and went with them.
-        node.tip_changed(true, now);
+        node.activate_best_chain(None, now);
         node
     }
 
@@ -800,12 +792,9 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         })
     }
 
-    /// Whether the tip is the best block the node stores (design §4.5 step 10), so that its
-    /// state is the latest the node can show. It is after every fork choice. After a start it
-    /// is too, unless a stop landed between storing a block and connecting it: then it is not
-    /// until the first fork choice, which the next stored block starts.
+    /// Startup finishes fork choice before exposing the tip (design §5.3 E9).
     pub const fn tip_is_best_stored_block(&self) -> bool {
-        self.tip_is_best_stored_block || self.tip_was_best_stored_block_at_start
+        self.tip_is_best_stored_block
     }
 
     /// Where the node holds `tx_id`: in a block of the current chain, with its position there;

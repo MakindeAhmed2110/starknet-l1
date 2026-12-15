@@ -157,8 +157,8 @@ impl ChainIndex {
     }
 
     /// The stored block with the most total work on a chain with no invalid block (design
-    /// §4.5 step 10). It looks at every stored block, so fork choice calls it only in the
-    /// first fork choice after a start. Among equals: `prefer` if it is one of them, else the
+    /// §4.5 step 10). It looks at every stored block, so fork choice calls it only at
+    /// startup. Among equals: `prefer` if it is one of them, else the
     /// tip if it is one of them, else the lowest hash. `prefer` is the block the node stood
     /// on when fork choice began: a switch that failed part of the way has moved the tip, and
     /// only strictly more work keeps the node off the block it stood on.

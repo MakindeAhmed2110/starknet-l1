@@ -35,9 +35,7 @@ const JSON: HeaderValue = HeaderValue::from_static("application/json; charset=ut
 
 /// Whether a node in `state` is healthy: no header sync or block download from a peer is under
 /// way, which is what a producer waits for before it produces, and the tip is the best block
-/// the node stores, which it is not for a while after a start that found a stored block it
-/// had not connected. A node with no peer at all can be healthy: it knows of nothing to catch
-/// up with.
+/// the node stores. Startup finishes fork choice before serving requests, even without peers.
 pub const fn is_healthy(state: &SyncState) -> bool {
     state.synced && state.tip_is_best_stored_block
 }

@@ -219,8 +219,7 @@ pub struct SyncState {
     /// ([`Node::is_synced`]): what a producer waits for before it produces.
     pub synced: bool,
     /// Whether the tip is the best block the node stores
-    /// ([`Node::tip_is_best_stored_block`]): not after a start that found a stored block it
-    /// had not connected, until the next stored block makes fork choice run.
+    /// ([`Node::tip_is_best_stored_block`]). Startup runs fork choice before serving requests.
     pub tip_is_best_stored_block: bool,
     pub num_peers: usize,
 }

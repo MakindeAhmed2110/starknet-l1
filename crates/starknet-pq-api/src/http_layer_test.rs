@@ -19,8 +19,7 @@ fn a_node_is_healthy_exactly_while_no_sync_is_under_way_and_its_tip_is_its_best_
     // knows of nothing to catch up with.
     assert!(is_healthy(&state(0, true, 0)));
     assert!(!is_healthy(&state(u64::MAX, false, 0)));
-    // A start that found a stored block it had not connected: the tip is behind what the
-    // node holds, whether or not a sync runs.
+    // A tip behind local storage is unhealthy regardless of peer sync.
     for synced in [true, false] {
         let behind_its_storage = SyncState {
             tip_is_best_stored_block: false,
