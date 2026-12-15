@@ -91,6 +91,21 @@ Devnets can use shorter delays than production.
 | `MAX_CONFIG_CHANGE_TIP`, `MAX_ALERT_TIP` (6.4) | Open (question 15) | |
 | `block_release_gas_limit` (4.2) | `block_gas_limit` | At least the weight of the heaviest transfer |
 
+### Logical keys
+
+The ledger defines the key format for account policies. The live account
+format still stores key hashes. One logical key can supply one signature. It contains one or two slots
+in the owner's preferred order. Encode the slot count in one byte, then
+each scheme tag and its full public key. With the four current schemes
+a slot takes 33 bytes. The two SHA2 variants share a hash function and
+cannot occur together. The same rule applies to the two BLAKE2s variants.
+
+Select the first enabled slot whose scheme is safe at inclusion. If every
+enabled slot is unsafe, select the first enabled slot. A disabled slot
+retains its position but cannot sign. A key with no enabled slot has no
+selection. For example, a key with slots 4 then 2 uses 4 when both are
+safe, 2 when only 4 is unsafe, and 4 when both are unsafe and enabled.
+
 ---
 
 ## Part 2. The queue of delayed transfers

@@ -1,9 +1,10 @@
 //! Starknet L1 ledger core: what wallets, block producers and nodes share. That is transactions
 //! (a body and the sender's authorization of it), their canonical encoding and hashes, account
-//! records, the actions that wait out a delay and how long each waits, authorization under the
-//! default definition with a configurable signature scheme, gas, and the fee a transaction pays
-//! for it. Beside them are the identifiers of the chain, a block's hash and its height, which
-//! every party names blocks by; the block header and the chain are the peer protocol's.
+//! records, the actions that wait out a delay and how long each waits, logical keys, the set
+//! of signature schemes a network accepts, authorization under the default definition,
+//! gas and the fee a transaction pays for it. Beside them are the identifiers of the chain,
+//! a block's hash and its height, which every party names blocks by. The peer protocol
+//! defines the block header and the chain.
 
 pub mod account;
 pub mod account_config;
@@ -24,10 +25,12 @@ pub mod hash;
 pub mod height;
 #[cfg(feature = "serde")]
 mod json_form;
+pub mod logical_key;
 pub mod lower_hex;
 pub mod metadata;
 pub mod pending_change;
 pub mod quantities;
+pub mod scheme_set;
 pub mod signer_set;
 pub mod slh_blake2s;
 pub mod slh_dsa;
@@ -76,10 +79,12 @@ pub use gas::{
 };
 pub use hash::{DIGEST_LEN, Digest, DomainTag, LedgerHash, LedgerHasher, MAX_DOMAIN_TAG_LEN};
 pub use height::Height;
+pub use logical_key::{LogicalKey, RepeatedHash};
 pub use lower_hex::lower_hex_digit_value;
 pub use metadata::{METADATA_BYTES, Metadata};
 pub use pending_change::PendingChange;
 pub use quantities::{GasAmount, GasPrice};
+pub use scheme_set::{SchemeSet, SchemeSetError};
 pub use signer_set::{BySignerSet, SignerSet};
 pub use time_grid::{MAX_BLOCK_TIMESTAMP, TimeGrid, ZeroTimeGrid, read_block_timestamp};
 pub use transaction::{

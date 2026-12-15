@@ -3,7 +3,7 @@
 
 use core::fmt;
 
-use crate::transaction::SignatureScheme;
+use crate::SignatureScheme;
 
 // One bit per scheme of `SignatureScheme::ALL`.
 const _: () = assert!(SignatureScheme::ALL.len() <= u16::BITS as usize);

@@ -1893,6 +1893,11 @@ The actions:
   All four rest on a hash function alone. Their tags in the encoding are 1 (SLH-DSA-SHA2-128s),
   2 (SLH-BLAKE2s-128s), 3 (SLH-BLAKE2s-128f) and 4 (SLH-DSA-SHA2-128f). Tag 0 is no scheme's, and bytes
   that carry it do not decode. Which of them the network keeps is open.
+  The ledger and peer protocol share one set of enabled schemes. For a
+  [logical key](ACCOUNT_TX_DESIGN.md#logical-keys), the ledger selects the first
+  safe enabled slot, falling back to the first enabled slot when all are unsafe.
+  Each key contributes at most one signature. This rule is for the new account
+  policy and leaves the live transaction format unchanged.
 - `replace_bump`, and whether replacement is wanted at all.
 - `reconnect_backoff` after a disconnect; disconnect vs a misbehavior counter for the *policy* rows of 4.8.
 - Transactions held for validation are memory a peer can make the node use: at most the pending cap per peer × the
