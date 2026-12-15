@@ -25,17 +25,34 @@
 
 ## Simplicity and reuse
 
+- Solve the current problem. Add an abstraction when it names a useful operation, isolates
+  complexity, protects an invariant or serves several callers.
+- Prefer standard library operations and derived traits when their semantics match. Derive
+  `Default` only when it constructs a valid value.
+- Remove code, comments and lint suppressions made obsolete by the change.
+- Give protocol parameters, limits and repeated values with non-obvious meanings named constants.
 - Search the workspace for a helper before writing one. Share an implementation when callers
   follow the same rule, even if today's code is short.
 - Inline a trivial expression used once when the binding adds no meaning. Keep a name that
   explains a calculation or gives its units.
-- Avoid needless clones and intermediate collections. Borrow or iterate directly when possible.
 - Prefer early returns for failed preconditions when they keep the main path easy to follow.
   The constant-time rule for secret data still applies.
 - `map_or(default, f)`, not `map(f).unwrap_or(default)`.
 
+## Ownership and performance
+
+- Borrow when the caller retains ownership. Prefer `&[T]` for read-only access to a sequence.
+  Pass small `Copy` values by value and move owned data when the callee consumes it.
+- Avoid unnecessary clones, intermediate collections and repeated passes. Keep iterators lazy
+  until a caller needs the collection. Preallocate only from a known, bounded size.
+- Choose collections for their access patterns. Consider a vector for dense, bounded indices.
+  Be ready to explain the cost of extra allocations or indirection on a hot path.
+
 ## API design
 
+- Use the narrowest visibility callers need. Check downstream uses and public re-exports
+  before removing or restricting an item. Identify and justify breaking changes in the PR.
+- Keep independent choices separate in types and function signatures.
 - Let callers express their intent. For example, a caller asking for blocks after a height
   passes that height. The implementation handles the exclusive bound and the maximum height.
 - Use `Option` when absence has a distinct meaning. If omission always means the same default,

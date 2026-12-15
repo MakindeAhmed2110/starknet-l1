@@ -22,6 +22,8 @@
   accepted, and the first past it gets the typed error and changes nothing. A broken invariant
   is tested on a state seeded to break it, asserting the typed error. No test pins a substitute
   value for an input the code calls impossible.
+- Use the smallest fixture that reproduces the behavior. Keep the steps that make a regression
+  observable, including any required setup and failure checks.
 - Name a test for the condition and expected outcome. For example,
   `rejects_truncated_header` distinguishes a short header from other decoding failures.
 - Assert only what the fixture guarantees. If a test needs a record, seed it explicitly and

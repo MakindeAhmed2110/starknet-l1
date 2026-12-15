@@ -75,6 +75,15 @@ it. Both reviewers are pointed at `docs/agents/RELIABILITY_CHECKLIST.md`.
   Resolve blocking threads before adding a PR to the merge queue. The queue checks both bots'
   reviews and the current threads again before merging.
 
+## Scope and self-review
+
+- Keep each PR focused on its stated purpose. Leave unrelated cleanup out. Separate a large
+  mechanical refactor from a behavior change when that makes either easier to verify.
+- Preserve behavior during refactoring. Explain any intended behavior change in the PR.
+- Before opening or updating a PR, review the full proposed diff using both
+  `.claude/skills/simplicity-review/SKILL.md` and `.claude/skills/reliability-review/SKILL.md`.
+  Address applicable findings before pushing. Simplicity suggestions are advisory.
+
 ## Verification
 
 Before claiming work is done, run and read the output of:
@@ -149,5 +158,5 @@ unpushed work is CI-verified.
 | `rust-toolchain.toml` | Pinned toolchain; CI installs from it. |
 | `deny.toml` | Supply-chain policy (advisories, licenses, sources). |
 | `.claude/rules/` | Testing and code-style rules. |
-| `.claude/skills/` | `verify`: how to smoke-test a change on a running network (`scripts/verify-devnet.sh`). `reliability-review`: what a reviewer, person or bot, checks on a change to this repository. |
+| `.claude/skills/` | `verify`: how to smoke-test a change on a running network (`scripts/verify-devnet.sh`). `simplicity-review`: author review for unnecessary complexity. `reliability-review`: what a reviewer, person or bot, checks on a change to this repository. |
 | `.cursor/BUGBOT.md` | What the review bot prioritises. |
