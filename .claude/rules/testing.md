@@ -22,6 +22,10 @@
   accepted, and the first past it gets the typed error and changes nothing. A broken invariant
   is tested on a state seeded to break it, asserting the typed error. No test pins a substitute
   value for an input the code calls impossible.
+- Name a test for the condition and expected outcome. For example,
+  `rejects_truncated_header` distinguishes a short header from other decoding failures.
+- Assert only what the fixture guarantees. If a test needs a record, seed it explicitly and
+  check the exact result. An empty result must never let the assertions pass without running.
 - Assertions must check exact values. `assert_ne!` or "is not empty" gives false confidence.
 - For serialization and encoding, add round-trip tests, ideally property-based.
 

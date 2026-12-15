@@ -3,6 +3,8 @@
 ## Naming
 
 - A name says what the value is, readable on its own line: `public_key_bytes`, not `pk_b` or `data`.
+- Spell out shortened words such as `val`, `res` and `tmp`. Keep established domain abbreviations
+  such as `tx` and `RPC`.
 - No standalone adjectives (`pending`, `valid`); pair them with the noun (`pending_signatures`).
 - No single-letter locals, except short closure params and names that mirror the spec's math (`k`,
   `eta`, `rho` in an ML-KEM routine). When mirroring a spec, cite the section in a comment.
@@ -20,7 +22,32 @@
   inside a function body. Signatures and bodies use the imported short name, not an inline
   path such as `crate::block::Header`, unless two items of one name meet in the file.
 - No separator comments (`// -----`, `// =====`): blank lines and modules divide a file.
+
+## Simplicity and reuse
+
+- Search the workspace for a helper before writing one. Share an implementation when callers
+  follow the same rule, even if today's code is short.
+- Inline a trivial expression used once when the binding adds no meaning. Keep a name that
+  explains a calculation or gives its units.
+- Avoid needless clones and intermediate collections. Borrow or iterate directly when possible.
+- Prefer early returns for failed preconditions when they keep the main path easy to follow.
+  The constant-time rule for secret data still applies.
 - `map_or(default, f)`, not `map(f).unwrap_or(default)`.
+
+## API design
+
+- Let callers express their intent. For example, a caller asking for blocks after a height
+  passes that height. The implementation handles the exclusive bound and the maximum height.
+- Use `Option` when absence has a distinct meaning. If omission always means the same default,
+  apply it at the boundary and pass the resulting value on.
+- Name functions so callers can tell when they change state, consume an item or perform I/O.
+
+## Async
+
+- At each `select!`, check what happens to the losing futures. Dropping one must leave shared
+  state consistent and preserve work the caller still owes, including partially written data.
+- Release locks before `.await` unless the operation requires holding one across the wait.
+  In that case, explain why and check that the awaited operation can finish with the lock held.
 
 ## Types and errors
 
@@ -37,6 +64,10 @@
 
 - Treat every external byte string as adversarial. Check lengths before parsing, and cap
   allocations derived from input with explicit constants.
+- Follow input-derived values through the calls they reach. Bound the work and concurrent tasks
+  a request can trigger, even when the request itself is small.
+- Check input-derived indices and slice bounds before use unless an invariant guarantees them.
+  Return a typed error for invalid input.
 - Prefer rejecting non-canonical encodings to normalizing them.
 
 ## Out-of-range values
@@ -64,5 +95,9 @@
 
 ## Documentation
 
+- Explain decisions and constraints a reader cannot infer from the code. Remove comments that
+  merely repeat the operation.
+- Document protocol ordering, storage layouts, encoding conventions and cryptographic choices
+  where the code relies on them. Cite the specification section that requires the choice, if any.
 - Doc comments use the exact parameter names and state what the type does not say: units,
   inclusive or exclusive bounds, what `None` means, and which spec section is implemented.

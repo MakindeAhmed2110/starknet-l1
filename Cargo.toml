@@ -18,6 +18,7 @@ unsafe_code = "forbid"
 # an `expect`.
 [workspace.lints.clippy]
 unwrap_used = "deny"
+map_unwrap_or = "deny"
 
 [workspace.dependencies]
 blake2 = "0.10.6"

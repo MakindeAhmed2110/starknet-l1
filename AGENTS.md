@@ -22,6 +22,8 @@ it. Both reviewers are pointed at `docs/agents/RELIABILITY_CHECKLIST.md`.
 
 ## Golden rules
 
+- Before writing or modifying code, read and follow `.claude/rules/code-style.md` and
+  `.claude/rules/testing.md`. These rules apply to all code changes.
 - Never push to `main` and never force-push a branch someone else is working on. Branch off
   `main`, open a PR, and let the queue merge it.
 - Within a task, agents may create branches, commit, push their own branches, and open or update
@@ -107,8 +109,6 @@ checklist rows that applied, or "not verified" with the reason.
 If a check still fails after three rounds of fixing, stop and ask a person, with what you tried
 and what you saw. Do not weaken the check, and do not keep guessing.
 
-A test double stays in the test that uses it.
-
 A skipped or pending check is not a pass. After pushing, read the PR's checks; do not claim
 unpushed work is CI-verified.
 
@@ -148,6 +148,6 @@ unpushed work is CI-verified.
 | `third_party/` | Code adapted from other projects. Each directory's `SOURCE.md` records the upstream commit, our changes, and how to merge upstream updates. |
 | `rust-toolchain.toml` | Pinned toolchain; CI installs from it. |
 | `deny.toml` | Supply-chain policy (advisories, licenses, sources). |
-| `.claude/rules/` | Testing and code-style rules. Read them before writing code. |
+| `.claude/rules/` | Testing and code-style rules. |
 | `.claude/skills/` | `verify`: how to smoke-test a change on a running network (`scripts/verify-devnet.sh`). `reliability-review`: what a reviewer, person or bot, checks on a change to this repository. |
 | `.cursor/BUGBOT.md` | What the review bot prioritises. |
