@@ -416,7 +416,7 @@ fn test_a_body_names_its_action_and_sender() {
     }));
     let result = BodyResult::new(&first, None);
     assert_eq!(result.action, ActionName::Transfers);
-    assert_eq!(result.sender, to_hex(Address(Digest([4; 32])).as_bytes()));
+    assert_eq!(result.sender, Address(Digest([4; 32])));
     // An alert moves nothing: no transfers, and its own name.
     let alert = body_with(Action::Alert(AlertLevel::Low));
     let result = BodyResult::new(&alert, None);
@@ -460,13 +460,16 @@ fn test_a_body_shows_its_metadata_as_hex_and_none_as_null() {
         json!("0x404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f")
     );
     // The hash shown is the body's own, which the metadata is part of.
-    assert_eq!(result.hash, to_hex(some.tx_hash().as_bytes()));
+    assert_eq!(result.hash, some.tx_hash());
     // 32 zero bytes are metadata, not none.
     let zeros = BodyResult::new(
         &with(transfers(), Some(Metadata([0; METADATA_BYTES]))),
         None,
     );
-    assert_eq!(zeros.metadata, Some(format!("0x{}", "00".repeat(32))));
+    assert_eq!(
+        serde_json::to_value(&zeros).unwrap()["metadata"],
+        json!(format!("0x{}", "00".repeat(32)))
+    );
     // Every action shows it the same way.
     for action in [
         Action::Alert(AlertLevel::Low),
@@ -474,8 +477,8 @@ fn test_a_body_shows_its_metadata_as_hex_and_none_as_null() {
     ] {
         let result = BodyResult::new(&with(action, Some(Metadata(metadata_bytes))), None);
         assert_eq!(
-            result.metadata,
-            Some(to_hex(&metadata_bytes)),
+            serde_json::to_value(&result).unwrap()["metadata"],
+            json!(to_hex(&metadata_bytes)),
             "{:?}",
             result.action
         );

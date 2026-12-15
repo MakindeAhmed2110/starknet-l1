@@ -91,7 +91,8 @@ digest_newtype!(
 /// the base one does.
 pub const UNIT_DECIMALS: u32 = 18;
 
-/// An amount of STRK in base units.
+/// An amount of STRK in base units. As JSON, a decimal string: a `u128` does not fit a JSON
+/// number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
 pub struct Amount(pub u128);
 
@@ -131,6 +132,7 @@ impl Decode for Amount {
 /// An account's sequence number. It starts at zero and advances by one with every
 /// transaction of the account that executes; a transaction carries the nonce it expects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize), serde(transparent))]
 pub struct Nonce(pub u64);
 
 impl Deref for Nonce {
@@ -161,6 +163,7 @@ impl Decode for Nonce {
 
 /// One transfer of a transaction: `amount` to `recipient`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct Transfer {
     pub recipient: Address,
     pub amount: Amount,

@@ -1,13 +1,13 @@
 //! What the methods return, as JSON: field names in snake case, hashes and addresses as hex,
 //! amounts and prices as decimal strings.
 
-use ledger_core::{AlertDelays, AlertLevel, KeyHash, TimeGrid};
+use ledger_core::{AlertDelays, AlertLevel, KeyHash, Metadata, TimeGrid, TransactionVersion};
 use serde::Serialize;
 use starknet_pq_net::service::{AccountAtTip, BlockContents, BlockParts, TipWithHeader, TxStatus};
 use starknet_pq_p2p::hash::{Address, TxHash};
 use starknet_pq_p2p::release_outcome::{ReleaseEffect, ReleaseListEntry};
 use starknet_pq_p2p::storage::{AccountRecord, ChainTip};
-use starknet_pq_p2p::transaction::{Action, TransactionBody};
+use starknet_pq_p2p::transaction::{Action, Amount, Nonce, TransactionBody, Transfer};
 use starknet_pq_p2p::transfer_status::{DelayedState, DelayedStatus, DropReason, TransferEffect};
 use starknet_pq_p2p::tx_list_entry::TxListEntry;
 use starknet_pq_p2p::tx_placement::TxPlacement;
@@ -315,29 +315,25 @@ impl From<DelayedStatus> for DelayedResult {
     }
 }
 
-/// One transfer of a body.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct TransferResult {
-    pub recipient: String,
-    pub amount: String,
-}
-
-/// A transaction's body, decoded.
+/// A transaction's body, decoded. Its fields are the ledger's own values, written as
+/// `ledger_core` writes them: the hash, the sender and the metadata as `0x` hex, the two
+/// prices and each transfer's amount as decimal strings.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct BodyResult {
-    pub hash: String,
+    pub hash: TxHash,
     /// The version encoded in this transaction's signed body.
-    pub version: u8,
-    pub sender: String,
-    pub nonce: u64,
+    pub version: TransactionVersion,
+    pub sender: Address,
+    pub nonce: Nonce,
     /// The most the transaction pays per unit of gas.
-    pub price: String,
+    pub price: Amount,
     /// The most of `price`, per unit of gas, that goes to the block's producer.
-    pub priority: String,
+    pub priority: Amount,
     /// What the transaction does.
     pub action: ActionName,
-    /// The transfers of a body whose `action` is `transfers`; empty for any other action.
-    pub transfers: Vec<TransferResult>,
+    /// The transfers of a body whose `action` is `transfers`, each a `recipient` and an
+    /// `amount`; empty for any other action.
+    pub transfers: Vec<Transfer>,
     /// What the block did with a transfer: `paid` at once, or `delayed`, queued until
     /// `release_time`. `null` for any other action, and in a block off the current chain.
     pub effect: Option<EffectName>,
@@ -345,8 +341,8 @@ pub struct BodyResult {
     /// request's. A later reschedule moves it, which `spq_getTransactionStatus` shows. `null`
     /// for any other.
     pub release_time: Option<u64>,
-    /// The body's metadata as `0x` and 64 hex digits; `null` for none.
-    pub metadata: Option<String>,
+    /// The body's metadata, 32 bytes; `null` for none.
+    pub metadata: Option<Metadata>,
 }
 
 /// What a block did with a transfer it includes, as `spq_getBlock` names it.
@@ -384,26 +380,17 @@ impl BodyResult {
             Action::Alert(_) => (ActionName::Alert, [].as_slice()),
         };
         Self {
-            hash: to_hex(body.tx_hash().as_bytes()),
-            version: action.version.number(),
-            sender: to_hex(action.sender.as_bytes()),
-            nonce: action.nonce.0,
-            price: action.price.to_string(),
-            priority: action.priority.to_string(),
+            hash: body.tx_hash(),
+            version: action.version,
+            sender: action.sender,
+            nonce: action.nonce,
+            price: action.price,
+            priority: action.priority,
             action: action_name,
-            transfers: transfers
-                .iter()
-                .map(|transfer| TransferResult {
-                    recipient: to_hex(transfer.recipient.as_bytes()),
-                    amount: transfer.amount.to_string(),
-                })
-                .collect(),
+            transfers: transfers.to_vec(),
             effect,
             release_time,
-            metadata: action
-                .metadata
-                .as_ref()
-                .map(|metadata| to_hex(metadata.as_bytes())),
+            metadata: action.metadata,
         }
     }
 }
