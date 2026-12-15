@@ -1,5 +1,10 @@
 //! The authorization list digest: its exact preimage.
 
+#![expect(
+    clippy::disallowed_types,
+    reason = "pins the list hash a circuit reproduces to BLAKE2s itself"
+)]
+
 use blake2::{Blake2s256, Digest as _};
 use ledger_core::hash::domain_prefix;
 use ledger_core::{DecodeError, Digest, Encode, KeyHash, Reader, TxHash};

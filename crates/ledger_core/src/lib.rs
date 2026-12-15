@@ -70,9 +70,7 @@ pub use gas::{
     NumRequiredSignatures, action_gas, action_least_gas, action_max_cost, action_max_gas,
     delayed_transfer_weight, num_new_recipients, num_required_signatures,
 };
-pub use hash::{
-    Blake2s256, DIGEST_LEN, Digest, DomainTag, LedgerHash, LedgerHasher, MAX_DOMAIN_TAG_LEN,
-};
+pub use hash::{DIGEST_LEN, Digest, DomainTag, LedgerHash, LedgerHasher, MAX_DOMAIN_TAG_LEN};
 pub use height::Height;
 pub use lower_hex::lower_hex_digit_value;
 pub use pending_change::PendingChange;

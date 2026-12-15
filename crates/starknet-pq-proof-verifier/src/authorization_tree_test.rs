@@ -1,5 +1,10 @@
 //! The tree's shape, and the root output's exact preimages.
 
+#![expect(
+    clippy::disallowed_types,
+    reason = "checks a fold's output against BLAKE2s itself"
+)]
+
 use std::cell::{Cell, RefCell};
 
 use blake2::{Blake2s256, Digest as _};

@@ -1,9 +1,9 @@
 //! The hash `H` as the peer protocol uses it, and the hash-sized identifiers.
 //!
 //! The hash, its digest and the identifiers of accounts, transactions and blocks are the
-//! ledger crate's, so that every party computes the same values. The hash function is a placeholder
-//! (BLAKE2s-256) until the protocol's is decided; everything here hashes through
-//! [`ledger_hash`], so the choice is the ledger crate's alone.
+//! ledger crate's, so that every party computes the same values. The hash function is
+//! BLAKE2s-256 today; everything here hashes through [`ledger_hash`], so the choice is the ledger
+//! crate's alone.
 
 use core::fmt;
 

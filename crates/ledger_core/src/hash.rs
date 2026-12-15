@@ -1,4 +1,7 @@
-//! The ledger hash `H` behind a trait, with BLAKE2s-256 as its only implementation.
+//! The ledger hash `H` behind a trait, with BLAKE2s-256 as its only implementation. It is the
+//! hash of everything the protocol hashes but three things that fix their own hash: a signature
+//! scheme's internals, the Bitcoin-format proof of work, and the proof system (a fold's output
+//! and its commitments, which a proof format fixes). Those never go through [`LedgerHasher`].
 //!
 //! Every use of the hash has its own [`DomainTag`], written before the data. The preimage of
 //! `H(tag, data)` is exactly:
@@ -10,6 +13,11 @@
 //! BLAKE2s personalization would be the natural alternative, but the in-circuit BLAKE2s of the
 //! proving stack fixes its parameter block, so a prefix is the only form a circuit can
 //! reproduce.
+
+#![expect(
+    clippy::disallowed_types,
+    reason = "this module defines the ledger hash, the one place that names its implementation"
+)]
 
 use core::fmt;
 
@@ -114,11 +122,11 @@ impl LedgerHash for Blake2s256 {
 
 /// The ledger hash `H` used throughout the protocol.
 ///
-/// The hash choice is still open, so protocol code should hash through this alias and the
-/// [`LedgerHash`] trait, not name [`Blake2s256`] directly: then swapping the hash means a new
-/// [`LedgerHash`] implementation and repointing this alias. Nothing enforces that; code that
-/// names `Blake2s256` would not move with the alias. Outputs stay [`DIGEST_LEN`] bytes unless
-/// [`Digest`] changes too.
+/// Protocol code hashes through this alias and the [`LedgerHash`] trait and never names
+/// [`Blake2s256`], which clippy refuses outside this module (`disallowed-types` in
+/// `clippy.toml`). Replacing the hash is then a new [`LedgerHash`] implementation and repointing
+/// this alias; the authorization circuit, which rebuilds two of these hashes, must follow.
+/// Outputs stay [`DIGEST_LEN`] bytes unless [`Digest`] changes too.
 pub type LedgerHasher = Blake2s256;
 
 #[cfg(test)]

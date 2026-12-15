@@ -31,6 +31,11 @@
 //! `[a, b, c]` with two entries per leaf, whose last leaf is `[c, c]`, is also a proof of
 //! `[a, b, c, c]`. Every entry of either list is true, which is all the proof claims.
 
+#![expect(
+    clippy::disallowed_types,
+    reason = "a fold's output is the proof system's BLAKE2s, fixed by the proof format, not the ledger hash"
+)]
+
 use std::convert::Infallible;
 
 use blake2::{Blake2s256, Digest as _};

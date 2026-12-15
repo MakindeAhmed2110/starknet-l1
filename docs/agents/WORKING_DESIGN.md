@@ -560,10 +560,22 @@ step):
     Its body is version 2. *Open:* whether that replaces version 1, and whether transfers alone carry it.
 
 For the implementation: storage is behind a general `Storage` trait, with an in-memory implementation
-and one on disk; the hash function is a placeholder (BLAKE2s-256); transactions, signatures, account records
+and one on disk; the protocol has one hash function `H`, BLAKE2s-256 today, behind one name
+(`ledger_core::LedgerHasher`, see "The hash function" below); transactions, signatures, account records
 and gas are the ledger crate's (`ledger_core`), in its encoding; a network accepts a set of signature schemes, a
 config value, and each key and signature names its scheme by a tag, so a later scheme is a new tag; every
 constant is a field of a config struct, with provisional values.
+
+**The hash function.** Every hash of the protocol is `H`: a transaction's ID, a key hash and an address, a
+block's hash, the commitments to a block's transactions and releases, the digest of an authorization's bytes, and
+the digest of an authorization list. Code reaches it only through `ledger_core::LedgerHasher`, and a lint refuses
+BLAKE2s by name elsewhere (`disallowed-types` in `clippy.toml`), so replacing `H` is a new implementation behind
+that name. Three hashes are not `H` and do not move with it: the internals of a signature scheme (SLH-BLAKE2s is
+BLAKE2s by definition; a scheme is replaced by a new scheme tag), the SHA-256d of the Bitcoin-format proof of work,
+and the proof system's own hash (the fold output of 8.1 and stwo's commitments), which a proof format fixes. The
+leaf circuit rebuilds `H` for the key hash and the list digest (8.1), so a new `H` also needs a new circuit and
+proof format. A replacement outputs 32 bytes. It changes every identifier, so it starts a new chain from a new
+genesis; replacing `H` on a running chain is not designed.
 
 What follows from these, and is assumed throughout: no aggregators on the network; no anchor, so a transaction expires
 only when its nonce is used (a node still drops what it holds after a TTL); no Lag, Anchor or Uniqueness rules; no
@@ -829,7 +841,7 @@ validation, execution) is section 4.
 - What a transaction pays per unit of gas in a block with base price `base_price`: the base price, which is
   burned, and `priority_fee = min(priority, price − base_price)`, which goes to the producer. Never more than
   `price`.
-- `tx_id` = hash of the body, **without the signature** (hash function to be decided). A block commits to which
+- `tx_id` = hash of the body, **without the signature** (`H`, the protocol's one hash function). A block commits to which
   transactions it holds, and to the keys that signed each copy it holds (`tx_entry`, item 35), not to which
   signature bytes were relayed.
 - The header commits to the ordered list of `tx_entry` by a simple Merkle root (6.1).

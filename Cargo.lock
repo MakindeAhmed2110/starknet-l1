@@ -3266,7 +3266,6 @@ dependencies = [
 name = "starknet-pq-p2p"
 version = "0.1.0"
 dependencies = [
- "blake2",
  "fakes",
  "ledger_core",
  "proptest",

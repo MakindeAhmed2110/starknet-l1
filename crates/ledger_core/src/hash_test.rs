@@ -1,3 +1,8 @@
+#![expect(
+    clippy::disallowed_types,
+    reason = "checks the ledger hash against BLAKE2s itself"
+)]
+
 use blake2::Digest as _;
 
 use crate::hash::{

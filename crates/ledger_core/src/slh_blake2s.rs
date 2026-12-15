@@ -26,6 +26,11 @@
 //! `PRF` and `PRF_msg` take secrets: the buffers this module assembles them in are zeroized, but
 //! the `blake2` hasher's own copy of its input is not, since `blake2` 0.10 has no zeroize support.
 
+#![expect(
+    clippy::disallowed_types,
+    reason = "SLH-BLAKE2s is BLAKE2s by definition: it must not move with the ledger hash"
+)]
+
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::hash::{Blake2s256, DIGEST_LEN, DomainTag, LedgerHash};

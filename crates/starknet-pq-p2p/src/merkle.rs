@@ -2,10 +2,9 @@
 //! list, each entry a transaction's ID with the hashes of the keys that signed it (design
 //! §6.1).
 //!
-//! The hash function is a placeholder until the protocol's is decided. The tree is RFC
-//! 6962-shaped: leaves and inner nodes hash under different tags, and an unpaired node is
-//! carried up unchanged instead of being duplicated, so no two lists share a root. An empty
-//! list has its own constant root.
+//! The tree is RFC 6962-shaped: leaves and inner nodes hash under different tags, and an
+//! unpaired node is carried up unchanged instead of being duplicated, so no two lists share a
+//! root. An empty list has its own constant root.
 
 use ledger_core::Encode;
 

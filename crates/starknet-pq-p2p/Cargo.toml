@@ -16,7 +16,6 @@ starknet-pq-authorization-proof = { path = "../starknet-pq-authorization-proof" 
 starknet-pq-pow = { path = "../starknet-pq-pow" }
 
 [dev-dependencies]
-blake2.workspace = true
 # Fake accounts and signed transactions for node-level flows; never a normal dependency.
 fakes = { path = "../fakes" }
 proptest.workspace = true

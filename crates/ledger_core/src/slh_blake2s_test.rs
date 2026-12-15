@@ -2,6 +2,11 @@
 //! for it), and signatures under it. The algorithms themselves are checked against the FIPS 205
 //! vectors in `slh_dsa_test`.
 
+#![expect(
+    clippy::disallowed_types,
+    reason = "checks SLH-BLAKE2s against BLAKE2s itself"
+)]
+
 use blake2::Digest as _;
 
 use crate::slh_blake2s::{
