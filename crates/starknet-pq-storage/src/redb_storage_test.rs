@@ -79,6 +79,7 @@ fn transaction(sender: u8, nonce: u64) -> Transaction {
             }])
             .unwrap(),
         ),
+        metadata: None,
     };
     Transaction::Action {
         body: Box::new(body),
@@ -1339,6 +1340,7 @@ fn generated_txs(
                     }])
                     .unwrap(),
                 ),
+                metadata: None,
             };
             (
                 TransactionBody::Action(Box::new(body)),

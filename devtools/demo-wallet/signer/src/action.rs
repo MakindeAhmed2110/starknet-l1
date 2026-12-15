@@ -1,6 +1,7 @@
 //! An action in the account design's transaction format (`ledger_core::transaction_kinds`,
 //! the API's `action_v1`), built from the wallet's request: transfers, a definition change or an
-//! alert, signed by the signer set the request names. Also its gas and fee as the node
+//! alert, with the metadata the request names if any, signed by the signer set the request
+//! names. Also its gas and fee as the node
 //! computes them, and its signed canonical encoding, which is what `spq_submitTransaction`
 //! takes.
 //!
@@ -16,21 +17,21 @@ use ledger_core::transaction::MAX_RECIPIENTS;
 use ledger_core::transaction_kinds::Transaction;
 use ledger_core::{
     AccountAuthorization, AccountDefinition, Action, ActionBody, Address, AlertLevel, Amount,
-    DelayedTransfer, Encode, GasEffect, MAX_ALERT_LEVEL, NetworkId, Nonce, SignerSet, SigningError,
-    SigningKey, TransactionVersion, Transfer, Transfers, TxHash, action_gas, action_least_gas,
-    action_max_cost, action_max_gas, fee_in_block, max_fee, num_new_recipients,
+    DelayedTransfer, Encode, GasEffect, MAX_ALERT_LEVEL, Metadata, NetworkId, Nonce, SignerSet,
+    SigningError, SigningKey, TransactionVersion, Transfer, Transfers, TxHash, action_gas,
+    action_least_gas, action_max_cost, action_max_gas, fee_in_block, max_fee, num_new_recipients,
     num_required_signatures,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::decimal_amount::{AmountError, parse_amount};
 use crate::definition_fields::{DefinitionFieldError, change_from_view, definition_from_view};
-use crate::hex_bytes::{HexError, parse_address, to_hex};
+use crate::hex_bytes::{HexError, parse_address, parse_digest, to_hex};
 use crate::transaction_view::{ChangeView, DefinitionView};
 
 /// What the wallet asks an account to do: the network, the sender's nonce, the two prices per
-/// unit of gas, who signs, and the action. Amounts and prices are decimal strings, addresses
-/// `0x` hex.
+/// unit of gas, who signs, the action, and the metadata if any. Amounts and prices are decimal
+/// strings, addresses `0x` hex.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ActionRequest {
@@ -51,6 +52,9 @@ pub struct ActionRequest {
     #[serde(default)]
     pub sender: Option<String>,
     pub action: ActionKindRequest,
+    /// The transaction's metadata, `0x` and 64 hex digits; absent for none.
+    #[serde(default)]
+    pub metadata: Option<String>,
 }
 
 /// A signer set, as the node API names it.
@@ -119,6 +123,8 @@ pub enum ActionError {
     RecoveryWithoutSender,
     /// The recipient of transfer `index` is not an address.
     Recipient { index: usize, error: HexError },
+    /// The metadata is not `0x` and 64 hex digits.
+    Metadata(HexError),
     /// A new recipient to price for is not an address.
     NewRecipient(HexError),
     /// The context lists `num_new_recipients` new recipients, above the 16 a body can pay.
@@ -165,6 +171,7 @@ impl fmt::Display for ActionError {
             Self::Recipient { index, error } => {
                 write!(formatter, "recipient of transfer {index}: {error}")
             }
+            Self::Metadata(error) => write!(formatter, "metadata: {error}"),
             Self::NewRecipient(error) => write!(formatter, "new recipient: {error}"),
             Self::TooManyNewRecipients { num_new_recipients } => write!(
                 formatter,
@@ -228,6 +235,12 @@ pub fn action_body(
         }
         None => own_address,
     };
+    let metadata = request
+        .metadata
+        .as_deref()
+        .map(|text| parse_digest(text).map(|digest| Metadata(digest.0)))
+        .transpose()
+        .map_err(ActionError::Metadata)?;
     Ok(ActionBody {
         version: TransactionVersion::V1,
         network: NetworkId(request.network),
@@ -237,6 +250,7 @@ pub fn action_body(
         priority: Amount(amount_field("priority", &request.priority)?),
         signer_set,
         action: action(&request.action)?,
+        metadata,
     })
 }
 

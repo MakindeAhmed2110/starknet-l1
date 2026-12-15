@@ -258,6 +258,7 @@ pub(crate) fn action(sender: &TestAccount, nonce: u64, action: Action) -> Tx {
             priority: Amount(PRIORITY),
             signer_set: SignerSet::Owner,
             action,
+            metadata: None,
         })),
         signers: Signers::Owner(sender.key_hash),
     }

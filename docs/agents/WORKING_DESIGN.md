@@ -158,8 +158,8 @@ item 34 says, with what of it is provisional):
     (`PublicKey::address`). Only a config change can replace the initial policy. The code calls a
     config an account definition (`AccountDefinition`) and a guardian's signers the custodian's. A
     transaction is an **action**: transfers, a partial change of the config, or an alert that raises the
-    sender's own alert. Item 30 has
-    the rules. An action is the one kind of transaction: its encoding starts with the kind byte 0, and no
+    sender's own alert. Its body may end with 32 bytes of metadata, which no rule reads (item 36). Item 30
+    has the rules. An action is the one kind of transaction: its encoding starts with the kind byte 0, and no
     other kind byte decodes. Unlike item 8, an account may have several transfers waiting.
     An action is authorized by the account's keys at its threshold and, when its body names the signer
     set `both`, by its guardian's keys at the guardian's threshold; a recovery, whose body names
@@ -200,7 +200,8 @@ through them (`Executor::apply_kinds`, item 34):
       (`RecoveryOff`), and is otherwise the config change it is, due after the recovery delay, with the
       replacement and spacing of `ACCOUNT_TX_DESIGN.md` 3.4: the weakest set, a recovery replaces none of
       the owner's or of both, either of which replaces it, and replaces the guardian's own once the
-      spacing has passed. The signed body starts with version 1 and hashes under `SNPQ/TX/ACTION/v0`.
+      spacing has passed. The signed body starts with version 1, ends with its optional metadata (item
+      36) and hashes under `SNPQ/TX/ACTION/v0`.
     - **Time is on a grid.** Every time a rule computes from a request is `due(t, d)`: `t` itself when
       `d` is 0, and otherwise `t + d` rounded up to the network's time grid (`ledger_core::TimeGrid`), so
       that a block's timestamp, which its producer picks within a window, moves no due time across a grid
@@ -397,8 +398,8 @@ Two more rules, numbered after the account design's: one of consensus and one of
     ahead of its clock, 60 seconds as a placeholder where Bitcoin has two hours.
 33. **Bounds on a transaction** (item 30 has an action's gas).
     Besides the Gas rule of block validity, the encoding bounds a transaction's
-    size. An action body holds up to 16 transfers, a config change or an alert.
-    The body is at most 855 bytes. An authorization is the owner's, the guardian's or
+    size. An action body holds up to 16 transfers, a config change or an alert, and its optional
+    metadata (item 36). The body is at most 888 bytes. An authorization is the owner's, the guardian's or
     both (`MAX_ACCOUNT_AUTHORIZATION_BYTES`), each one key and one signature of a scheme the code supports, whose
     lengths the scheme fixes. `MAX_AUTHORIZATION_BYTES`, and through it `MAX_TRANSACTION_BYTES` and the
     Txs-reply bound, is the longest over all the schemes the code supports, not the configured one (about 17 KB
@@ -553,11 +554,11 @@ step):
     than its row's is stored without that copy (E3): the node cannot serve it, and a prover on it cannot prove
     past that block (8.9).
 
-36. **A transaction may carry 32 bytes of metadata, which no rule reads** (designed, not built: the rest
-    of this document describes a body without it). The last field of an action's body is always one
-    byte, 0 for none or 1 followed by the 32 bytes; any other value fails to decode. It is signed, part
-    of the transaction's ID, charged as bytes of the body and shown by `spq_getBlock`; no state holds it.
-    Its body is version 2. *Open:* whether that replaces version 1, and whether transfers alone carry it.
+36. **A transaction may carry 32 bytes of metadata, which no rule reads.** The last field of an action's
+    body, on every action, is always one byte, 0 for none or 1 followed by the 32 bytes; any other value
+    fails to decode. It is signed, part of the transaction's ID, charged as bytes of the body and shown
+    by `spq_getBlock`; no state holds it. No version changed for it, of the body, the peer protocol or
+    the storage format: a devnet takes the field by starting over.
 
 For the implementation: storage is behind a general `Storage` trait, with an in-memory implementation
 and one on disk; the protocol has one hash function `H`, BLAKE2s-256 today, behind one name
@@ -836,7 +837,7 @@ validation, execution) is section 4.
   checks with the hashes of those keys (item 30).
 - The body, in the order it is encoded: the version, the network, the sender, the nonce, `price` (the most it
   pays per unit of gas), `priority` (the most of `price` that goes to the producer), the signer set,
-  and the action (transfers, a config change or an alert). A transfer is
+  the action (transfers, a config change or an alert) and the optional metadata (item 36). A transfer is
   `(address, amount)`, with a positive amount (4.1). No field bounds its gas: the encoding's caps do (item 33).
 - What a transaction pays per unit of gas in a block with base price `base_price`: the base price, which is
   burned, and `priority_fee = min(priority, price − base_price)`, which goes to the producer. Never more than
@@ -3229,7 +3230,7 @@ holds the proof the prover last read from its node, and those it made since.
 ### 8.7 What a node keeps and serves
 
 - Per covered transaction, a record of two or three bytes. Per signature, under a byte of checkpoint proof. That is
-  in place of about 7.9 KB of signature: the body of a one-payment transaction is 128 bytes.
+  in place of about 7.9 KB of signature: the body of a one-payment transaction is 136 bytes.
 - It serves bodies, records and checkpoints, so every node can serve a full sync of the proven chain.
 - It cannot serve signatures it never held or has replaced. Uncovered transactions and the newest blocks need a
   peer that kept them.

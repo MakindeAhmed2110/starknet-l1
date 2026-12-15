@@ -451,6 +451,7 @@ fn payment() -> Payment {
         .unwrap(),
         price: Amount(3),
         priority: Amount(1),
+        metadata: None,
     }
 }
 

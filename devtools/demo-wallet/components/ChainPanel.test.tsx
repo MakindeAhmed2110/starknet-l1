@@ -3,7 +3,7 @@ import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { summarize } from "@/lib/chain";
-import type { BlockInfo, Tip } from "@/lib/nodeApi";
+import type { BlockInfo, BlockTx, Tip } from "@/lib/nodeApi";
 
 import { ChainPanel } from "./ChainPanel";
 
@@ -44,5 +44,49 @@ describe("ChainPanel", () => {
     );
     expect(screen.getByText("Reading block 10…")).toBeDefined();
     expect(screen.queryByTitle(oldTipBlock.hash)).toBeNull();
+  });
+
+  it("shows the metadata of a transaction that carries some, and none for one that carries none", () => {
+    const payment = (hash: string): BlockTx => ({
+      hash,
+      sender: "0x" + "aa".repeat(32),
+      nonce: 0,
+      price: "2",
+      priority: "1",
+      action: "transfers",
+      transfers: [{ recipient: "0x" + "bb".repeat(32), amount: "5" }],
+      delayed: false,
+    });
+    const metadata = "0x" + "4a".repeat(32);
+    // 32 zero bytes are metadata, not none.
+    const zeros = "0x" + "00".repeat(32);
+    const withMetadata: BlockTx = { ...payment("0x" + "c1".repeat(32)), metadata };
+    const withZeros: BlockTx = { ...payment("0x" + "c2".repeat(32)), metadata: zeros };
+    const without = payment("0x" + "c3".repeat(32));
+    const tipBlock: BlockInfo = {
+      ...oldTipBlock,
+      hash: tip.hash,
+      txHashes: [withMetadata.hash, withZeros.hash, without.hash],
+      transactions: [withMetadata, withZeros, without],
+    };
+    render(
+      <ChainPanel
+        tip={tip}
+        now={1_000_000}
+        summary={summarize([tipBlock], undefined)}
+        window={[tipBlock]}
+        held={new Map([[10, tipBlock]])}
+        targetSecs={10}
+        blockGasLimit={undefined}
+        selectedHeight={undefined}
+        onSelect={() => {}}
+        me={undefined}
+        myHashes={new Set()}
+      />,
+    );
+    expect(screen.getAllByText("Metadata")).toHaveLength(2);
+    expect(screen.getAllByRole("button", { name: "Copy metadata" })).toHaveLength(2);
+    expect(screen.getByTitle(metadata)).toBeDefined();
+    expect(screen.getByTitle(zeros)).toBeDefined();
   });
 });

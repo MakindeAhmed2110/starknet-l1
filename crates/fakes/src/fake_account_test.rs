@@ -252,5 +252,6 @@ fn action_body(sender: Address, nonce: u64) -> ActionBody {
         priority: Amount(0),
         signer_set: SignerSet::Owner,
         action: Action::Transfers(Transfers::new(Vec::new()).expect("empty")),
+        metadata: None,
     }
 }

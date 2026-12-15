@@ -200,6 +200,8 @@ export interface BlockTx {
    * whose effects the node does not give.
    */
   delayed: boolean;
+  /** Its metadata, 32 bytes as `0x` hex; absent for none. */
+  metadata?: string;
 }
 
 /** What a block's release phase did with a delayed transfer, as spq_getBlock names it. */
@@ -1117,6 +1119,7 @@ export function parseBlockTx(value: unknown): BlockTx {
     throw new NodeApiError(-32603, "the node's transfers are in a transaction that is not a payment", value);
   }
   const effect = field(record, "effect");
+  const metadata = field(record, "metadata");
   return {
     hash: asHex(field(record, "hash"), "transaction hash"),
     sender: asHex(field(record, "sender"), "sender"),
@@ -1126,7 +1129,17 @@ export function parseBlockTx(value: unknown): BlockTx {
     action,
     transfers: transfers.map(parseTransfer),
     delayed: effect === null || effect === undefined ? false : asName(effect, ["paid", "delayed"] as const, "transfer effect") === "delayed",
+    ...(metadata === null || metadata === undefined ? {} : { metadata: asMetadata(metadata) }),
   };
+}
+
+/** A transaction's metadata as the node gives it: exactly 32 bytes of hex. */
+function asMetadata(value: unknown): string {
+  const metadata = asHex(value, "metadata");
+  if (metadata.length !== 2 + 2 * DIGEST_BYTES) {
+    throw new NodeApiError(-32603, `the node's metadata is not ${DIGEST_BYTES} bytes`, metadata);
+  }
+  return metadata;
 }
 
 /** One entry of a block's `releases`. */

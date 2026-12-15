@@ -1,7 +1,7 @@
 use ledger_core::{
     AccountConfig, AccountDefinition, AccountDelays, AlertDelays, AlertLevel, BLOCK_GAS_LIMIT,
-    DelayBounds, DelayParams, Digest, PendingNotDue, SignerKeyHashes, SignerSet, TipCaps, Transfer,
-    WatchtowerWhitelist,
+    DelayBounds, DelayParams, Digest, METADATA_BYTES, PendingNotDue, SignerKeyHashes, SignerSet,
+    TipCaps, Transfer, WatchtowerWhitelist,
 };
 use starknet_pq_p2p::executor::Executor;
 use starknet_pq_p2p::hash::BlockHash;
@@ -80,7 +80,92 @@ fn payment_to(recipient: Address, amount: u128) -> Payment {
         .unwrap(),
         price: Amount(3),
         priority: Amount(1),
+        metadata: None,
     }
+}
+
+#[test]
+fn test_a_payment_carries_the_metadata_it_names_and_none_otherwise() {
+    let mut wallet = configured_wallet(vec![account(1), account(2), account(3)], CONFIG);
+    for account in 0..3 {
+        wallet.observe(account, record(FUNDS, 0), 1_000);
+    }
+    // No metadata unless the payment names some.
+    let without = wallet.send(0, payment(100), 1_000).unwrap();
+    assert_eq!(body_of(&without).metadata, None);
+    assert_eq!(body_of(&without).encoded_len(), 136);
+    // The metadata the payment names is in the body the key signs, as it is.
+    let metadata = Metadata(core::array::from_fn(|index| {
+        0x40 + u8::try_from(index).unwrap()
+    }));
+    let with = wallet
+        .send(
+            1,
+            Payment {
+                metadata: Some(metadata),
+                ..payment(100)
+            },
+            1_000,
+        )
+        .unwrap();
+    assert_eq!(body_of(&with).metadata, Some(metadata));
+    assert_eq!(body_of(&with).encoded_len(), 168);
+    assert_eq!(
+        with.verify_signatures(),
+        Ok(SignerKeyHashes {
+            owner: Some(key(2).public_key().key_hash()),
+            custodian: None,
+        })
+    );
+    // 32 zero bytes are metadata like any other, not none.
+    let zeros = wallet
+        .send(
+            2,
+            Payment {
+                metadata: Some(Metadata([0; METADATA_BYTES])),
+                ..payment(100)
+            },
+            1_000,
+        )
+        .unwrap();
+    assert_eq!(
+        body_of(&zeros).metadata,
+        Some(Metadata([0; METADATA_BYTES]))
+    );
+    assert_eq!(body_of(&zeros).encoded_len(), 168);
+}
+
+#[test]
+fn test_the_balance_of_a_payment_with_metadata_covers_the_gas_of_its_32_bytes() {
+    let with_metadata = || Payment {
+        metadata: Some(Metadata([0x5a; METADATA_BYTES])),
+        ..payment(100)
+    };
+    let mut wallet = configured_wallet(vec![account(1)], CONFIG);
+    wallet.observe(0, record(FUNDS, 0), 1_000);
+    // The most the payment costs: its amount, and its gas at its price of 3. With no
+    // metadata that is one signature, a body of 136 bytes, the payer's balance change, and a
+    // row, a credit and a new record should the transfer wait; the metadata adds 32 bytes.
+    let max_cost_without = 100 + 3 * (50_000 + 136 * 16 + 500 + 20_000 + 500 + 20_000);
+    let max_cost_with = max_cost_without + 3 * 32 * 16;
+    assert_eq!(max_cost_with, 281_164);
+    // A balance that covers the payment with no metadata is short of the one with.
+    wallet.observe(0, record(max_cost_without, 0), 1_000);
+    assert!(wallet.prepare(0, payment(100)).is_ok());
+    assert_eq!(
+        wallet.prepare(0, with_metadata()).err(),
+        Some(OrderError::BalanceNotCovered)
+    );
+    wallet.observe(0, record(max_cost_with - 1, 0), 1_000);
+    assert_eq!(
+        wallet.prepare(0, with_metadata()).err(),
+        Some(OrderError::BalanceNotCovered)
+    );
+    wallet.observe(0, record(max_cost_with, 0), 1_000);
+    assert_eq!(
+        wallet.prepare(0, with_metadata()).unwrap().body.metadata,
+        Some(Metadata([0x5a; METADATA_BYTES]))
+    );
 }
 
 #[test]
@@ -317,6 +402,7 @@ fn a_payment_is_signed_by_the_account_at_its_nonce() {
             priority: Amount(1),
             signer_set: SignerSet::Owner,
             action: Action::Transfers(payment(100).transfers),
+            metadata: None,
         }
     );
     assert_eq!(
@@ -373,6 +459,7 @@ fn the_balance_must_cover_the_most_the_payment_can_cost() {
         priority: Amount(1),
         signer_set: SignerSet::Owner,
         action: Action::Transfers(payment(100).transfers),
+        metadata: None,
     };
     // The wallet budgets for the recipient being a new record, under its one signature.
     let max_gas = action_max_gas(
@@ -1390,6 +1477,7 @@ fn test_a_recovery_is_signed_by_the_guardian_alone_and_paid_at_its_threshold_alo
             priority: Amount(1),
             signer_set: SignerSet::Guardian,
             action: Action::ChangeDefinition(recovery_change()),
+            metadata: None,
         }
     );
     assert_eq!(tx.account_authorization().signer_set(), SignerSet::Guardian);

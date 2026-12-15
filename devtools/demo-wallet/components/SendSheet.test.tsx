@@ -35,21 +35,21 @@ const polled: AccountState = {
 /** One transfer to an account that has a record, from an account past its first transaction. */
 const preview: TransferPreview = {
   waits: false,
-  bodyBytes: 135,
-  gas: 53_160,
-  leastGas: 53_160,
-  maxGas: 93_160,
+  bodyBytes: 136,
+  gas: 53_176,
+  leastGas: 53_176,
+  maxGas: 93_176,
   totalAmount: "1",
-  maxFee: "106320",
-  feeAtBasePrice: "106320",
-  burnedAtBasePrice: "53160",
-  tipAtBasePrice: "53160",
-  balanceAfter: "999893679",
+  maxFee: "106352",
+  feeAtBasePrice: "106352",
+  burnedAtBasePrice: "53176",
+  tipAtBasePrice: "53176",
+  balanceAfter: "999893647",
 };
 const signed: SignedTransfer = {
   hash: "0x" + "cd".repeat(32),
   raw: "0x0a0b0c",
-  bodyBytes: 135,
+  bodyBytes: 136,
   transactionBytes: 8_026,
   signingMs: 260,
 };
@@ -156,13 +156,64 @@ describe("SendSheet", () => {
         transfers: [{ recipient, amount: "1" }],
       }),
     );
+    // The metadata field was left empty: the body carries none.
+    expect(signAction.mock.calls[0]?.[1]).not.toHaveProperty("metadata");
     expect((onSent.mock.calls[0]?.[0] as SentTransaction).nonce).toBe(2);
   });
 
   it("shows the gas of the payment", async () => {
     renderSheet({ previewAction: vi.fn<SignerClient["previewAction"]>().mockResolvedValue(preview) }, node());
     fillAndReview();
-    await screen.findByText("53,160");
+    await screen.findByText("53,176");
+  });
+
+  it("prices and signs the metadata typed, in lower case, and shows it in the review", async () => {
+    const previewAction = vi.fn<SignerClient["previewAction"]>().mockResolvedValue(preview);
+    const signAction = vi.fn<SignerClient["signAction"]>().mockResolvedValue(signed);
+    const onSent = renderSheet({ previewAction, signAction }, node());
+    const metadata = "0x" + "4a".repeat(32);
+
+    fireEvent.change(screen.getByLabelText("Metadata, optional"), { target: { value: ` 0x${"4A".repeat(32)} ` } });
+    fillAndReview();
+    await screen.findByText(metadata);
+    fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    await waitFor(() => expect(onSent).toHaveBeenCalledTimes(1));
+
+    const withMetadata = paymentAction({
+      network: 1,
+      nonce: 2,
+      price: "2",
+      priority: "1",
+      transfers: [{ recipient, amount: "1" }],
+      metadata,
+    });
+    expect(withMetadata.metadata).toBe(metadata);
+    expect(previewAction.mock.calls[0]?.[1]).toEqual(withMetadata);
+    expect(signAction.mock.calls[0]?.[1]).toEqual(withMetadata);
+  });
+
+  it("refuses metadata that is not 32 bytes of hex before it asks the node or the signer", async () => {
+    const previewAction = vi.fn<SignerClient["previewAction"]>().mockResolvedValue(preview);
+    const fetchImpl = vi.fn(node());
+    renderSheet({ previewAction }, fetchImpl);
+
+    fireEvent.change(screen.getByLabelText("Metadata, optional"), { target: { value: "0x" + "4a".repeat(31) } });
+    fillAndReview();
+    await screen.findByText("Metadata is 0x and 64 hex digits, or left empty for none.");
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(previewAction).not.toHaveBeenCalled();
+    // Still on the form, with what was typed.
+    expect(screen.getByLabelText("Metadata, optional")).toHaveProperty("value", "0x" + "4a".repeat(31));
+  });
+
+  it("keeps the metadata typed across the review and back", async () => {
+    renderSheet({ previewAction: vi.fn<SignerClient["previewAction"]>().mockResolvedValue(preview) }, node());
+    const metadata = "0x" + "4a".repeat(32);
+
+    fireEvent.change(screen.getByLabelText("Metadata, optional"), { target: { value: metadata } });
+    fillAndReview();
+    fireEvent.click(await screen.findByRole("button", { name: "Back" }));
+    expect(screen.getByLabelText("Metadata, optional")).toHaveProperty("value", metadata);
   });
 
   it("does not sign while the account has a transaction in the pool", async () => {
@@ -340,6 +391,33 @@ describe("SendSheet with the checks off", () => {
     fireEvent.click(screen.getByRole("button", { name: "Send unchecked" }));
     await screen.findByText("As expected");
     expect(signAction.mock.calls[0]?.[1]).toEqual(paymentAction(faulted));
+  });
+
+  it("leaves the metadata in a body it puts a fault in", async () => {
+    const previewAction = vi.fn<SignerClient["previewAction"]>().mockResolvedValue(short);
+    renderSheet(
+      { previewAction },
+      node(null, new Set(), { error: { code: 7, message: "BALANCE_NOT_COVERED", data: null } }),
+      vi.fn(),
+      true,
+    );
+    const metadata = "0x" + "4a".repeat(32);
+
+    fireEvent.click(screen.getByLabelText(/Amount above the balance/));
+    fireEvent.change(screen.getByLabelText("Metadata, optional"), { target: { value: metadata } });
+    fillAndReview();
+    await screen.findByRole("button", { name: "Send unchecked" });
+    expect(previewAction.mock.calls[0]?.[1]).toEqual(
+      paymentAction({
+        network: 1,
+        nonce: 2,
+        price: "2",
+        priority: "1",
+        transfers: [{ recipient, amount: "999893904" }],
+        metadata,
+      }),
+    );
+    expect(previewAction.mock.calls[0]?.[1].metadata).toBe(metadata);
   });
 
   it("replaces a pool transaction without outbidding it, which the checks would stop", async () => {

@@ -6,8 +6,10 @@ browser's storage, and must never touch anything of value.
 
 - Status: make an account in the browser, mint tokens into it from the devnet's faucet, send
   immediate transfers (up to 16 recipients in one transaction, typed or pasted as a list), follow each to its block, and watch accounts' balances change block by
-  block. The status line in the header opens a chain panel: the last 20 blocks, their pace,
-  throughput and fill, and any block's figures and transactions, all from `spq_getBlock`.
+  block. Send takes optional metadata, `0x` and 64 hex digits, which is signed with the
+  transaction and public in the chain. The status line in the header opens a chain panel: the last
+  20 blocks, their pace, throughput and fill, and any block's figures and transactions, with their
+  metadata, all from `spq_getBlock`.
 
 It signs and prices transactions with `ledger_core` itself, compiled to WebAssembly, so its
 encoding, hashes, signatures and gas are the node's.
@@ -20,8 +22,8 @@ another format it says it needs an update, and sends nothing the node would take
 ## Accounts and Mint
 
 - **Addresses.** Genesis funds the hash of each original public key. An account starts with
-  one key, no guardian and no delay. A payment to an existing recipient costs 53,160 gas
-  whether it is the first payment or a later one.
+  one key, no guardian and no delay. A payment to an existing recipient costs 53,176 gas
+  without metadata and 53,688 with it, whether it is the first payment or a later one.
 - **Accounts made in the browser.** The wallet draws the seed with `crypto.getRandomValues`
   and stores it in this browser. On load it re-derives addresses from saved seeds. Start a
   fresh devnet after the address change. Balances at old addresses do not migrate.

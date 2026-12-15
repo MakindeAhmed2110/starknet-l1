@@ -193,6 +193,7 @@ pub(crate) mod test_support {
                 }])
                 .unwrap(),
             ),
+            metadata: None,
         }
     }
 

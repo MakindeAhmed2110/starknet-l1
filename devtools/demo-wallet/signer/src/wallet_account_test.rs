@@ -81,6 +81,7 @@ fn test_signs_a_transfer_of_an_odd_account_with_account_0_as_its_guardian() {
         priority: "1".to_owned(),
         signer_set: SignerSetName::Both,
         sender: None,
+        metadata: None,
         action: ActionKindRequest::Transfers {
             transfers: vec![TransferLine {
                 recipient: to_hex(&[5; 32]),

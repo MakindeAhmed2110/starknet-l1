@@ -108,7 +108,7 @@ function fakeBlock(height: number): unknown {
     // Genesis has no parent; its field holds a hash all the same.
     parent_hash: height === 0 ? "0x" + "ff".repeat(32) : blockHash(height - 1),
     timestamp: Math.floor(Date.now() / 1_000) - (chainTip - height) * 60,
-    gas: 53_160 * transactions.length,
+    gas: 53_176 * transactions.length,
     base_price: "1",
     reward_address: "0x" + "00".repeat(31) + "01",
     tx_list_commitment: "0x" + "00".repeat(32),

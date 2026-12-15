@@ -1,8 +1,8 @@
 use ledger_core::{
     AccountDefinitionError, AccountDelays, ActionBodyError, BoundedVec, ConfigInForce,
     DefinitionChange, DefinitionDelayError, DelayBounds, DelayParams, DelayedTransfer,
-    DelayedTransferKey, MAX_BLOCK_TIMESTAMP, PendingChange, PendingNotDue, RecoveryDelay,
-    SignerSet,
+    DelayedTransferKey, MAX_BLOCK_TIMESTAMP, Metadata, PendingChange, PendingNotDue, RecoveryDelay,
+    SignerSet, delayed_transfer_weight,
 };
 
 use proptest::prelude::*;
@@ -10,9 +10,11 @@ use proptest::prelude::*;
 use crate::authorization_record::{KeyBits, RecordSigners, SignerKeys};
 use crate::executor::StateFailure;
 use crate::hash::Address;
-use crate::storage::{AccountConfig, AccountDefinition, AccountRecord, AlertLevel, Storage};
+use crate::storage::{
+    AccountConfig, AccountDefinition, AccountRecord, AlertLevel, StateRow, Storage,
+};
 use crate::test_world::{
-    DAY, FUNDS, GRID, HOUR, MIN_TRANSFER_DELAY, PRODUCER, REWARD, START, STEPS, TIP_CAP,
+    Applied, DAY, FUNDS, GRID, HOUR, MIN_TRANSFER_DELAY, PRODUCER, REWARD, START, STEPS, TIP_CAP,
     TestAccount, Tx, World, account, account_of, alert, change, fee, fresh, guarded, key_hash,
     params, params_with, plain, record, tower, transfer, transfers, trivial_change,
 };
@@ -156,9 +158,9 @@ fn test_an_account_with_no_config_row_has_its_initial_config() {
     // Its first action pays in its block and writes no config.
     let first = transfer(&alice, 0, &[(recipient, 700)]);
     let applied = world.apply(START, core::slice::from_ref(&first)).unwrap();
-    // One signature, a body of 135 bytes, the sender's balance change, one credit and one
+    // One signature, a body of 136 bytes, the sender's balance change, one credit and one
     // new record.
-    let gas = 50_000 + 135 * 16 + 500 + 500 + 20_000;
+    let gas = 50_000 + 136 * 16 + 500 + 500 + 20_000;
     assert_eq!(applied.gas, vec![gas]);
     assert_eq!(world.balance(alice.address), FUNDS - 700 - fee(gas));
     assert_eq!(world.nonce(alice.address), 1);
@@ -766,6 +768,146 @@ fn test_an_alert_raised_before_a_recovery_is_due_holds_it_until_it_expires() {
     );
 }
 
+// Metadata (`docs/agents/WORKING_DESIGN.md`, item 36).
+
+#[test]
+fn test_metadata_changes_no_state_but_the_fee_of_its_bytes() {
+    // The gas of the 32 more bytes of a body with metadata, at 16 a byte.
+    const METADATA_GAS: u64 = 32 * 16;
+    let metadata = Metadata(core::array::from_fn(|index| {
+        0x40 + u8::try_from(index).unwrap()
+    }));
+    let recipient = fresh(0x51);
+    let (_, guardian, alice) = guarded_world();
+    let now = START + 10;
+    // When the transfer that waits is due: two hours after its request, rounded up to the
+    // grid.
+    let release_time = START + 2 * HOUR + GRID;
+    // One of each thing a transaction does, with the number of rows it leaves in the queue:
+    // a transfer that pays in its block, one that waits, a config change and an alert.
+    let cases = [
+        (
+            "a transfer that pays",
+            transfer(&tower(2), 1, &[(recipient, 700)]),
+            0,
+        ),
+        (
+            "a transfer that waits",
+            transfer(&alice, 1, &[(recipient, 700)]).by_both(&guardian),
+            1,
+        ),
+        ("a config change", trivial_change(&guardian, 1), 0),
+        ("an alert", alert(&tower(1), 1, AlertLevel::Low), 0),
+    ];
+    for (what, without, num_queued) in cases {
+        let with = without
+            .clone()
+            .with_body(|body| body.metadata = Some(metadata));
+        let sender = without.action_body().sender;
+        // The state of the chain that took the transaction with no metadata, as it must be
+        // on the chain that took the one with: the sender paid for 32 more bytes, at 1 a
+        // unit of gas burned and 3 to the producer, and a row of the queue names the
+        // transaction that requested it by its ID, which is another. Nothing else differs:
+        // no row holds the metadata.
+        let with_metadata_paid_for = |rows: Vec<StateRow>| -> Vec<StateRow> {
+            rows.into_iter()
+                .map(|row| match row {
+                    StateRow::Account(address, record) if address == sender => StateRow::Account(
+                        address,
+                        AccountRecord {
+                            balance: Amount(*record.balance - fee(METADATA_GAS)),
+                            ..record
+                        },
+                    ),
+                    StateRow::Account(address, record) if address == PRODUCER => StateRow::Account(
+                        address,
+                        AccountRecord {
+                            balance: Amount(*record.balance + u128::from(METADATA_GAS) * 3),
+                            ..record
+                        },
+                    ),
+                    StateRow::DelayedTransfer(key, Some(queued)) => StateRow::DelayedTransfer(
+                        key,
+                        Some(
+                            DelayedTransfer::new(
+                                with.tx_id(),
+                                queued.sender(),
+                                queued.requested_at(),
+                                queued.cancel_count(),
+                                queued.num_records_paid_for(),
+                                queued.transfers().clone(),
+                            )
+                            .unwrap(),
+                        ),
+                    ),
+                    other => other,
+                })
+                .collect()
+        };
+        let (mut world_without, ..) = guarded_world();
+        let (mut world_with, ..) = guarded_world();
+
+        // The block of the transaction.
+        let applied_without = world_without
+            .apply(now, core::slice::from_ref(&without))
+            .unwrap();
+        let applied_with = world_with.apply(now, core::slice::from_ref(&with)).unwrap();
+        assert_eq!(applied_without.tx_ids, vec![without.tx_id()], "{what}");
+        assert_eq!(applied_with.tx_ids, vec![with.tx_id()], "{what}");
+        assert_eq!(
+            applied_with.gas,
+            vec![applied_without.gas[0] + METADATA_GAS],
+            "{what}"
+        );
+        assert_eq!(
+            world_with.storage.state_rows(),
+            with_metadata_paid_for(world_without.storage.state_rows()),
+            "{what}"
+        );
+        // A transfer that waits weighs the same in the queue: its row, one credit and one
+        // new record.
+        let queue = world_with.queue();
+        assert_eq!(queue.len(), num_queued, "{what}");
+        assert_eq!(world_without.queue().len(), num_queued, "{what}");
+        for (_, queued) in &queue {
+            assert_eq!(delayed_transfer_weight(queued), 40_500, "{what}");
+        }
+
+        // The block that releases what waits: the release names the request by its ID, and
+        // does the same.
+        let released_without = world_without.apply(release_time, &[]).unwrap();
+        let released_with = world_with.apply(release_time, &[]).unwrap();
+        let ids_of = |applied: &Applied| -> Vec<_> {
+            applied
+                .releases
+                .iter()
+                .map(|release| {
+                    (
+                        release.sender,
+                        release.outcome.tx_id,
+                        release.outcome.effect,
+                    )
+                })
+                .collect()
+        };
+        let released_as = |tx: &Tx| -> Vec<_> {
+            ids_of(&released_without)
+                .into_iter()
+                .map(|(sender, _, effect)| (sender, tx.tx_id(), effect))
+                .collect()
+        };
+        assert_eq!(released_without.releases.len(), num_queued, "{what}");
+        assert_eq!(ids_of(&released_without), released_as(&without), "{what}");
+        assert_eq!(ids_of(&released_with), released_as(&with), "{what}");
+        assert_eq!(world_with.queue(), vec![], "{what}");
+        assert_eq!(
+            world_with.storage.state_rows(),
+            with_metadata_paid_for(world_without.storage.state_rows()),
+            "{what}"
+        );
+    }
+}
+
 // Transfers.
 
 #[test]
@@ -776,10 +918,10 @@ fn test_a_transfer_that_waits_is_queued_under_its_due_time_and_pays_its_weight()
     let rows_before = world.storage.state_rows();
     let now = START + 10;
 
-    // Two signatures, a body of 135 bytes, the sender's balance change, and the weight of
+    // Two signatures, a body of 136 bytes, the sender's balance change, and the weight of
     // the row: the row, one credit and one new record.
-    let gas = 2 * 50_000 + 135 * 16 + 500 + 20_000 + 500 + 20_000;
-    assert_eq!(gas, 143_160);
+    let gas = 2 * 50_000 + 136 * 16 + 500 + 20_000 + 500 + 20_000;
+    assert_eq!(gas, 143_176);
     // Due two hours after the request, rounded up to the grid.
     let release_time = START + 2 * HOUR + GRID;
     let at_tip = world.outcome_at_tip(now, &tx).unwrap();
@@ -965,7 +1107,7 @@ fn test_an_account_with_no_delay_waits_under_an_active_alert_of_its_watchtower()
         .unwrap();
     assert_eq!(world.balance(fresh(0x51)), 5);
     assert_eq!(world.queue(), vec![]);
-    assert_eq!(applied.gas, vec![50_000 + 135 * 16 + 500 + 500 + 20_000]);
+    assert_eq!(applied.gas, vec![50_000 + 136 * 16 + 500 + 500 + 20_000]);
     // An alert in a block acts on the transfers after it, in the same block included.
     let later = transfer(&bob, 2, &[(fresh(0x51), 7)]);
     let applied = world
@@ -1626,8 +1768,8 @@ fn test_an_alert_writes_its_level_and_the_time_it_was_raised_to_the_senders_reco
     let raise = alert(&tower(1), 1, AlertLevel::Low);
     let now = START + 7;
     let applied = world.apply(now, &[raise]).unwrap();
-    // One signature, a body of 84 bytes, the sender's balance change, and nothing else.
-    let gas = 50_000 + 84 * 16 + 500;
+    // One signature, a body of 85 bytes, the sender's balance change, and nothing else.
+    let gas = 50_000 + 85 * 16 + 500;
     assert_eq!(applied.gas, vec![gas]);
     assert_eq!(
         world.record(tower(1).address),

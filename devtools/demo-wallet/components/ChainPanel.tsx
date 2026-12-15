@@ -429,6 +429,12 @@ function BlockTransactions(props: { block: BlockInfo; me: string | undefined; my
                     {first !== undefined && <CopyChip value={first.recipient} what="recipient address" />}
                     {tx.transfers.length > 1 && <span className="label">+{tx.transfers.length - 1} more</span>}
                     {txKindLabel(tx) !== undefined && <span className="label">{txKindLabel(tx)}</span>}
+                    {tx.metadata !== undefined && (
+                      <>
+                        <span className="label">Metadata</span>
+                        <CopyChip value={tx.metadata} what="metadata" />
+                      </>
+                    )}
                     {mine && <span className="pill mine">Yours</span>}
                   </span>
                   <span className="right num">{tx.transfers.length}</span>

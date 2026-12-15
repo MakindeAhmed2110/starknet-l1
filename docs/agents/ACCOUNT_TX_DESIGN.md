@@ -188,14 +188,14 @@ release (config reads, credits) is in no number.
 ### 2.5 What bounds the queue
 
 - **Gas.** A transfer that waits pays for its row at its request (4.2). A transfer names at least one
-  recipient (4.2), so the cheapest request is to one existing record: 73,160 gas at the placeholder
-  costs, and a block of 30,000,000 gas takes 410.
+  recipient (4.2), so the cheapest request is to one existing record: 73,176 gas at the placeholder
+  costs, and a block of 30,000,000 gas takes 409.
 - **The longest wait.** A row's release time is less than `max(MAX_TRANSFER_DELAY, the longest alert
   step) + TIME_GRID` after its request: no `transfer_delay` is longer than `MAX_TRANSFER_DELAY`, no alert
   holds a transfer longer than the longest step (6.3), and `due` rounds up by less than one grid step.
   With production's values, the longest step of 7 days is the larger, so the rows that are not due yet
-  are at most 7 days and a minute of full blocks of requests: about 24.8 million at the costs and
-  blocks of 10 seconds (410 × 8,640 × 7). Rows that are due and that the release budget has not reached (4.2) come on top.
+  are at most 7 days and a minute of full blocks of requests: about 24.7 million at the costs and
+  blocks of 10 seconds (409 × 8,640 × 7). Rows that are due and that the release budget has not reached (4.2) come on top.
 - **No cap on the whole queue (open, question 34).** If the bound is too high, the lever is the cost of a
   delayed row.
 
@@ -578,12 +578,14 @@ These rules govern local node policy.
 ### 5.1 Transaction format and gas
 
 An action body starts with version 1, then the network, sender, nonce, price, priority,
-signer set and action. The version byte is part of the signed hash under
-`SNPQ/TX/ACTION/v0`. The decoder rejects unknown versions. The maximum body is 855 bytes.
+signer set and action, and ends with its optional metadata (`WORKING_DESIGN.md`, item 36).
+The version byte is part of the signed hash under `SNPQ/TX/ACTION/v0`. The decoder rejects
+unknown versions. The maximum body is 888 bytes.
 
-An immediate transfer to one existing account with one signature has a 135-byte body.
-It costs 53,160 gas at any nonce. Creating a recipient record adds 20,000 gas. For a
-transfer that waits, section 4.2 explains how the request pays for release.
+An immediate transfer to one existing account with one signature and no metadata has a
+136-byte body. It costs 53,176 gas at any nonce. Metadata adds 32 bytes and 512 gas.
+Creating a recipient record adds 20,000 gas. For a transfer that waits, section 4.2
+explains how the request pays for release.
 
 ### 5.2 Node and wallet
 
@@ -598,8 +600,11 @@ and nodes store the chain in storage format 1.
 
 ### 5.3 Authorization and recovery checks
 
-- Check the encoded body, its hash and the signer set against fixed values. Reject a
-  mismatched authorization, an unknown version and a truncated body.
+- Check the encoded body, its hash and the signer set against fixed values, with no
+  metadata and with some. Reject a mismatched authorization, an unknown version, a
+  truncated body and a malformed metadata field.
+- Check that a transaction with metadata leaves the same state as one without, but for
+  the fee of its bytes and its own ID.
 - Exercise the initial policy with a first payment, a first config change and a guardian
   with no config row. Revert the change and check that the row disappears.
 - Check a guardian-only recovery with recovery enabled and disabled. Reject changes to

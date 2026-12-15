@@ -1,6 +1,6 @@
 use ledger_core::{
-    AccountConfig, AccountDefinition, AlertLevel, ConfigInForce, ConfigRowError, KeyHash,
-    NetworkId, SignerSet, TransactionVersion,
+    AccountConfig, AccountDefinition, AlertLevel, ConfigInForce, ConfigRowError, DefinitionChange,
+    KeyHash, METADATA_BYTES, Metadata, NetworkId, SignerSet, TransactionVersion,
 };
 use serde_json::json;
 use starknet_pq_net::service::MissingReleaseList;
@@ -386,6 +386,7 @@ fn body_with(action: Action) -> TransactionBody {
         priority: Amount(2),
         signer_set: SignerSet::Owner,
         action,
+        metadata: None,
     }))
 }
 
@@ -425,6 +426,60 @@ fn test_a_body_names_its_action_and_sender() {
         serde_json::to_value(ActionName::ChangeDefinition).unwrap(),
         json!("change_definition")
     );
+}
+
+#[test]
+fn test_a_body_shows_its_metadata_as_hex_and_none_as_null() {
+    let metadata_bytes: [u8; METADATA_BYTES] =
+        core::array::from_fn(|index| 0x40 + u8::try_from(index).unwrap());
+    let with = |action: Action, metadata: Option<Metadata>| {
+        let TransactionBody::Action(body) = body_with(action);
+        TransactionBody::Action(Box::new(ActionBody { metadata, ..*body }))
+    };
+    let transfers = || {
+        Action::Transfers(
+            Transfers::new(vec![Transfer {
+                recipient: Address(Digest([8; 32])),
+                amount: Amount(1),
+            }])
+            .unwrap(),
+        )
+    };
+    // None is `null`.
+    let none = BodyResult::new(&with(transfers(), None), None);
+    assert_eq!(none.metadata, None);
+    assert_eq!(
+        serde_json::to_value(&none).unwrap()["metadata"],
+        json!(null)
+    );
+    // Some is its 32 bytes in order, as `0x` and 64 lowercase hex digits.
+    let some = with(transfers(), Some(Metadata(metadata_bytes)));
+    let result = BodyResult::new(&some, None);
+    assert_eq!(
+        serde_json::to_value(&result).unwrap()["metadata"],
+        json!("0x404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f")
+    );
+    // The hash shown is the body's own, which the metadata is part of.
+    assert_eq!(result.hash, to_hex(some.tx_hash().as_bytes()));
+    // 32 zero bytes are metadata, not none.
+    let zeros = BodyResult::new(
+        &with(transfers(), Some(Metadata([0; METADATA_BYTES]))),
+        None,
+    );
+    assert_eq!(zeros.metadata, Some(format!("0x{}", "00".repeat(32))));
+    // Every action shows it the same way.
+    for action in [
+        Action::Alert(AlertLevel::Low),
+        Action::ChangeDefinition(DefinitionChange::default()),
+    ] {
+        let result = BodyResult::new(&with(action, Some(Metadata(metadata_bytes))), None);
+        assert_eq!(
+            result.metadata,
+            Some(to_hex(&metadata_bytes)),
+            "{:?}",
+            result.action
+        );
+    }
 }
 
 #[test]
@@ -506,6 +561,7 @@ fn a_block_lists_its_hashes_and_its_bodies_only_when_asked() {
         // No effects read: a block off the current chain.
         "effect": null,
         "release_time": null,
+        "metadata": null,
     }]);
     assert_eq!(
         serde_json::to_value(

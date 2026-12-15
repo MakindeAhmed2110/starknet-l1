@@ -41,6 +41,8 @@ pub struct TransactionView {
     pub change: Option<ChangeView>,
     /// The level an alert sets, 0 to 3; `None` for any other action.
     pub alert_level: Option<u8>,
+    /// The body's metadata as `0x` hex; `None` for none.
+    pub metadata: Option<String>,
     /// The owner's signature; `None` for a recovery, which the guardian signs alone.
     pub owner: Option<SignerView>,
     /// The guardian's signature; `None` where the transaction carries none.
@@ -187,6 +189,10 @@ pub fn view_transaction(raw: &[u8]) -> Result<TransactionView, DecodeError> {
         transfers,
         change,
         alert_level,
+        metadata: body
+            .metadata
+            .as_ref()
+            .map(|metadata| to_hex(metadata.as_bytes())),
         owner: authorization.owner().map(signer_view),
         custody: authorization.custodian().map(signer_view),
         signatures_verify,

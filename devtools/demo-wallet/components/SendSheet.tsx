@@ -27,6 +27,7 @@ import {
   type TransferDelays,
   type TxStatus,
 } from "@/lib/nodeApi";
+import { parseMetadataInput } from "@/lib/metadataInput";
 import { parseRecipient, shortAddress } from "@/lib/recipient";
 import { type SentTransaction, describeSent } from "@/lib/sentLog";
 import {
@@ -119,6 +120,7 @@ export function SendSheet(props: SendSheetProps) {
   const [rows, setRows] = useState<TransferDraft[]>([EMPTY_ROW]);
   const [pasting, setPasting] = useState(false);
   const [pasted, setPasted] = useState("");
+  const [metadataText, setMetadataText] = useState("");
   const [step, setStep] = useState<Step>({ kind: "form", error: undefined, busy: false });
   const [pickedFault, setFault] = useState<FaultId>("none");
   const fault = props.checksOff ? pickedFault : "none";
@@ -163,6 +165,8 @@ export function SendSheet(props: SendSheetProps) {
       if (input.kind === "invalid") return fail(prefix + input.reason);
       checked.push({ input, amount: amount.amount });
     }
+    const metadataInput = parseMetadataInput(metadataText);
+    if (metadataInput.kind === "invalid") return fail(metadataInput.reason);
     setStep({ kind: "form", error: undefined, busy: true });
     const warnings: string[] = [];
     try {
@@ -232,6 +236,7 @@ export function SendSheet(props: SendSheetProps) {
         price: offeredPrice(props.nextBasePrice),
         priority: "1",
         transfers: transfers.map((transfer) => ({ recipient: transfer.recipient, amount: transfer.amount })),
+        ...(metadataInput.kind === "metadata" ? { metadata: metadataInput.metadata } : {}),
       };
       const context: FaultContext = {
         nonce: mine.nonce,
@@ -436,6 +441,22 @@ export function SendSheet(props: SendSheetProps) {
               In base units. Available: {formatAmount(props.myAccount.balance)}. One transaction holds up to{" "}
               {MAX_TRANSFERS} transfers.
             </span>
+            {!pasting && (
+              <div className="field">
+                <label htmlFor="send-metadata">Metadata, optional</label>
+                <input
+                  id="send-metadata"
+                  value={metadataText}
+                  onChange={(event) => setMetadataText(event.target.value)}
+                  placeholder="0x and 64 hex digits"
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+                <span className="hint small">
+                  32 bytes no rule of the node reads. Signed, and public in the chain.
+                </span>
+              </div>
+            )}
             {props.checksOff && !pasting && (
               <FaultPicker
                 faults={FAULTS}
@@ -593,6 +614,12 @@ function ReviewStep(props: {
         </dd>
         <dt>Balance after</dt>
         <dd>{covered ? formatAmount(preview.balanceAfter ?? "0") : "Not enough"}</dd>
+        {review.request.metadata !== undefined && (
+          <>
+            <dt className="small">Metadata</dt>
+            <dd className="small mono">{review.request.metadata}</dd>
+          </>
+        )}
       </dl>
       {!covered && (
         <p className={unchecked ? "note warn" : "error"}>

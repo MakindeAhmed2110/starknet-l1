@@ -178,6 +178,7 @@ impl FakeTxGenerator {
             priority: Amount(u128::from(self.rng.below(10))),
             signer_set,
             action,
+            metadata: None,
         }
     }
 

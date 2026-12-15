@@ -20,6 +20,8 @@ export interface TransferRequest {
    * transaction, so the wallet sets it only to send one on purpose, with its checks off.
    */
   allowZeroAmounts?: boolean;
+  /** The transaction's metadata, `0x` and 64 hex digits; absent for none. */
+  metadata?: string;
 }
 
 /** Who signs an action, as the node API names it. */
@@ -51,6 +53,8 @@ export interface ActionRequest {
    */
   sender?: string;
   action: ActionKindRequest;
+  /** The transaction's metadata, `0x` and 64 hex digits; absent for none. */
+  metadata?: string;
 }
 
 /** What an action's gas depends on beyond its body (the signer crate's `PreviewContext`). */
@@ -195,6 +199,8 @@ export interface TransactionView {
   change: ChangeView | null;
   /** The level an alert sets, 0 to 3. */
   alertLevel: number | null;
+  /** The body's metadata, 32 bytes as `0x` hex; null for none. */
+  metadata: string | null;
   /** The owner's signature; null for a recovery, which the guardian signs alone. */
   owner: SignerView | null;
   custody: SignerView | null;

@@ -8,7 +8,9 @@
 //! 3. Enums are a one-byte tag followed by the variant's fields; unknown tags are rejected.
 //! 4. Vectors and byte strings are a `u32` length followed by the items. The length is checked
 //!    against its cap before anything is read or allocated.
-//! 5. Structs are their fields in declaration order, with no padding and no optional fields.
+//! 5. Structs are their fields in declaration order, with no padding. An optional field is one
+//!    byte, 0 for none or 1 for some, then the value when there is one; any other byte is
+//!    rejected.
 //! 6. A decoder must consume its whole input; trailing bytes are an error.
 //!
 //! These rules, with the field order and caps documented on each type and the hash tags and

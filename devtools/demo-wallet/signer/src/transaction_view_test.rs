@@ -1,7 +1,7 @@
 use ledger_core::transaction_kinds::Transaction;
 use ledger_core::{
     AccountAuthorization, Action, ActionBody, AlertLevel, BoundedVec, DefinitionChange, Encode,
-    RecoveryDelay, SignatureScheme, SigningKey,
+    Metadata, RecoveryDelay, SignatureScheme, SigningKey,
 };
 
 use super::{
@@ -29,6 +29,7 @@ fn request(nonce: u64) -> ActionRequest {
         priority: "2".to_owned(),
         signer_set: SignerSetName::Owner,
         sender: None,
+        metadata: None,
         action: ActionKindRequest::Transfers {
             transfers: vec![TransferLine {
                 recipient: to_hex(&[5; 32]),
@@ -92,6 +93,7 @@ fn later_payment_view(raw: &[u8], hash: String) -> TransactionView {
         }],
         change: None,
         alert_level: None,
+        metadata: None,
         owner: Some(owner_view()),
         custody: None,
         signatures_verify: true,
@@ -113,6 +115,38 @@ fn test_shows_every_field_of_a_signed_payment() {
     let view = view_transaction(&raw).unwrap();
     assert_eq!(view, later_payment_view(&raw, hash));
     assert_eq!(view.body_bytes, payment_body(7).encoded_len());
+}
+
+#[test]
+fn test_shows_the_metadata_of_a_body_that_carries_some() {
+    let metadata_bytes: [u8; 32] =
+        core::array::from_fn(|index| 0x40 + u8::try_from(index).unwrap());
+    let (raw, hash) = signed_body(ActionBody {
+        metadata: Some(Metadata(metadata_bytes)),
+        ..payment_body(7)
+    });
+    let view = view_transaction(&raw).unwrap();
+    assert_eq!(
+        view,
+        TransactionView {
+            metadata: Some(
+                "0x404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f".to_owned()
+            ),
+            body_bytes: raw.len() - 1 - account_authorization_bytes(&raw),
+            ..later_payment_view(&raw, hash)
+        }
+    );
+    // 32 more bytes than the same payment with none.
+    assert_eq!(view.body_bytes, payment_body(7).encoded_len() + 32);
+    // 32 zero bytes are shown as metadata, not as none.
+    let (raw, _) = signed_body(ActionBody {
+        metadata: Some(Metadata([0; 32])),
+        ..payment_body(7)
+    });
+    assert_eq!(
+        view_transaction(&raw).unwrap().metadata,
+        Some(format!("0x{}", "00".repeat(32)))
+    );
 }
 
 #[test]

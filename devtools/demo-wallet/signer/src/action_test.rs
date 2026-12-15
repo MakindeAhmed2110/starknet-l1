@@ -1,7 +1,7 @@
 use ledger_core::transaction_kinds::Transaction;
 use ledger_core::{
     AccountDefinition, Action, ActionBody, ActionBodyError, Address, AlertLevel, Amount, Digest,
-    KeyHash, NetworkId, Nonce, SignatureScheme, SignerKeyHashes, SignerSet, SigningKey,
+    KeyHash, Metadata, NetworkId, Nonce, SignatureScheme, SignerKeyHashes, SignerSet, SigningKey,
     TransactionVersion, Transfer, Transfers, decode_exact,
 };
 
@@ -38,6 +38,7 @@ fn request(nonce: u64, transfers: &[(u8, &str)]) -> ActionRequest {
         priority: "1".to_owned(),
         signer_set: SignerSetName::Owner,
         sender: None,
+        metadata: None,
         action: ActionKindRequest::Transfers {
             transfers: transfers
                 .iter()
@@ -121,6 +122,7 @@ fn test_builds_the_action_the_request_names() {
             priority: Amount(1),
             signer_set: SignerSet::Owner,
             action: Action::Transfers(transfers(&[(2, 250_000), (3, 5)])),
+            metadata: None,
         }
     );
 }
@@ -153,7 +155,7 @@ fn test_refuses_a_request_the_node_would_refuse() {
     let sixteen: Vec<(u8, &str)> = (0..16).map(|index| (index, "1")).collect();
     assert_eq!(
         body_of(&sixteen).map(|body| body.encoded_len()),
-        Ok(83 + 4 + 16 * 48)
+        Ok(83 + 4 + 16 * 48 + 1)
     );
     let max = u128::MAX.to_string();
     assert_eq!(body_of(&[(2, &max), (3, "1")]), Err(ActionError::Overflow));
@@ -191,6 +193,122 @@ fn test_names_the_field_that_is_malformed() {
             field: "amount of transfer 0".to_owned(),
             error: AmountError::NotADigit { position: 0 }
         })
+    );
+}
+
+/// Metadata whose 32 bytes all differ, as the page writes it.
+const METADATA_HEX: &str = "0x404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f";
+
+#[test]
+fn test_a_request_carries_the_metadata_it_names_and_none_otherwise() {
+    // No metadata unless the request names some.
+    let without = request(LATER_NONCE, &[(2, "250000")]);
+    assert_eq!(action_body(sender(), &without).unwrap().metadata, None);
+    // The 32 bytes the request names, in the order it writes them.
+    let with = ActionRequest {
+        metadata: Some(METADATA_HEX.to_owned()),
+        ..without.clone()
+    };
+    let body = action_body(sender(), &with).unwrap();
+    assert_eq!(
+        body.metadata,
+        Some(Metadata(core::array::from_fn(|index| {
+            0x40 + u8::try_from(index).unwrap()
+        })))
+    );
+    assert_eq!(
+        body,
+        ActionBody {
+            metadata: body.metadata,
+            ..action_body(sender(), &without).unwrap()
+        }
+    );
+    // 64 zeros are metadata, not none.
+    let zeros = ActionRequest {
+        metadata: Some(format!("0x{}", "00".repeat(32))),
+        ..without.clone()
+    };
+    assert_eq!(
+        action_body(sender(), &zeros).unwrap().metadata,
+        Some(Metadata([0; 32]))
+    );
+    // The page sends it as the field `metadata`, and may leave it out.
+    let json = format!(
+        r#"{{"network":45,"nonce":7,"price":"2","priority":"1","signerSet":"owner","action":{{"kind":"transfers","transfers":[{{"recipient":"{}","amount":"250000"}}]}},"metadata":"{METADATA_HEX}"}}"#,
+        address_hex(2)
+    );
+    assert_eq!(serde_json::from_str::<ActionRequest>(&json).unwrap(), with);
+
+    // It costs the gas of its 32 bytes, at 16 a byte, and nothing else.
+    let preview = preview_transfer(sender(), &body, &[], 1, 1_000_000).unwrap();
+    assert_eq!(preview.body_bytes, 168);
+    assert_eq!(preview.gas, 50_000 + 168 * 16 + 500 + 500);
+    assert_eq!(preview.gas, 53_688);
+    assert_eq!(preview.least_gas, 53_688);
+    assert_eq!(preview.max_gas, 53_688 + 20_000 + 20_000);
+    assert_eq!(preview.total_amount, "250000");
+    assert_eq!(preview.max_fee, "107376");
+
+    // It is signed with the rest of the body, and the node reads it back.
+    let account = slh_sha2_account();
+    let body = action_body(account.address(), &with).unwrap();
+    let signed = sign_transfer(account.signing_key(), body.clone()).unwrap();
+    assert_eq!(signed.hash, to_hex(body.action_hash().as_bytes()));
+    assert_eq!(signed.body_bytes, 168);
+    let transaction = decoded(&signed.raw);
+    assert_eq!(transaction.action_body(), &body);
+    assert_eq!(
+        transaction.verify_signatures(),
+        Ok(SignerKeyHashes {
+            owner: Some(account.signing_key().public_key().key_hash()),
+            custodian: None,
+        })
+    );
+}
+
+#[test]
+fn test_refuses_metadata_that_is_not_32_bytes_of_hex() {
+    let with = |metadata: &str| {
+        action_body(
+            sender(),
+            &ActionRequest {
+                metadata: Some(metadata.to_owned()),
+                ..request(LATER_NONCE, &[(2, "250000")])
+            },
+        )
+    };
+    assert_eq!(with(METADATA_HEX).map(|body| body.encoded_len()), Ok(168));
+    // 31 bytes and 33: the largest below and the first above.
+    assert_eq!(
+        with(&METADATA_HEX[..64]),
+        Err(ActionError::Metadata(HexError::WrongLength {
+            expected: 32,
+            found: 31
+        }))
+    );
+    assert_eq!(
+        with(&format!("{METADATA_HEX}60")),
+        Err(ActionError::Metadata(HexError::TooLong { max_bytes: 32 }))
+    );
+    // No bytes at all are not "no metadata": a request with none leaves the field out.
+    assert_eq!(
+        with("0x"),
+        Err(ActionError::Metadata(HexError::WrongLength {
+            expected: 32,
+            found: 0
+        }))
+    );
+    assert_eq!(
+        with(&METADATA_HEX[2..]),
+        Err(ActionError::Metadata(HexError::MissingPrefix))
+    );
+    assert_eq!(
+        with(&METADATA_HEX.replace("4f", "4g")),
+        Err(ActionError::Metadata(HexError::NotHex { position: 31 }))
+    );
+    assert_eq!(
+        ActionError::Metadata(HexError::MissingPrefix).to_string(),
+        "metadata: the hex does not start with 0x"
     );
 }
 
@@ -237,7 +355,8 @@ fn test_reads_the_request_the_page_sends_and_no_other_field() {
 
 #[test]
 fn test_prices_a_later_payment_as_the_node_does() {
-    // An action body is 83 bytes and 4 + 48 per transfer. Gas: one signature
+    // An action body is 83 bytes, 4 + 48 per transfer, and one byte that says it carries no
+    // metadata. Gas: one signature
     // (50,000), 16 per body byte, the sender's balance change and one per transfer (500 each),
     // and 20,000 per record the payment creates. `ledger_core`'s bound on the most it can cost,
     // over every state at this definition's one signature, counts a new record for every
@@ -246,35 +365,35 @@ fn test_prices_a_later_payment_as_the_node_does() {
 
     let body = body(LATER_NONCE, &[(2, "250000")]);
     let preview = preview_transfer(sender(), &body, &[], 1, 1_000_000).unwrap();
-    assert_eq!(preview.body_bytes, 135);
-    assert_eq!(preview.gas, 50_000 + 135 * 16 + 500 + 500);
-    assert_eq!(preview.gas, 53_160);
-    assert_eq!(preview.least_gas, 53_160);
-    assert_eq!(preview.max_gas, 53_160 + 20_000 + 20_000);
+    assert_eq!(preview.body_bytes, 136);
+    assert_eq!(preview.gas, 50_000 + 136 * 16 + 500 + 500);
+    assert_eq!(preview.gas, 53_176);
+    assert_eq!(preview.least_gas, 53_176);
+    assert_eq!(preview.max_gas, 53_176 + 20_000 + 20_000);
     assert_eq!(preview.total_amount, "250000");
-    assert_eq!(preview.max_fee, "106320");
-    assert_eq!(preview.fee_at_base_price.as_deref(), Some("106320"));
-    assert_eq!(preview.burned_at_base_price.as_deref(), Some("53160"));
-    assert_eq!(preview.tip_at_base_price.as_deref(), Some("53160"));
-    assert_eq!(preview.balance_after.as_deref(), Some("643680"));
+    assert_eq!(preview.max_fee, "106352");
+    assert_eq!(preview.fee_at_base_price.as_deref(), Some("106352"));
+    assert_eq!(preview.burned_at_base_price.as_deref(), Some("53176"));
+    assert_eq!(preview.tip_at_base_price.as_deref(), Some("53176"));
+    assert_eq!(preview.balance_after.as_deref(), Some("643648"));
 
     let creating = preview_transfer(sender(), &body, &[address(2)], 1, 1_000_000).unwrap();
-    assert_eq!(creating.gas, 73_160);
-    assert_eq!(creating.least_gas, 53_160);
-    assert_eq!(creating.max_gas, 93_160);
-    assert_eq!(creating.max_fee, "146320");
+    assert_eq!(creating.gas, 73_176);
+    assert_eq!(creating.least_gas, 53_176);
+    assert_eq!(creating.max_gas, 93_176);
+    assert_eq!(creating.max_fee, "146352");
 }
 
 #[test]
 fn test_prices_the_first_payment_at_the_regular_rate() {
     let body = body(0, &[(2, "250000")]);
     let preview = preview_transfer(sender(), &body, &[], 1, 1_000_000).unwrap();
-    assert_eq!(preview.body_bytes, 135);
-    assert_eq!(preview.gas, 53_160);
-    assert_eq!(preview.least_gas, 53_160);
-    assert_eq!(preview.max_gas, 53_160 + 20_000 + 20_000);
-    assert_eq!(preview.max_fee, "106320");
-    assert_eq!(preview.balance_after.as_deref(), Some("643680"));
+    assert_eq!(preview.body_bytes, 136);
+    assert_eq!(preview.gas, 53_176);
+    assert_eq!(preview.least_gas, 53_176);
+    assert_eq!(preview.max_gas, 53_176 + 20_000 + 20_000);
+    assert_eq!(preview.max_fee, "106352");
+    assert_eq!(preview.balance_after.as_deref(), Some("643648"));
 }
 
 #[test]
@@ -282,7 +401,7 @@ fn test_charges_a_new_record_once_per_distinct_recipient_the_payment_names() {
     // Three transfers, the first recipient paid twice: 96 more body bytes and two more balance
     // changes than one transfer.
     let body = body(LATER_NONCE, &[(2, "1000"), (3, "20"), (2, "3")]);
-    let three_transfers = 53_160 + 96 * 16 + 2 * 500;
+    let three_transfers = 53_176 + 96 * 16 + 2 * 500;
     let gas = |new_recipients: &[Address]| {
         preview_transfer(sender(), &body, new_recipients, 1, 1_000_000)
             .unwrap()
@@ -309,16 +428,16 @@ fn test_says_when_the_price_is_below_the_base_price_or_the_balance_is_short() {
     assert_eq!(above_price.fee_at_base_price, None);
     assert_eq!(above_price.burned_at_base_price, None);
     assert_eq!(above_price.tip_at_base_price, None);
-    // 250,000 plus the most the fee can be, 106,320, is 356,320.
-    let short = preview_transfer(sender(), &body, &[], 1, 356_319).unwrap();
+    // 250,000 plus the most the fee can be, 106,352, is 356,352.
+    let short = preview_transfer(sender(), &body, &[], 1, 356_351).unwrap();
     assert_eq!(short.balance_after, None);
-    let exact = preview_transfer(sender(), &body, &[], 1, 356_320).unwrap();
+    let exact = preview_transfer(sender(), &body, &[], 1, 356_352).unwrap();
     assert_eq!(exact.balance_after.as_deref(), Some("0"));
 }
 
 #[test]
 fn test_refuses_a_payment_whose_amount_and_fee_do_not_fit_a_u128() {
-    // The amount fits, and so does the most the fee can be, 106,320; their sum does not.
+    // The amount fits, and so does the most the fee can be, 106,352; their sum does not.
     let amount = (u128::MAX - 100_000).to_string();
     let body = body(LATER_NONCE, &[(2, &amount)]);
     assert_eq!(
@@ -339,14 +458,14 @@ fn test_signs_a_first_payment_the_node_decodes_and_verifies() {
     assert_eq!(signed.hash, to_hex(body.action_hash().as_bytes()));
     let raw = from_hex(&signed.raw).unwrap();
     assert_eq!(raw.len(), signed.transaction_bytes);
-    assert_eq!(signed.body_bytes, 135);
+    assert_eq!(signed.body_bytes, 136);
     // The kind byte of an action, the body, the byte of the owner's signer set and the owner's
     // authorization (the scheme's tag, the key and the signature).
     assert_eq!(raw[0], 0);
     let scheme = SignatureScheme::SlhDsaSha2_128s;
     assert_eq!(
         signed.transaction_bytes,
-        1 + 135 + 1 + 1 + scheme.public_key_bytes() + scheme.signature_bytes()
+        1 + 136 + 1 + 1 + scheme.public_key_bytes() + scheme.signature_bytes()
     );
     let transaction = decoded(&signed.raw);
     assert_eq!(transaction.action_body(), &body);
@@ -371,7 +490,7 @@ fn test_signs_a_later_payment_with_the_key_the_account_s_definition_lists() {
     let account = slh_sha2_account();
     let body = action_body(account.address(), &request(LATER_NONCE, &[(2, "250000")])).unwrap();
     let signed = sign_transfer(account.signing_key(), body.clone()).unwrap();
-    assert_eq!(signed.body_bytes, 135);
+    assert_eq!(signed.body_bytes, 136);
     let transaction = decoded(&signed.raw);
     assert_eq!(transaction.action_body(), &body);
     assert_eq!(
@@ -546,7 +665,7 @@ fn test_counts_the_guardian_s_signature_beside_the_owner_s() {
     };
     // One more signature, 50,000 gas; the body is the same size, its signer set a byte.
     assert_eq!(gas_of(&both), Ok(gas_of(&owner_alone).unwrap() + 50_000));
-    assert_eq!(gas_of(&both), Ok(103_160));
+    assert_eq!(gas_of(&both), Ok(103_176));
     assert_eq!(
         preview_action(sender(), &both, &context_with(None, None)),
         Err(ActionError::NoGuardianDefinition)

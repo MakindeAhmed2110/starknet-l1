@@ -67,6 +67,7 @@ pub fn fake_payment_gas() -> u64 {
             }])
             .expect("one transfer is within the limit"),
         ),
+        metadata: None,
     };
     action_least_gas(&body)
 }
@@ -121,6 +122,8 @@ impl FakePayments {
             .expect("one transfer is within the limit"),
             price: Amount(FAKE_MAX_BASE_PRICE + priority),
             priority: Amount(priority),
+            // The simulator has nothing to say to a reader of its payments.
+            metadata: None,
         }
     }
 

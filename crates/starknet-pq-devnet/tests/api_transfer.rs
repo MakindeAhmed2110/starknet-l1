@@ -1,8 +1,8 @@
 //! The JSON-RPC API of a node that produces no blocks, as dev-01's API node is: a transfer
 //! submitted over HTTP is pooled, reaches the producer, and is included; the account reads
-//! follow it; every refusal comes back under its code; a transfer that waits is queued until
-//! its release time; and the port answers the health check, a browser's preflight, and nothing
-//! else.
+//! follow it; every refusal comes back under its code; a transfer with metadata is included
+//! and read back with it; a transfer that waits is queued until its release time; and the port
+//! answers the health check, a browser's preflight, and nothing else.
 
 #![expect(
     clippy::unwrap_used,
@@ -15,8 +15,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ledger_core::{
-    AccountAuthorization, AlertLevel, BLOCK_GAS_LIMIT, DefinitionChange, Encode, SignerSet,
-    TransactionVersion,
+    AccountAuthorization, AlertLevel, BLOCK_GAS_LIMIT, DefinitionChange, Encode, Metadata,
+    SignerSet, TransactionVersion,
 };
 use serde_json::{Value, json};
 use starknet_pq_devnet::chain_params::{
@@ -262,6 +262,7 @@ fn transfer_body(
             }])
             .unwrap(),
         ),
+        metadata: None,
     }
 }
 
@@ -578,6 +579,8 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             // The payer's transfers wait for nothing: the block paid it.
             "effect": "paid",
             "release_time": null,
+            // It carries no metadata.
+            "metadata": null,
         }])
     );
     let mut without_bodies = with_bodies.clone();
@@ -745,6 +748,104 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     api_server.stop().await;
     // A stopped server answers nothing more.
     assert!(TcpStream::connect(api).await.is_err());
+    api_node.shutdown().await;
+    producer.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_transfer_with_metadata_is_included_and_read_back_with_it() {
+    let producer = launch(&config(vec![], Some(1))).await.unwrap();
+    let producer_addr = producer.handle().local_addr().unwrap();
+    let api_node = launch(&config(vec![producer_addr], None)).await.unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let api_server = api_node.serve_api(&PARAMS, listener).unwrap();
+    let api = api_server.local_addr();
+    wait_for("the API node to reach the producer", || async {
+        (api_node.handle().num_peers().await.unwrap() == 1).then_some(())
+    })
+    .await;
+
+    // A transfer whose sender says 32 bytes to whoever reads it, each byte another.
+    let metadata_bytes: [u8; 32] =
+        core::array::from_fn(|index| 0x40 + u8::try_from(index).unwrap());
+    let recipient_address = Address::from([0xcd; 32]);
+    let recipient = hex(recipient_address.as_bytes());
+    let payer = hex(api_node.accounts.address(PAYER).as_bytes());
+    let body = ActionBody {
+        metadata: Some(Metadata(metadata_bytes)),
+        ..transfer_body(&api_node, 0, recipient_address, AMOUNT)
+    };
+    let body_length = body.encoded_len();
+    assert_eq!(body_length, 168);
+    let sent = signed(&api_node, body);
+    let sent_hash = hex(sent.tx_hash().as_bytes());
+
+    // A field whose first byte is neither 0, for none, nor 1, for some, is refused before any
+    // rule runs: the field begins 33 bytes before the end of the body, which follows the kind
+    // byte.
+    let mut unknown_field_byte = sent.encode();
+    let metadata_field_at = 1 + body_length - 33;
+    assert_eq!(unknown_field_byte[metadata_field_at], 1);
+    unknown_field_byte[metadata_field_at] = 2;
+    assert_eq!(
+        error(
+            api,
+            "spq_submitTransaction",
+            json!({"transaction": hex(&unknown_field_byte)}),
+        )
+        .await,
+        (
+            1,
+            "MALFORMED_TRANSACTION".to_string(),
+            json!({"reason": "unknown ActionBody.metadata tag 2"})
+        )
+    );
+
+    // The node pools the transfer as it does any other.
+    assert_eq!(
+        submit(api, &sent).await["result"],
+        json!({"hash": sent_hash, "status": "pool"})
+    );
+
+    // A miner starts, and a block includes it.
+    let miner = LocalMiner::launch(&producer, reward_address(1))
+        .await
+        .unwrap();
+    let included = wait_for("the transfer to be included", || async {
+        let status = result(api, "spq_getTransactionStatus", json!({"hash": sent_hash})).await;
+        (status["status"] == "included").then_some(status)
+    })
+    .await;
+    miner.shutdown().await;
+
+    // The block's bodies give the metadata back: the 32 bytes, in order.
+    let block = result(
+        api,
+        "spq_getBlock",
+        json!({"block_id": included["block_hash"], "bodies": true}),
+    )
+    .await;
+    assert_eq!(
+        block["transactions"],
+        json!([{
+            "hash": sent_hash,
+            "sender": payer,
+            "nonce": 0,
+            "price": (u128::from(BASE_PRICE) + PRIORITY).to_string(),
+            "priority": PRIORITY.to_string(),
+            "action": "transfers",
+            "transfers": [{"recipient": recipient, "amount": AMOUNT.to_string()}],
+            "effect": "paid",
+            "release_time": null,
+            "metadata": "0x404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+        }])
+    );
+    // It cost the gas of its bytes and nothing else: one signature, the body of 168 bytes,
+    // the payer's balance change, and a credit that creates the recipient's record. The block
+    // holds this transaction alone.
+    assert_eq!(block["gas"], json!(50_000 + 168 * 16 + 500 + 500 + 20_000));
+
+    api_server.stop().await;
     api_node.shutdown().await;
     producer.shutdown().await;
 }

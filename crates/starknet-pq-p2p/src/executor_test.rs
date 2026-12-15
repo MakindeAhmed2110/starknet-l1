@@ -92,6 +92,7 @@ fn transfer_body(
         priority: Amount(priority),
         signer_set: SignerSet::Owner,
         action: Action::Transfers(Transfers::new(transfers).expect("within the cap")),
+        metadata: None,
     }
 }
 

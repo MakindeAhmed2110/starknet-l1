@@ -6,6 +6,7 @@ use crate::account_delays::RecoveryDelay;
 use crate::authorization::{PublicKey, Signature, SignatureScheme, SigningKey};
 use crate::encoding::{BoundedVec, decode_exact};
 use crate::hash::{Digest, DomainTag};
+use crate::metadata::{METADATA_BYTES, Metadata};
 use crate::transaction::Transfer;
 
 /// The network the samples are for.
@@ -41,6 +42,7 @@ fn sample_action_body(sender: Address) -> ActionBody {
         priority: Amount(3),
         signer_set: SignerSet::Owner,
         action: Action::Transfers(one_transfer()),
+        metadata: None,
     }
 }
 
@@ -134,6 +136,7 @@ fn an_action_body_encodes_its_fields_then_its_action() {
     expected.push(0); // The signer set: the owner.
     expected.push(0); // Transfers.
     expected.extend(one_transfer().encode());
+    expected.push(0); // No metadata.
     assert_eq!(transfers.encode(), expected);
     assert_eq!(transfers.encoded_len(), expected.len());
     assert_eq!(decode_exact::<ActionBody>(&expected), Ok(transfers));
@@ -153,6 +156,7 @@ fn an_action_body_encodes_its_fields_then_its_action() {
         priority: Amount(3),
         signer_set: SignerSet::Owner,
         action: Action::ChangeDefinition(change.clone()),
+        metadata: None,
     };
     let mut expected = Vec::new();
     expected.push(1); // Version 1.
@@ -164,6 +168,7 @@ fn an_action_body_encodes_its_fields_then_its_action() {
     expected.push(0); // The signer set: the owner.
     expected.push(1); // A definition change.
     expected.extend(change.encode());
+    expected.push(0); // No metadata.
     assert_eq!(change_body.encode(), expected);
     assert_eq!(change_body.encoded_len(), expected.len());
     assert_eq!(decode_exact::<ActionBody>(&expected), Ok(change_body));
@@ -178,6 +183,7 @@ fn an_action_body_encodes_its_fields_then_its_action() {
         priority: Amount(3),
         signer_set: SignerSet::Owner,
         action: Action::Alert(AlertLevel::Medium),
+        metadata: None,
     };
     let mut expected = Vec::new();
     expected.push(1); // Version 1.
@@ -189,6 +195,7 @@ fn an_action_body_encodes_its_fields_then_its_action() {
     expected.push(0); // The signer set: the owner.
     expected.push(2); // An alert.
     expected.push(2); // Medium.
+    expected.push(0); // No metadata.
     assert_eq!(alert.encode(), expected);
     assert_eq!(alert.encoded_len(), expected.len());
     assert_eq!(decode_exact::<ActionBody>(&expected), Ok(alert.clone()));
@@ -203,6 +210,289 @@ fn an_action_body_encodes_its_fields_then_its_action() {
         }
         .action_hash()
     );
+}
+
+/// Metadata whose 32 bytes all differ, so that a byte out of place shows.
+fn sample_metadata() -> Metadata {
+    Metadata(core::array::from_fn(|index| {
+        0x40 + u8::try_from(index).expect("32 bytes")
+    }))
+}
+
+/// One body of each kind of action, with no metadata.
+fn a_body_of_each_action() -> [ActionBody; 3] {
+    let transfers = sample_action_body(Address(digest(0x11)));
+    let change = ActionBody {
+        action: Action::ChangeDefinition(DefinitionChange {
+            transfer_delay_seconds: Some(60),
+            owner_delay_seconds: Some(60),
+            ..DefinitionChange::default()
+        }),
+        ..transfers.clone()
+    };
+    let alert = ActionBody {
+        action: Action::Alert(AlertLevel::Medium),
+        ..transfers.clone()
+    };
+    [transfers, change, alert]
+}
+
+#[test]
+fn test_metadata_is_the_last_field_of_a_body_a_one_and_then_its_32_bytes() {
+    let metadata = sample_metadata();
+    let with_metadata = ActionBody {
+        metadata: Some(metadata),
+        ..sample_action_body(Address(digest(0x11)))
+    };
+    let mut expected = Vec::new();
+    expected.push(1); // Version 1.
+    expected.extend(9u64.to_le_bytes()); // The network.
+    expected.extend([0x11; 32]);
+    expected.extend(7u64.to_le_bytes());
+    expected.extend(5u128.to_le_bytes());
+    expected.extend(3u128.to_le_bytes());
+    expected.push(0); // The signer set: the owner.
+    expected.push(0); // Transfers.
+    expected.extend(1u32.to_le_bytes());
+    expected.extend([0x33; 32]);
+    expected.extend(1_000u128.to_le_bytes());
+    expected.push(1); // Some metadata.
+    expected.extend(0x40..0x60u8); // Its 32 bytes, as they are, with no length.
+    assert_eq!(expected.len(), 168);
+    assert_eq!(with_metadata.encode(), expected);
+    assert_eq!(with_metadata.encoded_len(), 168);
+    assert_eq!(
+        decode_exact::<ActionBody>(&expected),
+        Ok(with_metadata.clone())
+    );
+    // The hash every signer signs is over those bytes, the metadata included.
+    assert_eq!(
+        with_metadata.action_hash(),
+        TxHash(LedgerHasher::hash(
+            DomainTag::new("SNPQ/TX/ACTION/v0"),
+            &expected
+        ))
+    );
+
+    // Every kind of action carries the field the same way: where a body with none ends with
+    // a zero, the same body with some ends with a one and the 32 bytes.
+    for body in a_body_of_each_action() {
+        let without_metadata = body.encode();
+        let (fields_and_action, metadata_field) =
+            without_metadata.split_at(without_metadata.len() - 1);
+        assert_eq!(metadata_field, [0]);
+        let mut expected = fields_and_action.to_vec();
+        expected.push(1);
+        expected.extend(metadata.as_bytes());
+        let with_metadata = ActionBody {
+            metadata: Some(metadata),
+            ..body
+        };
+        assert_eq!(with_metadata.encode(), expected);
+        assert_eq!(with_metadata.encoded_len(), without_metadata.len() + 32);
+        assert_eq!(decode_exact::<ActionBody>(&expected), Ok(with_metadata));
+    }
+}
+
+#[test]
+fn test_no_metadata_zeros_and_other_bytes_are_three_transactions() {
+    let no_metadata = sample_action_body(Address(digest(0x11)));
+    let zeros = ActionBody {
+        metadata: Some(Metadata([0; METADATA_BYTES])),
+        ..no_metadata.clone()
+    };
+    let other_bytes = ActionBody {
+        metadata: Some(sample_metadata()),
+        ..no_metadata.clone()
+    };
+    // Metadata of zeros is not no metadata: it is 32 more bytes of the body.
+    assert_eq!(
+        decode_exact::<ActionBody>(&zeros.encode()),
+        Ok(zeros.clone())
+    );
+    assert_eq!(zeros.encoded_len(), no_metadata.encoded_len() + 32);
+    // Each body hashes as its own bytes, so the three are three transactions.
+    let mut hashes = Vec::new();
+    for body in [&no_metadata, &zeros, &other_bytes] {
+        let hash = TxHash(LedgerHasher::hash(
+            DomainTag::new("SNPQ/TX/ACTION/v0"),
+            &body.encode(),
+        ));
+        assert_eq!(body.action_hash(), hash);
+        if !hashes.contains(&hash) {
+            hashes.push(hash);
+        }
+    }
+    assert_eq!(hashes.len(), 3);
+}
+
+#[test]
+fn test_a_first_byte_of_the_metadata_field_other_than_zero_or_one_is_refused() {
+    for body in a_body_of_each_action() {
+        let without_metadata = body.encode();
+        let metadata_field_at = without_metadata.len() - 1;
+        for unknown_byte in [2, 3, 0x80, u8::MAX] {
+            let refused = Err(DecodeError::UnknownTag {
+                type_name: "ActionBody.metadata",
+                tag: unknown_byte,
+            });
+            // In place of the zero of a body with none.
+            let mut encoded = without_metadata.clone();
+            encoded[metadata_field_at] = unknown_byte;
+            assert_eq!(decode_exact::<ActionBody>(&encoded), refused);
+            // And with 32 bytes after it, as if it said there is some: one is the only byte
+            // that says so.
+            encoded.extend(sample_metadata().as_bytes());
+            assert_eq!(decode_exact::<ActionBody>(&encoded), refused);
+            // The same holds inside the body of a transaction, after its kind byte.
+            let mut encoded = TransactionBody::Action(Box::new(body.clone())).encode();
+            encoded[1 + metadata_field_at] = unknown_byte;
+            assert_eq!(
+                decode_exact::<TransactionBody>(&encoded),
+                Err(DecodeError::UnknownTag {
+                    type_name: "ActionBody.metadata",
+                    tag: unknown_byte,
+                })
+            );
+        }
+    }
+}
+
+#[test]
+fn test_metadata_of_another_length_is_refused_in_a_body() {
+    let no_metadata = sample_action_body(Address(digest(0x11)));
+    let encoded = ActionBody {
+        metadata: Some(sample_metadata()),
+        ..no_metadata.clone()
+    }
+    .encode();
+    // Cut short: the bytes cut off the end, then the read that fails as (bytes needed, bytes
+    // left). With all 32 gone the one that promises them is left; with it gone too, the field
+    // itself is missing.
+    for (num_cut, needed, remaining) in [(1, 32, 31), (31, 32, 1), (32, 32, 0), (33, 1, 0)] {
+        assert_eq!(
+            decode_exact::<ActionBody>(&encoded[..encoded.len() - num_cut]),
+            Err(DecodeError::UnexpectedEnd { needed, remaining }),
+            "{num_cut} bytes cut off"
+        );
+    }
+    // A 33rd byte is no part of the metadata.
+    let mut one_byte_more = encoded;
+    one_byte_more.push(0);
+    assert_eq!(
+        decode_exact::<ActionBody>(&one_byte_more),
+        Err(DecodeError::TrailingBytes { num_bytes: 1 })
+    );
+    // Nor do 32 bytes follow the zero of a body with none.
+    let mut bytes_after_none = no_metadata.encode();
+    bytes_after_none.extend(sample_metadata().as_bytes());
+    assert_eq!(
+        decode_exact::<ActionBody>(&bytes_after_none),
+        Err(DecodeError::TrailingBytes { num_bytes: 32 })
+    );
+}
+
+#[test]
+fn test_no_rule_of_a_body_reads_its_metadata() {
+    // Whatever a body's rules say of it with no metadata, they say with any: of one body the
+    // rules accept and one of each they refuse.
+    let signer = key(1);
+    let accepted = sample_action_body(signer.address());
+    let alert_with_custodian = ActionBody {
+        signer_set: SignerSet::Both,
+        action: Action::Alert(AlertLevel::High),
+        ..accepted.clone()
+    };
+    let transfers_by_the_guardian = ActionBody {
+        signer_set: SignerSet::Guardian,
+        ..accepted.clone()
+    };
+    let transfer_of_nothing = ActionBody {
+        action: Action::Transfers(
+            Transfers::new(vec![Transfer {
+                recipient: Address(digest(0x33)),
+                amount: Amount(0),
+            }])
+            .expect("one transfer"),
+        ),
+        ..accepted.clone()
+    };
+    let bodies_and_verdicts = [
+        (accepted, Ok(())),
+        (
+            alert_with_custodian,
+            Err(ActionBodyError::AlertSignedWithCustodian),
+        ),
+        (
+            transfers_by_the_guardian,
+            Err(ActionBodyError::GuardianSignsOnlyChanges),
+        ),
+        (transfer_of_nothing, Err(ActionBodyError::NonPositiveAmount)),
+    ];
+    for (body, verdict) in bodies_and_verdicts {
+        assert_eq!(body.check(), verdict);
+        for metadata in [
+            Metadata([0; METADATA_BYTES]),
+            Metadata([u8::MAX; METADATA_BYTES]),
+            sample_metadata(),
+        ] {
+            let with_metadata = ActionBody {
+                metadata: Some(metadata),
+                ..body.clone()
+            };
+            assert_eq!(with_metadata.check(), verdict);
+        }
+    }
+}
+
+#[test]
+fn test_a_signature_is_over_the_metadata_too() {
+    let signer = key(1);
+    let no_metadata = sample_action_body(signer.address());
+    let with_metadata = ActionBody {
+        metadata: Some(sample_metadata()),
+        ..no_metadata.clone()
+    };
+    let other_metadata = ActionBody {
+        metadata: Some(Metadata([0; METADATA_BYTES])),
+        ..no_metadata.clone()
+    };
+    let authorization_of_none = owner_only(&signer, &no_metadata);
+    let authorization_of_some = owner_only(&signer, &with_metadata);
+    // A transaction with metadata verifies under its signer's signature of it.
+    let signed = Transaction::Action {
+        authorization: authorization_of_some.clone(),
+        body: Box::new(with_metadata.clone()),
+    };
+    assert_eq!(
+        signed.verify_signatures(),
+        Ok(SignerKeyHashes {
+            owner: Some(signer.public_key().key_hash()),
+            custodian: None,
+        })
+    );
+    assert_eq!(
+        decode_exact::<Transaction>(&signed.encode()),
+        Ok(signed.clone())
+    );
+    // Nobody adds metadata to a signed transaction, removes it or changes it: the signature of
+    // one body is none of another's.
+    for (authorization, carried_body) in [
+        (&authorization_of_none, &with_metadata),
+        (&authorization_of_some, &no_metadata),
+        (&authorization_of_some, &other_metadata),
+    ] {
+        let changed = Transaction::Action {
+            authorization: authorization.clone(),
+            body: Box::new(carried_body.clone()),
+        };
+        assert_eq!(
+            changed.verify_signatures(),
+            Err(VerifyError::Authorization(
+                AuthorizationError::InvalidSignature
+            ))
+        );
+    }
 }
 
 #[test]
@@ -220,12 +510,15 @@ fn test_a_body_of_more_transfers_than_the_cap_is_refused_before_they_are_read() 
     };
     let encoded = at_the_cap.encode();
     assert_eq!(decode_exact::<ActionBody>(&encoded), Ok(at_the_cap));
-    // One more: the transfers end the body, so their count is the four bytes before them.
-    let count_at = encoded.len() - MAX_RECIPIENTS * TRANSFER_BYTES - 4;
+    // One more: the body ends with its transfers and the one byte of no metadata, so their
+    // count is the four bytes before them.
+    let transfers_end = encoded.len() - 1;
+    let count_at = transfers_end - MAX_RECIPIENTS * TRANSFER_BYTES - 4;
     let num_transfers = u32::try_from(MAX_RECIPIENTS + 1).expect("far below a u32");
-    let mut one_more = encoded;
+    let mut one_more = encoded[..transfers_end].to_vec();
     one_more[count_at..count_at + 4].copy_from_slice(&num_transfers.to_le_bytes());
     transfer.encode_to(&mut one_more);
+    one_more.push(0); // No metadata.
     assert_eq!(
         decode_exact::<ActionBody>(&one_more),
         Err(DecodeError::LengthOverCap {
@@ -348,8 +641,8 @@ fn a_transaction_encodes_as_its_kind_byte_then_its_parts() {
 #[test]
 fn test_a_body_is_its_transaction_without_the_authorization() {
     let transaction = sample_action();
-    // The kind byte and the sample action's body of 135 bytes.
-    let body_length = 1 + 135;
+    // The kind byte and the sample action's body of 136 bytes.
+    let body_length = 1 + 136;
     let body = transaction.body();
     // The transaction's hash covers its body alone.
     assert_eq!(body.tx_hash(), transaction.tx_hash());
@@ -364,8 +657,8 @@ fn test_a_body_is_its_transaction_without_the_authorization() {
     assert_eq!(&transaction_bytes[..encoded.len()], &encoded[..]);
     assert_eq!(decode_exact::<TransactionBody>(&encoded), Ok(body.clone()));
     assert_eq!(transaction.into_body(), body);
-    // The kind byte and the longest action body, of 855 bytes.
-    assert_eq!(TransactionBody::MAX_ENCODED_BYTES, 856);
+    // The kind byte and the longest action body, of 888 bytes.
+    assert_eq!(TransactionBody::MAX_ENCODED_BYTES, 889);
 }
 
 #[test]
@@ -399,12 +692,12 @@ fn a_body_of_an_unknown_kind_or_of_another_length_is_rejected() {
             remaining: 0
         })
     );
-    // The sample body ends with the amount of its one transfer.
+    // The sample body ends with the one byte that says it carries no metadata.
     assert_eq!(
         decode_exact::<TransactionBody>(&encoded[..encoded.len() - 1]),
         Err(DecodeError::UnexpectedEnd {
-            needed: AMOUNT_BYTES,
-            remaining: AMOUNT_BYTES - 1
+            needed: 1,
+            remaining: 0
         })
     );
     let mut padded = encoded.clone();
@@ -518,6 +811,7 @@ fn a_co_signed_action_carries_the_signatures_its_body_names() {
     flagged.extend([1]); // The signer set: both.
     flagged.push(0); // Transfers.
     flagged.extend(one_transfer().encode());
+    flagged.push(0); // No metadata.
     assert_eq!(body.encode(), flagged);
     let authorization = with_custody_authorization(&signer, &body, &guardian);
     let transaction = Transaction::Action {
@@ -829,6 +1123,7 @@ fn test_the_hash_is_the_bodys_hash_under_the_actions_tag() {
     action_preimage.extend(1u32.to_le_bytes());
     action_preimage.extend([0x33; 32]);
     action_preimage.extend(1_000u128.to_le_bytes());
+    action_preimage.push(0); // No metadata.
     assert_eq!(
         action.action_hash(),
         TxHash(LedgerHasher::hash(
@@ -1333,8 +1628,8 @@ fn arb_authorization() -> impl Strategy<Value = Authorization> {
         })
 }
 
-/// An action body under any signer set, on any kind of action, whether or not it keeps
-/// the rules of [`ActionBody::check`].
+/// An action body under any signer set, on any kind of action, with metadata or without,
+/// whether or not it keeps the rules of [`ActionBody::check`].
 fn arb_action_body() -> impl Strategy<Value = ActionBody> {
     (
         (
@@ -1359,9 +1654,10 @@ fn arb_action_body() -> impl Strategy<Value = ActionBody> {
                 }),
             prop::sample::select(AlertLevel::ALL.to_vec()).prop_map(Action::Alert),
         ],
+        prop::option::of(any::<[u8; METADATA_BYTES]>().prop_map(Metadata)),
     )
         .prop_map(
-            |((sender, nonce, price, priority, signer_set), action)| ActionBody {
+            |((sender, nonce, price, priority, signer_set), action, metadata)| ActionBody {
                 version: TransactionVersion::V1,
                 network: TEST_NETWORK,
                 sender,
@@ -1370,6 +1666,7 @@ fn arb_action_body() -> impl Strategy<Value = ActionBody> {
                 priority: Amount(priority),
                 signer_set,
                 action,
+                metadata,
             },
         )
 }

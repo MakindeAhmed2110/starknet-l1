@@ -104,7 +104,8 @@ pub fn parse_address(text: &str) -> Result<Address, HexError> {
     parse_digest(text).map(Address)
 }
 
-/// The 32 bytes `text` writes as `0x` and 64 hex digits: an address or a key hash.
+/// The 32 bytes `text` writes as `0x` and 64 hex digits: an address, a key hash or a
+/// transaction's metadata.
 ///
 /// # Errors
 ///

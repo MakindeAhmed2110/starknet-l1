@@ -799,12 +799,16 @@ const PAYMENT = {
   transfers: [{ recipient: "0xfd3c701871f975836fd8fcfa5567c515a3cf80557a9f14fb2331aa7de19feabc", amount: "10000000" }],
   effect: "paid",
   release_time: null,
+  metadata: null,
 };
 
-/** A body as the wallet reads `body`, one as the node answers it: whether it waits, from its effect. */
+/**
+ * A body as the wallet reads `body`, one as the node answers it: whether it waits, from its
+ * effect, and its metadata if it carries some.
+ */
 function parsedTx(body: Record<string, unknown>): Record<string, unknown> {
-  const { effect, release_time: _releaseTime, ...fields } = body;
-  return { ...fields, delayed: effect === "delayed" };
+  const { effect, release_time: _releaseTime, metadata, ...fields } = body;
+  return { ...fields, delayed: effect === "delayed", ...(metadata === null ? {} : { metadata }) };
 }
 
 const BLOCK_1 = {
@@ -835,6 +839,29 @@ describe("parseBlockTx", () => {
     expect(() => parseBlockTx({ ...PAYMENT, effect: "later" })).toThrow(
       "the node's transfer effect is not one the wallet knows: later",
     );
+  });
+
+  it("reads a transaction's metadata, and none for one that carries none", () => {
+    const metadata = "0x404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f";
+    expect(parseBlockTx({ ...PAYMENT, metadata })).toEqual({ ...parsedTx(PAYMENT), metadata });
+    // None is `null`; a node of before the field leaves it out.
+    expect("metadata" in parseBlockTx(PAYMENT)).toBe(false);
+    expect("metadata" in parseBlockTx({ ...PAYMENT, metadata: undefined })).toBe(false);
+    // 32 zero bytes are metadata, not none.
+    const zeros = `0x${"00".repeat(32)}`;
+    expect(parseBlockTx({ ...PAYMENT, metadata: zeros }).metadata).toBe(zeros);
+    // Any action carries it.
+    const alert = { ...PAYMENT, action: "alert", transfers: [], effect: null, metadata };
+    expect(parseBlockTx(alert).metadata).toBe(metadata);
+    // It is 32 bytes of hex: 31 and 33 are refused, and so is what is not hex.
+    expect(() => parseBlockTx({ ...PAYMENT, metadata: metadata.slice(0, -2) })).toThrow(
+      "the node's metadata is not 32 bytes",
+    );
+    expect(() => parseBlockTx({ ...PAYMENT, metadata: `${metadata}60` })).toThrow(
+      "the node's metadata is longer than 32 bytes",
+    );
+    expect(() => parseBlockTx({ ...PAYMENT, metadata: "0x" })).toThrow("the node's metadata is not 32 bytes");
+    expect(() => parseBlockTx({ ...PAYMENT, metadata: 7 })).toThrow("the node's metadata is not 0x hex");
   });
 
   it("reads an action that is not a payment, which has no transfers", () => {

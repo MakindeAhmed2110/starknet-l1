@@ -343,6 +343,8 @@ pub struct BodyResult {
     /// request's. A later reschedule moves it, which `spq_getTransactionStatus` shows. `null`
     /// for any other.
     pub release_time: Option<u64>,
+    /// The body's metadata as `0x` and 64 hex digits; `null` for none.
+    pub metadata: Option<String>,
 }
 
 /// What a block did with a transfer it includes, as `spq_getBlock` names it.
@@ -395,6 +397,10 @@ impl BodyResult {
                 .collect(),
             effect,
             release_time,
+            metadata: action
+                .metadata
+                .as_ref()
+                .map(|metadata| to_hex(metadata.as_bytes())),
         }
     }
 }

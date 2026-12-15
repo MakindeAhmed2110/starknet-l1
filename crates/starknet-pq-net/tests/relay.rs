@@ -199,6 +199,7 @@ fn payment_body(nonce: u64, priority: u128, to: Address, amount: u128) -> Action
             }])
             .unwrap(),
         ),
+        metadata: None,
     }
 }
 

@@ -72,7 +72,7 @@ const MAX_EFFECT_GAS: u64 = {
 };
 
 /// The largest gas a transaction of the account design can have ([`action_gas`]):
-/// the longest payload, signed by every key of the account and of its guardian,
+/// the longest body, signed by every key of the account and of its guardian,
 /// with the dearest effect. Every such transaction is within it in every state, since every
 /// field is capped. A network's block gas limit is at least it, so every transaction
 /// fits a block of its own.

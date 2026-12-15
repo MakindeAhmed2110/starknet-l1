@@ -12,8 +12,9 @@ use core::fmt;
 use crate::LedgerHasher;
 use crate::account_definition::{DefinitionChange, MAX_DEFINITION_CHANGE_BYTES};
 use crate::authorization::{Authorization, AuthorizationError, MAX_AUTHORIZATION_BYTES};
-use crate::encoding::{Decode, DecodeError, Encode, Reader};
+use crate::encoding::{Decode, DecodeError, Encode, Reader, decode_option, encode_option};
 use crate::hash::{DIGEST_LEN, DomainTag, LedgerHash};
+use crate::metadata::{METADATA_BYTES, Metadata};
 use crate::signer_set::{BySignerSet, SignerSet};
 use crate::transaction::{
     AMOUNT_BYTES, Address, Amount, KeyHash, MAX_RECIPIENTS, NONCE_BYTES, Nonce, TRANSFER_BYTES,
@@ -34,7 +35,8 @@ pub const ACTION_HASH_TAG: DomainTag = DomainTag::new("SNPQ/TX/ACTION/v0");
 #[repr(u8)]
 pub enum TransactionVersion {
     /// The format this module defines: an action's body names its signer set
-    /// (`docs/agents/ACCOUNT_TX_DESIGN.md`, part 1).
+    /// (`docs/agents/ACCOUNT_TX_DESIGN.md`, part 1) and ends with its optional metadata
+    /// (`docs/agents/WORKING_DESIGN.md`, item 36).
     #[default]
     V1 = 1,
 }
@@ -116,9 +118,11 @@ const MAX_ACTION_PAYLOAD_BYTES: usize = if MAX_TRANSFERS_BYTES > MAX_DEFINITION_
 } else {
     MAX_DEFINITION_CHANGE_BYTES
 };
-/// Longest encoded [`ActionBody`], in bytes: fixed fields and the longest action. Every field
-/// is capped, so no body encodes longer.
-pub const MAX_ACTION_BODY_BYTES: usize = ACTION_BODY_FIXED_BYTES + MAX_ACTION_PAYLOAD_BYTES;
+/// Longest encoded [`ActionBody`], in bytes: fixed fields, the longest action, and the byte that
+/// says whether there is metadata with the metadata. Every field is capped, so no body encodes
+/// longer.
+pub const MAX_ACTION_BODY_BYTES: usize =
+    ACTION_BODY_FIXED_BYTES + MAX_ACTION_PAYLOAD_BYTES + 1 + METADATA_BYTES;
 /// Longest encoded [`AccountAuthorization`], in bytes: the signer set's byte and the owner's and
 /// the guardian's authorizations.
 pub const MAX_ACCOUNT_AUTHORIZATION_BYTES: usize = 1 + 2 * MAX_AUTHORIZATION_BYTES;
@@ -267,8 +271,9 @@ impl Decode for Action {
 /// any signature verified.
 ///
 /// Encoded as its fields in declaration order: the version, the network, the sender, the
-/// nonce, the two prices, the signer set as one byte (0 owner, 1 both, 2 guardian), then
-/// the action.
+/// nonce, the two prices, the signer set as one byte (0 owner, 1 both, 2 guardian), the
+/// action, then the metadata as an optional field (one byte, 0 for none and 1 for some, then
+/// the [`Metadata`] when there is some).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ActionBody {
     /// The format of this body.
@@ -295,6 +300,10 @@ pub struct ActionBody {
     /// alone.
     pub signer_set: SignerSet,
     pub action: Action,
+    /// The sender's metadata, or `None` (`docs/agents/WORKING_DESIGN.md`, item 36). No rule
+    /// reads it and no state holds it; it is signed with the body and charged as its bytes.
+    /// `Some` of zeros is not `None`.
+    pub metadata: Option<Metadata>,
 }
 
 /// Why an action's body is invalid on its own, in every state and whoever signs it.
@@ -376,7 +385,10 @@ impl ActionBody {
 
     /// The length of the body's canonical encoding, in bytes, computed without encoding it.
     pub fn encoded_len(&self) -> usize {
-        ACTION_BODY_FIXED_BYTES + self.action.payload_encoded_len()
+        ACTION_BODY_FIXED_BYTES
+            + self.action.payload_encoded_len()
+            + 1
+            + self.metadata.map_or(0, |_| METADATA_BYTES)
     }
 }
 
@@ -402,6 +414,7 @@ impl Encode for ActionBody {
         self.priority.encode_to(out);
         self.signer_set.encode_to(out);
         self.action.encode_to(out);
+        encode_option(self.metadata.as_ref(), out);
     }
 }
 
@@ -423,6 +436,7 @@ impl Decode for ActionBody {
             priority,
             signer_set,
             action: Action::decode_from(reader)?,
+            metadata: decode_option(reader, "ActionBody.metadata")?,
         })
     }
 }

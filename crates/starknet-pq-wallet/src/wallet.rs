@@ -19,7 +19,7 @@ use ledger_core::transaction::total_amount;
 use ledger_core::transaction_kinds::Transaction;
 use ledger_core::{
     AccountDefinition, AccountRecord, Action, ActionBody, Address, Amount, BoundedVec, BySignerSet,
-    ConfigInForce, DefinitionChange, KeyHash, NetworkId, Nonce, NumRequiredSignatures,
+    ConfigInForce, DefinitionChange, KeyHash, Metadata, NetworkId, Nonce, NumRequiredSignatures,
     RecoveryDelay, SigningError, SigningKey, TransactionVersion, Transfer, Transfers, TxHash,
     action_max_cost, action_max_gas, max_fee, num_required_signatures,
 };
@@ -55,6 +55,8 @@ pub struct Payment {
     pub price: Amount,
     /// The most of `price` that goes to the block's producer.
     pub priority: Amount,
+    /// The transaction's metadata (`docs/agents/WORKING_DESIGN.md`, item 36); `None` sends none.
+    pub metadata: Option<Metadata>,
 }
 
 /// What the wallet sends from an account.
@@ -993,7 +995,8 @@ impl Wallet {
                 num_required_signatures(Some(in_force), Some(guardian.definition)),
             )),
         };
-        let (action, amounts, price, priority, signing) = match order {
+        // Only a payment names metadata.
+        let (action, amounts, price, priority, signing, metadata) = match order {
             Order::Pay(payment) => {
                 let amounts = total_amount(payment.transfers.as_slice())
                     .ok_or(OrderError::BalanceNotCovered)?;
@@ -1003,6 +1006,7 @@ impl Wallet {
                     payment.price,
                     payment.priority,
                     transfer_signers()?,
+                    payment.metadata,
                 )
             }
             Order::Configure { price, priority } => {
@@ -1031,6 +1035,7 @@ impl Wallet {
                     price,
                     priority,
                     owner_alone()?,
+                    None,
                 )
             }
             // A change is signed by the owner alone.
@@ -1040,6 +1045,7 @@ impl Wallet {
                 price,
                 priority,
                 owner_alone()?,
+                None,
             ),
             // A stand-in amount of 1: the amount is set once the most the transfer can cost in
             // fees is known.
@@ -1049,6 +1055,7 @@ impl Wallet {
                 price,
                 priority,
                 transfer_signers()?,
+                None,
             ),
             // A recovery is signed by the guardian alone: the one the account's config in force
             // names, under that config's recovery delay.
@@ -1082,6 +1089,7 @@ impl Wallet {
                         OrderSigners::Guardian(Arc::clone(guardian.key)),
                         num_required_signatures(None, Some(guardian.definition)),
                     ),
+                    None,
                 )
             }
         };
@@ -1095,6 +1103,7 @@ impl Wallet {
             priority,
             signer_set: signers.signer_set(),
             action,
+            metadata,
         };
         // The wallet does not know which recipients have a record: it budgets for all of
         // them being new, which is the most the gas can be.
