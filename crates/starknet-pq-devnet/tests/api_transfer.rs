@@ -16,20 +16,23 @@ use std::time::{Duration, Instant};
 
 use ledger_core::{
     AccountAuthorization, AlertLevel, BLOCK_GAS_LIMIT, DefinitionChange, Encode, Metadata,
-    SignerSet, TransactionVersion,
+    SignerSet, TransactionVersion, decode_exact,
 };
 use serde_json::{Value, json};
+use starknet_pq_api::hex_param::from_hex;
 use starknet_pq_devnet::chain_params::{
     BASE_PRICE, ChainParams, FUNDED_BALANCE, FUNDED_TRANSFER_DELAY_SECS, TIME_GRID_SECS,
     reward_address,
 };
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, DevnetProducer, NODE_COMMIT, launch, run};
 use starknet_pq_devnet::local_miner::LocalMiner;
+use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::hash::Address;
 use starknet_pq_p2p::release_outcome::release_commitment;
 use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::transaction::{
-    Action, ActionBody, Amount, Nonce, SignatureScheme, Transaction, Transfer, Transfers,
+    Action, ActionBody, Amount, Nonce, SignatureScheme, Transaction, TransactionBody, Transfer,
+    Transfers,
 };
 use starknet_pq_p2p::units::NetworkId;
 use starknet_pq_producer::runner::RunError;
@@ -213,6 +216,11 @@ fn hex(bytes: &[u8]) -> String {
         hex.push_str(&format!("{byte:02x}"));
     }
     hex
+}
+
+/// The bytes a result's hex string `field` stands for: a raw header or a raw body.
+fn bytes_of_hex(field: &Value) -> Vec<u8> {
+    from_hex(field.as_str().unwrap(), TransactionBody::MAX_ENCODED_BYTES).unwrap()
 }
 
 fn initial_config(address: &str, timestamp: u64) -> Value {
@@ -590,6 +598,56 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
         .unwrap()
         .remove("transactions");
     assert_eq!(without_bodies, block);
+
+    // --- Its raw form, asked for alone: the canonical bytes of its header and of each body,
+    // which a client decodes and hashes itself instead of trusting the fields the node decoded.
+    let mut raw = result(
+        api,
+        "spq_getBlock",
+        json!({"block_id": included["block_hash"], "raw": true}),
+    )
+    .await;
+    let raw_header: BlockHeader = decode_exact(&bytes_of_hex(&raw["raw_header"])).unwrap();
+    assert_eq!(json!(hex(raw_header.hash().as_bytes())), block["hash"]);
+    // What the header alone says, which no decoded field does: the block met this network's
+    // difficulty.
+    assert_eq!(
+        raw_header.difficulty_target,
+        PARAMS.genesis().difficulty_target
+    );
+    let raw_bodies: Vec<TransactionBody> = raw["raw_bodies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|raw_body| decode_exact(&bytes_of_hex(raw_body)).unwrap())
+        .collect();
+    assert_eq!(raw_bodies, vec![paid.body()]);
+    let hashes_of_raw_bodies: Vec<String> = raw_bodies
+        .iter()
+        .map(|body| hex(body.tx_hash().as_bytes()))
+        .collect();
+    assert_eq!(json!(hashes_of_raw_bodies), block["tx_hashes"]);
+    // The bodies were read for their bytes, not decoded, and every other field is the one of
+    // the read without the raw form.
+    assert_eq!(raw.get("transactions"), None);
+    let raw_fields = raw.as_object_mut().unwrap();
+    assert!(raw_fields.remove("raw_header").is_some());
+    assert!(raw_fields.remove("raw_bodies").is_some());
+    assert_eq!(raw, block);
+    // With the bodies too, both forms come, each in its field.
+    let both_forms = result(
+        api,
+        "spq_getBlock",
+        json!({"block_id": included_height, "bodies": true, "raw": true}),
+    )
+    .await;
+    assert_eq!(both_forms["transactions"], with_bodies["transactions"]);
+    assert_eq!(
+        both_forms["raw_bodies"],
+        json!([hex(&paid.body().encode())])
+    );
+    assert_eq!(both_forms["raw_header"], json!(hex(&raw_header.encode())));
+
     let latest = result(api, "spq_getBlock", json!({"block_id": "latest"})).await;
     assert_eq!(latest["hash"], tip["hash"]);
     assert_eq!(latest["height"], tip["height"]);

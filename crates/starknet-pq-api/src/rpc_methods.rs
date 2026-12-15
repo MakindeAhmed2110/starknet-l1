@@ -161,12 +161,25 @@ async fn get_block(
         bodies: params.bodies,
         releases: params.releases,
     };
+    // The raw form holds the bodies' bytes, so it reads the bodies whether or not their
+    // decoded form was asked for.
+    let parts_to_read = BlockParts {
+        bodies: params.bodies || params.raw,
+        ..parts
+    };
     let block = context
         .node
-        .block_contents(params.block_id.0, parts)
+        .block_contents(params.block_id.0, parts_to_read)
         .await?;
     block
-        .map(|block| BlockResult::new(&block, parts))
+        .map(|block| {
+            let result = BlockResult::new(&block, parts)?;
+            Ok(if params.raw {
+                result.with_raw(&block)
+            } else {
+                result
+            })
+        })
         .transpose()
 }
 

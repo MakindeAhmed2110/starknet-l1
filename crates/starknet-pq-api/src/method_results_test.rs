@@ -1,11 +1,14 @@
+use ledger_core::transaction_kinds::ACTION_HASH_TAG;
 use ledger_core::{
     AccountConfig, AccountDefinition, AlertLevel, ConfigInForce, ConfigRowError, DefinitionChange,
     KeyHash, METADATA_BYTES, Metadata, NetworkId, SignerSet, TransactionVersion,
 };
-use serde_json::json;
+use ledger_core::{Decode, decode_exact};
+use proptest::prelude::*;
+use serde_json::{Value, json};
 use starknet_pq_net::service::MissingReleaseList;
-use starknet_pq_p2p::block::BlockHeader;
-use starknet_pq_p2p::hash::{BlockHash, Digest};
+use starknet_pq_p2p::block::{BLOCK_HASH_TAG, BlockHeader};
+use starknet_pq_p2p::hash::{BlockHash, Digest, ledger_hash};
 use starknet_pq_p2p::node::ConfigAtTip;
 use starknet_pq_p2p::release_outcome::ReleaseOutcome;
 use starknet_pq_p2p::storage::{BlockStatus, StoredHeader};
@@ -17,6 +20,7 @@ use starknet_pq_pow::compact_target::CompactTarget;
 use starknet_pq_pow::work::Work;
 
 use super::*;
+use crate::hex_param::from_hex;
 use crate::network_info::DelayParamsInfo;
 
 fn hex_of(byte: u8) -> String {
@@ -742,6 +746,259 @@ fn test_a_block_of_the_current_chain_without_its_list_of_releases_is_a_broken_st
             ),
         })
     );
+}
+
+#[test]
+fn a_block_without_its_raw_form_serializes_to_the_bytes_it_did_before_there_was_one() {
+    let contents = BlockContents {
+        releases: Ok(Some(Vec::new())),
+        ..block_contents(vec![TxListEntry {
+            tx_id: TxHash(Digest([0xd1; 32])),
+            keys: EntryKeys::Owner(KeyHash::from([0xc1; 32])),
+        }])
+    };
+    let parts = BlockParts {
+        bodies: true,
+        releases: true,
+    };
+    // The whole result as text, every field in its order, with nothing of the raw form.
+    assert_eq!(
+        serde_json::to_string(&BlockResult::new(&contents, parts).unwrap()).unwrap(),
+        format!(
+            concat!(
+                r#"{{"hash":"{}","height":12,"parent_hash":"{}","timestamp":1764750000,"#,
+                r#""gas":52048,"base_price":"18446744073709551615","reward_address":"{}","#,
+                r#""tx_list_commitment":"{}","release_commitment":"{}","tx_hashes":["{}"],"#,
+                r#""tx_key_hashes":[{{"owner":"{}","guardian":null}}],"transactions":null,"#,
+                r#""releases":[]}}"#,
+            ),
+            hex_of(0xbb),
+            hex_of(1),
+            hex_of(3),
+            hex_of(2),
+            hex_of(4),
+            hex_of(0xd1),
+            hex_of(0xc1),
+        )
+    );
+}
+
+#[test]
+fn the_raw_form_is_the_header_and_every_body_encoded_beside_the_decoded_fields() {
+    let TransactionBody::Action(transfer) = body();
+    let bodies = vec![
+        TransactionBody::Action(Box::new(ActionBody {
+            metadata: Some(Metadata([0x4d; METADATA_BYTES])),
+            ..*transfer
+        })),
+        body_with(Action::Alert(AlertLevel::Low)),
+        body_with(Action::ChangeDefinition(DefinitionChange::default())),
+    ];
+    let contents = block_of(header(), bodies.clone());
+    let decoded = BlockResult::new(&contents, BODIES).unwrap();
+    let mut with_raw = serde_json::to_value(decoded.clone().with_raw(&contents)).unwrap();
+
+    assert_eq!(header_of_raw(&with_raw), header());
+    assert_eq!(bodies_of_raw(&with_raw), bodies);
+    assert_raw_form_hashes_to_the_decoded_one(&with_raw);
+    // The raw form adds its two fields and changes no other.
+    let fields = with_raw.as_object_mut().unwrap();
+    assert!(fields.remove("raw_header").is_some());
+    assert!(fields.remove("raw_bodies").is_some());
+    assert_eq!(with_raw, serde_json::to_value(decoded).unwrap());
+}
+
+#[test]
+fn the_raw_form_alone_has_the_bodies_bytes_and_no_decoded_transactions() {
+    let contents = block_of(header(), vec![body()]);
+    let raw_alone = serde_json::to_value(
+        BlockResult::new(&contents, BlockParts::default())
+            .unwrap()
+            .with_raw(&contents),
+    )
+    .unwrap();
+    assert_eq!(raw_alone.get("transactions"), None);
+    assert_eq!(raw_alone["raw_bodies"], json!([to_hex(&body().encode())]));
+    // A block of no transaction has an empty list, not `null`.
+    let empty = block_of(header(), Vec::new());
+    assert_eq!(
+        serde_json::to_value(
+            BlockResult::new(&empty, BlockParts::default())
+                .unwrap()
+                .with_raw(&empty)
+        )
+        .unwrap()["raw_bodies"],
+        json!([])
+    );
+}
+
+#[test]
+fn the_raw_bodies_are_null_and_the_raw_header_is_there_when_the_node_holds_no_bodies() {
+    let held = block_of(header(), vec![body()]);
+    let not_held = BlockContents {
+        bodies: None,
+        ..held
+    };
+    let result = serde_json::to_value(
+        BlockResult::new(&not_held, BODIES)
+            .unwrap()
+            .with_raw(&not_held),
+    )
+    .unwrap();
+    // As the decoded bodies are.
+    assert_eq!(result.get("transactions"), Some(&json!(null)));
+    assert_eq!(result.get("raw_bodies"), Some(&json!(null)));
+    assert_eq!(header_of_raw(&result), header());
+    assert_eq!(
+        result["tx_hashes"],
+        json!([to_hex(body().tx_hash().as_bytes())])
+    );
+}
+
+proptest! {
+    #[test]
+    fn any_raw_body_hashes_to_its_tx_hash_and_any_raw_header_to_the_block_hash(
+        header in any_header(),
+        bodies in prop::collection::vec(any_body(), 0..5),
+    ) {
+        let contents = block_of(header, bodies.clone());
+        let result = serde_json::to_value(
+            BlockResult::new(&contents, BlockParts::default())
+                .unwrap()
+                .with_raw(&contents),
+        )
+        .unwrap();
+        prop_assert_eq!(header_of_raw(&result), header);
+        prop_assert_eq!(bodies_of_raw(&result), bodies);
+        assert_raw_form_hashes_to_the_decoded_one(&result);
+    }
+}
+
+/// A stored block with `header` under its own hash and `bodies`, each listed under its own ID,
+/// read with its bodies.
+fn block_of(header: BlockHeader, bodies: Vec<TransactionBody>) -> BlockContents {
+    let tx_list = bodies
+        .iter()
+        .map(|body| TxListEntry {
+            tx_id: body.tx_hash(),
+            keys: EntryKeys::Owner(KeyHash::from([0xc1; 32])),
+        })
+        .collect();
+    let mut contents = block_contents(tx_list);
+    contents.hash = header.hash();
+    contents.stored.header = header;
+    contents.bodies = Some(bodies);
+    contents
+}
+
+/// The bytes of a result's hex string `field`, at most those of the longest body, which is
+/// longer than a header.
+fn bytes_of_hex(field: &Value) -> Vec<u8> {
+    from_hex(field.as_str().unwrap(), TransactionBody::MAX_ENCODED_BYTES).unwrap()
+}
+
+/// What a result's hex string `field` decodes to, from all of its bytes.
+fn decoded_hex<T: Decode>(field: &Value) -> T {
+    decode_exact(&bytes_of_hex(field)).unwrap()
+}
+
+/// The header a client decodes from a result's `raw_header`.
+fn header_of_raw(result: &Value) -> BlockHeader {
+    decoded_hex(&result["raw_header"])
+}
+
+/// The bodies a client decodes from a result's `raw_bodies`, in order.
+fn bodies_of_raw(result: &Value) -> Vec<TransactionBody> {
+    result["raw_bodies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(decoded_hex)
+        .collect()
+}
+
+/// Asserts what lets a client check a block from the bytes alone, with no decoder: the hash of
+/// `raw_header` under the block hash's tag is the result's `hash`, and the hash of each entry
+/// of `raw_bodies` under the tag of an action's hash is the entry of `tx_hashes` at the same
+/// position.
+fn assert_raw_form_hashes_to_the_decoded_one(result: &Value) {
+    let block_hash = ledger_hash(BLOCK_HASH_TAG, &[&bytes_of_hex(&result["raw_header"])]);
+    assert_eq!(json!(to_hex(block_hash.as_bytes())), result["hash"]);
+    let hashes_of_raw_bodies: Vec<Value> = result["raw_bodies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|raw_body| {
+            json!(to_hex(
+                ledger_hash(ACTION_HASH_TAG, &[&bytes_of_hex(raw_body)]).as_bytes()
+            ))
+        })
+        .collect();
+    assert_eq!(json!(hashes_of_raw_bodies), result["tx_hashes"]);
+}
+
+fn any_header() -> impl Strategy<Value = BlockHeader> {
+    (
+        any::<[[u8; 32]; 4]>(),
+        any::<[u64; 3]>(),
+        prop_oneof![Just(CompactTarget::EASIEST), Just(CompactTarget::HARDEST)],
+    )
+        .prop_map(
+            |(
+                [
+                    parent_hash,
+                    tx_list_commitment,
+                    release_commitment,
+                    reward_address,
+                ],
+                [gas, base_price, timestamp],
+                difficulty_target,
+            )| BlockHeader {
+                parent_hash: BlockHash(Digest(parent_hash)),
+                tx_list_commitment: Digest(tx_list_commitment),
+                release_commitment: Digest(release_commitment),
+                gas,
+                base_price,
+                reward_address: Address(Digest(reward_address)),
+                timestamp,
+                difficulty_target,
+            },
+        )
+}
+
+/// A body of any sender, nonce, prices and metadata, that pays one recipient or raises an
+/// alert.
+fn any_body() -> impl Strategy<Value = TransactionBody> {
+    let action = prop_oneof![
+        (any::<[u8; 32]>(), 1..=u128::MAX).prop_map(|(recipient, amount)| {
+            Action::Transfers(
+                Transfers::new(vec![Transfer {
+                    recipient: Address(Digest(recipient)),
+                    amount: Amount(amount),
+                }])
+                .unwrap(),
+            )
+        }),
+        Just(Action::Alert(AlertLevel::Low)),
+    ];
+    (
+        any::<[u8; 32]>(),
+        any::<u64>(),
+        any::<[u128; 2]>(),
+        any::<Option<[u8; METADATA_BYTES]>>(),
+        action,
+    )
+        .prop_map(|(sender, nonce, [price, priority], metadata, action)| {
+            let TransactionBody::Action(body) = body_with(action);
+            TransactionBody::Action(Box::new(ActionBody {
+                sender: Address(Digest(sender)),
+                nonce: Nonce(nonce),
+                price: Amount(price),
+                priority: Amount(priority),
+                metadata: metadata.map(Metadata),
+                ..*body
+            }))
+        })
 }
 
 /// What `spq_getBlock` asks for with `bodies` alone.

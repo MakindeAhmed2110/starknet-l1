@@ -76,6 +76,10 @@ pub struct BlockParams {
     /// Whether to return the list of the block's releases.
     #[serde(default)]
     pub releases: bool,
+    /// Whether to return the canonical encodings of the header and of the transactions'
+    /// bodies, as hex, beside the decoded fields.
+    #[serde(default)]
+    pub raw: bool,
 }
 
 #[cfg(test)]

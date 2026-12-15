@@ -1,7 +1,9 @@
 //! What the methods return, as JSON: field names in snake case, hashes and addresses as hex,
 //! amounts and prices as decimal strings.
 
-use ledger_core::{AlertDelays, AlertLevel, KeyHash, Metadata, TimeGrid, TransactionVersion};
+use ledger_core::{
+    AlertDelays, AlertLevel, Encode, KeyHash, Metadata, TimeGrid, TransactionVersion,
+};
 use serde::Serialize;
 use starknet_pq_net::service::{AccountAtTip, BlockContents, BlockParts, TipWithHeader, TxStatus};
 use starknet_pq_p2p::hash::{Address, TxHash};
@@ -525,6 +527,18 @@ pub struct BlockResult {
     /// node does not hold.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub releases: Option<Option<Vec<ReleaseResult>>>,
+    /// The header's canonical encoding, whose hash under the block hash's tag is `hash`:
+    /// present when `raw` was asked for. It carries the difficulty target, which no decoded
+    /// field shows, and not the header's AuxPoW.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub raw_header: Option<String>,
+    /// The canonical encoding of each transaction's body, in block order, whose hash under
+    /// the tag of an action's hash is the entry of `tx_hashes` at the same position: present
+    /// when `raw` was asked for, and `null` if the node does not hold every body. A body is
+    /// a transaction without its authorization, so it is not what `spq_submitTransaction`
+    /// takes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub raw_bodies: Option<Option<Vec<String>>>,
 }
 
 impl BlockResult {
@@ -579,7 +593,29 @@ impl BlockResult {
                     .as_ref()
                     .map(|releases| releases.iter().map(ReleaseResult::from).collect())
             }),
+            raw_header: None,
+            raw_bodies: None,
         })
+    }
+
+    /// This result with the raw form of `block`, the block it was made of, which must have
+    /// been read with its bodies whether or not their decoded form was asked for:
+    /// `raw_bodies` encodes them, and is `null` when the node does not hold them all. Not
+    /// public, since a block read without its bodies looks the same as one whose bodies the
+    /// node does not hold: `spq_getBlock`, the one caller, reads them whenever it asks for
+    /// this form.
+    #[must_use]
+    pub(crate) fn with_raw(self, block: &BlockContents) -> Self {
+        Self {
+            raw_header: Some(to_hex(&block.stored.header.encode())),
+            raw_bodies: Some(
+                block
+                    .bodies
+                    .as_ref()
+                    .map(|bodies| bodies.iter().map(|body| to_hex(&body.encode())).collect()),
+            ),
+            ..self
+        }
     }
 }
 
