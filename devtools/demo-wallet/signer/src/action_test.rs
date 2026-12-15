@@ -459,13 +459,13 @@ fn test_signs_a_first_payment_the_node_decodes_and_verifies() {
     let raw = from_hex(&signed.raw).unwrap();
     assert_eq!(raw.len(), signed.transaction_bytes);
     assert_eq!(signed.body_bytes, 136);
-    // The kind byte of an action, the body, the byte of the owner's signer set and the owner's
-    // authorization (the scheme's tag, the key and the signature).
-    assert_eq!(raw[0], 0);
+    // The body, which starts with its version, the byte of the owner's signer set and the
+    // owner's authorization (the scheme's tag, the key and the signature).
+    assert_eq!(raw[0], 1);
     let scheme = SignatureScheme::SlhDsaSha2_128s;
     assert_eq!(
         signed.transaction_bytes,
-        1 + 136 + 1 + 1 + scheme.public_key_bytes() + scheme.signature_bytes()
+        136 + 1 + 1 + scheme.public_key_bytes() + scheme.signature_bytes()
     );
     let transaction = decoded(&signed.raw);
     assert_eq!(transaction.action_body(), &body);

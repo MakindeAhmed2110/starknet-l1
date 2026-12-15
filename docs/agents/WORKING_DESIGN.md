@@ -159,8 +159,11 @@ item 34 says, with what of it is provisional):
     config an account definition (`AccountDefinition`) and a guardian's signers the custodian's. A
     transaction is an **action**: transfers, a partial change of the config, or an alert that raises the
     sender's own alert. Its body may end with 32 bytes of metadata, which no rule reads (item 36). Item 30
-    has the rules. An action is the one kind of transaction: its encoding starts with the kind byte 0, and no
-    other kind byte decodes. Unlike item 8, an account may have several transfers waiting.
+    has the rules. An action is the one kind of transaction, and its encoding says so nowhere: a
+    transaction is its body, which starts with the version, then its authorization, and a body is hashed
+    whole, so a transaction's ID is the hash of its body's bytes. The kind byte 0 that came first while
+    there were other kinds (a cancel and an execute) is gone; no version changed for it, of the body, the
+    peer protocol or the storage format: a devnet takes the change by starting over. Unlike item 8, an account may have several transfers waiting.
     An action is authorized by the account's keys at its threshold and, when its body names the signer
     set `both`, by its guardian's keys at the guardian's threshold; a recovery, whose body names
     `guardian`, by the guardian's keys alone (the signed body names the set, so the guardian's signature

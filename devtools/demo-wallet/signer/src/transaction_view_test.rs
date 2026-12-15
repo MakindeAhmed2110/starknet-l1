@@ -97,7 +97,7 @@ fn later_payment_view(raw: &[u8], hash: String) -> TransactionView {
         owner: Some(owner_view()),
         custody: None,
         signatures_verify: true,
-        body_bytes: raw.len() - 1 - account_authorization_bytes(raw),
+        body_bytes: raw.len() - account_authorization_bytes(raw),
         transaction_bytes: raw.len(),
     }
 }
@@ -132,7 +132,7 @@ fn test_shows_the_metadata_of_a_body_that_carries_some() {
             metadata: Some(
                 "0x404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f".to_owned()
             ),
-            body_bytes: raw.len() - 1 - account_authorization_bytes(&raw),
+            body_bytes: raw.len() - account_authorization_bytes(&raw),
             ..later_payment_view(&raw, hash)
         }
     );
@@ -161,7 +161,7 @@ fn test_names_an_alert_and_its_level() {
             action: "alert",
             transfers: vec![],
             alert_level: Some(3),
-            body_bytes: raw.len() - 1 - account_authorization_bytes(&raw),
+            body_bytes: raw.len() - account_authorization_bytes(&raw),
             ..later_payment_view(&raw, hash)
         }
     );
@@ -195,7 +195,7 @@ fn test_shows_the_fields_a_definition_change_sets_and_only_those() {
                 watchtowers: Some(vec![to_hex(&[9; 32])]),
                 guardian: Some(GuardianChange::Clear),
             }),
-            body_bytes: raw.len() - 1 - account_authorization_bytes(&raw),
+            body_bytes: raw.len() - account_authorization_bytes(&raw),
             ..later_payment_view(&raw, hash)
         }
     );
@@ -239,10 +239,10 @@ fn test_refuses_bytes_that_are_not_one_transaction() {
     longer.push(0);
     assert!(view_transaction(&longer).is_err());
     assert!(view_transaction(&[]).is_err());
-    // A kind byte the format does not have.
-    let mut unknown_kind = raw;
-    unknown_kind[0] = 3;
-    assert!(view_transaction(&unknown_kind).is_err());
+    // A version the format does not have, where the body starts.
+    let mut unknown_version = raw;
+    unknown_version[0] = 3;
+    assert!(view_transaction(&unknown_version).is_err());
 }
 
 /// A change's guardian and recovery delay keep "left as it is" apart from "cleared" and

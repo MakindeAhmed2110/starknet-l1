@@ -1,7 +1,7 @@
 //! The transaction of the account design (`docs/agents/WORKING_DESIGN.md`, item 28; requirement
 //! AS-N-09 for the custody route, AS-N-11 to AS-N-13 for alerts): an action an account sends,
 //! the one kind there is. It is stored, pooled and listed by a block under its hash, the
-//! ledger hash of its body under the kind's tag. What waits, for how long and what cancels it
+//! ledger hash of its body under [`ACTION_HASH_TAG`]. What waits, for how long and what cancels it
 //! is item 30 there.
 //!
 //! [`Transaction`] here is the only transaction there is: what a node carries, stores and
@@ -496,14 +496,12 @@ impl From<AuthorizationError> for VerifyError {
     }
 }
 
-const KIND_ACTION: u8 = 0;
-
 /// The body of a transaction, without its authorization: what the transaction's
 /// hash covers, what a block commits to and what executing the transaction reads. A node holds
 /// a transaction as its body alone where a proof stands for its authorization.
 ///
-/// Encoded as the kind byte of a [`Transaction`] (0, an action; no other kind decodes), then
-/// the body: the transaction's encoding up to its authorization.
+/// Encoded as the action's body, with nothing before it: the transaction's encoding up to its
+/// authorization. Its hash under [`ACTION_HASH_TAG`] is the transaction's.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum TransactionBody {
     /// The body of an action. Boxed to bound the enum size.
@@ -511,10 +509,11 @@ pub enum TransactionBody {
 }
 
 impl TransactionBody {
-    /// Longest encoding of a body, in bytes: the kind byte and the longest action body.
-    pub const MAX_ENCODED_BYTES: usize = 1 + MAX_ACTION_BODY_BYTES;
+    /// Longest encoding of a body, in bytes: the longest action body.
+    pub const MAX_ENCODED_BYTES: usize = MAX_ACTION_BODY_BYTES;
 
-    /// The hash of the transaction with this body: the body's hash under its kind's tag.
+    /// The hash of the transaction with this body: the hash of its encoding under
+    /// [`ACTION_HASH_TAG`].
     pub fn tx_hash(&self) -> TxHash {
         match self {
             Self::Action(body) => body.action_hash(),
@@ -530,7 +529,7 @@ impl TransactionBody {
 
     /// The length of the encoding, in bytes, computed without encoding it.
     pub fn encoded_len(&self) -> usize {
-        1 + match self {
+        match self {
             Self::Action(body) => body.encoded_len(),
         }
     }
@@ -541,17 +540,10 @@ impl TransactionBody {
             Self::Action(body) => body,
         }
     }
-
-    const fn kind_byte(&self) -> u8 {
-        match self {
-            Self::Action(_) => KIND_ACTION,
-        }
-    }
 }
 
 impl Encode for TransactionBody {
     fn encode_to(&self, out: &mut Vec<u8>) {
-        out.push(self.kind_byte());
         match self {
             Self::Action(body) => body.encode_to(out),
         }
@@ -560,27 +552,19 @@ impl Encode for TransactionBody {
 
 impl Decode for TransactionBody {
     fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        Ok(match reader.read_u8()? {
-            KIND_ACTION => Self::Action(Box::new(ActionBody::decode_from(reader)?)),
-            tag => {
-                return Err(DecodeError::UnknownTag {
-                    type_name: "TransactionBody",
-                    tag,
-                });
-            }
-        })
+        Ok(Self::Action(Box::new(ActionBody::decode_from(reader)?)))
     }
 }
 
 /// A transaction of the account design: an action, the one kind there is.
 ///
-/// Identified by [`Self::tx_hash`], the hash of its body under its kind's tag, never by the
+/// Identified by [`Self::tx_hash`], the hash of its body under [`ACTION_HASH_TAG`], never by the
 /// authorization. The derived equality compares the whole value, authorization included, so
 /// two authorizations of one body are unequal values of the same transaction: key maps and
 /// deduplication on the hash.
 ///
-/// Encoded as one kind byte (0, an action; no other kind decodes), then the body, then the
-/// authorization, with no framing between them. An action whose authorization is of another
+/// Encoded as the body, then the authorization, with no framing before or between them: the
+/// body's first byte, its version, says what follows. An action whose authorization is of another
 /// signer set than its body names does not decode.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Transaction {
@@ -607,12 +591,10 @@ pub struct SignerKeyHashes {
 }
 
 impl Transaction {
-    /// Longest encoding, in bytes: the kind byte, the longest action body and the longest
-    /// authorization.
-    pub const MAX_ENCODED_BYTES: usize =
-        1 + MAX_ACTION_BODY_BYTES + MAX_ACCOUNT_AUTHORIZATION_BYTES;
+    /// Longest encoding, in bytes: the longest action body and the longest authorization.
+    pub const MAX_ENCODED_BYTES: usize = MAX_ACTION_BODY_BYTES + MAX_ACCOUNT_AUTHORIZATION_BYTES;
 
-    /// The hash the transaction is identified by: its body's hash under its kind's tag.
+    /// The hash the transaction is identified by: its body's hash under [`ACTION_HASH_TAG`].
     pub fn tx_hash(&self) -> TxHash {
         match self {
             Self::Action { body, .. } => body.action_hash(),
@@ -658,11 +640,10 @@ impl Transaction {
         }
     }
 
-    /// The length of the encoding, in bytes, computed without encoding it: the kind byte, the
-    /// body, and the authorization of a kind that carries one. At most
-    /// [`Self::MAX_ENCODED_BYTES`].
+    /// The length of the encoding, in bytes, computed without encoding it: the body and the
+    /// authorization. At most [`Self::MAX_ENCODED_BYTES`].
     pub fn encoded_len(&self) -> usize {
-        1 + match self {
+        match self {
             Self::Action {
                 body,
                 authorization,
@@ -742,12 +723,6 @@ impl Transaction {
         }
         Ok(self.signer_key_hashes())
     }
-
-    const fn kind_byte(&self) -> u8 {
-        match self {
-            Self::Action { .. } => KIND_ACTION,
-        }
-    }
 }
 
 /// Whether `authorization` carries the signatures of `signer_set`, the set an action's body
@@ -768,7 +743,6 @@ fn check_signer_set(
 
 impl Encode for Transaction {
     fn encode_to(&self, out: &mut Vec<u8>) {
-        out.push(self.kind_byte());
         match self {
             Self::Action {
                 body,
@@ -783,28 +757,18 @@ impl Encode for Transaction {
 
 impl Decode for Transaction {
     fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        Ok(match reader.read_u8()? {
-            KIND_ACTION => {
-                let body = Box::new(ActionBody::decode_from(reader)?);
-                let authorization = AccountAuthorization::decode_from(reader)?;
-                if authorization.signer_set() != body.signer_set {
-                    return Err(DecodeError::Invalid {
-                        type_name: "Transaction",
-                        reason: "an action's authorization carries the signatures of the signer \
-                                 set its body names",
-                    });
-                }
-                Self::Action {
-                    body,
-                    authorization,
-                }
-            }
-            tag => {
-                return Err(DecodeError::UnknownTag {
-                    type_name: "Transaction",
-                    tag,
-                });
-            }
+        let body = Box::new(ActionBody::decode_from(reader)?);
+        let authorization = AccountAuthorization::decode_from(reader)?;
+        if authorization.signer_set() != body.signer_set {
+            return Err(DecodeError::Invalid {
+                type_name: "Transaction",
+                reason: "an action's authorization carries the signatures of the signer set \
+                         its body names",
+            });
+        }
+        Ok(Self::Action {
+            body,
+            authorization,
         })
     }
 }

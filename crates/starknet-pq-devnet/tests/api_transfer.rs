@@ -782,10 +782,10 @@ async fn a_transfer_with_metadata_is_included_and_read_back_with_it() {
     let sent_hash = hex(sent.tx_hash().as_bytes());
 
     // A field whose first byte is neither 0, for none, nor 1, for some, is refused before any
-    // rule runs: the field begins 33 bytes before the end of the body, which follows the kind
-    // byte.
+    // rule runs: the field begins 33 bytes before the end of the body, which the transaction
+    // starts with.
     let mut unknown_field_byte = sent.encode();
-    let metadata_field_at = 1 + body_length - 33;
+    let metadata_field_at = body_length - 33;
     assert_eq!(unknown_field_byte[metadata_field_at], 1);
     unknown_field_byte[metadata_field_at] = 2;
     assert_eq!(

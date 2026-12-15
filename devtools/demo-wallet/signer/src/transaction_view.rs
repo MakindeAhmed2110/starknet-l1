@@ -7,7 +7,7 @@
 use ledger_core::transaction_kinds::Transaction;
 use ledger_core::{
     AccountDefinition, Action, Authorization, DecodeError, DefinitionChange, RecoveryDelay,
-    TransactionBody, decode_exact,
+    decode_exact,
 };
 use serde::{Deserialize, Serialize};
 
@@ -51,7 +51,7 @@ pub struct TransactionView {
     /// (`Transaction::verify_signatures`): each verifies on the hash under its own key, the
     /// guardian signs when required. Execution checks key membership against state.
     pub signatures_verify: bool,
-    /// Bytes of the encoded body, without the kind byte.
+    /// Bytes of the encoded body.
     pub body_bytes: usize,
     /// Bytes of the whole encoding.
     pub transaction_bytes: usize,
@@ -149,11 +149,7 @@ pub fn view_transaction(raw: &[u8]) -> Result<TransactionView, DecodeError> {
         body,
         authorization,
     } = transaction;
-    // The body's encoding starts with the kind byte, which is the transaction's, not the body's.
-    let body_bytes = TransactionBody::Action(body.clone())
-        .encoded_len()
-        .checked_sub(1)
-        .expect("a body's encoding starts with its kind byte");
+    let body_bytes = body.encoded_len();
     let (action, transfers, change, alert_level) = match &body.action {
         Action::Transfers(transfers) => (
             "transfers",

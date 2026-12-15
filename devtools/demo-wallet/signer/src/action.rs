@@ -491,8 +491,7 @@ pub fn preview_action(
 pub struct SignedAction {
     /// The transaction's hash, `0x` hex: the hash of its body under the action's tag.
     pub hash: String,
-    /// The transaction's canonical encoding, `0x` hex: the kind byte, the body, then the
-    /// authorization.
+    /// The transaction's canonical encoding, `0x` hex: the body, then the authorization.
     pub raw: String,
     /// Bytes of the encoded body.
     pub body_bytes: usize,

@@ -344,9 +344,9 @@ fn test_a_first_byte_of_the_metadata_field_other_than_zero_or_one_is_refused() {
             // that says so.
             encoded.extend(sample_metadata().as_bytes());
             assert_eq!(decode_exact::<ActionBody>(&encoded), refused);
-            // The same holds inside the body of a transaction, after its kind byte.
+            // The same holds inside the body of a transaction.
             let mut encoded = TransactionBody::Action(Box::new(body.clone())).encode();
-            encoded[1 + metadata_field_at] = unknown_byte;
+            encoded[metadata_field_at] = unknown_byte;
             assert_eq!(
                 decode_exact::<TransactionBody>(&encoded),
                 Err(DecodeError::UnknownTag {
@@ -597,10 +597,10 @@ fn the_version_is_the_first_byte_of_every_body_and_an_unknown_one_is_rejected() 
         assert_eq!(action[0], 1);
         action[0] = unknown_version;
         assert_eq!(decode_exact::<ActionBody>(&action), Err(refused.clone()));
-        // The same holds inside a transaction, after its kind byte.
+        // The same holds inside a transaction, which starts with its body.
         let mut encoded = sample_action().encode();
-        assert_eq!(encoded[1], 1);
-        encoded[1] = unknown_version;
+        assert_eq!(encoded[0], 1);
+        encoded[0] = unknown_version;
         assert_eq!(decode_exact::<Transaction>(&encoded), Err(refused));
     }
 }
@@ -621,11 +621,11 @@ fn alert_levels_are_numbered_from_none_to_the_highest() {
 }
 
 #[test]
-fn a_transaction_encodes_as_its_kind_byte_then_its_parts() {
+fn a_transaction_encodes_as_its_body_then_its_authorization_with_nothing_before() {
     let transaction = sample_action();
     let encoded = transaction.encode();
-    // An action is kind 0.
-    assert_eq!(encoded[0], 0);
+    // Its first byte is the body's own first: the version.
+    assert_eq!(encoded[0], 1);
     let Transaction::Action {
         body,
         authorization,
@@ -633,7 +633,8 @@ fn a_transaction_encodes_as_its_kind_byte_then_its_parts() {
     let mut expected = Vec::new();
     body.encode_to(&mut expected);
     authorization.encode_to(&mut expected);
-    assert_eq!(&encoded[1..], &expected[..]);
+    assert_eq!(encoded, expected);
+    assert_eq!(transaction.encoded_len(), expected.len());
     assert!(encoded.len() <= Transaction::MAX_ENCODED_BYTES);
     assert_eq!(decode_exact::<Transaction>(&encoded), Ok(transaction));
 }
@@ -641,15 +642,20 @@ fn a_transaction_encodes_as_its_kind_byte_then_its_parts() {
 #[test]
 fn test_a_body_is_its_transaction_without_the_authorization() {
     let transaction = sample_action();
-    // The kind byte and the sample action's body of 136 bytes.
-    let body_length = 1 + 136;
+    // The sample action's body, of 136 bytes.
+    let body_length = 136;
     let body = transaction.body();
     // The transaction's hash covers its body alone.
     assert_eq!(body.tx_hash(), transaction.tx_hash());
     assert_eq!(body.network(), TEST_NETWORK);
-    // The kind byte and the body: the transaction's encoding up to its authorization.
+    // The action's body and nothing else: the transaction's encoding up to its authorization,
+    // whose hash under the action's tag is the transaction's.
     let encoded = body.encode();
-    assert_eq!(encoded[0], 0);
+    assert_eq!(encoded, transaction.action_body().encode());
+    assert_eq!(
+        TxHash(LedgerHasher::hash(ACTION_HASH_TAG, &encoded)),
+        transaction.tx_hash()
+    );
     assert_eq!(encoded.len(), body_length);
     assert_eq!(body.encoded_len(), body_length);
     assert!(encoded.len() <= TransactionBody::MAX_ENCODED_BYTES);
@@ -657,34 +663,25 @@ fn test_a_body_is_its_transaction_without_the_authorization() {
     assert_eq!(&transaction_bytes[..encoded.len()], &encoded[..]);
     assert_eq!(decode_exact::<TransactionBody>(&encoded), Ok(body.clone()));
     assert_eq!(transaction.into_body(), body);
-    // The kind byte and the longest action body, of 888 bytes.
-    assert_eq!(TransactionBody::MAX_ENCODED_BYTES, 889);
+    // The longest action body.
+    assert_eq!(TransactionBody::MAX_ENCODED_BYTES, 888);
 }
 
 #[test]
-fn a_body_of_an_unknown_kind_or_of_another_length_is_rejected() {
+fn a_body_in_the_earlier_format_or_of_another_length_is_rejected() {
     let action = sample_action();
     let encoded = action.body().encode();
-    // Kinds 1 and 2 were the cancel and the execute of the earlier rules: no kind but the
-    // action's decodes, whatever follows the kind byte.
-    for unknown_kind_byte in [1, 2, 3, u8::MAX] {
-        let mut unknown_kind = encoded.clone();
-        unknown_kind[0] = unknown_kind_byte;
-        assert_eq!(
-            decode_exact::<TransactionBody>(&unknown_kind),
-            Err(DecodeError::UnknownTag {
-                type_name: "TransactionBody",
-                tag: unknown_kind_byte
-            })
-        );
-        assert_eq!(
-            decode_exact::<TransactionBody>(&[unknown_kind_byte]),
-            Err(DecodeError::UnknownTag {
-                type_name: "TransactionBody",
-                tag: unknown_kind_byte
-            })
-        );
-    }
+    // Until the kind byte was removed a body started with it, 0 for an action: read now, that
+    // byte is a version, and no version is 0.
+    let mut with_kind_byte = vec![0];
+    with_kind_byte.extend(&encoded);
+    assert_eq!(
+        decode_exact::<TransactionBody>(&with_kind_byte),
+        Err(DecodeError::UnknownTag {
+            type_name: "TransactionVersion",
+            tag: 0
+        })
+    );
     assert_eq!(
         decode_exact::<TransactionBody>(&[]),
         Err(DecodeError::UnexpectedEnd {
@@ -709,13 +706,13 @@ fn a_body_of_an_unknown_kind_or_of_another_length_is_rejected() {
     // What the action's body refuses, the body of a transaction refuses: an unknown version,
     // and a whole transaction, whose authorization is no part of a body.
     let mut unknown_version = encoded;
-    assert_eq!(unknown_version[1], 1);
-    unknown_version[1] = 0;
+    assert_eq!(unknown_version[0], 1);
+    unknown_version[0] = 2;
     assert_eq!(
         decode_exact::<TransactionBody>(&unknown_version),
         Err(DecodeError::UnknownTag {
             type_name: "TransactionVersion",
-            tag: 0
+            tag: 2
         })
     );
     let with_authorization = action.encode();
@@ -1501,27 +1498,18 @@ fn test_the_nonce_the_network_and_the_action_body_are_read() {
 }
 
 #[test]
-fn an_unknown_kind_byte_is_rejected() {
-    // Kinds 1 and 2 were the cancel and the execute of the earlier rules: no kind but the
-    // action's decodes, whatever follows the kind byte.
-    for unknown_kind_byte in [1, 2, 3, u8::MAX] {
-        let mut encoded = sample_action().encode();
-        encoded[0] = unknown_kind_byte;
-        assert_eq!(
-            decode_exact::<Transaction>(&encoded),
-            Err(DecodeError::UnknownTag {
-                type_name: "Transaction",
-                tag: unknown_kind_byte
-            })
-        );
-        assert_eq!(
-            decode_exact::<Transaction>(&[unknown_kind_byte]),
-            Err(DecodeError::UnknownTag {
-                type_name: "Transaction",
-                tag: unknown_kind_byte
-            })
-        );
-    }
+fn a_transaction_in_the_earlier_format_with_its_kind_byte_is_rejected() {
+    // Until the kind byte was removed a transaction started with it, 0 for an action: read
+    // now, that byte is a version, and no version is 0.
+    let mut with_kind_byte = vec![0];
+    with_kind_byte.extend(sample_action().encode());
+    assert_eq!(
+        decode_exact::<Transaction>(&with_kind_byte),
+        Err(DecodeError::UnknownTag {
+            type_name: "TransactionVersion",
+            tag: 0
+        })
+    );
     assert_eq!(
         decode_exact::<Transaction>(&[]),
         Err(DecodeError::UnexpectedEnd {
@@ -1534,8 +1522,8 @@ fn an_unknown_kind_byte_is_rejected() {
 #[test]
 fn truncated_and_padded_encodings_are_rejected() {
     // Cut short, the read that does not fit says so: the bytes cut off the end, then the read
-    // that fails as (bytes needed, bytes left). After the kind byte alone, the version does
-    // not fit. An action ends with the last signature of its signer set, here the owner's.
+    // that fails as (bytes needed, bytes left). After the version alone, the network's eight
+    // bytes do not fit. An action ends with the last signature of its signer set, here the owner's.
     let signature_bytes = SignatureScheme::SlhBlake2s128s.signature_bytes();
     let short_ends = [
         (1, signature_bytes, signature_bytes - 1),
@@ -1546,7 +1534,7 @@ fn truncated_and_padded_encodings_are_rejected() {
     assert_eq!(
         decode_exact::<Transaction>(&encoded[..1]),
         Err(DecodeError::UnexpectedEnd {
-            needed: 1,
+            needed: 8,
             remaining: 0
         })
     );
