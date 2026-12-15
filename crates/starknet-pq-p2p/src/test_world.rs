@@ -5,8 +5,8 @@
 use ledger_core::{
     AccountDelays, Action, ActionBody, AlertDelays, BLOCK_GAS_LIMIT, ConfigInForce,
     DefinitionChange, DelayBounds, DelayParams, DelayedTransfer, DelayedTransferKey, Digest,
-    KeyHash, NetworkId, RecoveryDelay, SignerSet, TipCaps, TransactionBody, TransactionVersion,
-    WatchtowerWhitelist,
+    GasAmount, GasPrice, KeyHash, NetworkId, RecoveryDelay, SignerSet, TipCaps, TransactionBody,
+    TransactionVersion, WatchtowerWhitelist,
 };
 
 use crate::block::BlockHeader;
@@ -63,7 +63,10 @@ pub(crate) fn tower(number: u8) -> TestAccount {
 /// The test network with these alert steps and this limit on the weight a block releases: a
 /// transfer delay of 2 hours to 7 days, 365 days for the other two delays, a grid of a
 /// minute, the three [`tower`]s on the whitelist, and tips of at most [`TIP_CAP`].
-pub(crate) fn params_with(step_seconds: &[u64], block_release_gas_limit: u64) -> ExecutionParams {
+pub(crate) fn params_with(
+    step_seconds: &[u64],
+    block_release_gas_limit: GasAmount,
+) -> ExecutionParams {
     let mut whitelist: Vec<Address> = (1..=3).map(|number| tower(number).address).collect();
     whitelist.sort();
     ExecutionParams {
@@ -74,8 +77,8 @@ pub(crate) fn params_with(step_seconds: &[u64], block_release_gas_limit: u64) ->
             AlertDelays::new(step_seconds).expect("steps in rising order"),
             WatchtowerWhitelist::new(&whitelist).expect("three sorted addresses"),
             TipCaps {
-                max_config_change_tip: Amount(TIP_CAP),
-                max_alert_tip: Amount(TIP_CAP),
+                max_config_change_tip: GasPrice(TIP_CAP),
+                max_alert_tip: GasPrice(TIP_CAP),
             },
             block_release_gas_limit,
         )
@@ -254,8 +257,8 @@ pub(crate) fn action(sender: &TestAccount, nonce: u64, action: Action) -> Tx {
             network: NETWORK,
             sender: sender.address,
             nonce: Nonce(nonce),
-            price: Amount(PRICE),
-            priority: Amount(PRIORITY),
+            price: GasPrice(PRICE),
+            priority: GasPrice(PRIORITY),
             signer_set: SignerSet::Owner,
             action,
             metadata: None,
@@ -290,13 +293,13 @@ pub(crate) fn alert(sender: &TestAccount, nonce: u64, level: AlertLevel) -> Tx {
 pub(crate) struct Applied {
     pub header: BlockHeader,
     pub tx_ids: Vec<TxHash>,
-    pub gas: Vec<u64>,
+    pub gas: Vec<GasAmount>,
     pub releases: Vec<ReleaseListEntry>,
 }
 
 impl Applied {
     pub(crate) fn gas_sum(&self) -> u128 {
-        self.gas.iter().map(|gas| u128::from(*gas)).sum()
+        self.gas.iter().map(|gas| u128::from(gas.0)).sum()
     }
 }
 
@@ -421,11 +424,11 @@ impl World {
         now: u64,
         base_price: u64,
         txs: &[Tx],
-    ) -> (Vec<ReleaseListEntry>, Vec<u64>) {
+    ) -> (Vec<ReleaseListEntry>, Vec<GasAmount>) {
         let mut state = BlockState::new(&self.executor, &self.storage);
         let releases = run_release_phase(&mut state, &self.params, now).unwrap_or_default();
         let pricing = Pricing::InBlock {
-            base_price: u128::from(base_price),
+            base_price: GasPrice(u128::from(base_price)),
         };
         let gas = txs
             .iter()
@@ -452,7 +455,7 @@ impl World {
         let (releases, gas) = self.releases_and_gas(now, base_price, txs);
         let header = BlockHeader {
             reward_address: PRODUCER,
-            gas: gas.iter().sum(),
+            gas: GasAmount(gas.iter().map(|gas| gas.0).sum()),
             base_price,
             timestamp: now,
             release_commitment: release_commitment(&outcomes_of(&releases)),
@@ -549,7 +552,7 @@ impl World {
     }
 
     /// The gas of [`Self::outcome_at_tip`].
-    pub(crate) fn check(&self, now: u64, tx: &Tx) -> Result<u64, TxFailure> {
+    pub(crate) fn check(&self, now: u64, tx: &Tx) -> Result<GasAmount, TxFailure> {
         self.outcome_at_tip(now, tx).map(|outcome| outcome.gas)
     }
 }
@@ -570,6 +573,6 @@ pub(crate) fn fresh(byte: u8) -> Address {
 }
 
 /// The fee of `gas` at the test prices and the base price of 1.
-pub(crate) const fn fee(gas: u64) -> u128 {
-    gas as u128 * PRICE
+pub(crate) const fn fee(gas: GasAmount) -> u128 {
+    gas.0 as u128 * PRICE
 }

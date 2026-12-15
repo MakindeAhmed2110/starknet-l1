@@ -8,6 +8,7 @@ use std::num::NonZeroU64;
 use crate::block::BlockHeader;
 use crate::hash::BlockHash;
 use crate::storage::StoredHeader;
+use ledger_core::GasAmount;
 use starknet_pq_pow::aux_pow::ChainId;
 use starknet_pq_pow::compact_target::CompactTarget;
 
@@ -52,9 +53,9 @@ pub trait ConsensusRules {
 /// [`BasePriceRule::next`] is exact for every gas and every price.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BasePriceRule {
-    block_gas_limit: u64,
+    block_gas_limit: GasAmount,
     /// The gas a block is expected to use, a fraction of the limit.
-    gas_target: u64,
+    gas_target: GasAmount,
     /// `c↑`, at least `c↓`, so that a surge is priced out faster than a lull is discounted.
     step_up_per_mille: u64,
     /// `c↓`, at most [`PRICE_STEP_PER_MILLE`].
@@ -68,8 +69,8 @@ pub struct BasePriceRule {
 pub enum BasePriceRuleError {
     /// `gas_target` is above `block_gas_limit`.
     TargetAboveLimit {
-        gas_target: u64,
-        block_gas_limit: u64,
+        gas_target: GasAmount,
+        block_gas_limit: GasAmount,
     },
     /// `step_down_per_mille` is above [`PRICE_STEP_PER_MILLE`]: an empty block would take the
     /// price below zero.
@@ -126,8 +127,8 @@ impl BasePriceRule {
     /// Refuses a target above the limit, a down-step above the whole price, an up-step below
     /// the down-step, and steps so large that the update could overflow at the largest price.
     pub fn new(
-        block_gas_limit: u64,
-        gas_target: u64,
+        block_gas_limit: GasAmount,
+        gas_target: GasAmount,
         step_up_per_mille: u64,
         step_down_per_mille: u64,
         min_base_price: NonZeroU64,
@@ -152,14 +153,14 @@ impl BasePriceRule {
         // `next` multiplies a price by a step and by the gas on one side of the target: at most
         // the room above the target going up, and the target itself going down.
         let largest_price = u128::from(u64::MAX);
-        let room_above_target = u128::from(block_gas_limit - gas_target);
+        let room_above_target = u128::from(block_gas_limit.0 - gas_target.0);
         if largest_price
             .checked_mul(u128::from(step_up_per_mille))
             .and_then(|product| product.checked_mul(room_above_target))
             .is_none()
             || largest_price
                 .checked_mul(u128::from(step_down_per_mille))
-                .and_then(|product| product.checked_mul(u128::from(gas_target)))
+                .and_then(|product| product.checked_mul(u128::from(gas_target.0)))
                 .is_none()
         {
             return Err(BasePriceRuleError::StepTooLargeForTheGas);
@@ -177,8 +178,8 @@ impl BasePriceRule {
     /// where the parent's is lower.
     pub const fn constant(price: NonZeroU64) -> Self {
         Self {
-            block_gas_limit: 0,
-            gas_target: 0,
+            block_gas_limit: GasAmount(0),
+            gas_target: GasAmount(0),
             step_up_per_mille: 0,
             step_down_per_mille: 0,
             min_base_price: price,
@@ -187,13 +188,13 @@ impl BasePriceRule {
 
     /// The base price of a block whose parent used `parent_gas` at `parent_base_price`. Gas
     /// above the limit counts as the limit. A result above `u64::MAX` is `u64::MAX`.
-    pub fn next(&self, parent_gas: u64, parent_base_price: u64) -> u64 {
+    pub fn next(&self, parent_gas: GasAmount, parent_base_price: u64) -> u64 {
         let price = u128::from(parent_base_price);
-        let gas = u128::from(parent_gas);
-        let target = u128::from(self.gas_target);
+        let gas = u128::from(parent_gas.0);
+        let target = u128::from(self.gas_target.0);
         let per_mille = u128::from(PRICE_STEP_PER_MILLE);
         let next = if gas >= target {
-            let room = u128::from(self.block_gas_limit) - target;
+            let room = u128::from(self.block_gas_limit.0) - target;
             let gas_above_target = (gas - target).min(room);
             let step = u128::from(self.step_up_per_mille);
             if gas_above_target == 0 || step == 0 {

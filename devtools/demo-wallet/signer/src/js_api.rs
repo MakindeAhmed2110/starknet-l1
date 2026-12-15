@@ -191,7 +191,7 @@ pub fn seed_length(scheme_name: &str) -> Result<usize, JsError> {
 /// measures a block's fill against, since the API does not report it.
 #[wasm_bindgen(js_name = blockGasLimit)]
 pub fn block_gas_limit() -> u64 {
-    ledger_core::BLOCK_GAS_LIMIT
+    ledger_core::BLOCK_GAS_LIMIT.0
 }
 
 fn scheme_named(name: &str) -> Result<SignatureScheme, JsError> {

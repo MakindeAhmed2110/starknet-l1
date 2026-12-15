@@ -2,6 +2,7 @@
 //! candidates it makes for the reward addresses miners name, and storing its own block once a
 //! proof of work comes for one.
 
+use ledger_core::GasPrice;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -352,7 +353,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         &self,
         producer: &ProducerState,
         selected: Vec<TxHash>,
-        base_price: u128,
+        base_price: GasPrice,
         timestamp: u64,
     ) -> Option<(BuiltBlock, Vec<TxHash>)> {
         let tip = self.chain.tip();
@@ -459,7 +460,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         let built = (self.is_synced() && stamped_in_bound)
             .then_some(())
             .and_then(|()| {
-                let base_price = self.rules.next_base_price(&tip_header.header);
+                let header_base_price = self.rules.next_base_price(&tip_header.header);
+                let base_price = GasPrice(u128::from(header_base_price));
                 // Every ancestor of the tip is in the chain, so only a rule that reads further
                 // than genesis gives no target here. There is then no block to build.
                 let target = self
@@ -474,8 +476,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                     .iter()
                     .filter(|(_, entry)| entry.first_seen <= mature_before)
                     .filter_map(|(tx_id, entry)| {
-                        let priority_fee =
-                            priority_fee(entry.price, entry.priority, u128::from(base_price))?;
+                        let priority_fee = priority_fee(entry.price, entry.priority, base_price)?;
                         Some(TemplateCandidate {
                             tx_id: *tx_id,
                             gas: entry.gas,
@@ -490,10 +491,10 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                     self.config.max_txs_per_block,
                 );
                 let (built_block, failed) =
-                    self.template_block(producer, tx_ids, u128::from(base_price), timestamp)?;
+                    self.template_block(producer, tx_ids, base_price, timestamp)?;
                 let shared = Arc::new(SharedTemplate::new(
                     tip,
-                    base_price,
+                    header_base_price,
                     target,
                     timestamp,
                     built_block.tx_list.clone(),

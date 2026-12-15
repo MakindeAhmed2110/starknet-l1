@@ -15,10 +15,11 @@ use crate::authorization::{Authorization, AuthorizationError, MAX_AUTHORIZATION_
 use crate::encoding::{Decode, DecodeError, Encode, Reader, decode_option, encode_option};
 use crate::hash::{DIGEST_LEN, DomainTag, LedgerHash};
 use crate::metadata::{METADATA_BYTES, Metadata};
+use crate::quantities::{GAS_PRICE_BYTES, GasPrice};
 use crate::signer_set::{BySignerSet, SignerSet};
 use crate::transaction::{
-    AMOUNT_BYTES, Address, Amount, KeyHash, MAX_RECIPIENTS, NONCE_BYTES, Nonce, TRANSFER_BYTES,
-    Transfers, TxHash, have_positive_amounts,
+    Address, KeyHash, MAX_RECIPIENTS, NONCE_BYTES, Nonce, TRANSFER_BYTES, Transfers, TxHash,
+    have_positive_amounts,
 };
 
 /// Domain tag of an action's hash.
@@ -109,7 +110,7 @@ const NETWORK_BYTES: usize = 8;
 /// the nonce, the two prices, the signer set
 /// and the action's tag.
 const ACTION_BODY_FIXED_BYTES: usize =
-    VERSION_BYTES + NETWORK_BYTES + DIGEST_LEN + NONCE_BYTES + 2 * AMOUNT_BYTES + 1 + 1;
+    VERSION_BYTES + NETWORK_BYTES + DIGEST_LEN + NONCE_BYTES + 2 * GAS_PRICE_BYTES + 1 + 1;
 /// Bytes of an encoded [`Transfers`] with [`MAX_RECIPIENTS`] transfers, with its `u32` count.
 const MAX_TRANSFERS_BYTES: usize = 4 + MAX_RECIPIENTS * TRANSFER_BYTES;
 /// Longest payload of an [`Action`]: the longer of a full transfer list and a definition change.
@@ -286,9 +287,9 @@ pub struct ActionBody {
     pub nonce: Nonce,
     /// The most the transaction pays per unit of gas; a block includes it only if its base
     /// price is at most this. The block's base price times the gas is burned.
-    pub price: Amount,
+    pub price: GasPrice,
     /// The most of `price`, per unit of gas, that goes to the block's producer.
-    pub priority: Amount,
+    pub priority: GasPrice,
     /// Who signs this action (`docs/agents/ACCOUNT_TX_DESIGN.md`, part 1): the sender's own
     /// keys ([`SignerSet::Owner`]), those and the guardian of the sender's definition beside
     /// them ([`SignerSet::Both`], AS-N-09), or the guardian alone ([`SignerSet::Guardian`]),
@@ -424,8 +425,8 @@ impl Decode for ActionBody {
         let network = NetworkId::decode_from(reader)?;
         let sender = Address::decode_from(reader)?;
         let nonce = Nonce::decode_from(reader)?;
-        let price = Amount::decode_from(reader)?;
-        let priority = Amount::decode_from(reader)?;
+        let price = GasPrice::decode_from(reader)?;
+        let priority = GasPrice::decode_from(reader)?;
         let signer_set = SignerSet::decode_from(reader)?;
         Ok(Self {
             version,

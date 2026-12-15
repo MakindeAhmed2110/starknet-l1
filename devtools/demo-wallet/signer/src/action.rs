@@ -15,10 +15,10 @@ use ledger_core::transaction::MAX_RECIPIENTS;
 use ledger_core::transaction_kinds::Transaction;
 use ledger_core::{
     AccountAuthorization, AccountDefinition, Action, ActionBody, Address, AlertLevel, Amount,
-    DelayedTransfer, Encode, GasEffect, MAX_ALERT_LEVEL, Metadata, NetworkId, Nonce, SignerSet,
-    SigningError, SigningKey, TransactionVersion, Transfer, Transfers, TxHash, action_gas,
-    action_least_gas, action_max_cost, action_max_gas, fee_in_block, max_fee, num_new_recipients,
-    num_required_signatures,
+    DelayedTransfer, Encode, GasEffect, GasPrice, MAX_ALERT_LEVEL, Metadata, NetworkId, Nonce,
+    SignerSet, SigningError, SigningKey, TransactionVersion, Transfer, Transfers, TxHash,
+    action_gas, action_least_gas, action_max_cost, action_max_gas, fee_in_block, max_fee,
+    num_new_recipients, num_required_signatures,
 };
 use serde::{Deserialize, Serialize};
 
@@ -244,8 +244,8 @@ pub fn action_body(
         network: NetworkId(request.network),
         sender,
         nonce: Nonce(request.nonce),
-        price: Amount(amount_field("price", &request.price)?),
-        priority: Amount(amount_field("priority", &request.priority)?),
+        price: GasPrice(amount_field("price", &request.price)?),
+        priority: GasPrice(amount_field("priority", &request.priority)?),
         signer_set,
         action: action(&request.action)?,
         metadata,
@@ -449,7 +449,7 @@ pub fn preview_action(
         Action::Alert(_) => GasEffect::NOTHING,
     };
     let gas = action_gas(body, num_signatures, effect);
-    let base_price = amount_field("base price", &context.base_price)?;
+    let base_price = GasPrice(amount_field("base price", &context.base_price)?);
     let balance = amount_field("balance", &context.balance)?;
     let most_fee = max_fee(gas, body.price).ok_or(ActionError::Overflow)?;
     // The amounts and the most the fee can be: what the pool holds the balance to.
@@ -461,20 +461,19 @@ pub fn preview_action(
     // A fee in the block is `gas` times the base price and the priority fee per gas, so the
     // burned part fits whenever the fee does, and the tip is what is left of it.
     let burned = fee_at_base.map(|_| {
-        u128::from(gas)
-            .checked_mul(base_price)
+        gas.checked_mul(base_price)
             .expect("gas times the base price is at most the fee in the block, which fits")
     });
     let tip = fee_at_base.zip(burned).map(|(fee, burned)| {
-        fee.checked_sub(burned)
+        fee.checked_sub(*burned)
             .expect("the fee in the block is at least gas times the base price")
     });
     Ok(ActionPreview {
         waits,
         body_bytes: body.encoded_len(),
-        gas,
-        least_gas: action_least_gas(body),
-        max_gas: action_max_gas(body, num_signatures),
+        gas: gas.0,
+        least_gas: action_least_gas(body).0,
+        max_gas: action_max_gas(body, num_signatures).0,
         total_amount: total_amount.to_string(),
         max_fee: most_fee.to_string(),
         fee_at_base_price: fee_at_base.map(|fee| fee.to_string()),

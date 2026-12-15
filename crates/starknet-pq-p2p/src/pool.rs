@@ -12,7 +12,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use ledger_core::SignerSet;
+use ledger_core::{GasAmount, GasPrice, SignerSet};
 
 use crate::hash::{Address, TxHash};
 use crate::units::PeerId;
@@ -27,12 +27,12 @@ pub struct PoolEntry {
     pub signer_set: SignerSet,
     /// Its gas at the tip's state when it was last placed. Along one chain the gas of a pool
     /// transaction never rises, so this bounds its gas in the next block.
-    pub gas: u64,
+    pub gas: GasAmount,
     /// The most the transaction pays per unit of gas: it fits a block iff
     /// `base_price <= price`.
-    pub price: u128,
+    pub price: GasPrice,
     /// The most of `price` that goes to the producer.
-    pub priority: u128,
+    pub priority: GasPrice,
     /// Encoded size of the transaction with its authorization.
     pub size_bytes: usize,
     /// Seconds since the Unix epoch.
@@ -43,7 +43,7 @@ pub struct PoolEntry {
 /// The priority fee per unit of gas a transaction with `price` and `priority` pays in a block
 /// at `base_price`: what `price` leaves above the base price, up to `priority`. `None` if the
 /// transaction is not eligible for that block: `price` is below `base_price`.
-pub fn priority_fee(price: u128, priority: u128, base_price: u128) -> Option<u128> {
+pub fn priority_fee(price: GasPrice, priority: GasPrice, base_price: GasPrice) -> Option<GasPrice> {
     Some(price.checked_sub(base_price)?.min(priority))
 }
 
@@ -62,14 +62,14 @@ pub struct TxPool {
     by_sender: HashMap<Address, TxHash>,
     /// (priority fee in the next block, transaction): the order of selection, highest first,
     /// and of eviction, lowest first. A transaction that is not eligible pays nothing.
-    by_priority_fee: BTreeSet<(u128, TxHash)>,
+    by_priority_fee: BTreeSet<(GasPrice, TxHash)>,
     bytes: usize,
     /// The base price of the next block, which `by_priority_fee` is computed at.
-    base_price: u128,
+    base_price: GasPrice,
     /// The `(price, priority)` of the transaction most recently evicted for lack of room. Its
     /// fields are kept, not its fee: the fee it would pay in the next block moves with the base
     /// price, like the fees it is compared with.
-    last_evicted: Option<(u128, u128)>,
+    last_evicted: Option<(GasPrice, GasPrice)>,
 }
 
 impl TxPool {
@@ -80,7 +80,7 @@ impl TxPool {
             by_sender: HashMap::new(),
             by_priority_fee: BTreeSet::new(),
             bytes: 0,
-            base_price: 0,
+            base_price: GasPrice(0),
             last_evicted: None,
         }
     }
@@ -118,7 +118,7 @@ impl TxPool {
     }
 
     /// Records the transaction's gas at the tip's state.
-    pub fn set_gas(&mut self, tx_id: TxHash, gas: u64) {
+    pub fn set_gas(&mut self, tx_id: TxHash, gas: GasAmount) {
         if let Some(entry) = self.entries.get_mut(&tx_id) {
             entry.gas = gas;
         }
@@ -129,13 +129,13 @@ impl TxPool {
     }
 
     /// The base price of the next block, as last given.
-    pub const fn base_price(&self) -> u128 {
+    pub const fn base_price(&self) -> GasPrice {
         self.base_price
     }
 
     /// Sets the base price of the next block and orders the pool again by the priority fees at
     /// that price (design §5.3 E6).
-    pub fn set_base_price(&mut self, base_price: u128) {
+    pub fn set_base_price(&mut self, base_price: GasPrice) {
         if base_price == self.base_price {
             return;
         }
@@ -144,7 +144,8 @@ impl TxPool {
             .entries
             .iter()
             .map(|(tx_id, entry)| {
-                let fee = priority_fee(entry.price, entry.priority, base_price).unwrap_or(0);
+                let fee =
+                    priority_fee(entry.price, entry.priority, base_price).unwrap_or(GasPrice(0));
                 (fee, *tx_id)
             })
             .collect();
@@ -152,20 +153,20 @@ impl TxPool {
 
     /// The priority fee per unit of gas a transaction with `price` and `priority` would pay in
     /// the next block: the pool's order. Zero if it is not eligible for that block.
-    pub fn priority_fee(&self, price: u128, priority: u128) -> u128 {
-        priority_fee(price, priority, self.base_price).unwrap_or(0)
+    pub fn priority_fee(&self, price: GasPrice, priority: GasPrice) -> GasPrice {
+        priority_fee(price, priority, self.base_price).unwrap_or(GasPrice(0))
     }
 
     /// The priority fee of a pool transaction in the next block, or `None` if it is not
     /// eligible for it.
-    pub fn eligible_priority_fee(&self, tx_id: TxHash) -> Option<u128> {
+    pub fn eligible_priority_fee(&self, tx_id: TxHash) -> Option<GasPrice> {
         let entry = self.entries.get(&tx_id)?;
         priority_fee(entry.price, entry.priority, self.base_price)
     }
 
     /// The priority fee the transaction most recently evicted for lack of room would pay in
     /// the next block, at the base price as last given.
-    pub fn last_evicted_priority_fee(&self) -> Option<u128> {
+    pub fn last_evicted_priority_fee(&self) -> Option<GasPrice> {
         self.last_evicted
             .map(|(price, priority)| self.priority_fee(price, priority))
     }
@@ -175,7 +176,7 @@ impl TxPool {
     /// enter: its fee is below `last_evicted_priority_fee`, or making room would evict a
     /// transaction paying as much or more (design §4.4 step 5). Empty when there is room
     /// already.
-    pub fn room_for(&self, size_bytes: usize, fee: u128) -> Option<Vec<TxHash>> {
+    pub fn room_for(&self, size_bytes: usize, fee: GasPrice) -> Option<Vec<TxHash>> {
         let mut count = self.entries.len().saturating_add(1);
         let mut bytes = self.bytes.saturating_add(size_bytes);
         if count <= self.limits.max_txs && bytes <= self.limits.max_bytes {

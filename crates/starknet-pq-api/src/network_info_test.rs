@@ -1,5 +1,5 @@
 use ledger_core::{
-    AlertDelays, Amount, BLOCK_GAS_LIMIT, DelayBounds, DelayParams, TipCaps, WatchtowerWhitelist,
+    AlertDelays, BLOCK_GAS_LIMIT, DelayBounds, DelayParams, GasPrice, TipCaps, WatchtowerWhitelist,
 };
 use serde_json::json;
 use starknet_pq_p2p::hash::Address;
@@ -15,8 +15,8 @@ fn gives_every_parameter_of_the_rules_of_delays_in_seconds_hex_and_decimal_strin
         AlertDelays::new(&[86_400, 172_800, 604_800]).expect("three steps in increasing order"),
         WatchtowerWhitelist::new(&watchtowers).expect("two addresses in increasing order"),
         TipCaps {
-            max_config_change_tip: Amount(1_000),
-            max_alert_tip: Amount(2_000),
+            max_config_change_tip: GasPrice(1_000),
+            max_alert_tip: GasPrice(2_000),
         },
         BLOCK_GAS_LIMIT,
     )
@@ -36,7 +36,7 @@ fn gives_every_parameter_of_the_rules_of_delays_in_seconds_hex_and_decimal_strin
             ],
             "max_config_change_tip": "1000",
             "max_alert_tip": "2000",
-            "block_release_gas_limit": BLOCK_GAS_LIMIT,
+            "block_release_gas_limit": BLOCK_GAS_LIMIT.0,
         })
     );
 }
@@ -49,8 +49,8 @@ fn gives_an_empty_list_for_a_network_with_no_watchtower() {
         AlertDelays::new(&[4, 6, 8]).expect("three steps in increasing order"),
         WatchtowerWhitelist::EMPTY,
         TipCaps {
-            max_config_change_tip: Amount(1),
-            max_alert_tip: Amount(1),
+            max_config_change_tip: GasPrice(1),
+            max_alert_tip: GasPrice(1),
         },
         BLOCK_GAS_LIMIT,
     )

@@ -59,7 +59,7 @@ fn genesis_differs_per_network_and_carries_the_target_and_no_transactions() {
     assert_eq!(genesis_7.timestamp, GENESIS_TIMESTAMP);
     assert_eq!(genesis_7.base_price, BASE_PRICE);
     assert_eq!(genesis_7.tx_list_commitment, tx_list_root(&[]));
-    assert_eq!(genesis_7.gas, 0);
+    assert_eq!(genesis_7.gas, GasAmount(0));
     assert_eq!(params(7, 10).genesis(), genesis_7);
 }
 
@@ -645,7 +645,7 @@ fn test_a_stored_chain_is_bound_to_each_delay_parameter() {
                  steps: &[u64],
                  watchtowers: &[Address],
                  tips: [u128; 2],
-                 block_release_gas_limit: u64| {
+                 block_release_gas_limit: GasAmount| {
         let [min_transfer, max_transfer, max_owner, max_recovery, grid] = bounds;
         DelayParams::new(
             DelayBounds::new(min_transfer, max_transfer, max_owner, max_recovery, grid)
@@ -653,8 +653,8 @@ fn test_a_stored_chain_is_bound_to_each_delay_parameter() {
             AlertDelays::new(steps).expect("steps in increasing order"),
             WatchtowerWhitelist::new(watchtowers).expect("sorted and distinct"),
             TipCaps {
-                max_config_change_tip: Amount(tips[0]),
-                max_alert_tip: Amount(tips[1]),
+                max_config_change_tip: GasPrice(tips[0]),
+                max_alert_tip: GasPrice(tips[1]),
             },
             block_release_gas_limit,
         )
@@ -798,7 +798,13 @@ fn test_a_stored_chain_is_bound_to_each_delay_parameter() {
         ),
         (
             "the release gas limit",
-            build(bounds, &steps, &watchtowers, tips, BLOCK_GAS_LIMIT - 1),
+            build(
+                bounds,
+                &steps,
+                &watchtowers,
+                tips,
+                GasAmount(BLOCK_GAS_LIMIT.0 - 1),
+            ),
         ),
     ];
     let mut lines = vec![line];

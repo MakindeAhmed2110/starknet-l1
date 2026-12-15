@@ -3,7 +3,7 @@
 use fakes::{FAKE_NETWORK, FakeTxGenerator};
 use ledger_core::{
     AccountAuthorization, AccountDefinition, AccountDelays, ConfigInForce, ConfigRowError,
-    DecodeError, DefinitionChange, DelayParams, Encode as _, NetworkId, PendingChange,
+    DecodeError, DefinitionChange, DelayParams, Encode as _, GasAmount, NetworkId, PendingChange,
     PendingChangeTiming, PendingNotDue, RecoveryDelay, SignatureScheme, SignerSet, SigningKey,
     WatchtowerWhitelist, decode_exact,
 };
@@ -64,12 +64,12 @@ pub(super) const FUNDS: u128 = 10_000_000;
 /// `(1 + t) × gas()` on top of the amount it sends, of which `t × gas()` goes to the block's
 /// producer.
 pub(super) fn gas() -> u128 {
-    u128::from(one_transfer_gas())
+    u128::from(one_transfer_gas().0)
 }
 
 /// The gas of a test transaction whose transfer creates the recipient's record, as a `u128`.
 fn gas_creating() -> u128 {
-    u128::from(one_transfer_gas_creating())
+    u128::from(one_transfer_gas_creating().0)
 }
 
 /// A config whose genesis state funds account `seed` with `balance`, for each pair.
@@ -254,7 +254,7 @@ pub(super) fn deliver<S: Storage>(
 /// gas of transactions that create no record: every recipient has one already. `salt` tells
 /// siblings apart.
 pub(super) fn block_on(parent: BlockHash, txs: &[&Transaction], salt: u64) -> RelayedBlock {
-    let gas: u64 = txs.iter().map(|tx| gas_of(tx.action_body(), 0)).sum();
+    let gas: u64 = txs.iter().map(|tx| gas_of(tx.action_body(), 0).0).sum();
     block_with_gas(parent, txs, salt, u128::from(gas))
 }
 
@@ -274,7 +274,7 @@ pub(super) fn block_with_gas(
         BlockHeader {
             tx_list_commitment: tx_list_root(&tx_list),
             release_commitment: release_commitment(&[]),
-            gas: u64::try_from(gas).unwrap(),
+            gas: GasAmount(u64::try_from(gas).unwrap()),
             reward_address: address(PRODUCER),
             timestamp: NOW + salt,
             ..header(parent, salt)
@@ -305,7 +305,7 @@ fn below_base_price(from: u8, to: u8) -> Transaction {
     signed_by(
         from,
         ActionBody {
-            price: Amount(0),
+            price: GasPrice(0),
             ..body(from, 0, 0, to, 100)
         },
     )
@@ -1002,7 +1002,7 @@ fn a_network_of_two_schemes_admits_both_and_puts_them_in_one_block() {
     let mut expected = vec![blake2s_tx.tx_hash(), sha2_tx.tx_hash()];
     expected.sort();
     assert_eq!(tx_ids, expected);
-    assert_eq!(template.header.gas, 2 * one_transfer_gas());
+    assert_eq!(template.header.gas, GasAmount(2 * one_transfer_gas().0));
     let candidate = mine_candidate(&mut node, address(PRODUCER), NOW + 2);
     assert_eq!(candidate.header, template.header);
     assert_eq!(balance(&node, 3), FUNDS + 200);
@@ -1222,34 +1222,50 @@ fn a_block_that_lists_a_refused_transaction_is_fetched_and_applied() {
 #[test]
 fn the_replacement_margin_is_exact_up_to_the_largest_values() {
     // Strictly higher, and by at least the margin.
-    assert!(!is_bumped(100, 100, 10));
-    assert!(!is_bumped(99, 100, 10));
-    assert!(!is_bumped(109, 100, 10));
-    assert!(is_bumped(110, 100, 10));
+    assert!(!is_bumped(GasPrice(100), GasPrice(100), 10));
+    assert!(!is_bumped(GasPrice(99), GasPrice(100), 10));
+    assert!(!is_bumped(GasPrice(109), GasPrice(100), 10));
+    assert!(is_bumped(GasPrice(110), GasPrice(100), 10));
     // The required increase is rounded up: 10% of 101 is 10.1.
-    assert!(!is_bumped(111, 101, 10));
-    assert!(is_bumped(112, 101, 10));
+    assert!(!is_bumped(GasPrice(111), GasPrice(101), 10));
+    assert!(is_bumped(GasPrice(112), GasPrice(101), 10));
     // From zero, and at a margin of zero, any increase.
-    assert!(is_bumped(1, 0, 10));
-    assert!(!is_bumped(0, 0, 10));
-    assert!(is_bumped(101, 100, 0));
-    assert!(!is_bumped(100, 100, 0));
+    assert!(is_bumped(GasPrice(1), GasPrice(0), 10));
+    assert!(!is_bumped(GasPrice(0), GasPrice(0), 10));
+    assert!(is_bumped(GasPrice(101), GasPrice(100), 0));
+    assert!(!is_bumped(GasPrice(100), GasPrice(100), 0));
 
     // Where `old × 100` no longer fits a `u128`, the margin still holds.
     let old = u128::MAX / 100 + 1;
     let required_increase = old.div_ceil(10);
-    assert!(!is_bumped(old + 1, old, 10));
-    assert!(!is_bumped(old + required_increase - 1, old, 10));
-    assert!(is_bumped(old + required_increase, old, 10));
+    assert!(!is_bumped(GasPrice(old + 1), GasPrice(old), 10));
+    assert!(!is_bumped(
+        GasPrice(old + required_increase - 1),
+        GasPrice(old),
+        10
+    ));
+    assert!(is_bumped(
+        GasPrice(old + required_increase),
+        GasPrice(old),
+        10
+    ));
     let old = u128::MAX / 2;
-    assert!(!is_bumped(old + 1, old, 10));
-    assert!(!is_bumped(old + old / 10, old, 10));
-    assert!(is_bumped(old + old / 10 + 1, old, 10));
+    assert!(!is_bumped(GasPrice(old + 1), GasPrice(old), 10));
+    assert!(!is_bumped(GasPrice(old + old / 10), GasPrice(old), 10));
+    assert!(is_bumped(GasPrice(old + old / 10 + 1), GasPrice(old), 10));
     // An increase no `u128` reaches.
-    assert!(!is_bumped(u128::MAX, u128::MAX / 2, 200));
-    assert!(!is_bumped(u128::MAX, u128::MAX - 1, 10));
-    assert!(!is_bumped(u128::MAX, 1 << 100, u64::MAX));
-    assert!(is_bumped(u128::MAX, u128::MAX / 2, 100));
+    assert!(!is_bumped(
+        GasPrice(u128::MAX),
+        GasPrice(u128::MAX / 2),
+        200
+    ));
+    assert!(!is_bumped(GasPrice(u128::MAX), GasPrice(u128::MAX - 1), 10));
+    assert!(!is_bumped(
+        GasPrice(u128::MAX),
+        GasPrice(1 << 100),
+        u64::MAX
+    ));
+    assert!(is_bumped(GasPrice(u128::MAX), GasPrice(u128::MAX / 2), 100));
 }
 
 #[test]
@@ -1298,8 +1314,8 @@ fn a_huge_priority_is_not_replaced_without_the_margin() {
         signed_by(
             1,
             ActionBody {
-                price: Amount(price),
-                priority: Amount(priority),
+                price: GasPrice(price),
+                priority: GasPrice(priority),
                 ..body(1, 0, 0, 2, 100)
             },
         )
@@ -1331,7 +1347,7 @@ fn a_higher_price_replaces_the_pool_transaction_and_the_other_waits() {
     let priority_only = signed_by(
         1,
         ActionBody {
-            priority: Amount(20),
+            priority: GasPrice(20),
             ..cheap.action_body().clone()
         },
     );
@@ -1372,7 +1388,7 @@ fn a_tip_change_keeps_the_pool_transaction_over_a_waiting_one_that_does_not_meet
     let rival = signed_by(
         1,
         ActionBody {
-            priority: Amount(20),
+            priority: GasPrice(20),
             ..pooled.action_body().clone()
         },
     );
@@ -1485,7 +1501,7 @@ fn requests_fall_back_on_not_found_timeout_and_disconnect() {
 fn node_with_senders(count: u8) -> TestNode {
     let accounts: Vec<(u8, u128)> = (1..=count).map(|seed| (seed, FUNDS)).collect();
     let mut config = funded(&accounts);
-    config.block_gas_limit = u64::from(count) * one_transfer_gas_creating();
+    config.block_gas_limit = GasAmount(u64::from(count) * one_transfer_gas_creating().0);
     config.max_txs_per_block = usize::from(count);
     config.pool_limits.max_txs = usize::from(count);
     node_with(config)
@@ -4037,7 +4053,7 @@ fn blocks_breaking_a_rule_on_their_transactions_are_invalid_without_penalty() {
 
     // The header's gas is above the block gas limit.
     let mut over_limit = block_on(node.tip().hash, &[&first], 1);
-    over_limit.header.gas = node.config().block_gas_limit + 1;
+    over_limit.header.gas = GasAmount(node.config().block_gas_limit.0 + 1);
     let over_limit = mined_again(over_limit);
     assert!(announce(&mut node, peer, &over_limit).is_empty());
     assert_eq!(node.metrics().invalid_blocks, 1);
@@ -4834,8 +4850,8 @@ fn after_a_revert_a_pool_transaction_whose_recipient_lost_its_record_is_checked_
     // the record. The body's price is 5 per unit of gas.
     let amount = 100;
     let to_nine = transaction(2, 0, 2, 9, amount);
-    let covers_existing = amount + gas() * *to_nine.action_body().price;
-    assert!(covers_existing < amount + gas_creating() * *to_nine.action_body().price);
+    let covers_existing = amount + gas() * to_nine.action_body().price.0;
+    assert!(covers_existing < amount + gas_creating() * to_nine.action_body().price.0);
     let mut node = node_with(funded(&[(1, FUNDS), (2, covers_existing)]));
     let peer = pool_peer(&mut node, 1);
     let genesis = node.tip().hash;
@@ -5319,7 +5335,7 @@ fn the_first_block_is_empty_and_its_reward_is_the_first_balance() {
     let template = templates(&node.drain_actions()).pop().unwrap().unwrap();
     assert_eq!(template.height, Height(1));
     assert!(template.tx_list.is_empty());
-    assert_eq!(template.header.gas, 0);
+    assert_eq!(template.header.gas, GasAmount(0));
     assert_eq!(template.header.reward_address, address(PRODUCER));
     assert_eq!(balance(&node, PRODUCER), 0);
 
@@ -5375,7 +5391,7 @@ fn a_template_takes_pool_transactions_by_price_and_an_own_block_goes_to_all_peer
     // second one finds it. The header's gas is the selection executed in order.
     assert_eq!(
         template.header.gas,
-        one_transfer_gas_creating() + one_transfer_gas()
+        GasAmount(one_transfer_gas_creating().0 + one_transfer_gas().0)
     );
     assert_eq!(
         template.header.tx_list_commitment,
@@ -7931,7 +7947,7 @@ fn test_a_template_leaves_out_a_transaction_that_fails_and_the_last_ones_above_t
             selection: selection.to_vec(),
             grid_cell,
             content: BlockContent {
-                gas,
+                gas: GasAmount(gas),
                 tx_list_commitment: tx_list_root(&tx_list),
                 release_commitment: no_release,
                 // Each pays its priority of 2 per unit of gas: the price is far above the base.
@@ -7944,9 +7960,9 @@ fn test_a_template_leaves_out_a_transaction_that_fails_and_the_last_ones_above_t
     // The failing transaction is left out and named, and the two others are the block.
     let kept = vec![first.tx_hash(), third.tx_hash()];
     assert_eq!(
-        node.template_block(producer, selected.clone(), 1, NOW + 1),
+        node.template_block(producer, selected.clone(), GasPrice(1), NOW + 1),
         Some((
-            block_of(&kept, &kept, 2 * one_transfer_gas()),
+            block_of(&kept, &kept, 2 * one_transfer_gas().0),
             vec![ahead.tx_hash()]
         ))
     );
@@ -7960,9 +7976,9 @@ fn test_a_template_leaves_out_a_transaction_that_fails_and_the_last_ones_above_t
         third.tx_hash(),
     ];
     assert_eq!(
-        node.template_block(producer, with_failures, 1, NOW + 1),
+        node.template_block(producer, with_failures, GasPrice(1), NOW + 1),
         Some((
-            block_of(&kept, &kept, 2 * one_transfer_gas()),
+            block_of(&kept, &kept, 2 * one_transfer_gas().0),
             vec![again.tx_hash(), ahead.tx_hash()]
         ))
     );
@@ -7971,7 +7987,7 @@ fn test_a_template_leaves_out_a_transaction_that_fails_and_the_last_ones_above_t
         node.template_block(
             producer,
             vec![far_ahead.tx_hash(), ahead.tx_hash()],
-            1,
+            GasPrice(1),
             NOW + 1
         ),
         Some((
@@ -7984,20 +8000,20 @@ fn test_a_template_leaves_out_a_transaction_that_fails_and_the_last_ones_above_t
     // not fail, so it is not named and stays in the selection the block is kept under. At
     // exactly their gas both stay.
     let producer_state = node.producer.take().expect("a producing node");
-    node.config.block_gas_limit = 2 * one_transfer_gas();
+    node.config.block_gas_limit = GasAmount(2 * one_transfer_gas().0);
     assert_eq!(
-        node.template_block(&producer_state, selected.clone(), 1, NOW + 1),
+        node.template_block(&producer_state, selected.clone(), GasPrice(1), NOW + 1),
         Some((
-            block_of(&kept, &kept, 2 * one_transfer_gas()),
+            block_of(&kept, &kept, 2 * one_transfer_gas().0),
             vec![ahead.tx_hash()]
         ))
     );
-    node.config.block_gas_limit = 2 * one_transfer_gas() - 1;
+    node.config.block_gas_limit = GasAmount(2 * one_transfer_gas().0 - 1);
     let only_first = vec![first.tx_hash()];
     assert_eq!(
-        node.template_block(&producer_state, selected, 1, NOW + 1),
+        node.template_block(&producer_state, selected, GasPrice(1), NOW + 1),
         Some((
-            block_of(&kept, &only_first, one_transfer_gas()),
+            block_of(&kept, &only_first, one_transfer_gas().0),
             vec![ahead.tx_hash()]
         ))
     );
@@ -8013,17 +8029,17 @@ fn test_the_stronger_signer_set_takes_the_accounts_place_in_the_pool_whatever_th
         sender: address(1),
         nonce: 0,
         signer_set,
-        gas: 15,
-        price: 100,
-        priority: 50,
+        gas: GasAmount(15),
+        price: GasPrice(100),
+        priority: GasPrice(50),
         size_bytes: 100,
         first_seen: NOW,
         announced_by: BTreeSet::new(),
     };
     let offered = |signer_set: SignerSet, price: u128, priority: u128| ActionBody {
         signer_set,
-        price: Amount(price),
-        priority: Amount(priority),
+        price: GasPrice(price),
+        priority: GasPrice(priority),
         ..body(1, 0, 0, 2, 100)
     };
     assert_eq!(
@@ -8756,8 +8772,8 @@ fn test_a_fake_guarded_accounts_co_signed_transfer_waits_and_is_released() {
         ))]);
     // Priced for every base price of the test chain.
     let priced = |body: ActionBody| ActionBody {
-        price: Amount(MAX_BASE_PRICE),
-        priority: Amount(0),
+        price: GasPrice(MAX_BASE_PRICE),
+        priority: GasPrice(0),
         ..body
     };
 

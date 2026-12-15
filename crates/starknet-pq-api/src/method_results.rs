@@ -2,14 +2,14 @@
 //! amounts and prices as decimal strings.
 
 use ledger_core::{
-    AlertDelays, AlertLevel, Encode, KeyHash, Metadata, TimeGrid, TransactionVersion,
+    AlertDelays, AlertLevel, Encode, GasPrice, KeyHash, Metadata, TimeGrid, TransactionVersion,
 };
 use serde::Serialize;
 use starknet_pq_net::service::{AccountAtTip, BlockContents, BlockParts, TipWithHeader, TxStatus};
 use starknet_pq_p2p::hash::{Address, TxHash};
 use starknet_pq_p2p::release_outcome::{ReleaseEffect, ReleaseListEntry};
 use starknet_pq_p2p::storage::{AccountRecord, ChainTip};
-use starknet_pq_p2p::transaction::{Action, Amount, Nonce, TransactionBody, Transfer};
+use starknet_pq_p2p::transaction::{Action, Nonce, TransactionBody, Transfer};
 use starknet_pq_p2p::transfer_status::{DelayedState, DelayedStatus, DropReason, TransferEffect};
 use starknet_pq_p2p::tx_list_entry::TxListEntry;
 use starknet_pq_p2p::tx_placement::TxPlacement;
@@ -328,9 +328,9 @@ pub struct BodyResult {
     pub sender: Address,
     pub nonce: Nonce,
     /// The most the transaction pays per unit of gas.
-    pub price: Amount,
+    pub price: GasPrice,
     /// The most of `price`, per unit of gas, that goes to the block's producer.
-    pub priority: Amount,
+    pub priority: GasPrice,
     /// What the transaction does.
     pub action: ActionName,
     /// The transfers of a body whose `action` is `transfers`, each a `recipient` and an
@@ -561,7 +561,7 @@ impl BlockResult {
             height: block.stored.height.0,
             parent_hash: to_hex(header.parent_hash.as_bytes()),
             timestamp: header.timestamp,
-            gas: header.gas,
+            gas: header.gas.0,
             base_price: header.base_price.to_string(),
             reward_address: to_hex(header.reward_address.as_bytes()),
             tx_list_commitment: to_hex(header.tx_list_commitment.as_bytes()),

@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use ledger_core::ConfigRowError;
+use ledger_core::{ConfigRowError, GasPrice};
 use starknet_pq_authorization_proof::ProofVerifier;
 use starknet_pq_p2p::authorization_record::SignerKeys;
 use starknet_pq_p2p::block::BlockHeader;
@@ -134,7 +134,7 @@ pub struct TipWithHeader {
     pub tip: ChainTip,
     pub header: BlockHeader,
     /// The base price the next block will carry, from the consensus rules.
-    pub next_base_price: u128,
+    pub next_base_price: GasPrice,
 }
 
 /// Where the node holds a transaction, and the tip it looked at.

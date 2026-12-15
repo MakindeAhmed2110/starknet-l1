@@ -1,8 +1,8 @@
 use ledger_core::{
     AccountDefinitionError, AccountDelays, ActionBodyError, BoundedVec, ConfigInForce,
     DefinitionChange, DefinitionDelayError, DelayBounds, DelayParams, DelayedTransfer,
-    DelayedTransferKey, MAX_BLOCK_TIMESTAMP, Metadata, PendingChange, PendingNotDue, RecoveryDelay,
-    SignerSet, delayed_transfer_weight,
+    DelayedTransferKey, GasAmount, GasPrice, MAX_BLOCK_TIMESTAMP, Metadata, PendingChange,
+    PendingNotDue, RecoveryDelay, SignerSet, delayed_transfer_weight,
 };
 
 use proptest::prelude::*;
@@ -161,8 +161,11 @@ fn test_an_account_with_no_config_row_has_its_initial_config() {
     // One signature, a body of 136 bytes, the sender's balance change, one credit and one
     // new record.
     let gas = 50_000 + 136 * 16 + 500 + 500 + 20_000;
-    assert_eq!(applied.gas, vec![gas]);
-    assert_eq!(world.balance(alice.address), FUNDS - 700 - fee(gas));
+    assert_eq!(applied.gas, vec![GasAmount(gas)]);
+    assert_eq!(
+        world.balance(alice.address),
+        FUNDS - 700 - fee(GasAmount(gas))
+    );
     assert_eq!(world.nonce(alice.address), 1);
     assert_eq!(world.record(recipient), record(700, 0));
     assert_eq!(world.config(alice.address), None);
@@ -385,7 +388,7 @@ fn test_the_signer_is_a_key_of_the_config_and_one_signature_meets_its_threshold(
     // One signature is paid for.
     assert_eq!(
         applied.gas,
-        vec![base_gas(&by_second_key, 1) + 500 + 20_000]
+        vec![GasAmount(base_gas(&by_second_key, 1) + 500 + 20_000)]
     );
 
     // A transaction carries one signature per signer, so an account that asks for two has
@@ -578,7 +581,10 @@ fn test_a_recovery_waits_the_recovery_delay_and_then_its_keys_sign() {
     // watchtower and a recovery delay, 131 bytes.
     let recovered = with_key(&alice, 0x11);
     assert_eq!(recovered.encoded_len(), 131);
-    assert_eq!(applied.gas, vec![base_gas(&recovery, 1) + 131 * 64]);
+    assert_eq!(
+        applied.gas,
+        vec![GasAmount(base_gas(&recovery, 1) + 131 * 64)]
+    );
     // The sender pays.
     assert_eq!(world.balance(alice.address), FUNDS - fee(applied.gas[0]));
     assert_eq!(world.balance(guardian.address), FUNDS);
@@ -651,7 +657,9 @@ fn test_a_recovery_is_signed_by_a_key_of_the_guardians_config_in_force_at_its_th
     let by_third_key = recovery.clone().with_custodian_signer(key_hash(0x23));
     assert_eq!(
         world.check(START, &by_third_key),
-        Ok(base_gas(&by_third_key, 1) + alice.definition().encoded_len() as u64 * 64)
+        Ok(GasAmount(
+            base_gas(&by_third_key, 1) + alice.definition().encoded_len() as u64 * 64
+        ))
     );
     // The guardian raises its threshold to two, in force at once: one signature, which is
     // what a transaction carries, no longer meets it.
@@ -815,7 +823,7 @@ fn test_metadata_changes_no_state_but_the_fee_of_its_bytes() {
                     StateRow::Account(address, record) if address == sender => StateRow::Account(
                         address,
                         AccountRecord {
-                            balance: Amount(*record.balance - fee(METADATA_GAS)),
+                            balance: Amount(*record.balance - fee(GasAmount(METADATA_GAS))),
                             ..record
                         },
                     ),
@@ -856,7 +864,7 @@ fn test_metadata_changes_no_state_but_the_fee_of_its_bytes() {
         assert_eq!(applied_with.tx_ids, vec![with.tx_id()], "{what}");
         assert_eq!(
             applied_with.gas,
-            vec![applied_without.gas[0] + METADATA_GAS],
+            vec![GasAmount(applied_without.gas[0].0 + METADATA_GAS)],
             "{what}"
         );
         assert_eq!(
@@ -870,7 +878,7 @@ fn test_metadata_changes_no_state_but_the_fee_of_its_bytes() {
         assert_eq!(queue.len(), num_queued, "{what}");
         assert_eq!(world_without.queue().len(), num_queued, "{what}");
         for (_, queued) in &queue {
-            assert_eq!(delayed_transfer_weight(queued), 40_500, "{what}");
+            assert_eq!(delayed_transfer_weight(queued), GasAmount(40_500), "{what}");
         }
 
         // The block that releases what waits: the release names the request by its ID, and
@@ -928,7 +936,7 @@ fn test_a_transfer_that_waits_is_queued_under_its_due_time_and_pays_its_weight()
     assert_eq!(
         (at_tip.gas, at_tip.delayed_request),
         (
-            gas,
+            GasAmount(gas),
             Some(DelayedRequest {
                 sender: alice.address,
                 cancel_count: 0,
@@ -937,10 +945,10 @@ fn test_a_transfer_that_waits_is_queued_under_its_due_time_and_pays_its_weight()
         )
     );
     let applied = world.apply(now, core::slice::from_ref(&tx)).unwrap();
-    assert_eq!(applied.gas, vec![gas]);
+    assert_eq!(applied.gas, vec![GasAmount(gas)]);
     assert_eq!(applied.releases, vec![]);
     // The fee is taken, the amount is not, and the recipient has nothing yet.
-    assert_eq!(world.balance(alice.address), FUNDS - fee(gas));
+    assert_eq!(world.balance(alice.address), FUNDS - fee(GasAmount(gas)));
     assert_eq!(world.nonce(alice.address), 2);
     assert_eq!(world.record(recipient), AccountRecord::default());
     assert_eq!(
@@ -984,7 +992,7 @@ fn test_a_transfer_to_a_record_that_exists_pays_for_no_record() {
     // Three credits, and one record for the two transfers to the one new address.
     assert_eq!(
         applied.gas,
-        vec![base_gas(&tx, 2) + 20_000 + 3 * 500 + 20_000]
+        vec![GasAmount(base_gas(&tx, 2) + 20_000 + 3 * 500 + 20_000)]
     );
     assert_eq!(world.queue()[0].1.num_records_paid_for(), 1);
     assert_eq!(world.queue()[0].0.release_time, START + 2 * HOUR);
@@ -1107,7 +1115,10 @@ fn test_an_account_with_no_delay_waits_under_an_active_alert_of_its_watchtower()
         .unwrap();
     assert_eq!(world.balance(fresh(0x51)), 5);
     assert_eq!(world.queue(), vec![]);
-    assert_eq!(applied.gas, vec![50_000 + 136 * 16 + 500 + 500 + 20_000]);
+    assert_eq!(
+        applied.gas,
+        vec![GasAmount(50_000 + 136 * 16 + 500 + 500 + 20_000)]
+    );
     // An alert in a block acts on the transfers after it, in the same block included.
     let later = transfer(&bob, 2, &[(fresh(0x51), 7)]);
     let applied = world
@@ -1116,7 +1127,10 @@ fn test_an_account_with_no_delay_waits_under_an_active_alert_of_its_watchtower()
             &[alert(&tower(2), 1, AlertLevel::Medium), later.clone()],
         )
         .unwrap();
-    assert_eq!(applied.gas[1], base_gas(&later, 1) + 20_000 + 500);
+    assert_eq!(
+        applied.gas[1],
+        GasAmount(base_gas(&later, 1) + 20_000 + 500)
+    );
     assert_eq!(world.balance(fresh(0x51)), 5);
     assert_eq!(world.queue()[0].0.release_time, START + GRID + 2 * DAY);
 }
@@ -1139,7 +1153,10 @@ fn test_a_config_change_takes_the_slot_and_is_in_force_once_it_is_due() {
     // One signature, the body, the balance change, and the bytes of the config it gives:
     // a key, a guardian and a watchtower, 123 bytes.
     assert_eq!(changed.encoded_len(), 123);
-    assert_eq!(applied.gas, vec![base_gas(&by_owner, 1) + 123 * 64]);
+    assert_eq!(
+        applied.gas,
+        vec![GasAmount(base_gas(&by_owner, 1) + 123 * 64)]
+    );
     assert_eq!(world.balance(alice.address), FUNDS - fee(applied.gas[0]));
     let row = AccountConfig::from_parts(
         alice.definition().clone(),
@@ -1545,8 +1562,8 @@ fn test_the_tip_of_a_change_and_of_an_alert_is_at_most_its_cap() {
     let (mut world, _guardian, alice) = guarded_world();
     let with_tip = |tx: Tx, priority: u128| {
         tx.with_body(|body| {
-            body.price = Amount(TIP_CAP + 5);
-            body.priority = Amount(priority);
+            body.price = GasPrice(TIP_CAP + 5);
+            body.priority = GasPrice(priority);
         })
     };
     for tx in [
@@ -1556,8 +1573,8 @@ fn test_the_tip_of_a_change_and_of_an_alert_is_at_most_its_cap() {
         assert_eq!(
             world.failure(START, &with_tip(tx.clone(), TIP_CAP + 1)),
             TxFailure::PriorityFeeAboveCap {
-                priority: Amount(TIP_CAP + 1),
-                cap: Amount(TIP_CAP)
+                priority: GasPrice(TIP_CAP + 1),
+                cap: GasPrice(TIP_CAP)
             }
         );
         world.apply(START, &[with_tip(tx, TIP_CAP)]).unwrap();
@@ -1770,11 +1787,11 @@ fn test_an_alert_writes_its_level_and_the_time_it_was_raised_to_the_senders_reco
     let applied = world.apply(now, &[raise]).unwrap();
     // One signature, a body of 85 bytes, the sender's balance change, and nothing else.
     let gas = 50_000 + 85 * 16 + 500;
-    assert_eq!(applied.gas, vec![gas]);
+    assert_eq!(applied.gas, vec![GasAmount(gas)]);
     assert_eq!(
         world.record(tower(1).address),
         AccountRecord {
-            balance: Amount(FUNDS - fee(gas)),
+            balance: Amount(FUNDS - fee(GasAmount(gas))),
             nonce: Nonce(2),
             alert_level: AlertLevel::Low,
             alert_raised_at: now,
@@ -1932,7 +1949,7 @@ fn test_fees_follow_the_base_price_and_a_price_below_it_is_refused() {
     let applied = world.apply_at_price(START, 4, &[tx]).unwrap();
     assert_eq!(world.balance(carol.address), FUNDS - fee(applied.gas[0]));
     assert_eq!(world.balance(PRODUCER), REWARD);
-    assert_eq!(applied.gas_sum(), u128::from(applied.gas[0]));
+    assert_eq!(applied.gas_sum(), u128::from(applied.gas[0].0));
 }
 
 // Blocks of generated actions: the properties of `.claude/rules/testing.md` on this ledger.
@@ -2013,7 +2030,7 @@ fn actors() -> (TestAccount, [TestAccount; 3]) {
 }
 
 /// A chain on which the [`actors`] and towers 1 and 2 have sent their first action.
-fn generated_world(block_release_gas_limit: u64) -> World {
+fn generated_world(block_release_gas_limit: GasAmount) -> World {
     let (guardian, senders) = actors();
     let mut world = World::on(params_with(&STEPS, block_release_gas_limit));
     world.seed_configured(&guardian);

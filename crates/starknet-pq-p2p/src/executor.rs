@@ -20,6 +20,7 @@
 //! What a transaction pays (design §4.2, §6.4): its gas at the block's base price, which is
 //! burned, and its gas at its priority fee, which goes to the block's producer.
 
+use ledger_core::{GasAmount, GasPrice};
 use std::collections::HashMap;
 
 use crate::block::BlockHeader;
@@ -41,7 +42,7 @@ use crate::tx_execution::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StateFailure {
     /// The header's `gas` is not the sum of the gas of its transactions, which is `found`.
-    GasMismatch { header_gas: u64, found: u128 },
+    GasMismatch { header_gas: GasAmount, found: u128 },
     /// The header's `gas` is above `block_gas_limit`.
     GasAboveLimit,
     /// The header's `release_commitment` is not the commitment to what the block's release
@@ -63,7 +64,7 @@ pub enum StateFailure {
 pub struct BlockFields {
     /// The header's `gas`: the sum of the gas of the transactions the block holds, at most
     /// the block gas limit.
-    pub gas: u64,
+    pub gas: GasAmount,
     /// The header's `release_commitment`: the commitment to the outcomes of the block's
     /// release phase.
     pub release_commitment: Digest,
@@ -143,12 +144,12 @@ impl Executor {
         storage: &impl StateStorage,
         rules: &impl ConsensusRules,
         params: &ExecutionParams,
-        block_gas_limit: u64,
+        block_gas_limit: GasAmount,
         header: &BlockHeader,
         transactions: &[SignedBody<'_>],
     ) -> Result<AppliedBlock, StateFailure> {
         let pricing = Pricing::InBlock {
-            base_price: u128::from(header.base_price),
+            base_price: GasPrice(u128::from(header.base_price)),
         };
         let mut state = BlockState::new(self, storage);
         let releases = run_release_phase(&mut state, params, header.timestamp)
@@ -213,8 +214,8 @@ impl Executor {
         &self,
         storage: &impl StateStorage,
         params: &ExecutionParams,
-        block_gas_limit: u64,
-        base_price: u128,
+        block_gas_limit: GasAmount,
+        base_price: GasPrice,
         now: u64,
         selection: &[SignedBody<'_>],
     ) -> Result<BlockFields, StateFailure> {
@@ -222,7 +223,7 @@ impl Executor {
         let releases = run_release_phase(&mut state, params, now)
             .map_err(|failure| StateFailure::Release { failure })?;
         let pricing = Pricing::InBlock { base_price };
-        let mut gas = 0u64;
+        let mut gas = GasAmount(0);
         let mut priority_fees = 0u128;
         let mut left_out = Vec::new();
         let mut failed = Vec::new();
@@ -430,7 +431,7 @@ fn execute_transactions(
             transaction.signers,
         )
         .map_err(|failure| StateFailure::Tx { index, failure })?;
-        gas_sum += u128::from(outcome.gas);
+        gas_sum += u128::from(outcome.gas.0);
         priority_fees = priority_fees
             .checked_add(outcome.priority_fee)
             .ok_or(StateFailure::Overflow { index })?;
@@ -465,12 +466,12 @@ fn check_release_commitment(header: &BlockHeader, expected: Digest) -> Result<()
 fn close_block(
     state: &mut BlockState<'_, impl StateStorage>,
     rules: &impl ConsensusRules,
-    block_gas_limit: u64,
+    block_gas_limit: GasAmount,
     header: &BlockHeader,
     block_totals: BlockTotals,
 ) -> Result<(), StateFailure> {
     // The Gas rule on the block: the header's gas is the sum, within the limit.
-    if block_totals.gas_sum != u128::from(header.gas) {
+    if block_totals.gas_sum != u128::from(header.gas.0) {
         return Err(StateFailure::GasMismatch {
             header_gas: header.gas,
             found: block_totals.gas_sum,

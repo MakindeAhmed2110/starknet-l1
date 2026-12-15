@@ -2,8 +2,8 @@
 
 use ledger_core::{
     AccountDefinition, AccountDefinitionError, AccountDelays, AccountRecord, Action, ActionBody,
-    Address, AlertLevel, Amount, DefinitionChange, NetworkId, Nonce, SignatureScheme, SignerSet,
-    SigningError, Transaction, TransactionVersion, Transfer, Transfers, action_max_cost,
+    Address, AlertLevel, Amount, DefinitionChange, GasPrice, NetworkId, Nonce, SignatureScheme,
+    SignerSet, SigningError, Transaction, TransactionVersion, Transfer, Transfers, action_max_cost,
     action_max_gas, num_required_signatures,
 };
 
@@ -12,11 +12,11 @@ use crate::rng::FakeRng;
 
 /// The lowest `price` per unit of gas [`FakeTxGenerator`] generates. A block whose base price
 /// is at most this can include every generated body.
-pub const MIN_FAKE_PRICE: Amount = Amount(1);
+pub const MIN_FAKE_PRICE: GasPrice = GasPrice(1);
 /// The highest `price` per unit of gas [`FakeTxGenerator`] generates.
-pub const MAX_FAKE_PRICE: Amount = Amount(10);
+pub const MAX_FAKE_PRICE: GasPrice = GasPrice(10);
 /// The highest `priority` per unit of gas [`FakeTxGenerator`] generates; the lowest is zero.
-pub const MAX_FAKE_PRIORITY: Amount = Amount(9);
+pub const MAX_FAKE_PRIORITY: GasPrice = GasPrice(9);
 
 /// The network every generated action is for (ASCII "FAKE"). No devnet runs on it by default.
 pub const FAKE_NETWORK: NetworkId = NetworkId(0x4641_4B45);
@@ -174,8 +174,8 @@ impl FakeTxGenerator {
             network: FAKE_NETWORK,
             sender: account.address(),
             nonce,
-            price: Amount(*MIN_FAKE_PRICE + u128::from(self.rng.below(10))),
-            priority: Amount(u128::from(self.rng.below(10))),
+            price: GasPrice(MIN_FAKE_PRICE.0 + u128::from(self.rng.below(10))),
+            priority: GasPrice(u128::from(self.rng.below(10))),
             signer_set,
             action,
             metadata: None,

@@ -2,6 +2,7 @@
 //! transactions are chosen.
 
 use core::cmp::Reverse;
+use ledger_core::{GasAmount, GasPrice};
 
 use crate::block::BlockHeader;
 use crate::hash::{Address, BlockHash, Digest, TxHash};
@@ -27,7 +28,7 @@ pub struct Template {
 /// timestamp in the same cell of the time grid has the same content, whoever it pays.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BlockContent {
-    pub gas: u64,
+    pub gas: GasAmount,
     pub tx_list_commitment: Digest,
     pub release_commitment: Digest,
     /// What the block's transactions pay its reward address above the block reward (design
@@ -102,9 +103,9 @@ pub struct TemplateCandidate {
     pub tx_id: TxHash,
     /// Its gas at the tip's state, which bounds the selection. Its gas inside the block is
     /// found by executing the selection.
-    pub gas: u64,
+    pub gas: GasAmount,
     /// What it pays the producer per unit of gas in this block.
-    pub priority_fee: u128,
+    pub priority_fee: GasPrice,
     /// Seconds since the Unix epoch.
     pub first_seen: u64,
 }
@@ -191,9 +192,9 @@ impl SharedTemplate {
 /// which the selection is bounded by: the block's own is found by executing them in this order.
 pub fn select_transactions(
     mut candidates: Vec<TemplateCandidate>,
-    block_gas_limit: u64,
+    block_gas_limit: GasAmount,
     max_txs: usize,
-) -> (Vec<TxHash>, u64) {
+) -> (Vec<TxHash>, GasAmount) {
     candidates.sort_by_key(|candidate| {
         (
             Reverse(candidate.priority_fee),
@@ -203,7 +204,7 @@ pub fn select_transactions(
     });
     candidates.dedup_by_key(|candidate| candidate.tx_id);
     let mut selected = Vec::new();
-    let mut gas = 0u64;
+    let mut gas = GasAmount(0);
     for candidate in candidates {
         if selected.len() >= max_txs {
             break;

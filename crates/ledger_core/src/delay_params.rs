@@ -12,7 +12,7 @@ use crate::alert_delays::AlertDelays;
 use crate::delay_bounds::DelayBounds;
 use crate::encoding::Encode;
 use crate::gas::MAX_DELAYED_TRANSFER_WEIGHT;
-use crate::transaction::Amount;
+use crate::quantities::{GasAmount, GasPrice};
 use crate::watchtower_whitelist::WatchtowerWhitelist;
 
 /// The caps on the priority fee per unit of gas of the two actions an account's thief could
@@ -22,10 +22,10 @@ use crate::watchtower_whitelist::WatchtowerWhitelist;
 pub struct TipCaps {
     /// `MAX_CONFIG_CHANGE_TIP`: the most a config change names as its priority fee per unit
     /// of gas, in base units. Inclusive.
-    pub max_config_change_tip: Amount,
+    pub max_config_change_tip: GasPrice,
     /// `MAX_ALERT_TIP`: the most an alert names as its priority fee per unit of gas, in base
     /// units. Inclusive.
-    pub max_alert_tip: Amount,
+    pub max_alert_tip: GasPrice,
 }
 
 /// Why values are not a network's [`DelayParams`].
@@ -34,7 +34,7 @@ pub enum DelayParamsError {
     /// `block_release_gas_limit` is below [`MAX_DELAYED_TRANSFER_WEIGHT`]: a block could
     /// never examine the heaviest delayed transfer, which would then stay first in the queue
     /// for good.
-    ReleaseGasLimitBelowHeaviestTransfer { block_release_gas_limit: u64 },
+    ReleaseGasLimitBelowHeaviestTransfer { block_release_gas_limit: GasAmount },
 }
 
 impl fmt::Display for DelayParamsError {
@@ -61,7 +61,7 @@ pub struct DelayParams {
     alert_delays: AlertDelays,
     watchtower_whitelist: WatchtowerWhitelist,
     tip_caps: TipCaps,
-    block_release_gas_limit: u64,
+    block_release_gas_limit: GasAmount,
 }
 
 impl DelayParams {
@@ -84,9 +84,9 @@ impl DelayParams {
         alert_delays: AlertDelays,
         watchtower_whitelist: WatchtowerWhitelist,
         tip_caps: TipCaps,
-        block_release_gas_limit: u64,
+        block_release_gas_limit: GasAmount,
     ) -> Result<Self, DelayParamsError> {
-        if block_release_gas_limit < MAX_DELAYED_TRANSFER_WEIGHT {
+        if block_release_gas_limit.0 < MAX_DELAYED_TRANSFER_WEIGHT.0 {
             return Err(DelayParamsError::ReleaseGasLimitBelowHeaviestTransfer {
                 block_release_gas_limit,
             });
@@ -123,12 +123,12 @@ impl DelayParams {
 
     /// `block_release_gas_limit`: the most weight of delayed transfers one block examines, in
     /// gas units. At least [`MAX_DELAYED_TRANSFER_WEIGHT`], so every transfer fits a block.
-    pub const fn block_release_gas_limit(&self) -> u64 {
+    pub const fn block_release_gas_limit(&self) -> GasAmount {
         self.block_release_gas_limit
     }
 }
 
-/// The cap of a config change, then the cap of an alert, each an [`Amount`].
+/// The cap of a config change, then the cap of an alert, each a [`GasPrice`].
 impl Encode for TipCaps {
     fn encode_to(&self, out: &mut Vec<u8>) {
         let Self {
@@ -141,7 +141,7 @@ impl Encode for TipCaps {
 }
 
 /// Every parameter, in this order: the delay bounds, the alert steps, the whitelisted
-/// watchtowers, the tip caps and the release gas limit of a block, a `u64`. Two networks'
+/// watchtowers, the tip caps and the release gas limit of a block, a [`GasAmount`]. Two networks'
 /// parameters are equal exactly when these bytes are, which is what a node binds its stored
 /// chain to. No message and no stored row carries them, so they have no decoding.
 impl Encode for DelayParams {

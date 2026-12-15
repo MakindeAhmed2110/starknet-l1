@@ -8,8 +8,8 @@ use starknet_pq_pow::work::Work;
 fn candidate(byte: u8, gas: u64, priority_fee: u128, first_seen: u64) -> TemplateCandidate {
     TemplateCandidate {
         tx_id: TxHash::from([byte; 32]),
-        gas,
-        priority_fee,
+        gas: GasAmount(gas),
+        priority_fee: GasPrice(priority_fee),
         first_seen,
     }
 }
@@ -31,7 +31,7 @@ fn parent_tip() -> ChainTip {
 /// whose gas is `gas`.
 fn shared_at(tx_list: Vec<TxListEntry>, gas: u64, timestamp: u64) -> SharedTemplate {
     let content = BlockContent {
-        gas,
+        gas: GasAmount(gas),
         tx_list_commitment: tx_list_root(&tx_list),
         release_commitment: RELEASE_COMMITMENT,
         priority_fees: 110,
@@ -75,13 +75,13 @@ fn selection_follows_priority_fee_then_age_and_respects_gas_and_count() {
     ];
     // Fee 9 first, the older of the two before the newer; the third 40 does not fit in 100,
     // the 10 does.
-    let (selected, gas) = select_transactions(candidates.clone(), 100, 8);
+    let (selected, gas) = select_transactions(candidates.clone(), GasAmount(100), 8);
     assert_eq!(selected, ids(&[3, 2, 4]));
-    assert_eq!(gas, 90);
+    assert_eq!(gas, GasAmount(90));
     // The count cap stops the selection.
-    let (selected, gas) = select_transactions(candidates, 1_000, 2);
+    let (selected, gas) = select_transactions(candidates, GasAmount(1_000), 2);
     assert_eq!(selected, ids(&[3, 2]));
-    assert_eq!(gas, 80);
+    assert_eq!(gas, GasAmount(80));
 }
 
 #[test]
@@ -92,10 +92,13 @@ fn selection_dedups_ties_by_id_and_handles_overflow() {
         candidate(1, 1, 5, 0),
         candidate(3, u64::MAX, 5, 0),
     ];
-    let (selected, gas) = select_transactions(candidates, u64::MAX, 8);
+    let (selected, gas) = select_transactions(candidates, GasAmount(u64::MAX), 8);
     assert_eq!(selected, ids(&[1, 2]));
-    assert_eq!(gas, 2);
-    assert_eq!(select_transactions(vec![], 100, 8), (vec![], 0));
+    assert_eq!(gas, GasAmount(2));
+    assert_eq!(
+        select_transactions(vec![], GasAmount(100), 8),
+        (vec![], GasAmount(0))
+    );
 }
 
 #[test]
@@ -108,7 +111,7 @@ fn template_header_fields_come_from_the_shared_part_and_the_address() {
     let header = template.header;
     assert_eq!(header.parent_hash, BlockHash::from([1; 32]));
     assert_eq!(header.tx_list_commitment, tx_list_root(&template.tx_list));
-    assert_eq!(header.gas, 55);
+    assert_eq!(header.gas, GasAmount(55));
     assert_eq!(header.release_commitment, RELEASE_COMMITMENT);
     assert_eq!(header.base_price, 7);
     assert_eq!(header.reward_address, Address::from([5; 32]));
@@ -118,7 +121,7 @@ fn template_header_fields_come_from_the_shared_part_and_the_address() {
         CompactTarget::from_bits(0x1d00_ffff).unwrap()
     );
     let empty = template_at(vec![], 0, TIMESTAMP);
-    assert_eq!(empty.header.gas, 0);
+    assert_eq!(empty.header.gas, GasAmount(0));
     assert_eq!(empty.header.tx_list_commitment, tx_list_root(&[]));
 }
 
@@ -126,7 +129,7 @@ fn template_header_fields_come_from_the_shared_part_and_the_address() {
 fn test_a_built_block_is_given_only_for_its_parent_its_selection_and_its_grid_cell() {
     let parent = BlockHash::from([1; 32]);
     let content = BlockContent {
-        gas: 55,
+        gas: GasAmount(55),
         tx_list_commitment: tx_list_root(&entries(&[2, 1])),
         release_commitment: RELEASE_COMMITMENT,
         priority_fees: 110,
@@ -177,7 +180,7 @@ fn headers_of_one_shared_part_differ_only_in_what_the_caller_names() {
             parent_hash: BlockHash::from([1; 32]),
             tx_list_commitment: tx_list_root(&entries(&[2, 1])),
             release_commitment: RELEASE_COMMITMENT,
-            gas: 55,
+            gas: GasAmount(55),
             base_price: 7,
             reward_address: first_address,
             timestamp: TIMESTAMP,

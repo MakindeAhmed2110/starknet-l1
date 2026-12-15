@@ -35,10 +35,10 @@
 use ledger_core::transaction::total_amount;
 use ledger_core::{
     AccountDefinitionError, Action, ActionBody, ActionBodyError, AlertLevel, BalanceError,
-    ConfigInForce, DefinitionChange, DefinitionDelayError, DelayParams, DelayedTransfer, GasEffect,
-    KeyHash, MAX_BLOCK_TIMESTAMP, NetworkId, NumRequiredSignatures, RecoveryDelay, SignerSet,
-    action_gas, active_alert, balance_after, fee_in_block, max_fee, num_new_recipients,
-    num_required_signatures, priority_fee_per_gas, transfer_wait_seconds,
+    ConfigInForce, DefinitionChange, DefinitionDelayError, DelayParams, DelayedTransfer, GasAmount,
+    GasEffect, GasPrice, KeyHash, MAX_BLOCK_TIMESTAMP, NetworkId, NumRequiredSignatures,
+    RecoveryDelay, SignerSet, action_gas, active_alert, balance_after, fee_in_block, max_fee,
+    num_new_recipients, num_required_signatures, priority_fee_per_gas, transfer_wait_seconds,
 };
 
 use crate::authorization_record::{KeyBits, RecordSigners, SignerKeys};
@@ -79,7 +79,7 @@ pub struct ExecutionParams {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pricing {
     /// In a block at `base_price`: the gas at the base price and at the priority fee.
-    InBlock { base_price: u128 },
+    InBlock { base_price: GasPrice },
     /// Before any block: the most the transaction can pay, its gas at its `price`. What
     /// admission holds a transaction to.
     AtMost,
@@ -153,7 +153,7 @@ pub enum TxFailure {
     ChangeInsideSpacing { spacing_end: u64 },
     /// A config change or an alert whose `priority`, the most it gives the producer per unit
     /// of gas, is above `cap`, the network's cap for its kind.
-    PriorityFeeAboveCap { priority: Amount, cap: Amount },
+    PriorityFeeAboveCap { priority: GasPrice, cap: GasPrice },
     /// An alert to `level`, which names no step of the network's table.
     AlertLevelNamesNoStep { level: AlertLevel },
     /// An alert whose step is not above the step of the sender's active alert, which is at
@@ -198,7 +198,7 @@ impl From<BalanceError> for TxFailure {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TxOutcome {
     /// Its gas, in the state it executed against.
-    pub gas: u64,
+    pub gas: GasAmount,
     /// The part of its fee that is the block producer's: its gas at its priority fee. Zero
     /// under [`Pricing::AtMost`], where no block gives a priority fee.
     pub priority_fee: u128,
@@ -216,7 +216,7 @@ struct Fee {
 impl Fee {
     /// What a transaction of `gas` units that pays this fee took, where `delayed_request` is
     /// the row of the queue it became, if any.
-    const fn outcome(&self, gas: u64, delayed_request: Option<DelayedRequest>) -> TxOutcome {
+    const fn outcome(&self, gas: GasAmount, delayed_request: Option<DelayedRequest>) -> TxOutcome {
         TxOutcome {
             gas,
             priority_fee: self.priority_fee,
@@ -399,14 +399,14 @@ impl CheckedAction<'_> {
     }
 
     /// The fee of the action at `gas` units, at the prices of its body.
-    fn fee(&self, pricing: Pricing, gas: u64) -> Result<Fee, TxFailure> {
+    fn fee(&self, pricing: Pricing, gas: GasAmount) -> Result<Fee, TxFailure> {
         fee_of(pricing, gas, self.body.price, self.body.priority)
     }
 
     /// The tip cap of a config change and of an alert: the body's `priority` is at most
     /// `cap`. What the body signs is what it may pay, so the cap is held against the field
     /// and not against what a block's base price leaves of it.
-    fn check_tip_cap(&self, cap: Amount) -> Result<(), TxFailure> {
+    fn check_tip_cap(&self, cap: GasPrice) -> Result<(), TxFailure> {
         let priority = self.body.priority;
         if priority > cap {
             return Err(TxFailure::PriorityFeeAboveCap { priority, cap });
@@ -620,16 +620,22 @@ fn request_alert(
 
 /// Checks 6 of the module's list: the price against the base price, and what the gas costs
 /// at the prices of whoever pays.
-fn fee_of(pricing: Pricing, gas: u64, price: Amount, priority: Amount) -> Result<Fee, TxFailure> {
+fn fee_of(
+    pricing: Pricing,
+    gas: GasAmount,
+    price: GasPrice,
+    priority: GasPrice,
+) -> Result<Fee, TxFailure> {
     match pricing {
         Pricing::InBlock { base_price } => {
             let priority_fee_per_gas = priority_fee_per_gas(price, priority, base_price)
                 .ok_or(TxFailure::PriceBelowBase)?;
             let total =
                 fee_in_block(gas, price, priority, base_price).ok_or(TxFailure::Overflow)?;
-            let priority_fee = u128::from(gas)
-                .checked_mul(*priority_fee_per_gas)
-                .expect("the priority fee is part of the total fee, which fits a u128");
+            let priority_fee = gas
+                .checked_mul(priority_fee_per_gas)
+                .expect("the priority fee is part of the total fee, which fits a u128")
+                .0;
             Ok(Fee {
                 total,
                 priority_fee,

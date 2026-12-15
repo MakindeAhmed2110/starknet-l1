@@ -19,7 +19,7 @@ impl Headers {
             parent_hash: BlockHash::default(),
             tx_list_commitment: Digest::default(),
             release_commitment: starknet_pq_p2p::release_outcome::release_commitment(&[]),
-            gas: 0,
+            gas: GasAmount(0),
             base_price: 1,
             reward_address: Address::default(),
             timestamp: 1,
@@ -50,7 +50,7 @@ impl Headers {
         let header = BlockHeader {
             parent_hash: parent,
             reward_address: Address::from([producer; 32]),
-            gas,
+            gas: GasAmount(gas),
             timestamp,
             // Every added block gets a transaction-list commitment of its own, so that two
             // children of one parent with the same producer and gas are two blocks.
@@ -335,7 +335,7 @@ fn a_watch_started_on_a_stored_chain_has_measured_no_interval() {
     let block = |timestamp: u64| ChainBlock {
         hash: BlockHash::from([u8::try_from(timestamp).unwrap(); 32]),
         reward_address: Address::default(),
-        gas: 0,
+        gas: GasAmount(0),
         timestamp,
     };
     let watch = ChainWatch::from_main_chain(vec![block(1), block(11), block(21)]);
@@ -432,9 +432,9 @@ proptest! {
             prop_assert_eq!(watch.tip().hash, tip_hash);
 
             let above_genesis = &chain[1..];
-            let gas_used: u128 = above_genesis.iter().map(|block| u128::from(block.gas)).sum();
+            let gas_used: u128 = above_genesis.iter().map(|block| u128::from(block.gas.0)).sum();
             prop_assert_eq!(watch.gas_used(), gas_used);
-            let num_blocks_with_txs = above_genesis.iter().filter(|block| block.gas > 0).count();
+            let num_blocks_with_txs = above_genesis.iter().filter(|block| block.gas > GasAmount(0)).count();
             prop_assert_eq!(
                 watch.blocks_with_txs(),
                 u64::try_from(num_blocks_with_txs).unwrap()

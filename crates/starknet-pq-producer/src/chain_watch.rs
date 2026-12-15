@@ -10,7 +10,7 @@ use starknet_pq_metrics::histogram::Histogram;
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::hash::{Address, BlockHash};
 use starknet_pq_p2p::storage::{ChainTip, StoredHeader};
-use starknet_pq_p2p::units::Height;
+use starknet_pq_p2p::units::{GasAmount, Height};
 
 /// What the watch keeps per main-chain block.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,7 +18,7 @@ pub struct ChainBlock {
     pub hash: BlockHash,
     pub reward_address: Address,
     /// The header's gas: zero for a block without transactions.
-    pub gas: u64,
+    pub gas: GasAmount,
     /// The header's timestamp, in seconds since the Unix epoch.
     pub timestamp: u64,
 }
@@ -215,8 +215,8 @@ impl ChainWatch {
 
     /// Puts `block` on top of the chain and counts it in the totals.
     fn push(&mut self, block: ChainBlock) {
-        self.gas_used += u128::from(block.gas);
-        if block.gas > 0 {
+        self.gas_used += u128::from(block.gas.0);
+        if block.gas > GasAmount(0) {
             self.num_blocks_with_txs += 1;
         }
         *self.num_blocks_by.entry(block.reward_address).or_insert(0) += 1;
@@ -225,8 +225,8 @@ impl ChainWatch {
 
     /// Takes `block`, which has just left the chain, out of the totals.
     fn remove_from_totals(&mut self, block: &ChainBlock) {
-        self.gas_used -= u128::from(block.gas);
-        if block.gas > 0 {
+        self.gas_used -= u128::from(block.gas.0);
+        if block.gas > GasAmount(0) {
             self.num_blocks_with_txs -= 1;
         }
         if let Entry::Occupied(mut num_blocks) = self.num_blocks_by.entry(block.reward_address) {
@@ -267,7 +267,7 @@ impl ChainWatch {
     pub fn blocks_with_txs(&self) -> u64 {
         debug_assert_eq!(
             self.num_blocks_with_txs,
-            self.count(|block| block.gas > 0),
+            self.count(|block| block.gas > GasAmount(0)),
             "the count kept of blocks with transactions is the count on the chain",
         );
         self.num_blocks_with_txs
@@ -279,7 +279,7 @@ impl ChainWatch {
             self.gas_used,
             self.main_chain[1..]
                 .iter()
-                .map(|block| u128::from(block.gas))
+                .map(|block| u128::from(block.gas.0))
                 .sum::<u128>(),
             "the gas kept is the gas of the chain's blocks",
         );

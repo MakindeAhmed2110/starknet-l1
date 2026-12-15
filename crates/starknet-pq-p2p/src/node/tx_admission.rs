@@ -3,6 +3,7 @@
 //! aging out.
 
 use core::cmp::Ordering;
+use ledger_core::{GasAmount, GasPrice};
 
 use crate::hash::{Address, TxHash};
 use crate::message::Message;
@@ -120,7 +121,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// The keys of its signatures are read and the signatures are not: these checks read a
     /// few rows, so they come before the authorization. Returns the transaction's gas at the
     /// tip's state.
-    pub(super) fn check_state(&self, transaction: &Transaction) -> Result<u64, Refusal> {
+    pub(super) fn check_state(&self, transaction: &Transaction) -> Result<GasAmount, Refusal> {
         match self.executor.check_action_at_tip(
             &self.storage,
             &self.config.execution_params(),
@@ -207,8 +208,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             {
                 Ordering::Greater => true,
                 Ordering::Equal => {
-                    self.bumps(*body.price, pooled.price)
-                        && self.bumps(*body.priority, pooled.priority)
+                    self.bumps(body.price, pooled.price)
+                        && self.bumps(body.priority, pooled.priority)
                 }
                 Ordering::Less => false,
             },
@@ -324,8 +325,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                     nonce: *body.nonce,
                     signer_set: body.signer_set,
                     gas,
-                    price: *body.price,
-                    priority: *body.priority,
+                    price: body.price,
+                    priority: body.priority,
                     size_bytes: size_bytes(&transaction),
                     first_seen: offer.seen,
                     announced_by: offer.from.into_iter().collect(),
@@ -380,7 +381,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     }
 
     /// Whether `new` is above `old` by at least the replacement margin (`replace_bump`).
-    fn bumps(&self, new: u128, old: u128) -> bool {
+    fn bumps(&self, new: GasPrice, old: GasPrice) -> bool {
         is_bumped(new, old, self.config.replace_bump_percent)
     }
 

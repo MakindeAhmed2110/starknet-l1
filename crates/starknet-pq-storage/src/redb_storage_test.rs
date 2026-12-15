@@ -4,9 +4,9 @@ use std::num::NonZeroU64;
 use ledger_core::transaction::{Transfer, Transfers};
 use ledger_core::{
     AccountAuthorization, AccountDefinition, Action, ActionBody, AlertDelays, AlertLevel, Amount,
-    Authorization, BLOCK_GAS_LIMIT, DelayBounds, DelayParams, Digest, KeyHash, NetworkId, Nonce,
-    PublicKey, Signature, SignatureScheme, SignerSet, TipCaps, TransactionBody, TransactionVersion,
-    WatchtowerWhitelist,
+    Authorization, BLOCK_GAS_LIMIT, DelayBounds, DelayParams, Digest, GasAmount, GasPrice, KeyHash,
+    NetworkId, Nonce, PublicKey, Signature, SignatureScheme, SignerSet, TipCaps, TransactionBody,
+    TransactionVersion, WatchtowerWhitelist,
 };
 use proptest::prelude::*;
 use redb::TableHandle;
@@ -69,8 +69,8 @@ fn transaction(sender: u8, nonce: u64) -> Transaction {
         network: NetworkId(1),
         sender: sender_address(sender),
         nonce: Nonce(nonce),
-        price: Amount(3),
-        priority: Amount(1),
+        price: GasPrice(3),
+        priority: GasPrice(1),
         signer_set: SignerSet::Owner,
         action: Action::Transfers(
             Transfers::new(vec![Transfer {
@@ -95,7 +95,7 @@ fn block(parent_hash: BlockHash, height: u64, salt: u8) -> (BlockHash, StoredHea
         parent_hash,
         tx_list_commitment: Digest::default(),
         release_commitment: starknet_pq_p2p::release_outcome::release_commitment(&[]),
-        gas: 0,
+        gas: GasAmount(0),
         base_price: 1,
         reward_address: Address::from([salt; 32]),
         timestamp: 1_700_000_000,
@@ -1330,8 +1330,8 @@ fn generated_txs(
                 network: NetworkId(1),
                 sender: generated_address(*sender),
                 nonce: Nonce(nonce),
-                price: Amount(4),
-                priority: Amount(1),
+                price: GasPrice(4),
+                priority: GasPrice(1),
                 signer_set: SignerSet::Owner,
                 action: Action::Transfers(
                     Transfers::new(vec![Transfer {
@@ -1414,8 +1414,8 @@ proptest::proptest! {
                 alert_delays,
                 WatchtowerWhitelist::EMPTY,
                 TipCaps {
-                    max_config_change_tip: Amount(1_000),
-                    max_alert_tip: Amount(1_000),
+                    max_config_change_tip: GasPrice(1_000),
+                    max_alert_tip: GasPrice(1_000),
                 },
                 BLOCK_GAS_LIMIT,
             )
@@ -1461,7 +1461,7 @@ proptest::proptest! {
                 parent_hash,
                 tx_list_commitment: Digest::default(),
                 release_commitment: starknet_pq_p2p::release_outcome::release_commitment(&[]),
-                gas: 0,
+                gas: GasAmount(0),
                 base_price: 1,
                 reward_address: generated_address(block.0),
                 timestamp: 1_700_000_000,
@@ -1474,7 +1474,7 @@ proptest::proptest! {
             };
             let mut outcome = apply(&header);
             if let Err(StateFailure::GasMismatch { found, .. }) = outcome {
-                header.gas = u64::try_from(found).expect("the gas of a few transactions");
+                header.gas = GasAmount(u64::try_from(found).expect("the gas of a few transactions"));
                 outcome = apply(&header);
             }
             let Ok(applied_block) = outcome else {

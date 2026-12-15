@@ -8,7 +8,7 @@
 //! extending run on blocks with transactions, with a verifier of their own.
 
 use ledger_core::{
-    AccountAuthorization, AccountDefinition, AccountDelays, RecoveryDelay, SignerSet,
+    AccountAuthorization, AccountDefinition, AccountDelays, GasPrice, RecoveryDelay, SignerSet,
 };
 
 use crate::authorization_record::{AuthorizationRecord, KeyBits, RecordSigners, SignerKeys};
@@ -504,7 +504,7 @@ pub(crate) fn node_on_blocks_with_a_guarded_account() -> (TestNode, Vec<BlockHas
             &node.storage,
             &node.config().execution_params(),
             node.config().block_gas_limit,
-            1,
+            GasPrice(1),
             NOW + 2,
             &signed,
         )
@@ -518,7 +518,7 @@ pub(crate) fn node_on_blocks_with_a_guarded_account() -> (TestNode, Vec<BlockHas
     for tx in block_txs {
         deliver(&mut node, peer, tx);
     }
-    let second = block_with_gas(hashes[1], &block_txs, 2, u128::from(gas));
+    let second = block_with_gas(hashes[1], &block_txs, 2, u128::from(gas.0));
     announce(&mut node, peer, &second);
     hashes.push(second.hash());
     assert_eq!(node.tip().hash, hashes[2]);

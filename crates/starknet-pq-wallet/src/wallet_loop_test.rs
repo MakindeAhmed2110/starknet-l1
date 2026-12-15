@@ -3,7 +3,7 @@ use std::collections::HashMap;
 
 use ledger_core::{
     AccountDefinition, AccountDelays, AccountRecord, Amount, BoundedVec, ConfigInForce,
-    ConfigRowError, DefinitionChange, Digest, KeyHash, NetworkId, Nonce, PendingNotDue,
+    ConfigRowError, DefinitionChange, Digest, GasPrice, KeyHash, NetworkId, Nonce, PendingNotDue,
     RecoveryDelay, SignerSet, SigningKey, Transfer, Transfers,
 };
 use starknet_pq_p2p::node::Refusal;
@@ -112,8 +112,8 @@ async fn test_a_refresh_carries_a_pending_change_through_to_the_hold() {
     );
 
     let cancel = Order::Cancel {
-        price: Amount(3),
-        priority: Amount(1),
+        price: GasPrice(3),
+        priority: GasPrice(1),
     };
     wallet.send(0, cancel, 1_000).unwrap();
     let wallet = Arc::new(Mutex::new(wallet));
@@ -241,8 +241,8 @@ fn test_an_urgent_order_goes_first_until_it_fails_and_the_others_take_turns() {
     impl OrderSource for UrgentAt {
         fn next_order(&mut self, _account: usize, _nonce: u64) -> Order {
             Order::Cancel {
-                price: Amount(3),
-                priority: Amount(1),
+                price: GasPrice(3),
+                priority: GasPrice(1),
             }
         }
         fn is_urgent(&self, account: usize, nonce: u64) -> bool {
@@ -261,8 +261,8 @@ fn test_an_urgent_order_goes_first_until_it_fails_and_the_others_take_turns() {
     };
     // No order is urgent: the turn goes on from `next_account`.
     let none_urgent = |_: usize, _: u64| Order::Cancel {
-        price: Amount(3),
-        priority: Amount(1),
+        price: GasPrice(3),
+        priority: GasPrice(1),
     };
     assert_eq!(
         next_sender(&wallet, &none_urgent, 1, &NONE_FAILED),
@@ -449,8 +449,8 @@ fn payment() -> Payment {
             amount: Amount(100),
         }])
         .unwrap(),
-        price: Amount(3),
-        priority: Amount(1),
+        price: GasPrice(3),
+        priority: GasPrice(1),
         metadata: None,
     }
 }

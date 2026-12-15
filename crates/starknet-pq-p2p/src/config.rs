@@ -3,7 +3,7 @@
 
 use core::fmt;
 
-use ledger_core::{DelayParams, KIND_GAS_MAX, MAX_BLOCK_TIMESTAMP};
+use ledger_core::{DelayParams, GasAmount, KIND_GAS_MAX, MAX_BLOCK_TIMESTAMP};
 
 use crate::block::{BlockHeader, MAX_TXS_PER_BLOCK_WIRE};
 use crate::candidate_book::{CandidateCap, CandidateRefreshSecs};
@@ -54,7 +54,7 @@ pub struct NodeConfig {
     pub signature_schemes: SchemeSet,
     /// The most gas the transactions of one block may have together; at least
     /// [`KIND_GAS_MAX`], so every transaction fits a block of its own.
-    pub block_gas_limit: u64,
+    pub block_gas_limit: GasAmount,
     /// What the network sets for delayed actions (design item 30): the bounds on the delays an
     /// account may set, and the delay of each alert level. Rules of the network, the same on
     /// every node. The executor's rules for the transaction kinds read them.
@@ -131,7 +131,7 @@ pub enum ConfigError {
     VersionRange,
     /// `block_gas_limit` is below [`KIND_GAS_MAX`], the most gas one transaction can have:
     /// a transaction could fit no block.
-    BlockGasLimit { value: u64 },
+    BlockGasLimit { value: GasAmount },
     /// The genesis header's `timestamp` is above
     /// [`MAX_BLOCK_TIMESTAMP`](ledger_core::MAX_BLOCK_TIMESTAMP), the last a block may carry.
     GenesisTimestamp { timestamp: u64 },
@@ -244,7 +244,7 @@ impl NodeConfig {
 #[cfg(test)]
 pub(crate) mod test_support {
     use ledger_core::{
-        AlertDelays, Amount, BLOCK_GAS_LIMIT, DelayBounds, TipCaps, WatchtowerWhitelist,
+        AlertDelays, BLOCK_GAS_LIMIT, DelayBounds, GasPrice, TipCaps, WatchtowerWhitelist,
     };
 
     use super::*;
@@ -264,8 +264,8 @@ pub(crate) mod test_support {
             alert_delays,
             WatchtowerWhitelist::EMPTY,
             TipCaps {
-                max_config_change_tip: Amount(1_000),
-                max_alert_tip: Amount(1_000),
+                max_config_change_tip: GasPrice(1_000),
+                max_alert_tip: GasPrice(1_000),
             },
             BLOCK_GAS_LIMIT,
         )

@@ -6,6 +6,7 @@
 
 use core::fmt::{self, Write as _};
 use core::num::NonZeroU16;
+use ledger_core::GasAmount;
 use std::io;
 use std::time::Duration;
 
@@ -95,7 +96,7 @@ pub struct TxSimulatorLoad {
     /// The time between two payments, to the millisecond.
     pub payment_interval: Duration,
     /// The gas of each payment.
-    pub payment_gas: u64,
+    pub payment_gas: GasAmount,
 }
 
 /// The process's figures at one moment: the status line's, and those only a scrape reads.

@@ -8,6 +8,10 @@ use ledger_core::{Decode, DecodeError, Encode, Reader};
 /// A block height: the ledger crate's, which wallets and miners name blocks by too.
 pub use ledger_core::Height;
 
+/// An amount of gas and a price per unit of gas: the ledger crate's, which a header's gas, a
+/// network's gas limits and the pool's prices are held in.
+pub use ledger_core::{GasAmount, GasPrice};
+
 /// Which Starknet L1 network a node belongs to (the same value as in its discovery record). It
 /// is the ledger crate's, the one a transaction names, so that a node compares the two as one
 /// type.

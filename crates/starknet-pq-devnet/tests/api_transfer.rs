@@ -15,8 +15,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ledger_core::{
-    AccountAuthorization, AlertLevel, BLOCK_GAS_LIMIT, DefinitionChange, Encode, Metadata,
-    SignerSet, TransactionVersion, decode_exact,
+    AccountAuthorization, AlertLevel, BLOCK_GAS_LIMIT, DefinitionChange, Encode, GasPrice,
+    Metadata, SignerSet, TransactionVersion, decode_exact,
 };
 use serde_json::{Value, json};
 use starknet_pq_api::hex_param::from_hex;
@@ -260,8 +260,8 @@ fn transfer_body(
         network: PARAMS.network,
         sender: node.accounts.address(PAYER),
         nonce: Nonce(nonce),
-        price: Amount(u128::from(BASE_PRICE) + PRIORITY),
-        priority: Amount(PRIORITY),
+        price: GasPrice(u128::from(BASE_PRICE) + PRIORITY),
+        priority: GasPrice(PRIORITY),
         signer_set: SignerSet::Owner,
         action: Action::Transfers(
             Transfers::new(vec![Transfer {
@@ -367,7 +367,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
                 "watchtowers": watchtowers,
                 "max_config_change_tip": "1000",
                 "max_alert_tip": "1000",
-                "block_release_gas_limit": BLOCK_GAS_LIMIT,
+                "block_release_gas_limit": BLOCK_GAS_LIMIT.0,
             },
         })
     );

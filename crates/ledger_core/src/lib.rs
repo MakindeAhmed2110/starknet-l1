@@ -27,6 +27,7 @@ mod json_form;
 pub mod lower_hex;
 pub mod metadata;
 pub mod pending_change;
+pub mod quantities;
 pub mod signer_set;
 pub mod slh_blake2s;
 pub mod slh_dsa;
@@ -78,6 +79,7 @@ pub use height::Height;
 pub use lower_hex::lower_hex_digit_value;
 pub use metadata::{METADATA_BYTES, Metadata};
 pub use pending_change::PendingChange;
+pub use quantities::{GasAmount, GasPrice};
 pub use signer_set::{BySignerSet, SignerSet};
 pub use time_grid::{MAX_BLOCK_TIMESTAMP, TimeGrid, ZeroTimeGrid, read_block_timestamp};
 pub use transaction::{

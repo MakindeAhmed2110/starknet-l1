@@ -54,8 +54,9 @@ pub(crate) mod test_support {
     use std::sync::{Mutex, OnceLock};
 
     use ledger_core::{
-        AccountAuthorization, AccountDefinition, Authorization, GasEffect, KeyHash, NetworkId,
-        SignerSet, SigningKey, TransactionVersion, action_gas, num_required_signatures,
+        AccountAuthorization, AccountDefinition, Authorization, GasAmount, GasEffect, GasPrice,
+        KeyHash, NetworkId, SignerSet, SigningKey, TransactionVersion, action_gas,
+        num_required_signatures,
     };
 
     use super::*;
@@ -183,8 +184,8 @@ pub(crate) mod test_support {
             network: TEST_NETWORK,
             sender: address(from),
             nonce: Nonce(nonce),
-            price: Amount(MAX_BASE_PRICE + priority),
-            priority: Amount(priority),
+            price: GasPrice(MAX_BASE_PRICE + priority),
+            priority: GasPrice(priority),
             signer_set: SignerSet::Owner,
             action: Action::Transfers(
                 Transfers::new(vec![Transfer {
@@ -215,7 +216,7 @@ pub(crate) mod test_support {
     /// the sender's, the signature does not verify.
     pub fn forged(from: u8, body: ActionBody) -> Transaction {
         let other = ActionBody {
-            price: Amount(*body.price + 1_000),
+            price: GasPrice(body.price.0 + 1_000),
             ..body.clone()
         };
         let owner = authorization_by(from, other.action_hash());
@@ -227,7 +228,7 @@ pub(crate) mod test_support {
 
     /// The gas of `body`, a transfer of a single-key test account with no delay, where
     /// `num_created_records` of its recipients have no record yet.
-    pub fn gas_of(body: &ActionBody, num_created_records: usize) -> u64 {
+    pub fn gas_of(body: &ActionBody, num_created_records: usize) -> GasAmount {
         let Action::Transfers(transfers) = &body.action else {
             panic!("a test transfer");
         };
@@ -246,13 +247,13 @@ pub(crate) mod test_support {
     }
 
     /// The gas of a test transaction, one transfer, where the recipient has a record already.
-    pub fn one_transfer_gas() -> u64 {
+    pub fn one_transfer_gas() -> GasAmount {
         gas_of(&body(1, 0, 0, 2, 1), 0)
     }
 
     /// The gas of a test transaction whose transfer creates the recipient's record: the most
     /// gas a test transaction has.
-    pub fn one_transfer_gas_creating() -> u64 {
+    pub fn one_transfer_gas_creating() -> GasAmount {
         gas_of(&body(1, 0, 0, 2, 1), 1)
     }
 }

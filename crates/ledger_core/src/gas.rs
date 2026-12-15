@@ -16,6 +16,7 @@
 use crate::account_definition::{AccountDefinition, MAX_ACCOUNT_DEFINITION_BYTES, MAX_KEYS};
 use crate::delayed_transfer::DelayedTransfer;
 use crate::fee::max_fee;
+use crate::quantities::GasAmount;
 use crate::transaction::{Address, Amount, MAX_RECIPIENTS, Transfer, Transfers, total_amount};
 use crate::transaction_kinds::{Action, ActionBody, MAX_ACTION_BODY_BYTES};
 
@@ -32,7 +33,7 @@ pub const RECORD_CREATE_GAS: u64 = 20_000;
 pub const DEFINITION_BYTE_GAS: u64 = 64;
 
 /// The most gas one block holds, `block_gas_limit`.
-pub const BLOCK_GAS_LIMIT: u64 = 30_000_000;
+pub const BLOCK_GAS_LIMIT: GasAmount = GasAmount(30_000_000);
 
 /// State-diff gas of the row a transfer that waits adds to the queue of delayed transfers
 /// (`docs/agents/WORKING_DESIGN.md`, item 30). Set to the gas of creating an account record.
@@ -46,26 +47,28 @@ pub const DELAYED_ROW_GAS: u64 = 20_000;
 /// for one that has none. At most [`MAX_DELAYED_TRANSFER_WEIGHT`]. The request is charged it
 /// ([`GasEffect::delays`]) and the release phase of a block counts it against the block's
 /// limit.
-pub fn delayed_transfer_weight(delayed_transfer: &DelayedTransfer) -> u64 {
+pub fn delayed_transfer_weight(delayed_transfer: &DelayedTransfer) -> GasAmount {
     // Exact: at most `MAX_RECIPIENTS` transfers, and no more records than transfers.
-    DELAYED_ROW_GAS
-        + delayed_transfer.transfers().len() as u64 * BALANCE_CHANGE_GAS
-        + delayed_transfer.num_records_paid_for() as u64 * RECORD_CREATE_GAS
+    GasAmount(
+        DELAYED_ROW_GAS
+            + delayed_transfer.transfers().len() as u64 * BALANCE_CHANGE_GAS
+            + delayed_transfer.num_records_paid_for() as u64 * RECORD_CREATE_GAS,
+    )
 }
 
 /// The weight of the heaviest delayed transfer ([`delayed_transfer_weight`]):
 /// [`MAX_RECIPIENTS`] transfers, each to a recipient the request paid to create. A network's
 /// limit on the weight a block releases is at least this, so that every transfer can be
 /// released.
-pub const MAX_DELAYED_TRANSFER_WEIGHT: u64 =
-    DELAYED_ROW_GAS + MAX_RECIPIENTS as u64 * (BALANCE_CHANGE_GAS + RECORD_CREATE_GAS);
+pub const MAX_DELAYED_TRANSFER_WEIGHT: GasAmount =
+    GasAmount(DELAYED_ROW_GAS + MAX_RECIPIENTS as u64 * (BALANCE_CHANGE_GAS + RECORD_CREATE_GAS));
 
 /// The gas of the dearest [`GasEffect`]: the larger of the heaviest delayed transfer and the
 /// longest definition written.
 const MAX_EFFECT_GAS: u64 = {
     let writes = MAX_ACCOUNT_DEFINITION_BYTES as u64 * DEFINITION_BYTE_GAS;
-    if MAX_DELAYED_TRANSFER_WEIGHT > writes {
-        MAX_DELAYED_TRANSFER_WEIGHT
+    if MAX_DELAYED_TRANSFER_WEIGHT.0 > writes {
+        MAX_DELAYED_TRANSFER_WEIGHT.0
     } else {
         writes
     }
@@ -76,12 +79,14 @@ const MAX_EFFECT_GAS: u64 = {
 /// with the dearest effect. Every such transaction is within it in every state, since every
 /// field is capped. A network's block gas limit is at least it, so every transaction
 /// fits a block of its own.
-pub const KIND_GAS_MAX: u64 = 2 * MAX_KEYS as u64 * SIGNATURE_VERIFICATION_GAS
-    + MAX_ACTION_BODY_BYTES as u64 * BODY_BYTE_GAS
-    + BALANCE_CHANGE_GAS
-    + MAX_EFFECT_GAS;
+pub const KIND_GAS_MAX: GasAmount = GasAmount(
+    2 * MAX_KEYS as u64 * SIGNATURE_VERIFICATION_GAS
+        + MAX_ACTION_BODY_BYTES as u64 * BODY_BYTE_GAS
+        + BALANCE_CHANGE_GAS
+        + MAX_EFFECT_GAS,
+);
 const _: () = assert!(
-    KIND_GAS_MAX <= BLOCK_GAS_LIMIT,
+    KIND_GAS_MAX.0 <= BLOCK_GAS_LIMIT.0,
     "a maximal transaction of the account design fits a block"
 );
 
@@ -290,10 +295,10 @@ pub fn action_gas(
     body: &ActionBody,
     num_signatures: NumRequiredSignatures,
     effect: GasEffect,
-) -> u64 {
+) -> GasAmount {
     let num_body_bytes = u16::try_from(body.encoded_len())
         .expect("an action body encodes to at most MAX_ACTION_BODY_BYTES, which fits a u16");
-    base_gas(num_signatures.0, num_body_bytes) + effect.gas()
+    GasAmount(base_gas(num_signatures.0, num_body_bytes) + effect.gas())
 }
 
 /// What every transaction of the account design pays for: `num_signatures` signature
@@ -312,7 +317,7 @@ const fn base_gas(num_signatures: u16, num_body_bytes: u16) -> u64 {
 /// the state.
 ///
 /// Exact for transfers: some state charges this much.
-pub fn action_least_gas(action: &ActionBody) -> u64 {
+pub fn action_least_gas(action: &ActionBody) -> GasAmount {
     let num_signatures = NumRequiredSignatures(if action.signed_with_custodian() { 2 } else { 1 });
     let effect = match &action.action {
         Action::Transfers(transfers) => GasEffect::pays(transfers, |_| true),
@@ -326,7 +331,7 @@ pub fn action_least_gas(action: &ActionBody) -> u64 {
 /// record for every distinct recipient; for a change, a definition of
 /// [`MAX_ACCOUNT_DEFINITION_BYTES`]; for an alert, nothing. Pass the result to
 /// [`action_max_cost`].
-pub fn action_max_gas(body: &ActionBody, num_signatures: NumRequiredSignatures) -> u64 {
+pub fn action_max_gas(body: &ActionBody, num_signatures: NumRequiredSignatures) -> GasAmount {
     let effect = match &body.action {
         Action::Transfers(transfers) => GasEffect::delays_every_new_recipient(transfers),
         Action::ChangeDefinition(_) => GasEffect::WRITES_LONGEST,
@@ -340,7 +345,7 @@ pub fn action_max_gas(body: &ActionBody, num_signatures: NumRequiredSignatures) 
 /// that waits is debited the fee alone, and its amounts when it is released. A change or an
 /// alert transfers nothing.
 /// `None` if the sum overflows a `u128`, which no balance covers.
-pub fn action_max_cost(body: &ActionBody, gas: u64) -> Option<Amount> {
+pub fn action_max_cost(body: &ActionBody, gas: GasAmount) -> Option<Amount> {
     let fees = max_fee(gas, body.price)?;
     let transferred = match &body.action {
         Action::Transfers(transfers) => total_amount(transfers.as_slice())?,

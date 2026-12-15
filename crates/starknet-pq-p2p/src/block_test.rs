@@ -14,7 +14,10 @@ fn header_encoding_has_fixed_size_and_hash_covers_every_field() {
     assert_eq!(base.encode().len(), BlockHeader::ENCODED_BYTES);
     assert_eq!(decode_exact::<BlockHeader>(&base.encode()), Ok(base));
     let variants = [
-        BlockHeader { gas: 1, ..base },
+        BlockHeader {
+            gas: GasAmount(1),
+            ..base
+        },
         BlockHeader {
             base_price: 2,
             ..base
@@ -55,7 +58,7 @@ fn test_header_encoding_and_hash_are_pinned_to_exact_bytes() {
         parent_hash: BlockHash::from([0x11; 32]),
         tx_list_commitment: Digest([0x22; 32]),
         release_commitment: Digest([0x33; 32]),
-        gas: 0x0102_0304_0506_0708,
+        gas: GasAmount(0x0102_0304_0506_0708),
         base_price: 0x1112_1314_1516_1718,
         reward_address: Address::from([0x44; 32]),
         timestamp: 0x2122_2324_2526_2728,
@@ -217,7 +220,7 @@ proptest! {
             parent_hash: BlockHash::from(parent_hash),
             tx_list_commitment: Digest(tx_list_commitment),
             release_commitment: Digest(release_commitment),
-            gas,
+            gas: GasAmount(gas),
             base_price,
             reward_address: Address::from(reward_address),
             timestamp,
@@ -238,7 +241,7 @@ proptest! {
             0..8,
         ),
     ) {
-        let block_header = BlockHeader { gas, ..header(BlockHash::default(), salt) };
+        let block_header = BlockHeader { gas: GasAmount(gas), ..header(BlockHash::default(), salt) };
         let block = RelayedBlock {
             header: block_header,
             aux_pow: Box::new(aux_pow_with_extra_nonce(&block_header, extra_nonce)),

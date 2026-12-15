@@ -78,8 +78,8 @@ fn payment_to(recipient: Address, amount: u128) -> Payment {
             amount: Amount(amount),
         }])
         .unwrap(),
-        price: Amount(3),
-        priority: Amount(1),
+        price: GasPrice(3),
+        priority: GasPrice(1),
         metadata: None,
     }
 }
@@ -338,8 +338,8 @@ fn test_setup_uses_the_initial_key_and_the_guardian_can_cosign_at_nonce_zero() {
     }
     assert_eq!(wallet.stats().sent, 0);
     let setup = Order::Configure {
-        price: Amount(3),
-        priority: Amount(1),
+        price: GasPrice(3),
+        priority: GasPrice(1),
     };
     let tx = wallet.send(1, setup.clone(), 1_000).unwrap();
     let body = body_of(&tx);
@@ -398,8 +398,8 @@ fn a_payment_is_signed_by_the_account_at_its_nonce() {
             network: NETWORK,
             sender: key(1).address(),
             nonce: Nonce(7),
-            price: Amount(3),
-            priority: Amount(1),
+            price: GasPrice(3),
+            priority: GasPrice(1),
             signer_set: SignerSet::Owner,
             action: Action::Transfers(payment(100).transfers),
             metadata: None,
@@ -455,8 +455,8 @@ fn the_balance_must_cover_the_most_the_payment_can_cost() {
         network: NETWORK,
         sender: wallet.address(0),
         nonce: Nonce(0),
-        price: Amount(3),
-        priority: Amount(1),
+        price: GasPrice(3),
+        priority: GasPrice(1),
         signer_set: SignerSet::Owner,
         action: Action::Transfers(payment(100).transfers),
         metadata: None,
@@ -466,7 +466,7 @@ fn the_balance_must_cover_the_most_the_payment_can_cost() {
         &draft,
         num_required_signatures(Some(&single_definition(1)), None),
     );
-    let max_cost = 100 + 3 * u128::from(max_gas);
+    let max_cost = 100 + 3 * u128::from(max_gas.0);
     wallet.observe(0, record(max_cost - 1, 0), 1_000);
     assert_eq!(
         wallet.send(0, payment(100), 1_000),
@@ -1038,7 +1038,7 @@ fn test_a_cancel_is_a_change_that_changes_nothing_signed_by_the_owner_alone() {
     assert_eq!(body.signer_set, SignerSet::Owner);
     assert_eq!(
         (body.sender, body.nonce, body.price, body.priority),
-        (key(3).address(), Nonce(4), Amount(3), Amount(1))
+        (key(3).address(), Nonce(4), GasPrice(3), GasPrice(1))
     );
     assert_eq!(
         tx.verify_signatures(),
@@ -1266,7 +1266,7 @@ fn test_an_overdraft_sends_the_account_all_its_balance_but_its_most_fees() {
             unsigned.body.price,
             unsigned.body.priority
         ),
-        (SignerSet::Owner, Amount(3), Amount(1))
+        (SignerSet::Owner, GasPrice(3), GasPrice(1))
     );
     let definition = &wallet.accounts[0].account.definition;
     let max_gas = action_max_gas(
@@ -1341,8 +1341,8 @@ const RECOVERY_SEED: u8 = 7;
 
 /// A recovery at a price of 3 and a priority of 1.
 const RECOVER: Order = Order::Recover {
-    price: Amount(3),
-    priority: Amount(1),
+    price: GasPrice(3),
+    priority: GasPrice(1),
 };
 
 fn key_hash(seed: u8) -> KeyHash {
@@ -1473,8 +1473,8 @@ fn test_a_recovery_is_signed_by_the_guardian_alone_and_paid_at_its_threshold_alo
             network: NETWORK,
             sender: key(3).address(),
             nonce: Nonce(4),
-            price: Amount(3),
-            priority: Amount(1),
+            price: GasPrice(3),
+            priority: GasPrice(1),
             signer_set: SignerSet::Guardian,
             action: Action::ChangeDefinition(recovery_change()),
             metadata: None,
@@ -1648,8 +1648,8 @@ fn node_check(
 /// delay of 2 seconds and time grid of 1 second.
 fn execution_params() -> ExecutionParams {
     let tip_caps = TipCaps {
-        max_config_change_tip: Amount(1_000),
-        max_alert_tip: Amount(1_000),
+        max_config_change_tip: GasPrice(1_000),
+        max_alert_tip: GasPrice(1_000),
     };
     ExecutionParams {
         network: NETWORK,
@@ -2240,14 +2240,14 @@ fn max_cost_of(wallet: &Wallet, account: usize, order: impl Into<Order>) -> u128
 
 /// A cancel at a price of 3 and a priority of 1.
 const CANCEL: Order = Order::Cancel {
-    price: Amount(3),
-    priority: Amount(1),
+    price: GasPrice(3),
+    priority: GasPrice(1),
 };
 
 /// An overdraft at a price of 3 and a priority of 1.
 const OVERDRAW: Order = Order::Overdraw {
-    price: Amount(3),
-    priority: Amount(1),
+    price: GasPrice(3),
+    priority: GasPrice(1),
 };
 
 /// The most `body`, of `account`, which has no guardian, can cost in fees: its most gas at

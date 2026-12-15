@@ -6,70 +6,95 @@ use super::*;
 fn the_priority_fee_is_what_the_price_leaves_up_to_the_priority() {
     // The price leaves 5 above the base price, more than the priority of 3.
     assert_eq!(
-        priority_fee_per_gas(Amount(10), Amount(3), 5),
-        Some(Amount(3))
+        priority_fee_per_gas(GasPrice(10), GasPrice(3), GasPrice(5)),
+        Some(GasPrice(3))
     );
     // The price leaves 1, less than the priority.
     assert_eq!(
-        priority_fee_per_gas(Amount(6), Amount(3), 5),
-        Some(Amount(1))
+        priority_fee_per_gas(GasPrice(6), GasPrice(3), GasPrice(5)),
+        Some(GasPrice(1))
     );
     // A price at the base price leaves nothing for the producer.
     assert_eq!(
-        priority_fee_per_gas(Amount(5), Amount(3), 5),
-        Some(Amount(0))
+        priority_fee_per_gas(GasPrice(5), GasPrice(3), GasPrice(5)),
+        Some(GasPrice(0))
     );
     assert_eq!(
-        priority_fee_per_gas(Amount(10), Amount(0), 5),
-        Some(Amount(0))
+        priority_fee_per_gas(GasPrice(10), GasPrice(0), GasPrice(5)),
+        Some(GasPrice(0))
     );
 }
 
 #[test]
 fn a_price_below_the_base_price_pays_no_fee_at_all() {
-    assert_eq!(priority_fee_per_gas(Amount(4), Amount(3), 5), None);
-    assert_eq!(fee_in_block(100, Amount(4), Amount(3), 5), None);
-    assert_eq!(fee_in_block(0, Amount(4), Amount(3), 5), None);
+    assert_eq!(
+        priority_fee_per_gas(GasPrice(4), GasPrice(3), GasPrice(5)),
+        None
+    );
+    assert_eq!(
+        fee_in_block(GasAmount(100), GasPrice(4), GasPrice(3), GasPrice(5)),
+        None
+    );
+    assert_eq!(
+        fee_in_block(GasAmount(0), GasPrice(4), GasPrice(3), GasPrice(5)),
+        None
+    );
 }
 
 #[test]
 fn the_fee_is_the_gas_at_the_base_price_and_the_priority_fee() {
     assert_eq!(
-        fee_in_block(100, Amount(10), Amount(3), 5),
+        fee_in_block(GasAmount(100), GasPrice(10), GasPrice(3), GasPrice(5)),
         Some(Amount(800))
     );
     assert_eq!(
-        fee_in_block(100, Amount(6), Amount(3), 5),
+        fee_in_block(GasAmount(100), GasPrice(6), GasPrice(3), GasPrice(5)),
         Some(Amount(600))
     );
     assert_eq!(
-        fee_in_block(100, Amount(5), Amount(3), 5),
+        fee_in_block(GasAmount(100), GasPrice(5), GasPrice(3), GasPrice(5)),
         Some(Amount(500))
     );
-    assert_eq!(fee_in_block(0, Amount(10), Amount(3), 5), Some(Amount(0)));
     assert_eq!(
-        fee_in_block(100, Amount(10), Amount(3), 0),
+        fee_in_block(GasAmount(0), GasPrice(10), GasPrice(3), GasPrice(5)),
+        Some(Amount(0))
+    );
+    assert_eq!(
+        fee_in_block(GasAmount(100), GasPrice(10), GasPrice(3), GasPrice(0)),
         Some(Amount(300))
     );
 }
 
 #[test]
 fn the_most_a_transaction_pays_is_its_gas_at_its_price() {
-    assert_eq!(max_fee(100, Amount(10)), Some(Amount(1_000)));
-    assert_eq!(max_fee(0, Amount(10)), Some(Amount(0)));
-    assert_eq!(max_fee(100, Amount(0)), Some(Amount(0)));
+    assert_eq!(max_fee(GasAmount(100), GasPrice(10)), Some(Amount(1_000)));
+    assert_eq!(max_fee(GasAmount(0), GasPrice(10)), Some(Amount(0)));
+    assert_eq!(max_fee(GasAmount(100), GasPrice(0)), Some(Amount(0)));
 }
 
 #[test]
 fn a_fee_that_overflows_is_no_fee() {
-    assert_eq!(max_fee(2, Amount(u128::MAX)), None);
-    assert_eq!(max_fee(1, Amount(u128::MAX)), Some(Amount(u128::MAX)));
+    assert_eq!(max_fee(GasAmount(2), GasPrice(u128::MAX)), None);
     assert_eq!(
-        fee_in_block(2, Amount(u128::MAX), Amount(u128::MAX), 1),
+        max_fee(GasAmount(1), GasPrice(u128::MAX)),
+        Some(Amount(u128::MAX))
+    );
+    assert_eq!(
+        fee_in_block(
+            GasAmount(2),
+            GasPrice(u128::MAX),
+            GasPrice(u128::MAX),
+            GasPrice(1)
+        ),
         None
     );
     assert_eq!(
-        fee_in_block(1, Amount(u128::MAX), Amount(u128::MAX), 1),
+        fee_in_block(
+            GasAmount(1),
+            GasPrice(u128::MAX),
+            GasPrice(u128::MAX),
+            GasPrice(1)
+        ),
         Some(Amount(u128::MAX))
     );
 }
@@ -137,16 +162,16 @@ proptest! {
         priority in 0u128..(1 << 60),
         base_price in 0u128..(1 << 60),
     ) {
-        let paid = fee_in_block(gas, Amount(price), Amount(priority), base_price);
+        let paid = fee_in_block(GasAmount(gas), GasPrice(price), GasPrice(priority), GasPrice(base_price));
         prop_assert_eq!(paid.is_some(), price >= base_price);
         if let Some(paid) = paid {
-            let most = max_fee(gas, Amount(price)).unwrap();
+            let most = max_fee(GasAmount(gas), GasPrice(price)).unwrap();
             prop_assert!(paid <= most);
-            let priority_fee = priority_fee_per_gas(Amount(price), Amount(priority), base_price)
+            let priority_fee = priority_fee_per_gas(GasPrice(price), GasPrice(priority), GasPrice(base_price))
                 .unwrap();
-            prop_assert!(*priority_fee <= priority);
-            prop_assert!(base_price + *priority_fee <= price);
-            prop_assert_eq!(*paid, u128::from(gas) * (base_price + *priority_fee));
+            prop_assert!(priority_fee.0 <= priority);
+            prop_assert!(base_price + priority_fee.0 <= price);
+            prop_assert_eq!(*paid, u128::from(gas) * (base_price + priority_fee.0));
         }
     }
 

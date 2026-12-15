@@ -1,3 +1,4 @@
+use ledger_core::GasAmount;
 use std::collections::HashMap;
 use std::num::NonZeroU64;
 
@@ -30,7 +31,7 @@ impl Chain {
                 parent_hash: BlockHash::default(),
                 tx_list_commitment: Digest::default(),
                 release_commitment: starknet_pq_p2p::release_outcome::release_commitment(&[]),
-                gas: 0,
+                gas: GasAmount(0),
                 base_price: 1,
                 reward_address: Address::default(),
                 timestamp: GENESIS_TIMESTAMP,

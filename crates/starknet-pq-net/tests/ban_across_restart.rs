@@ -13,7 +13,8 @@ use std::num::NonZeroU64;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ledger_core::{
-    AlertDelays, Amount, BLOCK_GAS_LIMIT, DelayBounds, DelayParams, TipCaps, WatchtowerWhitelist,
+    AlertDelays, BLOCK_GAS_LIMIT, DelayBounds, DelayParams, GasAmount, GasPrice, TipCaps,
+    WatchtowerWhitelist,
 };
 use starknet_pq_net::service::{NodeHandle, ServiceConfig, start};
 use starknet_pq_net::transport::NoSessionAuth;
@@ -49,8 +50,8 @@ fn delay_params() -> DelayParams {
         alert_delays,
         WatchtowerWhitelist::EMPTY,
         TipCaps {
-            max_config_change_tip: Amount(1_000),
-            max_alert_tip: Amount(1_000),
+            max_config_change_tip: GasPrice(1_000),
+            max_alert_tip: GasPrice(1_000),
         },
         BLOCK_GAS_LIMIT,
     )
@@ -67,7 +68,7 @@ fn node_config() -> NodeConfig {
             parent_hash: BlockHash::default(),
             tx_list_commitment: tx_list_root(&[]),
             release_commitment: starknet_pq_p2p::release_outcome::release_commitment(&[]),
-            gas: 0,
+            gas: GasAmount(0),
             base_price: 1,
             reward_address: Address::default(),
             timestamp: 1_700_000_000,
@@ -75,7 +76,7 @@ fn node_config() -> NodeConfig {
         },
         genesis_accounts: Vec::new(),
         signature_schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
-        block_gas_limit: 10_000_000,
+        block_gas_limit: GasAmount(10_000_000),
         delay_params: delay_params(),
         max_txs_per_block: 64,
         max_headers_per_reply: 100,

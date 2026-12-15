@@ -1,9 +1,9 @@
 use std::collections::{BTreeSet, HashSet};
 
 use ledger_core::{
-    AccountDefinitionError, AccountDelays, Action, Address, AlertLevel, Amount, DefinitionChange,
-    Digest, Nonce, RecoveryDelay, SignatureScheme, SignerKeyHashes, SignerSet, TransactionVersion,
-    action_max_cost, action_max_gas, num_required_signatures,
+    AccountDefinitionError, AccountDelays, Action, Address, AlertLevel, DefinitionChange, Digest,
+    GasPrice, Nonce, RecoveryDelay, SignatureScheme, SignerKeyHashes, SignerSet,
+    TransactionVersion, action_max_cost, action_max_gas, num_required_signatures,
 };
 
 use crate::{
@@ -132,8 +132,8 @@ fn test_generator_produces_every_shape_it_documents() {
     for _ in 0..200 {
         let body = generator.action_body(&account);
         nonces.insert(*body.nonce);
-        prices.insert(*body.price);
-        priorities.insert(*body.priority);
+        prices.insert(body.price.0);
+        priorities.insert(body.priority.0);
         match body.action {
             Action::Transfers(transfers) => {
                 transfer_counts.insert(transfers.len());
@@ -196,7 +196,7 @@ fn test_funded_record_is_none_when_the_cost_overflows() {
     let mut body = generator.action_body(&account);
     let record = funded_action_record(&body, account.definition()).expect("small amounts");
     assert_eq!(record.nonce, body.nonce);
-    body.price = Amount(u128::MAX);
+    body.price = GasPrice(u128::MAX);
     assert_eq!(funded_action_record(&body, account.definition()), None);
 }
 
@@ -291,8 +291,8 @@ fn test_an_action_body_with_a_chosen_action_keeps_it_and_draws_the_rest_in_range
             assert_eq!(body.signer_set, SignerSet::Owner);
             assert_eq!(&body.action, action);
             assert_eq!(body.check(), Ok(()));
-            prices.insert(*body.price);
-            priorities.insert(*body.priority);
+            prices.insert(body.price.0);
+            priorities.insert(body.priority.0);
         }
     }
     assert_eq!(prices, (1..=10).collect());

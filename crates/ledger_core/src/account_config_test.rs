@@ -1,3 +1,4 @@
+use crate::GasPrice;
 use proptest::prelude::*;
 
 use crate::account::AccountRecord;
@@ -17,7 +18,7 @@ use crate::gas::BLOCK_GAS_LIMIT;
 use crate::hash::{DIGEST_LEN, Digest};
 use crate::pending_change::PendingChange;
 use crate::signer_set::SignerSet;
-use crate::transaction::{Address, Amount, KeyHash};
+use crate::transaction::{Address, KeyHash};
 use crate::transaction_kinds::AlertLevel;
 use crate::watchtower_whitelist::WatchtowerWhitelist;
 
@@ -255,8 +256,8 @@ fn params() -> DelayParams {
         AlertDelays::new(&STEPS).unwrap(),
         WatchtowerWhitelist::EMPTY,
         TipCaps {
-            max_config_change_tip: Amount(0),
-            max_alert_tip: Amount(0),
+            max_config_change_tip: GasPrice(0),
+            max_alert_tip: GasPrice(0),
         },
         BLOCK_GAS_LIMIT,
     )
@@ -556,8 +557,8 @@ fn test_an_alert_step_longer_than_the_longest_transfer_delay_holds_a_change_for_
         AlertDelays::new(&STEPS).unwrap(),
         WatchtowerWhitelist::EMPTY,
         TipCaps {
-            max_config_change_tip: Amount(0),
-            max_alert_tip: Amount(0),
+            max_config_change_tip: GasPrice(0),
+            max_alert_tip: GasPrice(0),
         },
         BLOCK_GAS_LIMIT,
     )

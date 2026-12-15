@@ -1,6 +1,6 @@
 use ledger_core::{
-    AccountConfig, AccountDelays, AccountRecord, AlertDelays, AlertLevel, Amount, BLOCK_GAS_LIMIT,
-    BoundedVec, DelayBounds, DelayParams, Digest, KeyHash, PendingChange, TipCaps,
+    AccountConfig, AccountDelays, AccountRecord, AlertDelays, AlertLevel, BLOCK_GAS_LIMIT,
+    BoundedVec, DelayBounds, DelayParams, Digest, GasPrice, KeyHash, PendingChange, TipCaps,
     WatchtowerWhitelist,
 };
 use serde_json::json;
@@ -222,8 +222,8 @@ fn delay_params() -> DelayParams {
             .expect("each step is at least a second and longer than the one before"),
         WatchtowerWhitelist::EMPTY,
         TipCaps {
-            max_config_change_tip: Amount(1_000),
-            max_alert_tip: Amount(1_000),
+            max_config_change_tip: GasPrice(1_000),
+            max_alert_tip: GasPrice(1_000),
         },
         BLOCK_GAS_LIMIT,
     )

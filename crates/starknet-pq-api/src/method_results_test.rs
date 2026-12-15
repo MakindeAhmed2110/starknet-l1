@@ -1,7 +1,8 @@
 use ledger_core::transaction_kinds::ACTION_HASH_TAG;
 use ledger_core::{
     AccountConfig, AccountDefinition, AlertLevel, ConfigInForce, ConfigRowError, DefinitionChange,
-    KeyHash, METADATA_BYTES, Metadata, NetworkId, SignerSet, TransactionVersion,
+    GasAmount, GasPrice, KeyHash, METADATA_BYTES, Metadata, NetworkId, SignerSet,
+    TransactionVersion,
 };
 use ledger_core::{Decode, decode_exact};
 use proptest::prelude::*;
@@ -57,7 +58,7 @@ fn header() -> BlockHeader {
         parent_hash: BlockHash(Digest([1; 32])),
         tx_list_commitment: Digest([2; 32]),
         release_commitment: starknet_pq_p2p::release_outcome::release_commitment(&[]),
-        gas: 52_048,
+        gas: GasAmount(52_048),
         base_price: u64::MAX,
         reward_address: Address(Digest([3; 32])),
         timestamp: 1_764_750_000,
@@ -99,7 +100,7 @@ fn amounts_and_prices_are_decimal_strings_up_to_the_largest() {
     let tip_result = TipResult::from(TipWithHeader {
         tip: tip(7),
         header: header(),
-        next_base_price: u128::MAX,
+        next_base_price: GasPrice(u128::MAX),
     });
     assert_eq!(
         serde_json::to_value(tip_result).unwrap(),
@@ -386,8 +387,8 @@ fn body_with(action: Action) -> TransactionBody {
         network: NetworkId(1),
         sender: Address(Digest([7; 32])),
         nonce: Nonce(3),
-        price: Amount(30),
-        priority: Amount(2),
+        price: GasPrice(30),
+        priority: GasPrice(2),
         signer_set: SignerSet::Owner,
         action,
         metadata: None,
@@ -957,7 +958,7 @@ fn any_header() -> impl Strategy<Value = BlockHeader> {
                 parent_hash: BlockHash(Digest(parent_hash)),
                 tx_list_commitment: Digest(tx_list_commitment),
                 release_commitment: Digest(release_commitment),
-                gas,
+                gas: GasAmount(gas),
                 base_price,
                 reward_address: Address(Digest(reward_address)),
                 timestamp,
@@ -993,8 +994,8 @@ fn any_body() -> impl Strategy<Value = TransactionBody> {
             TransactionBody::Action(Box::new(ActionBody {
                 sender: Address(Digest(sender)),
                 nonce: Nonce(nonce),
-                price: Amount(price),
-                priority: Amount(priority),
+                price: GasPrice(price),
+                priority: GasPrice(priority),
                 metadata: metadata.map(Metadata),
                 ..*body
             }))

@@ -13,7 +13,9 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::net::IpAddr;
 use std::sync::Arc;
 
-use ledger_core::{ConfigInForce, ConfigRowError, MAX_BLOCK_TIMESTAMP, PendingChangeTiming};
+use ledger_core::{
+    ConfigInForce, ConfigRowError, GasPrice, MAX_BLOCK_TIMESTAMP, PendingChangeTiming,
+};
 
 use crate::authorization_record::RecordSigners;
 use crate::block::BlockHeader;
@@ -1329,7 +1331,7 @@ fn check_timestamp(header: &BlockHeader, parent: &StoredHeader) -> Result<(), He
 /// The stateless rules one transaction of a block must meet (design §4.1): the second half of
 /// the Price rule and the Amount rule.
 fn check_tx_rules(header: &BlockHeader, action: &ActionBody) -> Result<(), BlockRuleFailure> {
-    if *action.price < u128::from(header.base_price) {
+    if action.price < GasPrice(u128::from(header.base_price)) {
         return Err(BlockRuleFailure::PriceBelowBase);
     }
     if let TxAction::Transfers(transfers) = &action.action
@@ -1343,7 +1345,8 @@ fn check_tx_rules(header: &BlockHeader, action: &ActionBody) -> Result<(), Block
 /// Whether `new` is above `old` by at least `bump_percent` percent, and strictly above it:
 /// `new − old ≥ ⌈old × bump_percent / 100⌉`, computed exactly for every `u128`. A `priority` is
 /// not bounded by the sender's balance, so the values can be too large to multiply by 100.
-fn is_bumped(new: u128, old: u128, bump_percent: u64) -> bool {
+fn is_bumped(new: GasPrice, old: GasPrice, bump_percent: u64) -> bool {
+    let (new, old) = (new.0, old.0);
     let Some(increase) = new.checked_sub(old).filter(|increase| *increase > 0) else {
         return false;
     };

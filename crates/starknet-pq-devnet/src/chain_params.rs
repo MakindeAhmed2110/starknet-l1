@@ -6,8 +6,8 @@ use std::num::NonZeroU64;
 use std::sync::Arc;
 
 use ledger_core::{
-    AccountDefinition, AccountDelays, AlertDelays, Amount, BLOCK_GAS_LIMIT, DelayBounds,
-    DelayParams, Encode, KeyHash, MAX_ALERT_STEPS, MAX_DELAY_BOUND_SECONDS, RecoveryDelay,
+    AccountDefinition, AccountDelays, AlertDelays, BLOCK_GAS_LIMIT, DelayBounds, DelayParams,
+    Encode, GasAmount, GasPrice, KeyHash, MAX_ALERT_STEPS, MAX_DELAY_BOUND_SECONDS, RecoveryDelay,
     SigningKey, TipCaps, WatchtowerWhitelist,
 };
 use starknet_pq_p2p::block::BlockHeader;
@@ -85,10 +85,10 @@ pub const TIME_GRID_SECS: u64 = 60;
 pub const ALERT_DELAYS_SECS: [u64; MAX_ALERT_STEPS] = [5 * 60, 10 * 60, 20 * 60];
 /// The most a config change names as its priority fee per unit of gas, in base units
 /// (`MAX_CONFIG_CHANGE_TIP`). A placeholder: the production value is open.
-pub const MAX_CONFIG_CHANGE_TIP: u128 = 1_000;
+pub const MAX_CONFIG_CHANGE_TIP: GasPrice = GasPrice(1_000);
 /// The most an alert names as its priority fee per unit of gas, in base units
 /// (`MAX_ALERT_TIP`). A placeholder: the production value is open.
-pub const MAX_ALERT_TIP: u128 = 1_000;
+pub const MAX_ALERT_TIP: GasPrice = GasPrice(1_000);
 /// The transfer delay and the owner delay of a funded account of index 1 modulo 4, in
 /// seconds: the shortest an account with a guardian may set.
 pub const FUNDED_TRANSFER_DELAY_SECS: u64 = MIN_TRANSFER_DELAY_SECS;
@@ -423,7 +423,7 @@ impl ChainParams {
             parent_hash: BlockHash::default(),
             tx_list_commitment: tx_list_root(&[]),
             release_commitment: starknet_pq_p2p::release_outcome::release_commitment(&[]),
-            gas: 0,
+            gas: GasAmount(0),
             base_price: BASE_PRICE,
             reward_address: reward_address(self.network.0),
             timestamp: GENESIS_TIMESTAMP,
@@ -628,8 +628,8 @@ pub fn delay_params(whitelist: WatchtowerWhitelist) -> DelayParams {
         alert_delays,
         whitelist,
         TipCaps {
-            max_config_change_tip: Amount(MAX_CONFIG_CHANGE_TIP),
-            max_alert_tip: Amount(MAX_ALERT_TIP),
+            max_config_change_tip: MAX_CONFIG_CHANGE_TIP,
+            max_alert_tip: MAX_ALERT_TIP,
         },
         BLOCK_GAS_LIMIT,
     )

@@ -14,6 +14,7 @@ use serde::{Serialize, Serializer};
 use crate::account_delays::RecoveryDelay;
 use crate::hash::Digest;
 use crate::metadata::Metadata;
+use crate::quantities::GasPrice;
 use crate::transaction::Amount;
 use crate::transaction_kinds::TransactionVersion;
 
@@ -33,6 +34,13 @@ impl Serialize for Metadata {
 
 /// The amount in base units, as a decimal string.
 impl Serialize for Amount {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(&self.0)
+    }
+}
+
+/// The price in base units per unit of gas, as a decimal string.
+impl Serialize for GasPrice {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.collect_str(&self.0)
     }

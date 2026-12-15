@@ -7,7 +7,7 @@ use crate::authorization::{PublicKey, Signature, SignatureScheme, SigningKey};
 use crate::encoding::{BoundedVec, decode_exact};
 use crate::hash::{Digest, DomainTag};
 use crate::metadata::{METADATA_BYTES, Metadata};
-use crate::transaction::Transfer;
+use crate::transaction::{Amount, Transfer};
 
 /// The network the samples are for.
 const TEST_NETWORK: NetworkId = NetworkId(9);
@@ -38,8 +38,8 @@ fn sample_action_body(sender: Address) -> ActionBody {
         network: TEST_NETWORK,
         sender,
         nonce: Nonce(7),
-        price: Amount(5),
-        priority: Amount(3),
+        price: GasPrice(5),
+        priority: GasPrice(3),
         signer_set: SignerSet::Owner,
         action: Action::Transfers(one_transfer()),
         metadata: None,
@@ -152,8 +152,8 @@ fn an_action_body_encodes_its_fields_then_its_action() {
         network: TEST_NETWORK,
         sender,
         nonce: Nonce(7),
-        price: Amount(5),
-        priority: Amount(3),
+        price: GasPrice(5),
+        priority: GasPrice(3),
         signer_set: SignerSet::Owner,
         action: Action::ChangeDefinition(change.clone()),
         metadata: None,
@@ -179,8 +179,8 @@ fn an_action_body_encodes_its_fields_then_its_action() {
         network: TEST_NETWORK,
         sender,
         nonce: Nonce(8),
-        price: Amount(5),
-        priority: Amount(3),
+        price: GasPrice(5),
+        priority: GasPrice(3),
         signer_set: SignerSet::Owner,
         action: Action::Alert(AlertLevel::Medium),
         metadata: None,
@@ -541,7 +541,7 @@ fn test_a_body_of_more_transfers_than_the_cap_is_refused_before_they_are_read() 
 #[test]
 fn an_action_is_one_of_three() {
     let body = sample_action_body(Address(digest(0x11)));
-    let signer_set_byte_at = 1 + 8 + DIGEST_LEN + NONCE_BYTES + 2 * AMOUNT_BYTES;
+    let signer_set_byte_at = 1 + 8 + DIGEST_LEN + NONCE_BYTES + 2 * GAS_PRICE_BYTES;
     let action_tag_at = signer_set_byte_at + 1;
     let mut encoded = body.encode();
     assert_eq!(encoded[action_tag_at], 0);
@@ -1130,7 +1130,7 @@ fn test_the_hash_is_the_bodys_hash_under_the_actions_tag() {
     );
     // The signer set is one byte of what every signer signs: the same action under another
     // set has another hash, so a signature for one set serves no other.
-    let signer_set_byte_at = 1 + 8 + DIGEST_LEN + NONCE_BYTES + 2 * AMOUNT_BYTES;
+    let signer_set_byte_at = 1 + 8 + DIGEST_LEN + NONCE_BYTES + 2 * GAS_PRICE_BYTES;
     assert_eq!(action_preimage[signer_set_byte_at], 0);
     for (signer_set, byte) in [(SignerSet::Both, 1), (SignerSet::Guardian, 2)] {
         let mut preimage = action_preimage.clone();
@@ -1406,7 +1406,7 @@ fn test_an_authorization_is_of_the_signer_set_its_body_names() {
 fn test_a_body_names_any_signer_set_and_a_transaction_carries_its_signatures() {
     let signer = key(1);
     let guardian = key(2);
-    let signer_set_byte_at = 1 + 8 + DIGEST_LEN + NONCE_BYTES + 2 * AMOUNT_BYTES;
+    let signer_set_byte_at = 1 + 8 + DIGEST_LEN + NONCE_BYTES + 2 * GAS_PRICE_BYTES;
     let owner_body = sample_action_body(signer.address());
     for (signer_set, byte) in [
         (SignerSet::Owner, 0),
@@ -1650,8 +1650,8 @@ fn arb_action_body() -> impl Strategy<Value = ActionBody> {
                 network: TEST_NETWORK,
                 sender,
                 nonce: Nonce(nonce),
-                price: Amount(price),
-                priority: Amount(priority),
+                price: GasPrice(price),
+                priority: GasPrice(priority),
                 signer_set,
                 action,
                 metadata,

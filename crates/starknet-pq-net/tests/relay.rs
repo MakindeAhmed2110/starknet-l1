@@ -16,8 +16,8 @@ use std::time::{Duration, Instant};
 
 use ledger_core::{
     AccountAuthorization, AccountDefinition, AlertDelays, BLOCK_GAS_LIMIT, DelayBounds,
-    DelayParams, GasEffect, SignerSet, SigningKey, TipCaps, TransactionVersion,
-    WatchtowerWhitelist, action_gas, num_required_signatures,
+    DelayParams, GasAmount, GasEffect, GasPrice, SignerSet, SigningKey, TipCaps,
+    TransactionVersion, WatchtowerWhitelist, action_gas, num_required_signatures,
 };
 use starknet_pq_authorization_proof::ProofVerifier;
 use starknet_pq_authorization_proof::{AuthorizationEntry, ProofBytes, ProofOutput};
@@ -71,7 +71,7 @@ fn genesis() -> BlockHeader {
         parent_hash: BlockHash::default(),
         tx_list_commitment: tx_list_root(&[]),
         release_commitment: starknet_pq_p2p::release_outcome::release_commitment(&[]),
-        gas: 0,
+        gas: GasAmount(0),
         base_price: 1,
         reward_address: Address::default(),
         timestamp: 1_700_000_000,
@@ -89,8 +89,8 @@ fn delay_params() -> DelayParams {
         alert_delays,
         WatchtowerWhitelist::EMPTY,
         TipCaps {
-            max_config_change_tip: Amount(1_000),
-            max_alert_tip: Amount(1_000),
+            max_config_change_tip: GasPrice(1_000),
+            max_alert_tip: GasPrice(1_000),
         },
         BLOCK_GAS_LIMIT,
     )
@@ -106,7 +106,7 @@ fn node_config(relay_txs: bool, producer: bool) -> NodeConfig {
         genesis: genesis(),
         genesis_accounts: vec![(payer_address(), PAYER_FUNDS)],
         signature_schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
-        block_gas_limit: 10_000_000,
+        block_gas_limit: GasAmount(10_000_000),
         delay_params: delay_params(),
         max_txs_per_block: 64,
         max_headers_per_reply: 100,
@@ -189,8 +189,8 @@ fn payment_body(nonce: u64, priority: u128, to: Address, amount: u128) -> Action
         network: NETWORK,
         sender: payer_address(),
         nonce: Nonce(nonce),
-        price: Amount(2 + priority),
-        priority: Amount(priority),
+        price: GasPrice(2 + priority),
+        priority: GasPrice(priority),
         signer_set: SignerSet::Owner,
         action: Action::Transfers(
             Transfers::new(vec![Transfer {
@@ -214,7 +214,7 @@ fn signed(body: ActionBody) -> Transaction {
 
 /// The gas of `transaction`, a payment of the funded account, where its recipient has no
 /// record yet.
-fn gas_creating_a_record(transaction: &Transaction) -> u64 {
+fn gas_creating_a_record(transaction: &Transaction) -> GasAmount {
     let body = transaction.action_body();
     let Action::Transfers(transfers) = &body.action else {
         panic!("a payment");
@@ -295,7 +295,7 @@ async fn transactions_and_blocks_relay_and_a_late_joiner_syncs() {
     let payee = Address::from([9; 32]);
     let tx = payment(0, payee, 100);
     // The payee has no record: the transfer creates it.
-    let gas = u128::from(gas_creating_a_record(&tx));
+    let gas = u128::from(gas_creating_a_record(&tx).0);
     let tx_id = tx.tx_hash();
     assert_eq!(
         producer.submit_transaction(tx.clone()).await.unwrap(),
@@ -633,7 +633,7 @@ async fn a_local_submission_reports_the_senders_account_of_its_own_turn() {
         Some(TipWithHeader {
             tip: genesis_tip,
             header: genesis(),
-            next_base_price: 1,
+            next_base_price: GasPrice(1),
         })
     );
 

@@ -1,3 +1,4 @@
+use ledger_core::GasAmount;
 use starknet_pq_p2p::hash::{Address, Digest};
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::Height;
@@ -25,7 +26,7 @@ fn info(role: Role) -> ProcessInfo {
         // 141 payments per block interval of 180 seconds.
         tx_simulator_load: (role == Role::TxSimulator).then_some(TxSimulatorLoad {
             payment_interval: Duration::from_millis(1_276),
-            payment_gas: 53_048,
+            payment_gas: GasAmount(53_048),
         }),
     }
 }
@@ -257,7 +258,7 @@ fn tip_header() -> BlockHeader {
         parent_hash: BlockHash::default(),
         tx_list_commitment: Digest::default(),
         release_commitment: starknet_pq_p2p::release_outcome::release_commitment(&[]),
-        gas: 4_200,
+        gas: GasAmount(4_200),
         base_price: 15,
         reward_address: Address::default(),
         timestamp: 1_794_753_000,

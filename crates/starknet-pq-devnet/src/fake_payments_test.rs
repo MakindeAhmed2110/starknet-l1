@@ -42,9 +42,9 @@ fn payments_are_within_the_fake_limits_and_go_to_another_funded_account() {
     for account in 0..accounts.len() {
         for nonce in 0..4 {
             let payment = payments.payment(account, nonce);
-            assert!((1..=u128::from(MAX_FAKE_PRIORITY)).contains(&*payment.priority));
+            assert!((1..=u128::from(MAX_FAKE_PRIORITY)).contains(&payment.priority.0));
             // The price leaves room for the whole priority at the highest base price.
-            assert_eq!(*payment.price, FAKE_MAX_BASE_PRICE + *payment.priority);
+            assert_eq!(payment.price.0, FAKE_MAX_BASE_PRICE.0 + payment.priority.0);
             assert_eq!(payment.transfers.len(), 1);
             let transfer = payment.transfers.as_slice()[0];
             assert!((1..=u128::from(MAX_FAKE_AMOUNT)).contains(&*transfer.amount));
@@ -60,7 +60,7 @@ fn payments_are_within_the_fake_limits_and_go_to_another_funded_account() {
 
 #[test]
 fn every_payment_has_the_fake_payment_gas() {
-    assert_eq!(fake_payment_gas(), PINNED_GAS);
+    assert_eq!(fake_payment_gas(), GasAmount(PINNED_GAS));
     let accounts = accounts();
     let payments = FakePayments::new(Arc::clone(&accounts), accounts.len(), 5);
     let body_of = |account: usize, nonce: u64| {
@@ -298,13 +298,13 @@ fn test_the_overdrawn_amount_is_far_above_the_most_a_fake_payment_costs_in_fees(
             pending_change: None,
         },
     );
-    let highest_price = FAKE_MAX_BASE_PRICE + u128::from(MAX_FAKE_PRIORITY);
+    let highest_price = FAKE_MAX_BASE_PRICE.0 + u128::from(MAX_FAKE_PRIORITY);
     let overdraft = wallet
         .send(
             3,
             Order::Overdraw {
-                price: Amount(highest_price),
-                priority: Amount(u128::from(MAX_FAKE_PRIORITY)),
+                price: GasPrice(highest_price),
+                priority: GasPrice(u128::from(MAX_FAKE_PRIORITY)),
             },
             1_000,
         )

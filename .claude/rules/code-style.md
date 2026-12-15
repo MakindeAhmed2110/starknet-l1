@@ -16,6 +16,8 @@
 - `lib.rs` holds the crate doc, `mod` declarations and re-exports only; code goes in modules.
 - A module file is named after the main thing it defines (`batch_prover.rs` for `BatchProver`),
   not a generic word like `types.rs` or `mock.rs`.
+  Small wrapper types of one family share a file named after the family (`quantities.rs` for
+  `GasAmount` and `GasPrice`), not a file each.
 - Public entry points come first in a module, before the private helpers they call, so a
   reader meets the flow before its details. A file that mirrors a spec keeps the spec's order.
 - `use` statements sit at the top of the module, or of the sibling `*_test.rs` file, never
@@ -70,6 +72,12 @@
 
 - Encode invariants in types: fixed-size arrays or newtypes for keys, signatures, and seeds, not
   `Vec<u8>`.
+- A quantity of the protocol has one type, a wrapper around one integer width, used wherever
+  the quantity is held or passed, from the encoding to the API: `Amount`, `GasAmount`,
+  `GasPrice`, `Height`, `Nonce`. No field or parameter holds one as a bare `u64` or `u128`,
+  and no quantity has two widths. Arithmetic between two quantities is a method that names
+  its result (`GasAmount::checked_mul(GasPrice) -> Option<Amount>`), so a price is never
+  added to a balance. A quantity that has no type yet gets one before its second use.
 - Library code returns `Result` with a typed error. `unwrap` is for tests alone: in the root and
   the prover workspace clippy refuses it elsewhere (`unwrap_used`). No `expect` on input-derived
   data; it is allowed only for invariants the code itself guarantees, with the reason in the

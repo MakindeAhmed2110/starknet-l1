@@ -20,8 +20,8 @@ fn watchtower_whitelist() -> WatchtowerWhitelist {
 }
 
 const TIP_CAPS: TipCaps = TipCaps {
-    max_config_change_tip: Amount(5),
-    max_alert_tip: Amount(9),
+    max_config_change_tip: GasPrice(5),
+    max_alert_tip: GasPrice(9),
 };
 
 /// The parameters of the tests.
@@ -43,7 +43,7 @@ fn the_parameters_are_read_back() {
     assert_eq!(params.alert_delays(), &alert_delays());
     assert_eq!(params.watchtower_whitelist(), &watchtower_whitelist());
     assert_eq!(params.tip_caps(), TIP_CAPS);
-    assert_eq!(params.block_release_gas_limit(), 30_000_000);
+    assert_eq!(params.block_release_gas_limit(), GasAmount(30_000_000));
 }
 
 #[test]
@@ -73,21 +73,21 @@ fn test_the_release_limit_is_at_least_the_weight_of_the_heaviest_transfer() {
             alert_delays(),
             watchtower_whitelist(),
             TIP_CAPS,
-            block_release_gas_limit,
+            GasAmount(block_release_gas_limit),
         )
     };
-    assert_eq!(MAX_DELAYED_TRANSFER_WEIGHT, 348_000);
+    assert_eq!(MAX_DELAYED_TRANSFER_WEIGHT, GasAmount(348_000));
     assert_eq!(
         with_release_limit(348_000)
             .unwrap()
             .block_release_gas_limit(),
-        348_000
+        GasAmount(348_000)
     );
     for block_release_gas_limit in [0, 347_999] {
         assert_eq!(
             with_release_limit(block_release_gas_limit),
             Err(DelayParamsError::ReleaseGasLimitBelowHeaviestTransfer {
-                block_release_gas_limit
+                block_release_gas_limit: GasAmount(block_release_gas_limit)
             })
         );
     }
@@ -95,7 +95,7 @@ fn test_the_release_limit_is_at_least_the_weight_of_the_heaviest_transfer() {
         with_release_limit(u64::MAX)
             .unwrap()
             .block_release_gas_limit(),
-        u64::MAX
+        GasAmount(u64::MAX)
     );
 }
 
@@ -103,7 +103,7 @@ fn test_the_release_limit_is_at_least_the_weight_of_the_heaviest_transfer() {
 fn the_errors_say_which_bound_broke() {
     assert_eq!(
         DelayParamsError::ReleaseGasLimitBelowHeaviestTransfer {
-            block_release_gas_limit: 347_999
+            block_release_gas_limit: GasAmount(347_999)
         }
         .to_string(),
         "a block release gas limit of 347999: the heaviest delayed transfer weighs 348000"
@@ -122,7 +122,7 @@ proptest! {
             AlertDelays::new(&[1, 2, alert_delay_seconds]).unwrap(),
             watchtower_whitelist(),
             TIP_CAPS,
-            block_release_gas_limit,
+            GasAmount(block_release_gas_limit),
         );
         prop_assert_eq!(
             params.is_ok(),

@@ -1,3 +1,4 @@
+use ledger_core::GasAmount;
 use std::num::NonZeroU64;
 
 use starknet_pq_p2p::storage::BlockStatus;
@@ -35,7 +36,7 @@ fn stored(height: u64, target: CompactTarget) -> StoredHeader {
             parent_hash: BlockHash::from([u8::try_from(height).unwrap(); 32]),
             tx_list_commitment: starknet_pq_p2p::hash::Digest::default(),
             release_commitment: starknet_pq_p2p::release_outcome::release_commitment(&[]),
-            gas: 0,
+            gas: GasAmount(0),
             base_price: 3,
             reward_address: starknet_pq_p2p::hash::Address::default(),
             timestamp: 1_000 + 60 * height,
@@ -119,7 +120,7 @@ fn the_base_price_and_the_reward_are_constant() {
     let rules = rules(None);
     let empty = stored(5, target(START_BITS)).header;
     let full = BlockHeader {
-        gas: 30_000_000,
+        gas: GasAmount(30_000_000),
         ..empty
     };
     assert_eq!(rules.next_base_price(&empty), 3);

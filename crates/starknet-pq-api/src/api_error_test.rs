@@ -91,8 +91,8 @@ fn errors() -> Vec<(ApiError, i32, &'static str, Option<Value>)> {
         ),
         (
             ApiError::PriorityAboveCap {
-                priority: Amount(u128::MAX),
-                cap: Amount(1_000),
+                priority: GasPrice(u128::MAX),
+                cap: GasPrice(1_000),
             },
             35,
             "PRIORITY_ABOVE_CAP",

@@ -3,7 +3,7 @@
 
 use jsonrpsee::types::ErrorObjectOwned;
 use jsonrpsee::types::error::INTERNAL_ERROR_CODE;
-use ledger_core::{AlertLevel, Amount, SignerSet};
+use ledger_core::{AlertLevel, GasPrice, SignerSet};
 use serde_json::{Value, json};
 use starknet_pq_p2p::hash::{Address, TxHash};
 
@@ -55,7 +55,7 @@ pub enum ApiError {
     SignerSetNotAllowed { signer_set: SignerSet },
     /// A config change or an alert whose `priority`, the most it gives the producer per unit
     /// of gas, in base units, is above `cap`, the network's cap for its kind, in the same unit.
-    PriorityAboveCap { priority: Amount, cap: Amount },
+    PriorityAboveCap { priority: GasPrice, cap: GasPrice },
     /// A config names `watchtower`, or an alert was sent by it, and it is not on the network's
     /// whitelist.
     WatchtowerNotOnWhitelist { watchtower: Address },

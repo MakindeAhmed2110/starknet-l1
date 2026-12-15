@@ -100,7 +100,7 @@ impl DelayParamsInfo {
                 .collect(),
             max_config_change_tip: tip_caps.max_config_change_tip.to_string(),
             max_alert_tip: tip_caps.max_alert_tip.to_string(),
-            block_release_gas_limit: params.block_release_gas_limit(),
+            block_release_gas_limit: params.block_release_gas_limit().0,
         }
     }
 }

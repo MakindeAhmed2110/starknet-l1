@@ -10,7 +10,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use ledger_core::{NetworkId, SignerSet, TransactionVersion};
+use ledger_core::{GasAmount, GasPrice, NetworkId, SignerSet, TransactionVersion};
 use starknet_pq_p2p::hash::Address;
 use starknet_pq_p2p::transaction::{
     Action, ActionBody, Amount, Nonce, Transfer, Transfers, action_least_gas,
@@ -28,10 +28,10 @@ pub const MAX_FAKE_AMOUNT: u64 = 100;
 pub const MAX_FAKE_PRIORITY: u64 = 20;
 // A change, a recovery included, takes the priority of the payment it stands in place of, so
 // the cap of a change holds every priority drawn.
-const _: () = assert!(MAX_FAKE_PRIORITY as u128 <= MAX_CONFIG_CHANGE_TIP);
+const _: () = assert!(MAX_FAKE_PRIORITY as u128 <= MAX_CONFIG_CHANGE_TIP.0);
 /// The highest base price a fabricated payment can be included at with its whole priority
 /// paid: twice the devnet's constant one. Its `price` is this plus its priority.
-pub const FAKE_MAX_BASE_PRICE: u128 = 2 * BASE_PRICE as u128;
+pub const FAKE_MAX_BASE_PRICE: GasPrice = GasPrice(2 * BASE_PRICE as u128);
 /// The amount of the payment an overdraft spends: far above the most a fabricated payment can
 /// cost in fees, so that once a release phase pays it, the overdraft is short by more than
 /// that most and the small payments the account may receive meanwhile. A payment of this
@@ -51,14 +51,14 @@ pub const RECOVERY_NONCE: u64 = 1;
 /// address, with [`action_least_gas`], which charges no record creation whatever the
 /// recipient. The body's encoding is fixed-width, so the network, the sender, the recipient,
 /// the nonce, the amount and the priority do not change it.
-pub fn fake_payment_gas() -> u64 {
+pub fn fake_payment_gas() -> GasAmount {
     let body = ActionBody {
         version: TransactionVersion::V1,
         network: NetworkId(0),
         sender: Address::default(),
         nonce: Nonce(1),
-        price: Amount(FAKE_MAX_BASE_PRICE + 1),
-        priority: Amount(1),
+        price: GasPrice(FAKE_MAX_BASE_PRICE.0 + 1),
+        priority: GasPrice(1),
         signer_set: SignerSet::Owner,
         action: Action::Transfers(
             Transfers::new(vec![Transfer {
@@ -120,8 +120,8 @@ impl FakePayments {
                 amount: Amount(u128::from(generator.in_range(1, MAX_FAKE_AMOUNT))),
             }])
             .expect("one transfer is within the limit"),
-            price: Amount(FAKE_MAX_BASE_PRICE + priority),
-            priority: Amount(priority),
+            price: GasPrice(FAKE_MAX_BASE_PRICE.0 + priority),
+            priority: GasPrice(priority),
             // The simulator has nothing to say to a reader of its payments.
             metadata: None,
         }

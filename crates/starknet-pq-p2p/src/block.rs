@@ -2,7 +2,7 @@
 
 use crate::hash::{Address, BlockHash, Digest, DomainTag, ledger_hash};
 use crate::tx_list_entry::TxListEntry;
-use ledger_core::{Decode, DecodeError, Encode, Reader, decode_list, encode_list};
+use ledger_core::{Decode, DecodeError, Encode, GasAmount, Reader, decode_list, encode_list};
 use starknet_pq_pow::aux_pow::AuxPow;
 use starknet_pq_pow::compact_target::CompactTarget;
 
@@ -28,7 +28,7 @@ pub struct BlockHeader {
     /// node's own release phase gives is invalid.
     pub release_commitment: Digest,
     /// Gas of the block's transactions. Every one of them executes, so it is also the paid gas.
-    pub gas: u64,
+    pub gas: GasAmount,
     /// The base price in force for this block, computed from the parent's base price and gas.
     pub base_price: u64,
     /// The account the block reward is minted into (design §6.4).
@@ -68,7 +68,7 @@ impl Decode for BlockHeader {
             parent_hash: BlockHash::decode_from(reader)?,
             tx_list_commitment: Digest::decode_from(reader)?,
             release_commitment: Digest::decode_from(reader)?,
-            gas: reader.read_u64()?,
+            gas: GasAmount::decode_from(reader)?,
             base_price: reader.read_u64()?,
             reward_address: Address::decode_from(reader)?,
             timestamp: reader.read_u64()?,
@@ -160,7 +160,7 @@ pub(crate) mod test_support {
             parent_hash,
             tx_list_commitment: tx_list_root(&[]),
             release_commitment: release_commitment(&[]),
-            gas: 0,
+            gas: GasAmount(0),
             base_price: 1,
             reward_address: Address::from(reward_address),
             timestamp: 1_700_000_000,

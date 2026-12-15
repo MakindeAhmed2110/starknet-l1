@@ -19,9 +19,9 @@ use ledger_core::transaction::total_amount;
 use ledger_core::transaction_kinds::Transaction;
 use ledger_core::{
     AccountDefinition, AccountRecord, Action, ActionBody, Address, Amount, BoundedVec, BySignerSet,
-    ConfigInForce, DefinitionChange, KeyHash, Metadata, NetworkId, Nonce, NumRequiredSignatures,
-    RecoveryDelay, SigningError, SigningKey, TransactionVersion, Transfer, Transfers, TxHash,
-    action_max_cost, action_max_gas, max_fee, num_required_signatures,
+    ConfigInForce, DefinitionChange, GasPrice, KeyHash, Metadata, NetworkId, Nonce,
+    NumRequiredSignatures, RecoveryDelay, SigningError, SigningKey, TransactionVersion, Transfer,
+    Transfers, TxHash, action_max_cost, action_max_gas, max_fee, num_required_signatures,
 };
 use starknet_pq_metrics::histogram::Histogram;
 use starknet_pq_p2p::transfer_status::{DelayedState, DelayedStatus};
@@ -52,9 +52,9 @@ pub struct WalletTimings {
 pub struct Payment {
     pub transfers: Transfers,
     /// The most the transaction pays per unit of gas, base price and priority fee together.
-    pub price: Amount,
+    pub price: GasPrice,
     /// The most of `price` that goes to the block's producer.
-    pub priority: Amount,
+    pub priority: GasPrice,
     /// The transaction's metadata (`docs/agents/WORKING_DESIGN.md`, item 36); `None` sends none.
     pub metadata: Option<Metadata>,
 }
@@ -65,8 +65,8 @@ pub enum Order {
     Pay(Payment),
     /// Install the wallet account's definition with an owner-signed change at nonce zero.
     Configure {
-        price: Amount,
-        priority: Amount,
+        price: GasPrice,
+        priority: GasPrice,
     },
     /// A config change that changes nothing, signed by the account's owner alone, at `price`
     /// and `priority` as in a [`Payment`]. Like every change it raises the account's cancel
@@ -76,8 +76,8 @@ pub enum Order {
     /// sends nothing from the account while the account's config in force at the node's tip
     /// has it pending ([`Wallet::observe_config`]).
     Cancel {
-        price: Amount,
-        priority: Amount,
+        price: GasPrice,
+        priority: GasPrice,
     },
     /// One transfer from the account to itself of all its balance but the most the transfer
     /// can cost in fees, at `price` and `priority` as in a [`Payment`]. Its block requests it,
@@ -89,8 +89,8 @@ pub enum Order {
     /// balance as it was. The wallet sends nothing more from the account until the amounts
     /// promised are within its balance again.
     Overdraw {
-        price: Amount,
-        priority: Amount,
+        price: GasPrice,
+        priority: GasPrice,
     },
     /// A recovery, at `price` and `priority` as in a [`Payment`]: a config change that makes the
     /// account's recovery key ([`WalletAccount::with_recovery_key`]) its one key, at a threshold
@@ -103,8 +103,8 @@ pub enum Order {
     /// pending, and signs the account's orders with the recovery key once that config lists it
     /// ([`Wallet::observe_config`]).
     Recover {
-        price: Amount,
-        priority: Amount,
+        price: GasPrice,
+        priority: GasPrice,
     },
 }
 

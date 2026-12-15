@@ -1,3 +1,4 @@
+use ledger_core::GasAmount;
 use serde_json::json;
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::units::Height;
@@ -29,7 +30,7 @@ fn candidate(credit: u128, difficulty_target: CompactTarget) -> AddressCandidate
             parent_hash: BlockHash(Digest([0xab; DIGEST_LEN])),
             tx_list_commitment: Digest([1; DIGEST_LEN]),
             release_commitment: Digest([2; DIGEST_LEN]),
-            gas: 3,
+            gas: GasAmount(3),
             base_price: 4,
             reward_address: Address(Digest([5; DIGEST_LEN])),
             timestamp: 6,

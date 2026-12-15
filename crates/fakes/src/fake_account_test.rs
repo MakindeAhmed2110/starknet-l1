@@ -1,6 +1,6 @@
 use ledger_core::{
-    AccountDefinition, AccountDefinitionError, AccountDelays, Action, ActionBody, Address, Amount,
-    BoundedVec, DefinitionChange, Digest, KeyHash, NetworkId, Nonce, RecoveryDelay,
+    AccountDefinition, AccountDefinitionError, AccountDelays, Action, ActionBody, Address,
+    BoundedVec, DefinitionChange, Digest, GasPrice, KeyHash, NetworkId, Nonce, RecoveryDelay,
     SchemeLengthError, SignatureScheme, SignerKeyHashes, SignerSet, SigningKey, TransactionVersion,
     Transfers, VerifyError,
 };
@@ -248,8 +248,8 @@ fn action_body(sender: Address, nonce: u64) -> ActionBody {
         network: NetworkId(1),
         sender,
         nonce: Nonce(nonce),
-        price: Amount(1),
-        priority: Amount(0),
+        price: GasPrice(1),
+        priority: GasPrice(0),
         signer_set: SignerSet::Owner,
         action: Action::Transfers(Transfers::new(Vec::new()).expect("empty")),
         metadata: None,

@@ -1,6 +1,7 @@
 //! Fork choice and state validation (design §4.6, §5.3 E4 to E8): moving to the best chain,
 //! connecting and disconnecting blocks, and placing again the transactions a move touched.
 
+use ledger_core::GasPrice;
 use std::collections::{BTreeMap, HashSet};
 
 use crate::authorization_record::RecordSigners;
@@ -324,8 +325,9 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         }
         // The pool's order is by the priority fee at the next block's base price.
         let tip_header = self.chain.get(tip.hash).expect("tip is stored").header;
-        self.pool
-            .set_base_price(u128::from(self.rules.next_base_price(&tip_header)));
+        self.pool.set_base_price(GasPrice(u128::from(
+            self.rules.next_base_price(&tip_header),
+        )));
         let mut accounts = std::mem::take(&mut self.touched);
         accounts.extend(returning.keys().copied());
         if std::mem::take(&mut self.undone_since_tip_change) {

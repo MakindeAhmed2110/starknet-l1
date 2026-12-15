@@ -1,8 +1,8 @@
 use ledger_core::transaction_kinds::Transaction;
 use ledger_core::{
     AccountDefinition, Action, ActionBody, ActionBodyError, Address, AlertLevel, Amount, Digest,
-    KeyHash, Metadata, NetworkId, Nonce, SignatureScheme, SignerKeyHashes, SignerSet, SigningKey,
-    TransactionVersion, Transfer, Transfers, decode_exact,
+    GasPrice, KeyHash, Metadata, NetworkId, Nonce, SignatureScheme, SignerKeyHashes, SignerSet,
+    SigningKey, TransactionVersion, Transfer, Transfers, decode_exact,
 };
 
 use super::{
@@ -118,8 +118,8 @@ fn test_builds_the_action_the_request_names() {
             network: NetworkId(NETWORK),
             sender: sender(),
             nonce: Nonce(LATER_NONCE),
-            price: Amount(2),
-            priority: Amount(1),
+            price: GasPrice(2),
+            priority: GasPrice(1),
             signer_set: SignerSet::Owner,
             action: Action::Transfers(transfers(&[(2, 250_000), (3, 5)])),
             metadata: None,

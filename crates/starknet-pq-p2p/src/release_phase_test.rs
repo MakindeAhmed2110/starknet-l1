@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
 use ledger_core::{
-    DefinitionChange, DelayedTransfer, DelayedTransferKey, Digest, MAX_DELAYED_TRANSFER_WEIGHT,
-    delayed_transfer_weight,
+    DefinitionChange, DelayedTransfer, DelayedTransferKey, Digest, GasAmount, GasPrice,
+    MAX_DELAYED_TRANSFER_WEIGHT, delayed_transfer_weight,
 };
 use proptest::prelude::*;
 
@@ -111,11 +111,11 @@ fn test_a_row_is_released_by_the_first_block_stamped_at_its_release_time() {
     assert_eq!(world.queue(), vec![]);
     // A release charges nothing and counts in no gas: the block mints its reward, and the
     // amount only moved.
-    assert_eq!(at_due_time.header.gas, 0);
+    assert_eq!(at_due_time.header.gas, GasAmount(0));
     assert_eq!(world.total_supply(), supply_before + REWARD);
     assert_eq!(
         world.balance(PRODUCER),
-        3 * REWARD + u128::from(requested.gas[0]) * 3
+        3 * REWARD + u128::from(requested.gas[0].0) * 3
     );
     // The reads that a producer makes of the phase agree with the block.
     world.revert(&at_due_time);
@@ -129,11 +129,18 @@ fn test_a_row_is_released_by_the_first_block_stamped_at_its_release_time() {
     );
     let fields = world
         .executor
-        .block_fields(&world.storage, &world.params, u64::MAX, 1, DUE_TIME, &[])
+        .block_fields(
+            &world.storage,
+            &world.params,
+            GasAmount(u64::MAX),
+            GasPrice(1),
+            DUE_TIME,
+            &[],
+        )
         .unwrap();
     assert_eq!(
         (fields.gas, fields.release_commitment),
-        (0, release_commitment(&[released.outcome]))
+        (GasAmount(0), release_commitment(&[released.outcome]))
     );
 }
 
@@ -468,12 +475,15 @@ fn test_the_phase_stops_at_the_first_row_that_does_not_fit_its_budget() {
             &[light_first.clone(), heaviest.clone(), light_behind.clone()],
         )
         .unwrap();
-    let weights: Vec<u64> = world
+    let weights: Vec<GasAmount> = world
         .queue()
         .iter()
         .map(|(_, delayed_transfer)| delayed_transfer_weight(delayed_transfer))
         .collect();
-    assert_eq!(weights, [20_500, 348_000, 20_500]);
+    assert_eq!(
+        weights,
+        [GasAmount(20_500), GasAmount(348_000), GasAmount(20_500)]
+    );
     // The first fits. The heaviest does not fit what is left, and the phase does not look
     // past it for the light row behind, which would fit.
     assert_eq!(
@@ -533,9 +543,14 @@ fn test_a_queue_row_whose_sender_has_no_config_row_fails_the_block() {
         Err(failure)
     );
     assert_eq!(
-        world
-            .executor
-            .block_fields(&world.storage, &world.params, u64::MAX, 1, START, &[]),
+        world.executor.block_fields(
+            &world.storage,
+            &world.params,
+            GasAmount(u64::MAX),
+            GasPrice(1),
+            START,
+            &[]
+        ),
         Err(failure)
     );
     // The row is not ready a second earlier, and the block is valid.
@@ -595,7 +610,7 @@ proptest! {
         let block_release_gas_limit = if has_small_budget {
             MAX_DELAYED_TRANSFER_WEIGHT
         } else {
-            3 * MAX_DELAYED_TRANSFER_WEIGHT
+            GasAmount(3 * MAX_DELAYED_TRANSFER_WEIGHT.0)
         };
         let mut world = World::on(params_with(&STEPS, block_release_gas_limit));
         let guardian = plain(9);
@@ -694,8 +709,10 @@ proptest! {
             );
             prop_assert!(key.release_time <= now);
             let weight = delayed_transfer_weight(delayed_transfer);
-            prop_assert!(weight <= budget_left, "the phase went over its budget");
-            budget_left -= weight;
+            let Some(budget_after) = budget_left.checked_sub(weight) else {
+                return Err(TestCaseError::fail("the phase went over its budget"));
+            };
+            budget_left = budget_after;
             let sender_index = senders
                 .iter()
                 .position(|sender| sender.address == delayed_transfer.sender())

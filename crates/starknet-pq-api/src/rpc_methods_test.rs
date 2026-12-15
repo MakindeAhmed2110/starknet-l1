@@ -1,4 +1,4 @@
-use ledger_core::{AlertLevel, SignerSet};
+use ledger_core::{AlertLevel, GasPrice, SignerSet};
 use starknet_pq_p2p::broken_invariant::BrokenInvariant;
 use starknet_pq_p2p::hash::{Address, BlockHash, Digest, TxHash};
 use starknet_pq_p2p::node::ConfigAtTip;
@@ -90,12 +90,12 @@ fn test_each_refusal_of_the_account_design_has_its_own_error_and_any_other_rule_
         ),
         (
             TxFailure::PriorityFeeAboveCap {
-                priority: Amount(1_001),
-                cap: Amount(1_000),
+                priority: GasPrice(1_001),
+                cap: GasPrice(1_000),
             },
             ApiError::PriorityAboveCap {
-                priority: Amount(1_001),
-                cap: Amount(1_000),
+                priority: GasPrice(1_001),
+                cap: GasPrice(1_000),
             },
         ),
         (

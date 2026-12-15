@@ -1,5 +1,5 @@
 use ledger_core::{
-    AlertDelays, Amount, BLOCK_GAS_LIMIT, DelayBounds, KIND_GAS_MAX, TipCaps, WatchtowerWhitelist,
+    AlertDelays, BLOCK_GAS_LIMIT, DelayBounds, GasPrice, KIND_GAS_MAX, TipCaps, WatchtowerWhitelist,
 };
 
 use super::test_support::config;
@@ -21,8 +21,8 @@ fn the_execution_params_are_the_network_and_the_delay_parameters() {
         alert_delays,
         WatchtowerWhitelist::EMPTY,
         TipCaps {
-            max_config_change_tip: Amount(3),
-            max_alert_tip: Amount(4),
+            max_config_change_tip: GasPrice(3),
+            max_alert_tip: GasPrice(4),
         },
         BLOCK_GAS_LIMIT,
     )
@@ -64,11 +64,11 @@ fn invalid_configs_are_named() {
     let mut block_gas = config();
     block_gas.block_gas_limit = KIND_GAS_MAX;
     assert_eq!(block_gas.validate(), Ok(()));
-    block_gas.block_gas_limit = KIND_GAS_MAX - 1;
+    block_gas.block_gas_limit = GasAmount(KIND_GAS_MAX.0 - 1);
     assert_eq!(
         block_gas.validate(),
         Err(ConfigError::BlockGasLimit {
-            value: KIND_GAS_MAX - 1
+            value: GasAmount(KIND_GAS_MAX.0 - 1)
         })
     );
     // The last timestamp a block may carry is a genesis's too; the next second is not.
