@@ -21,7 +21,7 @@ use circuit_proofs::{
     AuthorizationProofConfig, AuthorizationProver, AuthorizationVerifier, CombinedSide,
     ProofFormat, ProveError, TxSignature, VerifyError, circuit_keys,
 };
-use fakes::FakeTxGenerator;
+use fakes::{FakeTxGenerator, proof_vector_inputs};
 use ledger_core::{
     Authorization, AuthorizationError, Digest, KeyHash, Signature, SignatureScheme, TxHash,
 };
@@ -344,9 +344,6 @@ fn signed(count: usize) -> Vec<TxSignature> {
         .collect()
 }
 
-/// Seed of the fake signatures of the committed proof vector; the stable workspace's test
-/// derives the same entries from it.
-const VECTOR_SEED: u64 = 41;
 /// The committed proof of two signatures under the insecure test format, which the stable
 /// workspace verifies with the keys it pins (`starknet-pq-proof-verifier`, `tests/pinned_proof.rs`).
 const VECTOR_PATH: &str = concat!(
@@ -362,11 +359,11 @@ const VECTOR_PATH: &str = concat!(
 #[ignore = "proves: minutes on a CI runner, so only the merge queue runs it"]
 fn test_the_committed_proof_vector_is_the_proof_of_its_signatures() {
     let format = ProofFormat::InsecureTest;
-    let mut generator = FakeTxGenerator::with_scheme(VECTOR_SEED, SignatureScheme::SlhBlake2s128s);
-    let signatures: Vec<TxSignature> = (0..2)
-        .map(|_| {
-            TxSignature::of_transaction(&generator.action_transaction().expect("signs").transaction)
-                .expect("the owner signs alone")
+    let signatures: Vec<TxSignature> = proof_vector_inputs()
+        .into_iter()
+        .map(|(tx_id, key)| TxSignature {
+            tx_id,
+            authorization: key.authorize_tx(&tx_id).expect("the fake key signs"),
         })
         .collect();
     let proof = AuthorizationProver::new(&format.config())

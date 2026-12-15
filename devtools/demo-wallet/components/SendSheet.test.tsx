@@ -35,22 +35,22 @@ const polled: AccountState = {
 /** One transfer to an account that has a record, from an account past its first transaction. */
 const preview: TransferPreview = {
   waits: false,
-  bodyBytes: 136,
-  gas: 53_176,
-  leastGas: 53_176,
-  maxGas: 93_176,
+  bodyBytes: 133,
+  gas: 53_128,
+  leastGas: 53_128,
+  maxGas: 93_128,
   totalAmount: "1",
-  maxFee: "106352",
-  feeAtBasePrice: "106352",
-  burnedAtBasePrice: "53176",
-  tipAtBasePrice: "53176",
-  balanceAfter: "999893647",
+  maxFee: "106256",
+  feeAtBasePrice: "106256",
+  burnedAtBasePrice: "53128",
+  tipAtBasePrice: "53128",
+  balanceAfter: "999893743",
 };
 const signed: SignedTransfer = {
   hash: "0x" + "cd".repeat(32),
   raw: "0x0a0b0c",
-  bodyBytes: 136,
-  transactionBytes: 8_026,
+  bodyBytes: 133,
+  transactionBytes: 8_023,
   signingMs: 260,
 };
 
@@ -164,7 +164,7 @@ describe("SendSheet", () => {
   it("shows the gas of the payment", async () => {
     renderSheet({ previewAction: vi.fn<SignerClient["previewAction"]>().mockResolvedValue(preview) }, node());
     fillAndReview();
-    await screen.findByText("53,176");
+    await screen.findByText("53,128");
   });
 
   it("prices and signs the metadata typed, in lower case, and shows it in the review", async () => {

@@ -111,8 +111,8 @@ const NETWORK_BYTES: usize = 8;
 /// and the action's tag.
 const ACTION_BODY_FIXED_BYTES: usize =
     VERSION_BYTES + NETWORK_BYTES + DIGEST_LEN + NONCE_BYTES + 2 * GAS_PRICE_BYTES + 1 + 1;
-/// Bytes of an encoded [`Transfers`] with [`MAX_RECIPIENTS`] transfers, with its `u32` count.
-const MAX_TRANSFERS_BYTES: usize = 4 + MAX_RECIPIENTS * TRANSFER_BYTES;
+/// Bytes of an encoded [`Transfers`] with [`MAX_RECIPIENTS`] transfers, with its `u8` count.
+const MAX_TRANSFERS_BYTES: usize = 1 + MAX_RECIPIENTS * TRANSFER_BYTES;
 /// Longest payload of an [`Action`]: the longer of a full transfer list and a definition change.
 const MAX_ACTION_PAYLOAD_BYTES: usize = if MAX_TRANSFERS_BYTES > MAX_DEFINITION_CHANGE_BYTES {
     MAX_TRANSFERS_BYTES
@@ -227,7 +227,7 @@ impl Action {
     /// The payload's encoded length, after the tag.
     fn payload_encoded_len(&self) -> usize {
         match self {
-            Self::Transfers(transfers) => 4 + transfers.len() * TRANSFER_BYTES,
+            Self::Transfers(transfers) => 1 + transfers.len() * TRANSFER_BYTES,
             Self::ChangeDefinition(change) => change.encoded_len(),
             Self::Alert(_) => 1,
         }

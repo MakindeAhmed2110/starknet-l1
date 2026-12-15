@@ -219,3 +219,17 @@ fn test_an_optional_list_is_written_and_read_by_the_callers_functions() {
     );
     assert_eq!(read_list(&mut Reader::new(&[0]), 1), Ok(None));
 }
+
+#[test]
+fn test_bounded_counts_fit_in_one_byte_and_general_lists_keep_four() {
+    type Bytes = BoundedVec<u8, 255>;
+    let full = Bytes::new(vec![1; 255]).unwrap();
+    let bytes = full.encode();
+    assert_eq!(bytes.len(), 256);
+    assert_eq!(bytes[0], 255);
+    assert_eq!(decode_exact::<Bytes>(&bytes), Ok(full));
+    assert_eq!(Bytes::new(vec![]).unwrap().encode(), [0]);
+    let mut general = Vec::new();
+    encode_list(&[1u8], &mut general);
+    assert_eq!(general, [1, 0, 0, 0, 1]);
+}

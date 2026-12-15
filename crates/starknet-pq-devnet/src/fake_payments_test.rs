@@ -3,8 +3,8 @@ use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::transaction::SignatureScheme;
 
 /// The gas of a fabricated payment signed by the owner alone: one signature verification, the
-/// fee's balance change and the transfer's, and a body of 136 bytes at 16 gas a byte.
-const PINNED_GAS: u64 = 50_000 + 2 * 500 + 136 * 16;
+/// fee's balance change and the transfer's, and a body of 133 bytes at 16 gas a byte.
+const PINNED_GAS: u64 = 50_000 + 2 * 500 + 133 * 16;
 
 use starknet_pq_wallet::wallet::{Wallet, WalletConfig};
 

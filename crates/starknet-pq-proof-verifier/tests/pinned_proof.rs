@@ -4,31 +4,23 @@
 //! The proof is committed (`tests/vectors/insecure_test_two_signatures.proof`): the prover
 //! workspace made it of two fake signatures under the insecure test format, and a test there
 //! checks that it still makes the same bytes
-//! (`test_the_committed_proof_vector_is_the_proof_of_its_signatures`). The entries are derived
-//! here from the same seed.
+//! (`test_the_committed_proof_vector_is_the_proof_of_its_signatures`). Both workspaces use
+//! the same fixed IDs and fake accounts, independent of the current transaction encoding.
 
-use fakes::FakeTxGenerator;
-use ledger_core::{Digest, KeyHash, SignatureScheme};
+use fakes::proof_vector_inputs;
+use ledger_core::{Digest, KeyHash};
 use starknet_pq_authorization_proof::ProofVerifier;
 use starknet_pq_authorization_proof::{AuthorizationEntry, ProofBytes, ProofOutput};
 use starknet_pq_proof_verifier::{AuthorizationVerifier, FormatVerifier, ProofFormat, VerifyError};
 
-/// The seed of the vector's signatures in the prover workspace's test.
-const VECTOR_SEED: u64 = 41;
 const VECTOR: &[u8] = include_bytes!("vectors/insecure_test_two_signatures.proof");
 
-/// The entries of the vector's two signatures: each a fresh account's key on an action of its
-/// own. The generator is drawn from as `FakeTxGenerator::action_transaction` draws, which the
-/// prover workspace's test calls: the account, then its action.
 fn vector_entries() -> Vec<AuthorizationEntry> {
-    let mut generator = FakeTxGenerator::with_scheme(VECTOR_SEED, SignatureScheme::SlhBlake2s128s);
-    (0..2)
-        .map(|_| {
-            let account = generator.account();
-            AuthorizationEntry {
-                tx_id: generator.action_body(&account).action_hash(),
-                key_hash: account.signing_key().public_key().key_hash(),
-            }
+    proof_vector_inputs()
+        .into_iter()
+        .map(|(tx_id, key)| AuthorizationEntry {
+            tx_id,
+            key_hash: key.public_key().key_hash(),
         })
         .collect()
 }

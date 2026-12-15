@@ -63,7 +63,7 @@ describe("the signer in WebAssembly", () => {
     };
     const signed = JSON.parse(signPayment(key, request));
     // 83 fixed bytes, the list's count, one transfer of 48 and the byte that says no metadata.
-    expect(signed.bodyBytes).toBe(136);
+    expect(signed.bodyBytes).toBe(133);
     expect(signed.transactionBytes).toBe(signed.raw.length / 2 - 1);
     const view = JSON.parse(signer.decodeTransaction(signed.raw));
     // Typed as the page reads it: a field the signer's JSON lacks, or names otherwise, fails
@@ -90,7 +90,7 @@ describe("the signer in WebAssembly", () => {
       },
       custody: null,
       signaturesVerify: true,
-      bodyBytes: 136,
+      bodyBytes: 133,
       transactionBytes: signed.transactionBytes,
     };
     expect(view).toEqual(expected);
@@ -110,13 +110,13 @@ describe("the signer in WebAssembly", () => {
     const without = JSON.parse(signPayment(key, request));
     const signed = JSON.parse(signPayment(key, { ...request, metadata }));
     // 32 more bytes of body, and another transaction.
-    expect(signed.bodyBytes).toBe(168);
+    expect(signed.bodyBytes).toBe(165);
     expect(signed.hash).not.toBe(without.hash);
     const view = JSON.parse(signer.decodeTransaction(signed.raw));
-    expect(view).toMatchObject({ hash: signed.hash, metadata, signaturesVerify: true, bodyBytes: 168 });
+    expect(view).toMatchObject({ hash: signed.hash, metadata, signaturesVerify: true, bodyBytes: 165 });
     // It costs the gas of its 32 bytes, 16 each, and nothing else.
     const preview = JSON.parse(previewPayment(key, { ...request, metadata }, [], "1", "1000000"));
-    expect(preview).toMatchObject({ bodyBytes: 168, gas: 53_176 + 32 * 16, leastGas: 53_688 });
+    expect(preview).toMatchObject({ bodyBytes: 165, gas: 53_128 + 32 * 16, leastGas: 53_640 });
     // What is not 32 bytes of hex is refused before anything is signed.
     expect(() => signPayment(key, { ...request, metadata: metadata.slice(0, -2) })).toThrow(/metadata/);
     key.free();
@@ -132,9 +132,9 @@ describe("the signer in WebAssembly", () => {
       transfers: [{ recipient: "0x" + "5a".repeat(32), amount: "250000" }],
     };
     const signed = JSON.parse(signPayment(key, request));
-    expect(signed.bodyBytes).toBe(136);
+    expect(signed.bodyBytes).toBe(133);
     const view = JSON.parse(signer.decodeTransaction(signed.raw));
-    expect(view).toMatchObject({ sender: FUNDED_450, nonce: 0, signaturesVerify: true, bodyBytes: 136 });
+    expect(view).toMatchObject({ sender: FUNDED_450, nonce: 0, signaturesVerify: true, bodyBytes: 133 });
     expect(view.owner.keyHash).toBe(FUNDED_450);
     key.free();
   });
@@ -162,14 +162,14 @@ describe("the signer in WebAssembly", () => {
     ];
     const request = { network: 1, nonce: 4, price: "2", priority: "1", transfers };
     const signed = JSON.parse(signPayment(key, request));
-    // 136 bytes for one transfer, and 48 for each more: a 32-byte recipient and a 16-byte amount.
-    expect(signed.bodyBytes).toBe(232);
+    // 133 bytes for one transfer, and 48 for each more: a 32-byte recipient and a 16-byte amount.
+    expect(signed.bodyBytes).toBe(229);
     const view = JSON.parse(signer.decodeTransaction(signed.raw));
     expect(view).toMatchObject({ hash: signed.hash, sender: key.address, nonce: 4, transfers, signaturesVerify: true });
-    // The gas of one transfer (53,176) with two more balance changes (500 each), 96 more body
+    // The gas of one transfer (53,128) with two more balance changes (500 each), 96 more body
     // bytes (16 each) and one new account (20,000), counted once though it is paid twice.
     const preview = JSON.parse(previewPayment(key, request, [first], "1", "1000000"));
-    expect(preview.gas).toBe(53_176 + 2 * 500 + 96 * 16 + 20_000);
+    expect(preview.gas).toBe(53_128 + 2 * 500 + 96 * 16 + 20_000);
     expect(preview.totalAmount).toBe("1023");
     key.free();
   });
@@ -178,31 +178,31 @@ describe("the signer in WebAssembly", () => {
     const key = signer.WalletKey.funded(1n, 450, "SLH-BLAKE2s-128s", 10n, 2n, 172_800n);
     const recipient = "0x" + "22".repeat(32);
     const request = { network: 1, nonce: 5, price: "2", priority: "1", transfers: [{ recipient, amount: "1000" }] };
-    // 50,000 for the signature, 136 x 16 for the body and 2 x 500 for the balance changes.
+    // 50,000 for the signature, 133 x 16 for the body and 2 x 500 for the balance changes.
     expect(JSON.parse(previewPayment(key, request, [], "1", "1000000"))).toEqual({
       // Account 450 starts with no transfer delay.
       waits: false,
-      bodyBytes: 136,
-      gas: 53_176,
-      leastGas: 53_176,
+      bodyBytes: 133,
+      gas: 53_128,
+      leastGas: 53_128,
       // ledger_core's bound at this account's one signature, in any state: a new record for the
       // recipient, and the row of a transfer that waits, which this account, with no delay and
       // no watchtowers, never does.
-      maxGas: 53_176 + 20_000 + 20_000,
+      maxGas: 53_128 + 20_000 + 20_000,
       totalAmount: "1000",
-      maxFee: "106352",
-      feeAtBasePrice: "106352",
-      burnedAtBasePrice: "53176",
-      tipAtBasePrice: "53176",
-      balanceAfter: "892648",
+      maxFee: "106256",
+      feeAtBasePrice: "106256",
+      burnedAtBasePrice: "53128",
+      tipAtBasePrice: "53128",
+      balanceAfter: "892744",
     });
     // And 20,000 for the recipient's new record.
     const creating = JSON.parse(previewPayment(key, request, [recipient], "1", "1000000"));
-    expect(creating.gas).toBe(73_176);
-    expect(creating.maxFee).toBe("146352");
-    expect(creating.balanceAfter).toBe("852648");
+    expect(creating.gas).toBe(73_128);
+    expect(creating.maxFee).toBe("146256");
+    expect(creating.balanceAfter).toBe("852744");
     const first = JSON.parse(previewPayment(key, { ...request, nonce: 0 }, [], "1", "1000000"));
-    expect(first).toMatchObject({ bodyBytes: 136, gas: 53_176, leastGas: 53_176, maxGas: 93_176 });
+    expect(first).toMatchObject({ bodyBytes: 133, gas: 53_128, leastGas: 53_128, maxGas: 93_128 });
     key.free();
   });
 
@@ -290,8 +290,8 @@ describe("the signer in WebAssembly", () => {
     };
     const gas = (context: object) => JSON.parse(odd.previewAction(JSON.stringify(request), JSON.stringify(context))).gas;
     const paysNow = gas({ guardianDefinition, waits: false, basePrice: "1", balance: "1000000" });
-    // A payment of one transfer (53,176) and a second signature (50,000).
-    expect(paysNow).toBe(103_176);
+    // A payment of one transfer (53,128) and a second signature (50,000).
+    expect(paysNow).toBe(103_128);
     const waits = gas({ guardianDefinition, waits: true, basePrice: "1", balance: "1000000" });
     // Its row of the queue, and the record the row pays for its one new recipient.
     expect(waits).toBe(paysNow + 20_000);

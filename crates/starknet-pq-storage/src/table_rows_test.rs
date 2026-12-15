@@ -924,7 +924,7 @@ fn test_a_block_undo_holds_rows_of_the_queue_and_its_counter_under_their_own_tag
     expected.extend_from_slice(&[0, 0, 0, 0, 0, 0, 1, 2]);
     expected.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 3]);
     expected.push(1);
-    expected.extend_from_slice(&[133, 0, 0, 0]);
+    expected.extend_from_slice(&[130, 0, 0, 0]);
     expected.extend_from_slice(&queued.encode());
     // The second: the same table, the key, and the mark of an absent row with no value.
     expected.push(2);

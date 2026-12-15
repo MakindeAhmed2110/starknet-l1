@@ -47,7 +47,7 @@ function block(height: number, transactions: BlockTx[] | undefined = [], branch 
     height,
     parentHash: hashOf(height - 1, parentBranch),
     timestamp: 1_000 + height * 10,
-    gas: 53_176 * (transactions?.length ?? 0),
+    gas: 53_128 * (transactions?.length ?? 0),
     basePrice: "3",
     rewardAddress: "0x" + "00".repeat(31) + "01",
     txHashes: transactions?.map((transaction) => transaction.hash) ?? [],
@@ -117,7 +117,7 @@ describe("summarize", () => {
       avgIntervalSecs: 20,
       txPerSec: 3 / 40,
       txsInSpan: 3,
-      avgFill: (53_176 * 4) / 3 / 1_000_000,
+      avgFill: (53_128 * 4) / 3 / 1_000_000,
       busiest: window[1],
       longestGap: { block: window[2], secs: 30 },
     });
@@ -166,7 +166,7 @@ describe("a block with transactions that are not payments", () => {
       // `other` twice, `me` and `faucet` once each.
       senders: 3,
       intervalSecs: 10,
-      burned: 53_176n * 4n * 3n,
+      burned: 53_128n * 4n * 3n,
       valueMoved: 105n,
     });
   });
@@ -197,7 +197,7 @@ describe("blockStats", () => {
       transfers: 4,
       senders: 2,
       intervalSecs: 10,
-      burned: 53_176n * 3n * 3n,
+      burned: 53_128n * 3n * 3n,
       valueMoved: 127n,
     });
   });
@@ -209,7 +209,7 @@ describe("blockStats", () => {
       transfers: undefined,
       senders: undefined,
       intervalSecs: undefined,
-      burned: 53_176n * 3n,
+      burned: 53_128n * 3n,
       valueMoved: undefined,
     });
   });

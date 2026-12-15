@@ -253,14 +253,14 @@ fn test_metadata_is_the_last_field_of_a_body_a_one_and_then_its_32_bytes() {
     expected.extend(3u128.to_le_bytes());
     expected.push(0); // The signer set: the owner.
     expected.push(0); // Transfers.
-    expected.extend(1u32.to_le_bytes());
+    expected.push(1);
     expected.extend([0x33; 32]);
     expected.extend(1_000u128.to_le_bytes());
     expected.push(1); // Some metadata.
     expected.extend(0x40..0x60u8); // Its 32 bytes, as they are, with no length.
-    assert_eq!(expected.len(), 168);
+    assert_eq!(expected.len(), 165);
     assert_eq!(with_metadata.encode(), expected);
-    assert_eq!(with_metadata.encoded_len(), 168);
+    assert_eq!(with_metadata.encoded_len(), 165);
     assert_eq!(
         decode_exact::<ActionBody>(&expected),
         Ok(with_metadata.clone())
@@ -511,12 +511,12 @@ fn test_a_body_of_more_transfers_than_the_cap_is_refused_before_they_are_read() 
     let encoded = at_the_cap.encode();
     assert_eq!(decode_exact::<ActionBody>(&encoded), Ok(at_the_cap));
     // One more: the body ends with its transfers and the one byte of no metadata, so their
-    // count is the four bytes before them.
+    // count is the byte before them.
     let transfers_end = encoded.len() - 1;
-    let count_at = transfers_end - MAX_RECIPIENTS * TRANSFER_BYTES - 4;
-    let num_transfers = u32::try_from(MAX_RECIPIENTS + 1).expect("far below a u32");
+    let count_at = transfers_end - MAX_RECIPIENTS * TRANSFER_BYTES - 1;
+    let num_transfers = u8::try_from(MAX_RECIPIENTS + 1).expect("far below a u8");
     let mut one_more = encoded[..transfers_end].to_vec();
-    one_more[count_at..count_at + 4].copy_from_slice(&num_transfers.to_le_bytes());
+    one_more[count_at] = num_transfers;
     transfer.encode_to(&mut one_more);
     one_more.push(0); // No metadata.
     assert_eq!(
@@ -529,7 +529,7 @@ fn test_a_body_of_more_transfers_than_the_cap_is_refused_before_they_are_read() 
     );
     // The count alone is enough: nothing of the list is read first.
     assert_eq!(
-        decode_exact::<ActionBody>(&one_more[..count_at + 4]),
+        decode_exact::<ActionBody>(&one_more[..count_at + 1]),
         Err(DecodeError::LengthOverCap {
             type_name: "ActionBody.transfers",
             len: 17,
@@ -642,8 +642,8 @@ fn a_transaction_encodes_as_its_body_then_its_authorization_with_nothing_before(
 #[test]
 fn test_a_body_is_its_transaction_without_the_authorization() {
     let transaction = sample_action();
-    // The sample action's body, of 136 bytes.
-    let body_length = 136;
+    // The sample action's body, of 133 bytes.
+    let body_length = 133;
     let body = transaction.body();
     // The transaction's hash covers its body alone.
     assert_eq!(body.tx_hash(), transaction.tx_hash());
@@ -664,7 +664,7 @@ fn test_a_body_is_its_transaction_without_the_authorization() {
     assert_eq!(decode_exact::<TransactionBody>(&encoded), Ok(body.clone()));
     assert_eq!(transaction.into_body(), body);
     // The longest action body.
-    assert_eq!(TransactionBody::MAX_ENCODED_BYTES, 888);
+    assert_eq!(TransactionBody::MAX_ENCODED_BYTES, 885);
 }
 
 #[test]
@@ -1117,7 +1117,7 @@ fn test_the_hash_is_the_bodys_hash_under_the_actions_tag() {
     action_preimage.extend(3u128.to_le_bytes());
     action_preimage.push(0); // The signer set: the owner.
     action_preimage.push(0); // Transfers.
-    action_preimage.extend(1u32.to_le_bytes());
+    action_preimage.push(1);
     action_preimage.extend([0x33; 32]);
     action_preimage.extend(1_000u128.to_le_bytes());
     action_preimage.push(0); // No metadata.

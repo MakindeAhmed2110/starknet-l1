@@ -158,9 +158,9 @@ fn test_an_account_with_no_config_row_has_its_initial_config() {
     // Its first action pays in its block and writes no config.
     let first = transfer(&alice, 0, &[(recipient, 700)]);
     let applied = world.apply(START, core::slice::from_ref(&first)).unwrap();
-    // One signature, a body of 136 bytes, the sender's balance change, one credit and one
+    // One signature, a body of 133 bytes, the sender's balance change, one credit and one
     // new record.
-    let gas = 50_000 + 136 * 16 + 500 + 500 + 20_000;
+    let gas = 50_000 + 133 * 16 + 500 + 500 + 20_000;
     assert_eq!(applied.gas, vec![GasAmount(gas)]);
     assert_eq!(
         world.balance(alice.address),
@@ -926,10 +926,10 @@ fn test_a_transfer_that_waits_is_queued_under_its_due_time_and_pays_its_weight()
     let rows_before = world.storage.state_rows();
     let now = START + 10;
 
-    // Two signatures, a body of 136 bytes, the sender's balance change, and the weight of
+    // Two signatures, a body of 133 bytes, the sender's balance change, and the weight of
     // the row: the row, one credit and one new record.
-    let gas = 2 * 50_000 + 136 * 16 + 500 + 20_000 + 500 + 20_000;
-    assert_eq!(gas, 143_176);
+    let gas = 2 * 50_000 + 133 * 16 + 500 + 20_000 + 500 + 20_000;
+    assert_eq!(gas, 143_128);
     // Due two hours after the request, rounded up to the grid.
     let release_time = START + 2 * HOUR + GRID;
     let at_tip = world.outcome_at_tip(now, &tx).unwrap();
@@ -1117,7 +1117,7 @@ fn test_an_account_with_no_delay_waits_under_an_active_alert_of_its_watchtower()
     assert_eq!(world.queue(), vec![]);
     assert_eq!(
         applied.gas,
-        vec![GasAmount(50_000 + 136 * 16 + 500 + 500 + 20_000)]
+        vec![GasAmount(50_000 + 133 * 16 + 500 + 500 + 20_000)]
     );
     // An alert in a block acts on the transfers after it, in the same block included.
     let later = transfer(&bob, 2, &[(fresh(0x51), 7)]);

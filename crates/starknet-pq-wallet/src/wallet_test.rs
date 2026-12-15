@@ -93,7 +93,7 @@ fn test_a_payment_carries_the_metadata_it_names_and_none_otherwise() {
     // No metadata unless the payment names some.
     let without = wallet.send(0, payment(100), 1_000).unwrap();
     assert_eq!(body_of(&without).metadata, None);
-    assert_eq!(body_of(&without).encoded_len(), 136);
+    assert_eq!(body_of(&without).encoded_len(), 133);
     // The metadata the payment names is in the body the key signs, as it is.
     let metadata = Metadata(core::array::from_fn(|index| {
         0x40 + u8::try_from(index).unwrap()
@@ -109,7 +109,7 @@ fn test_a_payment_carries_the_metadata_it_names_and_none_otherwise() {
         )
         .unwrap();
     assert_eq!(body_of(&with).metadata, Some(metadata));
-    assert_eq!(body_of(&with).encoded_len(), 168);
+    assert_eq!(body_of(&with).encoded_len(), 165);
     assert_eq!(
         with.verify_signatures(),
         Ok(SignerKeyHashes {
@@ -132,7 +132,7 @@ fn test_a_payment_carries_the_metadata_it_names_and_none_otherwise() {
         body_of(&zeros).metadata,
         Some(Metadata([0; METADATA_BYTES]))
     );
-    assert_eq!(body_of(&zeros).encoded_len(), 168);
+    assert_eq!(body_of(&zeros).encoded_len(), 165);
 }
 
 #[test]
@@ -144,11 +144,11 @@ fn test_the_balance_of_a_payment_with_metadata_covers_the_gas_of_its_32_bytes() 
     let mut wallet = configured_wallet(vec![account(1)], CONFIG);
     wallet.observe(0, record(FUNDS, 0), 1_000);
     // The most the payment costs: its amount, and its gas at its price of 3. With no
-    // metadata that is one signature, a body of 136 bytes, the payer's balance change, and a
+    // metadata that is one signature, a body of 133 bytes, the payer's balance change, and a
     // row, a credit and a new record should the transfer wait; the metadata adds 32 bytes.
-    let max_cost_without = 100 + 3 * (50_000 + 136 * 16 + 500 + 20_000 + 500 + 20_000);
+    let max_cost_without = 100 + 3 * (50_000 + 133 * 16 + 500 + 20_000 + 500 + 20_000);
     let max_cost_with = max_cost_without + 3 * 32 * 16;
-    assert_eq!(max_cost_with, 281_164);
+    assert_eq!(max_cost_with, 281_020);
     // A balance that covers the payment with no metadata is short of the one with.
     wallet.observe(0, record(max_cost_without, 0), 1_000);
     assert!(wallet.prepare(0, payment(100)).is_ok());

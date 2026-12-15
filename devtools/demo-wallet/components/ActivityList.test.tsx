@@ -37,7 +37,7 @@ function sent({ to, ...overrides }: Partial<SentTransaction> & { to?: string }):
     nonce: 1,
     transfers: [{ to: to ?? "0x" + "0f94".repeat(16), amount }],
     amount,
-    gas: 53_176,
+    gas: 53_128,
     maxFee: "106096",
     sentAt: now - 84_000,
     signingMs: 620,

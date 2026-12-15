@@ -21,8 +21,8 @@ guardian if the account has one.
 ## Accounts and Mint
 
 - **Addresses.** Genesis funds the hash of each original public key. An account starts with
-  one key, no guardian and no delay. A payment to an existing recipient costs 53,176 gas
-  without metadata and 53,688 with it, whether it is the first payment or a later one.
+  one key, no guardian and no delay. A payment to an existing recipient costs 53,128 gas
+  without metadata and 53,640 with it, whether it is the first payment or a later one.
 - **Accounts made in the browser.** The wallet draws the seed with `crypto.getRandomValues`
   and stores it in this browser. On load it re-derives addresses from saved seeds. Start a
   fresh devnet after the address change. Balances at old addresses do not migrate.

@@ -156,7 +156,7 @@ safe, 2 when only 4 is unsafe, and 4 when both are unsafe and enabled.
 | `delayed_transfers` | release time (`u64`, big-endian) ‖ sequence number (`u64`, big-endian): 16 bytes | the transaction's ID (32), the sender (32), the time of the request (8), the sender's **cancel count** at the request (8), the number of records the request paid to create (1 byte: a transfer has at most `MAX_RECIPIENTS`, 16), and the transfers as the transaction carries them |
 | `delayed_meta` | one row | the next sequence number (`u64`) |
 
-A one-recipient transfer is 16 bytes of key and 133 of row.
+A one-recipient transfer is 16 bytes of key and 130 of row.
 
 - **Order.** By release time, a `due` time, then by sequence number. The sequence number is a counter of the
   state that starts at 0; a transfer takes its next value each time it is put in the queue, at its request
@@ -231,7 +231,8 @@ release (config reads, credits) is in no number.
   and a block takes 5 ms at the median.
 - **Disk.** Size a node by 300 bytes a one-recipient transfer: a queue that grew block by block took 299,
   against 174 to 203 for one written directly at its steady state. Each further recipient adds 48 bytes to
-  the row before the table's overhead: a 16-recipient transfer is 869 bytes of key and row.
+  the row before the table's overhead. With the one-byte count, the key and row together take
+  146 bytes for one recipient and 866 for sixteen. The measurements above predate this change.
 - **Memory.** When the table does not fit the page cache, each insertion at a spread place reads a leaf from
   disk: up to 1,000 reads a block.
 - A row per account beside the queue (for a cap, reserved funds or a cancel by ID) more than doubled the queue
@@ -240,14 +241,14 @@ release (config reads, credits) is in no number.
 ### 2.5 What bounds the queue
 
 - **Gas.** A transfer that waits pays for its row at its request (4.2). A transfer names at least one
-  recipient (4.2), so the cheapest request is to one existing record: 73,176 gas at the placeholder
-  costs, and a block of 30,000,000 gas takes 409.
+  recipient (4.2), so the cheapest request is to one existing record: 73,128 gas at the placeholder
+  costs, and a block of 30,000,000 gas takes 410.
 - **The longest wait.** A row's release time is less than `max(MAX_TRANSFER_DELAY, the longest alert
   step) + TIME_GRID` after its request: no `transfer_delay` is longer than `MAX_TRANSFER_DELAY`, no alert
   holds a transfer longer than the longest step (6.3), and `due` rounds up by less than one grid step.
   With production's values, the longest step of 7 days is the larger, so the rows that are not due yet
-  are at most 7 days and a minute of full blocks of requests: about 24.7 million at the costs and
-  blocks of 10 seconds (409 × 8,640 × 7). Rows that are due and that the release budget has not reached (4.2) come on top.
+  are at most 7 days and a minute of full blocks of requests: about 24.8 million at the costs and
+  blocks of 10 seconds (410 × 8,640 × 7). Rows that are due and that the release budget has not reached (4.2) come on top.
 - **No cap on the whole queue (open, question 34).** If the bound is too high, the lever is the cost of a
   delayed row.
 
@@ -632,10 +633,11 @@ These rules govern local node policy.
 An action body starts with version 1, then the network, sender, nonce, price, priority,
 signer set and action, and ends with its optional metadata (`WORKING_DESIGN.md`, item 36).
 The version byte is part of the signed hash under `SNPQ/TX/ACTION/v0`. The decoder rejects
-unknown versions. The maximum body is 888 bytes.
+unknown versions. The transfer count occupies one byte in the signed body and in the delayed
+transfer row. Reject a count above 16 before reading the list. The maximum body is 885 bytes.
 
 An immediate transfer to one existing account with one signature and no metadata has a
-136-byte body. It costs 53,176 gas at any nonce. Metadata adds 32 bytes and 512 gas.
+133-byte body. It costs 53,128 gas at any nonce. Metadata adds 32 bytes and 512 gas.
 Creating a recipient record adds 20,000 gas. For a transfer that waits, section 4.2
 explains how the request pays for release.
 

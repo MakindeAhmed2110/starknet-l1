@@ -835,7 +835,7 @@ async fn a_transfer_with_metadata_is_included_and_read_back_with_it() {
         ..transfer_body(&api_node, 0, recipient_address, AMOUNT)
     };
     let body_length = body.encoded_len();
-    assert_eq!(body_length, 168);
+    assert_eq!(body_length, 165);
     let sent = signed(&api_node, body);
     let sent_hash = hex(sent.tx_hash().as_bytes());
 
@@ -900,10 +900,10 @@ async fn a_transfer_with_metadata_is_included_and_read_back_with_it() {
             "metadata": "0x404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
         }])
     );
-    // It cost the gas of its bytes and nothing else: one signature, the body of 168 bytes,
+    // It cost the gas of its bytes and nothing else: one signature, the body of 165 bytes,
     // the payer's balance change, and a credit that creates the recipient's record. The block
     // holds this transaction alone.
-    assert_eq!(block["gas"], json!(50_000 + 168 * 16 + 500 + 500 + 20_000));
+    assert_eq!(block["gas"], json!(50_000 + 165 * 16 + 500 + 500 + 20_000));
 
     api_server.stop().await;
     api_node.shutdown().await;

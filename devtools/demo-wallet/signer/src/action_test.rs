@@ -155,7 +155,7 @@ fn test_refuses_a_request_the_node_would_refuse() {
     let sixteen: Vec<(u8, &str)> = (0..16).map(|index| (index, "1")).collect();
     assert_eq!(
         body_of(&sixteen).map(|body| body.encoded_len()),
-        Ok(83 + 4 + 16 * 48 + 1)
+        Ok(83 + 1 + 16 * 48 + 1)
     );
     let max = u128::MAX.to_string();
     assert_eq!(body_of(&[(2, &max), (3, "1")]), Err(ActionError::Overflow));
@@ -241,20 +241,20 @@ fn test_a_request_carries_the_metadata_it_names_and_none_otherwise() {
 
     // It costs the gas of its 32 bytes, at 16 a byte, and nothing else.
     let preview = preview_transfer(sender(), &body, &[], 1, 1_000_000).unwrap();
-    assert_eq!(preview.body_bytes, 168);
-    assert_eq!(preview.gas, 50_000 + 168 * 16 + 500 + 500);
-    assert_eq!(preview.gas, 53_688);
-    assert_eq!(preview.least_gas, 53_688);
-    assert_eq!(preview.max_gas, 53_688 + 20_000 + 20_000);
+    assert_eq!(preview.body_bytes, 165);
+    assert_eq!(preview.gas, 50_000 + 165 * 16 + 500 + 500);
+    assert_eq!(preview.gas, 53_640);
+    assert_eq!(preview.least_gas, 53_640);
+    assert_eq!(preview.max_gas, 53_640 + 20_000 + 20_000);
     assert_eq!(preview.total_amount, "250000");
-    assert_eq!(preview.max_fee, "107376");
+    assert_eq!(preview.max_fee, "107280");
 
     // It is signed with the rest of the body, and the node reads it back.
     let account = slh_sha2_account();
     let body = action_body(account.address(), &with).unwrap();
     let signed = sign_transfer(account.signing_key(), body.clone()).unwrap();
     assert_eq!(signed.hash, to_hex(body.action_hash().as_bytes()));
-    assert_eq!(signed.body_bytes, 168);
+    assert_eq!(signed.body_bytes, 165);
     let transaction = decoded(&signed.raw);
     assert_eq!(transaction.action_body(), &body);
     assert_eq!(
@@ -277,7 +277,7 @@ fn test_refuses_metadata_that_is_not_32_bytes_of_hex() {
             },
         )
     };
-    assert_eq!(with(METADATA_HEX).map(|body| body.encoded_len()), Ok(168));
+    assert_eq!(with(METADATA_HEX).map(|body| body.encoded_len()), Ok(165));
     // 31 bytes and 33: the largest below and the first above.
     assert_eq!(
         with(&METADATA_HEX[..64]),
@@ -355,8 +355,8 @@ fn test_reads_the_request_the_page_sends_and_no_other_field() {
 
 #[test]
 fn test_prices_a_later_payment_as_the_node_does() {
-    // An action body is 83 bytes, 4 + 48 per transfer, and one byte that says it carries no
-    // metadata. Gas: one signature
+    // The body has 83 fixed bytes, a one-byte count, 48 bytes per transfer and a byte for
+    // absent metadata. Gas includes one signature
     // (50,000), 16 per body byte, the sender's balance change and one per transfer (500 each),
     // and 20,000 per record the payment creates. `ledger_core`'s bound on the most it can cost,
     // over every state at this definition's one signature, counts a new record for every
@@ -365,35 +365,35 @@ fn test_prices_a_later_payment_as_the_node_does() {
 
     let body = body(LATER_NONCE, &[(2, "250000")]);
     let preview = preview_transfer(sender(), &body, &[], 1, 1_000_000).unwrap();
-    assert_eq!(preview.body_bytes, 136);
-    assert_eq!(preview.gas, 50_000 + 136 * 16 + 500 + 500);
-    assert_eq!(preview.gas, 53_176);
-    assert_eq!(preview.least_gas, 53_176);
-    assert_eq!(preview.max_gas, 53_176 + 20_000 + 20_000);
+    assert_eq!(preview.body_bytes, 133);
+    assert_eq!(preview.gas, 50_000 + 133 * 16 + 500 + 500);
+    assert_eq!(preview.gas, 53_128);
+    assert_eq!(preview.least_gas, 53_128);
+    assert_eq!(preview.max_gas, 53_128 + 20_000 + 20_000);
     assert_eq!(preview.total_amount, "250000");
-    assert_eq!(preview.max_fee, "106352");
-    assert_eq!(preview.fee_at_base_price.as_deref(), Some("106352"));
-    assert_eq!(preview.burned_at_base_price.as_deref(), Some("53176"));
-    assert_eq!(preview.tip_at_base_price.as_deref(), Some("53176"));
-    assert_eq!(preview.balance_after.as_deref(), Some("643648"));
+    assert_eq!(preview.max_fee, "106256");
+    assert_eq!(preview.fee_at_base_price.as_deref(), Some("106256"));
+    assert_eq!(preview.burned_at_base_price.as_deref(), Some("53128"));
+    assert_eq!(preview.tip_at_base_price.as_deref(), Some("53128"));
+    assert_eq!(preview.balance_after.as_deref(), Some("643744"));
 
     let creating = preview_transfer(sender(), &body, &[address(2)], 1, 1_000_000).unwrap();
-    assert_eq!(creating.gas, 73_176);
-    assert_eq!(creating.least_gas, 53_176);
-    assert_eq!(creating.max_gas, 93_176);
-    assert_eq!(creating.max_fee, "146352");
+    assert_eq!(creating.gas, 73_128);
+    assert_eq!(creating.least_gas, 53_128);
+    assert_eq!(creating.max_gas, 93_128);
+    assert_eq!(creating.max_fee, "146256");
 }
 
 #[test]
 fn test_prices_the_first_payment_at_the_regular_rate() {
     let body = body(0, &[(2, "250000")]);
     let preview = preview_transfer(sender(), &body, &[], 1, 1_000_000).unwrap();
-    assert_eq!(preview.body_bytes, 136);
-    assert_eq!(preview.gas, 53_176);
-    assert_eq!(preview.least_gas, 53_176);
-    assert_eq!(preview.max_gas, 53_176 + 20_000 + 20_000);
-    assert_eq!(preview.max_fee, "106352");
-    assert_eq!(preview.balance_after.as_deref(), Some("643648"));
+    assert_eq!(preview.body_bytes, 133);
+    assert_eq!(preview.gas, 53_128);
+    assert_eq!(preview.least_gas, 53_128);
+    assert_eq!(preview.max_gas, 53_128 + 20_000 + 20_000);
+    assert_eq!(preview.max_fee, "106256");
+    assert_eq!(preview.balance_after.as_deref(), Some("643744"));
 }
 
 #[test]
@@ -401,7 +401,7 @@ fn test_charges_a_new_record_once_per_distinct_recipient_the_payment_names() {
     // Three transfers, the first recipient paid twice: 96 more body bytes and two more balance
     // changes than one transfer.
     let body = body(LATER_NONCE, &[(2, "1000"), (3, "20"), (2, "3")]);
-    let three_transfers = 53_176 + 96 * 16 + 2 * 500;
+    let three_transfers = 53_128 + 96 * 16 + 2 * 500;
     let gas = |new_recipients: &[Address]| {
         preview_transfer(sender(), &body, new_recipients, 1, 1_000_000)
             .unwrap()
@@ -428,16 +428,16 @@ fn test_says_when_the_price_is_below_the_base_price_or_the_balance_is_short() {
     assert_eq!(above_price.fee_at_base_price, None);
     assert_eq!(above_price.burned_at_base_price, None);
     assert_eq!(above_price.tip_at_base_price, None);
-    // 250,000 plus the most the fee can be, 106,352, is 356,352.
-    let short = preview_transfer(sender(), &body, &[], 1, 356_351).unwrap();
+    // 250,000 plus the most the fee can be, 106,256, is 356,256.
+    let short = preview_transfer(sender(), &body, &[], 1, 356_255).unwrap();
     assert_eq!(short.balance_after, None);
-    let exact = preview_transfer(sender(), &body, &[], 1, 356_352).unwrap();
+    let exact = preview_transfer(sender(), &body, &[], 1, 356_256).unwrap();
     assert_eq!(exact.balance_after.as_deref(), Some("0"));
 }
 
 #[test]
 fn test_refuses_a_payment_whose_amount_and_fee_do_not_fit_a_u128() {
-    // The amount fits, and so does the most the fee can be, 106,352; their sum does not.
+    // The amount fits, and so does the most the fee can be, 106,256; their sum does not.
     let amount = (u128::MAX - 100_000).to_string();
     let body = body(LATER_NONCE, &[(2, &amount)]);
     assert_eq!(
@@ -458,14 +458,14 @@ fn test_signs_a_first_payment_the_node_decodes_and_verifies() {
     assert_eq!(signed.hash, to_hex(body.action_hash().as_bytes()));
     let raw = from_hex(&signed.raw).unwrap();
     assert_eq!(raw.len(), signed.transaction_bytes);
-    assert_eq!(signed.body_bytes, 136);
+    assert_eq!(signed.body_bytes, 133);
     // The body, which starts with its version, the byte of the owner's signer set and the
     // owner's authorization (the scheme's tag, the key and the signature).
     assert_eq!(raw[0], 1);
     let scheme = SignatureScheme::SlhDsaSha2_128s;
     assert_eq!(
         signed.transaction_bytes,
-        136 + 1 + 1 + scheme.public_key_bytes() + scheme.signature_bytes()
+        133 + 1 + 1 + scheme.public_key_bytes() + scheme.signature_bytes()
     );
     let transaction = decoded(&signed.raw);
     assert_eq!(transaction.action_body(), &body);
@@ -490,7 +490,7 @@ fn test_signs_a_later_payment_with_the_key_the_account_s_definition_lists() {
     let account = slh_sha2_account();
     let body = action_body(account.address(), &request(LATER_NONCE, &[(2, "250000")])).unwrap();
     let signed = sign_transfer(account.signing_key(), body.clone()).unwrap();
-    assert_eq!(signed.body_bytes, 136);
+    assert_eq!(signed.body_bytes, 133);
     let transaction = decoded(&signed.raw);
     assert_eq!(transaction.action_body(), &body);
     assert_eq!(
@@ -665,7 +665,7 @@ fn test_counts_the_guardian_s_signature_beside_the_owner_s() {
     };
     // One more signature, 50,000 gas; the body is the same size, its signer set a byte.
     assert_eq!(gas_of(&both), Ok(gas_of(&owner_alone).unwrap() + 50_000));
-    assert_eq!(gas_of(&both), Ok(103_176));
+    assert_eq!(gas_of(&both), Ok(103_128));
     assert_eq!(
         preview_action(sender(), &both, &context_with(None, None)),
         Err(ActionError::NoGuardianDefinition)

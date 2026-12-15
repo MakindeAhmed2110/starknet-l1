@@ -109,7 +109,7 @@ fn test_a_delayed_transfer_encodes_as_its_fields_then_the_transfers() {
     let bytes = delayed.encode();
     assert_eq!(bytes, expected);
     // The size the design gives for a transfer to one recipient (2.1).
-    assert_eq!(bytes.len(), 133);
+    assert_eq!(bytes.len(), 130);
     assert_eq!(decode_exact::<DelayedTransfer>(&bytes), Ok(delayed));
 }
 
@@ -183,9 +183,7 @@ fn test_as_many_records_as_transfers_are_accepted_and_one_more_is_refused() {
 #[test]
 fn test_more_transfers_than_a_transaction_carries_are_refused_before_they_are_read() {
     let mut bytes = delayed_transfer(0, transfers_to(0)).unwrap().encode();
-    let count_at = bytes.len() - 4;
-    let over_the_cap = u32::try_from(MAX_RECIPIENTS + 1).unwrap();
-    bytes[count_at..].copy_from_slice(&over_the_cap.to_le_bytes());
+    *bytes.last_mut().unwrap() = u8::try_from(MAX_RECIPIENTS + 1).unwrap();
     assert_eq!(
         decode_exact::<DelayedTransfer>(&bytes),
         Err(DecodeError::LengthOverCap {

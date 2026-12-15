@@ -6,10 +6,12 @@
 //! The randomness is not secret, so nothing here is fit for production keys.
 
 mod fake_account;
+mod proof_vector;
 mod rng;
 mod tx_generator;
 
 pub use fake_account::FakeAccount;
+pub use proof_vector::proof_vector_inputs;
 pub use rng::FakeRng;
 pub use tx_generator::{
     FAKE_NETWORK, FakeAction, FakeTxGenerator, MAX_FAKE_PRICE, MAX_FAKE_PRIORITY, MIN_FAKE_PRICE,
