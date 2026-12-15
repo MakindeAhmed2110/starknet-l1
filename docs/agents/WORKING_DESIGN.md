@@ -553,6 +553,12 @@ step):
     than its row's is stored without that copy (E3): the node cannot serve it, and a prover on it cannot prove
     past that block (8.9).
 
+36. **A transaction may carry 32 bytes of metadata, which no rule reads** (designed, not built: the rest
+    of this document describes a body without it). The last field of an action's body is always one
+    byte, 0 for none or 1 followed by the 32 bytes; any other value fails to decode. It is signed, part
+    of the transaction's ID, charged as bytes of the body and shown by `spq_getBlock`; no state holds it.
+    Its body is version 2. *Open:* whether that replaces version 1, and whether transfers alone carry it.
+
 For the implementation: storage is behind a general `Storage` trait, with an in-memory implementation
 and one on disk; the hash function is a placeholder (BLAKE2s-256); transactions, signatures, account records
 and gas are the ledger crate's (`ledger_core`), in its encoding; a network accepts a set of signature schemes, a
