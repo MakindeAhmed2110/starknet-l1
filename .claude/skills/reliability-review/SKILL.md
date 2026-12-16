@@ -1,6 +1,6 @@
 ---
 name: reliability-review
-description: "Use when reviewing a pull request, branch or diff of this repository (Starknet L1). Gives the repository's own review checks, each chosen by what the diff touches, such as transaction and header encodings, validity and execution rules, exact arithmetic on amounts and gas, stored records, undo of blocks, secret-holding types, parsing of untrusted bytes, peer messages, changes to gates and instruction files, and anything private that must not be published."
+description: "Use when reviewing a pull request, branch or diff of this repository (Starknet L1). Gives the repository's own review checks, each chosen by what the diff touches, such as transaction and header encodings, validity and execution rules, exact arithmetic on amounts and gas, stored records, undo of blocks, secret-holding types, parsing of untrusted bytes, peer messages, code style, changes to gates and instruction files, and anything private that must not be published."
 ---
 
 # Reviewing a change to this repository
@@ -20,10 +20,13 @@ Apply the checks below on top of your usual review; they do not replace it.
    a stated reason, a test that retries until it passes, and a test that sleeps for a fixed time
    and then asserts that something happened. A fixed wait that shows something has not
    happened, with a comment saying so, is allowed.
-4. Code follows `.claude/rules/code-style.md`; report a departure only where it can cause a
-   defect (unchecked input lengths, `unwrap` on input-derived data, a plausible value in place
-   of a case that should not happen, a secret type that can be printed), not as a matter of
-   taste.
+4. Code follows `.claude/rules/code-style.md`, every section of it: naming, layout, simplicity
+   and reuse, ownership, API design, types and errors, documentation, and the rest. Report a
+   departure from a rule written there as a finding, whether or not it can cause a defect, and
+   quote or name the rule. Look only at lines the change adds or modifies, except where the
+   rule itself reaches further (a rename applied in one place and not another). A preference
+   the file does not state is not a finding. Give one finding per rule and file, listing the
+   lines, not one per line.
 5. The repository is published read-only, and each merged PR's title and description become its
    commit message. Report anything private in the diff, the title or the description, as row 11
    of the checklist lists.
