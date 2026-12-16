@@ -17,6 +17,8 @@ use starknet_pq_p2p::transaction::{ActionBody, Amount, Nonce, Transfer, Transfer
 use starknet_pq_p2p::transfer_status::{DelayedStatusError, TransferEffect};
 use starknet_pq_p2p::tx_list_entry::EntryKeys;
 use starknet_pq_p2p::units::Height;
+use starknet_pq_pow::aux_pow::ChainId;
+use starknet_pq_pow::bitcoin_job::BitcoinJob;
 use starknet_pq_pow::compact_target::CompactTarget;
 use starknet_pq_pow::work::Work;
 
@@ -50,6 +52,9 @@ fn tip(height: u64) -> ChainTip {
         total_work: Work::from(1),
     }
 }
+
+/// The chain an AuxPoW of these tests is checked as.
+const CHAIN_ID: ChainId = ChainId(0x5350);
 
 fn header() -> BlockHeader {
     BlockHeader {
@@ -793,15 +798,22 @@ fn the_raw_form_is_the_header_and_every_body_encoded_beside_the_decoded_fields()
     ];
     let contents = block_of(header(), bodies.clone());
     let decoded = BlockResult::new(&contents, BODIES).unwrap();
-    let mut with_raw = serde_json::to_value(decoded.clone().with_raw(&contents)).unwrap();
+    let mut with_raw = serde_json::to_value(
+        decoded
+            .clone()
+            .with_raw(&contents, Some(&aux_pow_of(&contents)))
+            .unwrap(),
+    )
+    .unwrap();
 
     assert_eq!(header_of_raw(&with_raw), header());
     assert_eq!(bodies_of_raw(&with_raw), bodies);
     assert_raw_form_hashes_to_the_decoded_one(&with_raw);
-    // The raw form adds its two fields and changes no other.
+    // The raw form adds its three fields and changes no other.
     let fields = with_raw.as_object_mut().unwrap();
     assert!(fields.remove("raw_header").is_some());
     assert!(fields.remove("raw_bodies").is_some());
+    assert!(fields.remove("raw_aux_pow").is_some());
     assert_eq!(with_raw, serde_json::to_value(decoded).unwrap());
 }
 
@@ -811,7 +823,8 @@ fn the_raw_form_alone_has_the_bodies_bytes_and_no_decoded_transactions() {
     let raw_alone = serde_json::to_value(
         BlockResult::new(&contents, BlockParts::default())
             .unwrap()
-            .with_raw(&contents),
+            .with_raw(&contents, Some(&aux_pow_of(&contents)))
+            .unwrap(),
     )
     .unwrap();
     assert_eq!(raw_alone.get("transactions"), None);
@@ -822,7 +835,8 @@ fn the_raw_form_alone_has_the_bodies_bytes_and_no_decoded_transactions() {
         serde_json::to_value(
             BlockResult::new(&empty, BlockParts::default())
                 .unwrap()
-                .with_raw(&empty)
+                .with_raw(&empty, Some(&aux_pow_of(&empty)))
+                .unwrap()
         )
         .unwrap()["raw_bodies"],
         json!([])
@@ -839,7 +853,8 @@ fn the_raw_bodies_are_null_and_the_raw_header_is_there_when_the_node_holds_no_bo
     let result = serde_json::to_value(
         BlockResult::new(&not_held, BODIES)
             .unwrap()
-            .with_raw(&not_held),
+            .with_raw(&not_held, Some(&aux_pow_of(&not_held)))
+            .unwrap(),
     )
     .unwrap();
     // As the decoded bodies are.
@@ -849,6 +864,61 @@ fn the_raw_bodies_are_null_and_the_raw_header_is_there_when_the_node_holds_no_bo
     assert_eq!(
         result["tx_hashes"],
         json!([to_hex(body().tx_hash().as_bytes())])
+    );
+}
+
+#[test]
+fn the_raw_aux_pow_is_the_stored_one_and_null_for_genesis() {
+    let contents = block_of(header(), vec![body()]);
+    let aux_pow = aux_pow_of(&contents);
+    let result = serde_json::to_value(
+        BlockResult::new(&contents, BlockParts::default())
+            .unwrap()
+            .with_raw(&contents, Some(&aux_pow))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(result["raw_aux_pow"], json!(to_hex(&aux_pow.encode())));
+
+    let genesis = genesis_of(contents);
+    let of_genesis = serde_json::to_value(
+        BlockResult::new(&genesis, BlockParts::default())
+            .unwrap()
+            .with_raw(&genesis, None)
+            .unwrap(),
+    )
+    .unwrap();
+    // Present and `null`, not left out.
+    assert_eq!(of_genesis.get("raw_aux_pow"), Some(&json!(null)));
+}
+
+#[test]
+fn a_block_past_genesis_stored_without_an_aux_pow_is_a_broken_state() {
+    let contents = block_of(header(), vec![body()]);
+    let result = BlockResult::new(&contents, BlockParts::default()).unwrap();
+    assert_eq!(
+        result.with_raw(&contents, None),
+        Err(ApiError::BrokenState {
+            reason: format!(
+                "block {} at height 12 is stored without an AuxPoW",
+                to_hex(contents.hash.as_bytes())
+            ),
+        })
+    );
+}
+
+#[test]
+fn a_genesis_block_stored_with_an_aux_pow_is_a_broken_state() {
+    let genesis = genesis_of(block_of(header(), vec![body()]));
+    let result = BlockResult::new(&genesis, BlockParts::default()).unwrap();
+    assert_eq!(
+        result.with_raw(&genesis, Some(&aux_pow_of(&genesis))),
+        Err(ApiError::BrokenState {
+            reason: format!(
+                "block {} at height 0 is stored with an AuxPoW",
+                to_hex(genesis.hash.as_bytes())
+            ),
+        })
     );
 }
 
@@ -862,13 +932,34 @@ proptest! {
         let result = serde_json::to_value(
             BlockResult::new(&contents, BlockParts::default())
                 .unwrap()
-                .with_raw(&contents),
+                .with_raw(&contents, Some(&aux_pow_of(&contents)))
+.unwrap(),
         )
         .unwrap();
         prop_assert_eq!(header_of_raw(&result), header);
         prop_assert_eq!(bodies_of_raw(&result), bodies);
         assert_raw_form_hashes_to_the_decoded_one(&result);
     }
+}
+
+/// `contents` as the genesis block: the same block at height 0.
+fn genesis_of(contents: BlockContents) -> BlockContents {
+    BlockContents {
+        stored: StoredHeader {
+            height: Height::GENESIS,
+            ..contents.stored
+        },
+        ..contents
+    }
+}
+
+/// An AuxPoW that commits to the hash of `contents` and meets the easiest target.
+fn aux_pow_of(contents: &BlockContents) -> AuxPow {
+    BitcoinJob::new(&contents.hash, 0)
+        .unwrap()
+        .grind(CompactTarget::EASIEST, 0, u32::MAX)
+        .aux_pow
+        .unwrap()
 }
 
 /// A stored block with `header` under its own hash and `bodies`, each listed under its own ID,
@@ -917,10 +1008,16 @@ fn bodies_of_raw(result: &Value) -> Vec<TransactionBody> {
 /// Asserts what lets a client check a block from the bytes alone, with no decoder: the hash of
 /// `raw_header` under the block hash's tag is the result's `hash`, and the hash of each entry
 /// of `raw_bodies` under the tag of an action's hash is the entry of `tx_hashes` at the same
-/// position.
+/// position. And `raw_aux_pow` commits to that block hash; its work is not checked here, since
+/// a header of these tests may name a target its AuxPoW was not ground for.
 fn assert_raw_form_hashes_to_the_decoded_one(result: &Value) {
     let block_hash = ledger_hash(BLOCK_HASH_TAG, &[&bytes_of_hex(&result["raw_header"])]);
     assert_eq!(json!(to_hex(block_hash.as_bytes())), result["hash"]);
+    let aux_pow: AuxPow = decoded_hex(&result["raw_aux_pow"]);
+    assert_eq!(
+        aux_pow.check_commitment(&BlockHash(block_hash), CHAIN_ID),
+        Ok(())
+    );
     let hashes_of_raw_bodies: Vec<Value> = result["raw_bodies"]
         .as_array()
         .unwrap()

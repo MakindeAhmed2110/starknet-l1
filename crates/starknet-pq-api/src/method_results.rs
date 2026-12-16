@@ -13,6 +13,9 @@ use starknet_pq_p2p::transaction::{Action, Nonce, TransactionBody, Transfer};
 use starknet_pq_p2p::transfer_status::{DelayedState, DelayedStatus, DropReason, TransferEffect};
 use starknet_pq_p2p::tx_list_entry::TxListEntry;
 use starknet_pq_p2p::tx_placement::TxPlacement;
+use starknet_pq_p2p::units::Height;
+
+use starknet_pq_pow::aux_pow::AuxPow;
 
 use crate::api_error::ApiError;
 use crate::config_result::ConfigResult;
@@ -527,7 +530,7 @@ pub struct BlockResult {
     pub releases: Option<Option<Vec<ReleaseResult>>>,
     /// The header's canonical encoding, whose hash under the block hash's tag is `hash`:
     /// present when `raw` was asked for. It carries the difficulty target, which no decoded
-    /// field shows, and not the header's AuxPoW.
+    /// field shows, and not the block's proof of work, which is `raw_aux_pow`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub raw_header: Option<String>,
     /// The canonical encoding of each transaction's body, in block order, whose hash under
@@ -537,6 +540,11 @@ pub struct BlockResult {
     /// takes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub raw_bodies: Option<Option<Vec<String>>>,
+    /// The block's AuxPoW in its canonical encoding, its merge-mined proof of work: present
+    /// when `raw` was asked for, and `null` for the genesis block, which has none. It
+    /// commits to `hash`, and its work is held to the difficulty target of `raw_header`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub raw_aux_pow: Option<Option<String>>,
 }
 
 impl BlockResult {
@@ -593,6 +601,7 @@ impl BlockResult {
             }),
             raw_header: None,
             raw_bodies: None,
+            raw_aux_pow: None,
         })
     }
 
@@ -601,10 +610,30 @@ impl BlockResult {
     /// `raw_bodies` encodes them, and is `null` when the node does not hold them all. Not
     /// public, since a block read without its bodies looks the same as one whose bodies the
     /// node does not hold: `spq_getBlock`, the one caller, reads them whenever it asks for
-    /// this form.
-    #[must_use]
-    pub(crate) fn with_raw(self, block: &BlockContents) -> Self {
-        Self {
+    /// this form. `aux_pow` is the AuxPoW the node stores for `block`, `None` if it stores
+    /// none.
+    ///
+    /// # Errors
+    ///
+    /// [`ApiError::BrokenState`] for a block other than genesis with no AuxPoW, and for a
+    /// genesis block with one: every stored block but genesis has an AuxPoW.
+    pub(crate) fn with_raw(
+        self,
+        block: &BlockContents,
+        aux_pow: Option<&AuxPow>,
+    ) -> Result<Self, ApiError> {
+        let is_genesis = block.stored.height == Height::GENESIS;
+        if is_genesis == aux_pow.is_some() {
+            return Err(ApiError::BrokenState {
+                reason: format!(
+                    "block {} at height {} is stored {} an AuxPoW",
+                    to_hex(block.hash.as_bytes()),
+                    block.stored.height.0,
+                    if is_genesis { "with" } else { "without" },
+                ),
+            });
+        }
+        Ok(Self {
             raw_header: Some(to_hex(&block.stored.header.encode())),
             raw_bodies: Some(
                 block
@@ -612,8 +641,9 @@ impl BlockResult {
                     .as_ref()
                     .map(|bodies| bodies.iter().map(|body| to_hex(&body.encode())).collect()),
             ),
+            raw_aux_pow: Some(aux_pow.map(|aux_pow| to_hex(&aux_pow.encode()))),
             ..self
-        }
+        })
     }
 }
 

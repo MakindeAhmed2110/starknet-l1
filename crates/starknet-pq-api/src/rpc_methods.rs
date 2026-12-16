@@ -165,16 +165,15 @@ async fn get_block(
         .node
         .block_contents(params.block_id.0, parts_to_read)
         .await?;
-    block
-        .map(|block| {
-            let result = BlockResult::new(&block, parts)?;
-            Ok(if params.raw {
-                result.with_raw(&block)
-            } else {
-                result
-            })
-        })
-        .transpose()
+    let Some(block) = block else {
+        return Ok(None);
+    };
+    let result = BlockResult::new(&block, parts)?;
+    if !params.raw {
+        return Ok(Some(result));
+    }
+    let aux_pow = context.node.aux_pow(block.hash).await?;
+    result.with_raw(&block, aux_pow.as_ref()).map(Some)
 }
 
 /// The error of a refused transaction. `sender_account` is the sender's account as the node

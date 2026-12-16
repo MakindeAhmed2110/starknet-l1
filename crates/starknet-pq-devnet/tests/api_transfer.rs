@@ -21,7 +21,7 @@ use ledger_core::{
 use serde_json::{Value, json};
 use starknet_pq_api::hex_param::from_hex;
 use starknet_pq_devnet::chain_params::{
-    BASE_PRICE, ChainParams, FUNDED_BALANCE, FUNDED_TRANSFER_DELAY_SECS, reward_address,
+    BASE_PRICE, CHAIN_ID, ChainParams, FUNDED_BALANCE, FUNDED_TRANSFER_DELAY_SECS, reward_address,
 };
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, DevnetProducer, NODE_COMMIT, launch, run};
 use starknet_pq_devnet::local_miner::LocalMiner;
@@ -34,6 +34,7 @@ use starknet_pq_p2p::transaction::{
     Transfers,
 };
 use starknet_pq_p2p::units::NetworkId;
+use starknet_pq_pow::aux_pow::AuxPow;
 use starknet_pq_producer::runner::RunError;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -612,6 +613,16 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
         raw_header.difficulty_target,
         PARAMS.genesis().difficulty_target
     );
+    // The block's proof of work, which a client checks from the bytes alone: it commits to
+    // the block hash and meets the target the raw header names.
+    let raw_aux_pow: AuxPow = decode_exact(&bytes_of_hex(&raw["raw_aux_pow"])).unwrap();
+    assert_eq!(
+        raw_aux_pow.check(&raw_header.hash(), CHAIN_ID, raw_header.difficulty_target),
+        Ok(())
+    );
+    // Genesis has none.
+    let raw_genesis = result(api, "spq_getBlock", json!({"block_id": 0, "raw": true})).await;
+    assert_eq!(raw_genesis.get("raw_aux_pow"), Some(&json!(null)));
     let raw_bodies: Vec<TransactionBody> = raw["raw_bodies"]
         .as_array()
         .unwrap()
@@ -630,6 +641,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     let raw_fields = raw.as_object_mut().unwrap();
     assert!(raw_fields.remove("raw_header").is_some());
     assert!(raw_fields.remove("raw_bodies").is_some());
+    assert!(raw_fields.remove("raw_aux_pow").is_some());
     assert_eq!(raw, block);
     // With the bodies too, both forms come, each in its field.
     let both_forms = result(
