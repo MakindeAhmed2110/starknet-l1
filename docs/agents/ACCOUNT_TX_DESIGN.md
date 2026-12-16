@@ -74,6 +74,93 @@ and no watchers.
 It can guard another account with one signature. It cannot issue alerts.
 The first stored policy replaces every field, including disabled roles.
 
+### Signatures under an account policy
+
+The ledger checks each role in two stages. A signed request contains
+the sender list followed by the guardian list. Encode each count in one
+byte and each entry as the scheme tag, public key and signature. The
+scheme fixes the byte lengths. Keep both counts, even if one is zero.
+Reject two empty lists or a list with more than twelve entries.
+
+Within each list, require strictly increasing pairs of numeric scheme
+tag and unsigned public key bytes. Signature bytes never break a tie.
+Verify every signature over the same transaction ID. The corresponding
+signer lists omit the signature bytes and preserve both roles and order.
+
+At inclusion, use the policy in force for each signing account. Require
+exactly the selected row's owner count. A required guardian supplies
+exactly its own guardian threshold. Otherwise its list must be empty.
+An alert requires just the sender's watcher threshold. A disabled role
+cannot sign. Neither role consults a second guardian.
+
+Use each logical key at most once per account and accept only the slot
+selected for it. A key shared by the sender and guardian needs an entry
+in each list to count for both. An initial account must match the address
+derived from its enabled key. These checks return the selected base delay
+before any watcher delay applies.
+
+### Coordinating the policy switch
+
+The policy and signature types above are available in the ledger library.
+The node still accepts the current account model below. Switch the following
+paths together before accepting the new format.
+
+1. **Signing and execution.** Replace the shared signer-set byte with the
+   selected triplet index immediately after the Transfer or ChangeConfig tag.
+   An alert carries only its level as payload. Sign the hash of the body,
+   including version, network, sender, nonce, both prices, action and optional
+   metadata. A ChangeConfig signs its entire proposed policy. Validate it at
+   decode, check the sender and network separately, and authorize it under
+   the policy in force. Use inclusion-time scheme selection, including for a
+   transaction already in the pool. Do not reauthorize included actions
+   when their delays end.
+2. **Blocks and storage.** Commit the transaction ID and both ordered
+   lists of tagged public keys in each block entry. Keep signature bytes out
+   of the commitment. Two signed copies can have the same ID and different
+   entries. Store at most one signed copy per ID and prefer the verified one
+   matching the canonical block. On a reorganization fetch missing copies
+   by full entry and recheck the chain before replacing a copy. Persist
+   the same complete policy in proposals, active rows and pending rows.
+   Keep the pending row's selected index. Cover rollback and restart.
+3. **Proofs and sync.** Derive proof inputs from block entries, visiting
+   every transaction in order and each sender list before its guardian
+   list. Never collapse a key shared across roles. Require evidence for
+   every signature, including mixed schemes. Reject incomplete ranges.
+   Replace signer bitmaps and the uncovered-record path. Only scheme 2
+   currently has circuit support. Each enabled scheme needs both native
+   and circuit support at activation.
+4. **Clients and limits.** Update wallet signing, gas estimates, network
+   admission and block reads together. Return each committed entry even
+   when its body is missing. Keep the role and zero-based position within
+   that list for duplicate, ordering, scheme, key and signature errors.
+   Regenerate transaction vectors. Retire the old encoders, decoders and
+   storage rows at the development network reset.
+
+The following bounds use today's 32-byte public keys, 17,088-byte maximum
+signature and 32-byte optional metadata. Recompute them if those inputs change.
+
+| Proposed encoding | Maximum bytes | Calculation |
+|---|---:|---|
+| Policy | 1,073 | 12 two-slot keys, two six-row lists, guardian, six watchers and both thresholds |
+| ChangeConfig body | 1,189 | 81 fixed bytes, tag, index, policy and 33 bytes for metadata |
+| Both authorization lists | 410,906 | Two counts plus 24 × (1 + 32 + 17,088) |
+| Signed transaction | 412,095 | Body plus both lists |
+| Block transaction entry | 826 | 32-byte ID, two counts and 24 × 33 |
+
+A maximum signed request needs 824,192 characters for the prefixed hex
+alone. Test the full JSON-RPC envelope with a 1 MiB public request limit.
+Keep the mining listener separate. Check the response limit independently
+against a full block with bodies and final releases.
+
+The peer message bounds count both the returned items and the missing
+hashes at their respective caps. With the proposed layout, 32 transactions
+fit in a 64 MiB frame (13,188,073 bytes). At the wire cap of 16,384 entries
+per block, the bound for `BlockTxIds` becomes
+`9 + blocks × (68 + 16,384 × 826)` bytes. Reduce the request cap from
+16 blocks to four at the switch. Four need 54,133,017 bytes and five need
+67,666,269. Keep the compile-time frame checks and revisit the gas bounds
+for 24 signatures before changing the wire cap.
+
 ### Current account model
 
 **Roles.**

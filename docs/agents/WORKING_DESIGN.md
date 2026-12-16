@@ -182,8 +182,12 @@ item 34 says, with what of it is provisional):
     [Complete account policies](ACCOUNT_TX_DESIGN.md#complete-account-policy)
     encode each list count in one byte. Validate the proposed fields
     together, then check the guardian address against the sender and every
-    key against the network's enabled schemes. These types do not yet
-    change the active account definition or the authorization of live transactions.
+    key against the network's enabled schemes. The ledger verifies
+    [both signature lists](ACCOUNT_TX_DESIGN.md#signatures-under-an-account-policy)
+    over one ID and checks the committed public keys against the two
+    accounts independently. The [policy switch](ACCOUNT_TX_DESIGN.md#coordinating-the-policy-switch)
+    still needs coordinated changes to the transaction format, storage,
+    clients, block commitments and proof inputs.
 
 For the state of the account design (sections 4.2 and 5.1; the node storage layout design):
 
