@@ -14,9 +14,9 @@ use ledger_core::{
 pub const FUNDED_KEY_TAG: DomainTag = DomainTag::new("SNPQ/DEVNET-ACCOUNT/v0");
 /// The long delay of a funded account of index 3 modulo 4, in block intervals: the devnet's
 /// `LONG_DELAY_BLOCK_INTERVALS`.
-pub const LONG_DELAY_BLOCK_INTERVALS: u64 = 10;
+const LONG_DELAY_BLOCK_INTERVALS: u64 = 10;
 /// The one funded account with recovery on: the devnet's `RECOVERED_ACCOUNT_INDEX`.
-pub const RECOVERED_ACCOUNT_INDEX: u64 = 5;
+const RECOVERED_ACCOUNT_INDEX: u64 = 5;
 
 /// Inputs to the requested delay policy, as
 /// the node reports them (`block_interval_secs`, and `min_transfer_delay_seconds` and
@@ -51,7 +51,7 @@ impl FundedDelays {
 /// [`FundedDelays::long_delay_secs`] at index 3 modulo 4; its guardian alone changes nothing,
 /// but for [`RECOVERED_ACCOUNT_INDEX`], which its guardian alone may recover after its owner
 /// delay, the shortest transfer delay.
-pub fn funded_definition(
+pub(crate) fn funded_definition(
     index: u64,
     key_hash: KeyHash,
     delays: FundedDelays,

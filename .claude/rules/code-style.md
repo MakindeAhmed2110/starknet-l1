@@ -96,8 +96,8 @@
   and no quantity has two widths. Arithmetic between two quantities is a method that names
   its result (`GasAmount::checked_mul(GasPrice) -> Option<Amount>`), so a price is never
   added to a balance. A quantity that has no type yet gets one before its second use.
-- Library code returns `Result` with a typed error. `unwrap` is for tests alone: in the root and
-  the prover workspace clippy refuses it elsewhere (`unwrap_used`). No `expect` on input-derived
+- Library code returns `Result` with a typed error. `unwrap` is for tests alone: clippy
+  refuses it elsewhere, in every workspace (`unwrap_used`). No `expect` on input-derived
   data; it is allowed only for invariants the code itself guarantees, with the reason in the
   message.
 - Secret-holding types do not derive `Debug`, `Display`, or `Clone` without a reason, and are

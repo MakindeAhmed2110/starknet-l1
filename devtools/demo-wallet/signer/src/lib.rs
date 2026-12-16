@@ -29,7 +29,7 @@ pub use decimal_amount::{AmountError, parse_amount};
 pub use definition_fields::{DefinitionFieldError, change_from_view, definition_from_view};
 pub use funded_account::{FUNDED_KEY_TAG, funded_seed};
 pub use hex_bytes::{HexError, from_hex, from_hex_capped, parse_address, parse_digest, to_hex};
-pub use js_api::WalletKey;
+pub use js_api::{WalletKey, block_gas_limit, decode_transaction_json, seed_length};
 pub use mnemonic_account::{
     AccountIndex, AccountIndexError, BIP39_SEED_BYTES, MAX_ACCOUNT_INDEX, key_of_mnemonic_account,
 };

@@ -11,6 +11,9 @@ rust-version = "1.94"
 publish = false
 license = "Apache-2.0"
 
+# `prover/Cargo.toml` and the demo wallet signer's manifest repeat these two tables, since Cargo
+# shares none between workspaces. CI's `lint` job fails when they differ
+# (`.github/scripts/workspace_lints.py`).
 [workspace.lints.rust]
 unsafe_code = "forbid"
 # Groups that are not all on by default: lifetimes hidden in a type are written (`Table<'_>`),

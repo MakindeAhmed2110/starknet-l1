@@ -29,6 +29,12 @@ jobs:
           cache-on-failure: true
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # The prover and the demo wallet's signer are workspaces of their own, each with a copy of
+      # these lints: Cargo shares no lint table between workspaces.
+      - name: Every workspace has the same lints and settings
+        run: |
+          python3 -m unittest discover -s .github/scripts -p 'workspace_lints_test.py'
+          python3 .github/scripts/workspace_lints.py
       # The block producer library is the real producer, and the miner library the real miner:
       # neither links the fakes crate.
       - name: No fakes in the block producer and miner libraries
