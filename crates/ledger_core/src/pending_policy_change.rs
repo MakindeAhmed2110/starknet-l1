@@ -4,14 +4,16 @@
 use core::fmt;
 
 use crate::{
-    AccountPolicy, Address, Delay, MAX_BLOCK_TIMESTAMP, PolicyRef, TripletIndex, WatcherHistory,
-    due,
+    AccountPolicy, Address, Decode, DecodeError, Delay, Encode, MAX_BLOCK_TIMESTAMP, PolicyRef,
+    Reader, TripletIndex, WatcherHistory, due, read_block_timestamp,
 };
 
 /// Minimum spacing between accepted requests with the same base delay.
 const EQUAL_DELAY_SPACING_SECONDS: u64 = 300;
 
 /// A complete proposal and its timing snapshot. No copy of the base delay is stored.
+/// Encode the full proposed policy, the one-byte triplet index, the request time
+/// in Unix seconds as a little-endian u64 and the one-byte initial delay tag.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PendingPolicyChange {
     proposal: AccountPolicy,
@@ -68,6 +70,44 @@ impl PendingPolicyChange {
             triplet_index,
             requested_at,
             initial_effective_delay: base_delay.max(watcher_delay),
+        })
+    }
+
+    /// Move the proposal into storage when this change takes effect immediately.
+    pub(crate) fn into_proposal(self) -> AccountPolicy {
+        self.proposal
+    }
+
+    /// Decode in the context of the policy that authorized this row. A pending
+    /// proposal has a positive delay. Any excess over the base must be a level
+    /// that a watcher of the stored policy could have set.
+    pub(crate) fn decode_for(
+        reader: &mut Reader<'_>,
+        active: PolicyRef<'_>,
+    ) -> Result<Self, DecodeError> {
+        let proposal = AccountPolicy::decode_from(reader)?;
+        let triplet_index = TripletIndex::decode_from(reader)?;
+        let requested_at = read_block_timestamp(reader, "PendingPolicyChange.requested_at")?;
+        let initial_effective_delay = Delay::decode_from(reader)?;
+        let base = change_delay(active, triplet_index).map_err(|_| DecodeError::Invalid {
+            type_name: "PendingPolicyChange",
+            reason: "missing change triplet in the stored policy",
+        })?;
+        if initial_effective_delay == Delay::Zero
+            || initial_effective_delay < base
+            || (initial_effective_delay > base
+                && (active.watchers().is_empty() || !initial_effective_delay.is_alert_level()))
+        {
+            return Err(DecodeError::Invalid {
+                type_name: "PendingPolicyChange",
+                reason: "impossible initial delay for the selected triplet and watchers",
+            });
+        }
+        Ok(Self {
+            proposal,
+            triplet_index,
+            requested_at,
+            initial_effective_delay,
         })
     }
 
@@ -149,6 +189,15 @@ impl PendingPolicyChange {
     }
 }
 
+impl Encode for PendingPolicyChange {
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        self.proposal.encode_to(out);
+        self.triplet_index.encode_to(out);
+        self.requested_at.encode_to(out);
+        self.initial_effective_delay.encode_to(out);
+    }
+}
+
 /// Look up the original rule even when the proposal changes the list.
 fn change_delay(active: PolicyRef<'_>, index: TripletIndex) -> Result<Delay, PolicyChangeError> {
     let rows = active.change_config_triplets();
@@ -160,9 +209,11 @@ fn change_delay(active: PolicyRef<'_>, index: TripletIndex) -> Result<Delay, Pol
         })
 }
 
-/// Why an authorized change cannot be scheduled.
+/// Why scheduling a change or incrementing its cancellation count failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PolicyChangeError {
+    /// The cancellation counter cannot be incremented.
+    CancelCountOverflow,
     /// Outside the block timestamp range or earlier than the pending request.
     InvalidTimestamp { requested_at: u64 },
     /// The supplied delay cannot be imposed by a watcher.
@@ -178,6 +229,7 @@ pub enum PolicyChangeError {
 impl fmt::Display for PolicyChangeError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::CancelCountOverflow => formatter.write_str("policy cancellation count overflow"),
             Self::InvalidTimestamp { requested_at } => {
                 write!(formatter, "invalid change timestamp {requested_at}")
             }

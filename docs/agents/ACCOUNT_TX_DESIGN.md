@@ -225,6 +225,25 @@ base delay and the longest active watcher delay at that point.
 `initial_deadline` adds that delay to the request timestamp. A refusal
 leaves the pending proposal intact.
 
+### Policy storage
+
+The library's `AccountPolicyState` encodes a full policy, a little-endian u64
+cancellation count and an optional pending change. Until the first
+configuration request, no row is needed, regardless of the nonce.
+The first change is immediate and sets the count to one. Each later
+accepted request increments it, even for an identical policy.
+
+A pending change stores a full proposal, the signed change row index,
+the request timestamp in Unix seconds and the initial effective delay.
+Decode both policies with the same checked policy decoder. The index
+refers to the stored policy. A delay above the base requires a watcher
+and a valid positive alert level.
+
+A read replays raises from the stored policy's watchers. At the resulting
+deadline it returns the proposed policy with no pending change. Only the
+next accepted request rewrites the row. The node still uses the account
+model below.
+
 ### Current account model
 
 **Roles.**
