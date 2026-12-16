@@ -3,13 +3,16 @@
 
 use core::fmt;
 
-use crate::{Delay, MAX_BLOCK_TIMESTAMP};
+use crate::{
+    Decode, DecodeError, Delay, Encode, MAX_BLOCK_TIMESTAMP, OverCapError, Reader, due,
+    read_block_timestamp,
+};
 
 /// An active watcher alert. Absence represents level zero, with no timestamp.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WatcherAlert {
-    level: Delay,
     level_set_at: u64,
+    level: Delay,
 }
 
 impl WatcherAlert {
@@ -48,8 +51,8 @@ impl WatcherAlert {
             });
         }
         Ok((level != Delay::Zero).then_some(Self {
-            level,
             level_set_at: timestamp,
+            level,
         }))
     }
 
@@ -65,9 +68,31 @@ impl WatcherAlert {
 
     /// First block timestamp at which the watcher may decrease or clear this level.
     pub const fn lowering_allowed_at(self) -> u64 {
-        self.level_set_at
-            .checked_add(self.level.seconds())
-            .expect("MAX_BLOCK_TIMESTAMP leaves room for every alert delay")
+        due(self.level_set_at, self.level.seconds())
+    }
+}
+
+impl Encode for WatcherAlert {
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        self.level_set_at.encode_to(out);
+        self.level.encode_to(out);
+    }
+}
+
+impl Decode for WatcherAlert {
+    fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let timestamp = read_block_timestamp(reader, "WatcherAlert")?;
+        let level = Delay::decode_from(reader)?;
+        if level == Delay::Zero || !level.is_alert_level() {
+            return Err(DecodeError::Invalid {
+                type_name: "WatcherAlert",
+                reason: "a recorded increase requires a watcher level from two hours through two weeks",
+            });
+        }
+        Ok(Self {
+            level_set_at: timestamp,
+            level,
+        })
     }
 }
 
@@ -80,6 +105,10 @@ pub enum AlertTransitionError {
     InvalidLevel { level: Delay },
     /// The proposed level equals the current one, including an idle clear.
     Unchanged { level: Delay },
+    /// An increase would contradict the previous increase in the history row.
+    InconsistentHistory { timestamp: u64, level: Delay },
+    /// The retained increases exceed the protocol bound.
+    HistoryFull(OverCapError),
     /// Lowering or clearing must wait until the specified Unix second.
     TooEarly { lowering_allowed_at: u64 },
 }
@@ -91,6 +120,11 @@ impl fmt::Display for AlertTransitionError {
                 write!(formatter, "invalid alert timestamp {timestamp}")
             }
             Self::InvalidLevel { level } => write!(formatter, "invalid alert level {level:?}"),
+            Self::InconsistentHistory { timestamp, level } => write!(
+                formatter,
+                "alert {level:?} at {timestamp} contradicts watcher history"
+            ),
+            Self::HistoryFull(error) => write!(formatter, "watcher history is full, {error}"),
             Self::Unchanged { level } => write!(formatter, "alert already at {level:?}"),
             Self::TooEarly {
                 lowering_allowed_at,

@@ -1,6 +1,7 @@
 use crate::{
-    AccountPolicy, BoundedVec, Delay, LogicalKey, MAX_BLOCK_TIMESTAMP, PendingPolicyChange,
-    PolicyChangeError, PolicyRef, PublicKey, SignatureScheme, Triplet, TripletIndex,
+    AccountPolicy, Address, BoundedVec, Delay, LogicalKey, MAX_BLOCK_TIMESTAMP,
+    PendingPolicyChange, PolicyChangeError, PolicyRef, PublicKey, SignatureScheme, Triplet,
+    TripletIndex, WatcherHistory,
 };
 
 #[test]
@@ -117,7 +118,65 @@ fn test_initial_policy_has_only_one_immediate_change_row() {
     );
 }
 
+#[test]
+fn test_replay_follows_the_moving_deadline_and_a_raise_cannot_revive_a_due_change() {
+    let account = policy_with_watchers(Delay::TenMinutes, vec![[3; 32].into(), [4; 32].into()]);
+    let active = PolicyRef::Stored(&account);
+    let pending = PendingPolicyChange::schedule(
+        active,
+        None,
+        policy(Delay::Zero),
+        TripletIndex::new(0).unwrap(),
+        100,
+        Delay::Zero,
+    )
+    .unwrap();
+    let mut first = WatcherHistory::default();
+    let mut second = WatcherHistory::default();
+    // Reversing these rows during replay would miss the six-hour extension.
+    let high = first.transition(None, Delay::SixHours, 7_299).unwrap();
+    first.transition(high, Delay::OneDay, 21_700).unwrap();
+    second.transition(None, Delay::TwoHours, 100).unwrap();
+    let history = |address| {
+        if address == active.watchers()[0] {
+            &first
+        } else {
+            &second
+        }
+    };
+    assert!(!pending.is_due(699, active, |_| panic!(
+        "no history needed before the initial deadline"
+    )));
+    assert_eq!(pending.pending_deadline(100, active, history), Some(7_300));
+    assert_eq!(
+        pending.pending_deadline(7_299, active, history),
+        Some(21_700)
+    );
+    assert!(!pending.is_due(21_699, active, history));
+    assert!(pending.is_due(21_700, active, history));
+    assert!(pending.is_due(100_000, active, history));
+    assert!(
+        pending.is_due(100 + Delay::TwoWeeks.seconds(), active, |_| panic!(
+            "past the maximum watcher delay"
+        ))
+    );
+    let replaced = PendingPolicyChange::schedule(
+        active,
+        Some(&pending),
+        policy(Delay::Zero),
+        TripletIndex::new(0).unwrap(),
+        400,
+        Delay::TwoHours,
+    )
+    .unwrap();
+    assert_eq!(replaced.pending_deadline(400, active, history), Some(7_600));
+}
+
 fn policy(delay: Delay) -> AccountPolicy {
+    policy_with_watchers(delay, vec![[3; 32].into()])
+}
+
+fn policy_with_watchers(delay: Delay, watchers: Vec<Address>) -> AccountPolicy {
     let key = PublicKey::new(SignatureScheme::SlhDsaSha2_128s, &[1; 32]).unwrap();
     AccountPolicy::new(
         BoundedVec::new(vec![LogicalKey::new(key, None).unwrap()]).unwrap(),
@@ -129,7 +188,7 @@ fn policy(delay: Delay) -> AccountPolicy {
         ])
         .unwrap(),
         Some([2; 32].into()),
-        BoundedVec::new(vec![[3; 32].into()]).unwrap(),
+        BoundedVec::new(watchers).unwrap(),
         None,
         None,
     )

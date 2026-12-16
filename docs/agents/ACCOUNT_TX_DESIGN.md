@@ -58,6 +58,46 @@ decrease from 17:00. A decrease to two hours at 17:00 permits a clear
 from 19:00. Without another transaction the alert stays at two hours.
 This transition is independent of the current node's expiring alerts.
 
+### Watcher history
+
+The ledger library records strict increases for one watcher in
+`WatcherHistory`. The caller supplies these histories when checking a
+`PendingPolicyChange`. The node still uses expiring alerts and does not
+store watcher histories.
+
+Start with the inclusion timestamp plus the larger of the base delay and
+the longest watcher duration at inclusion. A replacement takes a fresh
+snapshot. Zero takes effect immediately. For positive waits, merge increases
+from the authorizing policy's watchers in chronological order. Include
+the request timestamp and stop at the time being evaluated. Ignore any
+increase at or after the running deadline. Each earlier increase can extend
+the deadline to the request timestamp plus the new duration.
+
+For example, a request at 10:00 is due at 10:30. A raise to two hours at
+10:20 pushes it to noon. A second watcher raising to six hours at 11:30
+pushes it to 16:00. A raise at 16:00 cannot revive the request. Same-second
+raises commute because only the largest eligible extension matters.
+A watcher cannot lower a raise until its duration has elapsed, by which
+time the extension it imposed on an earlier request has also elapsed.
+
+`is_due` skips histories before the initial deadline. `pending_deadline`
+includes eligible raises even before that deadline. Both skip histories once
+two weeks have elapsed since the request or when the initial wait is zero
+or at least two weeks.
+
+Only a strict increase prunes entries older than 14 days, retaining the
+exact cutoff, and appends the new entry. Lowering and clearing leave the
+history intact. The encoding uses a one-byte count followed by up to 175
+increases, each an eight-byte little-endian timestamp and a one-byte level.
+That gives at most 1,576 bytes per watcher and 1,050 entries to examine
+across the six watchers an account can name.
+
+A run of `k` increases between decreases or clears reaches at least the
+`k`th positive level. That level must last at least `2 × k` hours before
+a decrease or clear. Completed runs consume disjoint intervals, so at most
+168 increases in completed runs fit in 336 hours. The last run adds at
+most seven.
+
 ### Complete account policy
 
 The new policy calls an account that publishes alerts a watcher. The current

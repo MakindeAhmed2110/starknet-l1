@@ -3,7 +3,10 @@
 
 use core::fmt;
 
-use crate::{AccountPolicy, Delay, MAX_BLOCK_TIMESTAMP, PolicyRef, TripletIndex};
+use crate::{
+    AccountPolicy, Address, Delay, MAX_BLOCK_TIMESTAMP, PolicyRef, TripletIndex, WatcherHistory,
+    due,
+};
 
 /// Minimum spacing between accepted requests with the same base delay.
 const EQUAL_DELAY_SPACING_SECONDS: u64 = 300;
@@ -54,10 +57,7 @@ impl PendingPolicyChange {
                 });
             }
             if base_delay == previous {
-                let allowed_at = old
-                    .requested_at
-                    .checked_add(EQUAL_DELAY_SPACING_SECONDS)
-                    .expect("MAX_BLOCK_TIMESTAMP leaves room for the five-minute spacing");
+                let allowed_at = due(old.requested_at, EQUAL_DELAY_SPACING_SECONDS);
                 if requested_at < allowed_at {
                     return Err(PolicyChangeError::TooEarly { allowed_at });
                 }
@@ -93,9 +93,59 @@ impl PendingPolicyChange {
 
     /// Deadline before later watcher increases, in Unix seconds.
     pub const fn initial_deadline(&self) -> u64 {
-        self.requested_at
-            .checked_add(self.initial_effective_delay.seconds())
-            .expect("MAX_BLOCK_TIMESTAMP leaves room for every policy delay")
+        due(self.requested_at, self.initial_effective_delay.seconds())
+    }
+
+    /// Whether this proposal takes effect by block `timestamp` (Unix seconds).
+    /// Supply the active policy that
+    /// authorized it and each watcher's history as of this point in execution.
+    /// The initial deadline alone rules out early activation.
+    pub fn is_due<'a>(
+        &self,
+        timestamp: u64,
+        active: PolicyRef<'_>,
+        history: impl FnMut(Address) -> &'a WatcherHistory,
+    ) -> bool {
+        timestamp >= self.initial_deadline()
+            && self.pending_deadline(timestamp, active, history).is_none()
+    }
+
+    /// The expected deadline in Unix seconds at block `timestamp`, or `None` once in force.
+    /// Use the authorizing policy and its watcher histories at that point. Include
+    /// increases already visible in the request block. Later increases can
+    /// extend a wait only before the deadline in force when they happened.
+    pub fn pending_deadline<'a>(
+        &self,
+        timestamp: u64,
+        active: PolicyRef<'_>,
+        mut history: impl FnMut(Address) -> &'a WatcherHistory,
+    ) -> Option<u64> {
+        let requested_at = self.requested_at();
+        let mut deadline = self.initial_deadline();
+        if self.initial_effective_delay() == Delay::Zero
+            || self.initial_effective_delay() >= Delay::TwoWeeks
+            || timestamp >= due(requested_at, Delay::TwoWeeks.seconds())
+        {
+            return (timestamp < deadline).then_some(deadline);
+        }
+
+        // At most six bounded rows. Equal timestamps commute because a raise
+        // only increases the remaining wait.
+        let mut increases: Vec<_> = active
+            .watchers()
+            .iter()
+            .flat_map(|&address| history(address).increases())
+            .filter(|entry| (requested_at..=timestamp).contains(&entry.level_set_at()))
+            .collect();
+        increases.sort_unstable_by_key(|entry| entry.level_set_at());
+        for entry in increases {
+            if entry.level_set_at() >= deadline {
+                break;
+            }
+            let extended = due(requested_at, entry.level().seconds());
+            deadline = deadline.max(extended);
+        }
+        (timestamp < deadline).then_some(deadline)
     }
 }
 
