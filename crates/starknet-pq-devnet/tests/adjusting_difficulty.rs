@@ -1,9 +1,7 @@
-//! A producer whose difficulty starts far too easy for its block interval mines several
-//! adjustment periods: every block carries the target the rule gives it from the headers
-//! before it, and the difficulty rises. Stopped and started again on its data directory, it
-//! continues the same chain under the same rule, through adjustments that follow the time its
-//! blocks' timestamps span. The blocks come faster than one a second, so each is stamped a
-//! second after its parent (P2P design §6.3) and a period spans a second per block. A node that joins later validates the whole chain under the rule and
+//! Check each period's target against the timestamps of the blocks actually mined. A busy
+//! machine can mine more slowly than the configured interval even at low difficulty.
+//! The producer restarts on the same data directory and continues adjusting the same chain.
+//! A node that joins later validates the whole chain under the rule and
 //! follows it, and a node that takes the difficulty for fixed refuses the chain and drops the
 //! peer that offers it.
 
@@ -27,6 +25,7 @@ use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::storage::StoredHeader;
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::{Height, NetworkId};
+use starknet_pq_pow::compact_target::FullTarget;
 
 const WAIT: Duration = Duration::from_secs(120);
 /// Blocks per adjustment: short, so that a test sees several.
@@ -180,59 +179,39 @@ async fn the_difficulty_follows_the_rule_and_every_node_of_the_network_agrees() 
     assert_every_target_follows_the_rule(&adjustment, &by_hash, &by_height);
     // The first period is mined at the genesis target, and a period has one target.
     let target_at = |height: u64| by_height[height as usize].header.difficulty_target;
-    for period_start in [1, 5, 9, 13] {
-        for height in period_start..period_start + PERIOD_BLOCKS {
+    let timestamp_at = |height: u64| by_height[height as usize].header.timestamp;
+    assert_eq!(target_at(1), genesis_target);
+    for period in 1..=4 {
+        let last = period * PERIOD_BLOCKS;
+        let period_start = last - PERIOD_BLOCKS + 1;
+        for height in period_start..=last {
             assert_eq!(
                 target_at(height),
                 target_at(period_start),
                 "at height {height}"
             );
         }
-    }
-    assert_eq!(target_at(1), genesis_target);
-    // The first period is measured over the three intervals from its first block to its last.
-    // Its target is the genesis target scaled by the seconds those timestamps span over the
-    // six asked for, within the factor of four. The blocks come milliseconds apart and are
-    // stamped a second apart, so the span is three seconds, or more on a machine so loaded
-    // that a block takes over a second: the test reads the span instead of assuming it.
-    let timestamp_at = |height: u64| by_height[height as usize].header.timestamp;
-    let first_period_span_secs = timestamp_at(PERIOD_BLOCKS).saturating_sub(timestamp_at(1));
-    let first_period_expected_secs = (PERIOD_BLOCKS - 1) * PARAMS.block_interval_secs;
-    let first_period_secs = first_period_span_secs.clamp(
-        first_period_expected_secs.div_ceil(4),
-        first_period_expected_secs * 4,
-    );
-    assert_eq!(
-        target_at(5),
-        genesis_target
+        // Measure from the preceding period's last block. For the first period,
+        // exclude the fixed genesis time. Check the boundary independently of next_target.
+        let first = (period_start - 1).max(1);
+        let span_secs = timestamp_at(last).saturating_sub(timestamp_at(first));
+        let expected_secs = (last - first) * PARAMS.block_interval_secs;
+        let counted_secs = span_secs.clamp(expected_secs.div_ceil(4), expected_secs * 4);
+        // At starting difficulty 500 even four fourfold target increases fit 256 bits.
+        let scaled = target_at(last)
             .full()
-            .mul_div(
-                first_period_secs,
-                NonZeroU64::new(first_period_expected_secs).unwrap()
-            )
-            .unwrap()
+            .mul_div(counted_secs, NonZeroU64::new(expected_secs).unwrap())
+            .unwrap();
+        let expected = scaled
+            .min(FullTarget::EASIEST)
             .to_compact_rounded_down()
-            .unwrap(),
-        "the first period's timestamps span {first_period_span_secs} s, counted as \
-         {first_period_secs} s"
-    );
-    for period_start in [5, 9, 13, 17] {
-        let before = target_at(period_start - 1).full();
-        let after = target_at(period_start).full();
-        // A quarter rounded down to the compact form is below the exact quarter by less than
-        // one part in 2^15: a fifth is a bound that holds.
-        let fifth = before.mul_div(1, NonZeroU64::new(5).unwrap()).unwrap();
-        let four_times = before
-            .mul_div(4, NonZeroU64::MIN)
-            .expect("a target this hard times four fits 256 bits");
-        assert!(after >= fifth && after <= four_times, "at {period_start}");
+            .unwrap();
+        assert_eq!(
+            target_at(last + 1),
+            expected,
+            "blocks {first} to {last} span {span_secs} s, counted as {counted_secs} s"
+        );
     }
-    // Four periods on, the chain is harder than it started.
-    assert!(
-        target_at(17).full() < target_at(5).full(),
-        "{:?}",
-        target_at(17)
-    );
 
     // Stopped and started again, the producer continues its chain from its data directory:
     // the headers the rule reads are the stored ones. It mines on through an adjustment that
