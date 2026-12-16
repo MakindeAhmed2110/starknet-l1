@@ -406,7 +406,7 @@ struct TxContents {
     row: Option<Transaction>,
     body: Option<TransactionBody>,
     held: bool,
-    blocks_including: Vec<BlockHash>,
+    blocks_including: Vec<(BlockHash, u32)>,
     proven_by: Option<BlockHash>,
     proven_signers: Option<RecordSigners>,
 }
@@ -973,6 +973,36 @@ fn test_a_database_without_a_marker_is_refused_without_changing_its_rows() {
     assert!(chain_meta.get(FORMAT_VERSION_KEY).unwrap().is_none());
     assert!(read.open_table(TX_BODIES).is_err());
     assert!(read.open_table(HEADERS).is_err());
+}
+
+#[test]
+fn test_incompatible_transaction_index_requires_a_fresh_directory() {
+    let directory = file_with_meta_row(FORMAT_VERSION_KEY, &format_marker(FORMAT_VERSION));
+    let path = directory.path().join("chain.redb");
+    {
+        let database = Database::open(&path).unwrap();
+        let write = database.begin_write().unwrap();
+        let hash_only: MultimapTableDefinition<HashKey, HashKey> =
+            MultimapTableDefinition::new("tx_blocks");
+        write.open_multimap_table(hash_only).unwrap();
+        write.commit().unwrap();
+    }
+    let before = tables_and_meta_rows(&path);
+    let error = RedbStorage::open(&path).unwrap_err();
+    assert!(
+        matches!(
+            error,
+            OpenError::Tables(redb::Error::TableTypeMismatch { .. })
+        ),
+        "{error}"
+    );
+    assert!(
+        error.to_string().ends_with(
+            ", this build requires a fresh data directory for the current storage layout"
+        ),
+        "{error}"
+    );
+    assert_eq!(tables_and_meta_rows(&path), before);
 }
 
 #[test]

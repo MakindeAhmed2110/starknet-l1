@@ -2500,7 +2500,7 @@ fn leaving_a_block_whose_undo_record_is_gone_panics() {
         fn block_txs(&self, block_hash: BlockHash) -> Option<Vec<TxListEntry>> {
             self.0.block_txs(block_hash)
         }
-        fn blocks_including(&self, tx_id: TxHash) -> Vec<BlockHash> {
+        fn blocks_including(&self, tx_id: TxHash) -> Vec<(BlockHash, u32)> {
             self.0.blocks_including(tx_id)
         }
         fn main_chain_at(&self, height: Height) -> Option<BlockHash> {
@@ -2640,7 +2640,7 @@ impl Storage for CountingStorage {
     fn block_txs(&self, block_hash: BlockHash) -> Option<Vec<TxListEntry>> {
         self.inner.block_txs(block_hash)
     }
-    fn blocks_including(&self, tx_id: TxHash) -> Vec<BlockHash> {
+    fn blocks_including(&self, tx_id: TxHash) -> Vec<(BlockHash, u32)> {
         self.count_tx_read();
         self.inner.blocks_including(tx_id)
     }
@@ -5538,7 +5538,7 @@ fn a_transaction_held_from_waiting_reaches_txs_only_with_its_block() {
     );
     assert_eq!(
         node.storage().blocks_including(replaced.tx_hash()),
-        vec![block.hash()]
+        vec![(block.hash(), 0)]
     );
     // `replacing` spent no nonce on this chain and left the pool as expired, so `txs` holds
     // exactly the block's two transactions.
@@ -5871,7 +5871,7 @@ fn a_crash_at_any_write_of_a_restart_leaves_every_row_of_txs_in_the_pool_or_a_st
         fn block_txs(&self, block_hash: BlockHash) -> Option<Vec<TxListEntry>> {
             self.inner.block_txs(block_hash)
         }
-        fn blocks_including(&self, tx_id: TxHash) -> Vec<BlockHash> {
+        fn blocks_including(&self, tx_id: TxHash) -> Vec<(BlockHash, u32)> {
             self.inner.blocks_including(tx_id)
         }
         fn main_chain_at(&self, height: Height) -> Option<BlockHash> {
@@ -6937,7 +6937,7 @@ fn a_transaction_listed_only_off_the_current_chain_is_not_included() {
     // in the pool, not included.
     assert_eq!(
         node.storage().blocks_including(tx.tx_hash()),
-        vec![with_tx.hash()]
+        vec![(with_tx.hash(), 0)]
     );
     assert_eq!(
         node.tx_placement(tx.tx_hash()),

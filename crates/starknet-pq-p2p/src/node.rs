@@ -803,23 +803,15 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// Where the node holds `tx_id`: in a block of the current chain, with its position there;
     /// else in the pool or the waiting cache; else nowhere it can tell.
     pub fn tx_placement(&self, tx_id: TxHash) -> TxPlacement {
-        for block_hash in self.storage.blocks_including(tx_id) {
-            if !self.chain.is_on_main_chain(block_hash) {
-                continue;
-            }
-            let (Some(stored), Some(tx_list)) = (
-                self.chain.get(block_hash),
-                self.storage.block_txs(block_hash),
-            ) else {
+        for (block_hash, position) in self.storage.blocks_including(tx_id) {
+            let Some(height) = self.chain.main_chain_height(block_hash) else {
                 continue;
             };
-            if let Some(position) = tx_list.iter().position(|entry| entry.tx_id == tx_id) {
-                return TxPlacement::Included {
-                    block_hash,
-                    height: stored.height,
-                    position,
-                };
-            }
+            return TxPlacement::Included {
+                block_hash,
+                height,
+                position: usize::try_from(position).expect("block positions fit usize"),
+            };
         }
         if self.pool.contains(tx_id) {
             return TxPlacement::Pool {
@@ -849,9 +841,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             self.storage.transfer_status(tx_id),
             |block_hash| {
                 self.chain
-                    .get(*block_hash)
-                    .filter(|_| self.chain.is_on_main_chain(*block_hash))
-                    .map(|stored| stored.height.0)
+                    .main_chain_height(*block_hash)
+                    .map(|height| height.0)
             },
             |sender| {
                 self.storage

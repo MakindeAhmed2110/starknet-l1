@@ -58,7 +58,7 @@ const HEADERS: TableDefinition<HashKey, &[u8]> = TableDefinition::new("headers")
 const AUX_POWS: TableDefinition<HashKey, &[u8]> = TableDefinition::new("aux_pows");
 /// A block's transaction list, each ID with the key hashes of the block's copy.
 const BLOCK_TXS: TableDefinition<HashKey, &[u8]> = TableDefinition::new("block_txs");
-const TX_BLOCKS: MultimapTableDefinition<HashKey, HashKey> =
+const TX_BLOCKS: MultimapTableDefinition<HashKey, (HashKey, u32)> =
     MultimapTableDefinition::new("tx_blocks");
 const MAIN_CHAIN: TableDefinition<u64, HashKey> = TableDefinition::new("main_chain");
 const ACCOUNTS: TableDefinition<HashKey, &[u8]> = TableDefinition::new("accounts");
@@ -145,6 +145,10 @@ impl fmt::Display for OpenError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Database(error) => write!(formatter, "{error}"),
+            Self::Tables(error @ redb::Error::TableTypeMismatch { .. }) => write!(
+                formatter,
+                "{error}, this build requires a fresh data directory for the current storage layout"
+            ),
             Self::Tables(error) => write!(formatter, "{error}"),
             Self::FormatVersion { found } => write!(
                 formatter,
@@ -349,8 +353,13 @@ impl RedbStorage {
                         aux_pow,
                         tx_list,
                     } => {
-                        for entry in &tx_list {
-                            tx_blocks.insert(entry.tx_id.as_bytes(), block_hash.as_bytes())?;
+                        for (index, entry) in tx_list.iter().enumerate() {
+                            let position =
+                                u32::try_from(index).expect("the block transaction count fits u32");
+                            tx_blocks.insert(
+                                entry.tx_id.as_bytes(),
+                                (block_hash.as_bytes(), position),
+                            )?;
                         }
                         if let Some(aux_pow) = aux_pow {
                             aux_pows.insert(block_hash.as_bytes(), aux_pow.encode().as_slice())?;
@@ -672,11 +681,13 @@ impl RedbStorage {
         Ok(entries)
     }
 
-    fn try_blocks_including(&self, tx_id: TxHash) -> Result<Vec<BlockHash>, redb::Error> {
+    fn try_blocks_including(&self, tx_id: TxHash) -> Result<Vec<(BlockHash, u32)>, redb::Error> {
         let table = self.database.begin_read()?.open_multimap_table(TX_BLOCKS)?;
         let mut blocks = Vec::new();
-        for block_hash in table.get(tx_id.as_bytes())? {
-            blocks.push(BlockHash::from(*block_hash?.value()));
+        for inclusion in table.get(tx_id.as_bytes())? {
+            let inclusion = inclusion?;
+            let (hash, position) = inclusion.value();
+            blocks.push((BlockHash::from(*hash), position));
         }
         Ok(blocks)
     }
@@ -937,7 +948,7 @@ impl Storage for RedbStorage {
         )
     }
 
-    fn blocks_including(&self, tx_id: TxHash) -> Vec<BlockHash> {
+    fn blocks_including(&self, tx_id: TxHash) -> Vec<(BlockHash, u32)> {
         or_abort("tx_blocks", self.try_blocks_including(tx_id))
     }
 

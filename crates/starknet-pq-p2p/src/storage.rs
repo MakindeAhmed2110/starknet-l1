@@ -402,8 +402,8 @@ pub trait Storage: StateStorage {
             .collect()
     }
 
-    /// The stored blocks that include `tx_id`, in no particular order.
-    fn blocks_including(&self, tx_id: TxHash) -> Vec<BlockHash>;
+    /// Each stored block containing `tx_id` and its zero-based position there, across forks.
+    fn blocks_including(&self, tx_id: TxHash) -> Vec<(BlockHash, u32)>;
 
     fn main_chain_at(&self, height: Height) -> Option<BlockHash>;
 
@@ -467,7 +467,7 @@ pub struct MemoryStorage {
     headers: HashMap<BlockHash, StoredHeader>,
     aux_pows: HashMap<BlockHash, AuxPow>,
     block_txs: HashMap<BlockHash, Vec<TxListEntry>>,
-    tx_blocks: HashMap<TxHash, HashSet<BlockHash>>,
+    tx_blocks: HashMap<TxHash, HashSet<(BlockHash, u32)>>,
     main_chain: BTreeMap<Height, BlockHash>,
     tip: Option<ChainTip>,
     accounts: HashMap<Address, AccountRecord>,
@@ -589,11 +589,13 @@ impl Storage for MemoryStorage {
                     aux_pow,
                     tx_list,
                 } => {
-                    for entry in &tx_list {
+                    for (index, entry) in tx_list.iter().enumerate() {
+                        let position =
+                            u32::try_from(index).expect("the block transaction count fits u32");
                         self.tx_blocks
                             .entry(entry.tx_id)
                             .or_default()
-                            .insert(block_hash);
+                            .insert((block_hash, position));
                     }
                     self.headers.insert(block_hash, stored);
                     if let Some(aux_pow) = aux_pow {
@@ -769,7 +771,7 @@ impl Storage for MemoryStorage {
         self.block_txs.get(&block_hash).cloned()
     }
 
-    fn blocks_including(&self, tx_id: TxHash) -> Vec<BlockHash> {
+    fn blocks_including(&self, tx_id: TxHash) -> Vec<(BlockHash, u32)> {
         self.tx_blocks
             .get(&tx_id)
             .map(|blocks| blocks.iter().copied().collect())

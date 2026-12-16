@@ -1999,7 +1999,7 @@ this and needs a new decision.
 | `headers` | `block_hash` → `(header, height, total_work, status)` | Every block that passed stateless validation, current chain and side chains. `status`: stored, or failed state validation. | E3, E8 |
 | `aux_pows` | `block_hash` → `aux_pow` | The AuxPoW each stored block arrived with, in its one encoding (6.1), for relaying the block and serving its header. Genesis has none. | E3 |
 | `block_txs` | `block_hash` → `List[tx_entry]` | The ordered transaction list of each stored block (the block body, minus the payloads in `txs`): each ID with the key hashes of the block's copy (item 35), so the commitment can be recomputed and served once the signatures are gone. | E3 |
-| `tx_blocks` | `(tx_id, block_hash)` → `()` | Reverse index of `block_txs`: the stored blocks that include a transaction. | E3 |
+| `tx_blocks` | `tx_id` → set of `(block_hash, position)` | Reverse index of `block_txs` with the zero-based `u32` position on each fork. | E3 |
 | `main_chain` | `height` → `block_hash` | The current chain. | E4, E5 |
 | `chain_meta` | key → value | `tip` (hash, height, total work). `latest_chain_proof`: the node's latest chain proof (8.4). | E4, E5; the chain proof when the proven chain changes (8.4 to 8.6) |
 | `accounts` | address → `(balance, nonce, alert level, time the alert was raised)` | The account state after `chain_meta.tip`. Changed only together with the tip, in the same write batch. No row = no record: balance 0, nonce 0, no alert (4.1). On disk: 33 bytes, the balance, the nonce, the level as one byte and the time as a `u64`, which is 0 in every row until a rule writes it. | E4, E5 |
@@ -2015,7 +2015,10 @@ this and needs a new decision.
 | `block_records` | `block_hash` → `List[record]`, in block order | Fast sync (8.2): which keys signed each transaction of a block of a proven range. | when the proven chain changes (8.4 to 8.6) |
 | `checkpoints` | `last_height` → `(format, last, output, proof bytes)` | Fast sync (8.4): every chain proof that is kept, by the height it ends at. They end on the current chain, so a height names one. | when the proven chain changes (8.4 to 8.6) |
 
-What `tx_blocks` is used for: answering "which stored blocks include this transaction?" without scanning blocks.
+Each block write, including during fast sync, indexes positions in the same
+batch as its transaction list. Status reads select the pair on the current
+chain without loading the list. On a reorganization the canonical choice
+can change without rewriting the index.
 
 - **Deleting a transaction's data** (E4, E6, E7, E9): `txs[tx_id]` is deleted when it leaves the pool and no stored
   block references it (`tx_blocks`). If a pending block lists it (`listed_by_pending`), it moves to
@@ -2148,7 +2151,7 @@ the disk only here. Its state is not validated yet.
    block is stored without its copy;
    `headers[block_hash]`
    (status: stored); `block_txs[block_hash]`;
-   `tx_blocks[(tx_id, block_hash)]` for each of its transactions.
+   the block hash and position in `tx_blocks[tx_id]` for each of its transactions.
 2. Neither the pool nor `accounts` changes: a block affects them only when it joins the current chain (E4).
 
 **E4. A block is connected to the current chain at height `h`** (it extends the tip; during a switch, once per block
@@ -3331,7 +3334,8 @@ proofs.
   range starts after, in place of any row of other keys; one it holds signed by those keys is written with
   its signatures (8.5). A `Bodies` reply it does not wait for is ignored.
 - A file of another format version is refused before anything in it is created or deleted, so no row is
-  migrated.
+  migrated. During development the format marker stays at version 1. Incompatible
+  table layouts also fail at open. Start with a fresh data directory after a layout change.
 
 ### 8.8 A verifier in every node
 

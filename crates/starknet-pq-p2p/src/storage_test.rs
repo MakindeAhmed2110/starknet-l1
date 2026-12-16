@@ -112,10 +112,10 @@ fn blocks_reverse_index_and_status() {
         storage.block_txs(hash_a),
         Some(vec![first_entry, second_entry])
     );
-    assert_eq!(storage.blocks_including(first), vec![hash_a]);
+    assert_eq!(storage.blocks_including(first), vec![(hash_a, 0)]);
     let mut including = storage.blocks_including(second);
     including.sort();
-    let mut expected = vec![hash_a, hash_b];
+    let mut expected = vec![(hash_a, 1), (hash_b, 0)];
     expected.sort();
     assert_eq!(including, expected);
     assert_eq!(storage.headers().len(), 2);

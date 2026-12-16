@@ -503,7 +503,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         self.storage
             .blocks_including(tx_id)
             .into_iter()
-            .any(|block| self.chain.is_on_main_chain(block))
+            .any(|(block, _)| self.chain.is_on_main_chain(block))
     }
 
     /// Removes a transaction from the pool and its rows from the tables.

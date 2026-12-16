@@ -90,9 +90,13 @@ impl ChainIndex {
     }
 
     pub fn is_on_main_chain(&self, block_hash: BlockHash) -> bool {
-        self.blocks
-            .get(&block_hash)
-            .is_some_and(|stored| self.main_chain_at(stored.height) == Some(block_hash))
+        self.main_chain_height(block_hash).is_some()
+    }
+
+    /// The block's height only if this fork is current at that height.
+    pub(crate) fn main_chain_height(&self, block_hash: BlockHash) -> Option<Height> {
+        let height = self.blocks.get(&block_hash)?.height;
+        (self.main_chain_at(height) == Some(block_hash)).then_some(height)
     }
 
     /// Records a stored block (design §5.3 E3). It joins the chain only through
