@@ -348,10 +348,10 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         let Some(request) = self.in_flight.get_mut(&tx_hash) else {
             return;
         };
-        if let Some(declined) = request.entry {
+        if let Some(declined) = request.entry.take() {
             request.declined.push(declined);
             if let Some(next) = self.pending.awaited_entry(tx_hash, &request.declined) {
-                request.entry = Some(next);
+                request.entry = Some(next.clone());
                 request.deadline = deadline;
                 let asked = request.asked;
                 self.send(asked, Message::GetListedTxs(vec![next]));
@@ -376,7 +376,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         // before any state is read, and the request waits for its reply or its deadline
         // (design §4.4 step 3). It is no violation: the peer may be answering an earlier
         // request for any copy of the transaction.
-        if request.entry.is_some_and(|asked| asked != entry) {
+        if request.entry.as_ref().is_some_and(|asked| asked != &entry) {
             return;
         }
         self.known(peer, tx_hash.0);
@@ -454,7 +454,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             }
             let entry = self.pending.awaited_entry(tx_hash, &[]);
             self.in_flight
-                .insert(tx_hash, InFlightRequest::new(peer, deadline, entry));
+                .insert(tx_hash, InFlightRequest::new(peer, deadline, entry.clone()));
             match entry {
                 Some(entry) => fresh_entries.push(entry),
                 None => fresh_tx_hashes.push(tx_hash),
@@ -598,7 +598,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 request.deadline = now.saturating_add(self.config.request_timeout_secs);
                 request.declined.clear();
                 request.entry = self.pending.awaited_entry(tx_hash, &[]);
-                let message = match request.entry {
+                let message = match request.entry.clone() {
                     Some(entry) => Message::GetListedTxs(vec![entry]),
                     None => Message::GetTxs(vec![tx_hash]),
                 };

@@ -32,7 +32,7 @@ pub struct PendingBlock {
     pub header: BlockHeader,
     /// The AuxPoW the block arrived with, checked on arrival.
     pub aux_pow: Box<AuxPow>,
-    /// The block's transaction list, each hash with the key hashes of the block's copy.
+    /// The block's transaction list, each hash with the public keys of the block's copy.
     pub tx_list: Vec<TxListEntry>,
     pub height: Height,
     /// Work of the chain ending at this block, from its ancestors' targets.
@@ -132,14 +132,14 @@ impl PendingBlocks {
         for entry in &block.tx_list {
             if block.missing.contains(&entry.tx_hash) {
                 self.waiting_on_tx
-                    .entry(*entry)
+                    .entry(entry.clone())
                     .or_default()
                     .insert(block_hash);
             }
             self.listed_by
                 .entry(entry.tx_hash)
                 .or_default()
-                .insert(block_hash, *entry);
+                .insert(block_hash, entry.clone());
         }
         if let Some(first_announcer) = block.announcers.first() {
             *self
@@ -155,12 +155,12 @@ impl PendingBlocks {
         let block = self.blocks.remove(&block_hash)?;
         Self::unregister(
             &mut self.waiting_on_parent,
-            block.header.parent_hash,
+            &block.header.parent_hash,
             block_hash,
         );
         let mut released = Vec::new();
         for entry in &block.tx_list {
-            Self::unregister(&mut self.waiting_on_tx, *entry, block_hash);
+            Self::unregister(&mut self.waiting_on_tx, entry, block_hash);
             if let Some(listing) = self.listed_by.get_mut(&entry.tx_hash) {
                 listing.remove(&block_hash);
                 if listing.is_empty() {
@@ -217,7 +217,7 @@ impl PendingBlocks {
             .get(&tx_hash)?
             .values()
             .find(|entry| self.awaits(entry) && !declined.contains(entry))
-            .copied()
+            .cloned()
     }
 
     /// Holds a verified transaction for the pending blocks that list its entry (the keys of
@@ -423,13 +423,13 @@ impl PendingBlocks {
 
     fn unregister<K: Eq + std::hash::Hash>(
         map: &mut HashMap<K, BTreeSet<BlockHash>>,
-        key: K,
+        key: &K,
         block_hash: BlockHash,
     ) {
-        if let Some(waiting) = map.get_mut(&key) {
+        if let Some(waiting) = map.get_mut(key) {
             waiting.remove(&block_hash);
             if waiting.is_empty() {
-                map.remove(&key);
+                map.remove(key);
             }
         }
     }

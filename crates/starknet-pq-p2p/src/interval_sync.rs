@@ -78,7 +78,7 @@ struct IntervalBlock {
     block_hash: BlockHash,
     stored: StoredHeader,
     aux_pow: AuxPow,
-    /// The block's transaction list, once the peer sent it: each hash with the key hashes of
+    /// The block's transaction list, once the peer sent it: each hash with the public keys of
     /// the block's copy.
     tx_list: Vec<TxListEntry>,
     /// The record of each of them, from the listing.
@@ -719,6 +719,9 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             if !tx_list.iter().all(|entry| listed.insert(entry.tx_hash)) {
                 return Err(IntervalEnd::Fault(DisconnectReason::DuplicateTxHash));
             }
+            if !tx_list.iter().all(TxListEntry::fits_signer_set) {
+                return Err(IntervalEnd::NotTaken);
+            }
             // The block's records are the next of its range's, one per transaction (design
             // §8.5 step 2), and the range's last block takes the last of them: a listing
             // with fewer or more is not of these blocks, and no more of them are held. A
@@ -775,7 +778,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                         Some(transaction) => {
                             sync.transactions.insert(tx_hash, transaction);
                         }
-                        None => sync.transactions_to_ask.push_back(*entry),
+                        None => sync.transactions_to_ask.push_back(entry.clone()),
                     }
                 } else {
                     match self.held_body(tx_hash) {
@@ -1044,14 +1047,12 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             {
                 return Err(IntervalEnd::NotTaken);
             }
-            let signed_bodies: Vec<SignedBody<'_>> = tx_bodies
+            let signed_bodies = tx_bodies
                 .iter()
                 .zip(&block.tx_list)
-                .map(|(body, entry)| SignedBody {
-                    body,
-                    signers: entry.keys,
-                })
-                .collect();
+                .map(|(body, entry)| SignedBody::from_entry(body, entry))
+                .collect::<Option<Vec<_>>>()
+                .ok_or(IntervalEnd::NotTaken)?;
             // A block that fails on the state, its listed keys included, is not the peer's
             // fault: the header chain holds it. The sync by signatures marks it invalid.
             let applied = executor
@@ -1302,7 +1303,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
 /// The items of the next request, hashes or entries, moved from `to_ask` to `awaited`: as many
 /// as one request names and the node waits for at once. `None` when nothing is left to ask for, or the node
 /// already waits for [`MAX_TX_HASHES_AWAITED`].
-fn next_request<T: Copy + Eq + Hash>(
+fn next_request<T: Clone + Eq + Hash>(
     to_ask: &mut VecDeque<T>,
     awaited: &mut HashSet<T>,
 ) -> Option<Vec<T>> {
@@ -1314,7 +1315,7 @@ fn next_request<T: Copy + Eq + Hash>(
         .min(MAX_TX_HASHES_PER_REQUEST)
         .min(MAX_TX_HASHES_AWAITED - awaited.len());
     let asked: Vec<T> = to_ask.drain(..num_asked).collect();
-    awaited.extend(&asked);
+    awaited.extend(asked.iter().cloned());
     Some(asked)
 }
 

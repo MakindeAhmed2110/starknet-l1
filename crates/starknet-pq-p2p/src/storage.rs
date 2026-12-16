@@ -16,6 +16,7 @@
 //! disk implementation is the `starknet-pq-storage` crate.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::convert::identity;
 use std::net::IpAddr;
 
 pub use ledger_core::{
@@ -176,7 +177,7 @@ pub enum WriteOp {
         stored: StoredHeader,
         /// The block's proof of work; `None` for genesis alone, which has none.
         aux_pow: Option<Box<AuxPow>>,
-        /// The block's transaction list, each hash with the key hashes of the block's copy:
+        /// The block's transaction list, each hash with the public keys of the block's copy:
         /// kept so that the commitment can be recomputed and served once the signatures are
         /// gone.
         tx_list: Vec<TxListEntry>,
@@ -323,11 +324,20 @@ pub trait Storage: StateStorage {
     /// a proof replaced (design §8.7).
     fn tx(&self, tx_hash: TxHash) -> Option<Transaction>;
 
-    /// [`Self::tx`] of each of `tx_hashes`, in their order, for a caller that reads many at once:
-    /// an implementation on disk reads them in one go. A row without an authorization reads
-    /// `None`, as from [`Self::tx`].
+    /// Read the selected copies in order. Process each row immediately so a
+    /// template can retain the keys and body without buffering every signature.
+    /// The callback receives `None` for missing rows and for rows whose authorization
+    /// a proof replaced (design §8.7).
+    fn map_txs<T>(&self, tx_hashes: &[TxHash], map: impl Fn(Option<Transaction>) -> T) -> Vec<T> {
+        tx_hashes
+            .iter()
+            .map(|tx_hash| map(self.tx(*tx_hash)))
+            .collect()
+    }
+
+    /// Read each signed transaction in order. Missing or proof-only rows return `None`.
     fn txs(&self, tx_hashes: &[TxHash]) -> Vec<Option<Transaction>> {
-        tx_hashes.iter().map(|tx_hash| self.tx(*tx_hash)).collect()
+        self.map_txs(tx_hashes, identity)
     }
 
     /// The transaction's body, with or without its authorization; `None` for no row.
@@ -395,7 +405,7 @@ pub trait Storage: StateStorage {
     /// Every stored block, current chain and side chains, in no particular order.
     fn headers(&self) -> Vec<(BlockHash, StoredHeader)>;
 
-    /// The ordered transaction list of a stored block, each hash with the key hashes of the
+    /// The ordered transaction list of a stored block, each hash with the public keys of the
     /// block's copy.
     fn block_txs(&self, block_hash: BlockHash) -> Option<Vec<TxListEntry>>;
 
@@ -408,9 +418,7 @@ pub trait Storage: StateStorage {
         self.txs(&listed_tx_hashes(&tx_list))
             .into_iter()
             .zip(&tx_list)
-            .map(|(copy, entry)| {
-                copy.filter(|copy| RecordSigners::of_transaction(copy) == entry.signers())
-            })
+            .map(|(copy, entry)| copy.filter(|copy| TxListEntry::of_transaction(copy) == *entry))
             .collect()
     }
 

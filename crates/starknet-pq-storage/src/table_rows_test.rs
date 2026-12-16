@@ -1,12 +1,12 @@
 use ledger_core::{
-    Delay, Digest, GasAmount, GasPrice, KeyHash, MAX_ALERT_LEVEL, MAX_BLOCK_TIMESTAMP,
-    MAX_DELAY_BOUND_SECONDS,
+    BySignerSet, Delay, Digest, GasAmount, GasPrice, MAX_ALERT_LEVEL, MAX_BLOCK_TIMESTAMP,
+    MAX_DELAY_BOUND_SECONDS, PublicKey, SignatureScheme,
 };
 use proptest::prelude::*;
 use starknet_pq_p2p::authorization_record::{KeyBits, SignerKeys};
 use starknet_pq_p2p::hash::{Address, TxHash};
 use starknet_pq_p2p::release_outcome::{ReleaseEffect, ReleaseListEntry};
-use starknet_pq_p2p::tx_list_entry::{EntryKeys, TxListEntry};
+use starknet_pq_p2p::tx_list_entry::TxListEntry;
 use starknet_pq_pow::compact_target::CompactTarget;
 
 use super::*;
@@ -144,16 +144,18 @@ fn a_chain_tip_and_a_transaction_hash_list_round_trip() {
         decode_chain_tip(&mut Reader::new(&encode_chain_tip(&tip))),
         Ok(tip)
     );
+    let key = |byte| PublicKey::new(SignatureScheme::SlhBlake2s128s, &[byte; 32]).unwrap();
     let owner_only = TxListEntry {
         tx_hash: TxHash::from([4; 32]),
-        keys: EntryKeys::Owner(KeyHash(Digest([6; 32]))),
+        keys: BySignerSet::Owner(key(6)).into(),
     };
     let co_signed = TxListEntry {
         tx_hash: TxHash::from([5; 32]),
-        keys: EntryKeys::Both {
-            owner: KeyHash(Digest([7; 32])),
-            custodian: KeyHash(Digest([8; 32])),
-        },
+        keys: BySignerSet::Both {
+            owner: key(7),
+            custodian: key(8),
+        }
+        .into(),
     };
     for tx_list in [vec![], vec![owner_only, co_signed]] {
         let row = encode_tx_list(&tx_list);

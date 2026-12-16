@@ -287,15 +287,17 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         {
             return Some((built_before.clone(), Vec::new()));
         }
-        let signed = self.stored_signed_bodies(&selected);
+        // Keep the keys of each verified copy and drop its signatures before
+        // reading the next transaction.
+        let signed = self.storage.map_txs(&selected, |copy| {
+            let transaction = copy.expect("a pool transaction is stored with its signatures");
+            let entry = TxListEntry::of_transaction(&transaction);
+            (transaction.into_body(), entry)
+        });
         let signed_bodies: Vec<SignedBody<'_>> = signed
             .iter()
-            .map(|(body, signers)| SignedBody {
-                body,
-                signers: signers.as_signers().expect(
-                    "a stored transaction's signers are one key per signer: its row is written \
-                     from its signatures or from a block's list entry",
-                ),
+            .map(|(body, entry)| {
+                SignedBody::from_entry(body, entry).expect("one key per signing role")
             })
             .collect();
         // The one failure is the release phase's: no block on this tip at this time.
@@ -319,7 +321,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         let mut selection = Vec::with_capacity(selected.len());
         let mut tx_list = Vec::with_capacity(selected.len());
         let mut failed = Vec::new();
-        for (index, (tx_hash, (_, signers))) in selected.into_iter().zip(&signed).enumerate() {
+        for (index, (_, entry)) in signed.into_iter().enumerate() {
+            let tx_hash = entry.tx_hash;
             let is_held = left_out.next_if_eq(&index).is_none();
             if failed_indices.next_if_eq(&index).is_some() {
                 failed.push(tx_hash);
@@ -327,10 +330,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             }
             selection.push(tx_hash);
             if is_held {
-                tx_list.push(TxListEntry::of_signers(tx_hash, signers).expect(
-                    "a pool transaction is stored with its authorization, which carries the \
-                     signatures of one signer set: the owner's, the guardian's, or one of each",
-                ));
+                tx_list.push(entry);
             }
         }
         let content = BlockContent {

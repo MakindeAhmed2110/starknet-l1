@@ -143,7 +143,7 @@ impl Decode for BodiesReply {
 }
 
 /// The reply to `GetBlockTxHashes`: the ordered transaction list of each requested block the
-/// sender holds, each transaction's hash with the hashes of the keys that signed the block's copy,
+/// sender holds, each transaction's hash with the public keys that signed the block's copy,
 /// and the hashes of the blocks it does not hold. The receiver checks each list against the
 /// header's commitment.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]

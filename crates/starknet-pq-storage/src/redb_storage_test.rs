@@ -210,7 +210,7 @@ fn writes() -> Vec<Vec<WriteOp>> {
                 block_hash: first_hash,
                 stored: first,
                 aux_pow: Some(Box::new(aux_pow_of(&first))),
-                tx_list: vec![entry_a, entry_b],
+                tx_list: vec![entry_a, entry_b.clone()],
             },
             WriteOp::PutBlock {
                 block_hash: side_hash,

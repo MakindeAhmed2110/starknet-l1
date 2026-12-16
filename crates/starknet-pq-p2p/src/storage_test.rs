@@ -97,13 +97,13 @@ fn blocks_reverse_index_and_status() {
             block_hash: hash_a,
             stored: block_a,
             aux_pow: Some(Box::new(aux_pow(&block_a.header))),
-            tx_list: vec![first_entry, second_entry],
+            tx_list: vec![first_entry.clone(), second_entry.clone()],
         },
         WriteOp::PutBlock {
             block_hash: hash_b,
             stored: block_b,
             aux_pow: None,
-            tx_list: vec![second_entry],
+            tx_list: vec![second_entry.clone()],
         },
     ]);
     assert_eq!(storage.header(hash_a), Some(block_a));

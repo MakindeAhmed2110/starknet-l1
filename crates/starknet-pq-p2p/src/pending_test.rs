@@ -1,9 +1,9 @@
 use super::*;
 use crate::block::test_support::{aux_pow, header};
 use crate::transaction::test_support::{body, signed_by, transaction};
+use crate::tx_list_entry::listed_tx_hashes;
 use crate::tx_list_entry::test_support::entry_of_hash;
-use crate::tx_list_entry::{EntryKeys, listed_tx_hashes};
-use ledger_core::KeyHash;
+use crate::tx_list_entry::test_support::keys;
 
 fn block_hash(byte: u8) -> BlockHash {
     BlockHash::from([byte; 32])
@@ -317,7 +317,7 @@ fn test_a_copy_signed_by_other_keys_than_a_block_lists_completes_nothing() {
     let mut pending = PendingBlocks::new();
     let listed = entry_of_hash(tx_hash(1));
     let other_keys = TxListEntry {
-        keys: EntryKeys::Owner(KeyHash::from([0xbb; 32])),
+        keys: keys(&[0xbb], &[]),
         ..listed
     };
     pending.insert(

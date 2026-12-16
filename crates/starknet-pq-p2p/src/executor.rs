@@ -36,6 +36,7 @@ use crate::tx_execution::{
     ExecutionParams, Pricing, ResolvedSigners, Signers, TxFailure, TxOutcome, execute_signed_tx,
     execute_tx,
 };
+use crate::tx_list_entry::TxListEntry;
 
 /// Why a block failed state validation (design §4.1): the rule, and for a transaction's rule
 /// the index of the transaction that failed it.
@@ -101,6 +102,16 @@ pub struct AppliedBlock {
 pub struct SignedBody<'a> {
     pub body: &'a TransactionBody,
     pub signers: Signers,
+}
+
+impl<'a> SignedBody<'a> {
+    /// The active transaction format permits exactly one key per signing role.
+    pub(crate) fn from_entry(body: &'a TransactionBody, entry: &TxListEntry) -> Option<Self> {
+        Some(Self {
+            body,
+            signers: entry.signers().as_signers()?,
+        })
+    }
 }
 
 /// The account state after the tip, as a cache over the `accounts` table.

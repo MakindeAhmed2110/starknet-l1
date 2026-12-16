@@ -1,58 +1,69 @@
-//! One entry of a block's transaction list: a transaction's hash with the hashes of the keys
-//! whose signatures the block's copy of it carries (design §6.1, "Which signed copy a block
-//! holds").
-//!
-//! A transaction hash covers the body alone, and one body can be signed by several keys, so the
-//! hash does not say which copy a block holds. The block's commitment is over the entries
-//! ([`crate::merkle::tx_list_root`]), so it names the keys of each copy as well.
+//! The transaction hash commits the body. The block separately commits the signed
+//! copy through the ordered public keys for both roles (working design §6.1).
 
-use ledger_core::{BySignerSet, DIGEST_LEN, Decode, DecodeError, Encode, KeyHash, Reader, TxHash};
+use ledger_core::{
+    BoundedVec, DIGEST_LEN, Decode, DecodeError, Encode, MAX_LOGICAL_KEYS, PublicKey, Reader,
+    RoleLists, TxHash,
+};
 
 use crate::authorization_record::RecordSigners;
 use crate::transaction::Transaction;
 
-/// A transaction of a block's list: its hash, and the hashes of the keys whose signatures the
-/// block's copy carries.
-///
-/// Encoded as the hash, then the keys ([`EntryKeys`]): [`Self::MIN_ENCODED_BYTES`] or
-/// [`Self::MAX_ENCODED_BYTES`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// The transaction hash followed by sender keys and then guardian keys.
+/// Each list starts with its own count. Each key includes its scheme tag.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct TxListEntry {
     pub tx_hash: TxHash,
-    pub keys: EntryKeys,
+    pub keys: RoleLists<PublicKey>,
 }
 
 impl TxListEntry {
-    /// Encoded size of an entry with one key hash, in bytes.
-    pub const MIN_ENCODED_BYTES: usize = 2 * DIGEST_LEN + 1;
-    /// Encoded size of an entry with both key hashes, in bytes.
-    pub const MAX_ENCODED_BYTES: usize = Self::MIN_ENCODED_BYTES + DIGEST_LEN;
+    /// The ID and two empty lists. Execution checks the required signer counts.
+    pub const MIN_ENCODED_BYTES: usize = DIGEST_LEN + 2;
+    const KEY_BYTES: usize = 1 + DIGEST_LEN;
 
-    /// The entry of `transaction` as signed: the keys of the signatures it carries, which this
-    /// does not verify.
+    /// Each of the two lists holds at most twelve tagged 32-byte public keys.
+    pub const MAX_ENCODED_BYTES: usize = Self::MIN_ENCODED_BYTES
+        + 2 * BoundedVec::<PublicKey, MAX_LOGICAL_KEYS>::MAX_LEN * Self::KEY_BYTES;
+
+    /// Bytes occupied in a block's transaction list.
+    pub fn encoded_len(&self) -> usize {
+        Self::MIN_ENCODED_BYTES
+            + (self.keys.sender().len() + self.keys.guardian().len()) * Self::KEY_BYTES
+    }
+
+    /// Collect the keys of the signatures carried by this copy, without verifying them.
     pub fn of_transaction(transaction: &Transaction) -> Self {
         let keys = transaction
             .account_authorization()
             .as_ref()
-            .map(|authorization| authorization.public_key().key_hash());
+            .map(|auth| auth.public_key().clone())
+            .into();
         Self {
             tx_hash: transaction.tx_hash(),
             keys,
         }
     }
 
-    /// The entry of the transaction `tx_hash` signed by `signers`, or `None` where they are not
-    /// at most one key of each role and at least one key, as no transaction's signatures are.
-    pub fn of_signers(tx_hash: TxHash, signers: &RecordSigners) -> Option<Self> {
-        let keys = signers.as_signers()?;
-        Some(Self { tx_hash, keys })
+    /// An empty entry or multiple keys in one role cannot match a signed
+    /// transaction in the current signer-set format.
+    pub(crate) fn fits_signer_set(&self) -> bool {
+        matches!(
+            (self.keys.sender(), self.keys.guardian()),
+            ([_], []) | ([], [_]) | ([_], [_])
+        )
     }
 
-    /// The entry's keys as execution and the records take them.
+    /// Key hashes for account execution and the authorization records.
     pub fn signers(&self) -> RecordSigners {
         RecordSigners {
-            owner: self.keys.owner().copied().into_iter().collect(),
-            custodian: self.keys.custodian().copied().into_iter().collect(),
+            owner: self.keys.sender().iter().map(PublicKey::key_hash).collect(),
+            custodian: self
+                .keys
+                .guardian()
+                .iter()
+                .map(PublicKey::key_hash)
+                .collect(),
         }
     }
 }
@@ -68,17 +79,10 @@ impl Decode for TxListEntry {
     fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Ok(Self {
             tx_hash: TxHash::decode_from(reader)?,
-            keys: EntryKeys::decode_from(reader)?,
+            keys: RoleLists::decode_from(reader)?,
         })
     }
 }
-
-/// The hashes of the keys whose signatures a copy carries, in the form of its signer set
-/// (`docs/agents/ACCOUNT_TX_DESIGN.md`, part 1): one key per role that signs.
-///
-/// Encoded as the signer set's byte ([`ledger_core::SignerSet`]), then the owner's key hash when the set has
-/// the owner's, then the guardian's when it has the guardian's.
-pub type EntryKeys = BySignerSet<KeyHash>;
 
 /// The hashes of `tx_list`, in its order.
 pub fn listed_tx_hashes(tx_list: &[TxListEntry]) -> Vec<TxHash> {
@@ -87,28 +91,34 @@ pub fn listed_tx_hashes(tx_list: &[TxListEntry]) -> Vec<TxHash> {
 
 #[cfg(test)]
 pub(crate) mod test_support {
-    use ledger_core::{Digest, KeyHash, TxHash};
+    use ledger_core::{BoundedVec, PublicKey, RoleLists, SignatureScheme, TxHash};
     use proptest::prelude::*;
 
-    use super::{EntryKeys, TxListEntry};
+    use crate::tx_list_entry::TxListEntry;
 
-    /// The keys of a copy of any form, with any key hashes.
-    pub(crate) fn arb_entry_keys() -> impl Strategy<Value = EntryKeys> {
-        let key_hash = || any::<[u8; 32]>().prop_map(|bytes| KeyHash(Digest(bytes)));
-        prop_oneof![
-            key_hash().prop_map(EntryKeys::Owner),
-            (key_hash(), key_hash())
-                .prop_map(|(owner, custodian)| EntryKeys::Both { owner, custodian }),
-            key_hash().prop_map(EntryKeys::Guardian),
-        ]
+    pub(crate) fn keys(sender: &[u8], guardian: &[u8]) -> RoleLists<PublicKey> {
+        let list = |bytes: &[u8]| {
+            let keys = bytes
+                .iter()
+                .map(|&b| PublicKey::new(SignatureScheme::SlhBlake2s128s, &[b; 32]).unwrap())
+                .collect();
+            BoundedVec::new(keys).unwrap()
+        };
+        RoleLists::new(list(sender), list(guardian)).unwrap()
     }
 
-    /// The entry of `tx_hash` signed by the owner's key with hash `[0xaa; 32]` alone: for a test
-    /// of a transaction it does not build.
+    pub(crate) fn arb_entry_keys() -> impl Strategy<Value = RoleLists<PublicKey>> {
+        let list = || {
+            prop::collection::btree_set(any::<u8>(), 0..=3)
+                .prop_map(|set| set.into_iter().collect::<Vec<_>>())
+        };
+        (list(), list()).prop_map(|(sender, guardian)| keys(&sender, &guardian))
+    }
+
     pub(crate) fn entry_of_hash(tx_hash: TxHash) -> TxListEntry {
         TxListEntry {
             tx_hash,
-            keys: EntryKeys::Owner(KeyHash(Digest([0xaa; 32]))),
+            keys: keys(&[0xaa], &[]),
         }
     }
 }

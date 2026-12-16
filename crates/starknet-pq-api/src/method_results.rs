@@ -1,7 +1,7 @@
 //! What the methods return, as JSON: field names in snake case, hashes and addresses as hex,
 //! amounts and prices as decimal strings.
 
-use ledger_core::{AlertDelays, AlertLevel, Encode, KeyHash, due};
+use ledger_core::{AlertDelays, AlertLevel, Encode, PublicKey, due};
 use serde::Serialize;
 use starknet_pq_net::service::{AccountAtTip, BlockContents, BlockParts, TipWithHeader, TxStatus};
 use starknet_pq_p2p::hash::{Address, BlockHash, TxHash};
@@ -345,8 +345,7 @@ pub enum EffectName {
     Delayed,
 }
 
-/// The hashes of the keys that signed a block's copy of a transaction, as the block's
-/// transaction list names them.
+/// Hash the public keys in the block entry for the current signer-set response.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct TxKeyHashesResult {
     /// The hash of the owner's key that signed; `null` for a recovery, which the guardian
@@ -358,10 +357,10 @@ pub struct TxKeyHashesResult {
 
 impl From<&TxListEntry> for TxKeyHashesResult {
     fn from(entry: &TxListEntry) -> Self {
-        let hex = |key_hash: &KeyHash| to_hex(key_hash.as_bytes());
+        let hex = |key: &PublicKey| to_hex(key.key_hash().as_bytes());
         Self {
-            owner: entry.keys.owner().map(hex),
-            guardian: entry.keys.custodian().map(hex),
+            owner: entry.keys.sender().first().map(hex),
+            guardian: entry.keys.guardian().first().map(hex),
         }
     }
 }

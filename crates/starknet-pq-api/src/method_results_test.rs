@@ -4,6 +4,7 @@ use ledger_core::{
     GasAmount, GasPrice, KeyHash, METADATA_BYTES, Metadata, NetworkId, SignerSet,
     TransactionVersion,
 };
+use ledger_core::{BySignerSet, SignatureScheme};
 use ledger_core::{Decode, decode_exact};
 use proptest::prelude::*;
 use serde_json::{Value, json};
@@ -15,7 +16,6 @@ use starknet_pq_p2p::release_outcome::{ReleaseEffect, ReleaseListEntry};
 use starknet_pq_p2p::storage::{BlockStatus, StoredHeader};
 use starknet_pq_p2p::transaction::{Action, ActionBody, Amount, Nonce, Transfer, Transfers};
 use starknet_pq_p2p::transfer_status::{DelayedStatusError, TransferEffect};
-use starknet_pq_p2p::tx_list_entry::EntryKeys;
 use starknet_pq_p2p::units::Height;
 use starknet_pq_pow::aux_pow::ChainId;
 use starknet_pq_pow::bitcoin_job::BitcoinJob;
@@ -519,30 +519,31 @@ fn test_a_body_shows_its_metadata_as_hex_and_none_as_null() {
 fn test_a_transactions_key_hashes_name_the_keys_of_its_signer_set() {
     let owner_alone = TxListEntry {
         tx_hash: TxHash::from([1; 32]),
-        keys: EntryKeys::Owner(KeyHash::from([0xc1; 32])),
+        keys: BySignerSet::Owner(block_key(0xc1)).into(),
     };
     assert_eq!(
         serde_json::to_value(TxKeyHashesResult::from(&owner_alone)).unwrap(),
-        json!({"owner": hex_of(0xc1), "guardian": null})
+        json!({"owner": to_hex(block_key(0xc1).key_hash().as_bytes()), "guardian": null})
     );
     let co_signed = TxListEntry {
-        keys: EntryKeys::Both {
-            owner: KeyHash::from([0xc1; 32]),
-            custodian: KeyHash::from([0xc2; 32]),
-        },
+        keys: BySignerSet::Both {
+            owner: block_key(0xc1),
+            custodian: block_key(0xc2),
+        }
+        .into(),
         ..owner_alone
     };
     assert_eq!(
         serde_json::to_value(TxKeyHashesResult::from(&co_signed)).unwrap(),
-        json!({"owner": hex_of(0xc1), "guardian": hex_of(0xc2)})
+        json!({"owner": to_hex(block_key(0xc1).key_hash().as_bytes()), "guardian": to_hex(block_key(0xc2).key_hash().as_bytes())})
     );
     let recovery = TxListEntry {
-        keys: EntryKeys::Guardian(KeyHash::from([0xc2; 32])),
+        keys: BySignerSet::Guardian(block_key(0xc2)).into(),
         ..owner_alone
     };
     assert_eq!(
         serde_json::to_value(TxKeyHashesResult::from(&recovery)).unwrap(),
-        json!({"owner": null, "guardian": hex_of(0xc2)})
+        json!({"owner": null, "guardian": to_hex(block_key(0xc2).key_hash().as_bytes())})
     );
 }
 
@@ -553,10 +554,11 @@ fn a_block_lists_its_hashes_and_its_bodies_only_when_asked() {
         bodies,
         ..block_contents(vec![TxListEntry {
             tx_hash: body.tx_hash(),
-            keys: EntryKeys::Both {
-                owner: KeyHash::from([0xc1; 32]),
-                custodian: KeyHash::from([0xc2; 32]),
-            },
+            keys: BySignerSet::Both {
+                owner: block_key(0xc1),
+                custodian: block_key(0xc2),
+            }
+            .into(),
         }])
     };
     let tx_hash = to_hex(body.tx_hash().as_bytes());
@@ -571,7 +573,7 @@ fn a_block_lists_its_hashes_and_its_bodies_only_when_asked() {
         "tx_list_commitment": hex_of(2),
         "release_commitment": hex_of(4),
         "tx_hashes": [tx_hash],
-        "tx_key_hashes": [{"owner": hex_of(0xc1), "guardian": hex_of(0xc2)}],
+        "tx_key_hashes": [{"owner": to_hex(block_key(0xc1).key_hash().as_bytes()), "guardian": to_hex(block_key(0xc2).key_hash().as_bytes())}],
     });
     assert_eq!(
         serde_json::to_value(BlockResult::new(&contents(None), BlockParts::default()).unwrap())
@@ -634,7 +636,7 @@ fn test_each_transfer_of_a_block_on_the_chain_shows_whether_it_was_paid_or_queue
                 .iter()
                 .map(|body| TxListEntry {
                     tx_hash: body.tx_hash(),
-                    keys: EntryKeys::Owner(KeyHash::from([0xc1; 32])),
+                    keys: BySignerSet::Owner(block_key(0xc1)).into(),
                 })
                 .collect(),
         )
@@ -770,7 +772,7 @@ fn a_block_without_its_raw_form_serializes_to_the_bytes_it_did_before_there_was_
         releases: Ok(Some(Vec::new())),
         ..block_contents(vec![TxListEntry {
             tx_hash: TxHash(Digest([0xd1; 32])),
-            keys: EntryKeys::Owner(KeyHash::from([0xc1; 32])),
+            keys: BySignerSet::Owner(block_key(0xc1)).into(),
         }])
     };
     let parts = BlockParts {
@@ -794,7 +796,7 @@ fn a_block_without_its_raw_form_serializes_to_the_bytes_it_did_before_there_was_
             hex_of(2),
             hex_of(4),
             hex_of(0xd1),
-            hex_of(0xc1),
+            to_hex(block_key(0xc1).key_hash().as_bytes()),
         )
     );
 }
@@ -983,7 +985,7 @@ fn block_of(header: BlockHeader, bodies: Vec<TransactionBody>) -> BlockContents 
         .iter()
         .map(|body| TxListEntry {
             tx_hash: body.tx_hash(),
-            keys: EntryKeys::Owner(KeyHash::from([0xc1; 32])),
+            keys: BySignerSet::Owner(block_key(0xc1)).into(),
         })
         .collect();
     let mut contents = block_contents(tx_list);
@@ -1143,4 +1145,8 @@ fn block_contents(tx_list: Vec<TxListEntry>) -> BlockContents {
         transfer_effects: None,
         releases: Ok(None),
     }
+}
+
+fn block_key(byte: u8) -> PublicKey {
+    PublicKey::new(SignatureScheme::SlhBlake2s128s, &[byte; 32]).unwrap()
 }

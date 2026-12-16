@@ -5,12 +5,13 @@ use core::cmp::Ordering;
 use core::fmt;
 
 use crate::{
-    Address, Authorization, BoundedVec, Decode, DecodeError, Delay, Encode, MAX_LOGICAL_KEYS,
-    PolicyAction, PolicyRef, PublicKey, Reader, SchemeSet, SignatureScheme, SignerError, TxHash,
+    Address, Authorization, BoundedVec, BySignerSet, Decode, DecodeError, Delay, Encode,
+    MAX_LOGICAL_KEYS, PolicyAction, PolicyRef, PublicKey, Reader, SchemeSet, SignatureScheme,
+    SignerError, TxHash,
 };
 
 /// Up to twelve entries in each list. An alert has sender entries only.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct RoleLists<T> {
     sender: BoundedVec<T, MAX_LOGICAL_KEYS>,
     guardian: BoundedVec<T, MAX_LOGICAL_KEYS>,
@@ -69,6 +70,21 @@ impl<T: AsRef<PublicKey>> RoleLists<T> {
                     .enumerate()
                     .map(|(index, entry)| (SignaturePosition::Guardian(index), entry)),
             )
+    }
+}
+
+/// The current transaction format carries one entry per signing role.
+impl<T> From<BySignerSet<T>> for RoleLists<T> {
+    fn from(entries: BySignerSet<T>) -> Self {
+        let (sender, guardian) = match entries {
+            BySignerSet::Owner(key) => (vec![key], vec![]),
+            BySignerSet::Both { owner, custodian } => (vec![owner], vec![custodian]),
+            BySignerSet::Guardian(key) => (vec![], vec![key]),
+        };
+        Self {
+            sender: BoundedVec::new(sender).expect("at most one sender key"),
+            guardian: BoundedVec::new(guardian).expect("at most one guardian key"),
+        }
     }
 }
 

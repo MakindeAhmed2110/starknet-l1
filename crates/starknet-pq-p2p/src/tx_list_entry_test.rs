@@ -1,82 +1,157 @@
+use std::slice::from_ref;
+
 use ledger_core::{
-    AccountAuthorization, DecodeError, Digest, Encode, KeyHash, TxHash, decode_exact,
+    AccountAuthorization, DecodeError, Encode, MAX_LOGICAL_KEYS, RoleListError, SignaturePosition,
+    TxHash, decode_exact,
 };
 use proptest::prelude::*;
 
 use crate::authorization_record::RecordSigners;
+use crate::merkle::tx_list_root;
 use crate::transaction::Transaction;
 use crate::transaction::test_support::{key_hash, transaction};
-use crate::tx_list_entry::test_support::arb_entry_keys;
-use crate::tx_list_entry::{EntryKeys, TxListEntry, listed_tx_hashes};
+use crate::tx_list_entry::test_support::{arb_entry_keys, keys};
+use crate::tx_list_entry::{TxListEntry, listed_tx_hashes};
 
 #[test]
-fn test_an_entry_encodes_its_hash_its_signer_set_and_the_key_hashes_of_that_set() {
-    let owner_only = entry(1, 2, None);
-    let expected = [vec![1; 32], vec![0], vec![2; 32]].concat();
-    assert_eq!(owner_only.encode(), expected);
-    assert_eq!(expected.len(), TxListEntry::MIN_ENCODED_BYTES);
-
-    let co_signed = entry(1, 2, Some(3));
-    let expected = [vec![1; 32], vec![1], vec![2; 32], vec![3; 32]].concat();
-    assert_eq!(co_signed.encode(), expected);
-    assert_eq!(expected.len(), TxListEntry::MAX_ENCODED_BYTES);
-
-    let recovery = TxListEntry {
-        tx_hash: TxHash::from([1; 32]),
-        keys: EntryKeys::Guardian(test_key_hash(3)),
+fn test_entries_commit_both_ordered_lists_including_shared_keys() {
+    let tx_hash = TxHash::from([1; 32]);
+    let entry = TxListEntry {
+        tx_hash,
+        keys: keys(&[2, 3], &[2]),
     };
-    let expected = [vec![1; 32], vec![2], vec![3; 32]].concat();
-    assert_eq!(recovery.encode(), expected);
-    assert_eq!(expected.len(), TxListEntry::MIN_ENCODED_BYTES);
-    assert_eq!(decode_exact::<TxListEntry>(&expected), Ok(recovery));
-}
-
-#[test]
-fn test_a_signer_set_byte_past_the_guardians_is_refused() {
-    let mut bytes = entry(1, 2, None).encode();
-    bytes[32] = 3;
-    assert_eq!(
-        decode_exact::<TxListEntry>(&bytes),
-        Err(DecodeError::UnknownTag {
-            type_name: "SignerSet",
-            tag: 3
-        })
-    );
-}
-
-#[test]
-fn test_a_truncated_entry_is_refused_at_the_read_that_does_not_fit() {
-    let bytes = entry(1, 2, Some(3)).encode();
-    for len in 0..bytes.len() {
-        let (needed, remaining) = match len {
-            0..32 => (32, len),
-            32 => (1, 0),
-            33..65 => (32, len - 33),
-            _ => (32, len - 65),
-        };
-        assert_eq!(
-            decode_exact::<TxListEntry>(&bytes[..len]),
-            Err(DecodeError::UnexpectedEnd { needed, remaining }),
-            "truncated to {len} bytes"
+    let mut expected = vec![1; 32];
+    expected.extend([2, 2]);
+    expected.extend([2; 32]);
+    expected.push(2);
+    expected.extend([3; 32]);
+    expected.extend([1, 2]);
+    expected.extend([2; 32]);
+    assert_eq!(entry.encode(), expected);
+    assert_eq!(decode_exact::<TxListEntry>(&expected), Ok(entry.clone()));
+    let root = tx_list_root(from_ref(&entry));
+    for changed in [keys(&[2, 4], &[2]), keys(&[2, 3], &[]), keys(&[2], &[2, 3])] {
+        assert_ne!(
+            root,
+            tx_list_root(&[TxListEntry {
+                tx_hash,
+                keys: changed
+            }])
         );
     }
-    // With one key hash, the entry ends after it.
-    let mut owner_only = entry(1, 2, None).encode();
-    owner_only.push(0);
+}
+
+#[test]
+fn test_decode_rejects_truncated_and_trailing_entry_bytes() {
+    let mut bytes = TxListEntry {
+        tx_hash: TxHash::from([1; 32]),
+        keys: keys(&[2], &[3]),
+    }
+    .encode();
+    // Transaction hash, then count, scheme and public key in each role.
+    let mut start = 0;
+    for needed in [32, 1, 1, 32, 1, 1, 32] {
+        for remaining in 0..needed {
+            assert_eq!(
+                decode_exact::<TxListEntry>(&bytes[..start + remaining]),
+                Err(DecodeError::UnexpectedEnd { needed, remaining }),
+                "truncated at byte {}",
+                start + remaining
+            );
+        }
+        start += needed;
+    }
+    assert_eq!(start, bytes.len());
+    bytes.push(0);
     assert_eq!(
-        decode_exact::<TxListEntry>(&owner_only),
+        decode_exact::<TxListEntry>(&bytes),
         Err(DecodeError::TrailingBytes { num_bytes: 1 })
     );
+}
+
+#[test]
+fn test_decode_rejects_oversized_lists_and_unknown_key_schemes() {
+    let cap = u8::try_from(MAX_LOGICAL_KEYS).unwrap();
+    for (empty_sender, type_name) in [(false, "RoleLists.sender"), (true, "RoleLists.guardian")] {
+        let mut bytes = vec![1; 32];
+        if empty_sender {
+            bytes.push(0);
+        }
+        bytes.push(cap + 1);
+        assert_eq!(
+            decode_exact::<TxListEntry>(&bytes),
+            Err(DecodeError::LengthOverCap {
+                type_name,
+                len: u64::from(cap) + 1,
+                cap: usize::from(cap),
+            })
+        );
+        bytes.pop();
+        bytes.extend([1, u8::MAX]);
+        assert_eq!(
+            decode_exact::<TxListEntry>(&bytes),
+            Err(DecodeError::UnknownTag {
+                type_name: "SignatureScheme",
+                tag: u8::MAX,
+            })
+        );
+    }
+}
+
+#[test]
+fn test_decode_rejects_duplicate_and_out_of_order_keys_in_either_role() {
+    let pair = keys(&[2, 3], &[]);
+    let [lower, higher] = pair.sender() else {
+        unreachable!("the fixture builds exactly two sender keys")
+    };
+    for position in [SignaturePosition::Sender(1), SignaturePosition::Guardian(1)] {
+        for (second, error) in [
+            (higher, RoleListError::DuplicateSigner(position)),
+            (lower, RoleListError::InvalidOrder(position)),
+        ] {
+            let mut bytes = vec![1; 32];
+            if matches!(position, SignaturePosition::Guardian(_)) {
+                bytes.push(0);
+            }
+            bytes.push(2);
+            higher.encode_to(&mut bytes);
+            second.encode_to(&mut bytes);
+            if matches!(position, SignaturePosition::Sender(_)) {
+                bytes.push(0);
+            }
+            assert_eq!(
+                decode_exact::<TxListEntry>(&bytes),
+                Err(DecodeError::InvalidRoleList(error))
+            );
+        }
+    }
+}
+
+#[test]
+fn test_empty_and_full_lists_set_the_entry_size_bounds() {
+    let all: Vec<_> = (0..u8::try_from(MAX_LOGICAL_KEYS).unwrap()).collect();
+    for (signers, size) in [
+        (&[][..], TxListEntry::MIN_ENCODED_BYTES),
+        (all.as_slice(), TxListEntry::MAX_ENCODED_BYTES),
+    ] {
+        let entry = TxListEntry {
+            tx_hash: TxHash::from([1; 32]),
+            keys: keys(signers, signers),
+        };
+        let bytes = entry.encode();
+        assert_eq!(bytes.len(), size);
+        assert_eq!(decode_exact::<TxListEntry>(&bytes), Ok(entry));
+    }
 }
 
 #[test]
 fn test_the_entry_of_a_transaction_names_the_keys_of_its_signatures() {
     let signed = transaction(1, 0, 1, 2, 10);
     assert_eq!(
-        TxListEntry::of_transaction(&signed),
-        TxListEntry {
-            tx_hash: signed.tx_hash(),
-            keys: EntryKeys::Owner(key_hash(1)),
+        TxListEntry::of_transaction(&signed).signers(),
+        RecordSigners {
+            owner: vec![key_hash(1)],
+            custodian: vec![]
         }
     );
 
@@ -98,13 +173,10 @@ fn test_the_entry_of_a_transaction_names_the_keys_of_its_signatures() {
         },
     };
     assert_eq!(
-        TxListEntry::of_transaction(&co_signed),
-        TxListEntry {
-            tx_hash: co_signed.tx_hash(),
-            keys: EntryKeys::Both {
-                owner: key_hash(1),
-                custodian: key_hash(3)
-            },
+        TxListEntry::of_transaction(&co_signed).signers(),
+        RecordSigners {
+            owner: vec![key_hash(1)],
+            custodian: vec![key_hash(3)]
         }
     );
     // The guardian's alone: the entry names its key alone. Its body is the owner's, which
@@ -114,95 +186,35 @@ fn test_the_entry_of_a_transaction_names_the_keys_of_its_signatures() {
         authorization: AccountAuthorization::Guardian(guardians),
     };
     assert_eq!(
-        TxListEntry::of_transaction(&guardian_alone),
-        TxListEntry {
-            tx_hash: guardian_alone.tx_hash(),
-            keys: EntryKeys::Guardian(key_hash(3)),
+        TxListEntry::of_transaction(&guardian_alone).signers(),
+        RecordSigners {
+            owner: vec![],
+            custodian: vec![key_hash(3)]
         }
-    );
-}
-
-#[test]
-fn test_an_entry_is_made_of_at_most_one_key_of_each_role_and_at_least_one_key() {
-    let tx_hash = TxHash::from([9; 32]);
-    let signers = |owner: &[u8], custodian: &[u8]| RecordSigners {
-        owner: owner.iter().copied().map(test_key_hash).collect(),
-        custodian: custodian.iter().copied().map(test_key_hash).collect(),
-    };
-    for (owner, custodian, expected) in [
-        (&[2][..], &[][..], Some(entry(9, 2, None))),
-        (&[2], &[3], Some(entry(9, 2, Some(3)))),
-        (
-            &[],
-            &[3],
-            Some(TxListEntry {
-                tx_hash,
-                keys: EntryKeys::Guardian(test_key_hash(3)),
-            }),
-        ),
-        (&[], &[], None),
-        (&[], &[3, 4], None),
-        (&[2, 4], &[], None),
-        (&[2], &[3, 4], None),
-    ] {
-        let record_signers = signers(owner, custodian);
-        let made = TxListEntry::of_signers(tx_hash, &record_signers);
-        assert_eq!(made, expected, "owner {owner:?}, guardian {custodian:?}");
-        if let Some(made) = made {
-            assert_eq!(made.signers(), record_signers);
-        }
-    }
-}
-
-#[test]
-fn test_the_hashes_of_a_list_are_in_its_order() {
-    let tx_list = [entry(3, 1, None), entry(1, 2, Some(4)), entry(2, 1, None)];
-    assert_eq!(
-        listed_tx_hashes(&tx_list),
-        vec![
-            TxHash::from([3; 32]),
-            TxHash::from([1; 32]),
-            TxHash::from([2; 32])
-        ]
     );
 }
 
 proptest! {
     #[test]
-    fn test_an_entry_round_trips_and_its_encoding_has_its_stated_length(
-        tx_hash in any::<[u8; 32]>(),
-        keys in arb_entry_keys(),
-    ) {
-        let listed = TxListEntry {
-            tx_hash: TxHash::from(tx_hash),
-            keys,
-        };
-        let bytes = listed.encode();
-        let expected_len = match keys {
-            EntryKeys::Both { .. } => TxListEntry::MAX_ENCODED_BYTES,
-            EntryKeys::Owner(_) | EntryKeys::Guardian(_) => TxListEntry::MIN_ENCODED_BYTES,
-        };
-        prop_assert_eq!(bytes.len(), expected_len);
-        prop_assert_eq!(decode_exact::<TxListEntry>(&bytes), Ok(listed));
-    }
-}
-
-/// The entry of hash `[tx_hash; 32]` signed by the keys with hashes `[owner; 32]` and, if given,
-/// `[custodian; 32]`.
-fn entry(tx_hash: u8, owner: u8, custodian: Option<u8>) -> TxListEntry {
-    let owner = test_key_hash(owner);
-    TxListEntry {
-        tx_hash: TxHash::from([tx_hash; 32]),
-        keys: match custodian {
-            None => EntryKeys::Owner(owner),
-            Some(custodian) => EntryKeys::Both {
-                owner,
-                custodian: test_key_hash(custodian),
+    fn test_ordered_entries_round_trip(first in arb_entry_keys(), second in arb_entry_keys()) {
+        let entries = [
+            TxListEntry {
+                tx_hash: TxHash::from([2; 32]),
+                keys: first,
             },
-        },
+            TxListEntry {
+                tx_hash: TxHash::from([1; 32]),
+                keys: second,
+            },
+        ];
+        prop_assert_eq!(
+            listed_tx_hashes(&entries),
+            vec![TxHash::from([2; 32]), TxHash::from([1; 32])]
+        );
+        for entry in entries {
+            let bytes = entry.encode();
+            prop_assert_eq!(bytes.len(), entry.encoded_len());
+            prop_assert_eq!(decode_exact::<TxListEntry>(&bytes), Ok(entry));
+        }
     }
-}
-
-fn test_key_hash(byte: u8) -> KeyHash {
-    KeyHash(Digest([byte; 32]))
 }

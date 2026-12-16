@@ -582,9 +582,8 @@ step):
 
 35. **A block commits to the copy of each transaction it holds.** A transaction's hash covers its body
     alone, so it does not say which signed copy a block holds. Each entry of a block's transaction list is the
-    hash with the signer set of the block's copy and the hashes of the keys that signed it, the owner's, the
-    owner's and the guardian's, or the guardian's (`tx_entry`, 2.0), and the leaf of `tx_list_commitment` is
-    the entry (6.1). `BlockAnnounce`,
+    hash with the ordered, scheme-tagged public keys of the sender and guardian (`tx_entry`, 2.0).
+    The leaf of `tx_list_commitment` is the encoded entry (6.1). `BlockAnnounce`,
     `BlockTxHashes` and the table `block_txs` carry the entries,
     so a node that holds a body without its signatures can still recompute and serve a block's commitment.
     A producer lists each transaction with the keys of the copy it executed. The hash, the pool and every lookup
@@ -885,11 +884,14 @@ validation, execution) is section 4.
 | `GetHeaders(locator, stop_hash?)` | `Headers(List[(header, aux_pow)])` | unknown parent, sync (section 3) |
 | `GetBlockTxHashes(List[block_hash])` | `BlockTxHashes(List[(block_hash, List[tx_entry])])` + `NotFound(List[block_hash])` | the transaction list of a block known only by its header (section 3) |
 
-- `tx_entry` = an entry of a block's transaction list (item 35): the `tx_hash`, the byte of the signer set of the
-  block's copy (0 the owner, 1 the owner and the guardian, 2 the guardian), then the hashes of the keys that
-  signed it, the owner's first: 65 or 97 bytes. Any other byte there does not decode.
+- `tx_entry` starts with the 32-byte transaction hash (`tx_hash`), then the sender list and the guardian list.
+  Each list begins with a one-byte count from 0 through 12. A key takes one scheme byte and
+  32 public-key bytes. Keys increase strictly within a role by scheme tag and then key bytes.
+  A key shared by both roles appears in both lists. Entries occupy 34 to 826 bytes. The codec
+  preserves empty lists. The current executor requires one key per role in the body's signer
+  set and zero in the other roles. It derives the key hashes for the current account checks.
 - `tx` = body + authorization, in the encoding of the account design (items 28 to 31 and 34): the authorization is
-  the byte of its signer set, as in `tx_entry`, then the signatures of that set, the owner's first, each a
+  the byte of its signer set (0 owner, 1 both, 2 guardian), then the signatures of that set, the owner's first, each a
   public key and a signature over the body's hash under it. The signatures are verified once, on arrival, and not again
   (4.4); that their keys are the ones the **sender's config** in force asks for is a state rule the executor
   checks with the hashes of those keys (item 30).
@@ -989,9 +991,10 @@ Per `tx_hash`:
 
 A peer can request up to eight blocks at once. Each block's transaction list holds at most
 8,192 entries on the wire. The same list limit applies to `BlockAnnounce`. The network can
-set a lower limit for block production and validation.
+set a lower limit for block production and validation. Eight lists of the maximum size and
+space for eight missing hashes require 54,133,289 bytes, within the 64 MiB frame limit.
 
-1. Reply `BlockTxHashes` with the transaction list (each hash with its key hashes, item 35) of every requested block we
+1. Reply `BlockTxHashes` with the transaction list (each hash with its public keys, item 35) of every requested block we
    store or hold as pending (the receiver checks each list against the header's commitment).
 2. Add `NotFound(List[block_hash])` for the rest.
 
@@ -1004,7 +1007,10 @@ set a lower limit for block production and validation.
 3. Invalid proof of work (the AuxPoW is no proof of work of this header with the target's work, 6.1), or the
    transaction list doesn't match the header's commitment → drop, disconnect (no ban). A failed AuxPoW says
    nothing about the block: the block is not marked invalid, and is accepted when it comes with a good AuxPoW.
-4. A stateless rule we can already check with the transactions we hold fails (gas, base price) → drop, don't forward.
+4. Check the signer counts of each committed entry before requesting missing copies. The current
+   format permits one sender, one guardian or one of each. If any entry has neither or more
+   than one key in a role, mark the block invalid without penalizing the peer. The same applies
+   if a held transaction fails a stateless check such as price or positive amounts (4.5).
 5. Transactions missing → **send** `GetListedTxs` with their entries to the announcer, and **don't wait** for the
    reply before step 6.
    - `NotFound` for some → a transaction that pending blocks list under other keys too, with a copy of another
@@ -1097,7 +1103,7 @@ P2 [B extends the tip → apply to the state: nonces and balances ok]
 P2 ── BlockAnnounce(B) ──▶ its non-pool peers     (only after validation)
 ```
 
-No transaction traffic at all: a block is a header plus its transaction list, each transaction's hash with the hashes of the keys
+No transaction traffic at all: a block is a header plus its transaction list, each hash with the public keys
 that signed it.
 
 #### A block arrives with a missing transaction
@@ -1442,7 +1448,8 @@ A block is valid when every rule below holds. The rules split by what they read:
 | Rule | Reads | Level |
 |---|---|---|
 | **Work**: the target is the one the difficulty adjustment prescribes, and the header meets it | ancestor headers | stateless |
-| **Commitment**: the Merkle root of the transaction list (each hash with its key hashes, item 35) equals the header's `tx_list_commitment`; no hash twice | header + list | stateless |
+| **Commitment**: the Merkle root of the transaction list (each hash with its public keys, item 35) equals the header's `tx_list_commitment`; no hash twice | header + list | stateless |
+| **Signer counts**. Each entry has one sender key, one guardian key or one of each. | committed transaction list | stateless |
 | **Amount**: every transfer has a positive amount | the block's transactions | stateless |
 | **Price**: `base_price` is the value computed from the parent header's base price and gas; every transaction has `price ≥ base_price` | parent header, the block's transactions | stateless |
 | **Height**: `height` is the parent header's plus one (item 37) | parent header | stateless |
@@ -1673,7 +1680,7 @@ answering an earlier `GetTxs` for that hash), and the request waits for its repl
    `price` is not compared with the base price here: the base price changes with every block. A pool transaction
    with `price` below the next block's base price is not eligible for it (6.2) and stays in the pool.
 6. **Pending blocks waiting for it** (after step 3): look up `waiting_on_tx[entry]`, the entry of this copy (its
-   hash and the hashes of the keys that signed it): a block that lists the same body under other keys waits on.
+   hash and the public keys that signed it): a block that lists the same body under other keys waits on.
    For each pending block there, remove the transaction from its missing set; a block with nothing missing left goes to step 9 of 4.5. This
    runs whatever the pool would say, and **before** the state checks of step 4: if one of those blocks joins the
    current chain, the transaction is included, and is neither pooled nor announced on its own.
@@ -1706,6 +1713,10 @@ Steps in the agreed order (2.5), with the local work.
    - **Commitment** rule, including no hash twice. It is the last of these: it hashes the whole list, and none
      of the checks before it reads the entries (the size check takes only their count), so a peer pays for the
      proof of work before the node hashes its list.
+
+   After the commitment and duplicate checks, reject a list with impossible signer counts (2.5).
+   Mark this block invalid, with no peer penalty. Interval sync declines the interval before
+   requesting its transactions if any entry fails the same check.
 
    A block that passes them all and is stamped more than `F` ahead of the local clock is dropped here, with no
    penalty and no invalid mark (6.3): being ahead of the clock excuses none of the checks above.
@@ -1995,7 +2006,7 @@ this and needs a new decision.
 | `pool_members` | `tx_hash` → `first_seen` | The pool's transactions, to rebuild the pool after a restart. | E1, E4, E6, E7 |
 | `headers` | `block_hash` → `(header, height, total_work, status)` | Every block that passed stateless validation, current chain and side chains. `status`: stored, or failed state validation. | E3, E8 |
 | `aux_pows` | `block_hash` → `aux_pow` | The AuxPoW each stored block arrived with, in its one encoding (6.1), for relaying the block and serving its header. Genesis has none. | E3 |
-| `block_txs` | `block_hash` → `List[tx_entry]` | The ordered transaction list of each stored block (the block body, minus the payloads in `txs`): each hash with the key hashes of the block's copy (item 35), so the commitment can be recomputed and served once the signatures are gone. | E3 |
+| `block_txs` | `block_hash` → `List[tx_entry]` | The ordered transaction list of each stored block (the block body, minus the payloads in `txs`): each hash with the public keys of the block's copy (item 35), so the commitment can be recomputed and served once the signatures are gone. | E3 |
 | `tx_blocks` | `tx_hash` → set of `(block_hash, position)` | Reverse index of `block_txs` with the zero-based `u32` position on each fork. | E3 |
 | `main_chain` | `height` → `block_hash` | The current chain. | E4, E5 |
 | `chain_meta` | key → value | `tip` (hash, height, total work). `latest_chain_proof`: the node's latest chain proof (8.4). | E4, E5; the chain proof when the proven chain changes (8.4 to 8.6) |
@@ -2324,7 +2335,7 @@ What gets mined with proof of work, how a producer fills each field, and when it
 ### 6.1 The header and its AuxPoW
 
 PoW is over the **block header**, through its hash. The transactions enter only through a commitment to their list
-entries, each a transaction's hash with the hashes of the keys that signed the block's copy (`tx_entry`, item 35). A transaction hash covers the
+entries, each a transaction's hash with the public keys that signed the block's copy (`tx_entry`, item 35). A transaction hash covers the
 transaction body, not its signature: the PoW binds which transactions a block holds and which keys signed them, not
 which signature bytes were relayed.
 
@@ -2380,7 +2391,7 @@ parameter (`0x5350` on the devnets).
 |---|---|
 | `parent_hash` | the current tip (always fully validated), never a pending or side-branch block |
 | `height` | the tip's height plus one (item 37) |
-| `tx_list_commitment` | **simple Merkle root** of the ordered transaction list of the template (6.2): each leaf is a `tx_entry`, a transaction's hash with the hashes of the keys that signed the copy the block holds (item 35), under the tag `SNPQ/TX-LIST/LEAF/v0`. Hash function to be decided; leaf/node domain separation, the odd-node rule and the value for an empty list are fixed with it. Lets a light client be shown that one transaction, signed by those keys, is in a block |
+| `tx_list_commitment` | **simple Merkle root** of the ordered transaction list of the template (6.2): each leaf is a `tx_entry`, a transaction's hash with the public keys that signed the copy the block holds (item 35), under the tag `SNPQ/TX-LIST/LEAF/v0`. Hash function to be decided; leaf/node domain separation, the odd-node rule and the value for an empty list are fixed with it. Lets a light client be shown that one transaction, signed by those keys, is in a block |
 | `release_commitment` | Merkle root of final releases in examination order (item 30). Each leaf contains the original 32-byte transaction hash followed by 0 for accepted or 1 for rejected. Both rejection reasons share the same tag. Reschedules add no leaf. With no final release the root is the empty-list root. Leaf, node and empty-list hashes have their own domain tags (`SNPQ/RELEASE-LIST/...`). Each node derives the list from the parent state and timestamp and checks the root when applying the block (`Executor::apply_kinds`, 4.2). |
 | `gas_used` | sum of the gas of the block's transactions, each in the state it executes against (6.2); ≤ `block_gas_limit` |
 | `base_price` | a `u128`, as a transaction's `price` is; from the parent header: its base price and its `gas_used` (EIP-1559 style). Every included transaction executes, so the parent's `gas_used` is its paid gas; no lagged field is needed. Rounded down, and by at least one unit when the gas is off the target (item 19) |
@@ -2879,8 +2890,8 @@ fold output   BLAKE2s(circuit_hash_left ‖ output_left ‖ circuit_hash_right �
   up a layer. A single leaf fold folds with itself, so the root is always a proof of the fold.
 - **Keys and signatures stay with the prover.** The one public output is the root's digest. A signature signs
   the body's hash, which is `tx_hash`, so the proof never sees a body.
-- **Entries are never sent.** A node derives them from the block: the transaction hash and the key hashes its
-  transaction list names (item 35). A covered record must have the bits of those keys under the configs in
+- **Entries are never sent.** A node derives them from the block: the transaction hash and the hashes of the public keys in
+  its transaction list (item 35). A covered record must have the bits of those keys under the configs in
   force at the transaction's point in its block (8.3, item 34).
 - **Not a proof of execution.** This one proves which keys signed, and names no header and no state.
 - **SHA-256 compression.** The circuit library constrains one 64-byte

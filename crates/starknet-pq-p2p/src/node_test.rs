@@ -2,10 +2,10 @@
 
 use fakes::{FAKE_NETWORK, FakeTxGenerator};
 use ledger_core::{
-    AccountAuthorization, AccountDefinition, AccountDelays, ActionBodyError, ConfigInForce,
-    ConfigRowError, DELAYED_ROW_GAS, DecodeError, DefinitionChange, DelayParams, Encode as _,
-    GasAmount, NetworkId, PendingChange, PendingChangeTiming, PendingNotDue, RecoveryDelay,
-    SignatureScheme, SignerSet, SigningKey, WatchtowerWhitelist, decode_exact,
+    AccountAuthorization, AccountDefinition, AccountDelays, ActionBodyError, BySignerSet,
+    ConfigInForce, ConfigRowError, DELAYED_ROW_GAS, DecodeError, DefinitionChange, DelayParams,
+    Encode as _, GasAmount, NetworkId, PendingChange, PendingChangeTiming, PendingNotDue,
+    RecoveryDelay, SignatureScheme, SignerSet, SigningKey, WatchtowerWhitelist, decode_exact,
 };
 use std::collections::VecDeque;
 use std::net::{IpAddr, Ipv4Addr};
@@ -39,15 +39,15 @@ use crate::storage::{
 use crate::transaction::size_bytes;
 use crate::transaction::test_support::{
     MAX_BASE_PRICE, TEST_NETWORK, TEST_SCHEME, address, body, forged, gas_of, key_hash,
-    one_transfer_gas, one_transfer_gas_creating, signed_by, transaction,
+    one_transfer_gas, one_transfer_gas_creating, signed_by, signing_key, transaction,
 };
 use crate::transaction::{Action as TxAction, ActionBody, Amount, Nonce, TransactionBody};
 use crate::transfer_status::{
     DelayedState, DelayedStatus, DropReason, TransferEffect, TransferStatusEntry,
 };
 use crate::tx_execution::SignerRole;
-use crate::tx_list_entry::test_support::entry_of_hash;
-use crate::tx_list_entry::{EntryKeys, TxListEntry, listed_tx_hashes};
+use crate::tx_list_entry::test_support::{entry_of_hash, keys};
+use crate::tx_list_entry::{TxListEntry, listed_tx_hashes};
 use starknet_pq_pow::aux_pow::AuxPow;
 use starknet_pq_pow::aux_pow::{BITCOIN_HEADER_BYTES, ChainId, CoinbaseError, Sha256dHash};
 use starknet_pq_pow::compact_target::CompactTarget;
@@ -1562,7 +1562,7 @@ fn requested_listed_hashes(messages: Vec<Message>) -> Vec<Vec<TxHash>> {
 }
 
 /// The request for the copies of `txs` that a pending block lists: each transaction's entry,
-/// its hash with the hashes of the keys that signed it.
+/// its hash with the public keys that signed it.
 fn listed_request(txs: &[&Transaction]) -> Message {
     Message::GetListedTxs(
         txs.iter()
@@ -3885,6 +3885,22 @@ fn a_wrong_key_local_submission_is_refused_and_not_held() {
 }
 
 #[test]
+fn test_impossible_signer_counts_are_rejected_before_requesting_a_copy() {
+    for (sender, guardian) in [(&[][..], &[][..]), (&[1, 2], &[]), (&[], &[1, 2])] {
+        let mut node = new_node();
+        let peer = pool_peer(&mut node, 1);
+        let tx = transaction(1, 0, 2, 2, 100);
+        let mut block = block_on(node.tip().hash, &[&tx], 1);
+        block.tx_list[0].keys = keys(sender, guardian);
+        block.header.tx_list_commitment = tx_list_root(&block.tx_list);
+        let block = mined_again(block);
+        announce(&mut node, peer, &block);
+        assert!(node.invalid_blocks.contains(&block.hash()));
+        assert!(!node.pending.misses(tx.tx_hash()));
+    }
+}
+
+#[test]
 fn header_violations_disconnect_the_relayer() {
     let genesis = new_node().tip().hash;
     let tx = transaction(1, 0, 2, 2, 100);
@@ -3912,7 +3928,7 @@ fn header_violations_disconnect_the_relayer() {
         (
             RelayedBlock {
                 tx_list: vec![TxListEntry {
-                    keys: EntryKeys::Owner(key_hash(2)),
+                    keys: BySignerSet::Owner(signing_key(2).public_key().clone()).into(),
                     ..TxListEntry::of_transaction(&tx)
                 }],
                 ..good.clone()
@@ -7984,7 +8000,10 @@ fn test_a_template_leaves_out_a_transaction_that_fails_and_the_last_ones_above_t
     let no_release = release_commitment(&[]);
     let parent = node.tip().hash;
     let block_of = |selection: &[TxHash], tx_hashes: &[TxHash], gas: u64| {
-        let tx_list: Vec<TxListEntry> = tx_hashes.iter().map(|tx_hash| entries[tx_hash]).collect();
+        let tx_list: Vec<TxListEntry> = tx_hashes
+            .iter()
+            .map(|tx_hash| entries[tx_hash].clone())
+            .collect();
         BuiltBlock {
             parent,
             selection: selection.to_vec(),

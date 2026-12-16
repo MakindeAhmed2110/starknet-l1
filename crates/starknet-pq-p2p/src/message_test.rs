@@ -3,8 +3,8 @@ use crate::authorization_record::{AuthorizationRecord, KeyBits};
 use crate::block::test_support::{header, relayed, with_aux_pow};
 use crate::proven_ranges_reply::{ListedRange, RangeListing};
 use crate::transaction::test_support::transaction;
-use crate::tx_list_entry::EntryKeys;
-use ledger_core::{Digest, KeyHash, decode_exact};
+use crate::tx_list_entry::test_support::keys;
+use ledger_core::{MAX_LOGICAL_KEYS, decode_exact};
 use starknet_pq_authorization_proof::ProofBytes;
 
 fn sample_handshake() -> Handshake {
@@ -24,14 +24,11 @@ fn every_message_round_trips() {
         vec![
             TxListEntry {
                 tx_hash: TxHash::from([2; 32]),
-                keys: EntryKeys::Owner(KeyHash(Digest([12; 32]))),
+                keys: keys(&[12], &[]),
             },
             TxListEntry {
                 tx_hash: TxHash::from([3; 32]),
-                keys: EntryKeys::Both {
-                    owner: KeyHash(Digest([13; 32])),
-                    custodian: KeyHash(Digest([14; 32])),
-                },
+                keys: keys(&[13], &[14]),
             },
         ],
     );
@@ -72,14 +69,11 @@ fn every_message_round_trips() {
         Message::GetListedTxs(vec![
             TxListEntry {
                 tx_hash: TxHash::from([17; 32]),
-                keys: EntryKeys::Owner(KeyHash(Digest([18; 32]))),
+                keys: keys(&[18], &[]),
             },
             TxListEntry {
                 tx_hash: TxHash::from([19; 32]),
-                keys: EntryKeys::Both {
-                    owner: KeyHash(Digest([20; 32])),
-                    custodian: KeyHash(Digest([21; 32])),
-                },
+                keys: keys(&[20], &[21]),
             },
         ]),
         Message::GetListedTxs(vec![]),
@@ -338,28 +332,26 @@ fn only_payloads_use_the_bulk_channel() {
 fn the_messages_with_an_aux_pow_fit_a_frame_at_their_largest() {
     assert_eq!(AuxPow::MAX_ENCODED_BYTES, 18_490);
     assert_eq!(MAX_HEADERS_REPLY_BYTES, 1 + 4 + 2_000 * (172 + 18_490));
-    assert_eq!(TxListEntry::MAX_ENCODED_BYTES, 97);
-    assert_eq!(MAX_BLOCK_ANNOUNCE_BYTES, 1 + 172 + 18_490 + 4 + 8_192 * 97);
+    assert_eq!(TxListEntry::MAX_ENCODED_BYTES, 826);
+    assert_eq!(MAX_BLOCK_ANNOUNCE_BYTES, 1 + 172 + 18_490 + 4 + 8_192 * 826);
     assert_eq!(
         MAX_BLOCK_TX_HASHES_REPLY_BYTES,
-        1 + 4 + 8 * (32 + 4 + 8_192 * 97) + 4 + 8 * 32
+        1 + 4 + 8 * (32 + 4 + 8_192 * 826) + 4 + 8 * 32
     );
     assert_eq!(MAX_MESSAGE_BYTES, 67_108_864);
 }
 
 #[test]
 fn test_block_lists_round_trip_at_both_wire_limits() {
+    let all: Vec<_> = (0..u8::try_from(MAX_LOGICAL_KEYS).unwrap()).collect();
     let entry = TxListEntry {
         tx_hash: TxHash::from([2; 32]),
-        keys: EntryKeys::Both {
-            owner: KeyHash(Digest([13; 32])),
-            custodian: KeyHash(Digest([14; 32])),
-        },
+        keys: keys(&all, &all),
     };
     let blocks = (0..MAX_BLOCKS_PER_TX_HASHES_REQUEST)
         .map(|index| BlockTxHashes {
             block_hash: BlockHash::from([u8::try_from(index).unwrap(); 32]),
-            tx_list: vec![entry; MAX_TXS_PER_BLOCK_WIRE],
+            tx_list: vec![entry.clone(); MAX_TXS_PER_BLOCK_WIRE],
         })
         .collect();
     let reply = Message::BlockTxHashes(BlockTxHashesReply {

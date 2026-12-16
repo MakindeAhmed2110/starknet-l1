@@ -90,7 +90,8 @@ pub fn decode_chain_tip(reader: &mut Reader<'_>) -> Result<ChainTip, DecodeError
 /// A `block_txs` row: a `u32` count, then each entry of the block's transaction list, in block
 /// order ([`TxListEntry`]).
 pub fn encode_tx_list(tx_list: &[TxListEntry]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(4 + tx_list.len() * TxListEntry::MAX_ENCODED_BYTES);
+    let mut out =
+        Vec::with_capacity(4 + tx_list.iter().map(TxListEntry::encoded_len).sum::<usize>());
     encode_list(tx_list, &mut out);
     out
 }

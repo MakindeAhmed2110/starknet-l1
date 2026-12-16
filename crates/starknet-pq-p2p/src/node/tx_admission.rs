@@ -126,7 +126,10 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             &self.config.execution_params(),
             self.chain.tip_timestamp(),
             transaction.action_body(),
-            TxListEntry::of_transaction(transaction).keys,
+            transaction
+                .account_authorization()
+                .as_ref()
+                .map(|auth| auth.public_key().key_hash()),
         ) {
             Ok(outcome) => Ok(outcome.gas),
             Err(TxFailure::Nonce { expected, found }) if found < expected => Err(Refusal::Expired),

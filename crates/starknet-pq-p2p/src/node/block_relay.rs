@@ -98,6 +98,11 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             self.disconnect(peer, DisconnectReason::DuplicateTxHash, now);
             return BlockOutcome::Rejected;
         }
+        // No signed copy can satisfy this committed list. Do not request one.
+        if !block.tx_list.iter().all(TxListEntry::fits_signer_set) {
+            self.mark_invalid(block_hash);
+            return BlockOutcome::Rejected;
+        }
         // After every check a failure of which is the peer's fault: a block ahead of the clock
         // is not excused from them.
         if self.config.is_too_new(header.timestamp, now) {

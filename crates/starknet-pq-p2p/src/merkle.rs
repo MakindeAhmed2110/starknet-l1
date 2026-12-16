@@ -1,5 +1,5 @@
 //! The transaction-list commitment: a simple Merkle root over a block's ordered transaction
-//! list, each entry a transaction's hash with the hashes of the keys that signed it (design
+//! list, each entry a transaction's hash with the public keys that signed it (design
 //! §6.1).
 //!
 //! The tree is RFC 6962-shaped: leaves and inner nodes hash under different tags, and an
@@ -131,7 +131,7 @@ pub(crate) fn root_of_path(leaf: &[u8], path: &[PathSibling], tags: ListTags) ->
 }
 
 /// The commitment to `tx_list` in that order: each leaf is an entry's encoding, the hash with
-/// the key hashes of the copy the block holds.
+/// the public keys of the copy the block holds.
 pub fn tx_list_root(tx_list: &[TxListEntry]) -> Digest {
     let leaves: Vec<Vec<u8>> = tx_list.iter().map(Encode::encode).collect();
     list_root(leaves.iter().map(Vec::as_slice), TX_LIST_TAGS)
@@ -139,18 +139,12 @@ pub fn tx_list_root(tx_list: &[TxListEntry]) -> Digest {
 
 #[cfg(test)]
 mod tests {
-    use ledger_core::KeyHash;
-
     use super::*;
     use crate::hash::TxHash;
-    use crate::tx_list_entry::EntryKeys;
+    use crate::tx_list_entry::test_support::{entry_of_hash, keys};
 
-    /// The entry of hash `[byte; 32]` signed by the owner's key with hash `[0xaa; 32]` alone.
     fn entry(byte: u8) -> TxListEntry {
-        TxListEntry {
-            tx_hash: TxHash::from([byte; 32]),
-            keys: EntryKeys::Owner(KeyHash(Digest([0xaa; 32]))),
-        }
+        entry_of_hash(TxHash::from([byte; 32]))
     }
 
     #[test]
@@ -161,37 +155,19 @@ mod tests {
 
     #[test]
     fn single_leaf_root_is_the_hash_of_the_whole_entry() {
-        // The hash, the signer set's byte, then the key hashes of its form.
-        let cases = [
-            (
-                EntryKeys::Owner(KeyHash(Digest([0xaa; 32]))),
-                0,
-                vec![[0xaa; 32]],
-            ),
-            (
-                EntryKeys::Both {
-                    owner: KeyHash(Digest([0xaa; 32])),
-                    custodian: KeyHash(Digest([0xbb; 32])),
-                },
-                1,
-                vec![[0xaa; 32], [0xbb; 32]],
-            ),
-            (
-                EntryKeys::Guardian(KeyHash(Digest([0xbb; 32]))),
-                2,
-                vec![[0xbb; 32]],
-            ),
-        ];
-        for (keys, signer_set_byte, key_hashes) in cases {
-            let mut entry_bytes = vec![1; 32];
-            entry_bytes.push(signer_set_byte);
-            entry_bytes.extend(key_hashes.concat());
-            assert_eq!(
-                tx_list_root(&[TxListEntry { keys, ..entry(1) }]),
-                ledger_hash(LEAF_TAG, &[&entry_bytes]),
-                "{keys:?}"
-            );
-        }
+        let mut bytes = vec![1; 32];
+        bytes.extend([1, 2]);
+        bytes.extend([0xaa; 32]);
+        bytes.extend([1, 2]);
+        bytes.extend([0xbb; 32]);
+        let leaf_entry = TxListEntry {
+            keys: keys(&[0xaa], &[0xbb]),
+            ..entry(1)
+        };
+        assert_eq!(
+            tx_list_root(&[leaf_entry]),
+            ledger_hash(LEAF_TAG, &[&bytes])
+        );
     }
 
     #[test]

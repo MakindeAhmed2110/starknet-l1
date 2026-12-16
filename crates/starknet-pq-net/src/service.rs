@@ -169,7 +169,7 @@ pub struct BlockParts {
 pub struct BlockContents {
     pub hash: BlockHash,
     pub stored: StoredHeader,
-    /// The block's transaction list: each hash with the key hashes of the copy the block holds.
+    /// The block's transaction list: each hash with the public keys of the copy the block holds.
     pub tx_list: Vec<TxListEntry>,
     /// The bodies, in block order: `None` when not asked for, or when the node does not hold
     /// them all.
@@ -1624,9 +1624,8 @@ async fn writer_task<W: AsyncWrite + Unpin>(
 
 #[cfg(test)]
 mod tests {
-    use ledger_core::{Digest, KeyHash};
+    use ledger_core::{BySignerSet, PublicKey, SignatureScheme};
     use starknet_pq_p2p::message::{BlockTxHashes, BlockTxHashesReply, TxsReply};
-    use starknet_pq_p2p::tx_list_entry::EntryKeys;
     use tokio::io::AsyncWriteExt;
 
     use super::*;
@@ -1664,7 +1663,10 @@ mod tests {
                     .take(8_192)
                     .map(|i| TxListEntry {
                         tx_hash: tx_hash(i),
-                        keys: EntryKeys::Owner(KeyHash(Digest([0; 32]))),
+                        keys: BySignerSet::Owner(
+                            PublicKey::new(SignatureScheme::SlhBlake2s128s, &[0; 32]).unwrap(),
+                        )
+                        .into(),
                     })
                     .collect(),
             }],

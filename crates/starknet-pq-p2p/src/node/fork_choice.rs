@@ -218,14 +218,15 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             .into_iter()
             .map(|body| body.expect("the transactions of a stored block are stored"))
             .collect();
-        let signed_bodies: Vec<SignedBody<'_>> = bodies
+        let Some(signed_bodies) = bodies
             .iter()
             .zip(&tx_list)
-            .map(|(body, entry)| SignedBody {
-                body,
-                signers: entry.keys,
-            })
-            .collect();
+            .map(|(body, entry)| SignedBody::from_entry(body, entry))
+            .collect::<Option<Vec<_>>>()
+        else {
+            self.state_invalid(block_hash, now);
+            return false;
+        };
         let applied = self.executor.apply_kinds(
             &self.storage,
             &self.rules,

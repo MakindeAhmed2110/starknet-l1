@@ -35,10 +35,11 @@
 use ledger_core::transaction::total_amount;
 use ledger_core::{
     AccountDefinitionError, Action, ActionBody, ActionBodyError, AlertLevel, BalanceError,
-    ConfigInForce, DefinitionChange, DefinitionDelayError, DelayParams, DelayedTransfer, GasAmount,
-    GasEffect, GasPrice, KeyHash, MAX_BLOCK_TIMESTAMP, NetworkId, NumRequiredSignatures,
-    RecoveryDelay, SignerSet, action_gas, active_alert, balance_after, due, fee_in_block, max_fee,
-    num_new_recipients, num_required_signatures, priority_fee_per_gas, transfer_wait_seconds,
+    BySignerSet, ConfigInForce, DefinitionChange, DefinitionDelayError, DelayParams,
+    DelayedTransfer, GasAmount, GasEffect, GasPrice, KeyHash, MAX_BLOCK_TIMESTAMP, NetworkId,
+    NumRequiredSignatures, RecoveryDelay, SignerSet, action_gas, active_alert, balance_after, due,
+    fee_in_block, max_fee, num_new_recipients, num_required_signatures, priority_fee_per_gas,
+    transfer_wait_seconds,
 };
 
 use crate::authorization_record::{KeyBits, RecordSigners, SignerKeys};
@@ -47,13 +48,12 @@ pub use crate::broken_invariant::{BrokenInvariant, DelayedQueueError};
 use crate::hash::Address;
 use crate::storage::{AccountDefinition, AccountRecord, StateStorage};
 use crate::transaction::{Amount, Nonce, Transfers};
-use crate::tx_list_entry::EntryKeys;
 
 /// Who signed a transaction, as execution is told: one key per signer of a signer set, the
 /// hashes of the keys whose signatures on the transaction were verified, or that a proof the
 /// node verified covers, or that a block's transaction list names for its copy. What it
 /// compares with the configs in force.
-pub type Signers = EntryKeys;
+pub type Signers = BySignerSet<KeyHash>;
 
 /// The keys that signed a transaction that executed, both ways of naming them.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]

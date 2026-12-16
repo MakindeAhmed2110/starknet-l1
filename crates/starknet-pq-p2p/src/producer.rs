@@ -18,7 +18,7 @@ use starknet_pq_pow::compact_target::CompactTarget;
 pub struct Template {
     pub height: Height,
     pub header: BlockHeader,
-    /// Each transaction's hash with the key hashes of the copy the block holds.
+    /// Each transaction's hash with the public keys of the copy the block holds.
     pub tx_list: Vec<TxListEntry>,
 }
 
@@ -71,7 +71,7 @@ pub struct BuiltBlock {
     /// The transactions of `selection` the block holds, in order: all but those left out
     /// without failing, which are the first that did not fit its gas with every one after it,
     /// and any whose priority fee would overflow the block's sum of priority fees. Each is
-    /// listed with the key hashes of the copy the block was worked out with.
+    /// listed with the public keys of the copy the block was worked out with.
     pub tx_list: Vec<TxListEntry>,
     pub content: BlockContent,
 }

@@ -56,7 +56,7 @@ const POOL_MEMBERS: TableDefinition<'_, HashKey, u64> = TableDefinition::new("po
 const HEADERS: TableDefinition<'_, HashKey, &[u8]> = TableDefinition::new("headers");
 /// A block's AuxPoW, in its protocol encoding. Genesis has no row.
 const AUX_POWS: TableDefinition<'_, HashKey, &[u8]> = TableDefinition::new("aux_pows");
-/// A block's transaction list, each hash with the key hashes of the block's copy.
+/// A block's transaction list, each hash with the public keys of the block's copy.
 const BLOCK_TXS: TableDefinition<'_, HashKey, &[u8]> = TableDefinition::new("block_txs");
 const TX_BLOCKS: MultimapTableDefinition<'_, HashKey, (HashKey, u32)> =
     MultimapTableDefinition::new("tx_blocks");
@@ -549,15 +549,18 @@ impl RedbStorage {
         Ok(table.get(key)?.map(|row| row.value().to_vec()))
     }
 
-    fn try_rows(
+    fn try_map_txs<T>(
         &self,
-        table: TableDefinition<'_, HashKey, &[u8]>,
-        keys: impl Iterator<Item = [u8; 32]>,
-    ) -> Result<Vec<Option<Vec<u8>>>, redb::Error> {
-        let table = self.database.begin_read()?.open_table(table)?;
-        let mut rows = Vec::new();
-        for key in keys {
-            rows.push(table.get(&key)?.map(|row| row.value().to_vec()));
+        tx_hashes: &[TxHash],
+        map: impl Fn(Option<Transaction>) -> T,
+    ) -> Result<Vec<T>, redb::Error> {
+        let table = self.database.begin_read()?.open_table(TXS)?;
+        let mut rows = Vec::with_capacity(tx_hashes.len());
+        for tx_hash in tx_hashes {
+            let row = table.get(tx_hash.as_bytes())?;
+            rows.push(map(
+                row.map(|bytes| or_abort("txs", decode_exact(bytes.value())))
+            ));
         }
         Ok(rows)
     }
@@ -821,14 +824,8 @@ impl Storage for RedbStorage {
 
     /// One read transaction for all of `tx_hashes`. Rows without an authorization are in
     /// `tx_bodies`, so they read `None` here.
-    fn txs(&self, tx_hashes: &[TxHash]) -> Vec<Option<Transaction>> {
-        or_abort(
-            "txs",
-            self.try_rows(TXS, tx_hashes.iter().map(|tx_hash| *tx_hash.as_bytes())),
-        )
-        .into_iter()
-        .map(|row| row.map(|bytes| or_abort("txs", decode_exact(&bytes))))
-        .collect()
+    fn map_txs<T>(&self, tx_hashes: &[TxHash], map: impl Fn(Option<Transaction>) -> T) -> Vec<T> {
+        or_abort("txs", self.try_map_txs(tx_hashes, map))
     }
 
     /// One read transaction over both tables.
