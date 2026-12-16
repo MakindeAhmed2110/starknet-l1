@@ -16,7 +16,7 @@ Matching **authority** is onchain:
 
 It does **not** require every price level to occupy a Starknet L1 storage slot. L1 is a lean settlement layer. The dense book can live on L2 (or another verified execution path) with checkpoints and optional STARK proofs of matching posted toward L1. The logical rules below stay the same either way.
 
-Phase B may keep the book offchain for speed and settle fill batches. Phase C drops “operator book as source of truth.”
+The starting design keeps the book off-chain for speed. The operator book is not balance authority. A fill becomes settled only when its batch proof is accepted. See [10](./10-settlement-pq.md).
 
 ## Actors
 

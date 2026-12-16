@@ -24,7 +24,7 @@ Same product surface. Same vault, risk, and Starknet L1 settlement story. Differ
 | [12 — Market makers](./12-market-makers.md) | Quoting, inventory, margin, incentives, bootstrap |
 | [08 — Orders & positions](./08-orders-positions.md) | Order types, commitments, fills |
 | [09 — Funding & liquidations](./09-funding-liquidations.md) | Funding, liq engine, insurance |
-| [10 — Settlement & PQ L1](./10-settlement-pq.md) | Track A rails → Track B Starknet L1 |
+| [10 — Settlement & PQ L1](./10-settlement-pq.md) | Off-chain batches, STARK proofs, deposits, withdrawals, forced exit |
 | [11 — Migration path](./11-migration-path.md) | How components rewire without a rewrite |
 
 Parent thesis / summary: [`../README.md`](../README.md), [`../ARCHITECTURE.md`](../ARCHITECTURE.md).

@@ -4,7 +4,7 @@
 
 A perpetual venue for **crypto, stocks, and TradFi** whose settlement converges on **Starknet L1** post-quantum authorization (hash-based signatures, STARK-aligned proofs).
 
-Matching evolves. Settlement does not fork.
+Matching runs off-chain. Settlement does not trust the matcher: a batch becomes final only after its STARK proof is accepted. Custody exits use Starknet L1 post-quantum authorization.
 
 ## Component map
 
@@ -28,9 +28,8 @@ Matching evolves. Settlement does not fork.
 └───────┬───────┘     └────────┬────────┘     └────────┬────────┘
         │                      │                       │
         │              ┌───────┴────────┐              │
-        │              │ Phase A: AMM   │              │
-        │              │ Phase B: hybrid│              │
-        │              │ Phase C: CLOB  │              │
+        │              │ Off-chain CLOB │              │
+        │              │ price-time book│              │
         │              └───────┬────────┘              │
         │                      │                       │
         └──────────┬───────────┴───────────┬───────────┘
@@ -48,9 +47,9 @@ Matching evolves. Settlement does not fork.
                   │
                   ▼
            ┌──────────────┐
-           │ Settlement   │──► Track A (live Starknet rails)
-           │ coordinator  │──► Track B (Starknet L1 PQ)
-           └──────────────┘
+           │ Batch +      │──► STARK proof of the batch
+           │ settlement   │──► accepted root, then custody exit
+           └──────────────┘──► Starknet L1 PQ authorization
 ```
 
 ## Stable spine vs swappable matching
@@ -62,7 +61,7 @@ Matching evolves. Settlement does not fork.
 | Risk (IM/MM, OI) | Hybrid router (pool vs book) |
 | Oracle / mark pipeline | Fill source attribution |
 | Funding & liquidation rules (params may change) | Who provides liquidity |
-| Settlement to PQ L1 | Latency path (offchain assist → onchain) |
+| Settlement batches, STARK proofs, PQ exits | Matcher latency. The book stays off L1 |
 
 ## Trust sketch
 
@@ -70,13 +69,16 @@ Matching evolves. Settlement does not fork.
 Trader ──signs──► Gateway / intents
                       │
                       ▼
-              Matching (A/B/C)     ← liveness & price discovery
+              Off-chain matcher    ← liveness and price discovery
                       │
                       ▼
-              Vault + risk         ← fund integrity
+              Batch STARK proof    ← matching and balances were valid
                       │
                       ▼
-              Starknet L1 (PQ)     ← final authorization & settlement
+              Accepted root        ← settled equity
+                      │
+                      ▼
+              Starknet L1 (PQ)     ← deposit, withdraw, forced exit
 ```
 
 Operator / matcher can be wrong on **speed**. It must not be able to **silently drain** the vault without valid user or protocol auth.

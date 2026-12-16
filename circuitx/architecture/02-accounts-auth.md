@@ -28,7 +28,7 @@ Bind a human session to a **trading account** and eventually to a **Starknet L1 
 
 ## Rules
 
-1. Deposit / withdraw always require **funds-wallet** (or L1 PQ) authorization — never session-only.
+1. Deposit / withdraw always require **funds-wallet** (or L1 PQ) authorization — never session-only. Settlement batches may include the debit only after that authorization path can pay it. See [10](./10-settlement-pq.md).
 2. Session keys can trade inside risk limits; they cannot change withdraw addresses.
 3. Track A may use current Starknet / bridge crypto; Track B moves fund ops to **hash-based** L1 auth.
 4. One live “fund-critical” path per account at a time where L1 requires it (align with L1 single-live-tx culture where applicable).

@@ -43,15 +43,18 @@ Fill ──► realize PnL against vault
 ### Withdraw
 
 ```text
-withdraw ≤ free equity after risk freeze ──► chain release ──► debit equity
+withdraw ≤ settled free equity after risk freeze ──► PQ account authorizes release ──► debit equity
 ```
+
+Matched but unproven fills are not withdrawable. See [10](./10-settlement-pq.md).
 
 ## Invariants
 
 1. `free + locked = equity_accounting` (plus explicit fee/funding buckets if split).
 2. No matching path (pool or book) credits equity without a vault posting.
 3. Bad debt absorption is vault / insurance policy — not silent negative user equity without a liq event.
-4. Track B: vault balances reconcile to Starknet L1 settlement batches.
+4. Vault balances reconcile to accepted settlement batches. A live matcher balance is not the withdrawable balance.
+5. Forced exit pays from the last accepted root if batches stop.
 
 ## AMM vs CLOB
 

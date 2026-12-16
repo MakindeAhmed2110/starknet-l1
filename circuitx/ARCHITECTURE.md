@@ -9,7 +9,7 @@
 | Product / PQ codebase | [circuitx-pq](https://github.com/MakindeAhmed2110/circuitx-pq) |
 | Base layer | Starknet L1 (this repository) |
 | Thesis | [README.md](./README.md) |
-| Component plans | [architecture/](./architecture/) — peer-to-pool AMM → hybrid → onchain CLOB |
+| Component plans | [architecture/](./architecture/) — off-chain CLOB matching, STARK settlement, PQ exits |
 
 The folder [`architecture/`](./architecture/) is the detailed component plan (accounts, vault, oracle, risk, AMM, CLOB matching, market makers, settlement, migration). This file stays the short system summary.
 
@@ -32,7 +32,7 @@ Privacy (position commitments, ZK) and market UX (orders, leverage, funding) sit
 3. **Lean on L1 for crypto.** Do not invent a parallel signature or proof story. Use L1 accounts, authorization proofs, and STARK verification as they land.
 4. **Modular trading core.** Router → handlers → datastore / vault / risk — one job per component (carried from CircuitX’s prior Starknet design).
 5. **Commitments over broadcast books.** Prefer position commitments and proofs over dumping full margin state into a public mempool theater.
-6. **Operator for speed, chain for truth.** Matching, mark prices, and liquidations can be operator-assisted; deposits, withdrawals, and final balances must reconcile on-chain.
+6. **Operator for speed, proof for truth.** The matcher may run off-chain. A batch is final only after its STARK proof is accepted. Deposits, withdrawals, and forced exits use account authorization.
 7. **Agility.** Follow L1’s multi-scheme authorization so CircuitX can rotate signature schemes when the base layer does.
 
 ---
@@ -166,7 +166,7 @@ Deposit tx ──► CollateralVault (L1-settled)
 Trade intents (API) ──► Risk + Matching ──► Position commitment update
         │
         ▼
-Settlement batch ──► L1 txs + optional STARK/auth proofs
+Settlement batch ──► STARK proof of matching and balances ──► L1 custody under PQ auth
         │
         ▼
 Withdraw tx ──► PQ account balance
@@ -374,7 +374,7 @@ As implementation lands, keep this file honest: if code diverges, update the dia
 Record resolutions here when made; do not leave silent forks.
 
 1. **Collateral on Track B** — bridged USDC representation vs PQ-native stable.
-2. **Matching locus** — see [architecture/01-market-models.md](./architecture/01-market-models.md) and [architecture/07-clob-matching.md](./architecture/07-clob-matching.md) (AMM → hybrid → onchain CLOB).
+2. **Matching locus** — off-chain CLOB matching, with on-chain ZK-STARK settlement. See [architecture/07-clob-matching.md](./architecture/07-clob-matching.md) and [architecture/10-settlement-pq.md](./architecture/10-settlement-pq.md).
 3. **Commitment hash** — which STARK-friendly hash and encoding endianness.
 4. **Privacy timing** — P3 before or after native settlement volume.
 5. **Oracle set** — Pragma spot median for listed crypto, with consumer checks, confirmation, and TWAP as a lagging bound. Stocks and TradFi use their own session feeds. See [architecture/13-pragma-feeds.md](./architecture/13-pragma-feeds.md).
