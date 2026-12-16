@@ -493,10 +493,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
 
     /// Whether a block of the current chain includes the transaction.
     pub(super) fn is_included(&self, tx_id: TxHash) -> bool {
-        self.storage
-            .blocks_including(tx_id)
-            .into_iter()
-            .any(|(block, _)| self.chain.is_on_main_chain(block))
+        self.tx_inclusion(tx_id).is_some()
     }
 
     /// Removes a transaction from the pool and its rows from the tables.

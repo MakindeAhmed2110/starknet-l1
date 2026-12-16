@@ -47,7 +47,6 @@ use crate::transfer_status::{
     self, DelayedStatus, DelayedStatusError, TransferEffect, TransferStatusEntry,
 };
 use crate::tx_execution::TxFailure;
-use crate::tx_placement::TxPlacement;
 use crate::units::{Height, NetworkId, PeerId, ProtocolVersion};
 use crate::waiting::Waiting;
 use starknet_pq_authorization_proof::ProofVerifier;
@@ -79,6 +78,15 @@ use fast_sync::{Extension, ListingOrigin, ProvenRangesRequest, count_of};
 /// Heights below `tip - FIRST_SEEN_RETENTION` leave `first_seen_at_height` (design §5.2:
 /// "heights near the tip").
 const FIRST_SEEN_RETENTION: u64 = 64;
+
+/// The block that includes a transaction on the current chain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TxInclusion {
+    pub block_hash: BlockHash,
+    pub height: Height,
+    /// Zero-based position in the block's transaction list.
+    pub position: u32,
+}
 
 /// An account's config as the node shows it at its tip ([`Node::account_config`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -850,28 +858,18 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         self.tip_is_best_stored_block
     }
 
-    /// Where the node holds `tx_id`: in a block of the current chain, with its position there;
-    /// else in the pool or the waiting cache; else nowhere it can tell.
-    pub fn tx_placement(&self, tx_id: TxHash) -> TxPlacement {
-        for (block_hash, position) in self.storage.blocks_including(tx_id) {
-            let Some(height) = self.chain.main_chain_height(block_hash) else {
-                continue;
-            };
-            return TxPlacement::Included {
-                block_hash,
-                height,
-                position: usize::try_from(position).expect("block positions fit usize"),
-            };
-        }
-        if self.pool.contains(tx_id) {
-            return TxPlacement::Pool {
-                price_below_base: self.pool.eligible_priority_fee(tx_id).is_none(),
-            };
-        }
-        if self.waiting.contains(tx_id) {
-            return TxPlacement::Waiting;
-        }
-        TxPlacement::Unknown
+    /// The transaction's inclusion on the current chain, if any.
+    pub fn tx_inclusion(&self, tx_id: TxHash) -> Option<TxInclusion> {
+        self.storage
+            .blocks_including(tx_id)
+            .into_iter()
+            .find_map(|(block_hash, position)| {
+                Some(TxInclusion {
+                    block_hash,
+                    height: self.chain.main_chain_height(block_hash)?,
+                    position,
+                })
+            })
     }
 
     /// Where the delayed transfer requested by `tx_id` stands at the tip, from its entries in
@@ -887,9 +885,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         tx_id: TxHash,
     ) -> Result<Option<DelayedStatus>, DelayedStatusError> {
         transfer_status::delayed_status(self.storage.transfer_status(tx_id), |block_hash| {
-            self.chain
-                .main_chain_height(*block_hash)
-                .map(|height| height.0)
+            self.chain.main_chain_height(*block_hash)
         })
     }
 

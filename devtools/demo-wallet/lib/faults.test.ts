@@ -182,6 +182,7 @@ describe("expectHeld", () => {
       refusals: [],
       text: "Accepted: the node already holds this very transaction in its pool (the same body, so the same hash).",
     });
+    expect(expectHeld("replaceNotOutbid", margin, "waiting").accepts).toBe(true);
     const spent = expectAnswer("spentNonce", applyFault("spentNonce", request, context), context, true);
     expect(expectHeld("spentNonce", spent, "included").text).toBe(
       "Accepted: the node already holds this very transaction in a block (the same body, so the same hash).",

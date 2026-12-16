@@ -4,13 +4,12 @@
 use ledger_core::{AlertDelays, AlertLevel, Encode, KeyHash, due};
 use serde::Serialize;
 use starknet_pq_net::service::{AccountAtTip, BlockContents, BlockParts, TipWithHeader, TxStatus};
-use starknet_pq_p2p::hash::{Address, TxHash};
+use starknet_pq_p2p::hash::{Address, BlockHash, TxHash};
 use starknet_pq_p2p::release_outcome::{FinalRelease, ReleaseOutcome, outcomes_of};
 use starknet_pq_p2p::storage::{AccountRecord, ChainTip};
 use starknet_pq_p2p::transaction::{ActionBody, TransactionBody};
 use starknet_pq_p2p::transfer_status::{DelayedState, DelayedStatus, DropReason, TransferEffect};
 use starknet_pq_p2p::tx_list_entry::TxListEntry;
-use starknet_pq_p2p::tx_placement::TxPlacement;
 use starknet_pq_p2p::units::Height;
 
 use starknet_pq_pow::aux_pow::AuxPow;
@@ -159,12 +158,10 @@ impl AlertResult {
     }
 }
 
-/// Where a transaction is, as `spq_submitTransaction` and `spq_getTransactionStatus` name it.
+/// Where the node placed a transaction at submission.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StatusName {
-    /// The node does not hold it: never seen, refused, dropped, or left behind by a reorg.
-    Unknown,
     /// In the pool: a candidate for the next block.
     Pool,
     /// Kept beside the pool: valid, but another transaction of its account has the pool's
@@ -191,128 +188,124 @@ impl SubmitResult {
     }
 }
 
-/// The result of `spq_getTransactionStatus`. `price_below_base` comes with
-/// [`StatusName::Pool`] alone, and `block_hash`, `height`, `position`, `depth` and `delayed`
-/// with [`StatusName::Included`] alone.
+/// A canonical transaction lookup at one tip. Only included transactions have a delayed field.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct TxStatusResult {
     pub tip: TipRef,
-    pub status: StatusName,
-    /// Whether the transaction's price is below the next block's base price, so that no block
-    /// includes it until the base price falls.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub price_below_base: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub block_hash: Option<String>,
-    /// The height of the block that includes it.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub height: Option<u64>,
-    /// Its place in the block's transaction list, counted from 0.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub position: Option<usize>,
-    /// The blocks of the current chain from the one that includes it to the tip, both
-    /// counted: 1 for a transaction in the tip.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub depth: Option<u64>,
-    /// Where the delayed transfer it requested stands: waiting, released or dropped; `null`
-    /// for a transaction that requested no delayed transfer, such as one paid at once.
+    pub inclusion: Option<InclusionResult>,
+    /// Null when the included transaction did not request a delayed transfer.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub delayed: Option<Option<DelayedResult>>,
 }
 
 impl TxStatusResult {
-    /// The status of `tx_id` as the node read it.
-    ///
     /// # Errors
     ///
-    /// [`ApiError::Internal`] for an inconsistent canonical status history.
+    /// Returns an internal error for inconsistent canonical status history.
     pub fn new(tx_id: TxHash, status: TxStatus) -> Result<Self, ApiError> {
+        let tip = status.tip;
         let delayed = status.delayed.map_err(|error| ApiError::Internal {
             reason: format!(
                 "the delayed transfer of {}: {error}",
                 to_hex(tx_id.as_bytes())
             ),
         })?;
-        let mut result = Self {
-            tip: status.tip.into(),
-            status: StatusName::Unknown,
-            price_below_base: None,
-            block_hash: None,
-            height: None,
-            position: None,
-            depth: None,
-            delayed: None,
+        let Some(entry) = status.inclusion else {
+            return Ok(Self {
+                tip: tip.into(),
+                inclusion: None,
+                delayed: None,
+            });
         };
-        match status.placement {
-            TxPlacement::Unknown => {}
-            TxPlacement::Pool { price_below_base } => {
-                result.status = StatusName::Pool;
-                result.price_below_base = Some(price_below_base);
-            }
-            TxPlacement::Waiting => result.status = StatusName::Waiting,
-            TxPlacement::Included {
-                block_hash,
-                height,
-                position,
-            } => {
-                result.status = StatusName::Included;
-                result.block_hash = Some(to_hex(block_hash.as_bytes()));
-                result.height = Some(height.0);
-                result.position = Some(position);
-                // A block of the current chain is at or below the tip.
-                result.depth = Some(status.tip.height.0.saturating_sub(height.0) + 1);
-                result.delayed = Some(delayed.map(DelayedResult::from));
-            }
-        }
-        Ok(result)
+        Ok(Self {
+            tip: tip.into(),
+            inclusion: Some(InclusionResult {
+                block: ConfirmedBlock::new(entry.block_hash, entry.height, tip)?,
+                position: entry.position,
+            }),
+            delayed: Some(
+                delayed
+                    .map(|value| DelayedResult::new(value, tip))
+                    .transpose()?,
+            ),
+        })
     }
 }
 
-/// What became of a delayed transfer, at the tip.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DelayedStateName {
-    /// It waits for its release time.
-    Waiting,
-    /// A block released it: the sender was debited and every recipient credited.
-    Released,
-    /// It was dropped, and nothing was paid.
-    Dropped,
+/// The original inclusion block and zero-based index in its transaction list.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct InclusionResult {
+    #[serde(flatten)]
+    pub block: ConfirmedBlock,
+    pub position: u32,
 }
 
-/// Where a delayed transfer stands at the tip (`docs/agents/ACCOUNT_TX_DESIGN.md`, 4.4).
+/// Depth counts both the named block and the tip.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ConfirmedBlock {
+    pub hash: String,
+    pub height: u64,
+    pub depth: u64,
+}
+
+impl ConfirmedBlock {
+    fn new(hash: BlockHash, Height(height): Height, tip: ChainTip) -> Result<Self, ApiError> {
+        let depth = tip
+            .height
+            .0
+            .checked_sub(height)
+            .and_then(|distance| distance.checked_add(1))
+            .ok_or_else(|| ApiError::Internal {
+                reason: format!(
+                    "invalid depth for block at height {height} with tip at {}",
+                    tip.height.0
+                ),
+            })?;
+        Ok(Self {
+            hash: to_hex(hash.as_bytes()),
+            height,
+            depth,
+        })
+    }
+}
+
+/// The last scheduled time in Unix seconds and any final outcome at this tip.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct DelayedResult {
-    pub state: DelayedStateName,
-    /// Why it was dropped; `null` unless `state` is `dropped`.
-    pub reason: Option<DropReasonName>,
-    /// The release time it has or last had, in seconds: the first block timestamp at which it
-    /// may be, or for a dropped transfer could have been, released; its request's, or its last
-    /// reschedule's.
     pub release_time: u64,
-    /// The block that released or dropped it. Only a waiting transfer has no block.
-    pub block_hash: Option<String>,
+    /// Null until a release block decides the transfer. See ACCOUNT_TX_DESIGN.md §4.4.
+    pub outcome: Option<ReleaseOutcomeName>,
+    /// Null unless the release was rejected.
+    pub reason: Option<DropReasonName>,
+    /// Null while the transfer waits.
+    pub release_block: Option<ConfirmedBlock>,
 }
 
-impl From<DelayedStatus> for DelayedResult {
-    fn from(status: DelayedStatus) -> Self {
-        let (state, reason, block_hash) = match status.state {
-            DelayedState::Waiting => (DelayedStateName::Waiting, None, None),
-            DelayedState::Released { block_hash } => {
-                (DelayedStateName::Released, None, Some(block_hash))
-            }
-            DelayedState::Dropped { reason, block_hash } => (
-                DelayedStateName::Dropped,
+impl DelayedResult {
+    fn new(status: DelayedStatus, tip: ChainTip) -> Result<Self, ApiError> {
+        let (outcome, reason, release_block) = match status.state {
+            DelayedState::Waiting => (None, None, None),
+            DelayedState::Released { block_hash, height } => (
+                Some(ReleaseOutcomeName::Accepted),
+                None,
+                Some(ConfirmedBlock::new(block_hash, height, tip)?),
+            ),
+            DelayedState::Dropped {
+                reason,
+                block_hash,
+                height,
+            } => (
+                Some(ReleaseOutcomeName::Rejected),
                 Some(reason.into()),
-                Some(block_hash),
+                Some(ConfirmedBlock::new(block_hash, height, tip)?),
             ),
         };
-        Self {
-            state,
-            reason,
+        Ok(Self {
             release_time: status.release_time,
-            block_hash: block_hash.map(|hash| to_hex(hash.as_bytes())),
-        }
+            outcome,
+            reason,
+            release_block,
+        })
     }
 }
 

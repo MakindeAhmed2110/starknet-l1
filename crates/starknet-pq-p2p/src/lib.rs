@@ -53,6 +53,5 @@ pub mod transaction;
 pub mod transfer_status;
 pub mod tx_execution;
 pub mod tx_list_entry;
-pub mod tx_placement;
 pub mod units;
 pub mod waiting;

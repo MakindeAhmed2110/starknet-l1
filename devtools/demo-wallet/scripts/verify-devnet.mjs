@@ -61,8 +61,8 @@ async function included(hash) {
   const deadline = Date.now() + WAIT_MS;
   for (;;) {
     const status = await call("spq_getTransactionStatus", { hash });
-    if (status.status === "included") return status;
-    check(Date.now() < deadline, `${hash} is ${status.status} after ${WAIT_MS / 1_000} s`);
+    if (status.inclusion !== null) return status;
+    check(Date.now() < deadline, `${hash} has no inclusion after ${WAIT_MS / 1_000} s`);
     await new Promise((resolve) => setTimeout(resolve, 500));
   }
 }
@@ -98,7 +98,7 @@ async function pay(what, network, key, recipient, amount) {
   const signed = JSON.parse(key.signAction(JSON.stringify(payment)));
   const { status, body } = await submitAndCheck(what, key, sender, request, signed, preview.gas, amount);
   check(Array.isArray(body.action?.transfers), `${what}: the block shows an action of ${JSON.stringify(body.action)}`);
-  console.log(`ok  ${what}: nonce ${request.nonce}, body ${preview.bodyBytes} bytes, gas ${preview.gas}, block ${status.height}`);
+  console.log(`ok  ${what}: nonce ${request.nonce}, body ${preview.bodyBytes} bytes, gas ${preview.gas}, block ${status.inclusion.height}`);
   return preview;
 }
 
@@ -111,7 +111,7 @@ async function pay(what, network, key, recipient, amount) {
  */
 async function submitAndCheck(what, key, sender, request, signed, gas, amount) {
   const { status, block } = await settleAction(what, key.address, sender, request, gas, signed, amount);
-  const body = block.transactions[status.position];
+  const body = block.transactions[status.inclusion.position];
   check(body.sender === key.address && body.nonce === request.nonce, `${what}: the block shows another sender or nonce`);
   return { status, block, body };
 }
@@ -173,13 +173,13 @@ async function coSignedPay(what, network, key, guardian, recipient, amount) {
   const signed = JSON.parse(key.coSignAction(JSON.stringify(request), guardian));
   // The block takes the fee alone: the amount moves at the release.
   const { status, block } = await submitAndCheck(what, key, sender, request, signed, preview.gas, 0n);
-  check(status.delayed?.state === "waiting", `${what}: its delayed transfer is ${JSON.stringify(status.delayed)}`);
+  check(status.delayed?.outcome === null, `${what}: its delayed transfer is ${JSON.stringify(status.delayed)}`);
   check(
     status.delayed.release_time > block.timestamp,
     `${what}: it is released at ${status.delayed.release_time}, not after its block's ${block.timestamp}`,
   );
   console.log(
-    `ok  ${what}: nonce ${request.nonce}, gas ${preview.gas}, block ${status.height}, ` +
+    `ok  ${what}: nonce ${request.nonce}, gas ${preview.gas}, block ${status.inclusion.height}, ` +
       `released at ${status.delayed.release_time}, ${status.delayed.release_time - block.timestamp} s after its block`,
   );
   return { preview, hash: signed.hash };
@@ -196,8 +196,8 @@ async function settleAction(what, address, sender, request, gas, signed, amount 
   const submitted = await call("spq_submitTransaction", { transaction: signed.raw });
   check(submitted.hash === signed.hash, `${what}: the node names the transaction ${submitted.hash}, the signer ${signed.hash}`);
   const status = await included(signed.hash);
-  const block = await call("spq_getBlock", { block_id: status.block_hash, bodies: true });
-  const body = block.transactions[status.position];
+  const block = await call("spq_getBlock", { block_id: status.inclusion.hash, bodies: true });
+  const body = block.transactions[status.inclusion.position];
   check(body.version === WALLET_TX_VERSION, `${what}: expected transaction version ${WALLET_TX_VERSION}, got ${body.version}`);
   inBlock?.(block);
   const aboveBase = BigInt(request.price) - BigInt(block.base_price);
@@ -269,7 +269,7 @@ async function changeConfig(what, network, key, guardian, change) {
     after.config.cancel_count === sender.config.cancel_count + 1,
     `${what}: the cancel count went from ${sender.config.cancel_count} to ${after.config.cancel_count}`,
   );
-  console.log(`ok  ${what}: nonce ${request.nonce}, gas ${preview.gas}, block ${status.height}`);
+  console.log(`ok  ${what}: nonce ${request.nonce}, gas ${preview.gas}, block ${status.inclusion.height}`);
   return { after, block };
 }
 
@@ -343,8 +343,8 @@ const cancel = await changeConfig(`funded account ${oddIndex} cancels its waitin
 const canceled = (await call("spq_getTransactionStatus", { hash: delayed.hash })).delayed;
 check(
   canceled?.release_time > cancel.block.timestamp &&
-    ((canceled.state === "waiting" && canceled.reason === null && canceled.block_hash === null) ||
-      (canceled.state === "dropped" && canceled.reason === "canceled" && typeof canceled.block_hash === "string")),
+    ((canceled.outcome === null && canceled.reason === null && canceled.release_block === null) ||
+      (canceled.outcome === "rejected" && canceled.reason === "canceled" && typeof canceled.release_block?.hash === "string")),
   `the canceled transfer is ${JSON.stringify(canceled)}`,
 );
 const pendingCancel = cancel.after.config.pending_change;
@@ -356,7 +356,7 @@ check(
   pendingCancel.own_due_time >= cancel.block.timestamp + cancel.after.config.in_force.transfer_delay_seconds,
   `the cancel is due at ${pendingCancel.own_due_time}, before its block's ${cancel.block.timestamp} and the transfer delay`,
 );
-console.log(`ok  the canceled transfer is ${canceled.state}, and the account's transfers wait until ${pendingCancel.own_due_time}`);
+console.log(`ok  the canceled transfer is ${canceled.outcome}, and the account's transfers wait until ${pendingCancel.own_due_time}`);
 
 const watchtower = delays.watchtowers[0];
 check(watchtower !== undefined, "the network lists no watchtower");
@@ -418,7 +418,7 @@ check(
   `the watchtower records the alert ${JSON.stringify(alert)}, not level ${level} raised at ${raisedAt} for ${step} s`,
 );
 console.log(
-  `ok  the watchtower raised level ${level}: gas ${raised.preview.gas}, block ${raised.status.height}, until ${alert.expires_at}`,
+  `ok  the watchtower raised level ${level}: gas ${raised.preview.gas}, block ${raised.status.inclusion.height}, until ${alert.expires_at}`,
 );
 
 const [followerTip, follower] = await Promise.all([call("spq_getTip"), call("spq_getAccount", { address: own.address })]);
@@ -456,7 +456,7 @@ if (alertLeft < 4 * network.block_interval_secs) {
   );
   const queued = followed.status.delayed;
   check(
-    queued?.state === "waiting" && queued.release_time >= followed.block.timestamp + step,
+    queued?.outcome === null && queued.release_time >= followed.block.timestamp + step,
     `the follower's transfer is ${JSON.stringify(queued)}, not waiting ${step} s from its block's ${followed.block.timestamp}`,
   );
   console.log(

@@ -6906,65 +6906,50 @@ fn a_producer_whose_rule_knows_no_target_offers_no_template() {
 // Where the node holds a transaction (the RPC API's status query).
 
 #[test]
-fn a_transaction_is_found_in_a_block_the_pool_or_the_waiting_cache() {
+fn only_canonical_inclusion_has_a_position() {
     let mut node = new_node();
     let peer = pool_peer(&mut node, 1);
     let cheap = transaction(1, 0, 10, 2, 100);
     let dear = transaction(1, 0, 12, 2, 100);
     let unpriced = below_base_price(2, 3);
     let other = transaction(3, 0, 2, 2, 100);
-    assert_eq!(node.tx_placement(cheap.tx_hash()), TxPlacement::Unknown);
+    assert_eq!(node.tx_inclusion(cheap.tx_hash()), None);
 
     deliver(&mut node, peer, &cheap);
-    assert_eq!(
-        node.tx_placement(cheap.tx_hash()),
-        TxPlacement::Pool {
-            price_below_base: false
-        }
-    );
+    assert_eq!(node.tx_inclusion(cheap.tx_hash()), None);
     // A dearer transaction of the same nonce takes the pool's place; the first one waits.
     deliver(&mut node, peer, &dear);
-    assert_eq!(node.tx_placement(cheap.tx_hash()), TxPlacement::Waiting);
-    // A price below the base price is pooled, and said to be below it.
+    assert_eq!(node.tx_inclusion(cheap.tx_hash()), None);
+    // Even a pooled transaction below the base price has no inclusion.
     assert_eq!(
         node.submit_transaction(unpriced.clone(), NOW),
         SubmitOutcome::Placed(Placement::Pool)
     );
     // Its announcement to the peer, which the next delivery does not expect.
     node.drain_actions();
-    assert_eq!(
-        node.tx_placement(unpriced.tx_hash()),
-        TxPlacement::Pool {
-            price_below_base: true
-        }
-    );
+    assert_eq!(node.tx_inclusion(unpriced.tx_hash()), None);
 
     deliver(&mut node, peer, &other);
     let block = block_on(node.tip().hash, &[&other, &dear], 1);
     announce(&mut node, peer, &block);
     assert_eq!(node.tip().hash, block.hash());
     assert_eq!(
-        node.tx_placement(other.tx_hash()),
-        TxPlacement::Included {
+        node.tx_inclusion(other.tx_hash()),
+        Some(TxInclusion {
             block_hash: block.hash(),
             height: Height(1),
             position: 0
-        }
+        })
     );
     assert_eq!(
-        node.tx_placement(dear.tx_hash()),
-        TxPlacement::Included {
+        node.tx_inclusion(dear.tx_hash()),
+        Some(TxInclusion {
             block_hash: block.hash(),
             height: Height(1),
             position: 1
-        }
+        })
     );
-    assert_eq!(
-        node.tx_placement(unpriced.tx_hash()),
-        TxPlacement::Pool {
-            price_below_base: true
-        }
-    );
+    assert_eq!(node.tx_inclusion(unpriced.tx_hash()), None);
 }
 
 #[test]
@@ -6991,12 +6976,7 @@ fn a_transaction_listed_only_off_the_current_chain_is_not_included() {
         node.storage().blocks_including(tx.tx_hash()),
         vec![(with_tx.hash(), 0)]
     );
-    assert_eq!(
-        node.tx_placement(tx.tx_hash()),
-        TxPlacement::Pool {
-            price_below_base: false
-        }
-    );
+    assert_eq!(node.tx_inclusion(tx.tx_hash()), None);
 }
 
 /// The durable state after storing a block but before running fork choice.
@@ -9009,7 +8989,7 @@ fn test_a_transfers_entries_in_the_status_index_and_its_status_come_and_go_with_
             release_time: due_time,
         }))
     };
-    // The block that included the request holds its entry: the sender, its count, its time.
+    // The request records the initial release time.
     let request_block = node.tip().hash;
     let request = (
         request_block,
@@ -9033,7 +9013,8 @@ fn test_a_transfers_entries_in_the_status_index_and_its_status_come_and_go_with_
     assert_eq!(
         node.delayed_status(transfer.tx_hash()),
         delayed(DelayedState::Released {
-            block_hash: release_block
+            block_hash: release_block,
+            height: node.tip().height,
         })
     );
 
@@ -9060,7 +9041,8 @@ fn test_a_transfers_entries_in_the_status_index_and_its_status_come_and_go_with_
     assert_eq!(
         node.delayed_status(transfer.tx_hash()),
         delayed(DelayedState::Released {
-            block_hash: release_again
+            block_hash: release_again,
+            height: node.tip().height,
         })
     );
 
@@ -9101,11 +9083,12 @@ fn test_a_transfer_is_queued_by_the_block_that_holds_its_request_and_paid_by_any
 #[test]
 fn test_cancellation_is_reported_only_while_the_drop_block_is_canonical() {
     let (mut node, peer, transfer, due_time) = node_with_a_waiting_transfer();
-    let canceled = |block_hash| {
+    let canceled = |block_hash, height| {
         Ok(Some(DelayedStatus {
             state: DelayedState::Dropped {
                 reason: DropReason::Canceled,
                 block_hash,
+                height,
             },
             release_time: due_time,
         }))
@@ -9147,7 +9130,7 @@ fn test_cancellation_is_reported_only_while_the_drop_block_is_canonical() {
     let drop_block = release_at(&mut node, peer, due_time);
     assert_eq!(
         node.delayed_status(transfer.tx_hash()),
-        canceled(drop_block)
+        canceled(drop_block, node.tip().height)
     );
 
     // Replace only the drop block. The config change still prevents payment.
@@ -9158,7 +9141,10 @@ fn test_cancellation_is_reported_only_while_the_drop_block_is_canonical() {
     assert_eq!(node.tip().hash, second.hash());
     assert_eq!(node.delayed_status(transfer.tx_hash()), waiting);
     let next_drop = release_at(&mut node, peer, due_time);
-    assert_eq!(node.delayed_status(transfer.tx_hash()), canceled(next_drop));
+    assert_eq!(
+        node.delayed_status(transfer.tx_hash()),
+        canceled(next_drop, node.tip().height)
+    );
     // The change requested no transfer that waits.
     assert_eq!(node.delayed_status(change.tx_hash()), Ok(None));
 }

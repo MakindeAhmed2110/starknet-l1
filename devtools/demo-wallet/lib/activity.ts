@@ -29,7 +29,7 @@ export type ActivityItem =
  *
  * - A mint shows once, as a mint, and not again as an amount received in its block.
  * - A change that moved the account's nonce is its own transaction when this browser sent one at
- *   that nonce that the node neither refused nor lost track of. Otherwise it was sent from
+ *   that nonce that the chain includes or whose status has not been read. Otherwise it was sent from
  *   somewhere else: the wallet points it out, since two people on one account race each other's
  *   nonces.
  * - What else a change paid in shows as received. Beside this browser's transfers, the change is
@@ -48,12 +48,10 @@ export function activityOf(address: string, sent: SentTransaction[], changes: Ba
   // A config change, guardian setup included, moves the nonce as a transfer does, and pays no one.
   const mine = sent.filter((entry) => entry.kind !== "mint" && entry.from === address);
   const mints = sent.filter((entry) => entry.kind === "mint" && paysTo(entry, address));
-  // A transfer the node refused, or no longer knows (dropped from the pool, or a devnet that
-  // started over), used no nonce: someone else's transaction at that nonce is not ours. Of two
-  // sends at one nonce, the newer is the one that can have used it.
+  // An absent transaction cannot explain a nonce change on the current chain.
   const myTransfers = new Map<number, SentTransaction>();
   for (const entry of mine) {
-    if (entry.answer.kind === "refused" || entry.status?.kind === "unknown") continue;
+    if (entry.answer.kind === "refused" || entry.status?.kind === "absent") continue;
     const held = myTransfers.get(entry.nonce);
     if (held === undefined || entry.sentAt > held.sentAt) myTransfers.set(entry.nonce, entry);
   }

@@ -20,7 +20,7 @@ use starknet_pq_p2p::hash::{Address, BlockHash, TxHash};
 use starknet_pq_p2p::message::{Channel, Message};
 use starknet_pq_p2p::node::{
     Action, AddressCandidate, AuxProofRefusal, CandidateRefusal, ConfigAtTip,
-    ExtendProvenChainError, Node, NodeMetrics, ProvenTip, SubmitOutcome,
+    ExtendProvenChainError, Node, NodeMetrics, ProvenTip, SubmitOutcome, TxInclusion,
 };
 use starknet_pq_p2p::peer::{Direction, PeerCounts};
 use starknet_pq_p2p::producer::Template;
@@ -32,7 +32,6 @@ use starknet_pq_p2p::storage::{AccountRecord, ChainTip, Storage, StoredHeader};
 use starknet_pq_p2p::transaction::{Action as TxAction, Transaction, TransactionBody};
 use starknet_pq_p2p::transfer_status::{DelayedStatus, DelayedStatusError, TransferEffect};
 use starknet_pq_p2p::tx_list_entry::{TxListEntry, listed_tx_ids};
-use starknet_pq_p2p::tx_placement::TxPlacement;
 use starknet_pq_p2p::units::{Height, NetworkId, PeerId};
 use starknet_pq_pow::aux_pow::AuxPow;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
@@ -137,11 +136,11 @@ pub struct TipWithHeader {
     pub next_base_price: GasPrice,
 }
 
-/// Where the node holds a transaction, and the tip it looked at.
+/// A transaction's canonical inclusion and delayed status at one tip.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TxStatus {
     pub tip: ChainTip,
-    pub placement: TxPlacement,
+    pub inclusion: Option<TxInclusion>,
     /// For an included transaction, where the transfer it requested stands
     /// ([`Node::delayed_status`]); `Ok(None)` for one that requested no delayed transfer, and
     /// for a transaction no block of the current chain includes.
@@ -489,8 +488,7 @@ impl NodeHandle {
         self.ask(Command::TipWithHeader).await
     }
 
-    /// Where the node holds the transaction ([`Node::tx_placement`]), with the tip it looked
-    /// at.
+    /// The canonical inclusion and delayed status at one tip.
     pub async fn tx_status(&self, tx_id: TxHash) -> Result<TxStatus, ServiceStopped> {
         self.ask(|reply| Command::TxStatus(tx_id, reply)).await
     }
@@ -1125,16 +1123,15 @@ where
                 }));
             }
             Command::TxStatus(tx_id, reply) => {
-                let placement = self.node.tx_placement(tx_id);
-                let delayed = match placement {
-                    TxPlacement::Included { .. } => self.node.delayed_status(tx_id),
-                    TxPlacement::Unknown | TxPlacement::Pool { .. } | TxPlacement::Waiting => {
-                        Ok(None)
-                    }
+                let inclusion = self.node.tx_inclusion(tx_id);
+                let delayed = if inclusion.is_some() {
+                    self.node.delayed_status(tx_id)
+                } else {
+                    Ok(None)
                 };
                 let _ = reply.send(TxStatus {
                     tip: self.node.tip(),
-                    placement,
+                    inclusion,
                     delayed,
                 });
             }

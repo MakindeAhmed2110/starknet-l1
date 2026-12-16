@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use starknet_pq_net::service::MissingReleaseList;
 use starknet_pq_p2p::block::{BLOCK_HASH_TAG, BlockHeader};
 use starknet_pq_p2p::hash::{BlockHash, Digest, ledger_hash};
-use starknet_pq_p2p::node::ConfigAtTip;
+use starknet_pq_p2p::node::{ConfigAtTip, TxInclusion};
 use starknet_pq_p2p::release_outcome::{ReleaseEffect, ReleaseListEntry};
 use starknet_pq_p2p::storage::{BlockStatus, StoredHeader};
 use starknet_pq_p2p::transaction::{Action, ActionBody, Amount, Nonce, Transfer, Transfers};
@@ -245,45 +245,40 @@ fn test_an_account_shows_its_config_and_fails_on_a_row_that_gives_none() {
 }
 
 #[test]
-fn a_status_carries_only_the_fields_of_its_placement() {
-    let status = |placement| {
+fn invalid_block_depth_is_an_internal_error() {
+    let hash = BlockHash(Digest([6; 32]));
+    for (height, head) in [(11, 10), (0, u64::MAX)] {
+        assert_eq!(
+            ConfirmedBlock::new(hash, Height(height), tip(head)),
+            Err(ApiError::Internal {
+                reason: format!("invalid depth for block at height {height} with tip at {head}"),
+            })
+        );
+    }
+}
+
+#[test]
+fn status_reports_only_canonical_inclusion_at_the_observed_tip() {
+    let status = |inclusion| {
         let status = TxStatus {
             tip: tip(10),
-            placement,
+            inclusion,
             delayed: Ok(None),
         };
         serde_json::to_value(TxStatusResult::new(TxHash(Digest([5; 32])), status).unwrap()).unwrap()
     };
     let tip_ref = json!({"hash": hex_of(0xaa), "height": 10});
-    assert_eq!(
-        status(TxPlacement::Unknown),
-        json!({"tip": tip_ref, "status": "unknown"})
-    );
-    assert_eq!(
-        status(TxPlacement::Waiting),
-        json!({"tip": tip_ref, "status": "waiting"})
-    );
-    assert_eq!(
-        status(TxPlacement::Pool {
-            price_below_base: true
-        }),
-        json!({"tip": tip_ref, "status": "pool", "price_below_base": true})
-    );
-    // In the tip itself the depth is 1; three blocks below it, 4.
-    for (height, depth) in [(10, 1), (7, 4), (0, 11)] {
+    assert_eq!(status(None), json!({"tip": tip_ref, "inclusion": null}));
+    for (height, depth) in [(10, 1), (7, 4)] {
         assert_eq!(
-            status(TxPlacement::Included {
+            status(Some(TxInclusion {
                 block_hash: BlockHash(Digest([6; 32])),
                 height: Height(height),
                 position: 2,
-            }),
+            })),
             json!({
                 "tip": tip_ref,
-                "status": "included",
-                "block_hash": hex_of(6),
-                "height": height,
-                "position": 2,
-                "depth": depth,
+                "inclusion": {"hash": hex_of(6), "height": height, "position": 2, "depth": depth},
                 "delayed": null,
             })
         );
@@ -295,47 +290,51 @@ fn test_an_included_transfer_that_waits_shows_where_it_stands() {
     let delayed = |state| {
         let status = TxStatus {
             tip: tip(10),
-            placement: TxPlacement::Included {
+            inclusion: Some(TxInclusion {
                 block_hash: BlockHash(Digest([6; 32])),
                 height: Height(7),
                 position: 0,
-            },
+            }),
             delayed: Ok(Some(DelayedStatus {
                 state,
                 release_time: 1_764_750_120,
             })),
         };
         let result = TxStatusResult::new(TxHash(Digest([5; 32])), status).unwrap();
+        assert_eq!(result.inclusion.as_ref().unwrap().block.depth, 4);
         serde_json::to_value(result).unwrap()["delayed"].clone()
     };
     let shown = [
         (
             DelayedState::Waiting,
-            json!({"state": "waiting", "reason": null, "release_time": 1_764_750_120_u64,
-                "block_hash": null}),
+            json!({"outcome": null, "reason": null, "release_time": 1_764_750_120_u64,
+                "release_block": null}),
         ),
         (
             DelayedState::Released {
                 block_hash: BlockHash(Digest([9; 32])),
+                height: Height(9),
             },
-            json!({"state": "released", "reason": null, "release_time": 1_764_750_120_u64,
-                "block_hash": hex_of(9)}),
+            json!({"outcome": "accepted", "reason": null, "release_time": 1_764_750_120_u64,
+                "release_block": {"hash": hex_of(9), "height": 9, "depth": 2}}),
         ),
         (
             DelayedState::Dropped {
                 reason: DropReason::InsufficientFunds,
                 block_hash: BlockHash(Digest([9; 32])),
+                height: Height(9),
             },
-            json!({"state": "dropped", "reason": "insufficient_funds",
-                "release_time": 1_764_750_120_u64, "block_hash": hex_of(9)}),
+            json!({"outcome": "rejected", "reason": "insufficient_funds",
+                "release_time": 1_764_750_120_u64, "release_block": {"hash": hex_of(9), "height": 9, "depth": 2}}),
         ),
         (
             DelayedState::Dropped {
                 reason: DropReason::Canceled,
                 block_hash: BlockHash(Digest([9; 32])),
+                height: Height(9),
             },
-            json!({"state": "dropped", "reason": "canceled", "release_time": 1_764_750_120_u64,
-                "block_hash": hex_of(9)}),
+            json!({"outcome": "rejected", "reason": "canceled", "release_time": 1_764_750_120_u64,
+                "release_block": {"hash": hex_of(9), "height": 9, "depth": 2}}),
         ),
     ];
     for (state, expected) in shown {
@@ -347,11 +346,11 @@ fn test_an_included_transfer_that_waits_shows_where_it_stands() {
 fn test_a_status_index_that_breaks_its_rules_is_a_broken_state() {
     let status = TxStatus {
         tip: tip(10),
-        placement: TxPlacement::Included {
+        inclusion: Some(TxInclusion {
             block_hash: BlockHash(Digest([6; 32])),
             height: Height(7),
             position: 0,
-        },
+        }),
         delayed: Err(DelayedStatusError::SecondRequest {
             block_hash: BlockHash(Digest([9; 32])),
         }),

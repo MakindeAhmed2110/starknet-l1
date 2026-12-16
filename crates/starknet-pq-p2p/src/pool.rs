@@ -159,7 +159,8 @@ impl TxPool {
 
     /// The priority fee of a pool transaction in the next block, or `None` if it is not
     /// eligible for it.
-    pub fn eligible_priority_fee(&self, tx_id: TxHash) -> Option<GasPrice> {
+    #[cfg(test)]
+    fn eligible_priority_fee(&self, tx_id: TxHash) -> Option<GasPrice> {
         let entry = self.entries.get(&tx_id)?;
         priority_fee(entry.price, entry.priority, self.base_price)
     }

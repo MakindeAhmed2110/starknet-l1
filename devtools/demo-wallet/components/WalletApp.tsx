@@ -714,7 +714,8 @@ export function WalletApp() {
   const myWatchtower =
     active !== undefined && network?.delayParams !== undefined && isWatchtower(active.address, network.delayParams);
   const openFromMe = sent.find(
-    (entry) => entry.kind !== "mint" && entry.from === active?.address && holdsNonce(entry),
+    (entry) => entry.kind !== "mint" && entry.from === active?.address && holdsNonce(entry) &&
+      (myAccount === undefined || entry.nonce === myAccount.nonce),
   );
   const setupBusy = settingUp || myAccount?.poolTx !== undefined || openFromMe !== undefined;
 
@@ -1048,7 +1049,7 @@ export function WalletApp() {
           {active !== undefined && (
             <ActivityList
               items={activity}
-              senderNonce={myAccount?.nonce}
+              sender={myAccount}
               tipHeight={tip?.height}
               now={now}
               incoming={incoming}
@@ -1132,7 +1133,7 @@ export function WalletApp() {
           blockedReason={
             openFromMe === undefined
               ? undefined
-              : "Your last transaction is still waiting for a block. The pool holds one transaction per account, so send the next one once it is in."
+              : "Checking your last submission. Wait for the first status update before sending again."
           }
           checksOff={checksOff}
           onClose={() => setSheet(undefined)}

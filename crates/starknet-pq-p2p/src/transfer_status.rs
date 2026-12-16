@@ -9,6 +9,7 @@ use ledger_core::{Decode, DecodeError, Encode, Reader};
 
 use crate::hash::BlockHash;
 use crate::release_outcome::ReleaseEffect;
+use crate::units::Height;
 
 const ENTRY_REQUESTED: u8 = 0;
 const ENTRY_EXAMINED: u8 = 1;
@@ -74,11 +75,15 @@ pub enum DelayedState {
     /// Its row is in the queue.
     Waiting,
     /// The block `block_hash` released it.
-    Released { block_hash: BlockHash },
+    Released {
+        block_hash: BlockHash,
+        height: Height,
+    },
     /// The release phase of this block dropped the transfer without paying it.
     Dropped {
         reason: DropReason,
         block_hash: BlockHash,
+        height: Height,
     },
 }
 
@@ -150,7 +155,7 @@ impl std::error::Error for DelayedStatusError {}
 /// than one request followed by reschedules and at most one final outcome.
 pub fn delayed_status(
     entries: Vec<(BlockHash, TransferStatusEntry)>,
-    height_on_chain: impl Fn(&BlockHash) -> Option<u64>,
+    height_on_chain: impl Fn(&BlockHash) -> Option<Height>,
 ) -> Result<Option<DelayedStatus>, DelayedStatusError> {
     let mut entries = entries
         .into_iter()
@@ -170,7 +175,7 @@ pub fn delayed_status(
         state: DelayedState::Waiting,
         release_time,
     };
-    for &(_, block_hash, entry) in later {
+    for &(height, block_hash, entry) in later {
         if status.state != DelayedState::Waiting {
             return Err(DelayedStatusError::AfterTheEnd { block_hash });
         }
@@ -178,7 +183,7 @@ pub fn delayed_status(
             return Err(DelayedStatusError::SecondRequest { block_hash });
         };
         status.state = match effect {
-            ReleaseEffect::Released => DelayedState::Released { block_hash },
+            ReleaseEffect::Released => DelayedState::Released { block_hash, height },
             ReleaseEffect::Rescheduled { release_time } => {
                 status.release_time = release_time;
                 DelayedState::Waiting
@@ -186,10 +191,12 @@ pub fn delayed_status(
             ReleaseEffect::DroppedCanceled => DelayedState::Dropped {
                 reason: DropReason::Canceled,
                 block_hash,
+                height,
             },
             ReleaseEffect::DroppedInsufficientFunds => DelayedState::Dropped {
                 reason: DropReason::InsufficientFunds,
                 block_hash,
+                height,
             },
         };
     }

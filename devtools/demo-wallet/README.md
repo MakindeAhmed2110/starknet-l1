@@ -40,7 +40,9 @@ guardian if the account has one.
   then Released, or Dropped when a config change canceled it or the balance no longer covered
   it. A recipient's Activity shows the amount as received in the block that released it, and
   names its sender from the block that included it: the release block lists the transaction
-  (`spq_getBlock` with `releases`), and its status gives that block's height.
+  (`spq_getBlock` with `releases`). The transaction status gives both the original inclusion
+  height and the final release height. The wallet keeps checking absent submissions because
+  absence from the chain says nothing about eviction.
 - **Config.** The account's Config sheet shows its config in force (its delays, recovery,
   guardian and watchtowers) and the change it requested last. It sends a change of the
   transfer delay, the owner delay or the watchtowers it follows, from the network's list, or the
@@ -174,7 +176,7 @@ It pays an account made on the spot from the last funded account, sends that acc
 payment and its second, then a payment of the odd funded account beside the faucet, co-signed by
 account 0, and checks that each is included at the gas the signer previewed and that the
 co-signed one waits for its release. Then that account cancels the transfer with a change that
-sets nothing. Its status stays waiting until a release block records the cancellation.
+sets nothing. Its outcome stays null until a release block records the cancellation.
 The new account sets an owner delay and follows a watchtower, in force from its block on. That watchtower then raises
 an alert, which its record must hold for the level's step from the initial raise. The account
 made on the spot then pays. Though it has no transfer

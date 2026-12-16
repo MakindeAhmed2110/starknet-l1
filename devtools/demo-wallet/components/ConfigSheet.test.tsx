@@ -88,7 +88,7 @@ function node(account: unknown, error?: { code: number; message: string; data?: 
     const calls = JSON.parse(String(init?.body)) as { id: number; method: string; params?: { address?: string } }[];
     const answers = calls.map((call) => {
       if (call.method === "spq_getTransactionStatus") {
-        return { jsonrpc: "2.0", id: call.id, result: { tip: { hash: "0x" + "22".repeat(32), height: 119 }, status: "unknown" } };
+        return { jsonrpc: "2.0", id: call.id, result: { tip: { hash: "0x" + "22".repeat(32), height: 119 }, inclusion: null } };
       }
       if (call.method === "spq_submitTransaction") {
         return error === undefined

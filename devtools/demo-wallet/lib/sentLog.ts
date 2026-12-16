@@ -3,7 +3,7 @@
  * keeps no record of what it refused.
  */
 
-import type { SubmitOutcome, TxStatus } from "./nodeApi";
+import type { AccountState, SubmitOutcome, TxStatus } from "./nodeApi";
 
 /** One transfer of a sent transaction. */
 export interface SentTransfer {
@@ -68,32 +68,15 @@ export interface SentTransaction {
 /** How many sent transactions the wallet keeps. */
 export const MAX_SENT_KEPT = 100;
 
-/**
- * Whether the wallet still asks the node about `sent`: accepted or unconfirmed,
- * and neither in a block nor unknown to the node, or in a block with transfers that wait for
- * their release. A transaction the node no longer knows, after its pool dropped it or a devnet
- * started over, is closed: it no longer holds the account's next transaction back.
- */
+/** Absence from the chain says nothing about eviction. Poll until inclusion and any release. */
 export function isOpen(sent: SentTransaction): boolean {
-  if (sent.answer.kind === "refused") {
-    return false;
-  }
-  const status = sent.status;
-  if (status?.kind === "included") {
-    // A delayed transfer is read until its release or drop, and then until the height of the
-    // block that did it is read, which Activity places its amounts by.
-    const delayed = status.delayed;
-    return delayed?.state === "waiting" || (delayed?.blockHash !== undefined && delayed.blockHeight === undefined);
-  }
-  return status?.kind !== "unknown";
+  if (sent.answer.kind === "refused") return false;
+  return sent.status?.kind !== "included" || sent.status.delayed?.state === "waiting";
 }
 
-/**
- * Whether `sent` holds its account's next transaction back: open, and not in a block. One in a
- * block whose transfers wait has used its nonce.
- */
+/** Hold the nonce only until the first status read. An absent transaction might have been evicted. */
 export function holdsNonce(sent: SentTransaction): boolean {
-  return isOpen(sent) && sent.status?.kind !== "included";
+  return sent.answer.kind !== "refused" && sent.status === undefined;
 }
 
 /** How much an answer says the node may hold the transaction: a refusal least. */
@@ -103,8 +86,8 @@ const ANSWER_RANK: Record<SubmitOutcome["kind"], number> = { refused: 0, unconfi
  * One transaction sent twice, `older` then `newer`, as one entry. A transaction's hash covers
  * its body and not its signature, so the same transfer at the same nonce, sent again, has the
  * same hash. The entry takes the answer that says most that the node may hold it (accepted over
- * unconfirmed over refused), the newer of equals. When that is `newer`'s, so is the status, and an
- * entry the poll had closed (refused, unknown to the node) is asked about again; one `older`
+ * unconfirmed over refused), the newer of equals. When that is `newer`'s, so is the status, and a
+ * previously refused entry is asked about again; one `older`
  * read in a block keeps that status until `newer` has one. It keeps
  * `older`'s send time, when the transaction first went out.
  */
@@ -188,21 +171,10 @@ export function describeSent(sent: SentTransaction): string {
         return "In a block";
     }
   }
-  if (status.kind === "pool") {
-    return status.priceBelowBase
-      ? "In the pool; its price is below the next base price, so it waits for the base price to fall"
-      : "In the pool, waiting for a block";
-  }
-  switch (status.kind) {
-    case "waiting":
-      return "Held by the node, not in the pool";
-    case "unknown":
-      return "Not known to the node";
-    case "included":
-      return status.depth <= 1
-        ? `In block ${status.height.toLocaleString("en-US")}`
-        : `In block ${status.height.toLocaleString("en-US")}, ${status.depth} deep`;
-  }
+  if (status.kind === "absent") return "Awaiting inclusion";
+  return status.depth <= 1
+    ? `In block ${status.height.toLocaleString("en-US")}`
+    : `In block ${status.height.toLocaleString("en-US")}, ${status.depth} deep`;
 }
 
 /** The status pill a sent transaction shows, by name. */
@@ -212,7 +184,6 @@ export type SentPill =
   | "Waiting"
   | "Unconfirmed"
   | "Replaced"
-  | "Unknown"
   | "Refused"
   | "Delayed"
   | "Released"
@@ -242,12 +213,8 @@ export interface SentState {
   note: string | undefined;
 }
 
-/**
- * Where `sent` stands, with `senderNonce` the sender's nonce as last read (`undefined` when not
- * read). A transaction the node no longer knows is Replaced once the sender's nonce has passed
- * its own: another transaction used that nonce, and this one can never be included.
- */
-export function sentState(sent: SentTransaction, senderNonce: number | undefined): SentState {
+/** An advanced sender nonce proves replacement only at the same tip as the absent status. */
+export function sentState(sent: SentTransaction, sender?: Pick<AccountState, "nonce" | "tipHash">): SentState {
   if (sent.answer.kind === "refused") {
     return { pill: "Refused", inFlight: false, where: "refused", note: `The node refused it: ${sent.answer.reason}.` };
   }
@@ -303,8 +270,8 @@ export function sentState(sent: SentTransaction, senderNonce: number | undefined
         where: "held by the node",
         note: "The node holds it outside the pool until it can enter.",
       };
-    case "unknown":
-      if (senderNonce !== undefined && senderNonce > sent.nonce) {
+    case "absent":
+      if (status?.kind === "absent" && sender?.tipHash !== undefined && sender.tipHash === status.tipHash && sender.nonce > sent.nonce) {
         return {
           pill: "Replaced",
           inFlight: false,
@@ -312,22 +279,9 @@ export function sentState(sent: SentTransaction, senderNonce: number | undefined
           note: `Nonce ${sent.nonce} went to another transaction, so this one can never be included. Nothing was charged for it.`,
         };
       }
-      return {
-        pill: "Unknown",
-        inFlight: false,
-        where: "unknown to the node",
-        note: "The node no longer knows it: its pool dropped it, or the devnet started over.",
-      };
-    default:
-      return {
-        pill: "Pending",
-        inFlight: true,
-        where: "in the pool",
-        note:
-          status?.kind === "pool" && status.priceBelowBase
-            ? "Its price is below the next base price, so it waits for the base price to fall."
-            : undefined,
-      };
+      return { pill: "Pending", inFlight: true, where: "awaiting inclusion", note: undefined };
+    case "pool":
+      return { pill: "Pending", inFlight: true, where: "in the pool", note: undefined };
   }
 }
 
@@ -339,6 +293,15 @@ export function sentState(sent: SentTransaction, senderNonce: number | undefined
 export function normalizeSentLog(stored: unknown): SentTransaction[] {
   if (!Array.isArray(stored)) return [];
   return stored.map((entry: SentTransaction & { to?: string }) => {
+    // Recheck incomplete cached statuses before using them to place a release in Activity.
+    const status = entry.status;
+    const delayed = status?.kind === "included" ? status.delayed : undefined;
+    if (
+      (status !== undefined && status?.kind !== "included" && status?.kind !== "absent") ||
+      (delayed !== undefined && delayed.state !== "waiting" && delayed.blockHeight === undefined)
+    ) {
+      entry = { ...entry, status: undefined };
+    }
     if (Array.isArray(entry.transfers)) return entry;
     const { to, ...rest } = entry;
     return { ...rest, transfers: [{ to: to ?? "", amount: entry.amount }] };

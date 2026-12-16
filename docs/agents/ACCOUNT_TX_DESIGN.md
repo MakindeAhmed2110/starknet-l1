@@ -648,8 +648,8 @@ no guardian can have one (6.1).
 - **Every row examined counts its whole weight**, whether it is released, rescheduled or dropped.
 - **The budget bounds a block's work, not how late a transfer is.** A transfer is released by the block in
   which the weight of the due rows ahead of it has been worked through. Whoever pays for many transfers due
-  at the same time makes the releases after them late, never early and never lost; the API shows a transfer
-  as waiting until it is released (4.4).
+  at the same time makes the releases after them late, never early and never lost; the API reports a null
+  outcome until the release phase records a final result (4.4).
 - **A reschedule is work its request did not pay for.** A row is rescheduled only to the release point of a
   longer alert step, so at most once per step of the network's table. A change of `transfer_delay`
   reschedules nothing: every config change raises the cancel count (3.5), so a row that reaches step 4
@@ -697,17 +697,26 @@ This lets disconnect remove the block's status entries and restore the queue ato
 queue keeps the sender. The RPC returns `[]` for genesis and `null` for blocks off the current
 chain. A missing row on the canonical chain above genesis is an internal error.
 
-**`spq_getTransactionStatus`**: an included transfer that waits gains `delayed`: its state (`waiting`,
-`released`, `dropped` with the reason), its release time, and the block that released or dropped it.
+**`spq_getTransactionStatus`** reports the canonical chain at one tip. A transaction outside
+that chain returns `tip` and `inclusion: null`, including while it is in the pool or waiting
+cache. Submission still reports the local admission result.
+
+An included transaction has an `inclusion` with the original block hash, height, zero-based
+position and depth. The separate `delayed` field is null for an immediate transaction.
+A delayed transfer keeps its last scheduled `release_time` even after a final outcome.
+While pending, `outcome`, `reason` and `release_block` are null. The final block gives
+`accepted` on payment or `rejected` with reason `canceled` or `insufficient_funds`.
+The release block has its own hash, height and depth. Both depths count from the respective
+block through the same tip, inclusive.
 
 - **The status index.** Each canonical block that requests or examines a delayed transfer
   contributes an entry keyed by transaction ID and block hash. A request stores tag 0 and its
   initial release time as a little-endian `u64`. An examination stores tag 1 and the local
   release effect. Read these entries in chain order to recover the last scheduled time and
   any final outcome. This lookup reads neither the queue nor the sender's configuration.
-- **Cancellation.** A config change immediately prevents payment. The status stays `waiting`
-  until a release block records `dropped` with reason `canceled`. Disconnecting that block
-  removes its entry and returns the status to `waiting`. If the config change remains on
+- **Cancellation.** A config change immediately prevents payment. The outcome stays null
+  until a release block records `rejected` with reason `canceled`. Disconnecting that
+  block clears the outcome, reason and release block. If the config change remains on
   the chain, the transfer still cannot pay.
 - No Merkle path is served. A client that does not trust its node computes one from the block's `releases`.
 

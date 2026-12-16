@@ -303,7 +303,9 @@ export function SendSheet(props: SendSheetProps) {
         paymentAction(review.request, review.signerSet),
         review.signerSet === "both" ? props.me.guardian?.key : undefined,
       );
-      const expectation = await heldExpectation(props.api, review, signed.hash);
+      const expectation = review.expectation !== undefined && props.myAccount.poolTx === signed.hash
+        ? expectHeld(review.fault, review.expectation, "pool")
+        : await heldExpectation(props.api, review, signed.hash);
       // Internal errors and missing replies both leave the submission unconfirmed.
       // Stamped before the request: a block can land, and the poll see it, while it is under way.
       const sentAt = Date.now();
@@ -327,7 +329,11 @@ export function SendSheet(props: SendSheetProps) {
         ...(review.signerSet === "both" ? { coSignedBy: props.me.guardian?.label } : {}),
       };
       props.onSent(sent);
-      setStep({ kind: "done", sent, expectation });
+      // Only submission can tell us the node already held this body outside the pool.
+      const verdict = expectation !== undefined && answer.kind === "accepted" && answer.where === "waiting"
+        ? expectHeld(review.fault, expectation, "waiting")
+        : expectation;
+      setStep({ kind: "done", sent, expectation: verdict });
     } catch (error) {
       setStep({ kind: "form", error: errorText(error), busy: false });
     }
@@ -531,14 +537,13 @@ export function SendSheet(props: SendSheetProps) {
 }
 
 /**
- * The review's expectation once `hash` is known: a body the node holds already (one sent before,
- * in the pool or a block) is that very transaction, which the node answers with where it is. Read
+ * The review's expectation once `hash` is known: an included body is the same transaction. Read
  * only with the checks off; a failed read leaves the expectation as it was.
  */
 async function heldExpectation(api: NodeApi, review: Review, hash: string): Promise<Expectation | undefined> {
   if (review.expectation === undefined) return undefined;
   const status = (await api.statuses([hash]).catch(() => new Map<string, TxStatus>())).get(hash);
-  return status === undefined || status.kind === "unknown"
+  return status === undefined || status.kind === "absent"
     ? review.expectation
     : expectHeld(review.fault, review.expectation, status.kind);
 }

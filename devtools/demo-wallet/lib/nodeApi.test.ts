@@ -148,59 +148,46 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
     expect(() => parseAccount("0x01", { exists: true, balance: "5", nonce: -1 })).toThrow(NodeApiError);
   });
 
-  it("read each status, and only the places a submission can go", () => {
-    expect(parseStatus({ tip: { hash, height: 1 }, status: "pool", price_below_base: true })).toEqual({
-      kind: "pool",
-      priceBelowBase: true,
+  it("separates submission feedback from canonical inclusion", () => {
+    expect(parseStatus({ tip: { hash, height: 1 }, inclusion: null })).toEqual({ kind: "absent", tipHash: hash });
+    expect(() => parseStatus({ tip: 7, inclusion: null })).toThrow("the node's status tip is not an object");
+    expect(() => parseStatus({ tip: { hash: "nope" }, inclusion: null })).toThrow("the node's tip hash is not 0x hex");
+    expect(parseStatus({ inclusion: { hash, height: 1230, position: 3, depth: 5 }, delayed: null })).toEqual({
+      kind: "included", blockHash: hash, height: 1230, position: 3, depth: 5,
     });
-    expect(parseStatus({ status: "unknown" })).toEqual({ kind: "unknown" });
-    expect(parseStatus({ status: "included", block_hash: hash, height: 1230, position: 3, depth: 5 })).toEqual({
-      kind: "included",
-      blockHash: hash,
-      height: 1230,
-      position: 3,
-      depth: 5,
-    });
-    expect(() => parseStatus({ status: "teleported" })).toThrow(NodeApiError);
     expect(parseSubmit({ hash, status: "waiting" })).toEqual({ kind: "accepted", hash, where: "waiting" });
     expect(() => parseSubmit({ hash, status: "refused" })).toThrow(NodeApiError);
   });
 
-  it("read the delayed transfer an included transaction requested: waiting, released or dropped", () => {
-    const included = { status: "included", block_hash: hash, height: 1230, position: 3, depth: 5 };
-    // One paid in its block: `delayed` is null, and the status has no such key.
-    expect(parseStatus({ ...included, delayed: null })).not.toHaveProperty("delayed");
-    expect(
-      parseStatus({ ...included, delayed: { state: "waiting", reason: null, release_time: 1_796_972_178, block_hash: null } }),
-    ).toEqual({
-      kind: "included",
-      blockHash: hash,
-      height: 1230,
-      position: 3,
-      depth: 5,
-      delayed: { state: "waiting", reason: undefined, releaseTime: 1_796_972_178, blockHash: undefined },
-    });
-    const released = parseStatus({
+  it("reads a delayed request and rejects inconsistent outcomes", () => {
+    const inclusion = { hash, height: 12, position: 3, depth: 5 };
+    const delayed = { outcome: null, reason: null, release_time: 7, release_block: null };
+    const included = { kind: "included", blockHash: hash, height: 12, position: 3, depth: 5 };
+    expect(parseStatus({ inclusion, delayed })).toEqual({
       ...included,
-      delayed: { state: "released", reason: null, release_time: 1_796_972_178, block_hash: "0x" + "ab".repeat(32) },
+      delayed: { state: "waiting", releaseTime: 7, reason: undefined },
     });
-    expect(released.kind === "included" && released.delayed).toEqual({
-      state: "released",
-      reason: undefined,
-      releaseTime: 1_796_972_178,
-      blockHash: "0x" + "ab".repeat(32),
-    });
-    const dropped = parseStatus({
+    const release = { hash, height: 15, depth: 2 };
+    const rejected = { ...delayed, outcome: "rejected", reason: "insufficient_funds", release_block: release };
+    expect(parseStatus({ inclusion, delayed: rejected })).toEqual({
       ...included,
-      delayed: { state: "dropped", reason: "insufficient_funds", release_time: 7, block_hash: "0x" + "ab".repeat(32) },
+      delayed: { state: "dropped", reason: "insufficient_funds", releaseTime: 7, blockHeight: 15 },
     });
-    expect(dropped.kind === "included" && dropped.delayed && dropped.delayed.reason).toBe("insufficient_funds");
-    expect(() => parseStatus({ ...included, delayed: { state: "lost", reason: null, release_time: 7, block_hash: null } })).toThrow(
-      NodeApiError,
+    expect(() => parseStatus({ inclusion, delayed: { ...rejected, release_block: 7 } })).toThrow(
+      "the node's release block is not an object",
     );
-    expect(() =>
-      parseStatus({ ...included, delayed: { state: "dropped", reason: "bored", release_time: 7, block_hash: null } }),
-    ).toThrow(NodeApiError);
+    for (const invalid of [
+      { ...rejected, release_block: { depth: 2 } },
+      { ...rejected, release_block: { height: -1 } },
+      { ...rejected, release_time: "7" },
+      { ...rejected, reason: null },
+      { ...rejected, outcome: "accepted" },
+      { ...rejected, release_block: null },
+      { ...rejected, outcome: "bounced", reason: null },
+      { ...rejected, reason: "unknown" },
+    ]) {
+      expect(() => parseStatus({ inclusion, delayed: invalid })).toThrow(NodeApiError);
+    }
   });
 
   it("read an account's config in force, and whether a pending change blocks its transfers", () => {
@@ -576,79 +563,30 @@ describe("NodeApi", () => {
       params?.hash === hash
         ? { error: { code: -32603, message: "busy" } }
         : params?.hash === other
-          ? { result: { status: "included", height: "not a number" } }
-          : { result: { status: "pool", price_below_base: false } },
+          ? { result: { inclusion: { hash, height: "not a number" }, delayed: null } }
+          : { result: { tip: { hash, height: 1 }, inclusion: null } },
     );
     const statuses = await new NodeApi(endpoint, fetchImpl).statuses([hash, other, third]);
     expect([...statuses.keys()]).toEqual([third]);
-    expect(statuses.get(third)).toEqual({ kind: "pool", priceBelowBase: false });
+    expect(statuses.get(third)).toEqual({ kind: "absent", tipHash: hash });
   });
 
-  it("reads the height of the block that released or dropped a delayed transfer, and none while it waits", async () => {
-    const waiting = "0x" + "cd".repeat(32);
-    const unread = "0x" + "ef".repeat(32);
-    const releaseBlock = "0x" + "11".repeat(32);
-    const missingBlock = "0x" + "12".repeat(32);
-    const otherBlock = "0x" + "13".repeat(32);
-    const malformedBlock = "0x" + "14".repeat(32);
-    const misnamed = "0x" + "a1".repeat(32);
-    const malformed = "0x" + "ba".repeat(32);
-    const included = (delayed: unknown) => ({
-      result: { status: "included", block_hash: "0x" + "22".repeat(32), height: 12, position: 0, depth: 20, delayed },
+  it("reads the release height from status without a second block lookup", async () => {
+    const { batches, fetchImpl } = nodeFetch(() => ({
+      result: {
+        inclusion: { hash, height: 12, position: 0, depth: 20 },
+        delayed: {
+          outcome: "accepted", reason: null, release_time: 1_000,
+          release_block: { height: 30, depth: 2 },
+        },
+      },
+    }));
+    const statuses = await new NodeApi(endpoint, fetchImpl).statuses([hash]);
+    expect(statuses.get(hash)).toEqual({
+      kind: "included", blockHash: hash, height: 12, position: 0, depth: 20,
+      delayed: { state: "released", releaseTime: 1_000, reason: undefined, blockHeight: 30 },
     });
-    const { batches, fetchImpl } = nodeFetch((method, params) => {
-      if (method === "spq_getBlock") {
-        switch (params?.block_id) {
-          case releaseBlock:
-            return { result: { ...BLOCK_1, hash: releaseBlock, height: 30, transactions: undefined } };
-          // An answer for another block than the one asked, and one that is not a block.
-          case otherBlock:
-            return { result: { ...BLOCK_1, height: 31, transactions: undefined } };
-          case malformedBlock:
-            return { result: { hash: malformedBlock, height: 32 } };
-          default:
-            return { error: { code: -32602, message: "unknown block" } };
-        }
-      }
-      if (params?.hash === misnamed) {
-        return included({ state: "released", reason: null, release_time: 1_000, block_hash: otherBlock });
-      }
-      if (params?.hash === malformed) {
-        return included({ state: "released", reason: null, release_time: 1_000, block_hash: malformedBlock });
-      }
-      if (params?.hash === hash) {
-        return included({ state: "released", reason: null, release_time: 1_000, block_hash: releaseBlock });
-      }
-      if (params?.hash === unread) {
-        return included({ state: "dropped", reason: "canceled", release_time: 1_000, block_hash: missingBlock });
-      }
-      return included({ state: "waiting", reason: null, release_time: 1_000, block_hash: null });
-    });
-    const statuses = await new NodeApi(endpoint, fetchImpl).statuses([hash, waiting, unread, misnamed, malformed]);
-    const delayedOf = (key: string) => {
-      const status = statuses.get(key);
-      return status?.kind === "included" ? status.delayed : undefined;
-    };
-    expect(delayedOf(hash)).toEqual({
-      state: "released",
-      reason: undefined,
-      releaseTime: 1_000,
-      blockHash: releaseBlock,
-      blockHeight: 30,
-    });
-    expect(delayedOf(waiting)?.blockHeight).toBeUndefined();
-    // A block the node does not answer for leaves the height unknown, and the status read.
-    expect(delayedOf(unread)).toMatchObject({ state: "dropped", reason: "canceled", blockHash: missingBlock });
-    expect(delayedOf(unread)?.blockHeight).toBeUndefined();
-    // Nor does an answer that names another block, or is not a block.
-    expect(delayedOf(misnamed)?.blockHeight).toBeUndefined();
-    expect(delayedOf(malformed)?.blockHeight).toBeUndefined();
-    // The blocks are read in a batch of their own, by hash and without bodies.
-    expect(batches[1]).toEqual(
-      [releaseBlock, missingBlock, otherBlock, malformedBlock].map((block_id) =>
-        expect.objectContaining({ method: "spq_getBlock", params: { block_id, bodies: false } }),
-      ),
-    );
+    expect(batches).toEqual([[expect.objectContaining({ method: "spq_getTransactionStatus" })]]);
   });
 
   it("splits a long list into batches of at most 50 calls, keeping the order", async () => {

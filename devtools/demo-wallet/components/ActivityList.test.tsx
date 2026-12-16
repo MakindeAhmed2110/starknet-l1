@@ -51,7 +51,7 @@ function renderList(items: ActivityItem[], incoming: IncomingLookup, onOpenBlock
   render(
     <ActivityList
       items={items}
-      senderNonce={2}
+      sender={{ nonce: 2, tipHash: "0xaa" }}
       tipHeight={127}
       now={now}
       incoming={() => incoming}
@@ -150,7 +150,7 @@ describe("ActivityList", () => {
   });
 
   it("shows a send whose nonce went to another transaction as Replaced, struck through", () => {
-    const replaced = sent({ status: { kind: "unknown" } });
+    const replaced = sent({ status: { kind: "absent", tipHash: "0xaa" } });
     renderList([{ kind: "sent", at: replaced.sentAt, entry: replaced }], []);
     const row = screen.getByRole("listitem");
     expect(within(row).getByText("Replaced")).toBeDefined();
@@ -211,7 +211,7 @@ describe("ActivityList", () => {
     render(
       <ActivityList
         items={[{ kind: "sent", at: included.sentAt, entry: included }]}
-        senderNonce={2}
+        sender={{ nonce: 2, tipHash: "0xaa" }}
         tipHeight={40}
         now={now}
         incoming={() => []}
@@ -222,22 +222,22 @@ describe("ActivityList", () => {
     expect(screen.getByRole("button", { name: "119 · position 2" })).toBeDefined();
   });
 
-  it("titles a mint that did not go through by what happened to it", () => {
+  it("distinguishes a refused mint from one awaiting inclusion", () => {
     const refused = sent({
       kind: "mint",
       hash: "0x" + "01".repeat(32),
       answer: { kind: "refused", reason: "the pool is full (POOL_FULL)", code: "POOL_FULL" },
     });
-    const dropped = sent({ kind: "mint", hash: "0x" + "02".repeat(32), status: { kind: "unknown" } });
+    const pending = sent({ kind: "mint", hash: "0x" + "02".repeat(32), status: { kind: "absent", tipHash: "0xaa" } });
     renderList(
       [
         { kind: "minted", at: refused.sentAt, entry: refused },
-        { kind: "minted", at: dropped.sentAt - 1, entry: dropped },
+        { kind: "minted", at: pending.sentAt - 1, entry: pending },
       ],
       [],
     );
     expect(screen.getByText("Mint refused")).toBeDefined();
-    expect(screen.getByText("Mint not included")).toBeDefined();
+    expect(screen.getByText("Minting from the faucet")).toBeDefined();
     expect(screen.queryByText("Minted from the faucet")).toBeNull();
   });
 });

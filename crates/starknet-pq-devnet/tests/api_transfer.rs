@@ -406,7 +406,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
         })
     );
 
-    // --- A transfer is pooled, and the reads show it.
+    // --- Submission reports the pool while the chain still has no inclusion.
     let paid = transfer(&api_node, 0, recipient_address, AMOUNT);
     let paid_hash = hex(paid.tx_hash().as_bytes());
     let pooled = json!({"hash": paid_hash, "status": "pool"});
@@ -415,7 +415,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     assert_eq!(submit(api, &paid).await["result"], pooled);
     assert_eq!(
         result(api, "spq_getTransactionStatus", json!({"hash": paid_hash})).await,
-        json!({"tip": genesis_tip, "status": "pool", "price_below_base": false})
+        json!({"tip": genesis_tip, "inclusion": null})
     );
     assert_eq!(
         result(api, "spq_getAccount", json!({"address": payer})).await["pool_tx"],
@@ -522,7 +522,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
         .unwrap();
     let included = wait_for("the transfer to be included", || async {
         let status = result(api, "spq_getTransactionStatus", json!({"hash": paid_hash})).await;
-        (status["status"] == "included").then_some(status)
+        status["inclusion"].is_object().then_some(status)
     })
     .await;
     // The chain stops, so the reads below are all at one tip.
@@ -540,16 +540,17 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     .await;
     let tip_ref = json!({"hash": tip["hash"], "height": tip["height"]});
     let status = result(api, "spq_getTransactionStatus", json!({"hash": paid_hash})).await;
-    let included_height = included["height"].as_u64().unwrap();
+    let included_height = included["inclusion"]["height"].as_u64().unwrap();
     assert_eq!(
         status,
         json!({
             "tip": tip_ref,
-            "status": "included",
-            "block_hash": included["block_hash"],
-            "height": included_height,
-            "position": 0,
-            "depth": tip["height"].as_u64().unwrap() - included_height + 1,
+            "inclusion": {
+                "hash": included["inclusion"]["hash"],
+                "height": included_height,
+                "position": 0,
+                "depth": tip["height"].as_u64().unwrap() - included_height + 1,
+            },
             // Paid at once: nothing waits.
             "delayed": null,
         })
@@ -559,10 +560,10 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     let block = result(
         api,
         "spq_getBlock",
-        json!({"block_id": included["block_hash"]}),
+        json!({"block_id": included["inclusion"]["hash"]}),
     )
     .await;
-    assert_eq!(block["hash"], included["block_hash"]);
+    assert_eq!(block["hash"], included["inclusion"]["hash"]);
     assert_eq!(block["height"], json!(included_height));
     assert_eq!(block["tx_hashes"], json!([paid_hash]));
     // The key that signed it: the payer's own, and no guardian's.
@@ -608,7 +609,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     let mut raw = result(
         api,
         "spq_getBlock",
-        json!({"block_id": included["block_hash"], "raw": true}),
+        json!({"block_id": included["inclusion"]["hash"], "raw": true}),
     )
     .await;
     let raw_header: BlockHeader = decode_exact(&bytes_of_hex(&raw["raw_header"])).unwrap();
@@ -738,7 +739,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             json!({"hash": hex(&[0x55; 32])})
         )
         .await,
-        json!({"tip": tip_ref, "status": "unknown"})
+        json!({"tip": tip_ref, "inclusion": null})
     );
 
     // --- A read pinned to a block that is no longer the tip fails, and names the tip.
@@ -892,7 +893,7 @@ async fn a_transfer_with_metadata_is_included_and_read_back_with_it() {
         .unwrap();
     let included = wait_for("the transfer to be included", || async {
         let status = result(api, "spq_getTransactionStatus", json!({"hash": sent_hash})).await;
-        (status["status"] == "included").then_some(status)
+        status["inclusion"].is_object().then_some(status)
     })
     .await;
     miner.shutdown().await;
@@ -901,7 +902,7 @@ async fn a_transfer_with_metadata_is_included_and_read_back_with_it() {
     let block = result(
         api,
         "spq_getBlock",
-        json!({"block_id": included["block_hash"], "bodies": true}),
+        json!({"block_id": included["inclusion"]["hash"], "bodies": true}),
     )
     .await;
     assert_eq!(
@@ -967,7 +968,9 @@ async fn an_alert_from_a_watchtower_is_pooled_and_mined() {
         .unwrap();
     let block_hash = wait_for("the alert to be included", || async {
         let status = result(api, "spq_getTransactionStatus", json!({"hash": alert_hash})).await;
-        (status["status"] == "included").then(|| status["block_hash"].clone())
+        status["inclusion"]
+            .is_object()
+            .then(|| status["inclusion"]["hash"].clone())
     })
     .await;
     miner.shutdown().await;
@@ -1087,7 +1090,7 @@ async fn a_transfer_that_waits_is_queued_until_its_release_time() {
             json!({"hash": transfer_hash}),
         )
         .await;
-        (status["status"] == "included").then_some(status)
+        status["inclusion"].is_object().then_some(status)
     })
     .await;
 
@@ -1095,7 +1098,7 @@ async fn a_transfer_that_waits_is_queued_until_its_release_time() {
     let requested = result(
         api,
         "spq_getBlock",
-        json!({"block_id": included["block_hash"], "releases": true}),
+        json!({"block_id": included["inclusion"]["hash"], "releases": true}),
     )
     .await;
     let empty_root = hex(release_commitment(&[]).as_bytes());
@@ -1107,10 +1110,10 @@ async fn a_transfer_that_waits_is_queued_until_its_release_time() {
     let with_bodies = result(
         api,
         "spq_getBlock",
-        json!({"block_id": included["block_hash"], "bodies": true}),
+        json!({"block_id": included["inclusion"]["hash"], "bodies": true}),
     )
     .await;
-    let position = usize::try_from(included["position"].as_u64().unwrap()).unwrap();
+    let position = usize::try_from(included["inclusion"]["position"].as_u64().unwrap()).unwrap();
     let queued = &with_bodies["transactions"][position];
     assert!(queued.get("release_time").is_none());
     assert_eq!(
@@ -1126,7 +1129,7 @@ async fn a_transfer_that_waits_is_queued_until_its_release_time() {
     // transfer to its release, `release_outcome_test.rs` the commitment of a block's releases, and the API's
     // `method_results_test.rs` how a block lists its releases and a released transfer's status.
     let waiting_status =
-        json!({"state": "waiting", "reason": null, "release_time": due_time, "block_hash": null});
+        json!({"outcome": null, "reason": null, "release_time": due_time, "release_block": null});
     assert_eq!(included["delayed"], waiting_status, "{included}");
     let status = result(
         api,

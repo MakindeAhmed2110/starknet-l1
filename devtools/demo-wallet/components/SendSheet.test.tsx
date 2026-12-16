@@ -71,8 +71,7 @@ function node(
     }[];
     const answers = calls.map((call) => {
       if (call.method === "spq_getTransactionStatus") {
-        const held = call.params?.hash === myPoolTx;
-        return { jsonrpc: "2.0", id: call.id, result: { tip: { hash: "0x" + "22".repeat(32), height: 119 }, status: held ? "pool" : "unknown" } };
+        return { jsonrpc: "2.0", id: call.id, result: { tip: { hash: "0x" + "22".repeat(32), height: 119 }, inclusion: null } };
       }
       if (call.method === "spq_submitTransaction") {
         submit.submitted?.push(String(call.params?.transaction));
@@ -560,7 +559,7 @@ describe("SendSheet on an account with a guardian", () => {
       const calls = JSON.parse(String(init?.body)) as { id: number; method: string; params?: { address?: string } }[];
       const answers = calls.map((call) => {
         if (call.method === "spq_getTransactionStatus") {
-          return { jsonrpc: "2.0", id: call.id, result: { tip, status: "unknown" } };
+          return { jsonrpc: "2.0", id: call.id, result: { tip, inclusion: null } };
         }
         if (call.method === "spq_submitTransaction") {
           return submit.error === undefined

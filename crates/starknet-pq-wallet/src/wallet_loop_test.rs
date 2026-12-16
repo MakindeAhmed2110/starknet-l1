@@ -9,6 +9,7 @@ use ledger_core::{
 use starknet_pq_p2p::node::Refusal;
 use starknet_pq_p2p::transfer_status::{DelayedState, DropReason};
 use starknet_pq_p2p::tx_execution::TxFailure;
+use starknet_pq_p2p::units::Height;
 
 use super::*;
 use crate::wallet::{Order, Payment, WalletAccount, WalletConfig};
@@ -62,6 +63,7 @@ async fn test_the_loop_follows_its_delayed_transfers_in_one_round_trip_a_refresh
     // block has dropped yet: it still waits.
     let released = DelayedState::Released {
         block_hash: END_BLOCK,
+        height: Height(1),
     };
     node.statuses.insert(transfers[0], Ok(status_of(released)));
     node.statuses
@@ -73,6 +75,7 @@ async fn test_the_loop_follows_its_delayed_transfers_in_one_round_trip_a_refresh
     let dropped = DelayedState::Dropped {
         reason: DropReason::Canceled,
         block_hash: END_BLOCK,
+        height: Height(1),
     };
     node.statuses.insert(transfers[1], Ok(status_of(dropped)));
     follow_releases(&node, &wallet).await.unwrap();

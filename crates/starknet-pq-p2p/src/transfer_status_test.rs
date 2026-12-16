@@ -114,6 +114,7 @@ fn test_the_block_that_released_or_dropped_a_transfer_ends_it() {
             ReleaseEffect::Released,
             DelayedState::Released {
                 block_hash: block(6),
+                height: Height(6),
             },
         ),
         (
@@ -121,6 +122,7 @@ fn test_the_block_that_released_or_dropped_a_transfer_ends_it() {
             DelayedState::Dropped {
                 reason: DropReason::Canceled,
                 block_hash: block(6),
+                height: Height(6),
             },
         ),
         (
@@ -128,6 +130,7 @@ fn test_the_block_that_released_or_dropped_a_transfer_ends_it() {
             DelayedState::Dropped {
                 reason: DropReason::InsufficientFunds,
                 block_hash: block(6),
+                height: Height(6),
             },
         ),
     ];
@@ -239,9 +242,9 @@ fn block(height: u8) -> BlockHash {
     BlockHash::from([height; 32])
 }
 
-fn on_chain(block_hash: &BlockHash) -> Option<u64> {
+fn on_chain(block_hash: &BlockHash) -> Option<Height> {
     let height = block_hash.as_bytes()[0];
-    (block_hash == &block(height) && (1..=9).contains(&height)).then_some(u64::from(height))
+    (block_hash == &block(height) && (1..=9).contains(&height)).then_some(Height(u64::from(height)))
 }
 
 fn requested() -> TransferStatusEntry {

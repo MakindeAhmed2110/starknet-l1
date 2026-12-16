@@ -152,12 +152,7 @@ export interface DelayedStatus {
   reason: "canceled" | "insufficient_funds" | undefined;
   /** The first block timestamp at which it may be (or for a dropped one could have been) released, in seconds. */
   releaseTime: number;
-  /** The block that released or dropped the transfer. Absent while waiting. */
-  blockHash: string | undefined;
-  /**
-   * That block's height, which the wallet reads by its hash once the status names one; `undefined`
-   * while it waits, or when the read failed.
-   */
+  /** Height of the release block. Absent while waiting. */
   blockHeight?: number;
 }
 
@@ -300,9 +295,7 @@ export type SubmitOutcome =
 
 /** A transaction's status, from spq_getTransactionStatus. */
 export type TxStatus =
-  | { kind: "unknown" }
-  | { kind: "pool"; priceBelowBase: boolean }
-  | { kind: "waiting" }
+  | { kind: "absent"; tipHash: string }
   | {
       kind: "included";
       blockHash: string;
@@ -477,37 +470,16 @@ export class NodeApi {
     return reads;
   }
 
-  /**
-   * The height of the block on the node's current chain that includes each of `hashes`, read in
-   * batches of at most `MAX_BATCH_CALLS`; `null` for one the node gives another status, which the
-   * chain does not include. A hash whose read failed or is malformed is left out.
-   */
+  /** The canonical height or null for each successful lookup. */
   async includedHeights(hashes: string[]): Promise<Map<string, number | null>> {
-    const outcomes = await this.batch(
-      hashes.map((hash) => ({ method: "spq_getTransactionStatus", params: { hash } })),
-    );
     const heights = new Map<string, number | null>();
-    hashes.forEach((hash, index) => {
-      const outcome = outcomes[index];
-      if (outcome === undefined || "error" in outcome) return;
-      try {
-        const status = parseStatus(outcome.result);
-        heights.set(hash, status.kind === "included" ? status.height : null);
-      } catch {
-        // Left out, as a failed read is.
-      }
-    });
+    for (const [hash, status] of await this.statuses(hashes)) {
+      heights.set(hash, status.kind === "included" ? status.height : null);
+    }
     return heights;
   }
 
-  /**
-   * Every hash's status, read in batches of at most `MAX_BATCH_CALLS`. A hash whose read failed,
-   * or whose result is malformed, is left out: the wallet keeps the status it had, since a failed
-   * read says nothing about the transaction. For an included transaction whose delayed transfer
-   * a block released or dropped, a second batch of `spq_getBlock` reads, without bodies, sets
-   * `delayed.blockHeight`; a failed read, a malformed block or one with another hash leaves it
-   * unset.
-   */
+  /** Leave failed or malformed reads out so the wallet can keep its last observation. */
   async statuses(hashes: string[]): Promise<Map<string, TxStatus>> {
     const outcomes = await this.batch(
       hashes.map((hash) => ({ method: "spq_getTransactionStatus", params: { hash } })),
@@ -522,25 +494,6 @@ export class NodeApi {
         statuses.set(hash, parseStatus(outcome.result));
       } catch {
         // Left out, as a failed read is.
-      }
-    });
-    // The block that released or dropped a delayed transfer, by height: Activity places the
-    // amounts it moved in the balance change that holds it.
-    const settled = [...statuses.values()].flatMap((status) =>
-      status.kind === "included" && status.delayed?.blockHash !== undefined ? [status.delayed] : [],
-    );
-    const blockReads = await this.batch(
-      settled.map((delayed) => ({ method: "spq_getBlock", params: { block_id: delayed.blockHash, bodies: false } })),
-    ).catch(() => [] as Outcome[]);
-    settled.forEach((delayed, index) => {
-      const outcome = blockReads[index];
-      if (outcome === undefined || "error" in outcome || outcome.result === null) return;
-      try {
-        // Checked as every block read is, and only the block asked for gives its height.
-        const block = parseBlock(outcome.result);
-        if (block.hash === delayed.blockHash) delayed.blockHeight = block.height;
-      } catch {
-        // Left without a height, as a failed read is.
       }
     });
     return statuses;
@@ -1036,20 +989,25 @@ export function parseDefinition(value: unknown): DefinitionView {
 }
 
 function parseDelayed(value: unknown): DelayedStatus | undefined {
-  if (value === undefined || value === null) {
-    return undefined;
-  }
+  if (value === null) return undefined;
   const record = asRecord(value, "delayed transfer");
-  const reason = field(record, "reason");
-  const blockHash = field(record, "blockHash");
+  const releaseTime = asNumber(field(record, "releaseTime"), "release time");
+  const releaseBlock = field(record, "releaseBlock");
+  if (record.outcome === null && record.reason === null && releaseBlock === null) {
+    return { state: "waiting", releaseTime, reason: undefined };
+  }
+  const outcome = asName(record.outcome, RELEASE_OUTCOMES, "release outcome");
+  const block = asRecord(releaseBlock, "release block");
+  if (outcome === "accepted" && record.reason !== null) {
+    throw new NodeApiError(-32603, "the accepted transfer has a rejection reason", value);
+  }
   return {
-    state: asName(field(record, "state"), ["waiting", "released", "dropped"] as const, "delayed transfer's state"),
-    reason:
-      reason === null || reason === undefined
-        ? undefined
-        : asName(reason, ["canceled", "insufficient_funds"] as const, "reason it was dropped"),
-    releaseTime: asNumber(field(record, "releaseTime"), "release time"),
-    blockHash: blockHash === null || blockHash === undefined ? undefined : asHex(blockHash, "block hash"),
+    state: outcome === "accepted" ? "released" : "dropped",
+    reason: outcome === "rejected"
+      ? asName(record.reason, ["canceled", "insufficient_funds"] as const, "rejection reason")
+      : undefined,
+    releaseTime,
+    blockHeight: asNumber(block.height, "release height"),
   };
 }
 
@@ -1064,30 +1022,20 @@ export function parseSubmit(value: unknown): SubmitOutcome {
 
 export function parseStatus(value: unknown): TxStatus {
   const record = asRecord(value, "status");
-  const kind = String(field(record, "status") ?? "");
-  switch (kind) {
-    case "unknown":
-    case "waiting":
-      return { kind };
-    case "pool":
-      return { kind, priceBelowBase: field(record, "priceBelowBase") === true };
-    case "included":
-      return {
-        kind,
-        blockHash: asHex(field(record, "blockHash"), "block hash"),
-        height: asNumber(field(record, "height"), "block height"),
-        position: asNumber(field(record, "position"), "position"),
-        depth: asNumber(field(record, "depth"), "depth"),
-        ...withDelayed(parseDelayed(field(record, "delayed"))),
-      };
-    default:
-      throw new NodeApiError(-32603, `unknown transaction status: ${kind}`, value);
+  if (record.inclusion === null) {
+    const tip = asRecord(record.tip, "status tip");
+    return { kind: "absent", tipHash: asHex(tip.hash, "tip hash") };
   }
-}
-
-/** `{ delayed }` when there is one: an included status without one has no such key. */
-function withDelayed(delayed: DelayedStatus | undefined): { delayed?: DelayedStatus } {
-  return delayed === undefined ? {} : { delayed };
+  const inclusion = asRecord(record.inclusion, "inclusion");
+  const delayed = parseDelayed(record.delayed);
+  return {
+    kind: "included",
+    blockHash: asHex(inclusion.hash, "block hash"),
+    height: asNumber(inclusion.height, "block height"),
+    position: asNumber(inclusion.position, "position"),
+    depth: asNumber(inclusion.depth, "depth"),
+    ...(delayed === undefined ? {} : { delayed }),
+  };
 }
 
 function parseTransfer(value: unknown): BlockTransfer {

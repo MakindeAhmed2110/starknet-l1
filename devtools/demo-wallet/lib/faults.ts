@@ -256,7 +256,7 @@ export function expectAnswer(
   });
 }
 
-/** Where the node holds a transaction already: its status as `spq_getTransactionStatus` reads it. */
+/** Where a submission was accepted. */
 export type HeldAt = "pool" | "waiting" | "included";
 
 const HELD_TEXT: Record<HeldAt, string> = {

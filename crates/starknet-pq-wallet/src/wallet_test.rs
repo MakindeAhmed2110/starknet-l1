@@ -9,6 +9,8 @@ use starknet_pq_p2p::storage::{MemoryStorage, StateRow, Storage, WriteOp};
 use starknet_pq_p2p::transfer_status::DropReason;
 use starknet_pq_p2p::tx_execution::{ExecutionParams, SignerRole, TxFailure};
 
+use starknet_pq_p2p::units::Height;
+
 use super::*;
 
 const NETWORK: NetworkId = NetworkId(5);
@@ -855,6 +857,7 @@ fn test_a_payment_may_not_spend_the_amounts_of_a_transfer_awaiting_its_release()
     let ends_of_the_wait = [
         DelayedState::Released {
             block_hash: END_BLOCK,
+            height: Height(1),
         },
         dropped_state(DropReason::Canceled),
         dropped_state(DropReason::InsufficientFunds),
@@ -995,6 +998,7 @@ fn test_a_transfer_ended_again_in_another_block_is_remembered_keep_nonces_past_t
     // the end is the same, and `keep_nonces`, 2, now counts from 3.
     let released_again = DelayedState::Released {
         block_hash: OTHER_END_BLOCK,
+        height: Height(1),
     };
     assert_eq!(
         wallet.observe_release(0, Nonce(0), status_of(released_again)),
@@ -2206,6 +2210,7 @@ fn waiting(release_time: u64) -> Option<DelayedStatus> {
 fn released() -> Option<DelayedStatus> {
     status_of(DelayedState::Released {
         block_hash: END_BLOCK,
+        height: Height(1),
     })
 }
 
@@ -2214,6 +2219,7 @@ fn dropped_state(reason: DropReason) -> DelayedState {
     DelayedState::Dropped {
         reason,
         block_hash: END_BLOCK,
+        height: Height(1),
     }
 }
 

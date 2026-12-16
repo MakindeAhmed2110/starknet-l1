@@ -47,7 +47,6 @@ use starknet_pq_p2p::transaction::{
     Action, ActionBody, Amount, Nonce, SignatureScheme, Transaction, Transfer, Transfers,
 };
 use starknet_pq_p2p::tx_list_entry::listed_tx_ids;
-use starknet_pq_p2p::tx_placement::TxPlacement;
 use starknet_pq_p2p::units::{Height, NetworkId, ProtocolVersion};
 use starknet_pq_p2p::waiting::WaitingLimits;
 use starknet_pq_pow::aux_pow::{AuxPow, AuxPowError, ChainId};
@@ -653,9 +652,7 @@ async fn a_local_submission_reports_the_senders_account_of_its_own_turn() {
         node.tx_status(first_id).await.unwrap(),
         TxStatus {
             tip: genesis_tip,
-            placement: TxPlacement::Pool {
-                price_below_base: false
-            },
+            inclusion: None,
             delayed: Ok(None),
         }
     );
@@ -681,10 +678,7 @@ async fn a_local_submission_reports_the_senders_account_of_its_own_turn() {
             sender_account: pooled,
         }
     );
-    assert_eq!(
-        node.tx_status(rival_id).await.unwrap().placement,
-        TxPlacement::Unknown
-    );
+    assert_eq!(node.tx_status(rival_id).await.unwrap().inclusion, None);
 
     // Blocks: the genesis block by each way of naming it, with and without its bodies and its
     // list of releases, which is empty: genesis has no release phase. Nothing above the tip

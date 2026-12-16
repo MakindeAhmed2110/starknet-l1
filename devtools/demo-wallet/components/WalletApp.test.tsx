@@ -31,8 +31,8 @@ let accountBalance = "250000";
  */
 let delayedAt: number | undefined;
 let releaseRecipient = watchedAddress;
-/** What the fake node answers for the status of `delayedHash`: included, unknown, or an error. */
-let delayedStatus: "included" | "unknown" | "fails" = "included";
+/** What the fake node answers for the status of `delayedHash`: included, absent, or an error. */
+let delayedStatus: "included" | "absent" | "fails" = "included";
 /** How many more transactions, unknown to the node, the tip block lists as released after `delayedHash`. */
 let extraReleases = 0;
 /** A newer block that lists `crowdReleases` released transactions, unknown to the node, and not `delayedHash`. */
@@ -283,8 +283,8 @@ function answer(method: string, params: Record<string, unknown> | undefined): un
       };
     case "spq_getTransactionStatus":
       return delayedAt !== undefined && delayedStatus === "included" && params?.hash === delayedHash
-        ? { tip: { hash: tipHash, height: chainTip }, status: "included", block_hash: blockHash(delayedAt), height: delayedAt, position: 0, depth: chainTip - delayedAt + 1 }
-        : { tip: { hash: tipHash, height: chainTip }, status: "unknown" };
+        ? { tip: { hash: tipHash, height: chainTip }, inclusion: { hash: blockHash(delayedAt), height: delayedAt, position: 0, depth: chainTip - delayedAt + 1 }, delayed: null }
+        : { tip: { hash: tipHash, height: chainTip }, inclusion: null };
     case "spq_getBlock":
       // Unless asked for, no blocks: the chain panel stays empty, which most flows do not look at.
       return servesBlocks && typeof params?.block_id === "number" && params.block_id <= chainTip && !missingHeights.has(params.block_id)
@@ -408,7 +408,7 @@ describe("WalletApp", () => {
     expect(screen.queryByLabelText("Switch account")).toBeNull();
   });
 
-  it.each(["accepted", "unconfirmed"] as const)("keeps an %s setup locked across stale account reads and reloads", async (kind) => {
+  it.each(["accepted", "unconfirmed"] as const)("holds an %s setup across reload until a successful status read allows retry", async (kind) => {
     const prefix = `spq-demo-wallet:1:${"0x" + "11".repeat(32)}`;
     window.localStorage.setItem(`${prefix}:choice`, JSON.stringify({ kind: "funded", index: 503 }));
     vi.stubGlobal("Worker", FundedKeysWorker);
@@ -418,19 +418,30 @@ describe("WalletApp", () => {
     const submit = vi.spyOn(NodeApi.prototype, "submitSigned").mockResolvedValue(
       kind === "accepted" ? { kind, hash: delayedHash, where: "pool" } : { kind, hash: delayedHash, reason: "timeout" },
     );
-    // The node has the transaction outside the pool, so the account still looks idle.
-    vi.spyOn(NodeApi.prototype, "statuses").mockResolvedValue(new Map([[delayedHash, { kind: "waiting" }]]));
+    // An unavailable read leaves setup in flight even if the account still has nonce zero.
+    delayedStatus = "fails";
     const app = render(<WalletApp />);
     fireEvent.click(await screen.findByRole("button", { name: "Set up guardian" }));
     await screen.findByText("Guardian setup");
     await waitFor(() => expect(window.localStorage.getItem(`${prefix}:sent`)).toContain(delayedHash));
     app.unmount();
+    const readsBeforeReload = node.statusReads;
     render(<WalletApp />);
+    await waitFor(() => expect(node.statusReads).toBeGreaterThan(readsBeforeReload));
     const pending = await screen.findByRole("button", { name: "Setting up…" });
     expect(pending).toHaveProperty("disabled", true);
     fireEvent.click(pending);
     expect(submit).toHaveBeenCalledTimes(1);
     expect(screen.getByText("Guardian setup")).toBeDefined();
+
+    // Once a poll confirms no inclusion, an evicted setup can be submitted again.
+    delayedStatus = "absent";
+    chainTip = 11;
+    tipHash = "0x" + "23".repeat(32);
+    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    const retry = await screen.findByRole("button", { name: "Set up guardian" });
+    expect(retry).toHaveProperty("disabled", false);
+    expect(submit).toHaveBeenCalledTimes(1);
   });
 
   it("keeps Config closed while an account's guardian setup waits", async () => {
@@ -630,7 +641,7 @@ describe("WalletApp", () => {
 
   for (const [status, readsAtNextTip, note] of [
     // A transaction the node says no block includes, as after a restart: given up after one read.
-    ["unknown", 1, "No transfer to this account was found in its block: it may have been replaced since."],
+    ["absent", 1, "No transfer to this account was found in its block: it may have been replaced since."],
     // A failed read: asked again once per tip, not in a loop.
     ["fails", 2, "Reading the block for who sent it…"],
   ] as const) {

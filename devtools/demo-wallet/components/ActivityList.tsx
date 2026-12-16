@@ -6,6 +6,7 @@ import type { ActivityItem } from "@/lib/activity";
 import { formatAmount, formatDelta } from "@/lib/amounts";
 import type { BalanceChange } from "@/lib/balanceHistory";
 import { BLOCKS_PER_LOOKUP, type IncomingLookup, type IncomingTransfer } from "@/lib/chain";
+import type { AccountState } from "@/lib/nodeApi";
 import { type SentPill, type SentTransaction, recipientsOf, sentState } from "@/lib/sentLog";
 import { timeAgo } from "@/lib/timeAgo";
 
@@ -28,7 +29,6 @@ const PILL_CLASS: Record<SentPill, string> = {
   Waiting: "wait",
   Unconfirmed: "wait",
   Replaced: "can",
-  Unknown: "can",
   Refused: "bad",
   Delayed: "wait",
   Released: "now",
@@ -37,8 +37,8 @@ const PILL_CLASS: Record<SentPill, string> = {
 
 interface ActivityListProps {
   items: ActivityItem[];
-  /** The account's nonce as last read; `undefined` before the first read. */
-  senderNonce: number | undefined;
+  /** The nonce and the tip at which the account was read. */
+  sender: Pick<AccountState, "nonce" | "tipHash"> | undefined;
   /** The tip's height, for how deep a block is. */
   tipHeight: number | undefined;
   now: number;
@@ -246,11 +246,11 @@ function rowView(props: ActivityListProps & { item: ActivityItem }): RowView {
 
 function sentView(entry: SentTransaction, mint: boolean, props: ActivityListProps): RowView {
   // A mint's sender is the faucet, whose nonce the wallet does not read.
-  const state = sentState(entry, mint ? undefined : props.senderNonce);
+  const state = sentState(entry, mint ? undefined : props.sender);
   const setup = entry.kind === "setup";
   const sign = mint ? "+" : "−";
   const void_ =
-    state.pill === "Replaced" || state.pill === "Refused" || state.pill === "Unknown" || state.pill === "Dropped";
+    state.pill === "Replaced" || state.pill === "Refused" || state.pill === "Dropped";
   const status = entry.status?.kind === "included" ? entry.status : undefined;
   const recipients = recipientsOf(entry);
   const first = recipients[0] ?? "";

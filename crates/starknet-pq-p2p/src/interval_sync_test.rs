@@ -325,6 +325,7 @@ fn test_a_release_in_a_synced_interval_is_logged_and_counted() {
     let released_status = Ok(Some(DelayedStatus {
         state: DelayedState::Released {
             block_hash: release_block.hash(),
+            height: lister.tip().height,
         },
         release_time: due_time,
     }));

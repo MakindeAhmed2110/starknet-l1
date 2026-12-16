@@ -85,7 +85,7 @@ describe("activityOf", () => {
         height: 12,
         position: 0,
         depth: 20,
-        delayed: { state: "released", reason: undefined, releaseTime: 1_000, blockHash: "0xee", blockHeight: 30 },
+        delayed: { state: "released", reason: undefined, releaseTime: 1_000, blockHeight: 30 },
       },
     });
     // One read spans both blocks: -500 - 1,000 + 2,000. A change that moves the nonce shows what
@@ -127,7 +127,7 @@ describe("activityOf", () => {
         height: 12,
         position: 0,
         depth: 20,
-        delayed: { state: "dropped", reason: "canceled", releaseTime: 1_000, blockHash: "0xee", blockHeight: 30 },
+        delayed: { state: "dropped", reason: "canceled", releaseTime: 1_000, blockHeight: 30 },
       },
     });
     expect(
@@ -207,8 +207,8 @@ describe("activityOf", () => {
       ["minted"],
     ]);
   });
-  it("points out a nonce move at the nonce of a send the node no longer knows", () => {
-    const dropped = sent({ status: { kind: "unknown" } });
+  it("points out a nonce move at the nonce of an absent send", () => {
+    const dropped = sent({ status: { kind: "absent", tipHash: "0xaa" } });
     expect(activityOf(me, [dropped], [change({})]).map((item) => item.kind)).toEqual(["elsewhere", "sent"]);
   });
 
