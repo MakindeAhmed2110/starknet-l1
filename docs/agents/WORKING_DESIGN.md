@@ -185,7 +185,9 @@ item 34 says, with what of it is provisional):
     guardian flag, owner count and delay tag in three bytes. A one-byte index
     can select one of six rows.
     [Complete account policies](ACCOUNT_TX_DESIGN.md#complete-account-policy)
-    encode each list count in one byte. Validate the proposed fields
+    encode each list count in one byte. `BoundedVec` takes a `u16` cap. Caps up
+    to 255 use one count byte. Larger caps use two little-endian bytes, even
+    for an empty list. Validate the proposed fields
     together, then check the guardian address against the sender and every
     key against the network's enabled schemes. The ledger verifies
     [both signature lists](ACCOUNT_TX_DESIGN.md#signatures-under-an-account-policy)

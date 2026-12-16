@@ -10,7 +10,7 @@ use crate::hash::{DIGEST_LEN, Digest};
 /// Most transfers in one transaction: a body holds 0 to 16, and longer lists are rejected when
 /// built or decoded. The value is a placeholder (`docs/agents/WORKING_DESIGN.md`, item 33,
 /// "Bounds on a transaction").
-pub const MAX_RECIPIENTS: usize = 16;
+pub const MAX_RECIPIENTS: usize = Transfers::MAX_LEN;
 /// Bytes of an encoded [`Amount`].
 pub const AMOUNT_BYTES: usize = 16;
 /// Bytes of an encoded [`Nonce`].
@@ -186,7 +186,7 @@ impl Decode for Transfer {
 }
 
 /// The transfers of one transaction, at most [`MAX_RECIPIENTS`].
-pub type Transfers = BoundedVec<Transfer, MAX_RECIPIENTS>;
+pub type Transfers = BoundedVec<Transfer, 16>;
 
 /// Whether every one of `transfers` moves a positive amount (the Amount rule); true of no
 /// transfers. A zero amount would move nothing and create an empty record, which the state

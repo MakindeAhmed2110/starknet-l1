@@ -57,10 +57,14 @@ pub const MAX_COINBASE_TX_BYTES: usize = 16_384;
 
 /// Most hashes on the path from the coinbase transaction to the Bitcoin header's Merkle root.
 /// A Bitcoin block holds fewer than 2^15 transactions.
-pub const MAX_COINBASE_BRANCH_LEN: usize = 32;
+pub const MAX_COINBASE_BRANCH_LEN: usize = CoinbaseBranch::MAX_LEN;
+/// Merkle path from the coinbase to the Bitcoin root.
+pub type CoinbaseBranch = BoundedVec<Sha256dHash, 32>;
 
 /// Most hashes on the path from a chain's leaf to the aux Merkle root (Namecoin's limit).
-pub const MAX_AUX_BRANCH_LEN: usize = 30;
+pub const MAX_AUX_BRANCH_LEN: usize = AuxBranch::MAX_LEN;
+/// Merkle path from a chain leaf to the auxiliary root.
+pub type AuxBranch = BoundedVec<Sha256dHash, 30>;
 
 /// Offset of the Merkle root in a Bitcoin block header: after the version and the previous
 /// block hash.
@@ -367,10 +371,10 @@ pub struct AuxPow {
     pub coinbase_tx: CoinbaseTx,
     /// The sibling hashes from the coinbase transaction, the first leaf, up to the Bitcoin
     /// header's Merkle root.
-    pub coinbase_branch: BoundedVec<Sha256dHash, MAX_COINBASE_BRANCH_LEN>,
+    pub coinbase_branch: CoinbaseBranch,
     /// The sibling hashes from this chain's slot up to the aux Merkle root. Empty when the
     /// miner commits to this chain alone.
-    pub aux_branch: BoundedVec<Sha256dHash, MAX_AUX_BRANCH_LEN>,
+    pub aux_branch: AuxBranch,
     /// The slot the AuxPoW names for this chain in the aux tree. [`Self::check`] refuses one
     /// that is not the chain's, so an AuxPoW that passes names [`expected_slot`].
     pub chain_index: u32,
@@ -545,7 +549,7 @@ fn encode_branch(branch: &[Sha256dHash], out: &mut Vec<u8>) {
 
 /// Reads a Merkle branch of at most `MAX` hashes: a `CompactSize` count in its shortest
 /// encoding, then that many hashes. A count over `MAX` is refused before anything is allocated.
-fn decode_branch<const MAX: usize>(
+fn decode_branch<const MAX: u16>(
     reader: &mut Reader<'_>,
     type_name: &'static str,
 ) -> Result<BoundedVec<Sha256dHash, MAX>, DecodeError> {
@@ -564,12 +568,12 @@ fn decode_branch<const MAX: usize>(
     };
     let within_cap = usize::try_from(num_hashes)
         .ok()
-        .filter(|num_hashes| *num_hashes <= MAX);
+        .filter(|num_hashes| *num_hashes <= usize::from(MAX));
     let Some(num_hashes) = within_cap else {
         return Err(DecodeError::LengthOverCap {
             type_name,
             len: num_hashes,
-            cap: MAX,
+            cap: usize::from(MAX),
         });
     };
     let mut hashes = Vec::with_capacity(num_hashes);

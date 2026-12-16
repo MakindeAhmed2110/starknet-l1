@@ -36,9 +36,13 @@ use crate::hash::DIGEST_LEN;
 use crate::transaction::{Address, KeyHash};
 
 /// Most keys in a definition (AS-N-01). Placeholder.
-pub const MAX_KEYS: usize = 8;
+pub const MAX_KEYS: usize = KeyHashes::MAX_LEN;
+/// Key hashes supplied by a definition change.
+pub type KeyHashes = BoundedVec<KeyHash, 8>;
 /// Most watchtowers in a definition (AS-N-08). Placeholder.
-pub const MAX_WATCHTOWERS: usize = 8;
+pub const MAX_WATCHTOWERS: usize = Watchtowers::MAX_LEN;
+/// Watchtower addresses supplied by a definition change.
+pub type Watchtowers = BoundedVec<Address, 8>;
 
 /// Longest encoded [`AccountDefinition`], in bytes: every list full, a recovery delay and a
 /// guardian. Every field is capped, so no definition encodes longer.
@@ -405,7 +409,7 @@ impl Decode for AccountDefinition {
 pub struct DefinitionChange {
     /// The hashes of the keys that sign from the change on.
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
-    pub key_hashes: Option<BoundedVec<KeyHash, MAX_KEYS>>,
+    pub key_hashes: Option<KeyHashes>,
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub threshold: Option<u8>,
     /// The transfer delay from the change on, in seconds.
@@ -424,7 +428,7 @@ pub struct DefinitionChange {
     )]
     pub recovery_delay: Option<RecoveryDelay>,
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
-    pub watchtowers: Option<BoundedVec<Address, MAX_WATCHTOWERS>>,
+    pub watchtowers: Option<Watchtowers>,
     /// `Some(None)` clears the guardian; `Some(Some(address))` sets it.
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub guardian: Option<Option<Address>>,

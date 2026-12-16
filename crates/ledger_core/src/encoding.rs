@@ -6,8 +6,9 @@
 //! 1. Integers are fixed-width little-endian.
 //! 2. Digests are their raw bytes.
 //! 3. Enums are a one-byte tag followed by the variant's fields; unknown tags are rejected.
-//! 4. A `BoundedVec` encodes its item count as a `u8`. General lists and byte strings use
-//!    a `u32`. Check the count against its cap before reading or allocating items.
+//! 4. A `BoundedVec` count is a `u8` for caps up to 255 and a `u16` for larger caps.
+//!    General lists and byte strings use a `u32`. Check the count against its cap
+//!    before reading or allocating items.
 //! 5. Structs are their fields in declaration order, with no padding. An optional field is one
 //!    byte, 0 for none or 1 for some, then the value when there is one; any other byte is
 //!    rejected.
@@ -214,8 +215,9 @@ pub fn encode_len(len: usize, out: &mut Vec<u8>) {
     out.extend_from_slice(&len.to_le_bytes());
 }
 
-/// Appends `items` as a list: a `u32` count, then each item. For lists whose cap depends on the
-/// place they are used; a type with one fixed cap is a [`BoundedVec`].
+/// Appends a `u32` count followed by the items. Use this for a slice or the items
+/// of a [`BoundedVec`] when the format uses a four-byte count. For a cap-dependent
+/// count, encode the [`BoundedVec`] directly.
 ///
 /// # Panics
 ///
@@ -352,16 +354,21 @@ impl fmt::Display for OverCapError {
 
 impl std::error::Error for OverCapError {}
 
+/// Check the length once when taking ownership of a list.
+fn bounded<T>(items: Vec<T>, cap: usize) -> Result<Vec<T>, OverCapError> {
+    if items.len() > cap {
+        return Err(OverCapError {
+            len: items.len(),
+            cap,
+        });
+    }
+    Ok(items)
+}
+
 impl<const MAX: usize> BoundedBytes<MAX> {
     /// Wraps `bytes`, rejecting more than `MAX` bytes.
     pub fn new(bytes: Vec<u8>) -> Result<Self, OverCapError> {
-        if bytes.len() > MAX {
-            return Err(OverCapError {
-                len: bytes.len(),
-                cap: MAX,
-            });
-        }
-        Ok(Self(bytes))
+        bounded(bytes, MAX).map(Self)
     }
 
     /// The bytes.
@@ -408,22 +415,21 @@ impl<const MAX: usize> Decode for BoundedBytes<MAX> {
     }
 }
 
-/// A vector of at most `MAX` items. Its canonical encoding uses a one-byte item count.
+/// A vector of at most `MAX` items. The declared cap determines the count width.
 /// Other formats, such as Bitcoin branches, supply their own length encoding.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize), serde(transparent))]
-pub struct BoundedVec<T, const MAX: usize>(Vec<T>);
+pub struct BoundedVec<T, const MAX: u16>(Vec<T>);
 
-impl<T, const MAX: usize> BoundedVec<T, MAX> {
-    /// Wraps `items`, rejecting more than `MAX` of them.
+impl<T, const MAX: u16> BoundedVec<T, MAX> {
+    /// Maximum length for allocation and size calculations.
+    pub const MAX_LEN: usize = MAX as usize;
+
+    const SHORT_COUNT: bool = MAX <= u8::MAX as u16;
+
+    /// Wraps `items`, rejecting more than `MAX` items.
     pub fn new(items: Vec<T>) -> Result<Self, OverCapError> {
-        if items.len() > MAX {
-            return Err(OverCapError {
-                len: items.len(),
-                cap: MAX,
-            });
-        }
-        Ok(Self(items))
+        bounded(items, Self::MAX_LEN).map(Self)
     }
 
     /// The items.
@@ -442,25 +448,23 @@ impl<T, const MAX: usize> BoundedVec<T, MAX> {
     }
 }
 
-impl<T: Decode, const MAX: usize> BoundedVec<T, MAX> {
+impl<T: Decode, const MAX: u16> BoundedVec<T, MAX> {
     /// Reads a length-prefixed vector named `type_name` for error messages.
     pub fn decode_named(
         reader: &mut Reader<'_>,
         type_name: &'static str,
     ) -> Result<Self, DecodeError> {
-        const {
-            assert!(
-                MAX <= u8::MAX as usize,
-                "BoundedVec count must fit in one byte"
-            )
+        let count = if Self::SHORT_COUNT {
+            u16::from(reader.read_u8()?)
+        } else {
+            reader.read_u16()?
         };
-        let count = reader.read_u8()?;
         let num_items = usize::from(count);
-        if num_items > MAX {
+        if count > MAX {
             return Err(DecodeError::LengthOverCap {
                 type_name,
                 len: u64::from(count),
-                cap: MAX,
+                cap: Self::MAX_LEN,
             });
         }
         // Every item takes at least one byte, so the remaining input also bounds the count.
@@ -472,24 +476,22 @@ impl<T: Decode, const MAX: usize> BoundedVec<T, MAX> {
     }
 }
 
-impl<T: Encode, const MAX: usize> Encode for BoundedVec<T, MAX> {
+impl<T: Encode, const MAX: u16> Encode for BoundedVec<T, MAX> {
     fn encode_to(&self, out: &mut Vec<u8>) {
-        const {
-            assert!(
-                MAX <= u8::MAX as usize,
-                "BoundedVec count must fit in one byte"
-            )
-        };
-        out.push(
-            u8::try_from(self.len()).expect("length is bounded by MAX which fits in one byte"),
-        );
+        if Self::SHORT_COUNT {
+            out.push(u8::try_from(self.len()).expect("MAX fits in one byte"));
+        } else {
+            u16::try_from(self.len())
+                .expect("MAX is a u16")
+                .encode_to(out);
+        }
         for item in &self.0 {
             item.encode_to(out);
         }
     }
 }
 
-impl<T: Decode, const MAX: usize> Decode for BoundedVec<T, MAX> {
+impl<T: Decode, const MAX: u16> Decode for BoundedVec<T, MAX> {
     fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Self::decode_named(reader, "BoundedVec")
     }

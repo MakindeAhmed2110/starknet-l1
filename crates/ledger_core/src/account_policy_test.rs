@@ -242,7 +242,7 @@ fn key(byte: u8, second: Option<u8>) -> LogicalKey {
     .unwrap()
 }
 
-fn list<T, const MAX: usize>(items: Vec<T>) -> BoundedVec<T, MAX> {
+fn list<T, const MAX: u16>(items: Vec<T>) -> BoundedVec<T, MAX> {
     BoundedVec::new(items).unwrap()
 }
 

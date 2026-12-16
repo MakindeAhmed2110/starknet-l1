@@ -186,7 +186,7 @@ fn key(scheme: SignatureScheme, byte: u8) -> PublicKey {
     PublicKey::new(scheme, &[byte; 32]).unwrap()
 }
 
-fn list<T, const MAX: usize>(values: Vec<T>) -> BoundedVec<T, MAX> {
+fn list<T, const MAX: u16>(values: Vec<T>) -> BoundedVec<T, MAX> {
     BoundedVec::new(values).unwrap()
 }
 

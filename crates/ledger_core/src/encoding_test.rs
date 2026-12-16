@@ -221,10 +221,35 @@ fn test_an_optional_list_is_written_and_read_by_the_callers_functions() {
 }
 
 #[test]
-fn test_bounded_counts_fit_in_one_byte_and_general_lists_keep_four() {
+fn test_the_cap_sets_the_count_width_even_for_empty_lists() {
     type Bytes = BoundedVec<u8, 255>;
+    type Wider = BoundedVec<u8, 256>;
+    let wide = Wider::new(vec![1; 256]).unwrap();
+    assert_eq!(wide.len(), 256);
+    assert_eq!(&wide.encode()[..2], &[0, 1]);
+    assert_eq!(decode_exact::<Wider>(&wide.encode()), Ok(wide));
+    assert_eq!(Wider::new(vec![]).unwrap().encode(), [0, 0]);
+    assert_eq!(
+        decode_exact::<Wider>(&[0]),
+        Err(DecodeError::UnexpectedEnd {
+            needed: 2,
+            remaining: 1
+        })
+    );
+    assert_eq!(
+        decode_exact::<Wider>(&[1, 1]),
+        Err(DecodeError::LengthOverCap {
+            type_name: "BoundedVec",
+            len: 257,
+            cap: 256,
+        })
+    );
     let full = Bytes::new(vec![1; 255]).unwrap();
     let bytes = full.encode();
+    assert_eq!(
+        Bytes::new(vec![1; 256]),
+        Err(OverCapError { len: 256, cap: 255 })
+    );
     assert_eq!(bytes.len(), 256);
     assert_eq!(bytes[0], 255);
     assert_eq!(decode_exact::<Bytes>(&bytes), Ok(full));

@@ -20,7 +20,7 @@ fn sorted_key_hashes(seed_bytes: &[u8]) -> Vec<KeyHash> {
 }
 
 /// `items` as a list of a change, which holds at most `MAX` of them.
-fn bounded<T, const MAX: usize>(items: Vec<T>) -> BoundedVec<T, MAX> {
+fn bounded<T, const MAX: u16>(items: Vec<T>) -> BoundedVec<T, MAX> {
     BoundedVec::new(items).expect("within the cap")
 }
 
@@ -758,7 +758,7 @@ fn a_change_holds_no_more_keys_or_watchtowers_than_a_definition() {
     let too_many_keys =
         sorted_key_hashes(&(1..=u8::try_from(MAX_KEYS + 1).expect("small")).collect::<Vec<_>>());
     assert_eq!(
-        BoundedVec::<KeyHash, MAX_KEYS>::new(too_many_keys),
+        KeyHashes::new(too_many_keys),
         Err(OverCapError {
             len: MAX_KEYS + 1,
             cap: MAX_KEYS
@@ -768,7 +768,7 @@ fn a_change_holds_no_more_keys_or_watchtowers_than_a_definition() {
         &(1..=u8::try_from(MAX_WATCHTOWERS + 1).expect("small")).collect::<Vec<_>>(),
     );
     assert_eq!(
-        BoundedVec::<Address, MAX_WATCHTOWERS>::new(too_many_watchtowers),
+        Watchtowers::new(too_many_watchtowers),
         Err(OverCapError {
             len: MAX_WATCHTOWERS + 1,
             cap: MAX_WATCHTOWERS

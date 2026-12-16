@@ -167,7 +167,7 @@ fn check_role(
     enabled: SchemeSet,
     unsafe_schemes: &[SignatureScheme],
 ) -> Result<(), SignerError> {
-    let mut counted = [false; MAX_LOGICAL_KEYS];
+    let mut counted = [false; MAX_LOGICAL_KEYS as usize];
     for (offset, key) in entries.iter().enumerate() {
         let at = position(offset);
         if !enabled.contains(key.scheme()) {

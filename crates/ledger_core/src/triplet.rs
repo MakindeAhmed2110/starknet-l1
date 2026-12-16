@@ -5,11 +5,11 @@ use core::fmt;
 use crate::{Decode, DecodeError, Delay, Encode, Reader};
 
 /// Each of the two ordered lists in an account policy has this limit.
-pub const MAX_TRIPLETS: usize = 6;
+pub const MAX_TRIPLETS: u16 = 6;
 /// Limit for configurable policies. Each logical key contributes at most one signature.
 /// The current account definition still uses [`crate::MAX_KEYS`] key hashes. The policy
 /// containing a triplet must check the threshold against its own logical key count.
-pub const MAX_LOGICAL_KEYS: usize = 12;
+pub const MAX_LOGICAL_KEYS: u16 = 12;
 
 /// One row, encoded as a guardian flag (0 or 1), an exact owner count and a delay tag.
 /// The containing policy checks that it has enough keys, a guardian if required, and a
@@ -42,7 +42,7 @@ impl Triplet {
         if !guardian_required && owner_threshold == 0 {
             return Err(TripletError::NoSigner);
         }
-        if usize::from(owner_threshold) > MAX_LOGICAL_KEYS {
+        if u16::from(owner_threshold) > MAX_LOGICAL_KEYS {
             return Err(TripletError::TooManyOwners {
                 threshold: owner_threshold,
             });
@@ -134,7 +134,7 @@ pub struct TripletIndex(u8);
 impl TripletIndex {
     /// Returns `None` if no policy could contain that position.
     pub fn new(index: u8) -> Option<Self> {
-        (usize::from(index) < MAX_TRIPLETS).then_some(Self(index))
+        (u16::from(index) < MAX_TRIPLETS).then_some(Self(index))
     }
 
     /// Zero-based position in the list for the signed action.

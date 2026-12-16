@@ -10,7 +10,7 @@ use crate::{
 };
 
 /// Maximum number of distinct watchtower addresses in an account policy.
-pub const MAX_WATCHERS: usize = 6;
+pub const MAX_WATCHERS: u16 = 6;
 
 /// The order of keys is canonical. The order of the two triplet lists and of each key's
 /// slots belongs to the policy, so construction never sorts them.
