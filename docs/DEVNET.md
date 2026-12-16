@@ -294,8 +294,8 @@ account while the node shows that change not yet due.
 
 The same accounts then overdraw: a payment of 1,000,000,000 and, once a block includes it and again
 ahead of the other accounts' turns, a transfer from the account to itself of all its balance but the
-most that transfer can cost in fees. A block takes the second, since a request needs the balance to
-cover only its own fee and amounts, and so it spends the first one's amount while that one waits.
+most that transfer can cost in fees. A block takes the second, since a request that waits needs the
+balance to cover only its own fee, and so it spends the first one's amount while that one waits.
 The release phase pays the first and drops the second for insufficient funds
 (`spq_releases_total{effect="dropped_insufficient_funds"}`), unless the account received enough
 meanwhile to cover both, as when another of these accounts pays it its 1,000,000,000; if it reaches

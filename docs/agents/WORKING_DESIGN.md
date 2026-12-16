@@ -242,10 +242,11 @@ through them (`Executor::apply_kinds`, item 34):
       that second. A zero delay takes effect in the request block.
     - **A transfer waits** the longer of its account's transfer delay and the longest step among the
       alerts active at its block of the watchtowers its account names, never their sum
-      (`ledger_core::action_wait`). With a wait of zero it pays in its block. With a longer one it
-      becomes a row of the queue under `due(now, wait)`: its balance must cover its fee and its amounts,
-      the fee alone is taken, and nothing is reserved. A transfer is invalid while its account has a
-      pending config change that is not due. No release point of a row of the queue overflows: a
+      (`ledger_core::action_wait`). With a wait of zero it pays in its block, so its balance must
+      cover its fee and its amounts. With a longer one it becomes a row of the queue under
+      `due(now, wait)`: its balance must cover its fee alone, whatever its amounts, the fee is taken,
+      and nothing is reserved; the release holds the amounts against the balance. A transfer is
+      invalid while its account has a pending config change that is not due. No release point of a row of the queue overflows: a
       block's timestamp is at most `MAX_BLOCK_TIMESTAMP` (6.3).
     - **A config change** goes to the one slot of its account's config row and waits there: the transfer
       delay when `both` signed it, the owner delay when `owner` did, and the recovery delay when the
@@ -1449,7 +1450,7 @@ A block is valid when every rule below holds. The rules split by what they read:
 | **Authorization**: every signature of the transaction verifies on the body's hash under its key, in one of the network's signature schemes (verified once, on arrival, 4.4), and the hashes of those keys are signers the sender's config in force accepts for the action (item 30) | account state, the transaction | the signatures stateless; the signers **state** |
 | **Release**: the header's `release_commitment` is the root of the final outcomes of the block's release phase (item 30) | account state, the queue of delayed transfers | **state** |
 | **Nonce**: each transaction's nonce equals its sender's nonce at that point of the block | account state | **state** |
-| **Balance**: each sender's balance at that point covers the transaction's debit: amounts sent + `gas × (base_price + priority_fee)` | account state | **state** |
+| **Balance**: each sender's balance at that point covers the transaction's debit: amounts sent in that block + `gas × (base_price + priority_fee)`. A transfer that waits sends none in its block (item 30) | account state | **state** |
 | **Gas**: the header's `gas_used` equals the sum of its transactions' gas, each computed in the state the transaction executes against; the total is `≤ block_gas_limit` | account state, the block's transactions | **state** |
 
 - **Stateless validation** needs the block, its transactions and its ancestors' headers. It runs once for every
@@ -1468,6 +1469,8 @@ A block is valid when every rule below holds. The rules split by what they read:
   |---|---|---|
   | Nonce | the account's nonce at the tip, and one transaction per account | the sender's nonce at that point of the block; an account may have several transactions in a block, with consecutive nonces |
   | Balance | covers the most the transaction can cost: amounts + `gas × price`, with the gas at the tip's state | covers the debit at the block's base price: amounts + `gas × (base_price + priority_fee)`, with the gas at that point of the block |
+
+  In both, the amounts are those the transaction sends in its block: none for a transfer that waits, judged by its wait at the tip in the pool and at its point in a block.
 
   In a block that can include the transaction, `base_price + priority_fee ≤ price`. Gas and
   eligibility can still change after admission. A watchtower can delay a transfer, an alert can

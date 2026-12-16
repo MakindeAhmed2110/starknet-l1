@@ -3,9 +3,9 @@
 use fakes::{FAKE_NETWORK, FakeTxGenerator};
 use ledger_core::{
     AccountAuthorization, AccountDefinition, AccountDelays, ActionBodyError, ConfigInForce,
-    ConfigRowError, DecodeError, DefinitionChange, DelayParams, Encode as _, GasAmount, NetworkId,
-    PendingChange, PendingChangeTiming, PendingNotDue, RecoveryDelay, SignatureScheme, SignerSet,
-    SigningKey, WatchtowerWhitelist, decode_exact,
+    ConfigRowError, DELAYED_ROW_GAS, DecodeError, DefinitionChange, DelayParams, Encode as _,
+    GasAmount, NetworkId, PendingChange, PendingChangeTiming, PendingNotDue, RecoveryDelay,
+    SignatureScheme, SignerSet, SigningKey, WatchtowerWhitelist, decode_exact,
 };
 use std::collections::VecDeque;
 use std::net::{IpAddr, Ipv4Addr};
@@ -8223,11 +8223,26 @@ fn test_a_delayed_transfer_is_released_by_a_later_block_that_commits_to_the_outc
 
 /// The delay of the account of [`node_with_a_waiting_transfer`]: a minute.
 const WAITING_TRANSFER_DELAY_SECONDS: u64 = 60;
-/// The amount of the transfer of [`node_with_a_waiting_transfer`]: most of its account's funds.
+/// The amount of the transfer of [`node_with_a_waiting_transfer`].
 const WAITING_TRANSFER_AMOUNT: u128 = 6_000_000;
-/// An amount the account of [`node_with_a_waiting_transfer`] covers before its transfer is
-/// released and not after.
-const UNCOVERED_AFTER_RELEASE: u128 = 5_000_000;
+/// The priority of the transfer of [`node_with_a_waiting_transfer`]. A next transfer of its
+/// account at this priority has a fee the account covers before the release and not after.
+const WAITING_TRANSFER_PRIORITY: u128 = 2;
+
+/// The fee of a transfer of the account of [`node_with_a_waiting_transfer`], which waits, at
+/// `priority` in a block at the test rules' base price of 1. `transfer_gas` is the gas of a
+/// transfer that pays in its block: [`gas_creating`] before the release, which creates the
+/// recipient's record, and [`gas`] after it.
+fn waiting_transfer_fee(priority: u128, transfer_gas: u128) -> u128 {
+    (1 + priority) * (transfer_gas + u128::from(DELAYED_ROW_GAS))
+}
+
+/// What the release of the transfer of [`node_with_a_waiting_transfer`] leaves its account: a
+/// unit short of the fee of a transfer at [`WAITING_TRANSFER_PRIORITY`], which covers the fee
+/// of one at a lower priority.
+fn balance_left_by_the_release() -> u128 {
+    waiting_transfer_fee(WAITING_TRANSFER_PRIORITY, gas()) - 1
+}
 
 /// A producer whose tip holds the request of a transfer of [`WAITING_TRANSFER_AMOUNT`] from an
 /// account of key 1 whose transfers wait [`WAITING_TRANSFER_DELAY_SECONDS`]. Returns the
@@ -8250,7 +8265,11 @@ fn node_with_a_waiting_transfer_and_candidate_cap(
     .unwrap();
     let sender = address(1);
     let mut config = with_producer(funded(&[]));
-    config.genesis_accounts = vec![(sender, FUNDS)];
+    // The request takes its fee and the release its amount.
+    let funds = waiting_transfer_fee(WAITING_TRANSFER_PRIORITY, gas_creating())
+        + WAITING_TRANSFER_AMOUNT
+        + balance_left_by_the_release();
+    config.genesis_accounts = vec![(sender, funds)];
     config
         .producer
         .as_mut()
@@ -8264,7 +8283,7 @@ fn node_with_a_waiting_transfer_and_candidate_cap(
         1,
         ActionBody {
             sender,
-            ..body(1, 0, 2, 9, WAITING_TRANSFER_AMOUNT)
+            ..body(1, 0, WAITING_TRANSFER_PRIORITY, 9, WAITING_TRANSFER_AMOUNT)
         },
     );
     deliver(&mut node, peer, &first);
@@ -8278,33 +8297,35 @@ fn node_with_a_waiting_transfer_and_candidate_cap(
     node.handle_message(peer, Message::BlockAnnounce(request_block.clone()), NOW + 1);
     node.drain_actions();
     assert_eq!(node.tip().hash, request_block.hash());
+    assert_eq!(
+        *node.account(sender).balance,
+        WAITING_TRANSFER_AMOUNT + balance_left_by_the_release()
+    );
     let due_time = requested_at + WAITING_TRANSFER_DELAY_SECONDS;
     (node, peer, first, due_time)
 }
 
-/// The next transfer of the account of [`node_with_a_waiting_transfer`], of `amount`, with
-/// `priority`.
-fn next_transfer(first: &Transaction, priority: u128, amount: u128) -> Transaction {
+/// The next transfer of the account of [`node_with_a_waiting_transfer`], with `priority` and
+/// of [`WAITING_TRANSFER_AMOUNT`] again. It waits too, so it is valid where the balance covers
+/// its fee ([`waiting_transfer_fee`]), whatever its amount.
+fn next_transfer(first: &Transaction, priority: u128) -> Transaction {
     signed_by(
         1,
         ActionBody {
             sender: first.action_body().sender,
-            ..body(1, 1, priority, 9, amount)
+            ..body(1, 1, priority, 9, WAITING_TRANSFER_AMOUNT)
         },
     )
 }
 
 #[test]
 fn test_admission_reads_the_tip_alone_and_a_transaction_that_fails_in_a_template_is_dropped() {
-    const FIRST_AMOUNT: u128 = WAITING_TRANSFER_AMOUNT;
-    const SECOND_AMOUNT: u128 = UNCOVERED_AFTER_RELEASE;
     let (mut node, peer, first, due_time) = node_with_a_waiting_transfer();
-    let sender = first.action_body().sender;
 
-    // The account's next transfer is covered on the tip's state, where the first has not
-    // been released: it is admitted, and a block stamped before the release holds it.
-    let second = next_transfer(&first, 2, SECOND_AMOUNT);
-    assert!(*node.account(sender).balance < FIRST_AMOUNT + SECOND_AMOUNT);
+    // The fee of the account's next transfer is covered on the tip's state, where the first
+    // has not been released: it is admitted, and a block stamped before the release holds it.
+    // Its amount is covered nowhere, with the first one's promised, and is not looked at.
+    let second = next_transfer(&first, WAITING_TRANSFER_PRIORITY);
     deliver(&mut node, peer, &second);
     assert!(node.pool().contains(second.tx_hash()));
     node.tick(due_time - 1);
@@ -8330,8 +8351,8 @@ fn test_admission_reads_the_tip_alone_and_a_transaction_that_fails_in_a_template
     );
 
     // The block stamped at the release time releases the first transfer, which leaves the
-    // second one uncovered: it fails in the template, and is dropped from the pool and from
-    // the tables.
+    // second one's fee uncovered: it fails in the template, and is dropped from the pool and
+    // from the tables.
     node.tick(due_time);
     let releasing = templates(&node.drain_actions())
         .pop()
@@ -8364,7 +8385,7 @@ fn test_admission_reads_the_tip_alone_and_a_transaction_that_fails_in_a_template
     );
     node.drain_actions();
     assert_eq!(node.tip().hash, release_block.hash());
-    assert_eq!(balance(&node, 9), FIRST_AMOUNT);
+    assert_eq!(balance(&node, 9), WAITING_TRANSFER_AMOUNT);
     assert_eq!(
         node.submit_transaction(by_recipient, due_time),
         SubmitOutcome::Placed(Placement::Pool)
@@ -8374,7 +8395,7 @@ fn test_admission_reads_the_tip_alone_and_a_transaction_that_fails_in_a_template
 #[test]
 fn test_a_candidate_that_lists_a_transaction_a_later_template_dropped_is_still_mined() {
     let (mut node, peer, first, due_time) = node_with_a_waiting_transfer();
-    let second = next_transfer(&first, 2, UNCOVERED_AFTER_RELEASE);
+    let second = next_transfer(&first, WAITING_TRANSFER_PRIORITY);
     deliver(&mut node, peer, &second);
     node.tick(due_time - 1);
     let before_release = templates(&node.drain_actions())
@@ -8422,7 +8443,7 @@ fn test_a_proof_for_a_candidate_many_templates_old_stores_its_block_with_a_dropp
     /// the candidate however many they are.
     const NUM_LATER_TEMPLATES: u64 = 17;
     let (mut node, peer, first, due_time) = node_with_a_waiting_transfer();
-    let second = next_transfer(&first, 2, UNCOVERED_AFTER_RELEASE);
+    let second = next_transfer(&first, WAITING_TRANSFER_PRIORITY);
     deliver(&mut node, peer, &second);
     node.tick(due_time - 1);
     let candidate = node.candidate_for(address(50), due_time - 1).unwrap();
@@ -8491,7 +8512,7 @@ fn kept_candidate_txs(node: &TestNode) -> Vec<(TxHash, Transaction)> {
 fn test_a_dropped_transaction_is_kept_until_the_book_forgets_the_last_candidate_listing_it() {
     let (mut node, peer, first, due_time) =
         node_with_a_waiting_transfer_and_candidate_cap(CandidateCap::new(2).unwrap());
-    let second = next_transfer(&first, 2, UNCOVERED_AFTER_RELEASE);
+    let second = next_transfer(&first, WAITING_TRANSFER_PRIORITY);
     deliver(&mut node, peer, &second);
     node.tick(due_time - 1);
     // A full book: both candidates list the second transfer.
@@ -8538,7 +8559,7 @@ fn test_a_dropped_transaction_is_kept_until_the_book_forgets_the_last_candidate_
 #[test]
 fn test_a_failed_switch_to_a_fork_keeps_the_candidates_of_the_tip_and_their_transactions() {
     let (mut node, peer, first, due_time) = node_with_a_waiting_transfer();
-    let second = next_transfer(&first, 2, UNCOVERED_AFTER_RELEASE);
+    let second = next_transfer(&first, WAITING_TRANSFER_PRIORITY);
     deliver(&mut node, peer, &second);
     node.tick(due_time - 1);
     let candidate = node.candidate_for(address(50), due_time - 1).unwrap();
@@ -8585,7 +8606,7 @@ fn test_a_failed_switch_to_a_fork_keeps_the_candidates_of_the_tip_and_their_tran
 #[test]
 fn test_a_dropped_transaction_that_no_candidate_lists_is_not_kept() {
     let (mut node, peer, first, due_time) = node_with_a_waiting_transfer();
-    let second = next_transfer(&first, 2, UNCOVERED_AFTER_RELEASE);
+    let second = next_transfer(&first, WAITING_TRANSFER_PRIORITY);
     deliver(&mut node, peer, &second);
     // A template lists the second transfer, and no candidate is made of it.
     node.tick(due_time - 1);
@@ -8617,7 +8638,7 @@ fn test_a_dropped_transaction_that_no_candidate_lists_is_not_kept() {
 #[test]
 fn test_a_tip_change_forgets_every_transaction_kept_for_a_candidate() {
     let (mut node, peer, first, due_time) = node_with_a_waiting_transfer();
-    let second = next_transfer(&first, 2, UNCOVERED_AFTER_RELEASE);
+    let second = next_transfer(&first, WAITING_TRANSFER_PRIORITY);
     deliver(&mut node, peer, &second);
     node.tick(due_time - 1);
     let candidate = node.candidate_for(address(50), due_time - 1).unwrap();
@@ -8649,12 +8670,11 @@ fn test_a_tip_change_forgets_every_transaction_kept_for_a_candidate() {
 
 #[test]
 fn test_a_waiting_transaction_takes_the_place_of_one_dropped_in_a_template() {
-    const COVERED_AFTER_RELEASE: u128 = 1_000;
     let (mut node, _, first, due_time) = node_with_a_waiting_transfer();
-    // A transfer the release leaves covered is replaced in the pool by one of a higher price
-    // and priority that it leaves uncovered, and waits, a second before the release.
-    let covered = next_transfer(&first, 1, COVERED_AFTER_RELEASE);
-    let uncovered = next_transfer(&first, 2, UNCOVERED_AFTER_RELEASE);
+    // A transfer whose fee the release leaves covered is replaced in the pool by one of a
+    // higher priority whose fee it leaves uncovered, and waits, a second before the release.
+    let covered = next_transfer(&first, WAITING_TRANSFER_PRIORITY - 1);
+    let uncovered = next_transfer(&first, WAITING_TRANSFER_PRIORITY);
     for transaction in [&covered, &uncovered] {
         assert_eq!(
             node.submit_transaction(transaction.clone(), due_time - 1),

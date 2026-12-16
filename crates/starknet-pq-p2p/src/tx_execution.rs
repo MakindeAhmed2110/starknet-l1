@@ -167,8 +167,9 @@ pub enum TxFailure {
     TimestampPastBound { timestamp: u64 },
     /// The price is below the block's base price.
     PriceBelowBase,
-    /// The sender's balance does not cover what the transaction sends and its fee. A transfer
-    /// that waits must cover its amounts too, though only its fee is taken then.
+    /// The sender's balance does not cover what the transaction takes in its block: its fee,
+    /// and for a transfer that pays in its block its amounts. A transfer that waits takes its
+    /// fee alone, and its amounts are held against the balance at its release.
     Balance,
     /// An amount, a fee, a balance, a nonce or a cancel count does not fit its type.
     Overflow,
@@ -392,9 +393,19 @@ impl CheckedAction<'_> {
         self.body.sender
     }
 
-    /// The fee of the action at `gas` units, at the prices of its body.
-    fn fee(&self, pricing: Pricing, gas: GasAmount) -> Result<Fee, TxFailure> {
-        fee_of(pricing, gas, self.body.price, self.body.priority)
+    /// Checks 6 and 7 of the module's list, for every action: takes from the sender's balance
+    /// `amounts_sent` and the fee of the action at `gas` units, at the prices of its body, and
+    /// returns that fee. `amounts_sent` is what the action pays its recipients in this block:
+    /// zero for an action that pays none now.
+    fn charge(
+        &mut self,
+        pricing: Pricing,
+        gas: GasAmount,
+        amounts_sent: Amount,
+    ) -> Result<Fee, TxFailure> {
+        let fee = fee_of(pricing, gas, self.body.price, self.body.priority)?;
+        self.sender.balance = balance_after(self.sender.balance, amounts_sent, fee.total)?;
+        Ok(fee)
     }
 
     /// The tip cap of a config change and of an alert: the body's `priority` is at most
@@ -451,9 +462,10 @@ fn execute_action(
 
 /// A transfer is refused while its account has a pending change that is not due. Otherwise
 /// it waits the longer of the account's transfer delay and the longest alert step active
-/// among its watchtowers. With no wait it pays its recipients in its block. With one it
-/// becomes a row of the queue under the time it is due: its balance must cover its fee and
-/// its amounts, the fee alone is taken, and the amounts move when a block releases the row.
+/// among its watchtowers. With no wait it pays its recipients in its block, so its balance
+/// must cover its amounts and its fee. With one it becomes a row of the queue under the time
+/// it is due: its balance must cover its fee alone, whatever its amounts, which move when a
+/// block releases the row if the balance covers them then.
 fn request_transfers(
     state: &mut BlockState<'_, impl StateStorage>,
     params: &ExecutionParams,
@@ -469,13 +481,13 @@ fn request_transfers(
     let active_alert_step_seconds =
         longest_active_alert_step_seconds(state, params, now, definition)?;
     let wait_seconds = transfer_wait_seconds(definition, active_alert_step_seconds);
+    // Refused here for a transfer that waits too: the release sums the amounts of its row.
     let total = total_of(transfers)?;
     if wait_seconds == 0 {
         // Its gas is in the state it executes against: before it changes anything.
         let effect = GasEffect::pays(transfers, |address| state.account_exists(*address));
         let gas = action_gas(action.body, action.num_signatures, effect);
-        let fee = action.fee(pricing, gas)?;
-        action.sender.balance = balance_after(action.sender.balance, total, fee.total)?;
+        let fee = action.charge(pricing, gas, total)?;
         state.set_account(action.address(), action.sender);
         pay(state, transfers)?;
         return Ok(fee.outcome(gas, None));
@@ -498,11 +510,9 @@ fn request_transfers(
         action.num_signatures,
         GasEffect::delays(&delayed_transfer),
     );
-    let fee = action.fee(pricing, gas)?;
-    // The balance covers the fee and the amounts, and only the fee is taken: nothing is
-    // reserved for the release.
-    balance_after(action.sender.balance, total, fee.total)?;
-    action.sender.balance = balance_after(action.sender.balance, Amount(0), fee.total)?;
+    // The amounts are not held against the balance here and nothing is reserved: the
+    // release pays them if the balance covers them then, and drops the transfer otherwise.
+    let fee = action.charge(pricing, gas, Amount(0))?;
     state.set_account(action.address(), action.sender);
     state
         .push_delayed_transfer(release_time, delayed_transfer)
@@ -547,8 +557,7 @@ fn request_change(
         action.num_signatures,
         GasEffect::writes(&changed),
     );
-    let fee = action.fee(pricing, gas)?;
-    action.sender.balance = balance_after(action.sender.balance, Amount(0), fee.total)?;
+    let fee = action.charge(pricing, gas, Amount(0))?;
     let address = action.address();
     let config = action
         .config
@@ -596,8 +605,7 @@ fn request_alert(
     };
     action.check_tip_cap(delay_params.tip_caps().max_alert_tip)?;
     let gas = action_gas(action.body, action.num_signatures, GasEffect::NOTHING);
-    let fee = action.fee(pricing, gas)?;
-    action.sender.balance = balance_after(action.sender.balance, Amount(0), fee.total)?;
+    let fee = action.charge(pricing, gas, Amount(0))?;
     action.sender.alert_level = level;
     action.sender.alert_raised_at = raised_at;
     state.set_account(watchtower, action.sender);

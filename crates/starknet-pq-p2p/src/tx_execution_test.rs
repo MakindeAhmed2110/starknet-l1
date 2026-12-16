@@ -981,17 +981,17 @@ fn test_a_transfer_to_a_record_that_exists_pays_for_no_record() {
 }
 
 #[test]
-fn test_a_transfer_that_waits_needs_a_balance_that_covers_its_fee_and_its_amounts() {
+fn test_a_transfer_that_waits_needs_a_balance_that_covers_its_fee_whatever_its_amounts() {
     let (mut world, guardian, alice) = guarded_world();
     let tx = transfer(&alice, 1, &[(fresh(0x51), 700)]).by_both(&guardian);
     let gas = world.check(START, &tx).unwrap();
-    // A unit short of the fee and the amount.
-    world.set_balance(alice.address, fee(gas) + 700 - 1);
+    // A unit short of the fee.
+    world.set_balance(alice.address, fee(gas) - 1);
     assert_eq!(world.failure(START, &tx), TxFailure::Balance);
-    // Exactly the fee and the amount: accepted, and the amount stays in the balance.
-    world.set_balance(alice.address, fee(gas) + 700);
+    // Exactly the fee, and no unit of the amount: accepted, and the fee is taken.
+    world.set_balance(alice.address, fee(gas));
     world.apply(START, &[tx]).unwrap();
-    assert_eq!(world.balance(alice.address), 700);
+    assert_eq!(world.balance(alice.address), 0);
     assert_eq!(world.queue().len(), 1);
 }
 

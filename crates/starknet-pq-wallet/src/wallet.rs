@@ -1120,6 +1120,9 @@ impl Wallet {
             // still in its balance: they are promised, and the order may not spend them.
             (amounts, self.promised(account))
         };
+        // Stricter than the node on purpose. A block includes a transfer that waits when the
+        // balance covers its fee alone, but the release drops one the balance cannot pay: the
+        // wallet sends only transfers it can pay in full.
         let needed = action_max_cost(&body, max_gas)
             .zip(promised)
             .and_then(|(max_cost, promised)| max_cost.checked_add(promised));

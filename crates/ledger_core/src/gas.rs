@@ -332,10 +332,11 @@ pub fn action_max_gas(body: &ActionBody, num_signatures: NumRequiredSignatures) 
     action_gas(body, num_signatures, effect)
 }
 
-/// The most the sender's balance must cover for a block to include `body` at `gas` units: its
-/// transfers, whether they pay in the block or wait, plus `gas` at its `price`. A transfer
-/// that waits is debited the fee alone, and its amounts when it is released. A change or an
-/// alert transfers nothing.
+/// The most `body` can take from the sender's balance at `gas` units, which a sender budgets
+/// for: the amounts of its transfers plus `gas` at its `price`. A block charges less when its
+/// fee per unit of gas is below `price`, and it takes the amounts of a transfer that pays in
+/// it. A transfer that waits is charged its fee alone in its block and debited its amounts
+/// when it is released. A change or an alert transfers nothing.
 /// `None` if the sum overflows a `u128`, which no balance covers.
 pub fn action_max_cost(body: &ActionBody, gas: GasAmount) -> Option<Amount> {
     let fees = max_fee(gas, body.price)?;

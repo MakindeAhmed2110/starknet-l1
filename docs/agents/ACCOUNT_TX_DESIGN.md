@@ -705,14 +705,17 @@ A block's execution starts with it, before the block's first transaction, on the
 
 **The request.** A transfer whose wait is not zero is a transfer that waits:
 
-- it is valid only when the sender's balance covers its fee and its amounts at that block. This reserves
-  nothing (2.1);
+- it is valid only when the sender's balance covers its fee at that block. Its amounts are not held
+  against the balance then, whatever they are and whatever the account's other waiting transfers
+  promise: a transfer of 200 from an account that holds 100 enters the queue. Nothing is reserved (2.1),
+  and the release checks the amounts (step 5);
 - it writes its row under `due(timestamp, wait)`, with `wait` as in step 4: an alert that is active at the
   request counts at the request;
 - it pays its whole fee in this block, the weight of its release included (4.2).
 
 A transfer whose wait is zero pays in its block, and never enters the queue; only an account with
-no guardian can have one (6.1).
+no guardian can have one (6.1). It is valid only when the sender's balance covers its fee and its
+amounts at that block.
 
 ### 4.2 How many a block releases
 
@@ -942,8 +945,9 @@ nodes store the chain in storage format 1.
   behind it, on a budget below the heavy row's weight, nothing is released.
 - A due row whose sender cannot pay the amounts pays nothing. The commitment records
   `rejected` and the status index records `insufficient_funds`.
-- A request whose balance covers the fee and the amounts exactly is accepted, and one a unit short is
-  refused.
+- A transfer that pays in its block is accepted when its balance covers the fee and the amounts
+  exactly, and refused a unit short. A transfer that waits is accepted when its balance covers the
+  fee exactly, whatever its amounts, and refused a unit short.
 - The trivial change is valid, raises the cancel count and blocks transfers; a queued transfer it cancels
   is dropped at its release time.
 - Each row of 3.4 and 3.8, at the boundary: the last second before the time a change is due or the spacing
