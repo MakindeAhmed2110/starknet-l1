@@ -192,6 +192,12 @@ item 34 says, with what of it is provisional):
     over one ID and checks the supplied public keys against the two
     accounts independently.
 
+    The library's [policy transaction format](ACCOUNT_TX_DESIGN.md#policy-transaction-encoding)
+    signs the selected triplet index on transfers and configuration changes.
+    Alerts carry just the level. Under the policy domain `SNPQ/TX/POLICY/v0`,
+    the signing hash covers the network ID followed by the body, which
+    starts with the transaction version.
+
     The library's [pending policy rule](ACCOUNT_TX_DESIGN.md#replacing-a-pending-policy)
     compares base delays and enforces five minutes between equal-delay
     requests. Current transactions still follow the signer rules in item 30.

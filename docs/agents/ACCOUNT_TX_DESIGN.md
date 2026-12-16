@@ -140,6 +140,42 @@ and no watchers.
 It can guard another account with one signature. It cannot issue alerts.
 The first stored policy replaces every field, including disabled roles.
 
+### Policy transaction encoding
+
+The ledger library encodes a `PolicyTransaction` as a `PolicyBody` followed
+by the two signature lists below. The node still reads the format in
+section 5.1.
+
+The body starts with version (one byte), sender (32 bytes), nonce (eight
+bytes), price and priority (16 bytes each). Integers are little-endian.
+The next byte selects the payload.
+
+| Tag | Payload |
+|---|---|
+| 0 | Transfer triplet index, then a one-byte count and up to 16 recipient and amount pairs. |
+| 1 | ChangeConfig triplet index, then the complete proposed account policy. |
+| 2 | Alert level as a delay tag. Zero clears the alert. |
+
+Each index occupies one byte from 0 through 5. A decoded index can still
+refer to a missing row. The decoder accepts all known delay tags. Only
+0 and 3–9 are valid alert levels. The final body field is a metadata
+flag, 0 for absent or 1 followed by 32 bytes.
+
+Before signature and state checks, call `PolicyBody::check`. It requires at
+least one transfer and a positive amount for every recipient, checks the
+alert level, or checks the proposed policy against the sender and enabled
+schemes. Checking whether the selected triplet exists needs the active policy.
+
+The caller supplies the network ID. Hash its eight little-endian bytes
+followed by the encoded body under `SNPQ/TX/POLICY/v0`. This domain keeps a
+policy signature separate from a signer-set signature even if their hash
+inputs would otherwise be identical. Both roles sign the same transaction ID.
+Neither signature list contributes to it. The network ID takes no space on the wire.
+
+A full configuration change with metadata has a 1,181-byte body.
+With two counts and 24 entries of 17,121 bytes each, the signed
+transaction occupies 412,087 bytes.
+
 ### Signatures under an account policy
 
 The library checks each role in two stages. `RoleLists<Authorization>`
