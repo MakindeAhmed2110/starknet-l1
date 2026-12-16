@@ -65,12 +65,7 @@ impl AccountPolicyState {
         let pending = resolved
             .and_then(|view| view.pending)
             .map(|(change, _)| change);
-        let watcher_delay = active
-            .watchers()
-            .iter()
-            .filter_map(|&address| watcher(address).current().map(|alert| alert.level()))
-            .max()
-            .unwrap_or(Delay::Zero);
+        let watcher_delay = active.watcher_delay(watcher);
         let request = PendingPolicyChange::schedule(
             active,
             pending,

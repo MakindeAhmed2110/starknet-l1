@@ -36,6 +36,7 @@ pub mod metadata;
 pub mod pending_change;
 pub mod pending_policy_change;
 pub mod policy_authorization;
+pub mod policy_execution;
 pub mod policy_transaction;
 pub mod quantities;
 pub mod role_lists;
@@ -101,6 +102,9 @@ pub use metadata::{METADATA_BYTES, Metadata};
 pub use pending_change::PendingChange;
 pub use pending_policy_change::{PendingPolicyChange, PolicyChangeError};
 pub use policy_authorization::{PolicyAction, SignerError};
+pub use policy_execution::{
+    PreparationError, PreparedAction, ReleaseDecision, prepare_action, release_decision,
+};
 pub use policy_transaction::{
     PolicyBody, PolicyBodyError, PolicyPayload, PolicyTransaction, PolicyTransactionError,
 };

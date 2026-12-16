@@ -9,7 +9,7 @@ the recommendations in part 7.
 
 ### Triplet encoding
 
-The sections through [Replacing a pending policy](#replacing-a-pending-policy)
+The sections through [Policy execution](#policy-execution)
 describe the configurable policy types in `ledger_core`. The node uses the
 [current account model](#current-account-model). Its signed action body
 includes a signer set (section 5.1), and its stored `AccountDefinition`
@@ -243,6 +243,31 @@ A read replays raises from the stored policy's watchers. At the resulting
 deadline it returns the proposed policy with no pending change. Only the
 next accepted request rewrites the row. The node still uses the account
 model below.
+
+### Policy execution
+
+In `ledger_core`, `prepare_action` checks the verified signer lists against
+the sender and any required guardian at the same block position. It returns
+the new watcher row or policy row for an accepted alert or configuration
+request. A pending policy blocks outgoing transfers until activation.
+
+A configurable policy may name any watcher address. To issue alerts, the
+watcher must enable `threshold_as_watcher` in its own policy. The whitelist
+in section 6.3 applies only to the current account model below.
+
+The library checks the transfer sum even when payment has to wait. The
+longer of the signed row's delay and the current watcher levels determines
+the wait. Under the configurable policy, a queued request requires only
+the fee at admission and inclusion. It records the deadline and the
+sender's cancellation count. An immediate payment also requires the
+principal. The live node's request check in section 4.1 still requires
+both amounts in either case.
+
+For a due request, `release_decision` checks cancellation first. A higher
+alert can postpone payment until the original request time plus the alert
+duration. Otherwise the caller can attempt payment from the current balance.
+These functions compute decisions without writing state. The node still
+executes the account model below.
 
 ### Current account model
 

@@ -5,8 +5,8 @@ use core::fmt;
 use std::collections::BTreeSet;
 
 use crate::{
-    Address, BoundedVec, Decode, DecodeError, Encode, LogicalKey, MAX_LOGICAL_KEYS, MAX_TRIPLETS,
-    Reader, SchemeSet, Triplet, decode_option, encode_option,
+    Address, BoundedVec, Decode, DecodeError, Delay, Encode, LogicalKey, MAX_LOGICAL_KEYS,
+    MAX_TRIPLETS, Reader, SchemeSet, Triplet, WatcherState, decode_option, encode_option,
 };
 
 /// Maximum number of distinct watchtower addresses in an account policy.
@@ -210,6 +210,15 @@ impl<'a> PolicyRef<'a> {
             Self::Initial => &[],
             Self::Stored(policy) => policy.watchers.as_slice(),
         }
+    }
+
+    /// Longest current alert among this policy's watchers. A cleared alert has no delay.
+    pub fn watcher_delay<'w>(self, mut watcher: impl FnMut(Address) -> &'w WatcherState) -> Delay {
+        self.watchers()
+            .iter()
+            .filter_map(|&address| watcher(address).current().map(|alert| alert.level()))
+            .max()
+            .unwrap_or(Delay::Zero)
     }
 
     /// How many signatures this account must supply as a guardian. None disables the role.
