@@ -220,9 +220,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// verifies on the transaction hash under the key it comes with
     /// ([`Transaction::verify_signatures`]).
     /// Whether those keys are the ones the configs in force ask for is execution's check.
-    /// Checked once, on arrival; an invalid verdict is kept (across a reorg: design §4.9,
-    /// open). `metrics.signatures_verified` counts each signature checked, whether or not it
-    /// verifies.
+    /// A cached failure for the same transaction ID and authorization bytes survives a reorg.
+    /// `metrics.signatures_verified` counts each signature checked, whether or not it verifies.
     pub(super) fn authorization_verifies(&mut self, transaction: &Transaction) -> bool {
         let num_signatures = transaction.num_signatures();
         let verdict_key = (transaction.tx_hash(), authorization_digest(transaction));

@@ -105,8 +105,8 @@ const _: () = assert!(RECOVERED_ACCOUNT_INDEX % 2 == 1 && !has_long_delay(RECOVE
 /// [`FUNDED_TRANSFER_DELAY_SECS`], the shortest recovery delay an account may set, since a
 /// recovery delay is at least the owner delay.
 pub const FUNDED_RECOVERY_DELAY_SECS: u64 = FUNDED_TRANSFER_DELAY_SECS;
-/// The most funded accounts that are watchtowers ([`ChainParams::watchtower_indexes`]): enough for a
-/// follower to name more than one, and for a test to raise and lower alerts of several at once.
+/// Maximum number of funded accounts selected by [`ChainParams::watchtower_indexes`]
+/// for the devnet watchtower whitelist.
 pub const NUM_WATCHTOWERS: u64 = 3;
 /// Accounts the genesis state funds when a network names no number, so that transactions can
 /// be sent from the first block.

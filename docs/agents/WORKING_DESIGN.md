@@ -52,11 +52,12 @@ Nonce, balance, fees, gas and authorization:
     implementation design says otherwise, it wins. No rule of the ledger reads them: only what says
     an amount in another unit does (6.8).
 16. Gas charges for verifying the authorization: one signature verification under the default definition.
-17. An authorization is checked against the sender's definition, so it is a state rule. It is verified once, when
-    the transaction arrives, and not again: an account has one live transaction. What a reorg changes is open
-    (4.9).
-18. Admission checks the nonce, then the balance, then the authorization, and a ban for an invalid authorization
-    is the node's policy, not a protocol rule.
+17. Signature verification uses the supplied keys and transaction hash. A reorg cannot change
+    that result. Execution separately checks the keys against the sender's and any required
+    guardian's definitions in force at that point in the block (4.1).
+18. For ordinary peer offers the node checks state and replacement rules before verifying
+    signatures. A copy listed by a pending block can skip those admission checks (4.4).
+    Banning a peer for an invalid signature is node policy (4.8).
 
 For the base-price update in integers:
 
@@ -569,7 +570,8 @@ step):
       tip's timestamp, the time admission judges at: the stored config, the config in force, the cancel
       count, the pending change with its own due time, the end of an alert's hold on it and whether it is
       due, and whether transfers are blocked. Without a config row both definitions show the
-      initial key, even for an unknown address. Reading creates no row. The other methods of the account design are not built.
+      initial key, even for an unknown address. Reading creates no row. Section 4.4 of
+      `ACCOUNT_TX_DESIGN.md` describes block, status and account reads.
 
 35. **A block commits to the copy of each transaction it holds.** A transaction's ID is the hash of its body
     alone, so it does not say which signed copy a block holds. Each entry of a block's transaction list is the
@@ -632,11 +634,11 @@ an account's record at the tip and its pool transaction, the tip, a block (decod
 canonical bytes of its header, of its transactions' bodies and of its AuxPoW beside, so a client can check
 them against the block's hash and its transactions' IDs itself, each the hash of those bytes, and check the
 block's proof of work),
-where the node holds a transaction,
-and the submission of a transaction as its canonical bytes, each reason for a refusal under a code of its own.
-Its reads take a turn of the node's service loop, and it verifies a submitted signature before the loop sees the
-transaction; the methods for the transaction kinds of item 30, the stream of blocks and the lookups they need
-are not built. Not implemented yet: a slot
+transaction status and submission of canonical transaction bytes. Transfers, config changes and alerts
+share the same submission method. The node checks signatures before the service loop processes the
+submission. Reads take one turn of the loop. Clients poll for blocks.
+
+The node still lacks a separate slot
 class for wallet connections (1.2); TLS and session authentication, and discovery wiring (section 1), so a
 node's peers are a configured list of addresses or names; a miner on real Bitcoin mining software: the miner
 (`starknet-pq-miner`, item 24) works on a simulated Bitcoin mining job that commits to this chain alone, and an
@@ -1437,14 +1439,11 @@ A block is valid when every rule below holds. The rules split by what they read:
 - **State validation** is the executor applying the block to `accounts` (4.2). It runs **only when the block joins
   the current chain**: when it extends the tip, or when the node switches to its branch (4.6). A block of a side
   branch is stored with its state unchecked.
-- **The Authorization rule is a state rule**: the definition it is checked under is the sender's, the default
-  one in the first version, which is implicit in the address (item 29). It
-  is verified **once**, when the transaction arrives, under the sender's definition at the tip, and the verdict is
-  kept. An account has one live transaction, and along one chain a definition changes only by a transaction of the
-  account, which uses the nonce, so the verdict holds for as long as the transaction is live there. Across a reorg
-  it may not: *open* (4.9). Under the transaction kinds of item 30 a definition can also change without the
-  account's nonce (*Pool rules and block rules* below). In the first version every definition is the default one, so the check is
-  `sender = H(public key)` and a valid signature, and it gives the same answer on every branch.
+- **Authorization has two checks.** The node verifies each signature against the public key
+  supplied with it and the transaction hash (4.4). This check is independent of account state.
+  Execution checks the signing keys against the sender's and any required guardian's definitions
+  in force at that transaction's position in the block. A config change can affect this second
+  check even when the signatures still verify.
 - **Pool rules and block rules.** The pool is stricter than a block:
 
   | | Pool (admission, 4.4) | Block (this table) |
@@ -1452,16 +1451,10 @@ A block is valid when every rule below holds. The rules split by what they read:
   | Nonce | the account's nonce at the tip, and one transaction per account | the sender's nonce at that point of the block; an account may have several transactions in a block, with consecutive nonces |
   | Balance | covers the most the transaction can cost: amounts + `gas × price`, with the gas at the tip's state | covers the debit at the block's base price: amounts + `gas × (base_price + priority_fee)`, with the gas at that point of the block |
 
-  The bound checked at admission still holds at inclusion: `base_price + priority_fee ≤ price` in
-  every block that may include the transaction, and along one chain its gas cannot rise, since a record is never
-  removed and the sender's definition changes only by a transaction of the account, which uses the nonce. A
-  revert can raise it: the pool is checked again (E6).
-
-  The transaction kinds of item 30 lose this. Along one chain a transaction's gas, and whether it is valid at
-  all, can change through another account (a watchtower whose alert turns a transfer that pays now into one
-  that waits, or a guardian whose config changes) and through time alone: an alert expires, and the
-  account's own pending config change becomes due, without any transaction. How
-  the pool and the template follow such changes is *open* (4.9); what a node does until then is item 34.
+  In a block that can include the transaction, `base_price + priority_fee ≤ price`. Gas and
+  eligibility can still change after admission. A watchtower can delay a transfer, an alert can
+  expire or a new definition can take effect. The producer executes the selection against the
+  candidate block's state and timestamp (6.2). E6 describes pool checks after a tip change.
 - **Gas is stateful**: a function of the body and of the state the transaction
   executes against, under the cost schedule in force, computed before the transaction executes. Its parts are
   the authorization (one signature verification per signer the config in force asks for), a fixed
@@ -1640,7 +1633,7 @@ answering an earlier `GetTxs` for that ID), and the request waits for its reply 
    are the ones the configs in force ask for is a rule of execution (steps 3 and 4).
    - **Invalid → E2:** cache the pair in `invalid_signatures`, ask the next fallback announcer, and, as the node's
      *policy*, **ban** the peer that sent it (4.8).
-   - **Valid →** the verdict is kept and the authorization is not verified again (4.1; a reorg: *open*, 4.9).
+   - **Valid →** the node can reuse the signature check. Execution still checks the signing keys (4.1).
 
    The transaction is now valid on the tip's state → **pool**. The pool holds **one transaction per account: the
    one with the account's next free nonce**. If it already holds one for this sender, the new one passed the
@@ -1892,35 +1885,9 @@ The actions:
   invalid authorization, a full pool): per-peer rate limits.
 - **Undo depth**. How many blocks back the node keeps undo records (`block_undo`, 4.2), and so how
   deep a reorg it can follow; and what it does on a reorg deeper than that. On testnet every record is kept.
-- **A transaction that changes the account's definition** (not supported in the first version). Reverting it
-  needs nothing new: the undo record holds every state row the block wrote as it was before, whichever table holds the
-  definition an account wrote (4.2, items 27 and 29). Two things do
-  change with definitions: the Authorization rule becomes a check at the
-  transaction's point in the block (4.1), and a payload held for a pending block was verified under the
-  definition at the tip, which may not be the definition at that block (4.4 step 3).
-- **A pending transaction under the transaction kinds of item 30.** Along one chain its
-  gas, and whether it is valid at all, can change without a transaction of its account (4.1, *Pool rules and
-  block rules*). How the pool and the template follow that is open. Recommended:
-  - E6 places again the transactions of every account whose record or definition a block wrote, found from the
-    rows the block wrote rather than from its transactions' fields, since the release phase writes records
-    of accounts no transaction of the block names. It also
-    places again those of every account that names, as a watchtower or as its guardian, an account
-    whose alert level or definition a block changed. Finding them needs an index from an account to the
-    accounts that name it, kept beside `account_configs`, or a scan of that table.
-  - Placing a transaction again checks its signers against its account's definition and its
-    guardian's as they are then, as execution does. No signature is verified again: the keys that signed are
-    the same, and only whether the definitions accept them can change.
-  - A template is filled at each transaction's point in the block, not at the tip (6.2). It keeps the running
-    gas, leaves out a transaction that fails at its point or would take the gas past `block_gas_limit`, and
-    goes on with the next.
-- **An authorization across a reorg** (ignored for now). The authorization is verified once,
-  under the sender's definition at the tip, and the verdict is kept. If the node switches to a branch on which
-  the account has another definition, the verdict may be wrong both ways: a held transaction may no longer be
-  authorized, and a pair cached in `invalid_signatures`, or a refused transaction, may now be authorized. The
-  first version has no rotation, so it cannot happen yet. One way: keep, with each
-  transaction, the hash of the definition it was verified under, and verify again only where the sender's
-  definition differs: when the tip changes, when the transaction is included, and when a block holding it is
-  validated.
+- **Pool revalidation.** E6 revisits transactions from touched accounts and returning senders.
+  After a disconnect it also revisits every pool and waiting sender. On a forward step, should
+  a change to a guardian or watchtower trigger a check of every account that names it?
 - **The signature scheme** (to change later). The schemes a network accepts are a config value, a set
   of one or more of SLH-DSA over BLAKE2s or over SHA-2, each at the 128s and 128f parameters.
   SLH-BLAKE2s-128s is the one the authorization proofs verify and the devnet runs by default; the proofs

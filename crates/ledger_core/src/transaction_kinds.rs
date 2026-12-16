@@ -151,7 +151,7 @@ pub const MAX_ALERT_LEVEL: u8 = 3;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
 #[repr(u8)]
 pub enum AlertLevel {
-    /// No alert; the default, and what clears an alert.
+    /// The default for an account with no recorded alert. This level names no alert step.
     #[default]
     None = 0,
     Low = 1,
@@ -233,12 +233,11 @@ pub enum Action {
     Transfers(Transfers),
     /// Changes some fields of the sender's definition; see [`DefinitionChange`].
     ChangeDefinition(DefinitionChange),
-    /// Sets the sender's alert level (AS-N-12). Any account may send one; the accounts that
-    /// list the sender as a watchtower wait while its alert lasts (AS-N-14). An alert that
-    /// raises the level takes effect in the block that includes it. One that lowers it waits
-    /// the delay of the sender's current level, whatever the sender's own delay, and one at
-    /// the current level is invalid. [`AlertLevel::None`] clears the alert. The
-    /// guardian has no part in an alert ([`ActionBodyError::AlertSignedWithCustodian`]).
+    /// Raises the sender's alert immediately. The sender must be a whitelisted watchtower
+    /// and the level must name a network step. An active alert can only rise, keeping the
+    /// original raise time. It expires when the duration of its current step has elapsed
+    /// since that time. The guardian has no part in an alert
+    /// ([`ActionBodyError::AlertSignedWithCustodian`]).
     Alert(AlertLevel),
 }
 
