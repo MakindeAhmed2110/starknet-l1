@@ -101,6 +101,17 @@ spec:
         runAsNonRoot: true
         runAsUser: 10001
       {{- include "spq.affinity" (dict "families" (list "n1")) | nindent 6 }}
+      {{- if .Values.prover.workers.spot }}
+      # GKE's node auto-provisioning makes a spot pool for a pod that selects one and
+      # tolerates its taint.
+      nodeSelector:
+        cloud.google.com/gke-spot: "true"
+      tolerations:
+        - key: cloud.google.com/gke-spot
+          operator: Equal
+          value: "true"
+          effect: NoSchedule
+      {{- end }}
       containers:
         - name: worker
           image: {{ include "spq.image" (dict "image" .Values.images.prover "name" "prover") | quote }}

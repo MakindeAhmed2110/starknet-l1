@@ -9,7 +9,7 @@ installed once in each, with a values file per cluster. In one cluster it deploy
 | A miner on that producer | A Deployment (`spq-miner`, no node), calling the producer's mining port in the cluster with the `cookie` key of the mining Secret. Its blocks pay the producer's reward address unless `miner.rewardAddress` is set. |
 | The API node | A StatefulSet serving the JSON-RPC API, behind a GKE Ingress on the reserved global address `api.globalStaticIPName`, over plain HTTP unless `api.tls` is on. Its BackendConfig checks `GET /health` and attaches the Cloud Armor policy `api.cloudArmorPolicy` when set. |
 | The transaction simulator (`simulator.enabled`) | A StatefulSet that signs payments between the funded accounts. |
-| The prover, its workers and a syncer (`prover.enabled`, off by default) | As `deploy/k8s/prover`. |
+| The prover, its workers and a syncer (`prover.enabled`, off by default) | As `deploy/k8s/prover`; `prover.workers.spot` puts the workers on spot machines. |
 | A PodMonitoring (`metrics.podMonitoring`) | Google Managed Prometheus scrapes every pod that serves metrics. |
 | The network's ConfigMap | From `network` and `ports`. |
 

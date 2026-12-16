@@ -156,6 +156,9 @@ prover:
     # workers busy, and the fourth catches up after a slow stretch. Scale with the network's
     # total: three simulators at the default 141 each send 423 a minute, about 10 workers.
     replicas: 4
+    # Run the workers on spot machines. A worker taken back costs only the range it was
+    # proving, which the prover gives to another; no block waits for a proof.
+    spot: false
     resources:
       # As deploy/k8s/prover: a worker peaks near 93 GiB under the standard format, so it needs a
       # machine of 32 vCPUs and 128 GB to itself.
