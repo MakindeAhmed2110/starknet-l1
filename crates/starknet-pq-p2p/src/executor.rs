@@ -149,7 +149,7 @@ impl Executor {
         transactions: &[SignedBody<'_>],
     ) -> Result<AppliedBlock, StateFailure> {
         let pricing = Pricing::InBlock {
-            base_price: GasPrice(u128::from(header.base_price)),
+            base_price: header.base_price,
         };
         let mut state = BlockState::new(self, storage);
         let releases = run_release_phase(&mut state, params, header.timestamp)

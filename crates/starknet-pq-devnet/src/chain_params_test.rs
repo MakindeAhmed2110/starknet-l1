@@ -1,4 +1,4 @@
-use ledger_core::RecoveryDelay;
+use ledger_core::{NonZeroGasPrice, RecoveryDelay};
 
 use super::*;
 use starknet_pq_pow::compact_target::CompactTarget;
@@ -506,7 +506,7 @@ fn the_rules_are_the_network_s_target_adjustment_base_price_and_reward() {
             chain_id: ChainId(0x5350),
             start_target: compact(0x2019_9999),
             difficulty_adjustment: None,
-            base_price: BasePriceRule::constant(NonZeroU64::new(BASE_PRICE).unwrap()),
+            base_price: BasePriceRule::constant(NonZeroGasPrice::new(BASE_PRICE).unwrap()),
             reward: BLOCK_REWARD,
         }
     );

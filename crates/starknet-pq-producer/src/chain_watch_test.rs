@@ -6,6 +6,7 @@ use proptest::prelude::*;
 use proptest::sample::Index;
 use starknet_pq_p2p::hash::Digest;
 use starknet_pq_p2p::storage::BlockStatus;
+use starknet_pq_p2p::units::GasPrice;
 use starknet_pq_pow::work::Work;
 
 use super::*;
@@ -20,7 +21,7 @@ impl Headers {
             tx_list_commitment: Digest::default(),
             release_commitment: starknet_pq_p2p::release_outcome::release_commitment(&[]),
             gas: GasAmount(0),
-            base_price: 1,
+            base_price: GasPrice(1),
             reward_address: Address::default(),
             timestamp: 1,
             difficulty_target: CompactTarget::EASIEST,

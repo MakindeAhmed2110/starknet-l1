@@ -680,7 +680,7 @@ no guardian can have one (6.1).
   examined it is the constant root of the empty list.
 - A block is invalid when the field is not what the node's own release phase gives. The protocol has no
   state root (item 5), so without the field two nodes whose release phases disagree would diverge silently.
-- The block hash covers the header, so it covers the field. `BlockHeader::ENCODED_BYTES` is 156.
+- The block hash covers the header, so it covers the field. `BlockHeader::ENCODED_BYTES` is 164.
 - A path proves that an outcome is in the list, and nothing about its position: the header does not carry
   the number of leaves.
 

@@ -1,4 +1,4 @@
-use ledger_core::GasAmount;
+use ledger_core::{GasAmount, GasPrice};
 use starknet_pq_p2p::hash::{Address, Digest};
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::Height;
@@ -259,7 +259,7 @@ fn tip_header() -> BlockHeader {
         tx_list_commitment: Digest::default(),
         release_commitment: starknet_pq_p2p::release_outcome::release_commitment(&[]),
         gas: GasAmount(4_200),
-        base_price: 15,
+        base_price: GasPrice(15),
         reward_address: Address::default(),
         timestamp: 1_794_753_000,
         // 2^228, or 2^256 / (2^228 + 1) expected hashes, one under 2^28: over three times where

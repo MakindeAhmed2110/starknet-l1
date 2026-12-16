@@ -32,7 +32,7 @@ pub const MAX_FAKE_PRIORITY: u64 = 20;
 const _: () = assert!(MAX_FAKE_PRIORITY as u128 <= MAX_CONFIG_CHANGE_TIP.0);
 /// The highest base price a fabricated payment can be included at with its whole priority
 /// paid: twice the devnet's constant one. Its `price` is this plus its priority.
-pub const FAKE_MAX_BASE_PRICE: GasPrice = GasPrice(2 * BASE_PRICE as u128);
+pub const FAKE_MAX_BASE_PRICE: GasPrice = GasPrice(2 * BASE_PRICE.0);
 /// The amount of the payment an overdraft spends: far above the most a fabricated payment can
 /// cost in fees, so that once a release phase pays it, the overdraft is short by more than
 /// that most and the small payments the account may receive meanwhile. A payment of this

@@ -2,7 +2,10 @@
 
 use crate::hash::{Address, BlockHash, Digest, DomainTag, ledger_hash};
 use crate::tx_list_entry::TxListEntry;
-use ledger_core::{Decode, DecodeError, Encode, GasAmount, Reader, decode_list, encode_list};
+use ledger_core::quantities::GAS_PRICE_BYTES;
+use ledger_core::{
+    Decode, DecodeError, Encode, GasAmount, GasPrice, Reader, decode_list, encode_list,
+};
 use starknet_pq_pow::aux_pow::AuxPow;
 use starknet_pq_pow::compact_target::CompactTarget;
 
@@ -30,7 +33,7 @@ pub struct BlockHeader {
     /// Gas of the block's transactions. Every one of them executes, so it is also the paid gas.
     pub gas: GasAmount,
     /// The base price in force for this block, computed from the parent's base price and gas.
-    pub base_price: u64,
+    pub base_price: GasPrice,
     /// The account the block reward is minted into (design §6.4).
     pub reward_address: Address,
     /// Seconds since the Unix epoch.
@@ -40,7 +43,7 @@ pub struct BlockHeader {
 
 impl BlockHeader {
     /// Encoded size, in bytes.
-    pub const ENCODED_BYTES: usize = 32 + 32 + 32 + 8 + 8 + 32 + 8 + 4;
+    pub const ENCODED_BYTES: usize = 32 + 32 + 32 + 8 + GAS_PRICE_BYTES + 32 + 8 + 4;
 
     /// The block hash: `H(BLOCK_HASH_TAG, encoding)`. It does not cover the AuxPoW, so a block is
     /// the same block under any AuxPoW.
@@ -69,7 +72,7 @@ impl Decode for BlockHeader {
             tx_list_commitment: Digest::decode_from(reader)?,
             release_commitment: Digest::decode_from(reader)?,
             gas: GasAmount::decode_from(reader)?,
-            base_price: reader.read_u64()?,
+            base_price: GasPrice::decode_from(reader)?,
             reward_address: Address::decode_from(reader)?,
             timestamp: reader.read_u64()?,
             difficulty_target: CompactTarget::decode_from(reader)?,
@@ -161,7 +164,7 @@ pub(crate) mod test_support {
             tx_list_commitment: tx_list_root(&[]),
             release_commitment: release_commitment(&[]),
             gas: GasAmount(0),
-            base_price: 1,
+            base_price: GasPrice(1),
             reward_address: Address::from(reward_address),
             timestamp: 1_700_000_000,
             difficulty_target: CompactTarget::EASIEST,

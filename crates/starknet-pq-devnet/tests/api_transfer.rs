@@ -260,7 +260,7 @@ fn transfer_body(
         network: PARAMS.network,
         sender: node.accounts.address(PAYER),
         nonce: Nonce(nonce),
-        price: GasPrice(u128::from(BASE_PRICE) + PRIORITY),
+        price: GasPrice(BASE_PRICE.0 + PRIORITY),
         priority: GasPrice(PRIORITY),
         signer_set: SignerSet::Owner,
         action: Action::Transfers(
@@ -579,7 +579,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             "version": 1,
             "sender": payer,
             "nonce": 0,
-            "price": (u128::from(BASE_PRICE) + PRIORITY).to_string(),
+            "price": (BASE_PRICE.0 + PRIORITY).to_string(),
             "priority": PRIORITY.to_string(),
             "action": "transfers",
             "transfers": [{"recipient": recipient, "amount": AMOUNT.to_string()}],
@@ -678,7 +678,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     // price and at its priority. The block holds this transaction alone, so its gas is the
     // transaction's.
     let gas = u128::from(block["gas"].as_u64().unwrap());
-    let fee = gas * (u128::from(BASE_PRICE) + PRIORITY);
+    let fee = gas * (BASE_PRICE.0 + PRIORITY);
     assert_eq!(
         result(api, "spq_getAccount", json!({"address": payer})).await,
         json!({
@@ -900,7 +900,7 @@ async fn a_transfer_with_metadata_is_included_and_read_back_with_it() {
             "version": 1,
             "sender": payer,
             "nonce": 0,
-            "price": (u128::from(BASE_PRICE) + PRIORITY).to_string(),
+            "price": (BASE_PRICE.0 + PRIORITY).to_string(),
             "priority": PRIORITY.to_string(),
             "action": "transfers",
             "transfers": [{"recipient": recipient, "amount": AMOUNT.to_string()}],

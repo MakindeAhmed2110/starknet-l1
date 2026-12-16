@@ -9,12 +9,11 @@
 
 use starknet_pq_pow::compact_target::CompactTarget;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::num::NonZeroU64;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ledger_core::{
-    AlertDelays, BLOCK_GAS_LIMIT, DelayBounds, DelayParams, GasAmount, GasPrice, TipCaps,
-    WatchtowerWhitelist,
+    AlertDelays, BLOCK_GAS_LIMIT, DelayBounds, DelayParams, GasAmount, GasPrice, NonZeroGasPrice,
+    TipCaps, WatchtowerWhitelist,
 };
 use starknet_pq_net::service::{NodeHandle, ServiceConfig, start};
 use starknet_pq_net::transport::NoSessionAuth;
@@ -68,7 +67,7 @@ fn node_config() -> NodeConfig {
             tx_list_commitment: tx_list_root(&[]),
             release_commitment: starknet_pq_p2p::release_outcome::release_commitment(&[]),
             gas: GasAmount(0),
-            base_price: 1,
+            base_price: GasPrice(1),
             reward_address: Address::default(),
             timestamp: 1_700_000_000,
             difficulty_target: CompactTarget::EASIEST,
@@ -134,7 +133,7 @@ async fn start_listening_with_localhost_banned_at(
     let rules = FixedTargetRules {
         chain_id: ChainId(0x5350),
         target: CompactTarget::EASIEST,
-        base_price: BasePriceRule::constant(NonZeroU64::MIN),
+        base_price: BasePriceRule::constant(NonZeroGasPrice::MIN),
         reward: 1,
     };
     let node = Node::new(node_config(), storage, rules, now_secs());

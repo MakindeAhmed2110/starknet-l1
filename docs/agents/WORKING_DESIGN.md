@@ -69,7 +69,7 @@ For the base-price update in integers:
     sets a step as a whole number of thousandths, `step` below, so `c = step / 1000` and a quarter is 250.
     Only the down-step is held to the whole price (`c↓ ≤ 1`); an up-step may be more, and one of 2,000
     thousandths triples the price on a full block.
-    Gas above the limit counts as the limit. A result above `u64::MAX` is `u64::MAX`. At the two ends of the
+    Gas above the limit counts as the limit. A result above `u128::MAX` is `u128::MAX`. At the two ends of the
     target one branch never applies: where `gas_target` equals `block_gas_limit` no gas is above the target and
     the price never rises, and where `gas_target` is zero no gas is below it and the price never falls.
     A base price is a whole number of the smallest unit, and the formula is over the reals. The
@@ -78,10 +78,9 @@ For the base-price update in integers:
     an up-step of a quarter, full blocks would leave it at 1 forever. So at such prices one block moves the price
     by more than the step. The rule refuses some parameters: a target above the
     limit, a down-step above the whole price, an up-step below the down-step (`c↑ ≥ c↓`), and a minimum of
-    zero. It also refuses steps and gas so large that the update could
-    not be computed exactly, that is, where the largest price times `step` times the most gas on that side of the
-    target (the room above the target going up, the target itself going down) does not fit 128 bits. With a
-    quarter step that is a room above the target, or a target, above about 2^56.
+    zero. No step or gas is too large for it: a base price is a `u128`, the type of a transaction's `price`,
+    and the update is computed in 256 bits, which hold the largest price times the largest `step` times the
+    largest gas.
 
 For authorization proofs (section 8):
 
@@ -2389,14 +2388,14 @@ parameter (`0x5350` on the devnets).
 | `tx_list_commitment` | **simple Merkle root** of the ordered transaction list of the template (6.2): each leaf is a `tx_entry`, a transaction's ID with the hashes of the keys that signed the copy the block holds (item 35), under the tag `SNPQ/TX-LIST/LEAF/v0`. Hash function to be decided; leaf/node domain separation, the odd-node rule and the value for an empty list are fixed with it. Lets a light client be shown that one transaction, signed by those keys, is in a block |
 | `release_commitment` | Merkle root of the outcomes of the block's release phase, in the order the phase examined the rows (item 30): per row the ID of the transaction that requested the transfer, one byte for what became of it (0 released, 1 rescheduled, 2 dropped as canceled, 3 dropped for insufficient funds), and for a reschedule the new release time as a `u64`. Leaf, node and empty-list hashes have domain tags of their own (`SNPQ/RELEASE-LIST/...`). The body carries none of it: every node derives the outcomes from the parent's state and the timestamp. A block whose phase examines no row has the root of the empty list. A node checks the field when it applies the block (`Executor::apply_kinds`, 4.2) |
 | `gas` | sum of the gas of the block's transactions, each in the state it executes against (6.2); ≤ `block_gas_limit` |
-| `base_price` | from the parent header: its base price and its `gas` (EIP-1559 style). Every included transaction executes, so the parent's `gas` is its paid gas; no lagged field is needed. Rounded down, and by at least one unit when the gas is off the target (item 19) |
+| `base_price` | a `u128`, as a transaction's `price` is; from the parent header: its base price and its `gas` (EIP-1559 style). Every included transaction executes, so the parent's `gas` is its paid gas; no lagged field is needed. Rounded down, and by at least one unit when the gas is off the target (item 19) |
 | `addr_reward` | the producer's reward account, from the config (6.4) |
 | `timestamp` | the local clock, or one second after the parent's timestamp if that is later (6.3) |
 | `difficulty_target` | the difficulty adjustment over the ancestors, in Bitcoin's compact form (below) |
 
 No state root and no lagged field. The header says one thing about the state: `release_commitment`, so that
 two nodes whose release phases disagree reject each other's blocks instead of diverging silently. An encoded
-header is 156 bytes.
+header is 164 bytes.
 
 **The target is compact** (decided 2026-12-09). A header holds its target as Bitcoin's `nBits`: 4 bytes,
 little-endian, a size in bytes and three bytes of the number, read and written as Bitcoin's `SetCompact` and

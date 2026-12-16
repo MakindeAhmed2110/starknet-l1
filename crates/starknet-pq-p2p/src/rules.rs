@@ -3,12 +3,12 @@
 //! block reward (design §6.4). A transaction's signature and gas are the ledger crate's.
 
 use std::fmt;
-use std::num::NonZeroU64;
 
 use crate::block::BlockHeader;
 use crate::hash::BlockHash;
 use crate::storage::StoredHeader;
-use ledger_core::GasAmount;
+use ledger_core::{GasAmount, GasPrice, NonZeroGasPrice};
+use ruint::aliases::U256;
 use starknet_pq_pow::aux_pow::ChainId;
 use starknet_pq_pow::compact_target::CompactTarget;
 
@@ -33,7 +33,7 @@ pub trait ConsensusRules {
 
     /// The base price a child of `parent` must carry (the Price rule), from the parent's base
     /// price and gas.
-    fn next_base_price(&self, parent: &BlockHeader) -> u64;
+    fn next_base_price(&self, parent: &BlockHeader) -> GasPrice;
 
     /// The reward minted into the header's reward address when the block is applied, on top of
     /// the priority fees of its transactions (design §6.4).
@@ -49,8 +49,8 @@ pub trait ConsensusRules {
 /// down, and is at least one unit whenever the gas is off the target and the step on that side
 /// is not zero (design item 19). Without that unit a price below `1000 / step` would never move.
 ///
-/// Built by [`BasePriceRule::new`], which refuses the parameters design item 19 lists, so
-/// [`BasePriceRule::next`] is exact for every gas and every price.
+/// Built by [`BasePriceRule::new`], which refuses the parameters design item 19 lists.
+/// [`BasePriceRule::next`] computes in 256 bits, so it is exact for every gas and every price.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BasePriceRule {
     block_gas_limit: GasAmount,
@@ -61,7 +61,7 @@ pub struct BasePriceRule {
     /// `c↓`, at most [`PRICE_STEP_PER_MILLE`].
     step_down_per_mille: u64,
     /// `base_price_min`, positive: a producer that fills its own block must lose by it.
-    min_base_price: NonZeroU64,
+    min_base_price: NonZeroGasPrice,
 }
 
 impl BasePriceRule {
@@ -70,14 +70,14 @@ impl BasePriceRule {
     ///
     /// # Errors
     ///
-    /// Refuses a target above the limit, a down-step above the whole price, an up-step below
-    /// the down-step, and steps so large that the update could overflow at the largest price.
+    /// Refuses a target above the limit, a down-step above the whole price and an up-step below
+    /// the down-step.
     pub fn new(
         block_gas_limit: GasAmount,
         gas_target: GasAmount,
         step_up_per_mille: u64,
         step_down_per_mille: u64,
-        min_base_price: NonZeroU64,
+        min_base_price: NonZeroGasPrice,
     ) -> Result<Self, BasePriceRuleError> {
         if gas_target > block_gas_limit {
             return Err(BasePriceRuleError::TargetAboveLimit {
@@ -96,21 +96,6 @@ impl BasePriceRule {
                 step_down_per_mille,
             });
         }
-        // `next` multiplies a price by a step and by the gas on one side of the target: at most
-        // the room above the target going up, and the target itself going down.
-        let largest_price = u128::from(u64::MAX);
-        let room_above_target = u128::from(block_gas_limit.0 - gas_target.0);
-        if largest_price
-            .checked_mul(u128::from(step_up_per_mille))
-            .and_then(|product| product.checked_mul(room_above_target))
-            .is_none()
-            || largest_price
-                .checked_mul(u128::from(step_down_per_mille))
-                .and_then(|product| product.checked_mul(u128::from(gas_target.0)))
-                .is_none()
-        {
-            return Err(BasePriceRuleError::StepTooLargeForTheGas);
-        }
         Ok(Self {
             block_gas_limit,
             gas_target,
@@ -122,7 +107,7 @@ impl BasePriceRule {
 
     /// A rule that never moves the price: a block carries its parent's base price, or `price`
     /// where the parent's is lower.
-    pub const fn constant(price: NonZeroU64) -> Self {
+    pub const fn constant(price: NonZeroGasPrice) -> Self {
         Self {
             block_gas_limit: GasAmount(0),
             gas_target: GasAmount(0),
@@ -133,33 +118,57 @@ impl BasePriceRule {
     }
 
     /// The base price of a block whose parent used `parent_gas` at `parent_base_price`. Gas
-    /// above the limit counts as the limit. A result above `u64::MAX` is `u64::MAX`.
-    pub fn next(&self, parent_gas: GasAmount, parent_base_price: u64) -> u64 {
-        let price = u128::from(parent_base_price);
-        let gas = u128::from(parent_gas.0);
-        let target = u128::from(self.gas_target.0);
-        let per_mille = u128::from(PRICE_STEP_PER_MILLE);
-        let next = if gas >= target {
-            let room = u128::from(self.block_gas_limit.0) - target;
-            let gas_above_target = (gas - target).min(room);
-            let step = u128::from(self.step_up_per_mille);
-            if gas_above_target == 0 || step == 0 {
-                price
-            } else {
-                let delta = price * step * gas_above_target / room / per_mille;
-                price.saturating_add(delta.max(1))
+    /// above the limit counts as the limit. A result above `u128::MAX` is `u128::MAX`.
+    pub fn next(&self, parent_gas: GasAmount, parent_base_price: GasPrice) -> GasPrice {
+        let price = U256::from(parent_base_price.0);
+        let per_mille = U256::from(PRICE_STEP_PER_MILLE);
+        let next = match parent_gas.checked_sub(self.gas_target) {
+            Some(gas_past_target) => {
+                let room = self
+                    .block_gas_limit
+                    .checked_sub(self.gas_target)
+                    .expect("the rule is built with its target at most its limit");
+                let gas_above_target = gas_past_target.min(room);
+                if gas_above_target == GasAmount(0) || self.step_up_per_mille == 0 {
+                    price
+                } else {
+                    let delta = scaled(parent_base_price, self.step_up_per_mille, gas_above_target)
+                        / U256::from(room.0)
+                        / per_mille;
+                    price.checked_add(delta.max(U256::ONE)).expect(
+                        "a change under 2^256 / 1000 and a price under 2^128 sum below 2^256",
+                    )
+                }
             }
-        } else {
-            let step = u128::from(self.step_down_per_mille);
-            if step == 0 {
-                price
-            } else {
-                let delta = price * step * (target - gas) / target / per_mille;
-                price.saturating_sub(delta.max(1))
+            None if self.step_down_per_mille == 0 => price,
+            None => {
+                let gas_below_target = self
+                    .gas_target
+                    .checked_sub(parent_gas)
+                    .expect("this arm is of gas below the target");
+                let delta = scaled(
+                    parent_base_price,
+                    self.step_down_per_mille,
+                    gas_below_target,
+                ) / U256::from(self.gas_target.0)
+                    / per_mille;
+                // The rule's floor: a price of zero has nothing to lose, and the minimum is
+                // applied below.
+                price.saturating_sub(delta.max(U256::ONE))
             }
         };
-        u64::try_from(next.max(u128::from(self.min_base_price.get()))).unwrap_or(u64::MAX)
+        // The rule's ceiling (design item 19): a result above `u128::MAX` is `u128::MAX`.
+        GasPrice(next.saturating_to::<u128>()).max(self.min_base_price.get())
     }
+}
+
+/// `price * step_per_mille * gas`, exact: a price is below 2^128 and a step and an amount of gas
+/// are each below 2^64, so the product is below 2^256.
+fn scaled(price: GasPrice, step_per_mille: u64, gas: GasAmount) -> U256 {
+    U256::from(price.0)
+        .checked_mul(U256::from(step_per_mille))
+        .and_then(|product| product.checked_mul(U256::from(gas.0)))
+        .expect("a product of a u128, a u64 and a u64 is below 2^256")
 }
 
 /// Why a set of base-price parameters is refused.
@@ -178,9 +187,6 @@ pub enum BasePriceRuleError {
         step_up_per_mille: u64,
         step_down_per_mille: u64,
     },
-    /// The largest price times a step times the gas on that side of the target does not fit
-    /// the arithmetic, so the update could not be computed exactly.
-    StepTooLargeForTheGas,
 }
 
 impl fmt::Display for BasePriceRuleError {
@@ -205,10 +211,6 @@ impl fmt::Display for BasePriceRuleError {
             } => write!(
                 formatter,
                 "the up-step {step_up_per_mille} is below the down-step {step_down_per_mille}"
-            ),
-            Self::StepTooLargeForTheGas => write!(
-                formatter,
-                "the steps are too large for the gas limit: the update would overflow"
             ),
         }
     }
@@ -240,7 +242,7 @@ impl ConsensusRules for FixedTargetRules {
         Some(self.target)
     }
 
-    fn next_base_price(&self, parent: &BlockHeader) -> u64 {
+    fn next_base_price(&self, parent: &BlockHeader) -> GasPrice {
         self.base_price.next(parent.gas, parent.base_price)
     }
 
@@ -260,7 +262,7 @@ pub(crate) mod test_support {
         FixedTargetRules {
             chain_id: TEST_CHAIN_ID,
             target: CompactTarget::EASIEST,
-            base_price: BasePriceRule::constant(NonZeroU64::MIN),
+            base_price: BasePriceRule::constant(NonZeroGasPrice::MIN),
             reward: 1_000_000,
         }
     }

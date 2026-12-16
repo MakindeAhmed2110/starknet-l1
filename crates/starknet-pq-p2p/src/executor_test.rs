@@ -350,7 +350,7 @@ fn the_base_fee_follows_the_blocks_base_price() {
     let storage = funded(&[(1, FUNDS)]);
     let mut executor = Executor::new(16);
     let header = BlockHeader {
-        base_price: 3,
+        base_price: GasPrice(3),
         ..block(9, gas_creating(0))
     };
     apply(
@@ -382,7 +382,7 @@ fn the_priority_fee_is_what_the_price_leaves_above_the_base_price() {
     let storage = funded(&[(1, FUNDS)]);
     let mut executor = Executor::new(16);
     let header = BlockHeader {
-        base_price: 4,
+        base_price: GasPrice(4),
         ..block(9, gas_creating(0))
     };
     apply(&mut executor, &storage, &header, std::slice::from_ref(&tx)).unwrap();
@@ -395,7 +395,7 @@ fn the_priority_fee_is_what_the_price_leaves_above_the_base_price() {
     // At a base price above the price the block is invalid.
     let mut executor = Executor::new(16);
     let header = BlockHeader {
-        base_price: 6,
+        base_price: GasPrice(6),
         ..block(9, gas_creating(0))
     };
     assert_eq!(
@@ -501,7 +501,7 @@ fn apply_then_revert_is_the_identity_over_several_blocks() {
     // 2 and 3 each pay 1, which exists.
     let second = (
         BlockHeader {
-            base_price: 2,
+            base_price: GasPrice(2),
             ..block(9, gas_updating(1) + gas_updating(0))
         },
         vec![transaction(2, 1, 1, 1, 200), transaction(3, 0, 0, 1, 10)],
@@ -1016,7 +1016,7 @@ struct GeneratedTx {
 #[derive(Clone, Debug)]
 struct GeneratedBlock {
     reward_to: u8,
-    base_price: u64,
+    base_price: GasPrice,
     txs: Vec<GeneratedTx>,
 }
 
@@ -1039,12 +1039,12 @@ fn generated_tx() -> impl proptest::strategy::Strategy<Value = GeneratedTx> {
 fn generated_block() -> impl proptest::strategy::Strategy<Value = GeneratedBlock> {
     (
         0..NUM_GENERATED_ACCOUNTS,
-        1u64..=3,
+        1u128..=3,
         proptest::collection::vec(generated_tx(), 0..5),
     )
         .prop_map(|(reward_to, base_price, txs)| GeneratedBlock {
             reward_to,
-            base_price,
+            base_price: GasPrice(base_price),
             txs,
         })
 }
@@ -1233,7 +1233,7 @@ proptest::proptest! {
             storage.write(std::mem::take(&mut ops));
             prop_assert_eq!(
                 total_balance(&storage),
-                total_before + REWARD - u128::from(header.gas.0) * u128::from(header.base_price)
+                total_before + REWARD - u128::from(header.gas.0) * header.base_price.0
             );
             prop_assert_eq!(&generated_views(&executor, &storage), &generated_rows(&storage));
             applied.push((header, rows_at_tip));

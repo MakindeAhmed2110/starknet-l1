@@ -128,7 +128,7 @@ pub struct SharedTemplate {
     /// list.
     pub content: BlockContent,
     /// The base price of the parent's child, per unit of gas.
-    pub base_price: u64,
+    pub base_price: GasPrice,
     /// The target of the parent's child.
     pub difficulty_target: CompactTarget,
 }
@@ -140,7 +140,7 @@ impl SharedTemplate {
     /// same parent and selection at the same timestamp ([`BuiltBlock::block_for`]).
     pub fn new(
         parent: ChainTip,
-        base_price: u64,
+        base_price: GasPrice,
         difficulty_target: CompactTarget,
         timestamp: u64,
         tx_list: Vec<TxListEntry>,

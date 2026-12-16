@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use ledger_core::{
     AccountDefinition, AccountDelays, AlertDelays, BLOCK_GAS_LIMIT, DelayBounds, DelayParams,
-    Encode, GasAmount, GasPrice, KeyHash, MAX_ALERT_STEPS, MAX_DELAY_BOUND_SECONDS, RecoveryDelay,
-    SigningKey, TipCaps, WatchtowerWhitelist,
+    Encode, GasAmount, GasPrice, KeyHash, MAX_ALERT_STEPS, MAX_DELAY_BOUND_SECONDS,
+    NonZeroGasPrice, RecoveryDelay, SigningKey, TipCaps, WatchtowerWhitelist,
 };
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::candidate_book::{CandidateCap, CandidateRefreshSecs};
@@ -45,7 +45,7 @@ pub const DELAY_PARAMS_TAG: DomainTag = DomainTag::new("SNPQ/DEVNET-DELAY-PARAMS
 pub const CHAIN_ID: ChainId = ChainId(0x5350);
 /// The one version of the peer protocol a devnet node speaks.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::V1;
-pub const BASE_PRICE: u64 = 1;
+pub const BASE_PRICE: GasPrice = GasPrice(1);
 /// The reward minted per block, on top of the priority fees of its transactions.
 pub const BLOCK_REWARD: u128 = 1_000_000;
 pub const MAX_TXS_PER_BLOCK: usize = 1_024;
@@ -329,7 +329,7 @@ impl ChainParams {
             start_target: self.target(),
             difficulty_adjustment: self.difficulty_adjustment(),
             base_price: BasePriceRule::constant(
-                NonZeroU64::new(BASE_PRICE).expect("the devnet's base price is positive"),
+                NonZeroGasPrice::new(BASE_PRICE).expect("the devnet's base price is positive"),
             ),
             reward: BLOCK_REWARD,
         }

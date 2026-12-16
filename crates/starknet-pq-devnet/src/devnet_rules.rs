@@ -1,6 +1,7 @@
 //! The consensus rules of a development network: the devnet's chain ID, a target that is
 //! fixed or adjusted, a constant base price and a constant block reward.
 
+use ledger_core::GasPrice;
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::hash::BlockHash;
 use starknet_pq_p2p::rules::{BasePriceRule, ConsensusRules};
@@ -39,7 +40,7 @@ impl ConsensusRules for DevnetRules {
         }
     }
 
-    fn next_base_price(&self, parent: &BlockHeader) -> u64 {
+    fn next_base_price(&self, parent: &BlockHeader) -> GasPrice {
         self.base_price.next(parent.gas, parent.base_price)
     }
 

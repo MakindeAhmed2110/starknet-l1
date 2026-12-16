@@ -96,7 +96,7 @@ pub use metadata::{METADATA_BYTES, Metadata};
 pub use pending_change::PendingChange;
 pub use pending_policy_change::{PendingPolicyChange, PolicyChangeError};
 pub use policy_authorization::{PolicyAction, SignerError};
-pub use quantities::{GasAmount, GasPrice};
+pub use quantities::{GasAmount, GasPrice, NonZeroGasPrice};
 pub use role_lists::{RoleListError, RoleLists, SignaturePosition};
 pub use scheme_set::{SchemeSet, SchemeSetError};
 pub use signer_set::{BySignerSet, SignerSet};

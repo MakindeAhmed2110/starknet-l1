@@ -83,7 +83,7 @@ fn test_a_row_is_released_by_the_first_block_stamped_at_its_release_time() {
     let rows_before = world.storage.state_rows();
     let supply_before = world.total_supply();
     let released = release(&tx, ReleaseEffect::Released);
-    let at_due_time = world.header_of(DUE_TIME, 1, &[]);
+    let at_due_time = world.header_of(DUE_TIME, GasPrice(1), &[]);
     assert_eq!(at_due_time.releases, vec![released]);
     // A header that commits to no outcome is refused, and writes nothing.
     let mut no_outcome = at_due_time.header;
@@ -431,9 +431,9 @@ fn test_a_second_changes_the_release_commitment_at_the_deadline() {
     world.apply(DUE_TIME, &[]).unwrap();
     let release_time = START + DAY;
     let in_block = [transfer(&guardian, 1, &[(fresh(0x52), 5)])];
-    let first = world.header_of(release_time, 1, &in_block);
+    let first = world.header_of(release_time, GasPrice(1), &in_block);
     assert_eq!(first.releases, vec![release(&tx, ReleaseEffect::Released)]);
-    let early = world.header_of(release_time - 1, 1, &in_block);
+    let early = world.header_of(release_time - 1, GasPrice(1), &in_block);
     assert!(early.releases.is_empty());
     assert_ne!(
         early.header.release_commitment,

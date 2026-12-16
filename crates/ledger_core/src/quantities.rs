@@ -1,9 +1,11 @@
 //! The protocol's quantities that are one number each, every one a type of its own so that
-//! none is taken for another: an amount of gas and a price per unit of gas. A price is not a
+//! none is taken for another: an amount of gas, a price per unit of gas and a price that is not
+//! zero. A price is not a
 //! balance or a fee, which are amounts of STRK ([`Amount`]); the fee of some gas at a price is
 //! [`GasAmount::checked_mul`].
 
 use core::fmt;
+use core::num::NonZeroU128;
 #[cfg(feature = "serde")]
 use serde::{Serialize, Serializer};
 
@@ -111,6 +113,28 @@ impl Decode for GasPrice {
 impl Serialize for GasPrice {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.collect_str(&self.0)
+    }
+}
+
+/// A [`GasPrice`] that is not zero, such as the least base price of a network.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct NonZeroGasPrice(NonZeroU128);
+
+impl NonZeroGasPrice {
+    /// One base unit per unit of gas, the least price there is.
+    pub const MIN: Self = Self(NonZeroU128::MIN);
+
+    /// `price`, or `None` if it is zero.
+    pub const fn new(price: GasPrice) -> Option<Self> {
+        match NonZeroU128::new(price.0) {
+            Some(price) => Some(Self(price)),
+            None => None,
+        }
+    }
+
+    /// The price.
+    pub const fn get(self) -> GasPrice {
+        GasPrice(self.0.get())
     }
 }
 

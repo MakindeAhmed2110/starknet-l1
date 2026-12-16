@@ -419,14 +419,12 @@ impl World {
     pub(crate) fn releases_and_gas(
         &self,
         now: u64,
-        base_price: u64,
+        base_price: GasPrice,
         txs: &[Tx],
     ) -> (Vec<ReleaseListEntry>, Vec<GasAmount>) {
         let mut state = BlockState::new(&self.executor, &self.storage);
         let releases = run_release_phase(&mut state, &self.params, now).unwrap_or_default();
-        let pricing = Pricing::InBlock {
-            base_price: GasPrice(u128::from(base_price)),
-        };
+        let pricing = Pricing::InBlock { base_price };
         let gas = txs
             .iter()
             .map_while(|tx| {
@@ -448,7 +446,7 @@ impl World {
 
     /// The header of a block of `txs` stamped `now` at `base_price`, with the gas and the
     /// release commitment the state asks of it.
-    pub(crate) fn header_of(&self, now: u64, base_price: u64, txs: &[Tx]) -> Applied {
+    pub(crate) fn header_of(&self, now: u64, base_price: GasPrice, txs: &[Tx]) -> Applied {
         let (releases, gas) = self.releases_and_gas(now, base_price, txs);
         let header = BlockHeader {
             reward_address: PRODUCER,
@@ -501,7 +499,7 @@ impl World {
     pub(crate) fn apply_at_price(
         &mut self,
         now: u64,
-        base_price: u64,
+        base_price: GasPrice,
         txs: &[Tx],
     ) -> Result<Applied, StateFailure> {
         let applied = self.header_of(now, base_price, txs);
@@ -511,7 +509,7 @@ impl World {
 
     /// Applies a block of `txs` stamped `now` at the base price of 1 and writes it.
     pub(crate) fn apply(&mut self, now: u64, txs: &[Tx]) -> Result<Applied, StateFailure> {
-        self.apply_at_price(now, 1, txs)
+        self.apply_at_price(now, GasPrice(1), txs)
     }
 
     /// The failure of the one transaction `tx` in a block of its own stamped `now`, which

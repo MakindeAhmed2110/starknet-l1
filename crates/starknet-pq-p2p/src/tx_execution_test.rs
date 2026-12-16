@@ -1936,14 +1936,14 @@ fn test_fees_follow_the_base_price_and_a_price_below_it_is_refused() {
     world.seed_configured(&carol);
     let tx = trivial_change(&carol, 1);
     assert_eq!(
-        world.apply_at_price(START, 5, core::slice::from_ref(&tx)),
+        world.apply_at_price(START, GasPrice(5), core::slice::from_ref(&tx)),
         Err(StateFailure::Tx {
             index: 0,
             failure: TxFailure::PriceBelowBase
         })
     );
     // At a base price of 4 nothing is left for the producer.
-    let applied = world.apply_at_price(START, 4, &[tx]).unwrap();
+    let applied = world.apply_at_price(START, GasPrice(4), &[tx]).unwrap();
     assert_eq!(world.balance(carol.address), FUNDS - fee(applied.gas[0]));
     assert_eq!(world.balance(PRODUCER), REWARD);
     assert_eq!(applied.gas_sum(), u128::from(applied.gas[0].0));
@@ -2100,7 +2100,7 @@ fn valid_txs(
             .count();
         let nonce = world.nonce(sender) + u64::try_from(num_kept_of_sender).unwrap();
         txs.push(generated_tx(generated, nonce, seeds));
-        let (_, gas) = world.releases_and_gas(now, 1, &txs);
+        let (_, gas) = world.releases_and_gas(now, GasPrice(1), &txs);
         if gas.len() < txs.len() {
             txs.pop();
         }
@@ -2206,7 +2206,7 @@ fn world_of_several_keys() -> (World, TestAccount, Tx) {
 #[test]
 fn test_execution_names_each_signer_by_its_place_in_the_config_in_force() {
     let (mut world, _alice, tx) = world_of_several_keys();
-    let applied = world.header_of(START, 1, core::slice::from_ref(&tx));
+    let applied = world.header_of(START, GasPrice(1), core::slice::from_ref(&tx));
     let resolved = world
         .apply_signed_under(&applied.header, &[tx.signed()])
         .unwrap();
@@ -2247,7 +2247,7 @@ fn test_the_same_key_has_other_bits_once_another_config_is_in_force() {
     };
     let requested = change(&bob, 1, two_keys);
     let header = world
-        .header_of(START, 1, core::slice::from_ref(&requested))
+        .header_of(START, GasPrice(1), core::slice::from_ref(&requested))
         .header;
     let resolved = world
         .apply_signed_under(&header, &[requested.signed()])
@@ -2258,7 +2258,7 @@ fn test_the_same_key_has_other_bits_once_another_config_is_in_force() {
     let later = transfer(&bob, 2, &[(fresh(0x51), 5)]);
     // At the time, key 5 is the config's second key, the second bit.
     let header = world
-        .header_of(due_time, 1, core::slice::from_ref(&later))
+        .header_of(due_time, GasPrice(1), core::slice::from_ref(&later))
         .header;
     let resolved = world
         .apply_signed_under(&header, &[later.signed()])

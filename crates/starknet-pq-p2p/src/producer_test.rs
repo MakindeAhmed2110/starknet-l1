@@ -38,7 +38,7 @@ fn shared_at(tx_list: Vec<TxListEntry>, gas: u64, timestamp: u64) -> SharedTempl
     };
     SharedTemplate::new(
         parent_tip(),
-        7,
+        GasPrice(7),
         CompactTarget::from_bits(0x1d00_ffff).unwrap(),
         timestamp,
         tx_list,
@@ -113,7 +113,7 @@ fn template_header_fields_come_from_the_shared_part_and_the_address() {
     assert_eq!(header.tx_list_commitment, tx_list_root(&template.tx_list));
     assert_eq!(header.gas, GasAmount(55));
     assert_eq!(header.release_commitment, RELEASE_COMMITMENT);
-    assert_eq!(header.base_price, 7);
+    assert_eq!(header.base_price, GasPrice(7));
     assert_eq!(header.reward_address, Address::from([5; 32]));
     assert_eq!(header.timestamp, TIMESTAMP);
     assert_eq!(
@@ -181,7 +181,7 @@ fn headers_of_one_shared_part_differ_only_in_what_the_caller_names() {
             tx_list_commitment: tx_list_root(&entries(&[2, 1])),
             release_commitment: RELEASE_COMMITMENT,
             gas: GasAmount(55),
-            base_price: 7,
+            base_price: GasPrice(7),
             reward_address: first_address,
             timestamp: TIMESTAMP,
             difficulty_target: CompactTarget::from_bits(0x1d00_ffff).unwrap(),

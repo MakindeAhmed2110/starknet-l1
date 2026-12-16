@@ -10,7 +10,7 @@ use crate::tx_list_entry::test_support::arb_entry_keys;
 #[test]
 fn header_encoding_has_fixed_size_and_hash_covers_every_field() {
     let base = header(BlockHash::default(), 0);
-    assert_eq!(BlockHeader::ENCODED_BYTES, 156);
+    assert_eq!(BlockHeader::ENCODED_BYTES, 164);
     assert_eq!(base.encode().len(), BlockHeader::ENCODED_BYTES);
     assert_eq!(decode_exact::<BlockHeader>(&base.encode()), Ok(base));
     let variants = [
@@ -19,7 +19,7 @@ fn header_encoding_has_fixed_size_and_hash_covers_every_field() {
             ..base
         },
         BlockHeader {
-            base_price: 2,
+            base_price: GasPrice(2),
             ..base
         },
         BlockHeader {
@@ -59,7 +59,7 @@ fn test_header_encoding_and_hash_are_pinned_to_exact_bytes() {
         tx_list_commitment: Digest([0x22; 32]),
         release_commitment: Digest([0x33; 32]),
         gas: GasAmount(0x0102_0304_0506_0708),
-        base_price: 0x1112_1314_1516_1718,
+        base_price: GasPrice(0x1112_1314_1516_1718_191a_1b1c_1d1e_1f20),
         reward_address: Address::from([0x44; 32]),
         timestamp: 0x2122_2324_2526_2728,
         difficulty_target: CompactTarget::from_bits(0x1d00_ffff).unwrap(),
@@ -70,21 +70,24 @@ fn test_header_encoding_and_hash_are_pinned_to_exact_bytes() {
     expected.extend([0x22; 32]);
     expected.extend([0x33; 32]);
     expected.extend([0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01]);
-    expected.extend([0x18, 0x17, 0x16, 0x15, 0x14, 0x13, 0x12, 0x11]);
+    expected.extend([
+        0x20, 0x1f, 0x1e, 0x1d, 0x1c, 0x1b, 0x1a, 0x19, 0x18, 0x17, 0x16, 0x15, 0x14, 0x13, 0x12,
+        0x11,
+    ]);
     expected.extend([0x44; 32]);
     expected.extend([0x28, 0x27, 0x26, 0x25, 0x24, 0x23, 0x22, 0x21]);
     // The compact target as in a Bitcoin header: Bitcoin's genesis block ends its own with
     // these four bytes before the nonce.
     expected.extend([0xff, 0xff, 0x00, 0x1d]);
     assert_eq!(block_header.encode(), expected);
-    assert_eq!(expected.len(), 156);
-    assert_eq!(BlockHeader::ENCODED_BYTES, 156);
+    assert_eq!(expected.len(), 164);
+    assert_eq!(BlockHeader::ENCODED_BYTES, 164);
     assert_eq!(
         block_header.hash(),
         BlockHash::from([
-            0x90, 0x2c, 0x23, 0xda, 0xf8, 0x29, 0x39, 0x01, 0x5a, 0xff, 0x92, 0x41, 0x6a, 0xa6,
-            0x1b, 0xe1, 0x13, 0x97, 0x4a, 0x7f, 0x3d, 0x38, 0x09, 0xf4, 0x6d, 0x01, 0xa1, 0x22,
-            0xb1, 0x3c, 0xad, 0xe0
+            0x93, 0x08, 0xb6, 0x89, 0x16, 0xb9, 0xa8, 0x78, 0xff, 0x26, 0xb6, 0xef, 0xe0, 0x16,
+            0x8d, 0x5c, 0xbe, 0x09, 0xf8, 0x2e, 0xb6, 0x90, 0x4d, 0x7e, 0x1c, 0x95, 0xd5, 0xb4,
+            0xd8, 0xe6, 0x7b, 0xa3
         ])
     );
 }
@@ -134,7 +137,7 @@ fn a_header_with_aux_pow_is_the_header_then_the_aux_pow() {
         BlockHeader::ENCODED_BYTES + AuxPow::MAX_ENCODED_BYTES
     );
     // Cut inside the header, and inside the AuxPoW after its coinbase transaction.
-    for len in [0, 155, expected.len() - 1] {
+    for len in [0, 163, expected.len() - 1] {
         assert!(
             matches!(
                 decode_exact::<HeaderWithAuxPow>(&expected[..len]),
@@ -144,7 +147,7 @@ fn a_header_with_aux_pow_is_the_header_then_the_aux_pow() {
         );
     }
     // Cut inside the AuxPoW's coinbase transaction, which gives its own length.
-    for len in [156, 157] {
+    for len in [164, 165] {
         assert_eq!(
             decode_exact::<HeaderWithAuxPow>(&expected[..len]),
             Err(DecodeError::Invalid {
@@ -211,7 +214,7 @@ proptest! {
         tx_list_commitment in any::<[u8; 32]>(),
         release_commitment in any::<[u8; 32]>(),
         gas in any::<u64>(),
-        base_price in any::<u64>(),
+        base_price in any::<u128>(),
         reward_address in any::<[u8; 32]>(),
         timestamp in any::<u64>(),
         difficulty_target in compact_target(),
@@ -221,7 +224,7 @@ proptest! {
             tx_list_commitment: Digest(tx_list_commitment),
             release_commitment: Digest(release_commitment),
             gas: GasAmount(gas),
-            base_price,
+            base_price: GasPrice(base_price),
             reward_address: Address::from(reward_address),
             timestamp,
             difficulty_target,

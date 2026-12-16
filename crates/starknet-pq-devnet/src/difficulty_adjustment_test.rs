@@ -1,4 +1,4 @@
-use ledger_core::GasAmount;
+use ledger_core::{GasAmount, GasPrice};
 use num_traits::ToPrimitive;
 use std::collections::HashMap;
 use std::num::NonZeroU64;
@@ -33,7 +33,7 @@ impl Chain {
                 tx_list_commitment: Digest::default(),
                 release_commitment: starknet_pq_p2p::release_outcome::release_commitment(&[]),
                 gas: GasAmount(0),
-                base_price: 1,
+                base_price: GasPrice(1),
                 reward_address: Address::default(),
                 timestamp: GENESIS_TIMESTAMP,
                 difficulty_target: target,

@@ -1,12 +1,11 @@
 use starknet_pq_pow::compact_target::CompactTarget;
-use std::num::NonZeroU64;
 
 use ledger_core::transaction::{Transfer, Transfers};
 use ledger_core::{
     AccountAuthorization, AccountDefinition, Action, ActionBody, AlertDelays, AlertLevel, Amount,
     Authorization, BLOCK_GAS_LIMIT, DelayBounds, DelayParams, Digest, GasAmount, GasPrice, KeyHash,
-    NetworkId, Nonce, PublicKey, Signature, SignatureScheme, SignerSet, TipCaps, TransactionBody,
-    TransactionVersion, WatchtowerWhitelist,
+    NetworkId, NonZeroGasPrice, Nonce, PublicKey, Signature, SignatureScheme, SignerSet, TipCaps,
+    TransactionBody, TransactionVersion, WatchtowerWhitelist,
 };
 use proptest::prelude::*;
 use redb::TableHandle;
@@ -96,7 +95,7 @@ fn block(parent_hash: BlockHash, height: u64, salt: u8) -> (BlockHash, StoredHea
         tx_list_commitment: Digest::default(),
         release_commitment: starknet_pq_p2p::release_outcome::release_commitment(&[]),
         gas: GasAmount(0),
-        base_price: 1,
+        base_price: GasPrice(1),
         reward_address: Address::from([salt; 32]),
         timestamp: 1_700_000_000,
         difficulty_target: CompactTarget::EASIEST,
@@ -1432,7 +1431,7 @@ proptest::proptest! {
         let rules = FixedTargetRules {
             chain_id: ChainId(1),
             target: CompactTarget::EASIEST,
-            base_price: BasePriceRule::constant(NonZeroU64::MIN),
+            base_price: BasePriceRule::constant(NonZeroGasPrice::MIN),
             reward: 1_000,
         };
         let alert_delays = AlertDelays::new(&[86_400, 172_800, 604_800]).unwrap();
@@ -1492,7 +1491,7 @@ proptest::proptest! {
                 tx_list_commitment: Digest::default(),
                 release_commitment: starknet_pq_p2p::release_outcome::release_commitment(&[]),
                 gas: GasAmount(0),
-                base_price: 1,
+                base_price: GasPrice(1),
                 reward_address: generated_address(block.0),
                 timestamp: 1_700_000_000,
                 difficulty_target: CompactTarget::EASIEST,

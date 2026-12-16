@@ -1367,7 +1367,7 @@ fn check_timestamp(header: &BlockHeader, parent: &StoredHeader) -> Result<(), He
 /// The stateless rules one transaction of a block must meet (design §4.1): the second half of
 /// the Price rule and the Amount rule.
 fn check_tx_rules(header: &BlockHeader, action: &ActionBody) -> Result<(), BlockRuleFailure> {
-    if action.price < GasPrice(u128::from(header.base_price)) {
+    if action.price < header.base_price {
         return Err(BlockRuleFailure::PriceBelowBase);
     }
     if let TxAction::Transfers(transfers) = &action.action

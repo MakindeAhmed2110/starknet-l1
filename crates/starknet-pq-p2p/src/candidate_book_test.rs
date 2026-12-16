@@ -1,4 +1,4 @@
-use ledger_core::GasAmount;
+use ledger_core::{GasAmount, GasPrice};
 use proptest::prelude::*;
 use starknet_pq_pow::compact_target::CompactTarget;
 
@@ -36,7 +36,7 @@ fn template_at(tx_byte: u8, timestamp: u64) -> Arc<SharedTemplate> {
     };
     Arc::new(SharedTemplate::new(
         parent,
-        7,
+        GasPrice(7),
         CompactTarget::from_bits(0x1d00_ffff).unwrap(),
         timestamp,
         tx_list,

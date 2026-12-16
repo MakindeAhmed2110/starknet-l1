@@ -3903,7 +3903,7 @@ fn header_violations_disconnect_the_relayer() {
         (
             mined_again(RelayedBlock {
                 header: BlockHeader {
-                    base_price: 2,
+                    base_price: GasPrice(2),
                     ..good.header
                 },
                 ..good.clone()
@@ -4003,7 +4003,7 @@ fn a_header_that_fails_is_refused_before_the_id_list_is_looked_at() {
         (
             rules(),
             BlockHeader {
-                base_price: 2,
+                base_price: GasPrice(2),
                 ..block_on(BlockHash::default(), &[], 1).header
             },
             DisconnectReason::WrongBasePrice,
@@ -5028,7 +5028,7 @@ fn synced_headers_are_checked_for_their_base_price_before_anything_is_fetched() 
     // The peer claims exactly the work of the one block it then shows.
     connect_with_work(&mut node, 1, true, Work::from(4));
     let mut block = block_on(node.tip().hash, &[], 1);
-    block.header.base_price += 1;
+    block.header.base_price.0 += 1;
     node.handle_message(
         PeerId(1),
         Message::Headers(vec![with_aux_pow(block.header)]),
@@ -6673,7 +6673,7 @@ impl ConsensusRules for ReadsTheParentsParent {
             .then_some(CompactTarget::EASIEST)
     }
 
-    fn next_base_price(&self, parent: &BlockHeader) -> u64 {
+    fn next_base_price(&self, parent: &BlockHeader) -> GasPrice {
         self.0.next_base_price(parent)
     }
 
@@ -6807,7 +6807,7 @@ fn a_header_whose_target_is_unknown_is_still_refused_for_its_aux_pow_or_base_pri
         ),
         (
             with_aux_pow(BlockHeader {
-                base_price: honest.base_price + 1,
+                base_price: GasPrice(honest.base_price.0 + 1),
                 ..honest
             }),
             DisconnectReason::WrongBasePrice,
@@ -6845,7 +6845,7 @@ impl ConsensusRules for KnowsNoTarget {
         None
     }
 
-    fn next_base_price(&self, parent: &BlockHeader) -> u64 {
+    fn next_base_price(&self, parent: &BlockHeader) -> GasPrice {
         self.0.next_base_price(parent)
     }
 

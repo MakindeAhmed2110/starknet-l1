@@ -10,13 +10,12 @@
 use starknet_pq_p2p::peer::PeerCounts;
 use starknet_pq_pow::compact_target::CompactTarget;
 use std::net::SocketAddr;
-use std::num::NonZeroU64;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use ledger_core::{
     AccountAuthorization, AccountDefinition, AlertDelays, BLOCK_GAS_LIMIT, DelayBounds,
-    DelayParams, GasAmount, GasEffect, GasPrice, SignerSet, SigningKey, TipCaps,
+    DelayParams, GasAmount, GasEffect, GasPrice, NonZeroGasPrice, SignerSet, SigningKey, TipCaps,
     TransactionVersion, WatchtowerWhitelist, action_gas, num_required_signatures,
 };
 use starknet_pq_authorization_proof::ProofVerifier;
@@ -72,7 +71,7 @@ fn genesis() -> BlockHeader {
         tx_list_commitment: tx_list_root(&[]),
         release_commitment: starknet_pq_p2p::release_outcome::release_commitment(&[]),
         gas: GasAmount(0),
-        base_price: 1,
+        base_price: GasPrice(1),
         reward_address: Address::default(),
         timestamp: 1_700_000_000,
         difficulty_target: CompactTarget::EASIEST,
@@ -148,7 +147,7 @@ fn rules() -> FixedTargetRules {
     FixedTargetRules {
         chain_id: ChainId(0x5350),
         target: CompactTarget::EASIEST,
-        base_price: BasePriceRule::constant(NonZeroU64::MIN),
+        base_price: BasePriceRule::constant(NonZeroGasPrice::MIN),
         reward: REWARD,
     }
 }

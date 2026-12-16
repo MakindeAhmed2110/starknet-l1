@@ -1,6 +1,6 @@
 use proptest::prelude::*;
 
-use crate::quantities::{GasAmount, GasPrice};
+use crate::quantities::{GasAmount, GasPrice, NonZeroGasPrice};
 use crate::transaction::Amount;
 use crate::{DecodeError, Encode, decode_exact};
 
@@ -129,6 +129,20 @@ fn test_a_gas_price_checked_sub_gives_the_difference_down_to_zero_and_none_below
 fn test_a_gas_price_displays_as_its_number() {
     assert_eq!(GasPrice(u128::MAX).to_string(), u128::MAX.to_string());
     assert_eq!(GasPrice(0).to_string(), "0");
+}
+
+#[test]
+fn test_a_non_zero_gas_price_holds_every_price_but_zero() {
+    assert_eq!(NonZeroGasPrice::new(GasPrice(0)), None);
+    assert_eq!(
+        NonZeroGasPrice::new(GasPrice(1)).map(NonZeroGasPrice::get),
+        Some(GasPrice(1))
+    );
+    assert_eq!(
+        NonZeroGasPrice::new(GasPrice(u128::MAX)).map(NonZeroGasPrice::get),
+        Some(GasPrice(u128::MAX))
+    );
+    assert_eq!(NonZeroGasPrice::MIN.get(), GasPrice(1));
 }
 
 proptest! {

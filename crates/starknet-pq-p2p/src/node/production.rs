@@ -376,8 +376,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         let built = (self.is_synced() && stamped_in_bound)
             .then_some(())
             .and_then(|()| {
-                let header_base_price = self.rules.next_base_price(&tip_header.header);
-                let base_price = GasPrice(u128::from(header_base_price));
+                let base_price = self.rules.next_base_price(&tip_header.header);
                 // Every ancestor of the tip is in the chain, so only a rule that reads further
                 // than genesis gives no target here. There is then no block to build.
                 let target = self
@@ -410,7 +409,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                     self.template_block(producer, tx_ids, base_price, timestamp)?;
                 let shared = Arc::new(SharedTemplate::new(
                     tip,
-                    header_base_price,
+                    base_price,
                     target,
                     timestamp,
                     built_block.tx_list.clone(),

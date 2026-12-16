@@ -3272,6 +3272,7 @@ dependencies = [
  "fakes",
  "ledger_core",
  "proptest",
+ "ruint",
  "starknet-pq-authorization-proof",
  "starknet-pq-pow",
 ]

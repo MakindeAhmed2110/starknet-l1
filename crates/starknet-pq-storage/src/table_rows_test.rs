@@ -1,5 +1,6 @@
 use ledger_core::{
-    Digest, GasAmount, KeyHash, MAX_ALERT_LEVEL, MAX_BLOCK_TIMESTAMP, MAX_DELAY_BOUND_SECONDS,
+    Digest, GasAmount, GasPrice, KeyHash, MAX_ALERT_LEVEL, MAX_BLOCK_TIMESTAMP,
+    MAX_DELAY_BOUND_SECONDS,
 };
 use proptest::prelude::*;
 use starknet_pq_p2p::authorization_record::{KeyBits, SignerKeys};
@@ -21,7 +22,7 @@ fn stored_header(status: BlockStatus) -> StoredHeader {
             tx_list_commitment: Digest([8; 32]),
             release_commitment: starknet_pq_p2p::release_outcome::release_commitment(&[]),
             gas: GasAmount(9),
-            base_price: 10,
+            base_price: GasPrice(10),
             reward_address: Address::from([11; 32]),
             timestamp: 12,
             difficulty_target: CompactTarget::from_bits(0x1d00_ffff).unwrap(),
