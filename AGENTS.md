@@ -34,9 +34,12 @@ it. Both reviewers are pointed at `docs/agents/RELIABILITY_CHECKLIST.md`.
   description (checklist row 11).
 - PR titles are conventional commits (`type(scope): description`) of at most 20 words; the
   squash commit uses the PR title. Types: `feat fix perf refactor test docs build ci chore revert`.
-- `docs/agents/WORKING_DESIGN.md` is the protocol as the code implements it, and code must agree
-  with it. It is the agents' working document, not an official specification. A change that
-  departs from it updates it in the same PR. Its decisions follow the implementation design, an
+- `docs/agents/WORKING_DESIGN.md` and `docs/agents/ACCOUNT_TX_DESIGN.md` describe the protocol
+  as implemented. Update the affected sections in the same PR as the behavior change. Distinguish
+  what a library supports from what the node uses. Keep proposals and rollout plans in separate
+  notes. Any PR, including a docs-only PR, may correct errors or remove stale material after
+  checking the implementation. Review each design edit against the code (checklist row 12).
+  These are working documents. Their decisions follow the implementation design, an
   internal StarkWare document that is not published and that links the product requirements;
   ask a maintainer for it when a task needs it. A deliberate departure from the
   implementation design is recorded in `docs/agents/WORKING_DESIGN.md` with its reason; where the
