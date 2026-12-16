@@ -23,12 +23,12 @@ class FindingsTest(unittest.TestCase):
         self.assertEqual(pr_length.findings("ci: x\n\n" + words(pr_length.MAX_DESCRIPTION_WORDS)), [])
         self.assertEqual(
             pr_length.findings("ci: x\n\n" + words(pr_length.MAX_DESCRIPTION_WORDS + 1)),
-            [("description", 40, 39)],
+            [("description", 101, 100)],
         )
 
     def test_both_parts_over_are_both_found_title_first(self):
-        text = words(21) + "\n\n" + words(40)
-        self.assertEqual(pr_length.findings(text), [("title", 21, 20), ("description", 40, 39)])
+        text = words(21) + "\n\n" + words(101)
+        self.assertEqual(pr_length.findings(text), [("title", 21, 20), ("description", 101, 100)])
 
     def test_the_description_s_words_do_not_count_toward_the_title(self):
         text = words(20) + "\r\n\r\n" + "\n".join(["a b c"] * 13)
@@ -46,13 +46,13 @@ class MainTest(unittest.TestCase):
         return subprocess.run([sys.executable, str(SCRIPT), *arguments], input=text, capture_output=True, text=True)
 
     def test_main_exits_1_and_names_each_part_over(self):
-        result = self.run_script(words(22) + "\n\n" + words(50) + "\n", "--label", "PR #7")
+        result = self.run_script(words(22) + "\n\n" + words(150) + "\n", "--label", "PR #7")
         self.assertEqual(result.returncode, 1)
         self.assertEqual(
             result.stdout.splitlines(),
             [
                 "::error::PR #7: the title has 22 words; the limit is 20, since it becomes the squash commit's message",
-                "::error::PR #7: the description has 50 words; the limit is 39, since it becomes the squash commit's message",
+                "::error::PR #7: the description has 150 words; the limit is 100, since it becomes the squash commit's message",
             ],
         )
 

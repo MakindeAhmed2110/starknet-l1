@@ -11,9 +11,9 @@ description, as GitHub keeps them. Exits 1 and names each part over its limit.
 
 import sys
 
-# Inclusive limits, in words: a title of at most 20, a description of under 40.
+# Inclusive limits, in words: a title of at most 20, a description of at most 100.
 MAX_TITLE_WORDS = 20
-MAX_DESCRIPTION_WORDS = 39
+MAX_DESCRIPTION_WORDS = 100
 
 
 def split(text):

@@ -54,8 +54,8 @@ it. Both reviewers are pointed at `docs/agents/RELIABILITY_CHECKLIST.md`.
   or repeat the comment it answers. A reply on a review thread names the fix and its commit, or
   gives the reason it is not a bug. What a reader needs beyond that goes in the PR description,
   once.
-- A PR description is short too, under 40 words (`pr-title` checks both limits): what changes
-  and why, in a sentence or two, then how it was verified. It does not list every file, repeat
+- A PR description is short too, at most 100 words (`pr-title` checks both limits): what changes
+  and why, in a few sentences, then how it was verified. It does not list every file, repeat
   the diff or tell the history of the work (what was tried, what a reviewer said, what an earlier
   commit did). It is the body of the squash commit, so it describes the change as merged.
 - No PR description or commit message links the Claude Code session that made it, and none
