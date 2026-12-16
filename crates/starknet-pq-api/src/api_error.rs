@@ -10,7 +10,6 @@ use starknet_pq_p2p::hash::TxHash;
 use tracing::error;
 
 use crate::decimal_u64::DecimalU64;
-use crate::hex_param::to_hex;
 use crate::method_results::TipRef;
 
 /// The account role whose authorization failed. Signature indices start at zero within each role.
@@ -194,7 +193,7 @@ impl ApiError {
                 Some(json!({"expected_nonce":expected_nonce}))
             }
             Self::PriorityAboveCap { priority, cap } => {
-                Some(json!({"priority":priority.to_string(),"cap":cap.to_string()}))
+                Some(json!({"priority":priority,"cap":cap}))
             }
             Self::ChangeReplacementTooEarly {
                 replacement_allowed_at,
@@ -203,7 +202,7 @@ impl ApiError {
                 lowering_allowed_at,
             } => Some(json!({"lowering_allowed_at":DecimalU64(*lowering_allowed_at)})),
             Self::MarginNotMet { pool_tx } | Self::ReplacementNotAllowed { pool_tx } => {
-                Some(json!({"pool_tx":pool_tx.map(|id| to_hex(id.as_bytes()))}))
+                Some(json!({"pool_tx":pool_tx}))
             }
             Self::TipMoved { tip } => Some(json!({"tip":tip})),
             Self::MalformedTransaction

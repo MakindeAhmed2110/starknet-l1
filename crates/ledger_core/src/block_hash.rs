@@ -6,8 +6,10 @@ use core::fmt;
 
 use crate::{DIGEST_LEN, Decode, DecodeError, Digest, Encode, Reader};
 
-/// A block hash: `H` over the block header.
+/// A block hash: `H` over the block header. As JSON, `0x` and its 64 lowercase hex digits, as
+/// a [`Digest`].
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize), serde(transparent))]
 pub struct BlockHash(pub Digest);
 
 impl BlockHash {

@@ -13,6 +13,8 @@ use crate::work::Work;
 use ledger_core::Digest;
 use ledger_core::{Decode, DecodeError, Encode, Reader};
 use ruint::aliases::U256;
+#[cfg(feature = "serde")]
+use serde::{Serialize, Serializer};
 
 /// Bytes of a full target.
 pub const FULL_TARGET_BYTES: usize = 32;
@@ -317,6 +319,14 @@ impl CompactTarget {
 impl fmt::Display for CompactTarget {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(formatter, "{:08x}", self.0)
+    }
+}
+
+#[cfg(feature = "serde")]
+/// `0x` and the eight lowercase hex digits of `bits`.
+impl Serialize for CompactTarget {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(&format_args!("0x{self}"))
     }
 }
 

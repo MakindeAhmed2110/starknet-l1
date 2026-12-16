@@ -1,5 +1,5 @@
 use serde_json::json;
-use starknet_pq_p2p::hash::Digest;
+use starknet_pq_p2p::hash::{BlockHash, Digest};
 use starknet_pq_p2p::units::Height;
 
 use serde_json::Value;
@@ -8,7 +8,7 @@ use super::*;
 
 fn tip_ref() -> TipRef {
     TipRef {
-        hash: format!("0x{}", "aa".repeat(32)),
+        hash: BlockHash(Digest([0xaa; 32])),
         height: Height(9),
     }
 }

@@ -1,6 +1,6 @@
 //! The account and change proposal share one policy representation.
 
-use ledger_core::{PolicyRef, PublicKey, Triplet, due};
+use ledger_core::{Address, PolicyRef, PublicKey, Triplet, due};
 use serde::Serialize;
 use starknet_pq_p2p::node::ConfigAtTip;
 
@@ -63,10 +63,10 @@ pub struct PolicyResult {
     pub transfer_triplets: Vec<TripletResult>,
     /// Rules indexed by the signed configuration change triplet index.
     pub change_config_triplets: Vec<TripletResult>,
-    /// Hex address of the account that can co-sign, if any.
-    pub guardian: Option<String>,
-    /// Ordered hex addresses whose alerts can delay this account's actions.
-    pub watchers: Vec<String>,
+    /// Address of the account that can co-sign, if any.
+    pub guardian: Option<Address>,
+    /// Ordered addresses whose alerts can delay this account's actions.
+    pub watchers: Vec<Address>,
     /// Signatures required to act as a guardian. `null` disables that role.
     pub threshold_as_guardian: Option<u8>,
     /// Signatures required to publish alerts. `null` disables alerts.
@@ -97,12 +97,8 @@ impl From<PolicyRef<'_>> for PolicyResult {
                 .iter()
                 .map(TripletResult::from)
                 .collect(),
-            guardian: policy.guardian().map(|address| to_hex(address.as_bytes())),
-            watchers: policy
-                .watchers()
-                .iter()
-                .map(|address| to_hex(address.as_bytes()))
-                .collect(),
+            guardian: policy.guardian(),
+            watchers: policy.watchers().to_vec(),
             threshold_as_guardian: policy.threshold_as_guardian(),
             threshold_as_watcher: policy.threshold_as_watcher(),
         }

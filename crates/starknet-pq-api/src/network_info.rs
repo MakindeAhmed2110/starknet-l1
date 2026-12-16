@@ -1,13 +1,12 @@
 //! What `spq_getNetwork` answers: facts about the network and the build that do not change
 //! while the process runs, which the process supplies when it starts the API.
 
-use ledger_core::{DelayParams, GasAmount, NetworkId};
+use ledger_core::{DelayParams, GasAmount, GasPrice, NetworkId};
 use serde::Serialize;
 
 use starknet_pq_p2p::hash::BlockHash;
 
 use crate::decimal_u64::DecimalU64;
-use crate::hex_param::serialize_block_hash;
 
 /// The API's version: its first number changes with the path (`/v0`), the others with what
 /// the methods take and return, from the first release on. Until that release the API may
@@ -21,7 +20,6 @@ pub struct NetworkInfo {
     pub api_version: &'static str,
     pub network_id: NetworkId,
     /// The hash of the genesis block: with `network_id`, what tells one devnet from another.
-    #[serde(serialize_with = "serialize_block_hash")]
     pub genesis_hash: BlockHash,
     /// Enabled signature scheme IDs in strictly increasing wire order, at least one.
     pub schemes: Vec<u8>,
@@ -49,9 +47,9 @@ pub struct NetworkInfo {
 /// base units.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct DelayParamsInfo {
-    pub max_config_change_tip: String,
+    pub max_config_change_tip: GasPrice,
     /// The most an alert names as its priority fee per unit of gas, in base units. Inclusive.
-    pub max_alert_tip: String,
+    pub max_alert_tip: GasPrice,
     /// The most a block's release phase examines, in the weight of the delayed transfers it
     /// reads.
     pub block_release_gas_limit: GasAmount,
@@ -62,8 +60,8 @@ impl DelayParamsInfo {
     pub fn new(params: &DelayParams) -> Self {
         let tip_caps = params.tip_caps();
         Self {
-            max_config_change_tip: tip_caps.max_config_change_tip.to_string(),
-            max_alert_tip: tip_caps.max_alert_tip.to_string(),
+            max_config_change_tip: tip_caps.max_config_change_tip,
+            max_alert_tip: tip_caps.max_alert_tip,
             block_release_gas_limit: params.block_release_gas_limit(),
         }
     }

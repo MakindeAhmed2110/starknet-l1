@@ -459,7 +459,7 @@ fn a_block_gives_its_difficulty_target_as_eight_hex_digits_of_the_compact_form()
         let mut contents = block_contents(Vec::new());
         contents.stored.header.difficulty_target = difficulty_target;
         let result = BlockResult::new(&contents, BlockParts::default()).unwrap();
-        assert_eq!(result.difficulty_target, expected);
+        assert_eq!(json!(result.difficulty_target), json!(expected));
     }
 }
 
@@ -1138,8 +1138,8 @@ fn test_no_result_writes_an_integer_wider_than_32_bits_as_a_json_number() {
         funded_accounts: Some(DecimalU64(8)),
         node_commit: None,
         delay_params: DelayParamsInfo {
-            max_config_change_tip: "1".to_owned(),
-            max_alert_tip: "2".to_owned(),
+            max_config_change_tip: GasPrice(1),
+            max_alert_tip: GasPrice(2),
             block_release_gas_limit: GasAmount(u64::MAX),
         },
     };

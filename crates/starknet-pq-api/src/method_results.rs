@@ -2,7 +2,8 @@
 //! every integer wider than 32 bits as a decimal string.
 
 use ledger_core::{
-    Action, Encode, GasAmount, Metadata, Nonce, PolicyRef, TransactionVersion, Transfer,
+    Action, Amount, Digest, Encode, GasAmount, GasPrice, Metadata, Nonce, PolicyRef,
+    TransactionVersion, Transfer,
 };
 use serde::Serialize;
 use starknet_pq_net::service::{AccountAtTip, BlockContents, BlockParts, TipWithHeader, TxStatus};
@@ -15,23 +16,24 @@ use starknet_pq_p2p::tx_list_entry::TxListEntry;
 use starknet_pq_p2p::units::Height;
 
 use starknet_pq_pow::aux_pow::AuxPow;
+use starknet_pq_pow::compact_target::CompactTarget;
 
 use crate::api_error::ApiError;
 use crate::config_result::{ConfigResult, KeyResult, PolicyResult};
 use crate::decimal_u64::DecimalU64;
-use crate::hex_param::{HEX_PREFIX, to_hex};
+use crate::hex_param::to_hex;
 
 /// The tip a read was made at.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct TipRef {
-    pub hash: String,
+    pub hash: BlockHash,
     pub height: Height,
 }
 
 impl From<ChainTip> for TipRef {
     fn from(tip: ChainTip) -> Self {
         Self {
-            hash: to_hex(tip.hash.as_bytes()),
+            hash: tip.hash,
             height: tip.height,
         }
     }
@@ -40,21 +42,21 @@ impl From<ChainTip> for TipRef {
 /// The result of `spq_getTip`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct TipResult {
-    pub hash: String,
+    pub hash: BlockHash,
     pub height: Height,
     /// The tip block's timestamp, in seconds since the Unix epoch.
     pub timestamp: DecimalU64,
     /// The base price the next block will carry, per unit of gas.
-    pub next_base_price: String,
+    pub next_base_price: GasPrice,
 }
 
 impl From<TipWithHeader> for TipResult {
     fn from(tip: TipWithHeader) -> Self {
         Self {
-            hash: to_hex(tip.tip.hash.as_bytes()),
+            hash: tip.tip.hash,
             height: tip.tip.height,
             timestamp: DecimalU64(tip.header.timestamp),
-            next_base_price: tip.next_base_price.to_string(),
+            next_base_price: tip.next_base_price,
         }
     }
 }
@@ -63,11 +65,11 @@ impl From<TipWithHeader> for TipResult {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct AccountResult {
     pub tip: TipRef,
-    pub address: String,
+    pub address: Address,
     /// Whether the state holds a record for the address. Without one the balance and the
     /// nonce are zero.
     pub exists: bool,
-    pub balance: String,
+    pub balance: Amount,
     pub nonce: Nonce,
     /// The config at the tip, initially the single key whose hash is the address.
     pub config: ConfigResult,
@@ -79,9 +81,9 @@ impl AccountResult {
     pub fn new(address: Address, account: &AccountAtTip) -> Self {
         Self {
             tip: account.tip.into(),
-            address: to_hex(address.as_bytes()),
+            address,
             exists: account.record != AccountRecord::default(),
-            balance: account.record.balance.to_string(),
+            balance: account.record.balance,
             nonce: account.record.nonce,
             config: ConfigResult::from(&account.config),
             alert: account.config.watcher.current().map(|alert| AlertResult {
@@ -116,7 +118,7 @@ pub enum StatusName {
 /// The result of `spq_submitTransaction`: the transaction's hash and where the node put it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct SubmitResult {
-    pub hash: String,
+    pub hash: TxHash,
     /// [`StatusName::Pool`], [`StatusName::Waiting`] or [`StatusName::Included`].
     pub status: StatusName,
 }
@@ -124,7 +126,7 @@ pub struct SubmitResult {
 impl SubmitResult {
     pub fn new(tx_hash: TxHash, status: StatusName) -> Self {
         Self {
-            hash: to_hex(tx_hash.as_bytes()),
+            hash: tx_hash,
             status,
         }
     }
@@ -185,7 +187,7 @@ pub struct InclusionResult {
 /// Depth counts both the named block and the tip.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ConfirmedBlock {
-    pub hash: String,
+    pub hash: BlockHash,
     pub height: Height,
     pub depth: DecimalU64,
 }
@@ -204,7 +206,7 @@ impl ConfirmedBlock {
                 ),
             })?;
         Ok(Self {
-            hash: to_hex(hash.as_bytes()),
+            hash,
             height,
             depth: DecimalU64(depth),
         })
@@ -256,7 +258,7 @@ impl DelayedResult {
 #[serde(untagged)]
 pub enum EntrySigners {
     /// Enough to reconstruct the transaction-list commitment.
-    Compact { signer_keys_hash: String },
+    Compact { signer_keys_hash: Digest },
     /// Both ordered lists for decoded or raw body requests.
     Full {
         sender_signers: Vec<KeyResult>,
@@ -288,7 +290,7 @@ impl EntryResult {
             }
         } else {
             EntrySigners::Compact {
-                signer_keys_hash: to_hex(entry.signer_keys_hash().as_bytes()),
+                signer_keys_hash: entry.signer_keys_hash(),
             }
         };
         let body = parts.bodies.then_some(body);
@@ -332,10 +334,10 @@ pub struct BodyResult {
     pub sender: Address,
     /// Sender nonce consumed by the action.
     pub nonce: Nonce,
-    /// Maximum price per gas unit in decimal.
-    pub price: String,
-    /// Maximum priority fee per gas unit in decimal.
-    pub priority: String,
+    /// Maximum price per gas unit.
+    pub price: GasPrice,
+    /// Maximum priority fee per gas unit.
+    pub priority: GasPrice,
     /// Optional 32-byte transaction metadata.
     pub metadata: Option<Metadata>,
     /// Action name and its signed payload fields.
@@ -349,8 +351,8 @@ impl From<&ActionBody> for BodyResult {
             version: body.version,
             sender: body.sender,
             nonce: body.nonce,
-            price: body.price.to_string(),
-            priority: body.priority.to_string(),
+            price: body.price,
+            priority: body.priority,
             metadata: body.metadata,
             action: match &body.payload {
                 Action::Transfer(index, transfers) => ActionResult::Transfer {
@@ -421,14 +423,14 @@ impl From<DropReason> for DropReasonName {
 /// One final transfer in the order used to compute the release commitment.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ReleaseResult {
-    pub tx_hash: String,
+    pub tx_hash: TxHash,
     pub outcome: ReleaseOutcomeName,
 }
 
 impl From<FinalRelease> for ReleaseResult {
     fn from(release: FinalRelease) -> Self {
         Self {
-            tx_hash: to_hex(release.tx_hash.as_bytes()),
+            tx_hash: release.tx_hash,
             outcome: match release.outcome {
                 ReleaseOutcome::Accepted => ReleaseOutcomeName::Accepted,
                 ReleaseOutcome::Rejected => ReleaseOutcomeName::Rejected,
@@ -440,23 +442,23 @@ impl From<FinalRelease> for ReleaseResult {
 /// The result of `spq_getBlock`: the header and the transaction list.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct BlockResult {
-    pub hash: String,
+    pub hash: BlockHash,
     pub height: Height,
-    pub parent_hash: String,
+    pub parent_hash: BlockHash,
     /// The block's timestamp, in seconds since the Unix epoch.
     pub timestamp: DecimalU64,
     /// The gas of the block's transactions.
     pub gas_used: GasAmount,
     /// The block's base price, per unit of gas.
-    pub base_price: String,
-    pub reward_address: String,
-    pub tx_list_commitment: String,
+    pub base_price: GasPrice,
+    pub reward_address: Address,
+    pub tx_list_commitment: Digest,
     /// The header commits to each final transaction hash and outcome, in order.
-    pub release_commitment: String,
+    pub release_commitment: Digest,
     /// The header's difficulty target in Bitcoin's compact form, `bits`, as eight hex digits:
     /// the first byte is the target's size in bytes and the other three its most significant
     /// bytes.
-    pub difficulty_target: String,
+    pub difficulty_target: CompactTarget,
     pub tx_entries: Vec<EntryResult>,
     /// Each final release in commitment order, present when
     /// `releases` was asked for, and `null` for a block off the current chain, whose list the
@@ -496,16 +498,16 @@ impl BlockResult {
             })?;
         let header = &block.stored.header;
         Ok(Self {
-            hash: to_hex(block.hash.as_bytes()),
+            hash: block.hash,
             height: block.stored.height,
-            parent_hash: to_hex(header.parent_hash.as_bytes()),
+            parent_hash: header.parent_hash,
             timestamp: DecimalU64(header.timestamp),
             gas_used: header.gas_used,
-            base_price: header.base_price.to_string(),
-            reward_address: to_hex(header.reward_address.as_bytes()),
-            tx_list_commitment: to_hex(header.tx_list_commitment.as_bytes()),
-            release_commitment: to_hex(header.release_commitment.as_bytes()),
-            difficulty_target: format!("{HEX_PREFIX}{}", header.difficulty_target),
+            base_price: header.base_price,
+            reward_address: header.reward_address,
+            tx_list_commitment: header.tx_list_commitment,
+            release_commitment: header.release_commitment,
+            difficulty_target: header.difficulty_target,
             tx_entries: block
                 .tx_list
                 .iter()
