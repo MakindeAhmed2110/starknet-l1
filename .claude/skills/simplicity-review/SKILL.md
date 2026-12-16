@@ -21,6 +21,12 @@ and `.claude/rules/testing.md` to judge alternatives.
 - What could be deleted while still meeting the goal? Identify unrelated edits and speculative
   options, layers or extension points. Check whether a standard operation or an existing helper
   already implements the same rule.
+- Which code exists only to produce a shape this change chose? A hand-written implementation
+  of a trait that can be derived (`Serialize`, `PartialEq`, `Ord`), a custom format, or a name
+  that differs from the Rust one is such code. Where no client, stored record, peer or
+  published document depends on the shape yet, take the shape the derive gives and delete the
+  code. Keep an implementation that holds a secret out of the output, such as a redacting
+  `Debug`.
 - What does each abstraction protect? Keep a single-use helper that isolates a protocol step
   or enforces an invariant. Check callers and re-exports before suggesting narrower visibility.
 - Trace ownership and work from caller to callee. Which clone, allocation or repeated pass can
@@ -30,13 +36,17 @@ and `.claude/rules/testing.md` to judge alternatives.
 
 Check the proposed simplification against observable behavior, including failure paths,
 wire and storage formats, resource bounds and constant-time handling of secrets. Discard
-suggestions that weaken these guarantees or trade clarity for fewer lines.
+suggestions that weaken these guarantees or trade clarity for fewer lines. A format or output
+shape that the change itself introduces is not one of these guarantees yet. It is a choice
+under review.
 
 ## Report actionable findings
 
 Limit findings to the requested scope. Omit matters of taste and issues already caught by
 the configured lints. Give the file and line, the concrete benefit and the replacement.
 For a small edit, show the exact code. For a larger change, identify what to remove and
-where its remaining responsibility belongs. Say when there are no worthwhile simplifications.
+where its remaining responsibility belongs. When the simpler form changes what a client sees,
+report both forms, the simpler first, with what each costs. Say when there are no worthwhile
+simplifications.
 
 These suggestions are advisory. Report actual defects separately under `reliability-review`.

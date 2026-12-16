@@ -35,7 +35,9 @@
 
 - Solve the current problem. Add an abstraction when it names a useful operation, isolates
   complexity, protects an invariant or serves several callers.
-- Prefer standard library operations and derived traits when their semantics match. Derive
+- Prefer standard library operations and derived traits when their semantics match. A form
+  that the change itself introduces, such as the JSON of a type, has no semantics to match
+  yet: choose the form the derive gives, unless that would put a secret in the output. Derive
   `Default` only when it constructs a valid value.
 - Remove code, comments and lint suppressions made obsolete by the change. Where the change
   alters what a comment or doc comment describes, update the comment in the same change.
