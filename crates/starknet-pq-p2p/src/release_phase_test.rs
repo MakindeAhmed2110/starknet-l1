@@ -464,6 +464,67 @@ fn test_the_phase_stops_at_the_first_row_that_does_not_fit_its_budget() {
 }
 
 #[test]
+fn test_an_alert_after_the_deadline_reaches_only_payments_left_in_the_queue() {
+    let guardian = plain(9);
+    let watcher = tower(1);
+    let alice = guarded(1, &guardian, vec![watcher.address]);
+    let mut world = World::on(params_with(MAX_DELAYED_TRANSFER_WEIGHT));
+    for account in [&guardian, &watcher, &alice] {
+        world.seed_configured(account);
+    }
+    let recipients: Vec<_> = (0..16).map(|index| (fresh(0x60 + index), 1)).collect();
+    let first = transfer(&alice, 1, &recipients).by_both(&guardian);
+    let second = transfer(&alice, 2, &[(guardian.address, 7)]).by_both(&guardian);
+    world
+        .apply(START, &[first.clone(), second.clone()])
+        .unwrap();
+
+    // Both are overdue. The first spends the entire release budget before the alert.
+    let block = world
+        .apply(DUE_TIME + 1, &[alert(&watcher, 1, Delay::OneDay)])
+        .unwrap();
+    assert_eq!(
+        block.releases,
+        vec![release(&first, ReleaseEffect::Released)]
+    );
+    let later = world.apply(DUE_TIME + 2, &[]).unwrap();
+    assert_eq!(
+        later.releases,
+        vec![release(
+            &second,
+            ReleaseEffect::Rescheduled {
+                release_time: START + DAY
+            }
+        )]
+    );
+}
+
+#[test]
+fn test_a_postponed_payment_joins_the_end_of_its_new_deadline() {
+    let (mut world, guardian, alice) = guarded_world();
+    let first = transfer(&alice, 1, &[(guardian.address, 5)]).by_both(&guardian);
+    let second = transfer(&alice, 2, &[(guardian.address, 7)]).by_both(&guardian);
+    world
+        .apply(
+            START,
+            &[
+                first.clone(),
+                alert(&tower(1), 1, Delay::OneDay),
+                second.clone(),
+            ],
+        )
+        .unwrap();
+    world.apply(DUE_TIME, &[]).unwrap();
+    assert_eq!(
+        world.apply(START + DAY, &[]).unwrap().releases,
+        vec![
+            release(&second, ReleaseEffect::Released),
+            release(&first, ReleaseEffect::Released),
+        ]
+    );
+}
+
+#[test]
 fn test_a_queue_row_whose_sender_has_no_config_row_fails_the_block() {
     let mut world = World::new();
     let tx_hash = TxHash(Digest([0x77; 32]));

@@ -52,6 +52,14 @@ For example, raising a two-hour alert to six hours at 11:00 allows a
 decrease from 17:00. A decrease to two hours at 17:00 permits a clear
 from 19:00. Without another transaction the alert stays at two hours.
 
+Disabling the watcher role preserves the alert and its timestamp. The
+watcher must re-enable the role before it can lower or clear the alert.
+Followers may remove the watcher through a policy change with the usual wait.
+
+After the release phase, transactions execute in block order. An alert
+affects subsequent requests in the block. It cannot reverse an earlier
+payment or a policy change already in force.
+
 ### Watcher history
 
 The node stores a `WatcherState` per watcher address in `watcher_history`.
@@ -457,6 +465,8 @@ A block's execution starts with it, before the block's first transaction, on the
    If the cancellation counts differ, remove the queue row and record **rejected, canceled**.
    Continue at step 1 without loading watchers.
 4. Resolve the policy in force and read its longest current watcher duration.
+   An alert raised after the scheduled time still counts if the release
+   budget left the payment in the queue until a later block.
    Add it to the original request timestamp. If the result exceeds `now`,
    move the row to that deadline with a fresh sequence number and return to
    step 1. The original deadline already covered the signed row's base delay.

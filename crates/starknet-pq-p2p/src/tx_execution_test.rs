@@ -252,6 +252,61 @@ fn test_alerts_require_explicit_opt_in_strict_increases_and_timed_lowering() {
 }
 
 #[test]
+fn test_an_alert_applies_only_to_later_payments_in_its_block() {
+    let watcher = tower(2);
+    let owner = watched();
+    let mut world = World::new();
+    world.seed_configured(&watcher);
+    world.seed_configured(&owner);
+    world
+        .apply(
+            START,
+            &[
+                transfer(&owner, 1, &[(fresh(20), 5)]),
+                alert(&watcher, 1, Delay::TwoHours),
+                transfer(&owner, 2, &[(fresh(21), 7)]),
+            ],
+        )
+        .unwrap();
+    assert_eq!(world.balance(fresh(20)), 5);
+    assert_eq!(world.balance(fresh(21)), 0);
+    assert_eq!(release_times(&world), [START + 2 * HOUR]);
+}
+
+#[test]
+fn test_disabling_a_watcher_preserves_its_alert_until_an_authorized_clear() {
+    let watcher = tower(2);
+    let owner = watched();
+    let mut world = World::new();
+    world.seed_configured(&watcher);
+    world.seed_configured(&owner);
+    world
+        .apply(START, &[alert(&watcher, 1, Delay::TwoHours)])
+        .unwrap();
+    let raised = world.storage.watcher(watcher.address).current();
+    let disabled = AccountPolicy::single_key(watcher.key.clone());
+    world
+        .apply(START + 1, &[change(&watcher, 2, disabled)])
+        .unwrap();
+    assert_eq!(
+        world.failure(START + DAY, &alert(&watcher, 3, Delay::Zero)),
+        TxFailure::Preparation(PreparationError::Signers(SignerError::WatcherDisabled))
+    );
+    world
+        .apply(START + DAY, &[transfer(&owner, 1, &[(fresh(20), 5)])])
+        .unwrap();
+    assert_eq!(release_times(&world), [START + DAY + 2 * HOUR]);
+    world
+        .apply(START + DAY + 1, &[trivial_change(&watcher, 3)])
+        .unwrap();
+    assert_eq!(world.storage.watcher(watcher.address).current(), raised);
+    world
+        .apply(START + DAY + 2, &[alert(&watcher, 4, Delay::Zero)])
+        .unwrap();
+    assert_eq!(world.storage.watcher(watcher.address).current(), None);
+}
+
+#[test]
 fn test_watcher_can_delay_an_immediate_transfer_and_a_policy_change() {
     let mut world = World::new();
     let watcher = tower(2);
@@ -322,6 +377,14 @@ fn test_priority_caps_apply_to_changes_and_alerts() {
         tx.body.priority = GasPrice(TIP_CAP);
         world.check(START, &tx).unwrap();
     }
+}
+
+fn release_times(world: &World) -> Vec<u64> {
+    world
+        .queue()
+        .into_iter()
+        .map(|(key, _)| key.release_time)
+        .collect()
 }
 
 fn watched() -> TestAccount {
