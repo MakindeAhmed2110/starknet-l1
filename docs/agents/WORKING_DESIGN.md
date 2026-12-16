@@ -178,8 +178,12 @@ item 34 says, with what of it is provisional):
     The ledger also defines the [triplet encoding](ACCOUNT_TX_DESIGN.md#triplet-encoding)
     for the move to separate transfer and configuration rules. A row holds a
     guardian flag, owner count and delay tag in three bytes. A one-byte index
-    can select one of six rows. These types do not yet change the transaction
-    or storage format.
+    can select one of six rows.
+    [Complete account policies](ACCOUNT_TX_DESIGN.md#complete-account-policy)
+    encode each list count in one byte. Validate the proposed fields
+    together, then check the guardian address against the sender and every
+    key against the network's enabled schemes. These types do not yet
+    change the active account definition or the authorization of live transactions.
 
 For the state of the account design (sections 4.2 and 5.1; the node storage layout design):
 

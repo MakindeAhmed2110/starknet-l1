@@ -22,6 +22,13 @@ pub struct Triplet {
 }
 
 impl Triplet {
+    /// The sole row for transfers and changes before the first policy takes effect.
+    pub const INITIAL: Self = Self {
+        guardian_required: false,
+        owner_threshold: 1,
+        delay: Delay::Zero,
+    };
+
     /// A zero owner threshold delegates the action to the guardian alone.
     ///
     /// # Errors

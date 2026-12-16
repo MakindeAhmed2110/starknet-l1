@@ -28,6 +28,11 @@ impl LogicalKey {
         Ok(Self { first, second })
     }
 
+    /// Determines the order of logical keys independently of the scheme selected at inclusion.
+    pub(crate) fn first_slot(&self) -> &PublicKey {
+        &self.first
+    }
+
     /// All configured slots, including those disabled on this network.
     pub fn slots(&self) -> impl Iterator<Item = &PublicKey> {
         iter::once(&self.first).chain(self.second.as_ref())

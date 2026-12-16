@@ -42,6 +42,38 @@ A `TripletIndex` encodes a position from 0 through 5 in one byte.
 The account policy determines which positions exist, whether a required
 guardian is present and whether there are enough keys.
 
+### Complete account policy
+
+The new policy calls an account that publishes alerts a watcher. The current
+node calls this role a watchtower. `AccountPolicy` checks the full proposal.
+Encode these fields in order, up to 1,073 bytes. Each list starts with a
+one-byte count. Each optional field starts with 0 for absent or 1 followed
+by its value.
+
+| Field | Rule |
+|---|---|
+| Logical keys | 1–12 in increasing order of first slot. No public key and scheme pair may occur twice, even in later slots. |
+| Transfer triplets | 1–6 in configured order, each delay at most one week. |
+| ChangeConfig triplets | 1–6 in configured order, with any valid delay. |
+| Guardian | Optional address. Required if any triplet calls for a guardian. |
+| Watchers | Up to six distinct addresses in increasing order. |
+| Threshold as guardian | Optional one-byte count. Absence disables this role. |
+| Threshold as watcher | Optional one-byte count. Absence disables this role. |
+
+An owner count cannot exceed the number of logical keys. Each enabled
+role requires between one and that many signatures. Reject identical
+triplets in one list. The same triplet can occur in both lists.
+
+Before installing the proposal, check the sender and network separately.
+A sender can watch itself but cannot be its own guardian. Each logical
+key needs an enabled slot, including keys beyond the signing threshold.
+
+Only an absent configuration gives the initial policy. It has one
+owner-only, zero-delay row for transfers and one for changes, no guardian
+and no watchers.
+It can guard another account with one signature. It cannot issue alerts.
+The first stored policy replaces every field, including disabled roles.
+
 ### Current account model
 
 **Roles.**

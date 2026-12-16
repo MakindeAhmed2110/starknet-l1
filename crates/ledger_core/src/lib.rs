@@ -1,7 +1,7 @@
 //! Starknet L1 ledger core: what wallets, block producers and nodes share. That is transactions
 //! (a body and the sender's authorization of it), their canonical encoding and hashes, account
-//! records, the actions that wait out a delay and how long each waits, logical keys, the set
-//! of signature schemes a network accepts, authorization under the default definition,
+//! records, the actions that wait out a delay and how long each waits, account policies, logical
+//! keys, the set of signature schemes a network accepts, authorization under the default definition,
 //! gas and the fee a transaction pays for it. Beside them are the identifiers of the chain,
 //! a block's hash and its height, which every party names blocks by. The peer protocol
 //! defines the block header and the chain.
@@ -10,6 +10,7 @@ pub mod account;
 pub mod account_config;
 pub mod account_definition;
 pub mod account_delays;
+pub mod account_policy;
 pub mod action_wait;
 pub mod active_alert;
 pub mod alert_delays;
@@ -53,6 +54,7 @@ pub use account_delays::{
     AccountDelays, AccountDelaysError, MAX_ACCOUNT_DELAYS_BYTES, MAX_RECOVERY_DELAY_BYTES,
     RecoveryDelay,
 };
+pub use account_policy::{AccountPolicy, MAX_WATCHERS, PolicyError, PolicyRef};
 pub use action_wait::{change_delay_seconds, transfer_wait_seconds};
 pub use active_alert::{ActiveAlert, AlertRecordError, active_alert};
 pub use alert_delays::{AlertDelays, AlertDelaysError, MAX_ALERT_STEPS};

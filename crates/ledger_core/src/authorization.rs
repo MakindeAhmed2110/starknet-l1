@@ -207,7 +207,8 @@ impl std::error::Error for SchemeLengthError {}
 /// scheme's length is a key, so every value is well-formed.
 ///
 /// Encoded as the scheme's tag, then the key's bytes.
-#[derive(Clone, PartialEq, Eq, Hash)]
+/// Ordering follows the wire order of the scheme tag, then the public key bytes.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PublicKey {
     scheme: SignatureScheme,
     bytes: Box<[u8]>,
