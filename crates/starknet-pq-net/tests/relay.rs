@@ -67,9 +67,10 @@ const REWARD: u128 = 1_000_000;
 fn genesis() -> BlockHeader {
     BlockHeader {
         parent_hash: BlockHash::default(),
+        height: Height::GENESIS,
         tx_list_commitment: tx_list_root(&[]),
         release_commitment: starknet_pq_p2p::release_outcome::release_commitment(&[]),
-        gas: GasAmount(0),
+        gas_used: GasAmount(0),
         base_price: GasPrice(1),
         reward_address: Address::default(),
         timestamp: 1_700_000_000,

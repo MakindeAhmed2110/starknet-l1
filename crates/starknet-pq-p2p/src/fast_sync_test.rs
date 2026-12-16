@@ -514,7 +514,7 @@ pub(crate) fn node_on_blocks_with_a_guarded_account() -> (TestNode, Vec<BlockHas
         Vec::<usize>::new(),
         "both transactions are valid on the first block"
     );
-    let gas = fields.gas;
+    let gas = fields.gas_used;
     for tx in block_txs {
         deliver(&mut node, peer, tx);
     }

@@ -1132,7 +1132,7 @@ export function parseBlock(value: unknown): BlockInfo {
     height: asNumber(field(record, "height"), "block height"),
     parentHash: asHex(field(record, "parentHash"), "parent hash"),
     timestamp: asNumber(field(record, "timestamp"), "block timestamp"),
-    gas: asNumber(field(record, "gas"), "block gas"),
+    gas: asNumber(field(record, "gasUsed"), "block gas"),
     basePrice: asDecimal(field(record, "basePrice"), "base price"),
     rewardAddress: asHex(field(record, "rewardAddress"), "reward address"),
     txHashes: txHashes.map((hash) => asHex(hash, "transaction hash")),

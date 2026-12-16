@@ -18,9 +18,10 @@ impl Headers {
     fn genesis() -> (Self, BlockHeader) {
         let genesis = BlockHeader {
             parent_hash: BlockHash::default(),
+            height: Height::GENESIS,
             tx_list_commitment: Digest::default(),
             release_commitment: starknet_pq_p2p::release_outcome::release_commitment(&[]),
-            gas: GasAmount(0),
+            gas_used: GasAmount(0),
             base_price: GasPrice(1),
             reward_address: Address::default(),
             timestamp: 1,
@@ -50,8 +51,9 @@ impl Headers {
         let parent_stored = self.0[&parent];
         let header = BlockHeader {
             parent_hash: parent,
+            height: parent_stored.height.plus(1),
             reward_address: Address::from([producer; 32]),
-            gas: GasAmount(gas),
+            gas_used: GasAmount(gas),
             timestamp,
             // Every added block gets a transaction-list commitment of its own, so that two
             // children of one parent with the same producer and gas are two blocks.
@@ -94,7 +96,7 @@ impl Headers {
             chain.push(ChainBlock {
                 hash: current,
                 reward_address: stored.header.reward_address,
-                gas: stored.header.gas,
+                gas_used: stored.header.gas_used,
                 timestamp: stored.header.timestamp,
             });
             if stored.height == Height::GENESIS {
@@ -246,7 +248,7 @@ async fn a_watch_started_on_a_stored_chain_reports_it_and_continues_from_its_tip
         ChainBlock {
             hash,
             reward_address: header.reward_address,
-            gas: header.gas,
+            gas_used: header.gas_used,
             timestamp: header.timestamp,
         }
     };
@@ -336,7 +338,7 @@ fn a_watch_started_on_a_stored_chain_has_measured_no_interval() {
     let block = |timestamp: u64| ChainBlock {
         hash: BlockHash::from([u8::try_from(timestamp).unwrap(); 32]),
         reward_address: Address::default(),
-        gas: GasAmount(0),
+        gas_used: GasAmount(0),
         timestamp,
     };
     let watch = ChainWatch::from_main_chain(vec![block(1), block(11), block(21)]);
@@ -433,9 +435,9 @@ proptest! {
             prop_assert_eq!(watch.tip().hash, tip_hash);
 
             let above_genesis = &chain[1..];
-            let gas_used: u128 = above_genesis.iter().map(|block| u128::from(block.gas.0)).sum();
+            let gas_used: u128 = above_genesis.iter().map(|block| u128::from(block.gas_used.0)).sum();
             prop_assert_eq!(watch.gas_used(), gas_used);
-            let num_blocks_with_txs = above_genesis.iter().filter(|block| block.gas > GasAmount(0)).count();
+            let num_blocks_with_txs = above_genesis.iter().filter(|block| block.gas_used > GasAmount(0)).count();
             prop_assert_eq!(
                 watch.blocks_with_txs(),
                 u64::try_from(num_blocks_with_txs).unwrap()

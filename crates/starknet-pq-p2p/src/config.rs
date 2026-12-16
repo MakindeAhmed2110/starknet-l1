@@ -3,7 +3,7 @@
 
 use core::fmt;
 
-use ledger_core::{DelayParams, GasAmount, KIND_GAS_MAX, MAX_BLOCK_TIMESTAMP};
+use ledger_core::{DelayParams, GasAmount, Height, KIND_GAS_MAX, MAX_BLOCK_TIMESTAMP};
 
 use crate::block::{BlockHeader, MAX_TXS_PER_BLOCK_WIRE};
 use crate::candidate_book::{CandidateCap, CandidateRefreshSecs};
@@ -149,6 +149,11 @@ impl NodeConfig {
                 value: self.block_gas_limit,
             });
         }
+        if self.genesis.height != Height::GENESIS {
+            return Err(ConfigError::GenesisHeight {
+                height: self.genesis.height,
+            });
+        }
         if self.genesis.timestamp > MAX_BLOCK_TIMESTAMP {
             return Err(ConfigError::GenesisTimestamp {
                 timestamp: self.genesis.timestamp,
@@ -227,6 +232,8 @@ pub enum ConfigError {
     /// The genesis header's `timestamp` is above
     /// [`MAX_BLOCK_TIMESTAMP`](ledger_core::MAX_BLOCK_TIMESTAMP), the last a block may carry.
     GenesisTimestamp { timestamp: u64 },
+    /// The genesis header's `height` is not [`Height::GENESIS`].
+    GenesisHeight { height: Height },
     /// A value that must be positive is zero (`what` names it).
     Zero { what: &'static str },
 }
@@ -254,6 +261,12 @@ impl fmt::Display for ConfigError {
                 formatter,
                 "genesis timestamp {timestamp} is above {MAX_BLOCK_TIMESTAMP}, the last a block \
                  may carry"
+            ),
+            Self::GenesisHeight { height } => write!(
+                formatter,
+                "genesis height {} must be {}",
+                height.0,
+                Height::GENESIS.0
             ),
             Self::Zero { what } => write!(formatter, "{what} must be positive"),
         }
@@ -302,6 +315,7 @@ pub(crate) mod test_support {
             max_version: ProtocolVersion::V1,
             // Stamped before the clock of the tests, so that a block stamped at it is valid.
             genesis: BlockHeader {
+                height: Height::GENESIS,
                 timestamp: 1_600_000_000,
                 ..header(Default::default(), 0)
             },

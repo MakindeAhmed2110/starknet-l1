@@ -414,9 +414,9 @@ pub fn render(info: &ProcessInfo, snapshot: &MetricsSnapshot) -> String {
             tip_header.base_price,
         );
         out.gauge(
-            "spq_chain_tip_gas",
+            "spq_chain_tip_gas_used",
             "Gas of the tip's transactions.",
-            tip_header.gas,
+            tip_header.gas_used,
         );
     }
     out.gauge(

@@ -605,6 +605,13 @@ step):
     fails to decode. It is signed, part of the transaction's ID, charged as bytes of the body and shown
     by `spq_getBlock`; no state holds it. No version changed for it, of the body, the peer protocol or
     the storage format: a devnet takes the field by starting over.
+37. **A header states its height** (decided 2026-12-16). `height` is a field of the header, after
+    `parent_hash`: 0 for the genesis block and the parent's plus one for every other, so the block hash
+    covers it. Bitcoin's header has none and a node there counts it; Ethereum's has `number`. It is here so
+    that a header given without its ancestors, as a light client or a reader of a chain proof is given one,
+    says where it is in the chain, and so that a rule keyed on a height can be checked on one header. A
+    header at another height is refused as one with a wrong base price is (4.5 step 3), and a node refuses
+    to start with a genesis header that is not at height 0.
 
 For the implementation: storage is behind a general `Storage` trait, with an in-memory implementation
 and one on disk; the protocol has one hash function `H`, BLAKE2s-256 today, behind one name
@@ -1303,8 +1310,8 @@ Our locator (heights): 100 99 98 97 96 95 94 93 92 91 | 89 85 77 61 29 | 0
 
 1. The first header must link to a block we know (the fork point), and each next header to the previous one. Each
    must pass the header checks of a relayed block (4.5 step 3): the target its ancestors prescribe, its AuxPoW as
-   that target's worth of work (6.1), the base price its parent prescribes, and a timestamp after its parent's
-   and within the bound (6.3). Otherwise → drop, disconnect.
+   that target's worth of work (6.1), the base price its parent prescribes, the height after its parent's (item 37), and a timestamp after its
+   parent's and within the bound (6.3). Otherwise → drop, disconnect.
    The AuxPoW is kept with the queued header and becomes the block's.
 2. Store the headers. We now know the peer's chain and its total work, before downloading any transaction.
 3. The reply was full (= maximum count) → `GetHeaders` again, with a locator built from the **last header received**,
@@ -1437,12 +1444,13 @@ A block is valid when every rule below holds. The rules split by what they read:
 | **Commitment**: the Merkle root of the transaction list (each ID with its key hashes, item 35) equals the header's `tx_list_commitment`; no ID twice | header + list | stateless |
 | **Amount**: every transfer has a positive amount | the block's transactions | stateless |
 | **Price**: `base_price` is the value computed from the parent header's base price and gas; every transaction has `price ≥ base_price` | parent header, the block's transactions | stateless |
+| **Height**: `height` is the parent header's plus one (item 37) | parent header | stateless |
 | **Timestamp**: `timestamp` is greater than the parent header's and at most `MAX_BLOCK_TIMESTAMP`. A timestamp more than `F` ahead of the local clock is not a rule of the block but of when a node accepts it (6.3) | parent header | stateless |
 | **Authorization**: every signature of the transaction verifies on the body's hash under its key, in one of the network's signature schemes (verified once, on arrival, 4.4), and the hashes of those keys are signers the sender's config in force accepts for the action (item 30) | account state, the transaction | the signatures stateless; the signers **state** |
 | **Release**: the header's `release_commitment` is the root of the final outcomes of the block's release phase (item 30) | account state, the queue of delayed transfers | **state** |
 | **Nonce**: each transaction's nonce equals its sender's nonce at that point of the block | account state | **state** |
 | **Balance**: each sender's balance at that point covers the transaction's debit: amounts sent + `gas × (base_price + priority_fee)` | account state | **state** |
-| **Gas**: the header's `gas` equals the sum of its transactions' gas, each computed in the state the transaction executes against; the total is `≤ block_gas_limit` | account state, the block's transactions | **state** |
+| **Gas**: the header's `gas_used` equals the sum of its transactions' gas, each computed in the state the transaction executes against; the total is `≤ block_gas_limit` | account state, the block's transactions | **state** |
 
 - **Stateless validation** needs the block, its transactions and its ancestors' headers. It runs once for every
   block, on every branch, before the block is stored (4.5 step 9).
@@ -1471,7 +1479,7 @@ A block is valid when every rule below holds. The rules split by what they read:
   cost per balance change, the size of the body, and the growth of the state. Two things are read from the
   state: the sender's definition, and whether each recipient has a record, since a transfer that creates one
   pays for it. So the Gas rule is a state rule: it is checked when the block is applied, not when it is stored,
-  and a side-branch block is stored with its `gas` unchecked.
+  and a side-branch block is stored with its `gas_used` unchecked.
 - **The amount of a transfer is positive** (Amount rule). The reason: an account exists as
   soon as its address receives a transfer or a reward, and whether it exists decides the gas of the
   transfers that pay it. With positive amounts and a positive reward, a record that was created holds a balance,
@@ -1528,7 +1536,7 @@ Operations:
   the keys the block's transaction list names for it (item 35), whatever copy the node holds: a copy the
   node verified on arrival (4.4) is the block's only when signed by those keys, and a row that holds the
   body alone (8.7) is executed under them too. The base fee (`gas × base_price`) is
-  **burned**: nobody is credited. After the last transaction, the Gas rule on the sum, and `addr_reward` is
+  **burned**: nobody is credited. After the last transaction, the Gas rule on the sum, and `reward_address` is
   credited with the block reward and the priority fees of the block's transactions (6.4). The changes stay
   in the cache until the whole block passed; E4 then writes them, with the block's undo record: the earlier
   value of every state row the block wrote, in key order. A phase or a transaction that fails leaves the
@@ -1690,6 +1698,7 @@ Steps in the agreed order (2.5), with the local work.
    - **Work** rule: the target its ancestors prescribe, and the AuxPoW as that target's worth of work on this
      header (6.1). A block is never marked invalid for its AuxPoW: the hash does not cover it (item 23);
    - **base price**: equals the value computed from the parent header (Price rule, first half);
+   - **height**: the parent header's plus one (item 37);
    - **timestamp**: greater than the parent header's and at most `MAX_BLOCK_TIMESTAMP` (6.3);
    - **Commitment** rule, including no ID twice. It is the last of these: it hashes the whole list, and none
      of the checks before it reads the entries (the size check takes only their count), so a peer pays for the
@@ -1874,7 +1883,7 @@ The actions:
 | Event | Action | Source |
 |---|---|---|
 | Invalid authorization, on a transaction that passed the state checks or that a pending block lists | **Ban** | *policy* |
-| Header failing PoW or its target, or carrying the wrong base price | Disconnect | *policy* (open: or a misbehavior counter) |
+| Header failing PoW or its target, or carrying the wrong base price or height | Disconnect | *policy* (open: or a misbehavior counter) |
 | Transaction list not matching the commitment, repeating an ID, or over the size bound | Disconnect | *policy* |
 | Malformed or oversized message; wrong network or no common version | Disconnect | *policy* |
 | No `Headers` or `BlockTxIds` reply within `request_timeout` of the request | Disconnect | *policy* (3.7) |
@@ -2080,7 +2089,7 @@ itself, and the pool has one per sender. Inside a block, an account's balance go
 transaction; everything else (receipts, the reward) only adds, and its nonce is moved by nobody else. Its gas
 inside the block is at most its gas at the tip: a record that exists at the tip still exists at every point of
 the block, since executing never removes one. So whichever pool transactions the producer picks, in whatever
-order, each still passes Nonce and Balance, and their gas at the tip bounds the block's. The header's `gas`
+order, each still passes Nonce and Balance, and their gas at the tip bounds the block's. The header's `gas_used`
 itself must be exact, and two transactions that pay the same new address do not both create it, so the producer
 executes the selection in order to get it (6.2). A block of another producer may hold several
 transactions of one account (4.1); the node's own never does.
@@ -2367,15 +2376,16 @@ parameter (`0x5350` on the devnets).
 | Field | Source |
 |---|---|
 | `parent_hash` | the current tip (always fully validated), never a pending or side-branch block |
+| `height` | the tip's height plus one (item 37) |
 | `tx_list_commitment` | **simple Merkle root** of the ordered transaction list of the template (6.2): each leaf is a `tx_entry`, a transaction's ID with the hashes of the keys that signed the copy the block holds (item 35), under the tag `SNPQ/TX-LIST/LEAF/v0`. Hash function to be decided; leaf/node domain separation, the odd-node rule and the value for an empty list are fixed with it. Lets a light client be shown that one transaction, signed by those keys, is in a block |
 | `release_commitment` | Merkle root of final releases in examination order (item 30). Each leaf contains the original 32-byte transaction ID followed by 0 for accepted or 1 for rejected. Both rejection reasons share the same tag. Reschedules add no leaf. With no final release the root is the empty-list root. Leaf, node and empty-list hashes have their own domain tags (`SNPQ/RELEASE-LIST/...`). Each node derives the list from the parent state and timestamp and checks the root when applying the block (`Executor::apply_kinds`, 4.2). |
-| `gas` | sum of the gas of the block's transactions, each in the state it executes against (6.2); ≤ `block_gas_limit` |
-| `base_price` | a `u128`, as a transaction's `price` is; from the parent header: its base price and its `gas` (EIP-1559 style). Every included transaction executes, so the parent's `gas` is its paid gas; no lagged field is needed. Rounded down, and by at least one unit when the gas is off the target (item 19) |
-| `addr_reward` | the producer's reward account, from the config (6.4) |
+| `gas_used` | sum of the gas of the block's transactions, each in the state it executes against (6.2); ≤ `block_gas_limit` |
+| `base_price` | a `u128`, as a transaction's `price` is; from the parent header: its base price and its `gas_used` (EIP-1559 style). Every included transaction executes, so the parent's `gas_used` is its paid gas; no lagged field is needed. Rounded down, and by at least one unit when the gas is off the target (item 19) |
+| `reward_address` | the producer's reward account, from the config (6.4) |
 | `timestamp` | the local clock, or one second after the parent's timestamp if that is later (6.3) |
 | `difficulty_target` | the difficulty adjustment over the ancestors, in Bitcoin's compact form (below) |
 
-The 164-byte header commits to final releases through `release_commitment`. It has no state
+The 172-byte header commits to final releases through `release_commitment`. It has no state
 root. A difference confined to reschedules or rejection reasons cannot be detected from
 the header alone.
 
@@ -2407,7 +2417,7 @@ constant reward. *Policy:* ties by earliest `first_seen`. The order inside the b
 
 The block is valid by construction: any set of pool transactions passes Nonce and Balance (5.2). The producer
 executes the selected transactions in order, each against the state after the previous one, to get the header's
-`gas`; the selection itself fills the limit by their gas at the tip, which is never less. Neither
+`gas_used`; the selection itself fills the limit by their gas at the tip, which is never less. Neither
 holds for the transaction kinds of item 30: the selection is executed once, and a transaction that fails or does
 not fit is left out (item 34).
 
@@ -2466,7 +2476,7 @@ block timestamps is only as long as those timestamps are honest.
 
 ### 6.4 The reward
 
-The header names the producer's account, `addr_reward`, as a coinbase output does in Bitcoin. The reward is
+The header names the producer's account, `reward_address`, as a coinbase output does in Bitcoin. The reward is
 minted into that account's balance when the block is applied (4.2) and removed when the block is reverted. The
 producer configures the address once; nothing per block is managed.
 
@@ -2479,7 +2489,7 @@ What a transaction pays, per unit of its gas (the fields are item 14's):
 - its **priority fee**, which goes to the block's producer: what `price` leaves above the base price, up to
   `priority`. `priority_fee = min(priority, price − base_price)`.
 
-So applying a block credits `addr_reward` with `R₀ + Σ gas × priority_fee` over its transactions, after the transactions
+So applying a block credits `reward_address` with `R₀ + Σ gas × priority_fee` over its transactions, after the transactions
 (4.2), and reverting it removes the same amount: both are functions of the header and the block's transactions.
 The supply changes by `R₀ − Σ gas × base_price` per block.
 
@@ -2535,8 +2545,8 @@ accounts from the first block.
   AuxPoW);
 - its transaction list is empty. With an empty state it has to be: no account can pay, so any transaction fails
   the Balance rule. An empty block is valid (4.1);
-- its `gas` is 0, and its base price is computed from the genesis header like that of any other block;
-- applying it mints `R₀` into its producer's `addr_reward`. That is the first balance on the chain.
+- its `gas_used` is 0, and its base price is computed from the genesis header like that of any other block;
+- applying it mints `R₀` into its producer's `reward_address`. That is the first balance on the chain.
 
 So the rewards create the chain's supply. Blocks stay empty until a producer that was paid sends a transaction;
 its transaction is valid on the state from the block after its reward, enters the pool (4.4) and can be included.
@@ -2570,11 +2580,11 @@ address (requirement 8).
 
 **What is decided.** A pool builds its own blocks: it runs a producer of this chain as a daemon
 beside its own software, talks to it by RPC, and is paid as a producer. The whole block reward goes to the
-header's `addr_reward` (6.4), which is the address the pool names. No rule pays whoever did the work apart
+header's `reward_address` (6.4), which is the address the pool names. No rule pays whoever did the work apart
 from that, and an AuxPoW names nobody (6.1). This answers the requirements' open question of whether miners build
 blocks themselves or commit to another party's.
 
-A producer that serves these calls takes `addr_reward` from the call, not from its config. That departs from
+A producer that serves these calls takes `reward_address` from the call, not from its config. That departs from
 6.4, where the producer configures the address once, and it is what pool software expects: the pool, not the
 daemon's operator, says where each candidate pays. Consensus is the same either way, since a block pays the
 address its header names whatever chose it. The configured address is still in the templates a producer
@@ -2584,7 +2594,7 @@ emits (6.5), which no miner is given: every block a miner makes pays the address
 on the producer:
 
 1. The pool calls `createauxblock(address)`, with the address it wants the reward at.
-2. The producer builds a candidate whose `addr_reward` is that address, and answers with the candidate's
+2. The producer builds a candidate whose `reward_address` is that address, and answers with the candidate's
    block hash, the chain ID and the target. The answer has the seven fields of Namecoin's: `hash`, `chainid`,
    `previousblockhash`, `coinbasevalue`, `bits`, `height`, and the full target, named `target` or `_target`;
    and one of its own, `coinbasevaluebaseunits`.

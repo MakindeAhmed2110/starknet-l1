@@ -256,9 +256,10 @@ fn histogram_samples(name: &str, bounds_ms: &[u64], durations_ms: &[u64]) -> Vec
 fn tip_header() -> BlockHeader {
     BlockHeader {
         parent_hash: BlockHash::default(),
+        height: Height(1),
         tx_list_commitment: Digest::default(),
         release_commitment: starknet_pq_p2p::release_outcome::release_commitment(&[]),
-        gas: GasAmount(4_200),
+        gas_used: GasAmount(4_200),
         base_price: GasPrice(15),
         reward_address: Address::default(),
         timestamp: 1_794_753_000,
@@ -318,7 +319,7 @@ fn a_producer_exposes_every_figure_under_its_own_name() {
         "spq_chain_tip_hash_prefix 4328719365",
         "spq_chain_tip_timestamp_seconds 1794753000",
         "spq_chain_tip_base_price 15",
-        "spq_chain_tip_gas 4200",
+        "spq_chain_tip_gas_used 4200",
         "spq_chain_gas 987654",
         "spq_chain_blocks_with_txs 21",
         "spq_chain_own_blocks 10",
@@ -532,7 +533,7 @@ fn the_tx_simulator_adds_its_figures_and_a_missing_tip_header_drops_its_three() 
     assert!(exposition.contains("\nspq_difficulty_hashes 75000000\n"));
     assert!(!exposition.contains("spq_chain_tip_timestamp_seconds"));
     assert!(!exposition.contains("spq_chain_tip_base_price"));
-    assert!(!exposition.contains("spq_chain_tip_gas"));
+    assert!(!exposition.contains("spq_chain_tip_gas_used"));
     assert!(exposition.contains("\nspq_chain_tip_hash_prefix 4328719365\n"));
 }
 

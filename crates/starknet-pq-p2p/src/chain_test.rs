@@ -5,7 +5,10 @@ use crate::storage::{MemoryStorage, WriteOp};
 use starknet_pq_pow::work::Work;
 
 fn genesis() -> BlockHeader {
-    header(BlockHash::default(), 0)
+    BlockHeader {
+        height: Height::GENESIS,
+        ..header(BlockHash::default(), 0)
+    }
 }
 
 fn chain_of(length: u64) -> ChainIndex {

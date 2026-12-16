@@ -787,7 +787,7 @@ const BLOCK_1 = {
   height: 1,
   parent_hash: "0xb7ef3561cd8fd4e74b8469edfe95c1d090149e9866e9d454f21f84ebe608da93",
   timestamp: 1796841337,
-  gas: 78408,
+  gas_used: 78408,
   base_price: "1",
   reward_address: "0x0000000000000000000000000000000000000000000000000000000000000001",
   tx_list_commitment: "0xc81dccc17ad39cd05e3b6b41b8a933dd8e56cfbe4bdcc2c5c36e83bd15858c3f",

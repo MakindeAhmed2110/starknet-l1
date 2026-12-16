@@ -683,7 +683,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     // --- The accounts after it: the amount moved, and the payer paid its gas at the base
     // price and at its priority. The block holds this transaction alone, so its gas is the
     // transaction's.
-    let gas = u128::from(block["gas"].as_u64().unwrap());
+    let gas = u128::from(block["gas_used"].as_u64().unwrap());
     let fee = gas * (BASE_PRICE.0 + PRIORITY);
     assert_eq!(
         result(api, "spq_getAccount", json!({"address": payer})).await,
@@ -920,7 +920,10 @@ async fn a_transfer_with_metadata_is_included_and_read_back_with_it() {
     // It cost the gas of its bytes and nothing else: one signature, the body of 165 bytes,
     // the payer's balance change, and a credit that creates the recipient's record. The block
     // holds this transaction alone.
-    assert_eq!(block["gas"], json!(50_000 + 165 * 16 + 500 + 500 + 20_000));
+    assert_eq!(
+        block["gas_used"],
+        json!(50_000 + 165 * 16 + 500 + 500 + 20_000)
+    );
 
     api_server.stop().await;
     api_node.shutdown().await;

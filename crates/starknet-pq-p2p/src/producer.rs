@@ -44,7 +44,7 @@ impl Template {
 /// same timestamp has the same content, whoever it pays.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BlockContent {
-    pub gas: GasAmount,
+    pub gas_used: GasAmount,
     pub tx_list_commitment: Digest,
     pub release_commitment: Digest,
     /// What the block's transactions pay its reward address above the block reward (design
@@ -161,9 +161,10 @@ impl SharedTemplate {
     pub fn header(&self, reward_address: Address) -> BlockHeader {
         BlockHeader {
             parent_hash: self.parent_hash,
+            height: self.height,
             tx_list_commitment: self.content.tx_list_commitment,
             release_commitment: self.content.release_commitment,
-            gas: self.content.gas,
+            gas_used: self.content.gas_used,
             base_price: self.base_price,
             reward_address,
             timestamp: self.timestamp,

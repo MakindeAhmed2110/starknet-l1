@@ -158,7 +158,7 @@ async fn scrape_a_relay_at_genesis(printed: Printed) {
         sample(exposition, "spq_chain_tip_timestamp_seconds"),
         GENESIS_TIMESTAMP.to_string()
     );
-    assert_eq!(sample(exposition, "spq_chain_tip_gas"), "0");
+    assert_eq!(sample(exposition, "spq_chain_tip_gas_used"), "0");
     assert_eq!(sample(exposition, "spq_chain_gas"), "0");
     assert_eq!(sample(exposition, "spq_peers"), "0");
     assert_eq!(sample(exposition, "spq_pool_txs"), "0");

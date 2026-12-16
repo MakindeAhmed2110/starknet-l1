@@ -261,7 +261,7 @@ fn fixed_target_rules_read_the_parent_header() {
     );
     assert_eq!(
         rules.next_base_price(&BlockHeader {
-            gas: GasAmount(1_000),
+            gas_used: GasAmount(1_000),
             base_price: GasPrice(1_000),
             ..parent.header
         }),
@@ -273,7 +273,7 @@ fn fixed_target_rules_read_the_parent_header() {
 fn the_reward_is_constant() {
     let rules = rules();
     let block = BlockHeader {
-        gas: GasAmount(30),
+        gas_used: GasAmount(30),
         ..header(BlockHash::default(), 0)
     };
     assert_eq!(rules.block_reward(&block), 1_000_000);

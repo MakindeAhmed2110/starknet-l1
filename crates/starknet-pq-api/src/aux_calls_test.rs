@@ -28,9 +28,10 @@ fn candidate(credit: u128, difficulty_target: CompactTarget) -> AddressCandidate
         block_hash: BlockHash(counting_digest()),
         header: BlockHeader {
             parent_hash: BlockHash(Digest([0xab; DIGEST_LEN])),
+            height: Height(1),
             tx_list_commitment: Digest([1; DIGEST_LEN]),
             release_commitment: Digest([2; DIGEST_LEN]),
-            gas: GasAmount(3),
+            gas_used: GasAmount(3),
             base_price: GasPrice(4),
             reward_address: Address(Digest([5; DIGEST_LEN])),
             timestamp: 6,

@@ -235,7 +235,7 @@ where
             ChainBlock {
                 hash,
                 reward_address: header.reward_address,
-                gas: header.gas,
+                gas_used: header.gas_used,
                 timestamp: header.timestamp,
             }
         })

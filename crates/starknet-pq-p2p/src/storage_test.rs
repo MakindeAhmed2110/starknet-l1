@@ -31,7 +31,10 @@ fn account_definition(key_byte: u8, delay_seconds: u64) -> AccountDefinition {
 
 fn stored(parent: BlockHash, height: u64, work: u128) -> StoredHeader {
     StoredHeader {
-        header: header(parent, height),
+        header: BlockHeader {
+            height: Height(height),
+            ..header(parent, height)
+        },
         height: Height(height),
         total_work: Work::from(work),
         status: BlockStatus::Stored,

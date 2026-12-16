@@ -19,9 +19,10 @@ fn stored_header(status: BlockStatus) -> StoredHeader {
     StoredHeader {
         header: BlockHeader {
             parent_hash: BlockHash::from([7; 32]),
+            height: Height(3),
             tx_list_commitment: Digest([8; 32]),
             release_commitment: starknet_pq_p2p::release_outcome::release_commitment(&[]),
-            gas: GasAmount(9),
+            gas_used: GasAmount(9),
             base_price: GasPrice(10),
             reward_address: Address::from([11; 32]),
             timestamp: 12,

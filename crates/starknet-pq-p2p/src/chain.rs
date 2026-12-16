@@ -357,7 +357,10 @@ pub(crate) mod test_support {
         let mut parent = parent;
         for offset in 0..count {
             let parent_stored = *index.get(parent).unwrap();
-            let block = header(parent, first_nonce + offset);
+            let block = BlockHeader {
+                height: parent_stored.height + 1,
+                ..header(parent, first_nonce + offset)
+            };
             let hash = block.hash();
             index.insert(
                 hash,

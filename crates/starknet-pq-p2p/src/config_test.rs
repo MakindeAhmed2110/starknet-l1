@@ -81,6 +81,13 @@ fn invalid_configs_are_named() {
             timestamp: MAX_BLOCK_TIMESTAMP + 1
         })
     );
+    // A genesis block is at height 0 and no other.
+    let mut genesis_height = config();
+    genesis_height.genesis.height = Height(1);
+    assert_eq!(
+        genesis_height.validate(),
+        Err(ConfigError::GenesisHeight { height: Height(1) })
+    );
     let mut zero = config();
     zero.request_timeout_secs = 0;
     assert_eq!(

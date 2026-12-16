@@ -10,12 +10,12 @@ use crate::tx_list_entry::test_support::arb_entry_keys;
 #[test]
 fn header_encoding_has_fixed_size_and_hash_covers_every_field() {
     let base = header(BlockHash::default(), 0);
-    assert_eq!(BlockHeader::ENCODED_BYTES, 164);
+    assert_eq!(BlockHeader::ENCODED_BYTES, 172);
     assert_eq!(base.encode().len(), BlockHeader::ENCODED_BYTES);
     assert_eq!(decode_exact::<BlockHeader>(&base.encode()), Ok(base));
     let variants = [
         BlockHeader {
-            gas: GasAmount(1),
+            gas_used: GasAmount(1),
             ..base
         },
         BlockHeader {
@@ -43,6 +43,10 @@ fn header_encoding_has_fixed_size_and_hash_covers_every_field() {
             ..base
         },
         BlockHeader {
+            height: Height(2),
+            ..base
+        },
+        BlockHeader {
             reward_address: Address::from([1; 32]),
             ..base
         },
@@ -56,9 +60,10 @@ fn header_encoding_has_fixed_size_and_hash_covers_every_field() {
 fn test_header_encoding_and_hash_are_pinned_to_exact_bytes() {
     let block_header = BlockHeader {
         parent_hash: BlockHash::from([0x11; 32]),
+        height: Height(0x3132_3334_3536_3738),
         tx_list_commitment: Digest([0x22; 32]),
         release_commitment: Digest([0x33; 32]),
-        gas: GasAmount(0x0102_0304_0506_0708),
+        gas_used: GasAmount(0x0102_0304_0506_0708),
         base_price: GasPrice(0x1112_1314_1516_1718_191a_1b1c_1d1e_1f20),
         reward_address: Address::from([0x44; 32]),
         timestamp: 0x2122_2324_2526_2728,
@@ -67,6 +72,7 @@ fn test_header_encoding_and_hash_are_pinned_to_exact_bytes() {
     // Fields in order, integers little-endian.
     let mut expected = Vec::new();
     expected.extend([0x11; 32]);
+    expected.extend([0x38, 0x37, 0x36, 0x35, 0x34, 0x33, 0x32, 0x31]);
     expected.extend([0x22; 32]);
     expected.extend([0x33; 32]);
     expected.extend([0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01]);
@@ -80,14 +86,14 @@ fn test_header_encoding_and_hash_are_pinned_to_exact_bytes() {
     // these four bytes before the nonce.
     expected.extend([0xff, 0xff, 0x00, 0x1d]);
     assert_eq!(block_header.encode(), expected);
-    assert_eq!(expected.len(), 164);
-    assert_eq!(BlockHeader::ENCODED_BYTES, 164);
+    assert_eq!(expected.len(), 172);
+    assert_eq!(BlockHeader::ENCODED_BYTES, 172);
     assert_eq!(
         block_header.hash(),
         BlockHash::from([
-            0x93, 0x08, 0xb6, 0x89, 0x16, 0xb9, 0xa8, 0x78, 0xff, 0x26, 0xb6, 0xef, 0xe0, 0x16,
-            0x8d, 0x5c, 0xbe, 0x09, 0xf8, 0x2e, 0xb6, 0x90, 0x4d, 0x7e, 0x1c, 0x95, 0xd5, 0xb4,
-            0xd8, 0xe6, 0x7b, 0xa3
+            0x1f, 0xa0, 0xdf, 0x90, 0x34, 0xc9, 0x3d, 0xe8, 0x6a, 0xf4, 0x0d, 0xdb, 0x48, 0x42,
+            0xe8, 0x6d, 0xb0, 0xa3, 0x2e, 0x9b, 0xfe, 0x2e, 0xb6, 0x54, 0x9d, 0x53, 0x97, 0x6f,
+            0xc2, 0x06, 0x8f, 0x4f
         ])
     );
 }
@@ -137,7 +143,7 @@ fn a_header_with_aux_pow_is_the_header_then_the_aux_pow() {
         BlockHeader::ENCODED_BYTES + AuxPow::MAX_ENCODED_BYTES
     );
     // Cut inside the header, and inside the AuxPoW after its coinbase transaction.
-    for len in [0, 163, expected.len() - 1] {
+    for len in [0, 171, expected.len() - 1] {
         assert!(
             matches!(
                 decode_exact::<HeaderWithAuxPow>(&expected[..len]),
@@ -147,7 +153,7 @@ fn a_header_with_aux_pow_is_the_header_then_the_aux_pow() {
         );
     }
     // Cut inside the AuxPoW's coinbase transaction, which gives its own length.
-    for len in [164, 165] {
+    for len in [172, 173] {
         assert_eq!(
             decode_exact::<HeaderWithAuxPow>(&expected[..len]),
             Err(DecodeError::Invalid {
@@ -211,6 +217,7 @@ proptest! {
     #[test]
     fn test_header_round_trips_with_every_field(
         parent_hash in any::<[u8; 32]>(),
+        height in any::<u64>(),
         tx_list_commitment in any::<[u8; 32]>(),
         release_commitment in any::<[u8; 32]>(),
         gas in any::<u64>(),
@@ -221,9 +228,10 @@ proptest! {
     ) {
         let block_header = BlockHeader {
             parent_hash: BlockHash::from(parent_hash),
+            height: Height(height),
             tx_list_commitment: Digest(tx_list_commitment),
             release_commitment: Digest(release_commitment),
-            gas: GasAmount(gas),
+            gas_used: GasAmount(gas),
             base_price: GasPrice(base_price),
             reward_address: Address::from(reward_address),
             timestamp,
@@ -244,7 +252,7 @@ proptest! {
             0..8,
         ),
     ) {
-        let block_header = BlockHeader { gas: GasAmount(gas), ..header(BlockHash::default(), salt) };
+        let block_header = BlockHeader { gas_used: GasAmount(gas), ..header(BlockHash::default(), salt) };
         let block = RelayedBlock {
             header: block_header,
             aux_pow: Box::new(aux_pow_with_extra_nonce(&block_header, extra_nonce)),

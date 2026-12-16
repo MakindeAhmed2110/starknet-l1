@@ -703,7 +703,7 @@ no guardian can have one (6.1).
 - **The limit is a budget of its own**, `block_release_gas_limit`, a consensus parameter equal to
   `block_gas_limit`: at 30,000,000, up to 1,463 releases a block of the lightest transfer. A network is
   refused unless the limit is at least the weight of the heaviest transfer.
-- **The header's `gas` and `block_gas_limit` keep their meaning**: the gas of the block's transactions.
+- **The header's `gas_used` and `block_gas_limit` keep their meaning**: the gas of the block's transactions.
   Releases do not crowd transactions out of a block and do not move the base price.
 - **The phase stops at the first row that does not fit.** It does not look past it for a lighter one.
 - **Every row examined counts its whole weight**, whether it is released, rescheduled or dropped.
@@ -730,7 +730,7 @@ no guardian can have one (6.1).
   reschedules has the empty-list root. Both rejection reasons produce the same tag.
 - A node rejects a block whose commitment disagrees with the final outcomes it derives.
   The header cannot distinguish a difference confined to schedules or rejection reasons.
-- The block hash covers the header, so it covers the field. `BlockHeader::ENCODED_BYTES` is 164.
+- The block hash covers the header, so it covers the field. `BlockHeader::ENCODED_BYTES` is 172.
 - A path proves that an outcome is in the list, and nothing about its position: the header does not carry
   the number of leaves.
 

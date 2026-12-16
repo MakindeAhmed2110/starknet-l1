@@ -31,7 +31,7 @@ fn parent_tip() -> ChainTip {
 /// whose gas is `gas`.
 fn shared_at(tx_list: Vec<TxListEntry>, gas: u64, timestamp: u64) -> SharedTemplate {
     let content = BlockContent {
-        gas: GasAmount(gas),
+        gas_used: GasAmount(gas),
         tx_list_commitment: tx_list_root(&tx_list),
         release_commitment: RELEASE_COMMITMENT,
         priority_fees: 110,
@@ -111,7 +111,7 @@ fn template_header_fields_come_from_the_shared_part_and_the_address() {
     let header = template.header;
     assert_eq!(header.parent_hash, BlockHash::from([1; 32]));
     assert_eq!(header.tx_list_commitment, tx_list_root(&template.tx_list));
-    assert_eq!(header.gas, GasAmount(55));
+    assert_eq!(header.gas_used, GasAmount(55));
     assert_eq!(header.release_commitment, RELEASE_COMMITMENT);
     assert_eq!(header.base_price, GasPrice(7));
     assert_eq!(header.reward_address, Address::from([5; 32]));
@@ -121,7 +121,7 @@ fn template_header_fields_come_from_the_shared_part_and_the_address() {
         CompactTarget::from_bits(0x1d00_ffff).unwrap()
     );
     let empty = template_at(vec![], 0, TIMESTAMP);
-    assert_eq!(empty.header.gas, GasAmount(0));
+    assert_eq!(empty.header.gas_used, GasAmount(0));
     assert_eq!(empty.header.tx_list_commitment, tx_list_root(&[]));
 }
 
@@ -129,7 +129,7 @@ fn template_header_fields_come_from_the_shared_part_and_the_address() {
 fn test_a_built_block_is_given_only_for_its_parent_its_selection_and_its_timestamp() {
     let parent = BlockHash::from([1; 32]);
     let content = BlockContent {
-        gas: GasAmount(55),
+        gas_used: GasAmount(55),
         tx_list_commitment: tx_list_root(&entries(&[2, 1])),
         release_commitment: RELEASE_COMMITMENT,
         priority_fees: 110,
@@ -178,9 +178,10 @@ fn headers_of_one_shared_part_differ_only_in_what_the_caller_names() {
         first,
         BlockHeader {
             parent_hash: BlockHash::from([1; 32]),
+            height: Height(42),
             tx_list_commitment: tx_list_root(&entries(&[2, 1])),
             release_commitment: RELEASE_COMMITMENT,
-            gas: GasAmount(55),
+            gas_used: GasAmount(55),
             base_price: GasPrice(7),
             reward_address: first_address,
             timestamp: TIMESTAMP,

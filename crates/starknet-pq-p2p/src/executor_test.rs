@@ -1,7 +1,7 @@
 use ledger_core::gas::RECORD_CREATE_GAS;
 use ledger_core::{
-    AccountDelays, Action, ActionBody, BLOCK_GAS_LIMIT, Digest, GasEffect, KeyHash, NetworkId,
-    SignerSet, TransactionVersion, action_gas, num_required_signatures,
+    AccountDelays, Action, ActionBody, BLOCK_GAS_LIMIT, Digest, GasEffect, Height, KeyHash,
+    NetworkId, SignerSet, TransactionVersion, action_gas, num_required_signatures,
 };
 use proptest::prelude::*;
 
@@ -174,12 +174,11 @@ fn funded(accounts: &[(u8, u128)]) -> MemoryStorage {
     storage
 }
 
-/// A header at base price 1 rewarding account `reward_to`, whose transactions have `gas` in
-/// all.
+/// A header at base price 1 rewarding account `reward_to`, whose `gas_used` is `gas`.
 fn block(reward_to: u8, gas: u128) -> BlockHeader {
     BlockHeader {
         reward_address: address(reward_to),
-        gas: GasAmount(u64::try_from(gas).unwrap()),
+        gas_used: GasAmount(u64::try_from(gas).unwrap()),
         ..header(BlockHash::default(), 0)
     }
 }
@@ -426,14 +425,14 @@ fn gas_charges_for_a_record_only_where_the_transfer_creates_it() {
     let in_order = block_fields(&executor, &storage, BLOCK_GAS_LIMIT, &txs);
     assert_eq!(in_order.left_out, Vec::<usize>::new());
     assert_eq!(in_order.failed, Vec::<usize>::new());
-    let in_order = u128::from(in_order.gas.0);
+    let in_order = u128::from(in_order.gas_used.0);
     assert_eq!(in_order, gas_creating(0) + gas_updating(0));
     // A header carrying the sum of the gas at the tip is refused; the exact one is applied.
     let header = block(9, 2 * gas_creating(0));
     assert_eq!(
         apply(&mut executor, &storage, &header, &txs),
         Err(StateFailure::GasMismatch {
-            header_gas: GasAmount(u64::try_from(2 * gas_creating(0)).unwrap()),
+            header_gas_used: GasAmount(u64::try_from(2 * gas_creating(0)).unwrap()),
             found: in_order,
         })
     );
@@ -567,7 +566,7 @@ fn the_gas_rule_is_checked_against_the_state() {
     let mut executor = Executor::new(16);
     let tx = transaction(1, 0, 1, 2, 100);
     let exact = u64::try_from(gas_creating(0)).unwrap();
-    // The header's gas must be the sum, to the unit.
+    // The header's `gas_used` must be the sum, to the unit.
     for wrong in [exact - 1, exact + 1, 0] {
         assert_eq!(
             apply(
@@ -577,7 +576,7 @@ fn the_gas_rule_is_checked_against_the_state() {
                 std::slice::from_ref(&tx)
             ),
             Err(StateFailure::GasMismatch {
-                header_gas: GasAmount(wrong),
+                header_gas_used: GasAmount(wrong),
                 found: gas_creating(0),
             })
         );
@@ -816,6 +815,7 @@ fn a_full_cache_is_dropped_and_the_table_still_answers() {
     );
     let second = BlockHeader {
         parent_hash: first.hash(),
+        height: Height(2),
         ..block(9, gas_creating(1))
     };
     storage.write(
@@ -1171,16 +1171,18 @@ proptest::proptest! {
             let txs = generated_txs(&executor, &storage, block);
             let mut header = BlockHeader {
                 parent_hash,
+                // One above the last applied block: a block that fails is not on the chain.
+                height: Height(u64::try_from(applied.len()).unwrap() + 1),
                 reward_address: generated_address(block.reward_to),
                 base_price: block.base_price,
                 ..header(parent_hash, 0)
             };
-            // The header's gas is a function of the state: a first attempt without it names
+            // The header's `gas_used` is a function of the state: a first attempt without it names
             // the sum, unless a transaction fails or the block is empty.
             let mut outcome = apply(&mut executor, &storage, &header, &txs);
             if let Err(StateFailure::GasMismatch { found, .. }) = outcome {
                 prop_assert_eq!(&generated_views(&executor, &storage), &generated_rows(&storage));
-                header.gas = GasAmount(u64::try_from(found).expect("the gas of a few transactions"));
+                header.gas_used = GasAmount(u64::try_from(found).expect("the gas of a few transactions"));
                 outcome = apply(&mut executor, &storage, &header, &txs);
             }
             let Ok(mut ops) = outcome else {
@@ -1237,7 +1239,7 @@ proptest::proptest! {
             storage.write(std::mem::take(&mut ops));
             prop_assert_eq!(
                 total_balance(&storage),
-                total_before + REWARD - u128::from(header.gas.0) * header.base_price.0
+                total_before + REWARD - u128::from(header.gas_used.0) * header.base_price.0
             );
             prop_assert_eq!(&generated_views(&executor, &storage), &generated_rows(&storage));
             applied.push((header, rows_at_tip));
@@ -1407,7 +1409,7 @@ fn test_block_fields_leaves_out_each_failing_transaction_and_holds_the_valid_one
     assert_eq!(
         block_fields(&executor, &storage, BLOCK_GAS_LIMIT, &selection),
         BlockFields {
-            gas: GasAmount(gas),
+            gas_used: GasAmount(gas),
             release_commitment: no_release,
             priority_fees: 0,
             left_out: vec![1, 2, 4],
@@ -1418,7 +1420,7 @@ fn test_block_fields_leaves_out_each_failing_transaction_and_holds_the_valid_one
     assert_eq!(
         block_fields(&executor, &storage, BLOCK_GAS_LIMIT, &valid),
         BlockFields {
-            gas: GasAmount(gas),
+            gas_used: GasAmount(gas),
             release_commitment: no_release,
             priority_fees: 0,
             left_out: vec![],
@@ -1434,7 +1436,7 @@ fn test_block_fields_leaves_out_each_failing_transaction_and_holds_the_valid_one
     assert_eq!(
         block_fields(&Executor::new(16), &storage, BLOCK_GAS_LIMIT, &failing),
         BlockFields {
-            gas: GasAmount(0),
+            gas_used: GasAmount(0),
             release_commitment: no_release,
             priority_fees: 0,
             left_out: vec![0, 1],
@@ -1462,7 +1464,7 @@ fn test_block_fields_stops_at_the_first_transaction_that_passes_the_block_gas_li
         let fields = block_fields(&executor, &storage, GasAmount(block_gas_limit), &selection);
         // None failed: the ones left out did not fit.
         assert_eq!(fields.failed, Vec::<usize>::new());
-        (fields.gas.0, fields.left_out)
+        (fields.gas_used.0, fields.left_out)
     };
     // At exactly their gas all three are held; one unit less leaves out the last.
     let all = 2 * creating + updating;
@@ -1498,7 +1500,7 @@ fn test_block_fields_leaves_out_a_priority_fee_that_overflows_the_sum_and_undoes
     assert_eq!(
         block_fields(&executor, &storage, BLOCK_GAS_LIMIT, &selection),
         BlockFields {
-            gas: GasAmount(u64::try_from(3 * gas_updating(0)).unwrap()),
+            gas_used: GasAmount(u64::try_from(3 * gas_updating(0)).unwrap()),
             release_commitment: release_commitment(&[]),
             // The first's alone: the others held pay no priority fee.
             priority_fees: gas_updating(0) * high_priority,

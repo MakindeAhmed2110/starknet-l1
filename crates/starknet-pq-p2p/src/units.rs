@@ -8,7 +8,7 @@ use ledger_core::{Decode, DecodeError, Encode, Reader};
 /// A block height: the ledger crate's, which wallets and miners name blocks by too.
 pub use ledger_core::Height;
 
-/// An amount of gas and a price per unit of gas: the ledger crate's, which a header's gas, a
+/// An amount of gas and a price per unit of gas: the ledger crate's, which a header's `gas_used`, a
 /// network's gas limits and the pool's prices are held in.
 pub use ledger_core::{GasAmount, GasPrice};
 

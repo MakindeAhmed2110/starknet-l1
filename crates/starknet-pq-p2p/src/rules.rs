@@ -243,7 +243,7 @@ impl ConsensusRules for FixedTargetRules {
     }
 
     fn next_base_price(&self, parent: &BlockHeader) -> GasPrice {
-        self.base_price.next(parent.gas, parent.base_price)
+        self.base_price.next(parent.gas_used, parent.base_price)
     }
 
     fn block_reward(&self, _header: &BlockHeader) -> u128 {

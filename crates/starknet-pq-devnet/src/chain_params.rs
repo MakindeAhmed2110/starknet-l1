@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use ledger_core::{
     AccountDefinition, AccountDelays, AlertDelays, BLOCK_GAS_LIMIT, DelayBounds, DelayParams,
-    Encode, GasAmount, GasPrice, KeyHash, MAX_ALERT_STEPS, MAX_DELAY_BOUND_SECONDS,
+    Encode, GasAmount, GasPrice, Height, KeyHash, MAX_ALERT_STEPS, MAX_DELAY_BOUND_SECONDS,
     NonZeroGasPrice, RecoveryDelay, SigningKey, TipCaps, WatchtowerWhitelist,
 };
 use starknet_pq_p2p::block::BlockHeader;
@@ -215,9 +215,10 @@ impl ChainParams {
     pub fn genesis(&self) -> BlockHeader {
         BlockHeader {
             parent_hash: BlockHash::default(),
+            height: Height::GENESIS,
             tx_list_commitment: tx_list_root(&[]),
             release_commitment: starknet_pq_p2p::release_outcome::release_commitment(&[]),
-            gas: GasAmount(0),
+            gas_used: GasAmount(0),
             base_price: BASE_PRICE,
             reward_address: reward_address(self.network.0),
             timestamp: GENESIS_TIMESTAMP,

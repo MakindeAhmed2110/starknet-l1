@@ -333,9 +333,9 @@ fn only_payloads_use_the_bulk_channel() {
 #[test]
 fn the_messages_with_an_aux_pow_fit_a_frame_at_their_largest() {
     assert_eq!(AuxPow::MAX_ENCODED_BYTES, 18_490);
-    assert_eq!(MAX_HEADERS_REPLY_BYTES, 1 + 4 + 2_000 * (164 + 18_490));
+    assert_eq!(MAX_HEADERS_REPLY_BYTES, 1 + 4 + 2_000 * (172 + 18_490));
     assert_eq!(TxListEntry::MAX_ENCODED_BYTES, 97);
-    assert_eq!(MAX_BLOCK_ANNOUNCE_BYTES, 1 + 164 + 18_490 + 4 + 8_192 * 97);
+    assert_eq!(MAX_BLOCK_ANNOUNCE_BYTES, 1 + 172 + 18_490 + 4 + 8_192 * 97);
     assert_eq!(
         MAX_BLOCK_TX_IDS_REPLY_BYTES,
         1 + 4 + 8 * (32 + 4 + 8_192 * 97) + 4 + 8 * 32
@@ -429,9 +429,9 @@ fn a_message_whose_aux_pow_is_not_in_its_one_encoding_is_rejected() {
         aux_pow: Box::new(header_with_aux_pow.aux_pow.clone()),
         tx_list: vec![],
     };
-    // The AuxPoW follows the 164-byte header, and its parent block hash its coinbase.
+    // The AuxPoW follows the 172-byte header, and its parent block hash its coinbase.
     let hash_offset = |aux_pow_offset: usize| {
-        aux_pow_offset + 164 + header_with_aux_pow.aux_pow.coinbase_tx.len()
+        aux_pow_offset + 172 + header_with_aux_pow.aux_pow.coinbase_tx.len()
     };
     for (message, aux_pow_offset) in [
         // The tag and the count of headers come first.

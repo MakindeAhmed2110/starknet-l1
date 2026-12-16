@@ -334,7 +334,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             }
         }
         let content = BlockContent {
-            gas: fields.gas,
+            gas_used: fields.gas_used,
             tx_list_commitment: tx_list_root(&tx_list),
             release_commitment: fields.release_commitment,
             priority_fees: fields.priority_fees,

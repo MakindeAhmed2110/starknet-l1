@@ -41,9 +41,12 @@ use crate::tx_execution::{
 /// the index of the transaction that failed it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StateFailure {
-    /// The header's `gas` is not the sum of the gas of its transactions, which is `found`.
-    GasMismatch { header_gas: GasAmount, found: u128 },
-    /// The header's `gas` is above `block_gas_limit`.
+    /// The header's `gas_used` is not the sum of the gas of its transactions, which is `found`.
+    GasMismatch {
+        header_gas_used: GasAmount,
+        found: u128,
+    },
+    /// The header's `gas_used` is above `block_gas_limit`.
     GasAboveLimit,
     /// The header differs from `expected`, the root of the block's final release outcomes
     /// ([`release_commitment`](crate::release_outcome::release_commitment)).
@@ -61,9 +64,9 @@ pub enum StateFailure {
 /// of its execution ([`Executor::block_fields`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BlockFields {
-    /// The header's `gas`: the sum of the gas of the transactions the block holds, at most
+    /// The header's `gas_used`: the sum of the gas of the transactions the block holds, at most
     /// the block gas limit.
-    pub gas: GasAmount,
+    pub gas_used: GasAmount,
     /// The header's `release_commitment`: the commitment to the final outcomes of the block's
     /// release phase.
     pub release_commitment: Digest,
@@ -254,7 +257,7 @@ impl Executor {
             (gas, priority_fees) = (gas_with, priority_fees_with);
         }
         Ok(BlockFields {
-            gas,
+            gas_used: gas,
             release_commitment: release_commitment(&outcomes_of(&releases)),
             priority_fees,
             left_out,
@@ -465,14 +468,14 @@ fn close_block(
     header: &BlockHeader,
     block_totals: BlockTotals,
 ) -> Result<(), StateFailure> {
-    // The Gas rule on the block: the header's gas is the sum, within the limit.
-    if block_totals.gas_sum != u128::from(header.gas.0) {
+    // The Gas rule on the block: the header's `gas_used` is the sum, within the limit.
+    if block_totals.gas_sum != u128::from(header.gas_used.0) {
         return Err(StateFailure::GasMismatch {
-            header_gas: header.gas,
+            header_gas_used: header.gas_used,
             found: block_totals.gas_sum,
         });
     }
-    if header.gas > block_gas_limit {
+    if header.gas_used > block_gas_limit {
         return Err(StateFailure::GasAboveLimit);
     }
     // The reward and the priority fees are credited after the transactions: the producer

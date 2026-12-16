@@ -15,7 +15,9 @@ use crate::tx_list_entry::TxListEntry;
 use crate::units::PeerId;
 use starknet_pq_pow::aux_pow::AuxPow;
 
-use crate::node::{BlockOutcome, DisconnectReason, HeaderRefusal, Node, check_timestamp};
+use crate::node::{
+    BlockOutcome, DisconnectReason, HeaderRefusal, Node, check_height, check_timestamp,
+};
 
 impl<S: Storage, R: ConsensusRules> Node<S, R> {
     pub(super) fn request_headers(&mut self, peer: PeerId, now: u64) {
@@ -105,13 +107,14 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// [`HeaderRefusal`]. One function for a relayed block and for a header of a sync, so that
     /// the two cannot come to disagree.
     ///
-    /// Last of them, the timestamp must be after the parent's (design §6.3). Whether it is too
+    /// Then the height must be the parent's plus one (design §6.1), and last of them the
+    /// timestamp must be after the parent's (design §6.3). Whether it is too
     /// far ahead of the clock is not checked here: that is no refusal of the header
     /// ([`NodeConfig::is_too_new`](crate::config::NodeConfig::is_too_new)).
     ///
     /// A target the rule cannot give ([`HeaderRefusal::UnknownAncestor`]) is reported last: the
-    /// AuxPoW is checked against the target the header carries, and the base price and the
-    /// timestamp against the parent's, none of which needs the missing ancestor, so a header
+    /// AuxPoW is checked against the target the header carries, and the base price, the height
+    /// and the timestamp against the parent's, none of which needs the missing ancestor, so a header
     /// that fails any of them is a violation all the same.
     pub(super) fn check_header(
         &self,
@@ -137,6 +140,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             ));
         }
         self.check_base_price(header, parent)?;
+        check_height(header, parent)?;
         check_timestamp(header, parent)?;
         target_check
     }

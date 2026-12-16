@@ -29,7 +29,7 @@ fn template_at(tx_byte: u8, timestamp: u64) -> Arc<SharedTemplate> {
     };
     let tx_list = vec![entry_of_id(TxHash::from([tx_byte; 32]))];
     let content = BlockContent {
-        gas: GasAmount(30),
+        gas_used: GasAmount(30),
         tx_list_commitment: tx_list_root(&tx_list),
         release_commitment: Digest([8; 32]),
         priority_fees: 60,

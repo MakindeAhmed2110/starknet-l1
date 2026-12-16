@@ -1032,7 +1032,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             }
             // A block that breaks a rule is not the peer's fault: the header chain holds
             // it. The sync by signatures marks it invalid.
-            if header.gas > self.config.block_gas_limit
+            if header.gas_used > self.config.block_gas_limit
                 || tx_bodies.iter().any(|body| {
                     !self.is_body_includable(body.action_body())
                         || check_tx_rules(header, body.action_body()).is_err()

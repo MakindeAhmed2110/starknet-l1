@@ -303,13 +303,13 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// The stateless rules that read a block's transactions (design §4.1), over the whole
     /// block (§4.5 step 9): the second half of the Price rule and the Amount rule, with every
     /// transaction held. The Gas rule needs the state, so it waits for state validation; only
-    /// the header's `gas` against the limit is checked here.
+    /// the header's `gas_used` against the limit is checked here.
     fn check_block_rules(
         &self,
         header: &BlockHeader,
         tx_list: &[TxListEntry],
     ) -> Result<(), BlockRuleFailure> {
-        if header.gas > self.config.block_gas_limit {
+        if header.gas_used > self.config.block_gas_limit {
             return Err(BlockRuleFailure::GasAboveLimit);
         }
         for entry in tx_list {
@@ -333,7 +333,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         header: &BlockHeader,
         tx_list: &[TxListEntry],
     ) -> Result<(Vec<Transaction>, Vec<TxHash>), BlockRuleFailure> {
-        if header.gas > self.config.block_gas_limit {
+        if header.gas_used > self.config.block_gas_limit {
             return Err(BlockRuleFailure::GasAboveLimit);
         }
         let unheld_tx_ids: Vec<TxHash> = tx_list

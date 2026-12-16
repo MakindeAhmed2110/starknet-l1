@@ -104,7 +104,7 @@ fn test_a_row_is_released_by_the_first_block_stamped_at_its_release_time() {
     assert_eq!(world.queue(), vec![]);
     // A release charges nothing and counts in no gas: the block mints its reward, and the
     // amount only moved.
-    assert_eq!(at_due_time.header.gas, GasAmount(0));
+    assert_eq!(at_due_time.header.gas_used, GasAmount(0));
     assert_eq!(world.total_supply(), supply_before + REWARD);
     assert_eq!(
         world.balance(PRODUCER),
@@ -132,7 +132,7 @@ fn test_a_row_is_released_by_the_first_block_stamped_at_its_release_time() {
         )
         .unwrap();
     assert_eq!(
-        (fields.gas, fields.release_commitment),
+        (fields.gas_used, fields.release_commitment),
         (GasAmount(0), release_commitment(&outcomes_of(&[released])))
     );
 }

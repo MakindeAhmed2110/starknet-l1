@@ -92,9 +92,10 @@ fn transaction(sender: u8, nonce: u64) -> Transaction {
 fn block(parent_hash: BlockHash, height: u64, salt: u8) -> (BlockHash, StoredHeader) {
     let header = BlockHeader {
         parent_hash,
+        height: Height(height),
         tx_list_commitment: Digest::default(),
         release_commitment: starknet_pq_p2p::release_outcome::release_commitment(&[]),
-        gas: GasAmount(0),
+        gas_used: GasAmount(0),
         base_price: GasPrice(1),
         reward_address: Address::from([salt; 32]),
         timestamp: 1_700_000_000,
@@ -1491,22 +1492,24 @@ proptest::proptest! {
                 .collect();
             let mut header = BlockHeader {
                 parent_hash,
+                // One above the last applied block: a block that fails is not on the chain.
+                height: Height(u64::try_from(applied.len()).unwrap() + 1),
                 tx_list_commitment: Digest::default(),
                 release_commitment: starknet_pq_p2p::release_outcome::release_commitment(&[]),
-                gas: GasAmount(0),
+                gas_used: GasAmount(0),
                 base_price: GasPrice(1),
                 reward_address: generated_address(block.0),
                 timestamp: 1_700_000_000,
                 difficulty_target: CompactTarget::EASIEST,
             };
-            // The header's gas is a function of the state: a first attempt without it names
+            // The header's `gas_used` is a function of the state: a first attempt without it names
             // the sum, unless a transaction fails or the block is empty.
             let mut apply = |header: &BlockHeader| {
                 executor.apply_kinds(&on_disk, &rules, &params, BLOCK_GAS_LIMIT, header, &signed)
             };
             let mut outcome = apply(&header);
             if let Err(StateFailure::GasMismatch { found, .. }) = outcome {
-                header.gas = GasAmount(u64::try_from(found).expect("the gas of a few transactions"));
+                header.gas_used = GasAmount(u64::try_from(found).expect("the gas of a few transactions"));
                 outcome = apply(&header);
             }
             let Ok(applied_block) = outcome else {

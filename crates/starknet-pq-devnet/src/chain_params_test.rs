@@ -59,7 +59,7 @@ fn genesis_differs_per_network_and_carries_the_target_and_no_transactions() {
     assert_eq!(genesis_7.timestamp, GENESIS_TIMESTAMP);
     assert_eq!(genesis_7.base_price, BASE_PRICE);
     assert_eq!(genesis_7.tx_list_commitment, tx_list_root(&[]));
-    assert_eq!(genesis_7.gas, GasAmount(0));
+    assert_eq!(genesis_7.gas_used, GasAmount(0));
     assert_eq!(params(7, 10).genesis(), genesis_7);
 }
 

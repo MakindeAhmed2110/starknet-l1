@@ -261,7 +261,7 @@ pub(super) fn block_on(parent: BlockHash, txs: &[&Transaction], salt: u64) -> Re
     block_with_gas(parent, txs, salt, u128::from(gas))
 }
 
-/// A block on `parent` holding `txs` whose header carries `gas`, mined. `salt` tells siblings
+/// A block on `parent` holding `txs` whose header carries `gas` as its `gas_used`, mined. `salt` tells siblings
 /// apart, through the timestamp.
 pub(super) fn block_with_gas(
     parent: BlockHash,
@@ -277,7 +277,7 @@ pub(super) fn block_with_gas(
         BlockHeader {
             tx_list_commitment: tx_list_root(&tx_list),
             release_commitment: release_commitment(&[]),
-            gas: GasAmount(u64::try_from(gas).unwrap()),
+            gas_used: GasAmount(u64::try_from(gas).unwrap()),
             reward_address: address(PRODUCER),
             timestamp: NOW + salt,
             ..header(parent, salt)
@@ -1016,7 +1016,10 @@ fn a_network_of_two_schemes_admits_both_and_puts_them_in_one_block() {
     let mut expected = vec![blake2s_tx.tx_hash(), sha2_tx.tx_hash()];
     expected.sort();
     assert_eq!(tx_ids, expected);
-    assert_eq!(template.header.gas, GasAmount(2 * one_transfer_gas().0));
+    assert_eq!(
+        template.header.gas_used,
+        GasAmount(2 * one_transfer_gas().0)
+    );
     let candidate = mine_candidate(&mut node, address(PRODUCER), NOW + 2);
     assert_eq!(candidate.header, template.header);
     assert_eq!(balance(&node, 3), FUNDS + 200);
@@ -3945,6 +3948,27 @@ fn header_violations_disconnect_the_relayer() {
             }),
             DisconnectReason::WrongTarget,
         ),
+        // The height of the parent, genesis, and the height after the one the block is at.
+        (
+            mined_again(RelayedBlock {
+                header: BlockHeader {
+                    height: Height::GENESIS,
+                    ..good.header
+                },
+                ..good.clone()
+            }),
+            DisconnectReason::WrongHeight,
+        ),
+        (
+            mined_again(RelayedBlock {
+                header: BlockHeader {
+                    height: Height(2),
+                    ..good.header
+                },
+                ..good.clone()
+            }),
+            DisconnectReason::WrongHeight,
+        ),
         (
             mined_again(RelayedBlock {
                 header: BlockHeader {
@@ -4065,9 +4089,9 @@ fn blocks_breaking_a_rule_on_their_transactions_are_invalid_without_penalty() {
     let first = transaction(1, 0, 2, 2, 100);
     deliver(&mut node, peer, &first);
 
-    // The header's gas is above the block gas limit.
+    // The header's `gas_used` is above the block gas limit.
     let mut over_limit = block_on(node.tip().hash, &[&first], 1);
-    over_limit.header.gas = GasAmount(node.config().block_gas_limit.0 + 1);
+    over_limit.header.gas_used = GasAmount(node.config().block_gas_limit.0 + 1);
     let over_limit = mined_again(over_limit);
     assert!(announce(&mut node, peer, &over_limit).is_empty());
     assert_eq!(node.metrics().invalid_blocks, 1);
@@ -4108,7 +4132,7 @@ fn the_gas_rule_is_a_state_rule_and_a_block_failing_it_is_marked_invalid() {
     let genesis = node.tip().hash;
     let tx = transaction(1, 0, 2, 2, 100);
     deliver(&mut node, peer, &tx);
-    // The header's gas is not the sum of its transactions' gas in the state they execute
+    // The header's `gas_used` is not the sum of its transactions' gas in the state they execute
     // against. Stateless validation cannot tell: the block is stored, and fails when applied.
     let wrong_gas = block_with_gas(genesis, &[&tx], 1, gas() + 1);
     let actions = announce(&mut node, peer, &wrong_gas);
@@ -5352,7 +5376,7 @@ fn the_first_block_is_empty_and_its_reward_is_the_first_balance() {
     let template = templates(&node.drain_actions()).pop().unwrap().unwrap();
     assert_eq!(template.height, Height(1));
     assert!(template.tx_list.is_empty());
-    assert_eq!(template.header.gas, GasAmount(0));
+    assert_eq!(template.header.gas_used, GasAmount(0));
     assert_eq!(template.header.reward_address, address(PRODUCER));
     assert_eq!(balance(&node, PRODUCER), 0);
 
@@ -5372,7 +5396,7 @@ fn the_first_block_is_empty_and_its_reward_is_the_first_balance() {
     // Listed with the key of the copy the template executed.
     assert_eq!(template.tx_list, vec![TxListEntry::of_transaction(&spend)]);
     // The genesis state is empty: the transfer creates account 1's record.
-    assert_eq!(template.header.gas, one_transfer_gas_creating());
+    assert_eq!(template.header.gas_used, one_transfer_gas_creating());
     let found = mine_candidate(&mut node, address(PRODUCER), NOW + 3);
     assert_eq!(found.header, template.header);
     assert_eq!(balance(&node, 1), 400);
@@ -5405,9 +5429,9 @@ fn a_template_takes_pool_transactions_by_price_and_an_own_block_goes_to_all_peer
         vec![high.tx_hash(), low.tx_hash()]
     );
     // Both pay account 9, which has no record: the first one in the block creates it, the
-    // second one finds it. The header's gas is the selection executed in order.
+    // second one finds it. The header's `gas_used` is the selection executed in order.
     assert_eq!(
-        template.header.gas,
+        template.header.gas_used,
         GasAmount(one_transfer_gas_creating().0 + one_transfer_gas().0)
     );
     assert_eq!(
@@ -7964,7 +7988,7 @@ fn test_a_template_leaves_out_a_transaction_that_fails_and_the_last_ones_above_t
             selection: selection.to_vec(),
             timestamp: NOW + 1,
             content: BlockContent {
-                gas: GasAmount(gas),
+                gas_used: GasAmount(gas),
                 tx_list_commitment: tx_list_root(&tx_list),
                 release_commitment: no_release,
                 // Each pays its priority of 2 per unit of gas: the price is far above the base.

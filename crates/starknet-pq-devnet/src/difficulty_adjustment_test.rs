@@ -30,9 +30,10 @@ impl Chain {
         let genesis = StoredHeader {
             header: BlockHeader {
                 parent_hash: BlockHash::default(),
+                height: Height::GENESIS,
                 tx_list_commitment: Digest::default(),
                 release_commitment: starknet_pq_p2p::release_outcome::release_commitment(&[]),
-                gas: GasAmount(0),
+                gas_used: GasAmount(0),
                 base_price: GasPrice(1),
                 reward_address: Address::default(),
                 timestamp: GENESIS_TIMESTAMP,
@@ -70,6 +71,7 @@ impl Chain {
         let target = self.next_target();
         let header = BlockHeader {
             parent_hash: self.tip.header.hash(),
+            height: self.tip.height.plus(1),
             timestamp,
             difficulty_target: target,
             ..self.tip.header

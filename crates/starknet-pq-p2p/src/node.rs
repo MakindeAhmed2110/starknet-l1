@@ -135,6 +135,8 @@ pub enum DisconnectReason {
     WrongTarget,
     /// A header carrying a base price other than the one computed from its parent.
     WrongBasePrice,
+    /// A header whose height is not its parent's plus one.
+    WrongHeight,
     /// A header whose timestamp is not after its parent's.
     TimestampNotAfterParent,
     /// A header whose timestamp is above `MAX_BLOCK_TIMESTAMP`.
@@ -1327,6 +1329,15 @@ fn touched_address(row: &StateRow) -> Option<Address> {
         | StateRow::Watcher(address, _) => Some(*address),
         StateRow::DelayedTransfer(..) | StateRow::DelayedSequence(_) => None,
     }
+}
+
+/// A header's height is its parent's plus one (design §6.1), so the height a header states is
+/// its place in the chain.
+fn check_height(header: &BlockHeader, parent: &StoredHeader) -> Result<(), HeaderRefusal> {
+    if parent.height.0.checked_add(1) != Some(header.height.0) {
+        return Err(HeaderRefusal::Violation(DisconnectReason::WrongHeight));
+    }
+    Ok(())
 }
 
 /// Timestamps strictly increase along a chain, so the chain's time never goes back and a

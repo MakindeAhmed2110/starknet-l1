@@ -59,9 +59,10 @@ const CHAIN_ID: ChainId = ChainId(0x5350);
 fn header() -> BlockHeader {
     BlockHeader {
         parent_hash: BlockHash(Digest([1; 32])),
+        height: Height(7),
         tx_list_commitment: Digest([2; 32]),
         release_commitment: starknet_pq_p2p::release_outcome::release_commitment(&[]),
-        gas: GasAmount(52_048),
+        gas_used: GasAmount(52_048),
         base_price: GasPrice(u128::MAX),
         reward_address: Address(Digest([3; 32])),
         timestamp: 1_764_750_000,
@@ -564,7 +565,7 @@ fn a_block_lists_its_hashes_and_its_bodies_only_when_asked() {
         "height": 12,
         "parent_hash": hex_of(1),
         "timestamp": 1_764_750_000u64,
-        "gas": 52_048,
+        "gas_used": 52_048,
         "base_price": u128::MAX.to_string(),
         "reward_address": hex_of(3),
         "tx_list_commitment": hex_of(2),
@@ -782,7 +783,7 @@ fn a_block_without_its_raw_form_serializes_to_the_bytes_it_did_before_there_was_
         format!(
             concat!(
                 r#"{{"hash":"{}","height":12,"parent_hash":"{}","timestamp":1764750000,"#,
-                r#""gas":52048,"base_price":"340282366920938463463374607431768211455","reward_address":"{}","#,
+                r#""gas_used":52048,"base_price":"340282366920938463463374607431768211455","reward_address":"{}","#,
                 r#""tx_list_commitment":"{}","release_commitment":"{}","tx_hashes":["{}"],"#,
                 r#""tx_key_hashes":[{{"owner":"{}","guardian":null}}],"transactions":null,"#,
                 r#""releases":[]}}"#,
@@ -1047,7 +1048,7 @@ fn assert_raw_form_hashes_to_the_decoded_one(result: &Value) {
 fn any_header() -> impl Strategy<Value = BlockHeader> {
     (
         any::<[[u8; 32]; 4]>(),
-        any::<[u64; 2]>(),
+        any::<[u64; 3]>(),
         any::<u128>(),
         prop_oneof![Just(CompactTarget::EASIEST), Just(CompactTarget::HARDEST)],
     )
@@ -1059,14 +1060,15 @@ fn any_header() -> impl Strategy<Value = BlockHeader> {
                     release_commitment,
                     reward_address,
                 ],
-                [gas, timestamp],
+                [height, gas, timestamp],
                 base_price,
                 difficulty_target,
             )| BlockHeader {
                 parent_hash: BlockHash(Digest(parent_hash)),
+                height: Height(height),
                 tx_list_commitment: Digest(tx_list_commitment),
                 release_commitment: Digest(release_commitment),
-                gas: GasAmount(gas),
+                gas_used: GasAmount(gas),
                 base_price: GasPrice(base_price),
                 reward_address: Address(Digest(reward_address)),
                 timestamp,

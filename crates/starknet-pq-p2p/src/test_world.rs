@@ -450,7 +450,7 @@ impl World {
         let (releases, gas) = self.releases_and_gas(now, base_price, txs);
         let header = BlockHeader {
             reward_address: PRODUCER,
-            gas: GasAmount(gas.iter().map(|gas| gas.0).sum()),
+            gas_used: GasAmount(gas.iter().map(|gas| gas.0).sum()),
             base_price,
             timestamp: now,
             release_commitment: release_commitment(&outcomes_of(&releases)),

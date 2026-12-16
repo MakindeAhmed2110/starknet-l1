@@ -12,8 +12,8 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ledger_core::{
-    AlertDelays, BLOCK_GAS_LIMIT, DelayBounds, DelayParams, GasAmount, GasPrice, NonZeroGasPrice,
-    TipCaps, WatchtowerWhitelist,
+    AlertDelays, BLOCK_GAS_LIMIT, DelayBounds, DelayParams, GasAmount, GasPrice, Height,
+    NonZeroGasPrice, TipCaps, WatchtowerWhitelist,
 };
 use starknet_pq_net::service::{NodeHandle, ServiceConfig, start};
 use starknet_pq_net::transport::NoSessionAuth;
@@ -64,9 +64,10 @@ fn node_config() -> NodeConfig {
         max_version: ProtocolVersion::V1,
         genesis: BlockHeader {
             parent_hash: BlockHash::default(),
+            height: Height::GENESIS,
             tx_list_commitment: tx_list_root(&[]),
             release_commitment: starknet_pq_p2p::release_outcome::release_commitment(&[]),
-            gas: GasAmount(0),
+            gas_used: GasAmount(0),
             base_price: GasPrice(1),
             reward_address: Address::default(),
             timestamp: 1_700_000_000,

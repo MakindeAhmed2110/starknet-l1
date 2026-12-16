@@ -421,7 +421,7 @@ pub struct BlockResult {
     /// The block's timestamp, in seconds since the Unix epoch.
     pub timestamp: u64,
     /// The gas of the block's transactions.
-    pub gas: u64,
+    pub gas_used: u64,
     /// The block's base price, per unit of gas.
     pub base_price: String,
     pub reward_address: String,
@@ -481,7 +481,7 @@ impl BlockResult {
             height: block.stored.height.0,
             parent_hash: to_hex(header.parent_hash.as_bytes()),
             timestamp: header.timestamp,
-            gas: header.gas.0,
+            gas_used: header.gas_used.0,
             base_price: header.base_price.to_string(),
             reward_address: to_hex(header.reward_address.as_bytes()),
             tx_list_commitment: to_hex(header.tx_list_commitment.as_bytes()),
