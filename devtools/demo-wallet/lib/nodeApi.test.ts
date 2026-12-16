@@ -113,7 +113,7 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
     });
   });
 
-  it("read an account, with its transaction in the pool or none", () => {
+  it("read the canonical account at its tip", () => {
     expect(
       parseAccount("0x01", {
         tip: { hash, height: 1234 },
@@ -121,14 +121,13 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
         exists: true,
         balance: "1000000",
         nonce: 7,
-        pool_tx: hash,
       }),
-    ).toEqual({ address: "0x01", exists: true, balance: "1000000", nonce: 7, poolTx: hash, tipHeight: 1234, tipHash: hash });
-    expect(parseAccount("0x02", { exists: false, balance: "0", nonce: 0, pool_tx: null }).poolTx).toBeUndefined();
+    ).toEqual({ address: "0x01", exists: true, balance: "1000000", nonce: 7, tipHeight: 1234, tipHash: hash });
+    expect(parseAccount("0x02", { exists: false, balance: "0", nonce: 0 }).exists).toBe(false);
   });
 
   it("read a watchtower's alert, and none for an account that never raised one", () => {
-    const account = { exists: true, balance: "5", nonce: 1, pool_tx: null };
+    const account = { exists: true, balance: "5", nonce: 1 };
     expect(parseAccount("0x01", { ...account, alert: { level: 2, raised_at: 1_000, expires_at: 1_600 } }).alert).toEqual({
       level: 2,
       raisedAt: 1_000,
@@ -204,7 +203,6 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
       exists: true,
       balance: "5",
       nonce: 3,
-      pool_tx: null,
       config: { timestamp: 1, stored: definition, in_force: definition, cancel_count: 0, pending_change: null, transfers_blocked: true },
     };
     expect(parseAccount("0x01", account).config).toEqual({
@@ -261,7 +259,7 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
       pending_change,
       transfers_blocked: true,
     });
-    const account = { exists: true, balance: "5", nonce: 3, pool_tx: null, config: config(pending) };
+    const account = { exists: true, balance: "5", nonce: 3, config: config(pending) };
     expect(parseAccount("0x01", account).config?.pendingChange).toEqual({
       change: {
         keyHashes: null,
@@ -418,7 +416,7 @@ describe("NodeApi", () => {
     const { batches, fetchImpl } = nodeFetch((_method, params) =>
       params?.address === "0x02"
         ? { error: { code: -32602, message: "not an address" } }
-        : { result: { exists: true, balance: "10", nonce: 1, pool_tx: null } },
+        : { result: { exists: true, balance: "10", nonce: 1 } },
     );
     const accounts = await new NodeApi(endpoint, fetchImpl).accounts(["0x01", "0x02"]);
     expect(batches).toHaveLength(1);
@@ -428,7 +426,6 @@ describe("NodeApi", () => {
       exists: true,
       balance: "10",
       nonce: 1,
-      poolTx: undefined,
       tipHeight: undefined,
     });
     const failed = accounts.get("0x02");
@@ -547,7 +544,7 @@ describe("NodeApi", () => {
     const { fetchImpl } = nodeFetch((_method, params) =>
       params?.address === "0x02"
         ? { result: { exists: true, balance: "1e15", nonce: 0 } }
-        : { result: { exists: true, balance: "10", nonce: 1, pool_tx: null } },
+        : { result: { exists: true, balance: "10", nonce: 1 } },
     );
     const accounts = await new NodeApi(endpoint, fetchImpl).accounts(["0x01", "0x02", "0x03"]);
     expect((accounts.get("0x01") as { balance: string }).balance).toBe("10");
@@ -591,7 +588,7 @@ describe("NodeApi", () => {
 
   it("splits a long list into batches of at most 50 calls, keeping the order", async () => {
     const { batches, fetchImpl } = nodeFetch((_method, params) => ({
-      result: { exists: true, balance: String(params?.address).slice(2), nonce: 0, pool_tx: null },
+      result: { exists: true, balance: String(params?.address).slice(2), nonce: 0 },
     }));
     const addresses = Array.from({ length: 120 }, (_, index) => `0x${index + 1}`);
     const accounts = await new NodeApi(endpoint, fetchImpl).accounts(addresses);
@@ -736,7 +733,7 @@ describe("NodeApi.account", () => {
     const { fetchImpl } = nodeFetch((_method, params) =>
       params?.address === "0x02"
         ? { error: { code: -32602, message: "not an address" } }
-        : { result: { exists: true, balance: "10", nonce: 1, pool_tx: null } },
+        : { result: { exists: true, balance: "10", nonce: 1 } },
     );
     const api = new NodeApi(endpoint, fetchImpl);
     expect(await api.account("0x01")).toEqual({
@@ -744,7 +741,6 @@ describe("NodeApi.account", () => {
       exists: true,
       balance: "10",
       nonce: 1,
-      poolTx: undefined,
       tipHeight: undefined,
     });
     const failure = await api.account("0x02").catch((error: unknown) => error);

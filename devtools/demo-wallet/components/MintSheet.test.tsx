@@ -26,7 +26,6 @@ const faucetState: AccountState = {
   exists: true,
   balance: "1000000000000000",
   nonce: 4,
-  poolTx: undefined,
   tipHeight: 10,
   tipHash: undefined,
   config: undefined,
@@ -66,7 +65,7 @@ function fakeNodeFetch(submitResponse: () => Response): typeof fetch {
       result:
         call.method === "spq_getTip"
           ? { hash: "0x" + "22".repeat(32), height: 10, timestamp: 1_764_750_000, next_base_price: "1" }
-          : { exists: true, balance: faucetState.balance, nonce: faucetState.nonce, pool_tx: null },
+          : { exists: true, balance: faucetState.balance, nonce: faucetState.nonce },
     }));
     return new Response(JSON.stringify(answers), { status: 200 });
   }) as typeof fetch;

@@ -379,8 +379,9 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
         })
     );
     let genesis_tip = json!({"hash": genesis_hash, "height": 0});
+    let before = result(api, "spq_getAccount", json!({"address": payer})).await;
     assert_eq!(
-        result(api, "spq_getAccount", json!({"address": payer})).await,
+        before,
         json!({
             "tip": genesis_tip,
             "address": payer,
@@ -388,7 +389,6 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             "balance": FUNDED_BALANCE.to_string(),
             "nonce": 0,
             "config": initial_config(&payer, PARAMS.genesis().timestamp),
-            "pool_tx": null,
             "alert": null,
         })
     );
@@ -401,7 +401,6 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             "balance": "0",
             "nonce": 0,
             "config": initial_config(&recipient, PARAMS.genesis().timestamp),
-            "pool_tx": null,
             "alert": null,
         })
     );
@@ -418,8 +417,8 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
         json!({"tip": genesis_tip, "inclusion": null})
     );
     assert_eq!(
-        result(api, "spq_getAccount", json!({"address": payer})).await["pool_tx"],
-        json!(paid_hash)
+        result(api, "spq_getAccount", json!({"address": payer})).await,
+        before
     );
     // A read pinned to the tip it is made at succeeds.
     assert_eq!(
@@ -695,7 +694,6 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             "balance": (FUNDED_BALANCE - AMOUNT - fee).to_string(),
             "nonce": 1,
             "config": initial_config(&payer, tip["timestamp"].as_u64().unwrap()),
-            "pool_tx": null,
             "alert": null,
         })
     );
@@ -708,7 +706,6 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             "balance": AMOUNT.to_string(),
             "nonce": 0,
             "config": initial_config(&recipient, tip["timestamp"].as_u64().unwrap()),
-            "pool_tx": null,
             "alert": null,
         })
     );

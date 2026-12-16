@@ -18,7 +18,7 @@ import {
   expiryOf,
   levelText,
 } from "@/lib/alerts";
-import { type Expectation, poolStop, tamperRaw } from "@/lib/faults";
+import { type Expectation, pendingStop, tamperRaw } from "@/lib/faults";
 import type { AccountState, DelayParams, NodeApi } from "@/lib/nodeApi";
 import { type SentTransaction, describeSent, utcTime } from "@/lib/sentLog";
 import type { ActionPreview, ActionRequest } from "@/lib/signer/protocol";
@@ -37,6 +37,8 @@ interface AlertSheetProps {
   me: ActiveAccount;
   /** The account as last read. */
   myAccount: AccountState;
+  /** A submission from this wallet still awaiting inclusion for this account. */
+  submission?: Pick<SentTransaction, "nonce" | "status"> | undefined;
   nextBasePrice: string;
   /** Whether the wallet's checks are off: it then sends what it would stop, with a fault if one is picked. */
   checksOff: boolean;
@@ -85,8 +87,9 @@ export function AlertSheet(props: AlertSheetProps) {
       // A node that reports no config carries no time in the account read: the tip's is the time.
       const current = read.config;
       const now = current?.timestamp ?? (await props.api.tip()).timestamp;
-      const poolError = poolStop(read, props.checksOff, warnings);
-      if (poolError !== undefined) return fail(poolError);
+      const hasPending = props.submission?.nonce === read.nonce;
+      const pendingError = pendingStop(hasPending, props.checksOff || props.submission?.status !== undefined, warnings);
+      if (pendingError !== undefined) return fail(pendingError);
       const context: AlertContext = { address: props.me.address, alert: read.alert, now, params };
       const built: AlertDraft = { nonce: read.nonce, priority: "1", level };
       const broken = brokenAlertRule(built.level, built.priority, context);
@@ -113,7 +116,7 @@ export function AlertSheet(props: AlertSheetProps) {
           preview,
           fault,
           expectation: props.checksOff
-            ? expectAlertAnswer(fault, draft, read.nonce, context, preview.balanceAfter !== null, read.poolTx !== undefined)
+            ? expectAlertAnswer(fault, draft, read.nonce, context, preview.balanceAfter !== null, hasPending)
             : undefined,
           warnings,
         },

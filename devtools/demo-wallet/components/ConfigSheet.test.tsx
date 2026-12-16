@@ -55,7 +55,6 @@ function accountJson(guardian: string | null, delay: number, pending: unknown = 
     exists: true,
     balance: "1000000000",
     nonce: 4,
-    pool_tx: null,
     config: {
       timestamp: 1_050,
       stored: definitionJson(guardian, delay),

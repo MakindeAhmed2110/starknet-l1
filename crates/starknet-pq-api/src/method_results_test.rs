@@ -82,7 +82,6 @@ fn amounts_and_prices_are_decimal_strings_up_to_the_largest() {
             Address(Digest([4; 32])),
             1_764_750_000,
         )),
-        pool_tx: Some(TxHash(Digest([5; 32]))),
     };
     assert_eq!(
         serde_json::to_value(
@@ -96,7 +95,6 @@ fn amounts_and_prices_are_decimal_strings_up_to_the_largest() {
             "balance": "340282366920938463463374607431768211455",
             "nonce": u64::MAX,
             "config": ConfigResult::from(&ConfigAtTip::initial(Address(Digest([4; 32])), 1_764_750_000)),
-            "pool_tx": hex_of(5),
             "alert": null,
         })
     );
@@ -122,7 +120,6 @@ fn an_address_without_a_record_does_not_exist() {
         tip: tip(0),
         record: AccountRecord::default(),
         config: Ok(ConfigAtTip::initial(Address::default(), 1_764_750_000)),
-        pool_tx: None,
     };
     let result = serde_json::to_value(
         AccountResult::new(Address::default(), &account, &delay_params()).unwrap(),
@@ -131,7 +128,7 @@ fn an_address_without_a_record_does_not_exist() {
     assert_eq!(result["exists"], json!(false));
     assert_eq!(result["balance"], json!("0"));
     assert_eq!(result["nonce"], json!(0));
-    assert_eq!(result["pool_tx"], json!(null));
+    assert_eq!(result.get("pool_tx"), None);
     // A record with a nonce and no balance exists: the account spent all it had.
     let spent = AccountAtTip {
         record: AccountRecord {
@@ -161,7 +158,6 @@ fn test_an_account_shows_its_last_alert_and_when_it_expires() {
             Address(Digest([9; 32])),
             1_764_750_000,
         )),
-        pool_tx: None,
     };
     let alert_of = |account: &AccountAtTip| {
         AccountResult::new(Address(Digest([9; 32])), account, &delay_params())
@@ -220,7 +216,6 @@ fn test_an_account_shows_its_config_and_fails_on_a_row_that_gives_none() {
             ..AccountRecord::default()
         },
         config: Ok(config.clone()),
-        pool_tx: None,
     };
     let result = AccountResult::new(Address(Digest([4; 32])), &account, &delay_params()).unwrap();
     assert_eq!(result.config, ConfigResult::from(&config));

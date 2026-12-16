@@ -40,8 +40,8 @@ export interface FaultContext {
   balance: string;
   /** The base price of the next block, a decimal string. */
   nextBasePrice: string;
-  /** Whether the node holds a transaction of the sender in its pool. */
-  hasPoolTx: boolean;
+  /** Whether this wallet has an outstanding submission at the same nonce. */
+  hasPending: boolean;
   /** Whether the sender has a guardian, which co-signs its transfers. */
   hasGuardian: boolean;
   /** Whether a config change of the sender waits and is not due, which blocks its transfers. */
@@ -70,7 +70,7 @@ export const FAULTS: readonly Fault[] = [
   {
     id: "replaceNotOutbid",
     label: "Replace without outbidding",
-    detail: "The pool transaction's nonce at a price and tip of 0.",
+    detail: "The last submitted nonce at a price and tip of 0.",
   },
   {
     id: "withoutGuardian",
@@ -94,9 +94,9 @@ export function faultUnavailable(id: FaultId, context: FaultContext): string | u
     case "priceBelowBase":
       return BigInt(context.nextBasePrice) === 0n ? "The base price is 0: no price is below it." : undefined;
     case "replaceNotOutbid":
-      return context.hasPoolTx
+      return context.hasPending
         ? undefined
-        : "Needs a transaction of this account in the pool: send one, then this before a block includes it.";
+        : "Send a transaction from this wallet first, then try again before it reaches a block.";
     case "withoutGuardian":
       return context.hasGuardian ? undefined : "Needs an account with a guardian: one of odd index funded at genesis.";
     default:
@@ -177,10 +177,8 @@ export interface ActionChecks {
   covered: boolean;
   /** What the balance must cover, for the refusal's text: "the fee", "the amounts and the fee". */
   balanceCovers: string;
-  /** Whether the node holds a transaction of the sender in its pool, which this one may replace. */
-  hasPoolTx: boolean;
-  /** Whether its price or its priority is 0, which outbids nothing. */
-  outbidsNothing: boolean;
+  /** Whether this wallet has an outstanding submission at the same nonce. */
+  hasPending: boolean;
   /** The answer once every check passes and nothing is replaced; "Accepted." when left out. */
   accepted?: Expectation;
 }
@@ -199,15 +197,11 @@ export function expectActionAnswer(checks: ActionChecks): Expectation {
   if (checks.sentNonce > checks.accountNonce) return refused("NONCE_AHEAD", "Refused: the nonce is ahead of the account's.");
   if (checks.rule !== undefined) return checks.rule;
   if (!checks.covered) return refused("BALANCE_NOT_COVERED", `Refused: the balance does not cover ${checks.balanceCovers}.`);
-  if (checks.hasPoolTx) {
-    // A replacement must raise both the price and the priority, and one of 0 raises nothing.
-    if (checks.outbidsNothing) {
-      return refused("MARGIN_NOT_MET", "Refused: it does not outbid the account's pool transaction.");
-    }
+  if (checks.hasPending) {
     return {
       accepts: true,
       refusals: ["MARGIN_NOT_MET"],
-      text: "Replaces the account's pool transaction if both its prices beat it by the node's margin; refused with MARGIN_NOT_MET if not.",
+      text: "The earlier submission may still be in the pool. Expect acceptance or MARGIN_NOT_MET.",
     };
   }
   return checks.accepted ?? { accepts: true, refusals: [], text: "Accepted." };
@@ -243,8 +237,7 @@ export function expectAnswer(
           : undefined,
     covered,
     balanceCovers: "the amounts and the fee",
-    hasPoolTx: context.hasPoolTx,
-    outbidsNothing: BigInt(request.price) === 0n || BigInt(request.priority) === 0n,
+    hasPending: context.hasPending,
     accepted:
       BigInt(request.price) < BigInt(context.nextBasePrice)
         ? {
@@ -257,10 +250,9 @@ export function expectAnswer(
 }
 
 /** Where a submission was accepted. */
-export type HeldAt = "pool" | "waiting" | "included";
+export type HeldAt = "waiting" | "included";
 
 const HELD_TEXT: Record<HeldAt, string> = {
-  pool: "in its pool",
   waiting: "among the transactions it holds waiting",
   included: "in a block",
 };
@@ -296,18 +288,13 @@ export function answerMatches(expected: Expectation, answer: SubmitOutcome): boo
   }
 }
 
-/** What the wallet says of an account with a transaction in the pool, which holds one per account. */
-export const POOL_TAKEN =
-  "This account has a transaction in the pool. The pool holds one per account: send once it is in a block.";
+export const PENDING_WARNING =
+  "This wallet already used this nonce. Submitting again may replace the earlier transaction.";
 
-/**
- * For an account read with a transaction in the pool (`poolTx` set): with the checks on, the
- * error that stops the review; with them off, `undefined`, and the text joins `warnings`.
- * `undefined` too when the pool holds nothing of the account.
- */
-export function poolStop(account: { poolTx?: unknown }, checksOff: boolean, warnings: string[]): string | undefined {
-  if (account.poolTx === undefined) return undefined;
-  if (!checksOff) return POOL_TAKEN;
-  warnings.push(POOL_TAKEN);
+/** Until the first status read, stop a duplicate submission unless checks are off. */
+export function pendingStop(hasPending: boolean, canRetry: boolean, warnings: string[]): string | undefined {
+  if (!hasPending) return undefined;
+  if (!canRetry) return PENDING_WARNING;
+  warnings.push(PENDING_WARNING);
   return undefined;
 }

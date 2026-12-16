@@ -15,7 +15,8 @@ import {
   expectAnswer,
   expectHeld,
   faultUnavailable,
-  poolStop,
+  PENDING_WARNING,
+  pendingStop,
   tamperRaw,
 } from "@/lib/faults";
 import { longestActiveStep } from "@/lib/alerts";
@@ -62,9 +63,9 @@ interface SendSheetProps {
   me: ActiveAccount;
   /** The sending account as last read. */
   myAccount: AccountState;
+  /** A submission from this wallet still awaiting inclusion for this account. */
+  submission?: Pick<SentTransaction, "nonce" | "status"> | undefined;
   nextBasePrice: string;
-  /** Why the account cannot send now; `undefined` when it can. With the checks off it is a warning. */
-  blockedReason: string | undefined;
   /**
    * Whether the wallet's checks are off: it then sends what it would stop, with a fault put in on
    * purpose if one is picked, and shows the node's answer against the one its rules give.
@@ -129,9 +130,7 @@ export function SendSheet(props: SendSheetProps) {
     nonce: props.myAccount.nonce,
     balance: props.myAccount.balance,
     nextBasePrice: props.nextBasePrice,
-    // The node's pool transaction, as the review reads it: an open transfer of the wallet's may
-    // be lost or waiting, out of the pool.
-    hasPoolTx: props.myAccount.poolTx !== undefined,
+    hasPending: props.submission?.nonce === props.myAccount.nonce,
     hasGuardian: props.me.guardian !== undefined,
     transfersBlocked: props.myAccount.config?.transfersBlocked === true,
   };
@@ -206,8 +205,9 @@ export function SendSheet(props: SendSheetProps) {
       ]);
       const read = (address: string): AccountState => accountIn(accounts, address);
       const mine = read(props.me.address);
-      const poolError = poolStop(mine, props.checksOff, warnings);
-      if (poolError !== undefined) return fail(poolError);
+      const hasPending = props.submission?.nonce === mine.nonce;
+      const pendingError = pendingStop(hasPending, props.checksOff || props.submission?.status !== undefined, warnings);
+      if (pendingError !== undefined) return fail(pendingError);
       if (mine.config?.transfersBlocked === true) {
         const text =
           "A config change of this account waits and is not due: the node refuses its transfers until it is.";
@@ -243,7 +243,7 @@ export function SendSheet(props: SendSheetProps) {
         nonce: mine.nonce,
         balance: mine.balance,
         nextBasePrice: props.nextBasePrice,
-        hasPoolTx: mine.poolTx !== undefined,
+        hasPending,
         hasGuardian: guardian !== undefined,
         transfersBlocked: mine.config?.transfersBlocked === true,
       };
@@ -303,9 +303,7 @@ export function SendSheet(props: SendSheetProps) {
         paymentAction(review.request, review.signerSet),
         review.signerSet === "both" ? props.me.guardian?.key : undefined,
       );
-      const expectation = review.expectation !== undefined && props.myAccount.poolTx === signed.hash
-        ? expectHeld(review.fault, review.expectation, "pool")
-        : await heldExpectation(props.api, review, signed.hash);
+      const expectation = await heldExpectation(props.api, review, signed.hash);
       // Internal errors and missing replies both leave the submission unconfirmed.
       // Stamped before the request: a block can land, and the poll see it, while it is under way.
       const sentAt = Date.now();
@@ -346,9 +344,9 @@ export function SendSheet(props: SendSheetProps) {
           <>
             <h2 id="send-title">Send</h2>
             <div className="step">Step 1 of 2</div>
-            {props.blockedReason !== undefined && (
+            {polledContext.hasPending && (
               <p className="note">
-                {props.blockedReason}
+                {PENDING_WARNING}
                 {props.checksOff && " The checks are off: you can send anyway."}
               </p>
             )}
@@ -479,7 +477,7 @@ export function SendSheet(props: SendSheetProps) {
               <button
                 className="btn primary big"
                 onClick={review}
-                disabled={step.busy || pasting || (props.blockedReason !== undefined && !props.checksOff)}
+                disabled={step.busy || pasting || (polledContext.hasPending && props.submission?.status === undefined && !props.checksOff)}
               >
                 {step.busy ? "Checking…" : "Review"}
               </button>

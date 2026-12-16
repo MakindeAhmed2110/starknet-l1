@@ -7,10 +7,11 @@ use jsonrpsee::core::RegisterMethodError;
 use jsonrpsee::types::error::ErrorCode;
 use jsonrpsee::types::{ErrorObjectOwned, Params};
 use ledger_core::{ActionBodyError, decode_exact};
-use starknet_pq_net::service::{AccountAtTip, BlockParts, NodeHandle};
+use starknet_pq_net::service::{BlockParts, NodeHandle};
+use starknet_pq_p2p::hash::TxHash;
 use starknet_pq_p2p::node::{Placement, Refusal, SubmitOutcome};
 use starknet_pq_p2p::storage::ChainTip;
-use starknet_pq_p2p::transaction::{MAX_TRANSACTION_BYTES, Transaction};
+use starknet_pq_p2p::transaction::{MAX_TRANSACTION_BYTES, Nonce, Transaction};
 use starknet_pq_p2p::tx_execution::TxFailure;
 use tokio::sync::Semaphore;
 use tracing::debug;
@@ -27,7 +28,7 @@ use crate::network_info::NetworkInfo;
 pub const GET_NETWORK: &str = "spq_getNetwork";
 /// The tip and the next block's base price.
 pub const GET_TIP: &str = "spq_getTip";
-/// An account's record at the tip, and its pool transaction.
+/// An account's record and configuration at one tip.
 pub const GET_ACCOUNT: &str = "spq_getAccount";
 /// Hands the node a transaction.
 pub const SUBMIT_TRANSACTION: &str = "spq_submitTransaction";
@@ -173,17 +174,16 @@ async fn get_block(
     result.with_raw(&block, aux_pow.as_ref()).map(Some)
 }
 
-/// The error of a refused transaction. `sender_account` is the sender's account as the node
-/// held it in the turn that refused the transaction, so the nonce and the pool transaction an
-/// error carries are those the refusal was decided against.
-fn refusal_error(refusal: Refusal, sender_account: &AccountAtTip) -> ApiError {
-    let expected_nonce = sender_account.record.nonce.0;
+/// Use the nonce and pool slot captured when the node refused this submission.
+fn refusal_error(
+    refusal: Refusal,
+    Nonce(expected_nonce): Nonce,
+    pool_tx: Option<TxHash>,
+) -> ApiError {
     match refusal {
         Refusal::Expired => ApiError::NonceExpired { expected_nonce },
         Refusal::NonceAhead => ApiError::NonceAhead { expected_nonce },
-        Refusal::MarginNotMet => ApiError::MarginNotMet {
-            pool_tx: sender_account.pool_tx,
-        },
+        Refusal::MarginNotMet => ApiError::MarginNotMet { pool_tx },
         Refusal::BalanceNotCovered => ApiError::BalanceNotCovered,
         Refusal::PoolFull => ApiError::PoolFull,
         Refusal::WaitingFull => ApiError::WaitingFull,
@@ -289,7 +289,7 @@ async fn submit_transaction(
         SubmitOutcome::Placed(Placement::Waiting) => StatusName::Waiting,
         SubmitOutcome::AlreadyIncluded => StatusName::Included,
         SubmitOutcome::Placed(Placement::Refused(refusal)) => {
-            return Err(refusal_error(refusal, &report.sender_account).into());
+            return Err(refusal_error(refusal, report.expected_nonce, report.pool_tx).into());
         }
         SubmitOutcome::InvalidSignature => return Err(ApiError::InvalidSignature.into()),
         SubmitOutcome::NeverIncludable(failure) => return Err(rule_error(failure).into()),

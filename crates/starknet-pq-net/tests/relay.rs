@@ -596,16 +596,16 @@ async fn a_burst_of_requests_larger_than_the_send_queue_is_answered_in_full() {
 
 /// The reads a process outside the node asks through the handle, as the JSON-RPC API does:
 /// each answers in one turn of the service, so what it returns belongs to one tip, and a
-/// refused submission comes back with the sender's account of the turn that refused it.
+/// refusal carries the nonce and pool slot observed when the node made its decision.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_local_submission_reports_the_senders_account_of_its_own_turn() {
+async fn a_local_submission_reports_the_nonce_and_pool_slot_of_its_own_turn() {
     let node = spawn_node(true, false).await;
     let payer = payer_address();
     let recipient = Address(Digest([7; 32]));
     let genesis_tip = node.tip().await.unwrap();
     assert_eq!(genesis_tip.height, Height::GENESIS);
 
-    // Before anything is sent: the funded record, no pool transaction, nothing to catch up on.
+    // Before submission the account is funded and the node is caught up.
     let funded = AccountAtTip {
         tip: genesis_tip,
         record: AccountRecord {
@@ -613,7 +613,6 @@ async fn a_local_submission_reports_the_senders_account_of_its_own_turn() {
             ..AccountRecord::default()
         },
         config: Ok(ConfigAtTip::initial(payer, genesis().timestamp)),
-        pool_tx: None,
     };
     assert_eq!(node.account_at_tip(payer).await.unwrap(), funded);
     assert_eq!(
@@ -634,18 +633,15 @@ async fn a_local_submission_reports_the_senders_account_of_its_own_turn() {
         })
     );
 
-    // Pooled: the report's account already names it.
+    // The submission sees the local pool. The canonical account stays unchanged.
     let first = payment(0, recipient, 100);
     let first_id = first.tx_hash();
-    let pooled = AccountAtTip {
-        pool_tx: Some(first_id),
-        ..funded.clone()
-    };
     assert_eq!(
         node.submit_transaction_reporting(first).await.unwrap(),
         SubmitReport {
             outcome: SubmitOutcome::Placed(Placement::Pool),
-            sender_account: pooled.clone(),
+            expected_nonce: Nonce(0),
+            pool_tx: Some(first_id),
         }
     );
     assert_eq!(
@@ -657,6 +653,8 @@ async fn a_local_submission_reports_the_senders_account_of_its_own_turn() {
         }
     );
 
+    assert_eq!(node.account_at_tip(payer).await.unwrap(), funded);
+
     // Refused: another transaction at the same nonce that pays no more, then the next nonce
     // before this one is included. Each report carries the pool transaction and the nonce the
     // refusal was decided against.
@@ -666,7 +664,8 @@ async fn a_local_submission_reports_the_senders_account_of_its_own_turn() {
         node.submit_transaction_reporting(rival).await.unwrap(),
         SubmitReport {
             outcome: SubmitOutcome::Placed(Placement::Refused(Refusal::MarginNotMet)),
-            sender_account: pooled.clone(),
+            expected_nonce: Nonce(0),
+            pool_tx: Some(first_id),
         }
     );
     assert_eq!(
@@ -675,7 +674,8 @@ async fn a_local_submission_reports_the_senders_account_of_its_own_turn() {
             .unwrap(),
         SubmitReport {
             outcome: SubmitOutcome::Placed(Placement::Refused(Refusal::NonceAhead)),
-            sender_account: pooled,
+            expected_nonce: Nonce(0),
+            pool_tx: Some(first_id),
         }
     );
     assert_eq!(node.tx_status(rival_id).await.unwrap().inclusion, None);

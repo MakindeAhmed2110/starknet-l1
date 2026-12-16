@@ -311,11 +311,11 @@ describe("the faults of a change", () => {
     });
     expect(expectChangeAnswer("none", draft(), context(), false, false).refusals).toEqual(["BALANCE_NOT_COVERED"]);
     expect(expectChangeAnswer("none", draft(), context(), true, true)).toMatchObject({ accepts: true, refusals: ["MARGIN_NOT_MET"] });
-    // A priority of 0 raises nothing over the pool transaction it would replace.
+    // The earlier submission might already have left the pool.
     expect(expectChangeAnswer("none", draft({ priority: "0" }), context(), true, true)).toEqual({
-      accepts: false,
+      accepts: true,
       refusals: ["MARGIN_NOT_MET"],
-      text: "Refused: it does not outbid the account's pool transaction.",
+      text: "The earlier submission may still be in the pool. Expect acceptance or MARGIN_NOT_MET.",
     });
     expect(
       expectChangeAnswer("none", draft(), context({ definition: { ...DEFINITION, guardian: null }, hasGuardian: false }), true, false)

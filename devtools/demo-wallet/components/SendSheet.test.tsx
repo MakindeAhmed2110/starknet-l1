@@ -26,7 +26,6 @@ const polled: AccountState = {
   exists: true,
   balance: "1000000000",
   nonce: 1,
-  poolTx: undefined,
   tipHeight: 118,
   tipHash: undefined,
   config: undefined,
@@ -55,11 +54,10 @@ const signed: SignedTransfer = {
 };
 
 /**
- * A node at height 119, where `me` is at nonce 2, with `myPoolTx` in its pool; the addresses in
+ * A node at height 119, where `me` is at nonce 2; the addresses in
  * `newAccounts` have no record yet.
  */
 function node(
-  myPoolTx: string | null = null,
   newAccounts: ReadonlySet<string> = new Set(),
   submit: { error?: { code: number; message: string; data?: unknown }; submitted?: string[] } = {},
 ): typeof fetch {
@@ -84,10 +82,10 @@ function node(
         id: call.id,
         result:
           call.params?.address === me.address
-            ? { tip: { hash: "0x" + "22".repeat(32), height: 119 }, exists: true, balance: "999893903", nonce: 2, pool_tx: myPoolTx }
+            ? { tip: { hash: "0x" + "22".repeat(32), height: 119 }, exists: true, balance: "999893903", nonce: 2 }
             : newAccounts.has(String(call.params?.address))
-              ? { tip: { hash: "0x" + "22".repeat(32), height: 119 }, exists: false, balance: "0", nonce: 0, pool_tx: null }
-              : { tip: { hash: "0x" + "22".repeat(32), height: 119 }, exists: true, balance: "5", nonce: 0, pool_tx: null },
+              ? { tip: { hash: "0x" + "22".repeat(32), height: 119 }, exists: false, balance: "0", nonce: 0 }
+              : { tip: { hash: "0x" + "22".repeat(32), height: 119 }, exists: true, balance: "5", nonce: 0 },
       };
     });
     return new Response(JSON.stringify(answers), { status: 200 });
@@ -101,6 +99,7 @@ function renderSheet(
   checksOff = false,
   myAccount: AccountState = polled,
   account: ActiveAccount = me,
+  submission?: Pick<SentTransaction, "nonce" | "status">,
 ) {
   render(
     <SendSheet
@@ -115,7 +114,7 @@ function renderSheet(
       me={account}
       myAccount={myAccount}
       nextBasePrice="1"
-      blockedReason={undefined}
+      submission={submission}
       checksOff={checksOff}
       onClose={() => {}}
       onSent={onSent}
@@ -216,16 +215,16 @@ describe("SendSheet", () => {
     expect(screen.getByLabelText("Metadata, optional")).toHaveProperty("value", metadata);
   });
 
-  it("does not sign while the account has a transaction in the pool", async () => {
+  it("stops before signing when the wallet has submitted the current nonce", async () => {
     const signer: Partial<SignerClient> = {
       previewAction: vi.fn<SignerClient["previewAction"]>().mockResolvedValue(preview),
       signAction: vi.fn<SignerClient["signAction"]>().mockResolvedValue(signed),
     };
-    renderSheet(signer, node("0x" + "ee".repeat(32)));
+    renderSheet(signer, node(), vi.fn(), false, polled, me, { nonce: 2, status: undefined });
 
     fillAndReview();
     await screen.findByText(
-      "This account has a transaction in the pool. The pool holds one per account: send once it is in a block.",
+      "This wallet already used this nonce. Submitting again may replace the earlier transaction.",
     );
     expect(signer.previewAction).not.toHaveBeenCalled();
   });
@@ -243,7 +242,7 @@ describe("SendSheet", () => {
     });
     const previewAction = vi.fn<SignerClient["previewAction"]>().mockResolvedValue(preview);
     const signAction = vi.fn<SignerClient["signAction"]>().mockResolvedValue(signed);
-    const onSent = renderSheet({ loadKey, previewAction, signAction }, node(null, new Set([fresh])));
+    const onSent = renderSheet({ loadKey, previewAction, signAction }, node(new Set([fresh])));
 
     fireEvent.change(screen.getByLabelText("To"), { target: { value: "500" } });
     fireEvent.change(screen.getByLabelText("Amount"), { target: { value: "1,000" } });
@@ -323,7 +322,7 @@ describe("SendSheet with the checks off", () => {
     const submitted: string[] = [];
     const onSent = renderSheet(
       { previewAction, signAction },
-      node(null, new Set(), { error: { code: 7, message: "BALANCE_NOT_COVERED", data: null }, submitted }),
+      node(new Set(), { error: { code: 7, message: "BALANCE_NOT_COVERED", data: null }, submitted }),
       vi.fn(),
       true,
     );
@@ -345,7 +344,7 @@ describe("SendSheet with the checks off", () => {
     const submitted: string[] = [];
     const onSent = renderSheet(
       { previewAction: vi.fn<SignerClient["previewAction"]>().mockResolvedValue(preview), signAction },
-      node(null, new Set(), { error: { code: 2, message: "INVALID_SIGNATURE", data: null }, submitted }),
+      node(new Set(), { error: { code: 2, message: "INVALID_SIGNATURE", data: null }, submitted }),
       vi.fn(),
       true,
     );
@@ -376,7 +375,7 @@ describe("SendSheet with the checks off", () => {
     const signAction = vi.fn<SignerClient["signAction"]>().mockResolvedValue(signed);
     renderSheet(
       { previewAction, signAction },
-      node(null, new Set(), { error: { code: 7, message: "BALANCE_NOT_COVERED", data: null } }),
+      node(new Set(), { error: { code: 7, message: "BALANCE_NOT_COVERED", data: null } }),
       vi.fn(),
       true,
     );
@@ -397,7 +396,7 @@ describe("SendSheet with the checks off", () => {
     const previewAction = vi.fn<SignerClient["previewAction"]>().mockResolvedValue(short);
     renderSheet(
       { previewAction },
-      node(null, new Set(), { error: { code: 7, message: "BALANCE_NOT_COVERED", data: null } }),
+      node(new Set(), { error: { code: 7, message: "BALANCE_NOT_COVERED", data: null } }),
       vi.fn(),
       true,
     );
@@ -425,36 +424,38 @@ describe("SendSheet with the checks off", () => {
     const signAction = vi.fn<SignerClient["signAction"]>().mockResolvedValue(signed);
     renderSheet(
       { previewAction: vi.fn<SignerClient["previewAction"]>().mockResolvedValue(preview), signAction },
-      node(poolTx, new Set(), { error: { code: 9, message: "MARGIN_NOT_MET", data: { pool_tx: poolTx } } }),
+      node(new Set(), { error: { code: 9, message: "MARGIN_NOT_MET", data: { pool_tx: poolTx } } }),
       vi.fn(),
       true,
-      { ...polled, nonce: 2, poolTx },
+      { ...polled, nonce: 2 },
+      me,
+      { nonce: 2, status: { kind: "absent", tipHash: "0xaa" } },
     );
 
     fireEvent.click(screen.getByLabelText(/Replace without outbidding/));
     fillAndReview();
     await screen.findByText(
-      "This account has a transaction in the pool. The pool holds one per account: send once it is in a block.",
+      "This wallet already used this nonce. Submitting again may replace the earlier transaction.",
     );
-    expect(screen.getByText("Refused: it does not outbid the account's pool transaction.")).toBeDefined();
+    expect(screen.getByText("The earlier submission may still be in the pool. Expect acceptance or MARGIN_NOT_MET.")).toBeDefined();
     fireEvent.click(screen.getByRole("button", { name: "Send unchecked" }));
 
     await screen.findByText("As expected");
     expect(signAction.mock.calls[0]?.[1]).toMatchObject({ nonce: 2, price: "0", priority: "0" });
   });
 
-  it("expects the node to take a transfer it already holds, the same body as the pool transaction", async () => {
-    // The pool transaction is this very transfer: the same body, so the same hash.
-    const poolTx = signed.hash;
+  it("allows an unchecked retry when the earlier submission is absent from the chain", async () => {
     renderSheet(
       {
         previewAction: vi.fn<SignerClient["previewAction"]>().mockResolvedValue(preview),
         signAction: vi.fn<SignerClient["signAction"]>().mockResolvedValue(signed),
       },
-      node(poolTx),
+      node(),
       vi.fn(),
       true,
-      { ...polled, nonce: 2, poolTx },
+      { ...polled, nonce: 2 },
+      me,
+      { nonce: 2, status: { kind: "absent", tipHash: "0xaa" } },
     );
 
     fireEvent.click(screen.getByLabelText(/Replace without outbidding/));
@@ -462,33 +463,10 @@ describe("SendSheet with the checks off", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Send unchecked" }));
 
     await screen.findByText("As expected");
-    expect(
-      screen.getByText("Accepted: the node already holds this very transaction in its pool (the same body, so the same hash)."),
-    ).toBeDefined();
   });
 
-  it("does not offer a replacement for an open transfer the node no longer holds in its pool", () => {
-    // The wallet's last transfer is open (its answer was lost), but the node reports no pool
-    // transaction: the review would refuse the fault, so the picker does too.
-    render(
-      <SendSheet
-        api={new NodeApi("https://node.test/v0", node())}
-        signer={{} as SignerClient}
-        networkId={1}
-        scheme={scheme}
-        schemes={[scheme]}
-        blockIntervalSecs={10}
-        transferDelays={{ minSecs: 2, maxSecs: 172_800 }}
-        numFundedAccounts={512}
-        me={me}
-        myAccount={polled}
-        nextBasePrice="1"
-        blockedReason="Your last transfer is still waiting for a block."
-        checksOff
-        onClose={() => {}}
-        onSent={() => {}}
-      />,
-    );
+  it("does not offer replacement for an older nonce", () => {
+    renderSheet({}, node(), vi.fn(), true, { ...polled, nonce: 2 }, me, { nonce: 1, status: undefined });
     expect((screen.getByLabelText(/Replace without outbidding/) as HTMLInputElement).disabled).toBe(true);
   });
 
@@ -569,10 +547,10 @@ describe("SendSheet on an account with a guardian", () => {
         const address = call.params?.address;
         const result =
           address === guarded.address
-            ? { tip, exists: true, balance: "1000000", nonce: 4, pool_tx: null, config: configOf(definition("0x" + "aa".repeat(32), 180, guardianAddress)) }
+            ? { tip, exists: true, balance: "1000000", nonce: 4, config: configOf(definition("0x" + "aa".repeat(32), 180, guardianAddress)) }
             : address === guardianAddress
-              ? { tip, exists: true, balance: "5", nonce: 9, pool_tx: null, config: missingConfig ? null : configOf(definition("0x" + "cc".repeat(32), 0, null)) }
-              : { tip, exists: true, balance: "5", nonce: 0, pool_tx: null, config: null };
+              ? { tip, exists: true, balance: "5", nonce: 9, config: missingConfig ? null : configOf(definition("0x" + "cc".repeat(32), 0, null)) }
+              : { tip, exists: true, balance: "5", nonce: 0, config: null };
         return { jsonrpc: "2.0", id: call.id, result };
       });
       return new Response(JSON.stringify(answers), { status: 200 });
@@ -665,7 +643,6 @@ describe("SendSheet on an account that follows a watchtower", () => {
                 exists: true,
                 balance: "1000000",
                 nonce: 2,
-                pool_tx: null,
                 config: {
                   timestamp: 1_050,
                   stored: followerInForce,
@@ -676,8 +653,8 @@ describe("SendSheet on an account that follows a watchtower", () => {
                 },
               }
             : address === TOWER
-              ? { tip, exists: true, balance: "5", nonce: 3, pool_tx: null, config: null, alert }
-              : { tip, exists: true, balance: "5", nonce: 0, pool_tx: null, config: null };
+              ? { tip, exists: true, balance: "5", nonce: 3, config: null, alert }
+              : { tip, exists: true, balance: "5", nonce: 0, config: null };
         return { jsonrpc: "2.0", id: call.id, result };
       });
       return new Response(JSON.stringify(answers), { status: 200 });
@@ -699,7 +676,6 @@ describe("SendSheet on an account that follows a watchtower", () => {
         me={me}
         myAccount={polled}
         nextBasePrice="1"
-        blockedReason={undefined}
         checksOff={false}
         onClose={() => {}}
         onSent={() => {}}

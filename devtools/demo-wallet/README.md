@@ -78,7 +78,7 @@ must refuse and see how it answers. A chain block never holds a transaction that
 refuses it when it is submitted, so the refusal is what there is to see.
 
 - **What changes.** Send no longer stops a transfer the balance does not cover, one to the
-  account itself, or one while the account has a transaction in the pool; it says so and sends it.
+  account itself, or one using a nonce this wallet already submitted. The review warns you before sending.
   A **Break it** list puts one fault in the transfer on purpose: an amount above the balance or of
   0, a spent nonce or one ahead, a price below the base price, a replacement that does not
   outbid the pool transaction, a transfer of an account with a guardian signed by the owner
@@ -93,7 +93,10 @@ refuses it when it is submitted, so the refusal is what there is to see.
 - **What it expects.** The review gives the answer the node's rules give the transfer, in the
   order `spq_submitTransaction` checks: the bytes, the signature, whether the node already holds
   this very transaction (the same body), the Amount rule, the nonce, the signer set, a pending
-  config change that blocks transfers, the balance, the replacement margin. After sending, the sheet shows the node's answer against it, and Activity keeps the fault
+  config change that blocks transfers, the balance and the replacement margin. Account reads
+  show chain state only. A locally pending transaction might have left the pool, so a retry can
+  succeed or return `MARGIN_NOT_MET` with the competing hash. After sending, the sheet shows
+  the node's answer against the prediction, and Activity keeps the fault
   with the transaction. An answer the rules do not give is worth a look: the bug is in the node or
   in the wallet.
 - **What stays.** Mint is always checked: the faucet is shared, and a broken nonce there would

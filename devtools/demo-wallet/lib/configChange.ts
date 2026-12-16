@@ -418,14 +418,14 @@ export function applyChangeFault(
 /**
  * What the node should answer `draft` (as signed, with the fault `id`), sent by an account at
  * `context`, where `covered` says whether its balance covers the most the fee can be and
- * `hasPoolTx` whether the node holds a transaction of it in its pool.
+ * `hasPending` whether the wallet has a submission at this nonce.
  */
 export function expectChangeAnswer(
   id: ChangeFaultId,
   draft: ChangeDraft,
   context: ChangeContext & { nonce: number; hasGuardian: boolean },
   covered: boolean,
-  hasPoolTx: boolean,
+  hasPending: boolean,
 ): Expectation {
   const broken = brokenChangeRule(draft.change, draft.signerSet, draft.priority, context);
   return expectActionAnswer({
@@ -440,9 +440,8 @@ export function expectChangeAnswer(
           : refused(broken.refusal, `Refused: ${broken.text}`),
     covered,
     balanceCovers: "the fee",
-    hasPoolTx,
+    hasPending,
     // The wallet prices a change at twice the base price, or 1: only its priority can be 0.
-    outbidsNothing: BigInt(draft.priority) === 0n,
   });
 }
 

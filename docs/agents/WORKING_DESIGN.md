@@ -636,7 +636,7 @@ real signatures, on storage in memory or on disk (`starknet-pq-storage`: a redb 
 may want another engine, for example RocksDB). A wallet (`starknet-pq-wallet`) is a non-pool peer that runs its own
 node for the state and announces its transaction again until a block includes it. A wallet that runs no node
 asks one over a JSON-RPC API outside the peer protocol (`starknet-pq-api`, on `spq-devnet` with `--api-listen`):
-an account's record at the tip and its pool transaction, the tip, a block (decoded, and when asked the
+an account's record at the tip, the tip, a block (decoded, and when asked the
 canonical bytes of its header, of its transactions' bodies and of its AuxPoW beside, so a client can check
 them against the block's hash and its transactions' IDs itself, each the hash of those bytes, and check the
 block's proof of work),

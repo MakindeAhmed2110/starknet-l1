@@ -48,6 +48,7 @@ import {
   WALLET_TX_VERSION,
 } from "@/lib/nodeApi";
 import { activeAlert, isWatchtower, levelText, longestActiveStep } from "@/lib/alerts";
+import { PENDING_WARNING } from "@/lib/faults";
 import { formatDuration } from "@/lib/duration";
 import { parseRecipient, shortAddress } from "@/lib/recipient";
 import {
@@ -713,11 +714,11 @@ export function WalletApp() {
   // Whether the active account is one of the network's watchtowers, which raise alerts.
   const myWatchtower =
     active !== undefined && network?.delayParams !== undefined && isWatchtower(active.address, network.delayParams);
-  const openFromMe = sent.find(
-    (entry) => entry.kind !== "mint" && entry.from === active?.address && holdsNonce(entry) &&
+  const submitted = sent.find(
+    (entry) => entry.kind !== "mint" && entry.from === active?.address && isOpen(entry) && entry.status?.kind !== "included" &&
       (myAccount === undefined || entry.nonce === myAccount.nonce),
   );
-  const setupBusy = settingUp || myAccount?.poolTx !== undefined || openFromMe !== undefined;
+  const setupBusy = settingUp || (submitted !== undefined && holdsNonce(submitted));
 
   async function installGuardian() {
     if (!active || !signer || !network || !setup || setupBusy) return;
@@ -725,8 +726,8 @@ export function WalletApp() {
     setAppError(undefined);
     try {
       const [account, tip] = await Promise.all([api.account(active.address), api.tip()]);
-      if (account.nonce !== 0 || account.poolTx || account.config?.inForce.guardian !== null) {
-        throw new Error("The account changed or already has a transaction in the pool. Wait for the next block.");
+      if (account.nonce !== 0 || account.config?.inForce.guardian !== null) {
+        throw new Error("The account changed. Check its current configuration.");
       }
       const request = {
         network: network.networkId,
@@ -958,7 +959,7 @@ export function WalletApp() {
                             {` in block ${lastChange.height.toLocaleString("en-US")}`}
                           </>
                         )}
-                        {` · ${myAccount.poolTx === undefined ? "nothing" : "1 transaction"} in the pool`}
+                        {submitted !== undefined && " · awaiting inclusion"}
                       </>
                     )}
                   </span>
@@ -989,6 +990,7 @@ export function WalletApp() {
                     Transfers and owner changes will wait {setup.transferDelaySeconds} seconds.
                   </p>
                 )}
+                {setup && submitted && !setupBusy && <p className="note warn">{PENDING_WARNING}</p>}
                 <div className="actions">
                   {setup ? (
                     <button
@@ -1129,12 +1131,8 @@ export function WalletApp() {
           numFundedAccounts={numFunded}
           me={current}
           myAccount={myAccount}
+          submission={submitted}
           nextBasePrice={tip.nextBasePrice}
-          blockedReason={
-            openFromMe === undefined
-              ? undefined
-              : "Checking your last submission. Wait for the first status update before sending again."
-          }
           checksOff={checksOff}
           onClose={() => setSheet(undefined)}
           onSent={(entry) => setSent((previous) => withSent(previous, entry))}
@@ -1178,6 +1176,7 @@ export function WalletApp() {
             delayParams={network.delayParams}
             me={active}
             myAccount={myAccount}
+            submission={submitted}
             nextBasePrice={tip.nextBasePrice}
             checksOff={checksOff}
             labelOf={labelOf}
@@ -1202,6 +1201,7 @@ export function WalletApp() {
             delayParams={network.delayParams}
             me={active}
             myAccount={myAccount}
+            submission={submitted}
             nextBasePrice={tip.nextBasePrice}
             checksOff={checksOff}
             onClose={() => setSheet(undefined)}

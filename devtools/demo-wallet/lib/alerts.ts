@@ -174,7 +174,7 @@ export function applyAlertFault(
 /**
  * What the node should answer `draft` (as signed, with the fault `id`), sent by an account at
  * `nonce` in `context`, where `covered` says whether its balance covers the most the fee can be
- * and `hasPoolTx` whether the node holds a transaction of it in its pool.
+ * and `hasPending` whether the wallet has a submission at this nonce.
  */
 export function expectAlertAnswer(
   id: AlertFaultId,
@@ -182,7 +182,7 @@ export function expectAlertAnswer(
   nonce: number,
   context: AlertContext,
   covered: boolean,
-  hasPoolTx: boolean,
+  hasPending: boolean,
 ): Expectation {
   const broken = brokenAlertRule(draft.level, draft.priority, context);
   return expectActionAnswer({
@@ -192,9 +192,8 @@ export function expectAlertAnswer(
     rule: broken === undefined ? undefined : refused(broken.refusal, `Refused: ${broken.text}`),
     covered,
     balanceCovers: "the fee",
-    hasPoolTx,
+    hasPending,
     // The wallet prices an alert at twice the base price, or 1: only its priority can be 0.
-    outbidsNothing: BigInt(draft.priority) === 0n,
   });
 }
 

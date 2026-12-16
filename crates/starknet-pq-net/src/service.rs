@@ -29,7 +29,7 @@ use starknet_pq_p2p::proven_ranges_reply::RangeListing;
 use starknet_pq_p2p::release_outcome::ReleaseListEntry;
 use starknet_pq_p2p::rules::ConsensusRules;
 use starknet_pq_p2p::storage::{AccountRecord, ChainTip, Storage, StoredHeader};
-use starknet_pq_p2p::transaction::{Action as TxAction, Transaction, TransactionBody};
+use starknet_pq_p2p::transaction::{Action as TxAction, Nonce, Transaction, TransactionBody};
 use starknet_pq_p2p::transfer_status::{DelayedStatus, DelayedStatusError, TransferEffect};
 use starknet_pq_p2p::tx_list_entry::{TxListEntry, listed_tx_ids};
 use starknet_pq_p2p::units::{Height, NetworkId, PeerId};
@@ -111,8 +111,7 @@ pub enum NodeEvent {
     },
 }
 
-/// An account as the node holds it at its tip, read in one turn of the service: the record,
-/// the config and the pool transaction belong to `tip`.
+/// The record and configuration of an account at one tip.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AccountAtTip {
     pub tip: ChainTip,
@@ -121,9 +120,6 @@ pub struct AccountAtTip {
     /// the initial config for an account with no row, and an error for a row that gives no
     /// config in force.
     pub config: Result<ConfigAtTip, ConfigRowError>,
-    /// The account's transaction in the pool, if it has one: the pool holds at most one per
-    /// account.
-    pub pool_tx: Option<TxHash>,
 }
 
 /// The tip with its header, and the base price of the block after it, read in one turn of the
@@ -223,13 +219,14 @@ pub struct SyncState {
     pub num_peers: usize,
 }
 
-/// What became of a transaction handed to the node, with its sender's account read in the same
-/// turn of the service: after a refusal, the record and the pool transaction are those the
-/// refusal was decided against.
+/// Admission and its supporting facts, captured in the same service turn.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SubmitReport {
     pub outcome: SubmitOutcome,
-    pub sender_account: AccountAtTip,
+    /// The sender's next nonce at the canonical tip when the node handled this submission.
+    pub expected_nonce: Nonce,
+    /// The transaction holding the sender's pool slot after this attempt.
+    pub pool_tx: Option<TxHash>,
 }
 
 /// The service stopped, so the handle's request could not be served.
@@ -368,8 +365,8 @@ impl NodeHandle {
             .await
     }
 
-    /// [`Self::submit_transaction`], also returning the sender's account as it stood in the
-    /// same turn of the service, after the node placed or refused the transaction.
+    /// [`Self::submit_transaction`], also returning the sender's nonce and pool slot
+    /// in the same turn of the service.
     pub async fn submit_transaction_reporting(
         &self,
         transaction: Transaction,
@@ -476,7 +473,7 @@ impl NodeHandle {
         self.ask(|reply| Command::Account(address, reply)).await
     }
 
-    /// The account's record and its pool transaction, with the tip they belong to.
+    /// The account's record and configuration at one tip.
     pub async fn account_at_tip(&self, address: Address) -> Result<AccountAtTip, ServiceStopped> {
         self.ask(|reply| Command::AccountAtTip(address, reply))
             .await
@@ -965,7 +962,6 @@ where
             tip: self.node.tip(),
             record: self.node.account(address),
             config: self.node.account_config(address),
-            pool_tx: self.node.pool().of_sender(address),
         }
     }
 
@@ -1039,7 +1035,8 @@ where
                 let outcome = self.node.submit_transaction(*transaction, now);
                 let _ = reply.send(SubmitReport {
                     outcome,
-                    sender_account: self.account_at_tip(sender),
+                    expected_nonce: self.node.account(sender).nonce,
+                    pool_tx: self.node.pool().of_sender(sender),
                 });
             }
             Command::SubmitTransactionTo(transaction, peer, reply) => {

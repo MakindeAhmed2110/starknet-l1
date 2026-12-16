@@ -9,8 +9,8 @@ import {
   expectAnswer,
   expectHeld,
   faultUnavailable,
-  POOL_TAKEN,
-  poolStop,
+  PENDING_WARNING,
+  pendingStop,
   tamperRaw,
 } from "./faults";
 import type { TransferRequest } from "./signer/protocol";
@@ -31,7 +31,7 @@ const context: FaultContext = {
   nonce: 4,
   balance: "1000",
   nextBasePrice: "1",
-  hasPoolTx: false,
+  hasPending: false,
   hasGuardian: false,
   transfersBlocked: false,
 };
@@ -99,9 +99,9 @@ describe("faultUnavailable", () => {
       "The base price is 0: no price is below it.",
     );
     expect(faultUnavailable("replaceNotOutbid", context)).toBe(
-      "Needs a transaction of this account in the pool: send one, then this before a block includes it.",
+      "Send a transaction from this wallet first, then try again before it reaches a block.",
     );
-    expect(faultUnavailable("replaceNotOutbid", { ...context, hasPoolTx: true })).toBeUndefined();
+    expect(faultUnavailable("replaceNotOutbid", { ...context, hasPending: true })).toBeUndefined();
     expect(faultUnavailable("withoutGuardian", context)).toBe(
       "Needs an account with a guardian: one of odd index funded at genesis.",
     );
@@ -126,7 +126,7 @@ describe("expectAnswer", () => {
     expect(expected("badSignature")).toBe("INVALID_SIGNATURE");
     expect(expected("truncated")).toBe("MALFORMED_TRANSACTION");
     expect(expected("trailingByte")).toBe("MALFORMED_TRANSACTION");
-    expect(expected("replaceNotOutbid", { ...context, hasPoolTx: true })).toBe("MARGIN_NOT_MET");
+    expect(expected("replaceNotOutbid", { ...context, hasPending: true })).toBe("accepted or MARGIN_NOT_MET");
     expect(expected("withoutGuardian", { ...context, hasGuardian: true })).toBe("SIGNER_SET_NOT_ALLOWED");
     expect(expected("none", { ...context, transfersBlocked: true })).toBe("TRANSFER_BLOCKED");
   });
@@ -158,30 +158,25 @@ describe("expectAnswer", () => {
     const zeroAndSpent = { ...applyFault("zeroAmount", request, context), nonce: 1 };
     expect(expectAnswer("zeroAmount", zeroAndSpent, context, false).refusals).toEqual(["ZERO_TRANSFER_AMOUNT"]);
     expect(expectAnswer("none", { ...request, nonce: 3 }, context, false).refusals).toEqual(["NONCE_EXPIRED"]);
-    expect(expectAnswer("none", request, { ...context, hasPoolTx: true }, false).refusals).toEqual([
+    expect(expectAnswer("none", request, { ...context, hasPending: true }, false).refusals).toEqual([
       "BALANCE_NOT_COVERED",
     ]);
   });
 
   it("cannot tell whether a transfer outbids the pool transaction it does not know", () => {
-    const pooled = { ...context, hasPoolTx: true };
+    const pooled = { ...context, hasPending: true };
     expect(expected("none", pooled)).toBe("accepted or MARGIN_NOT_MET");
     expect(expected("badSignature", pooled)).toBe("INVALID_SIGNATURE");
-    // A price or a priority of 0 outbids nothing, below the base price or not.
-    expect(expected("priceBelowBase", { ...pooled, nextBasePrice: "1" })).toBe("MARGIN_NOT_MET");
-    expect(expected("priceBelowBase", { ...pooled, nextBasePrice: "7" })).toBe("MARGIN_NOT_MET");
+    // A locally pending transaction might have left the pool.
+    expect(expected("priceBelowBase", { ...pooled, nextBasePrice: "1" })).toBe("accepted or MARGIN_NOT_MET");
+    expect(expected("priceBelowBase", { ...pooled, nextBasePrice: "7" })).toBe("accepted or MARGIN_NOT_MET");
     expect(expectAnswer("none", { ...request, priority: "0" }, pooled, true).refusals).toEqual(["MARGIN_NOT_MET"]);
   });
 });
 
 describe("expectHeld", () => {
   it("expects the node to answer where it holds the very transaction, unless its bytes or signature fail first", () => {
-    const margin = expectAnswer("replaceNotOutbid", applyFault("replaceNotOutbid", request, context), { ...context, hasPoolTx: true }, true);
-    expect(expectHeld("replaceNotOutbid", margin, "pool")).toEqual({
-      accepts: true,
-      refusals: [],
-      text: "Accepted: the node already holds this very transaction in its pool (the same body, so the same hash).",
-    });
+    const margin = expectAnswer("replaceNotOutbid", applyFault("replaceNotOutbid", request, context), { ...context, hasPending: true }, true);
     expect(expectHeld("replaceNotOutbid", margin, "waiting").accepts).toBe(true);
     const spent = expectAnswer("spentNonce", applyFault("spentNonce", request, context), context, true);
     expect(expectHeld("spentNonce", spent, "included").text).toBe(
@@ -208,15 +203,15 @@ describe("answerMatches", () => {
   });
 });
 
-describe("poolStop", () => {
-  it("stops a review with the checks on, warns with them off, and says nothing of an empty pool", () => {
+describe("pendingStop", () => {
+  it("stops a review with the checks on, warns with them off, and says nothing of an unused nonce", () => {
     const warnings: string[] = [];
-    expect(poolStop({ poolTx: undefined }, false, warnings)).toBeUndefined();
-    expect(poolStop({ poolTx: undefined }, true, warnings)).toBeUndefined();
+    expect(pendingStop(false, false, warnings)).toBeUndefined();
+    expect(pendingStop(false, true, warnings)).toBeUndefined();
     expect(warnings).toEqual([]);
-    expect(poolStop({ poolTx: { hash: "0x01" } }, false, warnings)).toBe(POOL_TAKEN);
+    expect(pendingStop(true, false, warnings)).toBe(PENDING_WARNING);
     expect(warnings).toEqual([]);
-    expect(poolStop({ poolTx: { hash: "0x01" } }, true, warnings)).toBeUndefined();
-    expect(warnings).toEqual([POOL_TAKEN]);
+    expect(pendingStop(true, true, warnings)).toBeUndefined();
+    expect(warnings).toEqual([PENDING_WARNING]);
   });
 });

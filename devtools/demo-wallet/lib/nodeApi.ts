@@ -91,8 +91,6 @@ export interface AccountState {
   balance: string;
   /** The nonce its next transaction must carry. */
   nonce: number;
-  /** The hash of its transaction in the pool; `undefined` when it has none. */
-  poolTx: string | undefined;
   /** The height of the tip the node read. */
   tipHeight: number | undefined;
   /** The hash of the tip the node read. */
@@ -882,13 +880,11 @@ export function parseTip(value: unknown): Tip {
 export function parseAccount(address: string, value: unknown): AccountState {
   const record = asRecord(value, "account");
   const tip = field(record, "tip");
-  const poolTx = field(record, "poolTx");
   return {
     address,
     exists: field(record, "exists") === true,
     balance: asDecimal(field(record, "balance"), "balance"),
     nonce: asNumber(field(record, "nonce"), "nonce"),
-    poolTx: poolTx === undefined || poolTx === null ? undefined : asHex(poolTx, "pool transaction"),
     tipHeight:
       typeof tip === "object" && tip !== null ? optionalNumber((tip as Record<string, unknown>).height) : undefined,
     tipHash:

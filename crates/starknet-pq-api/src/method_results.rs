@@ -69,8 +69,6 @@ pub struct AccountResult {
     pub nonce: u64,
     /// The config at the tip, initially the single key whose hash is the address.
     pub config: ConfigResult,
-    /// The account's transaction in the pool; `null` when it has none.
-    pub pool_tx: Option<String>,
     /// The account's last alert, active or expired; `null` for an account that never raised
     /// one. Only a watchtower of the network raises one.
     pub alert: Option<AlertResult>,
@@ -103,7 +101,6 @@ impl AccountResult {
             balance: account.record.balance.to_string(),
             nonce: account.record.nonce.0,
             config: ConfigResult::from(config),
-            pool_tx: account.pool_tx.map(|tx_id| to_hex(tx_id.as_bytes())),
             alert: AlertResult::new(&account.record, delay_params)?,
         })
     }

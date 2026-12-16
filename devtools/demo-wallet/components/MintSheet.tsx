@@ -110,15 +110,6 @@ export function MintSheet(props: MintSheetProps) {
       for (let attempt = 1; attempt <= MAX_MINT_ATTEMPTS; attempt++) {
         const tip = await props.api.tip();
         const faucetState = await props.api.account(faucet.address);
-        // The pool already holds a faucet transaction: a mint now would be refused, so wait.
-        if (faucetState.poolTx !== undefined) {
-          if (attempt === MAX_MINT_ATTEMPTS) {
-            setStep({ kind: "failed", reason: `The faucet stayed busy for ${MAX_MINT_ATTEMPTS} blocks. Try again later.` });
-            return;
-          }
-          await waitForFaucet(tip.hash, attempt);
-          continue;
-        }
         const request = {
           network: props.networkId,
           nonce: faucetState.nonce,

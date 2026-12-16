@@ -26,7 +26,7 @@ import {
   signerSetText,
   spacingEnd,
 } from "@/lib/configChange";
-import { type Expectation, poolStop, tamperRaw } from "@/lib/faults";
+import { type Expectation, pendingStop, tamperRaw } from "@/lib/faults";
 import {
   type AccountState,
   type DelayParams,
@@ -54,6 +54,8 @@ interface ConfigSheetProps {
   me: ActiveAccount;
   /** The account as last read. */
   myAccount: AccountState;
+  /** A submission from this wallet still awaiting inclusion for this account. */
+  submission?: Pick<SentTransaction, "nonce" | "status"> | undefined;
   nextBasePrice: string;
   /** Whether the wallet's checks are off: it then sends what it would stop, with a fault if one is picked. */
   checksOff: boolean;
@@ -175,8 +177,9 @@ export function ConfigSheet(props: ConfigSheetProps) {
       const mine = read(props.me.address);
       const current = mine.config;
       if (current === undefined) return fail("The node shows no config for this account.");
-      const poolError = poolStop(mine, props.checksOff, warnings);
-      if (poolError !== undefined) return fail(poolError);
+      const hasPending = props.submission?.nonce === mine.nonce;
+      const pendingError = pendingStop(hasPending, props.checksOff || props.submission?.status !== undefined, warnings);
+      if (pendingError !== undefined) return fail(pendingError);
       const change =
         mode === "cancel"
           ? NO_CHANGE
@@ -251,7 +254,7 @@ export function ConfigSheet(props: ConfigSheetProps) {
           preview,
           fault,
           expectation: props.checksOff
-            ? expectChangeAnswer(fault, draft, context, preview.balanceAfter !== null, mine.poolTx !== undefined)
+            ? expectChangeAnswer(fault, draft, context, preview.balanceAfter !== null, hasPending)
             : undefined,
           warnings,
           request,

@@ -268,7 +268,6 @@ function answer(method: string, params: Record<string, unknown> | undefined): un
         exists: true,
         balance: accountBalance,
         nonce: 0,
-        pool_tx: null,
         alert: alerts[String(params?.address)] ?? null,
         config: {
           timestamp: Math.floor(Date.now() / 1_000),
@@ -441,7 +440,30 @@ describe("WalletApp", () => {
     await act(() => vi.advanceTimersByTimeAsync(5_000));
     const retry = await screen.findByRole("button", { name: "Set up guardian" });
     expect(retry).toHaveProperty("disabled", false);
+    expect(screen.getByText(/Submitting again may replace the earlier transaction/)).toBeDefined();
     expect(submit).toHaveBeenCalledTimes(1);
+  });
+
+  it("warns before guardian setup can replace a pooled transfer after an absent status", async () => {
+    const prefix = `spq-demo-wallet:1:${"0x" + "11".repeat(32)}`;
+    window.localStorage.setItem(`${prefix}:choice`, JSON.stringify({ kind: "funded", index: 503 }));
+    const transfer = {
+      kind: "transfer", hash: delayedHash, fromLabel: "Account 503", from: "0x" + (503).toString(16).padStart(64, "0"),
+      nonce: 0, transfers: [{ to: "0x" + "12".repeat(32), amount: "1" }], amount: "1",
+      gas: 60_000, maxFee: "120000", sentAt: 100, signingMs: 25,
+      answer: { kind: "accepted", hash: delayedHash, where: "pool" },
+    };
+    window.localStorage.setItem(`${prefix}:sent`, JSON.stringify([transfer]));
+    vi.stubGlobal("Worker", FundedKeysWorker);
+    const { node, fetchImpl } = fakeNode();
+    node.accountsDown = false;
+    delayedStatus = "absent";
+    vi.stubGlobal("fetch", fetchImpl);
+    render(<WalletApp />);
+
+    const warning = await screen.findByText(/Submitting again may replace the earlier transaction/);
+    expect(warning.classList.contains("warn")).toBe(true);
+    expect(screen.getByRole("button", { name: "Set up guardian" })).toHaveProperty("disabled", false);
   });
 
   it("keeps Config closed while an account's guardian setup waits", async () => {
