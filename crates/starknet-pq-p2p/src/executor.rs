@@ -31,7 +31,7 @@ use crate::release_phase::run_release_phase;
 use crate::rules::ConsensusRules;
 use crate::storage::{AccountRecord, BlockUndo, StateRow, StateStorage, WriteOp};
 use crate::transaction::{ActionBody, Amount, TransactionBody};
-use crate::transfer_status::{DelayedRequest, TransferStatusEntry};
+use crate::transfer_status::TransferStatusEntry;
 use crate::tx_execution::{
     ExecutionParams, Pricing, ResolvedSigners, Signers, TxFailure, TxOutcome, execute_signed_tx,
     execute_tx,
@@ -172,7 +172,7 @@ impl Executor {
         });
         let requested = delayed_requests
             .into_iter()
-            .map(|(tx_id, request)| (tx_id, TransferStatusEntry::Requested(request)));
+            .map(|(tx_id, release_time)| (tx_id, TransferStatusEntry::Requested { release_time }));
         let examined = releases
             .iter()
             .map(|release| (release.tx_id, TransferStatusEntry::Examined(release.effect)));
@@ -400,7 +400,7 @@ struct BlockTotals {
 struct ExecutedTransactions {
     block_totals: BlockTotals,
     signers: Vec<ResolvedSigners>,
-    delayed_requests: Vec<(TxHash, DelayedRequest)>,
+    delayed_requests: Vec<(TxHash, u64)>,
 }
 
 /// Executes `transactions` in order against `state`, in a block stamped `now` under `pricing`,
@@ -431,8 +431,8 @@ fn execute_transactions(
             .checked_add(outcome.priority_fee)
             .ok_or(StateFailure::Overflow { index })?;
         signers.push(tx_signers);
-        if let Some(request) = outcome.delayed_request {
-            delayed_requests.push((transaction.body.tx_hash(), request));
+        if let Some(release_time) = outcome.release_time {
+            delayed_requests.push((transaction.body.tx_hash(), release_time));
         }
     }
     let block_totals = BlockTotals {

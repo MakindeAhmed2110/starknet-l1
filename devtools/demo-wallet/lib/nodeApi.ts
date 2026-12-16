@@ -152,10 +152,7 @@ export interface DelayedStatus {
   reason: "canceled" | "insufficient_funds" | undefined;
   /** The first block timestamp at which it may be (or for a dropped one could have been) released, in seconds. */
   releaseTime: number;
-  /**
-   * The block that released or dropped it; `undefined` while it waits, and for one a config
-   * change canceled (dropped, `canceled`) until a block drops it.
-   */
+  /** The block that released or dropped the transfer. Absent while waiting. */
   blockHash: string | undefined;
   /**
    * That block's height, which the wallet reads by its hash once the status names one; `undefined`

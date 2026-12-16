@@ -225,8 +225,7 @@ impl TxStatusResult {
     ///
     /// # Errors
     ///
-    /// [`ApiError::Internal`] for entries of the status index, or a sender's config row,
-    /// that break their rules.
+    /// [`ApiError::Internal`] for an inconsistent canonical status history.
     pub fn new(tx_id: TxHash, status: TxStatus) -> Result<Self, ApiError> {
         let delayed = status.delayed.map_err(|error| ApiError::Internal {
             reason: format!(
@@ -291,8 +290,7 @@ pub struct DelayedResult {
     /// may be, or for a dropped transfer could have been, released; its request's, or its last
     /// reschedule's.
     pub release_time: u64,
-    /// The block that released or dropped it; `null` while it waits, and for a transfer a
-    /// config change canceled that no block has dropped yet.
+    /// The block that released or dropped it. Only a waiting transfer has no block.
     pub block_hash: Option<String>,
 }
 
@@ -303,9 +301,11 @@ impl From<DelayedStatus> for DelayedResult {
             DelayedState::Released { block_hash } => {
                 (DelayedStateName::Released, None, Some(block_hash))
             }
-            DelayedState::Dropped { reason, block_hash } => {
-                (DelayedStateName::Dropped, Some(reason.into()), block_hash)
-            }
+            DelayedState::Dropped { reason, block_hash } => (
+                DelayedStateName::Dropped,
+                Some(reason.into()),
+                Some(block_hash),
+            ),
         };
         Self {
             state,
@@ -317,7 +317,7 @@ impl From<DelayedStatus> for DelayedResult {
 }
 
 /// A transaction of a block: its body as `ledger_core` writes it, with what only the block
-/// knows of it. The body's fields sit beside `hash`, `effect` and `release_time`: its
+/// knows of it. The body's fields sit beside `hash` and `effect`. They include its
 /// `version`, `sender`, `nonce`, `price`, `priority` and `signer_set`, its `action`, an object
 /// of one field named for the action (`transfers`, `change_definition` or `alert`) that holds
 /// what the action carries, and its `metadata`, `null` for none.
@@ -328,31 +328,21 @@ pub struct BodyResult {
     /// body, or to an action, is in this result.
     #[serde(flatten)]
     pub body: ActionBody,
-    /// What the block did with a transfer: `paid` at once, or `delayed`, queued until
-    /// `release_time`. `null` for any other action, and in a block off the current chain.
+    /// The inclusion effect is `paid` or `delayed` for canonical transfers and null otherwise.
     pub effect: Option<EffectName>,
-    /// For a `delayed` transfer, the release time the block queued it with, in seconds: its
-    /// request's. A later reschedule moves it, which `spq_getTransactionStatus` shows. `null`
-    /// for any other.
-    pub release_time: Option<u64>,
 }
 
 impl BodyResult {
     /// `body`, with what its block did with it if it transfers (`None` for any other action,
     /// and for a block off the current chain).
     pub fn new(body: &TransactionBody, effect: Option<TransferEffect>) -> Self {
-        let (effect, release_time) = match effect {
-            None => (None, None),
-            Some(TransferEffect::Paid) => (Some(EffectName::Paid), None),
-            Some(TransferEffect::Delayed { release_time }) => {
-                (Some(EffectName::Delayed), Some(release_time))
-            }
-        };
         Self {
             hash: body.tx_hash(),
             body: body.action_body().clone(),
-            effect,
-            release_time,
+            effect: effect.map(|effect| match effect {
+                TransferEffect::Paid => EffectName::Paid,
+                TransferEffect::Delayed => EffectName::Delayed,
+            }),
         }
     }
 }

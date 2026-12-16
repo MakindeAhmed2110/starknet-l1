@@ -324,7 +324,7 @@ fn test_an_included_transfer_that_waits_shows_where_it_stands() {
         (
             DelayedState::Dropped {
                 reason: DropReason::InsufficientFunds,
-                block_hash: Some(BlockHash(Digest([9; 32]))),
+                block_hash: BlockHash(Digest([9; 32])),
             },
             json!({"state": "dropped", "reason": "insufficient_funds",
                 "release_time": 1_764_750_120_u64, "block_hash": hex_of(9)}),
@@ -332,10 +332,10 @@ fn test_an_included_transfer_that_waits_shows_where_it_stands() {
         (
             DelayedState::Dropped {
                 reason: DropReason::Canceled,
-                block_hash: None,
+                block_hash: BlockHash(Digest([9; 32])),
             },
             json!({"state": "dropped", "reason": "canceled", "release_time": 1_764_750_120_u64,
-                "block_hash": null}),
+                "block_hash": hex_of(9)}),
         ),
     ];
     for (state, expected) in shown {
@@ -441,7 +441,6 @@ fn test_a_body_that_is_not_a_transfer_shows_what_its_action_carries() {
             "action": {"change_definition": {"threshold": 2}},
             "metadata": null,
             "effect": null,
-            "release_time": null,
         })
     );
     // An alert's level.
@@ -460,7 +459,6 @@ fn test_a_body_that_is_not_a_transfer_shows_what_its_action_carries() {
             "action": {"alert": 2},
             "metadata": null,
             "effect": null,
-            "release_time": null,
         })
     );
 }
@@ -601,7 +599,6 @@ fn a_block_lists_its_hashes_and_its_bodies_only_when_asked() {
         ]},
         // No effects read: a block off the current chain.
         "effect": null,
-        "release_time": null,
         "metadata": null,
     }]);
     assert_eq!(
@@ -633,9 +630,7 @@ fn test_each_transfer_of_a_block_on_the_chain_shows_whether_it_was_paid_or_queue
     let contents = BlockContents {
         transfer_effects: Some(vec![
             Some(TransferEffect::Paid),
-            Some(TransferEffect::Delayed {
-                release_time: 1_764_750_120,
-            }),
+            Some(TransferEffect::Delayed),
             None,
         ]),
         bodies: Some(bodies.clone()),
@@ -665,20 +660,15 @@ fn test_each_transfer_of_a_block_on_the_chain_shows_whether_it_was_paid_or_queue
                         .collect::<Vec<_>>()
                 ),
                 transaction["effect"].clone(),
-                transaction["release_time"].clone(),
             )
         })
         .collect();
     assert_eq!(
         effects,
         vec![
-            (json!(["transfers"]), json!("paid"), json!(null)),
-            (
-                json!(["transfers"]),
-                json!("delayed"),
-                json!(1_764_750_120_u64)
-            ),
-            (json!(["alert"]), json!(null), json!(null)),
+            (json!(["transfers"]), json!("paid")),
+            (json!(["transfers"]), json!("delayed")),
+            (json!(["alert"]), json!(null)),
         ]
     );
 }

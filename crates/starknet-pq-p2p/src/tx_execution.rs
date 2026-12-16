@@ -47,7 +47,6 @@ pub use crate::broken_invariant::{BrokenInvariant, DelayedQueueError};
 use crate::hash::Address;
 use crate::storage::{AccountDefinition, AccountRecord, StateStorage};
 use crate::transaction::{Amount, Nonce, Transfers};
-use crate::transfer_status::DelayedRequest;
 use crate::tx_list_entry::EntryKeys;
 
 /// Who signed a transaction, as execution is told: one key per signer of a signer set, the
@@ -204,9 +203,8 @@ pub struct TxOutcome {
     /// The part of its fee that is the block producer's: its gas at its priority fee. Zero
     /// under [`Pricing::AtMost`], where no block gives a priority fee.
     pub priority_fee: u128,
-    /// For a transfer that waits, the row of the queue of delayed transfers it became: `None`
-    /// for any other transaction. A block's validity does not read it.
-    pub delayed_request: Option<DelayedRequest>,
+    /// The initial deadline in Unix seconds, only for a transfer queued by this action.
+    pub release_time: Option<u64>,
 }
 
 /// The fee of a transaction of `gas` units under `pricing`, and the producer's part of it.
@@ -216,13 +214,11 @@ struct Fee {
 }
 
 impl Fee {
-    /// What a transaction of `gas` units that pays this fee took, where `delayed_request` is
-    /// the row of the queue it became, if any.
-    const fn outcome(&self, gas: GasAmount, delayed_request: Option<DelayedRequest>) -> TxOutcome {
+    const fn outcome(&self, gas: GasAmount, release_time: Option<u64>) -> TxOutcome {
         TxOutcome {
             gas,
             priority_fee: self.priority_fee,
-            delayed_request,
+            release_time,
         }
     }
 }
@@ -497,11 +493,6 @@ fn request_transfers(
         transfers.clone(),
     )
     .expect("the new recipients of a list of transfers are no more than its transfers");
-    let delayed_request = DelayedRequest {
-        sender: action.address(),
-        cancel_count: action.config.cancel_count,
-        release_time,
-    };
     let gas = action_gas(
         action.body,
         action.num_signatures,
@@ -516,7 +507,7 @@ fn request_transfers(
     state
         .push_delayed_transfer(release_time, delayed_transfer)
         .map_err(BrokenInvariant::DelayedQueue)?;
-    Ok(fee.outcome(gas, Some(delayed_request)))
+    Ok(fee.outcome(gas, Some(release_time)))
 }
 
 /// A config change is written to the one slot of the account's row, in place of a change

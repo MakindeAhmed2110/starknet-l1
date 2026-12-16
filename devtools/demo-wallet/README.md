@@ -174,8 +174,8 @@ It pays an account made on the spot from the last funded account, sends that acc
 payment and its second, then a payment of the odd funded account beside the faucet, co-signed by
 account 0, and checks that each is included at the gas the signer previewed and that the
 co-signed one waits for its release. Then that account cancels the transfer with a change that
-sets nothing, which the node must report dropped, and the account made on the spot sets an
-owner delay and follows a watchtower, in force from its block on. That watchtower then raises
+sets nothing. Its status stays waiting until a release block records the cancellation.
+The new account sets an owner delay and follows a watchtower, in force from its block on. That watchtower then raises
 an alert, which its record must hold for the level's step from the initial raise. The account
 made on the spot then pays. Though it has no transfer
 delay, the transfer must wait at least the alert's step. When a rerun finds the watchtower's

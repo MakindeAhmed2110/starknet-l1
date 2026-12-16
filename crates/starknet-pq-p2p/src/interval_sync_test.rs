@@ -40,7 +40,7 @@ use crate::transaction::test_support::{
     TEST_NETWORK, address, body, key_hash, signing_key, transaction,
 };
 use crate::transaction::{ActionBody, Transaction};
-use crate::transfer_status::{DelayedRequest, DelayedState, DelayedStatus, TransferStatusEntry};
+use crate::transfer_status::{DelayedState, DelayedStatus, TransferStatusEntry};
 use crate::units::{Height, NetworkId, PeerId};
 use starknet_pq_authorization_proof::ProofVerifier;
 use starknet_pq_authorization_proof::{AuthorizationEntry, ProofBytes, ProofOutput};
@@ -372,11 +372,9 @@ fn test_a_release_in_a_synced_interval_is_logged_and_counted() {
         HashMap::from([
             (
                 hashes[2],
-                TransferStatusEntry::Requested(DelayedRequest {
-                    sender: txs[1].sender(),
-                    cancel_count: 0,
+                TransferStatusEntry::Requested {
                     release_time: due_time,
-                })
+                }
             ),
             (
                 release_block.hash(),

@@ -42,7 +42,7 @@ use crate::transaction::test_support::{
 };
 use crate::transaction::{Action as TxAction, ActionBody, Amount, Nonce, TransactionBody};
 use crate::transfer_status::{
-    DelayedRequest, DelayedState, DelayedStatus, DropReason, TransferEffect, TransferStatusEntry,
+    DelayedState, DelayedStatus, DropReason, TransferEffect, TransferStatusEntry,
 };
 use crate::tx_execution::SignerRole;
 use crate::tx_list_entry::test_support::entry_of_id;
@@ -8999,11 +8999,9 @@ fn test_a_transfers_entries_in_the_status_index_and_its_status_come_and_go_with_
     let request_block = node.tip().hash;
     let request = (
         request_block,
-        TransferStatusEntry::Requested(DelayedRequest {
-            sender: transfer.sender(),
-            cancel_count: 0,
+        TransferStatusEntry::Requested {
             release_time: due_time,
-        }),
+        },
     );
     assert_eq!(status(&node), HashMap::from([request]));
     assert_eq!(
@@ -9068,14 +9066,10 @@ fn test_a_transfers_entries_in_the_status_index_and_its_status_come_and_go_with_
 
 #[test]
 fn test_a_transfer_is_queued_by_the_block_that_holds_its_request_and_paid_by_any_other() {
-    // A transfer that waits: the block that includes it queued it until its due time.
-    let (node, _, transfer, due_time) = node_with_a_waiting_transfer();
-    let request_block = node.tip().hash;
+    let (node, _, transfer, _) = node_with_a_waiting_transfer();
     assert_eq!(
-        node.transfer_effect(transfer.tx_hash(), request_block),
-        TransferEffect::Delayed {
-            release_time: due_time
-        }
+        node.transfer_effect(transfer.tx_hash(), node.tip().hash),
+        TransferEffect::Delayed
     );
 
     // A transfer of an account that waits for nothing: the block paid it.
@@ -9091,7 +9085,7 @@ fn test_a_transfer_is_queued_by_the_block_that_holds_its_request_and_paid_by_any
 }
 
 #[test]
-fn test_a_config_change_cancels_a_waiting_transfer_at_once_and_a_block_drops_it_later() {
+fn test_cancellation_is_reported_only_while_the_drop_block_is_canonical() {
     let (mut node, peer, transfer, due_time) = node_with_a_waiting_transfer();
     let canceled = |block_hash| {
         Ok(Some(DelayedStatus {
@@ -9129,14 +9123,28 @@ fn test_a_config_change_cancels_a_waiting_transfer_at_once_and_a_block_drops_it_
     );
     node.drain_actions();
     assert_eq!(node.tip().hash, change_block.hash());
-    assert_eq!(node.delayed_status(transfer.tx_hash()), canceled(None));
+    let waiting = Ok(Some(DelayedStatus {
+        state: DelayedState::Waiting,
+        release_time: due_time,
+    }));
+    assert_eq!(node.delayed_status(transfer.tx_hash()), waiting);
 
     // The block at the due time examines its row and drops it.
     let drop_block = release_at(&mut node, peer, due_time);
     assert_eq!(
         node.delayed_status(transfer.tx_hash()),
-        canceled(Some(drop_block))
+        canceled(drop_block)
     );
+
+    // Replace only the drop block. The config change still prevents payment.
+    let first = block_on(change_block.hash(), &[], change_time + 1 - NOW);
+    let second = block_on(first.hash(), &[], change_time + 2 - NOW);
+    announce(&mut node, peer, &first);
+    announce(&mut node, peer, &second);
+    assert_eq!(node.tip().hash, second.hash());
+    assert_eq!(node.delayed_status(transfer.tx_hash()), waiting);
+    let next_drop = release_at(&mut node, peer, due_time);
+    assert_eq!(node.delayed_status(transfer.tx_hash()), canceled(next_drop));
     // The change requested no transfer that waits.
     assert_eq!(node.delayed_status(change.tx_hash()), Ok(None));
 }

@@ -875,53 +875,39 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     }
 
     /// Where the delayed transfer requested by `tx_id` stands at the tip, from its entries in
-    /// the status index and its sender's cancel count ([`transfer_status::delayed_status`]):
+    /// the status index ([`transfer_status::delayed_status`]):
     /// `None` for a transaction that requested no delayed transfer on the current chain; else
     /// its state, waiting, released or dropped.
     ///
     /// # Errors
     ///
-    /// [`DelayedStatusError`] for entries, or a sender's config row, that the node's own
-    /// writes should not have left.
+    /// [`DelayedStatusError`] for an inconsistent history.
     pub fn delayed_status(
         &self,
         tx_id: TxHash,
     ) -> Result<Option<DelayedStatus>, DelayedStatusError> {
-        transfer_status::delayed_status(
-            self.storage.transfer_status(tx_id),
-            |block_hash| {
-                self.chain
-                    .main_chain_height(*block_hash)
-                    .map(|height| height.0)
-            },
-            |sender| {
-                self.storage
-                    .account_config(sender)
-                    .map(|row| row.cancel_count())
-            },
-        )
+        transfer_status::delayed_status(self.storage.transfer_status(tx_id), |block_hash| {
+            self.chain
+                .main_chain_height(*block_hash)
+                .map(|height| height.0)
+        })
     }
 
-    /// What the block `block_hash` of the current chain did with the transfer `tx_id` it
-    /// includes, from the status index: [`TransferEffect::Delayed`], with the release time
-    /// the request set, when the block holds the transfer's request; else
-    /// [`TransferEffect::Paid`]. A later reschedule does not change it: [`Self::delayed_status`]
-    /// gives the time at the tip.
+    /// Whether the inclusion block queued the transfer or paid it immediately.
+    /// Read [`Self::delayed_status`] for the current schedule.
     pub fn transfer_effect(&self, tx_id: TxHash, block_hash: BlockHash) -> TransferEffect {
-        self.storage
+        let queued = self
+            .storage
             .transfer_status(tx_id)
             .into_iter()
-            .find_map(|(entry_block, entry)| match entry {
-                TransferStatusEntry::Requested(request) if entry_block == block_hash => {
-                    Some(TransferEffect::Delayed {
-                        release_time: request.release_time,
-                    })
-                }
-                TransferStatusEntry::Requested(_) | TransferStatusEntry::Examined(_) => None,
-            })
-            // The rule, not a substitute: every block of the current chain holds the request
-            // of each transfer it queued, so a transfer without one was paid.
-            .unwrap_or(TransferEffect::Paid)
+            .any(|(entry_block, entry)| {
+                entry_block == block_hash && matches!(entry, TransferStatusEntry::Requested { .. })
+            });
+        if queued {
+            TransferEffect::Delayed
+        } else {
+            TransferEffect::Paid
+        }
     }
 
     pub fn peer(&self, peer: PeerId) -> Option<&Peer> {

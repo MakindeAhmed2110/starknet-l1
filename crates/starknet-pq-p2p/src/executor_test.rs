@@ -17,7 +17,7 @@ use crate::storage::{
     MemoryStorage, Storage,
 };
 use crate::transaction::{Amount, Nonce, Transfer, Transfers};
-use crate::transfer_status::{DelayedRequest, TransferStatusEntry};
+use crate::transfer_status::TransferStatusEntry;
 use crate::tx_execution::{ExecutionParams, SignerRole, Signers, TxFailure, TxOutcome};
 
 const FUNDS: u128 = 10_000_000;
@@ -147,7 +147,7 @@ fn valid_at_tip(gas: u128) -> Result<TxOutcome, TxFailure> {
     Ok(TxOutcome {
         gas: GasAmount(u64::try_from(gas).unwrap()),
         priority_fee: 0,
-        delayed_request: None,
+        release_time: None,
     })
 }
 
@@ -1329,11 +1329,7 @@ fn revert_writes_back_the_rows_of_every_state_table() {
     // On a state where the block's own rows stand, the writes put every table back, and
     // leave the entry of the released transfer's request, which an earlier block wrote.
     let request_block = BlockHash::from([0xe1; 32]);
-    let request = TransferStatusEntry::Requested(DelayedRequest {
-        sender: address(1),
-        cancel_count: 0,
-        release_time: 5,
-    });
+    let request = TransferStatusEntry::Requested { release_time: 5 };
     let mut storage = MemoryStorage::new();
     storage.write(vec![
         WriteOp::PutStateRow(StateRow::Account(address(1), record(1, 3))),
@@ -1354,11 +1350,7 @@ fn revert_writes_back_the_rows_of_every_state_table() {
         WriteOp::PutTransferStatus {
             tx_id: delayed_id,
             block_hash,
-            entry: TransferStatusEntry::Requested(DelayedRequest {
-                sender: address(1),
-                cancel_count: 0,
-                release_time: 9,
-            }),
+            entry: TransferStatusEntry::Requested { release_time: 9 },
         },
     ]);
     storage.write(ops);

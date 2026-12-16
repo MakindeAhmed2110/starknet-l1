@@ -18,7 +18,7 @@ use starknet_pq_p2p::proven_range::ProvenRange;
 use starknet_pq_p2p::release_outcome::{ReleaseEffect, ReleaseListEntry};
 use starknet_pq_p2p::rules::{BasePriceRule, FixedTargetRules};
 use starknet_pq_p2p::storage::{BlockStatus, MemoryStorage};
-use starknet_pq_p2p::transfer_status::{DelayedRequest, TransferStatusEntry};
+use starknet_pq_p2p::transfer_status::TransferStatusEntry;
 use starknet_pq_p2p::tx_execution::{ExecutionParams, Signers};
 use starknet_pq_p2p::tx_list_entry::TxListEntry;
 use starknet_pq_pow::aux_pow::ChainId;
@@ -282,11 +282,9 @@ fn writes() -> Vec<Vec<WriteOp>> {
             WriteOp::PutTransferStatus {
                 tx_id: id_a,
                 block_hash: first_hash,
-                entry: TransferStatusEntry::Requested(DelayedRequest {
-                    sender: address_a,
-                    cancel_count: u64::MAX,
+                entry: TransferStatusEntry::Requested {
                     release_time: u64::MAX,
-                }),
+                },
             },
             WriteOp::PutTransferStatus {
                 tx_id: id_b,

@@ -20,7 +20,6 @@ use crate::test_world::{
     plain, record, tower, transfer, transfers, trivial_change,
 };
 use crate::transaction::{Amount, Nonce};
-use crate::transfer_status::DelayedRequest;
 use crate::tx_execution::{
     ExecutionParams, ResolvedSigners, SignerRole, Signers, TxFailure, check_body,
 };
@@ -924,15 +923,8 @@ fn test_a_transfer_that_waits_is_queued_under_its_due_time_and_pays_its_weight()
     let release_time = now + 2 * HOUR;
     let at_tip = world.outcome_at_tip(now, &tx).unwrap();
     assert_eq!(
-        (at_tip.gas, at_tip.delayed_request),
-        (
-            GasAmount(gas),
-            Some(DelayedRequest {
-                sender: alice.address,
-                cancel_count: 0,
-                release_time,
-            })
-        )
+        (at_tip.gas, at_tip.release_time),
+        (GasAmount(gas), Some(release_time))
     );
     let applied = world.apply(now, core::slice::from_ref(&tx)).unwrap();
     assert_eq!(applied.gas, vec![GasAmount(gas)]);

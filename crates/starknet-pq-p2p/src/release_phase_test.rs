@@ -14,7 +14,7 @@ use crate::test_world::{
     DAY, FUNDS, HOUR, PRODUCER, REWARD, START, STEPS, TestAccount, Tx, World, alert, change, fee,
     fresh, guarded, params_with, plain, record, tower, transfer, transfers, trivial_change,
 };
-use crate::transfer_status::{DelayedRequest, TransferStatusEntry};
+use crate::transfer_status::TransferStatusEntry;
 use crate::tx_execution::BrokenInvariant;
 
 /// A chain on which these have sent their first action: the guardian, an account it guards
@@ -58,11 +58,9 @@ fn test_a_row_is_released_by_the_first_block_stamped_at_its_release_time() {
     // The status index holds the request, with its sender, its count and its time.
     let request_entry = (
         requested.header.hash(),
-        TransferStatusEntry::Requested(DelayedRequest {
-            sender: alice.address,
-            cancel_count: 0,
+        TransferStatusEntry::Requested {
             release_time: DUE_TIME,
-        }),
+        },
     );
     assert_eq!(status(&world, &tx), HashMap::from([request_entry]));
 
@@ -210,11 +208,9 @@ fn test_a_transfer_requested_after_a_change_is_not_canceled_by_it() {
         status(&world, &tx),
         HashMap::from([(
             requested.header.hash(),
-            TransferStatusEntry::Requested(DelayedRequest {
-                sender: alice.address,
-                cancel_count: 1,
+            TransferStatusEntry::Requested {
                 release_time: DUE_TIME + 2 * HOUR,
-            })
+            }
         )])
     );
     let applied = world.apply(DUE_TIME + 2 * HOUR, &[]).unwrap();

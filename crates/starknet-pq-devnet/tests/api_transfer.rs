@@ -592,7 +592,6 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             "action": {"transfers": [{"recipient": recipient, "amount": AMOUNT.to_string()}]},
             // The payer's transfers wait for nothing: the block paid it.
             "effect": "paid",
-            "release_time": null,
             // It carries no metadata.
             "metadata": null,
         }])
@@ -917,7 +916,6 @@ async fn a_transfer_with_metadata_is_included_and_read_back_with_it() {
             "signer_set": "owner",
             "action": {"transfers": [{"recipient": recipient, "amount": AMOUNT.to_string()}]},
             "effect": "paid",
-            "release_time": null,
             "metadata": "0x404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
         }])
     );
@@ -1114,9 +1112,10 @@ async fn a_transfer_that_waits_is_queued_until_its_release_time() {
     .await;
     let position = usize::try_from(included["position"].as_u64().unwrap()).unwrap();
     let queued = &with_bodies["transactions"][position];
+    assert!(queued.get("release_time").is_none());
     assert_eq!(
-        (&queued["hash"], &queued["effect"], &queued["release_time"]),
-        (&json!(transfer_hash), &json!("delayed"), &json!(due_time)),
+        (&queued["hash"], &queued["effect"]),
+        (&json!(transfer_hash), &json!("delayed")),
         "{with_bodies}"
     );
 

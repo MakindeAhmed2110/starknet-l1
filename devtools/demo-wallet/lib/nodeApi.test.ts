@@ -829,7 +829,6 @@ const PAYMENT = {
     transfers: [{ recipient: "0xfd3c701871f975836fd8fcfa5567c515a3cf80557a9f14fb2331aa7de19feabc", amount: "10000000" }],
   },
   effect: "paid",
-  release_time: null,
   metadata: null,
 };
 
@@ -838,7 +837,7 @@ const PAYMENT = {
  * effect, and its metadata if it carries some.
  */
 function parsedTx(body: Record<string, unknown>): Record<string, unknown> {
-  const { effect, release_time: _releaseTime, metadata, action, ...fields } = body;
+  const { effect, metadata, action, ...fields } = body;
   const [[name, carried] = []] = Object.entries(action as Record<string, unknown>);
   return {
     ...fields,
@@ -868,7 +867,7 @@ describe("parseBlockTx", () => {
   });
 
   it("reads whether a payment's transfers wait for their release", () => {
-    const waits = { ...PAYMENT, effect: "delayed", release_time: 1_796_841_600 };
+    const waits = { ...PAYMENT, effect: "delayed" };
     expect(parseBlockTx(waits).delayed).toBe(true);
     expect(parseBlockTx(PAYMENT).delayed).toBe(false);
     // A block off the current chain gives no effect, and an older node leaves it out.

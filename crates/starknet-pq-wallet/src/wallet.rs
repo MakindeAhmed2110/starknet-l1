@@ -288,15 +288,9 @@ impl Sent {
     /// promised.
     fn end(&self) -> Option<TransferEnd> {
         match self.delayed_state? {
-            DelayedState::Waiting
-            | DelayedState::Dropped {
-                block_hash: None, ..
-            } => None,
+            DelayedState::Waiting => None,
             DelayedState::Released { .. } => Some(TransferEnd::Released),
-            DelayedState::Dropped {
-                block_hash: Some(_),
-                ..
-            } => Some(TransferEnd::Dropped),
+            DelayedState::Dropped { .. } => Some(TransferEnd::Dropped),
         }
     }
 }

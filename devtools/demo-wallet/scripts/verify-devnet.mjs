@@ -12,7 +12,7 @@
 //      its guardian, funded account 0, co-signs: the block takes its fee, and its transfer waits
 //      out the account's transfer delay in the queue;
 //   5. a config change of that account that sets nothing, co-signed: it cancels the transfer,
-//      which the node then reports dropped, and waits the account's transfer delay;
+//      whose status waits until a release block records the drop;
 //   6. a config change of the account made here, which has no owner delay: the owner delay it
 //      sets and the watchtower it follows are in force from its block on;
 //   7. an alert of that watchtower, a funded account of even index, one level above its active
@@ -342,7 +342,9 @@ const NO_CHANGE = {
 const cancel = await changeConfig(`funded account ${oddIndex} cancels its waiting transfer`, network, odd, account0, NO_CHANGE);
 const canceled = (await call("spq_getTransactionStatus", { hash: delayed.hash })).delayed;
 check(
-  canceled?.state === "dropped" && canceled.reason === "canceled",
+  canceled?.release_time > cancel.block.timestamp &&
+    ((canceled.state === "waiting" && canceled.reason === null && canceled.block_hash === null) ||
+      (canceled.state === "dropped" && canceled.reason === "canceled" && typeof canceled.block_hash === "string")),
   `the canceled transfer is ${JSON.stringify(canceled)}`,
 );
 const pendingCancel = cancel.after.config.pending_change;
@@ -354,7 +356,7 @@ check(
   pendingCancel.own_due_time >= cancel.block.timestamp + cancel.after.config.in_force.transfer_delay_seconds,
   `the cancel is due at ${pendingCancel.own_due_time}, before its block's ${cancel.block.timestamp} and the transfer delay`,
 );
-console.log(`ok  the transfer is dropped as canceled, and the account's transfers wait until ${pendingCancel.own_due_time}`);
+console.log(`ok  the canceled transfer is ${canceled.state}, and the account's transfers wait until ${pendingCancel.own_due_time}`);
 
 const watchtower = delays.watchtowers[0];
 check(watchtower !== undefined, "the network lists no watchtower");

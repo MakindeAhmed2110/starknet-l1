@@ -81,7 +81,6 @@ function fakeBlock(height: number): unknown {
               priority: "1",
               action: { transfers: [{ recipient: releaseRecipient, amount: "700" }] },
               effect: "delayed",
-              release_time: Math.floor(Date.now() / 1_000),
             },
           ]
         : []

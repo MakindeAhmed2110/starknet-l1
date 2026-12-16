@@ -679,8 +679,9 @@ transaction. A release needs no signature, no record and no proof entry.
   | `tx_id` | Original transaction ID |
   | `outcome` | `accepted` on payment or `rejected` on cancellation or insufficient funds |
 
-- A transfer in the block's own transaction list gains `effect`: `paid`, or `delayed` with its
-  `release_time`.
+- Each canonical transfer entry reports its inclusion effect (`paid` or `delayed`).
+  The entry omits the initial deadline. Read the current `delayed.release_time` from
+  `spq_getTransactionStatus`, including after a reschedule.
 
 The local `block_releases` row keeps every examined ID and its effect, including new deadlines.
 This lets disconnect remove the block's status entries and restore the queue atomically. The
@@ -690,13 +691,15 @@ chain. A missing row on the canonical chain above genesis is an internal error.
 **`spq_getTransactionStatus`**: an included transfer that waits gains `delayed`: its state (`waiting`,
 `released`, `dropped` with the reason), its release time, and the block that released or dropped it.
 
-- **The status index.** A local table, not state, from the transfer's ID and a block to what that block did
-  with it: the request, with the sender and the account's cancel count at the request, and then each
-  outcome. The status is the entry of the latest block. Reverting a block removes that block's entries.
-- **A canceled transfer is reported at once**, as `dropped` with the reason `canceled` and no block yet: the
-  node reads the index entry by ID and then the sender's config row, and a transfer whose latest entry is still
-  its request or a reschedule is canceled when the account's cancel count is no longer the entry's. One
-  that was released or dropped keeps that status. Two point reads; the queue is not read.
+- **The status index.** Each canonical block that requests or examines a delayed transfer
+  contributes an entry keyed by transaction ID and block hash. A request stores tag 0 and its
+  initial release time as a little-endian `u64`. An examination stores tag 1 and the local
+  release effect. Read these entries in chain order to recover the last scheduled time and
+  any final outcome. This lookup reads neither the queue nor the sender's configuration.
+- **Cancellation.** A config change immediately prevents payment. The status stays `waiting`
+  until a release block records `dropped` with reason `canceled`. Disconnecting that block
+  removes its entry and returns the status to `waiting`. If the config change remains on
+  the chain, the transfer still cannot pay.
 - No Merkle path is served. A client that does not trust its node computes one from the block's `releases`.
 
 **`spq_getAccount`** always returns a `config` object. The `exists` flag reports whether the

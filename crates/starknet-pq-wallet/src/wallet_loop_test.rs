@@ -63,19 +63,16 @@ async fn test_the_loop_follows_its_delayed_transfers_in_one_round_trip_a_refresh
     let released = DelayedState::Released {
         block_hash: END_BLOCK,
     };
-    let canceled = DelayedState::Dropped {
-        reason: DropReason::Canceled,
-        block_hash: None,
-    };
     node.statuses.insert(transfers[0], Ok(status_of(released)));
-    node.statuses.insert(transfers[1], Ok(status_of(canceled)));
+    node.statuses
+        .insert(transfers[1], Ok(status_of(DelayedState::Waiting)));
     follow_releases(&node, &wallet).await.unwrap();
     assert_eq!(ends(&wallet), (1, 1, 0));
 
     // The release phase of `END_BLOCK` drops the second.
     let dropped = DelayedState::Dropped {
         reason: DropReason::Canceled,
-        block_hash: Some(END_BLOCK),
+        block_hash: END_BLOCK,
     };
     node.statuses.insert(transfers[1], Ok(status_of(dropped)));
     follow_releases(&node, &wallet).await.unwrap();

@@ -792,12 +792,8 @@ fn test_a_canceled_transfer_awaits_its_release_until_a_block_drops_it() {
     let max_cost = max_cost_of(&wallet, 0, payment(100));
     // A config change canceled it, and no block has dropped it yet: a reorg that takes out
     // the change can still pay it, so it waits and its 100 stay promised.
-    let canceled = DelayedState::Dropped {
-        reason: DropReason::Canceled,
-        block_hash: None,
-    };
     assert_eq!(
-        wallet.observe_release(0, Nonce(0), status_of(canceled)),
+        wallet.observe_release(0, Nonce(0), status_of(DelayedState::Waiting)),
         None
     );
     assert_eq!(ends(&wallet), (1, 0, 0));
@@ -2217,7 +2213,7 @@ fn released() -> Option<DelayedStatus> {
 fn dropped_state(reason: DropReason) -> DelayedState {
     DelayedState::Dropped {
         reason,
-        block_hash: Some(END_BLOCK),
+        block_hash: END_BLOCK,
     }
 }
 
