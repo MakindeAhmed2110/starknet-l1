@@ -97,7 +97,7 @@ async function pay(what, network, key, recipient, amount) {
   check(preview.balanceAfter !== null, `${what}: the balance ${sender.balance} does not cover the payment`);
   const signed = JSON.parse(key.signAction(JSON.stringify(payment)));
   const { status, body } = await submitAndCheck(what, key, sender, request, signed, preview.gas, amount);
-  check(body.action === "transfers", `${what}: the block shows an action of ${body.action}`);
+  check(Array.isArray(body.action?.transfers), `${what}: the block shows an action of ${JSON.stringify(body.action)}`);
   console.log(`ok  ${what}: nonce ${request.nonce}, body ${preview.bodyBytes} bytes, gas ${preview.gas}, block ${status.height}`);
   return preview;
 }

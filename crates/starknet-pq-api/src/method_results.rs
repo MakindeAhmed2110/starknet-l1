@@ -1,15 +1,13 @@
 //! What the methods return, as JSON: field names in snake case, hashes and addresses as hex,
 //! amounts and prices as decimal strings.
 
-use ledger_core::{
-    AlertDelays, AlertLevel, Encode, GasPrice, KeyHash, Metadata, TransactionVersion, due,
-};
+use ledger_core::{AlertDelays, AlertLevel, Encode, KeyHash, due};
 use serde::Serialize;
 use starknet_pq_net::service::{AccountAtTip, BlockContents, BlockParts, TipWithHeader, TxStatus};
 use starknet_pq_p2p::hash::{Address, TxHash};
 use starknet_pq_p2p::release_outcome::{ReleaseEffect, ReleaseListEntry};
 use starknet_pq_p2p::storage::{AccountRecord, ChainTip};
-use starknet_pq_p2p::transaction::{Action, Nonce, TransactionBody, Transfer};
+use starknet_pq_p2p::transaction::{ActionBody, TransactionBody};
 use starknet_pq_p2p::transfer_status::{DelayedState, DelayedStatus, DropReason, TransferEffect};
 use starknet_pq_p2p::tx_list_entry::TxListEntry;
 use starknet_pq_p2p::tx_placement::TxPlacement;
@@ -318,25 +316,18 @@ impl From<DelayedStatus> for DelayedResult {
     }
 }
 
-/// A transaction's body, decoded. Its fields are the ledger's own values, written as
-/// `ledger_core` writes them: the hash, the sender and the metadata as `0x` hex, the two
-/// prices and each transfer's amount as decimal strings.
+/// A transaction of a block: its body as `ledger_core` writes it, with what only the block
+/// knows of it. The body's fields sit beside `hash`, `effect` and `release_time`: its
+/// `version`, `sender`, `nonce`, `price`, `priority` and `signer_set`, its `action`, an object
+/// of one field named for the action (`transfers`, `change_definition` or `alert`) that holds
+/// what the action carries, and its `metadata`, `null` for none.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct BodyResult {
     pub hash: TxHash,
-    /// The version encoded in this transaction's signed body.
-    pub version: TransactionVersion,
-    pub sender: Address,
-    pub nonce: Nonce,
-    /// The most the transaction pays per unit of gas.
-    pub price: GasPrice,
-    /// The most of `price`, per unit of gas, that goes to the block's producer.
-    pub priority: GasPrice,
-    /// What the transaction does.
-    pub action: ActionName,
-    /// The transfers of a body whose `action` is `transfers`, each a `recipient` and an
-    /// `amount`; empty for any other action.
-    pub transfers: Vec<Transfer>,
+    /// The body. The API has no type of its own for it, so a field `ledger_core` adds to a
+    /// body, or to an action, is in this result.
+    #[serde(flatten)]
+    pub body: ActionBody,
     /// What the block did with a transfer: `paid` at once, or `delayed`, queued until
     /// `release_time`. `null` for any other action, and in a block off the current chain.
     pub effect: Option<EffectName>,
@@ -344,15 +335,12 @@ pub struct BodyResult {
     /// request's. A later reschedule moves it, which `spq_getTransactionStatus` shows. `null`
     /// for any other.
     pub release_time: Option<u64>,
-    /// The body's metadata, 32 bytes; `null` for none.
-    pub metadata: Option<Metadata>,
 }
 
 impl BodyResult {
     /// `body`, with what its block did with it if it transfers (`None` for any other action,
     /// and for a block off the current chain).
     pub fn new(body: &TransactionBody, effect: Option<TransferEffect>) -> Self {
-        let action = body.action_body();
         let (effect, release_time) = match effect {
             None => (None, None),
             Some(TransferEffect::Paid) => (Some(EffectName::Paid), None),
@@ -360,23 +348,11 @@ impl BodyResult {
                 (Some(EffectName::Delayed), Some(release_time))
             }
         };
-        let (action_name, transfers) = match &action.action {
-            Action::Transfers(transfers) => (ActionName::Transfers, transfers.as_slice()),
-            Action::ChangeDefinition(_) => (ActionName::ChangeDefinition, [].as_slice()),
-            Action::Alert(_) => (ActionName::Alert, [].as_slice()),
-        };
         Self {
             hash: body.tx_hash(),
-            version: action.version,
-            sender: action.sender,
-            nonce: action.nonce,
-            price: action.price,
-            priority: action.priority,
-            action: action_name,
-            transfers: transfers.to_vec(),
+            body: body.action_body().clone(),
             effect,
             release_time,
-            metadata: action.metadata,
         }
     }
 }
@@ -387,15 +363,6 @@ impl BodyResult {
 pub enum EffectName {
     Paid,
     Delayed,
-}
-
-/// What a transaction does, as `spq_getBlock` names it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ActionName {
-    Transfers,
-    ChangeDefinition,
-    Alert,
 }
 
 /// The hashes of the keys that signed a block's copy of a transaction, as the block's

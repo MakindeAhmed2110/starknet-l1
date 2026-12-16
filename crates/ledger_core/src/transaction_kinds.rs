@@ -203,6 +203,14 @@ impl Decode for AlertLevel {
     }
 }
 
+#[cfg(feature = "serde")]
+/// The level's number.
+impl Serialize for AlertLevel {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_u8(self.number())
+    }
+}
+
 const ACTION_TRANSFERS: u8 = 0;
 const ACTION_CHANGE_DEFINITION: u8 = 1;
 const ACTION_ALERT: u8 = 2;
@@ -210,7 +218,16 @@ const ACTION_ALERT: u8 = 2;
 /// What an account's transaction does when it executes: one of the three, never more.
 ///
 /// Encoded as one tag byte (0 transfers, 1 definition change, 2 alert), then the payload.
+///
+/// As JSON, an object of one field, named for the action (`transfers`, `change_definition` or
+/// `alert`), that holds what the action carries: the list of transfers, the fields the change
+/// sets, or the alert level's number.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize),
+    serde(rename_all = "snake_case")
+)]
 pub enum Action {
     /// Moves STRK to the recipients, in order.
     Transfers(Transfers),
@@ -285,11 +302,17 @@ impl Decode for Action {
 /// nonce, the two prices, the signer set as one byte (0 owner, 1 both, 2 guardian), the
 /// action, then the metadata as an optional field (one byte, 0 for none and 1 for some, then
 /// the [`Metadata`] when there is some).
+///
+/// As JSON, its fields by name but `network`, which every transaction a node holds shares:
+/// `action` is an object of one field, the action's name, that holds what the action carries
+/// (see [`Action`]), and `metadata` is `null` for none.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct ActionBody {
     /// The format of this body.
     pub version: TransactionVersion,
     /// The network this transaction is for.
+    #[cfg_attr(feature = "serde", serde(skip))]
     pub network: NetworkId,
     /// The account that pays, and whose nonce the transaction uses.
     pub sender: Address,

@@ -820,8 +820,9 @@ const PAYMENT = {
   nonce: 0,
   price: "2",
   priority: "1",
-  action: "transfers",
-  transfers: [{ recipient: "0xfd3c701871f975836fd8fcfa5567c515a3cf80557a9f14fb2331aa7de19feabc", amount: "10000000" }],
+  action: {
+    transfers: [{ recipient: "0xfd3c701871f975836fd8fcfa5567c515a3cf80557a9f14fb2331aa7de19feabc", amount: "10000000" }],
+  },
   effect: "paid",
   release_time: null,
   metadata: null,
@@ -832,8 +833,15 @@ const PAYMENT = {
  * effect, and its metadata if it carries some.
  */
 function parsedTx(body: Record<string, unknown>): Record<string, unknown> {
-  const { effect, release_time: _releaseTime, metadata, ...fields } = body;
-  return { ...fields, delayed: effect === "delayed", ...(metadata === null ? {} : { metadata }) };
+  const { effect, release_time: _releaseTime, metadata, action, ...fields } = body;
+  const [[name, carried] = []] = Object.entries(action as Record<string, unknown>);
+  return {
+    ...fields,
+    action: name,
+    transfers: name === "transfers" ? carried : [],
+    delayed: effect === "delayed",
+    ...(metadata === null ? {} : { metadata }),
+  };
 }
 
 const BLOCK_1 = {
@@ -876,7 +884,7 @@ describe("parseBlockTx", () => {
     const zeros = `0x${"00".repeat(32)}`;
     expect(parseBlockTx({ ...PAYMENT, metadata: zeros }).metadata).toBe(zeros);
     // Any action carries it.
-    const alert = { ...PAYMENT, action: "alert", transfers: [], effect: null, metadata };
+    const alert = { ...PAYMENT, action: { alert: 2 }, effect: null, metadata };
     expect(parseBlockTx(alert).metadata).toBe(metadata);
     // It is 32 bytes of hex: 31 and 33 are refused, and so is what is not hex.
     expect(() => parseBlockTx({ ...PAYMENT, metadata: metadata.slice(0, -2) })).toThrow(
@@ -890,21 +898,35 @@ describe("parseBlockTx", () => {
   });
 
   it("reads an action that is not a payment, which has no transfers", () => {
-    const alert = { ...PAYMENT, action: "alert", transfers: [], effect: null };
+    const alert = { ...PAYMENT, action: { alert: 2 }, effect: null };
     expect(parseBlockTx(alert)).toEqual(parsedTx(alert));
-    const change = { ...PAYMENT, action: "change_definition", transfers: [], effect: null };
+    const change = { ...PAYMENT, action: { change_definition: { threshold: 2 } }, effect: null };
     expect(parseBlockTx(change)).toEqual(parsedTx(change));
+  });
+
+  it("reads the body of a node of before the nested action: its name, with the transfers beside it", () => {
+    const { transfers } = PAYMENT.action;
+    expect(parseBlockTx({ ...PAYMENT, action: "transfers", transfers })).toEqual(parsedTx(PAYMENT));
+    const alert = { ...PAYMENT, action: { alert: 2 }, effect: null };
+    expect(parseBlockTx({ ...alert, action: "alert", transfers: [] })).toEqual(parsedTx(alert));
     // The empty transfers may be left out.
-    expect(parseBlockTx({ ...change, transfers: undefined })).toEqual(parsedTx(change));
+    expect(parseBlockTx({ ...alert, action: "alert" })).toEqual(parsedTx(alert));
   });
 
   it("refuses an action it does not know", () => {
+    expect(() => parseBlockTx({ ...PAYMENT, action: { stake: 1 } })).toThrow(
+      "the node's action is not one the wallet knows: stake",
+    );
     expect(() => parseBlockTx({ ...PAYMENT, action: "stake" })).toThrow(
       "the node's action is not one the wallet knows: stake",
     );
     expect(() => parseBlockTx({ ...PAYMENT, action: null })).toThrow(
       "the node's action is not one the wallet knows: null",
     );
+    // An action is one field: none and two are refused.
+    for (const action of [{}, { alert: 2, transfers: [] }]) {
+      expect(() => parseBlockTx({ ...PAYMENT, action })).toThrow("the node's action does not have exactly one field");
+    }
   });
 
   it("refuses a body that lacks a field or whose fields are malformed", () => {
@@ -918,10 +940,12 @@ describe("parseBlockTx", () => {
     for (const tooLarge of [(2n ** 128n).toString(), `${largestU128}0`]) {
       expect(() => parseBlockTx({ ...PAYMENT, price: tooLarge })).toThrow("the node's price is not a decimal amount");
     }
-    expect(() => parseBlockTx({ ...PAYMENT, action: "alert" })).toThrow(
+    expect(() => parseBlockTx({ ...PAYMENT, action: "alert", transfers: PAYMENT.action.transfers })).toThrow(
       "the node's transfers are in a transaction that is not a payment",
     );
-    expect(() => parseBlockTx({ ...PAYMENT, transfers: "none" })).toThrow("the node's transfers are not a list");
+    expect(() => parseBlockTx({ ...PAYMENT, action: { transfers: "none" } })).toThrow(
+      "the node's transfers are not a list",
+    );
   });
 });
 
@@ -942,7 +966,7 @@ describe("NodeApi.blocks", () => {
       releases: undefined,
     });
     // One body that is malformed fails the block's read.
-    expect(() => parseBlock({ ...BLOCK_1, transactions: [{ ...PAYMENT, action: "vote" }] })).toThrow(
+    expect(() => parseBlock({ ...BLOCK_1, transactions: [{ ...PAYMENT, action: { vote: 1 } }] })).toThrow(
       "the node's action is not one the wallet knows: vote",
     );
     // Without bodies, and with bodies the node does not hold.

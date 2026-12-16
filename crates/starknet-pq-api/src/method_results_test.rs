@@ -13,7 +13,7 @@ use starknet_pq_p2p::hash::{BlockHash, Digest, ledger_hash};
 use starknet_pq_p2p::node::ConfigAtTip;
 use starknet_pq_p2p::release_outcome::ReleaseOutcome;
 use starknet_pq_p2p::storage::{BlockStatus, StoredHeader};
-use starknet_pq_p2p::transaction::{ActionBody, Amount, Nonce, Transfer, Transfers};
+use starknet_pq_p2p::transaction::{Action, ActionBody, Amount, Nonce, Transfer, Transfers};
 use starknet_pq_p2p::transfer_status::{DelayedStatusError, TransferEffect};
 use starknet_pq_p2p::tx_list_entry::EntryKeys;
 use starknet_pq_p2p::units::Height;
@@ -413,24 +413,55 @@ fn body() -> TransactionBody {
 }
 
 #[test]
-fn test_a_body_names_its_action_and_sender() {
-    let TransactionBody::Action(transfers) = body();
-    let first = TransactionBody::Action(Box::new(ActionBody {
-        sender: Address(Digest([4; 32])),
-        nonce: Nonce(0),
-        ..*transfers
-    }));
-    let result = BodyResult::new(&first, None);
-    assert_eq!(result.action, ActionName::Transfers);
-    assert_eq!(result.sender, Address(Digest([4; 32])));
-    // An alert moves nothing: no transfers, and its own name.
-    let alert = body_with(Action::Alert(AlertLevel::Low));
-    let result = BodyResult::new(&alert, None);
-    assert_eq!(result.transfers, vec![]);
-    assert_eq!(serde_json::to_value(result.action).unwrap(), json!("alert"));
+fn test_a_body_that_is_not_a_transfer_shows_what_its_action_carries() {
+    // A recovery: the guardian alone signs, so the change names the owner's keys or threshold
+    // and nothing else.
+    let change = DefinitionChange {
+        threshold: Some(2),
+        ..DefinitionChange::default()
+    };
+    let TransactionBody::Action(change_body) = body_with(Action::ChangeDefinition(change));
+    let recovery_body = ActionBody {
+        signer_set: SignerSet::Guardian,
+        ..*change_body
+    };
+    assert_eq!(recovery_body.check(), Ok(()));
+    let recovery = TransactionBody::Action(Box::new(recovery_body));
+    // The change's own fields, and no list of transfers.
     assert_eq!(
-        serde_json::to_value(ActionName::ChangeDefinition).unwrap(),
-        json!("change_definition")
+        serde_json::to_value(BodyResult::new(&recovery, None)).unwrap(),
+        json!({
+            "hash": to_hex(recovery.tx_hash().as_bytes()),
+            "version": 1,
+            "sender": hex_of(7),
+            "nonce": 3,
+            "price": "30",
+            "priority": "2",
+            "signer_set": "guardian",
+            "action": {"change_definition": {"threshold": 2}},
+            "metadata": null,
+            "effect": null,
+            "release_time": null,
+        })
+    );
+    // An alert's level.
+    let alert = body_with(Action::Alert(AlertLevel::Medium));
+    assert_eq!(alert.action_body().check(), Ok(()));
+    assert_eq!(
+        serde_json::to_value(BodyResult::new(&alert, None)).unwrap(),
+        json!({
+            "hash": to_hex(alert.tx_hash().as_bytes()),
+            "version": 1,
+            "sender": hex_of(7),
+            "nonce": 3,
+            "price": "30",
+            "priority": "2",
+            "signer_set": "owner",
+            "action": {"alert": 2},
+            "metadata": null,
+            "effect": null,
+            "release_time": null,
+        })
     );
 }
 
@@ -453,7 +484,7 @@ fn test_a_body_shows_its_metadata_as_hex_and_none_as_null() {
     };
     // None is `null`.
     let none = BodyResult::new(&with(transfers(), None), None);
-    assert_eq!(none.metadata, None);
+    assert_eq!(none.body.metadata, None);
     assert_eq!(
         serde_json::to_value(&none).unwrap()["metadata"],
         json!(null)
@@ -486,7 +517,7 @@ fn test_a_body_shows_its_metadata_as_hex_and_none_as_null() {
             serde_json::to_value(&result).unwrap()["metadata"],
             json!(to_hex(&metadata_bytes)),
             "{:?}",
-            result.action
+            result.body.action
         );
     }
 }
@@ -563,11 +594,11 @@ fn a_block_lists_its_hashes_and_its_bodies_only_when_asked() {
         "nonce": 3,
         "price": "30",
         "priority": "2",
-        "action": "transfers",
-        "transfers": [
+        "signer_set": "owner",
+        "action": {"transfers": [
             {"recipient": hex_of(8), "amount": "340282366920938463463374607431768211455"},
             {"recipient": hex_of(9), "amount": "1"},
-        ],
+        ]},
         // No effects read: a block off the current chain.
         "effect": null,
         "release_time": null,
@@ -625,7 +656,14 @@ fn test_each_transfer_of_a_block_on_the_chain_shows_whether_it_was_paid_or_queue
         .iter()
         .map(|transaction| {
             (
-                transaction["action"].clone(),
+                // The action's name: the one field of `action`.
+                json!(
+                    transaction["action"]
+                        .as_object()
+                        .unwrap()
+                        .keys()
+                        .collect::<Vec<_>>()
+                ),
                 transaction["effect"].clone(),
                 transaction["release_time"].clone(),
             )
@@ -634,13 +672,13 @@ fn test_each_transfer_of_a_block_on_the_chain_shows_whether_it_was_paid_or_queue
     assert_eq!(
         effects,
         vec![
-            (json!("transfers"), json!("paid"), json!(null)),
+            (json!(["transfers"]), json!("paid"), json!(null)),
             (
-                json!("transfers"),
+                json!(["transfers"]),
                 json!("delayed"),
                 json!(1_764_750_120_u64)
             ),
-            (json!("alert"), json!(null), json!(null)),
+            (json!(["alert"]), json!(null), json!(null)),
         ]
     );
 }

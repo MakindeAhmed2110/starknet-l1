@@ -557,7 +557,11 @@ step):
       through the list, using their index within a scheme for key derivation.
     - **API.** `spq_getNetwork.tx_versions` lists the transaction versions the node accepts
       in strictly increasing order, currently `[1]`. Each decoded body in `spq_getBlock`
-      reports its own numeric `version` and its `action`.
+      reports its own numeric `version`, its `signer_set`, and its `action` with what that
+      action carries: the transfers, the fields a config change sets, or an alert's level. The
+      body's JSON is the one `ledger_core` writes for its own types (its `serde` feature,
+      `Serialize` alone), so the API keeps no second type of a body to fall out of step with
+      it; a transaction still enters a node as its canonical encoding, never as JSON.
       Each refusal of the account design's 4.4 has a code of its own (30 to 41, `docs/DEVNET.md`),
       and a refusal by any other rule has `RULE_NOT_MET`. A rule of the state that execution
       finds broken (`BrokenInvariant`) has `BROKEN_STATE`: the node refuses the transaction

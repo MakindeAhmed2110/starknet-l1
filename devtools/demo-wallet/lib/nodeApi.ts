@@ -1114,17 +1114,34 @@ function asName<Name extends string>(value: unknown, names: readonly Name[], wha
 }
 
 /**
+ * What a body does, and its transfers. The node gives `action` as an object of one field, the
+ * action's name, which holds what the action carries. A node of before that form gives the
+ * name alone, with the transfers beside it in `transfers`, and the wallet reads that too.
+ */
+function parseAction(record: Record<string, unknown>): { action: ActionName; transfers: unknown } {
+  const given = field(record, "action");
+  if (typeof given !== "object" || given === null) {
+    return { action: asName(given, ACTION_NAMES, "action"), transfers: field(record, "transfers") ?? [] };
+  }
+  const [entry, ...others] = Object.entries(given);
+  if (entry === undefined || others.length > 0) {
+    throw new NodeApiError(-32603, "the node's action does not have exactly one field", given);
+  }
+  const action = asName(entry[0], ACTION_NAMES, "action");
+  return { action, transfers: action === "transfers" ? entry[1] : [] };
+}
+
+/**
  * An action's body as spq_getBlock gives it: its sender, nonce, two prices and what it does, with
  * its transfers. A body missing a required field or carrying transfers in a non-payment is
  * malformed.
  */
 export function parseBlockTx(value: unknown): BlockTx {
   const record = asRecord(value, "transaction");
-  const transfers = field(record, "transfers") ?? [];
+  const { action, transfers } = parseAction(record);
   if (!Array.isArray(transfers)) {
     throw new NodeApiError(-32603, "the node's transfers are not a list", value);
   }
-  const action = asName(field(record, "action"), ACTION_NAMES, "action");
   if (action !== "transfers" && transfers.length > 0) {
     throw new NodeApiError(-32603, "the node's transfers are in a transaction that is not a payment", value);
   }
