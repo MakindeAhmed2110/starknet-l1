@@ -36,7 +36,7 @@ use crate::byte_wires::{
     Byte, WORD_BYTES, assert_equal_words, constant_bytes, guess_bytes, guess_words, words,
 };
 use crate::ledger_hash::ledger_hash;
-use crate::slh_circuit::{key_words, verify_signature};
+use crate::slh_circuit::{key_words, verify_blake2s_signature};
 use crate::tx_signature::TxSignature;
 
 /// Bytes of an SLH-BLAKE2s-128s public key: PK.seed || PK.root.
@@ -144,7 +144,7 @@ fn verify_signature_of_key<Value: IValue>(
         tx_id.to_vec(),
     ]
     .concat();
-    verify_signature(context, &SMALL_128, &key, &signature, &message);
+    verify_blake2s_signature(context, &SMALL_128, &key, &signature, &message);
 }
 
 #[cfg(test)]

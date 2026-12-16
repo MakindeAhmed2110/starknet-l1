@@ -20,7 +20,9 @@
 //! - `byte_wires`: byte, word and bit gadgets, and BLAKE2s hashing of bytes.
 //! - `sha256`: SHA-256 compression on constrained words.
 //! - `ledger_hash`: the protocol's hash in the circuit, the one place that follows it.
-//! - `slh_circuit`: SLH-BLAKE2s-128s and 128f signature constraints. The proof tree uses 128s.
+//! - `slh_sha2`: SHA2 message and tree hashes with compressed addresses for SLH-DSA.
+//! - `slh_circuit`: SLH-BLAKE2s-128s and 128f and SLH-DSA-SHA2-128s signature constraints.
+//!   The proof tree uses SLH-BLAKE2s-128s.
 //! - `tx_signature`: [`TxSignature`], a signature for a proof to cover, and its entry. The
 //!   entries and the digest of a list of them are the peer protocol's
 //!   (`starknet_pq_authorization_proof`).
@@ -40,6 +42,7 @@ pub mod byte_wires;
 mod ledger_hash;
 pub mod sha256;
 pub mod slh_circuit;
+mod slh_sha2;
 mod stwo_backend;
 mod tree_circuits;
 mod tx_signature;

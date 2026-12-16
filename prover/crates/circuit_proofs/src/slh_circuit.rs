@@ -1,13 +1,13 @@
-//! SLH-BLAKE2s-128s and 128f verification in the circuit: FIPS 205 Algorithm 20 (`slh_verify_internal`)
-//! under the `ledger_core::slh_blake2s` instantiation, as constraints.
+//! SLH-BLAKE2s-128s, SLH-BLAKE2s-128f and SLH-DSA-SHA2-128s verification.
+//! The three circuits share FIPS 205 Algorithm 20 (`slh_verify_internal`).
 //!
-//! It mirrors `ledger_core::slh_dsa` step by step, with one change a circuit needs: a circuit has
+//! The traversal mirrors `ledger_core::slh_dsa` step by step, with one change a circuit needs: a circuit has
 //! a fixed shape, but a WOTS+ chain runs a number of steps its digit chooses. Each chain therefore
 //! runs all w − 1 steps from its signature value, hash addresses `digit` to `digit + 14`, and a
 //! one-hot selector picks the value after `w − 1 − digit` of them; the steps past it are unused.
-//! Every hash is the native BLAKE2s gadget over word-aligned inputs, F in one block.
+//! The builder chooses the hash suite before constructing the tree constraints.
 //!
-//! At 128s, about four thousand BLAKE2s compressions per signature: 3,689 F calls, 231 H calls of two
+//! At BLAKE2s-128s, about four thousand BLAKE2s compressions per signature: 3,689 F calls, 231 H calls of two
 //! blocks, and the WOTS+ and FORS compressions.
 
 use circuits::blake::blake2s_u32s;
@@ -24,6 +24,7 @@ use crate::byte_wires::{
     Byte, Message, WORD_BYTES, Word, assert_bit, assert_equal_words, bits, constant_bytes,
     constant_word, from_bits, pack_limbs, small_word, word_bits, word_from_bits, word_limbs, words,
 };
+use crate::slh_sha2::{self, Sha2Hashes};
 
 /// Words of an n-byte node.
 pub const NODE_WORDS: usize = N / WORD_BYTES;
@@ -38,14 +39,14 @@ pub struct KeyWords {
 }
 
 /// The tweakable hash functions F, H and T_l in the circuit, with their constant prefixes.
-struct Hashes {
+struct Blake2sHashes {
     pk_seed: NodeWords,
     f_prefix: Vec<Word>,
     h_prefix: Vec<Word>,
     t_prefix: Vec<Word>,
 }
 
-impl Hashes {
+impl Blake2sHashes {
     fn new<Value: IValue>(context: &mut Context<Value>, pk_seed: NodeWords) -> Self {
         Self {
             pk_seed,
@@ -73,15 +74,26 @@ impl Hashes {
         let digest = blake2s_u32s(context, message, num_bytes);
         std::array::from_fn(|index| digest.0[index])
     }
+}
 
+enum Hashes {
+    Blake2s(Blake2sHashes),
+    Sha2(Sha2Hashes),
+}
+
+impl Hashes {
     fn f<Value: IValue>(
         &self,
         context: &mut Context<Value>,
         adrs: &[Word; ADRS_WORDS],
         value: &NodeWords,
     ) -> NodeWords {
-        let prefix = self.f_prefix.clone();
-        self.hash(context, &prefix, adrs, std::slice::from_ref(value))
+        match self {
+            Self::Blake2s(hashes) => {
+                hashes.hash(context, &hashes.f_prefix, adrs, std::slice::from_ref(value))
+            }
+            Self::Sha2(hashes) => hashes.hash(context, adrs, std::slice::from_ref(value)),
+        }
     }
 
     fn h<Value: IValue>(
@@ -91,8 +103,10 @@ impl Hashes {
         left: &NodeWords,
         right: &NodeWords,
     ) -> NodeWords {
-        let prefix = self.h_prefix.clone();
-        self.hash(context, &prefix, adrs, &[*left, *right])
+        match self {
+            Self::Blake2s(hashes) => hashes.hash(context, &hashes.h_prefix, adrs, &[*left, *right]),
+            Self::Sha2(hashes) => hashes.hash(context, adrs, &[*left, *right]),
+        }
     }
 
     fn t<Value: IValue>(
@@ -101,8 +115,10 @@ impl Hashes {
         adrs: &[Word; ADRS_WORDS],
         values: &[NodeWords],
     ) -> NodeWords {
-        let prefix = self.t_prefix.clone();
-        self.hash(context, &prefix, adrs, values)
+        match self {
+            Self::Blake2s(hashes) => hashes.hash(context, &hashes.t_prefix, adrs, values),
+            Self::Sha2(hashes) => hashes.hash(context, adrs, values),
+        }
     }
 }
 
@@ -179,13 +195,13 @@ fn constant<Value: IValue>(context: &mut Context<Value>, value: usize) -> Var {
     context.constant(qm31_from_u32s(value, 0, 0, 0))
 }
 
-/// Constrain a signature under the parameter set fixed when the circuit is built.
+/// Constrain a BLAKE2s signature under the parameter set fixed when the circuit is built.
 /// The witness cannot choose the parameter set.
 ///
 /// # Panics
 ///
 /// The circuit builder must supply [`SMALL_128`] or [`FAST_128`] and a whole signature.
-pub fn verify_signature<Value: IValue>(
+pub fn verify_blake2s_signature<Value: IValue>(
     context: &mut Context<Value>,
     params: &Params,
     key: &KeyWords,
@@ -201,10 +217,41 @@ pub fn verify_signature<Value: IValue>(
         params.signature_bytes() / WORD_BYTES,
         "a whole signature"
     );
-    let hashes = Hashes::new(context, key.pk_seed);
-
-    // H_msg(R, PK.seed, PK.root, M), and its bits as one big-endian stream.
+    let hashes = Hashes::Blake2s(Blake2sHashes::new(context, key.pk_seed));
     let digest = message_digest(context, params, &node(signature, 0), key, message);
+    verify_tree(context, params, key, signature, &hashes, &digest);
+}
+
+/// Constrain an SLH-DSA-SHA2-128s signature over the complete FIPS 205 message.
+///
+/// # Panics
+///
+/// The circuit builder must supply exactly one 128s signature.
+pub fn verify_sha2_128s_signature<Value: IValue>(
+    context: &mut Context<Value>,
+    key: &KeyWords,
+    signature: &[Word],
+    message: &[Byte],
+) {
+    assert_eq!(
+        signature.len(),
+        SMALL_128.signature_bytes() / WORD_BYTES,
+        "a whole signature"
+    );
+    let hashes = Hashes::Sha2(Sha2Hashes::new(context, &key.pk_seed));
+    let digest = slh_sha2::message_digest(context, &SMALL_128, &node(signature, 0), key, message);
+    verify_tree(context, &SMALL_128, key, signature, &hashes, &digest);
+}
+
+fn verify_tree<Value: IValue>(
+    context: &mut Context<Value>,
+    params: &Params,
+    key: &KeyWords,
+    signature: &[Word],
+    hashes: &Hashes,
+    digest: &[Word],
+) {
+    // Read H_msg(R, PK.seed, PK.root, M) as one big-endian bit stream.
     let digest_bits: Vec<Vec<Var>> = digest
         .iter()
         .map(|word| word_bits(context, *word))

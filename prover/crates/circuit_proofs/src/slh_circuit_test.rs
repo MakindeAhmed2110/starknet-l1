@@ -4,14 +4,18 @@
 use circuits::context::Context;
 use circuits::ivalue::{IValue, qm31_from_u32s};
 use circuits::ops::guess;
+use ledger_core::authorization::TX_AUTHORIZATION_CONTEXT;
 use ledger_core::slh_blake2s::Blake2sSlh;
 use ledger_core::slh_dsa::{
     self, FAST_128, N, Node, Params, SMALL_128, SecretKey, keygen_internal, sign_internal,
 };
+use ledger_core::{SigningKey, TxHash};
 use stwo::core::fields::qm31::QM31;
 
 use crate::byte_wires::{bits, constant_bytes, guess_bytes, guess_words};
-use crate::slh_circuit::{key_words, verify_signature, wots_digits};
+use crate::slh_circuit::{
+    key_words, verify_blake2s_signature, verify_sha2_128s_signature, wots_digits,
+};
 
 const MESSAGE: &[u8] = b"\x00\x03ctxa message the circuit hashes";
 
@@ -27,6 +31,31 @@ fn test_128f_accepts_a_native_signature_and_rejects_a_changed_final_path_node() 
     assert!(holds(&FAST_128, &public_key, &signature, MESSAGE));
     *signature.last_mut().unwrap() ^= 1;
     assert!(!holds(&FAST_128, &public_key, &signature, MESSAGE));
+}
+
+#[test]
+fn test_sha2_128s_matches_a_native_transaction_signature_and_rejects_a_changed_path() {
+    let signer = SigningKey::slh_dsa_sha2_128s(&[1; 48]);
+    let id = TxHash::from([7; 32]);
+    let authorization = signer.authorize_tx(&id).unwrap();
+    authorization.verify_tx_signature(&id).unwrap();
+    let mut signature = node_words(authorization.signature().as_bytes());
+    let message = slh_dsa::pure_message(TX_AUTHORIZATION_CONTEXT, id.as_bytes()).unwrap();
+    let key = authorization.public_key().as_bytes();
+    assert!(sha2_holds(key, &signature, &message));
+    *signature.last_mut().unwrap() ^= 1;
+    assert!(!sha2_holds(key, &signature, &message));
+}
+
+#[test]
+fn test_sha2_128s_matches_nist_acvp() {
+    let vector = include_str!("../vectors/slh_dsa_sha2_128s.txt");
+    let key = vector_bytes(vector, "pk=");
+    let message = vector_bytes(vector, "message=");
+    let signature = vector_bytes(vector, "signature=");
+    assert_eq!(signature.len(), SMALL_128.signature_bytes());
+    let signature = node_words(&signature);
+    assert!(sha2_holds(&key, &signature, &message));
 }
 
 #[test]
@@ -94,6 +123,27 @@ fn test_one_128s_signature_costs_about_four_thousand_compressions() {
     );
 }
 
+fn vector_bytes(vector: &str, field: &str) -> Vec<u8> {
+    let hex = vector
+        .lines()
+        .find_map(|line| line.strip_prefix(field))
+        .unwrap();
+    assert_eq!(hex.len() % 2, 0);
+    (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+fn sha2_holds(public_key: &[u8], signature: &[u32], message: &[u8]) -> bool {
+    let mut context = Context::<QM31>::new(0);
+    let public_key = guess_bytes(&mut context, public_key);
+    let key = key_words(&mut context, &public_key);
+    let signature = guess_words(&mut context, signature);
+    verify_sha2_128s_signature(&mut context, &key, &signature, &constant_bytes(message));
+    context.finalize(false).is_circuit_valid()
+}
+
 /// An SLH-BLAKE2s signature of `message`, by a fixed key: the 32-byte public key and the
 /// signature as words.
 fn signed(params: &Params, message: &[u8]) -> ([u8; 32], Vec<u32>) {
@@ -120,10 +170,9 @@ fn signed(params: &Params, message: &[u8]) -> ([u8; 32], Vec<u32>) {
 }
 
 fn node_words(bytes: &[u8]) -> Vec<u32> {
-    bytes
-        .chunks_exact(4)
-        .map(|chunk| u32::from_le_bytes(chunk.try_into().expect("four bytes")))
-        .collect()
+    let (words, tail) = bytes.as_chunks::<4>();
+    assert!(tail.is_empty(), "signature must contain whole words");
+    words.iter().copied().map(u32::from_le_bytes).collect()
 }
 
 fn build<Value: IValue>(
@@ -136,7 +185,7 @@ fn build<Value: IValue>(
     let key_bytes = guess_bytes(context, public_key);
     let key = key_words(context, &key_bytes);
     let signature = guess_words(context, signature);
-    verify_signature(context, params, &key, &signature, &constant_bytes(message));
+    verify_blake2s_signature(context, params, &key, &signature, &constant_bytes(message));
 }
 
 fn holds(params: &Params, public_key: &[u8; 32], signature: &[u32], message: &[u8]) -> bool {
