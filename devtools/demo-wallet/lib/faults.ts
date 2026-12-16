@@ -209,7 +209,9 @@ export function expectAnswer(
     bytes: id === "truncated" || id === "trailingByte" ? "malformed" : id === "badSignature" ? "badSignature" : undefined,
     beforeNonce: request.transfers.some((transfer) => BigInt(transfer.amount) === 0n)
       ? refused("ZERO_TRANSFER_AMOUNT", "Refused: no block can include a transfer of 0.")
-      : undefined,
+      : request.allowSelfTransfer
+        ? refused("SELF_TRANSFER", "Refused: a transfer cannot pay its sender.")
+        : undefined,
     sentNonce: request.nonce,
     accountNonce: context.nonce,
     // The rules of execution come in their order, before the balance's.

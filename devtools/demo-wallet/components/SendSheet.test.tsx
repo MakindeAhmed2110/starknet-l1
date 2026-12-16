@@ -228,9 +228,9 @@ describe("SendSheet", () => {
     expect(signer.previewAction).not.toHaveBeenCalled();
   });
 
-  it("sends to several recipients in one transaction, counting a new account once", async () => {
+  it("combines repeated recipients and sorts before pricing, signing and recording", async () => {
     const account500 = "0x" + "0f94".repeat(16);
-    const fresh = "0x" + "ee".repeat(32);
+    const fresh = "0x" + "01".repeat(32);
     const loadKey = vi.fn<SignerClient["loadKey"]>().mockResolvedValue({
       address: account500,
       publicKey: "0x00", keySlot: { schemeType: 2, publicKey: "0x" + "ab".repeat(32) },
@@ -254,9 +254,8 @@ describe("SendSheet", () => {
     expect(screen.getByText(/3 transfers, 1,023 in all/)).toBeDefined();
     fireEvent.click(screen.getByRole("button", { name: "Review" }));
 
-    await screen.findByText(/appears more than once\. The chain allows it/);
+    await screen.findByText(/Amounts for repeated recipients have been combined/);
     expect(screen.getByText("1,023")).toBeDefined();
-    // One new account though it is paid twice.
     expect(previewAction.mock.calls[0]?.[2].newRecipients).toEqual([fresh]);
     expect(screen.getByText(/20,000 of it for a new account/)).toBeDefined();
     fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
@@ -264,15 +263,13 @@ describe("SendSheet", () => {
 
     expect(signAction.mock.calls[0]?.[1].action).toMatchObject({ kind: "transfers" });
     expect((signAction.mock.calls[0]?.[1].action as { transfers: unknown }).transfers).toEqual([
+      { recipient: fresh, amount: "23" },
       { recipient: account500, amount: "1000" },
-      { recipient: fresh, amount: "20" },
-      { recipient: fresh, amount: "3" },
     ]);
     const entry = onSent.mock.calls[0]?.[0] as SentTransaction;
     expect(entry.transfers).toEqual([
+      { to: fresh, amount: "23" },
       { to: account500, amount: "1000" },
-      { to: fresh, amount: "20" },
-      { to: fresh, amount: "3" },
     ]);
     expect(entry.amount).toBe("1023");
   });

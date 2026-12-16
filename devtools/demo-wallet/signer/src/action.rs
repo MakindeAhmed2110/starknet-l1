@@ -4,7 +4,7 @@
 use std::fmt;
 
 use ledger_core::transaction::{MAX_RECIPIENTS, total_amount};
-use ledger_core::transaction_kinds::Transaction;
+use ledger_core::transaction_kinds::{ActionBodyError, Transaction, check_recipients};
 use ledger_core::{
     Action, ActionBody, Address, Amount, BalanceError, Delay, DelayedTransfer, Encode, GasEffect,
     GasPrice, Metadata, NetworkId, Nonce, PolicyRef, RoleLists, SigningError, SigningKey,
@@ -74,6 +74,9 @@ pub enum ActionKindRequest {
         /// refuse it. Absent means false.
         #[serde(default)]
         allow_zero_amounts: bool,
+        /// Exercise the node's rejection of a self-payment with checks off.
+        #[serde(default)]
+        allow_self_transfer: bool,
     },
     /// The selected authorization row and full proposed policy.
     ChangeConfig {
@@ -118,6 +121,8 @@ pub enum ActionError {
     NoSenderPolicy,
     /// The request names no recipient.
     NoTransfers,
+    /// The signed recipient list violates a body rule.
+    Recipients(ActionBodyError),
     /// The request has `num_transfers` transfers, above the 16 a body holds.
     TooManyTransfers { num_transfers: usize },
     /// Transfer `index` moves nothing (the Amount rule), and the request does not allow it.
@@ -161,6 +166,7 @@ impl fmt::Display for ActionError {
                 formatter,
                 "the sender's policy is needed: the sender is not this key's account"
             ),
+            Self::Recipients(error) => error.fmt(formatter),
             Self::NoTransfers => write!(formatter, "the transfer names no recipient"),
             Self::TooManyTransfers { num_transfers } => write!(
                 formatter,
@@ -215,22 +221,29 @@ pub fn action_body(
         nonce: Nonce(request.nonce),
         price: GasPrice(amount_field("price", &request.price)?),
         priority: GasPrice(amount_field("priority", &request.priority)?),
-        payload: action(&request.action)?,
+        payload: action(sender, &request.action)?,
         metadata,
     })
 }
 
-fn action(request: &ActionKindRequest) -> Result<Action, ActionError> {
+fn action(sender: Address, request: &ActionKindRequest) -> Result<Action, ActionError> {
     let row = |index| TripletIndex::new(index).ok_or(ActionError::InvalidTripletIndex);
     Ok(match request {
         ActionKindRequest::Transfers {
             triplet_index,
             transfers,
             allow_zero_amounts,
-        } => Action::Transfer(
-            row(*triplet_index)?,
-            transfer_list(transfers, *allow_zero_amounts)?,
-        ),
+            allow_self_transfer,
+        } => {
+            let index = row(*triplet_index)?;
+            let payments = transfer_list(transfers, *allow_zero_amounts)?;
+            match check_recipients(sender, &payments) {
+                Ok(()) => {}
+                Err(ActionBodyError::SelfTransfer) if *allow_self_transfer => {}
+                Err(error) => return Err(ActionError::Recipients(error)),
+            }
+            Action::Transfer(index, payments)
+        }
         ActionKindRequest::ChangeConfig {
             triplet_index,
             proposed_config,

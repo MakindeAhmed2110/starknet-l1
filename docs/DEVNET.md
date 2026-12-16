@@ -287,6 +287,13 @@ should check for inclusion after a submission returns an internal error.
 | 26 | `MARGIN_NOT_MET` | `pool_tx` |
 | 27 | `REPLACEMENT_NOT_ALLOWED` | `pool_tx` |
 | 28 | `TIP_MOVED` | `tip` |
+| 29 | `SELF_TRANSFER` |  |
+| 30 | `DUPLICATE_RECIPIENT` |  |
+| 31 | `INVALID_RECIPIENT_ORDER` |  |
+
+For transfers, combine amounts for the same address and sort by address bytes before signing.
+After checking for an empty list and zero amounts, the node rejects the sender anywhere in
+the list. It then reports the first adjacent pair that is equal (30) or descending (31).
 
 An empty data column means the error omits `data`. Roles are `owner`, `guardian`
 or `watcher`. Signature indices are zero-based within a role. A pool hash may be
@@ -350,14 +357,11 @@ account's current policy again. This increments the cancel count and the next
 examination of the transfer drops it (`spq_releases_total{effect="dropped_canceled"}`).
 The simulator waits for the change to activate before issuing another payment.
 
-The same accounts then overdraw: a payment of 1,000,000,000 and, once a block includes it and again
-ahead of the other accounts' turns, a transfer from the account to itself of all its balance but the
-most that transfer can cost in fees. A block takes the second, since a request that waits needs the
-balance to cover only its own fee, and so it spends the first one's amount while that one waits.
-The release phase pays the first and drops the second for insufficient funds
-(`spq_releases_total{effect="dropped_insufficient_funds"}`), unless the account received enough
-meanwhile to cover both, as when another of these accounts pays it its 1,000,000,000; if it reaches
-the second first, both being due in the same second, it pays both, the second to the account itself.
+The same accounts then send a payment of 1,000,000,000. Once a block includes it, the simulator
+sends the remaining balance less the maximum fee to a funded recipient. Inclusion of this second
+request checks only the fee. When the first payment settles, the second usually fails for
+insufficient funds (`spq_releases_total{effect="dropped_insufficient_funds"}`).
+Both can settle if the account receives enough in the meantime.
 The transaction simulator sends nothing from the account until neither waits or its balance covers
 both again.
 

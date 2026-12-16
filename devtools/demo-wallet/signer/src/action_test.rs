@@ -72,6 +72,7 @@ fn request(nonce: u64, transfers: &[(u8, &str)]) -> ActionRequest {
                 })
                 .collect(),
             allow_zero_amounts: false,
+            allow_self_transfer: false,
         },
     }
 }
@@ -178,12 +179,26 @@ fn test_refuses_a_request_the_node_would_refuse() {
         body_of(&[(2, "10"), (3, "0")]),
         Err(ActionError::ZeroAmount { index: 1 })
     );
+    assert_eq!(
+        body_of(&[(1, "1")]),
+        Err(ActionError::Recipients(ActionBodyError::SelfTransfer))
+    );
+    assert_eq!(
+        body_of(&[(3, "2"), (2, "1")]),
+        Err(ActionError::Recipients(
+            ActionBodyError::InvalidRecipientOrder
+        ))
+    );
+    assert_eq!(
+        body_of(&[(2, "1"), (2, "2")]),
+        Err(ActionError::Recipients(ActionBodyError::DuplicateRecipient))
+    );
     let seventeen: Vec<(u8, &str)> = (0..17).map(|index| (index, "1")).collect();
     assert_eq!(
         body_of(&seventeen),
         Err(ActionError::TooManyTransfers { num_transfers: 17 })
     );
-    let sixteen: Vec<(u8, &str)> = (0..16).map(|index| (index, "1")).collect();
+    let sixteen: Vec<(u8, &str)> = (2..18).map(|index| (index, "1")).collect();
     assert_eq!(
         body_of(&sixteen).map(|body| body.encoded_len()),
         Ok(75 + 1 + 16 * 48 + 1)
@@ -426,27 +441,25 @@ fn test_prices_the_first_payment_at_the_regular_rate() {
 
 #[test]
 fn test_charges_a_new_record_once_per_distinct_recipient_the_payment_names() {
-    // Three transfers, the first recipient paid twice: 96 more body bytes and two more balance
-    // changes than one transfer.
-    let body = body(LATER_NONCE, &[(2, "1000"), (3, "20"), (2, "3")]);
-    let three_transfers = 53_000 + 96 * 16 + 2 * 500;
+    let body = body(LATER_NONCE, &[(2, "1003"), (3, "20")]);
+    let two_transfers = 53_000 + 48 * 16 + 500;
     let gas = |new_recipients: &[Address]| {
         preview_transfer(sender(), &body, new_recipients, 1, 1_000_000)
             .unwrap()
             .gas
     };
-    assert_eq!(gas(&[]), three_transfers);
-    assert_eq!(gas(&[address(2)]), three_transfers + 20_000);
-    assert_eq!(gas(&[address(3)]), three_transfers + 20_000);
-    assert_eq!(gas(&[address(2), address(3)]), three_transfers + 40_000);
+    assert_eq!(gas(&[]), two_transfers);
+    assert_eq!(gas(&[address(2)]), two_transfers + 20_000);
+    assert_eq!(gas(&[address(3)]), two_transfers + 20_000);
+    assert_eq!(gas(&[address(2), address(3)]), two_transfers + 40_000);
     // A new address the payment does not name, and one listed twice, change nothing.
-    assert_eq!(gas(&[address(9)]), three_transfers);
-    assert_eq!(gas(&[address(2), address(2)]), three_transfers + 20_000);
+    assert_eq!(gas(&[address(9)]), two_transfers);
+    assert_eq!(gas(&[address(2), address(2)]), two_transfers + 20_000);
     let preview = preview_transfer(sender(), &body, &[], 1, 1_000_000).unwrap();
     assert_eq!(preview.total_amount, "1023");
     // Two new records, and the row of a transfer that waits, which `ledger_core`'s bound counts
     // whatever the account's delays.
-    assert_eq!(preview.max_gas, three_transfers + 40_000 + 20_000);
+    assert_eq!(preview.max_gas, two_transfers + 40_000 + 20_000);
 }
 
 #[test]
@@ -652,6 +665,7 @@ fn payment(recipient: u8, amount: &str) -> ActionKindRequest {
             amount: amount.to_owned(),
         }],
         allow_zero_amounts: false,
+        allow_self_transfer: false,
     }
 }
 
@@ -870,7 +884,7 @@ fn test_an_alert_names_a_level_and_costs_what_every_action_costs() {
 
 #[test]
 fn test_a_transfer_that_waits_pays_for_its_row_of_the_queue() {
-    let body = body(LATER_NONCE, &[(2, "1000"), (3, "20"), (2, "3")]);
+    let body = body(LATER_NONCE, &[(2, "1003"), (3, "20")]);
     let waiting = |new_recipients: &[Address]| PreviewContext {
         waits: Some(true),
         ..context(new_recipients, 1, 1_000_000)

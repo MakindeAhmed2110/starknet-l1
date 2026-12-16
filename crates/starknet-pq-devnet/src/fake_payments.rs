@@ -49,8 +49,8 @@ pub const RECOVERY_NONCE: Nonce = Nonce(1);
 /// The gas of a fabricated payment from an account whose transfers do not wait: one
 /// transfer to a funded recipient, signed by the owner. An account whose transfers wait
 /// (every other funded account) pays its guardian's signature and the weight of its
-/// release on top. It is computed on a stand-in body whose sender and recipient are the zero
-/// address, with [`action_least_gas`], which charges no record creation whatever the
+/// release on top. It is computed on a stand-in body with different sender and recipient
+/// addresses, with [`action_least_gas`], which charges no record creation whatever the
 /// recipient. The body's encoding is fixed-width, so the network, the sender, the recipient,
 /// the nonce, the amount and the priority do not change it.
 pub fn fake_payment_gas() -> GasAmount {
@@ -63,7 +63,7 @@ pub fn fake_payment_gas() -> GasAmount {
         payload: Action::Transfer(
             TripletIndex::new(0).expect("the initial transfer row"),
             Transfers::new(vec![Transfer {
-                recipient: Address::default(),
+                recipient: Address::from([1; 32]),
                 amount: Amount(1),
             }])
             .expect("one transfer is within the limit"),
@@ -143,9 +143,8 @@ impl FakePayments {
     /// 3. the payment, of [`OVERDRAWN_AMOUNT`];
     /// 4. an overdraft ([`Order::Overdraw`]), which spends that payment's amount while it
     ///    waits: a release phase pays that payment, then drops the overdraft for insufficient
-    ///    funds, unless the account received enough meanwhile to cover it as well. One that
-    ///    reaches the overdraft first, both being due in the same second, pays both, the
-    ///    overdraft to the account itself.
+    ///    funds, unless the account received enough meanwhile to cover it as well.
+    ///    The overdraft uses the payment's ordinary funded recipient.
     ///
     /// A recovery, a change and an overdraft take the price and the priority of the payment at
     /// their nonce.
@@ -165,11 +164,14 @@ impl FakePayments {
         if !has_long_delay(index) {
             return Order::Pay(payment);
         }
+        let [only] = payment.transfers.as_slice() else {
+            unreachable!("each fabricated payment has one transfer");
+        };
+        let recipient = only.recipient;
         match *nonce % 4 {
             1 => Order::Pay(payment),
             2 => Order::Cancel { price, priority },
             3 => {
-                let recipient = payment.transfers.as_slice()[0].recipient;
                 payment.transfers = Transfers::new(vec![Transfer {
                     recipient,
                     amount: Amount(OVERDRAWN_AMOUNT),
@@ -177,7 +179,11 @@ impl FakePayments {
                 .expect("one transfer is within the limit");
                 Order::Pay(payment)
             }
-            _ => Order::Overdraw { price, priority },
+            _ => Order::Overdraw {
+                recipient,
+                price,
+                priority,
+            },
         }
     }
 

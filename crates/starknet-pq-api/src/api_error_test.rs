@@ -190,6 +190,19 @@ fn errors() -> Vec<(ApiError, i32, &'static str, Option<Value>)> {
             "TIP_MOVED",
             Some(json!({"tip": {"hash": format!("0x{}", "aa".repeat(32)), "height": "9"}})),
         ),
+        (ApiError::SelfTransfer, 29, "SELF_TRANSFER", None),
+        (
+            ApiError::DuplicateRecipient,
+            30,
+            "DUPLICATE_RECIPIENT",
+            None,
+        ),
+        (
+            ApiError::InvalidRecipientOrder,
+            31,
+            "INVALID_RECIPIENT_ORDER",
+            None,
+        ),
         (
             ApiError::Internal {
                 reason: "a config row".to_owned(),

@@ -5,7 +5,7 @@ and testers, not for users. It signs with devnet keys, keeps their seeds unencry
 browser's storage, and must never touch anything of value.
 
 - Status: make an account in the browser, mint tokens into it from the devnet's faucet, send
-  immediate transfers (up to 16 recipients in one transaction, typed or pasted as a list), follow each to its block, and watch accounts' balances change block by
+  immediate transfers (up to 16 rows, combined by address and sorted before review), follow each to its block, and watch accounts' balances change block by
   block. Send takes optional metadata, `0x` and 64 hex digits, which is signed with the
   transaction and public in the chain. The status line in the header opens a chain panel: the last
   20 blocks, their pace, throughput and fill, and any block's figures and transactions, with their

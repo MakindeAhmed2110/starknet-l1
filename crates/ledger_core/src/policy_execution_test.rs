@@ -203,8 +203,9 @@ fn policy(delay: Delay, watchers: Vec<Address>) -> AccountPolicy {
 fn transfer(amounts: &[u128]) -> ActionBody {
     let transfers = amounts
         .iter()
-        .map(|&amount| Transfer {
-            recipient: Address::from([3; 32]),
+        .zip(3_u8..)
+        .map(|(&amount, address)| Transfer {
+            recipient: Address::from([address; 32]),
             amount: Amount(amount),
         })
         .collect();

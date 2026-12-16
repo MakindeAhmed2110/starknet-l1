@@ -84,6 +84,35 @@ fn payment_to(recipient: Address, amount: u128) -> Payment {
 }
 
 #[test]
+fn test_the_wallet_combines_and_sorts_before_signing_and_rejects_self_payment() {
+    let mut wallet = configured_wallet(vec![account(1)], CONFIG);
+    wallet.observe(0, record(FUNDS, 0), 1_000);
+    let own = payment_to(wallet.address(0), 1);
+    assert_eq!(
+        wallet.send(0, own, 1_000),
+        Err(OrderError::InvalidPayment(
+            ledger_core::ActionBodyError::SelfTransfer
+        ))
+    );
+    let transfer = |byte, amount| Transfer {
+        recipient: Address::from([byte; 32]),
+        amount: Amount(amount),
+    };
+    let batch = Payment {
+        transfers: Transfers::new(vec![transfer(3, 10), transfer(2, 2), transfer(3, 5)]).unwrap(),
+        ..payment(1)
+    };
+    let signed = wallet.send(0, batch, 1_000).unwrap();
+    assert_eq!(
+        signed.body.payload,
+        Action::Transfer(
+            first(),
+            Transfers::new(vec![transfer(2, 2), transfer(3, 15)]).unwrap()
+        )
+    );
+}
+
+#[test]
 fn test_a_payment_carries_the_metadata_it_names_and_none_otherwise() {
     let mut wallet = configured_wallet(vec![account(1), account(2), account(3)], CONFIG);
     for account in 0..3 {
@@ -1240,17 +1269,19 @@ fn test_a_reorg_back_to_a_pending_change_holds_its_account_again() {
 }
 
 #[test]
-fn test_an_overdraft_sends_the_account_all_its_balance_but_its_most_fees() {
+fn test_an_overdraft_sends_the_recipient_the_balance_less_maximum_fees() {
     // Account 0's transfer of 100 at nonce 0 awaits its release; a payment may not spend its
     // 100, and an overdraft does.
     let (wallet, _) = wallet_with_a_delayed_transfer();
     let balance = FUNDS - 300;
     let unsigned = wallet.prepare(0, OVERDRAW).unwrap();
     let most_fees = most_fees(&unsigned.body);
-    let address = wallet.address(0);
     assert_eq!(
         unsigned.body.payload,
-        Action::Transfer(first(), one_transfer(address, Amount(balance - most_fees)))
+        Action::Transfer(
+            first(),
+            one_transfer([9; 32].into(), Amount(balance - most_fees))
+        )
     );
     assert_eq!(unsigned.amounts, Amount(balance - most_fees));
     assert_eq!(
@@ -1894,6 +1925,7 @@ const CANCEL: Order = Order::Cancel {
 
 /// An overdraft at a price of 3 and a priority of 1.
 const OVERDRAW: Order = Order::Overdraw {
+    recipient: Address(Digest([9; 32])),
     price: GasPrice(3),
     priority: GasPrice(1),
 };

@@ -227,6 +227,9 @@ export const REFUSAL_NAMES: Readonly<Record<number, string>> = {
   26: "MARGIN_NOT_MET",
   27: "REPLACEMENT_NOT_ALLOWED",
   28: "TIP_MOVED",
+  29: "SELF_TRANSFER",
+  30: "DUPLICATE_RECIPIENT",
+  31: "INVALID_RECIPIENT_ORDER",
 };
 
 /**
@@ -602,6 +605,12 @@ function refusalText(code: string | undefined, message: string, data: Record<str
       return `a transaction calculation exceeds the protocol limit (${code})`;
     case "EMPTY_TRANSFER_LIST":
       return `the transfer list has no recipients (${code})`;
+    case "SELF_TRANSFER":
+      return `a transfer cannot pay its sender (${code})`;
+    case "DUPLICATE_RECIPIENT":
+      return `combine amounts for the same recipient (${code})`;
+    case "INVALID_RECIPIENT_ORDER":
+      return `sort recipients by increasing address (${code})`;
     case "ZERO_TRANSFER_AMOUNT":
       return `each transfer must have a positive amount (${code})`;
     case "NONCE_EXPIRED":

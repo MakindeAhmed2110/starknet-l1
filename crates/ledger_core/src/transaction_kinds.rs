@@ -1,5 +1,6 @@
 //! One signed account transaction format. See ACCOUNT_TX_DESIGN.md, part 1.
 
+use core::cmp::Ordering;
 use core::fmt;
 #[cfg(feature = "serde")]
 use serde::{Serialize, Serializer};
@@ -227,11 +228,15 @@ impl ActionBody {
     /// Returns the first invalid transfer, alert level or proposed policy condition.
     pub fn check(&self, enabled: SchemeSet) -> Result<(), ActionBodyError> {
         match &self.payload {
-            Action::Transfer(_, transfers) if transfers.is_empty() => {
-                Err(ActionBodyError::EmptyTransferList)
-            }
-            Action::Transfer(_, transfers) if !have_positive_amounts(transfers.as_slice()) => {
-                Err(ActionBodyError::ZeroTransferAmount)
+            Action::Transfer(_, transfers) => {
+                let entries = transfers.as_slice();
+                if entries.is_empty() {
+                    return Err(ActionBodyError::EmptyTransferList);
+                }
+                if !have_positive_amounts(entries) {
+                    return Err(ActionBodyError::ZeroTransferAmount);
+                }
+                check_recipients(self.sender, transfers)
             }
             Action::Alert(level) if !level.is_alert_level() => {
                 Err(ActionBodyError::InvalidAlertLevel)
@@ -239,7 +244,7 @@ impl ActionBody {
             Action::ChangeConfig(_, policy) => policy
                 .check_for_account(self.sender, enabled)
                 .map_err(ActionBodyError::InvalidPolicy),
-            Action::Transfer(..) | Action::Alert(_) => Ok(()),
+            Action::Alert(_) => Ok(()),
         }
     }
 
@@ -305,6 +310,26 @@ impl Decode for ActionBody {
     }
 }
 
+/// Check the signed recipient order without changing the payment the sender approved.
+///
+/// # Errors
+///
+/// Reject the sender anywhere in the list, then the first equal or descending pair.
+pub fn check_recipients(sender: Address, transfers: &Transfers) -> Result<(), ActionBodyError> {
+    let entries = transfers.as_slice();
+    if entries.iter().any(|entry| entry.recipient == sender) {
+        return Err(ActionBodyError::SelfTransfer);
+    }
+    for [left, right] in entries.array_windows() {
+        match left.recipient.cmp(&right.recipient) {
+            Ordering::Equal => return Err(ActionBodyError::DuplicateRecipient),
+            Ordering::Greater => return Err(ActionBodyError::InvalidRecipientOrder),
+            Ordering::Less => {}
+        }
+    }
+    Ok(())
+}
+
 /// A decoded body that cannot be included under the network's rules.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ActionBodyError {
@@ -312,6 +337,12 @@ pub enum ActionBodyError {
     EmptyTransferList,
     /// At least one listed recipient would receive zero units.
     ZeroTransferAmount,
+    /// The sender appears among the recipients.
+    SelfTransfer,
+    /// Two adjacent entries have the same recipient.
+    DuplicateRecipient,
+    /// A recipient address precedes its predecessor in byte order.
+    InvalidRecipientOrder,
     /// An alert must be zero or a delay from two hours through two weeks inclusive.
     InvalidAlertLevel,
     /// The proposed policy fails a rule for the sender or the network.
@@ -325,6 +356,9 @@ impl fmt::Display for ActionBodyError {
             Self::ZeroTransferAmount => {
                 formatter.write_str("every transfer amount must be positive")
             }
+            Self::SelfTransfer => formatter.write_str("the sender cannot be a recipient"),
+            Self::DuplicateRecipient => formatter.write_str("duplicate recipient"),
+            Self::InvalidRecipientOrder => formatter.write_str("recipient addresses must increase"),
             Self::InvalidAlertLevel => formatter.write_str("invalid watcher alert level"),
             Self::InvalidPolicy(error) => error.fmt(formatter),
         }

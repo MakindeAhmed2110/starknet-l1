@@ -29,7 +29,7 @@ export interface SentTransaction {
   /** The sender's nonce the transaction used. */
   nonce: number;
   /**
-   * Its transfers in body order, 1 to `MAX_TRANSFERS`; a recipient may appear more than once.
+   * Its transfers in strictly increasing address order, one per recipient.
    * None for a guardian setup, a config change or an alert.
    */
   transfers: SentTransfer[];

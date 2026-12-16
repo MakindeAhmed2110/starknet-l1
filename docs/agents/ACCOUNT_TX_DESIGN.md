@@ -149,10 +149,12 @@ refer to a missing row. The decoder accepts all known delay tags. Only
 0 and 3–9 are valid alert levels. The final body field is a metadata
 flag, 0 for absent or 1 followed by 32 bytes.
 
-Before signature and state checks, call `ActionBody::check`. It requires at
-least one transfer and a positive amount for every recipient, checks the
-alert level, or checks the proposed policy against the sender and enabled
-schemes. Checking whether the selected triplet exists needs the active policy.
+Before signature and state checks, call `ActionBody::check`. A transfer needs
+at least one recipient and every amount must be positive. The sender cannot
+be a recipient. Addresses must be strictly increasing by their 32 bytes, so
+each recipient appears once. Wallets combine amounts and sort before signing.
+For other actions, check the alert level or validate the proposed policy
+against the sender and enabled schemes. Checking whether the selected triplet exists needs the active policy.
 
 The caller supplies the network ID. Hash its eight little-endian bytes
 followed by the encoded body under `SNPQ/TX/ACTION/v0`. Both roles sign the

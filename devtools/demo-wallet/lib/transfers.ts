@@ -51,13 +51,3 @@ export function parseTransferLines(text: string): { rows: TransferDraft[] } | { 
 export function totalOf(amounts: readonly string[]): bigint {
   return amounts.reduce((sum, amount) => sum + BigInt(amount), 0n);
 }
-
-/** The recipients that appear more than once in `recipients`, each once, in first-seen order. */
-export function repeatedRecipients(recipients: readonly string[]): string[] {
-  const counts = new Map<string, number>();
-  for (const recipient of recipients) {
-    counts.set(recipient, (counts.get(recipient) ?? 0) + 1);
-  }
-  // A Map keeps the order keys were first set: the order the recipients first appear.
-  return [...counts].filter(([, count]) => count > 1).map(([recipient]) => recipient);
-}

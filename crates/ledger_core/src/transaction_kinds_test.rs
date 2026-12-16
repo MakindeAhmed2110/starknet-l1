@@ -218,6 +218,32 @@ fn test_body_check_rejects_empty_transfers_zero_amounts_and_non_alert_durations(
 }
 
 #[test]
+fn test_recipient_rules_check_the_sender_then_the_first_unordered_pair() {
+    let check = |addresses: &[u8]| {
+        let entries = addresses
+            .iter()
+            .map(|&byte| Transfer {
+                recipient: [byte; 32].into(),
+                amount: Amount(1),
+            })
+            .collect();
+        body(Action::Transfer(
+            TripletIndex::new(0).unwrap(),
+            list(entries),
+        ))
+        .check(SchemeSet::single(SignatureScheme::SlhBlake2s128s))
+    };
+    assert_eq!(check(&[1, 2, 3]), Ok(()));
+    assert_eq!(check(&[0x11]), Err(ActionBodyError::SelfTransfer));
+    assert_eq!(check(&[2, 1, 0x11]), Err(ActionBodyError::SelfTransfer));
+    assert_eq!(check(&[2, 2, 1]), Err(ActionBodyError::DuplicateRecipient));
+    assert_eq!(
+        check(&[1, 2, 1]),
+        Err(ActionBodyError::InvalidRecipientOrder)
+    );
+}
+
+#[test]
 fn test_largest_policy_change_with_two_full_signature_lists() {
     let scheme = SignatureScheme::SlhDsaSha2_128f;
     let first_key = |byte| PublicKey::new(scheme, &[byte; 32]).unwrap();

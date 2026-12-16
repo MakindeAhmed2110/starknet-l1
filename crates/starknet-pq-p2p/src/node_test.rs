@@ -3169,7 +3169,7 @@ fn a_sync_pass_asks_for_no_more_transactions_than_its_cap_and_never_splits_a_blo
     config.max_sync_txs_per_pass = 3;
     let mut node = node_with(config);
     let txs: Vec<Transaction> = (1..=5)
-        .map(|from| transaction(from, 0, 2, 1, 100))
+        .map(|from| transaction(from, 0, 2, from % 5 + 1, 100))
         .collect();
     let mut blocks = Vec::new();
     let mut parent = node.tip().hash;

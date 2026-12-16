@@ -20,6 +20,8 @@ export interface TransferRequest {
    * transaction, so the wallet sets it only to send one on purpose, with its checks off.
    */
   allowZeroAmounts?: boolean;
+  /** Exercise node rejection with checks off. */
+  allowSelfTransfer?: boolean;
   /** The transaction's metadata, `0x` and 64 hex digits; absent for none. */
   metadata?: string;
 }
@@ -35,6 +37,7 @@ export type ActionKindRequest =
       transfers: { recipient: string; amount: string }[];
       /** Whether a transfer may move nothing; absent means no. */
       allowZeroAmounts?: boolean;
+      allowSelfTransfer?: boolean;
     }
   | { kind: "changeConfig"; tripletIndex: number; proposedConfig: PolicyView }
   /** Sets the sender's alert level, 0 or 3 to 9: what a watchtower sends. */
@@ -79,7 +82,7 @@ export interface PreviewContext {
  * owner alone or, on an account with a guardian, the owner and the guardian.
  */
 export function paymentAction(request: TransferRequest, signingMode: SigningMode = "owner"): ActionRequest {
-  const { transfers, allowZeroAmounts, ...rest } = request;
+  const { transfers, allowZeroAmounts, allowSelfTransfer, ...rest } = request;
   return {
     ...rest,
     signingMode,
@@ -88,6 +91,7 @@ export function paymentAction(request: TransferRequest, signingMode: SigningMode
       tripletIndex: 0,
       transfers,
       ...(allowZeroAmounts === undefined ? {} : { allowZeroAmounts }),
+      ...(allowSelfTransfer === undefined ? {} : { allowSelfTransfer }),
     },
   };
 }

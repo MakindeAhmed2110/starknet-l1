@@ -82,12 +82,13 @@ impl FakeTxGenerator {
 
     /// `num_transfers`, at most three, transfers of 1 to 10,000 to random addresses.
     fn transfers_of(&mut self, num_transfers: u64) -> Transfers {
-        let transfers = (0..num_transfers)
+        let mut transfers: Vec<_> = (0..num_transfers)
             .map(|_| Transfer {
                 recipient: Address(self.rng.digest()),
                 amount: Amount((1 + self.rng.below(10_000)).into()),
             })
             .collect();
+        transfers.sort_unstable_by_key(|transfer| transfer.recipient);
         Transfers::new(transfers).expect("at most 3 transfers")
     }
 

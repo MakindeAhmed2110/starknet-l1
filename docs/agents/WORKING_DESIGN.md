@@ -195,6 +195,7 @@ through them (`Executor::apply_kinds`, item 34):
       add the larger of the row delay and the longest active watcher duration to
       the request timestamp. A zero wait takes effect in the same transaction.
     - **Transfers.** Require 1–16 positive payments with a representable sum.
+      Exclude the sender and require strictly increasing recipient address bytes.
       An immediate transfer must cover fees and amounts. A delayed request
       requires the fee alone and enters the queue with the current cancel count.
       The sender can spend its balance while waiting. A pending config change
@@ -1256,6 +1257,7 @@ A block is valid when every rule below holds. The rules split by what they read:
 | **Commitment**: the Merkle root of the transaction list (each transaction hash with its signer-list digest, item 35) equals the header's `tx_list_commitment`; no hash twice | header + list | stateless |
 | **Signer lists**. At most twelve distinct keys per role in canonical order. | committed transaction list | stateless |
 | **Amount**: every transfer has a positive amount | the block's transactions | stateless |
+| **Recipients**: 1–16 addresses in strictly increasing byte order, excluding the sender | the block's transactions | stateless |
 | **Price**: `base_price` is the value computed from the parent header's base price and gas; every transaction has `price ≥ base_price` | parent header, the block's transactions | stateless |
 | **Height**: `height` is the parent header's plus one (item 37) | parent header | stateless |
 | **Timestamp**: `timestamp` is greater than the parent header's and at most `MAX_BLOCK_TIMESTAMP`. A timestamp more than `F` ahead of the local clock is not a rule of the block but of when a node accepts it (6.3) | parent header | stateless |
@@ -1442,8 +1444,9 @@ below.
 
 1. Malformed or over the size limit → protocol violation (4.8).
 2. **Stateless checks.** Refuse disabled signature schemes and bodies that
-   fail `ActionBody::check`. An empty list, a zero transfer amount, an invalid
-   proposal or an unsupported alert level fails before reading the account.
+   fail `ActionBody::check`. Check the transfer list and amounts, the proposed
+   policy or the alert level before reading the account. A transfer cannot
+   pay its sender or name recipients out of order or more than once.
    The verifier supplies the local network ID when it computes the hash.
 3. **A pending block lists this copy** (`listed_by_pending`): its hash with the keys of its signatures
    (`tx_entry`, 2.0) → the block needs the copy whatever the tip's state says of it, so its authorization is

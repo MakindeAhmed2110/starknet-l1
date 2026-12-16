@@ -1,8 +1,7 @@
-use ledger_core::gas::RECORD_CREATE_GAS;
 use ledger_core::{
-    AccountPolicy, AccountPolicyState, Action, ActionBody, BLOCK_GAS_LIMIT, Delay, Digest,
-    GasEffect, Height, NetworkId, PreparationError, SchemeSet, SignaturePosition, SignerError,
-    TransactionVersion, action_gas, num_required_signatures,
+    AccountPolicy, AccountPolicyState, Action, ActionBody, ActionBodyError, BLOCK_GAS_LIMIT, Delay,
+    Digest, GasEffect, Height, NetworkId, PreparationError, SchemeSet, SignaturePosition,
+    SignerError, TransactionVersion, action_gas, num_required_signatures,
 };
 use proptest::prelude::*;
 
@@ -442,16 +441,17 @@ fn gas_charges_for_a_record_only_where_the_transfer_creates_it() {
 }
 
 #[test]
-fn two_transfers_of_one_transaction_to_a_new_address_create_it_once() {
+fn test_a_block_cannot_pay_the_same_recipient_twice_in_one_transaction() {
     let storage = funded(&[(1, FUNDS)]);
-    let executor = Executor::new(16);
+    let mut executor = Executor::new(16);
     let twice = transfer_body(address(1), 0, 0, &[(address(7), 1), (address(7), 2)]);
-    // As if the address had a record, and one record.
-    let one_record = gas_with(&twice, |_| true) + u128::from(RECORD_CREATE_GAS);
+    let tx = signed_by(1, twice);
     assert_eq!(
-        gas_at_tip(&executor, &storage, &signed_by(1, twice)),
-        one_record,
-        "one record"
+        apply(&mut executor, &storage, &block(9, 0), &[tx]),
+        Err(StateFailure::Tx {
+            index: 0,
+            failure: TxFailure::Body(ActionBodyError::DuplicateRecipient),
+        })
     );
 }
 
@@ -704,15 +704,17 @@ fn the_producers_income_cannot_be_spent_in_its_own_block_but_received_funds_can(
 }
 
 #[test]
-fn a_transfer_to_oneself_costs_only_the_fees() {
-    let mut storage = funded(&[(1, FUNDS)]);
+fn test_a_block_cannot_pay_the_sender() {
+    let storage = funded(&[(1, FUNDS)]);
     let mut executor = Executor::new(16);
     let txs = [transaction(1, 0, 1, 1, 400)];
-    let header = block(9, gas_updating(0));
-    storage.write(apply(&mut executor, &storage, &header, &txs).unwrap());
-    assert_eq!(balance(&executor, &storage, 1), FUNDS - 2 * gas_updating(0));
-    storage.write(revert(&mut executor, &storage, &header));
-    assert_eq!(balance(&executor, &storage, 1), FUNDS);
+    assert_eq!(
+        apply(&mut executor, &storage, &block(9, 0), &txs),
+        Err(StateFailure::Tx {
+            index: 0,
+            failure: TxFailure::Body(ActionBodyError::SelfTransfer),
+        })
+    );
 }
 
 #[test]

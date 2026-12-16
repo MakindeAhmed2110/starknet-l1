@@ -110,21 +110,14 @@ const _: () = assert!(
     "the gas of the widest counts the types hold fits a u64"
 );
 
-/// Counts distinct recipients in `transfers` for which `record_exists` returns false.
-/// Multiple transfers to the same new address create one account record.
+/// Counts recipients without a record. Valid transfers name each address once.
 pub fn num_new_recipients(
     transfers: &[Transfer],
     mut record_exists: impl FnMut(&Address) -> bool,
 ) -> usize {
     transfers
         .iter()
-        .enumerate()
-        .filter(|(index, transfer)| {
-            let paid_earlier = transfers[..*index]
-                .iter()
-                .any(|earlier| earlier.recipient == transfer.recipient);
-            !paid_earlier && !record_exists(&transfer.recipient)
-        })
+        .filter(|transfer| !record_exists(&transfer.recipient))
         .count()
 }
 
@@ -158,13 +151,10 @@ impl GasEffect {
         )
     }
 
-    /// A transfer that waits and pays for a record for every distinct recipient: the dearest
+    /// A transfer that waits and pays for a record for every recipient: the dearest
     /// effect `transfers` can have.
     fn delays_every_new_recipient(transfers: &Transfers) -> Self {
-        Self::delays_counts(
-            transfers.len(),
-            num_new_recipients(transfers.as_slice(), |_| false),
-        )
+        Self::delays_counts(transfers.len(), transfers.len())
     }
 
     /// A row of the queue that holds `num_transfers` transfers, of which the request pays for
@@ -180,7 +170,7 @@ impl GasEffect {
 
     /// A transfer that pays in its block: the effect of paying `transfers` in
     /// a state where `record_exists` says which addresses have an account record. A credit per
-    /// transfer, of which those to a distinct recipient with no record create it.
+    /// transfer, of which those to a recipient with no record create it.
     pub fn pays(transfers: &Transfers, record_exists: impl FnMut(&Address) -> bool) -> Self {
         // A list holds at most `MAX_RECIPIENTS` transfers, and creates at most one record for
         // each.

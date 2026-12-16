@@ -4,7 +4,7 @@ import { errorText } from "@/lib/errorText";
 import { useState } from "react";
 
 import { type ActiveAccount, fundedKeyRef } from "@/lib/accounts";
-import { describeAmountInputError, formatAmount, offeredPrice, parseAmountInput } from "@/lib/amounts";
+import { MAX_AMOUNT, describeAmountInputError, formatAmount, offeredPrice, parseAmountInput } from "@/lib/amounts";
 import { DELAY_SECONDS, formatDuration } from "@/lib/duration";
 import {
   type Expectation,
@@ -37,7 +37,7 @@ import {
   paymentAction,
 } from "@/lib/signer/protocol";
 import type { SignerClient } from "@/lib/signer/signerClient";
-import { MAX_TRANSFERS, type TransferDraft, parseTransferLines, repeatedRecipients, totalOf } from "@/lib/transfers";
+import { MAX_TRANSFERS, type TransferDraft, parseTransferLines, totalOf } from "@/lib/transfers";
 
 import { CopyChip } from "./Copy";
 import { FaultPicker } from "./FaultPicker";
@@ -80,8 +80,7 @@ interface Review {
   total: string;
   /** How many of the distinct recipients have no account record yet: each costs gas to create. */
   createdRecords: number;
-  /** The labels of recipients named more than once. */
-  repeated: string[];
+  combined: boolean;
   request: TransferRequest;
   /** Who signs: the owner, or the owner and the account's guardian. */
   signingMode: SigningMode;
@@ -162,7 +161,7 @@ export function SendSheet(props: SendSheetProps) {
     setStep({ kind: "form", error: undefined, busy: true });
     const warnings: string[] = [];
     try {
-      const transfers: ReviewedTransfer[] = [];
+      const byAddress = new Map<string, ReviewedTransfer>();
       for (const [index, { input, amount }] of checked.entries()) {
         let recipient: string;
         let label: string;
@@ -184,15 +183,20 @@ export function SendSheet(props: SendSheetProps) {
           if (!props.checksOff) return fail(text);
           warnings.push(text);
         }
-        transfers.push({ recipient, label, amount });
+        const previous = byAddress.get(recipient);
+        const combined = BigInt(previous?.amount ?? "0") + BigInt(amount);
+        if (combined > MAX_AMOUNT) return fail("The combined amount for a recipient is too large.");
+        byAddress.set(recipient, { recipient, label: previous?.label ?? label, amount: combined.toString() });
       }
-      const distinct = [...new Set(transfers.map((transfer) => transfer.recipient))];
+      // Fixed-width lowercase hex sorts in address byte order.
+      const recipients = [...byAddress.keys()].sort();
+      const transfers = recipients.map((address) => byAddress.get(address)!);
       // The sender read now, not at the last poll: a transfer that landed since would leave the
       // polled nonce behind, and the same transfer signed at it again is the one already sent.
       const guardian = props.me.guardian;
       const accounts = await props.api.accounts([
         props.me.address,
-        ...distinct,
+        ...recipients,
       ]);
       const read = (address: string): AccountState => accountIn(accounts, address);
       const mine = read(props.me.address);
@@ -213,11 +217,11 @@ export function SendSheet(props: SendSheetProps) {
       if (row && row.ownerThreshold !== 1) return fail("This wallet needs a one-owner transfer rule.");
       const signingMode: SigningMode = row?.guardianRequired && fault !== "withoutGuardian" ? "both" : "owner";
       if (signingMode === "both" && !guardian?.key) return fail("This wallet cannot sign with the required guardian.");
-      // Gas creates a record once per distinct recipient without one, however often it is paid.
-      const newRecipients = distinct.filter((address) => !read(address).exists);
+      const newRecipients = recipients.filter((address) => !read(address).exists);
       const createdRecords = newRecipients.length;
       const built: TransferRequest = {
         network: props.networkId,
+        ...(byAddress.has(props.me.address) ? { allowSelfTransfer: true } : {}),
         nonce: mine.nonce,
         price: offeredPrice(props.nextBasePrice),
         priority: "1",
@@ -247,7 +251,6 @@ export function SendSheet(props: SendSheetProps) {
         balance: mine.balance,
       });
 
-      const labelOf = new Map(transfers.map((transfer) => [transfer.recipient, transfer.label]));
       // The review shows the transfers as signed, the fault's amount included.
       const reviewed = transfers.map((transfer, index) => ({
         ...transfer,
@@ -259,9 +262,7 @@ export function SendSheet(props: SendSheetProps) {
           transfers: reviewed,
           total: totalOf(reviewed.map((transfer) => transfer.amount)).toString(),
           createdRecords,
-          repeated: repeatedRecipients(transfers.map((transfer) => transfer.recipient)).map(
-            (recipient) => labelOf.get(recipient) ?? shortAddress(recipient),
-          ),
+          combined: transfers.length < checked.length,
           request,
           signingMode,
           transferDelaySeconds: row && DELAY_SECONDS[row.delay],
@@ -566,12 +567,7 @@ function ReviewStep(props: {
           <span className="mono small">{shortAddress(review.transfers[0]?.recipient ?? "")}</span>
         </p>
       )}
-      {review.repeated.length > 0 && (
-        <p className="note">
-          {review.repeated.join(", ")} {review.repeated.length === 1 ? "appears" : "appear"} more than once. The chain
-          allows it: each transfer is paid on its own.
-        </p>
-      )}
+      {review.combined && <p className="note">Amounts for repeated recipients have been combined.</p>}
       <p className="note">{timingText(review, many)}</p>
       {review.signingMode === "both" && (
         <p className="note">

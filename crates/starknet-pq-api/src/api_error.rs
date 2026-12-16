@@ -87,6 +87,12 @@ pub enum ApiError {
     ReplacementNotAllowed { pool_tx: Option<TxHash> },
     /// The requested tip no longer matches the current chain tip.
     TipMoved { tip: TipRef },
+    /// A payment names its own sender.
+    SelfTransfer,
+    /// Two consecutive entries name the same recipient.
+    DuplicateRecipient,
+    /// The recipient addresses decrease at some position.
+    InvalidRecipientOrder,
     /// An internal failure. Its reason is logged locally and omitted from the response.
     Internal { reason: String },
 }
@@ -123,6 +129,9 @@ impl ApiError {
             Self::MarginNotMet { .. } => 26,
             Self::ReplacementNotAllowed { .. } => 27,
             Self::TipMoved { .. } => 28,
+            Self::SelfTransfer => 29,
+            Self::DuplicateRecipient => 30,
+            Self::InvalidRecipientOrder => 31,
             Self::Internal { .. } => INTERNAL_ERROR_CODE,
         }
     }
@@ -157,6 +166,9 @@ impl ApiError {
             Self::MarginNotMet { .. } => "MARGIN_NOT_MET",
             Self::ReplacementNotAllowed { .. } => "REPLACEMENT_NOT_ALLOWED",
             Self::TipMoved { .. } => "TIP_MOVED",
+            Self::SelfTransfer => "SELF_TRANSFER",
+            Self::DuplicateRecipient => "DUPLICATE_RECIPIENT",
+            Self::InvalidRecipientOrder => "INVALID_RECIPIENT_ORDER",
             Self::Internal { .. } => INTERNAL_ERROR_MSG,
         }
     }
@@ -211,6 +223,9 @@ impl ApiError {
             | Self::ArithmeticOverflow
             | Self::EmptyTransferList
             | Self::ZeroTransferAmount
+            | Self::SelfTransfer
+            | Self::DuplicateRecipient
+            | Self::InvalidRecipientOrder
             | Self::TransferBlocked
             | Self::InvalidAccountConfig
             | Self::ChangeDelayLongerThanPending

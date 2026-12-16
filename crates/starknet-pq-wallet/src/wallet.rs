@@ -16,8 +16,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ledger_core::transaction::total_amount;
-use ledger_core::transaction_kinds::Transaction;
+use ledger_core::transaction::{have_positive_amounts, total_amount};
+use ledger_core::transaction_kinds::{ActionBodyError, Transaction, check_recipients};
 use ledger_core::{
     AccountPolicy, AccountRecord, Action, ActionBody, Address, Amount, Delay, GasPrice, KeyHash,
     Metadata, NetworkId, Nonce, PolicyRef, RoleLists, SigningError, SigningKey, TransactionVersion,
@@ -52,6 +52,8 @@ pub struct WalletTimings {
 /// What a payment says besides who pays it and at which nonce.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Payment {
+    /// Before pricing and signing, the wallet sums amounts for each recipient
+    /// and sorts by address bytes. The signed order can differ from the input.
     pub transfers: Transfers,
     /// The most the transaction pays per unit of gas, base price and priority fee together.
     pub price: GasPrice,
@@ -77,16 +79,11 @@ pub enum Order {
         price: GasPrice,
         priority: GasPrice,
     },
-    /// One transfer from the account to itself of all its balance but the most the transfer
-    /// can cost in fees, at `price` and `priority` as in a [`Payment`]. Its block requests it,
-    /// since a request needs the balance to cover only the transfer's own fee and amounts, and
-    /// so it spends the amounts promised to the account's delayed transfers that await their
-    /// release, which no other order does. Once one of those is paid, the release phase that
-    /// reaches it drops it for insufficient funds, unless the account received enough
-    /// meanwhile to cover it as well. Reached first, it pays the account itself, and leaves the
-    /// balance as it was. The wallet sends nothing more from the account until the amounts
-    /// promised are within its balance again.
+    /// Promise the recipient the sender's balance less the maximum fee, even when some
+    /// funds are already promised to delayed payments. Inclusion requires only the fee.
+    /// The release fails if earlier payments leave too little for this one.
     Overdraw {
+        recipient: Address,
         price: GasPrice,
         priority: GasPrice,
     },
@@ -124,6 +121,8 @@ pub enum OrderError {
     /// The balance does not cover the most the transaction can cost on top of the amounts of
     /// the account's delayed transfers that await their release.
     BalanceNotCovered,
+    /// A transfer list violates a payment rule.
+    InvalidPayment(ActionBodyError),
     /// A different policy needs the first nonce for its setup change.
     SetupRequired,
     /// The setup change is only for a fresh account.
@@ -173,6 +172,7 @@ impl fmt::Display for OrderError {
                 "the account's last transaction is not included yet"
             ),
             Self::ChangePending => write!(formatter, "the account's config change is not due"),
+            Self::InvalidPayment(error) => error.fmt(formatter),
             Self::BalanceNotCovered => {
                 write!(formatter, "the balance does not cover the transaction")
             }
@@ -911,6 +911,7 @@ impl Wallet {
     ///
     /// # Errors
     ///
+    /// An empty payment, zero amount or self-payment returns [`OrderError::InvalidPayment`].
     /// At nonce zero, a requested policy different from the one in force must be
     /// installed first ([`OrderError::SetupRequired`]) with [`Order::Configure`].
     /// Cancel requires a change row one owner can sign alone ([`OrderError::NoCancelRow`]).
@@ -959,15 +960,16 @@ impl Wallet {
         {
             return Err(OrderError::SetupRequired);
         }
-        let overdraws = matches!(order, Order::Overdraw { .. });
+        let mut overdraft_recipient = None;
         let active = entry.config_in_force();
         let first = TripletIndex::new(0).expect("first row");
         let (payload, amounts, price, priority, metadata) = match order {
             Order::Pay(payment) => {
-                let total = total_amount(payment.transfers.as_slice())
-                    .ok_or(OrderError::BalanceNotCovered)?;
+                let transfers = combine_transfers(payment.transfers)?;
+                let total =
+                    total_amount(transfers.as_slice()).ok_or(OrderError::BalanceNotCovered)?;
                 (
-                    Action::Transfer(first, payment.transfers),
+                    Action::Transfer(first, transfers),
                     total,
                     payment.price,
                     payment.priority,
@@ -1000,13 +1002,20 @@ impl Wallet {
                     None,
                 )
             }
-            Order::Overdraw { price, priority } => (
-                Action::Transfer(first, one_transfer(entry.address, Amount(1))),
-                Amount(1),
+            Order::Overdraw {
+                recipient,
                 price,
                 priority,
-                None,
-            ),
+            } => {
+                overdraft_recipient = Some(recipient);
+                (
+                    Action::Transfer(first, one_transfer(recipient, Amount(1))),
+                    Amount(1),
+                    price,
+                    priority,
+                    None,
+                )
+            }
             Order::Recover { price, priority } => {
                 let recovery = entry
                     .account
@@ -1065,8 +1074,11 @@ impl Wallet {
             payload,
             metadata,
         };
+        if let Action::Transfer(_, transfers) = &body.payload {
+            check_recipients(entry.address, transfers).map_err(OrderError::InvalidPayment)?;
+        }
         let max_gas = action_max_gas(&body, num_signatures);
-        let (amounts, promised) = if overdraws {
+        let (amounts, promised) = if let Some(recipient) = overdraft_recipient {
             // The body's encoding is fixed-width, so its gas does not depend on the amount:
             // the stand-in's most is the transfer's. The overdraft is meant to spend the
             // amounts promised to the account's waiting transfers.
@@ -1077,7 +1089,7 @@ impl Wallet {
                 .checked_sub(most_fees)
                 .filter(|amount| *amount > Amount(0))
                 .ok_or(OrderError::BalanceNotCovered)?;
-            body.payload = Action::Transfer(first, one_transfer(entry.address, amount));
+            body.payload = Action::Transfer(first, one_transfer(recipient, amount));
             (amount, Some(Amount(0)))
         } else {
             // The amounts of the account's delayed transfers that await their release are
@@ -1257,6 +1269,36 @@ impl Wallet {
             dropped: self.dropped,
         }
     }
+}
+
+/// Combine amounts in address order before pricing and signing. The common single
+/// payment needs no allocation.
+fn combine_transfers(transfers: Transfers) -> Result<Transfers, OrderError> {
+    if transfers.is_empty() {
+        return Err(OrderError::InvalidPayment(
+            ActionBodyError::EmptyTransferList,
+        ));
+    }
+    if !have_positive_amounts(transfers.as_slice()) {
+        return Err(OrderError::InvalidPayment(
+            ActionBodyError::ZeroTransferAmount,
+        ));
+    }
+    if transfers.len() == 1 {
+        return Ok(transfers);
+    }
+    let mut totals = BTreeMap::new();
+    for transfer in transfers.as_slice() {
+        let total = totals.entry(transfer.recipient).or_insert(Amount(0));
+        *total = total
+            .checked_add(transfer.amount)
+            .ok_or(OrderError::BalanceNotCovered)?;
+    }
+    let entries = totals
+        .into_iter()
+        .map(|(recipient, amount)| Transfer { recipient, amount })
+        .collect();
+    Ok(Transfers::new(entries).expect("combining recipients cannot increase the list length"))
 }
 
 /// One transfer of `amount` to `recipient`.

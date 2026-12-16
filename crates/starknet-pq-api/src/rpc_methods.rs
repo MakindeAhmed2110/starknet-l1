@@ -278,6 +278,9 @@ fn rule_error(action: PolicyAction, failure: TxFailure) -> ApiError {
     match failure {
         TxFailure::Body(ActionBodyError::EmptyTransferList) => ApiError::EmptyTransferList,
         TxFailure::Body(ActionBodyError::ZeroTransferAmount) => ApiError::ZeroTransferAmount,
+        TxFailure::Body(ActionBodyError::SelfTransfer) => ApiError::SelfTransfer,
+        TxFailure::Body(ActionBodyError::DuplicateRecipient) => ApiError::DuplicateRecipient,
+        TxFailure::Body(ActionBodyError::InvalidRecipientOrder) => ApiError::InvalidRecipientOrder,
         TxFailure::Body(ActionBodyError::InvalidAlertLevel) => ApiError::InvalidAlertLevel,
         TxFailure::Body(ActionBodyError::InvalidPolicy(_)) => ApiError::InvalidAccountConfig,
         TxFailure::PriorityFeeAboveCap { priority, cap } => {

@@ -153,18 +153,26 @@ fn test_an_account_with_a_long_delay_cancels_a_payment_and_overdraws_another() {
         for account in [3, 7] {
             let payment = payments.payment(account, Nonce(nonce));
             let (price, priority) = (payment.price, payment.priority);
+            let [only] = payment.transfers.as_slice() else {
+                unreachable!("each fabricated payment has one transfer");
+            };
+            let recipient = only.recipient;
             let expected = match phase % 4 {
                 0 => Order::Pay(payment),
                 1 => Order::Cancel { price, priority },
                 2 => Order::Pay(Payment {
                     transfers: Transfers::new(vec![Transfer {
-                        recipient: payment.transfers.as_slice()[0].recipient,
+                        recipient,
                         amount: Amount(OVERDRAWN_AMOUNT),
                     }])
                     .unwrap(),
                     ..payment
                 }),
-                _ => Order::Overdraw { price, priority },
+                _ => Order::Overdraw {
+                    recipient,
+                    price,
+                    priority,
+                },
             };
             assert_eq!(payments.next_order(account, Nonce(nonce)), expected);
             assert_eq!(payments.is_urgent(account, Nonce(nonce)), nonce % 2 == 0);
@@ -298,6 +306,7 @@ fn test_the_overdrawn_amount_is_far_above_the_most_a_fake_payment_costs_in_fees(
         .send(
             3,
             Order::Overdraw {
+                recipient: accounts.address(0),
                 price: GasPrice(highest_price),
                 priority: GasPrice(u128::from(MAX_FAKE_PRIORITY)),
             },

@@ -78,6 +78,7 @@ fn test_signs_a_transfer_of_an_odd_account_with_account_0_as_its_guardian() {
                 amount: "1".to_owned(),
             }],
             allow_zero_amounts: false,
+            allow_self_transfer: false,
         },
     };
     let odd = WalletAccount::funded(7, 1, &[SLH_BLAKE2S]);

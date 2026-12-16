@@ -34,6 +34,7 @@ fn request(nonce: u64) -> ActionRequest {
                 amount: "1200000".to_owned(),
             }],
             allow_zero_amounts: false,
+            allow_self_transfer: false,
         },
     }
 }

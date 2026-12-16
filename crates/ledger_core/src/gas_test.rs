@@ -9,7 +9,7 @@ use crate::gas::{
     BALANCE_CHANGE_GAS, BLOCK_GAS_LIMIT, BODY_BYTE_GAS, DELAYED_ROW_GAS, Effect, GasEffect,
     KIND_GAS_MAX, MAX_DELAYED_TRANSFER_WEIGHT, NumRequiredSignatures, POLICY_BYTE_GAS,
     RECORD_CREATE_GAS, SIGNATURE_VERIFICATION_GAS, action_gas, action_least_gas, action_max_cost,
-    action_max_gas, delayed_transfer_weight, num_new_recipients, num_required_signatures,
+    action_max_gas, delayed_transfer_weight, num_required_signatures,
 };
 use crate::metadata::{METADATA_BYTES, Metadata};
 use crate::transaction::{MAX_RECIPIENTS, TxHash};
@@ -261,29 +261,19 @@ fn test_a_transfer_that_pays_now_pays_for_each_credit_and_each_new_record() {
         ),
         GasAmount(base + 500 + 20_000)
     );
-    // Three transfers, two of them to one new address, which is created once.
-    let repeated = Transfers::new(vec![transfer(1, 5), transfer(1, 7), transfer(2, 1)])
-        .expect("three transfers");
+    let batch = transfers(3);
+    let [first, _, _] = batch.as_slice() else {
+        panic!("the test batch contains three transfers");
+    };
+    let existing = first.recipient;
     assert_eq!(
-        GasEffect::pays(&repeated, |_| false),
+        GasEffect::pays(&batch, |address| *address == existing),
         GasEffect(Effect::PaysTransfers {
             num_transfers: 3,
             num_created_records: 2
         })
     );
-    let existing = transfer(2, 0).recipient;
-    assert_eq!(
-        GasEffect::pays(&repeated, |address| *address == existing),
-        GasEffect(Effect::PaysTransfers {
-            num_transfers: 3,
-            num_created_records: 1
-        })
-    );
-    // With no record there yet: 3 credits and 2 records.
-    assert_eq!(
-        GasEffect::pays(&repeated, |_| false).gas(),
-        3 * 500 + 2 * 20_000
-    );
+    assert_eq!(GasEffect::pays(&batch, |_| false).gas(), 3 * (500 + 20_000));
     // No transfers: nothing to pay for.
     assert_eq!(
         GasEffect::pays(&transfers(0), |_| false),
@@ -380,16 +370,13 @@ fn test_maximum_bounds_two_full_roles_and_the_heaviest_effect() {
 }
 
 #[test]
-fn test_transfer_gas_bounds_count_new_addresses_once() {
-    let repeated = action_body(Action::Transfer(
-        first(),
-        Transfers::new(vec![transfer(1, 5), transfer(1, 7), transfer(2, 1)]).unwrap(),
-    ));
+fn test_max_transfer_gas_includes_a_record_per_recipient() {
+    let batch = action_body(Action::Transfer(first(), transfers(3)));
     let least = GasAmount(50_000 + 221 * 16 + 500 + 3 * 500);
-    assert_eq!(action_least_gas(&repeated), least);
+    assert_eq!(action_least_gas(&batch), least);
     assert_eq!(
-        action_max_gas(&repeated, NumRequiredSignatures(2)),
-        GasAmount(least.0 + 50_000 + 20_000 + 2 * 20_000)
+        action_max_gas(&batch, NumRequiredSignatures(2)),
+        GasAmount(least.0 + 50_000 + 20_000 + 3 * 20_000)
     );
 }
 
@@ -603,21 +590,5 @@ proptest! {
         prop_assert!(weight <= MAX_DELAYED_TRANSFER_WEIGHT);
     }
 
-    /// The records a list of transfers creates, against a count over the set of its
-    /// recipients.
-    #[test]
-    fn test_new_recipients_are_counted_once_each(
-        recipients in prop::collection::vec(0u8..6, 0..=MAX_RECIPIENTS),
-        existing in prop::collection::hash_set(0u8..6, 0..6),
-    ) {
-        let list: Vec<Transfer> =
-            recipients.iter().map(|recipient| transfer(*recipient, 1)).collect();
-        let distinct_new: std::collections::HashSet<u8> = recipients
-            .iter()
-            .copied()
-            .filter(|recipient| !existing.contains(recipient))
-            .collect();
-        let exists = |address: &Address| existing.contains(&address.as_bytes()[0]);
-        prop_assert_eq!(num_new_recipients(&list, exists), distinct_new.len());
-    }
+
 }

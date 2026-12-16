@@ -168,14 +168,14 @@ describe("the signer in WebAssembly", () => {
     key.free();
   });
 
-  it("signs a transaction to several recipients, one repeated, that decodes back in order", () => {
+  it("signs a transaction to several recipients that decodes back in order", () => {
     const key = signer.WalletKey.funded(1n, 450, ["SLH-BLAKE2s-128s"]);
     const first = "0x" + "5a".repeat(32);
     const second = "0x" + "6b".repeat(32);
     const transfers = [
       { recipient: first, amount: "1000" },
       { recipient: second, amount: "20" },
-      { recipient: first, amount: "3" },
+      { recipient: "0x" + "7c".repeat(32), amount: "3" },
     ];
     const request = { network: 1, nonce: 4, price: "2", priority: "1", transfers };
     const signed = JSON.parse(signPayment(key, request));
@@ -184,7 +184,7 @@ describe("the signer in WebAssembly", () => {
     const view = JSON.parse(signer.decodeTransaction(signed.raw, 1n));
     expect(view).toMatchObject({ hash: signed.hash, sender: key.address, nonce: 4, transfers, signaturesVerify: true });
     // The gas of one transfer (53,000) with two more balance changes (500 each), 96 more body
-    // bytes (16 each) and one new account (20,000), counted once though it is paid twice.
+    // bytes (16 each) and one new account (20,000).
     const preview = JSON.parse(previewPayment(key, request, [first], "1", "1000000"));
     expect(preview.gas).toBe(53_000 + 2 * 500 + 96 * 16 + 20_000);
     expect(preview.totalAmount).toBe("1023");

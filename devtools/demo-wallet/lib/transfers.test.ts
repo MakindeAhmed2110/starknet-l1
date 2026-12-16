@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { MAX_TRANSFERS, parseTransferLines, repeatedRecipients, totalOf } from "./transfers";
+import { MAX_TRANSFERS, parseTransferLines, totalOf } from "./transfers";
 
 const address = "0x" + "ab".repeat(32);
 
@@ -52,14 +52,5 @@ describe("totalOf", () => {
   it("adds amounts past the range of a number", () => {
     expect(totalOf(["340282366920938463463374607431768211455", "1"])).toBe(2n ** 128n);
     expect(totalOf([])).toBe(0n);
-  });
-});
-
-describe("repeatedRecipients", () => {
-  it("names each recipient that appears more than once, once", () => {
-    expect(repeatedRecipients(["0xa", "0xb", "0xa", "0xc", "0xa", "0xb"])).toEqual(["0xa", "0xb"]);
-    // First appearance, not the order of the second: b repeats before a does.
-    expect(repeatedRecipients(["0xa", "0xb", "0xb", "0xa"])).toEqual(["0xa", "0xb"]);
-    expect(repeatedRecipients(["0xa", "0xb"])).toEqual([]);
   });
 });
