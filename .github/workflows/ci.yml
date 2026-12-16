@@ -5,6 +5,10 @@ on:
     branches: [main]
   pull_request:
   merge_group:
+  # Every test, whatever changed: the net under the per-change selection of `changes`.
+  schedule:
+    - cron: '0 2 * * *'
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'pull_request' && 'PR' || github.sha }}
@@ -18,6 +22,36 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # Which tests this change needs (`.github/scripts/test_selection.py`): the packages whose
+  # files changed and every package that depends on them, from cargo's dependency graph. A file
+  # the rules do not place, a change to the workspace or CI, a push to main, the nightly run and
+  # a manual run select everything.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      tests: ${{ steps.select.outputs.tests }}
+      packages: ${{ steps.select.outputs.packages }}
+      prover: ${{ steps.select.outputs.prover }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the merge base of the change
+      - id: select
+        env:
+          # `cargo metadata` only: the runner's stable toolchain, not the pinned one.
+          RUSTUP_TOOLCHAIN: stable
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          QUEUE_BASE: ${{ github.event.merge_group.base_sha }}
+          QUEUE_HEAD: ${{ github.event.merge_group.head_sha }}
+        run: |
+          case "$EVENT" in
+            pull_request) python3 .github/scripts/test_selection.py select --base "$PR_BASE" --head "$PR_HEAD" ;;
+            merge_group) python3 .github/scripts/test_selection.py select --base "$QUEUE_BASE" --head "$QUEUE_HEAD" ;;
+            *) python3 .github/scripts/test_selection.py select --all "a $EVENT run tests everything" ;;
+          esac
+
   lint:
     runs-on: ubuntu-latest
     steps:
@@ -35,6 +69,10 @@ jobs:
         run: |
           python3 -m unittest discover -s .github/scripts -p 'workspace_lints_test.py'
           python3 .github/scripts/workspace_lints.py
+      - name: The test selection's own tests
+        run: python3 -m unittest discover -s .github/scripts -p 'test_selection_test.py'
+      - name: Rust files that build paths to read are declared in .github/test-inputs.txt
+        run: python3 .github/scripts/test_selection.py check-inputs
       # The block producer library is the real producer, and the miner library the real miner:
       # neither links the fakes crate.
       - name: No fakes in the block producer and miner libraries
@@ -51,9 +89,12 @@ jobs:
   # runner. The build keeps only line tables of debug info (file and line in a panic), which
   # makes the archive the parts download several times smaller.
   test-build:
+    needs: changes
+    if: ${{ needs.changes.outputs.tests != 'none' }}
     runs-on: ubuntu-latest
     env:
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      PACKAGES: ${{ needs.changes.outputs.packages }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install toolchain from rust-toolchain.toml
@@ -64,7 +105,10 @@ jobs:
       - uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32 # v2.88.0
         with:
           tool: cargo-nextest
-      - run: cargo nextest archive --workspace --all-targets --locked --archive-file nextest-archive.tar.zst
+      # $PACKAGES is `--workspace` or `-p <package>` per selected package, split into words here.
+      - run: |
+          read -ra packages <<<"$PACKAGES"
+          cargo nextest archive "${packages[@]}" --all-targets --locked --archive-file nextest-archive.tar.zst
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: nextest-archive
@@ -77,13 +121,16 @@ jobs:
           # A re-run of this job in the same run uploads the archive again.
           overwrite: true
       # nextest does not run doctests.
-      - run: cargo test --doc --workspace --locked
+      - run: |
+          read -ra packages <<<"$PACKAGES"
+          cargo test --doc "${packages[@]}" --locked
 
   # One part of the tests each, dealt round-robin from the list (`slice:`), so the slow tests of
   # one binary spread over the parts. Every test runs in exactly one part, whatever the number
   # of parts.
   test-partition:
-    needs: test-build
+    needs: [changes, test-build]
+    if: ${{ needs.changes.outputs.tests != 'none' }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -100,19 +147,24 @@ jobs:
           name: nextest-archive
       # `cargo-nextest` directly: `cargo` here would make rustup install the pinned toolchain,
       # which running prebuilt tests does not need.
-      - run: cargo-nextest nextest run --archive-file nextest-archive.tar.zst --workspace-remap . --partition slice:${{ matrix.partition }}/${{ strategy.job-total }}
+      - run: cargo-nextest nextest run --archive-file nextest-archive.tar.zst --workspace-remap . --partition slice:${{ matrix.partition }}/${{ strategy.job-total }} --no-tests=pass
 
-  # The required check `test`: green only when the build, its doctests and every part passed.
+  # The required check `test`: green when the selection ran and either selected no tests or the
+  # build, its doctests and every part passed.
   test:
-    needs: [test-build, test-partition]
+    needs: [changes, test-build, test-partition]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     steps:
       - env:
+          CHANGES: ${{ needs.changes.result }}
+          SELECTED: ${{ needs.changes.outputs.tests }}
           BUILD: ${{ needs.test-build.result }}
           PARTITIONS: ${{ needs.test-partition.result }}
         run: |
-          echo "test-build: $BUILD, test-partition: $PARTITIONS"
+          echo "changes: $CHANGES ($SELECTED), test-build: $BUILD, test-partition: $PARTITIONS"
+          test "$CHANGES" = success
+          if [ "$SELECTED" = none ]; then exit 0; fi
           test "$BUILD" = success && test "$PARTITIONS" = success
 
   deny:
@@ -127,7 +179,9 @@ jobs:
       - run: cargo deny --locked check
 
   # The prover workspace, which builds on the proving repo's pinned nightly.
+  # Runs only when the change reaches the prover: its own files, or a root package it builds on.
   prover:
+    needs: changes
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -138,23 +192,35 @@ jobs:
       # runners of different CPUs.
       RUSTFLAGS: -C target-cpu=x86-64-v3
     steps:
+      - if: ${{ needs.changes.outputs.prover != 'true' }}
+        working-directory: .
+        run: echo "The change does not reach the prover workspace."
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ needs.changes.outputs.prover == 'true' }}
       - name: Install toolchain from prover/rust-toolchain.toml
+        if: ${{ needs.changes.outputs.prover == 'true' }}
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: ${{ needs.changes.outputs.prover == 'true' }}
         with:
           workspaces: prover
           cache-on-failure: true
       - uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32 # v2.88.0
+        if: ${{ needs.changes.outputs.prover == 'true' }}
         with:
           tool: cargo-nextest,cargo-deny
       - run: cargo fmt --all --check
+        if: ${{ needs.changes.outputs.prover == 'true' }}
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+        if: ${{ needs.changes.outputs.prover == 'true' }}
       # TEMP: the tests that prove are #[ignore]d and skipped until a larger runner is ready.
       - name: cargo nextest run (the tests that prove are skipped)
+        if: ${{ needs.changes.outputs.prover == 'true' }}
         run: cargo nextest run --workspace --all-targets --locked
       - run: cargo test --doc --workspace --locked
+        if: ${{ needs.changes.outputs.prover == 'true' }}
       - run: cargo deny --locked check
+        if: ${{ needs.changes.outputs.prover == 'true' }}
 
   # Scan the full history of the commit under test for committed secrets: on a pull request its
   # merge commit, in the merge queue the group's commit, on main its tip. Other branches are not

@@ -1,0 +1,18 @@
+# Files tests read from outside their own crate, so that a change to one runs those tests.
+# Each line: a path, or a directory ending in `/`, then the package whose tests read it, or
+# `prover` for the prover workspace.
+deploy/k8s/ starknet-pq-devnet
+Dockerfile starknet-pq-devnet
+prover/Dockerfile starknet-pq-devnet
+crates/starknet-pq-proof-verifier/tests/vectors/ prover
+
+# Rust files that build paths to read. A file that names `CARGO_MANIFEST_DIR` or has a string
+# starting with `../` must be listed here (`test_selection.py check-inputs` fails otherwise), and
+# every file it reads outside its crate must be listed above. Each line: `source`, then the file.
+source crates/ledger_core/src/slh_dsa_test.rs
+source crates/starknet-pq-devnet/src/metrics_endpoint_test.rs
+source crates/starknet-pq-devnet/tests/k8s_entrypoint.rs
+source crates/starknet-pq-devnet/tests/k8s_move_to_namespace.rs
+source crates/starknet-pq-devnet/tests/k8s_start_over.rs
+source prover/crates/circuit_proofs/tests/authorization_proof.rs
+source prover/crates/circuit_proofs/src/slh_circuit_test.rs
