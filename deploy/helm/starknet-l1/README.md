@@ -43,9 +43,12 @@ another network id, scheme, block interval, difficulty, funded accounts or proof
 another chain. Changing one of the first five on a running devnet makes a new chain, which the
 old volumes refuse.
 
-**Only one cluster runs the simulator, and only one the prover.** Two simulators sign
-different transactions for the same accounts and nonces, and two provers prove the same ranges.
-Set `simulator.enabled: false` and leave `prover.enabled: false` in the other clusters.
+**Each cluster's simulator pays between accounts of its own, and only one cluster runs the
+prover.** Two simulators of one account sign different transactions for the same nonces, and two
+provers prove the same ranges. Give every simulator its own `simulator.firstAccount` and
+`simulator.accounts` (accounts 0 to 165, 166 to 332 and 333 to 499 of three clusters keep the
+top twelve to people), or set `simulator.enabled: false`; leave `prover.enabled: false` in all
+clusters but one.
 
 The values files, with their addresses and names of cloud resources, belong in a private
 repository, not this one. `values.example.yaml` shows one with placeholders.

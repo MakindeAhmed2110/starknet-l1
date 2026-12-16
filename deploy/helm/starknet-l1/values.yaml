@@ -86,17 +86,22 @@ miner:
     requests: {cpu: "1", memory: 64Mi}
     limits: {memory: 256Mi}
 
-# The transaction simulator, which signs payments between the funded accounts. Run it in ONE
-# cluster of the network only: two sign different transactions for the same accounts and
+# The transaction simulator, which signs payments between the funded accounts. Every cluster
+# may run one, each on a range of accounts no other simulator of the network pays from
+# (`firstAccount`, `accounts`): two that share an account sign different transactions for its
 # nonces, and refuse each other's.
 simulator:
   enabled: true
-  # Payments per block interval.
+  # Payments per block interval, of this simulator: the network's load is the sum over the
+  # clusters that run one.
   txsPerBlock: 141
   # Each account's payments go to one producer.
   splitAccounts: true
-  # Pay only between the first accounts funded accounts and leave the others to people.
-  # Empty: all of them.
+  # Pay only between `accounts` funded accounts from index `firstAccount`, and leave the
+  # others to people and to the other clusters' simulators. Every cluster that runs one gives
+  # it a range of its own: two simulators of one account sign different transactions for the
+  # same nonces. Empty accounts: all of them from firstAccount.
+  firstAccount: 0
   accounts: 500
   storage:
     size: 20Gi
@@ -147,8 +152,9 @@ prover:
   rangesInFlight: ""
   reorgDepth: ""
   workers:
-    # As deploy/k8s/prover: the default 141 payments a minute keep about 3.3 workers busy, and
-    # the fourth catches up after a slow stretch.
+    # As deploy/k8s/prover: 141 payments a minute over the whole network keep about 3.3
+    # workers busy, and the fourth catches up after a slow stretch. Scale with the network's
+    # total: three simulators at the default 141 each send 423 a minute, about 10 workers.
     replicas: 4
     resources:
       # As deploy/k8s/prover: a worker peaks near 93 GiB under the standard format, so it needs a

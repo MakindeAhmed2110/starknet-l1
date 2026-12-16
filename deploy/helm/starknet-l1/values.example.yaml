@@ -1,8 +1,8 @@
 # An example of one cluster's values: the cluster that runs producer 1. Every address, name
 # and registry here is a placeholder (203.0.113.0/24 is reserved for documentation); the real
 # values files live outside this repository. The other clusters' files differ only in
-# producer.number, producer.p2pIP, peers, api.globalStaticIPName and which one enables the
-# simulator and the prover. network and ports must be the same in all of them.
+# producer.number, producer.p2pIP, peers, api.globalStaticIPName, the simulator's accounts and
+# which one enables the prover. network and ports must be the same in all of them.
 images:
   producer: {repository: REGISTRY/spq-devnet, tag: TAG}
   miner: {repository: REGISTRY/spq-devnet, tag: TAG}
@@ -34,9 +34,12 @@ producer:
 mining:
   existingSecret: spq-mining
 
-# This cluster runs the network's only simulator.
+# This cluster's simulator pays between accounts 0 to 165; the other clusters' take 166 to 332
+# and 333 to 499.
 simulator:
   enabled: true
+  firstAccount: 0
+  accounts: 166
 
 api:
   globalStaticIPName: example-api-address
@@ -44,3 +47,6 @@ api:
 
 prover:
   enabled: true
+  workers:
+    # Three simulators at 141 payments a minute each (values.yaml).
+    replicas: 10
