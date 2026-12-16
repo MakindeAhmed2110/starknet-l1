@@ -12,30 +12,24 @@ fn tx_id(byte: u8) -> TxHash {
     TxHash::from([byte; 32])
 }
 
-fn outcome(byte: u8, effect: ReleaseEffect) -> ReleaseOutcome {
-    ReleaseOutcome {
+fn final_release(byte: u8, outcome: ReleaseOutcome) -> FinalRelease {
+    FinalRelease {
         tx_id: tx_id(byte),
-        effect,
+        outcome,
     }
 }
 
-/// One outcome of each effect, and a second release: five, an odd number.
-fn five_outcomes() -> Vec<ReleaseOutcome> {
+fn five_outcomes() -> Vec<FinalRelease> {
     vec![
-        outcome(1, ReleaseEffect::Released),
-        outcome(
-            2,
-            ReleaseEffect::Rescheduled {
-                release_time: 1_800_000_060,
-            },
-        ),
-        outcome(3, ReleaseEffect::DroppedCanceled),
-        outcome(4, ReleaseEffect::DroppedInsufficientFunds),
-        outcome(5, ReleaseEffect::Released),
+        final_release(1, ReleaseOutcome::Accepted),
+        final_release(2, ReleaseOutcome::Rejected),
+        final_release(3, ReleaseOutcome::Rejected),
+        final_release(4, ReleaseOutcome::Accepted),
+        final_release(5, ReleaseOutcome::Accepted),
     ]
 }
 
-fn leaf(outcome: &ReleaseOutcome) -> Digest {
+fn leaf(outcome: &FinalRelease) -> Digest {
     ledger_hash(RELEASE_LEAF_TAG, &[&outcome.encode()])
 }
 
@@ -44,131 +38,45 @@ fn node(left: Digest, right: Digest) -> Digest {
 }
 
 #[test]
-fn test_an_outcome_encodes_as_the_id_the_effect_and_a_reschedule_s_time() {
-    let mut released = vec![7; 32];
-    released.push(0);
-    assert_eq!(outcome(7, ReleaseEffect::Released).encode(), released);
-
-    let mut rescheduled = vec![7; 32];
-    rescheduled.push(1);
-    rescheduled.extend_from_slice(&0x0102_0304_0506_0708_u64.to_le_bytes());
+fn test_final_release_is_an_id_and_one_outcome_byte() {
+    let mut bytes = vec![7; 32];
     assert_eq!(
-        outcome(
-            7,
-            ReleaseEffect::Rescheduled {
-                release_time: 0x0102_0304_0506_0708
-            }
-        )
-        .encode(),
-        rescheduled
-    );
-    assert_eq!(rescheduled.len(), 41);
-
-    let mut dropped_canceled = vec![7; 32];
-    dropped_canceled.push(2);
-    assert_eq!(
-        outcome(7, ReleaseEffect::DroppedCanceled).encode(),
-        dropped_canceled
-    );
-
-    let mut dropped_for_funds = vec![7; 32];
-    dropped_for_funds.push(3);
-    assert_eq!(
-        outcome(7, ReleaseEffect::DroppedInsufficientFunds).encode(),
-        dropped_for_funds
-    );
-}
-
-#[test]
-fn test_an_outcome_decodes_from_its_encoding_and_refuses_an_unknown_effect_or_a_cut_one() {
-    for outcome in five_outcomes() {
-        assert_eq!(
-            decode_exact::<ReleaseOutcome>(&outcome.encode()),
-            Ok(outcome)
-        );
-    }
-    // Effect 4 names no effect.
-    let mut unknown_effect = vec![7; 32];
-    unknown_effect.push(4);
-    assert_eq!(
-        decode_exact::<ReleaseOutcome>(&unknown_effect),
-        Err(DecodeError::UnknownTag {
-            type_name: "ReleaseEffect",
-            tag: 4
-        })
-    );
-    // A reschedule whose time is cut a byte short, an outcome with no effect, and no bytes.
-    let rescheduled = outcome(
-        7,
-        ReleaseEffect::Rescheduled {
-            release_time: 1_800_000_060,
-        },
-    )
-    .encode();
-    assert_eq!(
-        decode_exact::<ReleaseOutcome>(&rescheduled[..40]),
-        Err(DecodeError::UnexpectedEnd {
-            needed: 8,
-            remaining: 7
-        })
-    );
-    assert_eq!(
-        decode_exact::<ReleaseOutcome>(&[7; 32]),
+        decode_exact::<FinalRelease>(&bytes),
         Err(DecodeError::UnexpectedEnd {
             needed: 1,
             remaining: 0
         })
     );
+    for (tag, result) in [(0, ReleaseOutcome::Accepted), (1, ReleaseOutcome::Rejected)] {
+        bytes.truncate(32);
+        bytes.push(tag);
+        let release = final_release(7, result);
+        assert_eq!(release.encode(), bytes);
+        assert_eq!(decode_exact::<FinalRelease>(&bytes), Ok(release));
+    }
+    bytes[32] = 2;
     assert_eq!(
-        decode_exact::<ReleaseOutcome>(&[]),
-        Err(DecodeError::UnexpectedEnd {
-            needed: 32,
-            remaining: 0
+        decode_exact::<FinalRelease>(&bytes),
+        Err(DecodeError::UnknownTag {
+            type_name: "ReleaseOutcome",
+            tag: 2
         })
     );
 }
 
 #[test]
-fn test_an_entry_encodes_as_its_sender_then_its_outcome_and_refuses_a_cut_sender() {
-    let released = ReleaseListEntry {
-        sender: Address::from([0xa1; 32]),
-        outcome: outcome(7, ReleaseEffect::Released),
-    };
-    let rescheduled = ReleaseListEntry {
-        sender: Address::from([0xa2; 32]),
-        outcome: outcome(
-            8,
-            ReleaseEffect::Rescheduled {
-                release_time: 1_800_000_060,
-            },
-        ),
-    };
-    for entry in [released, rescheduled] {
-        let mut expected = entry.sender.encode();
-        expected.extend_from_slice(&entry.outcome.encode());
-        assert_eq!(entry.encode(), expected);
-        assert_eq!(decode_exact::<ReleaseListEntry>(&expected), Ok(entry));
-    }
-    assert_eq!(released.encode().len(), 65);
-    assert_eq!(rescheduled.encode().len(), 73);
-    // The commitment covers the outcomes alone, in order.
+fn test_an_entry_refuses_a_cut_id_or_an_unknown_effect() {
     assert_eq!(
-        outcomes_of(&[released, rescheduled]),
-        vec![released.outcome, rescheduled.outcome]
-    );
-    assert_eq!(outcomes_of(&[]), vec![]);
-    // A sender cut a byte short, and an entry whose outcome names no effect.
-    assert_eq!(
-        decode_exact::<ReleaseListEntry>(&[0xa1; 31]),
+        decode_exact::<ReleaseListEntry>(&[0; 31]),
         Err(DecodeError::UnexpectedEnd {
             needed: 32,
             remaining: 31
         })
     );
-    let mut unknown_effect = released.encode();
-    unknown_effect[64] = 4;
+    let mut bytes = vec![7; 32];
+    bytes.push(4);
     assert_eq!(
-        decode_exact::<ReleaseListEntry>(&unknown_effect),
+        decode_exact::<ReleaseListEntry>(&bytes),
         Err(DecodeError::UnknownTag {
             type_name: "ReleaseEffect",
             tag: 4
@@ -176,11 +84,36 @@ fn test_an_entry_encodes_as_its_sender_then_its_outcome_and_refuses_a_cut_sender
     );
 }
 
+#[test]
+fn test_reschedules_and_rejection_reasons_stay_local() {
+    let entry = |id, effect| ReleaseListEntry {
+        tx_id: tx_id(id),
+        effect,
+    };
+    let rescheduled = entry(2, ReleaseEffect::Rescheduled { release_time: 17 });
+    assert_eq!(
+        release_commitment(&outcomes_of(&[rescheduled])),
+        release_commitment(&[])
+    );
+    let entries = [
+        entry(3, ReleaseEffect::DroppedCanceled),
+        rescheduled,
+        entry(1, ReleaseEffect::Released),
+        entry(4, ReleaseEffect::DroppedInsufficientFunds),
+    ];
+    assert_eq!(
+        outcomes_of(&entries),
+        [
+            final_release(3, ReleaseOutcome::Rejected),
+            final_release(1, ReleaseOutcome::Accepted),
+            final_release(4, ReleaseOutcome::Rejected),
+        ]
+    );
+}
+
 proptest! {
-    /// Any outcome, and any entry of it, decodes back from its encoding.
     #[test]
-    fn test_any_outcome_and_entry_round_trip(
-        sender_bytes in any::<[u8; 32]>(),
+    fn test_any_entry_round_trips(
         tx_id_bytes in any::<[u8; 32]>(),
         effect_number in 0..4_u8,
         release_time in any::<u64>(),
@@ -191,15 +124,7 @@ proptest! {
             2 => ReleaseEffect::DroppedCanceled,
             _ => ReleaseEffect::DroppedInsufficientFunds,
         };
-        let outcome = ReleaseOutcome {
-            tx_id: TxHash::from(tx_id_bytes),
-            effect,
-        };
-        prop_assert_eq!(decode_exact::<ReleaseOutcome>(&outcome.encode()), Ok(outcome));
-        let entry = ReleaseListEntry {
-            sender: Address::from(sender_bytes),
-            outcome,
-        };
+        let entry = ReleaseListEntry { tx_id: TxHash::from(tx_id_bytes), effect };
         prop_assert_eq!(decode_exact::<ReleaseListEntry>(&entry.encode()), Ok(entry));
     }
 
@@ -209,7 +134,7 @@ proptest! {
     fn test_any_bytes_decode_to_an_outcome_only_as_its_encoding(
         bytes in proptest::collection::vec(any::<u8>(), 30..45),
     ) {
-        if let Ok(outcome) = decode_exact::<ReleaseOutcome>(&bytes) {
+        if let Ok(outcome) = decode_exact::<FinalRelease>(&bytes) {
             prop_assert_eq!(outcome.encode(), bytes);
         }
     }
@@ -217,7 +142,7 @@ proptest! {
     /// The same of an entry.
     #[test]
     fn test_any_bytes_decode_to_an_entry_only_as_its_encoding(
-        bytes in proptest::collection::vec(any::<u8>(), 62..77),
+        bytes in proptest::collection::vec(any::<u8>(), 30..45),
     ) {
         if let Ok(entry) = decode_exact::<ReleaseListEntry>(&bytes) {
             prop_assert_eq!(entry.encode(), bytes);
@@ -239,7 +164,7 @@ fn test_the_commitment_of_no_outcome_is_the_constant_root_of_the_empty_list() {
 
 #[test]
 fn test_the_commitment_of_one_outcome_is_its_leaf() {
-    let released = outcome(1, ReleaseEffect::Released);
+    let released = final_release(1, ReleaseOutcome::Accepted);
     assert_eq!(release_commitment(&[released]), leaf(&released));
     assert_eq!(
         release_commitment(&[released]).to_string(),
@@ -247,7 +172,7 @@ fn test_the_commitment_of_one_outcome_is_its_leaf() {
     );
     // The effect is under the root: the same transfer, dropped, has another.
     assert_ne!(
-        release_commitment(&[outcome(1, ReleaseEffect::DroppedCanceled)]),
+        release_commitment(&[final_release(1, ReleaseOutcome::Rejected)]),
         release_commitment(&[released])
     );
     // And it is no leaf of a transaction list.
@@ -268,7 +193,7 @@ fn test_the_commitment_of_an_odd_number_of_outcomes_carries_the_last_up() {
     assert_eq!(release_commitment(&outcomes), expected);
     assert_eq!(
         release_commitment(&outcomes).to_string(),
-        "2d420650144a2bdbc0629e0f12986d7eac6b6f4b0b3e5d36171cdb93cdac0757"
+        "b9e9f2188399403c30c0fdb278a85b2b13205fcebac262015020926b8e0032c2"
     );
     let three = &outcomes[..3];
     assert_eq!(
@@ -277,24 +202,18 @@ fn test_the_commitment_of_an_odd_number_of_outcomes_carries_the_last_up() {
     );
     assert_eq!(
         release_commitment(three).to_string(),
-        "9a3143775198ace8c11c565169428b3857bf438132dcd3768a6f7b7026ea78ce"
+        "ff01f6eba7aaee96d93ad84f44b9b879bf63d994c81f650a129797ef34631a43"
     );
 }
 
 #[test]
-fn test_the_commitment_covers_the_order_the_time_and_the_number_of_outcomes() {
+fn test_the_commitment_covers_the_order_and_number_of_outcomes() {
     let outcomes = five_outcomes();
     let root = release_commitment(&outcomes);
 
     let mut swapped = outcomes.clone();
     swapped.swap(0, 4);
     assert_ne!(release_commitment(&swapped), root);
-
-    let mut later = outcomes.clone();
-    later[1].effect = ReleaseEffect::Rescheduled {
-        release_time: 1_800_000_061,
-    };
-    assert_ne!(release_commitment(&later), root);
 
     let mut repeated = outcomes.clone();
     repeated.push(outcomes[4]);
@@ -317,8 +236,11 @@ fn test_a_path_verifies_its_outcome_under_its_header_alone() {
         // effect of this one.
         let other_outcome = outcomes[(outcome_index + 1) % outcomes.len()];
         assert!(!path.verifies(&other_outcome, block_header.release_commitment));
-        let other_effect = ReleaseOutcome {
-            effect: ReleaseEffect::Rescheduled { release_time: 9 },
+        let other_effect = FinalRelease {
+            outcome: match outcome.outcome {
+                ReleaseOutcome::Accepted => ReleaseOutcome::Rejected,
+                ReleaseOutcome::Rejected => ReleaseOutcome::Accepted,
+            },
             ..*outcome
         };
         assert!(!path.verifies(&other_effect, block_header.release_commitment));

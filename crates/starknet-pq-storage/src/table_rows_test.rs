@@ -5,7 +5,7 @@ use ledger_core::{
 use proptest::prelude::*;
 use starknet_pq_p2p::authorization_record::{KeyBits, SignerKeys};
 use starknet_pq_p2p::hash::{Address, TxHash};
-use starknet_pq_p2p::release_outcome::{ReleaseEffect, ReleaseListEntry, ReleaseOutcome};
+use starknet_pq_p2p::release_outcome::{ReleaseEffect, ReleaseListEntry};
 use starknet_pq_p2p::tx_list_entry::{EntryKeys, TxListEntry};
 use starknet_pq_pow::compact_target::CompactTarget;
 
@@ -92,31 +92,23 @@ fn test_a_block_signer_keys_row_is_a_count_and_two_bytes_a_transaction() {
 }
 
 #[test]
-fn test_a_block_releases_row_is_a_count_and_each_sender_and_outcome_as_the_commitment_encodes_it() {
+fn test_a_block_releases_row_records_each_id_and_local_effect() {
     let releases = vec![
         ReleaseListEntry {
-            sender: Address::from([0xa1; 32]),
-            outcome: ReleaseOutcome {
-                tx_id: TxHash::from([1; 32]),
-                effect: ReleaseEffect::Released,
-            },
+            tx_id: TxHash::from([1; 32]),
+            effect: ReleaseEffect::Released,
         },
         ReleaseListEntry {
-            sender: Address::from([0xa2; 32]),
-            outcome: ReleaseOutcome {
-                tx_id: TxHash::from([2; 32]),
-                effect: ReleaseEffect::Rescheduled {
-                    release_time: 0x0102_0304_0506_0708,
-                },
+            tx_id: TxHash::from([2; 32]),
+            effect: ReleaseEffect::Rescheduled {
+                release_time: 0x0102_0304_0506_0708,
             },
         },
     ];
     let bytes = encode_block_releases(&releases);
     let mut expected = vec![2, 0, 0, 0];
-    expected.extend_from_slice(&[0xa1; 32]);
     expected.extend_from_slice(&[1; 32]);
     expected.push(0);
-    expected.extend_from_slice(&[0xa2; 32]);
     expected.extend_from_slice(&[2; 32]);
     expected.push(1);
     expected.extend_from_slice(&0x0102_0304_0506_0708_u64.to_le_bytes());

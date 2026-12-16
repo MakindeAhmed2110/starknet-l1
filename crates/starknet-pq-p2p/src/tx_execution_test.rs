@@ -10,13 +10,14 @@ use proptest::prelude::*;
 use crate::authorization_record::{KeyBits, RecordSigners, SignerKeys};
 use crate::executor::StateFailure;
 use crate::hash::Address;
+use crate::release_outcome::ReleaseListEntry;
 use crate::storage::{
     AccountConfig, AccountDefinition, AccountRecord, AlertLevel, StateRow, Storage,
 };
 use crate::test_world::{
-    Applied, DAY, FUNDS, HOUR, MIN_TRANSFER_DELAY, PRODUCER, REWARD, START, STEPS, TIP_CAP,
-    TestAccount, Tx, World, account, account_of, alert, change, fee, fresh, guarded, key_hash,
-    params, params_with, plain, record, tower, transfer, transfers, trivial_change,
+    DAY, FUNDS, HOUR, MIN_TRANSFER_DELAY, PRODUCER, REWARD, START, STEPS, TIP_CAP, TestAccount, Tx,
+    World, account, account_of, alert, change, fee, fresh, guarded, key_hash, params, params_with,
+    plain, record, tower, transfer, transfers, trivial_change,
 };
 use crate::transaction::{Amount, Nonce};
 use crate::transfer_status::DelayedRequest;
@@ -884,28 +885,19 @@ fn test_metadata_changes_no_state_but_the_fee_of_its_bytes() {
         // does the same.
         let released_without = world_without.apply(release_time, &[]).unwrap();
         let released_with = world_with.apply(release_time, &[]).unwrap();
-        let ids_of = |applied: &Applied| -> Vec<_> {
-            applied
+        let released_as = |tx: &Tx| -> Vec<_> {
+            released_without
                 .releases
                 .iter()
-                .map(|release| {
-                    (
-                        release.sender,
-                        release.outcome.tx_id,
-                        release.outcome.effect,
-                    )
+                .map(|release| ReleaseListEntry {
+                    tx_id: tx.tx_id(),
+                    ..*release
                 })
                 .collect()
         };
-        let released_as = |tx: &Tx| -> Vec<_> {
-            ids_of(&released_without)
-                .into_iter()
-                .map(|(sender, _, effect)| (sender, tx.tx_id(), effect))
-                .collect()
-        };
         assert_eq!(released_without.releases.len(), num_queued, "{what}");
-        assert_eq!(ids_of(&released_without), released_as(&without), "{what}");
-        assert_eq!(ids_of(&released_with), released_as(&with), "{what}");
+        assert_eq!(released_without.releases, released_as(&without), "{what}");
+        assert_eq!(released_with.releases, released_as(&with), "{what}");
         assert_eq!(world_with.queue(), vec![], "{what}");
         assert_eq!(
             world_with.storage.state_rows(),

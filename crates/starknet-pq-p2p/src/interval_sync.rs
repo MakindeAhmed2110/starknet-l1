@@ -120,7 +120,7 @@ struct IntervalCheck {
     /// reached.
     block_writes: Vec<Vec<WriteOp>>,
     /// Each delayed transfer the release phase of each block examined, in order, with its
-    /// sender and what became of it.
+    /// ID and local effect, including a new deadline for each reschedule.
     block_releases: Vec<Vec<ReleaseListEntry>>,
     /// The executor that executed the blocks: its cache of account records is the state
     /// after the interval.

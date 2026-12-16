@@ -178,7 +178,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                      releases",
                 )
                 .iter()
-                .map(|release| release.outcome.tx_id),
+                .map(|release| release.tx_id),
         );
         let mut ops = self.executor.revert(&header, undo, &transfer_ids);
         self.undone_since_tip_change = true;

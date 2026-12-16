@@ -215,8 +215,8 @@ pub enum WriteOp {
         block_hash: BlockHash,
     },
     /// `block_releases[block_hash] = releases`, in the write that connects the block: each
-    /// delayed transfer its release phase examined, in order, with its sender and what became
-    /// of it (`docs/agents/ACCOUNT_TX_DESIGN.md`, 4.4). A local table, not state.
+    /// delayed transfer its release phase examined, in order, with its ID and local effect
+    /// (`docs/agents/ACCOUNT_TX_DESIGN.md`, 4.4). A local table, not state.
     PutBlockReleases {
         block_hash: BlockHash,
         releases: Vec<ReleaseListEntry>,
@@ -419,9 +419,8 @@ pub trait Storage: StateStorage {
     fn block_signer_keys(&self, block_hash: BlockHash) -> Option<Vec<SignerKeys>>;
 
     /// Each delayed transfer the release phase of a block of the current chain above genesis
-    /// examined, in order, with its sender and what became of it: the outcomes are the list
-    /// its header's `release_commitment` is the root of (`docs/agents/ACCOUNT_TX_DESIGN.md`,
-    /// 4.4). `None` for genesis and for any other block.
+    /// examined, in order, including reschedules. The ID identifies the status row
+    /// to delete on disconnect. Returns `None` for genesis and other branches.
     fn block_releases(&self, block_hash: BlockHash) -> Option<Vec<ReleaseListEntry>>;
 
     /// What each block of the current chain did with the delayed transfer `tx_id` requested,

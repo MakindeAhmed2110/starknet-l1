@@ -328,15 +328,13 @@ export type IncomingLookup =
   | "no bodies"
   | "too old";
 
-/**
- * The hashes of the transactions whose delayed transfers `blocks` released, other than those
- * `address` sent: one may have paid `address`, and its body is in the block that includes it.
- */
-export function releasedHashes(blocks: readonly (BlockInfo | undefined)[], address: string): string[] {
+// Skip known local rows before applying the limit on origin lookups.
+export function releasedHashes(blocks: readonly (BlockInfo | undefined)[], excluded: ReadonlySet<string>): string[] {
   return blocks.flatMap(
     (block) =>
-      block?.releases?.filter((release) => release.outcome === "released" && release.sender !== address).map((release) => release.hash) ??
-      [],
+      block?.releases
+        ?.filter((release) => release.outcome === "accepted" && !excluded.has(release.hash))
+        .map((release) => release.hash) ?? [],
   );
 }
 
@@ -356,8 +354,7 @@ function releasedTo(
   excluded: ReadonlySet<string>,
 ): IncomingTransfer[] | "reading" | "no bodies" {
   const found: IncomingTransfer[] = [];
-  for (const hash of releasedHashes([releaseBlock], address)) {
-    if (excluded.has(hash)) continue;
+  for (const hash of releasedHashes([releaseBlock], excluded)) {
     const height = origins.get(hash);
     if (height === null) continue;
     const origin = height === undefined ? undefined : held.get(height);
@@ -365,7 +362,7 @@ function releasedTo(
     if (origin.transactions === undefined) return "no bodies";
     const position = origin.transactions.findIndex((tx) => tx.hash === hash);
     const tx = origin.transactions[position];
-    if (tx === undefined) continue;
+    if (tx === undefined || tx.sender === address) continue;
     for (const transfer of tx.transfers) {
       if (transfer.recipient === address) {
         found.push({ txHash: hash, sender: tx.sender, amount: transfer.amount, height, position, releasedAt: releaseBlock.height });

@@ -278,7 +278,7 @@ through them (`Executor::apply_kinds`, item 34):
       (the row is written again under that point); **dropped for insufficient funds** when the sender's
       balance is below the sum of its amounts, and then nothing is paid, not a part; **released**
       otherwise: the sender is debited and each recipient credited. The phase charges nothing. The
-      header's `release_commitment` is the Merkle root of the outcomes in order (6.1), and a block whose
+      header's `release_commitment` is the Merkle root of final outcomes in order (6.1), and a block whose
       field is not what the node's own phase gives is invalid. A state that breaks its own rules under
       the phase (a row whose sender has no config row, amounts that do not fit), or a
       credit that overflows a recipient's balance, makes the block invalid with a typed failure; no
@@ -1427,7 +1427,7 @@ A block is valid when every rule below holds. The rules split by what they read:
 | **Price**: `base_price` is the value computed from the parent header's base price and gas; every transaction has `price ≥ base_price` | parent header, the block's transactions | stateless |
 | **Timestamp**: `timestamp` is greater than the parent header's and at most `MAX_BLOCK_TIMESTAMP`. A timestamp more than `F` ahead of the local clock is not a rule of the block but of when a node accepts it (6.3) | parent header | stateless |
 | **Authorization**: every signature of the transaction verifies on the body's hash under its key, in one of the network's signature schemes (verified once, on arrival, 4.4), and the hashes of those keys are signers the sender's config in force accepts for the action (item 30) | account state, the transaction | the signatures stateless; the signers **state** |
-| **Release**: the header's `release_commitment` is the root of the outcomes of the block's release phase (item 30) | account state, the queue of delayed transfers | **state** |
+| **Release**: the header's `release_commitment` is the root of the final outcomes of the block's release phase (item 30) | account state, the queue of delayed transfers | **state** |
 | **Nonce**: each transaction's nonce equals its sender's nonce at that point of the block | account state | **state** |
 | **Balance**: each sender's balance at that point covers the transaction's debit: amounts sent + `gas × (base_price + priority_fee)` | account state | **state** |
 | **Gas**: the header's `gas` equals the sum of its transactions' gas, each computed in the state the transaction executes against; the total is `≤ block_gas_limit` | account state, the block's transactions | **state** |
@@ -1517,7 +1517,7 @@ record and does not read it. The node reads the record of a block it disconnects
 Operations:
 
 - **`apply_kinds(block, signers)`**, for the block after the tip (items 30 and 34). First the **release
-  phase** on the state the parent left, at the block's timestamp; the commitment to its outcomes must be the
+  phase** on the state the parent left, at the block's timestamp; the commitment to its final outcomes must be the
   header's `release_commitment` (6.1). Then each transaction in block order under the rules of item 30, with
   the keys the block's transaction list names for it (item 35), whatever copy the node holds: a copy the
   node verified on arrival (4.4) is the block's only when signed by those keys, and a row that holds the
@@ -1527,10 +1527,9 @@ Operations:
   in the cache until the whole block passed; E4 then writes them, with the block's undo record: the earlier
   value of every state row the block wrote, in key order. A phase or a transaction that fails leaves the
   state unchanged, and the block is reported invalid.
-  `block_fields` gives what a header of such a block must carry, its `gas` and its `release_commitment`,
-  with the priority fees its transactions credit, and `releases` the rows the phase examines, each with its
-  sender and its outcome; both
-  write nothing.
+  `block_fields` computes gas, priority fees and the root of final releases. `releases`
+  returns each ID and local effect in examination order, including reschedules.
+  Both leave storage unchanged.
 - **`revert(block, undo record)`**, for the tip block only, with the record the node read from `block_undo`.
   Write back the earlier value of every row in the record; a row whose earlier value is absent is deleted. It
   reads no transaction and no state. The state is then the one after the parent; E5 writes it and deletes the
@@ -2014,7 +2013,7 @@ this and needs a new decision.
 | `delayed_meta` | `"next_sequence_number"` → `u64` | The sequence number the next queued transfer takes (4.2), the one row of the table. No row = 0, where the counter starts. State after `chain_meta.tip`, changed only together with the tip. | E4, E5 |
 | `block_undo` | `block_hash` → `List[(state table, key, value before the block or absent)]`, in key order, one entry per row | The undo record of each block of the current chain (4.2): the state rows the block wrote, each as it was before the block. The state tables are `accounts`, `account_configs`, `delayed_transfers` and `delayed_meta`, so a key is an address, the 16 bytes of a queued transfer's key, or nothing for the one row of `delayed_meta`. On disk: a `u32` count, then per entry the table's tag byte (0 for `accounts`, 1 for `account_configs`, 2 for `delayed_transfers`, 3 for `delayed_meta`), the key, and a byte that is 0 for a row that was absent or 1 followed by the length-prefixed row, which for `delayed_meta` is the counter as 8 little-endian bytes. An unknown tag, entries out of key order, a repeated entry and an entry marked as a row that existed whose value is the one an absent row reads as (the empty record, or the counter at 0; no definition and no queued transfer have no value to carry) do not decode. Written when the block is connected, deleted when it is disconnected; a side-chain block has none. How far back they are kept: *open* (4.9). | E4, E5 |
 | `block_signer_keys` | `block_hash` → `List[(owner bits, custody bits)]`, in block order | The keys that signed each transaction of a block of the current chain, as bits under the configs in force at the transaction's point in the block (8.2, 8.3, item 34): what a prover makes the block's records of, and what a listed record is checked against. On disk: a `u32` count, then two bytes a transaction. Written when the block is connected, deleted when it is disconnected, with the undo record; genesis, which holds no transaction, has none. | E4, E5 |
-| `block_releases` | `block_hash` → `List[(sender, tx_id, effect, release time if rescheduled)]`, in the order the release phase examined the rows | Each delayed transfer the release phase of a block of the current chain examined (item 30), with the account that requested it and what became of it: the block's `releases` in the API (`ACCOUNT_TX_DESIGN.md`, 4.4). The outcomes, without the senders, are the list its header's `release_commitment` is the root of. A local table, not state. On disk: a `u32` count, then for each the sender, then the outcome as a leaf of the commitment encodes it. Written when the block is connected, deleted when it is disconnected, with the undo record; genesis has none, and every other block of the current chain has one. | E4, E5 |
+| `block_releases` | `block_hash` → `List[(tx_id, effect, release time if rescheduled)]` | Each row examined in order, including reschedules. The local row holds a `u32` count, then each 32-byte ID and its effect (0 released, 1 rescheduled, 2 dropped as canceled, 3 dropped for insufficient funds). A reschedule adds its new `u64` deadline. The queue holds the sender only while the transfer waits. Write on connect and delete on disconnect with the undo record for each canonical block above genesis. | E4, E5 |
 | `transfer_status` | `(tx_id, block_hash)` → `requested(sender, cancel count, release time)` or `examined(effect, release time if rescheduled)` | The status index (`ACCOUNT_TX_DESIGN.md`, 4.4): what each block of the current chain did with the delayed transfer `tx_id` requested. The block that included the request holds the account, the account's cancel count at the request and the release time; each block whose release phase examined the transfer's row holds the effect. The status is the entry of the latest of the blocks, which the reader orders by their heights on the chain. A local table, not state. On disk the key is the ID then the hash, so that one transfer's entries are one range. Written when the block is connected, deleted when it is disconnected, with the undo record: the revert deletes the entry of each of the block's transactions and of each transfer its `block_releases` row names, and an ID the block has none for deletes nothing. Every block of the current chain above genesis has its entries. | E4, E5 |
 | `bans` | IP → `banned_at` | Bans for invalid signatures. The ban ends at `banned_at + ban_duration`, with `ban_duration` from the config, so a config change applies to existing bans too. | E2 |
 | `proven_ranges` | `after` (block hash) → `(last, last_height, num_entries, digest or none)` | Fast sync (8.4): each range of the proven chain, keyed by the block before it. Ranges chain from genesis. | when the proven chain changes (8.4 to 8.6) |
@@ -2167,7 +2166,7 @@ of the new branch, oldest first).
    block's list names for it (4.4 step 3), whatever the keys of its `txs` row. Invalid → E8 instead; nothing
    below happens.
 2. DB, one write batch: `main_chain[h] = block_hash`; `chain_meta.tip`; the state rows the block changed, of every state table (4.2); `block_undo[block_hash]`;
-   `block_signer_keys[block_hash]`; `block_releases[block_hash]`, the rows its release phase examined, with their senders and outcomes;
+   `block_signer_keys[block_hash]`; `block_releases[block_hash]`, the IDs and effects of all rows its release phase examined;
    `transfer_status[(tx_id, block_hash)]` for each transfer that waits it requested and each row its release phase examined; delete
    `pool_members[tx_id]` for each of its
    transactions that is in `pool`.
@@ -2388,16 +2387,16 @@ parameter (`0x5350` on the devnets).
 |---|---|
 | `parent_hash` | the current tip (always fully validated), never a pending or side-branch block |
 | `tx_list_commitment` | **simple Merkle root** of the ordered transaction list of the template (6.2): each leaf is a `tx_entry`, a transaction's ID with the hashes of the keys that signed the copy the block holds (item 35), under the tag `SNPQ/TX-LIST/LEAF/v0`. Hash function to be decided; leaf/node domain separation, the odd-node rule and the value for an empty list are fixed with it. Lets a light client be shown that one transaction, signed by those keys, is in a block |
-| `release_commitment` | Merkle root of the outcomes of the block's release phase, in the order the phase examined the rows (item 30): per row the ID of the transaction that requested the transfer, one byte for what became of it (0 released, 1 rescheduled, 2 dropped as canceled, 3 dropped for insufficient funds), and for a reschedule the new release time as a `u64`. Leaf, node and empty-list hashes have domain tags of their own (`SNPQ/RELEASE-LIST/...`). The body carries none of it: every node derives the outcomes from the parent's state and the timestamp. A block whose phase examines no row has the root of the empty list. A node checks the field when it applies the block (`Executor::apply_kinds`, 4.2) |
+| `release_commitment` | Merkle root of final releases in examination order (item 30). Each leaf contains the original 32-byte transaction ID followed by 0 for accepted or 1 for rejected. Both rejection reasons share the same tag. Reschedules add no leaf. With no final release the root is the empty-list root. Leaf, node and empty-list hashes have their own domain tags (`SNPQ/RELEASE-LIST/...`). Each node derives the list from the parent state and timestamp and checks the root when applying the block (`Executor::apply_kinds`, 4.2). |
 | `gas` | sum of the gas of the block's transactions, each in the state it executes against (6.2); ≤ `block_gas_limit` |
 | `base_price` | a `u128`, as a transaction's `price` is; from the parent header: its base price and its `gas` (EIP-1559 style). Every included transaction executes, so the parent's `gas` is its paid gas; no lagged field is needed. Rounded down, and by at least one unit when the gas is off the target (item 19) |
 | `addr_reward` | the producer's reward account, from the config (6.4) |
 | `timestamp` | the local clock, or one second after the parent's timestamp if that is later (6.3) |
 | `difficulty_target` | the difficulty adjustment over the ancestors, in Bitcoin's compact form (below) |
 
-No state root and no lagged field. The header says one thing about the state: `release_commitment`, so that
-two nodes whose release phases disagree reject each other's blocks instead of diverging silently. An encoded
-header is 164 bytes.
+The 164-byte header commits to final releases through `release_commitment`. It has no state
+root. A difference confined to reschedules or rejection reasons cannot be detected from
+the header alone.
 
 **The target is compact** (decided 2026-12-09). A header holds its target as Bitcoin's `nBits`: 4 bytes,
 little-endian, a size in bytes and three bytes of the number, read and written as Bitcoin's `SetCompact` and

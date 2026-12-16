@@ -980,25 +980,19 @@ describe("NodeApi.blocks", () => {
     expect(() => parseBlock({ ...BLOCK_1, tx_hashes: "0x01" })).toThrow("the node's transaction hashes are not a list");
   });
 
-  it("reads a block's releases, each with its transaction, sender and outcome", () => {
-    const release = (outcome: string) => ({
-      hash: PAYMENT.hash,
-      sender: PAYMENT.sender,
-      outcome,
-      reason: outcome === "dropped" ? "canceled" : null,
-      release_time: outcome === "rescheduled" ? 1_796_841_900 : null,
-    });
-    const releases = ["released", "rescheduled", "dropped"].map(release);
-    expect(parseBlock({ ...BLOCK_1, releases }).releases).toEqual(
-      ["released", "rescheduled", "dropped"].map((outcome) => ({ hash: PAYMENT.hash, sender: PAYMENT.sender, outcome })),
-    );
-    // A block off the current chain has no list.
+  it("reads final release IDs and outcomes in commitment order", () => {
+    const release = (outcome: string) => ({ tx_id: PAYMENT.hash, outcome });
+    const releases = ["accepted", "rejected"].map(release);
+    expect(parseBlock({ ...BLOCK_1, releases }).releases).toEqual([
+      { hash: PAYMENT.hash, outcome: "accepted" },
+      { hash: PAYMENT.hash, outcome: "rejected" },
+    ]);
     expect(parseBlock({ ...BLOCK_1, releases: null }).releases).toBeUndefined();
-    expect(() => parseBlock({ ...BLOCK_1, releases: [release("kept")] })).toThrow(
-      "the node's release outcome is not one the wallet knows: kept",
+    expect(() => parseBlock({ ...BLOCK_1, releases: [release("rescheduled")] })).toThrow(
+      "the node's release outcome is not one the wallet knows: rescheduled",
     );
-    expect(() => parseBlock({ ...BLOCK_1, releases: [{ ...release("released"), sender: "0x" + "12".repeat(40) }] })).toThrow(
-      "the node's release sender is longer than 32 bytes",
+    expect(() => parseBlock({ ...BLOCK_1, releases: [{ ...release("accepted"), tx_id: "0x" + "12".repeat(40) }] })).toThrow(
+      "the node's released transaction hash is longer than 32 bytes",
     );
     // A list longer than any block's release gas pays for is refused before its entries are read.
     expect(() =>

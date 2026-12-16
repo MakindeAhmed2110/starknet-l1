@@ -5,7 +5,7 @@ use ledger_core::{AlertDelays, AlertLevel, Encode, KeyHash, due};
 use serde::Serialize;
 use starknet_pq_net::service::{AccountAtTip, BlockContents, BlockParts, TipWithHeader, TxStatus};
 use starknet_pq_p2p::hash::{Address, TxHash};
-use starknet_pq_p2p::release_outcome::{ReleaseEffect, ReleaseListEntry};
+use starknet_pq_p2p::release_outcome::{FinalRelease, ReleaseOutcome, outcomes_of};
 use starknet_pq_p2p::storage::{AccountRecord, ChainTip};
 use starknet_pq_p2p::transaction::{ActionBody, TransactionBody};
 use starknet_pq_p2p::transfer_status::{DelayedState, DelayedStatus, DropReason, TransferEffect};
@@ -386,17 +386,12 @@ impl From<&TxListEntry> for TxKeyHashesResult {
     }
 }
 
-/// What the release phase did with a delayed transfer, as `spq_getBlock` names it.
+/// The two outcomes committed by a block.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReleaseOutcomeName {
-    /// The sender was debited and every recipient credited.
-    Released,
-    /// An active alert of one of the sender's watchtowers moved the transfer to a later
-    /// release time.
-    Rescheduled,
-    /// The transfer was deleted and nothing was paid.
-    Dropped,
+    Accepted,
+    Rejected,
 }
 
 /// Why the release phase dropped a delayed transfer.
@@ -418,47 +413,21 @@ impl From<DropReason> for DropReasonName {
     }
 }
 
-/// One delayed transfer a block's release phase examined
-/// (`docs/agents/ACCOUNT_TX_DESIGN.md`, 4.4).
+/// One final transfer in the order used to compute the release commitment.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ReleaseResult {
-    /// The ID of the transaction that requested the transfer.
-    pub hash: String,
-    /// The account that requested it.
-    pub sender: String,
-    /// What became of it.
+    pub tx_id: String,
     pub outcome: ReleaseOutcomeName,
-    /// Why it was dropped; `null` unless `outcome` is `dropped`.
-    pub reason: Option<DropReasonName>,
-    /// Its new release time, the first block timestamp at which it may be released, in
-    /// seconds; `null` unless `outcome` is `rescheduled`.
-    pub release_time: Option<u64>,
 }
 
-impl From<&ReleaseListEntry> for ReleaseResult {
-    fn from(entry: &ReleaseListEntry) -> Self {
-        let (outcome, reason, release_time) = match entry.outcome.effect {
-            ReleaseEffect::Released => (ReleaseOutcomeName::Released, None, None),
-            ReleaseEffect::Rescheduled { release_time } => {
-                (ReleaseOutcomeName::Rescheduled, None, Some(release_time))
-            }
-            ReleaseEffect::DroppedCanceled => (
-                ReleaseOutcomeName::Dropped,
-                Some(DropReasonName::Canceled),
-                None,
-            ),
-            ReleaseEffect::DroppedInsufficientFunds => (
-                ReleaseOutcomeName::Dropped,
-                Some(DropReasonName::InsufficientFunds),
-                None,
-            ),
-        };
+impl From<FinalRelease> for ReleaseResult {
+    fn from(release: FinalRelease) -> Self {
         Self {
-            hash: to_hex(entry.outcome.tx_id.as_bytes()),
-            sender: to_hex(entry.sender.as_bytes()),
-            outcome,
-            reason,
-            release_time,
+            tx_id: to_hex(release.tx_id.as_bytes()),
+            outcome: match release.outcome {
+                ReleaseOutcome::Accepted => ReleaseOutcomeName::Accepted,
+                ReleaseOutcome::Rejected => ReleaseOutcomeName::Rejected,
+            },
         }
     }
 }
@@ -477,9 +446,7 @@ pub struct BlockResult {
     pub base_price: String,
     pub reward_address: String,
     pub tx_list_commitment: String,
-    /// The root of the list of the block's releases, as the header carries it: over each
-    /// entry's outcome alone (`hash`, `outcome`, `reason`, `release_time`), without its
-    /// `sender`.
+    /// The header commits to each final transaction ID and outcome, in order.
     pub release_commitment: String,
     /// The block's transactions, in block order.
     pub tx_hashes: Vec<String>,
@@ -490,7 +457,7 @@ pub struct BlockResult {
     /// node does not hold them all.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub transactions: Option<Option<Vec<BodyResult>>>,
-    /// Each delayed transfer the block's release phase examined, in order: present when
+    /// Each final release in commitment order, present when
     /// `releases` was asked for, and `null` for a block off the current chain, whose list the
     /// node does not hold.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -562,9 +529,12 @@ impl BlockResult {
                     })
             }),
             releases: parts.releases.then(|| {
-                releases
-                    .as_ref()
-                    .map(|releases| releases.iter().map(ReleaseResult::from).collect())
+                releases.as_ref().map(|releases| {
+                    outcomes_of(releases)
+                        .into_iter()
+                        .map(ReleaseResult::from)
+                        .collect()
+                })
             }),
             raw_header: None,
             raw_bodies: None,

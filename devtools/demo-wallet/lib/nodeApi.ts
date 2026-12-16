@@ -200,14 +200,11 @@ export interface BlockTx {
 }
 
 /** What a block's release phase did with a delayed transfer, as spq_getBlock names it. */
-export const RELEASE_OUTCOMES = ["released", "rescheduled", "dropped"] as const;
+export const RELEASE_OUTCOMES = ["accepted", "rejected"] as const;
 
-/** A delayed transfer a block's release phase examined, from spq_getBlock with `releases`. */
+/** A final release in commitment order. The inclusion block identifies the sender. */
 export interface BlockRelease {
-  /** The hash of the transaction that requested it, which a block before this one includes. */
   hash: string;
-  /** The account that requested it. */
-  sender: string;
   outcome: (typeof RELEASE_OUTCOMES)[number];
 }
 
@@ -247,7 +244,7 @@ export interface BlockInfo {
   /** Its transactions' bodies, in block order; `undefined` when they were not asked for or the node does not hold them all. */
   transactions: BlockTx[] | undefined;
   /**
-   * The delayed transfers its release phase examined, in order; `undefined` when they were not
+   * The final releases in commitment order, `undefined` when they were not
    * asked for, or for a block off the current chain.
    */
   releases: BlockRelease[] | undefined;
@@ -1173,8 +1170,7 @@ function asMetadata(value: unknown): string {
 function parseRelease(value: unknown): BlockRelease {
   const record = asRecord(value, "release");
   return {
-    hash: asHex(field(record, "hash"), "released transaction hash"),
-    sender: asHex(field(record, "sender"), "release sender"),
+    hash: asHex(field(record, "tx_id"), "released transaction hash"),
     outcome: asName(field(record, "outcome"), RELEASE_OUTCOMES, "release outcome"),
   };
 }

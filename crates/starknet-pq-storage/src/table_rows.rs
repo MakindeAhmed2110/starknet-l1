@@ -125,11 +125,10 @@ pub fn decode_block_signer_keys(reader: &mut Reader<'_>) -> Result<Vec<SignerKey
     decode_list(reader, "block signer keys", usize::MAX)
 }
 
-/// A `block_releases` row: a `u32` count, then each row the block's release phase examined,
-/// in order: its sender, then its outcome as a leaf of the release commitment encodes it (65
-/// bytes, 73 for a reschedule).
+/// A u32 count followed by the ID and local effect of each transfer examined in order.
+/// Each entry takes 33 bytes, or 41 including a rescheduled transfer's new deadline.
 pub fn encode_block_releases(releases: &[ReleaseListEntry]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(4 + releases.len() * 73);
+    let mut out = Vec::with_capacity(4 + releases.len() * 41);
     encode_list(releases, &mut out);
     out
 }

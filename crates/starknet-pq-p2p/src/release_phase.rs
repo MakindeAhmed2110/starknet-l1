@@ -4,14 +4,14 @@
 //! The phase is a function of the state the block's parent left and of the block's timestamp:
 //! nothing in the block's body is for it. It reads the rows of the queue in order while they
 //! are ready and fit its budget, and each row it examines is released, rescheduled or
-//! dropped. The outcomes, in order, are what the header's `release_commitment` commits to
+//! dropped. The final outcomes, in order, are what the header's `release_commitment` commits to
 //! ([`crate::release_outcome`]). It charges nothing: the request of each transfer paid for
 //! the weight of its row.
 
 use ledger_core::{DelayedTransferKey, delayed_transfer_weight, due, transfer_wait_seconds};
 
 use crate::block_state::BlockState;
-use crate::release_outcome::{ReleaseEffect, ReleaseListEntry, ReleaseOutcome};
+use crate::release_outcome::{ReleaseEffect, ReleaseListEntry};
 use crate::storage::StateStorage;
 use crate::transaction::Amount;
 use crate::tx_execution::{
@@ -27,7 +27,7 @@ const LEAST_KEY: DelayedTransferKey = DelayedTransferKey {
 
 /// Runs the release phase of a block stamped `now`, in seconds since the Unix epoch, on
 /// `state`, which holds what the block's parent left, and returns each row it examined, in
-/// order: its sender and its outcome.
+/// order, with its transaction ID and local effect.
 ///
 /// With a budget that starts at the network's `block_release_gas_limit`, it reads the head of
 /// the queue until there is none, the head's release time is above `now`, or the head's
@@ -116,10 +116,7 @@ pub(crate) fn run_release_phase(
                 }
             }
         };
-        releases.push(ReleaseListEntry {
-            sender: sender_address,
-            outcome: ReleaseOutcome { tx_id, effect },
-        });
+        releases.push(ReleaseListEntry { tx_id, effect });
     }
     Ok(releases)
 }

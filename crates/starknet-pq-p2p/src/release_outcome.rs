@@ -1,20 +1,17 @@
-//! What a block's release phase did with each delayed transfer it examined, and the header's
-//! commitment to it (`docs/agents/ACCOUNT_TX_DESIGN.md`, 4.1 and 4.3).
-//!
-//! No released transfer is listed in a block: every node derives the outcomes from its
-//! parent's state and the block's timestamp. The header commits to them, so that two nodes
-//! whose release phases disagree do not diverge silently: the protocol has no state root.
+//! The local list records every examination so disconnect can roll back status changes.
+//! Only final payments and rejections enter the header and the public release list.
+//! Nodes derive both lists from the parent state and block timestamp.
 
 use ledger_core::{Decode, DecodeError, Encode, Reader};
 
-use crate::hash::{Address, Digest, DomainTag, TxHash};
+use crate::hash::{Digest, DomainTag, TxHash};
 use crate::merkle::{ListTags, PathSibling, list_path, list_root, root_of_path};
 
 /// Domain tag of a leaf of the release commitment: `H(tag, outcome)`.
 pub const RELEASE_LEAF_TAG: DomainTag = DomainTag::new("SNPQ/RELEASE-LIST/LEAF/v0");
 /// Domain tag of an inner node of the release commitment: `H(tag, left || right)`.
 pub const RELEASE_NODE_TAG: DomainTag = DomainTag::new("SNPQ/RELEASE-LIST/NODE/v0");
-/// Domain tag of the release commitment of a block that examined no row: `H(tag)`.
+/// Domain tag of the release commitment of a block with no final releases: `H(tag)`.
 pub const RELEASE_EMPTY_TAG: DomainTag = DomainTag::new("SNPQ/RELEASE-LIST/EMPTY/v0");
 
 const RELEASE_TAGS: ListTags = ListTags {
@@ -79,26 +76,21 @@ impl Decode for ReleaseEffect {
     }
 }
 
-/// One row the release phase examined: the transfer, and what became of it.
-///
-/// Encoded as a leaf of the release commitment: the ID of the transaction that requested the
-/// transfer, one byte for the effect (0 released, 1 rescheduled, 2 dropped as canceled, 3
-/// dropped for insufficient funds), and for a reschedule the new release time as a `u64`.
+/// A local status update for every queue row examined, including reschedules.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct ReleaseOutcome {
-    /// The ID of the transaction that requested the transfer.
+pub struct ReleaseListEntry {
     pub tx_id: TxHash,
     pub effect: ReleaseEffect,
 }
 
-impl Encode for ReleaseOutcome {
+impl Encode for ReleaseListEntry {
     fn encode_to(&self, out: &mut Vec<u8>) {
         self.tx_id.encode_to(out);
         self.effect.encode_to(out);
     }
 }
 
-impl Decode for ReleaseOutcome {
+impl Decode for ReleaseListEntry {
     fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Ok(Self {
             tx_id: TxHash::decode_from(reader)?,
@@ -107,44 +99,71 @@ impl Decode for ReleaseOutcome {
     }
 }
 
-/// One entry of a block's list of releases (`docs/agents/ACCOUNT_TX_DESIGN.md`, 4.4): the
-/// account that requested the transfer, and what became of it. The commitment covers the
-/// outcome alone; the sender is the one the row the phase examined names.
-///
-/// Encoded as the sender, then the outcome as a leaf of the commitment encodes it.
+/// The last byte of a release leaf. Both reasons for rejection have the same tag.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct ReleaseListEntry {
-    /// The account that requested the transfer.
-    pub sender: Address,
+#[repr(u8)]
+pub enum ReleaseOutcome {
+    Accepted = 0,
+    Rejected = 1,
+}
+
+/// A release leaf encodes the original 32-byte transaction ID followed by one
+/// outcome byte (0 accepted, 1 rejected). See ACCOUNT_TX_DESIGN.md, section 4.3.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct FinalRelease {
+    pub tx_id: TxHash,
     pub outcome: ReleaseOutcome,
 }
 
-impl Encode for ReleaseListEntry {
+impl Encode for FinalRelease {
     fn encode_to(&self, out: &mut Vec<u8>) {
-        self.sender.encode_to(out);
-        self.outcome.encode_to(out);
+        self.tx_id.encode_to(out);
+        out.push(self.outcome as u8);
     }
 }
 
-impl Decode for ReleaseListEntry {
+impl Decode for FinalRelease {
     fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        Ok(Self {
-            sender: Address::decode_from(reader)?,
-            outcome: ReleaseOutcome::decode_from(reader)?,
-        })
+        let tx_id = TxHash::decode_from(reader)?;
+        let outcome = match reader.read_u8()? {
+            0 => ReleaseOutcome::Accepted,
+            1 => ReleaseOutcome::Rejected,
+            tag => {
+                return Err(DecodeError::UnknownTag {
+                    type_name: "ReleaseOutcome",
+                    tag,
+                });
+            }
+        };
+        Ok(Self { tx_id, outcome })
     }
 }
 
-/// The outcome of each of `entries`, in their order: what the commitment covers.
-pub fn outcomes_of(entries: &[ReleaseListEntry]) -> Vec<ReleaseOutcome> {
-    entries.iter().map(|entry| entry.outcome).collect()
+/// Select the same final releases, in examination order, for the header and the RPC.
+pub fn outcomes_of(entries: &[ReleaseListEntry]) -> Vec<FinalRelease> {
+    entries
+        .iter()
+        .filter_map(|entry| {
+            let outcome = match entry.effect {
+                ReleaseEffect::Released => ReleaseOutcome::Accepted,
+                ReleaseEffect::DroppedCanceled | ReleaseEffect::DroppedInsufficientFunds => {
+                    ReleaseOutcome::Rejected
+                }
+                ReleaseEffect::Rescheduled { .. } => return None,
+            };
+            Some(FinalRelease {
+                tx_id: entry.tx_id,
+                outcome,
+            })
+        })
+        .collect()
 }
 
 /// A header's `release_commitment` for a block whose release phase gave `outcomes`, in the
 /// order they happened: a Merkle root with the shape of the transaction list's tree
-/// ([`crate::merkle`]), under tags of its own. A block that examined no row has the constant
+/// ([`crate::merkle`]), under tags of its own. A block with no final releases has the constant
 /// root of the empty list.
-pub fn release_commitment(outcomes: &[ReleaseOutcome]) -> Digest {
+pub fn release_commitment(outcomes: &[FinalRelease]) -> Digest {
     list_root(leaves(outcomes).iter().map(Vec::as_slice), RELEASE_TAGS)
 }
 
@@ -159,7 +178,7 @@ pub struct ReleasePath {
 impl ReleasePath {
     /// The path of the outcome at `outcome_index` of `outcomes`; `None` when `outcomes` has
     /// none there.
-    pub fn of(outcomes: &[ReleaseOutcome], outcome_index: usize) -> Option<Self> {
+    pub fn of(outcomes: &[FinalRelease], outcome_index: usize) -> Option<Self> {
         list_path(
             leaves(outcomes).iter().map(Vec::as_slice),
             outcome_index,
@@ -170,13 +189,13 @@ impl ReleasePath {
 
     /// Whether the path shows `outcome` to be among the outcomes that `release_commitment`,
     /// the field of a header, commits to.
-    pub fn verifies(&self, outcome: &ReleaseOutcome, release_commitment: Digest) -> bool {
+    pub fn verifies(&self, outcome: &FinalRelease, release_commitment: Digest) -> bool {
         root_of_path(&outcome.encode(), &self.siblings, RELEASE_TAGS) == release_commitment
     }
 }
 
 /// The encoded leaves of `outcomes`, in their order.
-fn leaves(outcomes: &[ReleaseOutcome]) -> Vec<Vec<u8>> {
+fn leaves(outcomes: &[FinalRelease]) -> Vec<Vec<u8>> {
     outcomes.iter().map(Encode::encode).collect()
 }
 

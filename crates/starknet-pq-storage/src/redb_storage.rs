@@ -98,7 +98,7 @@ const BLOCK_RECORDS: TableDefinition<'_, HashKey, &[u8]> = TableDefinition::new(
 /// ([`encode_block_signer_keys`]), for a block of the current chain above genesis.
 const BLOCK_SIGNER_KEYS: TableDefinition<'_, HashKey, &[u8]> =
     TableDefinition::new("block_signer_keys");
-/// Block hash → each row the block's release phase examined, with its sender and its outcome
+/// Block hash → each row the block's release phase examined, with its ID and local effect
 /// ([`encode_block_releases`]), for every block of the current chain above genesis. A local
 /// table, not state.
 const BLOCK_RELEASES: TableDefinition<'_, HashKey, &[u8]> = TableDefinition::new("block_releases");

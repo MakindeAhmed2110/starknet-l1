@@ -394,6 +394,10 @@ export function WalletApp() {
     [activity],
   );
 
+  // The transactions Activity already shows as the active account's own rows: what it sent, and
+  // its mints. A transfer into it from another account of this browser is still received.
+  const ownRows = useMemo(() => (active === undefined ? new Set<string>() : ownRowHashes(sent, active.address)), [sent, active]);
+
   // The transactions whose delayed transfers the looked-up changes' blocks released, as far as
   // the wallet holds those blocks, newest change first: the first `RELEASED_LOOKUPS` are
   // followed, and the rest given up. Each list keeps its identity while its contents do, so a
@@ -408,7 +412,7 @@ export function WalletApp() {
               lookedUpChanges.flatMap((change) =>
                 releasedHashes(
                   changeHeights(change).map((height) => held.get(height)),
-                  active.address,
+                  ownRows,
                 ),
               ),
             ),
@@ -420,7 +424,7 @@ export function WalletApp() {
     };
     if (next.followed !== previous.followed || next.skipped !== previous.skipped) releasedRef.current = next;
     return releasedRef.current;
-  }, [active, lookedUpChanges, held]);
+  }, [active, lookedUpChanges, held, ownRows]);
   const releasedInLookups = released.followed;
   // The origins the lookup reads: a release past the ones followed is given up, unless its
   // height was read while it was followed, which it keeps.
@@ -813,9 +817,6 @@ export function WalletApp() {
   const summary = useMemo(() => summarize(windowBlocks, blockGasLimit), [windowBlocks, blockGasLimit]);
   const health = tipHealth(tip?.timestamp, now, network?.blockIntervalSecs, nodeError === undefined);
   const myHashes = useMemo(() => new Set(sent.map((entry) => entry.hash)), [sent]);
-  // The transactions Activity already shows as the active account's own rows: what it sent, and
-  // its mints. A transfer into it from another account of this browser is still received.
-  const ownRows = useMemo(() => (active === undefined ? new Set<string>() : ownRowHashes(sent, active.address)), [sent, active]);
   const ownAddresses = useMemo(
     () => new Set([...ownAccounts.map((account) => account.address), ...(active === undefined ? [] : [active.address])]),
     [ownAccounts, active],

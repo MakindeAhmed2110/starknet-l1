@@ -596,8 +596,8 @@ A block's execution starts with it, before the block's first transaction, on the
 4. Compute the release point: `due(requested at, wait)`, where `wait` is the longer of the
    `transfer_delay` of the config in force (step 3) and the longest alert step active at this block among
    the watchtowers that config names (6.3). If it is
-   above `now`, delete the row and write it under the release point with the next sequence number: outcome
-   **rescheduled**. Go to 1.
+   above `now`, delete the row and write it under the release point with the next sequence number.
+   This **reschedules** the transfer without a final outcome. Go to 1.
 5. If the sender's balance is below the sum of the transfer's amounts, delete the row: outcome **dropped,
    insufficient funds**. Nothing is paid, not a part. Go to 1.
 6. Debit the sender, credit each recipient, creating the records that do not exist, and delete the row:
@@ -652,13 +652,14 @@ no guardian can have one (6.1).
 
 **The header gains one field: `release_commitment`, 32 bytes.**
 
-- It is a Merkle root over the phase's outcomes in the order they happened, with the shape of the
-  transaction list's tree (`starknet-pq-p2p/src/merkle.rs`) under leaf, node and empty-list tags of its own.
-  A leaf is one row examined: the transaction's ID (32 bytes), an outcome byte (released, rescheduled,
-  dropped as canceled, dropped for funds), and for a reschedule the new release time (8 bytes). With no row
-  examined it is the constant root of the empty list.
-- A block is invalid when the field is not what the node's own release phase gives. The protocol has no
-  state root (item 5), so without the field two nodes whose release phases disagree would diverge silently.
+- The Merkle root covers final releases in examination order. It uses the transaction list's
+  tree shape (`starknet-pq-p2p/src/merkle.rs`) with separate leaf, node and empty-list tags.
+  Each leaf contains the original 32-byte transaction ID followed by one outcome byte,
+  `0x00` for accepted or `0x01` for rejected. All other tags are invalid.
+- A reschedule changes the schedule and contributes no leaf. A block with only
+  reschedules has the empty-list root. Both rejection reasons produce the same tag.
+- A node rejects a block whose commitment disagrees with the final outcomes it derives.
+  The header cannot distinguish a difference confined to schedules or rejection reasons.
 - The block hash covers the header, so it covers the field. `BlockHeader::ENCODED_BYTES` is 164.
 - A path proves that an outcome is in the list, and nothing about its position: the header does not carry
   the number of leaves.
@@ -671,21 +672,20 @@ transaction. A release needs no signature, no record and no proof entry.
 **`spq_getBlock`** gains:
 
 - `release_commitment`: the header's field.
-- `releases`, when asked for with a `releases` parameter, like `bodies`: the phase's outcomes in order.
+- With `releases: true`, the `releases` array has one entry per leaf in commitment order.
 
-  | Field | |
+  | Field | Meaning |
   |---|---|
-  | `hash` | The ID of the transaction that requested the transfer |
-  | `sender` | Its account |
-  | `outcome` | `released`, `rescheduled` or `dropped` |
-  | `reason` | For `dropped`: `canceled` or `insufficient_funds` |
-  | `release_time` | For `rescheduled`: the new one |
+  | `tx_id` | Original transaction ID |
+  | `outcome` | `accepted` on payment or `rejected` on cancellation or insufficient funds |
 
 - A transfer in the block's own transaction list gains `effect`: `paid`, or `delayed` with its
   `release_time`.
 
-The node keeps the list per block in a local table, written with the block and removed when the block is
-reverted. It is not state. A node that does not hold it for a block answers `null`, as for bodies.
+The local `block_releases` row keeps every examined ID and its effect, including new deadlines.
+This lets disconnect remove the block's status entries and restore the queue atomically. The
+queue keeps the sender. The RPC returns `[]` for genesis and `null` for blocks off the current
+chain. A missing row on the canonical chain above genesis is an internal error.
 
 **`spq_getTransactionStatus`**: an included transfer that waits gains `delayed`: its state (`waiting`,
 `released`, `dropped` with the reason), its release time, and the block that released or dropped it.
@@ -833,8 +833,8 @@ nodes store the chain in storage format 1.
   recipient is accepted.
 - The release phase stops at the first row that does not fit: with a heavy due row first and a lighter one
   behind it, on a budget below the heavy row's weight, nothing is released.
-- A due row whose sender cannot pay its amounts is dropped for insufficient funds, with that outcome in the
-  commitment, and nothing is paid, not a part.
+- A due row whose sender cannot pay the amounts pays nothing. The commitment records
+  `rejected` and the status index records `insufficient_funds`.
 - A request whose balance covers the fee and the amounts exactly is accepted, and one a unit short is
   refused.
 - The trivial change is valid, raises the cancel count and blocks transfers; a queued transfer it cancels
@@ -857,8 +857,8 @@ nodes store the chain in storage format 1.
   block stamped before both the hold's end and `due(requested_at, MIN_TRANSFER_DELAY)`, and accepted from
   the earlier of the two, in one case where the hold ends first and one where the spacing does.
 - A priority fee at the cap accepted, and one above it refused, for a config change and for an alert.
-- The commitment: the root of the empty list, of one outcome and of an odd number of them against exact
-  values; a path that verifies, and the same path refused for another outcome or another header.
+- Check exact roots for the empty list, one payment and an odd number of final outcomes.
+  A reschedule alone gives the empty root. A proof fails for another ID, outcome or header.
 - The flow on a running devnet (`scripts/verify-devnet.sh`): a delayed transfer that is
   released, one that is canceled by a trivial change, one that is dropped for funds.
 

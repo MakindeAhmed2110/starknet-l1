@@ -184,8 +184,8 @@ pub struct BlockContents {
     /// transfer. `None` when there are no bodies, and for a block off the current chain, which
     /// the status index does not cover.
     pub transfer_effects: Option<Vec<Option<TransferEffect>>>,
-    /// Each delayed transfer the block's release phase examined, in order, with its sender and
-    /// its outcome (`docs/agents/ACCOUNT_TX_DESIGN.md`, 4.4): `Ok(None)` when not asked for,
+    /// Each delayed transfer the block's release phase examined, in order, with its ID and
+    /// local effect (`docs/agents/ACCOUNT_TX_DESIGN.md`, 4.4): `Ok(None)` when not asked for,
     /// or for a block off the current chain, whose list the node does not hold. Empty for
     /// genesis, which has no release phase. [`MissingReleaseList`] for a block of the current
     /// chain above genesis whose list is not stored.

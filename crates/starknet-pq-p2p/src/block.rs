@@ -17,18 +17,16 @@ pub const BLOCK_HASH_TAG: DomainTag = DomainTag::new("SNPQ/BLOCK/v0");
 pub const MAX_TXS_PER_BLOCK_WIRE: usize = 16_384;
 
 /// A block header (design §6.1). Its proof of work is an [`AuxPow`] that commits to its hash and
-/// travels beside it. There is no state root: of the state it commits only to what the release
-/// phase did with the delayed transfers that were due (`release_commitment`).
+/// travels beside it. The header has no state root. Its `release_commitment` covers only
+/// the final outcomes for delayed transfers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct BlockHeader {
     pub parent_hash: BlockHash,
     /// Merkle root of the block's ordered transaction list, each transaction's ID with the
     /// hashes of the keys that signed it ([`crate::merkle::tx_list_root`]).
     pub tx_list_commitment: Digest,
-    /// Merkle root of what the block's release phase did with each delayed transfer it
-    /// examined, in order ([`crate::release_outcome::release_commitment`]). The body carries
-    /// none of it: every node derives the outcomes, and a block whose field is not what the
-    /// node's own release phase gives is invalid.
+    /// Merkle root of final releases in order ([`crate::release_outcome::release_commitment`]).
+    /// Each node derives them from state and rejects any mismatch with the header.
     pub release_commitment: Digest,
     /// Gas of the block's transactions. Every one of them executes, so it is also the paid gas.
     pub gas: GasAmount,

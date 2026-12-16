@@ -15,7 +15,7 @@ use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::chain_proof::ChainProof;
 use starknet_pq_p2p::executor::{Executor, SignedBody, StateFailure};
 use starknet_pq_p2p::proven_range::ProvenRange;
-use starknet_pq_p2p::release_outcome::{ReleaseEffect, ReleaseListEntry, ReleaseOutcome};
+use starknet_pq_p2p::release_outcome::{ReleaseEffect, ReleaseListEntry};
 use starknet_pq_p2p::rules::{BasePriceRule, FixedTargetRules};
 use starknet_pq_p2p::storage::{BlockStatus, MemoryStorage};
 use starknet_pq_p2p::transfer_status::{DelayedRequest, TransferStatusEntry};
@@ -262,21 +262,19 @@ fn writes() -> Vec<Vec<WriteOp>> {
                 block_hash: first_hash,
                 signer_keys: vec![signer_keys(0b1, 0), signer_keys(0b1000_0001, 0b110)],
             },
-            // What the first block's release phase did, one outcome of each effect, of two
-            // senders: these stay too.
+            // Preserve every local effect, including the new deadline.
             WriteOp::PutBlockReleases {
                 block_hash: first_hash,
                 releases: vec![
-                    release(1, id_a, ReleaseEffect::Released),
+                    release(id_a, ReleaseEffect::Released),
                     release(
-                        2,
                         id_b,
                         ReleaseEffect::Rescheduled {
                             release_time: u64::MAX,
                         },
                     ),
-                    release(1, id_c, ReleaseEffect::DroppedCanceled),
-                    release(2, id_a, ReleaseEffect::DroppedInsufficientFunds),
+                    release(id_c, ReleaseEffect::DroppedCanceled),
+                    release(id_a, ReleaseEffect::DroppedInsufficientFunds),
                 ],
             },
             // The first block's entries in the status index: a request, and an examination of
@@ -328,7 +326,7 @@ fn writes() -> Vec<Vec<WriteOp>> {
             },
             WriteOp::PutBlockReleases {
                 block_hash: second_hash,
-                releases: vec![release(1, id_b, ReleaseEffect::Released)],
+                releases: vec![release(id_b, ReleaseEffect::Released)],
             },
             WriteOp::PutTransferStatus {
                 tx_id: id_b,
@@ -419,12 +417,8 @@ struct BlockRows {
     tx_list: Option<Vec<TxListEntry>>,
 }
 
-/// An entry of a block's list of releases: a transfer of account `sender`, and its effect.
-fn release(sender: u8, tx_id: TxHash, effect: ReleaseEffect) -> ReleaseListEntry {
-    ReleaseListEntry {
-        sender: sender_address(sender),
-        outcome: ReleaseOutcome { tx_id, effect },
-    }
+fn release(tx_id: TxHash, effect: ReleaseEffect) -> ReleaseListEntry {
+    ReleaseListEntry { tx_id, effect }
 }
 
 fn signer_keys(owner_bits: u8, custody_bits: u8) -> SignerKeys {

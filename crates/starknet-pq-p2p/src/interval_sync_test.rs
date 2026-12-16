@@ -30,7 +30,9 @@ use crate::node::tests::{
 use crate::node::{Action, DisconnectReason, ExtendProvenChainError};
 use crate::proof_check::ProofCheckId;
 use crate::proven_ranges_reply::ProvenRangesReply;
-use crate::release_outcome::{ReleaseEffect, ReleaseListEntry, ReleaseOutcome, release_commitment};
+use crate::release_outcome::{
+    FinalRelease, ReleaseEffect, ReleaseListEntry, ReleaseOutcome, release_commitment,
+};
 use crate::storage::{
     DelayedTransfer, DelayedTransferKey, MemoryStorage, StateRow, StateStorage, Storage, WriteOp,
 };
@@ -305,9 +307,9 @@ fn test_a_release_in_a_synced_interval_is_logged_and_counted() {
     lister.config.max_future_timestamp_secs = 2 * hour;
     let requested_at = lister.chain().get(hashes[2]).unwrap().header.timestamp;
     let due_time = requested_at + hour;
-    let released = [ReleaseOutcome {
+    let released = [FinalRelease {
         tx_id: txs[1].tx_hash(),
-        effect: ReleaseEffect::Released,
+        outcome: ReleaseOutcome::Accepted,
     }];
     let release_block = relayed(
         BlockHeader {
@@ -355,8 +357,8 @@ fn test_a_release_in_a_synced_interval_is_logged_and_counted() {
     assert_eq!(
         syncer.storage().block_releases(release_block.hash()),
         Some(vec![ReleaseListEntry {
-            sender: txs[1].sender(),
-            outcome: released[0],
+            tx_id: txs[1].tx_hash(),
+            effect: ReleaseEffect::Released,
         }])
     );
     // And so are its entries in the status index: the request, and the release.

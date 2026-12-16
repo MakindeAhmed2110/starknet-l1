@@ -265,7 +265,7 @@ impl NodeMetrics {
     fn count_releases(&mut self, releases: &[ReleaseListEntry]) {
         for release in releases {
             // Metrics: a count of outcomes, which decides nothing.
-            let counter = match release.outcome.effect {
+            let counter = match release.effect {
                 ReleaseEffect::Released => &mut self.releases_released,
                 ReleaseEffect::Rescheduled { .. } => &mut self.releases_rescheduled,
                 ReleaseEffect::DroppedCanceled => &mut self.releases_dropped_canceled,

@@ -26,7 +26,9 @@ use crate::message::{BlockTxIds, BlockTxIdsReply, BodiesReply, GetHeaders, TxsRe
 use crate::pool::PoolEntry;
 use crate::producer::BlockContent;
 use crate::proven_range::ProvenRange;
-use crate::release_outcome::{ReleaseEffect, ReleaseListEntry, ReleaseOutcome, release_commitment};
+use crate::release_outcome::{
+    FinalRelease, ReleaseEffect, ReleaseListEntry, ReleaseOutcome, release_commitment,
+};
 use crate::rules::FixedTargetRules;
 use crate::rules::test_support::{TEST_CHAIN_ID, rules};
 use crate::scheme_set::SchemeSet;
@@ -8165,9 +8167,9 @@ fn test_a_delayed_transfer_is_released_by_a_later_block_that_commits_to_the_outc
         .expect("a template that releases");
     assert_eq!(releasing.header.timestamp, due_time);
     assert_eq!(listed_tx_ids(&releasing.tx_list), vec![]);
-    let released = release_commitment(&[ReleaseOutcome {
+    let released = release_commitment(&[FinalRelease {
         tx_id: delayed.tx_hash(),
-        effect: ReleaseEffect::Released,
+        outcome: ReleaseOutcome::Accepted,
     }]);
     assert_eq!(releasing.header.release_commitment, released);
 
@@ -8316,9 +8318,9 @@ fn test_admission_reads_the_tip_alone_and_a_transaction_that_fails_in_a_template
     assert_eq!(listed_tx_ids(&releasing.tx_list), vec![]);
     assert_eq!(
         releasing.header.release_commitment,
-        release_commitment(&[ReleaseOutcome {
+        release_commitment(&[FinalRelease {
             tx_id: first.tx_hash(),
-            effect: ReleaseEffect::Released,
+            outcome: ReleaseOutcome::Accepted,
         }])
     );
     assert!(!node.pool().contains(second.tx_hash()));
@@ -8863,9 +8865,9 @@ fn test_a_fake_guarded_accounts_co_signed_transfer_waits_and_is_released() {
         .expect("a template that releases");
     assert_eq!(
         releasing.header.release_commitment,
-        release_commitment(&[ReleaseOutcome {
+        release_commitment(&[FinalRelease {
             tx_id: delayed.tx_hash(),
-            effect: ReleaseEffect::Released,
+            outcome: ReleaseOutcome::Accepted,
         }])
     );
     let release_block = relayed(releasing.header, vec![]);
@@ -8943,15 +8945,11 @@ fn test_a_blocks_list_of_releases_is_stored_with_it_and_deleted_when_it_leaves_t
         Some(Vec::new())
     );
 
-    // The block at the due time releases the transfer: its row holds the transfer's sender
-    // and that outcome.
+    // The block at the due time records the payment by transaction ID.
     let release_block = release_at(&mut node, peer, due_time);
     let released = ReleaseListEntry {
-        sender: transfer.sender(),
-        outcome: ReleaseOutcome {
-            tx_id: transfer.tx_hash(),
-            effect: ReleaseEffect::Released,
-        },
+        tx_id: transfer.tx_hash(),
+        effect: ReleaseEffect::Released,
     };
     assert_eq!(
         node.storage().block_releases(release_block),

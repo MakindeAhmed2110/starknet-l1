@@ -285,7 +285,7 @@ pub(crate) fn alert(sender: &TestAccount, nonce: u64, level: AlertLevel) -> Tx {
 }
 
 /// A block that was applied: its header, the ID and the gas of each of its transactions, and
-/// the rows its release phase examined, each with its sender and its outcome.
+/// the rows its release phase examined, each with its ID and local effect.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Applied {
     pub header: BlockHeader,
@@ -413,7 +413,7 @@ impl World {
     }
 
     /// The rows the release phase of a block stamped `now` on the tip examines, each with its
-    /// sender and its outcome, and the gas of each of `txs` executed in order after it, up to
+    /// ID and local effect, and the gas of each of `txs` executed in order after it, up to
     /// the first that fails: what the header of a block of them must commit to and sum. A
     /// phase that fails gives no row.
     pub(crate) fn releases_and_gas(
@@ -534,7 +534,7 @@ impl World {
             .tx_ids
             .iter()
             .copied()
-            .chain(applied.releases.iter().map(|release| release.outcome.tx_id))
+            .chain(applied.releases.iter().map(|release| release.tx_id))
             .collect();
         let ops = self.executor.revert(&applied.header, undo, &transfer_ids);
         self.storage.write(ops);

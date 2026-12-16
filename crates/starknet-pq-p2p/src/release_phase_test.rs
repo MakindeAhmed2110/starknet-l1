@@ -8,9 +8,7 @@ use proptest::prelude::*;
 
 use crate::executor::StateFailure;
 use crate::hash::{Address, BlockHash, TxHash};
-use crate::release_outcome::{
-    ReleaseEffect, ReleaseListEntry, ReleaseOutcome, outcomes_of, release_commitment,
-};
+use crate::release_outcome::{ReleaseEffect, ReleaseListEntry, outcomes_of, release_commitment};
 use crate::storage::{AccountConfig, AccountRecord, AlertLevel, StateRow, Storage};
 use crate::test_world::{
     DAY, FUNDS, HOUR, PRODUCER, REWARD, START, STEPS, TestAccount, Tx, World, alert, change, fee,
@@ -45,11 +43,8 @@ fn status(world: &World, tx: &Tx) -> HashMap<BlockHash, TransferStatusEntry> {
 
 fn release(tx: &Tx, effect: ReleaseEffect) -> ReleaseListEntry {
     ReleaseListEntry {
-        sender: tx.action_body().sender,
-        outcome: ReleaseOutcome {
-            tx_id: tx.tx_id(),
-            effect,
-        },
+        tx_id: tx.tx_id(),
+        effect,
     }
 }
 
@@ -91,7 +86,7 @@ fn test_a_row_is_released_by_the_first_block_stamped_at_its_release_time() {
     assert_eq!(
         world.apply_under(&no_outcome, &[]),
         Err(StateFailure::ReleaseCommitmentMismatch {
-            expected: release_commitment(&[released.outcome])
+            expected: release_commitment(&outcomes_of(&[released]))
         })
     );
     assert_eq!(world.storage.state_rows(), rows_before);
@@ -140,7 +135,7 @@ fn test_a_row_is_released_by_the_first_block_stamped_at_its_release_time() {
         .unwrap();
     assert_eq!(
         (fields.gas, fields.release_commitment),
-        (GasAmount(0), release_commitment(&[released.outcome]))
+        (GasAmount(0), release_commitment(&outcomes_of(&[released])))
     );
 }
 
@@ -242,7 +237,7 @@ fn test_a_row_whose_sender_cannot_pay_its_amounts_is_dropped_and_pays_nothing() 
     assert_eq!(dropped.releases, vec![dropped_for_funds]);
     assert_eq!(
         dropped.header.release_commitment,
-        release_commitment(&[dropped_for_funds.outcome])
+        release_commitment(&outcomes_of(&[dropped_for_funds]))
     );
     assert_eq!(world.balance(alice.address), 699);
     assert_eq!(world.record(fresh(0x51)), AccountRecord::default());
@@ -680,16 +675,12 @@ proptest! {
         let supply_before = world.total_supply();
         let applied = world.apply(now, &[]).unwrap();
 
-        // The rows examined are the head of the queue, in order, each with its own sender.
+        // The rows examined are the head of the queue, in order.
         let num_examined = applied.releases.len();
         prop_assert!(num_examined <= queue_before.len());
         let mut budget_left = block_release_gas_limit;
         for (release, (key, delayed_transfer)) in applied.releases.iter().zip(&queue_before) {
-            let outcome = release.outcome;
-            prop_assert_eq!(
-                (release.sender, outcome.tx_id),
-                (delayed_transfer.sender(), delayed_transfer.tx_id())
-            );
+            prop_assert_eq!(release.tx_id, delayed_transfer.tx_id());
             prop_assert!(key.release_time <= now);
             let weight = delayed_transfer_weight(delayed_transfer);
             let Some(budget_after) = budget_left.checked_sub(weight) else {
@@ -701,10 +692,10 @@ proptest! {
                 .position(|sender| sender.address == delayed_transfer.sender())
                 .unwrap();
             let is_stale = delayed_transfer.cancel_count() != cancel_counts[sender_index];
-            prop_assert_eq!(outcome.effect == ReleaseEffect::DroppedCanceled, is_stale);
+            prop_assert_eq!(release.effect == ReleaseEffect::DroppedCanceled, is_stale);
             // A row that is alive is rescheduled to its release point when that is above
             // the timestamp, and paid or dropped for funds only when it is not.
-            match outcome.effect {
+            match release.effect {
                 ReleaseEffect::DroppedCanceled => {}
                 ReleaseEffect::Rescheduled { release_time } => {
                     prop_assert_eq!(release_time, release_point);

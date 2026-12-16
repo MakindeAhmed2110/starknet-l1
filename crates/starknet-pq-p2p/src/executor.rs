@@ -45,8 +45,7 @@ pub enum StateFailure {
     GasMismatch { header_gas: GasAmount, found: u128 },
     /// The header's `gas` is above `block_gas_limit`.
     GasAboveLimit,
-    /// The header's `release_commitment` is not the commitment to what the block's release
-    /// phase did, which is `expected`
+    /// The header differs from `expected`, the root of the block's final release outcomes
     /// ([`release_commitment`](crate::release_outcome::release_commitment)).
     ReleaseCommitmentMismatch { expected: Digest },
     /// A balance or a nonce would overflow.
@@ -65,7 +64,7 @@ pub struct BlockFields {
     /// The header's `gas`: the sum of the gas of the transactions the block holds, at most
     /// the block gas limit.
     pub gas: GasAmount,
-    /// The header's `release_commitment`: the commitment to the outcomes of the block's
+    /// The header's `release_commitment`: the commitment to the final outcomes of the block's
     /// release phase.
     pub release_commitment: Digest,
     /// What the transactions the block holds pay its reward address above the block reward
@@ -88,9 +87,8 @@ pub struct AppliedBlock {
     pub writes: Vec<WriteOp>,
     /// The keys that signed each of the block's transactions, in block order.
     pub signers: Vec<ResolvedSigners>,
-    /// Each row the block's release phase examined, in the order it examined them: its sender
-    /// and its outcome. The outcomes are the list its header's `release_commitment` is the
-    /// root of.
+    /// Every ID and local effect in examination order, including reschedules.
+    /// Only final outcomes enter the header commitment.
     pub releases: Vec<ReleaseListEntry>,
 }
 
@@ -129,7 +127,7 @@ impl Executor {
     /// Applies the block after the tip: the release phase ([`crate::release_phase`]) on the
     /// state the parent left, then
     /// `transactions` in order, each with the keys that signed it, then the producer's income.
-    /// The header's `release_commitment` must be the commitment to the outcomes of the phase.
+    /// The header's `release_commitment` must be the commitment to the final outcomes of the phase.
     /// The rules of each transaction are [`crate::tx_execution`]'s, in a block of the header's
     /// timestamp and base price. Executing reads bodies and signers only: a signature is
     /// verified, or proven, before. On success the state is the one after the block, and the
@@ -175,12 +173,9 @@ impl Executor {
         let requested = delayed_requests
             .into_iter()
             .map(|(tx_id, request)| (tx_id, TransferStatusEntry::Requested(request)));
-        let examined = releases.iter().map(|release| {
-            (
-                release.outcome.tx_id,
-                TransferStatusEntry::Examined(release.outcome.effect),
-            )
-        });
+        let examined = releases
+            .iter()
+            .map(|release| (release.tx_id, TransferStatusEntry::Examined(release.effect)));
         writes.extend(
             requested
                 .chain(examined)
@@ -268,8 +263,8 @@ impl Executor {
     }
 
     /// The rows the release phase of a block after the tip stamped `now`, in seconds since
-    /// the Unix epoch, would examine, in order: each with its sender and its outcome. The
-    /// outcomes are what the block's `release_commitment` commits to. Nothing is written.
+    /// the Unix epoch, would examine, in order: each with its ID and local effect. The
+    /// final outcomes are what the block's `release_commitment` commits to. Nothing is written.
     ///
     /// # Errors
     ///
@@ -452,8 +447,7 @@ fn execute_transactions(
     })
 }
 
-/// The rule of the header's `release_commitment`: it is `expected`, the commitment to what
-/// the block's release phase did.
+/// Check the header against `expected`, the root of the block's final release outcomes.
 fn check_release_commitment(header: &BlockHeader, expected: Digest) -> Result<(), StateFailure> {
     if header.release_commitment != expected {
         return Err(StateFailure::ReleaseCommitmentMismatch { expected });

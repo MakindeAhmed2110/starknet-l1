@@ -11,7 +11,7 @@ use starknet_pq_net::service::MissingReleaseList;
 use starknet_pq_p2p::block::{BLOCK_HASH_TAG, BlockHeader};
 use starknet_pq_p2p::hash::{BlockHash, Digest, ledger_hash};
 use starknet_pq_p2p::node::ConfigAtTip;
-use starknet_pq_p2p::release_outcome::ReleaseOutcome;
+use starknet_pq_p2p::release_outcome::{ReleaseEffect, ReleaseListEntry};
 use starknet_pq_p2p::storage::{BlockStatus, StoredHeader};
 use starknet_pq_p2p::transaction::{Action, ActionBody, Amount, Nonce, Transfer, Transfers};
 use starknet_pq_p2p::transfer_status::{DelayedStatusError, TransferEffect};
@@ -684,25 +684,21 @@ fn test_each_transfer_of_a_block_on_the_chain_shows_whether_it_was_paid_or_queue
 }
 
 #[test]
-fn a_block_lists_its_releases_only_when_asked_each_with_its_sender_and_outcome() {
-    let release = |sender: u8, tx_id: u8, effect| ReleaseListEntry {
-        sender: Address(Digest([sender; 32])),
-        outcome: ReleaseOutcome {
-            tx_id: TxHash(Digest([tx_id; 32])),
-            effect,
-        },
+fn test_a_block_lists_only_final_releases_in_commitment_order_when_asked() {
+    let release = |tx_id: u8, effect| ReleaseListEntry {
+        tx_id: TxHash(Digest([tx_id; 32])),
+        effect,
     };
     let releases = vec![
-        release(0xa1, 0xd1, ReleaseEffect::Released),
+        release(0xd1, ReleaseEffect::Released),
         release(
-            0xa2,
             0xd2,
             ReleaseEffect::Rescheduled {
                 release_time: u64::MAX,
             },
         ),
-        release(0xa1, 0xd3, ReleaseEffect::DroppedCanceled),
-        release(0xa3, 0xd4, ReleaseEffect::DroppedInsufficientFunds),
+        release(0xd3, ReleaseEffect::DroppedCanceled),
+        release(0xd4, ReleaseEffect::DroppedInsufficientFunds),
     ];
     let contents = |releases| BlockContents {
         releases,
@@ -716,14 +712,9 @@ fn a_block_lists_its_releases_only_when_asked_each_with_its_sender_and_outcome()
     // Asked for, and held: each in order, with what became of it.
     let mut with = without.clone();
     with["releases"] = json!([
-        {"hash": hex_of(0xd1), "sender": hex_of(0xa1), "outcome": "released",
-            "reason": null, "release_time": null},
-        {"hash": hex_of(0xd2), "sender": hex_of(0xa2), "outcome": "rescheduled",
-            "reason": null, "release_time": u64::MAX},
-        {"hash": hex_of(0xd3), "sender": hex_of(0xa1), "outcome": "dropped",
-            "reason": "canceled", "release_time": null},
-        {"hash": hex_of(0xd4), "sender": hex_of(0xa3), "outcome": "dropped",
-            "reason": "insufficient_funds", "release_time": null},
+        {"tx_id": hex_of(0xd1), "outcome": "accepted"},
+        {"tx_id": hex_of(0xd3), "outcome": "rejected"},
+        {"tx_id": hex_of(0xd4), "outcome": "rejected"},
     ]);
     assert_eq!(
         serde_json::to_value(BlockResult::new(&contents(Ok(Some(releases))), RELEASES).unwrap())
