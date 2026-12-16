@@ -1350,12 +1350,9 @@ fn check_tx_rules(header: &BlockHeader, action: &ActionBody) -> Result<(), Block
     Ok(())
 }
 
-/// Whether `copy`, a transaction whose signatures verified, may be written to `txs`: when the
-/// node holds no row of it, or a row of its body alone written with the keys that signed the
-/// copy, which gives way to it as in E1 (design §8.7). Any other row stays as it is: the
-/// `tx_hash` covers the body alone, so the copy may be signed by other keys of the account than
-/// those the row has, and the row is the copy of the pool or of the blocks stored with it (a
-/// row holds one copy, design item 35).
+/// At E3 a verified transaction fills a missing row or a body-only row of the same
+/// signers. Other replacements wait until E4, when the block passes state validation
+/// and joins the current chain (design item 35).
 fn may_write_copy<S: Storage>(storage: &S, copy: &Transaction, network: NetworkId) -> bool {
     !storage.has_tx(copy.tx_hash(network)) || replaces_its_body_alone_row(storage, copy, network)
 }

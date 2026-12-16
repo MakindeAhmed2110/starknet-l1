@@ -3993,9 +3993,8 @@ fn a_wrong_key_local_submission_is_refused_and_not_held() {
     assert!(!node.storage().has_tx(tx.tx_hash(TEST_NETWORK)));
 }
 
-#[test]
-fn test_multiple_sender_keys_are_authorized_and_relayed() {
-    let row = Triplet::new(false, 2, Delay::Zero).unwrap();
+fn node_with_two_owner_keys(threshold: u8) -> TestNode {
+    let row = Triplet::new(false, threshold, Delay::Zero).unwrap();
     let keys =
         [1, 2].map(|seed| LogicalKey::new(signing_key(seed).public_key().clone(), None).unwrap());
     let policy = AccountPolicy::new(
@@ -4008,7 +4007,39 @@ fn test_multiple_sender_keys_are_authorized_and_relayed() {
         None,
     )
     .unwrap();
-    let mut node = node_with_policy(with_producer(funded(&[(1, FUNDS), (2, FUNDS)])), 1, policy);
+    node_with_policy(with_producer(funded(&[(1, FUNDS), (2, FUNDS)])), 1, policy)
+}
+
+#[test]
+fn test_the_canonical_blocks_copy_replaces_the_pools_other_valid_copy() {
+    let mut node = node_with_two_owner_keys(1);
+    let peer = pool_peer(&mut node, 1);
+    let pooled = transaction(1, 0, 2, 2, 100);
+    let listed = signed_by(2, pooled.body.clone());
+    let hash = pooled.tx_hash(TEST_NETWORK);
+    deliver(&mut node, peer, &pooled);
+    assert!(node.pool().contains(hash));
+
+    let block = block_on(node.tip().hash, &[&listed], 1);
+    let actions = announce(&mut node, peer, &block);
+    assert_eq!(
+        messages_to(&actions, peer),
+        vec![listed_request(&[&listed])]
+    );
+    node.handle_message(peer, txs_reply(&[&listed]), NOW);
+
+    assert_eq!(node.tip().hash, block.hash());
+    assert!(!node.pool().contains(hash));
+    let stored = node.storage().tx(hash).unwrap();
+    assert_eq!(
+        stored.authorization.signers(),
+        listed.authorization.signers()
+    );
+}
+
+#[test]
+fn test_multiple_sender_keys_are_authorized_and_relayed() {
+    let mut node = node_with_two_owner_keys(2);
     node.tick(NOW);
     node.drain_actions();
     let mut tx = transaction(1, 0, 2, 2, 100);

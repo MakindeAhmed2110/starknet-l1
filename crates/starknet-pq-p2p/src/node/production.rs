@@ -236,7 +236,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             .or_insert(block_hash);
         // We validated it ourselves: it goes to all peers once it is connected.
         self.relay.insert(block_hash, Relay::NotForwarded);
-        self.activate_best_chain(Some(block_hash), now);
+        self.activate_best_chain(Some((block_hash, Vec::new())), now);
         // A new tip drops expired pool transactions, which may move to `held`.
         self.forget_past_held_cap(now);
         if self.chain.is_on_main_chain(block_hash) {

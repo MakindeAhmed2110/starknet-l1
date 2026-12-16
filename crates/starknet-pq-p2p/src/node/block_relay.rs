@@ -242,19 +242,23 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             return false;
         }
 
-        // E3: the block reaches the tables, with the transactions held for it in memory. Its
-        // state is not validated yet. A copy held for it is written unless the node holds a
-        // row of that transaction that it may not replace.
-        let storage = &self.storage;
-        let mut ops: Vec<WriteOp> = tx_list
-            .iter()
-            .filter_map(|entry| self.pending.unhold(entry))
-            .filter(|transaction| may_write_copy(storage, transaction, self.config.network))
-            .map(|transaction| WriteOp::PutTx {
-                tx_hash: transaction.tx_hash(self.config.network),
-                transaction,
-            })
-            .collect();
+        // E3 can add a missing row, but a conflicting copy may belong to the pool
+        // or the current chain. Replace it only if this block connects (E4).
+        let mut ops = Vec::new();
+        let mut replacements = Vec::new();
+        for entry in &tx_list {
+            let Some(transaction) = self.pending.unhold(entry) else {
+                continue;
+            };
+            if may_write_copy(&self.storage, &transaction, self.config.network) {
+                ops.push(WriteOp::PutTx {
+                    tx_hash: entry.tx_hash,
+                    transaction,
+                });
+            } else {
+                replacements.push(transaction);
+            }
+        }
         let removed = self.pending.remove(block_hash).expect("present");
         debug_assert!(
             removed.released.is_empty(),
@@ -275,7 +279,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         self.storage.write(ops);
         self.chain.insert(block_hash, stored);
 
-        self.activate_best_chain(Some(block_hash), now);
+        self.activate_best_chain(Some((block_hash, replacements)), now);
         self.pending_resolved(block_hash, now);
         true
     }

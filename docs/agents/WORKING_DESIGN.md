@@ -384,9 +384,10 @@ through them (`Executor::apply_kinds`, item 34):
     listing's fault, and a node that holds a copy of other keys extends its proven chain all the same.
     `spq_getBlock` shows both ordered signer lists alongside `tx_hash` in each
     `tx_entries` element. A prover uses the listed copies (8.9).
-    *Open:* a `txs` row holds one copy of a transaction, so a block stored with a copy signed by other keys
-    than its row's is stored without that copy (E3): the node cannot serve it, and a prover on it cannot prove
-    past that block (8.9).
+    A `txs` row holds one copy per transaction. When a newly received block joins the current
+    chain, its verified copy replaces a competing row in the same write as the tip (E4).
+    *Open:* if a side branch wins later, its older blocks may lack the copies they listed.
+    The node cannot serve a missing copy or prove past such a block (8.9).
 
 36. **A transaction may carry 32 bytes of metadata, which no rule reads.** The last field of an action's
     body, on every action, is always one byte, 0 for none or 1 followed by the 32 bytes; any other value
@@ -1930,15 +1931,11 @@ pending block, E10): it starts at step 3, with no signature verified again.
 **E3. A block passes stateless validation** (4.5 step 9; any branch). Pending blocks are memory-only; a block reaches
 the disk only here. Its state is not validated yet.
 
-1. DB, one write batch: `txs[tx_hash]` for each copy held for it in `held_for_pending`, which leaves that map,
-   unless `txs` already has a row of it. That row stays as it is, except that a row of the body alone gives way
-   to a copy signed by the keys it was written with, as in E1 (8.7): the `tx_hash` covers the network ID and body, so a
-   held copy may be signed by other keys than the row's, and the row is the copy of the pool or of the
-   blocks stored with it, until a copy the pool takes replaces it (E1 step 3). *Open* (item 35): such a
-   block is stored without its copy;
-   `headers[block_hash]`
-   (status: stored); `block_txs[block_hash]`;
-   the block hash and position in `tx_blocks[tx_hash]` for each of its transactions.
+1. The node takes each verified copy held for this block out of `held_for_pending`.
+   In one batch it writes missing `txs[tx_hash]` rows and replaces a body-only row when its
+   recorded keys match the copy (8.7). It keeps competing copies in memory for this round of
+   fork choice. The same batch stores `headers[block_hash]` with status stored,
+   `block_txs[block_hash]` and each transaction's block hash and position in `tx_blocks[tx_hash]`.
 2. Neither the pool nor `accounts` changes: a block affects them only when it joins the current chain (E4).
 
 **E4. A block is connected to the current chain at height `h`** (it extends the tip; during a switch, once per block
@@ -1950,8 +1947,9 @@ of the new branch, oldest first).
 2. DB, one write batch: `main_chain[h] = block_hash`; `chain_meta.tip`; the state rows the block changed, of every state table (4.2); `block_undo[block_hash]`;
    `block_signer_keys[block_hash]`; `block_releases[block_hash]`, the hashes and effects of all rows its release phase examined;
    `transfer_status[(tx_hash, block_hash)]` for each transfer that waits it requested and each row its release phase examined; delete
-   `pool_members[tx_hash]` for each of its
-   transactions that is in `pool`.
+   `pool_members[tx_hash]` for each pooled transaction. If this is the newly received block,
+   write its competing copies from E3 to `txs` in this batch. A block that fails validation
+   or stays off the current chain cannot replace the pool's copy.
 3. Memory: remove those transactions from `pool`, `by_sender`, `by_priority_fee`. Their data stays in `txs`: the block
    references it.
 4. `touched`: add the block's senders, recipients and reward address.

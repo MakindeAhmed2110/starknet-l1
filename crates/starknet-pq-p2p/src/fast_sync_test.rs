@@ -1953,22 +1953,28 @@ fn test_a_range_covers_the_keys_its_block_lists_whatever_copy_the_node_holds() {
         ),
     };
     let (by_first_key, by_second_key) = (signed_by(5), signed_by(6));
-    // The node pools the copy the account's first key signed, and a block lists the one its
-    // second key signed: the node holds that copy for the block, and its row stays the
-    // pool's copy.
+    // Two forks include the same body under different keys. The second block
+    // stays on a side branch until its child arrives, after its copy was released.
     let mut node = two_key_node(config_with_a_two_key_account());
     node.set_proof_verifier(Box::new(HashingVerifier));
     node.config.replace_proven_signatures = true;
     let peer = pool_peer(&mut node, 3);
     deliver(&mut node, peer, &by_first_key);
     let genesis = node.tip().hash;
-    let block = block_on(genesis, &[&by_second_key], 1);
+    let first = block_on(genesis, &[&by_first_key], 1);
+    announce(&mut node, peer, &first);
+    assert_eq!(node.tip().hash, first.hash());
+    let block = block_on(genesis, &[&by_second_key], 2);
     announce(&mut node, peer, &block);
     node.handle_message(peer, txs_reply(&[&by_second_key]), NOW);
     node.drain_actions();
-    let hashes = vec![genesis, block.hash()];
-    assert_eq!(node.tip().hash, hashes[1]);
+    assert_eq!(node.tip().hash, first.hash());
+    assert!(node.storage.header(block.hash()).is_some());
+    let child = block_on(block.hash(), &[], 3);
+    announce(&mut node, peer, &child);
+    assert_eq!(node.tip().hash, child.hash());
     assert_eq!(node.storage.tx(tx_hash), Some(by_first_key));
+    let hashes = vec![genesis, block.hash()];
     let second_key_signed = SignerKeys {
         owner_keys: KeyBits::from_byte(0b10),
         custody_keys: KeyBits::NONE,

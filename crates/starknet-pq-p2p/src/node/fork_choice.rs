@@ -2,6 +2,7 @@
 //! connecting and disconnecting blocks, and placing again the transactions a move touched.
 
 use std::collections::{BTreeMap, HashSet};
+use std::mem;
 
 use crate::authorization_record::RecordSigners;
 use crate::executor::SignedBody;
@@ -23,14 +24,19 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     ///
     /// At startup (`None`), search all stored branches in case a stop interrupted a
     /// switch. Afterwards only the newly stored block can beat the previous tip.
-    pub(super) fn activate_best_chain(&mut self, stored_block: Option<BlockHash>, now: u64) {
+    /// Its verified copies that would replace existing rows travel with it until then.
+    pub(super) fn activate_best_chain(
+        &mut self,
+        mut stored_block: Option<(BlockHash, Vec<Transaction>)>,
+        now: u64,
+    ) {
         let start = self.chain.tip().hash;
         let mut moved = false;
         let mut reorged = false;
         let mut connected = Vec::new();
         let mut best = match stored_block {
             None => self.best_stored_block(start),
-            Some(hash) => {
+            Some((hash, _)) => {
                 let candidate = if self.chain.beats_tip(hash) {
                     hash
                 } else {
@@ -52,7 +58,11 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             }
             let mut failed = false;
             for block_hash in path.connect {
-                if self.connect_block(block_hash, now) {
+                let replacements = match &mut stored_block {
+                    Some((hash, copies)) if *hash == block_hash => mem::take(copies),
+                    _ => Vec::new(),
+                };
+                if self.connect_block(block_hash, replacements, now) {
                     connected.push(block_hash);
                     moved = true;
                 } else {
@@ -202,7 +212,12 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// E4: applies a stored child of the tip, which is its state validation, and makes it the
     /// tip. Returns false if the block fails (E8): it is marked invalid with its descendants
     /// and the state is unchanged.
-    fn connect_block(&mut self, block_hash: BlockHash, now: u64) -> bool {
+    fn connect_block(
+        &mut self,
+        block_hash: BlockHash,
+        replacements: Vec<Transaction>,
+        now: u64,
+    ) -> bool {
         let stored = *self.chain.get(block_hash).expect("a stored block");
         let header = stored.header;
         let tx_list = self
@@ -236,6 +251,10 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             return false;
         };
         let mut ops = applied.writes;
+        ops.extend(replacements.into_iter().map(|transaction| WriteOp::PutTx {
+            tx_hash: transaction.tx_hash(self.config.network),
+            transaction,
+        }));
         // The accounts the block changes are those of the state rows it writes: its
         // senders, its recipients and the address its reward goes to.
         self.touched.extend(ops.iter().filter_map(|op| match op {
