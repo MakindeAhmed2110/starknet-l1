@@ -156,7 +156,7 @@ pub(crate) mod test_support {
 
     /// A header on `parent_hash` with an empty transaction list, no release, base price 1 and
     /// the easiest target; `salt` tells siblings apart, through the reward address.
-    pub fn header(parent_hash: BlockHash, salt: u64) -> BlockHeader {
+    pub(crate) fn header(parent_hash: BlockHash, salt: u64) -> BlockHeader {
         let mut reward_address = [0u8; 32];
         reward_address[..8].copy_from_slice(&salt.to_le_bytes());
         BlockHeader {
@@ -173,7 +173,7 @@ pub(crate) mod test_support {
 
     /// An AuxPoW of `header` that meets the easiest target; `extra_nonce` tells AuxPoWs of one
     /// header apart.
-    pub fn aux_pow_with_extra_nonce(header: &BlockHeader, extra_nonce: u64) -> AuxPow {
+    pub(crate) fn aux_pow_with_extra_nonce(header: &BlockHeader, extra_nonce: u64) -> AuxPow {
         BitcoinJob::new(&header.hash(), extra_nonce)
             .expect("a block hash without the magic")
             .grind(CompactTarget::EASIEST, 0, u32::MAX)
@@ -182,12 +182,12 @@ pub(crate) mod test_support {
     }
 
     /// An AuxPoW of `header` that meets the easiest target.
-    pub fn aux_pow(header: &BlockHeader) -> AuxPow {
+    pub(crate) fn aux_pow(header: &BlockHeader) -> AuxPow {
         aux_pow_with_extra_nonce(header, 0)
     }
 
     /// `header` with [`aux_pow`].
-    pub fn with_aux_pow(header: BlockHeader) -> HeaderWithAuxPow {
+    pub(crate) fn with_aux_pow(header: BlockHeader) -> HeaderWithAuxPow {
         HeaderWithAuxPow {
             header,
             aux_pow: aux_pow(&header),
@@ -195,7 +195,7 @@ pub(crate) mod test_support {
     }
 
     /// The block of `header` and `tx_list` as relayed, with [`aux_pow`].
-    pub fn relayed(header: BlockHeader, tx_list: Vec<TxListEntry>) -> RelayedBlock {
+    pub(crate) fn relayed(header: BlockHeader, tx_list: Vec<TxListEntry>) -> RelayedBlock {
         RelayedBlock {
             header,
             aux_pow: Box::new(aux_pow(&header)),

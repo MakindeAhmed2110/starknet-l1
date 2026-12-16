@@ -13,6 +13,12 @@ license = "Apache-2.0"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+# Groups that are not all on by default: lifetimes hidden in a type are written (`Table<'_>`),
+# and what a later compiler will refuse is refused now.
+rust_2018_idioms = { level = "deny", priority = -1 }
+future_incompatible = { level = "deny", priority = -1 }
+# `pub` means part of the crate's API: an item nothing outside the crate can reach is `pub(crate)`.
+unreachable_pub = "deny"
 
 # Tests may unwrap (`clippy.toml`); other code returns a typed error or names the guarantee in
 # an `expect`.
@@ -23,6 +29,17 @@ cast_sign_loss = "deny"
 cast_precision_loss = "deny"
 cast_lossless = "deny"
 unwrap_used = "deny"
+map_unwrap_or = "deny"
+# A lint is silenced with `#[expect(.., reason = "..")]`, which fails once the lint no longer
+# fires, so no suppression outlives its cause.
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+uninlined_format_args = "deny"
+# Rules of `.claude/rules/code-style.md` and `.claude/rules/testing.md` that clippy can check.
+manual_let_else = "deny"
+ignore_without_reason = "deny"
+trivially_copy_pass_by_ref = "deny"
+implicit_clone = "deny"
 
 [workspace.dependencies]
 circuit_proofs = { path = "crates/circuit_proofs" }

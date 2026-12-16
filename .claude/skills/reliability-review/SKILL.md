@@ -26,7 +26,7 @@ Apply the checks below on top of your usual review; they do not replace it.
    quote or name the rule. Look only at lines the change adds or modifies, except where the
    rule itself reaches further (a rename applied in one place and not another). A preference
    the file does not state is not a finding. Give one finding per rule and file, listing the
-   lines, not one per line.
+   lines, not one per line. Where the fix is a few lines, give it as a `suggestion` block.
 5. The repository is published read-only, and each merged PR's title and description become its
    commit message. Report anything private in the diff, the title or the description, as row 11
    of the checklist lists.

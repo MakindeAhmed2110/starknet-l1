@@ -136,7 +136,7 @@ async fn stored_aux_pow_bytes(node: &DevnetProducer, block_hash: BlockHash, what
 /// holds open: the bytes as they are stored, read past the storage crate's decoder. The
 /// table is the storage crate's, by its name and key.
 fn aux_pow_row_on_disk(data_dir: &Path, block_hash: BlockHash) -> Vec<u8> {
-    const AUX_POWS: TableDefinition<&[u8; 32], &[u8]> = TableDefinition::new("aux_pows");
+    const AUX_POWS: TableDefinition<'_, &[u8; 32], &[u8]> = TableDefinition::new("aux_pows");
     let database = Database::open(data_dir.join(STORAGE_FILE_NAME))
         .expect("the database opens once its node stopped");
     let read = database.begin_read().unwrap();

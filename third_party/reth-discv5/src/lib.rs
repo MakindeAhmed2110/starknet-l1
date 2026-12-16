@@ -686,7 +686,6 @@ pub async fn lookup(
 
 #[cfg(test)]
 mod test {
-    #![allow(deprecated)]
     use super::*;
     use discv5::ListenConfig;
     use enr::{CombinedKey, EnrKey};

@@ -41,7 +41,7 @@ pub const PROVEN_RANGES_ASK_INTERVAL_SECS: u64 = 10;
 /// signatures at the end of the range it is in (design §8.7): a tick reads ranges whole, so
 /// it reads this many and at most one range more. A local bound on the work of a tick: a node
 /// set to replace them over a long proven chain goes through it a few ticks at a time.
-pub const REPLACE_SIGNATURES_TXS_PER_TICK: usize = 8_192;
+pub(crate) const REPLACE_SIGNATURES_TXS_PER_TICK: usize = 8_192;
 
 /// A request for proven ranges that waits for its reply.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -345,7 +345,7 @@ pub(crate) mod test_support {
 
     /// Extends `index` with `count` stored blocks on top of `parent`, each with `work_each`
     /// more work and nonces starting at `first_nonce`, connecting them if `connect`.
-    pub fn extend(
+    pub(crate) fn extend(
         index: &mut ChainIndex,
         parent: BlockHash,
         count: u64,

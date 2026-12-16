@@ -417,14 +417,12 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Command, C
         let value = flags
             .next()
             .filter(|value| *value != "--mining-password")
-            .ok_or_else(|| CliError::MissingValue {
-                flag: flag.to_string(),
-            })?;
+            .ok_or_else(|| CliError::MissingValue { flag: flag.clone() })?;
         match run_flag {
             RunFlag::Listen => config.listen = parse_addr(flag, value)?,
             RunFlag::Peer => match parse_addr(flag, value) {
                 Ok(addr) => config.peers.push(addr),
-                Err(_) if is_host_and_port(value) => config.peer_names.push(value.to_string()),
+                Err(_) if is_host_and_port(value) => config.peer_names.push(value.clone()),
                 Err(error) => return Err(error),
             },
             RunFlag::Producer => {
@@ -461,11 +459,11 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Command, C
             RunFlag::Seed => config.seed = parse_in_range(flag, value, 0, u64::MAX)?,
             RunFlag::MetricsListen => config.metrics_listen = Some(parse_addr(flag, value)?),
             RunFlag::MiningListen => mining_flags.listen = Some(parse_addr(flag, value)?),
-            RunFlag::MiningUser => mining_flags.user = Some(value.to_string()),
+            RunFlag::MiningUser => mining_flags.user = Some(value.clone()),
             RunFlag::MiningPassword => mining_flags.password = Some(MiningPassword::new(value)),
-            RunFlag::MiningAuth => mining_flags.salted_hashes.push(value.to_string()),
+            RunFlag::MiningAuth => mining_flags.salted_hashes.push(value.clone()),
             RunFlag::MiningCookieFile => mining_flags.cookie_file = Some(PathBuf::from(value)),
-            RunFlag::MiningTargetName => mining_flags.target_name = Some(value.to_string()),
+            RunFlag::MiningTargetName => mining_flags.target_name = Some(value.clone()),
             RunFlag::StatusSecs => {
                 config.status_interval =
                     Duration::from_secs(parse_in_range(flag, value, 1, MAX_STATUS_SECS)?);

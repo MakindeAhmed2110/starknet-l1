@@ -415,7 +415,7 @@ async fn a_result_of_the_wrong_type_is_refused() {
 async fn the_longest_answer_is_read_and_one_byte_more_is_refused() {
     let whole = json!({"jsonrpc": "2.0", "id": 1, "result": true}).to_string();
     // JSON may end in whitespace, so padding keeps the answer valid.
-    let longest = format!("{whole:<width$}", width = MAX_RESPONSE_BYTES);
+    let longest = format!("{whole:<MAX_RESPONSE_BYTES$}");
     assert_eq!(longest.len(), 16_384);
     assert_eq!(
         submit_against(http_response("200 OK", &longest)).await,

@@ -51,67 +51,68 @@ use crate::table_rows::{
 
 type HashKey = &'static [u8; 32];
 
-const TXS: TableDefinition<HashKey, &[u8]> = TableDefinition::new("txs");
-const POOL_MEMBERS: TableDefinition<HashKey, u64> = TableDefinition::new("pool_members");
-const HEADERS: TableDefinition<HashKey, &[u8]> = TableDefinition::new("headers");
+const TXS: TableDefinition<'_, HashKey, &[u8]> = TableDefinition::new("txs");
+const POOL_MEMBERS: TableDefinition<'_, HashKey, u64> = TableDefinition::new("pool_members");
+const HEADERS: TableDefinition<'_, HashKey, &[u8]> = TableDefinition::new("headers");
 /// A block's AuxPoW, in its protocol encoding. Genesis has no row.
-const AUX_POWS: TableDefinition<HashKey, &[u8]> = TableDefinition::new("aux_pows");
+const AUX_POWS: TableDefinition<'_, HashKey, &[u8]> = TableDefinition::new("aux_pows");
 /// A block's transaction list, each ID with the key hashes of the block's copy.
-const BLOCK_TXS: TableDefinition<HashKey, &[u8]> = TableDefinition::new("block_txs");
-const TX_BLOCKS: MultimapTableDefinition<HashKey, (HashKey, u32)> =
+const BLOCK_TXS: TableDefinition<'_, HashKey, &[u8]> = TableDefinition::new("block_txs");
+const TX_BLOCKS: MultimapTableDefinition<'_, HashKey, (HashKey, u32)> =
     MultimapTableDefinition::new("tx_blocks");
-const MAIN_CHAIN: TableDefinition<u64, HashKey> = TableDefinition::new("main_chain");
-const ACCOUNTS: TableDefinition<HashKey, &[u8]> = TableDefinition::new("accounts");
+const MAIN_CHAIN: TableDefinition<'_, u64, HashKey> = TableDefinition::new("main_chain");
+const ACCOUNTS: TableDefinition<'_, HashKey, &[u8]> = TableDefinition::new("accounts");
 /// Address → the encoded config row of an account that set a definition: the definition, with
 /// each of its keys as the hash of the key (design §4.2), the cancel count and the pending
 /// change; no row for an account that set none.
-const ACCOUNT_CONFIGS: TableDefinition<HashKey, &[u8]> = TableDefinition::new("account_configs");
+const ACCOUNT_CONFIGS: TableDefinition<'_, HashKey, &[u8]> =
+    TableDefinition::new("account_configs");
 /// The key of a delayed transfer, its release time then its sequence number, each big-endian →
 /// the encoded transfer that waits in the queue (`docs/agents/ACCOUNT_TX_DESIGN.md`, 2.1). The
 /// table's order is the order of its key bytes, which is the queue's.
-const DELAYED_TRANSFERS: TableDefinition<&[u8; DELAYED_TRANSFER_KEY_BYTES], &[u8]> =
+const DELAYED_TRANSFERS: TableDefinition<'_, &[u8; DELAYED_TRANSFER_KEY_BYTES], &[u8]> =
     TableDefinition::new("delayed_transfers");
 /// The one row of the queue's counter, under [`NEXT_SEQUENCE_NUMBER_KEY`]; no row while it is
 /// 0.
-const DELAYED_META: TableDefinition<&str, u64> = TableDefinition::new("delayed_meta");
+const DELAYED_META: TableDefinition<'_, &str, u64> = TableDefinition::new("delayed_meta");
 /// The `delayed_meta` row of the sequence number that the next transfer put in the queue takes.
 const NEXT_SEQUENCE_NUMBER_KEY: &str = "next_sequence_number";
-const BLOCK_UNDO: TableDefinition<HashKey, &[u8]> = TableDefinition::new("block_undo");
-const BANS: TableDefinition<&str, u64> = TableDefinition::new("bans");
-const CHAIN_META: TableDefinition<&str, &[u8]> = TableDefinition::new("chain_meta");
+const BLOCK_UNDO: TableDefinition<'_, HashKey, &[u8]> = TableDefinition::new("block_undo");
+const BANS: TableDefinition<'_, &str, u64> = TableDefinition::new("bans");
+const CHAIN_META: TableDefinition<'_, &str, &[u8]> = TableDefinition::new("chain_meta");
 /// `tx_id` → the block hash a `txs` row without an authorization is marked with; no row for one
 /// authorized by its signature (design §8.7).
-const PROVEN_TXS: TableDefinition<HashKey, HashKey> = TableDefinition::new("proven_txs");
+const PROVEN_TXS: TableDefinition<'_, HashKey, HashKey> = TableDefinition::new("proven_txs");
 /// The keys that signed a transaction held without its authorization, by transaction ID: a
 /// row for each row of `proven_txs`, written and deleted with it.
-const PROVEN_SIGNERS: TableDefinition<HashKey, &[u8]> = TableDefinition::new("proven_signers");
+const PROVEN_SIGNERS: TableDefinition<'_, HashKey, &[u8]> = TableDefinition::new("proven_signers");
 /// `tx_id` → the encoded body of a `txs` row without an authorization (design §8.7): `txs`
 /// holds the rows with one.
-const TX_BODIES: TableDefinition<HashKey, &[u8]> = TableDefinition::new("tx_bodies");
+const TX_BODIES: TableDefinition<'_, HashKey, &[u8]> = TableDefinition::new("tx_bodies");
 
 /// `after` → the encoded range of the proven chain that starts after that block (design §8.4).
-const PROVEN_RANGES: TableDefinition<HashKey, &[u8]> = TableDefinition::new("proven_ranges");
+const PROVEN_RANGES: TableDefinition<'_, HashKey, &[u8]> = TableDefinition::new("proven_ranges");
 /// Block hash → the records of the block's transactions, in block order (design §8.2).
-const BLOCK_RECORDS: TableDefinition<HashKey, &[u8]> = TableDefinition::new("block_records");
+const BLOCK_RECORDS: TableDefinition<'_, HashKey, &[u8]> = TableDefinition::new("block_records");
 /// Block hash → the keys that signed each of the block's transactions
 /// ([`encode_block_signer_keys`]), for a block of the current chain above genesis.
-const BLOCK_SIGNER_KEYS: TableDefinition<HashKey, &[u8]> =
+const BLOCK_SIGNER_KEYS: TableDefinition<'_, HashKey, &[u8]> =
     TableDefinition::new("block_signer_keys");
 /// Block hash → each row the block's release phase examined, with its sender and its outcome
 /// ([`encode_block_releases`]), for every block of the current chain above genesis. A local
 /// table, not state.
-const BLOCK_RELEASES: TableDefinition<HashKey, &[u8]> = TableDefinition::new("block_releases");
+const BLOCK_RELEASES: TableDefinition<'_, HashKey, &[u8]> = TableDefinition::new("block_releases");
 /// The ID of the transaction that requested a delayed transfer, then the hash of a block of
 /// the current chain → what the block did with the transfer, encoded as
 /// [`TransferStatusEntry`] encodes, for every transfer that waits a block of the current chain
 /// requested or examined. The status index
 /// (`docs/agents/ACCOUNT_TX_DESIGN.md`, 4.4): a local table, not state.
-const TRANSFER_STATUS: TableDefinition<&[u8; TRANSFER_STATUS_KEY_BYTES], &[u8]> =
+const TRANSFER_STATUS: TableDefinition<'_, &[u8; TRANSFER_STATUS_KEY_BYTES], &[u8]> =
     TableDefinition::new("transfer_status");
 /// The bytes of a `transfer_status` key: a transaction ID and a block hash.
 const TRANSFER_STATUS_KEY_BYTES: usize = 64;
 /// The height a checkpoint ends at → the encoded chain proof (design §8.4).
-const CHECKPOINTS: TableDefinition<u64, &[u8]> = TableDefinition::new("checkpoints");
+const CHECKPOINTS: TableDefinition<'_, u64, &[u8]> = TableDefinition::new("checkpoints");
 
 const TIP_KEY: &str = "tip";
 /// The `chain_meta` row of the node's latest chain proof (design §8.4); absent while it holds
@@ -514,7 +515,7 @@ impl RedbStorage {
     /// The row of `key` in a table of encoded rows, decoded.
     fn row<T, E: From<DecodeError> + fmt::Display>(
         &self,
-        table: TableDefinition<HashKey, &[u8]>,
+        table: TableDefinition<'_, HashKey, &[u8]>,
         name: &'static str,
         key: &[u8; 32],
         decode: impl FnOnce(&mut Reader<'_>) -> Result<T, E>,
@@ -524,7 +525,7 @@ impl RedbStorage {
 
     fn try_row(
         &self,
-        table: TableDefinition<HashKey, &[u8]>,
+        table: TableDefinition<'_, HashKey, &[u8]>,
         key: &[u8; 32],
     ) -> Result<Option<Vec<u8>>, redb::Error> {
         let table = self.database.begin_read()?.open_table(table)?;
@@ -533,7 +534,7 @@ impl RedbStorage {
 
     fn try_rows(
         &self,
-        table: TableDefinition<HashKey, &[u8]>,
+        table: TableDefinition<'_, HashKey, &[u8]>,
         keys: impl Iterator<Item = [u8; 32]>,
     ) -> Result<Vec<Option<Vec<u8>>>, redb::Error> {
         let table = self.database.begin_read()?.open_table(table)?;

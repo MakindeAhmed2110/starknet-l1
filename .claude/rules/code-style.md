@@ -37,7 +37,8 @@
   complexity, protects an invariant or serves several callers.
 - Prefer standard library operations and derived traits when their semantics match. Derive
   `Default` only when it constructs a valid value.
-- Remove code, comments and lint suppressions made obsolete by the change.
+- Remove code, comments and lint suppressions made obsolete by the change. Where the change
+  alters what a comment or doc comment describes, update the comment in the same change.
 - Give protocol parameters, limits and repeated values with non-obvious meanings named constants.
 - Search the workspace for a helper before writing one. Share an implementation when callers
   follow the same rule, even if today's code is short.
@@ -45,7 +46,10 @@
   explains a calculation or gives its units.
 - Prefer early returns for failed preconditions when they keep the main path easy to follow.
   The constant-time rule for secret data still applies.
-- `map_or(default, f)`, not `map(f).unwrap_or(default)`.
+- Join conditions in a let-chain (`if let Some(header) = stored && header.height > floor`)
+  rather than nesting one `if` in another.
+- Take the elements of a sequence of known length by pattern (`let [only] = items else { .. }`),
+  not by index.
 
 ## Ownership and performance
 
@@ -134,6 +138,8 @@
 
 - Explain decisions and constraints a reader cannot infer from the code. Remove comments that
   merely repeat the operation.
+- Every sentence of a comment or doc comment starts with a capital letter and ends with a
+  period.
 - Document protocol ordering, storage layouts, encoding conventions and cryptographic choices
   where the code relies on them. Cite the specification section that requires the choice, if any.
 - Doc comments use the exact parameter names and state what the type does not say: units,

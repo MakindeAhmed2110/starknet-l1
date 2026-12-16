@@ -408,6 +408,10 @@ fn spawn_event_log(
 
 /// Moves the chain watch to `tip` and logs what the move did: whose block the tip is and how
 /// many transactions it has, and for a reorg how many blocks left the chain.
+#[expect(
+    clippy::await_holding_invalid_type,
+    reason = "a tip move reads headers between its steps, and two moves must not interleave"
+)]
 async fn log_tip(
     handle: &NodeHandle,
     chain_watch: &Mutex<ChainWatch>,

@@ -63,15 +63,15 @@ pub(crate) mod test_support {
     use crate::hash::{Address, Digest, TxHash};
 
     /// The network of the test transactions: the one of the test config.
-    pub const TEST_NETWORK: NetworkId = NetworkId(1);
+    pub(crate) const TEST_NETWORK: NetworkId = NetworkId(1);
 
-    pub const TEST_SCHEME: SignatureScheme = SignatureScheme::SlhBlake2s128s;
+    pub(crate) const TEST_SCHEME: SignatureScheme = SignatureScheme::SlhBlake2s128s;
     /// The highest base price at which a test transaction pays its whole priority: its price
     /// is this plus its priority. The test rules hold the base price at 1.
-    pub const MAX_BASE_PRICE: u128 = 3;
+    pub(crate) const MAX_BASE_PRICE: u128 = 3;
 
     /// The signing key of test account `seed`, derived on the first call.
-    pub fn signing_key(seed: u8) -> &'static SigningKey {
+    pub(crate) fn signing_key(seed: u8) -> &'static SigningKey {
         static SIGNING_KEYS: [OnceLock<SigningKey>; 256] = [const { OnceLock::new() }; 256];
         SIGNING_KEYS[usize::from(seed)].get_or_init(|| SigningKey::slh_blake2s_128s(&[seed; 48]))
     }
@@ -103,7 +103,7 @@ pub(crate) mod test_support {
     /// the hash of the public key of [`signing_key`] of each seed, which
     /// `the_pinned_key_hashes_are_the_keys` in `transaction_test.rs` derives and compares.
     #[rustfmt::skip]
-    pub const PINNED_KEY_HASHES: &[(u8, &str)] = &[
+    pub(crate) const PINNED_KEY_HASHES: &[(u8, &str)] = &[
         (1, "75e91527cdda232d38a1e48d19fcf8f4ca1becd044343f0458c750fa8cb166ee"),
         (2, "4eaa2001110e37631fe0961d72d21f5959fe36db4bc11f92ae5a1c605ffe84b3"),
         (3, "877bd109ee4a6a884bca3c50244e791bd60cb6b9c5ed5255e10dca2e8f9c99ca"),
@@ -152,7 +152,7 @@ pub(crate) mod test_support {
     /// The hash of the key of test account `seed`, the key of [`signing_key`] of `seed`. Read
     /// from [`PINNED_KEY_HASHES`] without deriving the key; a seed the table does not hold has
     /// its key derived.
-    pub fn key_hash(seed: u8) -> KeyHash {
+    pub(crate) fn key_hash(seed: u8) -> KeyHash {
         let Some((_, key_hash_hex)) = PINNED_KEY_HASHES
             .iter()
             .find(|(pinned_seed, _)| *pinned_seed == seed)
@@ -171,14 +171,14 @@ pub(crate) mod test_support {
 
     /// The address of test account `seed`: the hash of its one key, so with no config row
     /// the account has the initial config of that key.
-    pub fn address(seed: u8) -> Address {
+    pub(crate) fn address(seed: u8) -> Address {
         Address(key_hash(seed).0)
     }
 
     /// A body of account `from` paying `amount` to account `to`, with a `priority` per unit of
     /// gas and a price that leaves room for all of it at any base price up to
     /// [`MAX_BASE_PRICE`]. Signed by the owner alone, for [`TEST_NETWORK`].
-    pub fn body(from: u8, nonce: u64, priority: u128, to: u8, amount: u128) -> ActionBody {
+    pub(crate) fn body(from: u8, nonce: u64, priority: u128, to: u8, amount: u128) -> ActionBody {
         ActionBody {
             version: TransactionVersion::V1,
             network: TEST_NETWORK,
@@ -199,7 +199,7 @@ pub(crate) mod test_support {
     }
 
     /// `body` signed by test account `signer` as the owner, with no custody authorization.
-    pub fn signed_by(signer: u8, body: ActionBody) -> Transaction {
+    pub(crate) fn signed_by(signer: u8, body: ActionBody) -> Transaction {
         let owner = authorization_by(signer, body.action_hash());
         Transaction::Action {
             body: Box::new(body),
@@ -208,13 +208,19 @@ pub(crate) mod test_support {
     }
 
     /// A transaction of account `from` paying `amount` to account `to`, signed by `from`.
-    pub fn transaction(from: u8, nonce: u64, priority: u128, to: u8, amount: u128) -> Transaction {
+    pub(crate) fn transaction(
+        from: u8,
+        nonce: u64,
+        priority: u128,
+        to: u8,
+        amount: u128,
+    ) -> Transaction {
         signed_by(from, body(from, nonce, priority, to, amount))
     }
 
     /// `body` under a signature of its sender's that is on another transaction: the key is
     /// the sender's, the signature does not verify.
-    pub fn forged(from: u8, body: ActionBody) -> Transaction {
+    pub(crate) fn forged(from: u8, body: ActionBody) -> Transaction {
         let other = ActionBody {
             price: GasPrice(body.price.0 + 1_000),
             ..body.clone()
@@ -228,7 +234,7 @@ pub(crate) mod test_support {
 
     /// The gas of `body`, a transfer of a single-key test account with no delay, where
     /// `num_created_records` of its recipients have no record yet.
-    pub fn gas_of(body: &ActionBody, num_created_records: usize) -> GasAmount {
+    pub(crate) fn gas_of(body: &ActionBody, num_created_records: usize) -> GasAmount {
         let Action::Transfers(transfers) = &body.action else {
             panic!("a test transfer");
         };
@@ -247,13 +253,13 @@ pub(crate) mod test_support {
     }
 
     /// The gas of a test transaction, one transfer, where the recipient has a record already.
-    pub fn one_transfer_gas() -> GasAmount {
+    pub(crate) fn one_transfer_gas() -> GasAmount {
         gas_of(&body(1, 0, 0, 2, 1), 0)
     }
 
     /// The gas of a test transaction whose transfer creates the recipient's record: the most
     /// gas a test transaction has.
-    pub fn one_transfer_gas_creating() -> GasAmount {
+    pub(crate) fn one_transfer_gas_creating() -> GasAmount {
         gas_of(&body(1, 0, 0, 2, 1), 1)
     }
 }

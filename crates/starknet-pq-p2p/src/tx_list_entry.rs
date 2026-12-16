@@ -93,7 +93,7 @@ pub(crate) mod test_support {
     use super::{EntryKeys, TxListEntry};
 
     /// The keys of a copy of any form, with any key hashes.
-    pub fn arb_entry_keys() -> impl Strategy<Value = EntryKeys> {
+    pub(crate) fn arb_entry_keys() -> impl Strategy<Value = EntryKeys> {
         let key_hash = || any::<[u8; 32]>().prop_map(|bytes| KeyHash(Digest(bytes)));
         prop_oneof![
             key_hash().prop_map(EntryKeys::Owner),
@@ -105,7 +105,7 @@ pub(crate) mod test_support {
 
     /// The entry of `tx_id` signed by the owner's key with hash `[0xaa; 32]` alone: for a test
     /// of a transaction it does not build.
-    pub fn entry_of_id(tx_id: TxHash) -> TxListEntry {
+    pub(crate) fn entry_of_id(tx_id: TxHash) -> TxListEntry {
         TxListEntry {
             tx_id,
             keys: EntryKeys::Owner(KeyHash(Digest([0xaa; 32]))),

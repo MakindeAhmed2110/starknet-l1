@@ -276,7 +276,7 @@ pub(crate) mod test_support {
     /// minute to 7 days with 365 days for the other two, the alert delays of the
     /// requirements (24 hours, 48 hours and 7 days), no watchtower, tips of at most 1,000 and
     /// a release limit of a full block.
-    pub fn delay_params() -> DelayParams {
+    pub(crate) fn delay_params() -> DelayParams {
         let alert_delays = AlertDelays::new(&[86_400, 172_800, 604_800])
             .expect("each step is at least a second and longer than the one before");
         DelayParams::new(
@@ -294,7 +294,7 @@ pub(crate) mod test_support {
 
     /// A config for tests: a pool peer, no producer, the easiest target, an empty genesis
     /// state.
-    pub fn config() -> NodeConfig {
+    pub(crate) fn config() -> NodeConfig {
         NodeConfig {
             network: NetworkId(1),
             relay_txs: true,

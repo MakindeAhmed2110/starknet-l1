@@ -36,6 +36,8 @@ Removed (Ethereum or reth specific):
 Changed:
 
 - Discovery port selection uses `map_or` to satisfy the workspace Clippy lint.
+- The test module's `#![allow(deprecated)]` is removed: nothing there is deprecated any more, and the workspace
+  lint refuses `allow`.
 - The node key is `enr::CombinedKey` instead of a secp256k1 `SecretKey`, but `Discv5::start` accepts only its
   secp256k1 variant (`Error::UnsupportedNodeKey`): sigp/discv5 sessions use secp256k1 ECDH and ECDSA, so an Ed25519
   node could sign its record but never open a session.

@@ -61,13 +61,13 @@ pub const MAX_INTERVAL_BLOCKS: usize = 16_384;
 /// seconds (design §8.10). Longer than a sync by signatures waits: a reply can be a bulk one,
 /// such as a listing of up to about 4 MB, and one that comes late loses the whole interval,
 /// which the next peer serves again from its start.
-pub const INTERVAL_REPLY_TIMEOUT_SECS: u64 = 30;
+pub(super) const INTERVAL_REPLY_TIMEOUT_SECS: u64 = 30;
 
 /// Most syncs of an interval the node starts at one tip, whatever ended them (design §8.5,
 /// "Another peer before signatures"). Past it the node syncs by signatures, so a peer that
 /// connects again and again, claiming more work, holds that sync back for at most this many
 /// syncs: about four minutes of replies that never come.
-pub const MAX_INTERVAL_SYNCS_PER_TIP: usize = 8;
+pub(super) const MAX_INTERVAL_SYNCS_PER_TIP: usize = 8;
 
 /// Most transaction IDs the node waits for at once, bodies and whole transactions each: 16
 /// requests' worth.

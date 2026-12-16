@@ -149,10 +149,10 @@ fn test_h_msg_128f_is_the_fips_sha2_shape_over_blake2s() {
     // BLAKE2s for SHA-256: the inputs are compressed once into a 32-byte inner digest under SLH-D,
     // then MGF1 under SLH-M stretches the seed R || PK.seed || inner, a 4-byte big-endian counter
     // per block. The output is BLAKE2s(seed || 0) then the first 2 bytes of BLAKE2s(seed || 1).
-    let m = FAST_128.digest_bytes;
-    assert_eq!(m, 34);
+    let digest_bytes = FAST_128.digest_bytes;
+    assert_eq!(digest_bytes, 34);
     let (randomizer, pk_seed, pk_root) = ([1u8; N], [2u8; N], [3u8; N]);
-    let h_msg_output = Blake2sSlh::h_msg(&randomizer, &pk_seed, &pk_root, b"message", m);
+    let h_msg_output = Blake2sSlh::h_msg(&randomizer, &pk_seed, &pk_root, b"message", digest_bytes);
     let h_msg_framing = [[8u8, 0, 0, 0].as_slice(), b"SLH-D/v0"].concat();
     let mgf1_framing = [[8u8, 0, 0, 0].as_slice(), b"SLH-M/v0"].concat();
     let inner = blake2s(&[&h_msg_framing, &randomizer, &pk_seed, &pk_root, b"message"]);

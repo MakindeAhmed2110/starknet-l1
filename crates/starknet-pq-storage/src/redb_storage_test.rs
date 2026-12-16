@@ -981,7 +981,7 @@ fn test_incompatible_transaction_index_requires_a_fresh_directory() {
     {
         let database = Database::open(&path).unwrap();
         let write = database.begin_write().unwrap();
-        let hash_only: MultimapTableDefinition<HashKey, HashKey> =
+        let hash_only: MultimapTableDefinition<'_, HashKey, HashKey> =
             MultimapTableDefinition::new("tx_blocks");
         write.open_multimap_table(hash_only).unwrap();
         write.commit().unwrap();
@@ -1188,7 +1188,7 @@ fn generated_state_op() -> impl proptest::strategy::Strategy<Value = WriteOp> {
 type TableBytes = Vec<([u8; 32], Vec<u8>)>;
 
 /// The rows of `table` as the file holds them, key and value bytes, in the table's order.
-fn table_bytes(storage: &RedbStorage, table: TableDefinition<HashKey, &[u8]>) -> TableBytes {
+fn table_bytes(storage: &RedbStorage, table: TableDefinition<'_, HashKey, &[u8]>) -> TableBytes {
     let table = storage
         .database
         .begin_read()

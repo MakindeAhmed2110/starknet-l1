@@ -255,10 +255,10 @@ impl ConsensusRules for FixedTargetRules {
 pub(crate) mod test_support {
     use super::*;
 
-    pub const TEST_CHAIN_ID: ChainId = ChainId(0x5350);
+    pub(crate) const TEST_CHAIN_ID: ChainId = ChainId(0x5350);
 
     /// Rules for tests: the easiest target, a constant base price of 1, a reward of a million.
-    pub fn rules() -> FixedTargetRules {
+    pub(crate) fn rules() -> FixedTargetRules {
         FixedTargetRules {
             chain_id: TEST_CHAIN_ID,
             target: CompactTarget::EASIEST,

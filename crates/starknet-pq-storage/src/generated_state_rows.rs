@@ -12,7 +12,7 @@ use starknet_pq_p2p::hash::{Address, TxHash};
 
 /// A definition of two keys, whose hashes are 32 bytes `key_byte` and the byte after it, of
 /// which one signs; a delay of an hour, one watchtower and a guardian.
-pub fn account_definition(key_byte: u8) -> AccountDefinition {
+pub(crate) fn account_definition(key_byte: u8) -> AccountDefinition {
     AccountDefinition::new(
         vec![
             KeyHash(Digest([key_byte; 32])),
@@ -29,7 +29,7 @@ pub fn account_definition(key_byte: u8) -> AccountDefinition {
 /// A definition in every shape a row takes: from one key to the most, any threshold they
 /// allow, delays from none to the longest in every order the rules allow, from no watchtower to
 /// the most, with or without a guardian, which has a recovery delay or none.
-pub fn generated_account_definition() -> impl Strategy<Value = AccountDefinition> {
+pub(crate) fn generated_account_definition() -> impl Strategy<Value = AccountDefinition> {
     (
         proptest::collection::btree_set(any::<[u8; 32]>(), 1..=MAX_KEYS),
         any::<proptest::sample::Index>(),
@@ -93,7 +93,7 @@ fn generated_delays() -> impl Strategy<Value = AccountDelays> {
 /// The config row of an account that set [`account_definition`] of `key_byte`: its delayed
 /// transfers were canceled `key_byte` times, and a change of its delay that its owner signed
 /// is pending.
-pub fn account_config(key_byte: u8) -> AccountConfig {
+pub(crate) fn account_config(key_byte: u8) -> AccountConfig {
     AccountConfig::from_parts(
         account_definition(key_byte),
         u64::from(key_byte),
@@ -111,7 +111,7 @@ pub fn account_config(key_byte: u8) -> AccountConfig {
 
 /// A config row in every shape a row takes: any definition, any cancel count, and no pending
 /// change or one of any signer set that names no field, the delay, or the guardian.
-pub fn generated_account_config() -> impl Strategy<Value = AccountConfig> {
+pub(crate) fn generated_account_config() -> impl Strategy<Value = AccountConfig> {
     let pending_change = (
         (
             proptest::option::of(any::<u64>()),
@@ -156,7 +156,7 @@ pub fn generated_account_config() -> impl Strategy<Value = AccountConfig> {
 
 /// The key of the queued transfer that is released at second `release_time` and took
 /// `sequence_number`.
-pub const fn queue_key(release_time: u64, sequence_number: u64) -> DelayedTransferKey {
+pub(crate) const fn queue_key(release_time: u64, sequence_number: u64) -> DelayedTransferKey {
     DelayedTransferKey {
         release_time,
         sequence_number,
@@ -165,7 +165,7 @@ pub const fn queue_key(release_time: u64, sequence_number: u64) -> DelayedTransf
 
 /// A transfer of 500 that account `sender_byte` requested at second 1,000, which waits in the
 /// queue; it paid to create its recipient's record.
-pub fn queued_transfer(sender_byte: u8) -> DelayedTransfer {
+pub(crate) fn queued_transfer(sender_byte: u8) -> DelayedTransfer {
     DelayedTransfer::new(
         TxHash::from([sender_byte; 32]),
         Address(Digest([sender_byte; 32])),
@@ -184,10 +184,10 @@ pub fn queued_transfer(sender_byte: u8) -> DelayedTransfer {
 /// The release times and the sequence numbers of the generated keys: the least, the greatest
 /// and two between, so that generated writes meet on the same rows and the ends of the key
 /// space are among them.
-pub const GENERATED_KEY_PARTS: [u64; 4] = [0, 1, 1 << 40, u64::MAX];
+pub(crate) const GENERATED_KEY_PARTS: [u64; 4] = [0, 1, 1 << 40, u64::MAX];
 
 /// A key of the queue with each part from [`GENERATED_KEY_PARTS`].
-pub fn generated_queue_key() -> impl Strategy<Value = DelayedTransferKey> {
+pub(crate) fn generated_queue_key() -> impl Strategy<Value = DelayedTransferKey> {
     (
         proptest::sample::select(GENERATED_KEY_PARTS.to_vec()),
         proptest::sample::select(GENERATED_KEY_PARTS.to_vec()),
@@ -197,7 +197,7 @@ pub fn generated_queue_key() -> impl Strategy<Value = DelayedTransferKey> {
 
 /// A queued transfer in every shape a row takes: any request and sender, any time and cancel
 /// count, from no transfer to the most, and any number of records paid for that they allow.
-pub fn generated_queued_transfer() -> impl Strategy<Value = DelayedTransfer> {
+pub(crate) fn generated_queued_transfer() -> impl Strategy<Value = DelayedTransfer> {
     (
         any::<[u8; 32]>(),
         any::<[u8; 32]>(),
