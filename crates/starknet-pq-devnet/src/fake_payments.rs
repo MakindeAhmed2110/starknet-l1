@@ -7,6 +7,7 @@
 //! The `MAX_FAKE_*` bounds and [`OVERDRAWN_AMOUNT`] shape the fabricated payments; they are
 //! not protocol values.
 
+use std::ops::Range;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -77,45 +78,46 @@ pub fn fake_payment_gas() -> GasAmount {
 /// function of the seed, the account and the nonce.
 pub struct FakePayments {
     accounts: Arc<FundedAccounts>,
-    /// The first accounts of `accounts`, which pay each other; the rest are never paid.
-    num_paying_accounts: usize,
+    /// The indexes of the accounts of `accounts` that pay each other; the rest are never paid.
+    /// A paying account's position is its index less the range's start.
+    paying_accounts: Range<usize>,
     seed: u64,
 }
 
 impl FakePayments {
-    /// Payments between the first `num_paying_accounts` of `accounts`; `seed` picks the
-    /// amounts, priorities and recipients.
+    /// Payments between the accounts of `accounts` whose indexes are in `paying_accounts`;
+    /// `seed` picks the amounts, priorities and recipients.
     ///
     /// # Panics
     ///
-    /// If `num_paying_accounts` is below 2 or above the number of accounts: a payment needs
-    /// another funded account to go to.
-    pub fn new(accounts: Arc<FundedAccounts>, num_paying_accounts: usize, seed: u64) -> Self {
+    /// If `paying_accounts` holds fewer than 2 indexes, or one past the last account: a
+    /// payment needs another funded account to go to.
+    pub fn new(accounts: Arc<FundedAccounts>, paying_accounts: Range<usize>, seed: u64) -> Self {
         assert!(
-            (2..=accounts.len()).contains(&num_paying_accounts),
-            "{num_paying_accounts} paying accounts of {} funded",
+            paying_accounts.len() >= 2 && paying_accounts.end <= accounts.len(),
+            "paying accounts {paying_accounts:?} of {} funded",
             accounts.len()
         );
         Self {
             accounts,
-            num_paying_accounts,
+            paying_accounts,
             seed,
         }
     }
 
-    /// The payment of paying account `account` at `nonce`: one transfer to another paying
-    /// account.
+    /// The payment of the paying account at position `account` at `nonce`: one transfer to
+    /// another paying account.
     pub fn payment(&self, account: usize, nonce: u64) -> Payment {
-        let num_accounts = u64::try_from(self.num_paying_accounts)
-            .expect("at most MAX_FUNDED_ACCOUNTS paying accounts");
-        let sender = account_index(account);
+        let num_accounts = self.paying_accounts.len();
+        let sender = self.index(account);
         let mut generator = SplitMix64(
             self.seed
                 ^ sender.wrapping_mul(0x9E37_79B9_7F4A_7C15)
                 ^ nonce.wrapping_mul(0xBF58_476D_1CE4_E5B9),
         );
-        let recipient = (sender + generator.in_range(1, num_accounts - 1)) % num_accounts;
-        let recipient = usize::try_from(recipient).expect("below the account count");
+        let offset = generator.in_range(1, account_index(num_accounts - 1));
+        let offset = usize::try_from(offset).expect("below the account count");
+        let recipient = self.paying_accounts.start + (account + offset) % num_accounts;
         let priority = u128::from(generator.in_range(1, MAX_FAKE_PRIORITY));
         Payment {
             transfers: Transfers::new(vec![Transfer {
@@ -148,13 +150,16 @@ impl FakePayments {
     ///
     /// A recovery, a change and an overdraft take the price and the priority of the payment at
     /// their nonce.
+    ///
+    /// `account` is a position among the paying accounts; what an account does follows from its
+    /// index.
     pub fn order(&self, account: usize, nonce: u64) -> Order {
         let mut payment = self.payment(account, nonce);
         let (price, priority) = (payment.price, payment.priority);
-        if nonce == 0 && account % 2 == 1 {
+        let index = self.index(account);
+        if nonce == 0 && index % 2 == 1 {
             return Order::Configure { price, priority };
         }
-        let index = account_index(account);
         if index == RECOVERED_ACCOUNT_INDEX && nonce == RECOVERY_NONCE {
             return Order::Recover { price, priority };
         }
@@ -176,6 +181,11 @@ impl FakePayments {
             _ => Order::Overdraw { price, priority },
         }
     }
+
+    /// The index among the funded accounts of the paying account at position `account`.
+    fn index(&self, account: usize) -> u64 {
+        account_index(self.paying_accounts.start + account)
+    }
 }
 
 impl OrderSource for FakePayments {
@@ -187,14 +197,15 @@ impl OrderSource for FakePayments {
     /// payment at the nonce before it is released, a long delay after that payment's block,
     /// and the account's turn may come later than that.
     fn is_urgent(&self, account: usize, nonce: u64) -> bool {
-        follows_a_payment(account, nonce)
+        follows_a_payment(self.index(account), nonce)
     }
 }
 
-/// Whether the order of paying account `account` at `nonce` follows a payment of the account
-/// that it must reach a block before: a change or an overdraft ([`FakePayments::order`]).
-fn follows_a_payment(account: usize, nonce: u64) -> bool {
-    has_long_delay(account_index(account)) && nonce != 0 && nonce.is_multiple_of(2)
+/// Whether the order of the funded account of index `index` at `nonce` follows a payment of
+/// the account that it must reach a block before: a change or an overdraft
+/// ([`FakePayments::order`]).
+fn follows_a_payment(index: u64, nonce: u64) -> bool {
+    has_long_delay(index) && nonce != 0 && nonce.is_multiple_of(2)
 }
 
 /// SplitMix64, the generator of Steele, Lea and Flood (2014); its output is uniform enough

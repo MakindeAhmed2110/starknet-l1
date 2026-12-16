@@ -25,9 +25,9 @@ fn accounts() -> Arc<FundedAccounts> {
 #[test]
 fn the_same_seed_account_and_nonce_give_the_same_payment() {
     let accounts = accounts();
-    let first = FakePayments::new(Arc::clone(&accounts), accounts.len(), 2026);
-    let same = FakePayments::new(Arc::clone(&accounts), accounts.len(), 2026);
-    let other = FakePayments::new(Arc::clone(&accounts), accounts.len(), 2027);
+    let first = FakePayments::new(Arc::clone(&accounts), 0..accounts.len(), 2026);
+    let same = FakePayments::new(Arc::clone(&accounts), 0..accounts.len(), 2026);
+    let other = FakePayments::new(Arc::clone(&accounts), 0..accounts.len(), 2027);
     let payment = first.payment(3, 0);
     assert_eq!(same.payment(3, 0), payment);
     assert_ne!(other.payment(3, 0), payment);
@@ -38,7 +38,7 @@ fn the_same_seed_account_and_nonce_give_the_same_payment() {
 #[test]
 fn payments_are_within_the_fake_limits_and_go_to_another_funded_account() {
     let accounts = accounts();
-    let payments = FakePayments::new(Arc::clone(&accounts), accounts.len(), 1);
+    let payments = FakePayments::new(Arc::clone(&accounts), 0..accounts.len(), 1);
     for account in 0..accounts.len() {
         for nonce in 0..4 {
             let payment = payments.payment(account, nonce);
@@ -62,7 +62,7 @@ fn payments_are_within_the_fake_limits_and_go_to_another_funded_account() {
 fn every_payment_has_the_fake_payment_gas() {
     assert_eq!(fake_payment_gas(), GasAmount(PINNED_GAS));
     let accounts = accounts();
-    let payments = FakePayments::new(Arc::clone(&accounts), accounts.len(), 5);
+    let payments = FakePayments::new(Arc::clone(&accounts), 0..accounts.len(), 5);
     let body_of = |account: usize, nonce: u64| {
         let payment = payments.payment(account, nonce);
         ActionBody {
@@ -109,7 +109,7 @@ fn in_range_stays_within_bounds() {
 fn payments_stay_between_the_paying_accounts() {
     let accounts = accounts();
     let num_paying_accounts = 5;
-    let payments = FakePayments::new(Arc::clone(&accounts), num_paying_accounts, 9);
+    let payments = FakePayments::new(Arc::clone(&accounts), 0..num_paying_accounts, 9);
     let paying: Vec<Address> = (0..num_paying_accounts)
         .map(|index| accounts.address(index))
         .collect();
@@ -131,7 +131,7 @@ fn payments_stay_between_the_paying_accounts() {
 
 #[test]
 fn test_an_account_with_a_long_delay_cancels_a_payment_and_overdraws_another() {
-    let mut payments = FakePayments::new(accounts(), 8, 3);
+    let mut payments = FakePayments::new(accounts(), 0..8, 3);
     for account in 0..8 {
         let payment = payments.payment(account, 0);
         let expected = if account % 2 == 1 {
@@ -181,7 +181,7 @@ fn test_an_account_with_a_long_delay_cancels_a_payment_and_overdraws_another() {
 
 #[test]
 fn test_account_5_recovers_after_setup_and_then_pays() {
-    let mut payments = FakePayments::new(accounts(), 8, 3);
+    let mut payments = FakePayments::new(accounts(), 0..8, 3);
     for nonce in 1..=8 {
         // The recovery takes the price and the priority of the payment at its nonce, and waits
         // its turn like a payment.
@@ -200,7 +200,7 @@ fn test_account_5_recovers_after_setup_and_then_pays() {
 #[test]
 fn test_the_wallet_has_account_0_alone_recover_account_5_then_pays_with_its_recovery_key() {
     let accounts = accounts();
-    let payments = FakePayments::new(Arc::clone(&accounts), accounts.len(), 3);
+    let payments = FakePayments::new(Arc::clone(&accounts), 0..accounts.len(), 3);
     let mut wallet = Wallet::new(
         accounts.wallet_accounts(),
         WalletConfig {
@@ -321,13 +321,96 @@ fn test_the_overdrawn_amount_is_far_above_the_most_a_fake_payment_costs_in_fees(
 }
 
 #[test]
-#[should_panic(expected = "1 paying accounts of 32 funded")]
+#[should_panic(expected = "paying accounts 7..8 of 32 funded")]
 fn one_paying_account_has_nobody_to_pay() {
-    let _ = FakePayments::new(accounts(), 1, 9);
+    let _ = FakePayments::new(accounts(), 7..8, 9);
 }
 
 #[test]
-#[should_panic(expected = "33 paying accounts of 32 funded")]
+#[should_panic(expected = "paying accounts 0..33 of 32 funded")]
 fn more_paying_accounts_than_funded_ones_are_refused() {
-    let _ = FakePayments::new(accounts(), 33, 9);
+    let _ = FakePayments::new(accounts(), 0..33, 9);
+}
+
+#[test]
+#[should_panic(expected = "paying accounts 31..33 of 32 funded")]
+fn paying_accounts_past_the_last_funded_one_are_refused() {
+    let _ = FakePayments::new(accounts(), 31..33, 9);
+}
+
+#[test]
+fn payments_of_a_range_stay_within_it_and_each_account_acts_by_its_index() {
+    let accounts = accounts();
+    let paying_accounts = 5..12;
+    let payments = FakePayments::new(Arc::clone(&accounts), paying_accounts.clone(), 9);
+    let paying: Vec<Address> = paying_accounts
+        .clone()
+        .map(|index| accounts.address(index))
+        .collect();
+    let mut recipients_seen = vec![false; paying.len()];
+    for account in 0..paying.len() {
+        for nonce in 0..64 {
+            let recipient = payments.payment(account, nonce).transfers.as_slice()[0].recipient;
+            assert_ne!(recipient, paying[account], "never to itself");
+            let position = paying
+                .iter()
+                .position(|address| *address == recipient)
+                .expect("the recipient is one of the range's accounts");
+            recipients_seen[position] = true;
+        }
+    }
+    assert_eq!(recipients_seen, vec![true; paying.len()]);
+
+    // Position 0 is account 5, odd and the recovered one: it installs its policy, then
+    // recovers. Position 1 is account 6, even, which pays from nonce 0. Position 2 is account
+    // 7, of a long delay, whose nonce 2 cancels its payment.
+    let first = payments.payment(0, 0);
+    assert_eq!(
+        payments.order(0, 0),
+        Order::Configure {
+            price: first.price,
+            priority: first.priority,
+        }
+    );
+    let recovery = payments.payment(0, RECOVERY_NONCE);
+    assert_eq!(
+        payments.order(0, RECOVERY_NONCE),
+        Order::Recover {
+            price: recovery.price,
+            priority: recovery.priority,
+        }
+    );
+    assert_eq!(payments.order(1, 0), Order::Pay(payments.payment(1, 0)));
+    let cancelled = payments.payment(2, 2);
+    assert_eq!(
+        payments.order(2, 2),
+        Order::Cancel {
+            price: cancelled.price,
+            priority: cancelled.priority,
+        }
+    );
+    assert!(payments.is_urgent(2, 2));
+    assert!(!payments.is_urgent(1, 2));
+}
+
+#[test]
+fn a_range_from_zero_pays_as_the_whole_set_of_paying_accounts_of_that_size_did() {
+    // The range starting at 0 is the former "first N accounts": the same payments.
+    let accounts = accounts();
+    let from_zero = FakePayments::new(Arc::clone(&accounts), 0..8, 4);
+    for account in 0..8 {
+        for nonce in 0..16 {
+            let payment = from_zero.payment(account, nonce);
+            let sender = account_index(account);
+            let mut generator = SplitMix64(
+                4 ^ sender.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                    ^ nonce.wrapping_mul(0xBF58_476D_1CE4_E5B9),
+            );
+            let recipient = (sender + generator.in_range(1, 7)) % 8;
+            assert_eq!(
+                payment.transfers.as_slice()[0].recipient,
+                accounts.address(usize::try_from(recipient).unwrap())
+            );
+        }
+    }
 }

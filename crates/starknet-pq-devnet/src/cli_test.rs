@@ -395,6 +395,10 @@ fn usage_names_the_default_difficulty() {
     assert!(USAGE.contains(&format!("at most {max_txs_per_minute} a minute")));
     assert!(USAGE.contains(&format!("2 to {MAX_FUNDED_ACCOUNTS}")));
     assert!(USAGE.contains(&format!("1 to {MAX_FUNDED_ACCOUNTS} (default")));
+    let max_tx_simulator_first_account = MAX_FUNDED_ACCOUNTS - MIN_FUNDED_ACCOUNTS;
+    assert!(USAGE.contains(&format!(
+        "0 to {max_tx_simulator_first_account} (default 0)"
+    )));
     assert!(USAGE.contains(&format!("(default {DEFAULT_NUM_FUNDED_ACCOUNTS})")));
     assert!(USAGE.contains(&format!("(default {DEFAULT_BLOCK_INTERVAL_SECS})")));
     assert!(USAGE.contains(&format!("Every {DIFFICULTY_PERIOD_BLOCKS} blocks")));
@@ -674,7 +678,7 @@ fn the_tx_simulator_pays_between_all_funded_accounts_unless_told_how_many() {
     else {
         panic!("tx-simulator takes --tx-simulator-accounts");
     };
-    assert_eq!(config.tx_simulator_accounts, Some(200));
+    assert_eq!(config.tx_simulator_accounts, Some(0..200));
     // All of them, said outright, and the fewest that can pay each other.
     for (funded, tx_simulator_accounts) in [("512", "512"), ("512", "2"), ("2", "2")] {
         let Ok(Command::Run(config)) = parse(&[
@@ -688,7 +692,7 @@ fn the_tx_simulator_pays_between_all_funded_accounts_unless_told_how_many() {
         };
         assert_eq!(
             config.tx_simulator_accounts,
-            tx_simulator_accounts.parse().ok()
+            Some(0..tx_simulator_accounts.parse().unwrap())
         );
     }
     // Only the transaction simulator has accounts to pay from.
@@ -714,8 +718,8 @@ fn the_tx_simulator_cannot_pay_from_fewer_than_two_accounts_or_more_than_are_fun
     // Above the default number of funded accounts.
     assert_eq!(
         parse(&["tx-simulator", "--tx-simulator-accounts", "257"]),
-        Err(CliError::TxSimulatorAccountsAboveFunded {
-            tx_simulator_accounts: 257,
+        Err(CliError::TxSimulatorAccountsPastFunded {
+            tx_simulator_accounts: 0..257,
             funded_accounts: 256,
         })
     );
@@ -728,19 +732,122 @@ fn the_tx_simulator_cannot_pay_from_fewer_than_two_accounts_or_more_than_are_fun
         args.extend(flags);
         assert_eq!(
             parse(&args),
-            Err(CliError::TxSimulatorAccountsAboveFunded {
-                tx_simulator_accounts: 9,
+            Err(CliError::TxSimulatorAccountsPastFunded {
+                tx_simulator_accounts: 0..9,
                 funded_accounts: 8,
             })
         );
     }
     assert_eq!(
-        CliError::TxSimulatorAccountsAboveFunded {
-            tx_simulator_accounts: 9,
+        CliError::TxSimulatorAccountsPastFunded {
+            tx_simulator_accounts: 0..9,
             funded_accounts: 8,
         }
         .to_string(),
-        "`--tx-simulator-accounts` is 9, above the 8 accounts the network funds"
+        "the transaction simulator's accounts 0..9 (`--tx-simulator-first-account`, \
+         `--tx-simulator-accounts`) reach past the 8 accounts the network funds"
+    );
+}
+
+#[test]
+fn the_tx_simulator_pays_between_the_accounts_from_its_first_one() {
+    // A count from the first account, whichever flag comes first; the last range that fits;
+    // without a count, the rest of the funded accounts.
+    for (funded, flags, expected) in [
+        (
+            "512",
+            vec![
+                "--tx-simulator-first-account",
+                "166",
+                "--tx-simulator-accounts",
+                "167",
+            ],
+            166..333,
+        ),
+        (
+            "512",
+            vec![
+                "--tx-simulator-accounts",
+                "167",
+                "--tx-simulator-first-account",
+                "333",
+            ],
+            333..500,
+        ),
+        (
+            "256",
+            vec![
+                "--tx-simulator-first-account",
+                "254",
+                "--tx-simulator-accounts",
+                "2",
+            ],
+            254..256,
+        ),
+        ("256", vec!["--tx-simulator-first-account", "100"], 100..256),
+        ("256", vec!["--tx-simulator-first-account", "254"], 254..256),
+        ("256", vec!["--tx-simulator-first-account", "0"], 0..256),
+    ] {
+        let mut args = vec!["tx-simulator", "--funded-accounts", funded];
+        args.extend(flags.iter().copied());
+        let Ok(Command::Run(config)) = parse(&args) else {
+            panic!("{args:?} parses");
+        };
+        assert_eq!(config.tx_simulator_accounts, Some(expected), "{args:?}");
+    }
+
+    // Past the funded accounts, by one, and with fewer than two left without a count.
+    for (flags, past) in [
+        (
+            vec![
+                "--tx-simulator-first-account",
+                "255",
+                "--tx-simulator-accounts",
+                "2",
+            ],
+            255..257,
+        ),
+        (vec!["--tx-simulator-first-account", "255"], 255..257),
+        (vec!["--tx-simulator-first-account", "300"], 300..302),
+    ] {
+        let mut args = vec!["tx-simulator"];
+        args.extend(flags.iter().copied());
+        assert_eq!(
+            parse(&args),
+            Err(CliError::TxSimulatorAccountsPastFunded {
+                tx_simulator_accounts: past,
+                funded_accounts: 256,
+            }),
+            "{args:?}"
+        );
+    }
+
+    // The first account is at most the last that leaves two of the most funded accounts.
+    let Ok(Command::Run(config)) = parse(&[
+        "tx-simulator",
+        "--funded-accounts",
+        "1024",
+        "--tx-simulator-first-account",
+        "1022",
+    ]) else {
+        panic!("the last first account parses");
+    };
+    assert_eq!(config.tx_simulator_accounts, Some(1_022..1_024));
+    assert_eq!(
+        parse(&["tx-simulator", "--tx-simulator-first-account", "1023"]),
+        Err(CliError::OutOfRange {
+            flag: "--tx-simulator-first-account".to_string(),
+            min: 0,
+            max: 1_022,
+            value: "1023".to_string(),
+        })
+    );
+    // Only the transaction simulator has accounts to pay from.
+    assert_eq!(
+        parse(&["run", "--tx-simulator-first-account", "4"]),
+        Err(CliError::UnknownFlag(
+            "--tx-simulator-first-account".to_string()
+        ))
     );
 }
 
@@ -748,6 +855,7 @@ fn the_tx_simulator_cannot_pay_from_fewer_than_two_accounts_or_more_than_are_fun
 fn usage_names_the_api_and_the_tx_simulator_account_flags() {
     assert!(USAGE.contains("--api-listen ADDR"));
     assert!(USAGE.contains("--tx-simulator-accounts N"));
+    assert!(USAGE.contains("--tx-simulator-first-account N"));
 }
 
 #[test]

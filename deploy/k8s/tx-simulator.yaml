@@ -1,6 +1,7 @@
 # The transaction simulator: one pod that follows the chain without producing blocks, holds the keys
-# of the funded accounts and pays between them. Run exactly one per network: two would sign
-# different transactions for the same accounts and nonces.
+# of the funded accounts and pays between them. Run exactly one per network here: two would sign
+# different transactions for the same accounts and nonces, unless each has a range of accounts
+# of its own (TX_SIMULATOR_FIRST_ACCOUNT and TX_SIMULATOR_ACCOUNTS).
 apiVersion: v1
 kind: Service
 metadata:

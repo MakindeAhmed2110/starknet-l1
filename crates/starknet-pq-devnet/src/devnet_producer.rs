@@ -5,6 +5,7 @@
 use core::fmt;
 use std::io::{self, Write};
 use std::net::SocketAddr;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -94,10 +95,10 @@ pub struct DevnetConfig {
     /// The port [`run`] serves the mining calls on (design §6.8), and what its callers
     /// present; `None` for no such port.
     pub mining_rpc: Option<MiningRpcConfig>,
-    /// How many of the funded accounts the process's transaction simulator pays between, the
-    /// first ones, 2 at least; `None` for all of them. The others are left to people: the
-    /// simulator neither spends from them nor pays them.
-    pub tx_simulator_accounts: Option<u64>,
+    /// The indexes of the funded accounts the process's transaction simulator pays between,
+    /// end exclusive, 2 at least; `None` for all of them. The others are left to people and to
+    /// other simulators: this one neither spends from them nor pays them.
+    pub tx_simulator_accounts: Option<Range<u64>>,
     pub status_interval: Duration,
     /// How long [`run`] runs; `None` until interrupted.
     pub run_for: Option<Duration>,
@@ -265,7 +266,8 @@ impl fmt::Display for DevnetStatus {
 /// # Errors
 ///
 /// See [`launch_on_storage`]. A transaction simulator limited to fewer than two accounts
-/// (`config.tx_simulator_accounts`) has nobody to pay. With a data directory also: the
+/// (`config.tx_simulator_accounts`) has nobody to pay, and one limited to accounts past the
+/// last funded one has no keys for them. With a data directory also: the
 /// directory or its database file could not be created or opened, another process holds the
 /// file, or the file holds the chain of a network with another genesis block, signature
 /// scheme, funded accounts, delay parameters or difficulty adjustment.
@@ -277,29 +279,23 @@ pub async fn launch(config: &DevnetConfig) -> Result<DevnetProducer, RunError> {
         .await
         .map_err(|error| RunError::Io(std::io::Error::other(error)))?;
     let accounts = Arc::new(accounts);
-    // The accounts the transaction simulator pays between: the first ones, all of them unless
-    // told otherwise.
-    let num_tx_simulator_accounts = config
-        .tx_simulator_accounts
-        .and_then(|tx_simulator_accounts| usize::try_from(tx_simulator_accounts).ok())
-        .map_or(accounts.len(), |tx_simulator_accounts| {
-            tx_simulator_accounts.min(accounts.len())
-        });
-    if with_tx_simulator && num_tx_simulator_accounts < 2 {
-        return Err(RunError::Io(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!(
-                "a transaction simulator needs two accounts to pay between, and has \
-                 {num_tx_simulator_accounts}"
-            ),
-        )));
-    }
-    let payers = with_tx_simulator.then(|| {
-        let mut payers = accounts.wallet_accounts();
-        payers.truncate(num_tx_simulator_accounts);
+    // The accounts the transaction simulator pays between: all of them unless told otherwise.
+    let tx_simulator_accounts = if with_tx_simulator {
+        Some(tx_simulator_range(
+            config.tx_simulator_accounts.as_ref(),
+            accounts.len(),
+        )?)
+    } else {
+        None
+    };
+    let payers = tx_simulator_accounts.clone().map(|tx_simulator_accounts| {
+        let payers: Vec<_> = accounts
+            .wallet_accounts()
+            .drain(tx_simulator_accounts.clone())
+            .collect();
         // Where a reader of the chain finds the recovery: the account's address, and the key
         // its config in force lists once the recovery is.
-        for (account, payer) in payers.iter().enumerate() {
+        for (account, payer) in tx_simulator_accounts.zip(&payers) {
             if let Some(recovery_key) = payer.recovery_key() {
                 info!(
                     target: "devnet::tx_simulator",
@@ -342,8 +338,9 @@ pub async fn launch(config: &DevnetConfig) -> Result<DevnetProducer, RunError> {
         }
     };
     let tx_simulator = payers
+        .zip(tx_simulator_accounts)
         .zip(config.payment_interval)
-        .map(|(payers, payment_interval)| {
+        .map(|((payers, tx_simulator_accounts), payment_interval)| {
             let wallet: SharedWallet = Arc::new(Mutex::new(Wallet::new(
                 payers,
                 WalletConfig {
@@ -353,11 +350,8 @@ pub async fn launch(config: &DevnetConfig) -> Result<DevnetProducer, RunError> {
                     keep_nonces: TX_SIMULATOR_KEEP_NONCES,
                 },
             )));
-            let payments = FakePayments::new(
-                Arc::clone(&accounts),
-                num_tx_simulator_accounts,
-                config.seed,
-            );
+            let payments =
+                FakePayments::new(Arc::clone(&accounts), tx_simulator_accounts, config.seed);
             let task = wallet_loop::spawn(
                 producer.handle.clone(),
                 Arc::clone(&wallet),
@@ -380,6 +374,46 @@ pub async fn launch(config: &DevnetConfig) -> Result<DevnetProducer, RunError> {
             .as_ref()
             .map(|data_dir| data_dir.join(STORAGE_FILE_NAME)),
     })
+}
+
+/// The indexes of the funded accounts a transaction simulator pays between: `configured`, or
+/// all `num_accounts` of them when `None`.
+///
+/// # Errors
+///
+/// `configured` holds fewer than two accounts, or reaches past the last funded one.
+fn tx_simulator_range(
+    configured: Option<&Range<u64>>,
+    num_accounts: usize,
+) -> Result<Range<usize>, RunError> {
+    let range = match configured {
+        None => 0..num_accounts,
+        Some(configured) => match (
+            usize::try_from(configured.start),
+            usize::try_from(configured.end),
+        ) {
+            (Ok(start), Ok(end)) if end <= num_accounts => start..end,
+            _ => {
+                return Err(RunError::Io(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!(
+                        "the transaction simulator's accounts {configured:?} reach past the \
+                         {num_accounts} funded accounts"
+                    ),
+                )));
+            }
+        },
+    };
+    if range.len() < 2 {
+        return Err(RunError::Io(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "a transaction simulator needs two accounts to pay between, and has {}",
+                range.len()
+            ),
+        )));
+    }
+    Ok(range)
 }
 
 /// The build of this crate, which `getnetworkinfo` on the mining port states: the package's

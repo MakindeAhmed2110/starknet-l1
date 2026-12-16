@@ -142,7 +142,7 @@ fn the_tx_simulator_pod_leaves_the_accounts_above_its_own_to_people() {
         ("FUNDED_ACCOUNTS", "512"),
         ("TX_SIMULATOR_ACCOUNTS", "500"),
     ]);
-    assert_eq!(tx_simulator.tx_simulator_accounts, Some(500));
+    assert_eq!(tx_simulator.tx_simulator_accounts, Some(0..500));
     assert_eq!(tx_simulator.params.num_funded_accounts, 512);
     // More than the genesis state funds: the binary refuses the command line, so the pod
     // does not start.
@@ -154,9 +154,31 @@ fn the_tx_simulator_pod_leaves_the_accounts_above_its_own_to_people() {
     .unwrap();
     assert_eq!(
         parse_args(words.iter().map(Into::into)),
-        Err(CliError::TxSimulatorAccountsAboveFunded {
-            tx_simulator_accounts: 500,
+        Err(CliError::TxSimulatorAccountsPastFunded {
+            tx_simulator_accounts: 0..500,
             funded_accounts: 256,
+        })
+    );
+    // Its own range of the accounts, from TX_SIMULATOR_FIRST_ACCOUNT, beside other simulators'.
+    let tx_simulator = parsed(&[
+        ("ROLE", "tx-simulator"),
+        ("FUNDED_ACCOUNTS", "512"),
+        ("TX_SIMULATOR_FIRST_ACCOUNT", "166"),
+        ("TX_SIMULATOR_ACCOUNTS", "167"),
+    ]);
+    assert_eq!(tx_simulator.tx_simulator_accounts, Some(166..333));
+    let words = entrypoint(&[
+        ("ROLE", "tx-simulator"),
+        ("FUNDED_ACCOUNTS", "512"),
+        ("TX_SIMULATOR_FIRST_ACCOUNT", "400"),
+        ("TX_SIMULATOR_ACCOUNTS", "167"),
+    ])
+    .unwrap();
+    assert_eq!(
+        parse_args(words.iter().map(Into::into)),
+        Err(CliError::TxSimulatorAccountsPastFunded {
+            tx_simulator_accounts: 400..567,
+            funded_accounts: 512,
         })
     );
     // No other pod reads it.
@@ -166,6 +188,7 @@ fn the_tx_simulator_pod_leaves_the_accounts_above_its_own_to_people() {
     ] {
         let mut env = role.to_vec();
         env.push(("TX_SIMULATOR_ACCOUNTS", "500"));
+        env.push(("TX_SIMULATOR_FIRST_ACCOUNT", "100"));
         assert_eq!(parsed(&env).tx_simulator_accounts, None);
     }
 }
@@ -444,7 +467,7 @@ fn the_shipped_configuration_is_a_minute_a_block_and_141_payments_per_block() {
     );
     assert!(tx_simulator.split_accounts);
     // The last twelve accounts are left to people.
-    assert_eq!(tx_simulator.tx_simulator_accounts, Some(500));
+    assert_eq!(tx_simulator.tx_simulator_accounts, Some(0..500));
     assert_eq!(tx_simulator.api_listen, None);
     assert_eq!(tx_simulator.peer_names.len(), 3);
     assert_eq!(

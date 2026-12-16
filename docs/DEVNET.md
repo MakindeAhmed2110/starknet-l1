@@ -307,6 +307,12 @@ To use funded accounts by hand next to the devnet's transaction simulator, start
 `N` funded accounts only, and neither spends from the others nor pays them. With `N` the funded
 count less twelve (500 of 512), that leaves the watchtowers to people too.
 
+Several transaction simulators can run on one network when each pays between a range of the
+funded accounts of its own: `--tx-simulator-first-account F --tx-simulator-accounts N` pays between
+accounts `F` to `F+N-1`. Ranges that overlap make two simulators sign different transactions for
+the same account and nonce, and only one of each is included. Without `--tx-simulator-accounts`,
+the range runs from `F` to the last funded account.
+
 ## Reading the logs
 
 Each process prints a status line every few seconds (`h=… tip=… peers=… pool=…`, and `proven=…`, the

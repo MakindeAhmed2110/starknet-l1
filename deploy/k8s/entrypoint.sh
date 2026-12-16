@@ -58,9 +58,13 @@
 #   TXS_PER_BLOCK     (tx-simulator) payments per block interval (default 5)
 #   SPLIT_ACCOUNTS    (tx-simulator) true: each account's payments go to one producer
 #                     (default true)
+#   TX_SIMULATOR_FIRST_ACCOUNT
+#                     (tx-simulator) pay only between the funded accounts from this index
+#                     (default 0). Simulators of one network each take a range of their own
 #   TX_SIMULATOR_ACCOUNTS
-#                     (tx-simulator) pay only between the first TX_SIMULATOR_ACCOUNTS funded
-#                     accounts and leave the others to people (default: all of them)
+#                     (tx-simulator) pay only between TX_SIMULATOR_ACCOUNTS funded accounts
+#                     from TX_SIMULATOR_FIRST_ACCOUNT and leave the others to people
+#                     (default: all of them from there)
 #   API_PORT          (api) the port that serves the JSON-RPC API, POST /v0, and GET /health
 #                     (default 9545)
 #   PROOFS            (every role but miner) the proof format: standard (the default),
@@ -265,6 +269,9 @@ tx-simulator)
     args+=(--txs-per-block "${TXS_PER_BLOCK:-5}")
     if [ "${SPLIT_ACCOUNTS:-true}" = true ]; then
         args+=(--split-accounts)
+    fi
+    if [ -n "${TX_SIMULATOR_FIRST_ACCOUNT:-}" ]; then
+        args+=(--tx-simulator-first-account "$TX_SIMULATOR_FIRST_ACCOUNT")
     fi
     if [ -n "${TX_SIMULATOR_ACCOUNTS:-}" ]; then
         args+=(--tx-simulator-accounts "$TX_SIMULATOR_ACCOUNTS")
