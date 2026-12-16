@@ -166,21 +166,19 @@ item 34 says, with what of it is provisional):
     An action is authorized by the account's keys at its threshold and, when its body names the signer
     set `both`, by its guardian's keys at the guardian's threshold; a recovery, whose body names
     `guardian`, by the guardian's keys alone (the signed body names the set, so the guardian's signature
-    can be neither stripped nor added). One signature per authorization
-    is what the code carries until the k-of-n authorization lands (item 17 then changes with it).
+    can be neither stripped nor added). The node accepts one signature per signing role.
+    Its account definition holds up to eight key hashes. It uses up to three
+    alert levels with automatic expiry.
 
-    The planned policy allows up to twelve logical keys and checks each
-    threshold against its actual key count. Current definitions still allow
-    eight key hashes. The planned watchtower duration tags (3–9, or 0 to
-    clear) leave the current three levels and automatic expiry in force.
-    The ledger defines [persistent watcher alerts](ACCOUNT_TX_DESIGN.md#persistent-watcher-alerts)
-    separately for configurable policies. Only an explicit transaction can
-    lower or clear one at or after the current level's deadline. These deadlines
-    use exact block seconds. Activation requires the producer to key template
-    reuse on the exact timestamp.
+    Separately, the ledger library's `AccountPolicy` allows up to twelve
+    logical keys and checks thresholds against the actual key count.
+    Its [persistent watcher alerts](ACCOUNT_TX_DESIGN.md#persistent-watcher-alerts)
+    use duration tags 3–9, with 0 to clear. Lowering or clearing requires
+    an explicit transition at or after the current level's deadline, in
+    exact block seconds.
 
     The ledger also defines the [triplet encoding](ACCOUNT_TX_DESIGN.md#triplet-encoding)
-    for the move to separate transfer and configuration rules. A row holds a
+    for separate transfer and configuration rules. A row holds a
     guardian flag, owner count and delay tag in three bytes. A one-byte index
     can select one of six rows.
     [Complete account policies](ACCOUNT_TX_DESIGN.md#complete-account-policy)
@@ -190,10 +188,8 @@ item 34 says, with what of it is provisional):
     together, then check the guardian address against the sender and every
     key against the network's enabled schemes. The ledger verifies
     [both signature lists](ACCOUNT_TX_DESIGN.md#signatures-under-an-account-policy)
-    over one ID and checks the committed public keys against the two
-    accounts independently. The [policy switch](ACCOUNT_TX_DESIGN.md#coordinating-the-policy-switch)
-    still needs coordinated changes to the transaction format, storage,
-    clients, block commitments and proof inputs.
+    over one ID and checks the supplied public keys against the two
+    accounts independently.
 
     The library's [pending policy rule](ACCOUNT_TX_DESIGN.md#replacing-a-pending-policy)
     compares base delays and enforces five minutes between equal-delay
