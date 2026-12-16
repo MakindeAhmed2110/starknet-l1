@@ -25,7 +25,7 @@ pub const MAX_TX_IDS_PER_ANNOUNCE: usize = 1_024;
 /// requests.
 pub const MAX_TX_IDS_PER_REQUEST: usize = 32;
 /// Most block hashes in one `GetBlockTxIds`.
-pub const MAX_BLOCKS_PER_TX_IDS_REQUEST: usize = 16;
+pub const MAX_BLOCKS_PER_TX_IDS_REQUEST: usize = 8;
 /// Most hashes in a block locator: 10 dense entries plus a doubling walk (design §3.2) stay far
 /// below this for any reachable height.
 pub const MAX_LOCATOR_HASHES: usize = 128;

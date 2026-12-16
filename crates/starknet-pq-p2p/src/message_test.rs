@@ -335,12 +335,66 @@ fn the_messages_with_an_aux_pow_fit_a_frame_at_their_largest() {
     assert_eq!(AuxPow::MAX_ENCODED_BYTES, 18_490);
     assert_eq!(MAX_HEADERS_REPLY_BYTES, 1 + 4 + 2_000 * (164 + 18_490));
     assert_eq!(TxListEntry::MAX_ENCODED_BYTES, 97);
-    assert_eq!(MAX_BLOCK_ANNOUNCE_BYTES, 1 + 164 + 18_490 + 4 + 16_384 * 97);
+    assert_eq!(MAX_BLOCK_ANNOUNCE_BYTES, 1 + 164 + 18_490 + 4 + 8_192 * 97);
     assert_eq!(
         MAX_BLOCK_TX_IDS_REPLY_BYTES,
-        1 + 4 + 16 * (32 + 4 + 16_384 * 97) + 4 + 16 * 32
+        1 + 4 + 8 * (32 + 4 + 8_192 * 97) + 4 + 8 * 32
     );
     assert_eq!(MAX_MESSAGE_BYTES, 67_108_864);
+}
+
+#[test]
+fn test_block_lists_round_trip_at_both_wire_limits() {
+    let entry = TxListEntry {
+        tx_id: TxHash::from([2; 32]),
+        keys: EntryKeys::Both {
+            owner: KeyHash(Digest([13; 32])),
+            custodian: KeyHash(Digest([14; 32])),
+        },
+    };
+    let blocks = (0..MAX_BLOCKS_PER_TX_IDS_REQUEST)
+        .map(|index| BlockTxIds {
+            block_hash: BlockHash::from([u8::try_from(index).unwrap(); 32]),
+            tx_list: vec![entry; MAX_TXS_PER_BLOCK_WIRE],
+        })
+        .collect();
+    let reply = Message::BlockTxIds(BlockTxIdsReply {
+        blocks,
+        not_found: vec![],
+    });
+    let bytes = reply.encode();
+    // Each requested block was found, so there are no missing hashes.
+    assert_eq!(
+        bytes.len(),
+        MAX_BLOCK_TX_IDS_REPLY_BYTES - MAX_BLOCKS_PER_TX_IDS_REQUEST * 32
+    );
+    assert_eq!(decode_exact::<Message>(&bytes), Ok(reply));
+}
+
+#[test]
+fn test_block_list_limits_are_checked_before_reading_entries() {
+    let mut bytes = vec![Message::BLOCK_TX_IDS_TAG];
+    let block_count = u32::try_from(MAX_BLOCKS_PER_TX_IDS_REQUEST).unwrap() + 1;
+    block_count.encode_to(&mut bytes);
+    assert_eq!(
+        decode_exact::<Message>(&bytes),
+        Err(DecodeError::LengthOverCap {
+            type_name: "BlockTxIdsReply.blocks",
+            len: u64::from(block_count),
+            cap: MAX_BLOCKS_PER_TX_IDS_REQUEST,
+        })
+    );
+    let mut bytes = BlockHash::from([1; 32]).encode();
+    let entry_count = u32::try_from(MAX_TXS_PER_BLOCK_WIRE).unwrap() + 1;
+    entry_count.encode_to(&mut bytes);
+    assert_eq!(
+        decode_exact::<BlockTxIds>(&bytes),
+        Err(DecodeError::LengthOverCap {
+            type_name: "BlockTxIds.tx_list",
+            len: u64::from(entry_count),
+            cap: MAX_TXS_PER_BLOCK_WIRE,
+        })
+    );
 }
 
 #[test]

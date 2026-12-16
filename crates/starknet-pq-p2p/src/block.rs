@@ -12,9 +12,8 @@ use starknet_pq_pow::compact_target::CompactTarget;
 /// Domain tag of the block hash.
 pub const BLOCK_HASH_TAG: DomainTag = DomainTag::new("SNPQ/BLOCK/v0");
 
-/// Most transactions one block may list on the wire. A network's gas limit keeps real blocks
-/// far below it.
-pub const MAX_TXS_PER_BLOCK_WIRE: usize = 16_384;
+/// Largest transaction list on the wire. A network may set a lower block limit.
+pub const MAX_TXS_PER_BLOCK_WIRE: usize = 8_192;
 
 /// A block header (design §6.1). Its proof of work is an [`AuxPow`] that commits to its hash and
 /// travels beside it. The header has no state root. Its `release_commitment` covers only

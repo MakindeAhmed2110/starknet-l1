@@ -979,6 +979,10 @@ Per `tx_id`:
 
 ### 2.4 Received `GetBlockTxIds(List[block_hash])`
 
+A peer can request up to eight blocks at once. Each block's transaction list holds at most
+8,192 entries on the wire. The same list limit applies to `BlockAnnounce`. The network can
+set a lower limit for block production and validation.
+
 1. Reply `BlockTxIds` with the transaction list (each ID with its key hashes, item 35) of every requested block we
    store or hold as pending (the receiver checks each list against the header's commitment).
 2. Add `NotFound(List[block_hash])` for the rest.
@@ -1384,7 +1388,7 @@ Our locator (heights): 100 99 98 97 96 95 94 93 92 91 | 89 85 77 61 29 | 0
 
 ### 3.9 Open questions
 
-- Maximum headers per reply (Bitcoin's 2,000?), and blocks per `GetBlockTxIds`.
+- Maximum headers per reply (Bitcoin's 2,000?).
 - Parallel transaction download across peers: testnet or later?
 - A `GetBlockBodies` message returning a block's transactions directly, to save the ID round trip when a node
   holds none of them (sync from genesis).
@@ -3365,8 +3369,8 @@ protocol role: it is trusted by no one, and any node may run one.
   `RANGE_MAX_SIGNATURES` signatures, or holds a signature and spans `RANGE_MAX_BLOCKS` blocks. A range with
   no signature stays open however many blocks it spans, and the first block that brings one closes it (8.4). `RANGE_MAX_BLOCKS` is at most 1,024, and bounds a range only once it holds a signature: a range whose first
   signature comes later than that spans more blocks. Whatever the settings, a range holds at most 16,384
-  signatures (as many as the transactions one block can hold on the wire, `MAX_TXS_PER_BLOCK_WIRE`); a first
-  block is added to a range whatever it holds, and a block's gas admits far fewer signatures than that.
+  signatures. This worker limit is independent of the peer transaction list limit. The first block must
+  fit in an empty range even if all 8,192 entries carry both owner and guardian signatures.
 - **Proving on several machines** (built: `spq-prover work`, `worker_pool`, `worker_protocol`). One proof
   hardly speeds up past 16 threads, so a prover gives its ranges to **proving workers**, each on a machine of
   its own. A worker has no node and no chain. It connects to the prover, proves the ranges it is given, one at

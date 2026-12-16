@@ -2,16 +2,15 @@
 //! the range holds `max_signatures` signatures or spans `max_blocks` blocks, never without a
 //! signature, and never past the prover's own cap on a range's signatures.
 
-use starknet_pq_p2p::block::MAX_TXS_PER_BLOCK_WIRE;
 use starknet_pq_p2p::proven_ranges_reply::MAX_RECORDS_PER_REPLY;
 
 /// Most blocks a policy closes a range at. A range with no signature has no such limit: it
 /// stays open until one comes (design §8.4).
 pub const MAX_RANGE_BLOCKS: usize = 1_024;
-/// Most signatures in one range, over all its blocks: as many as the transactions one block
-/// can hold on the wire. It bounds what a prover sends a worker. A block's gas admits far
-/// fewer signatures than this, so a range of one block fits.
-pub const MAX_RANGE_SIGNATURES: usize = MAX_TXS_PER_BLOCK_WIRE;
+/// Signature limit on a range sent to a worker. It must fit one whole block.
+/// With the current signer sets, all 8,192 wire entries can have two signatures each.
+/// Keep this worker limit independent of the peer transaction list limit.
+pub const MAX_RANGE_SIGNATURES: usize = 16_384;
 
 /// A prover's settings for closing ranges (design §8.9).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
