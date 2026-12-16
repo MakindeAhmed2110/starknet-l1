@@ -1,11 +1,10 @@
-//! Rows of the state tables `account_configs` and `delayed_transfers` for the tests of this
-//! crate: fixed ones, and generators that cover every shape a row takes.
+//! Account configs, delayed transfers and watcher histories for the storage tests.
 
 use ledger_core::transaction::{MAX_RECIPIENTS, Transfer, Transfers};
 use ledger_core::{
-    AccountConfig, AccountDefinition, AccountDelays, Amount, DefinitionChange, DelayedTransfer,
-    DelayedTransferKey, Digest, KeyHash, MAX_DELAY_BOUND_SECONDS, MAX_KEYS, MAX_WATCHTOWERS,
-    PendingChange, RecoveryDelay, SignerSet,
+    AccountConfig, AccountDefinition, AccountDelays, Amount, DefinitionChange, Delay,
+    DelayedTransfer, DelayedTransferKey, Digest, KeyHash, MAX_DELAY_BOUND_SECONDS, MAX_KEYS,
+    MAX_WATCHTOWERS, PendingChange, RecoveryDelay, SignerSet, WatcherState,
 };
 use proptest::prelude::*;
 use starknet_pq_p2p::hash::{Address, TxHash};
@@ -229,4 +228,21 @@ pub(crate) fn generated_queued_transfer() -> impl Strategy<Value = DelayedTransf
                 .expect("no more records than transfers")
             },
         )
+}
+
+/// An absent row, a raise, or a retained raise after a decrease or clear.
+pub(crate) fn generated_watcher() -> impl Strategy<Value = WatcherState> {
+    let decrease = proptest::sample::select(vec![None, Some(Delay::TwoHours), Some(Delay::Zero)]);
+    prop_oneof![
+        1 => Just(WatcherState::default()),
+        3 => (any::<u32>(), decrease).prop_map(|(timestamp, next_level)| {
+            let mut watcher = WatcherState::default();
+            watcher.transition(Delay::SixHours, u64::from(timestamp)).unwrap();
+            if let Some(level) = next_level {
+                let due = watcher.current().unwrap().lowering_allowed_at();
+                watcher.transition(level, due).unwrap();
+            }
+            watcher
+        }),
+    ]
 }

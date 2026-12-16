@@ -1,9 +1,9 @@
 //! The node's tables (design §5.1) behind a general trait, with an in-memory implementation.
 //!
-//! The tables are two groups. The execution state is what the rules read when a block is
-//! applied: the tables `accounts`, `account_configs`, `delayed_transfers` and `delayed_meta`,
-//! read through [`StateStorage`], which is all the executor is given. Node storage is every other table,
-//! read through [`Storage`], which extends it.
+//! The executor sees only [`StateStorage`]. The current rules read `accounts`,
+//! `account_configs`, `delayed_transfers` and `delayed_meta`. Storage also persists
+//! `watcher_history` and its undo records. The executor still reads alerts from
+//! account records. [`Storage`] extends this interface with the other node tables.
 //!
 //! The tables are authoritative and every in-memory map of the node is a cache of them: the
 //! node rebuilds its maps from a [`Storage`] at start (design §5.3 E9). The writes of one event
@@ -20,7 +20,7 @@ use std::net::IpAddr;
 
 pub use ledger_core::{
     AccountConfig, AccountDefinition, AccountRecord, AlertLevel, DelayedTransfer,
-    DelayedTransferKey,
+    DelayedTransferKey, WatcherState,
 };
 
 use crate::authorization_record::{AuthorizationRecord, RecordSigners, SignerKeys};
@@ -82,6 +82,8 @@ pub enum StateRow {
     /// `delayed_meta.next_sequence_number = number`: the sequence number that the next
     /// transfer put in the queue takes. 0 is the absent row: the counter starts there.
     DelayedSequence(u64),
+    /// The current alert and retained raises of one watcher. The default is an absent row.
+    Watcher(Address, WatcherState),
 }
 
 impl StateRow {
@@ -92,6 +94,7 @@ impl StateRow {
             Self::AccountConfig(address, _) => StateRowKey::AccountConfig(*address),
             Self::DelayedTransfer(key, _) => StateRowKey::DelayedTransfer(*key),
             Self::DelayedSequence(_) => StateRowKey::DelayedSequence,
+            Self::Watcher(address, _) => StateRowKey::Watcher(*address),
         }
     }
 
@@ -102,6 +105,7 @@ impl StateRow {
             Self::AccountConfig(_, config) => config.is_none(),
             Self::DelayedTransfer(_, delayed_transfer) => delayed_transfer.is_none(),
             Self::DelayedSequence(next_sequence_number) => *next_sequence_number == 0,
+            Self::Watcher(_, watcher) => watcher.history().increases().is_empty(),
         }
     }
 }
@@ -120,6 +124,8 @@ pub enum StateRowKey {
     DelayedTransfer(DelayedTransferKey),
     /// The one row of `delayed_meta`: the next sequence number.
     DelayedSequence,
+    /// The watcher history row keyed by the watcher's own address.
+    Watcher(Address),
 }
 
 /// What a block of the current chain did to the execution state, kept so that the block can
@@ -290,6 +296,9 @@ pub trait StateStorage {
     /// as the hash of the key, its cancel count and its pending config change; `None` for an
     /// account with no row, which set no definition.
     fn account_config(&self, address: Address) -> Option<AccountConfig>;
+
+    /// A watcher that has never raised an alert reads as the empty state.
+    fn watcher(&self, address: Address) -> WatcherState;
 
     /// The first row of the queue of delayed transfers at or after `from`, with its key: the
     /// row of the least key that is not below `from`. `None` when the queue holds no row
@@ -471,6 +480,7 @@ pub struct MemoryStorage {
     tip: Option<ChainTip>,
     accounts: HashMap<Address, AccountRecord>,
     account_configs: HashMap<Address, AccountConfig>,
+    watchers: HashMap<Address, WatcherState>,
     /// The queue of delayed transfers, in the order of its keys.
     delayed_transfers: BTreeMap<DelayedTransferKey, DelayedTransfer>,
     next_delayed_sequence_number: u64,
@@ -506,6 +516,11 @@ impl MemoryStorage {
                     StateRow::AccountConfig(*address, Some(config.clone()))
                 }))
                 .chain(
+                    self.watchers
+                        .iter()
+                        .map(|(address, watcher)| StateRow::Watcher(*address, watcher.clone())),
+                )
+                .chain(
                     self.delayed_transfers
                         .iter()
                         .map(|(key, delayed_transfer)| {
@@ -534,6 +549,10 @@ impl StateStorage for MemoryStorage {
 
     fn account_config(&self, address: Address) -> Option<AccountConfig> {
         self.account_configs.get(&address).cloned()
+    }
+
+    fn watcher(&self, address: Address) -> WatcherState {
+        self.watchers.get(&address).cloned().unwrap_or_default()
     }
 
     fn first_delayed_transfer(
@@ -629,6 +648,12 @@ impl Storage for MemoryStorage {
                         }
                         StateRow::AccountConfig(address, Some(config)) => {
                             self.account_configs.insert(address, config);
+                        }
+                        StateRow::Watcher(address, _) if absent => {
+                            self.watchers.remove(&address);
+                        }
+                        StateRow::Watcher(address, watcher) => {
+                            self.watchers.insert(address, watcher);
                         }
                         StateRow::DelayedTransfer(key, None) => {
                             self.delayed_transfers.remove(&key);

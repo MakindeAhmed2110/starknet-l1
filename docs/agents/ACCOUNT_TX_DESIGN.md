@@ -63,8 +63,10 @@ This transition is independent of the current node's expiring alerts.
 
 The ledger library records strict increases for one watcher in
 `WatcherHistory`. The caller supplies these histories when checking a
-`PendingPolicyChange`. The node still uses expiring alerts and does not
-store watcher histories.
+`PendingPolicyChange`. The storage layer can persist one `WatcherState`
+per watcher address in `watcher_history` and restore it from block undo.
+The running executor still uses expiring alerts in account records and
+does not write the new rows.
 
 Start with the inclusion timestamp plus the larger of the base delay and
 the longest watcher duration at inclusion. A replacement takes a fresh
@@ -90,8 +92,15 @@ Only a strict increase prunes entries older than 14 days, retaining the
 exact cutoff, and appends the new entry. Lowering and clearing leave the
 history intact. The encoding uses a one-byte count followed by up to 175
 increases, each an eight-byte little-endian timestamp and a one-byte level.
-That gives at most 1,576 bytes per watcher and 1,050 entries to examine
-across the six watchers an account can name.
+The history alone takes at most 1,576 bytes. A policy naming six watchers
+can require examining up to 1,050 increases.
+
+The stored value starts with a one-byte presence flag for the current
+alert. A present alert adds its eight-byte little-endian timestamp and
+one-byte level. The history follows, for a maximum of 1,586 bytes in total.
+A current level must match the last raise or be lower and set no earlier
+than that raise allowed. Clearing a level keeps the history. A watcher
+that has never raised an alert has no row.
 
 A run of `k` increases between decreases or clears reaches at least the
 `k`th positive level. That level must last at least `2 × k` hours before

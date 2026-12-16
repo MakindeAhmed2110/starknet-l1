@@ -43,7 +43,7 @@ use crate::release_outcome::ReleaseListEntry;
 use crate::rules::ConsensusRules;
 use crate::storage::{
     AccountConfig, AccountRecord, BlockStatus, ChainTip, DelayedTransfer, DelayedTransferKey,
-    StateRow, StateRowKey, StateStorage, Storage, StoredHeader, WriteOp,
+    StateRow, StateRowKey, StateStorage, Storage, StoredHeader, WatcherState, WriteOp,
 };
 use crate::transaction::{Transaction, TransactionBody};
 use crate::tx_list_entry::{TxListEntry, listed_tx_ids};
@@ -259,6 +259,13 @@ impl<S: StateStorage> StateStorage for IntervalState<'_, S> {
         match self.rows.get(&StateRowKey::AccountConfig(address)) {
             Some(StateRow::AccountConfig(_, config)) => config.clone(),
             _ => self.base.account_config(address),
+        }
+    }
+
+    fn watcher(&self, address: Address) -> WatcherState {
+        match self.rows.get(&StateRowKey::Watcher(address)) {
+            Some(StateRow::Watcher(_, watcher)) => watcher.clone(),
+            _ => self.base.watcher(address),
         }
     }
 

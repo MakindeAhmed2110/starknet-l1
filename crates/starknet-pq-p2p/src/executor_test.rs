@@ -14,7 +14,7 @@ use crate::release_outcome::{FinalRelease, ReleaseEffect, ReleaseOutcome};
 use crate::rules::test_support::rules;
 use crate::storage::{
     AccountConfig, AccountDefinition, AlertLevel, DelayedTransfer, DelayedTransferKey,
-    MemoryStorage, Storage,
+    MemoryStorage, Storage, WatcherState,
 };
 use crate::transaction::{Amount, Nonce, Transfer, Transfers};
 use crate::transfer_status::TransferStatusEntry;
@@ -896,6 +896,9 @@ impl StateStorage for AccountsOnly {
     fn account_config(&self, _address: Address) -> Option<AccountConfig> {
         None
     }
+    fn watcher(&self, _address: Address) -> WatcherState {
+        WatcherState::default()
+    }
     fn first_delayed_transfer(
         &self,
         _from: DelayedTransferKey,
@@ -1121,6 +1124,7 @@ fn total_balance(storage: &MemoryStorage) -> u128 {
             // transfer.
             StateRow::AccountConfig(..)
             | StateRow::DelayedTransfer(..)
+            | StateRow::Watcher(..)
             | StateRow::DelayedSequence(_) => 0,
         })
         .sum()

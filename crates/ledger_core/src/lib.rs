@@ -46,6 +46,7 @@ pub mod transaction_kinds;
 pub mod triplet;
 pub mod watcher_alert;
 pub mod watcher_history;
+pub mod watcher_state;
 pub mod watchtower_whitelist;
 
 pub use account::AccountRecord;
@@ -111,6 +112,7 @@ pub use transaction_kinds::{
 pub use triplet::{MAX_LOGICAL_KEYS, MAX_TRIPLETS, Triplet, TripletError, TripletIndex};
 pub use watcher_alert::{AlertTransitionError, WatcherAlert};
 pub use watcher_history::{MAX_WATCHER_HISTORY, WatcherHistory};
+pub use watcher_state::WatcherState;
 pub use watchtower_whitelist::{
     MAX_WHITELISTED_WATCHTOWERS, WatchtowerWhitelist, WatchtowerWhitelistError,
 };

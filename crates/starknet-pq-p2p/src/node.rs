@@ -1323,12 +1323,12 @@ fn append_within<T: Clone>(queued: &mut Vec<T>, items: &[T], limit: usize) -> bo
     true
 }
 
-/// The account a block's application or reversal changes by writing `row`: the address the
-/// row is under. `None` for a row of the queue of delayed transfers and for its counter, which
-/// are under no address, and which no block a node applies writes yet.
+/// The address the row is under. The delayed transfer queue and its counter have no address.
 fn touched_address(row: &StateRow) -> Option<Address> {
     match row {
-        StateRow::Account(address, _) | StateRow::AccountConfig(address, _) => Some(*address),
+        StateRow::Account(address, _)
+        | StateRow::AccountConfig(address, _)
+        | StateRow::Watcher(address, _) => Some(*address),
         StateRow::DelayedTransfer(..) | StateRow::DelayedSequence(_) => None,
     }
 }

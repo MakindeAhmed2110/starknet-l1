@@ -1,5 +1,5 @@
 use ledger_core::{
-    Digest, GasAmount, GasPrice, KeyHash, MAX_ALERT_LEVEL, MAX_BLOCK_TIMESTAMP,
+    Delay, Digest, GasAmount, GasPrice, KeyHash, MAX_ALERT_LEVEL, MAX_BLOCK_TIMESTAMP,
     MAX_DELAY_BOUND_SECONDS,
 };
 use proptest::prelude::*;
@@ -12,7 +12,7 @@ use starknet_pq_pow::compact_target::CompactTarget;
 use super::*;
 use crate::generated_state_rows::{
     account_config, generated_account_config, generated_queue_key, generated_queued_transfer,
-    queue_key, queued_transfer,
+    generated_watcher, queue_key, queued_transfer,
 };
 
 fn stored_header(status: BlockStatus) -> StoredHeader {
@@ -254,9 +254,10 @@ fn account(balance: u128, nonce: u64, alert_level: AlertLevel) -> AccountRecord 
     }
 }
 
-/// An undo record of rows of every state table in key order, some that existed and some
-/// that were absent.
+/// Covers all five state table encodings, including watcher rows, in key order.
 fn sample_block_undo() -> BlockUndo {
+    let mut watcher = WatcherState::default();
+    watcher.transition(Delay::TwoHours, 1).unwrap();
     BlockUndo {
         rows_before: vec![
             StateRow::Account(Address(Digest([1; 32])), account(700, 3, AlertLevel::None)),
@@ -272,6 +273,7 @@ fn sample_block_undo() -> BlockUndo {
             StateRow::DelayedTransfer(queue_key(120, 2), None),
             StateRow::DelayedTransfer(queue_key(u64::MAX, 0), Some(queued_transfer(8))),
             StateRow::DelayedSequence(2),
+            StateRow::Watcher(Address::from([6; 32]), watcher),
         ],
     }
 }
@@ -299,6 +301,7 @@ const ACCOUNTS: u8 = 0;
 const ACCOUNT_CONFIGS: u8 = 1;
 const DELAYED_TRANSFERS: u8 = 2;
 const DELAYED_META: u8 = 3;
+const WATCHER_HISTORY: u8 = 4;
 
 /// An entry of the table tagged `table` at the key of 32 bytes `key_byte`, whose row was
 /// absent before the block.
@@ -440,9 +443,7 @@ fn a_truncated_block_undo_is_refused() {
 
 #[test]
 fn a_block_undo_entry_of_an_unknown_table_is_refused() {
-    // 4 follows the last table. 4 and 5 were the queue and its counter while the tables of
-    // delayed actions and of slots had tags 2 and 3.
-    for tag in [4, 5, u8::MAX] {
+    for tag in [5, u8::MAX] {
         assert_eq!(
             decode_whole_block_undo(&block_undo_bytes(&[
                 absent_entry(4),
@@ -624,8 +625,7 @@ fn generated_record() -> impl proptest::strategy::Strategy<Value = AccountRecord
         })
 }
 
-/// An undo record as the executor makes one: rows of every state table, of distinct keys in
-/// key order, each absent or holding a row.
+/// Distinct keys in order across all five state tables, including watcher rows for codec coverage.
 fn generated_block_undo() -> impl proptest::strategy::Strategy<Value = BlockUndo> {
     (
         proptest::collection::btree_map(
@@ -645,22 +645,28 @@ fn generated_block_undo() -> impl proptest::strategy::Strategy<Value = BlockUndo
         ),
         // No entry of the counter, one that was absent, which is 0, or one of any value.
         proptest::option::of(prop_oneof![1 => Just(0_u64), 3 => any::<u64>()]),
+        proptest::collection::btree_map(any::<[u8; 32]>(), generated_watcher(), 0..4),
     )
         .prop_map(
-            |(accounts, account_configs, queued_transfers, next_sequence_number)| BlockUndo {
-                rows_before: accounts
-                    .into_iter()
-                    .map(|(address, record)| {
-                        StateRow::Account(Address(Digest(address)), record.unwrap_or_default())
-                    })
-                    .chain(account_configs.into_iter().map(|(address, config)| {
-                        StateRow::AccountConfig(Address(Digest(address)), config)
-                    }))
-                    .chain(queued_transfers.into_iter().map(|(key, delayed_transfer)| {
-                        StateRow::DelayedTransfer(key, delayed_transfer)
-                    }))
-                    .chain(next_sequence_number.map(StateRow::DelayedSequence))
-                    .collect(),
+            |(accounts, account_configs, queued_transfers, next_sequence_number, watchers)| {
+                BlockUndo {
+                    rows_before: accounts
+                        .into_iter()
+                        .map(|(address, record)| {
+                            StateRow::Account(Address(Digest(address)), record.unwrap_or_default())
+                        })
+                        .chain(account_configs.into_iter().map(|(address, config)| {
+                            StateRow::AccountConfig(Address(Digest(address)), config)
+                        }))
+                        .chain(queued_transfers.into_iter().map(|(key, delayed_transfer)| {
+                            StateRow::DelayedTransfer(key, delayed_transfer)
+                        }))
+                        .chain(next_sequence_number.map(StateRow::DelayedSequence))
+                        .chain(watchers.into_iter().map(|(address, watcher)| {
+                            StateRow::Watcher(Address(Digest(address)), watcher)
+                        }))
+                        .collect(),
+                }
             },
         )
 }
@@ -674,8 +680,7 @@ proptest::proptest! {
     }
 
     /// Canonical: any byte string is refused, or is the encoding of the record it decodes
-    /// to. The strings are encodings with some bytes changed, cut or added, which reach the
-    /// decoder's every branch, where random bytes would stop at the count.
+    /// to. Mutating valid encodings exercises the row decoders past the entry count.
     #[test]
     fn any_bytes_are_refused_or_are_the_encoding_of_what_they_decode_to(
         undo in generated_block_undo(),
@@ -1067,4 +1072,42 @@ fn ban_keys_keep_the_two_address_families_apart() {
     assert_ne!(ban_key(v4), ban_key(mapped));
     assert_eq!(ban_key(v4).parse::<IpAddr>(), Ok(v4));
     assert_eq!(ban_key(mapped).parse::<IpAddr>(), Ok(mapped));
+}
+
+#[test]
+fn test_watcher_undo_rejects_an_oversized_history_before_reading_raises() {
+    let bytes = block_undo_bytes(&[present_entry_of(WATCHER_HISTORY, 1, &[0, 176])]);
+    assert_eq!(
+        decode_whole_block_undo(&bytes),
+        Err(BlockUndoDecodeError::Encoding(DecodeError::LengthOverCap {
+            type_name: "WatcherHistory",
+            len: 176,
+            cap: 175,
+        }))
+    );
+}
+
+#[test]
+fn test_watcher_undo_keeps_a_cleared_history_and_distinguishes_an_absent_row() {
+    let mut watcher = WatcherState::default();
+    watcher.transition(Delay::TwoHours, 1).unwrap();
+    watcher.transition(Delay::Zero, 7_201).unwrap();
+    let undo = BlockUndo {
+        rows_before: vec![
+            StateRow::Watcher(Address::from([1; 32]), watcher),
+            StateRow::Watcher(Address::from([2; 32]), WatcherState::default()),
+        ],
+    };
+    // No current alert, one raise at timestamp 1 with level 3.
+    let bytes = block_undo_bytes(&[
+        present_entry_of(WATCHER_HISTORY, 1, &[0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 3]),
+        absent_entry_of(WATCHER_HISTORY, 2),
+    ]);
+    assert_eq!(encode_block_undo(&undo), bytes);
+    assert_eq!(decode_whole_block_undo(&bytes), Ok(undo));
+    let empty = block_undo_bytes(&[present_entry_of(WATCHER_HISTORY, 1, &[0, 0])]);
+    assert_eq!(
+        decode_whole_block_undo(&empty),
+        Err(BlockUndoDecodeError::AbsentValueMarkedPresent { index: 0 })
+    );
 }

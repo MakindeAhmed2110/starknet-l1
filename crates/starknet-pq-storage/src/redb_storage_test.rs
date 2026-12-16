@@ -3,9 +3,9 @@ use starknet_pq_pow::compact_target::CompactTarget;
 use ledger_core::transaction::{Transfer, Transfers};
 use ledger_core::{
     AccountAuthorization, AccountDefinition, Action, ActionBody, AlertDelays, AlertLevel, Amount,
-    Authorization, BLOCK_GAS_LIMIT, DelayBounds, DelayParams, Digest, GasAmount, GasPrice, KeyHash,
-    NetworkId, NonZeroGasPrice, Nonce, PublicKey, Signature, SignatureScheme, SignerSet, TipCaps,
-    TransactionBody, TransactionVersion, WatchtowerWhitelist,
+    Authorization, BLOCK_GAS_LIMIT, Delay, DelayBounds, DelayParams, Digest, GasAmount, GasPrice,
+    KeyHash, NetworkId, NonZeroGasPrice, Nonce, PublicKey, Signature, SignatureScheme, SignerSet,
+    TipCaps, TransactionBody, TransactionVersion, WatchtowerWhitelist,
 };
 use proptest::prelude::*;
 use redb::TableHandle;
@@ -29,7 +29,7 @@ use tempfile::TempDir;
 use super::*;
 use crate::generated_state_rows::{
     GENERATED_KEY_PARTS, account_config, generated_account_config, generated_queue_key,
-    generated_queued_transfer, queue_key, queued_transfer,
+    generated_queued_transfer, generated_watcher, queue_key, queued_transfer,
 };
 
 /// A key of the test scheme's length that no seed gives: `sender` in every byte.
@@ -1146,6 +1146,8 @@ fn generated_state_row() -> impl proptest::strategy::Strategy<Value = StateRow> 
             proptest::option::weighted(0.75, generated_queued_transfer())
         )
             .prop_map(|(key, delayed_transfer)| StateRow::DelayedTransfer(key, delayed_transfer)),
+        (0..NUM_GENERATED_ACCOUNTS, generated_watcher())
+            .prop_map(|(index, watcher)| StateRow::Watcher(generated_address(index), watcher)),
         // No transfer was ever queued, which is no row, or any number of them were.
         prop_oneof![1 => Just(0), 3 => any::<u64>()].prop_map(StateRow::DelayedSequence),
     ]
@@ -1154,7 +1156,7 @@ fn generated_state_row() -> impl proptest::strategy::Strategy<Value = StateRow> 
 /// A write of the state or of an undo record, over a few accounts, requests and blocks so
 /// that writes meet on the same rows.
 fn generated_state_op() -> impl proptest::strategy::Strategy<Value = WriteOp> {
-    // An undo record as the executor makes one: distinct keys, in key order.
+    // Undo records require distinct keys in key order.
     let block_undo = proptest::collection::vec(generated_state_row(), 0..8).prop_map(|rows| {
         let rows_by_key: std::collections::BTreeMap<_, _> =
             rows.into_iter().map(|row| (row.key(), row)).collect();
@@ -1205,8 +1207,8 @@ fn accounts_table_bytes(storage: &RedbStorage) -> TableBytes {
 /// The rows of the state tables, as key and value bytes, each table in its own order.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct StateTablesBytes {
-    /// `accounts` and `account_configs`.
-    keyed_by_32_bytes: [TableBytes; 2],
+    /// Account records, configurations and watcher histories.
+    keyed_by_32_bytes: [TableBytes; 3],
     delayed_transfers: Vec<([u8; DELAYED_TRANSFER_KEY_BYTES], Vec<u8>)>,
     /// The rows of `delayed_meta`: the next sequence number, or none.
     delayed_meta: Vec<(String, u64)>,
@@ -1219,6 +1221,7 @@ fn state_tables_bytes(storage: &RedbStorage) -> StateTablesBytes {
         keyed_by_32_bytes: [
             table_bytes(storage, ACCOUNTS),
             table_bytes(storage, ACCOUNT_CONFIGS),
+            table_bytes(storage, WATCHER_HISTORY),
         ],
         delayed_transfers: read
             .open_table(DELAYED_TRANSFERS)
@@ -1256,6 +1259,9 @@ fn expected_state_tables_bytes(in_memory: &MemoryStorage) -> StateTablesBytes {
                 let definition = definition.expect("a row that is there is not absent");
                 tables.keyed_by_32_bytes[1].push((*address.as_bytes(), definition.encode()));
             }
+            StateRow::Watcher(address, watcher) => {
+                tables.keyed_by_32_bytes[2].push((*address.as_bytes(), watcher.encode()));
+            }
             StateRow::DelayedTransfer(key, delayed_transfer) => {
                 let delayed_transfer = delayed_transfer.expect("a row that is there is not absent");
                 tables
@@ -1290,6 +1296,11 @@ fn assert_same_state_and_undo_records(
             on_disk.account_config(address),
             in_memory.account_config(address),
             "the definition of account {index}"
+        );
+        assert_eq!(
+            on_disk.watcher(address),
+            in_memory.watcher(address),
+            "watcher {index}"
         );
     }
     // The ordered read, from every generated key: one that holds a row, one between rows, and
@@ -1579,4 +1590,72 @@ fn tables_and_meta_rows(path: &Path) -> (Vec<String>, Vec<(String, Vec<u8>)>) {
         })
         .collect();
     (table_names, meta_rows)
+}
+
+#[test]
+fn test_watcher_undo_restores_a_full_history_after_pruning_and_reopen() {
+    let address = sender_address(1);
+    let mut full = WatcherState::default();
+    let window = Delay::TwoWeeks.seconds();
+    for interval in 0..=168 {
+        let timestamp = interval * Delay::TwoHours.seconds();
+        if interval > 0 {
+            full.transition(Delay::Zero, timestamp).unwrap();
+        }
+        full.transition(Delay::TwoHours, timestamp).unwrap();
+    }
+    for level in [
+        Delay::SixHours,
+        Delay::OneDay,
+        Delay::TwoDays,
+        Delay::FourDays,
+        Delay::OneWeek,
+        Delay::TwoWeeks,
+    ] {
+        full.transition(level, window).unwrap();
+    }
+    assert_eq!(full.history().increases().len(), 175);
+    let mut next = full.clone();
+    next.transition(Delay::Zero, 2 * window).unwrap();
+    assert_eq!(next.history(), full.history());
+    // Keep the seven raises exactly at the cutoff and prune all earlier ones.
+    next.transition(Delay::TwoHours, 2 * window).unwrap();
+    assert_eq!(next.history().increases().len(), 8);
+
+    let directory = TempDir::new().unwrap();
+    let (block_hash, stored) = block(BlockHash::default(), 1, 7);
+    let mut disk = open(&directory);
+    let mut memory = MemoryStorage::new();
+    let prior = StateRow::Watcher(address, full.clone());
+    for ops in [
+        vec![WriteOp::PutStateRow(prior.clone())],
+        vec![
+            WriteOp::PutStateRow(StateRow::Watcher(address, next.clone())),
+            WriteOp::PutBlockUndo {
+                block_hash,
+                undo: BlockUndo {
+                    rows_before: vec![prior],
+                },
+            },
+        ],
+    ] {
+        memory.write(ops.clone());
+        disk.write(ops);
+        assert_eq!(
+            state_tables_bytes(&disk),
+            expected_state_tables_bytes(&memory)
+        );
+    }
+    drop(disk);
+    let mut disk = open(&directory);
+    assert_eq!(disk.watcher(address), next);
+    let undo = disk.block_undo(block_hash).unwrap();
+    disk.write(Executor::new(0).revert(&stored.header, undo, &[]));
+    assert_eq!(disk.watcher(address), full);
+    assert_eq!(disk.block_undo(block_hash), None);
+    disk.write(vec![WriteOp::PutStateRow(StateRow::Watcher(
+        address,
+        WatcherState::default(),
+    ))]);
+    assert!(table_bytes(&disk, WATCHER_HISTORY).is_empty());
 }

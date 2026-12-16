@@ -23,7 +23,7 @@ use ledger_core::encoding::{Decode, DecodeError, Encode, Reader, decode_exact};
 use ledger_core::transaction_kinds::Transaction;
 use ledger_core::{
     AccountConfig, AccountRecord, DELAYED_TRANSFER_KEY_BYTES, DelayedTransfer, DelayedTransferKey,
-    TransactionBody,
+    TransactionBody, WatcherState,
 };
 use redb::{
     Database, Durability, MultimapTableDefinition, ReadableDatabase, ReadableTable, TableDefinition,
@@ -67,6 +67,9 @@ const ACCOUNTS: TableDefinition<'_, HashKey, &[u8]> = TableDefinition::new("acco
 /// change; no row for an account that set none.
 const ACCOUNT_CONFIGS: TableDefinition<'_, HashKey, &[u8]> =
     TableDefinition::new("account_configs");
+/// Watcher address → current level with its bounded history of strict increases.
+const WATCHER_HISTORY: TableDefinition<'_, HashKey, &[u8]> =
+    TableDefinition::new("watcher_history");
 /// The key of a delayed transfer, its release time then its sequence number, each big-endian →
 /// the encoded transfer that waits in the queue (`docs/agents/ACCOUNT_TX_DESIGN.md`, 2.1). The
 /// table's order is the order of its key bytes, which is the queue's.
@@ -263,6 +266,7 @@ impl RedbStorage {
             transaction.open_table(MAIN_CHAIN)?;
             transaction.open_table(ACCOUNTS)?;
             transaction.open_table(ACCOUNT_CONFIGS)?;
+            transaction.open_table(WATCHER_HISTORY)?;
             transaction.open_table(DELAYED_TRANSFERS)?;
             transaction.open_table(DELAYED_META)?;
             transaction.open_table(BLOCK_UNDO)?;
@@ -299,6 +303,7 @@ impl RedbStorage {
             let mut main_chain = transaction.open_table(MAIN_CHAIN)?;
             let mut accounts = transaction.open_table(ACCOUNTS)?;
             let mut account_configs = transaction.open_table(ACCOUNT_CONFIGS)?;
+            let mut watchers = transaction.open_table(WATCHER_HISTORY)?;
             let mut delayed_transfers = transaction.open_table(DELAYED_TRANSFERS)?;
             let mut delayed_meta = transaction.open_table(DELAYED_META)?;
             let mut block_undo = transaction.open_table(BLOCK_UNDO)?;
@@ -407,6 +412,12 @@ impl RedbStorage {
                             StateRow::AccountConfig(address, Some(config)) => {
                                 account_configs
                                     .insert(address.as_bytes(), config.encode().as_slice())?;
+                            }
+                            StateRow::Watcher(address, _) if absent => {
+                                watchers.remove(address.as_bytes())?;
+                            }
+                            StateRow::Watcher(address, watcher) => {
+                                watchers.insert(address.as_bytes(), watcher.encode().as_slice())?;
                             }
                             StateRow::DelayedTransfer(key, None) => {
                                 delayed_transfers.remove(&key.to_bytes())?;
@@ -755,6 +766,16 @@ impl StateStorage for RedbStorage {
             address.as_bytes(),
             AccountConfig::decode_from,
         )
+    }
+
+    fn watcher(&self, address: Address) -> WatcherState {
+        self.row(
+            WATCHER_HISTORY,
+            "watcher_history",
+            address.as_bytes(),
+            WatcherState::decode_from,
+        )
+        .unwrap_or_default()
     }
 
     fn first_delayed_transfer(

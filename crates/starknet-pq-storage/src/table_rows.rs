@@ -10,7 +10,7 @@ use ledger_core::encoding::{
 };
 use ledger_core::{
     AccountConfig, AccountRecord, AlertLevel, Amount, DELAYED_TRANSFER_KEY_BYTES, DelayedTransfer,
-    DelayedTransferKey, Nonce, read_block_timestamp,
+    DelayedTransferKey, Nonce, WatcherState, read_block_timestamp,
 };
 use starknet_pq_p2p::authorization_record::{AuthorizationRecord, SignerKeys};
 use starknet_pq_p2p::block::BlockHeader;
@@ -32,6 +32,8 @@ const STATE_TABLE_ACCOUNT_CONFIGS: u8 = 1;
 const STATE_TABLE_DELAYED_TRANSFERS: u8 = 2;
 /// The tag of the `delayed_meta` table in a `block_undo` entry.
 const STATE_TABLE_DELAYED_META: u8 = 3;
+/// The watcher row follows the delayed sequence in state key order.
+const STATE_TABLE_WATCHER_HISTORY: u8 = 4;
 /// The mark of a `block_undo` entry whose row did not exist before the block.
 const ROW_ABSENT: u8 = 0;
 /// The mark of a `block_undo` entry whose row existed before the block; the row follows.
@@ -202,7 +204,8 @@ impl From<DecodeError> for BlockUndoDecodeError {
 
 /// A `block_undo` row: a `u32` count of entries, then each entry of
 /// [`BlockUndo::rows_before`]: the tag byte of its state table (0 for `accounts`, 1 for
-/// `account_configs`, 2 for `delayed_transfers`, 3 for `delayed_meta`), its key in that table
+/// `account_configs`, 2 for `delayed_transfers`, 3 for `delayed_meta`, 4 for `watcher_history`),
+/// its key in that table
 /// (an address of 32 bytes, the 16 bytes of a delayed transfer's key, or nothing for the one row of
 /// `delayed_meta`), and its earlier value: the byte 0 for a row that was absent, or the byte 1
 /// and the length-prefixed row of the table.
@@ -222,6 +225,11 @@ pub fn encode_block_undo(undo: &BlockUndo) -> Vec<u8> {
                 STATE_TABLE_ACCOUNT_CONFIGS,
                 address.as_bytes().as_slice(),
                 config.as_ref().map(AccountConfig::encode),
+            ),
+            StateRow::Watcher(address, watcher) => (
+                STATE_TABLE_WATCHER_HISTORY,
+                address.as_bytes().as_slice(),
+                Some(watcher.encode()),
             ),
             StateRow::DelayedTransfer(key, delayed_transfer) => {
                 delayed_transfer_key = key.to_bytes();
@@ -283,6 +291,16 @@ pub fn decode_block_undo(reader: &mut Reader<'_>) -> Result<BlockUndo, BlockUndo
                     decode_row_before(reader, "AccountConfig row", AccountConfig::decode_from)?;
                 let was_present = config.is_some();
                 (StateRow::AccountConfig(address, config), was_present)
+            }
+            STATE_TABLE_WATCHER_HISTORY => {
+                let address = Address::decode_from(reader)?;
+                let watcher =
+                    decode_row_before(reader, "WatcherState row", WatcherState::decode_from)?;
+                let was_present = watcher.is_some();
+                (
+                    StateRow::Watcher(address, watcher.unwrap_or_default()),
+                    was_present,
+                )
             }
             STATE_TABLE_DELAYED_TRANSFERS => {
                 let key = DelayedTransferKey::from_bytes(reader.take_array()?);

@@ -375,6 +375,7 @@ impl Executor {
                         // The cache holds account records alone: a row of another state
                         // table is read from the storage each time.
                         StateRow::AccountConfig(..)
+                        | StateRow::Watcher(..)
                         | StateRow::DelayedTransfer(..)
                         | StateRow::DelayedSequence(_) => {}
                     }
