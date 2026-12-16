@@ -391,8 +391,10 @@ through them (`Executor::apply_kinds`, item 34):
     missing body. A prover uses the listed copies (8.9).
     A `txs` row holds one copy per transaction. When a newly received block joins the current
     chain, its verified copy replaces a competing row in the same write as the tip (E4).
-    *Open:* if a side branch wins later, its older blocks may lack the copies they listed.
-    The node cannot serve a missing copy or prove past such a block (8.9).
+    If a side branch wins later, older blocks may still have rows signed by the previous
+    branch's keys. A local read of a canonical block's signed transactions requests those
+    entries from peers with `GetListedTxs` (4.4). The reader retries until all copies match.
+    Rows stored as bodies alone under a proof stay compact (8.7).
 
 36. **A transaction may carry 32 bytes of metadata, which no rule reads.** The last field of an action's
     body, on every action, is always one byte, 0 for none or 1 followed by the 32 bytes; any other value
@@ -775,7 +777,9 @@ Per `tx_hash`:
      puts it in a block, the node fetches it with that block (2.5 step 5).
 7. `NotFound` or timeout → `GetTxs` to the next fallback announcer, or `GetListedTxs` with the entry of the copy
    a pending block misses, if one does (4.5 step 5). A `NotFound` for an entry first asks the same peer for any
-   other entry a pending block misses that it has not declined (2.5 step 5).
+   other entry a pending block misses that it has not declined (2.5 step 5). For a local read
+   recovering a canonical block's copy, fallbacks get the same entry until a pending block
+   takes priority (4.4).
 
 ### 2.3 Received `GetTxs(List[tx_hash])` or `GetListedTxs(List[tx_entry])`
 
@@ -1413,6 +1417,23 @@ Per transaction (body + authorization). A copy in reply to `GetListedTxs` that i
 the entry asked for is no reply: it is refused before any of these steps, with no penalty (the peer may be
 answering an earlier `GetTxs` for that hash), and the request waits for its reply or its deadline (2.2 step 7).
 
+A local read recovering a stored block's copies (item 35) asks one connected peer for up to
+32 conflicting entries at a time. A repeated read shares requests in flight. If every peer
+declines, a read can retry once the last request times out. A read on a new branch can
+replace an exhausted request for a reverted block immediately. Live requests wait for a
+reply, disconnect or timeout because a negative reply names only the transaction hash.
+A pending block takes priority and can reuse a live request to the same peer for the same
+entry. For different signer lists, request the pending entry after the peer replies to the
+first request, even if it answered that it lacked the first copy.
+A fallback peer receives the same entry while the block stays on the current chain.
+Before replacing a row, check that the requested peer replied with the matching entry,
+the block is still canonical, the row is still signed and the signatures verify.
+The block already executed under these keys, so recovery skips pool admission. Notify pending
+blocks waiting for the same entry, as in step 3. If a proof supplied that entry in the
+meantime, the compact row satisfies those blocks and the reply is discarded. If the stored
+block left the chain, a reply still needed by a pending block goes through the ordinary checks
+below.
+
 1. Malformed or over the size limit → protocol violation (4.8).
 2. **Stateless checks.** Refuse disabled signature schemes and bodies that
    fail `ActionBody::check`. An empty list, a zero transfer amount, an invalid
@@ -1789,7 +1810,7 @@ this and needs a new decision.
 
 | Table | Key → value | Contents | Written on |
 |---|---|---|---|
-| `txs` | `tx_hash` → body + authorization, or the body alone (8.7) | Every **authorized** transaction that is in the pool or included in a stored block. One that only pending blocks need is held in memory instead (`held_for_pending`, 5.2), so a restart has nothing to clean up. A row may instead hold the body alone, with no authorization and no signature verified, marked with a block hash: a sync of an interval from proofs writes one for a covered transaction the node holds no copy of signed by the keys its block lists, in place of any row of other keys, and replacing signatures writes one for each covered transaction (8.5, 8.7). On disk the rows without an authorization are a table of their own, `tx_bodies`. Presence with an authorization means "a valid signature of this body is known". | E1, E3 (added; each also puts a verified copy signed by the row's keys in place of a row that holds the body alone), E4, E6, E7, E9 (deleted) |
+| `txs` | `tx_hash` → body + authorization, or the body alone (8.7) | Every **authorized** transaction that is in the pool or included in a stored block. One that only pending blocks need is held in memory instead (`held_for_pending`, 5.2), so a restart has nothing to clean up. A row may instead hold the body alone, with no authorization and no signature verified, marked with a block hash: a sync of an interval from proofs writes one for a covered transaction the node holds no copy of signed by the keys its block lists, in place of any row of other keys, and replacing signatures writes one for each covered transaction (8.5, 8.7). On disk the rows without an authorization are a table of their own, `tx_bodies`. Presence with an authorization means "a valid signature of this body is known". | 4.4 (recover a signed copy), E1, E3 (added; each also puts a verified copy signed by the row's keys in place of a row that holds the body alone), E4, E6, E7, E9 (deleted) |
 | `proven_signers` | `tx_hash` → `(List[owner key hash], List[guardian key hash])` | For each `txs` row that holds the body alone (8.7), the keys its block's transaction list names for it, which its record covers (item 35): they say which block's copy the row stands for, since a block runs under the keys its list names, and a reorg can put that body in a block that comes with no record. On disk: the number of the owner's keys in one byte and their hashes, then the same for the guardian's. Written in the same write as the body alone, and deleted with it or when a verified copy takes its place: a copy signed by those keys, or any copy the pool takes, which takes the row whatever its keys. | With the body alone (8.5, 8.7); deleted with the row (E4, E6, E7, E9), when a verified copy signed by its keys replaces it (E1, E3, 8.5), or when the pool takes any copy (E1) |
 | `pool_members` | `tx_hash` → `first_seen` | The pool's transactions, to rebuild the pool after a restart. | E1, E4, E6, E7 |
 | `headers` | `block_hash` → `(header, height, total_work, status)` | Every block that passed stateless validation, current chain and side chains. `status`: stored, or failed state validation. | E3, E8 |
@@ -1856,7 +1877,7 @@ retention is *open*: when side-chain blocks are deleted, transactions only they 
 | `held_for_pending` | `tx_entry` → body + authorization: the authorized copies a pending block lists that `txs` does not hold, by the keys of their signatures (4.4 step 3, 4.5 step 7) | nothing (memory only; lost on restart with the blocks) | until the pool or a stored block takes it (E1, E3), or no pending block lists it (4.5 step 8); at most `max_held_bytes` once each step is handled (4.5 step 8, 4.9) |
 | `invalid_blocks` | `block_hash` → `()`: blocks that failed stateless validation (never stored) | nothing (pure cache) | LRU, size *policy* |
 | `first_seen_at_height` | height → first block hash received there by announcement, or mined here; a height the current chain has reached counts as taken without an entry (4.5 step 6) | nothing | heights near the tip |
-| `in_flight` | `tx_hash` → (asked peer, fallback announcers, deadline, the entry asked for or any copy, the entries the asked peer declined) | nothing | request timeout |
+| `in_flight` | `tx_hash` → (asked peer, fallback announcers, deadline, the entry asked for or any copy, the entries the asked peer declined, optional block being recovered) | nothing | request timeout |
 | `delayed_requests` | `tx_hash` → inbound announcers not asked yet, first announcer first, by batch (4.3 step 3) | nothing | `inbound_tx_request_delay_millis` after the first of them announced |
 | `known_inventory` | peer → recent transaction/block hashes it has or was sent | nothing | small LRU per peer |
 
@@ -1899,7 +1920,8 @@ to the pool again (4.5 step 8, E6, a local submission, or an announcement of one
 pending block, E10): it starts at step 3, with no signature verified again.
 
 1. `in_flight`, once steps 2 and 3 are done: remove the entry; while a pending block misses a copy signed by
-   other keys than this one's, ask the next fallback announcer instead (4.4 step 3).
+   other keys than this one's, ask the next fallback announcer instead (4.4 step 3). After a
+   local recovery reply, ask that peer first for the other entry (4.4).
 2. **Held for validation:** a pending block lists this copy's entry and the transaction's `txs` row is not that
    copy → the copy goes into `held_for_pending` whatever step 3 decides (memory only). Pending blocks in
    `waiting_on_tx[entry]` → remove the transaction from their missing sets;
@@ -2047,11 +2069,15 @@ newest first).
   a copy of it makes the peer a source of that copy whatever the node holds. In `in_flight` → add the
   peer as a fallback announcer; otherwise add to `in_flight` and send `GetTxs`, to an inbound peer only once
   its delay ended (4.3 step 3).
-- A request times out or returns `NotFound`: move to the next fallback announcer; none left → drop the `in_flight`
-  entry. If an announced pending block lacks the transaction, the block's announcers are asked for it again
-  every `request_timeout_secs` (4.5 step 5).
+- On `NotFound`, ask the same peer for a different entry a pending block needs, if any
+  remain that it has not declined. Otherwise, as on timeout, try the next fallback (2.2 step 7).
+  With no fallback, drop the request. A local recovery that exhausted its peers on
+  `NotFound` keeps its slot until its deadline to pace repeated reads (4.4).
+  If an announced pending block still lacks the transaction, ask the block's announcers
+  again every `request_timeout_secs` (4.5 step 5).
 - A peer announces a block that is pending here, or lists its header in a sync: it is asked for the block's
   missing transactions that have no `in_flight` entry, and becomes a fallback for those that have one.
+  A pending block can take over a local recovery request as described in 4.4.
 
 ### 5.4 Expired transactions and reorgs
 
@@ -3244,9 +3270,9 @@ protocol role: it is trusted by no one, and any node may run one.
     there, and otherwise from the node's last checkpoint, or from genesis without one (8.6).
   - **What it needs of its node.** The verifier of the prover's format (the prover gives it one), and every
     signature of the blocks it proves, of the copies their lists name (`Storage::block_copies`): a node that
-    took a block on another prover's proof cannot prove past it, nor can one whose row of a transaction holds
-    a copy signed by other keys than its block lists (item 35, *Open*), since a proof of that copy's
-    signatures would not be of the block's entries. A chain proof the node already holds must be of the prover's
+    took a block on another prover's proof cannot prove past it from bodies alone. When a signed row
+    belongs to another fork, the prover waits for the node to recover the listed copy (item 35).
+    Progress requires a peer that holds it. A chain proof the node already holds must be of the prover's
     format: one of another format, kept from a run under it, stops the prover with an error, since it cannot fold
     onto that proof.
   - **Schemes.** The network must accept the scheme the circuit verifies, SLH-BLAKE2s-128s; `spq-prover prove`

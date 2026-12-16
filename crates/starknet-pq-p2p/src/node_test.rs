@@ -4010,6 +4010,314 @@ fn node_with_two_owner_keys(threshold: u8) -> TestNode {
     node_with_policy(with_producer(funded(&[(1, FUNDS), (2, FUNDS)])), 1, policy)
 }
 
+fn fork_with_two_copies(node: &mut TestNode, peer: PeerId) -> (BlockHash, BlockHash, Transaction) {
+    let original_copy = transaction(1, 0, 2, 2, 100);
+    let listed_copy = signed_by(2, original_copy.body.clone());
+    let first_block = block_on(node.tip().hash, &[&original_copy], 1);
+    let second_block = block_on(node.tip().hash, &[&listed_copy], 2);
+    deliver(node, peer, &original_copy);
+    announce(node, peer, &first_block);
+    announce(node, peer, &second_block);
+    node.handle_message(peer, txs_reply(&[&listed_copy]), NOW);
+    node.drain_actions();
+    assert_eq!(node.tip().hash, first_block.hash());
+    assert_eq!(node.block_transactions(second_block.hash(), NOW), None);
+    assert!(node.drain_actions().is_empty());
+
+    let child = block_on(second_block.hash(), &[], 3);
+    announce(node, peer, &child);
+    assert_eq!(node.tip().hash, child.hash());
+    assert_eq!(
+        node.storage().block_copies(first_block.hash()),
+        Some(vec![original_copy])
+    );
+    (first_block.hash(), second_block.hash(), listed_copy)
+}
+
+#[test]
+fn test_recover_listed_copy_on_demand_after_reorg() {
+    let mut node = node_with_two_owner_keys(1);
+    let first_peer = pool_peer(&mut node, 1);
+    let fallback_peer = pool_peer(&mut node, 2);
+    let last_peer = pool_peer(&mut node, 3);
+    let (_, block, listed_copy) = fork_with_two_copies(&mut node, first_peer);
+    assert_eq!(node.block_transactions(block, NOW), None);
+    assert_eq!(node.block_transactions(block, NOW), None);
+    assert_eq!(
+        messages_to(&node.drain_actions(), first_peer),
+        vec![listed_request(&[&listed_copy])]
+    );
+    node.handle_message(first_peer, not_found(&listed_copy), NOW);
+    assert_eq!(
+        messages_to(&node.drain_actions(), fallback_peer),
+        vec![listed_request(&[&listed_copy])]
+    );
+    // The right keys are necessary but the bytes must still verify.
+    node.handle_message(
+        fallback_peer,
+        txs_reply(&[&forged(2, listed_copy.body.clone())]),
+        NOW,
+    );
+    assert_eq!(node.metrics().invalid_signatures, 1);
+    assert_eq!(node.storage().block_copies(block), None);
+    assert_eq!(
+        messages_to(&node.drain_actions(), last_peer),
+        vec![listed_request(&[&listed_copy])]
+    );
+    node.handle_message(last_peer, txs_reply(&[&listed_copy]), NOW);
+    assert_eq!(node.block_transactions(block, NOW), Some(vec![listed_copy]));
+    assert_eq!(nonce(&node, 1), 1);
+}
+
+#[test]
+fn test_recover_listed_copy_counts_only_fresh_entries_toward_the_message_limit() {
+    let mut node = new_node();
+    let peer = pool_peer(&mut node, 1);
+    let limit = u16::try_from(MAX_TX_HASHES_PER_REQUEST).unwrap();
+    let entries: Vec<_> = (0..=limit)
+        .map(|index| entry_of_hash(synthetic_tx_hash(index)))
+        .collect();
+    let (first_batch, last_batch) = entries.split_at(MAX_TX_HASHES_PER_REQUEST);
+    for expected_entries in [first_batch, last_batch] {
+        node.recover_copies(node.tip().hash, entries.clone(), NOW);
+        assert_eq!(
+            messages_to(&node.drain_actions(), peer),
+            vec![Message::GetListedTxs(expected_entries.to_vec())]
+        );
+    }
+}
+
+#[test]
+fn test_recover_listed_copy_waits_for_the_deadline_after_not_found() {
+    let mut node = node_with_two_owner_keys(1);
+    let peer = pool_peer(&mut node, 1);
+    let (_, block, listed_copy) = fork_with_two_copies(&mut node, peer);
+    let deadline = NOW + node.config().request_timeout_secs;
+    assert_eq!(node.block_transactions(block, NOW), None);
+    assert_eq!(
+        messages_to(&node.drain_actions(), peer),
+        vec![listed_request(&[&listed_copy])]
+    );
+    node.handle_message(peer, not_found(&listed_copy), NOW);
+
+    assert_eq!(node.block_transactions(block, deadline - 1), None);
+    assert!(node.drain_actions().is_empty());
+    node.tick(deadline);
+    assert_eq!(node.block_transactions(block, deadline), None);
+    assert_eq!(
+        messages_to(&node.drain_actions(), peer),
+        vec![listed_request(&[&listed_copy])]
+    );
+}
+
+fn queue_sibling_during_recovery(
+    node: &mut TestNode,
+    peer: PeerId,
+) -> (BlockHash, BlockHash, BlockHash, Transaction) {
+    let genesis = node.tip().hash;
+    let (first_block, block, listed_copy) = fork_with_two_copies(node, peer);
+    assert_eq!(node.block_transactions(block, NOW), None);
+    node.drain_actions();
+
+    // A header sync registered another block with the same entry, but the sync window
+    // has not asked for its transactions yet.
+    let sibling = block_on(genesis, &[&listed_copy], 4);
+    let hash = sibling.hash();
+    node.on_block(peer, sibling, BlockOrigin::Sync, NOW);
+    assert!(node.pending().contains(hash));
+    (first_block, block, hash, listed_copy)
+}
+
+#[test]
+fn test_recover_listed_copy_completes_a_block_waiting_for_its_sync_turn() {
+    let mut node = node_with_two_owner_keys(1);
+    let peer = pool_peer(&mut node, 1);
+    let (_, block, sibling, listed_copy) = queue_sibling_during_recovery(&mut node, peer);
+    node.handle_message(peer, txs_reply(&[&listed_copy]), NOW);
+    assert!(node.chain().contains(sibling));
+    assert_eq!(node.storage().block_copies(block), Some(vec![listed_copy]));
+}
+
+#[test]
+fn test_recover_listed_copy_yields_to_a_pending_block_on_fallback_or_direct_request() {
+    for (via_fallback, same_peer) in [(true, false), (false, false), (false, true)] {
+        let mut node = node_with_two_owner_keys(1);
+        let first_peer = pool_peer(&mut node, 1);
+        let next_peer = pool_peer(&mut node, 2);
+        let (_, block, sibling, listed_copy) = queue_sibling_during_recovery(&mut node, first_peer);
+        let tx_hash = listed_copy.tx_hash(TEST_NETWORK);
+        let original_copy = node.storage().tx(tx_hash).unwrap();
+        let source = if same_peer { first_peer } else { next_peer };
+        if via_fallback {
+            node.handle_message(first_peer, not_found(&listed_copy), NOW);
+        } else {
+            node.fetch_missing_from(source, sibling, NOW);
+        }
+        let requests = messages_to(&node.drain_actions(), source);
+        if same_peer {
+            assert!(requests.is_empty());
+        } else {
+            assert_eq!(requests, vec![listed_request(&[&listed_copy])]);
+        }
+
+        // The reply belongs to the pending sibling. Its validation does not replace
+        // the signed row, so a subsequent local read can still recover it.
+        node.handle_message(source, txs_reply(&[&listed_copy]), NOW);
+        assert!(node.chain().contains(sibling));
+        assert_eq!(node.storage().tx(tx_hash), Some(original_copy));
+        node.drain_actions();
+        assert_eq!(node.block_transactions(block, NOW), None);
+        assert_eq!(
+            messages_to(&node.drain_actions(), first_peer),
+            vec![listed_request(&[&listed_copy])]
+        );
+    }
+}
+
+#[test]
+fn test_recover_listed_copy_then_requests_a_different_pending_entry_from_the_same_peer() {
+    for has_copy in [true, false] {
+        let mut node = node_with_two_owner_keys(1);
+        let peer = pool_peer(&mut node, 1);
+        let genesis = node.tip().hash;
+        let (_, block, listed_copy) = fork_with_two_copies(&mut node, peer);
+        assert_eq!(node.block_transactions(block, NOW), None);
+        assert_eq!(
+            messages_to(&node.drain_actions(), peer),
+            vec![listed_request(&[&listed_copy])]
+        );
+
+        // The side block only undergoes stateless checks until its branch wins.
+        let other_copy = signed_by(3, listed_copy.body.clone());
+        let sibling = block_on(genesis, &[&other_copy], 4);
+        let actions = announce(&mut node, peer, &sibling);
+        assert!(messages_to(&actions, peer).is_empty());
+        assert!(node.pending().contains(sibling.hash()));
+
+        let reply = if has_copy {
+            txs_reply(&[&listed_copy])
+        } else {
+            not_found(&listed_copy)
+        };
+        node.handle_message(peer, reply, NOW);
+        assert_eq!(
+            messages_to(&node.drain_actions(), peer),
+            vec![listed_request(&[&other_copy])]
+        );
+        node.handle_message(peer, txs_reply(&[&other_copy]), NOW);
+        assert!(node.chain().contains(sibling.hash()));
+        assert_eq!(
+            node.storage().block_copies(block),
+            has_copy.then_some(vec![listed_copy])
+        );
+    }
+}
+
+#[test]
+fn test_recover_listed_copy_keeps_a_compacted_row_and_completes_the_waiting_block() {
+    let mut node = node_with_two_owner_keys(1);
+    let peer = pool_peer(&mut node, 1);
+    let genesis = node.tip().hash;
+    let (_, block, sibling, listed_copy) = queue_sibling_during_recovery(&mut node, peer);
+    let tx_hash = listed_copy.tx_hash(TEST_NETWORK);
+    node.storage.write(vec![WriteOp::PutProvenBody {
+        tx_hash,
+        body: listed_copy.body.clone(),
+        signers: RecordSigners::of_transaction(&listed_copy),
+        after: genesis,
+    }]);
+    node.handle_message(peer, txs_reply(&[&listed_copy]), NOW);
+    assert!(node.chain().contains(sibling));
+    assert_eq!(node.storage().proven_by(tx_hash), Some(genesis));
+    assert_eq!(node.storage().block_copies(block), None);
+}
+
+fn overtake_fork(node: &mut TestNode, peer: PeerId, parent: BlockHash) {
+    let child = block_on(parent, &[], 5);
+    announce(node, peer, &child);
+    let tip = block_on(child.hash(), &[], 6);
+    announce(node, peer, &tip);
+    assert_eq!(node.tip().hash, tip.hash());
+}
+
+#[test]
+fn test_recover_listed_copy_replaces_only_an_exhausted_request_for_a_reverted_block() {
+    for request_exhausted in [false, true] {
+        let mut node = node_with_two_owner_keys(1);
+        let peer = pool_peer(&mut node, 1);
+        let genesis = node.tip().hash;
+        let (_, block, listed_copy) = fork_with_two_copies(&mut node, peer);
+        // A third branch lists the same keys as the current one. Both conflict with disk.
+        let third_block = block_on(genesis, &[&listed_copy], 4);
+        announce(&mut node, peer, &third_block);
+        node.handle_message(peer, txs_reply(&[&listed_copy]), NOW);
+        assert!(node.chain().contains(third_block.hash()));
+        node.drain_actions();
+        assert_eq!(node.block_transactions(block, NOW), None);
+        assert_eq!(
+            messages_to(&node.drain_actions(), peer),
+            vec![listed_request(&[&listed_copy])]
+        );
+        if request_exhausted {
+            node.handle_message(peer, not_found(&listed_copy), NOW);
+        }
+
+        overtake_fork(&mut node, peer, third_block.hash());
+        if !request_exhausted {
+            // A negative reply names only the hash. Consume the old reply before making
+            // another request to this peer for the same transaction.
+            assert_eq!(node.block_transactions(third_block.hash(), NOW), None);
+            assert!(messages_to(&node.drain_actions(), peer).is_empty());
+            node.handle_message(peer, not_found(&listed_copy), NOW);
+        }
+        assert_eq!(node.block_transactions(third_block.hash(), NOW), None);
+        assert_eq!(
+            messages_to(&node.drain_actions(), peer),
+            vec![listed_request(&[&listed_copy])]
+        );
+        node.handle_message(peer, txs_reply(&[&listed_copy]), NOW);
+        assert_eq!(
+            node.storage().block_copies(third_block.hash()),
+            Some(vec![listed_copy])
+        );
+    }
+}
+
+#[test]
+fn test_recover_listed_copy_discards_a_late_reply_after_another_reorg() {
+    let mut node = node_with_two_owner_keys(1);
+    let peer = pool_peer(&mut node, 1);
+    let (original_block, block, listed_copy) = fork_with_two_copies(&mut node, peer);
+    let original_copies = node.storage().block_copies(original_block).unwrap();
+    assert_eq!(node.block_transactions(block, NOW), None);
+    assert_eq!(
+        messages_to(&node.drain_actions(), peer),
+        vec![listed_request(&[&listed_copy])]
+    );
+
+    overtake_fork(&mut node, peer, original_block);
+    node.handle_message(peer, txs_reply(&[&listed_copy]), NOW);
+    assert_eq!(
+        node.storage().block_copies(original_block),
+        Some(original_copies)
+    );
+    assert_eq!(node.storage().block_copies(block), None);
+}
+
+#[test]
+fn test_recover_listed_copy_delivers_a_late_reply_to_a_pending_sibling_after_reorg() {
+    let mut node = node_with_two_owner_keys(1);
+    let peer = pool_peer(&mut node, 1);
+    let (first_block, _, sibling, listed_copy) = queue_sibling_during_recovery(&mut node, peer);
+    let tx_hash = listed_copy.tx_hash(TEST_NETWORK);
+    let original_copy = node.storage().tx(tx_hash).unwrap();
+    overtake_fork(&mut node, peer, first_block);
+    assert!(node.pending().contains(sibling));
+    node.handle_message(peer, txs_reply(&[&listed_copy]), NOW);
+    assert!(node.chain().contains(sibling));
+    assert_eq!(node.storage().tx(tx_hash), Some(original_copy));
+}
+
 #[test]
 fn test_the_canonical_blocks_copy_replaces_the_pools_other_valid_copy() {
     let mut node = node_with_two_owner_keys(1);

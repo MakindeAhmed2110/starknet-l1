@@ -464,12 +464,27 @@ pub trait Storage: StateStorage {
     /// one of whose transactions no row holds that copy: the row holds the body alone (design
     /// §8.7), or a copy signed by other keys than the entry names (item 35, E3).
     fn block_copies(&self, block_hash: BlockHash) -> Option<Vec<Transaction>> {
-        let tx_list = self.block_txs(block_hash)?;
-        self.txs(&listed_tx_hashes(&tx_list))
-            .into_iter()
-            .zip(&tx_list)
-            .map(|(copy, entry)| copy.filter(|copy| copy.authorization.signers() == entry.keys))
-            .collect()
+        self.block_copies_with_conflicts(block_hash, |_| {})
+    }
+
+    /// Like `block_copies`, reporting every entry whose signed row belongs to another fork.
+    /// A proof-only row has no signature by design and stays compact (design §8.7).
+    fn block_copies_with_conflicts(
+        &self,
+        block_hash: BlockHash,
+        mut conflict: impl FnMut(TxListEntry),
+    ) -> Option<Vec<Transaction>> {
+        let entries = self.block_txs(block_hash)?;
+        let mut copies = self.txs(&listed_tx_hashes(&entries));
+        for (copy, entry) in copies.iter_mut().zip(entries) {
+            if let Some(tx) = copy
+                && tx.authorization.signers() != entry.keys
+            {
+                *copy = None;
+                conflict(entry);
+            }
+        }
+        copies.into_iter().collect()
     }
 
     /// Each stored block containing `tx_hash` and its zero-based position there, across forks.

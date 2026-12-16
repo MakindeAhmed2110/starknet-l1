@@ -206,6 +206,14 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         BlockOutcome::Accepted
     }
 
+    /// A verified copy is now in storage or held in memory. Wake every block missing it,
+    /// including blocks queued for a later turn in a peer's sync window.
+    pub(super) fn validate_waiting_blocks(&mut self, entry: &TxListEntry, now: u64) {
+        for block_hash in self.pending.tx_arrived(entry) {
+            self.try_validate(block_hash, now);
+        }
+    }
+
     /// Step 9: stateless validation completes once nothing is missing; then E3, releasing
     /// the children, and fork choice with state validation (step 10).
     pub(super) fn try_validate(&mut self, block_hash: BlockHash, now: u64) {

@@ -160,6 +160,8 @@ pub struct InFlightRequest {
     /// The copy asked of `asked`: the one signed by this entry's keys, asked with
     /// `GetListedTxs`, or `None` for any copy, asked with `GetTxs` (design §4.5 step 5).
     pub entry: Option<TxListEntry>,
+    /// A stored block whose listed copy a local reader needs while it is canonical.
+    pub recovery_block: Option<BlockHash>,
     /// The entries `asked` answered without a copy, so that it is not asked for them again.
     /// Emptied when the request moves to a fallback.
     pub declined: Vec<TxListEntry>,
@@ -172,6 +174,7 @@ impl InFlightRequest {
             fallbacks: VecDeque::new(),
             deadline,
             entry,
+            recovery_block: None,
             declined: Vec::new(),
         }
     }

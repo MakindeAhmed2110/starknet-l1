@@ -297,9 +297,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         }
         // The blocks that waited for it go first: if one of them joins the chain, the
         // transaction is included, and is neither pooled nor announced on its own.
-        for block_hash in self.pending.tx_arrived(&entry) {
-            self.try_validate(block_hash, now);
-        }
+        self.validate_waiting_blocks(&entry, now);
         if self.is_included(tx_hash) {
             return Placement::Refused(Refusal::Expired);
         }

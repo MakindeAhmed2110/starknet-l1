@@ -551,7 +551,8 @@ impl NodeHandle {
     /// A stored block's transactions, in block order, each the copy its entry in the block's
     /// list names, with its authorization ([`Storage::block_copies`]); `None` for a block not
     /// stored, or one of whose transactions the node holds no such copy: a row may hold the
-    /// body alone (design §8.7), or a copy signed by other keys (item 35).
+    /// body alone (design §8.7), or a copy signed by other keys (item 35). In the latter
+    /// case a read on the current chain requests the listed copy. Poll again for the result.
     pub async fn block_transactions(
         &self,
         block_hash: BlockHash,
@@ -1148,7 +1149,7 @@ where
             }
             Command::BlockTransactions(block_hash, reply) => {
                 // One read of all of a block's rows, which may be thousands, on the service task.
-                let _ = reply.send(self.node.storage().block_copies(block_hash));
+                let _ = reply.send(self.node.block_transactions(block_hash, now));
             }
             Command::BlockSignerKeys(block_hash, reply) => {
                 let _ = reply.send(self.node.storage().block_signer_keys(block_hash));
