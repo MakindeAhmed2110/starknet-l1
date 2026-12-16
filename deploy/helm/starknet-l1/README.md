@@ -55,6 +55,15 @@ repository, not this one. `values.example.yaml` shows one with placeholders.
 
 ## Install
 
+A version tag of this repository on a commit that has the chart's publishing job, such as a
+future `v0.1.0-rc.3`, publishes the chart as version `0.1.0-rc.3` to the OCI repository the
+repository variable `HELM_REPOSITORY` names (`.github/workflows/publish-images.yml`), beside the
+images of the same tag. The tag must be `v<major>.<minor>.<patch>[-<pre-release>]` and make a
+valid `helm.sh/chart` label (at most 63 characters, ending alphanumeric); for a tag the images'
+check accepts but this one does not, the images are published and the chart job fails. A tag
+on an older commit, as `v0.1.0-rc.1` and `v0.1.0-rc.2` are, has no chart. Install a published
+chart (`oci://<HELM_REPOSITORY>/starknet-l1 --version <version>`) or, as below, this directory.
+
 Once per cluster, with that cluster's values file:
 
 ```

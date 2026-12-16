@@ -8,8 +8,12 @@ name: Publish images
 # <image>:<short commit>. A version tag never moves once pushed, so there is no `latest`; the
 # commit's tag may be pushed again by a later run at the same commit.
 #
+# A version tag also packages the Helm chart (deploy/helm/starknet-l1) as version <tag without the
+# v>, appVersion <tag>, and pushes it as an OCI artifact. A chart version never moves either.
+#
 # Where to push and how to log in are repository variables, since this repository is published:
 #   IMAGE_REPOSITORY  the Artifact Registry repository, <location>-docker.pkg.dev/<project>/<name>
+#   HELM_REPOSITORY   the Artifact Registry repository of the chart, in the same form
 #   GCP_WIF_PROVIDER  the Workload Identity Federation provider,
 #                     projects/<number>/locations/global/workloadIdentityPools/<pool>/providers/<id>
 # Google login is direct federation, with no key and no service account, and this repository
@@ -145,3 +149,101 @@ jobs:
             echo "### ${{ matrix.image }}"
             for tag in $TAGS; do echo "- \`$tag\`"; done
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # The chart, on a version tag only: a chart version is semver, and a manual run has none.
+  publish-chart:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      # Lets the runner mint the OIDC token that Google exchanges for its own.
+      id-token: write
+    env:
+      HELM_VERSION: '4.3.3'
+      # sha256 of helm-v<version>-linux-amd64.tar.gz, from get.helm.sh's .sha256sum file. As
+      # in ci.yml; change them together.
+      HELM_SHA256: '6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656'
+      CHART: deploy/helm/starknet-l1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Name the chart's version
+        id: chart
+        env:
+          HELM_REPOSITORY: ${{ vars.HELM_REPOSITORY }}
+          GCP_WIF_PROVIDER: ${{ vars.GCP_WIF_PROVIDER }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$HELM_REPOSITORY" || -z "$GCP_WIF_PROVIDER" ]]; then
+            echo "Set the repository variables HELM_REPOSITORY and GCP_WIF_PROVIDER." >&2
+            exit 1
+          fi
+          # Semver without build metadata, which an OCI tag cannot hold.
+          if ! [[ "$REF_NAME" =~ ^v([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?)$ ]]; then
+            echo "The git tag $REF_NAME is not a chart version: v<major>.<minor>.<patch>[-<pre-release>]." >&2
+            exit 1
+          fi
+          version="${BASH_REMATCH[1]}"
+          # The chart writes `starknet-l1-<version>` into the helm.sh/chart label of every object,
+          # so it must be a Kubernetes label value: at most 63 characters, alphanumeric at both ends.
+          chart_label="starknet-l1-$version"
+          if (( ${#chart_label} > 63 )) || ! [[ "$chart_label" =~ [0-9A-Za-z]$ ]]; then
+            echo "The chart label $chart_label is not a Kubernetes label value: at most 63 characters, ending alphanumeric." >&2
+            exit 1
+          fi
+          {
+            echo "version=$version"
+            echo "registry=${HELM_REPOSITORY%%/*}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Install helm
+        run: |
+          set -euo pipefail
+          bin_dir="$RUNNER_TEMP/bin"
+          mkdir -p "$bin_dir"
+          curl -fsSL -o "$RUNNER_TEMP/helm.tar.gz" "https://get.helm.sh/helm-v${HELM_VERSION}-linux-amd64.tar.gz"
+          echo "${HELM_SHA256}  $RUNNER_TEMP/helm.tar.gz" | sha256sum --check --strict
+          tar -xzf "$RUNNER_TEMP/helm.tar.gz" -C "$bin_dir" --strip-components=1 linux-amd64/helm
+          echo "$bin_dir" >> "$GITHUB_PATH"
+
+      - name: Package the chart
+        env:
+          VERSION: ${{ steps.chart.outputs.version }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          helm lint "$CHART" -f "$CHART/values.example.yaml"
+          helm package "$CHART" --version "$VERSION" --app-version "$REF_NAME" \
+            --destination "$RUNNER_TEMP/chart"
+
+      - name: Authenticate to Google Cloud
+        id: gcp-auth
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+
+      # Push only when the registry says the version is unknown; any other answer, an error
+      # included, stops the run rather than risk moving the version.
+      - name: Push the chart
+        env:
+          HELM_REPOSITORY: ${{ vars.HELM_REPOSITORY }}
+          REGISTRY: ${{ steps.chart.outputs.registry }}
+          VERSION: ${{ steps.chart.outputs.version }}
+          TOKEN: ${{ steps.gcp-auth.outputs.auth_token }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$TOKEN" | helm registry login "$REGISTRY" -u oauth2accesstoken --password-stdin
+          trap 'helm registry logout "$REGISTRY"' EXIT
+          chart="oci://${HELM_REPOSITORY}/starknet-l1"
+          if show_error=$(helm show chart "$chart" --version "$VERSION" 2>&1 >/dev/null); then
+            echo "$chart:$VERSION is already in the registry; push a new version tag instead." >&2
+            exit 1
+          fi
+          if ! grep -qiE 'not found|manifest unknown' <<<"$show_error"; then
+            echo "could not tell whether $chart:$VERSION is in the registry: $show_error" >&2
+            exit 1
+          fi
+          helm push "$RUNNER_TEMP/chart/starknet-l1-${VERSION}.tgz" "oci://${HELM_REPOSITORY}"
+          echo "### chart: \`$chart:$VERSION\`" >> "$GITHUB_STEP_SUMMARY"
