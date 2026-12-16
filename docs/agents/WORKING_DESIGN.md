@@ -3408,8 +3408,9 @@ protocol role: it is trusted by no one, and any node may run one.
     at most `MAX_RECORDS_PER_REPLY` records (8.5). A range that holds a signature closes before a block whose
     transactions would carry it past that. One that holds none cannot close (8.4): if its records with all the
     transactions of the next block, covered or not, are more than a listing holds, no listing can hold the
-    range, and the prover stops with an error that names that block's height. On a network whose one scheme is the circuit's, which `spq-prover prove`
-    requires, every transaction is covered and this cannot happen.
+    range, and the prover stops with an error that names that block's height. On a network that accepts only
+    the circuit's scheme every transaction is covered, so a range holds a signature from its first transaction
+    and this cannot happen; on one that accepts others it can (Schemes, below).
   - **A range that fails.** The prover verifies each proof a worker returns, of a range or of a fold, before it
     uses it. A range that was not proven, or whose proof does not verify, is given to the workers again, and a
     fold that failed is tried again with the range's proof kept, each after 30 seconds. Either costs that one job:
@@ -3424,8 +3425,17 @@ protocol role: it is trusted by no one, and any node may run one.
     signature of the blocks it proves, of the copies their lists name (`Storage::block_copies`): a node that
     took a block on another prover's proof cannot prove past it, nor can one whose row of a transaction holds
     a copy signed by other keys than its block lists (item 35, *Open*), since a proof of that copy's
-    signatures would not be of the block's entries. A chain proof the node already holds must be of the prover's format: one of another format, kept
-    from a run under it, stops the prover with an error, since it cannot fold onto that proof. The network's scheme must be the one the circuit verifies; `spq-prover prove` refuses another.
+    signatures would not be of the block's entries. A chain proof the node already holds must be of the prover's
+    format: one of another format, kept from a run under it, stops the prover with an error, since it cannot fold
+    onto that proof.
+  - **Schemes.** The network must accept the scheme the circuit verifies, SLH-BLAKE2s-128s; `spq-prover prove`
+    refuses a network that does not, since no range would ever close. The network may accept others: a
+    transaction with a signature of another scheme is not covered (8.2), so its record says so, the prover gives
+    no worker its signatures and the proofs hold no entry of it, and a node keeps it whole and serves it whole.
+    A range closes only once it holds a covered signature, so the proven chain trails the tip further while
+    transactions of the circuit's scheme are rare, and a range that holds no covered signature stops the
+    prover once its records with the next block's transactions are more than a listing holds
+    (`RangeCannotBeListed`, as in "The records of a range" above).
   - The process: `spq-prover prove --workers-listen ADDR`, with `spq-devnet run`'s flags for its node. It
     proves nothing itself, so without a worker nothing is proven.
 - **What a prover computes once** (built: `tree_circuits`, `stwo_backend`). Every proof of a circuit opens the

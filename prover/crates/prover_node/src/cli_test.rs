@@ -1,6 +1,7 @@
 use std::ffi::OsString;
 
 use starknet_pq_devnet::cli::{CliError, default_config};
+use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::NetworkId;
 use starknet_pq_proof_verifier::ProofFormat;
@@ -199,13 +200,26 @@ fn test_a_prover_does_not_mine_and_needs_the_scheme_the_proofs_cover() {
         parse(&[&["prove"][..], &listen, &["--producer", "1"]].concat()),
         Err(ProverCliError::ProverMines)
     );
-    assert_eq!(
-        parse(&[&["prove"][..], &listen, &["--scheme", "slh-dsa-sha2-128s"]].concat()),
-        Err(ProverCliError::SchemeNotProven(
-            SignatureScheme::SlhDsaSha2_128s
-        ))
-    );
-    // A network that accepts the proven scheme and another: the other is not proven.
+    // A network that does not accept the scheme the proofs cover: nothing would be proven.
+    for schemes in [
+        "slh-dsa-sha2-128s",
+        "SLH-BLAKE2s-128f",
+        "SLH-DSA-SHA2-128s,SLH-BLAKE2s-128f,SLH-DSA-SHA2-128f",
+    ] {
+        assert_eq!(
+            parse(&[&["prove"][..], &listen, &["--scheme", schemes]].concat()),
+            Err(ProverCliError::ProvenSchemeNotAccepted),
+            "{schemes}"
+        );
+    }
+    // A network that accepts it and another: the transactions signed only under it are
+    // proven, and the others are not covered.
+    let mut expected = default_prove_config();
+    expected.devnet.params.schemes = SchemeSet::new(&[
+        SignatureScheme::SlhDsaSha2_128s,
+        SignatureScheme::SlhBlake2s128s,
+    ])
+    .unwrap();
     assert_eq!(
         parse(
             &[
@@ -215,9 +229,7 @@ fn test_a_prover_does_not_mine_and_needs_the_scheme_the_proofs_cover() {
             ]
             .concat()
         ),
-        Err(ProverCliError::SchemeNotProven(
-            SignatureScheme::SlhDsaSha2_128s
-        ))
+        Ok(ProverCommand::Prove(Box::new(expected)))
     );
     // The node's flag for no verifier is not a prover's: its node verifies its listings.
     assert_eq!(

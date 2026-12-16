@@ -14,17 +14,18 @@ use std::time::{Duration, Instant};
 use circuit_proofs::TxSignature;
 use starknet_pq_authorization_proof::{AuthorizationEntry, ProofBytes};
 use starknet_pq_net::service::{NodeHandle, ServiceStopped};
-use starknet_pq_p2p::authorization_record::{AuthorizationRecord, record_of};
+use starknet_pq_p2p::authorization_record::AuthorizationRecord;
 use starknet_pq_p2p::hash::BlockHash;
 use starknet_pq_p2p::node::ExtendProvenChainError;
 use starknet_pq_p2p::proven_ranges_reply::{ListedRange, RangeListing};
-use starknet_pq_p2p::transaction::{SignatureScheme, Transaction};
+use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::Height;
 use starknet_pq_proof_verifier::{AuthorizationVerifier, ProofFormat};
 use tokio::sync::oneshot;
 use tokio::sync::oneshot::error::TryRecvError;
 use tracing::{error, info};
 
+use crate::block_authorizations::{BlockAuthorizations, block_authorizations};
 use crate::chain_proof_window::{ChainProofWindow, HeldChainProof};
 use crate::range_policy::{NextBlock, RangePolicy, RecordsRoom, records_room};
 use crate::worker_pool::{FinishedProof, WorkerPool};
@@ -245,29 +246,11 @@ impl ChainProver {
                 });
             }
             // The record of each transaction, with the keys that signed it as the node found
-            // them when it executed the block, and the signatures of each one a proof
-            // covers: the owner's, then the custodian's, the order of the entries (design
-            // §8.3).
-            let block_records: Vec<AuthorizationRecord> = transactions
-                .iter()
-                .zip(block_signer_keys)
-                .map(|(transaction, signer_keys)| {
-                    record_of(transaction, signer_keys, |scheme| scheme == PROVEN_SCHEME)
-                })
-                .collect();
-            let block_signatures: Vec<TxSignature> = transactions
-                .iter()
-                .zip(&block_records)
-                .filter(|(_, record)| **record != AuthorizationRecord::NotCovered)
-                .flat_map(|(transaction, _)| {
-                    let Transaction::Action { authorization, .. } = transaction;
-                    let tx_id = transaction.tx_hash();
-                    authorization.iter().map(move |signature| TxSignature {
-                        tx_id,
-                        authorization: signature.clone(),
-                    })
-                })
-                .collect();
+            // them when it executed the block, and the signatures of each one a proof covers.
+            let BlockAuthorizations {
+                records: block_records,
+                signatures: block_signatures,
+            } = block_authorizations(&transactions, &block_signer_keys);
             match records_room(
                 range.records.len(),
                 range.signatures.len(),

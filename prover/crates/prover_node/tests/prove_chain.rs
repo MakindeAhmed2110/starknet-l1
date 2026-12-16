@@ -2,20 +2,24 @@
 //! ranges, the records and one chain proof, which the stable verifier accepts for the entries
 //! of the chain's transactions.
 //!
-//! A producer and a miner make blocks, and the transaction simulator sends a few payments signed
-//! with SLH-BLAKE2s-128s and is then stopped, so the transactions are fixed while the chain goes on
-//! with empty blocks. The prover's node follows the chain, verifying signatures. The prover proves
-//! under the insecure test format on one proving worker that connects to it over localhost: one
-//! range per block with transactions (N = 1), each block taken once one block is above it (D = 1).
-//! Blocks without transactions close no range.
+//! The network accepts SLH-BLAKE2s-128s, the scheme the proofs cover, and SLH-DSA-SHA2-128f,
+//! which they do not: its funded accounts take the two in turn. A producer and a miner make
+//! blocks, and the transaction simulator sends a few payments from accounts of both and is then
+//! stopped, so the transactions are fixed while the chain goes on with empty blocks. The prover's
+//! node follows the chain, verifying signatures. A transaction with a signature of
+//! SLH-DSA-SHA2-128f is not covered: its record says so, and the proofs hold no entry of it. The
+//! prover proves under the insecure test format on one proving worker that connects to it over
+//! localhost: one range per block with a covered transaction (N = 1), each block taken once one
+//! block is above it (D = 1). Blocks without one close no range.
 //!
 //! A false worker connects first, says of the first range it is given that it cannot be
 //! proven, and leaves: the prover gives that range to the workers again and loses nothing
 //! else. Another node, connected to the prover's, follows the chain by its signatures, asks
 //! the prover's node for its proven ranges, and ends with the same proven chain; set to replace
-//! the signatures a proof covers, it then holds the proven transactions without them. A node
-//! that starts once the chain is proven syncs it from the proof, with no signature of the
-//! proven blocks, and ends in the same state.
+//! the signatures a proof covers, it then holds the covered transactions without them and
+//! keeps the others whole. A node that starts once the chain is proven syncs it from the proof,
+//! fetching the covered transactions without their signatures and the others whole, verifying
+//! only theirs, and ends in the same state.
 
 #![expect(
     clippy::unwrap_used,
@@ -43,6 +47,7 @@ use starknet_pq_p2p::hash::BlockHash;
 use starknet_pq_p2p::interval_size::IntervalSize;
 use starknet_pq_p2p::node::ProvenTip;
 use starknet_pq_p2p::scheme_set::SchemeSet;
+use starknet_pq_p2p::transaction::{SignatureScheme, Transaction};
 use starknet_pq_p2p::units::{Height, NetworkId};
 use starknet_pq_proof_verifier::{AuthorizationVerifier, ProofFormat};
 use tokio::net::TcpStream;
@@ -58,15 +63,19 @@ const PAYMENT_INTERVAL: Duration = Duration::from_secs(2);
 /// from each of which the transaction simulator pays in turn, so that a later transaction of an
 /// account is proven too, under the keys of its config in force.
 const MIN_PAYMENTS: usize = 5;
+/// The scheme the network accepts beside [`PROVEN_SCHEME`], which the proofs do not cover.
+const UNPROVEN_SCHEME: SignatureScheme = SignatureScheme::SlhDsaSha2_128f;
 
-const PARAMS: ChainParams = ChainParams {
-    network: NetworkId(44),
-    difficulty: TEST_DIFFICULTY,
-    schemes: SchemeSet::single(PROVEN_SCHEME),
-    num_funded_accounts: 4,
-    block_interval_secs: 10,
-    difficulty_period_blocks: None,
-};
+fn params() -> ChainParams {
+    ChainParams {
+        network: NetworkId(44),
+        difficulty: TEST_DIFFICULTY,
+        schemes: SchemeSet::new(&[PROVEN_SCHEME, UNPROVEN_SCHEME]).expect("two distinct schemes"),
+        num_funded_accounts: 4,
+        block_interval_secs: 10,
+        difficulty_period_blocks: None,
+    }
+}
 
 /// A producer with `producer_id`, the transaction simulator with `payment_interval`, or else a node
 /// that does neither.
@@ -79,7 +88,7 @@ fn config(
         listen: SocketAddr::from(([127, 0, 0, 1], 0)),
         peers,
         peer_names: vec![],
-        params: PARAMS,
+        params: params(),
         relay_txs: producer_id.is_some(),
         producer_id,
         payment_interval,
@@ -114,10 +123,31 @@ where
 /// A block of the node's chain that holds transactions.
 struct BlockWithTxs {
     block_hash: BlockHash,
+    height: Height,
     num_txs: usize,
-    /// The entries of its transactions' signatures, in block order: the sender's one key,
-    /// then, for a transfer its guardian co-signs, the guardian's.
+    /// The entries of its covered transactions' signatures, those of [`PROVEN_SCHEME`] alone,
+    /// in block order: the sender's one key, then, for a transfer its guardian co-signs, the
+    /// guardian's.
     entries: Vec<AuthorizationEntry>,
+    /// Its transactions with a signature of another scheme, which no proof covers.
+    num_uncovered_txs: usize,
+    /// The signatures those carry.
+    num_uncovered_signatures: usize,
+}
+
+impl BlockWithTxs {
+    /// Whether a proof covers one of its transactions: only such a block closes a range.
+    fn has_covered_tx(&self) -> bool {
+        self.num_txs > self.num_uncovered_txs
+    }
+}
+
+/// Whether every signature `transaction` carries is of [`PROVEN_SCHEME`].
+fn is_covered(transaction: &Transaction) -> bool {
+    let Transaction::Action { authorization, .. } = transaction;
+    authorization
+        .iter()
+        .all(|signature| signature.scheme() == PROVEN_SCHEME)
 }
 
 /// The blocks of the node's chain that hold transactions, in chain order.
@@ -132,8 +162,11 @@ async fn blocks_with_txs(handle: &NodeHandle) -> Vec<BlockWithTxs> {
             .unwrap()
             .expect("a node that verified signatures holds them");
         if !transactions.is_empty() {
-            let entries = transactions
+            let (covered, uncovered): (Vec<&Transaction>, Vec<&Transaction>) = transactions
                 .iter()
+                .partition(|transaction| is_covered(transaction));
+            let entries = covered
+                .into_iter()
                 .flat_map(|transaction| {
                     let signers = transaction.signer_key_hashes();
                     let owner = signers
@@ -150,8 +183,14 @@ async fn blocks_with_txs(handle: &NodeHandle) -> Vec<BlockWithTxs> {
                 .collect();
             blocks.push(BlockWithTxs {
                 block_hash,
+                height: Height(height),
                 num_txs: transactions.len(),
                 entries,
+                num_uncovered_txs: uncovered.len(),
+                num_uncovered_signatures: uncovered
+                    .iter()
+                    .map(|transaction| transaction.num_signatures())
+                    .sum(),
             });
         }
     }
@@ -187,12 +226,22 @@ async fn a_prover_proves_its_node_s_chain_into_one_chain_proof() {
     .unwrap();
 
     assert_eq!(handle.chain_proof().await.unwrap(), None);
-    // In two blocks at least, so that the chain proof is a fold.
-    wait_for("payments in blocks on the prover's node", || async {
-        let blocks = blocks_with_txs(&handle).await;
-        let payments: usize = blocks.iter().map(|block| block.num_txs).sum();
-        blocks.len() >= 2 && payments >= MIN_PAYMENTS
-    })
+    // Covered transactions in two blocks at least, so that the chain proof is a fold, and an
+    // uncovered one before the last of them, so that the proven chain holds one.
+    wait_for(
+        "payments of both schemes in blocks on the prover's node",
+        || async {
+            let blocks = blocks_with_txs(&handle).await;
+            let payments: usize = blocks.iter().map(|block| block.num_txs).sum();
+            let covered_blocks = blocks.iter().filter(|block| block.has_covered_tx()).count();
+            let uncovered_before_last_covered = blocks
+                .iter()
+                .rev()
+                .skip_while(|block| !block.has_covered_tx())
+                .any(|block| block.num_uncovered_txs > 0);
+            covered_blocks >= 2 && uncovered_before_last_covered && payments >= MIN_PAYMENTS
+        },
+    )
     .await;
     tx_simulator.shutdown().await;
     // The transactions are fixed once the node holds every block the producer does and a
@@ -208,12 +257,33 @@ async fn a_prover_proves_its_node_s_chain_into_one_chain_proof() {
         pool_empty && tip.hash == producer_tip.hash && last_with_txs != Some(tip.hash)
     })
     .await;
-    let proven_blocks = blocks_with_txs(&handle).await;
-    let num_txs: usize = proven_blocks.iter().map(|block| block.num_txs).sum();
+    let all_blocks = blocks_with_txs(&handle).await;
+    let num_uncovered_signatures: usize = all_blocks
+        .iter()
+        .map(|block| block.num_uncovered_signatures)
+        .sum();
+    // The proven chain ends at the last block with a covered transaction: the blocks after it
+    // hold none, so they close no range.
+    let last_proven_height = all_blocks
+        .iter()
+        .rev()
+        .find(|block| block.has_covered_tx())
+        .expect("blocks with covered transactions")
+        .height;
+    let in_proven_chain: Vec<&BlockWithTxs> = all_blocks
+        .iter()
+        .filter(|block| block.height <= last_proven_height)
+        .collect();
+    let proven_blocks: Vec<&BlockWithTxs> = in_proven_chain
+        .iter()
+        .copied()
+        .filter(|block| block.has_covered_tx())
+        .collect();
+    let num_txs: usize = in_proven_chain.iter().map(|block| block.num_txs).sum();
     let num_entries: usize = proven_blocks.iter().map(|block| block.entries.len()).sum();
     let last_proven = proven_blocks
         .last()
-        .expect("blocks with transactions")
+        .expect("blocks with covered transactions")
         .block_hash;
 
     // The prover: a pool with one worker of the same format, and the loop on the node.
@@ -259,7 +329,7 @@ async fn a_prover_proves_its_node_s_chain_into_one_chain_proof() {
     let worker = tokio::spawn(async move { run_worker(&worker_config).await });
 
     wait_for(
-        "the proven chain to reach the last block with transactions",
+        "the proven chain to reach the last block with a covered transaction",
         || async {
             assert!(!prover.is_finished(), "the prover loop stopped");
             assert!(!worker.is_finished(), "the proving worker stopped");
@@ -268,15 +338,9 @@ async fn a_prover_proves_its_node_s_chain_into_one_chain_proof() {
     )
     .await;
 
-    // One range per block with transactions, whatever lies between them, one record per
-    // transaction, and one entry per key that signed: two for a transfer its guardian
-    // co-signs.
-    let last_proven_height = handle
-        .header(last_proven)
-        .await
-        .unwrap()
-        .expect("a stored block")
-        .height;
+    // One range per block with a covered transaction, whatever lies between them, one record
+    // per transaction, covered or not, and one entry per key that signed a covered one: two for
+    // a transfer its guardian co-signs.
     assert_eq!(
         handle.proven_tip().await.unwrap(),
         ProvenTip {
@@ -334,8 +398,7 @@ async fn a_prover_proves_its_node_s_chain_into_one_chain_proof() {
         asking_node.handle().chain_proof().await.unwrap(),
         Some(chain_proof.clone())
     );
-    // On a tick after that, it holds the proven blocks' transactions without their
-    // signatures.
+    // On a tick after that, it holds the covered transactions without their signatures.
     wait_for(
         "the asking node to replace the proven signatures",
         || async {
@@ -351,7 +414,20 @@ async fn a_prover_proves_its_node_s_chain_into_one_chain_proof() {
         },
     )
     .await;
-    for block in &proven_blocks {
+    // A block whose transactions are all uncovered keeps every signature.
+    for block in all_blocks.iter().filter(|block| !block.has_covered_tx()) {
+        assert_eq!(
+            asking_node
+                .handle()
+                .block_transactions(block.block_hash)
+                .await
+                .unwrap(),
+            handle.block_transactions(block.block_hash).await.unwrap(),
+            "the block at height {}",
+            block.height.0
+        );
+    }
+    for block in &all_blocks {
         assert_eq!(
             asking_node
                 .handle()
@@ -364,9 +440,10 @@ async fn a_prover_proves_its_node_s_chain_into_one_chain_proof() {
     asking_node.shutdown().await;
 
     // A node that starts now, connected to the prover's node alone, syncs the proven chain
-    // from its proof: it fetches the proven blocks' transactions without their signatures,
-    // executes them, and commits them once the chain proof verifies. The blocks past the
-    // proven chain it syncs by their signatures.
+    // from its proof: it fetches the covered transactions without their signatures and the
+    // others whole, verifying theirs, executes them, and commits them once the chain proof
+    // verifies. The blocks past the proven chain it syncs by their signatures, which are all
+    // uncovered.
     let late_node = launch(&with_verifier(vec![node_addr])).await.unwrap();
     wait_for("the late node to reach the prover's node's tip", || async {
         let tip = handle.tip().await.unwrap();
@@ -381,8 +458,9 @@ async fn a_prover_proves_its_node_s_chain_into_one_chain_proof() {
         late_node.handle().chain_proof().await.unwrap(),
         Some(chain_proof.clone())
     );
-    for block in &proven_blocks {
-        // The block is there with its transactions, and none of them has a signature.
+    for block in &all_blocks {
+        // The block is there with its transactions. A block with a covered one holds that one
+        // without its signatures; one whose transactions are all uncovered holds them whole.
         assert_eq!(
             late_node
                 .handle()
@@ -391,15 +469,24 @@ async fn a_prover_proves_its_node_s_chain_into_one_chain_proof() {
                 .unwrap(),
             Some(block.num_txs)
         );
+        let expected_transactions = if block.has_covered_tx() {
+            None
+        } else {
+            handle.block_transactions(block.block_hash).await.unwrap()
+        };
         assert_eq!(
             late_node
                 .handle()
                 .block_transactions(block.block_hash)
                 .await
                 .unwrap(),
-            None
+            expected_transactions,
+            "the block at height {}",
+            block.height.0
         );
     }
+    // The only signatures it verified are those no proof covers.
+    assert!(num_uncovered_signatures > 0);
     assert_eq!(
         late_node
             .handle()
@@ -407,7 +494,7 @@ async fn a_prover_proves_its_node_s_chain_into_one_chain_proof() {
             .await
             .unwrap()
             .signatures_verified,
-        0
+        u64::try_from(num_uncovered_signatures).unwrap()
     );
     for index in 0..node.accounts.len() {
         let address = node.accounts.address(index);

@@ -16,6 +16,7 @@
 //! - [`prover_process`]: the `spq-prover prove` process, a devnet node with the loop beside it.
 //! - [`cli`]: the command line.
 
+mod block_authorizations;
 pub mod chain_proof_window;
 pub mod chain_prover;
 pub mod cli;

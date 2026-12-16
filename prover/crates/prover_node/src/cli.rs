@@ -8,7 +8,6 @@ use starknet_pq_devnet::cli::{
     CliError, Command, check_mining_password_placement, parse_args as parse_devnet_args,
     parse_in_range,
 };
-use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_proof_verifier::ProofFormat;
 
 use crate::chain_prover::{
@@ -33,8 +32,9 @@ usage: spq-prover prove --workers-listen ADDR [--range-signatures N] [--range-bl
 
 `prove` runs a prover of a Starknet L1 development network (design section 8.9): a node that
 does not mine. It follows the chain, has its proving workers prove ranges of it, folds each
-range's proof onto one chain proof, and serves the result to the nodes that ask. The network's
-scheme must be SLH-BLAKE2s-128s, the one the proofs cover. The prover's own process proves
+range's proof onto one chain proof, and serves the result to the nodes that ask. The network
+must accept SLH-BLAKE2s-128s, the one scheme the proofs cover; a transaction with a signature
+of another scheme is not proven, and nodes fetch it whole. The prover's own process proves
 nothing: without a worker, nothing is proven.
 
 `work` runs a proving worker: a process without a node that connects to a prover, proves the
@@ -86,8 +86,9 @@ pub enum ProverCliError {
     MissingWorkersListen,
     /// `prove` with `--producer`: a prover does not mine.
     ProverMines,
-    /// `prove` on a network that accepts this scheme, which the proofs do not cover.
-    SchemeNotProven(SignatureScheme),
+    /// `prove` on a network that does not accept [`PROVEN_SCHEME`], the one scheme the proofs
+    /// cover: no transaction would be proven, so no range would ever close.
+    ProvenSchemeNotAccepted,
     /// A flag of `prove`, of `work` or of the devnet node has no value, or a wrong one.
     Flag(CliError),
     /// A flag `work` does not take, given to it.
@@ -107,11 +108,10 @@ impl fmt::Display for ProverCliError {
                 write!(formatter, "`prove` needs `--workers-listen ADDR`")
             }
             Self::ProverMines => write!(formatter, "a prover does not mine: drop `--producer`"),
-            Self::SchemeNotProven(scheme) => write!(
+            Self::ProvenSchemeNotAccepted => write!(
                 formatter,
-                "proofs cover {} signatures only, not {}",
-                PROVEN_SCHEME.name(),
-                scheme.name()
+                "proofs cover {} signatures only, and the network does not accept them",
+                PROVEN_SCHEME.name()
             ),
             Self::Flag(error) => write!(formatter, "{error}"),
             Self::NotForWork(flag) => write!(formatter, "`work` does not take `{flag}`"),
@@ -137,7 +137,8 @@ impl From<CliError> for ProverCliError {
 /// not one of its flags or lacks its value, or `--prover` is not given; for `prove`, a flag
 /// without its value or with one out of range, a flag the devnet node refuses, the devnet
 /// node's `--no-proofs` and `--replace-signatures`, which a prover's node does not take,
-/// `--workers-listen` not given, a node that mines, or a scheme the proofs do not cover.
+/// `--workers-listen` not given, a node that mines, or a network that does not accept the scheme
+/// the proofs cover.
 pub fn parse_args(
     args: impl IntoIterator<Item = OsString>,
 ) -> Result<ProverCommand, ProverCliError> {
@@ -218,14 +219,10 @@ fn parse_prove_args(
         Command::Help => return Ok(ProverCommand::Help),
         Command::Run(devnet) => *devnet,
     };
-    // Every scheme the network accepts must be one the proofs cover.
-    if let Some(unproven) = devnet
-        .params
-        .schemes
-        .iter()
-        .find(|&scheme| scheme != PROVEN_SCHEME)
-    {
-        return Err(ProverCliError::SchemeNotProven(unproven));
+    // The network must accept the scheme the proofs cover. A transaction with a signature of
+    // another is not covered (design §8.2): its record says so, and nodes fetch it whole.
+    if !devnet.params.schemes.contains(PROVEN_SCHEME) {
+        return Err(ProverCliError::ProvenSchemeNotAccepted);
     }
     if devnet.producer_id.is_some() {
         return Err(ProverCliError::ProverMines);
