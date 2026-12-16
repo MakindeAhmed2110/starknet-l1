@@ -20,14 +20,13 @@ const OTHER = "0x" + "0c".repeat(32);
 const PARAMS: DelayParams = {
   maxOwnerDelaySecs: 172_800,
   maxRecoveryDelaySecs: 604_800,
-  timeGridSecs: 60,
   alertDelaysSecs: [300, 600, 1_200],
   watchtowers: [TOWER],
   maxConfigChangeTip: "10",
   maxAlertTip: "10",
 };
-// Level 2, raised at 1,000: 1,000 + 600 on the grid of 60 is 1,620.
-const RAISED: AccountAlert = { level: 2, raisedAt: 1_000, expiresAt: 1_620 };
+// Level 2, raised at 1,000: 1,000 + 600 is 1,600.
+const RAISED: AccountAlert = { level: 2, raisedAt: 1_000, expiresAt: 1_600 };
 
 function context(overrides: Partial<AlertContext> = {}): AlertContext {
   return { address: TOWER, alert: undefined, now: 1_050, params: PARAMS, ...overrides };
@@ -41,15 +40,15 @@ describe("alert rules", () => {
   });
 
   it("is active before its expiry and not at it", () => {
-    expect(activeAlert(RAISED, 1_619)).toBe(RAISED);
-    expect(activeAlert(RAISED, 1_620)).toBeUndefined();
+    expect(activeAlert(RAISED, 1_599)).toBe(RAISED);
+    expect(activeAlert(RAISED, 1_600)).toBeUndefined();
     expect(activeAlert(undefined, 0)).toBeUndefined();
   });
 
-  it("expires its step after it was first raised, on the grid, and keeps that time when it rises", () => {
-    expect(expiryOf(1, 1_050, undefined, PARAMS)).toBe(1_380);
+  it("expires its step after it was first raised, and keeps that time when it rises", () => {
+    expect(expiryOf(1, 1_050, undefined, PARAMS)).toBe(1_350);
     // Raised to 3 while 2 is active: from 1,000, not from now.
-    expect(expiryOf(3, 1_500, RAISED, PARAMS)).toBe(2_220);
+    expect(expiryOf(3, 1_500, RAISED, PARAMS)).toBe(2_200);
     expect(expiryOf(0, 1_050, undefined, PARAMS)).toBeUndefined();
     expect(expiryOf(4, 1_050, undefined, PARAMS)).toBeUndefined();
   });
@@ -61,7 +60,7 @@ describe("alert rules", () => {
     expect(brokenAlertRule(1, "1", context({ alert: RAISED }))?.refusal).toBe("ALERT_NOT_ABOVE_ACTIVE");
     expect(brokenAlertRule(3, "1", context({ alert: RAISED }))).toBeUndefined();
     // Once the alert expired, any level goes.
-    expect(brokenAlertRule(1, "1", context({ alert: RAISED, now: 1_620 }))).toBeUndefined();
+    expect(brokenAlertRule(1, "1", context({ alert: RAISED, now: 1_600 }))).toBeUndefined();
     expect(brokenAlertRule(1, "11", context())?.refusal).toBe("PRIORITY_ABOVE_CAP");
     expect(brokenAlertRule(1, "10", context())).toBeUndefined();
     // The node's order: the level before the cap.
@@ -71,8 +70,8 @@ describe("alert rules", () => {
   it("makes a follower's transfers wait the longest step among the active alerts", () => {
     const level1: AccountAlert = { level: 1, raisedAt: 1_000, expiresAt: 1_320 };
     expect(longestActiveStep([level1, RAISED, undefined], 1_050, PARAMS)).toBe(600);
-    expect(longestActiveStep([level1, RAISED], 1_620, PARAMS)).toBeUndefined();
-    expect(longestActiveStep([level1, { level: 1, raisedAt: 1_300, expiresAt: 1_620 }], 1_400, PARAMS)).toBe(300);
+    expect(longestActiveStep([level1, RAISED], 1_600, PARAMS)).toBeUndefined();
+    expect(longestActiveStep([level1, { level: 1, raisedAt: 1_300, expiresAt: 1_600 }], 1_400, PARAMS)).toBe(300);
     expect(longestActiveStep([], 1_050, PARAMS)).toBeUndefined();
   });
 

@@ -16,8 +16,7 @@ fn the_execution_params_are_the_network_and_the_delay_parameters() {
     let alert_delays = AlertDelays::new(&[10, 20, 30])
         .expect("each step is at least a second and longer than the one before");
     let delay_params = DelayParams::new(
-        DelayBounds::new(120, 604_800, 31_536_000, 31_536_000, 120)
-            .expect("the bounds are in order, and the grid is within the shortest delay"),
+        DelayBounds::new(120, 604_800, 31_536_000, 31_536_000).expect("the bounds are in order"),
         alert_delays,
         WatchtowerWhitelist::EMPTY,
         TipCaps {

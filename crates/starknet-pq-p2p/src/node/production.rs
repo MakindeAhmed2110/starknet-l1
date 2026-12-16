@@ -345,7 +345,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// tip at this time passes.
     ///
     /// The last block worked out is taken where it is for the same tip, the same selection
-    /// and a timestamp in the same cell of the time grid: nothing is executed, and no
+    /// and the same timestamp: nothing is executed, and no
     /// transaction is returned as failed.
     ///
     /// [`Executor::block_fields`]: crate::executor::Executor::block_fields
@@ -357,15 +357,9 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         timestamp: u64,
     ) -> Option<(BuiltBlock, Vec<TxHash>)> {
         let tip = self.chain.tip();
-        let grid_cell = self
-            .config
-            .delay_params
-            .delay_bounds()
-            .time_grid()
-            .cell(timestamp);
         if let Some(built_before) = producer.built_block.as_ref()
             && built_before
-                .block_for(tip.hash, &selected, grid_cell)
+                .block_for(tip.hash, &selected, timestamp)
                 .is_some()
         {
             return Some((built_before.clone(), Vec::new()));
@@ -425,7 +419,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         let built = BuiltBlock {
             parent: tip.hash,
             selection,
-            grid_cell,
+            timestamp,
             tx_list,
             content,
         };
@@ -438,8 +432,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// a block on the tip would be stamped further ahead of the clock than nodes accept.
     ///
     /// The selection is made again every time; the block's gas, its release commitment and
-    /// the root of its transaction list are computed only when the tip, the selection or the cell
-    /// of the time grid changed ([`Self::template_block`]). A pool transaction that fails in the
+    /// the root of its transaction list are computed only when the tip, the selection or the
+    /// timestamp changed ([`Self::template_block`]). A pool transaction that fails in the
     /// block is dropped from the pool and from the tables, like one evicted
     /// (`ACCOUNT_TX_DESIGN.md`, 4.5): it is not moved to `waiting`.
     pub(super) fn rebuild_template(&mut self, now: u64, force: bool) {

@@ -24,7 +24,6 @@ const tower: ActiveAccount = {
 const PARAMS: DelayParams = {
   maxOwnerDelaySecs: 172_800,
   maxRecoveryDelaySecs: 604_800,
-  timeGridSecs: 60,
   alertDelaysSecs: [300, 600, 1_200],
   watchtowers: [TOWER],
   maxConfigChangeTip: "10",
@@ -132,8 +131,7 @@ describe("AlertSheet", () => {
     fireEvent.click(screen.getByLabelText("Level 2: 10 min"));
     fireEvent.click(screen.getByRole("button", { name: "Review" }));
     await screen.findByText("Raise the alert to Level 2: 10 min");
-    // From the tip's 1,050 at the earliest: 1,650 on the grid of 60 is 1,680, 00:28:00 UTC.
-    expect(screen.getByText(/until 00:28:00 UTC at the earliest/)).toBeTruthy();
+    expect(screen.getByText(/until 00:27:30 UTC at the earliest/)).toBeTruthy();
     const request = previewAction.mock.calls[0]?.[1];
     expect(request).toEqual({
       network: 1,
@@ -169,8 +167,7 @@ describe("AlertSheet", () => {
     renderSheet({ previewAction }, { ...accountJson(), nonce: 0, config: null } as unknown as ReturnType<typeof accountJson>);
     fireEvent.click(screen.getByRole("button", { name: "Review" }));
     await screen.findByText("Raise the alert to Level 1: 5 min");
-    // From the tip's 2,000: 2,300 on the grid of 60 is 2,340, 00:39:00 UTC.
-    expect(screen.getByText(/until 00:39:00 UTC at the earliest/)).toBeTruthy();
+    expect(screen.getByText(/until 00:38:20 UTC at the earliest/)).toBeTruthy();
     // No config read, so none to give the signer.
     expect(previewAction.mock.calls[0]?.[2]?.definition).toBeUndefined();
     expect(previewAction.mock.calls[0]?.[1]).toMatchObject({ nonce: 0, action: { kind: "alert", level: 1 } });
@@ -178,22 +175,21 @@ describe("AlertSheet", () => {
 
   it("shows the active alert, offers only the levels above it, and stops one that is not above", async () => {
     // Level 2 raised at 1,000, until 1,620: active at 1,050.
-    const nodeAccount = accountJson({ level: 2, raised_at: 1_000, expires_at: 1_620 });
+    const nodeAccount = accountJson({ level: 2, raised_at: 1_000, expires_at: 1_600 });
     const previewAction = vi.fn<SignerClient["previewAction"]>().mockResolvedValue(preview);
     renderSheet({ previewAction }, nodeAccount);
-    expect(screen.getByText(/An alert is active: Level 2: 10 min, raised at 00:16:40 UTC, until 00:27:00 UTC/)).toBeTruthy();
+    expect(screen.getByText(/An alert is active: Level 2: 10 min, raised at 00:16:40 UTC, until 00:26:40 UTC/)).toBeTruthy();
     const level2 = screen.getByLabelText(/Level 2: 10 min/) as HTMLInputElement;
     const level3 = screen.getByLabelText(/Level 3: 20 min/) as HTMLInputElement;
     expect(level2.disabled).toBe(true);
     expect(level3.checked).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: "Review" }));
     await screen.findByText("Raise the alert to Level 3: 20 min");
-    // Risen while active: it keeps 1,000, so 2,200, on the grid 2,220, 00:37:00 UTC.
-    expect(screen.getByText(/until 00:37:00 UTC at the earliest/)).toBeTruthy();
+    expect(screen.getByText(/until 00:36:40 UTC at the earliest/)).toBeTruthy();
   });
 
   it("picks no level and keeps Review off while the active alert is at the top level", async () => {
-    const nodeAccount = accountJson({ level: 3, raised_at: 1_000, expires_at: 2_220 });
+    const nodeAccount = accountJson({ level: 3, raised_at: 1_000, expires_at: 2_200 });
     renderSheet({}, nodeAccount);
     const levels = screen.getAllByRole("radio", { name: /Level \d/ }) as HTMLInputElement[];
     expect(levels.map((each) => [each.checked, each.disabled])).toEqual([
@@ -205,7 +201,7 @@ describe("AlertSheet", () => {
   });
 
   it("with the checks off, sends a level not above the active alert and expects the node's refusal", async () => {
-    const nodeAccount = accountJson({ level: 2, raised_at: 1_000, expires_at: 1_620 });
+    const nodeAccount = accountJson({ level: 2, raised_at: 1_000, expires_at: 1_600 });
     const previewAction = vi.fn<SignerClient["previewAction"]>().mockResolvedValue(preview);
     const signAction = vi.fn<SignerClient["signAction"]>().mockResolvedValue(signed);
     const onSent = renderSheet({ previewAction, signAction }, nodeAccount, {

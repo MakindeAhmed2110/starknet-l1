@@ -235,24 +235,21 @@ proptest! {
 
 const HOUR: u64 = 3_600;
 const DAY: u64 = 24 * HOUR;
-/// The grid of the network of these tests, in seconds.
-const GRID: u64 = 60;
 /// The steps of its alerts: a day, two days and a week.
 const STEPS: [u64; 3] = [DAY, 2 * DAY, 7 * DAY];
-/// When the pending change of these tests was requested: 30 seconds into a grid cell.
+/// When the pending change of these tests was requested.
 const REQUESTED_AT: u64 = 1_700_000_010;
-/// When that change is due if the owner and the guardian signed it: two hours later, rounded
-/// up to the grid.
-const DUE_OF_BOTH: u64 = 1_700_007_240;
-/// When it is due if the owner signed it alone: a day later, rounded up to the grid.
-const DUE_OF_OWNER: u64 = 1_700_086_440;
+/// When that change is due if the owner and the guardian signed it: two hours later.
+const DUE_OF_BOTH: u64 = REQUESTED_AT + 2 * HOUR;
+/// When it is due if the owner signed it alone: a day later.
+const DUE_OF_OWNER: u64 = REQUESTED_AT + DAY;
 const WATCHTOWER: Address = Address(Digest([0xa1; DIGEST_LEN]));
 const OTHER_WATCHTOWER: Address = Address(Digest([0xa2; DIGEST_LEN]));
 
 /// A network whose transfer delays are 2 hours to 7 days, with the steps [`STEPS`].
 fn params() -> DelayParams {
     DelayParams::new(
-        DelayBounds::new(2 * HOUR, 7 * DAY, 365 * DAY, 365 * DAY, GRID).unwrap(),
+        DelayBounds::new(2 * HOUR, 7 * DAY, 365 * DAY, 365 * DAY).unwrap(),
         AlertDelays::new(&STEPS).unwrap(),
         WatchtowerWhitelist::EMPTY,
         TipCaps {
@@ -404,9 +401,9 @@ fn test_a_pending_change_is_in_force_from_the_block_stamped_at_its_due_time() {
         Ok(not_due(SignerSet::Owner, DUE_OF_OWNER))
     );
     assert_eq!(of_owner.in_force(DUE_OF_OWNER, &params(), quiet), Ok(due()));
-    // Signed by the guardian alone, it waits the recovery delay: two days, rounded up.
+    // Signed by the guardian alone, it waits the recovery delay: two days.
     let of_guardian = row(SignerSet::Guardian);
-    let due_of_guardian = 1_700_172_840;
+    let due_of_guardian = REQUESTED_AT + 2 * DAY;
     assert_eq!(
         of_guardian.in_force(due_of_guardian - 1, &params(), no_record_is_read),
         Ok(not_due(SignerSet::Guardian, due_of_guardian))
@@ -445,10 +442,9 @@ fn test_a_change_with_no_delay_is_in_force_in_the_block_that_requests_it() {
 #[test]
 fn test_an_alert_raised_before_the_due_time_holds_the_change_until_it_expires() {
     let config = row(SignerSet::Both);
-    // A low alert raised a second before the due time expires a day after it was raised,
-    // rounded up to the grid.
+    // A low alert raised a second before the due time expires a day after it was raised.
     let raised_at = DUE_OF_BOTH - 1;
-    let expires_at = DUE_OF_BOTH + DAY;
+    let expires_at = DUE_OF_BOTH - 1 + DAY;
     let records = |watchtower: Address| {
         if watchtower == OTHER_WATCHTOWER {
             alerting(AlertLevel::Low, raised_at)
@@ -517,7 +513,7 @@ fn test_only_the_watchtowers_of_the_stored_config_hold_a_change() {
 #[test]
 fn test_watchtower_records_are_read_only_while_an_alert_could_hold_the_change() {
     let config = row(SignerSet::Both);
-    let read_window_seconds = 7 * DAY + GRID;
+    let read_window_seconds = 7 * DAY;
     // The last timestamp inside the window reads both watchtowers.
     let mut num_records_read = 0;
     assert_eq!(
@@ -538,9 +534,9 @@ fn test_watchtower_records_are_read_only_while_an_alert_could_hold_the_change() 
         Ok(due())
     );
     // The longest alert raised latest before the due time is the reason for the bound: a high
-    // alert raised a second before it expires a week and less than a grid cell after it.
+    // alert raised a second before it expires a week after being raised.
     let records = |_| alerting(AlertLevel::High, DUE_OF_BOTH - 1);
-    let expires_at = DUE_OF_BOTH + 7 * DAY;
+    let expires_at = DUE_OF_BOTH - 1 + 7 * DAY;
     assert!(expires_at < DUE_OF_BOTH + read_window_seconds);
     assert_eq!(
         config.in_force(expires_at - 1, &params(), records),
@@ -553,7 +549,7 @@ fn test_watchtower_records_are_read_only_while_an_alert_could_hold_the_change() 
 fn test_an_alert_step_longer_than_the_longest_transfer_delay_holds_a_change_for_the_whole_step() {
     // A network whose longest transfer delay, 2 days, is below its longest step, a week.
     let params = DelayParams::new(
-        DelayBounds::new(2 * HOUR, 2 * DAY, 365 * DAY, 365 * DAY, GRID).unwrap(),
+        DelayBounds::new(2 * HOUR, 2 * DAY, 365 * DAY, 365 * DAY).unwrap(),
         AlertDelays::new(&STEPS).unwrap(),
         WatchtowerWhitelist::EMPTY,
         TipCaps {
@@ -564,10 +560,10 @@ fn test_an_alert_step_longer_than_the_longest_transfer_delay_holds_a_change_for_
     )
     .unwrap();
     let config = row(SignerSet::Both);
-    // A high alert raised a second before the due time expires a week after the due time.
+    // A high alert raised a second before the due time expires a week after being raised.
     let records = |_| alerting(AlertLevel::High, DUE_OF_BOTH - 1);
-    let expires_at = DUE_OF_BOTH + 7 * DAY;
-    for timestamp in [DUE_OF_BOTH, DUE_OF_BOTH + 2 * DAY + GRID, expires_at - 1] {
+    let expires_at = DUE_OF_BOTH - 1 + 7 * DAY;
+    for timestamp in [DUE_OF_BOTH, DUE_OF_BOTH + 2 * DAY + 1, expires_at - 1] {
         assert_eq!(
             config.in_force(timestamp, &params, records),
             Ok(not_due(SignerSet::Both, DUE_OF_BOTH)),
@@ -611,7 +607,7 @@ fn test_a_changes_timing_is_its_own_due_time_and_the_latest_end_of_the_alerts_ho
         timing(None)
     );
     // A low alert and a medium one, each raised a second before the due time, hold it: the
-    // first for a day, the second for two, each rounded up to the grid. Seen from the second
+    // first for a day, the second for two. Seen from the second
     // they were raised, the hold is the same as from the due time on.
     let records = |watchtower: Address| {
         if watchtower == WATCHTOWER {
@@ -620,7 +616,7 @@ fn test_a_changes_timing_is_its_own_due_time_and_the_latest_end_of_the_alerts_ho
             alerting(AlertLevel::Medium, DUE_OF_BOTH - 1)
         }
     };
-    let hold_end = DUE_OF_BOTH + 2 * DAY;
+    let hold_end = DUE_OF_BOTH - 1 + 2 * DAY;
     for timestamp in [
         DUE_OF_BOTH - 1,
         DUE_OF_BOTH,
@@ -853,8 +849,8 @@ proptest! {
         let own_due_time = match signer_set {
             SignerSet::Both => DUE_OF_BOTH,
             SignerSet::Owner => DUE_OF_OWNER,
-            // The recovery delay of two days, rounded up to the grid.
-            SignerSet::Guardian => 1_700_172_840,
+            // The recovery delay of two days.
+            SignerSet::Guardian => REQUESTED_AT + 2 * DAY,
         };
         prop_assert_eq!(timing.own_due_time, own_due_time);
         let due = timestamp >= timing.own_due_time && timing.alert_hold_end.is_none();
@@ -871,27 +867,5 @@ proptest! {
                 }
             }
         }
-    }
-
-    /// The config in force is one for every timestamp of a grid cell, at or after the request
-    /// and every alert the records hold: a producer that moves its timestamp inside the cell
-    /// moves no config.
-    #[test]
-    fn test_the_config_in_force_is_one_within_a_grid_cell(
-        signer_set in proptest::sample::select(SignerSet::ALL.to_vec()),
-        num_cells_after_request in 1..=20 * DAY / GRID,
-        seconds_into_cell in proptest::collection::vec(0..GRID, 2),
-        records in proptest::collection::vec(arbitrary_alert_record(REQUESTED_AT + GRID), 2),
-    ) {
-        let config = row(signer_set);
-        let record_of = |watchtower: Address| {
-            records[usize::from(watchtower == OTHER_WATCHTOWER)].clone()
-        };
-        // The start of a cell after the one of the request and of every alert.
-        let cell_start = (REQUESTED_AT / GRID + 1 + num_cells_after_request) * GRID;
-        prop_assert_eq!(
-            config.in_force(cell_start + seconds_into_cell[0], &params(), record_of),
-            config.in_force(cell_start + seconds_into_cell[1], &params(), record_of)
-        );
     }
 }

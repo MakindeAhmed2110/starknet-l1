@@ -2,11 +2,11 @@ use proptest::prelude::*;
 
 use crate::account_definition::{DefinitionChange, MAX_KEYS, MAX_WATCHTOWERS};
 use crate::account_delays::RecoveryDelay;
+use crate::block_time::MAX_BLOCK_TIMESTAMP;
 use crate::encoding::{BoundedVec, DecodeError, Encode, decode_exact};
 use crate::hash::{DIGEST_LEN, Digest};
 use crate::pending_change::PendingChange;
 use crate::signer_set::SignerSet;
-use crate::time_grid::MAX_BLOCK_TIMESTAMP;
 use crate::transaction::{Address, KeyHash};
 
 fn address(byte: u8) -> Address {

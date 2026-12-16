@@ -29,13 +29,11 @@ use crate::tx_execution::{
 pub(crate) const NETWORK: NetworkId = NetworkId(9);
 pub(crate) const HOUR: u64 = 60 * 60;
 pub(crate) const DAY: u64 = 24 * HOUR;
-/// The time grid of the test network, in seconds.
-pub(crate) const GRID: u64 = 60;
 /// The alert steps of the requirements: 24 hours, 48 hours and 7 days.
 pub(crate) const STEPS: [u64; 3] = [DAY, 2 * DAY, 7 * DAY];
 /// The shortest transfer delay of an account with a guardian on the test network.
 pub(crate) const MIN_TRANSFER_DELAY: u64 = 2 * HOUR;
-/// The timestamp of the first block of a test: on the grid.
+/// The timestamp of the first block of a test.
 pub(crate) const START: u64 = 1_800_000_000;
 /// What the test rules mint per block.
 pub(crate) const REWARD: u128 = 1_000_000;
@@ -61,8 +59,7 @@ pub(crate) fn tower(number: u8) -> TestAccount {
 }
 
 /// The test network with these alert steps and this limit on the weight a block releases: a
-/// transfer delay of 2 hours to 7 days, 365 days for the other two delays, a grid of a
-/// minute, the three [`tower`]s on the whitelist, and tips of at most [`TIP_CAP`].
+/// transfer delay of 2 hours to 7 days, 365 days for the other two delays, the three [`tower`]s on the whitelist, and tips of at most [`TIP_CAP`].
 pub(crate) fn params_with(
     step_seconds: &[u64],
     block_release_gas_limit: GasAmount,
@@ -72,8 +69,8 @@ pub(crate) fn params_with(
     ExecutionParams {
         network: NETWORK,
         delay_params: DelayParams::new(
-            DelayBounds::new(MIN_TRANSFER_DELAY, 7 * DAY, 365 * DAY, 365 * DAY, GRID)
-                .expect("the bounds are in order, and the grid is within the shortest delay"),
+            DelayBounds::new(MIN_TRANSFER_DELAY, 7 * DAY, 365 * DAY, 365 * DAY)
+                .expect("the bounds are in order"),
             AlertDelays::new(step_seconds).expect("steps in rising order"),
             WatchtowerWhitelist::new(&whitelist).expect("three sorted addresses"),
             TipCaps {

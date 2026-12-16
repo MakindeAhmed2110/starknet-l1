@@ -203,7 +203,7 @@ delayed_payments_wait() {
 
 # One funded account has recovery on: at the nonce after setup the transaction simulator sends a
 # recovery its guardian signs alone, which makes the account's recovery key its one key at its
-# block's time plus 3 minutes, rounded up to the 60-second grid: up to 4 minutes after it. The
+# block's timestamp plus exactly 3 minutes. The
 # simulator logs the account's address, the key's hash and the recovery's nonce when it starts. The
 # second producer's API shows the account at the nonce past the recovery's, a key other than the
 # recovery key in force, and the recovery pending: a change its guardian signed alone, not due yet.

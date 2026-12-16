@@ -16,8 +16,7 @@
 //   6. a config change of the account made here, which has no owner delay: the owner delay it
 //      sets and the watchtower it follows are in force from its block on;
 //   7. an alert of that watchtower, a funded account of even index, one level above its active
-//      alert or level 1: the account records it, until its step after it was first raised,
-//      rounded up to the network's time grid;
+//      alert or level 1: the account records it, until its step after it was first raised.
 //   8. a payment of the account made here while the alert is active: though the account has no
 //      transfer delay, its transfer waits at least the alert's step in the queue.
 //
@@ -237,11 +236,6 @@ function offeredPrice(nextBasePrice) {
   return (BigInt(nextBasePrice) * 2n || 1n).toString();
 }
 
-/** `requestedAt` plus `delaySeconds`, rounded up to the grid: the node's due time. */
-function dueTime(requestedAt, delaySeconds, gridSeconds) {
-  return delaySeconds === 0 ? requestedAt : Math.ceil((requestedAt + delaySeconds) / gridSeconds) * gridSeconds;
-}
-
 /**
  * Sends `change` (the signer's `ChangeView`, `null` for a field it leaves) from the account of
  * `key`, signed by its owner and, with `guardian`, co-signed by it; checks the block took the fee
@@ -418,7 +412,7 @@ const alert = raised.after.alert;
 check(
   alert?.level === level &&
     alert.raised_at === raisedAt &&
-    alert.expires_at === dueTime(raisedAt, step, delays.time_grid_seconds),
+    alert.expires_at === raisedAt + step,
   `the watchtower records the alert ${JSON.stringify(alert)}, not level ${level} raised at ${raisedAt} for ${step} s`,
 );
 console.log(

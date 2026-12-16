@@ -45,8 +45,7 @@ fn delay_params() -> DelayParams {
     let alert_delays = AlertDelays::new(&[86_400, 172_800, 604_800])
         .expect("each step is at least a second and longer than the one before");
     DelayParams::new(
-        DelayBounds::new(60, 604_800, 31_536_000, 31_536_000, 60)
-            .expect("the bounds are in order, and the grid is within the shortest delay"),
+        DelayBounds::new(60, 604_800, 31_536_000, 31_536_000).expect("the bounds are in order"),
         alert_delays,
         WatchtowerWhitelist::EMPTY,
         TipCaps {

@@ -14,7 +14,7 @@ use crate::storage::{
     AccountConfig, AccountDefinition, AccountRecord, AlertLevel, StateRow, Storage,
 };
 use crate::test_world::{
-    Applied, DAY, FUNDS, GRID, HOUR, MIN_TRANSFER_DELAY, PRODUCER, REWARD, START, STEPS, TIP_CAP,
+    Applied, DAY, FUNDS, HOUR, MIN_TRANSFER_DELAY, PRODUCER, REWARD, START, STEPS, TIP_CAP,
     TestAccount, Tx, World, account, account_of, alert, change, fee, fresh, guarded, key_hash,
     params, params_with, plain, record, tower, transfer, transfers, trivial_change,
 };
@@ -677,7 +677,7 @@ fn test_a_recovery_is_signed_by_a_key_of_the_guardians_config_in_force_at_its_th
         )
         .unwrap();
     assert_eq!(
-        world.failure(START + GRID, &recovery),
+        world.failure(START + 1, &recovery),
         TxFailure::ThresholdNotMet {
             role: SignerRole::Custodian,
             threshold: 2,
@@ -736,10 +736,10 @@ fn test_a_recovery_is_the_weakest_change() {
             row.pending_change().map(|pending| pending.signer_set),
             Some(signer_set)
         );
-        // After the spacing, and while the change is not due.
+        // The co-signed change becomes due as soon as the spacing ends.
         assert_eq!(
             world.failure(
-                START + 1 + MIN_TRANSFER_DELAY,
+                START + MIN_TRANSFER_DELAY,
                 &trivial_change(&alice, 3).by_guardian(&guardian)
             ),
             TxFailure::ChangeWeakerThanPending {
@@ -759,7 +759,7 @@ fn test_an_alert_raised_before_a_recovery_is_due_holds_it_until_it_expires() {
         )
         .unwrap();
     let due_time = START + RECOVERY_DELAY;
-    let raised_at = due_time - GRID;
+    let raised_at = due_time - 1;
     world
         .apply(raised_at, &[alert(&tower(1), 1, AlertLevel::Low)])
         .unwrap();
@@ -788,9 +788,7 @@ fn test_metadata_changes_no_state_but_the_fee_of_its_bytes() {
     let recipient = fresh(0x51);
     let (_, guardian, alice) = guarded_world();
     let now = START + 10;
-    // When the transfer that waits is due: two hours after its request, rounded up to the
-    // grid.
-    let release_time = START + 2 * HOUR + GRID;
+    let release_time = now + 2 * HOUR;
     // One of each thing a transaction does, with the number of rows it leaves in the queue:
     // a transfer that pays in its block, one that waits, a config change and an alert.
     let cases = [
@@ -930,8 +928,7 @@ fn test_a_transfer_that_waits_is_queued_under_its_due_time_and_pays_its_weight()
     // the row: the row, one credit and one new record.
     let gas = 2 * 50_000 + 133 * 16 + 500 + 20_000 + 500 + 20_000;
     assert_eq!(gas, 143_128);
-    // Due two hours after the request, rounded up to the grid.
-    let release_time = START + 2 * HOUR + GRID;
+    let release_time = now + 2 * HOUR;
     let at_tip = world.outcome_at_tip(now, &tx).unwrap();
     assert_eq!(
         (at_tip.gas, at_tip.delayed_request),
@@ -1051,7 +1048,7 @@ fn test_an_alert_active_at_the_request_counts_in_the_release_time() {
         .collect();
     assert_eq!(
         release_times,
-        [now + DAY, expiry + 2 * HOUR, expiry - 1 + DAY + 1]
+        [now + DAY, expiry + 2 * HOUR, expiry - 1 + DAY]
     );
 }
 
@@ -1062,7 +1059,7 @@ fn params_with_steps_above_the_longest_transfer_delay() -> ExecutionParams {
     let delay_params = params.delay_params;
     ExecutionParams {
         delay_params: DelayParams::new(
-            DelayBounds::new(MIN_TRANSFER_DELAY, 2 * DAY, 365 * DAY, 365 * DAY, GRID).unwrap(),
+            DelayBounds::new(MIN_TRANSFER_DELAY, 2 * DAY, 365 * DAY, 365 * DAY).unwrap(),
             *delay_params.alert_delays(),
             *delay_params.watchtower_whitelist(),
             delay_params.tip_caps(),
@@ -1094,7 +1091,7 @@ fn test_an_alert_step_longer_than_the_longest_transfer_delay_holds_a_transfer_fo
     // The high step is a week: the row waits it, past the longest delay an owner may set.
     let release_time = now + 7 * DAY;
     assert_eq!(world.queue()[0].0.release_time, release_time);
-    world.apply(now + 2 * DAY + GRID, &[]).unwrap();
+    world.apply(now + 2 * DAY + 1, &[]).unwrap();
     world.apply(release_time - 1, &[]).unwrap();
     assert_eq!(world.balance(fresh(0x51)), 0);
     assert_eq!(world.queue().len(), 1);
@@ -1123,7 +1120,7 @@ fn test_an_account_with_no_delay_waits_under_an_active_alert_of_its_watchtower()
     let later = transfer(&bob, 2, &[(fresh(0x51), 7)]);
     let applied = world
         .apply(
-            START + GRID,
+            START + 1,
             &[alert(&tower(2), 1, AlertLevel::Medium), later.clone()],
         )
         .unwrap();
@@ -1132,7 +1129,7 @@ fn test_an_account_with_no_delay_waits_under_an_active_alert_of_its_watchtower()
         GasAmount(base_gas(&later, 1) + 20_000 + 500)
     );
     assert_eq!(world.balance(fresh(0x51)), 5);
-    assert_eq!(world.queue()[0].0.release_time, START + GRID + 2 * DAY);
+    assert_eq!(world.queue()[0].0.release_time, START + 1 + 2 * DAY);
 }
 
 // Config changes.
@@ -1168,8 +1165,7 @@ fn test_a_config_change_takes_the_slot_and_is_in_force_once_it_is_due() {
         }),
     );
     assert_eq!(world.config(alice.address), Some(row));
-    // Not due a second before a day has passed, rounded up to the grid; due at it.
-    let due_time = START + DAY + GRID;
+    let due_time = now + DAY;
     let not_due = world.in_force(alice.address, due_time - 1);
     assert_eq!(&not_due.definition, alice.definition());
     assert_eq!(
@@ -1177,7 +1173,7 @@ fn test_a_config_change_takes_the_slot_and_is_in_force_once_it_is_due() {
         Some(PendingNotDue {
             signer_set: SignerSet::Owner,
             own_due_time: due_time,
-            spacing_end: START + MIN_TRANSFER_DELAY + GRID,
+            spacing_end: now + MIN_TRANSFER_DELAY,
         })
     );
     let due = world.in_force(alice.address, due_time);
@@ -1189,7 +1185,7 @@ fn test_a_config_change_takes_the_slot_and_is_in_force_once_it_is_due() {
 
     // Signed by both, the same change waits the transfer delay: two hours.
     world.apply(now, &[by_owner.by_both(&guardian)]).unwrap();
-    let due_time = START + 2 * HOUR + GRID;
+    let due_time = now + 2 * HOUR;
     assert!(
         world
             .in_force(alice.address, due_time - 1)
@@ -1337,7 +1333,7 @@ fn test_a_stronger_signer_set_replaces_at_once_and_a_weaker_one_is_refused() {
     );
     // The owner alone does not replace the change of both while it is not due, inside the
     // spacing or after it.
-    let due_time = START + 2 * HOUR + GRID;
+    let due_time = START + 1 + 2 * HOUR;
     for now in [START + 2, due_time - 1] {
         assert_eq!(
             world.failure(now, &trivial_change(&alice, 3)),
@@ -1603,8 +1599,8 @@ fn test_an_alert_raised_before_a_change_is_due_holds_it_until_it_expires() {
         )
         .unwrap();
     let due_time = START + 2 * HOUR;
-    // Tower 1 raises a low alert in the last grid cell before the change is due.
-    let raised_at = due_time - GRID;
+    // Tower 1 raises a low alert in the last second before the change is due.
+    let raised_at = due_time - 1;
     world
         .apply(raised_at, &[alert(&tower(1), 1, AlertLevel::Low)])
         .unwrap();
@@ -1672,7 +1668,7 @@ fn test_an_alert_raised_at_the_due_time_of_a_change_or_after_it_holds_nothing() 
             .unwrap();
         assert_eq!(
             world.queue()[0].0.release_time,
-            START + 2 * HOUR + 7 * DAY + GRID * seconds_after_due_time
+            START + 2 * HOUR + 7 * DAY + seconds_after_due_time
         );
     }
 }
@@ -1855,9 +1851,9 @@ fn test_an_alert_only_rises_while_it_is_active_and_keeps_the_time_it_was_raised(
             }
         );
     }
-    // The medium alert expires two days after it was raised, rounded up to the grid. In the
+    // The medium alert expires two days after it was raised. In the
     // last second before, a lower level is refused; at the expiry it is a new alert.
-    let expiry = START + 2 * DAY + GRID;
+    let expiry = raised_at + 2 * DAY;
     assert_eq!(
         world.failure(expiry - 1, &alert(&tower(1), 2, AlertLevel::Low)),
         TxFailure::AlertStepNotAboveActive {
@@ -1874,7 +1870,7 @@ fn test_an_alert_only_rises_while_it_is_active_and_keeps_the_time_it_was_raised(
         (AlertLevel::High, raised_at)
     );
     // The high alert expires a week after the first raise. Then a low one starts afresh.
-    let expiry = START + 7 * DAY + GRID;
+    let expiry = raised_at + 7 * DAY;
     assert_eq!(
         world.failure(expiry - 1, &alert(&tower(1), 3, AlertLevel::Low)),
         TxFailure::AlertStepNotAboveActive {
@@ -1928,7 +1924,7 @@ fn test_nothing_executes_past_the_last_timestamp_a_block_may_carry() {
     world.apply(MAX_BLOCK_TIMESTAMP, &[waits]).unwrap();
     assert_eq!(
         world.queue()[0].0.release_time,
-        (MAX_BLOCK_TIMESTAMP + 2 * HOUR).next_multiple_of(GRID)
+        MAX_BLOCK_TIMESTAMP + 2 * HOUR
     );
 }
 
@@ -2001,18 +1997,8 @@ fn arbitrary_action() -> impl Strategy<Value = GeneratedAction> {
 /// A generated block: how long after the block before it is stamped, and its actions.
 fn arbitrary_block() -> impl Strategy<Value = (u64, Vec<GeneratedAction>)> {
     (
-        // A second, less than a grid cell, a cell, and the delays and steps of the network:
-        // timestamps fall on both sides of the times at which something is due.
-        proptest::sample::select(vec![
-            1,
-            GRID - 1,
-            GRID,
-            HOUR,
-            2 * HOUR - 1,
-            2 * HOUR,
-            DAY,
-            2 * DAY,
-        ]),
+        // Timestamps fall on both sides of the times at which something is due.
+        proptest::sample::select(vec![1, HOUR, 2 * HOUR - 1, 2 * HOUR, DAY, 2 * DAY]),
         proptest::collection::vec(arbitrary_action(), 0..5),
     )
 }
@@ -2175,41 +2161,6 @@ proptest! {
         }
     }
 
-    /// On one parent state, a block holds the same valid transactions, gives the same
-    /// outcomes of the release phase and has the same gas and release commitment for every
-    /// timestamp of one grid cell.
-    #[test]
-    fn test_a_block_is_the_same_for_every_timestamp_of_a_grid_cell(
-        blocks in proptest::collection::vec(arbitrary_block(), 1..10),
-        seconds_into_cell in proptest::collection::vec(0..GRID, 10),
-    ) {
-        let mut world = generated_world(ledger_core::BLOCK_GAS_LIMIT);
-        let mut seeds = NEW_ADDRESS_SEEDS;
-        let mut now = START;
-        for ((seconds_after_parent, actions), seconds_into_cell) in
-            blocks.iter().zip(seconds_into_cell)
-        {
-            let parent_time = now;
-            now += seconds_after_parent;
-            // Another timestamp of the cell of `now`, above the parent's.
-            let cell_start = now - now % GRID;
-            let other_time = (cell_start + seconds_into_cell).max(parent_time + 1);
-            let mut other_seeds = seeds.clone();
-            let txs = valid_txs(&world, now, actions, &mut seeds);
-            let other_txs = valid_txs(&world, other_time, actions, &mut other_seeds);
-            let bodies = |txs: &[Tx]| txs.iter().map(|tx| tx.body.clone()).collect::<Vec<_>>();
-            prop_assert_eq!(bodies(&txs), bodies(&other_txs));
-            let at_now = world.header_of(now, 1, &txs);
-            let at_other_time = world.header_of(other_time, 1, &txs);
-            prop_assert_eq!(&at_now.releases, &at_other_time.releases);
-            prop_assert_eq!(&at_now.gas, &at_other_time.gas);
-            prop_assert_eq!(
-                at_now.header.release_commitment,
-                at_other_time.header.release_commitment
-            );
-            world.apply(now, &txs).unwrap();
-        }
-    }
 }
 
 fn signer_keys(owner_byte: u8, custody_byte: u8) -> SignerKeys {

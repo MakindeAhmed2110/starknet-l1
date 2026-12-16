@@ -5,7 +5,7 @@
  *
  * Only the network's watchtowers raise alerts, and the owner signs one alone. An alert raises the
  * level: one at or below the active level is refused, and nothing lowers one; it expires its
- * level's step after it was first raised, on the network's time grid. While it is active, a
+ * level's step after it was first raised. While it is active, a
  * transfer of an account that follows the watchtower waits at least that step from its own
  * request, and a change of that account not yet due when the alert is raised, and due before the
  * alert expires, is held until it does.
@@ -37,7 +37,7 @@ export function stepSeconds(level: number, params: DelayParams): number | undefi
  */
 export function expiryOf(level: number, now: number, active: AccountAlert | undefined, params: DelayParams): number | undefined {
   const step = stepSeconds(level, params);
-  return step === undefined ? undefined : dueTime(active?.raisedAt ?? now, step, params.timeGridSecs);
+  return step === undefined ? undefined : dueTime(active?.raisedAt ?? now, step);
 }
 
 /**

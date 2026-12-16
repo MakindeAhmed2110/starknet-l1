@@ -462,7 +462,7 @@ struct ProducerState {
     /// stopped too.
     last_shared: Option<Arc<SharedTemplate>>,
     /// The last block worked out for a template, kept across a stop of block production: the
-    /// same tip, the same selection and a timestamp in the same cell of the time grid need
+    /// same tip, the same selection and the same timestamp need
     /// the same block, and it is not executed again (`ACCOUNT_TX_DESIGN.md`, 4.5). None of
     /// the state is kept.
     built_block: Option<BuiltBlock>,

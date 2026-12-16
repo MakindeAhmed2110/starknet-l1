@@ -1079,7 +1079,7 @@ fn test_the_balance_covers_a_cancel_and_the_amounts_awaiting_release() {
 const MIN_TRANSFER_DELAY: u64 = 2;
 
 /// A change signed by `signer_set` in a block stamped `requested_at`, pending at a tip before
-/// it is due: `delay_seconds` later on the tests' time grid of 1 second, unless an alert holds
+/// it is due: `delay_seconds` later, unless an alert holds
 /// it longer.
 fn pending(signer_set: SignerSet, requested_at: u64, delay_seconds: u64) -> PendingNotDue {
     PendingNotDue {
@@ -1645,7 +1645,7 @@ fn node_check(
 }
 
 /// The network the tests check the wallet's transactions on: a devnet's shortest transfer
-/// delay of 2 seconds and time grid of 1 second.
+/// delay of 2 seconds.
 fn execution_params() -> ExecutionParams {
     let tip_caps = TipCaps {
         max_config_change_tip: GasPrice(1_000),
@@ -1654,7 +1654,7 @@ fn execution_params() -> ExecutionParams {
     ExecutionParams {
         network: NETWORK,
         delay_params: DelayParams::new(
-            DelayBounds::new(MIN_TRANSFER_DELAY, 604_800, 31_536_000, 31_536_000, 1)
+            DelayBounds::new(MIN_TRANSFER_DELAY, 604_800, 31_536_000, 31_536_000)
                 .expect("bounds in order"),
             AlertDelays::new(&[4, 6, 8]).expect("rising steps"),
             WatchtowerWhitelist::EMPTY,

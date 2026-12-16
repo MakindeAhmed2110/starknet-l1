@@ -16,6 +16,7 @@ pub mod active_alert;
 pub mod alert_delays;
 pub mod authorization;
 pub mod block_hash;
+pub mod block_time;
 pub mod delay;
 pub mod delay_bounds;
 pub mod delay_params;
@@ -38,7 +39,6 @@ pub mod scheme_set;
 pub mod signer_set;
 pub mod slh_blake2s;
 pub mod slh_dsa;
-pub mod time_grid;
 pub mod transaction;
 pub mod transaction_kinds;
 pub mod triplet;
@@ -66,6 +66,7 @@ pub use authorization::{
     SchemeMismatch, Signature, SignatureScheme, SigningError, SigningKey,
 };
 pub use block_hash::BlockHash;
+pub use block_time::{MAX_BLOCK_TIMESTAMP, due, read_block_timestamp};
 pub use delay::Delay;
 pub use delay_bounds::{
     DefinitionDelayError, DelayBounds, DelayBoundsError, MAX_DELAY_BOUND_SECONDS,
@@ -96,7 +97,6 @@ pub use quantities::{GasAmount, GasPrice};
 pub use role_lists::{RoleListError, RoleLists, SignaturePosition};
 pub use scheme_set::{SchemeSet, SchemeSetError};
 pub use signer_set::{BySignerSet, SignerSet};
-pub use time_grid::{MAX_BLOCK_TIMESTAMP, TimeGrid, ZeroTimeGrid, read_block_timestamp};
 pub use transaction::{
     Address, Amount, KeyHash, Nonce, Transfer, Transfers, TxHash, UNIT_DECIMALS,
 };

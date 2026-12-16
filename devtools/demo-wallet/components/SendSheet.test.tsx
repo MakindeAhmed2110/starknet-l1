@@ -637,7 +637,6 @@ describe("SendSheet on an account that follows a watchtower", () => {
   const params = {
     maxOwnerDelaySecs: 172_800,
     maxRecoveryDelaySecs: 604_800,
-    timeGridSecs: 60,
     alertDelaysSecs: [300, 600, 1_200],
     watchtowers: [TOWER],
     maxConfigChangeTip: "10",
@@ -712,7 +711,7 @@ describe("SendSheet on an account that follows a watchtower", () => {
   it("prices the transfer as waiting while the watchtower's alert is active, and says for how long at least", async () => {
     const previewAction = vi.fn<SignerClient["previewAction"]>().mockResolvedValue({ ...preview, waits: true });
     // Level 2, until 1,620: active at 1,050.
-    renderFollower(previewAction, { level: 2, raised_at: 1_000, expires_at: 1_620 });
+    renderFollower(previewAction, { level: 2, raised_at: 1_000, expires_at: 1_600 });
     fillAndReview();
     await screen.findByText(/This transfer waits out at least 10 min: a watchtower this account follows raised an alert/);
     expect(previewAction.mock.calls[0]?.[2]?.waits).toBe(true);
@@ -721,7 +720,7 @@ describe("SendSheet on an account that follows a watchtower", () => {
   it("names the transfer delay, not the alert, when the delay is the longer wait", async () => {
     const previewAction = vi.fn<SignerClient["previewAction"]>().mockResolvedValue({ ...preview, waits: true });
     // Level 2's step is 10 min; the account's transfer delay is 60 min.
-    renderFollower(previewAction, { level: 2, raised_at: 1_000, expires_at: 1_620 }, 3_600);
+    renderFollower(previewAction, { level: 2, raised_at: 1_000, expires_at: 1_600 }, 3_600);
     fillAndReview();
     await screen.findByText(/This transfer waits out its transfer delay, 60 min,/);
     expect(screen.queryByText(/raised an alert/)).toBeNull();

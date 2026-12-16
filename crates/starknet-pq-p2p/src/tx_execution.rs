@@ -37,7 +37,7 @@ use ledger_core::{
     AccountDefinitionError, Action, ActionBody, ActionBodyError, AlertLevel, BalanceError,
     ConfigInForce, DefinitionChange, DefinitionDelayError, DelayParams, DelayedTransfer, GasAmount,
     GasEffect, GasPrice, KeyHash, MAX_BLOCK_TIMESTAMP, NetworkId, NumRequiredSignatures,
-    RecoveryDelay, SignerSet, action_gas, active_alert, balance_after, fee_in_block, max_fee,
+    RecoveryDelay, SignerSet, action_gas, active_alert, balance_after, due, fee_in_block, max_fee,
     num_new_recipients, num_required_signatures, priority_fee_per_gas, transfer_wait_seconds,
 };
 
@@ -278,15 +278,11 @@ pub(crate) fn longest_active_alert_step_seconds(
     let mut longest_step_seconds = 0;
     for watchtower in definition.watchtowers() {
         let record = state.account(*watchtower);
-        let alert = active_alert(
-            &record,
-            delay_params.alert_delays(),
-            delay_params.delay_bounds().time_grid(),
-            now,
-        )
-        .map_err(|error| BrokenInvariant::AlertRecord {
-            watchtower: *watchtower,
-            error,
+        let alert = active_alert(&record, delay_params.alert_delays(), now).map_err(|error| {
+            BrokenInvariant::AlertRecord {
+                watchtower: *watchtower,
+                error,
+            }
         })?;
         if let Some(alert) = alert {
             longest_step_seconds = longest_step_seconds.max(alert.step_seconds);
@@ -486,9 +482,7 @@ fn request_transfers(
         pay(state, transfers)?;
         return Ok(fee.outcome(gas, None));
     }
-    let delay_params = &params.delay_params;
-    let time_grid = delay_params.delay_bounds().time_grid();
-    let release_time = time_grid.due(now, wait_seconds);
+    let release_time = due(now, wait_seconds);
     let num_records_paid_for = num_new_recipients(transfers.as_slice(), |address| {
         state.account_exists(*address)
     });
@@ -591,11 +585,10 @@ fn request_alert(
         return Err(TxFailure::WatchtowerNotOnWhitelist { watchtower });
     }
     let alert_delays = delay_params.alert_delays();
-    let time_grid = delay_params.delay_bounds().time_grid();
     let step_seconds = alert_delays
         .step_seconds(level)
         .ok_or(TxFailure::AlertLevelNamesNoStep { level })?;
-    let active_alert = active_alert(&action.sender, alert_delays, time_grid, now)
+    let active_alert = active_alert(&action.sender, alert_delays, now)
         .map_err(|error| BrokenInvariant::AlertRecord { watchtower, error })?;
     let raised_at = match active_alert {
         Some(active_alert) => {

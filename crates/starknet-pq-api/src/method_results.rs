@@ -2,7 +2,7 @@
 //! amounts and prices as decimal strings.
 
 use ledger_core::{
-    AlertDelays, AlertLevel, Encode, GasPrice, KeyHash, Metadata, TimeGrid, TransactionVersion,
+    AlertDelays, AlertLevel, Encode, GasPrice, KeyHash, Metadata, TransactionVersion, due,
 };
 use serde::Serialize;
 use starknet_pq_net::service::{AccountAtTip, BlockContents, BlockParts, TipWithHeader, TxStatus};
@@ -87,7 +87,7 @@ pub struct AlertResult {
     /// it was active keeps this time.
     pub raised_at: u64,
     /// The first block timestamp, in seconds, at which it is not active: `raised_at` plus its
-    /// level's step, rounded up to the network's time grid. It is active in a block stamped
+    /// level's step. It is active in a block stamped
     /// before this time. While it is active, a transfer that an account naming it as a
     /// watchtower requests waits at least the step from its own request, and that account's
     /// pending change is held until this time if the alert was raised before the change's own
@@ -114,15 +114,13 @@ impl AlertResult {
         let broken = |reason: String| ApiError::BrokenState { reason };
         let alert_delays = AlertDelays::new(&delay_params.alert_delays_seconds)
             .map_err(|error| broken(format!("the network's alert steps: {error}")))?;
-        let time_grid = TimeGrid::new(delay_params.time_grid_seconds)
-            .map_err(|error| broken(format!("the network's time grid: {error}")))?;
         let step_seconds = alert_delays
             .step_seconds(level)
             .ok_or_else(|| broken(format!("an alert at level {level}, which names no step")))?;
         Ok(Some(Self {
             level: level.number(),
             raised_at: record.alert_raised_at,
-            expires_at: time_grid.due(record.alert_raised_at, step_seconds),
+            expires_at: due(record.alert_raised_at, step_seconds),
         }))
     }
 }

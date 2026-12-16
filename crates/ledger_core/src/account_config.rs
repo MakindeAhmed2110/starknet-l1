@@ -15,6 +15,7 @@ use crate::account::AccountRecord;
 use crate::account_definition::{AccountDefinition, AccountDefinitionError, DefinitionChange};
 use crate::action_wait::change_delay_seconds;
 use crate::active_alert::{ActiveAlert, AlertRecordError, active_alert};
+use crate::block_time::due;
 use crate::delay_params::DelayParams;
 use crate::encoding::{Decode, DecodeError, Encode, Reader, decode_option, encode_option};
 use crate::pending_change::PendingChange;
@@ -208,7 +209,7 @@ impl AccountConfig {
     ///
     /// `watchtower_record` gives the record of an address. It is called only for a row whose
     /// slot holds a change, at a timestamp from the change's own due time to less than the
-    /// network's longest alert step plus its time grid after it, once per watchtower of the
+    /// network's longest alert step after it, once per watchtower of the
     /// stored config at most: no alert raised before the own due time is active later.
     /// Nothing is written.
     ///
@@ -230,8 +231,7 @@ impl AccountConfig {
             return Ok(stored(None));
         };
         let delay_bounds = params.delay_bounds();
-        let time_grid = delay_bounds.time_grid();
-        let own_due_time = self.own_due_time(pending_change, params)?;
+        let own_due_time = self.own_due_time(pending_change)?;
         if timestamp >= own_due_time
             && !self.is_held(timestamp, own_due_time, params, watchtower_record)?
         {
@@ -244,7 +244,7 @@ impl AccountConfig {
                 pending_change: None,
             });
         }
-        let spacing_end = time_grid.due(
+        let spacing_end = due(
             pending_change.requested_at,
             delay_bounds.min_transfer_delay_seconds(),
         );
@@ -265,17 +265,8 @@ impl AccountConfig {
         params: &DelayParams,
         watchtower_record: impl FnMut(Address) -> AccountRecord,
     ) -> Result<bool, ConfigRowError> {
-        let time_grid = params.delay_bounds().time_grid();
-        // An alert raised before the own due time expires less than the longest step plus
-        // the grid after it: past that, no record is read.
-        let longest_hold_seconds = params
-            .alert_delays()
-            .longest_step_seconds()
-            .checked_add(time_grid.seconds())
-            .expect(
-                "a network's longest alert step is at most 365 days, and its time grid is at \
-                 most its shortest transfer delay, which is at most 365 days",
-            );
+        // Only alerts raised before the due time can hold a change.
+        let longest_hold_seconds = params.alert_delays().longest_step_seconds();
         let seconds_past_own_due_time = timestamp
             .checked_sub(own_due_time)
             .expect("the caller checked that the timestamp has reached the own due time");
@@ -311,7 +302,7 @@ impl AccountConfig {
         let Some(pending_change) = &self.pending_change else {
             return Ok(None);
         };
-        let own_due_time = self.own_due_time(pending_change, params)?;
+        let own_due_time = self.own_due_time(pending_change)?;
         let mut alert_hold_end = None;
         for alert in self.holding_alerts(timestamp, own_due_time, params, watchtower_record) {
             alert_hold_end = alert_hold_end.max(Some(alert?.expires_at));
@@ -324,17 +315,10 @@ impl AccountConfig {
 
     /// The own due time of `pending_change`, the row's: `due(requested at, delay)` with the
     /// delay its signer set has in the stored config.
-    fn own_due_time(
-        &self,
-        pending_change: &PendingChange,
-        params: &DelayParams,
-    ) -> Result<u64, ConfigRowError> {
+    fn own_due_time(&self, pending_change: &PendingChange) -> Result<u64, ConfigRowError> {
         let delay_seconds = change_delay_seconds(&self.definition, pending_change.signer_set)
             .ok_or(ConfigRowError::GuardianChangeWithoutRecoveryDelay)?;
-        Ok(params
-            .delay_bounds()
-            .time_grid()
-            .due(pending_change.requested_at, delay_seconds))
+        Ok(due(pending_change.requested_at, delay_seconds))
     }
 
     /// The alerts that hold the row's pending change, whose own due time is `own_due_time`,
@@ -348,13 +332,12 @@ impl AccountConfig {
         params: &DelayParams,
         mut watchtower_record: impl FnMut(Address) -> AccountRecord,
     ) -> impl Iterator<Item = Result<ActiveAlert, ConfigRowError>> {
-        let time_grid = params.delay_bounds().time_grid();
         self.definition
             .watchtowers()
             .iter()
             .filter_map(move |watchtower| {
                 let record = watchtower_record(*watchtower);
-                match active_alert(&record, params.alert_delays(), time_grid, timestamp) {
+                match active_alert(&record, params.alert_delays(), timestamp) {
                     Ok(alert) => alert.filter(|alert| alert.raised_at < own_due_time).map(Ok),
                     Err(error) => Some(Err(ConfigRowError::WatchtowerAlert {
                         watchtower: *watchtower,

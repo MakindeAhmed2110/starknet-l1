@@ -101,7 +101,7 @@ impl DelayParams {
     }
 
     /// The bounds on the three delays of a definition, which a definition is held to where it
-    /// enters the state ([`DelayBounds::check_definition`]), and the time grid.
+    /// enters the state ([`DelayBounds::check_definition`]).
     pub const fn delay_bounds(&self) -> &DelayBounds {
         &self.delay_bounds
     }

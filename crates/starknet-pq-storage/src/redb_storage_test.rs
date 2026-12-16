@@ -1406,7 +1406,7 @@ proptest::proptest! {
             reward: 1_000,
         };
         let alert_delays = AlertDelays::new(&[86_400, 172_800, 604_800]).unwrap();
-        let delay_bounds = DelayBounds::new(60, 604_800, 31_536_000, 31_536_000, 60).unwrap();
+        let delay_bounds = DelayBounds::new(60, 604_800, 31_536_000, 31_536_000).unwrap();
         let params = ExecutionParams {
             network: NetworkId(1),
             delay_params: DelayParams::new(

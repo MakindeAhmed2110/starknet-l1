@@ -72,7 +72,7 @@ pub enum Order {
     /// and `priority` as in a [`Payment`]. Like every change it raises the account's cancel
     /// count, which cancels the account's delayed transfers that await their release. The node
     /// refuses the account's transfers until the change is due: an owner delay after its block,
-    /// rounded up to the network's time grid, or later while an alert holds it. The wallet
+    /// or later while an alert holds it. The wallet
     /// sends nothing from the account while the account's config in force at the node's tip
     /// has it pending ([`Wallet::observe_config`]).
     Cancel {
@@ -97,8 +97,8 @@ pub enum Order {
     /// of 1, signed alone by the guardian the account's config in force names, which must be
     /// the one the wallet holds a key of, under a config whose recovery delay is not "never".
     /// Like every change it cancels the account's delayed transfers and blocks its transfers
-    /// until it is due: a recovery delay after its block, rounded up to the network's time
-    /// grid, or later while an alert holds it. The account pays its fee. The wallet sends
+    /// until it is due: a recovery delay after its block,
+    /// or later while an alert holds it. The account pays its fee. The wallet sends
     /// nothing from the account while the account's config in force at the node's tip has it
     /// pending, and signs the account's orders with the recovery key once that config lists it
     /// ([`Wallet::observe_config`]).

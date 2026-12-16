@@ -554,7 +554,7 @@ fn test_a_copy_signed_by_other_keys_than_a_row_of_its_body_alone_is_pooled_in_it
 
 #[test]
 fn test_an_accounts_config_is_its_row_with_the_config_in_force_at_the_tips_timestamp() {
-    // The genesis block is the tip, stamped at 1_600_000_000 on a time grid of a minute.
+    // The genesis block is the tip, stamped at 1_600_000_000.
     let config = config();
     let timestamp = config.genesis.timestamp;
     assert_eq!(timestamp, 1_600_000_000);
@@ -625,14 +625,13 @@ fn test_an_accounts_config_is_its_row_with_the_config_in_force_at_the_tips_times
                 cancel_count: 2,
                 pending_change: Some(PendingNotDue {
                     signer_set: SignerSet::Owner,
-                    // An hour after the request, and a minute after it for the spacing, each
-                    // rounded up to the grid.
-                    own_due_time: 1_600_003_620,
-                    spacing_end: 1_600_000_080,
+                    // An hour after the request, and a minute after it for the spacing.
+                    own_due_time: 1_600_003_600,
+                    spacing_end: 1_600_000_060,
                 }),
             },
             pending_change_timing: Some(PendingChangeTiming {
-                own_due_time: 1_600_003_620,
+                own_due_time: 1_600_003_600,
                 alert_hold_end: None,
             }),
         })
@@ -650,7 +649,7 @@ fn test_an_accounts_config_is_its_row_with_the_config_in_force_at_the_tips_times
                 pending_change: None,
             },
             pending_change_timing: Some(PendingChangeTiming {
-                own_due_time: 1_599_999_960,
+                own_due_time: 1_599_999_940,
                 alert_hold_end: None,
             }),
         })
@@ -665,13 +664,13 @@ fn test_an_accounts_config_is_its_row_with_the_config_in_force_at_the_tips_times
                 cancel_count: 3,
                 pending_change: Some(PendingNotDue {
                     signer_set: SignerSet::Owner,
-                    own_due_time: 1_599_999_960,
-                    spacing_end: 1_599_996_420,
+                    own_due_time: 1_599_999_940,
+                    spacing_end: 1_599_996_400,
                 }),
             },
             pending_change_timing: Some(PendingChangeTiming {
-                own_due_time: 1_599_999_960,
-                // A day after the alert was raised, on the grid.
+                own_due_time: 1_599_999_940,
+                // A day after the alert was raised.
                 alert_hold_end: Some(1_600_086_300),
             }),
         })
@@ -2830,7 +2829,7 @@ fn test_an_announcement_of_a_transaction_a_pending_block_misses_reads_its_inclus
 }
 
 #[test]
-fn test_a_template_is_built_from_storage_again_only_for_another_block_or_another_grid_cell() {
+fn test_a_template_is_built_from_storage_again_only_for_another_block_or_another_timestamp() {
     let mut node = Node::new(
         with_producer(funded(&[(1, FUNDS), (2, FUNDS), (3, FUNDS)])),
         CountingStorage::default(),
@@ -2859,39 +2858,26 @@ fn test_a_template_is_built_from_storage_again_only_for_another_block_or_another
         })
     };
 
-    // The clock alone, inside one cell of the time grid: the same tip and the same selection
-    // are the same block, and nothing is read. The grid is a minute, and the cell `NOW` is
-    // in ends 40 seconds after it.
-    assert_eq!((NOW + 40) % 60, 0);
+    // One second can change a deadline, so execute both transactions again.
     node.tick(NOW + 2);
     assert_eq!(templates(&node.drain_actions()), vec![at(NOW + 2)]);
-    node.tick(NOW + 39);
-    assert_eq!(templates(&node.drain_actions()), vec![at(NOW + 39)]);
-    assert_eq!(node.storage().num_tx_reads.get(), num_tx_reads);
-    // The first second of the next cell: executed again, since what a block releases and
-    // what its transactions do depend on the cell of its time. Nothing waits here, so only
-    // the timestamp moves.
-    node.tick(NOW + 40);
-    assert_eq!(templates(&node.drain_actions()), vec![at(NOW + 40)]);
     assert_eq!(node.storage().num_tx_reads.get(), num_tx_reads + 2);
     // The same time again: the same block, and nothing is read.
     let num_tx_reads = node.storage().num_tx_reads.get();
-    node.tick(NOW + 40);
+    node.tick(NOW + 2);
     assert_eq!(templates(&node.drain_actions()), vec![]);
     assert_eq!(node.storage().num_tx_reads.get(), num_tx_reads);
 
-    // Mining stops for a peer's sync and resumes on the same tip in the same cell: the same
-    // block again, and nothing is read.
+    // Mining resumes on the same tip at a later timestamp, so execute again.
     let timeout = node.config().request_timeout_secs;
-    assert!(timeout < 20);
     let actions = connect_with_work(&mut node, 9, true, Work::from(u128::MAX));
     assert_eq!(templates(&actions), vec![None]);
-    node.tick(NOW + 40 + timeout);
+    node.tick(NOW + 2 + timeout);
     assert_eq!(
         templates(&node.drain_actions()),
-        vec![at(NOW + 40 + timeout)]
+        vec![at(NOW + 2 + timeout)]
     );
-    assert_eq!(node.storage().num_tx_reads.get(), num_tx_reads);
+    assert_eq!(node.storage().num_tx_reads.get(), num_tx_reads + 2);
 
     // Another transaction changes the selection: the block is built anew, from storage.
     let third = transaction(3, 0, 4, 1, 100);
@@ -7939,13 +7925,12 @@ fn test_a_template_leaves_out_a_transaction_that_fails_and_the_last_ones_above_t
     let producer = node.producer.as_ref().expect("a producing node");
     let no_release = release_commitment(&[]);
     let parent = node.tip().hash;
-    let grid_cell = (NOW + 1) / 60;
     let block_of = |selection: &[TxHash], tx_ids: &[TxHash], gas: u64| {
         let tx_list: Vec<TxListEntry> = tx_ids.iter().map(|tx_id| entries[tx_id]).collect();
         BuiltBlock {
             parent,
             selection: selection.to_vec(),
-            grid_cell,
+            timestamp: NOW + 1,
             content: BlockContent {
                 gas: GasAmount(gas),
                 tx_list_commitment: tx_list_root(&tx_list),
@@ -8126,16 +8111,7 @@ fn test_a_delayed_transfer_is_released_by_a_later_block_that_commits_to_the_outc
     assert_eq!(balance(&node, 9), 0);
     assert_eq!(node.metrics().state_invalid_blocks, 0);
 
-    // The transfer is due a minute after its block, rounded up to the network's time grid,
-    // which is a minute too: later than the delay alone, and by less than a cell.
-    let due_time = node
-        .config
-        .delay_params
-        .delay_bounds()
-        .time_grid()
-        .due(requested_at, DELAY_SECONDS);
-    assert_eq!(due_time % 60, 0);
-    assert!((requested_at + DELAY_SECONDS..requested_at + 2 * DELAY_SECONDS).contains(&due_time));
+    let due_time = requested_at + DELAY_SECONDS;
     // A block a second before it releases nothing.
     node.tick(due_time - 1);
     let early = templates(&node.drain_actions())
@@ -8184,8 +8160,7 @@ fn test_a_delayed_transfer_is_released_by_a_later_block_that_commits_to_the_outc
     assert_eq!(balance(&node, 9), AMOUNT);
 }
 
-/// The delay of the account of [`node_with_a_waiting_transfer`]: a minute, the cell of the
-/// test network's time grid.
+/// The delay of the account of [`node_with_a_waiting_transfer`]: a minute.
 const WAITING_TRANSFER_DELAY_SECONDS: u64 = 60;
 /// The amount of the transfer of [`node_with_a_waiting_transfer`]: most of its account's funds.
 const WAITING_TRANSFER_AMOUNT: u128 = 6_000_000;
@@ -8242,12 +8217,7 @@ fn node_with_a_waiting_transfer_and_candidate_cap(
     node.handle_message(peer, Message::BlockAnnounce(request_block.clone()), NOW + 1);
     node.drain_actions();
     assert_eq!(node.tip().hash, request_block.hash());
-    let due_time = node
-        .config
-        .delay_params
-        .delay_bounds()
-        .time_grid()
-        .due(requested_at, WAITING_TRANSFER_DELAY_SECONDS);
+    let due_time = requested_at + WAITING_TRANSFER_DELAY_SECONDS;
     (node, peer, first, due_time)
 }
 
@@ -8651,8 +8621,7 @@ fn test_a_waiting_transaction_takes_the_place_of_one_dropped_in_a_template() {
 
 #[test]
 fn test_admission_judges_a_transaction_at_the_tips_timestamp_and_not_at_the_clocks() {
-    // An account of key 1 whose config changes wait a minute, the cell of the test network's
-    // time grid. Its first transaction requests the trivial change.
+    // An account of key 1 whose config changes wait a minute. Its first transaction requests the trivial change.
     const DELAY_SECONDS: u64 = 60;
     let definition = AccountDefinition::new(
         vec![key_hash(1)],
@@ -8689,12 +8658,7 @@ fn test_admission_judges_a_transaction_at_the_tips_timestamp_and_not_at_the_cloc
     node.handle_message(peer, Message::BlockAnnounce(request_block.clone()), NOW + 1);
     node.drain_actions();
     assert_eq!(node.tip().hash, request_block.hash());
-    let due_time = node
-        .config
-        .delay_params
-        .delay_bounds()
-        .time_grid()
-        .due(requested_at, DELAY_SECONDS);
+    let due_time = requested_at + DELAY_SECONDS;
 
     // The clock has passed the time the change is due, and the tip has not: on the tip the
     // change is pending, and a transfer of the account is refused by that rule, although
@@ -8849,12 +8813,7 @@ fn test_a_fake_guarded_accounts_co_signed_transfer_waits_and_is_released() {
     }
 
     // Released by the first block at the due time, which commits to it, and not before.
-    let due_time = node
-        .config
-        .delay_params
-        .delay_bounds()
-        .time_grid()
-        .due(requested_at, DELAY_SECONDS);
+    let due_time = requested_at + DELAY_SECONDS;
     node.tick(due_time - 1);
     let early = templates(&node.drain_actions())
         .pop()

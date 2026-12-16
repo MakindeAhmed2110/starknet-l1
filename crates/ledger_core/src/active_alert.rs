@@ -11,7 +11,7 @@ use core::fmt;
 
 use crate::account::AccountRecord;
 use crate::alert_delays::AlertDelays;
-use crate::time_grid::TimeGrid;
+use crate::block_time::due;
 use crate::transaction_kinds::AlertLevel;
 
 /// Why the alert a record holds is not one an alert action writes: the state breaks its own
@@ -51,7 +51,7 @@ pub struct ActiveAlert {
 }
 
 /// The alert of the account with `record` that is active in a block stamped `timestamp`, in
-/// seconds, on a network with the steps `alert_delays` and the grid `time_grid`. `None` for a
+/// seconds, on a network with the steps `alert_delays`. `None` for a
 /// record that never raised an alert, and for one whose alert has expired: its expiry is at
 /// or before `timestamp`.
 ///
@@ -61,7 +61,6 @@ pub struct ActiveAlert {
 pub fn active_alert(
     record: &AccountRecord,
     alert_delays: &AlertDelays,
-    time_grid: TimeGrid,
     timestamp: u64,
 ) -> Result<Option<ActiveAlert>, AlertRecordError> {
     let level = record.alert_level;
@@ -71,7 +70,7 @@ pub fn active_alert(
     let step_seconds = alert_delays
         .step_seconds(level)
         .ok_or(AlertRecordError::LevelNamesNoStep { level })?;
-    let expires_at = time_grid.due(record.alert_raised_at, step_seconds);
+    let expires_at = due(record.alert_raised_at, step_seconds);
     Ok((timestamp < expires_at).then_some(ActiveAlert {
         level,
         step_seconds,

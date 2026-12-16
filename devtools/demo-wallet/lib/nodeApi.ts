@@ -62,8 +62,6 @@ export interface DelayParams {
   maxOwnerDelaySecs: number;
   /** The longest recovery delay an account may set besides never, in seconds. */
   maxRecoveryDelaySecs: number;
-  /** A due time is the request's time plus the delay, rounded up to a multiple of this, in seconds; a delay of 0 is not rounded. */
-  timeGridSecs: number;
   /** How long each alert level delays a follower's transfers, level 1 first, in seconds. */
   alertDelaysSecs: number[];
   /** The only accounts a config may name as watchtowers, and whose alerts the network takes. */
@@ -898,14 +896,9 @@ function parseDelayParams(value: unknown): DelayParams | undefined {
   }
   const record = value as Record<string, unknown>;
   try {
-    // The node's grid is a whole number of seconds above zero (`TimeGrid`): a grid of 0 is no
-    // grid, and the due times built on it would not be numbers.
-    const timeGridSecs = asNumber(field(record, "timeGridSeconds"), "time grid");
-    if (timeGridSecs < 1) return undefined;
     return {
       maxOwnerDelaySecs: asNumber(field(record, "maxOwnerDelaySeconds"), "owner delay bound"),
       maxRecoveryDelaySecs: asNumber(field(record, "maxRecoveryDelaySeconds"), "recovery delay bound"),
-      timeGridSecs,
       alertDelaysSecs: cappedList(field(record, "alertDelaysSeconds"), "alert delays", MAX_ALERT_STEPS, (each) =>
         asNumber(each, "alert delays"),
       ),

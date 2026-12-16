@@ -233,21 +233,13 @@ An account with no guardian has one signer set, `owner`, for everything (6.1).
 
 - **Boundaries.** Something due at `T` is in force in every block stamped `T` or later. An alert that expires
   at `T` is active only in blocks stamped before `T`. Every rule is tested at `T - 1` and at `T`.
-- **The grid.** `due(t, d)` is `t` when the delay `d` is zero, and otherwise `t + d` rounded up to a multiple
-  of `TIME_GRID`. Every time at which something becomes due is a `due`: a transfer's release time (at its
-  request and at each reschedule), the time a pending config change is due, the expiry of an alert, the end
-  of the spacing between two changes (3.4). Every `due` fits a `u64`: a block's timestamp is at most
-  `MAX_BLOCK_TIMESTAMP`, two of the longest delay (365 days) below `u64::MAX`, and a header stamped later is
-  invalid (`WORKING_DESIGN.md`, 6.3), while a delay and the grid are each at most 365 days.
-- **What the grid gives.** On one parent state, what a block holds and what its header commits to (the valid
-  transactions, the outcomes of the release phase, `gas`, `release_commitment`) is the same for every
-  timestamp of one grid cell: the times from one multiple of `TIME_GRID` up to the next, the first included.
-  A producer therefore reuses a template inside a cell (4.5). The one due time off the grid is that of a
-  change with a delay of zero, at its own request, which its own block and every later one have reached.
-- **What it does not give.** The state a block's own requests write is not the same across a cell: a request
-  stores its block's timestamp, and its due time is rounded from it. With a grid of 60 and a delay of 7,200,
-  a request at `T` on the grid is due at `T + 7,200`, and one at `T + 1` at `T + 7,260`. So no state computed
-  at one timestamp is ever used for a block with another (4.5).
+- **Exact seconds.** For a request at block timestamp `t` with delay `d`, the first eligible
+  timestamp is `due(t, d) = t + d`. Zero delay takes effect in the same block. A request at 17
+  with a two-hour delay is eligible from 7,217. This applies to transfers, reschedules,
+  changes, replacement spacing and alert expiry. A block can arrive after the deadline.
+  The maximum block timestamp leaves room for the longest delay (365 days).
+- **Template reuse.** One second can change the eligible releases or the config in force.
+  A producer can reuse execution results only for the same parent, selection and timestamp (4.5).
 
 **Network parameters.** The node checks `DelayParams` when it builds the network configuration.
 Devnets can use shorter delays than production.
@@ -257,7 +249,6 @@ Devnets can use shorter delays than production.
 | `MIN_TRANSFER_DELAY` | 30 minutes | At least 1 and at most `MAX_TRANSFER_DELAY` |
 | `MAX_TRANSFER_DELAY` | 2 days | At most `MAX_OWNER_DELAY` |
 | `MAX_OWNER_DELAY`, `MAX_RECOVERY_DELAY` | 365 days | `MAX_OWNER_DELAY` at most `MAX_RECOVERY_DELAY`, which is at most 365 days: one constant of the code (`MAX_DELAY_BOUND_SECONDS`) |
-| `TIME_GRID` | 60 seconds | At least 1 and at most `MIN_TRANSFER_DELAY` |
 | The alert steps (6.3) | 6 hours, 1 day, 7 days | At most 3 steps, the ones an alert's level can name, each at least 1, increasing, the longest at most 365 days (`MAX_DELAY_BOUND_SECONDS`). The longest is the requirements' `MAX_DELAY_PERIOD`, the most an alert holds a transfer, and may exceed `MAX_TRANSFER_DELAY` |
 | The whitelist of watchtowers (6.3) | A list of addresses | |
 | `MAX_CONFIG_CHANGE_TIP`, `MAX_ALERT_TIP` (6.4) | Open (question 15) | |
@@ -378,11 +369,10 @@ release (config reads, credits) is in no number.
 - **Gas.** A transfer that waits pays for its row at its request (4.2). A transfer names at least one
   recipient (4.2), so the cheapest request is to one existing record: 73,128 gas at the placeholder
   costs, and a block of 30,000,000 gas takes 410.
-- **The longest wait.** A row's release time is less than `max(MAX_TRANSFER_DELAY, the longest alert
-  step) + TIME_GRID` after its request: no `transfer_delay` is longer than `MAX_TRANSFER_DELAY`, no alert
-  holds a transfer longer than the longest step (6.3), and `due` rounds up by less than one grid step.
+- **The longest wait.** The scheduled release time is at most
+  `max(MAX_TRANSFER_DELAY, the longest alert step)` seconds after the request (6.3).
   With production's values, the longest step of 7 days is the larger, so the rows that are not due yet
-  are at most 7 days and a minute of full blocks of requests: about 24.8 million at the costs and
+  are at most 7 days of full blocks of requests: about 24.8 million at the costs and
   blocks of 10 seconds (410 × 8,640 × 7). Rows that are due and that the release budget has not reached (4.2) come on top.
 - **No cap on the whole queue (open, question 34).** If the bound is too high, the lever is the cost of a
   delayed row.
@@ -522,12 +512,12 @@ it was raised in a block stamped before the change's own due time.
 
 - Without the hold, a `both` change is due after `transfer_delay`, 30 minutes at the least. It could name no
   watchtower, and so undo in 30 minutes the wait an alert puts on transfers.
-- The hold ends when the alert expires: less than the longest alert step plus `TIME_GRID` after the alert
-  was raised, so less than the longest alert step plus `TIME_GRID` after the change's own due time. The
+- The hold ends when the alert expires. Because it was raised before the change's own due
+  time, it ends less than one maximum alert duration after that due time. The
   longest step may exceed `MAX_TRANSFER_DELAY` (6.3): with production's values, a change can be held almost
   7 days past its own due time.
 - **When the watchtowers' records are read.** Only for a row whose slot holds a change, at a timestamp from
-  the change's own due time to less than the longest alert step of the network plus `TIME_GRID` after it: no
+  the change's own due time to less than the longest alert step of the network after it: no
   alert raised before the own due time can be active later. Then it is one point read per watchtower the
   stored config names, 8 at most. Every other computation of the config in force reads the config row
   alone. The wait of a transfer is apart from this: at its request and at its release it reads the records
@@ -568,8 +558,7 @@ Rules:
 
 ### 3.8 Cases worth a test
 
-`T` is the time a change is due, with no alert unless the row says so: a multiple of `TIME_GRID`, unless
-the change's delay is zero.
+`T` is the change's due time. Assume no alert unless the row says otherwise.
 
 | Case | Outcome |
 |---|---|
@@ -653,7 +642,7 @@ no guardian can have one (6.1).
 - **Every row examined counts its whole weight**, whether it is released, rescheduled or dropped.
 - **The budget bounds a block's work, not how late a transfer is.** A transfer is released by the block in
   which the weight of the due rows ahead of it has been worked through. Whoever pays for many transfers due
-  in one grid cell makes the releases after them late, never early and never lost; the API shows a transfer
+  at the same time makes the releases after them late, never early and never lost; the API shows a transfer
   as waiting until it is released (4.4).
 - **A reschedule is work its request did not pay for.** A row is rescheduled only to the release point of a
   longer alert step, so at most once per step of the network's table. A change of `transfer_delay`
@@ -772,8 +761,8 @@ These rules govern local node policy.
   the price and priority fee must rise by at least `replace_bump`.
 - **A pool transaction that fails in a template is dropped**, unless it failed only because it did not fit
   the block's gas.
-- **A template runs the release phase and then its selection, once, and the result is reused inside a grid
-  cell**: for the same tip, the same selection and a timestamp in the same cell of `TIME_GRID`.
+- **A template runs the release phase and then its selection.** Reuse that result only with
+  the same tip, ordered selection and exact block timestamp.
   - What is kept is what the block holds and what its header carries: the transactions of the selection
     that it includes, its gas, and `release_commitment`.
   - **No state is kept.** What a block's own requests store depends on its exact timestamp (part 1), and a
@@ -838,13 +827,9 @@ nodes store the chain in storage format 1.
 - Property: the release phase of any state and timestamp never exceeds its budget and never releases a row
   whose time is above the timestamp or whose count is stale.
 - Property: once the config a change gives is in force, it stays in force at every later block until
-  another change replaces it, with alerts raised, rising and expiring among the blocks. And the config in
-  force is the same for every timestamp of one grid cell that is not
-  before the row's `requested_at`.
-- Property: on one parent state, a block holds the same valid transactions, gives the same outcomes of the
-  release phase and has the same header fields, the timestamp apart, for every timestamp of one grid cell.
-  The states it leaves differ only in what its own requests store: their timestamp and the due times
-  computed from it.
+  another change replaces it, with alerts raised, rising and expiring among the blocks.
+- Check releases a second before the deadline and at the deadline on the same parent state.
+  A change of timestamp alone can change the release commitment.
 - Differential: both `Storage` implementations on the ordered read.
 - A transfer with no recipient is refused with its typed failure and writes nothing; one with a single
   recipient is accepted.
@@ -979,7 +964,7 @@ they have gaps: the questions decided since are rules above.
 | 8 | Is there a "maintenance" change that cancels nothing? | Defer: it is a second kind of change, with its own risks. Not designed here | |
 | 12 | Delays of an account with no guardian | No lower bound | 6.1 |
 | 15 | The values of the two tip caps; the default delays a wallet offers; who maintains the watchtower whitelist; several owner keys in one transaction; every key stolen | Open for discussion | Part 1, 6.3, 6.4 |
-| 34 | Is there a cap on the whole queue? | None: gas and `max(MAX_TRANSFER_DELAY, the longest alert step) + TIME_GRID` bound the rows that are not due, and the rows that are due come on top until the release budget reaches them (2.5). One can be added later as one more check at a request | 2.5 |
+| 34 | Is there a cap on the whole queue? | None: gas and `max(MAX_TRANSFER_DELAY, the longest alert step)` bound the rows that are not due, and the rows that are due come on top until the release budget reaches them (2.5). One can be added later as one more check at a request | 2.5 |
 
 **Where the rules depart from the proposal, on purpose.**
 

@@ -304,12 +304,7 @@ fn test_a_release_in_a_synced_interval_is_logged_and_counted() {
     let hour = 3_600;
     lister.config.max_future_timestamp_secs = 2 * hour;
     let requested_at = lister.chain().get(hashes[2]).unwrap().header.timestamp;
-    let due_time = lister
-        .config
-        .delay_params
-        .delay_bounds()
-        .time_grid()
-        .due(requested_at, hour);
+    let due_time = requested_at + hour;
     let released = [ReleaseOutcome {
         tx_id: txs[1].tx_hash(),
         effect: ReleaseEffect::Released,

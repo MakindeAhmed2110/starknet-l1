@@ -9,8 +9,8 @@
 
 use core::fmt;
 
+use crate::block_time::read_block_timestamp;
 use crate::encoding::{Decode, DecodeError, Encode, Reader};
-use crate::time_grid::read_block_timestamp;
 use crate::transaction::{Address, Transfers, TxHash};
 
 /// Bytes of an encoded [`DelayedTransferKey`]: two `u64`.

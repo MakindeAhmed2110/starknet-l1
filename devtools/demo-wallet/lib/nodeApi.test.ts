@@ -55,7 +55,7 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
         max_future_timestamp_secs: 60,
         funded_accounts: 512,
         node_commit: "1697780",
-        delay_params: { min_transfer_delay_seconds: 180, max_transfer_delay_seconds: 172_800, time_grid_seconds: 60 },
+        delay_params: { min_transfer_delay_seconds: 180, max_transfer_delay_seconds: 172_800 },
       }),
     ).toEqual({
       apiVersion: "0.2.0",
@@ -129,14 +129,14 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
 
   it("read a watchtower's alert, and none for an account that never raised one", () => {
     const account = { exists: true, balance: "5", nonce: 1, pool_tx: null };
-    expect(parseAccount("0x01", { ...account, alert: { level: 2, raised_at: 1_000, expires_at: 1_620 } }).alert).toEqual({
+    expect(parseAccount("0x01", { ...account, alert: { level: 2, raised_at: 1_000, expires_at: 1_600 } }).alert).toEqual({
       level: 2,
       raisedAt: 1_000,
-      expiresAt: 1_620,
+      expiresAt: 1_600,
     });
     expect(parseAccount("0x01", { ...account, alert: null }).alert).toBeUndefined();
     expect(parseAccount("0x01", account).alert).toBeUndefined();
-    expect(() => parseAccount("0x01", { ...account, alert: { level: "2", raised_at: 1_000, expires_at: 1_620 } })).toThrow(
+    expect(() => parseAccount("0x01", { ...account, alert: { level: "2", raised_at: 1_000, expires_at: 1_600 } })).toThrow(
       NodeApiError,
     );
   });
@@ -334,7 +334,6 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
       max_transfer_delay_seconds: 172_800,
       max_owner_delay_seconds: 172_800,
       max_recovery_delay_seconds: 604_800,
-      time_grid_seconds: 60,
       alert_delays_seconds: [600, 3_600, 86_400],
       watchtowers: ["0x" + "AB".repeat(32)],
       max_config_change_tip: "10",
@@ -350,20 +349,14 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
     expect(parseNetwork(network).delayParams).toEqual({
       maxOwnerDelaySecs: 172_800,
       maxRecoveryDelaySecs: 604_800,
-      timeGridSecs: 60,
       alertDelaysSecs: [600, 3_600, 86_400],
       watchtowers: ["0x" + "ab".repeat(32)],
       maxConfigChangeTip: "10",
       maxAlertTip: "20",
     });
-    const { time_grid_seconds: _grid, ...withoutGrid } = delayParams;
-    expect(parseNetwork({ ...network, delay_params: withoutGrid }).delayParams).toBeUndefined();
     expect(parseNetwork({ ...network, delay_params: { ...delayParams, watchtowers: "0xab" } }).delayParams).toBeUndefined();
     expect(parseNetwork({ ...network, delay_params: { ...delayParams, watchtowers: ["0xabc"] } }).delayParams).toBeUndefined();
     expect(parseNetwork({ ...network, delay_params: null }).delayParams).toBeUndefined();
-    // A grid of 0 seconds is no grid.
-    expect(parseNetwork({ ...network, delay_params: { ...delayParams, time_grid_seconds: 0 } }).delayParams).toBeUndefined();
-    expect(parseNetwork({ ...network, delay_params: { ...delayParams, time_grid_seconds: 1 } }).delayParams?.timeGridSecs).toBe(1);
     // A whitelist or alert delays longer than the ledger's are no rules at all.
     const tower = "0x" + "04".repeat(32);
     const whitelist = (length: number) => Array.from({ length }, () => tower);

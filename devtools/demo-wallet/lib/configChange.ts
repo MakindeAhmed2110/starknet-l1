@@ -140,20 +140,14 @@ export function changeDelaySeconds(definition: DefinitionView, signerSet: Signer
   }
 }
 
-/**
- * The first block timestamp at which something requested at `requestedAt` and waiting
- * `delaySeconds` is due: the sum rounded up to a multiple of the grid, or the request's own time
- * for no delay (`ledger_core::TimeGrid::due`).
- */
-export function dueTime(requestedAt: number, delaySeconds: number, gridSeconds: number): number {
-  if (delaySeconds === 0) return requestedAt;
-  const sum = requestedAt + delaySeconds;
-  return Math.ceil(sum / gridSeconds) * gridSeconds;
+/** First eligible block timestamp in Unix seconds, matching ledger_core::due. */
+export function dueTime(requestedAt: number, delaySeconds: number): number {
+  return requestedAt + delaySeconds;
 }
 
 /** The first block timestamp at which a change of `pending`'s own signer set may replace it. */
-export function spacingEnd(pending: PendingChange, transferDelays: TransferDelays, params: DelayParams): number {
-  return dueTime(pending.requestedAt, transferDelays.minSecs, params.timeGridSecs);
+export function spacingEnd(pending: PendingChange, transferDelays: TransferDelays): number {
+  return dueTime(pending.requestedAt, transferDelays.minSecs);
 }
 
 const STRENGTH: Record<SignerSetName, number> = { guardian: 1, owner: 2, both: 3 };
@@ -244,7 +238,7 @@ export function brokenChangeRule(
         text: `The change that waits was signed by ${signerSetText(pending.signerSet)}: only a change they sign, or a stronger set, replaces it.`,
       };
     }
-    const end = spacingEnd(pending, transferDelays, params);
+    const end = spacingEnd(pending, transferDelays);
     if (signerSet === pending.signerSet && context.now < end) {
       return {
         refusal: "CHANGE_INSIDE_SPACING",

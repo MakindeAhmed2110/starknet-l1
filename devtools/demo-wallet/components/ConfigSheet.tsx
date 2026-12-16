@@ -129,7 +129,7 @@ export function ConfigSheet(props: ConfigSheetProps) {
   const fault = props.checksOff ? pickedFault : "none";
   const pendingNotDue = config?.pendingChange?.due === false ? config.pendingChange : undefined;
   const insideSpacingAt = (pending: PendingChange | undefined, now: number) =>
-    pending !== undefined && now < spacingEnd(pending, props.transferDelays, props.delayParams);
+    pending !== undefined && now < spacingEnd(pending, props.transferDelays);
   const faultContext: ChangeFaultContext = {
     nonce: props.myAccount.nonce,
     pendingNotDue,
@@ -434,7 +434,6 @@ export function ConfigSheet(props: ConfigSheetProps) {
           signing={step.kind === "signing"}
           scheme={props.scheme}
           guardianLabel={props.me.guardian?.label}
-          gridSeconds={props.delayParams.timeGridSecs}
           onBack={() => setStep({ kind: "form", error: undefined, busy: false })}
           onConfirm={() => confirm(step.review)}
         />
@@ -507,7 +506,6 @@ function ReviewStep(props: {
   signing: boolean;
   scheme: string;
   guardianLabel: string | undefined;
-  gridSeconds: number;
   onBack: () => void;
   onConfirm: () => void;
 }) {
@@ -515,7 +513,7 @@ function ReviewStep(props: {
   const preview = review.preview;
   const covered = preview.balanceAfter !== null;
   const unchecked = review.expectation !== undefined;
-  const earliestDue = dueTime(review.now, review.delaySeconds, props.gridSeconds);
+  const earliestDue = dueTime(review.now, review.delaySeconds);
   return (
     <>
       <h2 id="config-title">Review</h2>

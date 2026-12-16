@@ -593,13 +593,10 @@ fn every_node_of_a_devnet_has_the_devnet_s_delay_parameters() {
     assert_eq!(delay_bounds.max_transfer_delay_seconds(), 172_800);
     assert_eq!(delay_bounds.max_owner_delay_seconds(), 31_536_000);
     assert_eq!(delay_bounds.max_recovery_delay_seconds(), 31_536_000);
-    assert_eq!(delay_bounds.time_grid().seconds(), 60);
     assert_eq!(delay_params.alert_delays().steps(), [300, 600, 1_200]);
-    // Every step lengthens the wait of an account with the shortest delay, and is a whole
-    // number of grid cells.
+    // Every step lengthens the wait of an account with the shortest delay.
     for step in ALERT_DELAYS_SECS {
         assert!(step > MIN_TRANSFER_DELAY_SECS, "{step} s");
-        assert_eq!(step % TIME_GRID_SECS, 0, "{step} s");
     }
     let accounts = FundedAccounts::new(&params(7, 10));
     for relay_txs in [true, false] {
@@ -639,17 +636,17 @@ fn test_a_stored_chain_is_bound_to_each_delay_parameter() {
     let accounts = FundedAccounts::new(&params(7, 10));
     let config = params(7, 10).node_config(accounts.genesis_accounts(), true, None);
     let line = network_params(&config, None);
-    // The devnet's own values, written out: 3 minutes to 2 days, a year, a grid of a minute,
+    // The devnet's own values, written out: 3 minutes to 2 days, a year,
     // steps of 5, 10 and 20 minutes, tips of at most 1,000 and a release limit of a full block.
-    let build = |bounds: [u64; 5],
+    let build = |bounds: [u64; 4],
                  steps: &[u64],
                  watchtowers: &[Address],
                  tips: [u128; 2],
                  block_release_gas_limit: GasAmount| {
-        let [min_transfer, max_transfer, max_owner, max_recovery, grid] = bounds;
+        let [min_transfer, max_transfer, max_owner, max_recovery] = bounds;
         DelayParams::new(
-            DelayBounds::new(min_transfer, max_transfer, max_owner, max_recovery, grid)
-                .expect("the bounds are in order, and the grid is within the shortest delay"),
+            DelayBounds::new(min_transfer, max_transfer, max_owner, max_recovery)
+                .expect("the bounds are in order"),
             AlertDelays::new(steps).expect("steps in increasing order"),
             WatchtowerWhitelist::new(watchtowers).expect("sorted and distinct"),
             TipCaps {
@@ -660,7 +657,7 @@ fn test_a_stored_chain_is_bound_to_each_delay_parameter() {
         )
         .expect("a full block covers the heaviest delayed transfer")
     };
-    let bounds = [180, 172_800, 31_536_000, 31_536_000, 60];
+    let bounds = [180, 172_800, 31_536_000, 31_536_000];
     let steps = [300, 600, 1_200];
     let mut watchtowers = params(7, 10).watchtowers();
     watchtowers.sort();
@@ -689,7 +686,7 @@ fn test_a_stored_chain_is_bound_to_each_delay_parameter() {
         (
             "the shortest transfer delay",
             build(
-                [181, 172_800, 31_536_000, 31_536_000, 60],
+                [181, 172_800, 31_536_000, 31_536_000],
                 &steps,
                 &watchtowers,
                 tips,
@@ -699,7 +696,7 @@ fn test_a_stored_chain_is_bound_to_each_delay_parameter() {
         (
             "the longest transfer delay",
             build(
-                [180, 172_801, 31_536_000, 31_536_000, 60],
+                [180, 172_801, 31_536_000, 31_536_000],
                 &steps,
                 &watchtowers,
                 tips,
@@ -709,7 +706,7 @@ fn test_a_stored_chain_is_bound_to_each_delay_parameter() {
         (
             "the longest owner delay",
             build(
-                [180, 172_800, 31_535_999, 31_536_000, 60],
+                [180, 172_800, 31_535_999, 31_536_000],
                 &steps,
                 &watchtowers,
                 tips,
@@ -721,17 +718,7 @@ fn test_a_stored_chain_is_bound_to_each_delay_parameter() {
             // this differs from the entry above in the recovery delay alone.
             "the longest recovery delay",
             build(
-                [180, 172_800, 31_535_999, 31_535_999, 60],
-                &steps,
-                &watchtowers,
-                tips,
-                BLOCK_GAS_LIMIT,
-            ),
-        ),
-        (
-            "the time grid",
-            build(
-                [180, 172_800, 31_536_000, 31_536_000, 61],
+                [180, 172_800, 31_535_999, 31_535_999],
                 &steps,
                 &watchtowers,
                 tips,

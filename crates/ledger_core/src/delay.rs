@@ -21,7 +21,7 @@ pub enum Delay {
 }
 
 impl Delay {
-    /// Duration in seconds. The current node uses [`crate::TimeGrid::due`] for deadlines.
+    /// Duration in seconds. The current node uses [`crate::due`] for deadlines.
     pub const fn seconds(self) -> u64 {
         match self {
             Self::Zero => 0,

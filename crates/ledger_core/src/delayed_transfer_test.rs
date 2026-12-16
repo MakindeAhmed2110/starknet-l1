@@ -1,9 +1,9 @@
 use proptest::prelude::*;
 
+use crate::block_time::MAX_BLOCK_TIMESTAMP;
 use crate::delayed_transfer::{DelayedTransfer, DelayedTransferError, DelayedTransferKey};
 use crate::encoding::{DecodeError, Encode, decode_exact};
 use crate::hash::{DIGEST_LEN, Digest};
-use crate::time_grid::MAX_BLOCK_TIMESTAMP;
 use crate::transaction::{Address, Amount, MAX_RECIPIENTS, Transfer, Transfers, TxHash};
 
 fn address(byte: u8) -> Address {

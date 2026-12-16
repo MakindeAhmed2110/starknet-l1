@@ -76,9 +76,6 @@ pub const MAX_TRANSFER_DELAY_SECS: u64 = 2 * 24 * 60 * 60;
 /// The longest owner delay and the longest recovery delay an account may set, in seconds
 /// (`MAX_OWNER_DELAY`, `MAX_RECOVERY_DELAY`): 365 days, the longest any network allows.
 pub const MAX_OWNER_DELAY_SECS: u64 = MAX_DELAY_BOUND_SECONDS;
-/// The grid every due time is rounded up to, in seconds (`TIME_GRID`): a minute, so a wait
-/// is up to a minute longer than its delay.
-pub const TIME_GRID_SECS: u64 = 60;
 /// The steps of the network's alerts, in seconds, the step of level 1 first: 5, 10 and 20
 /// minutes. Each is longer than [`MIN_TRANSFER_DELAY_SECS`], so that an alert lengthens the
 /// wait of an account with the shortest delay.
@@ -608,7 +605,7 @@ impl ChainParams {
 
 /// What every devnet sets for delayed actions: the bounds on an account's delays
 /// ([`MIN_TRANSFER_DELAY_SECS`], [`MAX_TRANSFER_DELAY_SECS`],
-/// [`MAX_OWNER_DELAY_SECS`] for the owner delay and the recovery delay, [`TIME_GRID_SECS`]),
+/// [`MAX_OWNER_DELAY_SECS`] for the owner delay and the recovery delay),
 /// [`ALERT_DELAYS_SECS`], `whitelist` as its watchtowers ([`ChainParams::watchtowers`] for a
 /// devnet's own), the tip caps ([`MAX_CONFIG_CHANGE_TIP`], [`MAX_ALERT_TIP`]), and a release
 /// limit of [`BLOCK_GAS_LIMIT`].
@@ -620,9 +617,8 @@ pub fn delay_params(whitelist: WatchtowerWhitelist) -> DelayParams {
         MAX_TRANSFER_DELAY_SECS,
         MAX_OWNER_DELAY_SECS,
         MAX_OWNER_DELAY_SECS,
-        TIME_GRID_SECS,
     )
-    .expect("the devnet's bounds are in order, and its grid is within the shortest delay");
+    .expect("the devnet's bounds are in order");
     DelayParams::new(
         delay_bounds,
         alert_delays,

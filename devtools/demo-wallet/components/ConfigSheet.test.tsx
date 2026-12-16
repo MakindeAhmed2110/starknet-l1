@@ -29,7 +29,6 @@ const guarded: ActiveAccount = { ...alone, guardian: { address: GUARDIAN, label:
 const PARAMS: DelayParams = {
   maxOwnerDelaySecs: 172_800,
   maxRecoveryDelaySecs: 604_800,
-  timeGridSecs: 60,
   alertDelaysSecs: [600],
   watchtowers: [TOWER],
   maxConfigChangeTip: "10",
@@ -254,8 +253,7 @@ describe("ConfigSheet", () => {
     fireEvent.click(screen.getByLabelText(/Cancel the waiting transfers/));
     fireEvent.click(screen.getByRole("button", { name: "Review" }));
     await screen.findByText("Cancels the account's delayed transfers, and changes nothing else");
-    // Requested at the tip's 1,050 at the earliest: 1,050 + 180 rounded up to the grid of 60.
-    expect(screen.getByText(/It waits 3 min from the block that includes it: due at 00:21:00 UTC at the earliest/)).toBeTruthy();
+    expect(screen.getByText(/It waits 3 min from the block that includes it: due at 00:20:30 UTC at the earliest/)).toBeTruthy();
     expect(previewAction.mock.calls[0]?.[2]).toMatchObject({
       definition: { transferDelaySeconds: 180, guardian: GUARDIAN },
       guardianDefinition: { guardian: null },
@@ -283,7 +281,7 @@ describe("ConfigSheet", () => {
 
     fireEvent.click(screen.getByLabelText(/Cancel the waiting transfers/));
     fireEvent.click(screen.getByRole("button", { name: "Review" }));
-    await screen.findByText(/replaces the one that waits only from 00:19:00 UTC/);
+    await screen.findByText(/replaces the one that waits only from 00:18:40 UTC/);
     expect(previewAction).not.toHaveBeenCalled();
   });
 

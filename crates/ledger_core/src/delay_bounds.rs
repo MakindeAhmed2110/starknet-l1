@@ -1,4 +1,4 @@
-//! The bounds a network sets on the delays of an account's config, and its time grid
+//! The bounds a network sets on the delays of an account's config
 //! (`docs/agents/ACCOUNT_TX_DESIGN.md`, part 1, "Network parameters").
 //!
 //! They are rules of the network: every node runs with the same ones, and a node with others
@@ -6,16 +6,13 @@
 //! configuration is built. A devnet sets seconds where a production network sets hours.
 //!
 //! A definition is held to the bounds where it enters a network's state through a
-//! definition change ([`DelayBounds::check_definition`], design 3.1). The time
-//! grid rounds every time a rule computes: when a change is due, when an alert expires, when
-//! a transfer is released.
+//! definition change ([`DelayBounds::check_definition`], design 3.1).
 
 use core::fmt;
 
 use crate::account_definition::AccountDefinition;
 use crate::account_delays::RecoveryDelay;
 use crate::encoding::Encode;
-use crate::time_grid::TimeGrid;
 
 /// The longest delay any network allows, in seconds: 365 days. It is the one bound that is a
 /// constant of the code, and it keeps every due time computed from a plausible timestamp far
@@ -43,11 +40,6 @@ pub enum DelayBoundsError {
     },
     /// `max_recovery_delay_seconds` is above [`MAX_DELAY_BOUND_SECONDS`].
     MaxRecoveryDelayAboveCeiling { max_recovery_delay_seconds: u64 },
-    /// `time_grid_seconds` is 0 or above `min_transfer_delay_seconds`.
-    TimeGridOutOfRange {
-        time_grid_seconds: u64,
-        min_transfer_delay_seconds: u64,
-    },
 }
 
 impl fmt::Display for DelayBoundsError {
@@ -83,14 +75,6 @@ impl fmt::Display for DelayBoundsError {
                 formatter,
                 "longest recovery delay {max_recovery_delay_seconds} s is above \
                  {MAX_DELAY_BOUND_SECONDS} s, the longest any network allows"
-            ),
-            Self::TimeGridOutOfRange {
-                time_grid_seconds,
-                min_transfer_delay_seconds,
-            } => write!(
-                formatter,
-                "time grid {time_grid_seconds} s is not 1 to the shortest transfer delay, \
-                 {min_transfer_delay_seconds} s"
             ),
         }
     }
@@ -166,9 +150,9 @@ impl fmt::Display for DefinitionDelayError {
 
 impl std::error::Error for DefinitionDelayError {}
 
-/// A network's bounds on the three delays of a config, and its time grid. Built only through
+/// A network's bounds on the three delays of a config. Built only through
 /// [`Self::new`], which checks them together, so a value of the type is one a network can run
-/// with: `1 ≤ time grid ≤ shortest transfer delay ≤ longest transfer delay ≤ longest owner
+/// with: `1 ≤ shortest transfer delay ≤ longest transfer delay ≤ longest owner
 /// delay ≤ longest recovery delay ≤` [`MAX_DELAY_BOUND_SECONDS`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct DelayBounds {
@@ -176,7 +160,6 @@ pub struct DelayBounds {
     max_transfer_delay_seconds: u64,
     max_owner_delay_seconds: u64,
     max_recovery_delay_seconds: u64,
-    time_grid: TimeGrid,
 }
 
 impl DelayBounds {
@@ -184,8 +167,7 @@ impl DelayBounds {
     /// `min_transfer_delay_seconds` to `max_transfer_delay_seconds` (`MIN_TRANSFER_DELAY`,
     /// `MAX_TRANSFER_DELAY`), an owner delay of at most `max_owner_delay_seconds`
     /// (`MAX_OWNER_DELAY`) and a recovery delay of at most `max_recovery_delay_seconds`
-    /// (`MAX_RECOVERY_DELAY`), and whose due times are multiples of `time_grid_seconds`
-    /// (`TIME_GRID`). All are in seconds of block time, and every bound is inclusive.
+    /// (`MAX_RECOVERY_DELAY`). All are in seconds of block time, and every bound is inclusive.
     ///
     /// # Errors
     ///
@@ -197,15 +179,12 @@ impl DelayBounds {
     /// [`DelayBoundsError::MaxOwnerDelayAboveRecoveryDelay`] unless `max_owner_delay_seconds`
     /// is at most `max_recovery_delay_seconds`;
     /// [`DelayBoundsError::MaxRecoveryDelayAboveCeiling`] unless `max_recovery_delay_seconds`
-    /// is at most [`MAX_DELAY_BOUND_SECONDS`]; and
-    /// [`DelayBoundsError::TimeGridOutOfRange`] unless `time_grid_seconds` is 1 to
-    /// `min_transfer_delay_seconds`.
+    /// is at most [`MAX_DELAY_BOUND_SECONDS`].
     pub const fn new(
         min_transfer_delay_seconds: u64,
         max_transfer_delay_seconds: u64,
         max_owner_delay_seconds: u64,
         max_recovery_delay_seconds: u64,
-        time_grid_seconds: u64,
     ) -> Result<Self, DelayBoundsError> {
         if min_transfer_delay_seconds == 0
             || min_transfer_delay_seconds > max_transfer_delay_seconds
@@ -232,21 +211,11 @@ impl DelayBounds {
                 max_recovery_delay_seconds,
             });
         }
-        let time_grid = match TimeGrid::new(time_grid_seconds) {
-            Ok(time_grid) if time_grid_seconds <= min_transfer_delay_seconds => time_grid,
-            Ok(_) | Err(_) => {
-                return Err(DelayBoundsError::TimeGridOutOfRange {
-                    time_grid_seconds,
-                    min_transfer_delay_seconds,
-                });
-            }
-        };
         Ok(Self {
             min_transfer_delay_seconds,
             max_transfer_delay_seconds,
             max_owner_delay_seconds,
             max_recovery_delay_seconds,
-            time_grid,
         })
     }
 
@@ -270,11 +239,6 @@ impl DelayBounds {
     /// than "never". At most [`MAX_DELAY_BOUND_SECONDS`].
     pub const fn max_recovery_delay_seconds(&self) -> u64 {
         self.max_recovery_delay_seconds
-    }
-
-    /// `TIME_GRID`: the grid every due time is rounded up to.
-    pub const fn time_grid(&self) -> TimeGrid {
-        self.time_grid
     }
 
     /// Checks that an account of this network may hold `definition`
@@ -332,7 +296,7 @@ impl DelayBounds {
 }
 
 /// The shortest and the longest transfer delay, the longest owner delay and the longest
-/// recovery delay, each in seconds as a `u64`, then the time grid.
+/// recovery delay, each in seconds as a `u64`.
 impl Encode for DelayBounds {
     fn encode_to(&self, out: &mut Vec<u8>) {
         let Self {
@@ -340,13 +304,11 @@ impl Encode for DelayBounds {
             max_transfer_delay_seconds,
             max_owner_delay_seconds,
             max_recovery_delay_seconds,
-            time_grid,
         } = self;
         min_transfer_delay_seconds.encode_to(out);
         max_transfer_delay_seconds.encode_to(out);
         max_owner_delay_seconds.encode_to(out);
         max_recovery_delay_seconds.encode_to(out);
-        time_grid.encode_to(out);
     }
 }
 

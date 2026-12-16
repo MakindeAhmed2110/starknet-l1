@@ -8,7 +8,7 @@
 //! ([`crate::release_outcome`]). It charges nothing: the request of each transfer paid for
 //! the weight of its row.
 
-use ledger_core::{DelayedTransferKey, delayed_transfer_weight, transfer_wait_seconds};
+use ledger_core::{DelayedTransferKey, delayed_transfer_weight, due, transfer_wait_seconds};
 
 use crate::block_state::BlockState;
 use crate::release_outcome::{ReleaseEffect, ReleaseListEntry, ReleaseOutcome};
@@ -60,7 +60,6 @@ pub(crate) fn run_release_phase(
     now: u64,
 ) -> Result<Vec<ReleaseListEntry>, TxFailure> {
     check_block_timestamp(now)?;
-    let time_grid = params.delay_params.delay_bounds().time_grid();
     let mut budget = params.delay_params.block_release_gas_limit();
     let mut releases = Vec::new();
     // The walk passes the successor of the key it read last, so it steps over the rows it
@@ -91,7 +90,7 @@ pub(crate) fn run_release_phase(
         } else {
             let active_alert_step_seconds =
                 longest_active_alert_step_seconds(state, params, now, &config.definition)?;
-            let release_point = time_grid.due(
+            let release_point = due(
                 delayed_transfer.requested_at(),
                 transfer_wait_seconds(&config.definition, active_alert_step_seconds),
             );

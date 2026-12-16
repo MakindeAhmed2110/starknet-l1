@@ -126,7 +126,7 @@ fn template_header_fields_come_from_the_shared_part_and_the_address() {
 }
 
 #[test]
-fn test_a_built_block_is_given_only_for_its_parent_its_selection_and_its_grid_cell() {
+fn test_a_built_block_is_given_only_for_its_parent_its_selection_and_its_timestamp() {
     let parent = BlockHash::from([1; 32]);
     let content = BlockContent {
         gas: GasAmount(55),
@@ -138,7 +138,7 @@ fn test_a_built_block_is_given_only_for_its_parent_its_selection_and_its_grid_ce
     let built = BuiltBlock {
         parent,
         selection: ids(&[2, 1, 3]),
-        grid_cell: 7,
+        timestamp: 7,
         tx_list: entries(&[2, 1]),
         content,
     };

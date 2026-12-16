@@ -10,9 +10,9 @@ fn alert_delays() -> AlertDelays {
     AlertDelays::new(&[86_400, 172_800, 604_800]).unwrap()
 }
 
-/// The bounds of a production network: 30 minutes to 2 days, 365 days twice, a minute.
+/// The bounds of a production network: 30 minutes to 2 days, 365 days twice.
 fn delay_bounds() -> DelayBounds {
-    DelayBounds::new(1_800, 172_800, 31_536_000, 31_536_000, 60).unwrap()
+    DelayBounds::new(1_800, 172_800, 31_536_000, 31_536_000).unwrap()
 }
 
 fn watchtower_whitelist() -> WatchtowerWhitelist {
@@ -134,8 +134,8 @@ proptest! {
 #[test]
 fn test_the_encoding_holds_every_parameter_in_order() {
     let mut expected_bytes = Vec::new();
-    // The delay bounds: four delays in seconds, then the time grid.
-    for seconds in [1_800_u64, 172_800, 31_536_000, 31_536_000, 60] {
+    // The delay bounds: four delays in seconds.
+    for seconds in [1_800_u64, 172_800, 31_536_000, 31_536_000] {
         expected_bytes.extend_from_slice(&seconds.to_le_bytes());
     }
     // The alert steps: a count, then each step in seconds.
@@ -168,7 +168,7 @@ fn test_the_encoding_of_no_alert_step_and_no_watchtower_is_two_empty_lists() {
 
     let encoded_bytes = params.encode();
 
-    // Five bound values of 8 bytes, two counts of 4, two caps of 16 and a limit of 8.
-    assert_eq!(encoded_bytes.len(), 40 + 4 + 4 + 32 + 8);
-    assert_eq!(encoded_bytes[40..48], [0; 8]);
+    // Four bound values of 8 bytes, two counts of 4, two caps of 16 and a limit of 8.
+    assert_eq!(encoded_bytes.len(), 32 + 4 + 4 + 32 + 8);
+    assert_eq!(encoded_bytes[32..40], [0; 8]);
 }

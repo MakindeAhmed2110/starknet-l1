@@ -38,7 +38,6 @@ const DELAYS: TransferDelays = { minSecs: 120, maxSecs: 172_800 };
 const PARAMS: DelayParams = {
   maxOwnerDelaySecs: 172_800,
   maxRecoveryDelaySecs: 604_800,
-  timeGridSecs: 60,
   alertDelaysSecs: [600, 3_600],
   watchtowers: [TOWER_A, TOWER_B],
   maxConfigChangeTip: "10",
@@ -123,11 +122,11 @@ describe("when a change is due", () => {
     expect(changeDelaySeconds(DEFINITION, "guardian")).toBeUndefined();
   });
 
-  it("rounds a delayed time up to the grid, and leaves no delay at the request's own time", () => {
-    expect(dueTime(1_001, 0, 60)).toBe(1_001);
-    expect(dueTime(1_001, 180, 60)).toBe(1_200);
-    expect(dueTime(1_020, 180, 60)).toBe(1_200);
-    expect(dueTime(1_021, 180, 60)).toBe(1_260);
+  it("adds the exact delay in seconds, including zero", () => {
+    expect(dueTime(1_001, 0)).toBe(1_001);
+    expect(dueTime(1_001, 180)).toBe(1_181);
+    expect(dueTime(1_020, 180)).toBe(1_200);
+    expect(dueTime(1_021, 180)).toBe(1_201);
   });
 });
 
@@ -204,12 +203,12 @@ describe("the rules of a change, in the node's order", () => {
   it("replaces a change that waits by a stronger signer set, or by the same one after the spacing", () => {
     const waiting = context({ pendingNotDue: PENDING });
     expect(brokenChangeRule(NO_CHANGE, "owner", "1", waiting)?.refusal).toBe("CHANGE_WEAKER_THAN_PENDING");
-    // The spacing ends at 1,000 + 120 rounded up to the grid of 60: 1,140.
+    // The spacing ends at 1,000 + 120 = 1,120.
     expect(brokenChangeRule(NO_CHANGE, "both", "1", waiting)?.refusal).toBe("CHANGE_INSIDE_SPACING");
-    expect(brokenChangeRule(NO_CHANGE, "both", "1", context({ pendingNotDue: PENDING, now: 1_139 }))?.refusal).toBe(
+    expect(brokenChangeRule(NO_CHANGE, "both", "1", context({ pendingNotDue: PENDING, now: 1_119 }))?.refusal).toBe(
       "CHANGE_INSIDE_SPACING",
     );
-    expect(brokenChangeRule(NO_CHANGE, "both", "1", context({ pendingNotDue: PENDING, now: 1_140 }))).toBeUndefined();
+    expect(brokenChangeRule(NO_CHANGE, "both", "1", context({ pendingNotDue: PENDING, now: 1_120 }))).toBeUndefined();
     const byOwner = context({ pendingNotDue: { ...PENDING, signerSet: "owner" } });
     expect(brokenChangeRule(NO_CHANGE, "both", "1", byOwner)).toBeUndefined();
   });

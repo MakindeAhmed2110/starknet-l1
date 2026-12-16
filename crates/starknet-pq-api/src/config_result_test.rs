@@ -9,7 +9,7 @@ use super::*;
 
 const REQUESTED_AT: u64 = 1_764_750_000;
 /// When the owner's change of [`row_with_change`] is due: the owner delay of a day after
-/// [`REQUESTED_AT`], which is on the grid.
+/// [`REQUESTED_AT`].
 const OWN_DUE_TIME: u64 = 1_764_836_400;
 
 #[test]
@@ -212,12 +212,11 @@ fn at_with(
     }
 }
 
-/// A transfer delay of a minute to 7 days, 365 days for the other two, on a grid of a minute,
+/// A transfer delay of a minute to 7 days, 365 days for the other two,
 /// and the requirements' alert delays.
 fn delay_params() -> DelayParams {
     DelayParams::new(
-        DelayBounds::new(60, 604_800, 31_536_000, 31_536_000, 60)
-            .expect("the bounds are in order, and the grid is within the shortest delay"),
+        DelayBounds::new(60, 604_800, 31_536_000, 31_536_000).expect("the bounds are in order"),
         AlertDelays::new(&[86_400, 172_800, 604_800])
             .expect("each step is at least a second and longer than the one before"),
         WatchtowerWhitelist::EMPTY,

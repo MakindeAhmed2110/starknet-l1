@@ -3,7 +3,7 @@
 //! force and reads the alerts of its watchtowers, and passes them in.
 //!
 //! Waits are in seconds of block time. The time something is due is
-//! [`TimeGrid::due`](crate::TimeGrid::due) of the timestamp of its request and its wait.
+//! [`due`](crate::due) of the timestamp of its request and its wait.
 
 use crate::account_definition::AccountDefinition;
 use crate::account_delays::RecoveryDelay;

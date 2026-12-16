@@ -57,7 +57,6 @@ const FULL_DELAY_PARAMS = {
   max_transfer_delay_seconds: 172_800,
   max_owner_delay_seconds: 172_800,
   max_recovery_delay_seconds: 604_800,
-  time_grid_seconds: 60,
   alert_delays_seconds: [600],
   watchtowers: [],
   max_config_change_tip: "10",

@@ -57,10 +57,6 @@ pub struct DelayParamsInfo {
     pub max_owner_delay_seconds: u64,
     /// The longest recovery delay any account may set, besides "never".
     pub max_recovery_delay_seconds: u64,
-    /// The grid a due time is rounded up to: a request's time plus a delay above zero, rounded
-    /// up to a multiple of this. With no delay the due time is the request's own time, not
-    /// rounded.
-    pub time_grid_seconds: u64,
     /// How long each alert level delays a follower's transfers, level 1 first: an alert names
     /// one of these levels, 1 to the list's length.
     pub alert_delays_seconds: Vec<u64>,
@@ -87,7 +83,6 @@ impl DelayParamsInfo {
             max_transfer_delay_seconds: bounds.max_transfer_delay_seconds(),
             max_owner_delay_seconds: bounds.max_owner_delay_seconds(),
             max_recovery_delay_seconds: bounds.max_recovery_delay_seconds(),
-            time_grid_seconds: bounds.time_grid().seconds(),
             alert_delays_seconds: params.alert_delays().steps().to_vec(),
             watchtowers: params
                 .watchtower_whitelist()

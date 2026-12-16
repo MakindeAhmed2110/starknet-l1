@@ -229,10 +229,9 @@ through them (`Executor::apply_kinds`, item 34):
       the owner's or of both, either of which replaces it, and replaces the guardian's own once the
       spacing has passed. The signed body starts with version 1, ends with its optional metadata (item
       36) and hashes under `SNPQ/TX/ACTION/v0`.
-    - **Time is on a grid.** Every time a rule computes from a request is `due(t, d)`: `t` itself when
-      `d` is 0, and otherwise `t + d` rounded up to the network's time grid (`ledger_core::TimeGrid`), so
-      that a block's timestamp, which its producer picks within a window, moves no due time across a grid
-      cell boundary it was not already on.
+    - **Deadlines use exact block seconds.** A request at `t` with delay `d` is due at
+      `t + d` (`ledger_core::due`). The first eligible block has a timestamp at or after
+      that second. A zero delay takes effect in the request block.
     - **A transfer waits** the longer of its account's transfer delay and the longest step among the
       alerts active at its block of the watchtowers its account names, never their sum
       (`ledger_core::action_wait`). With a wait of zero it pays in its block. With a longer one it
@@ -323,7 +322,7 @@ through them (`Executor::apply_kinds`, item 34):
     The values of these rules that are the network's to set, the same on every node
     (`ledger_core::DelayParams`, in the node's configuration as `delay_params`): the bounds on the delays
     an account may set (`ledger_core::DelayBounds`): the shortest and the longest transfer delay, the
-    longest owner delay, the longest recovery delay, and the time grid, checked together as `1 ≤ grid ≤
+    longest owner delay and the longest recovery delay, checked together as `1 ≤
     shortest transfer ≤ longest transfer ≤ longest owner ≤ longest recovery ≤ 365 days`; the table of
     alert steps, whose longest is at most 365 days and may exceed the longest transfer delay, since it
     caps how long an alert holds a transfer and not what an owner sets; the whitelist of watchtowers, at
@@ -335,8 +334,8 @@ through them (`Executor::apply_kinds`, item 34):
     at least the shortest (an account with no guardian may set any, none included); its owner delay is at
     most the longest; and its recovery delay is "never" or at most the longest. The first bound broken,
     in that order, is the refusal's reason. A devnet has a shortest transfer delay of 3 minutes, a
-    longest of 2 days, a grid of a minute and alert steps of 5, 10 and 20 minutes, where production has
-    30 minutes, 2 days, a minute and 6 hours, 1 day and 7 days; 365 days for the owner delay and the
+    longest of 2 days and alert steps of 5, 10 and 20 minutes, where production has
+    30 minutes, 2 days and 6 hours, 1 day and 7 days; 365 days for the owner delay and the
     recovery delay, up to three funded accounts as watchtowers (`docs/DEVNET.md`), tip caps of 1,000
     base units per unit of gas, and a release limit equal to the block gas limit; the last three are
     placeholders. Its shortest delay is above `F` (section 6.3), so a producer cannot skip one by
@@ -403,11 +402,11 @@ For the config in the state (sections 4.2 and 5.1; the node storage layout desig
     (`AccountConfig::in_force`), a function of the row, the records of the watchtowers the stored config
     names, and the timestamp: the stored config when the slot is empty or its change is not due, and the
     stored config with the change applied when the change is due. A change is due at a timestamp that
-    has reached its own due time, `due(requested at, delay)` on the network's time grid with the delay
+    has reached its own due time, `due(requested at, delay)` with the delay
     its signer set has in the stored config, unless an alert holds it: an alert of a watchtower the stored
     config names that is active at the timestamp and was raised in a block stamped before the change's
     own due time. An alert raised at or after that time holds nothing, so the watchtower records are read
-    only from the own due time to less than the longest alert step plus the grid after it. Nothing is
+    only from the own due time to less than the longest alert step after it. Nothing is
     written when a change becomes due: the row changes only when the account's next change request
     folds the due change into the stored config. A change that is due counts as an empty slot. A row
     whose pending change gives no config in force (it does not apply, a
@@ -476,15 +475,10 @@ step):
       transactions once, at the template's timestamp, and gives the template's gas, its release
       commitment, the transactions it leaves out and which of those failed; the list root is that
       of the transactions the template holds. The result is kept, without any state, and used
-      again while the tip, the selection and the cell of `TIME_GRID` the timestamp falls in are the
-      same. Each time the release phase and the transactions compare the timestamp against is the
-      start of a cell (a due time with a delay, which `TIME_GRID` rounds up), at most the parent's
-      timestamp (a due time with no delay, of a request in an earlier block), or the timestamp
-      itself (a due time with no delay, of a request in the block: a change of a guardian's config
-      that a later transaction the guardian co-signs reads, in force at any timestamp). So two
-      timestamps after the parent in one cell are on the same side of each, and the releases, the
-      transactions held and failed, their gas and the priority fees are the same. One result is
-      kept, and a stop of production does not discard it. A selected transaction that fails there is
+      again while the tip, the ordered selection and the exact timestamp stay the same.
+      Changing the timestamp by one second can change which releases are due and which
+      transactions are valid. A stop of production retains the last result.
+      A selected transaction that fails there is
       left out and dropped from the pool, as an evicted one is (`NodeMetrics::txs_dropped_in_template`),
       which is how a transaction that stopped being valid leaves a producer's pool when no tip change
       touched its sender; on a node that builds no template it stays until its nonce passes or its
@@ -2444,10 +2438,9 @@ block timestamps is only as long as those timestamps are honest.
   Bitcoin's "time-warp" (old timestamps after a period's last block) is not possible. Bitcoin's own rule, above the
   median of the previous 11 blocks, is not taken: it lets one producer stamp a block several
   intervals in the past.
-- **Validity:** `timestamp ≤ MAX_BLOCK_TIMESTAMP`, which is `u64::MAX` less two of the longest delay any network
-  allows (365 days). A failure is a protocol violation, and a genesis header stamped later is a configuration no
-  node starts with. A delay and a network's time grid are each at most 365 days, so every time a rule computes
-  from a block's timestamp, or from one a row stores, fits a `u64`: no rule handles a due time that overflows.
+- **Validity:** `timestamp ≤ MAX_BLOCK_TIMESTAMP`, which is `u64::MAX` minus 365 days in seconds.
+  This leaves room for every allowed delay. A later timestamp is a protocol violation.
+  A node refuses to start with a genesis header that exceeds this limit.
   Execution refuses a later time itself (`TxFailure::TimestampPastBound`), for a caller that names its own, and a
   stored row that holds a later time (of a request, or of an alert) does not decode.
 - **Local acceptance, not validity:** a node does not accept a block stamped more than `F` seconds ahead of its own

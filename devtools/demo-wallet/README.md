@@ -49,11 +49,11 @@ guardian if the account has one.
   the guardian sign, the owner delay when the owner signs alone. Until it is due the node refuses
   the account's transfers, and the account shows when that is. A later change replaces one that
   waits: at once if stronger signers sign it, and if the same ones do, once the network's
-  shortest transfer delay has passed since the first, rounded up to the network's time grid.
+  shortest transfer delay has passed since the first.
 - **Alerts.** A funded account that is one of the network's watchtowers has an Alert button. It
   raises the watchtower's alert to a level of the network's table, signed by the watchtower alone.
   An alert only rises: a level at or below the active one is refused, and it ends when it expires,
-  its level's step after it was first raised, rounded up to the network's time grid. While it is
+  its level's step after it was first raised. While it is
   active, a transfer of an account that follows the watchtower waits at least that step from its
   request, whatever the account's transfer delay, and a change of that account not yet due when
   the alert is raised, and due before the alert expires, waits until it does. The watchtower shows
@@ -176,8 +176,8 @@ account 0, and checks that each is included at the gas the signer previewed and 
 co-signed one waits for its release. Then that account cancels the transfer with a change that
 sets nothing, which the node must report dropped, and the account made on the spot sets an
 owner delay and follows a watchtower, in force from its block on. That watchtower then raises
-an alert, which its record must hold until the level's step after it was first raised, rounded
-up to the network's time grid, and the account made on the spot pays: though it has no transfer
+an alert, which its record must hold for the level's step from the initial raise. The account
+made on the spot then pays. Though it has no transfer
 delay, the transfer must wait at least the alert's step. When a rerun finds the watchtower's
 alert ending within four block intervals, too soon to check that wait, it sends no payment and
 exits with 2, not a pass: run it again once the alert has ended. It takes the node API's URL as its argument when that is not the default.

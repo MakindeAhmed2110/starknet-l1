@@ -21,8 +21,7 @@ use ledger_core::{
 use serde_json::{Value, json};
 use starknet_pq_api::hex_param::from_hex;
 use starknet_pq_devnet::chain_params::{
-    BASE_PRICE, ChainParams, FUNDED_BALANCE, FUNDED_TRANSFER_DELAY_SECS, TIME_GRID_SECS,
-    reward_address,
+    BASE_PRICE, ChainParams, FUNDED_BALANCE, FUNDED_TRANSFER_DELAY_SECS, reward_address,
 };
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, DevnetProducer, NODE_COMMIT, launch, run};
 use starknet_pq_devnet::local_miner::LocalMiner;
@@ -360,7 +359,6 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
                 "max_transfer_delay_seconds": 172_800,
                 "max_owner_delay_seconds": 31_536_000,
                 "max_recovery_delay_seconds": 31_536_000,
-                "time_grid_seconds": 60,
                 "alert_delays_seconds": [300, 600, 1_200],
                 // Funded accounts 2 and 4 of 8, in increasing order of address.
                 "watchtowers": watchtowers,
@@ -953,13 +951,12 @@ async fn an_alert_from_a_watchtower_is_pooled_and_mined() {
     miner.shutdown().await;
 
     // The watchtower's account shows the alert: raised at its block's timestamp, and ending
-    // at that time plus level 1's step, rounded up to the network's grid.
+    // at that time plus level 1's step.
     let raised_at = result(api, "spq_getBlock", json!({"block_id": block_hash})).await["timestamp"]
         .as_u64()
         .unwrap();
     let delay_params = &result(api, "spq_getNetwork", json!({})).await["delay_params"];
     let step = delay_params["alert_delays_seconds"][0].as_u64().unwrap();
-    let grid = delay_params["time_grid_seconds"].as_u64().unwrap();
     let account = result(
         api,
         "spq_getAccount",
@@ -971,7 +968,7 @@ async fn an_alert_from_a_watchtower_is_pooled_and_mined() {
         json!({
             "level": 1,
             "raised_at": raised_at,
-            "expires_at": (raised_at + step).next_multiple_of(grid),
+            "expires_at": raised_at + step,
         })
     );
 }
@@ -1070,10 +1067,7 @@ async fn a_transfer_that_waits_is_queued_until_its_release_time() {
         (&requested["release_commitment"], &requested["releases"]),
         (&json!(empty_root), &json!([]))
     );
-    // It queued the transfer, until the due time: the delay after the block, rounded up to
-    // the grid.
-    let due_time = (requested["timestamp"].as_u64().unwrap() + FUNDED_TRANSFER_DELAY_SECS)
-        .next_multiple_of(TIME_GRID_SECS);
+    let due_time = requested["timestamp"].as_u64().unwrap() + FUNDED_TRANSFER_DELAY_SECS;
     let with_bodies = result(
         api,
         "spq_getBlock",

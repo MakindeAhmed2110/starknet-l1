@@ -24,8 +24,8 @@ pub struct Template {
 /// The part of a template that takes work to find: the commitment to the outcomes of the
 /// block's release phase, the block's gas and its priority fees, all found by running the
 /// phase and then the ordered transactions from the parent's state at the block's timestamp,
-/// and the root of the transaction list. A template for the same parent, the same transactions and a
-/// timestamp in the same cell of the time grid has the same content, whoever it pays.
+/// and the root of the transaction list. A template for the same parent, the same transactions and the
+/// same timestamp has the same content, whoever it pays.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BlockContent {
     pub gas: GasAmount,
@@ -56,13 +56,8 @@ impl Template {
 /// The last block a producer worked out, kept so that the same block is not executed again
 /// (`docs/agents/ACCOUNT_TX_DESIGN.md`, 4.5): what the block holds and what its header
 /// carries, and none of the state. Two blocks on the same parent, from the same selection,
-/// stamped after the parent and in the same cell of the network's time grid hold the same
-/// transactions, have the same gas and commit to the same release outcomes. Each time a rule
-/// compares a block's timestamp against is the start of a cell (a due time with a delay,
-/// which [`ledger_core::TimeGrid::due`] rounds up to the grid), at most the parent's timestamp
-/// (a due time with no delay, of a request in an earlier block: that block's time, not
-/// rounded), or the block's own timestamp (a due time with no delay, of a request in the block
-/// itself, in force at once), so both timestamps fall on the same side of each.
+/// at the same timestamp have the same contents. A difference of one second
+/// can change release outcomes or which account policy is in force.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BuiltBlock {
     /// The tip the block extends.
@@ -70,8 +65,8 @@ pub struct BuiltBlock {
     /// The pool transactions the block was selected from, in the order of selection, without
     /// those that failed in it.
     pub selection: Vec<TxHash>,
-    /// The cell of the time grid the block was stamped in ([`ledger_core::TimeGrid::cell`]).
-    pub grid_cell: u64,
+    /// The exact timestamp used for execution.
+    pub timestamp: u64,
     /// The transactions of `selection` the block holds, in order: all but those left out
     /// without failing, which are the first that did not fit its gas with every one after it,
     /// and any whose priority fee would overflow the block's sum of priority fees. Each is
@@ -82,14 +77,14 @@ pub struct BuiltBlock {
 
 impl BuiltBlock {
     /// The transaction list and the content of a block on `parent` selected from `selection`,
-    /// in this order, and stamped in `grid_cell`, if this is that block; `None` for any other.
+    /// in this order, and stamped at `timestamp`, if this is that block; `None` for any other.
     pub fn block_for(
         &self,
         parent: BlockHash,
         selection: &[TxHash],
-        grid_cell: u64,
+        timestamp: u64,
     ) -> Option<(&[TxListEntry], BlockContent)> {
-        (self.parent == parent && self.selection == selection && self.grid_cell == grid_cell)
+        (self.parent == parent && self.selection == selection && self.timestamp == timestamp)
             .then_some((self.tx_list.as_slice(), self.content))
     }
 }
@@ -141,7 +136,7 @@ impl SharedTemplate {
     /// The shared part of the templates on `parent` stamped `timestamp`, in seconds since the
     /// Unix epoch, that hold `tx_list`, in this order, whose `content` is that of `parent`,
     /// `tx_list` and `timestamp`: computed, or taken from the block last worked out for the
-    /// same parent and selection in the same cell of the time grid ([`BuiltBlock::block_for`]).
+    /// same parent and selection at the same timestamp ([`BuiltBlock::block_for`]).
     pub fn new(
         parent: ChainTip,
         base_price: u64,

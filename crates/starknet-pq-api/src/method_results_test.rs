@@ -28,15 +28,13 @@ fn hex_of(byte: u8) -> String {
     format!("0x{}", format!("{byte:02x}").repeat(32))
 }
 
-/// A network's delay parameters with alert steps of 5, 10 and 20 minutes on a grid of a
-/// minute.
+/// A network's delay parameters with alert steps of 5, 10 and 20 minutes.
 fn delay_params() -> DelayParamsInfo {
     DelayParamsInfo {
         min_transfer_delay_seconds: 180,
         max_transfer_delay_seconds: 172_800,
         max_owner_delay_seconds: 31_536_000,
         max_recovery_delay_seconds: 31_536_000,
-        time_grid_seconds: 60,
         alert_delays_seconds: vec![300, 600, 1_200],
         watchtowers: vec![hex_of(9)],
         max_config_change_tip: "1000".to_owned(),
@@ -145,7 +143,7 @@ fn an_address_without_a_record_does_not_exist() {
 }
 
 #[test]
-fn test_an_account_shows_its_last_alert_and_when_it_expires_on_the_grid() {
+fn test_an_account_shows_its_last_alert_and_when_it_expires() {
     let watchtower = |alert_level, alert_raised_at| AccountAtTip {
         tip: tip(4),
         record: AccountRecord {
@@ -166,13 +164,11 @@ fn test_an_account_shows_its_last_alert_and_when_it_expires_on_the_grid() {
     };
     // Never raised: no alert.
     assert_eq!(alert_of(&watchtower(AlertLevel::None, 0)), Ok(json!(null)));
-    // Level 2 is the second step, 600 s; raised at 1_000_030, it ends at 1_000_630 rounded up
-    // to the minute.
+    // Level 2 is the second step, 600 s; raised at 1_000_030, it ends at 1_000_630.
     assert_eq!(
         alert_of(&watchtower(AlertLevel::Medium, 1_000_030)),
-        Ok(json!({"level": 2, "raised_at": 1_000_030, "expires_at": 1_000_680}))
+        Ok(json!({"level": 2, "raised_at": 1_000_030, "expires_at": 1_000_630}))
     );
-    // On the grid already, the expiry is the step's end itself.
     assert_eq!(
         alert_of(&watchtower(AlertLevel::Low, 1_000_020)),
         Ok(json!({"level": 1, "raised_at": 1_000_020, "expires_at": 1_000_320}))
