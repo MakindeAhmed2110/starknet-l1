@@ -2866,6 +2866,10 @@ fold output   BLAKE2s(circuit_hash_left ‖ output_left ‖ circuit_hash_right �
   transaction list names (item 35). A covered record must have the bits of those keys under the configs in
   force at the transaction's point in its block (8.3, item 34).
 - **Not a proof of execution.** This one proves which keys signed, and names no header and no state.
+- **SHA-256 compression.** The circuit library constrains one 64-byte
+  block at a time and returns the next eight chaining words. The caller
+  supplies the padding and big-endian words. The authorization proof formats
+  below do not yet use this primitive.
 - **Format.** A one-byte tag fixes the circuit and its parameters, and a node accepts only its network's. Tag 0
   is the standard format (`AuthorizationProofConfig::STANDARD`: 99 signatures per leaf, the most its 2^25-row
   trace holds, under folds on a 2^23-row trace, FRI at blowup 2 with 153 queries and 27 bits of grinding:
