@@ -55,20 +55,20 @@ struct WorkBoard {
     changed: Condvar,
 }
 
-#[derive(Debug)]
-struct PostedWork {
-    /// `None`: the threads are idle.
-    work: Option<AuxWork>,
-    /// Set when the pool is dropped: the threads end.
-    is_closed: bool,
-}
-
 impl WorkBoard {
     /// The posted work. A thread that panicked held no half-written value: every write under
     /// the lock is one assignment, so a poisoned lock is read as it is.
     fn lock(&self) -> MutexGuard<'_, PostedWork> {
         self.posted.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+#[derive(Debug)]
+struct PostedWork {
+    /// `None`: the threads are idle.
+    work: Option<AuxWork>,
+    /// Set when the pool is dropped: the threads end.
+    is_closed: bool,
 }
 
 /// The handle of the threads (see the module documentation). Dropping it ends them.

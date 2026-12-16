@@ -75,6 +75,26 @@ impl ChainIndex {
         self.tip
     }
 
+    /// The tip's timestamp, in seconds since the Unix epoch: the time admission judges a
+    /// transaction at.
+    pub(crate) fn tip_timestamp(&self) -> u64 {
+        self.get(self.tip().hash)
+            .expect("tip is stored")
+            .header
+            .timestamp
+    }
+
+    /// The timestamp of a block this node would build on the tip at `now`, both in seconds
+    /// since the Unix epoch: `now`, or one second after the tip's where the tip is stamped at
+    /// `now` or ahead of it, since every header is stamped after its parent.
+    pub(crate) fn next_block_timestamp(&self, now: u64) -> u64 {
+        // One second after a tip stamped `MAX_BLOCK_TIMESTAMP` is past what a block may be
+        // stamped: execution refuses it, so nothing is built on that tip.
+        now.max(self.tip_timestamp().checked_add(1).expect(
+            "a stored header's timestamp is at most MAX_BLOCK_TIMESTAMP, which is below u64::MAX",
+        ))
+    }
+
     pub fn get(&self, block_hash: BlockHash) -> Option<&StoredHeader> {
         self.blocks.get(&block_hash)
     }

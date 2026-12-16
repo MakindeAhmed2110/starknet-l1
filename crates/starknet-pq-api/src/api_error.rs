@@ -5,6 +5,7 @@ use jsonrpsee::types::ErrorObjectOwned;
 use jsonrpsee::types::error::INTERNAL_ERROR_CODE;
 use ledger_core::{AlertLevel, GasPrice, SignerSet};
 use serde_json::{Value, json};
+use starknet_pq_net::service::ServiceStopped;
 use starknet_pq_p2p::hash::{Address, TxHash};
 
 use crate::hex_param::to_hex;
@@ -185,6 +186,12 @@ impl ApiError {
             | Self::WaitingFull
             | Self::NodeStopped => None,
         }
+    }
+}
+
+impl From<ServiceStopped> for ApiError {
+    fn from(_: ServiceStopped) -> Self {
+        Self::NodeStopped
     }
 }
 

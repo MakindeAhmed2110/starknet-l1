@@ -1290,14 +1290,17 @@ fn test_a_state_row_touches_the_account_it_is_under_and_a_row_of_the_queue_touch
 fn the_next_block_is_stamped_now_or_a_second_after_a_tip_that_is_not_before_now() {
     let node = new_node();
     let tip_timestamp = node.config().genesis.timestamp;
-    assert_eq!(node.next_block_timestamp(NOW), NOW);
+    assert_eq!(node.chain().next_block_timestamp(NOW), NOW);
     assert_eq!(
-        node.next_block_timestamp(tip_timestamp + 1),
+        node.chain().next_block_timestamp(tip_timestamp + 1),
         tip_timestamp + 1
     );
-    assert_eq!(node.next_block_timestamp(tip_timestamp), tip_timestamp + 1);
     assert_eq!(
-        node.next_block_timestamp(tip_timestamp - 60),
+        node.chain().next_block_timestamp(tip_timestamp),
+        tip_timestamp + 1
+    );
+    assert_eq!(
+        node.chain().next_block_timestamp(tip_timestamp - 60),
         tip_timestamp + 1
     );
 }
@@ -7389,7 +7392,7 @@ fn a_candidate_whose_income_passes_the_largest_amount_is_refused() {
     // The refusal remembered nothing: the address has no candidate, and the book holds the
     // one of the first address alone.
     let refused = Candidate::new(
-        Arc::clone(node.producer_template().unwrap()),
+        Arc::clone(node.producer.as_ref().unwrap().shared_template().unwrap()),
         address(51),
         NOW + 1,
     );

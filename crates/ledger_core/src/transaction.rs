@@ -3,6 +3,8 @@
 
 use core::fmt;
 use core::ops::{Deref, DerefMut};
+#[cfg(feature = "serde")]
+use serde::{Serialize, Serializer};
 
 use crate::encoding::{BoundedVec, Decode, DecodeError, Encode, Reader};
 use crate::hash::{DIGEST_LEN, Digest};
@@ -126,6 +128,14 @@ impl Encode for Amount {
 impl Decode for Amount {
     fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         reader.read_u128().map(Self)
+    }
+}
+
+#[cfg(feature = "serde")]
+/// The amount in base units, as a decimal string.
+impl Serialize for Amount {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(&self.0)
     }
 }
 

@@ -139,6 +139,36 @@ impl AccountPolicy {
     }
 }
 
+impl Encode for AccountPolicy {
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        self.keys.encode_to(out);
+        self.transfer_triplets.encode_to(out);
+        self.change_config_triplets.encode_to(out);
+        encode_option(self.guardian.as_ref(), out);
+        self.watchers.encode_to(out);
+        encode_option(self.threshold_as_guardian.as_ref(), out);
+        encode_option(self.threshold_as_watcher.as_ref(), out);
+    }
+}
+
+impl Decode for AccountPolicy {
+    fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Self::new(
+            BoundedVec::decode_named(reader, "AccountPolicy.keys")?,
+            BoundedVec::decode_named(reader, "AccountPolicy.transfer_triplets")?,
+            BoundedVec::decode_named(reader, "AccountPolicy.change_config_triplets")?,
+            decode_option(reader, "AccountPolicy.guardian")?,
+            BoundedVec::decode_named(reader, "AccountPolicy.watchers")?,
+            decode_option(reader, "AccountPolicy.threshold_as_guardian")?,
+            decode_option(reader, "AccountPolicy.threshold_as_watcher")?,
+        )
+        .map_err(|error| DecodeError::Invalid {
+            type_name: "AccountPolicy",
+            reason: error.reason(),
+        })
+    }
+}
+
 /// The policy at one point in a block. Only an absent configuration uses the initial
 /// policy. Its key is established by the signer's address, so it has no stored key list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -273,36 +303,6 @@ impl fmt::Display for PolicyError {
 }
 
 impl std::error::Error for PolicyError {}
-
-impl Encode for AccountPolicy {
-    fn encode_to(&self, out: &mut Vec<u8>) {
-        self.keys.encode_to(out);
-        self.transfer_triplets.encode_to(out);
-        self.change_config_triplets.encode_to(out);
-        encode_option(self.guardian.as_ref(), out);
-        self.watchers.encode_to(out);
-        encode_option(self.threshold_as_guardian.as_ref(), out);
-        encode_option(self.threshold_as_watcher.as_ref(), out);
-    }
-}
-
-impl Decode for AccountPolicy {
-    fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        Self::new(
-            BoundedVec::decode_named(reader, "AccountPolicy.keys")?,
-            BoundedVec::decode_named(reader, "AccountPolicy.transfer_triplets")?,
-            BoundedVec::decode_named(reader, "AccountPolicy.change_config_triplets")?,
-            decode_option(reader, "AccountPolicy.guardian")?,
-            BoundedVec::decode_named(reader, "AccountPolicy.watchers")?,
-            decode_option(reader, "AccountPolicy.threshold_as_guardian")?,
-            decode_option(reader, "AccountPolicy.threshold_as_watcher")?,
-        )
-        .map_err(|error| DecodeError::Invalid {
-            type_name: "AccountPolicy",
-            reason: error.reason(),
-        })
-    }
-}
 
 #[cfg(test)]
 #[path = "account_policy_test.rs"]

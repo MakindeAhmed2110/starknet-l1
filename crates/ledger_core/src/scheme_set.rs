@@ -17,28 +17,6 @@ pub struct SchemeSet {
     members: u16,
 }
 
-/// Why a list of schemes is not a [`SchemeSet`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SchemeSetError {
-    /// The list names no scheme.
-    Empty,
-    /// The list names this scheme more than once.
-    Repeated(SignatureScheme),
-}
-
-impl fmt::Display for SchemeSetError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Empty => write!(formatter, "no signature scheme"),
-            Self::Repeated(scheme) => {
-                write!(formatter, "signature scheme {scheme} named more than once")
-            }
-        }
-    }
-}
-
-impl std::error::Error for SchemeSetError {}
-
 impl SchemeSet {
     /// The set of `schemes`, in any order.
     ///
@@ -93,23 +71,6 @@ impl SchemeSet {
     }
 }
 
-/// The bit of `scheme` in [`SchemeSet::members`]: its position in [`SignatureScheme::ALL`].
-const fn bit_of(scheme: SignatureScheme) -> u16 {
-    let mut position = 0;
-    while position < SignatureScheme::ALL.len() {
-        if matches_scheme(SignatureScheme::ALL[position], scheme) {
-            return 1 << position;
-        }
-        position += 1;
-    }
-    panic!("every scheme is in SignatureScheme::ALL");
-}
-
-/// `left == right`, in a `const fn`, where `PartialEq` cannot be called.
-const fn matches_scheme(left: SignatureScheme, right: SignatureScheme) -> bool {
-    left as u8 == right as u8
-}
-
 /// The members' names in tag order, joined by commas: `SLH-DSA-SHA2-128s,SLH-BLAKE2s-128s`. One
 /// shows as its name alone.
 impl fmt::Display for SchemeSet {
@@ -129,6 +90,45 @@ impl fmt::Debug for SchemeSet {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(formatter, "SchemeSet[{self}]")
     }
+}
+
+/// Why a list of schemes is not a [`SchemeSet`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SchemeSetError {
+    /// The list names no scheme.
+    Empty,
+    /// The list names this scheme more than once.
+    Repeated(SignatureScheme),
+}
+
+impl fmt::Display for SchemeSetError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Empty => write!(formatter, "no signature scheme"),
+            Self::Repeated(scheme) => {
+                write!(formatter, "signature scheme {scheme} named more than once")
+            }
+        }
+    }
+}
+
+impl std::error::Error for SchemeSetError {}
+
+/// The bit of `scheme` in [`SchemeSet::members`]: its position in [`SignatureScheme::ALL`].
+const fn bit_of(scheme: SignatureScheme) -> u16 {
+    let mut position = 0;
+    while position < SignatureScheme::ALL.len() {
+        if matches_scheme(SignatureScheme::ALL[position], scheme) {
+            return 1 << position;
+        }
+        position += 1;
+    }
+    panic!("every scheme is in SignatureScheme::ALL");
+}
+
+/// `left == right`, in a `const fn`, where `PartialEq` cannot be called.
+const fn matches_scheme(left: SignatureScheme, right: SignatureScheme) -> bool {
+    left as u8 == right as u8
 }
 
 #[cfg(test)]

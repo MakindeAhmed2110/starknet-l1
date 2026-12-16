@@ -48,23 +48,6 @@ struct Process {
     stderr_path: PathBuf,
 }
 
-/// The `spq-devnet` binary. cargo sets its path at compile time; nextest also sets it at run time
-/// to where it unpacked an archive of the tests, which may be another machine than the build.
-fn spq_devnet_binary() -> PathBuf {
-    std::env::var_os("CARGO_BIN_EXE_spq-devnet").map_or_else(
-        || PathBuf::from(env!("CARGO_BIN_EXE_spq-devnet")),
-        PathBuf::from,
-    )
-}
-
-/// The `spq-miner` binary, found as `spq-devnet` is.
-fn spq_miner_binary() -> PathBuf {
-    std::env::var_os("CARGO_BIN_EXE_spq-miner").map_or_else(
-        || PathBuf::from(env!("CARGO_BIN_EXE_spq-miner")),
-        PathBuf::from,
-    )
-}
-
 impl Process {
     /// Starts a node, `spq-devnet <command>` with the network's flags, `--data-dir <data_dir>`
     /// and `flags`; its stderr goes to `<data_dir>.<run>.log`.
@@ -186,6 +169,23 @@ impl Drop for Process {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+/// The `spq-devnet` binary. cargo sets its path at compile time; nextest also sets it at run time
+/// to where it unpacked an archive of the tests, which may be another machine than the build.
+fn spq_devnet_binary() -> PathBuf {
+    std::env::var_os("CARGO_BIN_EXE_spq-devnet").map_or_else(
+        || PathBuf::from(env!("CARGO_BIN_EXE_spq-devnet")),
+        PathBuf::from,
+    )
+}
+
+/// The `spq-miner` binary, found as `spq-devnet` is.
+fn spq_miner_binary() -> PathBuf {
+    std::env::var_os("CARGO_BIN_EXE_spq-miner").map_or_else(
+        || PathBuf::from(env!("CARGO_BIN_EXE_spq-miner")),
+        PathBuf::from,
+    )
 }
 
 /// The value of `name=value` among the line's words.

@@ -42,26 +42,6 @@ pub struct ReplacementBid {
     pub priority: GasPrice,
 }
 
-/// Why a competing bid cannot take the existing bid's place.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ReplacementRefusal {
-    /// Lower action rank, longer delay, or an unattainable minimum fee.
-    NotAllowed,
-    /// A required increase was possible but the new bid fell short.
-    MarginNotMet,
-}
-
-impl fmt::Display for ReplacementRefusal {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::NotAllowed => formatter.write_str("replacement is not allowed"),
-            Self::MarginNotMet => formatter.write_str("replacement fee increase is insufficient"),
-        }
-    }
-}
-
-impl std::error::Error for ReplacementRefusal {}
-
 impl ReplacementBid {
     /// Compare a new bid with a valid pooled bid of the same sender and nonce.
     /// Recheck the old bid at the same timestamp before calling. A stale bid
@@ -99,6 +79,26 @@ impl ReplacementBid {
         Ok(())
     }
 }
+
+/// Why a competing bid cannot take the existing bid's place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReplacementRefusal {
+    /// Lower action rank, longer delay, or an unattainable minimum fee.
+    NotAllowed,
+    /// A required increase was possible but the new bid fell short.
+    MarginNotMet,
+}
+
+impl fmt::Display for ReplacementRefusal {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotAllowed => formatter.write_str("replacement is not allowed"),
+            Self::MarginNotMet => formatter.write_str("replacement fee increase is insufficient"),
+        }
+    }
+}
+
+impl std::error::Error for ReplacementRefusal {}
 
 /// Smallest strictly higher bid meeting the percentage, or `None` when no
 /// `u128` can reach it. Divide first to avoid overflowing a representable

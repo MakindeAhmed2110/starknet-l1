@@ -138,6 +138,15 @@ impl Peer {
             || !self.sync_queue.is_empty()
             || !self.sync_in_flight.is_empty()
     }
+
+    /// Drop this peer's queued headers and the transaction requests tied to them.
+    pub(crate) fn abandon_header_queue(&mut self) {
+        self.header_queue.clear();
+        self.tx_ids_in_flight.clear();
+        self.queued_aux_pows.clear();
+        self.headers_paused = false;
+        self.last_header = None;
+    }
 }
 
 /// A transaction requested from a peer, with the other announcers to fall back on (design

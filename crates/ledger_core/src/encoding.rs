@@ -22,7 +22,6 @@
 use core::fmt;
 
 use crate::RoleListError;
-use crate::hash::{DIGEST_LEN, Digest};
 
 /// Why a byte string is not the canonical encoding of the expected value.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -317,53 +316,9 @@ macro_rules! encode_integer {
 
 encode_integer!(u8 => read_u8, u16 => read_u16, u32 => read_u32, u64 => read_u64, u128 => read_u128);
 
-impl Encode for Digest {
-    fn encode_to(&self, out: &mut Vec<u8>) {
-        out.extend_from_slice(self.as_bytes());
-    }
-}
-
-impl Decode for Digest {
-    fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        Ok(Self(reader.take_array::<DIGEST_LEN>()?))
-    }
-}
-
 /// A byte string of at most `MAX` bytes.
 #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
 pub struct BoundedBytes<const MAX: usize>(Vec<u8>);
-
-/// A value was longer than its cap.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct OverCapError {
-    /// The value's length: bytes for a [`BoundedBytes`], items for a [`BoundedVec`].
-    pub len: usize,
-    /// The cap, in the same unit as `len`.
-    pub cap: usize,
-}
-
-impl fmt::Display for OverCapError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            formatter,
-            "length {} is above the cap {}",
-            self.len, self.cap
-        )
-    }
-}
-
-impl std::error::Error for OverCapError {}
-
-/// Check the length once when taking ownership of a list.
-fn bounded<T>(items: Vec<T>, cap: usize) -> Result<Vec<T>, OverCapError> {
-    if items.len() > cap {
-        return Err(OverCapError {
-            len: items.len(),
-            cap,
-        });
-    }
-    Ok(items)
-}
 
 impl<const MAX: usize> BoundedBytes<MAX> {
     /// Wraps `bytes`, rejecting more than `MAX` bytes.
@@ -413,6 +368,38 @@ impl<const MAX: usize> Decode for BoundedBytes<MAX> {
     fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Self::decode_named(reader, "BoundedBytes")
     }
+}
+
+/// A value was longer than its cap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OverCapError {
+    /// The value's length: bytes for a [`BoundedBytes`], items for a [`BoundedVec`].
+    pub len: usize,
+    /// The cap, in the same unit as `len`.
+    pub cap: usize,
+}
+
+impl fmt::Display for OverCapError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "length {} is above the cap {}",
+            self.len, self.cap
+        )
+    }
+}
+
+impl std::error::Error for OverCapError {}
+
+/// Check the length once when taking ownership of a list.
+fn bounded<T>(items: Vec<T>, cap: usize) -> Result<Vec<T>, OverCapError> {
+    if items.len() > cap {
+        return Err(OverCapError {
+            len: items.len(),
+            cap,
+        });
+    }
+    Ok(items)
 }
 
 /// A vector of at most `MAX` items. The declared cap determines the count width.

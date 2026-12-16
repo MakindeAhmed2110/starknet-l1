@@ -383,26 +383,6 @@ pub struct WalletAccount {
     guardian: Option<Guardian>,
 }
 
-/// The guardian of a wallet account, as the wallet signs for it: its key, which signs alone,
-/// and the definition it requests. When the guardian is not an account of the wallet, the
-/// wallet does not read its config in force: it signs with this key and takes this definition
-/// as that config. When it is one, the wallet signs as the guardian's own config in force asks
-/// instead ([`Wallet::observe_config`]).
-struct Guardian {
-    key: Arc<SigningKey>,
-    address: Address,
-    definition: AccountDefinition,
-    /// What a recovery the guardian signs does ([`Order::Recover`]); `None` when the wallet
-    /// sends no recovery of the account.
-    recovery: Option<Recovery>,
-}
-
-/// A recovery of a wallet account, as the wallet sends it.
-struct Recovery {
-    /// The key the recovery makes the account's one key.
-    key: Arc<SigningKey>,
-}
-
 impl WalletAccount {
     /// The account at the hash of `key`, signed for by `key`, with no guardian.
     ///
@@ -512,6 +492,26 @@ impl WalletAccount {
     }
 }
 
+/// The guardian of a wallet account, as the wallet signs for it: its key, which signs alone,
+/// and the definition it requests. When the guardian is not an account of the wallet, the
+/// wallet does not read its config in force: it signs with this key and takes this definition
+/// as that config. When it is one, the wallet signs as the guardian's own config in force asks
+/// instead ([`Wallet::observe_config`]).
+struct Guardian {
+    key: Arc<SigningKey>,
+    address: Address,
+    definition: AccountDefinition,
+    /// What a recovery the guardian signs does ([`Order::Recover`]); `None` when the wallet
+    /// sends no recovery of the account.
+    recovery: Option<Recovery>,
+}
+
+/// A recovery of a wallet account, as the wallet sends it.
+struct Recovery {
+    /// The key the recovery makes the account's one key.
+    key: Arc<SigningKey>,
+}
+
 /// Checks that `key` signs for an account of `definition` alone: the definition lists its hash,
 /// at a threshold of 1.
 fn check_signs_alone(
@@ -619,19 +619,6 @@ pub struct UnsignedOrder {
     signers: OrderSigners,
 }
 
-/// The keys that sign an order, one per signature of its body's signer set: the account's key
-/// that its config in force lists, the guardian's, or both.
-type OrderSigners = BySignerSet<Arc<SigningKey>>;
-
-/// A signed order, with the nonce of its account that it was signed at.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SignedOrder {
-    pub transaction: Transaction,
-    pub nonce: Nonce,
-    /// The sum of the order's transfer amounts; zero for a change.
-    amounts: Amount,
-}
-
 impl UnsignedOrder {
     /// Signs the order with its account's key, and with its guardian's when the guardian
     /// co-signs it, a transfer of an account that has one; a recovery with the guardian's key
@@ -653,6 +640,19 @@ impl UnsignedOrder {
             amounts: self.amounts,
         })
     }
+}
+
+/// The keys that sign an order, one per signature of its body's signer set: the account's key
+/// that its config in force lists, the guardian's, or both.
+type OrderSigners = BySignerSet<Arc<SigningKey>>;
+
+/// A signed order, with the nonce of its account that it was signed at.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignedOrder {
+    pub transaction: Transaction,
+    pub nonce: Nonce,
+    /// The sum of the order's transfer amounts; zero for a change.
+    amounts: Amount,
 }
 
 /// The wallet's figures.

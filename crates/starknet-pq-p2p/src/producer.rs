@@ -6,6 +6,7 @@ use ledger_core::{GasAmount, GasPrice};
 
 use crate::block::BlockHeader;
 use crate::hash::{Address, BlockHash, Digest, TxHash};
+use crate::pool::TxPool;
 use crate::storage::ChainTip;
 use crate::tx_list_entry::TxListEntry;
 use crate::units::Height;
@@ -19,6 +20,21 @@ pub struct Template {
     pub header: BlockHeader,
     /// Each transaction's ID with the key hashes of the copy the block holds.
     pub tx_list: Vec<TxListEntry>,
+}
+
+impl Template {
+    /// Whether `other` is the same block up to its `timestamp`.
+    pub fn same_block(&self, other: &Self) -> bool {
+        self.tx_list == other.tx_list
+            && Self::fixed_fields(&self.header) == Self::fixed_fields(&other.header)
+    }
+
+    fn fixed_fields(header: &BlockHeader) -> BlockHeader {
+        BlockHeader {
+            timestamp: 0,
+            ..*header
+        }
+    }
 }
 
 /// The part of a template that takes work to find: the commitment to the outcomes of the
@@ -36,21 +52,6 @@ pub struct BlockContent {
     /// `u128::MAX` is not a block: the transaction that would take it there is left out
     /// ([`crate::executor::Executor::block_fields`]).
     pub priority_fees: u128,
-}
-
-impl Template {
-    /// Whether `other` is the same block up to its `timestamp`.
-    pub fn same_block(&self, other: &Self) -> bool {
-        self.tx_list == other.tx_list
-            && Self::fixed_fields(&self.header) == Self::fixed_fields(&other.header)
-    }
-
-    fn fixed_fields(header: &BlockHeader) -> BlockHeader {
-        BlockHeader {
-            timestamp: 0,
-            ..*header
-        }
-    }
 }
 
 /// The last block a producer worked out, kept so that the same block is not executed again
@@ -177,6 +178,11 @@ impl SharedTemplate {
             header: self.header(reward_address),
             tx_list: self.tx_list,
         }
+    }
+
+    /// A replacement or eviction can invalidate a template before its next refresh.
+    pub(crate) fn all_in_pool(&self, pool: &TxPool) -> bool {
+        self.tx_list.iter().all(|entry| pool.contains(entry.tx_id))
     }
 }
 

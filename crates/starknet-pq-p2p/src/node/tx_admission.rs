@@ -3,7 +3,7 @@
 //! aging out.
 
 use core::cmp::Ordering;
-use ledger_core::{GasAmount, GasPrice};
+use ledger_core::GasAmount;
 
 use crate::hash::{Address, TxHash};
 use crate::message::Message;
@@ -125,7 +125,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         match self.executor.check_action_at_tip(
             &self.storage,
             &self.config.execution_params(),
-            self.tip_timestamp(),
+            self.chain.tip_timestamp(),
             transaction.action_body(),
             TxListEntry::of_transaction(transaction).keys,
         ) {
@@ -208,8 +208,9 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             {
                 Ordering::Greater => true,
                 Ordering::Equal => {
-                    self.bumps(body.price, pooled.price)
-                        && self.bumps(body.priority, pooled.priority)
+                    let margin = self.config.replace_bump_percent;
+                    is_bumped(body.price, pooled.price, margin)
+                        && is_bumped(body.priority, pooled.priority, margin)
                 }
                 Ordering::Less => false,
             },
@@ -378,11 +379,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             Placement::Refused(_) => self.metrics.txs_refused += 1,
         }
         placement
-    }
-
-    /// Whether `new` is above `old` by at least the replacement margin (`replace_bump`).
-    fn bumps(&self, new: GasPrice, old: GasPrice) -> bool {
-        is_bumped(new, old, self.config.replace_bump_percent)
     }
 
     /// Puts a transaction in the pool: memory, tables, the announcement and the template.

@@ -172,209 +172,6 @@ pub struct ChainParams {
     pub difficulty_period_blocks: Option<u64>,
 }
 
-/// The accounts a devnet's genesis state funds, with their signing keys: a devnet account's
-/// key is derived from the network id, so anyone can sign for it. Deriving the keys takes a
-/// moment under the hash-based schemes, so this is built once and shared.
-///
-/// Each account starts at the hash of its public key. Every other account,
-/// those of odd index, has account 0 as its guardian and transfers that wait
-/// [`FUNDED_TRANSFER_DELAY_SECS`], or [`ChainParams::long_delay_secs`] for those of index 3
-/// modulo 4. Account [`RECOVERED_ACCOUNT_INDEX`] alone has recovery on, and a recovery key
-/// anyone can derive too. The transaction simulator installs non-default policies at nonce
-/// zero.
-pub struct FundedAccounts {
-    keys: Vec<Arc<SigningKey>>,
-    /// The intended definition of each account, in account order.
-    definitions: Vec<AccountDefinition>,
-    /// The key a recovery of account [`RECOVERED_ACCOUNT_INDEX`] installs; `None` when the
-    /// network does not fund that account.
-    recovery_key: Option<Arc<SigningKey>>,
-}
-
-impl FundedAccounts {
-    /// The `params.num_funded_accounts` accounts of `params`' network, account `index` being
-    /// [`ChainParams::funded_account`]`(index)`. An account is the same whatever the number of
-    /// accounts, and an account of a scheme and an index among that scheme's accounts is the
-    /// same whatever the other schemes of the network. The keys are derived on every core the
-    /// process may use: under the hash-based schemes one takes tens of milliseconds. The
-    /// recovery key is of the recovered account's scheme, and derived as a funded key is, from
-    /// `H(RECOVERY_KEY_TAG, network id, RECOVERED_ACCOUNT_INDEX, counter)`.
-    pub fn new(params: &ChainParams) -> Self {
-        let key = |index: u64| {
-            let (scheme, scheme_index) = params.funded_account(index);
-            let seed = params.funded_seed(scheme, scheme_index);
-            let key =
-                SigningKey::from_seed(scheme, &seed).expect("the seed has the scheme's length");
-            Arc::new(key)
-        };
-        let num_accounts = params.num_funded_accounts;
-        let num_threads = std::thread::available_parallelism()
-            .map_or(1, |parallelism| parallelism.get() as u64)
-            .min(num_accounts.max(1));
-        // Thread `thread` derives the accounts `thread`, `thread + num_threads`, and so on.
-        let per_thread: Vec<Vec<Arc<SigningKey>>> = std::thread::scope(|scope| {
-            let derivations: Vec<_> = (0..num_threads)
-                .map(|thread| {
-                    let key = &key;
-                    scope.spawn(move || {
-                        (thread..num_accounts)
-                            .step_by(num_threads as usize)
-                            .map(key)
-                            .collect()
-                    })
-                })
-                .collect();
-            derivations
-                .into_iter()
-                .map(|derivation| derivation.join().expect("deriving a key does not panic"))
-                .collect()
-        });
-        let keys: Vec<Arc<SigningKey>> = (0..num_accounts)
-            .map(|index| {
-                let thread = (index % num_threads) as usize;
-                let position = (index / num_threads) as usize;
-                Arc::clone(&per_thread[thread][position])
-            })
-            .collect();
-        let mut definitions: Vec<AccountDefinition> = Vec::with_capacity(keys.len());
-        for (index, key) in (0..num_accounts).zip(&keys) {
-            let guardian = || keys[0].address();
-            let definition = funded_definition(
-                index,
-                key.public_key().key_hash(),
-                params.long_delay_secs(),
-                guardian,
-            );
-            definitions.push(definition);
-        }
-        let recovery_key = (RECOVERED_ACCOUNT_INDEX < num_accounts).then(|| {
-            let (scheme, _) = params.funded_account(RECOVERED_ACCOUNT_INDEX);
-            let seed = params.seed(RECOVERY_KEY_TAG, scheme, RECOVERED_ACCOUNT_INDEX);
-            let key =
-                SigningKey::from_seed(scheme, &seed).expect("the seed has the scheme's length");
-            Arc::new(key)
-        });
-        Self {
-            keys,
-            definitions,
-            recovery_key,
-        }
-    }
-
-    pub fn len(&self) -> usize {
-        self.keys.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.keys.is_empty()
-    }
-
-    /// The signing key of account `index`.
-    pub fn key(&self, index: usize) -> &SigningKey {
-        &self.keys[index]
-    }
-
-    /// The key a recovery of account `index` installs: `None` but for
-    /// [`RECOVERED_ACCOUNT_INDEX`] when the network funds it.
-    pub fn recovery_key(&self, index: usize) -> Option<&SigningKey> {
-        self.recovery_key
-            .as_deref()
-            .filter(|_| index as u64 == RECOVERED_ACCOUNT_INDEX)
-    }
-
-    /// The address funded at genesis, independent of the policy the transaction simulator
-    /// installs.
-    pub fn address(&self, index: usize) -> Address {
-        self.keys[index].address()
-    }
-
-    /// The definition intended for this account after setup.
-    pub fn definition(&self, index: usize) -> &AccountDefinition {
-        &self.definitions[index]
-    }
-
-    /// The accounts as a wallet of the `starknet-pq-wallet` library holds them, with their
-    /// intended definitions, guardians and recovery keys.
-    pub fn wallet_accounts(&self) -> Vec<WalletAccount> {
-        let mut accounts: Vec<WalletAccount> = Vec::with_capacity(self.keys.len());
-        for (index, (key, definition)) in self.keys.iter().zip(&self.definitions).enumerate() {
-            let account = match accounts.first() {
-                Some(guardian) if definition.guardian().is_some() => {
-                    let account = WalletAccount::with_guardian(
-                        Arc::clone(key),
-                        definition.clone(),
-                        guardian,
-                    )
-                    .expect(
-                        "a funded account with a guardian lists its key alone, at a threshold \
-                         of 1, and names account 0",
-                    );
-                    match &self.recovery_key {
-                        Some(recovery_key) if index as u64 == RECOVERED_ACCOUNT_INDEX => account
-                            .with_recovery_key(Arc::clone(recovery_key))
-                            .expect("the recovered account has a guardian and a recovery delay"),
-                        _ => account,
-                    }
-                }
-                _ => WalletAccount::new(Arc::clone(key), definition.clone()).expect(
-                    "a funded account of even index lists its key alone, at a threshold of 1, \
-                     and names no guardian",
-                ),
-            };
-            accounts.push(account);
-        }
-        accounts
-    }
-
-    /// The state after genesis: every account holds [`FUNDED_BALANCE`].
-    pub fn genesis_accounts(&self) -> Vec<(Address, u128)> {
-        self.keys
-            .iter()
-            .map(|key| (key.address(), FUNDED_BALANCE))
-            .collect()
-    }
-}
-
-/// Whether funded account `index` is one whose transfers and owner's config changes wait
-/// [`ChainParams::long_delay_secs`]: one of index 3 modulo 4.
-pub const fn has_long_delay(index: u64) -> bool {
-    index % 4 == 3
-}
-
-/// The definition of funded account `index`, whose key has the hash `key_hash`. The key signs
-/// alone, and no watchtower is named. An account of even index transfers at once and has no
-/// guardian. One of odd index has `guardian()`, account 0's address, as its guardian; its
-/// transfers and its owner's config changes wait [`FUNDED_TRANSFER_DELAY_SECS`], or
-/// `long_delay_secs` seconds if it [`has_long_delay`], and its guardian alone changes nothing,
-/// but for [`RECOVERED_ACCOUNT_INDEX`], which its guardian alone may recover after
-/// [`FUNDED_RECOVERY_DELAY_SECS`].
-fn funded_definition(
-    index: u64,
-    key_hash: KeyHash,
-    long_delay_secs: u64,
-    guardian: impl FnOnce() -> Address,
-) -> AccountDefinition {
-    if index.is_multiple_of(2) {
-        return AccountDefinition::single_key(key_hash);
-    }
-    let delay_secs = if has_long_delay(index) {
-        long_delay_secs
-    } else {
-        FUNDED_TRANSFER_DELAY_SECS
-    };
-    let recovery_delay = if index == RECOVERED_ACCOUNT_INDEX {
-        RecoveryDelay::After(FUNDED_RECOVERY_DELAY_SECS)
-    } else {
-        RecoveryDelay::Never
-    };
-    let delays = AccountDelays::new(delay_secs, delay_secs, recovery_delay).expect(
-        "a delay of at most the longest transfer delay is within the bound, and the recovery \
-         delay, never or the owner delay, is in order",
-    );
-    AccountDefinition::new(vec![key_hash], 1, delays, vec![], Some(guardian()))
-        .expect("one key at a threshold of 1, no watchtower and a guardian is a valid definition")
-}
-
 impl ChainParams {
     /// The genesis block's target: `(2^256 - 1) / difficulty` rounded down to the compact
     /// form, which a hash meets with a probability of `1 / difficulty` or just under.
@@ -601,6 +398,209 @@ impl ChainParams {
             candidate_cap: CandidateCap::DEFAULT,
         }
     }
+}
+
+/// The accounts a devnet's genesis state funds, with their signing keys: a devnet account's
+/// key is derived from the network id, so anyone can sign for it. Deriving the keys takes a
+/// moment under the hash-based schemes, so this is built once and shared.
+///
+/// Each account starts at the hash of its public key. Every other account,
+/// those of odd index, has account 0 as its guardian and transfers that wait
+/// [`FUNDED_TRANSFER_DELAY_SECS`], or [`ChainParams::long_delay_secs`] for those of index 3
+/// modulo 4. Account [`RECOVERED_ACCOUNT_INDEX`] alone has recovery on, and a recovery key
+/// anyone can derive too. The transaction simulator installs non-default policies at nonce
+/// zero.
+pub struct FundedAccounts {
+    keys: Vec<Arc<SigningKey>>,
+    /// The intended definition of each account, in account order.
+    definitions: Vec<AccountDefinition>,
+    /// The key a recovery of account [`RECOVERED_ACCOUNT_INDEX`] installs; `None` when the
+    /// network does not fund that account.
+    recovery_key: Option<Arc<SigningKey>>,
+}
+
+impl FundedAccounts {
+    /// The `params.num_funded_accounts` accounts of `params`' network, account `index` being
+    /// [`ChainParams::funded_account`]`(index)`. An account is the same whatever the number of
+    /// accounts, and an account of a scheme and an index among that scheme's accounts is the
+    /// same whatever the other schemes of the network. The keys are derived on every core the
+    /// process may use: under the hash-based schemes one takes tens of milliseconds. The
+    /// recovery key is of the recovered account's scheme, and derived as a funded key is, from
+    /// `H(RECOVERY_KEY_TAG, network id, RECOVERED_ACCOUNT_INDEX, counter)`.
+    pub fn new(params: &ChainParams) -> Self {
+        let key = |index: u64| {
+            let (scheme, scheme_index) = params.funded_account(index);
+            let seed = params.funded_seed(scheme, scheme_index);
+            let key =
+                SigningKey::from_seed(scheme, &seed).expect("the seed has the scheme's length");
+            Arc::new(key)
+        };
+        let num_accounts = params.num_funded_accounts;
+        let num_threads = std::thread::available_parallelism()
+            .map_or(1, |parallelism| parallelism.get() as u64)
+            .min(num_accounts.max(1));
+        // Thread `thread` derives the accounts `thread`, `thread + num_threads`, and so on.
+        let per_thread: Vec<Vec<Arc<SigningKey>>> = std::thread::scope(|scope| {
+            let derivations: Vec<_> = (0..num_threads)
+                .map(|thread| {
+                    let key = &key;
+                    scope.spawn(move || {
+                        (thread..num_accounts)
+                            .step_by(num_threads as usize)
+                            .map(key)
+                            .collect()
+                    })
+                })
+                .collect();
+            derivations
+                .into_iter()
+                .map(|derivation| derivation.join().expect("deriving a key does not panic"))
+                .collect()
+        });
+        let keys: Vec<Arc<SigningKey>> = (0..num_accounts)
+            .map(|index| {
+                let thread = (index % num_threads) as usize;
+                let position = (index / num_threads) as usize;
+                Arc::clone(&per_thread[thread][position])
+            })
+            .collect();
+        let mut definitions: Vec<AccountDefinition> = Vec::with_capacity(keys.len());
+        for (index, key) in (0..num_accounts).zip(&keys) {
+            let guardian = || keys[0].address();
+            let definition = funded_definition(
+                index,
+                key.public_key().key_hash(),
+                params.long_delay_secs(),
+                guardian,
+            );
+            definitions.push(definition);
+        }
+        let recovery_key = (RECOVERED_ACCOUNT_INDEX < num_accounts).then(|| {
+            let (scheme, _) = params.funded_account(RECOVERED_ACCOUNT_INDEX);
+            let seed = params.seed(RECOVERY_KEY_TAG, scheme, RECOVERED_ACCOUNT_INDEX);
+            let key =
+                SigningKey::from_seed(scheme, &seed).expect("the seed has the scheme's length");
+            Arc::new(key)
+        });
+        Self {
+            keys,
+            definitions,
+            recovery_key,
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.keys.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.keys.is_empty()
+    }
+
+    /// The signing key of account `index`.
+    pub fn key(&self, index: usize) -> &SigningKey {
+        &self.keys[index]
+    }
+
+    /// The key a recovery of account `index` installs: `None` but for
+    /// [`RECOVERED_ACCOUNT_INDEX`] when the network funds it.
+    pub fn recovery_key(&self, index: usize) -> Option<&SigningKey> {
+        self.recovery_key
+            .as_deref()
+            .filter(|_| index as u64 == RECOVERED_ACCOUNT_INDEX)
+    }
+
+    /// The address funded at genesis, independent of the policy the transaction simulator
+    /// installs.
+    pub fn address(&self, index: usize) -> Address {
+        self.keys[index].address()
+    }
+
+    /// The definition intended for this account after setup.
+    pub fn definition(&self, index: usize) -> &AccountDefinition {
+        &self.definitions[index]
+    }
+
+    /// The accounts as a wallet of the `starknet-pq-wallet` library holds them, with their
+    /// intended definitions, guardians and recovery keys.
+    pub fn wallet_accounts(&self) -> Vec<WalletAccount> {
+        let mut accounts: Vec<WalletAccount> = Vec::with_capacity(self.keys.len());
+        for (index, (key, definition)) in self.keys.iter().zip(&self.definitions).enumerate() {
+            let account = match accounts.first() {
+                Some(guardian) if definition.guardian().is_some() => {
+                    let account = WalletAccount::with_guardian(
+                        Arc::clone(key),
+                        definition.clone(),
+                        guardian,
+                    )
+                    .expect(
+                        "a funded account with a guardian lists its key alone, at a threshold \
+                         of 1, and names account 0",
+                    );
+                    match &self.recovery_key {
+                        Some(recovery_key) if index as u64 == RECOVERED_ACCOUNT_INDEX => account
+                            .with_recovery_key(Arc::clone(recovery_key))
+                            .expect("the recovered account has a guardian and a recovery delay"),
+                        _ => account,
+                    }
+                }
+                _ => WalletAccount::new(Arc::clone(key), definition.clone()).expect(
+                    "a funded account of even index lists its key alone, at a threshold of 1, \
+                     and names no guardian",
+                ),
+            };
+            accounts.push(account);
+        }
+        accounts
+    }
+
+    /// The state after genesis: every account holds [`FUNDED_BALANCE`].
+    pub fn genesis_accounts(&self) -> Vec<(Address, u128)> {
+        self.keys
+            .iter()
+            .map(|key| (key.address(), FUNDED_BALANCE))
+            .collect()
+    }
+}
+
+/// Whether funded account `index` is one whose transfers and owner's config changes wait
+/// [`ChainParams::long_delay_secs`]: one of index 3 modulo 4.
+pub const fn has_long_delay(index: u64) -> bool {
+    index % 4 == 3
+}
+
+/// The definition of funded account `index`, whose key has the hash `key_hash`. The key signs
+/// alone, and no watchtower is named. An account of even index transfers at once and has no
+/// guardian. One of odd index has `guardian()`, account 0's address, as its guardian; its
+/// transfers and its owner's config changes wait [`FUNDED_TRANSFER_DELAY_SECS`], or
+/// `long_delay_secs` seconds if it [`has_long_delay`], and its guardian alone changes nothing,
+/// but for [`RECOVERED_ACCOUNT_INDEX`], which its guardian alone may recover after
+/// [`FUNDED_RECOVERY_DELAY_SECS`].
+fn funded_definition(
+    index: u64,
+    key_hash: KeyHash,
+    long_delay_secs: u64,
+    guardian: impl FnOnce() -> Address,
+) -> AccountDefinition {
+    if index.is_multiple_of(2) {
+        return AccountDefinition::single_key(key_hash);
+    }
+    let delay_secs = if has_long_delay(index) {
+        long_delay_secs
+    } else {
+        FUNDED_TRANSFER_DELAY_SECS
+    };
+    let recovery_delay = if index == RECOVERED_ACCOUNT_INDEX {
+        RecoveryDelay::After(FUNDED_RECOVERY_DELAY_SECS)
+    } else {
+        RecoveryDelay::Never
+    };
+    let delays = AccountDelays::new(delay_secs, delay_secs, recovery_delay).expect(
+        "a delay of at most the longest transfer delay is within the bound, and the recovery \
+         delay, never or the owner delay, is in order",
+    );
+    AccountDefinition::new(vec![key_hash], 1, delays, vec![], Some(guardian()))
+        .expect("one key at a threshold of 1, no watchtower and a guardian is a valid definition")
 }
 
 /// What every devnet sets for delayed actions: the bounds on an account's delays

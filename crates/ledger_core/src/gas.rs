@@ -176,28 +176,6 @@ pub fn num_required_signatures(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GasEffect(Effect);
 
-/// The cases of a [`GasEffect`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Effect {
-    Nothing,
-    /// A row of the queue holds `num_transfers` transfers, of which the request pays for
-    /// `num_records_paid_for` records.
-    DelaysTransfers {
-        num_transfers: u8,
-        num_records_paid_for: u8,
-    },
-    /// `num_transfers` credits, of which `num_created_records` create their recipient's
-    /// record.
-    PaysTransfers {
-        num_transfers: u8,
-        num_created_records: u8,
-    },
-    /// The changed definition, of `num_definition_bytes` encoded bytes, is written.
-    WritesDefinition {
-        num_definition_bytes: u16,
-    },
-}
-
 impl GasEffect {
     /// Nothing beyond what every transaction pays for: an alert.
     pub const NOTHING: Self = Self(Effect::Nothing);
@@ -287,6 +265,28 @@ impl GasEffect {
             } => num_definition_bytes as u64 * DEFINITION_BYTE_GAS,
         }
     }
+}
+
+/// The cases of a [`GasEffect`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Effect {
+    Nothing,
+    /// A row of the queue holds `num_transfers` transfers, of which the request pays for
+    /// `num_records_paid_for` records.
+    DelaysTransfers {
+        num_transfers: u8,
+        num_records_paid_for: u8,
+    },
+    /// `num_transfers` credits, of which `num_created_records` create their recipient's
+    /// record.
+    PaysTransfers {
+        num_transfers: u8,
+        num_created_records: u8,
+    },
+    /// The changed definition, of `num_definition_bytes` encoded bytes, is written.
+    WritesDefinition {
+        num_definition_bytes: u16,
+    },
 }
 
 /// Gas for `body` with the signature count from [`num_required_signatures`] and the

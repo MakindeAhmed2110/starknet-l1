@@ -9,6 +9,8 @@
 //! Which wait reads which delay is [`crate::action_wait`]'s.
 
 use core::fmt;
+#[cfg(feature = "serde")]
+use serde::{Serialize, Serializer};
 
 use crate::delay_bounds::MAX_DELAY_BOUND_SECONDS;
 use crate::encoding::{Decode, DecodeError, Encode, Reader};
@@ -74,6 +76,19 @@ impl Decode for RecoveryDelay {
                 type_name: "RecoveryDelay",
                 tag,
             }),
+        }
+    }
+}
+
+#[cfg(feature = "serde")]
+/// The delay in seconds, or `null` for never.
+impl Serialize for RecoveryDelay {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Never => serializer.serialize_none(),
+            Self::After(recovery_delay_seconds) => {
+                serializer.serialize_u64(*recovery_delay_seconds)
+            }
         }
     }
 }

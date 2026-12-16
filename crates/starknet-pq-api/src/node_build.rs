@@ -38,32 +38,6 @@ pub struct NodeBuild {
     protocol_version: ProtocolVersion,
 }
 
-/// Why a version is no [`NodeBuild`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NodeBuildError {
-    /// The minor or the patch number is above [`MAX_VERSION_PART`], or the major number is
-    /// too large for the one number the answer gives the version as.
-    VersionOutOfRange { major: u32, minor: u32, patch: u32 },
-}
-
-impl fmt::Display for NodeBuildError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::VersionOutOfRange {
-                major,
-                minor,
-                patch,
-            } => write!(
-                formatter,
-                "the version {major}.{minor}.{patch} is not written as one number: a minor or \
-                 patch number is above {MAX_VERSION_PART}, or the major number is too large"
-            ),
-        }
-    }
-}
-
-impl std::error::Error for NodeBuildError {}
-
 impl NodeBuild {
     /// The build named `name` at the version `major.minor.patch`, whose node speaks
     /// `protocol_version` of the peer protocol. Its `version` is
@@ -101,6 +75,32 @@ impl NodeBuild {
         })
     }
 }
+
+/// Why a version is no [`NodeBuild`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NodeBuildError {
+    /// The minor or the patch number is above [`MAX_VERSION_PART`], or the major number is
+    /// too large for the one number the answer gives the version as.
+    VersionOutOfRange { major: u32, minor: u32, patch: u32 },
+}
+
+impl fmt::Display for NodeBuildError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::VersionOutOfRange {
+                major,
+                minor,
+                patch,
+            } => write!(
+                formatter,
+                "the version {major}.{minor}.{patch} is not written as one number: a minor or \
+                 patch number is above {MAX_VERSION_PART}, or the major number is too large"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for NodeBuildError {}
 
 /// The answer to `getnetworkinfo` with `params` by a node of `build` that has `peer_counts`
 /// connections to peers, whether or not their handshake is done, as Bitcoin Core counts its

@@ -20,8 +20,12 @@
 )]
 
 use core::fmt;
+#[cfg(feature = "serde")]
+use serde::{Serialize, Serializer};
 
 use blake2::Digest as _;
+
+use crate::encoding::{Decode, DecodeError, Encode, Reader};
 
 /// Length in bytes of a ledger hash output.
 pub const DIGEST_LEN: usize = 32;
@@ -55,6 +59,26 @@ impl fmt::Display for Digest {
 impl fmt::Debug for Digest {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(formatter, "Digest({self})")
+    }
+}
+
+impl Encode for Digest {
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(self.as_bytes());
+    }
+}
+
+impl Decode for Digest {
+    fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(Self(reader.take_array::<DIGEST_LEN>()?))
+    }
+}
+
+#[cfg(feature = "serde")]
+/// `0x` and the digest's 64 lowercase hex digits.
+impl Serialize for Digest {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(&format_args!("0x{self}"))
     }
 }
 

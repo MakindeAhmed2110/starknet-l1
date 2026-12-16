@@ -59,20 +59,6 @@ impl LogicalKey {
     }
 }
 
-/// Two parameter sets of one hash function cannot back the same logical key.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct RepeatedHash;
-
-impl fmt::Display for RepeatedHash {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(REPEATED_HASH_REASON)
-    }
-}
-
-impl std::error::Error for RepeatedHash {}
-
-const REPEATED_HASH_REASON: &str = "both slots of a logical key use the same hash function";
-
 /// One byte for the slot count, then each public key with its own scheme tag.
 impl Encode for LogicalKey {
     fn encode_to(&self, out: &mut Vec<u8>) {
@@ -111,6 +97,20 @@ impl Decode for LogicalKey {
         })
     }
 }
+
+/// Two parameter sets of one hash function cannot back the same logical key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RepeatedHash;
+
+impl fmt::Display for RepeatedHash {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(REPEATED_HASH_REASON)
+    }
+}
+
+impl std::error::Error for RepeatedHash {}
+
+const REPEATED_HASH_REASON: &str = "both slots of a logical key use the same hash function";
 
 #[derive(PartialEq, Eq)]
 enum HashFunction {

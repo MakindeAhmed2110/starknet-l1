@@ -51,6 +51,56 @@ pub struct RunningProducer {
     tasks: Vec<JoinHandle<()>>,
 }
 
+impl RunningProducer {
+    /// The producer's figures now.
+    ///
+    /// # Errors
+    ///
+    /// The service stopped.
+    pub async fn status(&self) -> Result<Status, ServiceStopped> {
+        let num_peers = self.handle.num_peers().await?;
+        let pool_size = self.handle.pool_size().await?;
+        let metrics = self.handle.metrics().await?;
+        let proven_tip = self.handle.proven_tip().await?;
+        let chain_watch = self.chain_watch.lock().await;
+        let tip = chain_watch.tip();
+        Ok(Status {
+            height: chain_watch.height(),
+            tip: tip.hash,
+            num_peers,
+            pool_size,
+            own_in_chain: self
+                .reward_address
+                .map_or(0, |address| chain_watch.blocks_by(address)),
+            num_reorgs: chain_watch.num_reorgs(),
+            max_reorg_depth: chain_watch.max_reorg_depth(),
+            blocks_with_txs: chain_watch.blocks_with_txs(),
+            txs_pooled: metrics.txs_pooled,
+            proven_height: proven_tip.end_height,
+        })
+    }
+
+    /// The main chain as the producer reported it; held while the guard lives, so keep it short.
+    pub async fn chain_watch(&self) -> tokio::sync::MutexGuard<'_, ChainWatch> {
+        self.chain_watch.lock().await
+    }
+
+    /// Stops the service and everything around it. When it returns, the storage is closed, so
+    /// a producer can be launched on the same storage file right away.
+    pub async fn shutdown(self) {
+        let _ = self.handle.shutdown().await;
+        let mut tasks = self.tasks.into_iter();
+        // The first task is the service, which owns the node and its storage: they are dropped
+        // when it ends, not when it is told to.
+        if let Some(service_task) = tasks.next() {
+            let _ = service_task.await;
+        }
+        for task in tasks {
+            task.abort();
+        }
+    }
+}
+
 /// The figures of a running producer at one moment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Status {
@@ -422,56 +472,6 @@ fn log_template(template: Option<&Template>, producing: &mut bool) {
         None => {}
     }
     *producing = template.is_some();
-}
-
-impl RunningProducer {
-    /// The producer's figures now.
-    ///
-    /// # Errors
-    ///
-    /// The service stopped.
-    pub async fn status(&self) -> Result<Status, ServiceStopped> {
-        let num_peers = self.handle.num_peers().await?;
-        let pool_size = self.handle.pool_size().await?;
-        let metrics = self.handle.metrics().await?;
-        let proven_tip = self.handle.proven_tip().await?;
-        let chain_watch = self.chain_watch.lock().await;
-        let tip = chain_watch.tip();
-        Ok(Status {
-            height: chain_watch.height(),
-            tip: tip.hash,
-            num_peers,
-            pool_size,
-            own_in_chain: self
-                .reward_address
-                .map_or(0, |address| chain_watch.blocks_by(address)),
-            num_reorgs: chain_watch.num_reorgs(),
-            max_reorg_depth: chain_watch.max_reorg_depth(),
-            blocks_with_txs: chain_watch.blocks_with_txs(),
-            txs_pooled: metrics.txs_pooled,
-            proven_height: proven_tip.end_height,
-        })
-    }
-
-    /// The main chain as the producer reported it; held while the guard lives, so keep it short.
-    pub async fn chain_watch(&self) -> tokio::sync::MutexGuard<'_, ChainWatch> {
-        self.chain_watch.lock().await
-    }
-
-    /// Stops the service and everything around it. When it returns, the storage is closed, so
-    /// a producer can be launched on the same storage file right away.
-    pub async fn shutdown(self) {
-        let _ = self.handle.shutdown().await;
-        let mut tasks = self.tasks.into_iter();
-        // The first task is the service, which owns the node and its storage: they are dropped
-        // when it ends, not when it is told to.
-        if let Some(service_task) = tasks.next() {
-            let _ = service_task.await;
-        }
-        for task in tasks {
-            task.abort();
-        }
-    }
 }
 
 #[cfg(test)]

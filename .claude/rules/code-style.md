@@ -18,6 +18,12 @@
   not a generic word like `types.rs` or `mock.rs`.
   Small wrapper types of one family share a file named after the family (`quantities.rs` for
   `GasAmount` and `GasPrice`), not a file each.
+- Put a struct or enum's `impl` blocks immediately after its definition in the same module.
+  Keep inherent and trait implementations together, including specializations of generic
+  types. Put unrelated types, constants and helper functions outside the group.
+  The P2P `Node` keeps its main implementation next to the struct. Its focused
+  submodules may hold coordination methods that span subsystems. Put a helper that
+  only needs one component's state with that component.
 - Public entry points come first in a module, before the private helpers they call, so a
   reader meets the flow before its details. A file that mirrors a spec keeps the spec's order.
 - `use` statements sit at the top of the module, or of the sibling `*_test.rs` file, never

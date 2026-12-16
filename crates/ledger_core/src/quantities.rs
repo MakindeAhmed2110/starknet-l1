@@ -4,6 +4,8 @@
 //! [`GasAmount::checked_mul`].
 
 use core::fmt;
+#[cfg(feature = "serde")]
+use serde::{Serialize, Serializer};
 
 use crate::encoding::{Decode, DecodeError, Encode, Reader};
 use crate::transaction::Amount;
@@ -101,6 +103,14 @@ impl Encode for GasPrice {
 impl Decode for GasPrice {
     fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         reader.read_u128().map(Self)
+    }
+}
+
+#[cfg(feature = "serde")]
+/// The price in base units per unit of gas, as a decimal string.
+impl Serialize for GasPrice {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(&self.0)
     }
 }
 

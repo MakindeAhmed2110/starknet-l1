@@ -24,29 +24,6 @@ pub const MAX_AUTHORIZATION_PROOF_BYTES: usize = 2 * 1024 * 1024;
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ProofBytes(BoundedBytes<MAX_AUTHORIZATION_PROOF_BYTES>);
 
-/// Bytes that are not a proof's.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ProofBytesError {
-    /// No bytes.
-    Empty,
-    /// More than [`MAX_AUTHORIZATION_PROOF_BYTES`] bytes: `num_bytes` of them.
-    TooLong { num_bytes: usize },
-}
-
-impl fmt::Display for ProofBytesError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Empty => write!(formatter, "a proof has at least one byte"),
-            Self::TooLong { num_bytes } => write!(
-                formatter,
-                "{num_bytes} bytes, over the {MAX_AUTHORIZATION_PROOF_BYTES} of a proof"
-            ),
-        }
-    }
-}
-
-impl std::error::Error for ProofBytesError {}
-
 impl ProofBytes {
     /// Wraps `bytes`.
     ///
@@ -92,6 +69,29 @@ impl Encode for ProofBytes {
         self.0.encode_to(out);
     }
 }
+
+/// Bytes that are not a proof's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProofBytesError {
+    /// No bytes.
+    Empty,
+    /// More than [`MAX_AUTHORIZATION_PROOF_BYTES`] bytes: `num_bytes` of them.
+    TooLong { num_bytes: usize },
+}
+
+impl fmt::Display for ProofBytesError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Empty => write!(formatter, "a proof has at least one byte"),
+            Self::TooLong { num_bytes } => write!(
+                formatter,
+                "{num_bytes} bytes, over the {MAX_AUTHORIZATION_PROOF_BYTES} of a proof"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ProofBytesError {}
 
 /// Most entries between two checkpoints, and so in one reply of proven ranges (design §8.4,
 /// §8.10): how many signatures a node executes in memory before it knows they were there. A

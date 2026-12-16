@@ -22,13 +22,6 @@ pub struct TxListEntry {
     pub keys: EntryKeys,
 }
 
-/// The hashes of the keys whose signatures a copy carries, in the form of its signer set
-/// (`docs/agents/ACCOUNT_TX_DESIGN.md`, part 1): one key per role that signs.
-///
-/// Encoded as the signer set's byte ([`ledger_core::SignerSet`]), then the owner's key hash when the set has
-/// the owner's, then the guardian's when it has the guardian's.
-pub type EntryKeys = BySignerSet<KeyHash>;
-
 impl TxListEntry {
     /// Encoded size of an entry with one key hash, in bytes.
     pub const MIN_ENCODED_BYTES: usize = 2 * DIGEST_LEN + 1;
@@ -79,6 +72,13 @@ impl Decode for TxListEntry {
         })
     }
 }
+
+/// The hashes of the keys whose signatures a copy carries, in the form of its signer set
+/// (`docs/agents/ACCOUNT_TX_DESIGN.md`, part 1): one key per role that signs.
+///
+/// Encoded as the signer set's byte ([`ledger_core::SignerSet`]), then the owner's key hash when the set has
+/// the owner's, then the guardian's when it has the guardian's.
+pub type EntryKeys = BySignerSet<KeyHash>;
 
 /// The IDs of `tx_list`, in its order.
 pub fn listed_tx_ids(tx_list: &[TxListEntry]) -> Vec<TxHash> {

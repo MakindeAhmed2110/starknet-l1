@@ -26,16 +26,6 @@ pub struct RangePolicy {
     pub depth: u64,
 }
 
-/// What to do with the next deep block of the chain.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NextBlock {
-    /// Add it to the open range, then close the range if `close` is set.
-    Add { close: bool },
-    /// Close the open range without it, which it would carry past a cap, and start the
-    /// next range with it.
-    CloseBefore,
-}
-
 impl RangePolicy {
     /// The policy of a prover that does not say: ranges of about five leaves of the standard
     /// format (480 signatures), at most an hour of the devnet's 10-second blocks, and 6 blocks
@@ -70,6 +60,16 @@ impl RangePolicy {
                 && (would_hold >= self.max_signatures || num_blocks + 1 >= self.max_blocks),
         }
     }
+}
+
+/// What to do with the next deep block of the chain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NextBlock {
+    /// Add it to the open range, then close the range if `close` is set.
+    Add { close: bool },
+    /// Close the open range without it, which it would carry past a cap, and start the
+    /// next range with it.
+    CloseBefore,
 }
 
 /// Whether the records of a range leave room for the next block's. A range is listed whole,

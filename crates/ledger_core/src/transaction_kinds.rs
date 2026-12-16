@@ -8,6 +8,8 @@
 //! applies.
 
 use core::fmt;
+#[cfg(feature = "serde")]
+use serde::{Serialize, Serializer};
 
 use crate::LedgerHasher;
 use crate::account_definition::{DefinitionChange, MAX_DEFINITION_CHANGE_BYTES};
@@ -57,17 +59,6 @@ impl TransactionVersion {
     }
 }
 
-/// Which Starknet L1 network a transaction is for: its chain id. It is the peer protocol's
-/// network id, the same type: the peer crate re-exports this one, for a node's handshake and
-/// its discovery record. Every body carries it next to
-/// the version, so it is part of the hash that is signed: a transaction signed for one network
-/// is not valid on another, even where the account has the same address and nonce. A node
-/// rejects a transaction whose network is not its own.
-///
-/// Encoded as a `u64`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct NetworkId(pub u64);
-
 impl fmt::Display for TransactionVersion {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.number().fmt(formatter)
@@ -89,6 +80,25 @@ impl Decode for TransactionVersion {
         })
     }
 }
+
+#[cfg(feature = "serde")]
+/// The version's number.
+impl Serialize for TransactionVersion {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_u8(self.number())
+    }
+}
+
+/// Which Starknet L1 network a transaction is for: its chain id. It is the peer protocol's
+/// network id, the same type: the peer crate re-exports this one, for a node's handshake and
+/// its discovery record. Every body carries it next to
+/// the version, so it is part of the hash that is signed: a transaction signed for one network
+/// is not valid on another, even where the account has the same address and nonce. A node
+/// rejects a transaction whose network is not its own.
+///
+/// Encoded as a `u64`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct NetworkId(pub u64);
 
 impl Encode for NetworkId {
     fn encode_to(&self, out: &mut Vec<u8>) {
@@ -307,40 +317,6 @@ pub struct ActionBody {
     pub metadata: Option<Metadata>,
 }
 
-/// Why an action's body is invalid on its own, in every state and whoever signs it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ActionBodyError {
-    /// The guardian alone signs a body that is not a config change: it signs only a recovery
-    /// (`docs/agents/ACCOUNT_TX_DESIGN.md`, 6.2).
-    GuardianSignsOnlyChanges,
-    /// A recovery names a field of the config other than the owner's key hashes and
-    /// threshold: the guardian, a delay or the watchtowers, which only the owner changes.
-    RecoveryChangesOtherFields,
-    /// An alert whose body says it is signed with the custodian. The guardian has no
-    /// part in an alert: the account's keys alone send one.
-    AlertSignedWithCustodian,
-    /// A transfer of the body moves nothing (the Amount rule).
-    NonPositiveAmount,
-}
-
-impl fmt::Display for ActionBodyError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::GuardianSignsOnlyChanges => formatter
-                .write_str("an action other than a config change that the guardian alone signs"),
-            Self::RecoveryChangesOtherFields => formatter.write_str(
-                "a recovery that changes more than the owner's key hashes and threshold",
-            ),
-            Self::AlertSignedWithCustodian => {
-                formatter.write_str("an alert that is signed with the custodian")
-            }
-            Self::NonPositiveAmount => formatter.write_str("a transfer of no amount"),
-        }
-    }
-}
-
-impl std::error::Error for ActionBodyError {}
-
 impl ActionBody {
     /// The action's hash: the ledger hash under [`ACTION_HASH_TAG`] of the body's encoding. The
     /// authorization is not part of it.
@@ -393,18 +369,6 @@ impl ActionBody {
     }
 }
 
-/// The rules of a body that `body.signer_set` says the guardian alone signs, in the order
-/// [`ActionBody::check`] lists them.
-fn check_recovery(body: &ActionBody) -> Result<(), ActionBodyError> {
-    let Action::ChangeDefinition(change) = &body.action else {
-        return Err(ActionBodyError::GuardianSignsOnlyChanges);
-    };
-    if !change.names_owner_keys_alone() {
-        return Err(ActionBodyError::RecoveryChangesOtherFields);
-    }
-    Ok(())
-}
-
 impl Encode for ActionBody {
     fn encode_to(&self, out: &mut Vec<u8>) {
         self.version.encode_to(out);
@@ -440,6 +404,52 @@ impl Decode for ActionBody {
             metadata: decode_option(reader, "ActionBody.metadata")?,
         })
     }
+}
+
+/// Why an action's body is invalid on its own, in every state and whoever signs it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActionBodyError {
+    /// The guardian alone signs a body that is not a config change: it signs only a recovery
+    /// (`docs/agents/ACCOUNT_TX_DESIGN.md`, 6.2).
+    GuardianSignsOnlyChanges,
+    /// A recovery names a field of the config other than the owner's key hashes and
+    /// threshold: the guardian, a delay or the watchtowers, which only the owner changes.
+    RecoveryChangesOtherFields,
+    /// An alert whose body says it is signed with the custodian. The guardian has no
+    /// part in an alert: the account's keys alone send one.
+    AlertSignedWithCustodian,
+    /// A transfer of the body moves nothing (the Amount rule).
+    NonPositiveAmount,
+}
+
+impl fmt::Display for ActionBodyError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::GuardianSignsOnlyChanges => formatter
+                .write_str("an action other than a config change that the guardian alone signs"),
+            Self::RecoveryChangesOtherFields => formatter.write_str(
+                "a recovery that changes more than the owner's key hashes and threshold",
+            ),
+            Self::AlertSignedWithCustodian => {
+                formatter.write_str("an alert that is signed with the custodian")
+            }
+            Self::NonPositiveAmount => formatter.write_str("a transfer of no amount"),
+        }
+    }
+}
+
+impl std::error::Error for ActionBodyError {}
+
+/// The rules of a body that `body.signer_set` says the guardian alone signs, in the order
+/// [`ActionBody::check`] lists them.
+fn check_recovery(body: &ActionBody) -> Result<(), ActionBodyError> {
+    let Action::ChangeDefinition(change) = &body.action else {
+        return Err(ActionBodyError::GuardianSignsOnlyChanges);
+    };
+    if !change.names_owner_keys_alone() {
+        return Err(ActionBodyError::RecoveryChangesOtherFields);
+    }
+    Ok(())
 }
 
 /// Who authorizes an action: the signatures of the signer set its body names
@@ -574,21 +584,6 @@ pub enum Transaction {
         body: Box<ActionBody>,
         authorization: AccountAuthorization,
     },
-}
-
-/// The hashes of the keys whose signatures a transaction carries
-/// ([`PublicKey::key_hash`](crate::PublicKey::key_hash)): the owner's, then the
-/// guardian's. What execution compares with the definitions in the state, where it checks that
-/// each is a key of the definition it signs under and that they meet its threshold. The default
-/// value, with neither, is no transaction's.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub struct SignerKeyHashes {
-    /// The hash of the owner authorization's key; `None` for a recovery, which the guardian
-    /// signs alone.
-    pub owner: Option<KeyHash>,
-    /// The hash of the custody authorization's key; `None` for a transaction the owner signs
-    /// alone.
-    pub custodian: Option<KeyHash>,
 }
 
 impl Transaction {
@@ -726,22 +721,6 @@ impl Transaction {
     }
 }
 
-/// Whether `authorization` carries the signatures of `signer_set`, the set an action's body
-/// names.
-fn check_signer_set(
-    authorization: &AccountAuthorization,
-    signer_set: SignerSet,
-) -> Result<(), VerifyError> {
-    let authorization_signer_set = authorization.signer_set();
-    if authorization_signer_set != signer_set {
-        return Err(VerifyError::SignerSetMismatch {
-            signer_set,
-            authorization_signer_set,
-        });
-    }
-    Ok(())
-}
-
 impl Encode for Transaction {
     fn encode_to(&self, out: &mut Vec<u8>) {
         match self {
@@ -772,6 +751,37 @@ impl Decode for Transaction {
             authorization,
         })
     }
+}
+
+/// The hashes of the keys whose signatures a transaction carries
+/// ([`PublicKey::key_hash`](crate::PublicKey::key_hash)): the owner's, then the
+/// guardian's. What execution compares with the definitions in the state, where it checks that
+/// each is a key of the definition it signs under and that they meet its threshold. The default
+/// value, with neither, is no transaction's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct SignerKeyHashes {
+    /// The hash of the owner authorization's key; `None` for a recovery, which the guardian
+    /// signs alone.
+    pub owner: Option<KeyHash>,
+    /// The hash of the custody authorization's key; `None` for a transaction the owner signs
+    /// alone.
+    pub custodian: Option<KeyHash>,
+}
+
+/// Whether `authorization` carries the signatures of `signer_set`, the set an action's body
+/// names.
+fn check_signer_set(
+    authorization: &AccountAuthorization,
+    signer_set: SignerSet,
+) -> Result<(), VerifyError> {
+    let authorization_signer_set = authorization.signer_set();
+    if authorization_signer_set != signer_set {
+        return Err(VerifyError::SignerSetMismatch {
+            signer_set,
+            authorization_signer_set,
+        });
+    }
+    Ok(())
 }
 
 #[cfg(test)]

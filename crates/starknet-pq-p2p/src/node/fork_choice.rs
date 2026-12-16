@@ -8,7 +8,6 @@ use crate::authorization_record::RecordSigners;
 use crate::executor::SignedBody;
 use crate::hash::{Address, BlockHash, TxHash};
 use crate::message::Message;
-use crate::release_outcome::{ReleaseEffect, ReleaseListEntry};
 use crate::rules::ConsensusRules;
 use crate::storage::{BlockStatus, Storage, WriteOp};
 use crate::transaction::{Transaction, TransactionBody};
@@ -259,24 +258,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         self.storage.write(ops);
         self.metrics.blocks_connected += 1;
         self.metrics.txs_connected += tx_ids.len() as u64;
-        self.count_releases(&applied.releases);
+        self.metrics.count_releases(&applied.releases);
         true
-    }
-
-    /// A block joined the current chain with `releases`: their outcomes are counted.
-    pub(crate) fn count_releases(&mut self, releases: &[ReleaseListEntry]) {
-        for release in releases {
-            // Metrics: a count of outcomes, which decides nothing.
-            let counter = match release.outcome.effect {
-                ReleaseEffect::Released => &mut self.metrics.releases_released,
-                ReleaseEffect::Rescheduled { .. } => &mut self.metrics.releases_rescheduled,
-                ReleaseEffect::DroppedCanceled => &mut self.metrics.releases_dropped_canceled,
-                ReleaseEffect::DroppedInsufficientFunds => {
-                    &mut self.metrics.releases_dropped_insufficient_funds
-                }
-            };
-            *counter += 1;
-        }
     }
 
     /// E8: a block failed state validation. The verdict is permanent: it depends only on the

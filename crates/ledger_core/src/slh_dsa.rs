@@ -39,25 +39,6 @@ pub struct Params {
     pub digest_bytes: usize,
 }
 
-/// The 128s parameter set (FIPS 205 Table 2): small signatures, slow signing. The set this
-/// repository ships and the signature circuit verifies.
-pub const SMALL_128: Params = Params {
-    full_height: 63,
-    layers: 7,
-    fors_height: 12,
-    fors_trees: 14,
-    digest_bytes: 30,
-};
-
-/// The 128f parameter set (FIPS 205 Table 2): larger signatures, fast signing.
-pub const FAST_128: Params = Params {
-    full_height: 66,
-    layers: 22,
-    fors_height: 6,
-    fors_trees: 33,
-    digest_bytes: 34,
-};
-
 impl Params {
     /// The height h' = h / d of one XMSS tree.
     pub const fn tree_height(&self) -> usize {
@@ -94,6 +75,25 @@ impl Params {
         N + self.fors_signature_bytes() + self.layers * self.xmss_signature_bytes()
     }
 }
+
+/// The 128s parameter set (FIPS 205 Table 2): small signatures, slow signing. The set this
+/// repository ships and the signature circuit verifies.
+pub const SMALL_128: Params = Params {
+    full_height: 63,
+    layers: 7,
+    fors_height: 12,
+    fors_trees: 14,
+    digest_bytes: 30,
+};
+
+/// The 128f parameter set (FIPS 205 Table 2): larger signatures, fast signing.
+pub const FAST_128: Params = Params {
+    full_height: 66,
+    layers: 22,
+    fors_height: 6,
+    fors_trees: 33,
+    digest_bytes: 34,
+};
 
 /// The total tree height h, at [`SMALL_128`].
 pub const FULL_HEIGHT: usize = SMALL_128.full_height;

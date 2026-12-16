@@ -320,8 +320,6 @@ fn a_proven_ranges_reply_nobody_asked_for_is_ignored() {
 /// output's own bytes.
 pub(crate) struct HashingVerifier;
 
-const FOLD_TAG: DomainTag = DomainTag::new("TEST/FOLD");
-
 impl ProofVerifier for HashingVerifier {
     fn format(&self) -> u8 {
         FORMAT
@@ -339,6 +337,8 @@ impl ProofVerifier for HashingVerifier {
         proof.as_slice() == output.0
     }
 }
+
+const FOLD_TAG: DomainTag = DomainTag::new("TEST/FOLD");
 
 /// The entry of `transaction`: its ID with the hash of its sender's one key.
 fn entry(transaction: &Transaction) -> AuthorizationEntry {

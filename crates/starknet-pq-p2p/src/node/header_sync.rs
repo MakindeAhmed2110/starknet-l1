@@ -18,11 +18,6 @@ use starknet_pq_pow::aux_pow::AuxPow;
 use crate::node::{BlockOutcome, DisconnectReason, HeaderRefusal, Node, check_timestamp};
 
 impl<S: Storage, R: ConsensusRules> Node<S, R> {
-    /// When a `GetHeaders` or `GetBlockTxIds` sent at `now` is given up on.
-    pub(super) const fn sync_reply_deadline(&self, now: u64) -> u64 {
-        now.saturating_add(self.config.request_timeout_secs)
-    }
-
     pub(super) fn request_headers(&mut self, peer: PeerId, now: u64) {
         // The peer an interval is being synced from is asked for that interval's headers
         // alone: a second request would be answered on the same connection, and its page
@@ -34,7 +29,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         {
             return;
         }
-        let deadline = self.sync_reply_deadline(now);
+        let deadline = self.config.sync_reply_deadline(now);
         let Some(state) = self.peers.get_mut(&peer) else {
             return;
         };
@@ -112,7 +107,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     ///
     /// Last of them, the timestamp must be after the parent's (design §6.3). Whether it is too
     /// far ahead of the clock is not checked here: that is no refusal of the header
-    /// ([`Self::is_too_new`]).
+    /// ([`NodeConfig::is_too_new`](crate::config::NodeConfig::is_too_new)).
     ///
     /// A target the rule cannot give ([`HeaderRefusal::UnknownAncestor`]) is reported last: the
     /// AuxPoW is checked against the target the header carries, and the base price and the
@@ -144,13 +139,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         self.check_base_price(header, parent)?;
         check_timestamp(header, parent)?;
         target_check
-    }
-
-    /// Whether `header` is stamped further ahead of the local clock than the node accepts.
-    /// Unlike the other header checks this one depends on when it is made, so it marks nothing
-    /// invalid and penalizes nobody: clocks disagree, and the same header passes later.
-    pub(super) const fn is_too_new(&self, header: &BlockHeader, now: u64) -> bool {
-        header.timestamp > now.saturating_add(self.config.max_future_timestamp_secs)
     }
 
     fn check_target(
@@ -262,7 +250,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                     return;
                 }
             }
-            if self.is_too_new(&header, now) {
+            if self.config.is_too_new(header.timestamp, now) {
                 // Its descendants are stamped later still.
                 too_new = true;
                 break;
@@ -311,7 +299,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         } else if full && let Some(last) = last_received {
             if self.sync_backlog(peer) < cap {
                 let locator = self.chain.locator_from(last.header.hash());
-                let deadline = self.sync_reply_deadline(now);
+                let deadline = self.config.sync_reply_deadline(now);
                 let state = self.peers.get_mut(&peer).expect("still connected");
                 state.headers_in_flight = true;
                 state.headers_deadline = deadline;
@@ -440,11 +428,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// Forgets the headers queued from a peer's sync.
     fn abandon_header_queue(&mut self, peer: PeerId) {
         if let Some(state) = self.peers.get_mut(&peer) {
-            state.header_queue.clear();
-            state.tx_ids_in_flight.clear();
-            state.queued_aux_pows.clear();
-            state.headers_paused = false;
-            state.last_header = None;
+            state.abandon_header_queue();
         }
     }
 
@@ -465,7 +449,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             .take(MAX_BLOCKS_PER_TX_IDS_REQUEST)
             .count();
         if state.tx_ids_in_flight.is_empty() && count > 0 && self.pending.count_from(peer) < cap {
-            let deadline = self.sync_reply_deadline(now);
+            let deadline = self.config.sync_reply_deadline(now);
             let state = self.peers.get_mut(&peer).expect("checked above");
             let batch: Vec<StoredHeader> = state.header_queue.drain(..count).collect();
             let block_hashes = batch.iter().map(|queued| queued.header.hash()).collect();
@@ -510,7 +494,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             .is_some_and(|state| state.headers_paused)
             && self.sync_backlog(peer) < cap
         {
-            let deadline = self.sync_reply_deadline(now);
+            let deadline = self.config.sync_reply_deadline(now);
             let state = self.peers.get_mut(&peer).expect("checked above");
             state.headers_paused = false;
             let locator = state.last_header.map_or_else(

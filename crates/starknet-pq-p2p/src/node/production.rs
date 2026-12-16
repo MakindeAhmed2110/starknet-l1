@@ -53,20 +53,21 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         // A template that holds a transaction the pool lost is rebuilt before a candidate
         // is made of it, without waiting for the next tick.
         if self
-            .producer_template()
-            .is_some_and(|shared| self.holds_a_transaction_the_pool_lost(shared))
+            .producer
+            .as_ref()
+            .and_then(ProducerState::shared_template)
+            .is_some_and(|shared| !shared.all_in_pool(&self.pool))
         {
             self.rebuild_template(now, false);
         }
-        let (Some(producer_config), Some(shared)) =
-            (self.config.producer, self.producer_template().cloned())
+        let (Some(producer_config), Some(producer)) =
+            (self.config.producer, self.producer.as_ref())
         else {
             return Err(CandidateRefusal::NoTemplate);
         };
-        let producer = self
-            .producer
-            .as_ref()
-            .expect("a node with a template is a producer");
+        let shared = producer
+            .shared_template()
+            .ok_or(CandidateRefusal::NoTemplate)?;
         let refresh_secs = producer_config.candidate_refresh.get();
         let standing = producer
             .candidates
@@ -75,79 +76,27 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 // A local timer: a clock that went back counts as no time passed.
                 let refresh_passed = now.saturating_sub(latest.made_at()) >= refresh_secs;
                 (latest.template().tx_list == shared.tx_list || !refresh_passed)
-                    && !self.holds_a_transaction_the_pool_lost(latest.template())
-            })
-            .cloned();
+                    && latest.template().all_in_pool(&self.pool)
+            });
         if let Some(candidate) = standing {
-            let credit = self.credit_of(&candidate)?;
-            return Ok(Self::address_candidate_of(&candidate, credit, None));
+            return AddressCandidate::new(candidate, &self.rules);
         }
         // As for a template: a block stamped further ahead of the clock than nodes accept
         // is not built yet (design §6.3). The candidate is stamped at the template's time,
         // which was in the bound when the template was built, so this refuses only a clock
         // that went back.
-        if shared.timestamp > now.saturating_add(self.config.max_future_timestamp_secs) {
+        if self.config.is_too_new(shared.timestamp, now) {
             return Err(CandidateRefusal::NoTemplate);
         }
-        let candidate = Candidate::new(shared, reward_address, now);
+        let candidate = Candidate::new(Arc::clone(shared), reward_address, now);
         // Before the candidate is remembered: a refusal changes nothing.
-        let credit = self.credit_of(&candidate)?;
+        let mut response = AddressCandidate::new(&candidate, &self.rules)?;
         let producer = self.producer.as_mut().expect("checked above");
-        let insertion = producer.candidates.insert(candidate.clone());
-        if insertion.forgotten.is_some() {
+        response.forgotten = producer.candidates.insert(candidate).forgotten;
+        if response.forgotten.is_some() {
             producer.forget_unlisted_candidate_txs();
         }
-        Ok(Self::address_candidate_of(
-            &candidate,
-            credit,
-            insertion.forgotten,
-        ))
-    }
-
-    /// What the block of `candidate` credits its reward address (design §6.4).
-    fn credit_of(&self, candidate: &Candidate) -> Result<u128, CandidateRefusal> {
-        candidate
-            .template()
-            .content
-            .priority_fees
-            .checked_add(self.rules.block_reward(candidate.header()))
-            .ok_or(CandidateRefusal::IncomeOverflows)
-    }
-
-    fn address_candidate_of(
-        candidate: &Candidate,
-        credit: u128,
-        forgotten: Option<BlockHash>,
-    ) -> AddressCandidate {
-        AddressCandidate {
-            block_hash: candidate.block_hash(),
-            header: *candidate.header(),
-            height: candidate.template().height,
-            credit,
-            forgotten,
-        }
-    }
-
-    /// What the candidates of the producer's template share; `None` while the node has no
-    /// template: it is not a producer, is syncing, or block production is stopped.
-    pub(super) fn producer_template(&self) -> Option<&Arc<SharedTemplate>> {
-        let producer = self.producer.as_ref()?;
-        producer.template.as_ref()?;
-        Some(
-            producer
-                .last_shared
-                .as_ref()
-                .expect("a producer with a template keeps the shared part it was made from"),
-        )
-    }
-
-    /// Whether a transaction of `template` is no longer in the pool: it was evicted or
-    /// replaced since the template was built.
-    fn holds_a_transaction_the_pool_lost(&self, template: &SharedTemplate) -> bool {
-        template
-            .tx_list
-            .iter()
-            .any(|entry| !self.pool.contains(entry.tx_id))
+        Ok(response)
     }
 
     /// The candidate whose block hash is `block_hash`, if this producer made it for a reward
@@ -308,32 +257,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         }
     }
 
-    /// The tip's timestamp, in seconds since the Unix epoch: the time admission judges a
-    /// transaction at.
-    pub(super) fn tip_timestamp(&self) -> u64 {
-        self.chain
-            .get(self.chain.tip().hash)
-            .expect("tip is stored")
-            .header
-            .timestamp
-    }
-
-    /// The timestamp of a block this node would build on the tip at `now`, both in seconds
-    /// since the Unix epoch: `now`, or one second after the tip's where the tip is stamped at
-    /// `now` or ahead of it, since every header is stamped after its parent.
-    pub(super) fn next_block_timestamp(&self, now: u64) -> u64 {
-        let tip_header = self
-            .chain
-            .get(self.chain.tip().hash)
-            .expect("tip is stored")
-            .header;
-        // One second after a tip stamped `MAX_BLOCK_TIMESTAMP` is past what a block may be
-        // stamped: execution refuses it, so nothing is built on that tip.
-        now.max(tip_header.timestamp.checked_add(1).expect(
-            "a stored header's timestamp is at most MAX_BLOCK_TIMESTAMP, which is below u64::MAX",
-        ))
-    }
-
     /// The block on the tip stamped `timestamp` at `base_price` that is selected from
     /// `selected`, pool transactions in the order of selection: what it holds, its gas, its
     /// `release_commitment` and its priority fees, found by running the release phase and then the transactions
@@ -448,9 +371,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         // A tip stamped ahead of this node's clock moves the block ahead with it; past the
         // bound no node would take the block yet, this one included, so none is built until
         // the clock catches up.
-        let timestamp = self.next_block_timestamp(now);
-        let stamped_in_bound =
-            timestamp <= now.saturating_add(self.config.max_future_timestamp_secs);
+        let timestamp = self.chain.next_block_timestamp(now);
+        let stamped_in_bound = !self.config.is_too_new(timestamp, now);
         let built = (self.is_synced() && stamped_in_bound)
             .then_some(())
             .and_then(|()| {

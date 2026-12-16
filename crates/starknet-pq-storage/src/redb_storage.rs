@@ -182,9 +182,6 @@ pub struct RedbStorage {
     database: Database,
 }
 
-/// A row of `delayed_transfers` as the file holds it: the key bytes and the row bytes.
-type DelayedTransferRowBytes = ([u8; DELAYED_TRANSFER_KEY_BYTES], Vec<u8>);
-
 impl RedbStorage {
     /// Opens the database file at `path`, creating it with empty tables if it does not exist.
     ///
@@ -744,75 +741,6 @@ impl RedbStorage {
     }
 }
 
-/// Whether a write holding the op is synced to disk before it returns: one that changes the
-/// chain or the execution state, or what the node holds of the proven chain, which is written
-/// with the state it authorizes (design §8.5 step 6) and dropped with the blocks it covers. The
-/// pool, the bans and a held transaction cost only a fetch when lost.
-const fn must_survive_a_crash(op: &WriteOp) -> bool {
-    match op {
-        WriteOp::PutTx { .. }
-        | WriteOp::PutProvenBody { .. }
-        | WriteOp::DeleteTx { .. }
-        | WriteOp::PutPoolMember { .. }
-        | WriteOp::DeletePoolMember { .. }
-        | WriteOp::PutBan { .. } => false,
-        WriteOp::PutBlock { .. }
-        | WriteOp::SetBlockStatus { .. }
-        | WriteOp::ConnectTip { .. }
-        | WriteOp::DisconnectTip { .. }
-        | WriteOp::PutStateRow(_)
-        | WriteOp::PutBlockUndo { .. }
-        | WriteOp::DeleteBlockUndo { .. }
-        | WriteOp::PutBlockSignerKeys { .. }
-        | WriteOp::DeleteBlockSignerKeys { .. }
-        | WriteOp::PutBlockReleases { .. }
-        | WriteOp::DeleteBlockReleases { .. }
-        | WriteOp::PutTransferStatus { .. }
-        | WriteOp::DeleteTransferStatus { .. }
-        | WriteOp::PutProvenRange { .. }
-        | WriteOp::DeleteProvenRange { .. }
-        | WriteOp::PutBlockRecords { .. }
-        | WriteOp::DeleteBlockRecords { .. }
-        | WriteOp::PutCheckpoint { .. }
-        | WriteOp::DeleteCheckpoint { .. }
-        | WriteOp::PutChainProof { .. }
-        | WriteOp::DeleteChainProof => true,
-    }
-}
-
-fn or_abort<T, E: fmt::Display>(doing: &str, result: Result<T, E>) -> T {
-    match result {
-        Ok(value) => value,
-        Err(error) => {
-            error!(target: "storage", %error, "storage failed on {doing}; aborting");
-            std::process::abort()
-        }
-    }
-}
-
-/// The `transfer_status` key of the entry of block `block_hash` for the transfer `tx_id`
-/// requested: the ID, then the hash, so that one transfer's entries are one range.
-fn transfer_status_key(tx_id: TxHash, block_hash: BlockHash) -> [u8; TRANSFER_STATUS_KEY_BYTES] {
-    let mut key = [0; TRANSFER_STATUS_KEY_BYTES];
-    key[..32].copy_from_slice(tx_id.as_bytes());
-    key[32..].copy_from_slice(block_hash.as_bytes());
-    key
-}
-
-/// A whole row, decoded.
-fn decoded<T, E: From<DecodeError> + fmt::Display>(
-    table: &str,
-    bytes: &[u8],
-    decode: impl FnOnce(&mut Reader<'_>) -> Result<T, E>,
-) -> T {
-    let mut reader = Reader::new(bytes);
-    let row = decode(&mut reader).and_then(|row| match reader.remaining_len() {
-        0 => Ok(row),
-        num_bytes => Err(DecodeError::TrailingBytes { num_bytes }.into()),
-    });
-    or_abort(table, row)
-}
-
 impl StateStorage for RedbStorage {
     fn account(&self, address: Address) -> AccountRecord {
         self.row(ACCOUNTS, "accounts", address.as_bytes(), decode_account)
@@ -1038,6 +966,78 @@ impl Storage for RedbStorage {
         or_abort("chain_meta", self.try_latest_chain_proof())
             .map(|bytes| or_abort("chain_meta", decode_exact(&bytes)))
     }
+}
+
+/// A row of `delayed_transfers` as the file holds it: the key bytes and the row bytes.
+type DelayedTransferRowBytes = ([u8; DELAYED_TRANSFER_KEY_BYTES], Vec<u8>);
+
+/// Whether a write holding the op is synced to disk before it returns: one that changes the
+/// chain or the execution state, or what the node holds of the proven chain, which is written
+/// with the state it authorizes (design §8.5 step 6) and dropped with the blocks it covers. The
+/// pool, the bans and a held transaction cost only a fetch when lost.
+const fn must_survive_a_crash(op: &WriteOp) -> bool {
+    match op {
+        WriteOp::PutTx { .. }
+        | WriteOp::PutProvenBody { .. }
+        | WriteOp::DeleteTx { .. }
+        | WriteOp::PutPoolMember { .. }
+        | WriteOp::DeletePoolMember { .. }
+        | WriteOp::PutBan { .. } => false,
+        WriteOp::PutBlock { .. }
+        | WriteOp::SetBlockStatus { .. }
+        | WriteOp::ConnectTip { .. }
+        | WriteOp::DisconnectTip { .. }
+        | WriteOp::PutStateRow(_)
+        | WriteOp::PutBlockUndo { .. }
+        | WriteOp::DeleteBlockUndo { .. }
+        | WriteOp::PutBlockSignerKeys { .. }
+        | WriteOp::DeleteBlockSignerKeys { .. }
+        | WriteOp::PutBlockReleases { .. }
+        | WriteOp::DeleteBlockReleases { .. }
+        | WriteOp::PutTransferStatus { .. }
+        | WriteOp::DeleteTransferStatus { .. }
+        | WriteOp::PutProvenRange { .. }
+        | WriteOp::DeleteProvenRange { .. }
+        | WriteOp::PutBlockRecords { .. }
+        | WriteOp::DeleteBlockRecords { .. }
+        | WriteOp::PutCheckpoint { .. }
+        | WriteOp::DeleteCheckpoint { .. }
+        | WriteOp::PutChainProof { .. }
+        | WriteOp::DeleteChainProof => true,
+    }
+}
+
+fn or_abort<T, E: fmt::Display>(doing: &str, result: Result<T, E>) -> T {
+    match result {
+        Ok(value) => value,
+        Err(error) => {
+            error!(target: "storage", %error, "storage failed on {doing}; aborting");
+            std::process::abort()
+        }
+    }
+}
+
+/// The `transfer_status` key of the entry of block `block_hash` for the transfer `tx_id`
+/// requested: the ID, then the hash, so that one transfer's entries are one range.
+fn transfer_status_key(tx_id: TxHash, block_hash: BlockHash) -> [u8; TRANSFER_STATUS_KEY_BYTES] {
+    let mut key = [0; TRANSFER_STATUS_KEY_BYTES];
+    key[..32].copy_from_slice(tx_id.as_bytes());
+    key[32..].copy_from_slice(block_hash.as_bytes());
+    key
+}
+
+/// A whole row, decoded.
+fn decoded<T, E: From<DecodeError> + fmt::Display>(
+    table: &str,
+    bytes: &[u8],
+    decode: impl FnOnce(&mut Reader<'_>) -> Result<T, E>,
+) -> T {
+    let mut reader = Reader::new(bytes);
+    let row = decode(&mut reader).and_then(|row| match reader.remaining_len() {
+        0 => Ok(row),
+        num_bytes => Err(DecodeError::TrailingBytes { num_bytes }.into()),
+    });
+    or_abort(table, row)
 }
 
 #[cfg(test)]

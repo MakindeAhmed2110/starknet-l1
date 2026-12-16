@@ -27,16 +27,6 @@ const VECTOR_SETS: [(&str, &str, Params); 2] = [
 /// address.
 struct Shake;
 
-fn shake<const OUT: usize>(parts: &[&[u8]]) -> [u8; OUT] {
-    let mut hasher = Shake256::default();
-    for part in parts {
-        hasher.update(part);
-    }
-    let mut out = [0; OUT];
-    hasher.finalize_xof().read(&mut out);
-    out
-}
-
 impl SlhHash for Shake {
     fn prf(pk_seed: &Node, sk_seed: &Node, adrs: &Adrs) -> Node {
         shake(&[pk_seed, &adrs.fips_bytes(), sk_seed])
@@ -77,6 +67,16 @@ impl SlhHash for Shake {
         parts.extend(values.iter().map(|value| value.as_slice()));
         shake(&parts)
     }
+}
+
+fn shake<const OUT: usize>(parts: &[&[u8]]) -> [u8; OUT] {
+    let mut hasher = Shake256::default();
+    for part in parts {
+        hasher.update(part);
+    }
+    let mut out = [0; OUT];
+    hasher.finalize_xof().read(&mut out);
+    out
 }
 
 #[test]

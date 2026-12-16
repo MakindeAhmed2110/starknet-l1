@@ -123,6 +123,125 @@ pub struct DevnetProducer {
     storage_path: Option<PathBuf>,
 }
 
+impl DevnetProducer {
+    pub const fn handle(&self) -> &NodeHandle {
+        &self.producer.handle
+    }
+
+    /// The process's figures now.
+    ///
+    /// # Errors
+    ///
+    /// The service stopped.
+    pub async fn status(&self) -> Result<DevnetStatus, ServiceStopped> {
+        Ok(DevnetStatus {
+            producer: self.producer.status().await?,
+            tx_simulator: self
+                .tx_simulator
+                .as_ref()
+                .map(|(wallet, _)| wallet_loop::stats(wallet)),
+        })
+    }
+
+    /// The process's figures now, for a scrape of its metrics.
+    ///
+    /// # Errors
+    ///
+    /// The service stopped.
+    pub async fn metrics_snapshot(&self) -> Result<MetricsSnapshot, ServiceStopped> {
+        let status = self.status().await?;
+        let handle = self.handle();
+        let node = handle.metrics().await?;
+        let waiting_size = handle.waiting_size().await?;
+        // The header of the status's tip, which the chain may have left since.
+        let tip_header = handle
+            .header(status.producer.tip)
+            .await?
+            .map(|stored| stored.header);
+        let storage_file_bytes = self
+            .storage_path
+            .as_ref()
+            .and_then(|storage_path| std::fs::metadata(storage_path).ok())
+            .map(|metadata| metadata.len());
+        let tx_simulator_timings = self
+            .tx_simulator
+            .as_ref()
+            .map(|(wallet, _)| wallet_loop::timings(wallet));
+        let chain_watch = self.chain_watch().await;
+        Ok(MetricsSnapshot {
+            status,
+            node,
+            waiting_size,
+            blocks_dropped: chain_watch.blocks_dropped(),
+            chain_gas: chain_watch.gas_used(),
+            tip_header,
+            block_intervals: chain_watch.block_intervals().clone(),
+            messages: handle.message_stats(),
+            proof_checks: handle.proof_check_counts(),
+            storage_file_bytes,
+            tx_simulator_timings,
+        })
+    }
+
+    /// Serves the JSON-RPC API on `listener`, for the node of this process on the network
+    /// `params` describes. The API runs until the returned server is stopped or dropped.
+    ///
+    /// # Errors
+    ///
+    /// The listener could not be handed to the server.
+    pub fn serve_api(&self, params: &ChainParams, listener: TcpListener) -> io::Result<ApiServer> {
+        starknet_pq_api::api_server::serve(
+            listener,
+            self.handle().clone(),
+            api_network_info(params),
+            ApiLimits::default(),
+        )
+    }
+
+    /// Serves the mining calls (design §6.8) on `listener` to the callers `auth` admits, for
+    /// the node of this process, the full target of a candidate under `target_name`, counted
+    /// in `counters`. They are served until the returned server is stopped or
+    /// dropped. Must be called on a tokio runtime.
+    ///
+    /// # Errors
+    ///
+    /// The listener has no local address.
+    pub fn serve_mining(
+        &self,
+        listener: TcpListener,
+        auth: MiningAuth,
+        target_name: TargetName,
+        counters: Arc<MiningCounters>,
+    ) -> io::Result<MiningServer> {
+        serve_mining(
+            listener,
+            auth,
+            Arc::new(AuxCalls::new(
+                self.handle().clone(),
+                devnet_build(),
+                CHAIN_ID,
+                target_name,
+                Arc::clone(&counters),
+            )),
+            MiningLimits::default(),
+            counters,
+        )
+    }
+
+    /// The main chain as the producer reported it; held while the guard lives, so keep it short.
+    pub async fn chain_watch(&self) -> MutexGuard<'_, ChainWatch> {
+        self.producer.chain_watch().await
+    }
+
+    /// Stops the transaction simulator and the node.
+    pub async fn shutdown(self) {
+        if let Some((_, tx_simulator_task)) = self.tx_simulator {
+            tx_simulator_task.abort();
+        }
+        self.producer.shutdown().await;
+    }
+}
+
 /// The node's status, and the transaction simulator's if the process has one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DevnetStatus {
@@ -332,125 +451,6 @@ fn open_storage(
             ))
         })?;
     Ok(storage)
-}
-
-impl DevnetProducer {
-    pub const fn handle(&self) -> &NodeHandle {
-        &self.producer.handle
-    }
-
-    /// The process's figures now.
-    ///
-    /// # Errors
-    ///
-    /// The service stopped.
-    pub async fn status(&self) -> Result<DevnetStatus, ServiceStopped> {
-        Ok(DevnetStatus {
-            producer: self.producer.status().await?,
-            tx_simulator: self
-                .tx_simulator
-                .as_ref()
-                .map(|(wallet, _)| wallet_loop::stats(wallet)),
-        })
-    }
-
-    /// The process's figures now, for a scrape of its metrics.
-    ///
-    /// # Errors
-    ///
-    /// The service stopped.
-    pub async fn metrics_snapshot(&self) -> Result<MetricsSnapshot, ServiceStopped> {
-        let status = self.status().await?;
-        let handle = self.handle();
-        let node = handle.metrics().await?;
-        let waiting_size = handle.waiting_size().await?;
-        // The header of the status's tip, which the chain may have left since.
-        let tip_header = handle
-            .header(status.producer.tip)
-            .await?
-            .map(|stored| stored.header);
-        let storage_file_bytes = self
-            .storage_path
-            .as_ref()
-            .and_then(|storage_path| std::fs::metadata(storage_path).ok())
-            .map(|metadata| metadata.len());
-        let tx_simulator_timings = self
-            .tx_simulator
-            .as_ref()
-            .map(|(wallet, _)| wallet_loop::timings(wallet));
-        let chain_watch = self.chain_watch().await;
-        Ok(MetricsSnapshot {
-            status,
-            node,
-            waiting_size,
-            blocks_dropped: chain_watch.blocks_dropped(),
-            chain_gas: chain_watch.gas_used(),
-            tip_header,
-            block_intervals: chain_watch.block_intervals().clone(),
-            messages: handle.message_stats(),
-            proof_checks: handle.proof_check_counts(),
-            storage_file_bytes,
-            tx_simulator_timings,
-        })
-    }
-
-    /// Serves the JSON-RPC API on `listener`, for the node of this process on the network
-    /// `params` describes. The API runs until the returned server is stopped or dropped.
-    ///
-    /// # Errors
-    ///
-    /// The listener could not be handed to the server.
-    pub fn serve_api(&self, params: &ChainParams, listener: TcpListener) -> io::Result<ApiServer> {
-        starknet_pq_api::api_server::serve(
-            listener,
-            self.handle().clone(),
-            api_network_info(params),
-            ApiLimits::default(),
-        )
-    }
-
-    /// Serves the mining calls (design §6.8) on `listener` to the callers `auth` admits, for
-    /// the node of this process, the full target of a candidate under `target_name`, counted
-    /// in `counters`. They are served until the returned server is stopped or
-    /// dropped. Must be called on a tokio runtime.
-    ///
-    /// # Errors
-    ///
-    /// The listener has no local address.
-    pub fn serve_mining(
-        &self,
-        listener: TcpListener,
-        auth: MiningAuth,
-        target_name: TargetName,
-        counters: Arc<MiningCounters>,
-    ) -> io::Result<MiningServer> {
-        serve_mining(
-            listener,
-            auth,
-            Arc::new(AuxCalls::new(
-                self.handle().clone(),
-                devnet_build(),
-                CHAIN_ID,
-                target_name,
-                Arc::clone(&counters),
-            )),
-            MiningLimits::default(),
-            counters,
-        )
-    }
-
-    /// The main chain as the producer reported it; held while the guard lives, so keep it short.
-    pub async fn chain_watch(&self) -> MutexGuard<'_, ChainWatch> {
-        self.producer.chain_watch().await
-    }
-
-    /// Stops the transaction simulator and the node.
-    pub async fn shutdown(self) {
-        if let Some((_, tx_simulator_task)) = self.tx_simulator {
-            tx_simulator_task.abort();
-        }
-        self.producer.shutdown().await;
-    }
 }
 
 /// The commit the binary was built from, when the build named one in `SPQ_NODE_COMMIT` (the

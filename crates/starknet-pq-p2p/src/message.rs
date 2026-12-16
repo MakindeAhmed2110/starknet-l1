@@ -152,29 +152,6 @@ pub struct BlockTxIdsReply {
     pub not_found: Vec<BlockHash>,
 }
 
-/// One block's transaction list.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct BlockTxIds {
-    pub block_hash: BlockHash,
-    pub tx_list: Vec<TxListEntry>,
-}
-
-impl Encode for BlockTxIds {
-    fn encode_to(&self, out: &mut Vec<u8>) {
-        self.block_hash.encode_to(out);
-        encode_list(&self.tx_list, out);
-    }
-}
-
-impl Decode for BlockTxIds {
-    fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        Ok(Self {
-            block_hash: BlockHash::decode_from(reader)?,
-            tx_list: decode_list(reader, "BlockTxIds.tx_list", MAX_TXS_PER_BLOCK_WIRE)?,
-        })
-    }
-}
-
 impl Encode for BlockTxIdsReply {
     fn encode_to(&self, out: &mut Vec<u8>) {
         encode_list(&self.blocks, out);
@@ -195,6 +172,29 @@ impl Decode for BlockTxIdsReply {
                 "BlockTxIdsReply.not_found",
                 MAX_BLOCKS_PER_TX_IDS_REQUEST,
             )?,
+        })
+    }
+}
+
+/// One block's transaction list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlockTxIds {
+    pub block_hash: BlockHash,
+    pub tx_list: Vec<TxListEntry>,
+}
+
+impl Encode for BlockTxIds {
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        self.block_hash.encode_to(out);
+        encode_list(&self.tx_list, out);
+    }
+}
+
+impl Decode for BlockTxIds {
+    fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        Ok(Self {
+            block_hash: BlockHash::decode_from(reader)?,
+            tx_list: decode_list(reader, "BlockTxIds.tx_list", MAX_TXS_PER_BLOCK_WIRE)?,
         })
     }
 }

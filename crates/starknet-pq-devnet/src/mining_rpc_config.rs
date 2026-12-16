@@ -58,6 +58,69 @@ pub struct MiningRpcConfig {
     pub target_name: TargetName,
 }
 
+impl MiningRpcConfig {
+    /// What the port's callers must present, and the cookie file if one is written: at
+    /// `cookie_file` when that is given, else in `data_dir` when there is no other
+    /// credential. Call it once the process holds its data directory and has bound the
+    /// port, since dropping the returned file removes whatever is at its path.
+    ///
+    /// # Errors
+    ///
+    /// The cookie file could not be written. `InvalidInput` for a configuration that
+    /// [`MiningFlags::into_config`] does not make (a credential that is none, or
+    /// authentication off with a credential or a cookie path), and for one with no
+    /// credential and no cookie path when `data_dir` is `None`.
+    pub fn start_auth(
+        &self,
+        data_dir: Option<&Path>,
+    ) -> io::Result<(MiningAuth, Option<CookieFile>)> {
+        let invalid = |error: CredentialError| io::Error::new(io::ErrorKind::InvalidInput, error);
+        if !self.auth {
+            // A port that was given a credential is not served to every caller.
+            if self.user_password.is_some()
+                || !self.salted_hashes.is_empty()
+                || self.cookie_file.is_some()
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    MiningFlagsError::NoAuthWithCredential,
+                ));
+            }
+            return Ok((MiningAuth::Off, None));
+        }
+        let mut user_passwords = Vec::new();
+        if let Some((user, password)) = &self.user_password {
+            user_passwords.push(UserPassword::new(user, &password.0).map_err(invalid)?);
+        }
+        let salted_hashes = self
+            .salted_hashes
+            .iter()
+            .map(|entry| SaltedHash::parse(entry).map_err(invalid))
+            .collect::<io::Result<Vec<_>>>()?;
+        let cookie_path = match &self.cookie_file {
+            Some(cookie_file) => Some(cookie_file.clone()),
+            None if user_passwords.is_empty() && salted_hashes.is_empty() => Some(
+                data_dir
+                    .ok_or_else(|| {
+                        io::Error::new(io::ErrorKind::InvalidInput, MiningFlagsError::NoCredential)
+                    })?
+                    .join(COOKIE_FILE_NAME),
+            ),
+            None => None,
+        };
+        let cookie_file = match cookie_path {
+            Some(cookie_path) => {
+                let (cookie_file, cookie) = CookieFile::create(&cookie_path)?;
+                user_passwords.push(cookie);
+                Some(cookie_file)
+            }
+            None => None,
+        };
+        let credentials = MiningCredentials::new(user_passwords, salted_hashes).map_err(invalid)?;
+        Ok((MiningAuth::Required(credentials), cookie_file))
+    }
+}
+
 impl fmt::Debug for MiningRpcConfig {
     /// Without the password or the salted hashes.
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -210,69 +273,6 @@ impl MiningFlags {
             cookie_file: self.cookie_file,
             target_name,
         }))
-    }
-}
-
-impl MiningRpcConfig {
-    /// What the port's callers must present, and the cookie file if one is written: at
-    /// `cookie_file` when that is given, else in `data_dir` when there is no other
-    /// credential. Call it once the process holds its data directory and has bound the
-    /// port, since dropping the returned file removes whatever is at its path.
-    ///
-    /// # Errors
-    ///
-    /// The cookie file could not be written. `InvalidInput` for a configuration that
-    /// [`MiningFlags::into_config`] does not make (a credential that is none, or
-    /// authentication off with a credential or a cookie path), and for one with no
-    /// credential and no cookie path when `data_dir` is `None`.
-    pub fn start_auth(
-        &self,
-        data_dir: Option<&Path>,
-    ) -> io::Result<(MiningAuth, Option<CookieFile>)> {
-        let invalid = |error: CredentialError| io::Error::new(io::ErrorKind::InvalidInput, error);
-        if !self.auth {
-            // A port that was given a credential is not served to every caller.
-            if self.user_password.is_some()
-                || !self.salted_hashes.is_empty()
-                || self.cookie_file.is_some()
-            {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    MiningFlagsError::NoAuthWithCredential,
-                ));
-            }
-            return Ok((MiningAuth::Off, None));
-        }
-        let mut user_passwords = Vec::new();
-        if let Some((user, password)) = &self.user_password {
-            user_passwords.push(UserPassword::new(user, &password.0).map_err(invalid)?);
-        }
-        let salted_hashes = self
-            .salted_hashes
-            .iter()
-            .map(|entry| SaltedHash::parse(entry).map_err(invalid))
-            .collect::<io::Result<Vec<_>>>()?;
-        let cookie_path = match &self.cookie_file {
-            Some(cookie_file) => Some(cookie_file.clone()),
-            None if user_passwords.is_empty() && salted_hashes.is_empty() => Some(
-                data_dir
-                    .ok_or_else(|| {
-                        io::Error::new(io::ErrorKind::InvalidInput, MiningFlagsError::NoCredential)
-                    })?
-                    .join(COOKIE_FILE_NAME),
-            ),
-            None => None,
-        };
-        let cookie_file = match cookie_path {
-            Some(cookie_path) => {
-                let (cookie_file, cookie) = CookieFile::create(&cookie_path)?;
-                user_passwords.push(cookie);
-                Some(cookie_file)
-            }
-            None => None,
-        };
-        let credentials = MiningCredentials::new(user_passwords, salted_hashes).map_err(invalid)?;
-        Ok((MiningAuth::Required(credentials), cookie_file))
     }
 }
 

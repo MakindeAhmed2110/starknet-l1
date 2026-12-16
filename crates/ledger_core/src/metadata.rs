@@ -1,8 +1,12 @@
 //! The metadata of a transaction (`docs/agents/WORKING_DESIGN.md`, item 36).
 
 use core::fmt;
+#[cfg(feature = "serde")]
+use serde::{Serialize, Serializer};
 
 use crate::encoding::{Decode, DecodeError, Encode, Reader};
+#[cfg(feature = "serde")]
+use crate::hash::Digest;
 
 /// Bytes of a [`Metadata`].
 pub const METADATA_BYTES: usize = 32;
@@ -41,6 +45,14 @@ impl Encode for Metadata {
 impl Decode for Metadata {
     fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Ok(Self(reader.take_array::<METADATA_BYTES>()?))
+    }
+}
+
+#[cfg(feature = "serde")]
+/// `0x` and the metadata's 64 lowercase hex digits, its bytes in order.
+impl Serialize for Metadata {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        Digest(self.0).serialize(serializer)
     }
 }
 

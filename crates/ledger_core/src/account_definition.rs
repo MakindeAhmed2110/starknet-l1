@@ -332,30 +332,6 @@ impl AccountDefinition {
     }
 }
 
-/// The rules of a definition's keys: 1 to [`MAX_KEYS`] key hashes in increasing order, and a
-/// threshold of 1 to their number.
-fn check_keys(key_hashes: &[KeyHash], threshold: u8) -> Result<(), AccountDefinitionError> {
-    let num_keys = key_hashes.len();
-    if num_keys == 0 || num_keys > MAX_KEYS {
-        return Err(AccountDefinitionError::NumKeysOutOfRange { num_keys });
-    }
-    if !is_strictly_sorted(key_hashes) {
-        return Err(AccountDefinitionError::KeysNotSorted);
-    }
-    if threshold == 0 || usize::from(threshold) > num_keys {
-        return Err(AccountDefinitionError::ThresholdOutOfRange {
-            threshold,
-            num_keys,
-        });
-    }
-    Ok(())
-}
-
-/// Whether `items` are in strictly increasing order, which also says no item repeats.
-fn is_strictly_sorted<T: Ord>(items: &[T]) -> bool {
-    items.windows(2).all(|pair| pair[0] < pair[1])
-}
-
 impl Encode for AccountDefinition {
     fn encode_to(&self, out: &mut Vec<u8>) {
         encode_list(&self.key_hashes, out);
@@ -380,6 +356,30 @@ impl Decode for AccountDefinition {
             }
         })
     }
+}
+
+/// The rules of a definition's keys: 1 to [`MAX_KEYS`] key hashes in increasing order, and a
+/// threshold of 1 to their number.
+fn check_keys(key_hashes: &[KeyHash], threshold: u8) -> Result<(), AccountDefinitionError> {
+    let num_keys = key_hashes.len();
+    if num_keys == 0 || num_keys > MAX_KEYS {
+        return Err(AccountDefinitionError::NumKeysOutOfRange { num_keys });
+    }
+    if !is_strictly_sorted(key_hashes) {
+        return Err(AccountDefinitionError::KeysNotSorted);
+    }
+    if threshold == 0 || usize::from(threshold) > num_keys {
+        return Err(AccountDefinitionError::ThresholdOutOfRange {
+            threshold,
+            num_keys,
+        });
+    }
+    Ok(())
+}
+
+/// Whether `items` are in strictly increasing order, which also says no item repeats.
+fn is_strictly_sorted<T: Ord>(items: &[T]) -> bool {
+    items.windows(2).all(|pair| pair[0] < pair[1])
 }
 
 /// A change to some fields of an account's definition: a field that does not change

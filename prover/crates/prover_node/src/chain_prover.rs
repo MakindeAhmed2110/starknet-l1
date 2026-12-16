@@ -68,224 +68,6 @@ pub struct ChainProver {
     pub failure_backoff: Duration,
 }
 
-/// Why [`ChainProver::run`] returned.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ProverStopped {
-    /// The node stopped.
-    ServiceStopped,
-    /// The node has no verifier, so it keeps no listing.
-    NoVerifier,
-    /// The node's proven chain ends with a chain proof of the format tagged `found`, which
-    /// is not the prover's: the prover was started in another format than the one that
-    /// proved this chain, and cannot fold onto its proof.
-    OtherFormat { found: u8 },
-    /// The open range holds no signature, and its records with those of every transaction
-    /// of the block at `height`, covered or not, are more than a listing holds. A range
-    /// closes only with a signature (design §8.4) and is listed whole, so no listing can hold
-    /// the range that would take this block, and the proven chain cannot pass it.
-    RangeCannotBeListed { height: Height },
-    /// The node holds, for the block at `height`, signer keys that are not one per
-    /// transaction: its storage breaks its own rule.
-    SignerKeysCount { height: Height },
-}
-
-impl fmt::Display for ProverStopped {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::ServiceStopped => write!(formatter, "the node stopped"),
-            Self::NoVerifier => write!(formatter, "the node has no proof verifier"),
-            Self::RangeCannotBeListed { height } => write!(
-                formatter,
-                "the open range holds no signature, and with the transactions of the block at \
-                 height {} it has more records than a listing holds",
-                height.0
-            ),
-            Self::SignerKeysCount { height } => write!(
-                formatter,
-                "the node's signer keys of the block at height {} are not one per transaction",
-                height.0
-            ),
-            Self::OtherFormat { found } => write!(
-                formatter,
-                "the node's chain proof is of format {found}, not the prover's"
-            ),
-        }
-    }
-}
-
-impl std::error::Error for ProverStopped {}
-
-impl From<ServiceStopped> for ProverStopped {
-    fn from(_: ServiceStopped) -> Self {
-        Self::ServiceStopped
-    }
-}
-
-/// The range being filled.
-struct OpenRange {
-    after: BlockHash,
-    after_height: Height,
-    /// The range's last block; `after` while it has none.
-    last: BlockHash,
-    num_blocks: u64,
-    /// The signatures of the range's covered transactions, in chain order and block order.
-    signatures: Vec<TxSignature>,
-    /// The record of each transaction of the range's blocks, in the same order.
-    records: Vec<AuthorizationRecord>,
-}
-
-impl OpenRange {
-    const fn starting_after((after, after_height): (BlockHash, Height)) -> Self {
-        Self {
-            after,
-            after_height,
-            last: after,
-            num_blocks: 0,
-            signatures: Vec::new(),
-            records: Vec::new(),
-        }
-    }
-
-    const fn last_height(&self) -> Height {
-        self.after_height.plus(self.num_blocks)
-    }
-}
-
-/// A range whose last block is in, waiting for its proof.
-struct ClosedRange {
-    after: BlockHash,
-    after_height: Height,
-    last: BlockHash,
-    last_height: Height,
-    /// The signatures the workers prove, kept to give the range to them again if its
-    /// proving fails.
-    signatures: Vec<TxSignature>,
-    /// What its proof states, one entry per signature.
-    entries: Vec<AuthorizationEntry>,
-    records: Vec<AuthorizationRecord>,
-    proof: RangeProof,
-    /// After a failure: when the range is next looked at.
-    not_before: Option<Instant>,
-    /// The fold of the range's proof onto the chain proof, while a worker has not answered
-    /// it yet.
-    fold: Option<oneshot::Receiver<ProvingEnded>>,
-}
-
-/// How a range's proving ended: with its proof, or with why there is none.
-type ProvingEnded = Result<FinishedProof, NotProvenReason>;
-
-/// The proof a closed range waits for.
-enum RangeProof {
-    /// Its proving failed, and the range is not with the workers again yet.
-    NotSubmitted,
-    Pending(oneshot::Receiver<ProvingEnded>),
-    /// The proving ended; `None` if the pool dropped the range, which it does to one that
-    /// was abandoned.
-    Ended(Option<ProvingEnded>),
-}
-
-impl RangeProof {
-    /// Returns once the proving that is pending ended, and never for a proof that is not
-    /// pending. The answer is kept for [`Self::take_if_ended`].
-    async fn wait(&mut self) {
-        match self {
-            Self::Pending(answer) => {
-                let ended = answer.await.ok();
-                *self = Self::Ended(ended);
-            }
-            Self::NotSubmitted | Self::Ended(_) => std::future::pending().await,
-        }
-    }
-
-    /// How the proving ended, if it has; `Some(None)` for a range the pool dropped.
-    fn take_if_ended(&mut self) -> Option<Option<ProvingEnded>> {
-        match self {
-            Self::Pending(answer) => match answer.try_recv() {
-                Ok(ended) => Some(Some(ended)),
-                Err(TryRecvError::Empty) => None,
-                Err(TryRecvError::Closed) => Some(None),
-            },
-            Self::NotSubmitted => None,
-            Self::Ended(ended) => Some(ended.take()),
-        }
-    }
-}
-
-/// What the loop works on, in chain order: each range starts where the one before ends, and
-/// the first where the node's proven chain ends.
-#[derive(Default)]
-struct Work {
-    closed: VecDeque<ClosedRange>,
-    open: Option<OpenRange>,
-    /// The number of the next range given to the workers. It only rises, so that abandoning
-    /// every range so far is abandoning the jobs below it.
-    next_job: u64,
-    /// The chain proofs the prover holds to fold onto: the latest ends where the node's
-    /// proven chain does once [`ChainProver::holds_chain_proof_at`] said so, and those
-    /// before it are what a reorg can take the proven chain back to.
-    chain_proofs: ChainProofWindow,
-    /// The block at which the prover last reported that it cannot go on, so that it reports
-    /// each once: the next block of the chain, where the node holds it without its
-    /// signatures, or the end of the node's proven chain, where that is off the current
-    /// chain.
-    reported_stuck_at: Option<BlockHash>,
-}
-
-impl Work {
-    /// The block the first range starts after; `None` without ranges.
-    fn starts_after(&self) -> Option<BlockHash> {
-        self.closed
-            .front()
-            .map(|closed| closed.after)
-            .or(self.open.as_ref().map(|open| open.after))
-    }
-
-    /// The last block any range holds, with its height; `None` if none holds a block.
-    fn last_block(&self) -> Option<(BlockHash, Height)> {
-        match &self.open {
-            Some(open) if open.num_blocks > 0 => Some((open.last, open.last_height())),
-            _ => self
-                .closed
-                .back()
-                .map(|closed| (closed.last, closed.last_height)),
-        }
-    }
-
-    /// Where the next range starts: after the last closed range, or after `end`, the end of
-    /// the node's proven chain, without one.
-    fn next_start(&self, end: (BlockHash, Height)) -> (BlockHash, Height) {
-        self.closed
-            .back()
-            .map_or(end, |closed| (closed.last, closed.last_height))
-    }
-}
-
-/// What the loop does after a step.
-enum Pace {
-    /// Looks again after the poll interval.
-    Poll,
-    /// Waits out the failure backoff first.
-    Backoff,
-}
-
-/// What became of a closed range whose proving ended.
-enum Delivered {
-    /// The node kept the listing: its proven chain ends at the range's end.
-    Kept,
-    /// The range's proof is made and its fold onto the chain proof waits for a worker. The
-    /// range stays the first, and is looked at again at the next look at the chain.
-    Folding,
-    /// The range's proving or its fold failed. The range stays the first, to be tried again
-    /// after the failure backoff; the ranges after it keep their proofs.
-    Retry,
-    /// The chain moved under the range.
-    Abandoned,
-    /// A fault of the prover itself: the node refused its listing for a reason other than
-    /// the chain moving, or the range does not make a listing. Every range, not this one
-    /// alone, is dropped and started again after the failure backoff.
-    Failed,
-}
-
 impl ChainProver {
     /// Proves ranges until the node stops.
     ///
@@ -801,6 +583,224 @@ impl ChainProver {
             }
         }
     }
+}
+
+/// Why [`ChainProver::run`] returned.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProverStopped {
+    /// The node stopped.
+    ServiceStopped,
+    /// The node has no verifier, so it keeps no listing.
+    NoVerifier,
+    /// The node's proven chain ends with a chain proof of the format tagged `found`, which
+    /// is not the prover's: the prover was started in another format than the one that
+    /// proved this chain, and cannot fold onto its proof.
+    OtherFormat { found: u8 },
+    /// The open range holds no signature, and its records with those of every transaction
+    /// of the block at `height`, covered or not, are more than a listing holds. A range
+    /// closes only with a signature (design §8.4) and is listed whole, so no listing can hold
+    /// the range that would take this block, and the proven chain cannot pass it.
+    RangeCannotBeListed { height: Height },
+    /// The node holds, for the block at `height`, signer keys that are not one per
+    /// transaction: its storage breaks its own rule.
+    SignerKeysCount { height: Height },
+}
+
+impl fmt::Display for ProverStopped {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ServiceStopped => write!(formatter, "the node stopped"),
+            Self::NoVerifier => write!(formatter, "the node has no proof verifier"),
+            Self::RangeCannotBeListed { height } => write!(
+                formatter,
+                "the open range holds no signature, and with the transactions of the block at \
+                 height {} it has more records than a listing holds",
+                height.0
+            ),
+            Self::SignerKeysCount { height } => write!(
+                formatter,
+                "the node's signer keys of the block at height {} are not one per transaction",
+                height.0
+            ),
+            Self::OtherFormat { found } => write!(
+                formatter,
+                "the node's chain proof is of format {found}, not the prover's"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ProverStopped {}
+
+impl From<ServiceStopped> for ProverStopped {
+    fn from(_: ServiceStopped) -> Self {
+        Self::ServiceStopped
+    }
+}
+
+/// The range being filled.
+struct OpenRange {
+    after: BlockHash,
+    after_height: Height,
+    /// The range's last block; `after` while it has none.
+    last: BlockHash,
+    num_blocks: u64,
+    /// The signatures of the range's covered transactions, in chain order and block order.
+    signatures: Vec<TxSignature>,
+    /// The record of each transaction of the range's blocks, in the same order.
+    records: Vec<AuthorizationRecord>,
+}
+
+impl OpenRange {
+    const fn starting_after((after, after_height): (BlockHash, Height)) -> Self {
+        Self {
+            after,
+            after_height,
+            last: after,
+            num_blocks: 0,
+            signatures: Vec::new(),
+            records: Vec::new(),
+        }
+    }
+
+    const fn last_height(&self) -> Height {
+        self.after_height.plus(self.num_blocks)
+    }
+}
+
+/// A range whose last block is in, waiting for its proof.
+struct ClosedRange {
+    after: BlockHash,
+    after_height: Height,
+    last: BlockHash,
+    last_height: Height,
+    /// The signatures the workers prove, kept to give the range to them again if its
+    /// proving fails.
+    signatures: Vec<TxSignature>,
+    /// What its proof states, one entry per signature.
+    entries: Vec<AuthorizationEntry>,
+    records: Vec<AuthorizationRecord>,
+    proof: RangeProof,
+    /// After a failure: when the range is next looked at.
+    not_before: Option<Instant>,
+    /// The fold of the range's proof onto the chain proof, while a worker has not answered
+    /// it yet.
+    fold: Option<oneshot::Receiver<ProvingEnded>>,
+}
+
+/// How a range's proving ended: with its proof, or with why there is none.
+type ProvingEnded = Result<FinishedProof, NotProvenReason>;
+
+/// The proof a closed range waits for.
+enum RangeProof {
+    /// Its proving failed, and the range is not with the workers again yet.
+    NotSubmitted,
+    Pending(oneshot::Receiver<ProvingEnded>),
+    /// The proving ended; `None` if the pool dropped the range, which it does to one that
+    /// was abandoned.
+    Ended(Option<ProvingEnded>),
+}
+
+impl RangeProof {
+    /// Returns once the proving that is pending ended, and never for a proof that is not
+    /// pending. The answer is kept for [`Self::take_if_ended`].
+    async fn wait(&mut self) {
+        match self {
+            Self::Pending(answer) => {
+                let ended = answer.await.ok();
+                *self = Self::Ended(ended);
+            }
+            Self::NotSubmitted | Self::Ended(_) => std::future::pending().await,
+        }
+    }
+
+    /// How the proving ended, if it has; `Some(None)` for a range the pool dropped.
+    fn take_if_ended(&mut self) -> Option<Option<ProvingEnded>> {
+        match self {
+            Self::Pending(answer) => match answer.try_recv() {
+                Ok(ended) => Some(Some(ended)),
+                Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Closed) => Some(None),
+            },
+            Self::NotSubmitted => None,
+            Self::Ended(ended) => Some(ended.take()),
+        }
+    }
+}
+
+/// What the loop works on, in chain order: each range starts where the one before ends, and
+/// the first where the node's proven chain ends.
+#[derive(Default)]
+struct Work {
+    closed: VecDeque<ClosedRange>,
+    open: Option<OpenRange>,
+    /// The number of the next range given to the workers. It only rises, so that abandoning
+    /// every range so far is abandoning the jobs below it.
+    next_job: u64,
+    /// The chain proofs the prover holds to fold onto: the latest ends where the node's
+    /// proven chain does once [`ChainProver::holds_chain_proof_at`] said so, and those
+    /// before it are what a reorg can take the proven chain back to.
+    chain_proofs: ChainProofWindow,
+    /// The block at which the prover last reported that it cannot go on, so that it reports
+    /// each once: the next block of the chain, where the node holds it without its
+    /// signatures, or the end of the node's proven chain, where that is off the current
+    /// chain.
+    reported_stuck_at: Option<BlockHash>,
+}
+
+impl Work {
+    /// The block the first range starts after; `None` without ranges.
+    fn starts_after(&self) -> Option<BlockHash> {
+        self.closed
+            .front()
+            .map(|closed| closed.after)
+            .or(self.open.as_ref().map(|open| open.after))
+    }
+
+    /// The last block any range holds, with its height; `None` if none holds a block.
+    fn last_block(&self) -> Option<(BlockHash, Height)> {
+        match &self.open {
+            Some(open) if open.num_blocks > 0 => Some((open.last, open.last_height())),
+            _ => self
+                .closed
+                .back()
+                .map(|closed| (closed.last, closed.last_height)),
+        }
+    }
+
+    /// Where the next range starts: after the last closed range, or after `end`, the end of
+    /// the node's proven chain, without one.
+    fn next_start(&self, end: (BlockHash, Height)) -> (BlockHash, Height) {
+        self.closed
+            .back()
+            .map_or(end, |closed| (closed.last, closed.last_height))
+    }
+}
+
+/// What the loop does after a step.
+enum Pace {
+    /// Looks again after the poll interval.
+    Poll,
+    /// Waits out the failure backoff first.
+    Backoff,
+}
+
+/// What became of a closed range whose proving ended.
+enum Delivered {
+    /// The node kept the listing: its proven chain ends at the range's end.
+    Kept,
+    /// The range's proof is made and its fold onto the chain proof waits for a worker. The
+    /// range stays the first, and is looked at again at the next look at the chain.
+    Folding,
+    /// The range's proving or its fold failed. The range stays the first, to be tried again
+    /// after the failure backoff; the ranges after it keep their proofs.
+    Retry,
+    /// The chain moved under the range.
+    Abandoned,
+    /// A fault of the prover itself: the node refused its listing for a reason other than
+    /// the chain moving, or the range does not make a listing. Every range, not this one
+    /// alone, is dropped and started again after the failure backoff.
+    Failed,
 }
 
 #[cfg(test)]

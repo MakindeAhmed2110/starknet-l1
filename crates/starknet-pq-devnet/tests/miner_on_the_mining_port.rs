@@ -83,20 +83,6 @@ fn config(peers: Vec<SocketAddr>, producer_dir: Option<PathBuf>) -> DevnetConfig
 #[derive(Clone, Default)]
 struct Printed(Arc<Mutex<Vec<u8>>>);
 
-impl Write for Printed {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-/// What starts the line the test writes when the producer's run ends with an error.
-const RUN_FAILED: &str = "run failed: ";
-
 impl Printed {
     /// Everything printed so far.
     fn text(&self) -> String {
@@ -127,6 +113,20 @@ impl Printed {
         }
     }
 }
+
+impl Write for Printed {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// What starts the line the test writes when the producer's run ends with an error.
+const RUN_FAILED: &str = "run failed: ";
 
 /// Polls `check` until it returns `None`, failing after [`WAIT`] with the step's name and
 /// what `check` last saw.

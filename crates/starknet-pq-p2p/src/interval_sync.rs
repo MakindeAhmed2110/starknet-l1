@@ -213,6 +213,14 @@ impl IntervalSync {
             .and_then(|listing| listing.ranges().last())
             .map(|range| range.last)
     }
+
+    /// Whether every transaction of the interval is held.
+    fn holds_every_transaction(&self) -> bool {
+        self.bodies_to_ask.is_empty()
+            && self.transactions_to_ask.is_empty()
+            && self.bodies_awaited.is_empty()
+            && self.transactions_awaited.is_empty()
+    }
 }
 
 /// How the sync of an interval ended without the interval.
@@ -604,7 +612,9 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 Err(HeaderRefusal::Violation(reason)) => return Err(IntervalEnd::Fault(reason)),
                 Err(HeaderRefusal::UnknownAncestor) => return Err(IntervalEnd::NotTaken),
             }
-            if self.is_too_new(header, now) || sync.blocks.len() == MAX_INTERVAL_BLOCKS {
+            if self.config.is_too_new(header.timestamp, now)
+                || sync.blocks.len() == MAX_INTERVAL_BLOCKS
+            {
                 return Err(IntervalEnd::NotTaken);
             }
             let block_hash = header.hash();
@@ -783,14 +793,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         sync.deadline = interval_reply_deadline(now);
     }
 
-    /// Whether every transaction of the interval is held.
-    fn holds_every_transaction(sync: &IntervalSync) -> bool {
-        sync.bodies_to_ask.is_empty()
-            && sync.transactions_to_ask.is_empty()
-            && sync.bodies_awaited.is_empty()
-            && sync.transactions_awaited.is_empty()
-    }
-
     /// A `Bodies` reply (design §8.7). One the node did not ask `peer` for is ignored. A body
     /// is named by its hash, which is the ID asked for, so a body is what the header
     /// committed to.
@@ -894,10 +896,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         result: Result<(), IntervalEnd>,
         now: u64,
     ) {
-        if result.is_err()
-            || sync.stage != Stage::Transactions
-            || !Self::holds_every_transaction(&sync)
-        {
+        if result.is_err() || sync.stage != Stage::Transactions || !sync.holds_every_transaction() {
             self.continue_interval(sync, result, now);
             return;
         }
@@ -1275,7 +1274,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         for (block, releases) in sync.blocks.iter().zip(&block_releases) {
             self.chain.insert(block.block_hash, block.stored);
             self.chain.connect(block.block_hash);
-            self.count_releases(releases);
+            self.metrics.count_releases(releases);
         }
         // The state after the interval is the one the copy reached: its cache of account
         // records is the node's from here.

@@ -76,6 +76,39 @@ pub struct AccountResult {
     pub alert: Option<AlertResult>,
 }
 
+impl AccountResult {
+    /// The account at `address` as the node read it, on a network with `delay_params`.
+    ///
+    /// # Errors
+    ///
+    /// [`ApiError::BrokenState`] for a config row that gives no config in force, or a record
+    /// whose alert names no step of the network.
+    pub fn new(
+        address: Address,
+        account: &AccountAtTip,
+        delay_params: &DelayParamsInfo,
+    ) -> Result<Self, ApiError> {
+        let address = to_hex(address.as_bytes());
+        let config = account
+            .config
+            .as_ref()
+            .map_err(|error| ApiError::BrokenState {
+                reason: format!("the config row of {address}: {error}"),
+            })?;
+        Ok(Self {
+            tip: account.tip.into(),
+            address,
+            // A record exists exactly when it is not the empty one (design §4.2).
+            exists: account.record != AccountRecord::default(),
+            balance: account.record.balance.to_string(),
+            nonce: account.record.nonce.0,
+            config: ConfigResult::from(config),
+            pool_tx: account.pool_tx.map(|tx_id| to_hex(tx_id.as_bytes())),
+            alert: AlertResult::new(&account.record, delay_params)?,
+        })
+    }
+}
+
 /// An account's alert as its record holds it (`docs/agents/ACCOUNT_TX_DESIGN.md`, 6.3). The
 /// record keeps an alert after it expires, since nothing lowers one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -122,39 +155,6 @@ impl AlertResult {
             raised_at: record.alert_raised_at,
             expires_at: due(record.alert_raised_at, step_seconds),
         }))
-    }
-}
-
-impl AccountResult {
-    /// The account at `address` as the node read it, on a network with `delay_params`.
-    ///
-    /// # Errors
-    ///
-    /// [`ApiError::BrokenState`] for a config row that gives no config in force, or a record
-    /// whose alert names no step of the network.
-    pub fn new(
-        address: Address,
-        account: &AccountAtTip,
-        delay_params: &DelayParamsInfo,
-    ) -> Result<Self, ApiError> {
-        let address = to_hex(address.as_bytes());
-        let config = account
-            .config
-            .as_ref()
-            .map_err(|error| ApiError::BrokenState {
-                reason: format!("the config row of {address}: {error}"),
-            })?;
-        Ok(Self {
-            tip: account.tip.into(),
-            address,
-            // A record exists exactly when it is not the empty one (design §4.2).
-            exists: account.record != AccountRecord::default(),
-            balance: account.record.balance.to_string(),
-            nonce: account.record.nonce.0,
-            config: ConfigResult::from(config),
-            pool_tx: account.pool_tx.map(|tx_id| to_hex(tx_id.as_bytes())),
-            alert: AlertResult::new(&account.record, delay_params)?,
-        })
     }
 }
 
@@ -345,23 +345,6 @@ pub struct BodyResult {
     pub metadata: Option<Metadata>,
 }
 
-/// What a block did with a transfer it includes, as `spq_getBlock` names it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum EffectName {
-    Paid,
-    Delayed,
-}
-
-/// What a transaction does, as `spq_getBlock` names it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ActionName {
-    Transfers,
-    ChangeDefinition,
-    Alert,
-}
-
 impl BodyResult {
     /// `body`, with what its block did with it if it transfers (`None` for any other action,
     /// and for a block off the current chain).
@@ -393,6 +376,23 @@ impl BodyResult {
             metadata: action.metadata,
         }
     }
+}
+
+/// What a block did with a transfer it includes, as `spq_getBlock` names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EffectName {
+    Paid,
+    Delayed,
+}
+
+/// What a transaction does, as `spq_getBlock` names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActionName {
+    Transfers,
+    ChangeDefinition,
+    Alert,
 }
 
 /// The hashes of the keys that signed a block's copy of a transaction, as the block's

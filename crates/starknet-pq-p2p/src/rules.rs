@@ -64,60 +64,6 @@ pub struct BasePriceRule {
     min_base_price: NonZeroU64,
 }
 
-/// Why a set of base-price parameters is refused.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BasePriceRuleError {
-    /// `gas_target` is above `block_gas_limit`.
-    TargetAboveLimit {
-        gas_target: GasAmount,
-        block_gas_limit: GasAmount,
-    },
-    /// `step_down_per_mille` is above [`PRICE_STEP_PER_MILLE`]: an empty block would take the
-    /// price below zero.
-    StepDownAboveWhole { step_down_per_mille: u64 },
-    /// `step_up_per_mille` is below `step_down_per_mille`; the rule requires `c↑ ≥ c↓`.
-    StepUpBelowStepDown {
-        step_up_per_mille: u64,
-        step_down_per_mille: u64,
-    },
-    /// The largest price times a step times the gas on that side of the target does not fit
-    /// the arithmetic, so the update could not be computed exactly.
-    StepTooLargeForTheGas,
-}
-
-impl fmt::Display for BasePriceRuleError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::TargetAboveLimit {
-                gas_target,
-                block_gas_limit,
-            } => write!(
-                formatter,
-                "the gas target {gas_target} is above the block gas limit {block_gas_limit}"
-            ),
-            Self::StepDownAboveWhole {
-                step_down_per_mille,
-            } => write!(
-                formatter,
-                "the down-step {step_down_per_mille} is above {PRICE_STEP_PER_MILLE} per mille"
-            ),
-            Self::StepUpBelowStepDown {
-                step_up_per_mille,
-                step_down_per_mille,
-            } => write!(
-                formatter,
-                "the up-step {step_up_per_mille} is below the down-step {step_down_per_mille}"
-            ),
-            Self::StepTooLargeForTheGas => write!(
-                formatter,
-                "the steps are too large for the gas limit: the update would overflow"
-            ),
-        }
-    }
-}
-
-impl std::error::Error for BasePriceRuleError {}
-
 impl BasePriceRule {
     /// The rule with its parameters: the block gas limit, the gas target within
     /// it, the steps `c↑` and `c↓` in [`PRICE_STEP_PER_MILLE`]-ths, and the minimum base price.
@@ -215,6 +161,60 @@ impl BasePriceRule {
         u64::try_from(next.max(u128::from(self.min_base_price.get()))).unwrap_or(u64::MAX)
     }
 }
+
+/// Why a set of base-price parameters is refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BasePriceRuleError {
+    /// `gas_target` is above `block_gas_limit`.
+    TargetAboveLimit {
+        gas_target: GasAmount,
+        block_gas_limit: GasAmount,
+    },
+    /// `step_down_per_mille` is above [`PRICE_STEP_PER_MILLE`]: an empty block would take the
+    /// price below zero.
+    StepDownAboveWhole { step_down_per_mille: u64 },
+    /// `step_up_per_mille` is below `step_down_per_mille`; the rule requires `c↑ ≥ c↓`.
+    StepUpBelowStepDown {
+        step_up_per_mille: u64,
+        step_down_per_mille: u64,
+    },
+    /// The largest price times a step times the gas on that side of the target does not fit
+    /// the arithmetic, so the update could not be computed exactly.
+    StepTooLargeForTheGas,
+}
+
+impl fmt::Display for BasePriceRuleError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TargetAboveLimit {
+                gas_target,
+                block_gas_limit,
+            } => write!(
+                formatter,
+                "the gas target {gas_target} is above the block gas limit {block_gas_limit}"
+            ),
+            Self::StepDownAboveWhole {
+                step_down_per_mille,
+            } => write!(
+                formatter,
+                "the down-step {step_down_per_mille} is above {PRICE_STEP_PER_MILLE} per mille"
+            ),
+            Self::StepUpBelowStepDown {
+                step_up_per_mille,
+                step_down_per_mille,
+            } => write!(
+                formatter,
+                "the up-step {step_up_per_mille} is below the down-step {step_down_per_mille}"
+            ),
+            Self::StepTooLargeForTheGas => write!(
+                formatter,
+                "the steps are too large for the gas limit: the update would overflow"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for BasePriceRuleError {}
 
 /// A fixed difficulty target with the base-price rule and a constant block reward:
 /// enough for a testnet whose difficulty adjustment is not decided yet.

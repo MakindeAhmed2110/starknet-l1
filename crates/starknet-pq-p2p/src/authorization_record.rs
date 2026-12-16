@@ -33,26 +33,6 @@ const _: () = assert!(MAX_KEYS <= u8::BITS as usize);
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub struct KeyBits(u8);
 
-/// A [`KeyBits`] names a key the definition does not have: the bit at `index` is set, and the
-/// definition has `num_keys` keys.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct KeyBitOutOfRange {
-    pub index: usize,
-    pub num_keys: usize,
-}
-
-impl fmt::Display for KeyBitOutOfRange {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            formatter,
-            "the bit of key {} is set, and the definition has {} keys",
-            self.index, self.num_keys
-        )
-    }
-}
-
-impl std::error::Error for KeyBitOutOfRange {}
-
 impl KeyBits {
     /// No key.
     pub const NONE: Self = Self(0);
@@ -122,6 +102,26 @@ impl KeyBits {
     }
 }
 
+/// A [`KeyBits`] names a key the definition does not have: the bit at `index` is set, and the
+/// definition has `num_keys` keys.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeyBitOutOfRange {
+    pub index: usize,
+    pub num_keys: usize,
+}
+
+impl fmt::Display for KeyBitOutOfRange {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "the bit of key {} is set, and the definition has {} keys",
+            self.index, self.num_keys
+        )
+    }
+}
+
+impl std::error::Error for KeyBitOutOfRange {}
+
 /// The keys that signed one transaction of a block, as bits under the configs in force at
 /// the transaction's point in that block: what execution found there. The same transaction
 /// in another block may have other bits, since the configs in force may differ.
@@ -180,10 +180,6 @@ pub enum AuthorizationRecord {
     },
 }
 
-const NOT_COVERED_TAG: u8 = 0;
-const OWNER_ONLY_TAG: u8 = 1;
-const CO_SIGNED_TAG: u8 = 2;
-
 impl Encode for AuthorizationRecord {
     fn encode_to(&self, out: &mut Vec<u8>) {
         match self {
@@ -236,6 +232,10 @@ impl Decode for AuthorizationRecord {
         }
     }
 }
+
+const NOT_COVERED_TAG: u8 = 0;
+const OWNER_ONLY_TAG: u8 = 1;
+const CO_SIGNED_TAG: u8 = 2;
 
 /// The keys a covered record says signed a transaction, as their hashes: what execution
 /// checks against the definitions, and what the proof must cover ([`Self::entries`]).

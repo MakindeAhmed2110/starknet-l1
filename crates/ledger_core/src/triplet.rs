@@ -70,6 +70,30 @@ impl Triplet {
     }
 }
 
+impl Encode for Triplet {
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        out.push(u8::from(self.guardian_required));
+        out.push(self.owner_threshold);
+        self.delay.encode_to(out);
+    }
+}
+
+impl Decode for Triplet {
+    fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let guardian_required = reader.read_bool("Triplet.guardian_required")?;
+        let owner_threshold = reader.read_u8()?;
+        Self::new(
+            guardian_required,
+            owner_threshold,
+            Delay::decode_from(reader)?,
+        )
+        .map_err(|error| DecodeError::Invalid {
+            type_name: "Triplet",
+            reason: error.reason(),
+        })
+    }
+}
+
 /// Why three valid field encodings cannot form a triplet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TripletError {
@@ -102,30 +126,6 @@ impl fmt::Display for TripletError {
 }
 
 impl std::error::Error for TripletError {}
-
-impl Encode for Triplet {
-    fn encode_to(&self, out: &mut Vec<u8>) {
-        out.push(u8::from(self.guardian_required));
-        out.push(self.owner_threshold);
-        self.delay.encode_to(out);
-    }
-}
-
-impl Decode for Triplet {
-    fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let guardian_required = reader.read_bool("Triplet.guardian_required")?;
-        let owner_threshold = reader.read_u8()?;
-        Self::new(
-            guardian_required,
-            owner_threshold,
-            Delay::decode_from(reader)?,
-        )
-        .map_err(|error| DecodeError::Invalid {
-            type_name: "Triplet",
-            reason: error.reason(),
-        })
-    }
-}
 
 /// A zero-based position. Execution must also check that the active action list has that row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

@@ -275,6 +275,12 @@ impl Decode for PublicKey {
     }
 }
 
+impl AsRef<PublicKey> for PublicKey {
+    fn as_ref(&self) -> &PublicKey {
+        self
+    }
+}
+
 /// A signature of one of the schemes, as that scheme encodes it. Every byte string of the
 /// scheme's length is a signature encoding, of some message or of none.
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -303,6 +309,17 @@ impl Signature {
     }
 }
 
+/// `Signature(<scheme>, <first 8 bytes in hex>…)`.
+impl fmt::Debug for Signature {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "Signature({}, ", self.scheme)?;
+        for byte in &self.bytes[..8] {
+            write!(formatter, "{byte:02x}")?;
+        }
+        write!(formatter, "…)")
+    }
+}
+
 /// Checks that `bytes` is `expected` long for `scheme`, and boxes it.
 fn boxed_bytes(
     scheme: SignatureScheme,
@@ -319,17 +336,6 @@ fn boxed_bytes(
     Ok(bytes.into())
 }
 
-/// `Signature(<scheme>, <first 8 bytes in hex>…)`.
-impl fmt::Debug for Signature {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "Signature({}, ", self.scheme)?;
-        for byte in &self.bytes[..8] {
-            write!(formatter, "{byte:02x}")?;
-        }
-        write!(formatter, "…)")
-    }
-}
-
 /// What the default definition requires to accept a transaction: the account's public
 /// key, whose address is H(`ADDRESS_TAG`, scheme tag || key), and a signature by it under the
 /// key's scheme. It never reaches the chain.
@@ -341,47 +347,6 @@ pub struct Authorization {
     public_key: PublicKey,
     signature: Signature,
 }
-
-/// A key and a signature of different schemes cannot make an authorization.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SchemeMismatch {
-    pub key: SignatureScheme,
-    pub signature: SignatureScheme,
-}
-
-impl fmt::Display for SchemeMismatch {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            formatter,
-            "a {} key with a {} signature",
-            self.key, self.signature
-        )
-    }
-}
-
-impl std::error::Error for SchemeMismatch {}
-
-/// Why an authorization does not authorize.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AuthorizationError {
-    /// The public key is the key of `key_address`, not of the account that must authorize.
-    KeyMismatch { key_address: Address },
-    /// The signature does not verify for this key, message and context.
-    InvalidSignature,
-}
-
-impl fmt::Display for AuthorizationError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::KeyMismatch { key_address } => {
-                write!(formatter, "the public key belongs to {key_address}")
-            }
-            Self::InvalidSignature => write!(formatter, "invalid signature"),
-        }
-    }
-}
-
-impl std::error::Error for AuthorizationError {}
 
 impl Authorization {
     /// An authorization of `public_key` and `signature`, which must be of the same scheme.
@@ -497,6 +462,53 @@ impl Decode for Authorization {
         })
     }
 }
+
+impl AsRef<PublicKey> for Authorization {
+    fn as_ref(&self) -> &PublicKey {
+        self.public_key()
+    }
+}
+
+/// A key and a signature of different schemes cannot make an authorization.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SchemeMismatch {
+    pub key: SignatureScheme,
+    pub signature: SignatureScheme,
+}
+
+impl fmt::Display for SchemeMismatch {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "a {} key with a {} signature",
+            self.key, self.signature
+        )
+    }
+}
+
+impl std::error::Error for SchemeMismatch {}
+
+/// Why an authorization does not authorize.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AuthorizationError {
+    /// The public key is the key of `key_address`, not of the account that must authorize.
+    KeyMismatch { key_address: Address },
+    /// The signature does not verify for this key, message and context.
+    InvalidSignature,
+}
+
+impl fmt::Display for AuthorizationError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::KeyMismatch { key_address } => {
+                write!(formatter, "the public key belongs to {key_address}")
+            }
+            Self::InvalidSignature => write!(formatter, "invalid signature"),
+        }
+    }
+}
+
+impl std::error::Error for AuthorizationError {}
 
 /// Signing failed. The `slh-dsa` crate refuses a context string over 255 bytes; the contexts
 /// signed here are constants under that, so no key of any scheme reports it today.
@@ -667,6 +679,18 @@ impl SigningKey {
     }
 }
 
+/// `SigningKey(<scheme>, address=<hex>)`: never key material.
+impl fmt::Debug for SigningKey {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "SigningKey({}, address={})",
+            self.scheme(),
+            self.address()
+        )
+    }
+}
+
 /// The `slh_dsa` parameter set of an SLH-BLAKE2s scheme.
 const fn slh_blake2s_params(scheme: SignatureScheme) -> &'static slh::Params {
     match scheme {
@@ -708,18 +732,6 @@ fn sign_slh_dsa<P: ParameterSet>(
         .map_err(|_| SigningError)?
         .to_bytes()
         .to_vec())
-}
-
-/// `SigningKey(<scheme>, address=<hex>)`: never key material.
-impl fmt::Debug for SigningKey {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            formatter,
-            "SigningKey({}, address={})",
-            self.scheme(),
-            self.address()
-        )
-    }
 }
 
 #[cfg(test)]

@@ -897,14 +897,6 @@ struct Service<S, R, A> {
     listing_replies: HashMap<ProofCheckId, oneshot::Sender<Result<(), ExtendProvenChainError>>>,
 }
 
-/// A proof the node asked to have verified, once it was.
-struct ProofChecked {
-    check: ProofCheckId,
-    verifies: bool,
-    /// How long verifying took.
-    elapsed: Duration,
-}
-
 impl<S, R, A> Service<S, R, A>
 where
     S: Storage + Send + 'static,
@@ -1473,6 +1465,14 @@ where
     }
 }
 
+/// A proof the node asked to have verified, once it was.
+struct ProofChecked {
+    check: ProofCheckId,
+    verifies: bool,
+    /// How long verifying took.
+    elapsed: Duration,
+}
+
 /// The batch whose delay ends first, once it has ended; pending forever with no batch (so
 /// `select!` skips it).
 async fn next_due(delayed: &mut BinaryHeap<Reverse<(tokio::time::Instant, u64)>>) -> u64 {
@@ -1827,6 +1827,35 @@ mod tests {
         tasks: Vec<JoinHandle<()>>,
     }
 
+    impl ReceiveSide {
+        async fn peer_sends(&mut self, message: &Message) {
+            write_message(&mut self.peer_writes, message).await.unwrap();
+        }
+
+        async fn next_inbound(&mut self) -> Inbound {
+            next(&mut self.inbound).await
+        }
+
+        /// Nothing reaches the service within [`SETTLE`]: a fixed wait, to show that the gate
+        /// holds back what it has.
+        async fn nothing_arrives(&mut self) {
+            assert!(
+                tokio::time::timeout(SETTLE, self.inbound.recv())
+                    .await
+                    .is_err(),
+                "a message went through"
+            );
+        }
+    }
+
+    impl Drop for ReceiveSide {
+        fn drop(&mut self) {
+            for task in &self.tasks {
+                task.abort();
+            }
+        }
+    }
+
     fn receive_side() -> ReceiveSide {
         let (peer_writes, reads) = tokio::io::duplex(1 << 20);
         let (inbound_tx, inbound) = mpsc::channel(64);
@@ -1858,35 +1887,6 @@ mod tests {
             send_load,
             gate: gate_tx,
             tasks,
-        }
-    }
-
-    impl ReceiveSide {
-        async fn peer_sends(&mut self, message: &Message) {
-            write_message(&mut self.peer_writes, message).await.unwrap();
-        }
-
-        async fn next_inbound(&mut self) -> Inbound {
-            next(&mut self.inbound).await
-        }
-
-        /// Nothing reaches the service within [`SETTLE`]: a fixed wait, to show that the gate
-        /// holds back what it has.
-        async fn nothing_arrives(&mut self) {
-            assert!(
-                tokio::time::timeout(SETTLE, self.inbound.recv())
-                    .await
-                    .is_err(),
-                "a message went through"
-            );
-        }
-    }
-
-    impl Drop for ReceiveSide {
-        fn drop(&mut self) {
-            for task in &self.tasks {
-                task.abort();
-            }
         }
     }
 

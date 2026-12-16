@@ -28,6 +28,18 @@ pub struct TipCaps {
     pub max_alert_tip: GasPrice,
 }
 
+/// The cap of a config change, then the cap of an alert, each a [`GasPrice`].
+impl Encode for TipCaps {
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        let Self {
+            max_config_change_tip,
+            max_alert_tip,
+        } = self;
+        max_config_change_tip.encode_to(out);
+        max_alert_tip.encode_to(out);
+    }
+}
+
 /// Why values are not a network's [`DelayParams`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DelayParamsError {
@@ -125,18 +137,6 @@ impl DelayParams {
     /// gas units. At least [`MAX_DELAYED_TRANSFER_WEIGHT`], so every transfer fits a block.
     pub const fn block_release_gas_limit(&self) -> GasAmount {
         self.block_release_gas_limit
-    }
-}
-
-/// The cap of a config change, then the cap of an alert, each a [`GasPrice`].
-impl Encode for TipCaps {
-    fn encode_to(&self, out: &mut Vec<u8>) {
-        let Self {
-            max_config_change_tip,
-            max_alert_tip,
-        } = self;
-        max_config_change_tip.encode_to(out);
-        max_alert_tip.encode_to(out);
     }
 }
 

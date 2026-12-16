@@ -19,7 +19,7 @@ use ledger_core::{
 
 use crate::authorization_record::RecordSigners;
 use crate::block::BlockHeader;
-use crate::candidate_book::CandidateBook;
+use crate::candidate_book::{Candidate, CandidateBook};
 use crate::chain::ChainIndex;
 use crate::config::NodeConfig;
 use crate::executor::Executor;
@@ -34,6 +34,7 @@ use crate::pool_replacement::minimum_bump;
 use crate::producer::{BuiltBlock, SharedTemplate, Template};
 use crate::proof_check::ProofCheckId;
 use crate::recent::RecentSet;
+use crate::release_outcome::{ReleaseEffect, ReleaseListEntry};
 use crate::rules::ConsensusRules;
 use crate::storage::{
     AccountConfig, AccountRecord, AlertLevel, BlockStatus, ChainTip, StateRow, Storage,
@@ -259,6 +260,24 @@ pub struct NodeMetrics {
     pub intervals_abandoned: u64,
 }
 
+impl NodeMetrics {
+    /// A block joined the current chain with `releases`: their outcomes are counted.
+    fn count_releases(&mut self, releases: &[ReleaseListEntry]) {
+        for release in releases {
+            // Metrics: a count of outcomes, which decides nothing.
+            let counter = match release.outcome.effect {
+                ReleaseEffect::Released => &mut self.releases_released,
+                ReleaseEffect::Rescheduled { .. } => &mut self.releases_rescheduled,
+                ReleaseEffect::DroppedCanceled => &mut self.releases_dropped_canceled,
+                ReleaseEffect::DroppedInsufficientFunds => {
+                    &mut self.releases_dropped_insufficient_funds
+                }
+            };
+            *counter += 1;
+        }
+    }
+}
+
 /// Why a transaction is in neither the pool nor the waiting cache (design §4.4 steps 4 and
 /// 5). Never a violation: the peer may be on another tip.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -381,6 +400,25 @@ pub struct AddressCandidate {
     pub forgotten: Option<BlockHash>,
 }
 
+impl AddressCandidate {
+    /// Compute the credit before changing the candidate book (design §6.4).
+    fn new(candidate: &Candidate, rules: &impl ConsensusRules) -> Result<Self, CandidateRefusal> {
+        let credit = candidate
+            .template()
+            .content
+            .priority_fees
+            .checked_add(rules.block_reward(candidate.header()))
+            .ok_or(CandidateRefusal::IncomeOverflows)?;
+        Ok(Self {
+            block_hash: candidate.block_hash(),
+            header: *candidate.header(),
+            height: candidate.template().height,
+            credit,
+            forgotten: None,
+        })
+    }
+}
+
 /// Why a reward address gets no candidate ([`Node::candidate_for`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CandidateRefusal {
@@ -492,6 +530,16 @@ impl ProducerState {
         let listed_tx_ids = self.candidates.listed_tx_ids();
         self.candidate_txs
             .retain(|tx_id, _| listed_tx_ids.contains(tx_id));
+    }
+
+    /// Shared contents of the current template, absent while production is stopped.
+    fn shared_template(&self) -> Option<&Arc<SharedTemplate>> {
+        self.template.as_ref()?;
+        Some(
+            self.last_shared
+                .as_ref()
+                .expect("a producer with a template keeps the shared part it was made from"),
+        )
     }
 }
 
@@ -638,7 +686,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         let bans = storage
             .bans()
             .into_iter()
-            .filter(|(_, banned_at)| Self::ban_end(&config, *banned_at) > now)
+            .filter(|(_, banned_at)| config.ban_end(*banned_at) > now)
             .collect();
         let proven_tip = ProvenTip::from_storage(&storage, &chain);
         let genesis = (chain.genesis_hash(), Height::GENESIS);
@@ -777,7 +825,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// [`ConfigRowError`] for a row that gives no config in force: the state breaks its own
     /// rule.
     pub fn account_config(&self, address: Address) -> Result<ConfigAtTip, ConfigRowError> {
-        let timestamp = self.tip_timestamp();
+        let timestamp = self.chain.tip_timestamp();
         let Some(row) = self.storage.account_config(address) else {
             return Ok(ConfigAtTip::initial(address, timestamp));
         };
@@ -911,7 +959,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     pub fn is_banned(&self, ip: IpAddr, now: u64) -> bool {
         self.bans
             .get(&ip)
-            .is_some_and(|banned_at| Self::ban_end(&self.config, *banned_at) > now)
+            .is_some_and(|banned_at| self.config.ban_end(*banned_at) > now)
     }
 
     /// The bans that last beyond `now`, sorted by IP, each with the time it ends at, in
@@ -923,17 +971,11 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         let mut active_bans: Vec<(IpAddr, u64)> = self
             .bans
             .iter()
-            .map(|(ip, banned_at)| (*ip, Self::ban_end(&self.config, *banned_at)))
+            .map(|(ip, banned_at)| (*ip, self.config.ban_end(*banned_at)))
             .filter(|(_, ban_end)| *ban_end > now)
             .collect();
         active_bans.sort();
         active_bans
-    }
-
-    /// The first second at which a ban made at `banned_at` no longer holds: the one rule for
-    /// when a ban ends, for the bans loaded at a start and for those made since.
-    const fn ban_end(config: &NodeConfig, banned_at: u64) -> u64 {
-        banned_at.saturating_add(config.ban_duration_secs)
     }
 
     /// Whether no peer is mid-sync (design §3.7): the node produces blocks only then.
@@ -1235,7 +1277,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         self.actions.push(Action::Ban {
             peer,
             ip,
-            until: Self::ban_end(&self.config, now),
+            until: self.config.ban_end(now),
         });
         self.remove_peer(peer, now);
     }

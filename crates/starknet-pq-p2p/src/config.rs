@@ -120,56 +120,6 @@ pub struct NodeConfig {
     pub replace_proven_signatures: bool,
 }
 
-/// A configuration the node cannot run with.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ConfigError {
-    /// `max_txs_per_block` is above [`MAX_TXS_PER_BLOCK_WIRE`] or zero.
-    TxsPerBlock { value: usize },
-    /// `max_headers_per_reply` is above [`MAX_HEADERS_PER_MESSAGE`] or zero.
-    HeadersPerReply { value: usize },
-    /// `min_version` is above `max_version`.
-    VersionRange,
-    /// `block_gas_limit` is below [`KIND_GAS_MAX`], the most gas one transaction can have:
-    /// a transaction could fit no block.
-    BlockGasLimit { value: GasAmount },
-    /// The genesis header's `timestamp` is above
-    /// [`MAX_BLOCK_TIMESTAMP`](ledger_core::MAX_BLOCK_TIMESTAMP), the last a block may carry.
-    GenesisTimestamp { timestamp: u64 },
-    /// A value that must be positive is zero (`what` names it).
-    Zero { what: &'static str },
-}
-
-impl fmt::Display for ConfigError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::TxsPerBlock { value } => write!(
-                formatter,
-                "max_txs_per_block {value} must be 1..={MAX_TXS_PER_BLOCK_WIRE}"
-            ),
-            Self::HeadersPerReply { value } => {
-                write!(
-                    formatter,
-                    "max_headers_per_reply {value} must be 1..={MAX_HEADERS_PER_MESSAGE}"
-                )
-            }
-            Self::VersionRange => write!(formatter, "min_version is above max_version"),
-            Self::BlockGasLimit { value } => write!(
-                formatter,
-                "block_gas_limit {value} must be at least {KIND_GAS_MAX}, the most gas of one \
-                 transaction"
-            ),
-            Self::GenesisTimestamp { timestamp } => write!(
-                formatter,
-                "genesis timestamp {timestamp} is above {MAX_BLOCK_TIMESTAMP}, the last a block \
-                 may carry"
-            ),
-            Self::Zero { what } => write!(formatter, "{what} must be positive"),
-        }
-    }
-}
-
-impl std::error::Error for ConfigError {}
-
 impl NodeConfig {
     /// What the network fixes for the execution of a transaction: `network` and `delay_params`.
     pub const fn execution_params(&self) -> ExecutionParams {
@@ -239,7 +189,74 @@ impl NodeConfig {
         }
         Ok(())
     }
+
+    /// When a `GetHeaders` or `GetBlockTxIds` sent at `now` is given up on.
+    pub(crate) const fn sync_reply_deadline(&self, now: u64) -> u64 {
+        now.saturating_add(self.request_timeout_secs)
+    }
+
+    /// The first second at which a ban made at `banned_at` no longer holds: the one rule for
+    /// when a ban ends, for the bans loaded at a start and for those made since.
+    pub(crate) const fn ban_end(&self, banned_at: u64) -> u64 {
+        banned_at.saturating_add(self.ban_duration_secs)
+    }
+
+    /// Whether a timestamp exceeds the local clock tolerance. A later clock
+    /// can accept the same timestamp, so this check never invalidates a block.
+    pub(crate) const fn is_too_new(&self, timestamp: u64, now: u64) -> bool {
+        timestamp > now.saturating_add(self.max_future_timestamp_secs)
+    }
 }
+
+/// A configuration the node cannot run with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConfigError {
+    /// `max_txs_per_block` is above [`MAX_TXS_PER_BLOCK_WIRE`] or zero.
+    TxsPerBlock { value: usize },
+    /// `max_headers_per_reply` is above [`MAX_HEADERS_PER_MESSAGE`] or zero.
+    HeadersPerReply { value: usize },
+    /// `min_version` is above `max_version`.
+    VersionRange,
+    /// `block_gas_limit` is below [`KIND_GAS_MAX`], the most gas one transaction can have:
+    /// a transaction could fit no block.
+    BlockGasLimit { value: GasAmount },
+    /// The genesis header's `timestamp` is above
+    /// [`MAX_BLOCK_TIMESTAMP`](ledger_core::MAX_BLOCK_TIMESTAMP), the last a block may carry.
+    GenesisTimestamp { timestamp: u64 },
+    /// A value that must be positive is zero (`what` names it).
+    Zero { what: &'static str },
+}
+
+impl fmt::Display for ConfigError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TxsPerBlock { value } => write!(
+                formatter,
+                "max_txs_per_block {value} must be 1..={MAX_TXS_PER_BLOCK_WIRE}"
+            ),
+            Self::HeadersPerReply { value } => {
+                write!(
+                    formatter,
+                    "max_headers_per_reply {value} must be 1..={MAX_HEADERS_PER_MESSAGE}"
+                )
+            }
+            Self::VersionRange => write!(formatter, "min_version is above max_version"),
+            Self::BlockGasLimit { value } => write!(
+                formatter,
+                "block_gas_limit {value} must be at least {KIND_GAS_MAX}, the most gas of one \
+                 transaction"
+            ),
+            Self::GenesisTimestamp { timestamp } => write!(
+                formatter,
+                "genesis timestamp {timestamp} is above {MAX_BLOCK_TIMESTAMP}, the last a block \
+                 may carry"
+            ),
+            Self::Zero { what } => write!(formatter, "{what} must be positive"),
+        }
+    }
+}
+
+impl std::error::Error for ConfigError {}
 
 #[cfg(test)]
 pub(crate) mod test_support {

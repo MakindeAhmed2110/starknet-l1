@@ -57,6 +57,64 @@ pub enum ProverMessage {
     },
 }
 
+impl ProverMessage {
+    const PROVE_TAG: u8 = 0;
+    const CANCEL_TAG: u8 = 1;
+    const COMBINE_TAG: u8 = 2;
+}
+
+impl Encode for ProverMessage {
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        match self {
+            Self::Prove { job, signatures } => {
+                out.push(Self::PROVE_TAG);
+                job.0.encode_to(out);
+                encode_list(signatures, out);
+            }
+            Self::Cancel { job } => {
+                out.push(Self::CANCEL_TAG);
+                job.0.encode_to(out);
+            }
+            Self::Combine { job, first, next } => {
+                out.push(Self::COMBINE_TAG);
+                job.0.encode_to(out);
+                first.encode_to(out);
+                next.encode_to(out);
+            }
+        }
+    }
+}
+
+impl Decode for ProverMessage {
+    fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        match reader.read_u8()? {
+            Self::PROVE_TAG => {
+                let job = JobId(reader.read_u64()?);
+                let signatures =
+                    decode_list(reader, "ProverMessage.signatures", MAX_RANGE_SIGNATURES)?;
+                if signatures.is_empty() {
+                    return Err(DecodeError::Empty {
+                        type_name: "ProverMessage.signatures",
+                    });
+                }
+                Ok(Self::Prove { job, signatures })
+            }
+            Self::CANCEL_TAG => Ok(Self::Cancel {
+                job: JobId(reader.read_u64()?),
+            }),
+            Self::COMBINE_TAG => Ok(Self::Combine {
+                job: JobId(reader.read_u64()?),
+                first: ProofToCombine::decode_from(reader)?,
+                next: ProofToCombine::decode_from(reader)?,
+            }),
+            tag => Err(DecodeError::UnknownTag {
+                type_name: "ProverMessage",
+                tag,
+            }),
+        }
+    }
+}
+
 /// A proof given to combine, with the public output it is a proof of.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProofToCombine {
@@ -105,6 +163,16 @@ pub enum NotProvenReason {
     ProvingFailed,
 }
 
+impl NotProvenReason {
+    const fn tag(self) -> u8 {
+        match self {
+            Self::Cancelled => 0,
+            Self::CannotBeProven => 1,
+            Self::ProvingFailed => 2,
+        }
+    }
+}
+
 /// What a worker sends a prover.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WorkerMessage {
@@ -123,74 +191,6 @@ pub enum WorkerMessage {
         job: JobId,
         reason: NotProvenReason,
     },
-}
-
-impl Encode for ProverMessage {
-    fn encode_to(&self, out: &mut Vec<u8>) {
-        match self {
-            Self::Prove { job, signatures } => {
-                out.push(Self::PROVE_TAG);
-                job.0.encode_to(out);
-                encode_list(signatures, out);
-            }
-            Self::Cancel { job } => {
-                out.push(Self::CANCEL_TAG);
-                job.0.encode_to(out);
-            }
-            Self::Combine { job, first, next } => {
-                out.push(Self::COMBINE_TAG);
-                job.0.encode_to(out);
-                first.encode_to(out);
-                next.encode_to(out);
-            }
-        }
-    }
-}
-
-impl ProverMessage {
-    const PROVE_TAG: u8 = 0;
-    const CANCEL_TAG: u8 = 1;
-    const COMBINE_TAG: u8 = 2;
-}
-
-impl Decode for ProverMessage {
-    fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        match reader.read_u8()? {
-            Self::PROVE_TAG => {
-                let job = JobId(reader.read_u64()?);
-                let signatures =
-                    decode_list(reader, "ProverMessage.signatures", MAX_RANGE_SIGNATURES)?;
-                if signatures.is_empty() {
-                    return Err(DecodeError::Empty {
-                        type_name: "ProverMessage.signatures",
-                    });
-                }
-                Ok(Self::Prove { job, signatures })
-            }
-            Self::CANCEL_TAG => Ok(Self::Cancel {
-                job: JobId(reader.read_u64()?),
-            }),
-            Self::COMBINE_TAG => Ok(Self::Combine {
-                job: JobId(reader.read_u64()?),
-                first: ProofToCombine::decode_from(reader)?,
-                next: ProofToCombine::decode_from(reader)?,
-            }),
-            tag => Err(DecodeError::UnknownTag {
-                type_name: "ProverMessage",
-                tag,
-            }),
-        }
-    }
-}
-
-impl NotProvenReason {
-    const fn tag(self) -> u8 {
-        match self {
-            Self::Cancelled => 0,
-            Self::CannotBeProven => 1,
-            Self::ProvingFailed => 2,
-        }
-    }
 }
 
 impl WorkerMessage {

@@ -74,6 +74,22 @@ pub enum RpcMinerCredential {
     CookieFile(PathBuf),
 }
 
+impl RpcMinerCredential {
+    /// The credentials to send, read from the cookie file if that is what was named; `None`
+    /// to send none.
+    ///
+    /// # Errors
+    ///
+    /// See [`CookieFileError`].
+    pub fn into_credentials(self) -> Result<Option<AuxRpcCredentials>, CookieFileError> {
+        match self {
+            Self::None => Ok(None),
+            Self::UserAndPassword(credentials) => Ok(Some(credentials)),
+            Self::CookieFile(path) => credentials_of_cookie_file(&path).map(Some),
+        }
+    }
+}
+
 /// Shows which credential it is and nothing of it.
 impl fmt::Debug for RpcMinerCredential {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -115,22 +131,6 @@ impl fmt::Display for CookieFileError {
 }
 
 impl std::error::Error for CookieFileError {}
-
-impl RpcMinerCredential {
-    /// The credentials to send, read from the cookie file if that is what was named; `None`
-    /// to send none.
-    ///
-    /// # Errors
-    ///
-    /// See [`CookieFileError`].
-    pub fn into_credentials(self) -> Result<Option<AuxRpcCredentials>, CookieFileError> {
-        match self {
-            Self::None => Ok(None),
-            Self::UserAndPassword(credentials) => Ok(Some(credentials)),
-            Self::CookieFile(path) => credentials_of_cookie_file(&path).map(Some),
-        }
-    }
-}
 
 /// The credentials in the cookie file at `path`: `user:password`, with or without a line end.
 fn credentials_of_cookie_file(path: &Path) -> Result<AuxRpcCredentials, CookieFileError> {

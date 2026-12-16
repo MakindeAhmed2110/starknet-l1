@@ -478,9 +478,6 @@ impl AuxPow {
     }
 }
 
-/// The index of the coinbase transaction in the parent block: it is the first.
-const COINBASE_INDEX: u32 = 0;
-
 impl Encode for AuxPow {
     fn encode_to(&self, out: &mut Vec<u8>) {
         out.extend_from_slice(self.coinbase_tx.as_slice());
@@ -519,6 +516,9 @@ impl Decode for AuxPow {
         Ok(aux_pow)
     }
 }
+
+/// The index of the coinbase transaction in the parent block: it is the first.
+const COINBASE_INDEX: u32 = 0;
 
 /// Why [`Decode`] refuses an AuxPoW whose coinbase index is not 0.
 pub(crate) const COINBASE_NOT_FIRST: &str = "the coinbase index is not 0";

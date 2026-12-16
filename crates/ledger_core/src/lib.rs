@@ -5,6 +5,9 @@
 //! gas and the fee a transaction pays for it. Beside them are the identifiers of the chain,
 //! a block's hash and its height, which every party names blocks by. The peer protocol
 //! defines the block header and the chain.
+//!
+//! The `serde` feature adds JSON output for the node API. Transactions enter a
+//! node through their canonical binary encoding, which their signatures cover.
 
 pub mod account;
 pub mod account_config;
@@ -26,8 +29,6 @@ pub mod fee;
 pub mod gas;
 pub mod hash;
 pub mod height;
-#[cfg(feature = "serde")]
-mod json_form;
 pub mod logical_key;
 pub mod lower_hex;
 pub mod metadata;

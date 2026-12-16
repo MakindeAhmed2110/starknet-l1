@@ -96,7 +96,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         }
         // After every check a failure of which is the peer's fault: a block ahead of the clock
         // is not excused from them.
-        if self.is_too_new(&header, now) {
+        if self.config.is_too_new(header.timestamp, now) {
             return BlockOutcome::TooNew;
         }
         let (pending_cap, cap_outcome) = match origin {

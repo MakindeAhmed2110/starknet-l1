@@ -111,38 +111,6 @@ pub struct ApiHttp<S> {
     node: NodeHandle,
 }
 
-fn response(status: StatusCode, body: HttpBody) -> HttpResponse {
-    let mut response = HttpResponse::new(body);
-    *response.status_mut() = status;
-    response
-        .headers_mut()
-        .insert(ACCESS_CONTROL_ALLOW_ORIGIN, ANY_ORIGIN);
-    response
-}
-
-fn json_response(status: StatusCode, body: String) -> HttpResponse {
-    let mut response = response(status, HttpBody::from(body));
-    response.headers_mut().insert(CONTENT_TYPE, JSON);
-    response
-}
-
-async fn health(node: NodeHandle) -> HttpResponse {
-    match node.sync_state().await {
-        Ok(state) => {
-            let healthy = is_healthy(&state);
-            let body = serde_json::to_string(&HealthBody::new(&state))
-                .unwrap_or_else(|_| String::from("{}"));
-            let status = if healthy {
-                StatusCode::OK
-            } else {
-                StatusCode::SERVICE_UNAVAILABLE
-            };
-            json_response(status, body)
-        }
-        Err(_stopped) => json_response(StatusCode::SERVICE_UNAVAILABLE, STOPPED_BODY.to_string()),
-    }
-}
-
 impl<S> Service<HttpRequest> for ApiHttp<S>
 where
     S: Service<HttpRequest, Response = HttpResponse, Error = BoxError>,
@@ -184,6 +152,38 @@ where
                 .insert(ACCESS_CONTROL_ALLOW_ORIGIN, ANY_ORIGIN);
             Ok(response)
         })
+    }
+}
+
+fn response(status: StatusCode, body: HttpBody) -> HttpResponse {
+    let mut response = HttpResponse::new(body);
+    *response.status_mut() = status;
+    response
+        .headers_mut()
+        .insert(ACCESS_CONTROL_ALLOW_ORIGIN, ANY_ORIGIN);
+    response
+}
+
+fn json_response(status: StatusCode, body: String) -> HttpResponse {
+    let mut response = response(status, HttpBody::from(body));
+    response.headers_mut().insert(CONTENT_TYPE, JSON);
+    response
+}
+
+async fn health(node: NodeHandle) -> HttpResponse {
+    match node.sync_state().await {
+        Ok(state) => {
+            let healthy = is_healthy(&state);
+            let body = serde_json::to_string(&HealthBody::new(&state))
+                .unwrap_or_else(|_| String::from("{}"));
+            let status = if healthy {
+                StatusCode::OK
+            } else {
+                StatusCode::SERVICE_UNAVAILABLE
+            };
+            json_response(status, body)
+        }
+        Err(_stopped) => json_response(StatusCode::SERVICE_UNAVAILABLE, STOPPED_BODY.to_string()),
     }
 }
 

@@ -42,22 +42,6 @@ pub enum ProveError {
     RejectedProof { side: CombinedSide },
 }
 
-/// One of the two proofs [`AuthorizationProver::combine`] takes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CombinedSide {
-    Left,
-    Right,
-}
-
-impl CombinedSide {
-    const fn name(self) -> &'static str {
-        match self {
-            Self::Left => "left",
-            Self::Right => "right",
-        }
-    }
-}
-
 impl fmt::Display for ProveError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -91,6 +75,22 @@ impl fmt::Display for ProveError {
 }
 
 impl std::error::Error for ProveError {}
+
+/// One of the two proofs [`AuthorizationProver::combine`] takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CombinedSide {
+    Left,
+    Right,
+}
+
+impl CombinedSide {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Right => "right",
+        }
+    }
+}
 
 /// Makes authorization proofs under one config. Holds the three circuits' preprocessed traces and
 /// the commitments to them, which every proof borrows. Under

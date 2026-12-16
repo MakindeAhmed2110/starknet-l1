@@ -7,7 +7,7 @@ use jsonrpsee::core::RegisterMethodError;
 use jsonrpsee::types::error::{INVALID_PARAMS_CODE, INVALID_PARAMS_MSG};
 use jsonrpsee::types::{ErrorObjectOwned, Params};
 use ledger_core::decode_exact;
-use starknet_pq_net::service::{AccountAtTip, BlockParts, NodeHandle, ServiceStopped};
+use starknet_pq_net::service::{AccountAtTip, BlockParts, NodeHandle};
 use starknet_pq_p2p::node::{Placement, Refusal, SubmitOutcome};
 use starknet_pq_p2p::storage::ChainTip;
 use starknet_pq_p2p::transaction::{MAX_TRANSACTION_BYTES, Transaction};
@@ -42,12 +42,6 @@ pub struct ApiContext {
     /// One permit per signature being verified: a submission waits for one, so submissions
     /// cannot take every core.
     signature_checks: Arc<Semaphore>,
-}
-
-impl From<ServiceStopped> for ApiError {
-    fn from(_: ServiceStopped) -> Self {
-        Self::NodeStopped
-    }
 }
 
 /// The API's methods on `node`, answering `spq_getNetwork` with `network` and verifying at

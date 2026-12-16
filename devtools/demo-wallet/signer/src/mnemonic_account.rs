@@ -40,25 +40,6 @@ const NODE_KEY_BYTES: usize = 32;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AccountIndex(u32);
 
-/// An account index above [`MAX_ACCOUNT_INDEX`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct AccountIndexError {
-    /// The index that was refused.
-    pub found: u32,
-}
-
-impl fmt::Display for AccountIndexError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            formatter,
-            "an account index is at most {MAX_ACCOUNT_INDEX}, and this one is {}",
-            self.found
-        )
-    }
-}
-
-impl std::error::Error for AccountIndexError {}
-
 impl AccountIndex {
     /// The account index `index`.
     ///
@@ -77,6 +58,25 @@ impl AccountIndex {
         self.0
     }
 }
+
+/// An account index above [`MAX_ACCOUNT_INDEX`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AccountIndexError {
+    /// The index that was refused.
+    pub found: u32,
+}
+
+impl fmt::Display for AccountIndexError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "an account index is at most {MAX_ACCOUNT_INDEX}, and this one is {}",
+            self.found
+        )
+    }
+}
+
+impl std::error::Error for AccountIndexError {}
 
 /// HMAC-SHA512 under `key` of the concatenation of `message_parts`.
 fn hmac_sha512(key: &[u8], message_parts: &[&[u8]]) -> Zeroizing<[u8; NODE_BYTES]> {
