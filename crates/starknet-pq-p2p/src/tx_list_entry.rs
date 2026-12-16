@@ -2,12 +2,15 @@
 //! copy through the ordered public keys for both roles (working design §6.1).
 
 use ledger_core::{
-    BoundedVec, DIGEST_LEN, Decode, DecodeError, Encode, MAX_LOGICAL_KEYS, PublicKey, Reader,
-    RoleLists, TxHash,
+    BoundedVec, DIGEST_LEN, Decode, DecodeError, Digest, DomainTag, Encode, LedgerHash,
+    LedgerHasher, MAX_LOGICAL_KEYS, PublicKey, Reader, RoleLists, TxHash,
 };
 
 use crate::authorization_record::RecordSigners;
 use crate::transaction::Transaction;
+
+/// Hash of both counted lists, in sender then guardian order.
+pub const SIGNERS_TAG: DomainTag = DomainTag::new("SNPQ/TX-LIST/SIGNERS/v0");
 
 /// The transaction hash followed by sender keys and then guardian keys.
 /// Each list starts with its own count. Each key includes its scheme tag.
@@ -38,6 +41,12 @@ impl TxListEntry {
             tx_hash: transaction.tx_hash(network),
             keys: transaction.authorization.signers(),
         }
+    }
+
+    /// The digest used in the block leaf and the compact RPC entry. Each role's
+    /// count is encoded even when empty, so moving a key changes the digest.
+    pub fn signer_keys_hash(&self) -> Digest {
+        LedgerHasher::hash(SIGNERS_TAG, &self.keys.encode())
     }
 
     /// Key hashes for proof records and matching copies stored without signatures.

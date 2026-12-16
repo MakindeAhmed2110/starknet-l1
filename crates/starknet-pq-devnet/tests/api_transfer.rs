@@ -26,12 +26,14 @@ use starknet_pq_devnet::chain_params::{
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, DevnetProducer, NODE_COMMIT, launch, run};
 use starknet_pq_devnet::local_miner::LocalMiner;
 use starknet_pq_p2p::block::BlockHeader;
-use starknet_pq_p2p::hash::Address;
+use starknet_pq_p2p::hash::{Address, ledger_hash};
+use starknet_pq_p2p::merkle::LEAF_TAG;
 use starknet_pq_p2p::release_outcome::release_commitment;
 use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::transaction::{
     Action, ActionBody, Amount, Nonce, SignatureScheme, Transaction, Transfer, Transfers,
 };
+use starknet_pq_p2p::tx_list_entry::SIGNERS_TAG;
 use starknet_pq_p2p::units::NetworkId;
 use starknet_pq_pow::aux_pow::AuxPow;
 use starknet_pq_producer::runner::RunError;
@@ -539,14 +541,21 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     .await;
     assert_eq!(block["hash"], included["inclusion"]["hash"]);
     assert_eq!(block["height"], json!(included_height));
-    let payer_key = api_node.accounts.key(PAYER).public_key();
+    // One entry: a client can reconstruct the header commitment from the compact response.
+    let compact = &block["tx_entries"][0];
+    let signer_hash = ledger_hash(SIGNERS_TAG, &[&paid.authorization.signers().encode()]);
     assert_eq!(
         block["tx_entries"],
-        json!([{
-            "tx_hash": paid_hash, "sender_signers": [{"scheme_type":2,"public_key":hex(payer_key.as_bytes())}],
-            "guardian_signers": []
-        }])
+        json!([{"tx_hash": paid_hash, "signer_keys_hash": hex(signer_hash.as_bytes())}])
     );
+    let leaf = ledger_hash(
+        LEAF_TAG,
+        &[
+            &bytes_of_hex(&compact["tx_hash"]),
+            &bytes_of_hex(&compact["signer_keys_hash"]),
+        ],
+    );
+    assert_eq!(block["tx_list_commitment"], hex(leaf.as_bytes()));
     assert_eq!(block["base_price"], json!(BASE_PRICE.to_string()));
     assert!(block["tx_entries"][0].get("body").is_none());
     let with_bodies = result(
@@ -574,7 +583,14 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     let entry = without_bodies["tx_entries"][0].as_object_mut().unwrap();
     entry.remove("body");
     assert_eq!(entry.remove("effect"), Some(json!("paid")));
-    assert_eq!(without_bodies, block);
+    let payer_key = api_node.accounts.key(PAYER).public_key();
+    assert_eq!(
+        without_bodies["tx_entries"],
+        json!([{
+            "tx_hash": paid_hash, "sender_signers": [{"scheme_type":2,"public_key":hex(payer_key.as_bytes())}],
+            "guardian_signers": []
+        }])
+    );
 
     // --- Its raw form, asked for alone: the canonical bytes of its header and of each body,
     // which a client decodes and hashes itself instead of trusting the fields the node decoded.
@@ -614,14 +630,13 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
         .map(|body| hex(body.action_hash(PARAMS.network).as_bytes()))
         .collect();
     assert_eq!(json!(hashes_of_raw_bodies), json!([paid_hash]));
-    // The bodies were read for their bytes, not decoded, and every other field is the one of
-    // the read without the raw form.
+    // Raw and decoded requests expose the same signer lists.
     assert_eq!(raw["tx_entries"][0].get("body"), None);
     let raw_fields = raw.as_object_mut().unwrap();
     assert!(raw_fields.remove("raw_header").is_some());
     assert!(raw_fields.remove("raw_bodies").is_some());
     assert!(raw_fields.remove("raw_aux_pow").is_some());
-    assert_eq!(raw, block);
+    assert_eq!(raw, without_bodies);
     // With the bodies too, both forms come, each in its field.
     let both_forms = result(
         api,

@@ -540,7 +540,11 @@ transaction. A release needs no signature, no record and no proof entry.
   | `tx_hash` | Original transaction hash |
   | `outcome` | `accepted` on payment or `rejected` on cancellation or insufficient funds |
 
-- `tx_entries` returns the hash and ordered sender and guardian public keys.
+- Each `tx_entries` item has `tx_hash` and, by default, `signer_keys_hash`. This
+  single digest covers the two counted lists of scheme-tagged public keys in
+  sender then guardian order. With `bodies: true` or `raw: true`, the ordered
+  `sender_signers` and `guardian_signers` arrays replace the digest even if the
+  body is missing.
   With `bodies: true`, an entry has a decoded `body` or `null` in its original
   position. A known transfer on the current chain also has `effect` alongside
   `body`. Its value is `paid` or `delayed` according to the inclusion block.

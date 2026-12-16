@@ -1,17 +1,14 @@
 //! The transaction-list commitment: a simple Merkle root over a block's ordered transaction
-//! list, each entry a transaction's hash with the public keys that signed it (design
-//! §6.1).
+//! list, pairing each transaction hash with a digest of its two signer lists (design §6.1).
 //!
 //! The tree is RFC 6962-shaped: leaves and inner nodes hash under different tags, and an
 //! unpaired node is carried up unchanged instead of being duplicated, so no two lists share a
 //! root. An empty list has its own constant root.
 
-use ledger_core::Encode;
-
 use crate::hash::{Digest, DomainTag, ledger_hash};
 use crate::tx_list_entry::TxListEntry;
 
-/// Domain tag of a leaf: `H(tag, entry)`, over the entry's encoding.
+/// Domain tag of a leaf: `H(tag, tx_hash || signer_keys_hash)`.
 pub const LEAF_TAG: DomainTag = DomainTag::new("SNPQ/TX-LIST/LEAF/v0");
 /// Domain tag of an inner node: `H(tag, left || right)`.
 pub const NODE_TAG: DomainTag = DomainTag::new("SNPQ/TX-LIST/NODE/v0");
@@ -54,10 +51,14 @@ pub struct PathSibling {
 
 /// The root of the tree over `leaves`, the encoded leaves of a list in its order, under `tags`.
 pub(crate) fn list_root<'a>(leaves: impl IntoIterator<Item = &'a [u8]>, tags: ListTags) -> Digest {
-    let mut level: Vec<Digest> = leaves
+    let hashes = leaves
         .into_iter()
         .map(|leaf| ledger_hash(tags.leaf, &[leaf]))
         .collect();
+    root_from_hashes(hashes, tags)
+}
+
+fn root_from_hashes(mut level: Vec<Digest>, tags: ListTags) -> Digest {
     if level.is_empty() {
         return ledger_hash(tags.empty, &[]);
     }
@@ -130,11 +131,21 @@ pub(crate) fn root_of_path(leaf: &[u8], path: &[PathSibling], tags: ListTags) ->
         })
 }
 
-/// The commitment to `tx_list` in that order: each leaf is an entry's encoding, the hash with
-/// the public keys of the copy the block holds.
+/// Commit each transaction hash with the digest of its ordered signer lists.
 pub fn tx_list_root(tx_list: &[TxListEntry]) -> Digest {
-    let leaves: Vec<Vec<u8>> = tx_list.iter().map(Encode::encode).collect();
-    list_root(leaves.iter().map(Vec::as_slice), TX_LIST_TAGS)
+    let hashes = tx_list
+        .iter()
+        .map(|entry| {
+            ledger_hash(
+                TX_LIST_TAGS.leaf,
+                &[
+                    entry.tx_hash.as_bytes(),
+                    entry.signer_keys_hash().as_bytes(),
+                ],
+            )
+        })
+        .collect();
+    root_from_hashes(hashes, TX_LIST_TAGS)
 }
 
 #[cfg(test)]
@@ -154,25 +165,33 @@ mod tests {
     }
 
     #[test]
-    fn single_leaf_root_is_the_hash_of_the_whole_entry() {
-        let mut bytes = vec![1; 32];
-        bytes.extend([1, 2]);
-        bytes.extend([0xaa; 32]);
-        bytes.extend([1, 2]);
-        bytes.extend([0xbb; 32]);
-        let leaf_entry = TxListEntry {
-            keys: keys(&[0xaa], &[0xbb]),
+    fn test_signer_hash_binds_the_boundary_between_roles() {
+        // Same five scheme-2 keys in the same order. Only the role counts differ.
+        let first = TxListEntry {
+            keys: keys(&[1, 2], &[3, 4, 5]),
             ..entry(1)
         };
+        let second = TxListEntry {
+            keys: keys(&[1, 2, 3], &[4, 5]),
+            ..entry(1)
+        };
+        assert_ne!(first.signer_keys_hash(), second.signer_keys_hash());
+        let root = tx_list_root(&[first]);
+        assert_ne!(root, tx_list_root(&[second]));
         assert_eq!(
-            tx_list_root(&[leaf_entry]),
-            ledger_hash(LEAF_TAG, &[&bytes])
+            root.to_string(),
+            "1ca06ed0f968dc3d4a055cb7db464e453f2b196615edd955ad3c2e63e40c9e8e"
         );
     }
 
     #[test]
     fn three_leaves_carry_the_odd_leaf_up() {
-        let leaf = |byte| ledger_hash(LEAF_TAG, &[&entry(byte).encode()]);
+        let leaf = |byte| {
+            ledger_hash(
+                LEAF_TAG,
+                &[&[byte; 32], entry(byte).signer_keys_hash().as_bytes()],
+            )
+        };
         let node = |left: Digest, right: Digest| {
             ledger_hash(NODE_TAG, &[left.as_bytes(), right.as_bytes()])
         };

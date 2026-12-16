@@ -248,15 +248,26 @@ impl DelayedResult {
     }
 }
 
-/// The keys always come from the committed lists, including on competing branches.
+/// Signers come from the committed block entry, even if the body is missing.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub enum EntrySigners {
+    /// Enough to reconstruct the transaction-list commitment.
+    Compact { signer_keys_hash: String },
+    /// Both ordered lists for decoded or raw body requests.
+    Full {
+        sender_signers: Vec<KeyResult>,
+        guardian_signers: Vec<KeyResult>,
+    },
+}
+
+/// One transaction in block order.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct EntryResult {
     /// Network-bound hash of the signed body.
     pub tx_hash: TxHash,
-    /// Ordered owner or watcher keys committed by the block.
-    pub sender_signers: Vec<KeyResult>,
-    /// Ordered guardian keys committed by the block.
-    pub guardian_signers: Vec<KeyResult>,
+    #[serde(flatten)]
+    pub signers: EntrySigners,
     /// Omitted unless requested. A missing body occupies a null slot.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub body: Option<Option<BodyResult>>,
@@ -266,11 +277,21 @@ pub struct EntryResult {
 }
 
 impl EntryResult {
-    fn new(entry: &TxListEntry, body: Option<Option<&BlockBody>>) -> Self {
+    fn new(entry: &TxListEntry, parts: BlockParts, body: Option<&BlockBody>) -> Self {
+        let signers = if parts.bodies || parts.raw {
+            EntrySigners::Full {
+                sender_signers: entry.keys.sender().iter().map(KeyResult::from).collect(),
+                guardian_signers: entry.keys.guardian().iter().map(KeyResult::from).collect(),
+            }
+        } else {
+            EntrySigners::Compact {
+                signer_keys_hash: to_hex(entry.signer_keys_hash().as_bytes()),
+            }
+        };
+        let body = parts.bodies.then_some(body);
         Self {
             tx_hash: entry.tx_hash,
-            sender_signers: entry.keys.sender().iter().map(KeyResult::from).collect(),
-            guardian_signers: entry.keys.guardian().iter().map(KeyResult::from).collect(),
+            signers,
             body: body.map(|slot| slot.map(|known| BodyResult::from(&known.body))),
             effect: body
                 .flatten()
@@ -487,10 +508,12 @@ impl BlockResult {
                 .iter()
                 .enumerate()
                 .map(|(index, entry)| {
-                    let body = parts
+                    let body = block
                         .bodies
-                        .then(|| block.bodies.as_ref()?.get(index)?.as_ref());
-                    EntryResult::new(entry, body)
+                        .as_ref()
+                        .and_then(|slots| slots.get(index))
+                        .and_then(Option::as_ref);
+                    EntryResult::new(entry, parts, body)
                 })
                 .collect(),
             releases: parts.releases.then(|| {

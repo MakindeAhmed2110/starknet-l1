@@ -373,7 +373,9 @@ through them (`Executor::apply_kinds`, item 34):
 35. **A block commits to the copy of each transaction it holds.** A transaction's
     hash covers the network ID and body. Each entry of a block's transaction list is the
     hash with the ordered, scheme-tagged public keys of the sender and guardian (`tx_entry`, 2.0).
-    The leaf of `tx_list_commitment` is the encoded entry (6.1). `BlockAnnounce`,
+    Each leaf commits to the transaction hash and one digest of both signer lists (6.1).
+    This lets a client check the ordered transaction hashes against a trusted header
+    without downloading the keys. `BlockAnnounce`,
     `BlockTxHashes` and the table `block_txs` carry the entries,
     so a node that holds a body without its signatures can still recompute and serve a block's commitment.
     A producer lists each transaction with the keys of the copy it executed. The hash, the pool and every lookup
@@ -384,8 +386,9 @@ through them (`Executor::apply_kinds`, item 34):
     the reply is refused before any state is read (4.4). Fast sync takes the keys from the list too (8.4,
     8.5): a covered record must name the keys its block's entry names, a record that names others is the
     listing's fault, and a node that holds a copy of other keys extends its proven chain all the same.
-    `spq_getBlock` shows both ordered signer lists alongside `tx_hash` in each
-    `tx_entries` element. A prover uses the listed copies (8.9).
+    Each `spq_getBlock` entry pairs `tx_hash` with `signer_keys_hash` by default.
+    With `bodies=true` or `raw=true` the two ordered lists replace the digest, even for a
+    missing body. A prover uses the listed copies (8.9).
     A `txs` row holds one copy per transaction. When a newly received block joins the current
     chain, its verified copy replaces a competing row in the same write as the tip (E4).
     *Open:* if a side branch wins later, its older blocks may lack the copies they listed.
@@ -1246,7 +1249,7 @@ A block is valid when every rule below holds. The rules split by what they read:
 | Rule | Reads | Level |
 |---|---|---|
 | **Work**: the target is the one the difficulty adjustment prescribes, and the header meets it | ancestor headers | stateless |
-| **Commitment**: the Merkle root of the transaction list (each hash with its public keys, item 35) equals the header's `tx_list_commitment`; no hash twice | header + list | stateless |
+| **Commitment**: the Merkle root of the transaction list (each transaction hash with its signer-list digest, item 35) equals the header's `tx_list_commitment`; no hash twice | header + list | stateless |
 | **Signer lists**. At most twelve distinct keys per role in canonical order. | committed transaction list | stateless |
 | **Amount**: every transfer has a positive amount | the block's transactions | stateless |
 | **Price**: `base_price` is the value computed from the parent header's base price and gas; every transaction has `price ≥ base_price` | parent header, the block's transactions | stateless |
@@ -2169,13 +2172,21 @@ parameter (`0x5350` on the devnets).
 |---|---|
 | `parent_hash` | the current tip (always fully validated), never a pending or side-branch block |
 | `height` | the tip's height plus one (item 37) |
-| `tx_list_commitment` | **simple Merkle root** of the ordered transaction list of the template (6.2): each leaf is a `tx_entry`, a transaction's hash with the public keys that signed the copy the block holds (item 35), under the tag `SNPQ/TX-LIST/LEAF/v0`. Hash function to be decided; leaf/node domain separation, the odd-node rule and the value for an empty list are fixed with it. Lets a light client be shown that one transaction, signed by those keys, is in a block |
+| `tx_list_commitment` | Merkle root of the ordered transaction list. Each leaf hashes the 32-byte `tx_hash` followed by the 32-byte `signer_keys_hash` under `SNPQ/TX-LIST/LEAF/v0` (item 35). |
 | `release_commitment` | Merkle root of final releases in examination order (item 30). Each leaf contains the original 32-byte transaction hash followed by 0 for accepted or 1 for rejected. Both rejection reasons share the same tag. Reschedules add no leaf. With no final release the root is the empty-list root. Leaf, node and empty-list hashes have their own domain tags (`SNPQ/RELEASE-LIST/...`). Each node derives the list from the parent state and timestamp and checks the root when applying the block (`Executor::apply_kinds`, 4.2). |
 | `gas_used` | sum of the gas of the block's transactions, each in the state it executes against (6.2); ≤ `block_gas_limit` |
 | `base_price` | a `u128`, as a transaction's `price` is; from the parent header: its base price and its `gas_used` (EIP-1559 style). Every included transaction executes, so the parent's `gas_used` is its paid gas; no lagged field is needed. Rounded down, and by at least one unit when the gas is off the target (item 19) |
 | `reward_address` | the producer's reward account, from the config (6.4) |
 | `timestamp` | the local clock, or one second after the parent's timestamp if that is later (6.3) |
 | `difficulty_target` | the difficulty adjustment over the ancestors, in Bitcoin's compact form (below) |
+
+`signer_keys_hash` is the ledger hash under `SNPQ/TX-LIST/SIGNERS/v0` of the two
+lists exactly as encoded in `tx_entry` (2.0). Hash the sender count and its tagged keys,
+then the guardian count and its tagged keys. Include both one-byte counts, even for
+an empty role. The transaction hash and signature bytes are outside this digest.
+Hash each pair of child digests left to right under `SNPQ/TX-LIST/NODE/v0` and carry
+an unpaired digest up unchanged. An empty list hashes the empty byte string under
+`SNPQ/TX-LIST/EMPTY/v0`.
 
 The 172-byte header commits to final releases through `release_commitment`. It has no state
 root. A difference confined to reschedules or rejection reasons cannot be detected from

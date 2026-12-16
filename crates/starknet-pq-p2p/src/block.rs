@@ -25,8 +25,8 @@ pub struct BlockHeader {
     /// height plus one (design §6.1). The block hash covers it, so a header states its own
     /// place in the chain.
     pub height: Height,
-    /// Merkle root of the block's ordered transaction list, each transaction's hash with the
-    /// public keys that signed it ([`crate::merkle::tx_list_root`]).
+    /// Merkle root of the block's ordered transaction list, each transaction hash paired
+    /// with its signer-list digest ([`crate::merkle::tx_list_root`]).
     pub tx_list_commitment: Digest,
     /// Merkle root of final releases in order ([`crate::release_outcome::release_commitment`]).
     /// Each node derives them from state and rejects any mismatch with the header.

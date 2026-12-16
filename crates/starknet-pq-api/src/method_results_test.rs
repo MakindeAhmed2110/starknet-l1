@@ -424,20 +424,19 @@ fn test_each_role_reports_the_keys_it_commits() {
                 guardian.then(|| block_key(0xc2)),
             ),
         };
-        let result = EntryResult::new(&entry, None);
+        let result = EntryResult::new(&entry, BODIES, None);
         assert_eq!(
-            result.sender_signers,
-            sender
-                .then(|| KeyResult::from(&block_key(0xc1)))
-                .into_iter()
-                .collect::<Vec<_>>()
-        );
-        assert_eq!(
-            result.guardian_signers,
-            guardian
-                .then(|| KeyResult::from(&block_key(0xc2)))
-                .into_iter()
-                .collect::<Vec<_>>()
+            result.signers,
+            EntrySigners::Full {
+                sender_signers: sender
+                    .then(|| KeyResult::from(&block_key(0xc1)))
+                    .into_iter()
+                    .collect(),
+                guardian_signers: guardian
+                    .then(|| KeyResult::from(&block_key(0xc2)))
+                    .into_iter()
+                    .collect(),
+            }
         );
     }
 }
@@ -458,6 +457,10 @@ fn a_block_gives_its_difficulty_target_as_eight_hex_digits_of_the_compact_form()
 
 #[test]
 fn a_block_lists_its_hashes_and_its_bodies_only_when_asked() {
+    // Independently computed over one scheme-2 signer per role, 0xc1 then 0xc2.
+    const EXPECTED_DIGEST: &str =
+        "0x2da1a0abe5bef3a373d9957e9c997cddf39d38683ea6863dfcc8fbec8665d7b9";
+
     let body = body();
     let contents = |bodies| BlockContents {
         bodies,
@@ -478,9 +481,9 @@ fn a_block_lists_its_hashes_and_its_bodies_only_when_asked() {
         "tx_list_commitment": hex_of(2),
         "release_commitment": hex_of(4),
         "difficulty_target": "0x207fffff",
-        "tx_entries": [{"tx_hash":tx_hash,
-          "sender_signers":[{"scheme_type":2,"public_key":hex_of(0xc1)}],
-          "guardian_signers":[{"scheme_type":2,"public_key":hex_of(0xc2)}]
+        "tx_entries": [{
+            "tx_hash": tx_hash,
+            "signer_keys_hash": EXPECTED_DIGEST
         }],
     });
     assert_eq!(
@@ -489,7 +492,12 @@ fn a_block_lists_its_hashes_and_its_bodies_only_when_asked() {
         without
     );
     // Asked for, and held.
-    let mut with = without.clone();
+    let mut with = without;
+    with["tx_entries"][0] = json!({
+        "tx_hash": tx_hash,
+        "sender_signers":[{"scheme_type":2,"public_key":hex_of(0xc1)}],
+        "guardian_signers":[{"scheme_type":2,"public_key":hex_of(0xc2)}]
+    });
     with["tx_entries"][0]["body"] = json!({
         "version": 1,
         "sender": hex_of(7),
@@ -517,7 +525,7 @@ fn a_block_lists_its_hashes_and_its_bodies_only_when_asked() {
         with
     );
     // Asked for, and not all held: the field is there, and null.
-    let mut not_held = without;
+    let mut not_held = with;
     not_held["tx_entries"][0]["body"] = json!(null);
     assert_eq!(
         serde_json::to_value(BlockResult::new(&contents(None), BODIES).unwrap()).unwrap(),
@@ -723,20 +731,27 @@ fn the_raw_form_is_the_header_and_every_body_encoded_beside_the_decoded_fields()
 #[test]
 fn the_raw_form_alone_has_the_bodies_bytes_and_no_decoded_transactions() {
     let contents = block_of(header(), vec![body()]);
+    let parts = BlockParts {
+        raw: true,
+        ..BlockParts::default()
+    };
     let raw_alone = serde_json::to_value(
-        BlockResult::new(&contents, BlockParts::default())
+        BlockResult::new(&contents, parts)
             .unwrap()
             .with_raw(&contents, Some(&aux_pow_of(&contents)))
             .unwrap(),
     )
     .unwrap();
-    assert_eq!(raw_alone["tx_entries"][0].get("body"), None);
+    let entry = &raw_alone["tx_entries"][0];
+    assert_eq!(entry.get("body"), None);
+    assert_eq!(entry["sender_signers"][0]["public_key"], hex_of(0xc1));
+    assert!(entry.get("signer_keys_hash").is_none());
     assert_eq!(raw_alone["raw_bodies"], json!([to_hex(&body().encode())]));
     // A block of no transaction has an empty list, not `null`.
     let empty = block_of(header(), Vec::new());
     assert_eq!(
         serde_json::to_value(
-            BlockResult::new(&empty, BlockParts::default())
+            BlockResult::new(&empty, parts)
                 .unwrap()
                 .with_raw(&empty, Some(&aux_pow_of(&empty)))
                 .unwrap()
