@@ -42,6 +42,22 @@ A `TripletIndex` encodes a position from 0 through 5 in one byte.
 The account policy determines which positions exist, whether a required
 guardian is present and whether there are enough keys.
 
+### Persistent watcher alerts
+
+The configurable policy uses `WatcherAlert`. An idle watcher has no level
+or timestamp. Once the sender has watcher authority, a strict increase
+takes effect immediately. To lower or clear the level, the block timestamp
+must reach the time the current level was set plus its duration, in exact
+seconds. A producer must reconsider transactions whenever it changes the
+candidate timestamp before these rules can go live. Reject an
+early decrease and any unchanged level, including a clear while idle.
+
+Every positive change starts a new wait. A clear removes the timestamp.
+For example, raising a two-hour alert to six hours at 11:00 allows a
+decrease from 17:00. A decrease to two hours at 17:00 permits a clear
+from 19:00. Without another transaction the alert stays at two hours.
+This transition is independent of the current node's expiring alerts.
+
 ### Complete account policy
 
 The new policy calls an account that publishes alerts a watcher. The current

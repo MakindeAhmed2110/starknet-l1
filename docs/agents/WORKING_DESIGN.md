@@ -174,6 +174,11 @@ item 34 says, with what of it is provisional):
     threshold against its actual key count. Current definitions still allow
     eight key hashes. The planned watchtower duration tags (3–9, or 0 to
     clear) leave the current three levels and automatic expiry in force.
+    The ledger defines [persistent watcher alerts](ACCOUNT_TX_DESIGN.md#persistent-watcher-alerts)
+    separately for configurable policies. Only an explicit transaction can
+    lower or clear one at or after the current level's deadline. These deadlines
+    use exact block seconds. Activation requires the producer to key template
+    reuse on the exact timestamp.
 
     The ledger also defines the [triplet encoding](ACCOUNT_TX_DESIGN.md#triplet-encoding)
     for the move to separate transfer and configuration rules. A row holds a

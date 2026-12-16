@@ -42,6 +42,7 @@ pub mod time_grid;
 pub mod transaction;
 pub mod transaction_kinds;
 pub mod triplet;
+pub mod watcher_alert;
 pub mod watchtower_whitelist;
 
 pub use account::AccountRecord;
@@ -104,6 +105,7 @@ pub use transaction_kinds::{
     NetworkId, SignerKeyHashes, Transaction, TransactionBody, TransactionVersion, VerifyError,
 };
 pub use triplet::{MAX_LOGICAL_KEYS, MAX_TRIPLETS, Triplet, TripletError, TripletIndex};
+pub use watcher_alert::{AlertTransitionError, WatcherAlert};
 pub use watchtower_whitelist::{
     MAX_WHITELISTED_WATCHTOWERS, WatchtowerWhitelist, WatchtowerWhitelistError,
 };
