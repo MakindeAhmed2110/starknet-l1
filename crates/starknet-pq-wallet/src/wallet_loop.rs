@@ -273,7 +273,7 @@ fn node_holds(outcome: SubmitOutcome) -> bool {
         | SubmitOutcome::AlreadyIncluded => true,
         SubmitOutcome::Placed(Placement::Refused(_))
         | SubmitOutcome::InvalidSignature
-        | SubmitOutcome::NeverIncludable => false,
+        | SubmitOutcome::NeverIncludable(_) => false,
     }
 }
 

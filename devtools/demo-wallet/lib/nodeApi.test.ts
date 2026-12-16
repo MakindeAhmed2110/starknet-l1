@@ -485,6 +485,9 @@ describe("NodeApi", () => {
     // The account design's refusals, each with its code and the fields it names.
     const refusal = async (error: { code: number; message: string; data?: unknown }) =>
       new NodeApi(endpoint, nodeFetch(() => ({ error })).fetchImpl).submit("0x00");
+    for (const [code, message] of [[14, "ARITHMETIC_OVERFLOW"], [15, "EMPTY_TRANSFER_LIST"], [16, "ZERO_TRANSFER_AMOUNT"]] as const) {
+      expect(await refusal({ code, message })).toMatchObject({ kind: "refused", code: message });
+    }
     expect(await refusal({ code: 31, message: "TRANSFER_BLOCKED" })).toEqual({
       kind: "refused",
       reason: "the account's pending config change is not due yet, and blocks its transfers until it is (TRANSFER_BLOCKED)",

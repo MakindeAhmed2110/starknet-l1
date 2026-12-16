@@ -2,10 +2,10 @@
 
 use fakes::{FAKE_NETWORK, FakeTxGenerator};
 use ledger_core::{
-    AccountAuthorization, AccountDefinition, AccountDelays, ConfigInForce, ConfigRowError,
-    DecodeError, DefinitionChange, DelayParams, Encode as _, GasAmount, NetworkId, PendingChange,
-    PendingChangeTiming, PendingNotDue, RecoveryDelay, SignatureScheme, SignerSet, SigningKey,
-    WatchtowerWhitelist, decode_exact,
+    AccountAuthorization, AccountDefinition, AccountDelays, ActionBodyError, ConfigInForce,
+    ConfigRowError, DecodeError, DefinitionChange, DelayParams, Encode as _, GasAmount, NetworkId,
+    PendingChange, PendingChangeTiming, PendingNotDue, RecoveryDelay, SignatureScheme, SignerSet,
+    SigningKey, WatchtowerWhitelist, decode_exact,
 };
 use std::collections::VecDeque;
 use std::net::{IpAddr, Ipv4Addr};
@@ -926,7 +926,19 @@ fn a_transaction_outside_the_networks_limits_disconnects_its_sender() {
     );
     // A body that breaks a rule it is held to on its own: a transfer of no amount.
     let no_amount = signed_by(1, body(1, 0, 2, 2, 0));
-    for tx in [other_scheme, other_network, no_amount] {
+    for (tx, reason) in [
+        (other_scheme, TxFailure::DisabledScheme),
+        (
+            other_network,
+            TxFailure::WrongNetwork {
+                network: NetworkId(TEST_NETWORK.0 + 1),
+            },
+        ),
+        (
+            no_amount,
+            TxFailure::Body(ActionBodyError::NonPositiveAmount),
+        ),
+    ] {
         let mut config = funded(&[(1, FUNDS)]);
         config
             .genesis_accounts
@@ -942,7 +954,7 @@ fn a_transaction_outside_the_networks_limits_disconnects_its_sender() {
         assert_eq!(node.metrics().signatures_verified, 0);
         assert_eq!(
             node.submit_transaction(tx, NOW),
-            SubmitOutcome::NeverIncludable
+            SubmitOutcome::NeverIncludable(reason)
         );
     }
 }
@@ -975,7 +987,7 @@ fn a_network_of_two_schemes_admits_both_and_puts_them_in_one_block() {
     let mut one_scheme = node_with(config.clone());
     assert_eq!(
         one_scheme.submit_transaction(sha2_tx.clone(), NOW),
-        SubmitOutcome::NeverIncludable
+        SubmitOutcome::NeverIncludable(TxFailure::DisabledScheme)
     );
 
     // A network of both admits both.

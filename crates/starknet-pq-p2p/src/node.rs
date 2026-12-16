@@ -333,7 +333,7 @@ pub enum SubmitOutcome {
     /// account's, or the signature does not verify.
     InvalidSignature,
     /// No block can ever include it (design §4.4 step 2).
-    NeverIncludable,
+    NeverIncludable(TxFailure),
 }
 
 /// Why a transaction offered to the node went no further than the checks before placement
@@ -341,7 +341,7 @@ pub enum SubmitOutcome {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum NotAdmitted {
     /// No block can ever include it (step 2).
-    NeverIncludable,
+    NeverIncludable(TxFailure),
     /// It fails a check on the tip's state or misses the replacement margin (step 4).
     Refused(Refusal),
     /// Its authorization is not valid (step 5).

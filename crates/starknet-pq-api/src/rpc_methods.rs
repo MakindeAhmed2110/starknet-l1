@@ -6,7 +6,7 @@ use jsonrpsee::RpcModule;
 use jsonrpsee::core::RegisterMethodError;
 use jsonrpsee::types::error::ErrorCode;
 use jsonrpsee::types::{ErrorObjectOwned, Params};
-use ledger_core::decode_exact;
+use ledger_core::{ActionBodyError, decode_exact};
 use starknet_pq_net::service::{AccountAtTip, BlockParts, NodeHandle};
 use starknet_pq_p2p::node::{Placement, Refusal, SubmitOutcome};
 use starknet_pq_p2p::storage::ChainTip;
@@ -191,13 +191,19 @@ fn refusal_error(refusal: Refusal, sender_account: &AccountAtTip) -> ApiError {
     }
 }
 
-/// The error of a refusal by a rule of execution: a code of its own for each refusal of the
-/// account design (`docs/agents/ACCOUNT_TX_DESIGN.md`, 4.4), and `RULE_NOT_MET` with the
-/// rule's name for any other. Broken state is an internal error. A transfer with no
-/// recipient is among the refusals of 4.4, and no rule refuses it here: the node refuses it
-/// before any rule, as one no block can include ([`ApiError::NeverIncludable`]).
+/// Stateless checks and execution can report the same validation failures.
 fn rule_error(failure: TxFailure) -> ApiError {
     match failure {
+        TxFailure::NoRecipient => ApiError::EmptyTransferList,
+        TxFailure::Body(ActionBodyError::NonPositiveAmount) => ApiError::ZeroTransferAmount,
+        TxFailure::DisabledScheme
+        | TxFailure::WrongNetwork { .. }
+        | TxFailure::Body(
+            ActionBodyError::GuardianSignsOnlyChanges
+            | ActionBodyError::RecoveryChangesOtherFields
+            | ActionBodyError::AlertSignedWithCustodian,
+        ) => ApiError::NeverIncludable,
+        TxFailure::Overflow => ApiError::ArithmeticOverflow,
         TxFailure::TransferBlockedByPendingChange => ApiError::TransferBlocked,
         TxFailure::ChangeWeakerThanPending { pending_signer_set } => {
             ApiError::ChangeWeakerThanPending { pending_signer_set }
@@ -225,10 +231,7 @@ fn rule_error(failure: TxFailure) -> ApiError {
         },
         // The rules without a code of their own. Listed, so that a new rule is given its
         // error here and does not fall under this one unseen.
-        TxFailure::WrongNetwork { .. }
-        | TxFailure::Body(_)
-        | TxFailure::NoRecipient
-        | TxFailure::Nonce { .. }
+        TxFailure::Nonce { .. }
         | TxFailure::DelayNotAllowed(_)
         | TxFailure::NotAKey { .. }
         | TxFailure::ThresholdNotMet { .. }
@@ -236,8 +239,7 @@ fn rule_error(failure: TxFailure) -> ApiError {
         | TxFailure::ChangeInvalid(_)
         | TxFailure::TimestampPastBound { .. }
         | TxFailure::PriceBelowBase
-        | TxFailure::Balance
-        | TxFailure::Overflow => ApiError::RuleNotMet {
+        | TxFailure::Balance => ApiError::RuleNotMet {
             rule: format!("{failure:?}"),
         },
     }
@@ -290,7 +292,7 @@ async fn submit_transaction(
             return Err(refusal_error(refusal, &report.sender_account).into());
         }
         SubmitOutcome::InvalidSignature => return Err(ApiError::InvalidSignature.into()),
-        SubmitOutcome::NeverIncludable => return Err(ApiError::NeverIncludable.into()),
+        SubmitOutcome::NeverIncludable(failure) => return Err(rule_error(failure).into()),
     };
     Ok(SubmitResult::new(tx_id, status))
 }

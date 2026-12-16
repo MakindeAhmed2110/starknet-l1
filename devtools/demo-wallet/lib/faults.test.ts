@@ -120,7 +120,7 @@ describe("expectAnswer", () => {
     expect(expected("none")).toBe("accepted");
     expect(expected("none", context, false)).toBe("BALANCE_NOT_COVERED");
     expect(expected("amountAboveBalance", context, false)).toBe("BALANCE_NOT_COVERED");
-    expect(expected("zeroAmount")).toBe("NEVER_INCLUDABLE");
+    expect(expected("zeroAmount")).toBe("ZERO_TRANSFER_AMOUNT");
     expect(expected("spentNonce")).toBe("NONCE_EXPIRED");
     expect(expected("nonceAhead")).toBe("NONCE_AHEAD");
     expect(expected("badSignature")).toBe("INVALID_SIGNATURE");
@@ -156,7 +156,7 @@ describe("expectAnswer", () => {
       "INVALID_SIGNATURE",
     ]);
     const zeroAndSpent = { ...applyFault("zeroAmount", request, context), nonce: 1 };
-    expect(expectAnswer("zeroAmount", zeroAndSpent, context, false).refusals).toEqual(["NEVER_INCLUDABLE"]);
+    expect(expectAnswer("zeroAmount", zeroAndSpent, context, false).refusals).toEqual(["ZERO_TRANSFER_AMOUNT"]);
     expect(expectAnswer("none", { ...request, nonce: 3 }, context, false).refusals).toEqual(["NONCE_EXPIRED"]);
     expect(expectAnswer("none", request, { ...context, hasPoolTx: true }, false).refusals).toEqual([
       "BALANCE_NOT_COVERED",

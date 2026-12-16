@@ -43,6 +43,12 @@ pub enum ApiError {
     /// one that reads only the transaction and the network's parameters never does, so a
     /// client does not retry on this code alone.
     RuleNotMet { rule: String },
+    /// Validation overflowed a quantity.
+    ArithmeticOverflow,
+    /// The transfer list has no recipients.
+    EmptyTransferList,
+    /// At least one transfer has amount zero.
+    ZeroTransferAmount,
     /// A transfer of an account whose pending config change is not due: `spq_getAccount`
     /// says when it is.
     TransferBlocked,
@@ -92,6 +98,9 @@ impl ApiError {
             Self::MarginNotMet { .. } => 9,
             Self::WaitingFull => 10,
             Self::RuleNotMet { .. } => 11,
+            Self::ArithmeticOverflow => 14,
+            Self::EmptyTransferList => 15,
+            Self::ZeroTransferAmount => 16,
             Self::TransferBlocked => 31,
             Self::ChangeWeakerThanPending { .. } => 32,
             Self::ChangeInsideSpacing { .. } => 33,
@@ -120,6 +129,9 @@ impl ApiError {
             Self::MarginNotMet { .. } => "MARGIN_NOT_MET",
             Self::WaitingFull => "WAITING_FULL",
             Self::RuleNotMet { .. } => "RULE_NOT_MET",
+            Self::ArithmeticOverflow => "ARITHMETIC_OVERFLOW",
+            Self::EmptyTransferList => "EMPTY_TRANSFER_LIST",
+            Self::ZeroTransferAmount => "ZERO_TRANSFER_AMOUNT",
             Self::TransferBlocked => "TRANSFER_BLOCKED",
             Self::ChangeWeakerThanPending { .. } => "CHANGE_WEAKER_THAN_PENDING",
             Self::ChangeInsideSpacing { .. } => "CHANGE_INSIDE_SPACING",
@@ -170,6 +182,9 @@ impl ApiError {
             | Self::TransferBlocked
             | Self::ConfigNamesItself
             | Self::RecoveryOff
+            | Self::ArithmeticOverflow
+            | Self::EmptyTransferList
+            | Self::ZeroTransferAmount
             | Self::NeverIncludable
             | Self::BalanceNotCovered
             | Self::PoolFull

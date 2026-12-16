@@ -712,13 +712,14 @@ watchtower's alert and when it expires. While it is active, a transfer of an acc
 watchtower waits at least the alert's step from its own request, and the account's pending change is held
 until it expires when the alert was raised before the change's own due time (6.3).
 
-**Refusals**, each with a code of its own: a transfer with no recipient; a transfer while a config change
-is pending and not due; a config
-change weaker than the pending one; a config change inside the spacing; a signer set the account does not
-allow; a priority fee above its cap; a watchtower that is not on the whitelist; a config that names the
-account itself as its guardian or among its watchtowers; an alert whose level names no step or is not
-above the active one; a recovery on an account whose recovery
-delay is "never".
+**Refusals.** An empty transfer list gives `EMPTY_TRANSFER_LIST` (15) and a zero amount
+gives `ZERO_TRANSFER_AMOUNT` (16). Both fail before state checks. Overflow in transaction
+validation gives `ARITHMETIC_OVERFLOW` (14). None of these carries `error.data`.
+
+The RPC also distinguishes transfers blocked by a pending change, weaker replacements,
+early replacements, disallowed signer sets, excess priority, unlisted watchtowers,
+self-references, invalid alert levels, alerts that fail to increase the active level,
+and recovery requests when recovery is disabled.
 
 ### Configurable policy replacement in the pool
 

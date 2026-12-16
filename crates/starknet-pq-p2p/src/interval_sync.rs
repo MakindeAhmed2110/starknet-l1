@@ -846,7 +846,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         }) {
             return false;
         }
-        if !self.is_includable(transaction) {
+        if self.check_includable(transaction).is_err() {
             // An honest node never sends such a transaction (design §4.8).
             self.end_interval_sync(
                 peer,

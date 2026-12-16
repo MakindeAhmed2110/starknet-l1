@@ -100,6 +100,8 @@ pub enum SignerRole {
 /// phase of a block reports its broken invariants with that variant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TxFailure {
+    /// An offered transaction carries a signature of a disabled scheme.
+    DisabledScheme,
     /// The body is for `network`, which is not the node's.
     WrongNetwork { network: NetworkId },
     /// An action's body is invalid on its own.

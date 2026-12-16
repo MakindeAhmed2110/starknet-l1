@@ -227,7 +227,7 @@ export function expectAnswer(
   return expectActionAnswer({
     bytes: id === "truncated" || id === "trailingByte" ? "malformed" : id === "badSignature" ? "badSignature" : undefined,
     beforeNonce: request.transfers.some((transfer) => BigInt(transfer.amount) === 0n)
-      ? refused("NEVER_INCLUDABLE", "Refused: no block can include a transfer of 0.")
+      ? refused("ZERO_TRANSFER_AMOUNT", "Refused: no block can include a transfer of 0.")
       : undefined,
     sentNonce: request.nonce,
     accountNonce: context.nonce,

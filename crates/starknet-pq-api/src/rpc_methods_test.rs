@@ -1,4 +1,4 @@
-use ledger_core::{AlertLevel, GasPrice, SignerSet};
+use ledger_core::{AlertLevel, GasPrice, NetworkId, SignerSet};
 use starknet_pq_p2p::broken_invariant::BrokenInvariant;
 use starknet_pq_p2p::hash::{Address, BlockHash, Digest, TxHash};
 use starknet_pq_p2p::node::ConfigAtTip;
@@ -60,7 +60,7 @@ fn every_other_refusal_maps_to_its_own_error() {
 }
 
 #[test]
-fn test_each_refusal_of_the_account_design_has_its_own_error_and_any_other_rule_is_named() {
+fn test_rule_failures_report_the_matching_rpc_error() {
     let account = sender_account();
     let watchtower = Address(Digest([0xa1; 32]));
     for (failure, error) in [
@@ -120,13 +120,31 @@ fn test_each_refusal_of_the_account_design_has_its_own_error_and_any_other_rule_
             },
         ),
         (TxFailure::RecoveryOff, ApiError::RecoveryOff),
-        // A rule without a code of its own is named.
+        (TxFailure::DisabledScheme, ApiError::NeverIncludable),
         (
-            TxFailure::NoRecipient,
-            ApiError::RuleNotMet {
-                rule: "NoRecipient".to_owned(),
+            TxFailure::WrongNetwork {
+                network: NetworkId(2),
             },
+            ApiError::NeverIncludable,
         ),
+        (
+            TxFailure::Body(ActionBodyError::GuardianSignsOnlyChanges),
+            ApiError::NeverIncludable,
+        ),
+        (
+            TxFailure::Body(ActionBodyError::RecoveryChangesOtherFields),
+            ApiError::NeverIncludable,
+        ),
+        (
+            TxFailure::Body(ActionBodyError::AlertSignedWithCustodian),
+            ApiError::NeverIncludable,
+        ),
+        (TxFailure::NoRecipient, ApiError::EmptyTransferList),
+        (
+            TxFailure::Body(ActionBodyError::NonPositiveAmount),
+            ApiError::ZeroTransferAmount,
+        ),
+        (TxFailure::Overflow, ApiError::ArithmeticOverflow),
         // A rule of the state that is broken is the node's fault, not a rule the transaction
         // does not meet.
         (

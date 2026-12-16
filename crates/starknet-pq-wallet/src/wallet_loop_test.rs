@@ -8,6 +8,7 @@ use ledger_core::{
 };
 use starknet_pq_p2p::node::Refusal;
 use starknet_pq_p2p::transfer_status::{DelayedState, DropReason};
+use starknet_pq_p2p::tx_execution::TxFailure;
 
 use super::*;
 use crate::wallet::{Order, Payment, WalletAccount, WalletConfig};
@@ -24,7 +25,7 @@ fn a_transaction_the_node_holds_stays_the_accounts_live_transaction() {
     for dropped in [
         SubmitOutcome::Placed(Placement::Refused(Refusal::BalanceNotCovered)),
         SubmitOutcome::InvalidSignature,
-        SubmitOutcome::NeverIncludable,
+        SubmitOutcome::NeverIncludable(TxFailure::DisabledScheme),
     ] {
         assert!(!node_holds(dropped), "{dropped:?}");
     }

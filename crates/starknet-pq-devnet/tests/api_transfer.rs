@@ -447,20 +447,27 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             json!({"pool_tx": paid_hash})
         )
     );
-    // A transfer that moves nothing can never be in a block.
+    // The maximum fee overflows even though the price fits its own field.
+    let expensive = ActionBody {
+        price: GasPrice(u128::MAX),
+        ..transfer_body(&api_node, 0, recipient_address, AMOUNT)
+    };
+    assert_eq!(
+        refused(api, &signed(&api_node, expensive)).await,
+        (14, "ARITHMETIC_OVERFLOW".to_string(), Value::Null)
+    );
+    // Stateless transfer failures take precedence over the pool conflict.
     assert_eq!(
         refused(api, &transfer(&api_node, 0, recipient_address, 0)).await,
-        (3, "NEVER_INCLUDABLE".to_string(), Value::Null)
+        (16, "ZERO_TRANSFER_AMOUNT".to_string(), Value::Null)
     );
-    // Nor can a transfer with no recipient: the node refuses it before any rule runs, so it
-    // has no code of the account design's refusals.
     let no_recipient = ActionBody {
         action: Action::Transfers(Transfers::new(Vec::new()).expect("no transfer is in bounds")),
         ..transfer_body(&api_node, 0, recipient_address, AMOUNT)
     };
     assert_eq!(
         refused(api, &signed(&api_node, no_recipient)).await,
-        (3, "NEVER_INCLUDABLE".to_string(), Value::Null)
+        (15, "EMPTY_TRANSFER_LIST".to_string(), Value::Null)
     );
     // An alert from an account that is not on the network's whitelist of watchtowers: a rule
     // of the account design, with its own code.

@@ -384,7 +384,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         }
         match self.check_offered_tx(&transaction) {
             // An honest node never forwards such a transaction.
-            Err(NotAdmitted::NeverIncludable) => {
+            Err(NotAdmitted::NeverIncludable(_)) => {
                 self.in_flight.remove(&tx_id);
                 self.disconnect(peer, DisconnectReason::NeverIncludableTx, now);
                 return;

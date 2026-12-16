@@ -76,7 +76,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     fn admit_offered(&mut self, transaction: Transaction, offer: Offer, now: u64) -> SubmitOutcome {
         let tx_id = transaction.tx_hash();
         let outcome = match self.check_offered_tx(&transaction) {
-            Err(NotAdmitted::NeverIncludable) => SubmitOutcome::NeverIncludable,
+            Err(NotAdmitted::NeverIncludable(reason)) => SubmitOutcome::NeverIncludable(reason),
             Err(NotAdmitted::Refused(refusal)) => {
                 SubmitOutcome::Placed(Placement::Refused(refusal))
             }
@@ -92,22 +92,20 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         outcome
     }
 
-    /// The stateless limits a transaction must be within to ever be in a block (design §4.4
-    /// step 2): every signature it carries is of a scheme the network accepts, and its body is
-    /// one a block can hold ([`Self::is_body_includable`]).
-    pub(super) fn is_includable(&self, transaction: &Transaction) -> bool {
+    /// Check signature schemes and the signed body before reading state (design §4.4).
+    pub(super) fn check_includable(&self, transaction: &Transaction) -> Result<(), TxFailure> {
         let Transaction::Action { authorization, .. } = transaction;
         let schemes = self.config.signature_schemes;
-        authorization
+        if authorization
             .iter()
-            .all(|signature| schemes.contains(signature.scheme()))
-            && self.is_body_includable(transaction.action_body())
+            .any(|signature| !schemes.contains(signature.scheme()))
+        {
+            return Err(TxFailure::DisabledScheme);
+        }
+        check_body(self.config.network, transaction.action_body())
     }
 
-    /// [`Self::is_includable`] of a body without its authorization (design §8.7): everything
-    /// but the scheme, which the authorization names. The body is for this network, keeps the
-    /// rules it is held to on its own (`ActionBody::check`, the Amount rule among them), and
-    /// a transfer names a recipient.
+    /// Fast sync can check a body without its authorization (design §8.7).
     pub(super) fn is_body_includable(&self, action: &ActionBody) -> bool {
         check_body(self.config.network, action).is_ok()
     }
@@ -159,9 +157,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         &mut self,
         transaction: &Transaction,
     ) -> Result<(), NotAdmitted> {
-        if !self.is_includable(transaction) {
-            return Err(NotAdmitted::NeverIncludable);
-        }
+        self.check_includable(transaction)
+            .map_err(NotAdmitted::NeverIncludable)?;
         // A copy a pending block lists skips the state checks, since the block may hold its
         // sender's earlier transactions.
         if transaction.check_signer_set_matches().is_ok()

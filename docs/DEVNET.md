@@ -206,6 +206,9 @@ should check for inclusion after a submission returns an internal error.
 | 9 | `MARGIN_NOT_MET`: the account's pool transaction is not outbid in both price and priority | `pool_tx` |
 | 10 | `WAITING_FULL` | |
 | 11 | `RULE_NOT_MET`: a rule of execution without a code of its own refuses it at the tip, such as a key that is not the account's. One that reads the state may pass later; one that reads only the transaction and the network's parameters never does | `rule` |
+| 14 | `ARITHMETIC_OVERFLOW` during transaction validation | |
+| 15 | `EMPTY_TRANSFER_LIST` when a transfer names no recipient | |
+| 16 | `ZERO_TRANSFER_AMOUNT` when any amount is zero | |
 | 31 | `TRANSFER_BLOCKED`: the account's pending config change is not due (`spq_getAccount` says when it is) | |
 | 32 | `CHANGE_WEAKER_THAN_PENDING`: a config change signed by a weaker signer set than the pending one, which is not due | `pending_signer_set` |
 | 33 | `CHANGE_INSIDE_SPACING`: a config change of the pending one's signer set before the spacing after it ends | `spacing_end` (a timestamp, in seconds since the Unix epoch) |

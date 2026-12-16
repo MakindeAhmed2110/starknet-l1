@@ -24,6 +24,19 @@ fn errors() -> Vec<(ApiError, i32, &'static str, Option<Value>)> {
         (ApiError::InvalidSignature, 2, "INVALID_SIGNATURE", None),
         (ApiError::NeverIncludable, 3, "NEVER_INCLUDABLE", None),
         (
+            ApiError::ArithmeticOverflow,
+            14,
+            "ARITHMETIC_OVERFLOW",
+            None,
+        ),
+        (ApiError::EmptyTransferList, 15, "EMPTY_TRANSFER_LIST", None),
+        (
+            ApiError::ZeroTransferAmount,
+            16,
+            "ZERO_TRANSFER_AMOUNT",
+            None,
+        ),
+        (
             ApiError::NonceExpired { expected_nonce: 4 },
             4,
             "NONCE_EXPIRED",
