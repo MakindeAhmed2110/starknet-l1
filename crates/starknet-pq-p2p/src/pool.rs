@@ -12,7 +12,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use ledger_core::{GasAmount, GasPrice};
+use ledger_core::{GasAmount, GasPrice, Nonce};
 
 use crate::hash::{Address, BlockHash, TxHash};
 use crate::pool_replacement::ReplacementBid;
@@ -22,7 +22,7 @@ use crate::units::PeerId;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PoolEntry {
     pub sender: Address,
-    pub nonce: u64,
+    pub nonce: Nonce,
     /// Estimated gas at the tip when last placed. The producer checks actual gas
     /// after releases and earlier transactions in the candidate block.
     pub gas: GasAmount,

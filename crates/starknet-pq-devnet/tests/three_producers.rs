@@ -240,7 +240,7 @@ async fn three_producers_converge_on_one_chain_and_one_state() {
         tx_simulator_stats.sent >= tx_simulator_stats.confirmed,
         "{tx_simulator_status}"
     );
-    assert!(tx_simulator_stats.balance > 0, "{tx_simulator_status}");
+    assert!(*tx_simulator_stats.balance > 0, "{tx_simulator_status}");
     assert!(
         tx_simulator_status
             .to_string()

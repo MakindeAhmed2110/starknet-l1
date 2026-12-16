@@ -97,6 +97,24 @@ pub const UNIT_DECIMALS: u32 = 18;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
 pub struct Amount(pub u128);
 
+impl Amount {
+    /// `self + other`, or `None` if the sum does not fit a `u128`.
+    pub const fn checked_add(self, other: Self) -> Option<Self> {
+        match self.0.checked_add(other.0) {
+            Some(sum) => Some(Self(sum)),
+            None => None,
+        }
+    }
+
+    /// `self - other`, or `None` if `other` is above `self`.
+    pub const fn checked_sub(self, other: Self) -> Option<Self> {
+        match self.0.checked_sub(other.0) {
+            Some(difference) => Some(Self(difference)),
+            None => None,
+        }
+    }
+}
+
 impl Deref for Amount {
     type Target = u128;
 
@@ -202,10 +220,9 @@ pub fn have_positive_amounts(transfers: &[Transfer]) -> bool {
 /// The sum of the amounts of `transfers`, or `None` if it overflows a `u128`: what they take
 /// from the sender's balance.
 pub fn total_amount(transfers: &[Transfer]) -> Option<Amount> {
-    transfers
-        .iter()
-        .try_fold(0u128, |total, transfer| total.checked_add(*transfer.amount))
-        .map(Amount)
+    transfers.iter().try_fold(Amount(0), |total, transfer| {
+        total.checked_add(transfer.amount)
+    })
 }
 
 #[cfg(test)]

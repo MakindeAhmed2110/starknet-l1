@@ -8,8 +8,8 @@ use std::sync::Arc;
 pub use fakes::funded_account::{FUNDED_KEY_TAG, RECOVERED_ACCOUNT_INDEX, has_long_delay};
 use fakes::funded_account::{devnet_seed, funded_policy, funded_seed};
 use ledger_core::{
-    AccountPolicy, BLOCK_GAS_LIMIT, DelayParams, GasPrice, NonZeroGasPrice, PolicyRef, SigningKey,
-    TipCaps,
+    AccountPolicy, Amount, BLOCK_GAS_LIMIT, DelayParams, GasPrice, NonZeroGasPrice, PolicyRef,
+    SigningKey, TipCaps,
 };
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::candidate_book::{CandidateCap, CandidateRefreshSecs};
@@ -220,7 +220,7 @@ impl ChainParams {
             base_price: BasePriceRule::constant(
                 NonZeroGasPrice::new(BASE_PRICE).expect("the devnet's base price is positive"),
             ),
-            reward: BLOCK_REWARD,
+            reward: Amount(BLOCK_REWARD),
         }
     }
 

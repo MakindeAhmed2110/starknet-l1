@@ -378,7 +378,7 @@ pub struct AddressCandidate {
     pub height: Height,
     /// What the block credits the reward address when it is applied (design §6.4): the block
     /// reward and the priority fees of its transactions.
-    pub credit: u128,
+    pub credit: Amount,
     /// The hash of the oldest candidate remembered, which this call made the node forget: the
     /// cap on remembered candidates was reached, which no honest use does, so the caller logs
     /// a warning. `None` if nothing was forgotten.

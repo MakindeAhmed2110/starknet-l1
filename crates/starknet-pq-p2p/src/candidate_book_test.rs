@@ -1,4 +1,4 @@
-use ledger_core::{GasAmount, GasPrice};
+use ledger_core::{Amount, GasAmount, GasPrice};
 use proptest::prelude::*;
 use starknet_pq_pow::compact_target::CompactTarget;
 
@@ -32,7 +32,7 @@ fn template_at(tx_byte: u8, timestamp: u64) -> Arc<SharedTemplate> {
         gas_used: GasAmount(30),
         tx_list_commitment: tx_list_root(&tx_list),
         release_commitment: Digest([8; 32]),
-        priority_fees: 60,
+        priority_fees: Amount(60),
     };
     Arc::new(SharedTemplate::new(
         parent,

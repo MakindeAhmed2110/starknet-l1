@@ -274,7 +274,7 @@ struct Sent {
     /// end it, set again when a reorg has another block end it. Its account may have used
     /// many nonces while it waited, so `keep_nonces` counts from here: a reorg that takes out
     /// only the block that ended it finds it again.
-    ended_at_nonce: Option<u64>,
+    ended_at_nonce: Option<Nonce>,
 }
 
 impl Sent {
@@ -294,7 +294,7 @@ impl Sent {
 
     /// The nonce from which `keep_nonces` counts, at `nonce`: its own, or the account's nonce
     /// when the wallet saw it end, whichever is later.
-    fn remembered_from(&self, nonce: u64) -> u64 {
+    fn remembered_from(&self, nonce: Nonce) -> Nonce {
         self.ended_at_nonce
             .map_or(nonce, |ended_at| ended_at.max(nonce))
     }
@@ -560,7 +560,7 @@ struct Account {
     /// The address the account pays from: the hash of its original key.
     address: Address,
     record: AccountRecord,
-    sent: BTreeMap<u64, Sent>,
+    sent: BTreeMap<Nonce, Sent>,
     /// The last observation, initially the single key at this address.
     config_in_force: ConfigAtTip,
 }
@@ -645,7 +645,7 @@ pub struct SignedOrder {
 pub struct WalletStats {
     pub num_accounts: usize,
     /// The sum of the accounts' balances at the node's tip.
-    pub balance: u128,
+    pub balance: Amount,
     /// Transactions signed and sent.
     pub sent: u64,
     /// Sent transactions the chain includes now.
@@ -751,7 +751,7 @@ impl Wallet {
     /// Whether the account has no transaction waiting at its current nonce.
     pub fn is_idle(&self, account: usize) -> bool {
         let account = &self.accounts[account];
-        !account.sent.contains_key(&*account.record.nonce)
+        !account.sent.contains_key(&account.record.nonce)
     }
 
     /// An idle account may send unless a pending change or overdraft holds it.
@@ -762,12 +762,12 @@ impl Wallet {
     /// The sum of the amounts of account `account`'s delayed transfers that await their
     /// release: still in its balance, and promised to them. `None` if it does not fit a
     /// `u128`.
-    fn promised(&self, account: usize) -> Option<u128> {
+    fn promised(&self, account: usize) -> Option<Amount> {
         self.accounts[account]
             .sent
             .values()
             .filter(|sent| sent.awaits_release())
-            .try_fold(0u128, |sum, sent| sum.checked_add(*sent.amounts))
+            .try_fold(Amount(0), |sum, sent| sum.checked_add(sent.amounts))
     }
 
     /// Whether the amounts promised to account `account`'s delayed transfers are above its
@@ -776,7 +776,7 @@ impl Wallet {
     /// covered until they end or its balance covers them again.
     fn overdrawn(&self, account: usize) -> bool {
         self.promised(account)
-            .is_none_or(|promised| promised > *self.accounts[account].record.balance)
+            .is_none_or(|promised| promised > self.accounts[account].record.balance)
     }
 
     /// Whether the config in force of account `account` at the node's tip, as last observed
@@ -831,7 +831,7 @@ impl Wallet {
     /// in with [`Self::observe_config`], read from the same tip.
     pub fn observe(&mut self, account: usize, record: AccountRecord, now: u64) {
         let keep_nonces = self.config.keep_nonces;
-        let state_nonce = *record.nonce;
+        let state_nonce = record.nonce;
         let entry = &mut self.accounts[account];
         let watched = !entry.config_in_force().watchers().is_empty();
         for (nonce, sent) in &mut entry.sent {
@@ -866,7 +866,7 @@ impl Wallet {
             }
         }
         entry.sent.retain(|nonce, sent| {
-            sent.remembered_from(*nonce).saturating_add(keep_nonces) >= state_nonce
+            sent.remembered_from(*nonce).saturating_add(keep_nonces) >= *state_nonce
                 || sent.awaits_release()
         });
         entry.record = record;
@@ -1074,11 +1074,11 @@ impl Wallet {
             let amount = entry
                 .record
                 .balance
-                .checked_sub(*most_fees)
-                .filter(|amount| *amount > 0)
+                .checked_sub(most_fees)
+                .filter(|amount| *amount > Amount(0))
                 .ok_or(OrderError::BalanceNotCovered)?;
-            body.payload = Action::Transfer(first, one_transfer(entry.address, Amount(amount)));
-            (Amount(amount), Some(0))
+            body.payload = Action::Transfer(first, one_transfer(entry.address, amount));
+            (amount, Some(Amount(0)))
         } else {
             // The amounts of the account's delayed transfers that await their release are
             // still in its balance: they are promised, and the order may not spend them.
@@ -1089,7 +1089,7 @@ impl Wallet {
             .zip(promised)
             .and_then(|(max_cost, promised)| max_cost.checked_add(promised));
         match needed {
-            Some(needed) if needed <= *entry.record.balance => {}
+            Some(needed) if needed <= entry.record.balance => {}
             _ => return Err(OrderError::BalanceNotCovered),
         }
         Ok(UnsignedOrder {
@@ -1103,7 +1103,7 @@ impl Wallet {
 
     /// Records `signed`, signed from a [`Self::prepare`] of `account`, as sent at `now`.
     pub fn record_sent(&mut self, account: usize, signed: SignedOrder, now: u64) {
-        let nonce = *signed.nonce;
+        let nonce = signed.nonce;
         let is_transfer = matches!(signed.transaction.body.payload, Action::Transfer(..));
         let sent = Sent {
             transaction: signed.transaction,
@@ -1135,11 +1135,7 @@ impl Wallet {
                     .iter()
                     .filter(|(_, sent)| sent.confirmed_transfer())
                     .map(move |(nonce, sent)| {
-                        (
-                            index,
-                            Nonce(*nonce),
-                            sent.transaction.tx_hash(self.config.network),
-                        )
+                        (index, *nonce, sent.transaction.tx_hash(self.config.network))
                     })
             })
             .collect()
@@ -1154,8 +1150,8 @@ impl Wallet {
         nonce: Nonce,
         status: Option<DelayedStatus>,
     ) -> Option<TransferEnd> {
-        let state_nonce = *self.accounts[account].record.nonce;
-        let sent = self.accounts[account].sent.get_mut(&*nonce)?;
+        let state_nonce = self.accounts[account].record.nonce;
+        let sent = self.accounts[account].sent.get_mut(&nonce)?;
         if !sent.confirmed_transfer() {
             return None;
         }
@@ -1186,7 +1182,7 @@ impl Wallet {
 
     /// Forgets the transaction sent from `account` at `nonce`: the node did not take it.
     pub fn forget(&mut self, account: usize, nonce: Nonce) {
-        if self.accounts[account].sent.remove(&*nonce).is_some() {
+        if self.accounts[account].sent.remove(&nonce).is_some() {
             self.sent -= 1;
         }
     }
@@ -1198,7 +1194,7 @@ impl Wallet {
         let after = self.config.rebroadcast_after_secs;
         let mut due = Vec::new();
         for (index, account) in self.accounts.iter_mut().enumerate() {
-            let Some(sent) = account.sent.get_mut(&*account.record.nonce) else {
+            let Some(sent) = account.sent.get_mut(&account.record.nonce) else {
                 continue;
             };
             if sent.last_broadcast.saturating_add(after) <= now {
@@ -1214,7 +1210,7 @@ impl Wallet {
     /// connected that has not heard of them.
     pub fn announce_pending_again(&mut self) {
         for account in &mut self.accounts {
-            if let Some(sent) = account.sent.get_mut(&*account.record.nonce) {
+            if let Some(sent) = account.sent.get_mut(&account.record.nonce) {
                 sent.last_broadcast = 0;
             }
         }
@@ -1235,15 +1231,15 @@ impl Wallet {
     pub fn stats(&self) -> WalletStats {
         WalletStats {
             num_accounts: self.accounts.len(),
-            balance: self.accounts.iter().fold(0u128, |sum, account| {
+            balance: Amount(self.accounts.iter().fold(0u128, |sum, account| {
                 sum.saturating_add(*account.record.balance)
-            }),
+            })),
             sent: self.sent,
             confirmed: self.confirmed,
             pending: u64::try_from(
                 self.accounts
                     .iter()
-                    .filter(|account| account.sent.contains_key(&*account.record.nonce))
+                    .filter(|account| account.sent.contains_key(&account.record.nonce))
                     .count(),
             )
             .expect("wallet entries fit in u64"),

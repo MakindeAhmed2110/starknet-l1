@@ -445,7 +445,7 @@ pub fn preview_action(
             .expect("gas times the base price is at most the fee in the block, which fits")
     });
     let tip = fee_at_base.zip(burned).map(|(fee, burned)| {
-        fee.checked_sub(*burned)
+        fee.checked_sub(burned)
             .expect("the fee in the block is at least gas times the base price")
     });
     Ok(ActionPreview {

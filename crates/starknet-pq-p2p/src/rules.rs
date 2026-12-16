@@ -7,7 +7,7 @@ use std::fmt;
 use crate::block::BlockHeader;
 use crate::hash::BlockHash;
 use crate::storage::StoredHeader;
-use ledger_core::{GasAmount, GasPrice, NonZeroGasPrice};
+use ledger_core::{Amount, GasAmount, GasPrice, NonZeroGasPrice};
 use ruint::aliases::U256;
 use starknet_pq_pow::aux_pow::ChainId;
 use starknet_pq_pow::compact_target::CompactTarget;
@@ -37,7 +37,7 @@ pub trait ConsensusRules {
 
     /// The reward minted into the header's reward address when the block is applied, on top of
     /// the priority fees of its transactions (design §6.4).
-    fn block_reward(&self, header: &BlockHeader) -> u128;
+    fn block_reward(&self, header: &BlockHeader) -> Amount;
 }
 
 /// The base-price update (design §6.1): the price follows the gas of the parent block, up by at
@@ -226,7 +226,7 @@ pub struct FixedTargetRules {
     pub target: CompactTarget,
     pub base_price: BasePriceRule,
     /// The reward minted per block (design §6.4): constant.
-    pub reward: u128,
+    pub reward: Amount,
 }
 
 impl ConsensusRules for FixedTargetRules {
@@ -246,7 +246,7 @@ impl ConsensusRules for FixedTargetRules {
         self.base_price.next(parent.gas_used, parent.base_price)
     }
 
-    fn block_reward(&self, _header: &BlockHeader) -> u128 {
+    fn block_reward(&self, _header: &BlockHeader) -> Amount {
         self.reward
     }
 }
@@ -263,7 +263,7 @@ pub(crate) mod test_support {
             chain_id: TEST_CHAIN_ID,
             target: CompactTarget::EASIEST,
             base_price: BasePriceRule::constant(NonZeroGasPrice::MIN),
-            reward: 1_000_000,
+            reward: Amount(1_000_000),
         }
     }
 }

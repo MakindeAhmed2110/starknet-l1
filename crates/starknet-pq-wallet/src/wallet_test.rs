@@ -408,7 +408,7 @@ fn stats_follow_sending_confirmation_and_balances() {
         wallet.stats(),
         WalletStats {
             num_accounts: 2,
-            balance: 2 * FUNDS,
+            balance: Amount(2 * FUNDS),
             ..WalletStats::default()
         }
     );
@@ -419,7 +419,7 @@ fn stats_follow_sending_confirmation_and_balances() {
     wallet.observe(0, record(FUNDS - 400, 1), 1_000);
     let stats = wallet.stats();
     assert_eq!((stats.sent, stats.pending, stats.confirmed), (2, 1, 1));
-    assert_eq!(stats.balance, 2 * FUNDS - 400);
+    assert_eq!(stats.balance, Amount(2 * FUNDS - 400));
     // Observing the same state again changes nothing.
     wallet.observe(0, record(FUNDS - 400, 1), 1_000);
     assert_eq!(wallet.stats(), stats);
@@ -768,13 +768,13 @@ fn test_inclusion_status_overrides_the_watcher_delay_at_signing() {
     );
     // Even if the first status read fails, another refresh must keep the amount reserved.
     wallet.observe(0, record(FUNDS - 300, 2), 1_002);
-    assert_eq!(wallet.promised(0), Some(100));
+    assert_eq!(wallet.promised(0), Some(Amount(100)));
     // The watcher raised an alert after signing. The amount is still in the balance.
     wallet.observe_release(0, Nonce(1), waiting(8_201));
-    assert_eq!(wallet.promised(0), Some(100));
+    assert_eq!(wallet.promised(0), Some(Amount(100)));
     // The same transfer paid immediately on a branch without the alert.
     wallet.observe_release(0, Nonce(1), None);
-    assert_eq!(wallet.promised(0), Some(0));
+    assert_eq!(wallet.promised(0), Some(Amount(0)));
     wallet.observe(0, record(FUNDS - 400, 2), 1_003);
     assert_eq!(wallet.followed_transfers(), vec![]);
 }

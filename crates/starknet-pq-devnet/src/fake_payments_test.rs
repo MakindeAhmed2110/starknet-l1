@@ -30,11 +30,11 @@ fn the_same_seed_account_and_nonce_give_the_same_payment() {
     let first = FakePayments::new(Arc::clone(&accounts), 0..accounts.len(), 2026);
     let same = FakePayments::new(Arc::clone(&accounts), 0..accounts.len(), 2026);
     let other = FakePayments::new(Arc::clone(&accounts), 0..accounts.len(), 2027);
-    let payment = first.payment(3, 0);
-    assert_eq!(same.payment(3, 0), payment);
-    assert_ne!(other.payment(3, 0), payment);
-    assert_ne!(first.payment(3, 1), payment);
-    assert_ne!(first.payment(4, 0), payment);
+    let payment = first.payment(3, Nonce(0));
+    assert_eq!(same.payment(3, Nonce(0)), payment);
+    assert_ne!(other.payment(3, Nonce(0)), payment);
+    assert_ne!(first.payment(3, Nonce(1)), payment);
+    assert_ne!(first.payment(4, Nonce(0)), payment);
 }
 
 #[test]
@@ -43,7 +43,7 @@ fn payments_are_within_the_fake_limits_and_go_to_another_funded_account() {
     let payments = FakePayments::new(Arc::clone(&accounts), 0..accounts.len(), 1);
     for account in 0..accounts.len() {
         for nonce in 0..4 {
-            let payment = payments.payment(account, nonce);
+            let payment = payments.payment(account, Nonce(nonce));
             assert!((1..=u128::from(MAX_FAKE_PRIORITY)).contains(&payment.priority.0));
             // The price leaves room for the whole priority at the highest base price.
             assert_eq!(payment.price.0, FAKE_MAX_BASE_PRICE.0 + payment.priority.0);
@@ -66,7 +66,7 @@ fn every_payment_has_the_fake_payment_gas() {
     let accounts = accounts();
     let payments = FakePayments::new(Arc::clone(&accounts), 0..accounts.len(), 5);
     let body_of = |account: usize, nonce: u64| {
-        let payment = payments.payment(account, nonce);
+        let payment = payments.payment(account, Nonce(nonce));
         ActionBody {
             version: TransactionVersion::V1,
             sender: accounts.address(account),
@@ -116,7 +116,8 @@ fn payments_stay_between_the_paying_accounts() {
     let mut recipients_seen = vec![false; num_paying_accounts];
     for account in 0..num_paying_accounts {
         for nonce in 0..64 {
-            let recipient = payments.payment(account, nonce).transfers.as_slice()[0].recipient;
+            let recipient =
+                payments.payment(account, Nonce(nonce)).transfers.as_slice()[0].recipient;
             assert_ne!(recipient, paying[account], "never to itself");
             let index = paying
                 .iter()
@@ -133,7 +134,7 @@ fn payments_stay_between_the_paying_accounts() {
 fn test_an_account_with_a_long_delay_cancels_a_payment_and_overdraws_another() {
     let mut payments = FakePayments::new(accounts(), 0..8, 3);
     for account in 0..8 {
-        let payment = payments.payment(account, 0);
+        let payment = payments.payment(account, Nonce(0));
         let expected = if account % 2 == 1 {
             Order::Configure {
                 price: payment.price,
@@ -142,15 +143,15 @@ fn test_an_account_with_a_long_delay_cancels_a_payment_and_overdraws_another() {
         } else {
             Order::Pay(payment)
         };
-        assert_eq!(payments.next_order(account, 0), expected);
-        assert!(!payments.is_urgent(account, 0));
+        assert_eq!(payments.next_order(account, Nonce(0)), expected);
+        assert!(!payments.is_urgent(account, Nonce(0)));
     }
     for (phase, nonce) in (1..=8).enumerate() {
         // Accounts 3 and 7 wait long: a payment, a cancel, a payment of the overdrawn amount
         // and an overdraft, the last three at the price and priority of the payment at their
         // nonce. The cancel and the overdraft go ahead of the other accounts' turns.
         for account in [3, 7] {
-            let payment = payments.payment(account, nonce);
+            let payment = payments.payment(account, Nonce(nonce));
             let (price, priority) = (payment.price, payment.priority);
             let expected = match phase % 4 {
                 0 => Order::Pay(payment),
@@ -165,16 +166,16 @@ fn test_an_account_with_a_long_delay_cancels_a_payment_and_overdraws_another() {
                 }),
                 _ => Order::Overdraw { price, priority },
             };
-            assert_eq!(payments.next_order(account, nonce), expected);
-            assert_eq!(payments.is_urgent(account, nonce), nonce % 2 == 0);
+            assert_eq!(payments.next_order(account, Nonce(nonce)), expected);
+            assert_eq!(payments.is_urgent(account, Nonce(nonce)), nonce % 2 == 0);
         }
         // The others pay at every nonce, in turn, but account 5 at its recovery's.
         for account in [0, 1, 2, 4, 6] {
             assert_eq!(
-                payments.next_order(account, nonce),
-                Order::Pay(payments.payment(account, nonce))
+                payments.next_order(account, Nonce(nonce)),
+                Order::Pay(payments.payment(account, Nonce(nonce)))
             );
-            assert!(!payments.is_urgent(account, nonce));
+            assert!(!payments.is_urgent(account, Nonce(nonce)));
         }
     }
 }
@@ -185,15 +186,15 @@ fn test_account_5_recovers_after_setup_and_then_pays() {
     for nonce in 1..=8 {
         // The recovery takes the price and the priority of the payment at its nonce, and waits
         // its turn like a payment.
-        let payment = payments.payment(5, nonce);
+        let payment = payments.payment(5, Nonce(nonce));
         let (price, priority) = (payment.price, payment.priority);
         let expected = if nonce == 1 {
             Order::Recover { price, priority }
         } else {
             Order::Pay(payment)
         };
-        assert_eq!(payments.next_order(5, nonce), expected);
-        assert!(!payments.is_urgent(5, nonce));
+        assert_eq!(payments.next_order(5, Nonce(nonce)), expected);
+        assert!(!payments.is_urgent(5, Nonce(nonce)));
     }
 }
 
@@ -221,7 +222,7 @@ fn test_the_wallet_has_account_0_alone_recover_account_5_then_pays_with_its_reco
     let recovery_key = accounts.recovery_key(5).unwrap().public_key();
     let schemes = SchemeSet::single(SignatureScheme::SlhBlake2s128s);
     wallet.observe(0, record(0), 1_000);
-    wallet.observe(5, record(RECOVERY_NONCE), 1_000);
+    wallet.observe(5, record(*RECOVERY_NONCE), 1_000);
     let policy = accounts.policy(5).clone();
     wallet.observe_config(5, in_force(policy.clone()));
     // The recovery: account 0's key alone signs a change to the recovery key alone, at a
@@ -230,7 +231,7 @@ fn test_the_wallet_has_account_0_alone_recover_account_5_then_pays_with_its_reco
         .send(5, payments.order(5, RECOVERY_NONCE), 1_000)
         .unwrap();
     let change = policy.with_single_key(recovery_key.clone()).unwrap();
-    assert_eq!(recovery.body.nonce, Nonce(RECOVERY_NONCE));
+    assert_eq!(recovery.body.nonce, RECOVERY_NONCE);
     assert_eq!(
         recovery.body.payload,
         Action::ChangeConfig(TripletIndex::new(1).unwrap(), change.clone())
@@ -243,16 +244,16 @@ fn test_the_wallet_has_account_0_alone_recover_account_5_then_pays_with_its_reco
         recovery.authorization.signers(),
         RoleLists::from_single_signers(None, Some(guardian.clone()))
     );
-    wallet.observe(5, record(RECOVERY_NONCE + 1), 1_010);
+    wallet.observe(5, record(*RECOVERY_NONCE + 1), 1_010);
     wallet.observe_config(5, in_force(change));
     let payment = wallet
-        .send(5, payments.order(5, RECOVERY_NONCE + 1), 1_010)
+        .send(5, payments.order(5, Nonce(*RECOVERY_NONCE + 1)), 1_010)
         .unwrap();
     assert_eq!(
         payment.body.payload,
         Action::Transfer(
             TripletIndex::new(0).unwrap(),
-            payments.payment(5, RECOVERY_NONCE + 1).transfers
+            payments.payment(5, Nonce(*RECOVERY_NONCE + 1)).transfers
         )
     );
     payment
@@ -344,7 +345,8 @@ fn payments_of_a_range_stay_within_it_and_each_account_acts_by_its_index() {
     let mut recipients_seen = vec![false; paying.len()];
     for account in 0..paying.len() {
         for nonce in 0..64 {
-            let recipient = payments.payment(account, nonce).transfers.as_slice()[0].recipient;
+            let recipient =
+                payments.payment(account, Nonce(nonce)).transfers.as_slice()[0].recipient;
             assert_ne!(recipient, paying[account], "never to itself");
             let position = paying
                 .iter()
@@ -358,9 +360,9 @@ fn payments_of_a_range_stay_within_it_and_each_account_acts_by_its_index() {
     // Position 0 is account 5, odd and the recovered one: it installs its policy, then
     // recovers. Position 1 is account 6, even, which pays from nonce 0. Position 2 is account
     // 7, of a long delay, whose nonce 2 cancels its payment.
-    let first = payments.payment(0, 0);
+    let first = payments.payment(0, Nonce(0));
     assert_eq!(
-        payments.order(0, 0),
+        payments.order(0, Nonce(0)),
         Order::Configure {
             price: first.price,
             priority: first.priority,
@@ -374,17 +376,20 @@ fn payments_of_a_range_stay_within_it_and_each_account_acts_by_its_index() {
             priority: recovery.priority,
         }
     );
-    assert_eq!(payments.order(1, 0), Order::Pay(payments.payment(1, 0)));
-    let cancelled = payments.payment(2, 2);
     assert_eq!(
-        payments.order(2, 2),
+        payments.order(1, Nonce(0)),
+        Order::Pay(payments.payment(1, Nonce(0)))
+    );
+    let cancelled = payments.payment(2, Nonce(2));
+    assert_eq!(
+        payments.order(2, Nonce(2)),
         Order::Cancel {
             price: cancelled.price,
             priority: cancelled.priority,
         }
     );
-    assert!(payments.is_urgent(2, 2));
-    assert!(!payments.is_urgent(1, 2));
+    assert!(payments.is_urgent(2, Nonce(2)));
+    assert!(!payments.is_urgent(1, Nonce(2)));
 }
 
 #[test]
@@ -394,7 +399,7 @@ fn a_range_from_zero_pays_as_the_whole_set_of_paying_accounts_of_that_size_did()
     let from_zero = FakePayments::new(Arc::clone(&accounts), 0..8, 4);
     for account in 0..8 {
         for nonce in 0..16 {
-            let payment = from_zero.payment(account, nonce);
+            let payment = from_zero.payment(account, Nonce(nonce));
             let sender = account_index(account);
             let mut generator = SplitMix64(
                 4 ^ sender.wrapping_mul(0x9E37_79B9_7F4A_7C15)

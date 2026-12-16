@@ -44,7 +44,7 @@ pub const OVERDRAWN_AMOUNT: u128 = 1_000_000_000;
 pub const MIN_PAYMENT_INTERVAL: Duration = Duration::from_millis(10);
 /// The nonce of the one recovery of [`RECOVERED_ACCOUNT_INDEX`] ([`Order::Recover`]): the one
 /// after its owner installs the guardian and recovery delay.
-pub const RECOVERY_NONCE: u64 = 1;
+pub const RECOVERY_NONCE: Nonce = Nonce(1);
 
 /// The gas of a fabricated payment from an account whose transfers do not wait: one
 /// transfer to a funded recipient, signed by the owner. An account whose transfers wait
@@ -106,7 +106,7 @@ impl FakePayments {
 
     /// The payment of the paying account at position `account` at `nonce`: one transfer to
     /// another paying account.
-    pub fn payment(&self, account: usize, nonce: u64) -> Payment {
+    pub fn payment(&self, account: usize, nonce: Nonce) -> Payment {
         let num_accounts = self.paying_accounts.len();
         let sender = self.index(account);
         let mut generator = SplitMix64(
@@ -152,11 +152,11 @@ impl FakePayments {
     ///
     /// `account` is a position among the paying accounts; what an account does follows from its
     /// index.
-    pub fn order(&self, account: usize, nonce: u64) -> Order {
+    pub fn order(&self, account: usize, nonce: Nonce) -> Order {
         let mut payment = self.payment(account, nonce);
         let (price, priority) = (payment.price, payment.priority);
         let index = self.index(account);
-        if nonce == 0 && index % 2 == 1 {
+        if *nonce == 0 && index % 2 == 1 {
             return Order::Configure { price, priority };
         }
         if index == RECOVERED_ACCOUNT_INDEX && nonce == RECOVERY_NONCE {
@@ -165,7 +165,7 @@ impl FakePayments {
         if !has_long_delay(index) {
             return Order::Pay(payment);
         }
-        match nonce % 4 {
+        match *nonce % 4 {
             1 => Order::Pay(payment),
             2 => Order::Cancel { price, priority },
             3 => {
@@ -188,14 +188,14 @@ impl FakePayments {
 }
 
 impl OrderSource for FakePayments {
-    fn next_order(&mut self, account: usize, nonce: u64) -> Order {
+    fn next_order(&mut self, account: usize, nonce: Nonce) -> Order {
         self.order(account, nonce)
     }
 
     /// True of a change and of an overdraft: each must reach a block before the account's
     /// payment at the nonce before it is released, a long delay after that payment's block,
     /// and the account's turn may come later than that.
-    fn is_urgent(&self, account: usize, nonce: u64) -> bool {
+    fn is_urgent(&self, account: usize, nonce: Nonce) -> bool {
         follows_a_payment(self.index(account), nonce)
     }
 }
@@ -203,8 +203,8 @@ impl OrderSource for FakePayments {
 /// Whether the order of the funded account of index `index` at `nonce` follows a payment of
 /// the account that it must reach a block before: a change or an overdraft
 /// ([`FakePayments::order`]).
-fn follows_a_payment(index: u64, nonce: u64) -> bool {
-    has_long_delay(index) && nonce != 0 && nonce.is_multiple_of(2)
+fn follows_a_payment(index: u64, nonce: Nonce) -> bool {
+    has_long_delay(index) && *nonce != 0 && nonce.is_multiple_of(2)
 }
 
 /// SplitMix64, the generator of Steele, Lea and Flood (2014); its output is uniform enough

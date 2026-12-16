@@ -199,16 +199,16 @@ fn test_an_urgent_order_goes_first_until_it_fails_and_the_others_take_turns() {
     /// Orders whose only urgent one is `account`'s at `nonce`.
     struct UrgentAt {
         account: usize,
-        nonce: u64,
+        nonce: Nonce,
     }
     impl OrderSource for UrgentAt {
-        fn next_order(&mut self, _account: usize, _nonce: u64) -> Order {
+        fn next_order(&mut self, _account: usize, _nonce: Nonce) -> Order {
             Order::Cancel {
                 price: GasPrice(3),
                 priority: GasPrice(1),
             }
         }
-        fn is_urgent(&self, account: usize, nonce: u64) -> bool {
+        fn is_urgent(&self, account: usize, nonce: Nonce) -> bool {
             account == self.account && nonce == self.nonce
         }
     }
@@ -223,7 +223,7 @@ fn test_an_urgent_order_goes_first_until_it_fails_and_the_others_take_turns() {
         })
     };
     // No order is urgent: the turn goes on from `next_account`.
-    let none_urgent = |_: usize, _: u64| Order::Cancel {
+    let none_urgent = |_: usize, _: Nonce| Order::Cancel {
         price: GasPrice(3),
         priority: GasPrice(1),
     };
@@ -245,7 +245,7 @@ fn test_an_urgent_order_goes_first_until_it_fails_and_the_others_take_turns() {
     // Account 1's order at nonce 5 is urgent: it goes before account 0, whose turn it is.
     let urgent = UrgentAt {
         account: 1,
-        nonce: 5,
+        nonce: Nonce(5),
     };
     assert_eq!(
         next_sender(&wallet, &urgent, 0, &NONE_FAILED),
@@ -257,7 +257,7 @@ fn test_an_urgent_order_goes_first_until_it_fails_and_the_others_take_turns() {
     // An urgent order at another nonce, or of an account that may not send, waits its turn.
     let other_nonce = UrgentAt {
         account: 1,
-        nonce: 6,
+        nonce: Nonce(6),
     };
     assert_eq!(
         next_sender(&wallet, &other_nonce, 0, &NONE_FAILED),
@@ -265,17 +265,17 @@ fn test_an_urgent_order_goes_first_until_it_fails_and_the_others_take_turns() {
     );
     let busy = UrgentAt {
         account: 2,
-        nonce: 5,
+        nonce: Nonce(5),
     };
     assert_eq!(next_sender(&wallet, &busy, 0, &NONE_FAILED), in_turn(0));
 
     // Account 1's urgent order was not sent at nonce 5: there it waits its turn like any
     // other. One that failed at an earlier nonce goes first again.
-    let failed_at_5 = [None, Some(5), None];
+    let failed_at_5 = [None, Some(Nonce(5)), None];
     assert_eq!(next_sender(&wallet, &urgent, 0, &failed_at_5), in_turn(0));
     assert_eq!(next_sender(&wallet, &urgent, 1, &failed_at_5), in_turn(1));
     assert_eq!(
-        next_sender(&wallet, &urgent, 0, &[None, Some(4), None]),
+        next_sender(&wallet, &urgent, 0, &[None, Some(Nonce(4)), None]),
         Some(Sender {
             account: 1,
             urgent: true,
@@ -410,7 +410,7 @@ fn status_of(state: DelayedState) -> DelayedStatus {
 }
 
 /// No order of the test's three accounts failed.
-const NONE_FAILED: [Option<u64>; 3] = [None; 3];
+const NONE_FAILED: [Option<Nonce>; 3] = [None; 3];
 
 const CONFIG: WalletConfig = WalletConfig {
     network: NetworkId(5),

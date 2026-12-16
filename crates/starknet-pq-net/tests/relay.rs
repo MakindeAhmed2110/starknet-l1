@@ -140,7 +140,7 @@ fn rules() -> FixedTargetRules {
         chain_id: ChainId(0x5350),
         target: CompactTarget::EASIEST,
         base_price: BasePriceRule::constant(NonZeroGasPrice::MIN),
-        reward: REWARD,
+        reward: Amount(REWARD),
     }
 }
 
@@ -979,7 +979,7 @@ async fn a_candidate_for_an_address_and_its_proof_make_a_block_that_pays_the_add
     assert_eq!(candidate.header.reward_address, pool_address);
     assert_eq!(candidate.header.parent_hash, genesis_hash);
     assert_eq!(candidate.height, Height(1));
-    assert_eq!(candidate.credit, REWARD);
+    assert_eq!(*candidate.credit, REWARD);
     assert_eq!(candidate.forgotten, None);
     // The address is answered with the same candidate again.
     assert_eq!(
@@ -1034,7 +1034,7 @@ async fn a_candidate_for_an_address_and_its_proof_make_a_block_that_pays_the_add
     .await;
     for node in [&producer, &other] {
         assert_eq!(
-            *node.account(pool_address).await.unwrap().balance,
+            node.account(pool_address).await.unwrap().balance,
             candidate.credit
         );
         assert_eq!(

@@ -10,7 +10,7 @@ fn tx_hash(byte: u8) -> TxHash {
 fn entry(sender: u8, priority: u128, size_bytes: usize, first_seen: u64) -> PoolEntry {
     PoolEntry {
         sender: address(sender),
-        nonce: 0,
+        nonce: Nonce(0),
         gas: GasAmount(15),
         price: GasPrice(3 + priority),
         priority: GasPrice(priority),

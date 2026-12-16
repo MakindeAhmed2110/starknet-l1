@@ -2,7 +2,7 @@
 //! transactions are chosen.
 
 use core::cmp::Reverse;
-use ledger_core::{GasAmount, GasPrice};
+use ledger_core::{Amount, GasAmount, GasPrice};
 
 use crate::block::BlockHeader;
 use crate::hash::{Address, BlockHash, Digest, TxHash};
@@ -51,7 +51,7 @@ pub struct BlockContent {
     /// §6.4): the sum over them of gas times priority fee. A selection whose sum would pass
     /// `u128::MAX` is not a block: the transaction that would take it there is left out
     /// ([`crate::executor::Executor::block_fields`]).
-    pub priority_fees: u128,
+    pub priority_fees: Amount,
 }
 
 /// The last block a producer worked out, kept so that the same block is not executed again

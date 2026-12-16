@@ -7302,7 +7302,7 @@ impl ConsensusRules for ReadsTheParentsParent {
         self.0.next_base_price(parent)
     }
 
-    fn block_reward(&self, header: &BlockHeader) -> u128 {
+    fn block_reward(&self, header: &BlockHeader) -> Amount {
         self.0.block_reward(header)
     }
 }
@@ -7474,7 +7474,7 @@ impl ConsensusRules for KnowsNoTarget {
         self.0.next_base_price(parent)
     }
 
-    fn block_reward(&self, header: &BlockHeader) -> u128 {
+    fn block_reward(&self, header: &BlockHeader) -> Amount {
         self.0.block_reward(header)
     }
 }
@@ -7692,7 +7692,7 @@ fn an_address_is_answered_with_the_same_candidate_while_the_tip_and_the_transact
                 ..node.template().unwrap().header
             },
             height: Height(1),
-            credit: REWARD,
+            credit: Amount(REWARD),
             forgotten: None,
         }
     );
@@ -7766,8 +7766,8 @@ fn two_addresses_get_two_candidates_of_one_template_that_differ_in_the_address_a
     // The credit is the reward and the priority fees: the transaction at priority 3 goes
     // first and creates the record, the one at priority 2 finds it.
     let credit = REWARD + 3 * gas_creating() + 2 * gas();
-    assert_eq!(first.credit, credit);
-    assert_eq!(of_the_config.credit, credit);
+    assert_eq!(*first.credit, credit);
+    assert_eq!(*of_the_config.credit, credit);
     // It is what applying the block credits: the block of its candidate pays the configured
     // address exactly that.
     assert_eq!(
@@ -7844,7 +7844,7 @@ fn new_transactions_give_an_address_a_new_candidate_only_once_the_refresh_time_p
                 ..with_tx.header
             },
             height: Height(1),
-            credit: REWARD + 2 * gas(),
+            credit: Amount(REWARD + 2 * gas()),
             forgotten: None,
         }
     );
@@ -7906,7 +7906,7 @@ fn a_candidate_whose_transaction_left_the_pool_is_replaced_at_once() {
                 ..first.header
             },
             height: Height(1),
-            credit: REWARD + 5 * gas(),
+            credit: Amount(REWARD + 5 * gas()),
             forgotten: None,
         }
     );
@@ -7999,7 +7999,7 @@ fn a_node_with_no_template_refuses_a_candidate() {
 #[test]
 fn a_candidate_whose_income_passes_the_largest_amount_is_refused() {
     let rules = FixedTargetRules {
-        reward: u128::MAX,
+        reward: Amount(u128::MAX),
         ..rules()
     };
     let mut node = Node::new(
@@ -8012,7 +8012,7 @@ fn a_candidate_whose_income_passes_the_largest_amount_is_refused() {
     assert_eq!(
         node.candidate_for(address(50), NOW)
             .map(|candidate| candidate.credit),
-        Ok(u128::MAX)
+        Ok(Amount(u128::MAX))
     );
     // One transaction's priority fee more passes it. The address has no candidate of the
     // template with the transaction yet, so it is another address that asks.
@@ -8143,8 +8143,8 @@ fn a_proof_for_a_candidate_stores_its_block_which_pays_the_address_of_the_call()
         Some(aux_pow(&second.header))
     );
     // It pays the address of that call what the call said, and nobody else.
-    assert_eq!(second.credit, REWARD + 2 * gas_creating());
-    assert_eq!(*node.account(address(51)).balance, second.credit);
+    assert_eq!(*second.credit, REWARD + 2 * gas_creating());
+    assert_eq!(node.account(address(51)).balance, second.credit);
     assert_eq!(*node.account(address(50)).balance, 0);
     assert_eq!(*node.account(address(PRODUCER)).balance, 0);
     // It is announced to the peer, as any block the node made is.
@@ -8442,7 +8442,7 @@ fn a_proof_for_an_earlier_candidate_is_taken_while_its_transactions_are_held() {
     );
     assert_eq!(node.tip().hash, earlier.block_hash);
     assert_eq!(node.storage().tx(cheap.tx_hash(TEST_NETWORK)), Some(cheap));
-    assert_eq!(*node.account(address(50)).balance, earlier.credit);
+    assert_eq!(node.account(address(50)).balance, earlier.credit);
 }
 
 #[test]
@@ -8586,7 +8586,7 @@ fn test_a_template_leaves_out_a_transaction_that_fails_and_the_last_ones_above_t
                 tx_list_commitment: tx_list_root(&tx_list),
                 release_commitment: no_release,
                 // Each pays its priority of 2 per unit of gas: the price is far above the base.
-                priority_fees: 2 * u128::from(gas),
+                priority_fees: Amount(2 * u128::from(gas)),
             },
             tx_list,
         }
@@ -9055,7 +9055,7 @@ fn test_a_proof_for_a_candidate_many_templates_old_stores_its_block_with_a_dropp
         2,
         "the block holds the second transfer"
     );
-    assert_eq!(*node.account(address(50)).balance, candidate.credit);
+    assert_eq!(node.account(address(50)).balance, candidate.credit);
 }
 
 /// The transactions a producer keeps for its candidates after a template dropped them from

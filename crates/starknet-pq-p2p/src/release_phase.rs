@@ -15,7 +15,6 @@ use ledger_core::{DelayedTransferKey, ReleaseDecision, delayed_transfer_weight, 
 use crate::block_state::BlockState;
 use crate::release_outcome::{ReleaseEffect, ReleaseListEntry};
 use crate::storage::StateStorage;
-use crate::transaction::Amount;
 use crate::tx_execution::{
     BrokenInvariant, ExecutionParams, TxFailure, check_block_timestamp, delayed_total_of,
     load_watchers, pay,
@@ -109,9 +108,9 @@ pub(crate) fn run_release_phase(
             ReleaseDecision::AttemptPayment => {
                 let total = delayed_total_of(delayed_transfer.transfers())?;
                 let mut sender = state.account(sender_address);
-                match sender.balance.checked_sub(*total) {
+                match sender.balance.checked_sub(total) {
                     Some(balance_left) => {
-                        sender.balance = Amount(balance_left);
+                        sender.balance = balance_left;
                         state.set_account(sender_address, sender);
                         pay(state, delayed_transfer.transfers())?;
                         ReleaseEffect::Released

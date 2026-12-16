@@ -82,12 +82,9 @@ pub fn balance_after(
     fee: Amount,
 ) -> Result<Amount, BalanceError> {
     let taken = amounts_sent
-        .checked_add(*fee)
+        .checked_add(fee)
         .ok_or(BalanceError::Overflow)?;
-    balance
-        .checked_sub(taken)
-        .map(Amount)
-        .ok_or(BalanceError::NotCovered)
+    balance.checked_sub(taken).ok_or(BalanceError::NotCovered)
 }
 
 #[cfg(test)]

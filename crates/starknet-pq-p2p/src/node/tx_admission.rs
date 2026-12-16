@@ -350,7 +350,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             Ok(gas) => {
                 let entry = PoolEntry {
                     sender,
-                    nonce: *body.nonce,
+                    nonce: body.nonce,
                     gas,
                     price: body.price,
                     priority: body.priority,

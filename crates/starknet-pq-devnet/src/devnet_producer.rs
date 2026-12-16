@@ -303,7 +303,7 @@ pub async fn launch(config: &DevnetConfig) -> Result<DevnetProducer, RunError> {
                     account,
                     address = %payer.address(),
                     recovery_public_key = %Digest(recovery_key.public_key().as_bytes().try_into().expect("32-byte public key")),
-                    nonce = RECOVERY_NONCE,
+                    nonce = *RECOVERY_NONCE,
                     "the transaction simulator recovers this account by its guardian"
                 );
             }

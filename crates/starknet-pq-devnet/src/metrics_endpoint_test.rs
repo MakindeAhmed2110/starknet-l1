@@ -1,4 +1,4 @@
-use ledger_core::{GasAmount, GasPrice};
+use ledger_core::{Amount, GasAmount, GasPrice};
 use starknet_pq_p2p::hash::{Address, Digest};
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::Height;
@@ -464,7 +464,7 @@ fn the_tx_simulator_adds_its_figures_and_a_missing_tip_header_drops_its_three() 
     let tx_simulator = WalletStats {
         num_accounts: 32,
         // Above what a double holds exactly: printed in full all the same.
-        balance: 32_000_000_000_000_000_001,
+        balance: Amount(32_000_000_000_000_000_001),
         sent: 59,
         confirmed: 56,
         pending: 3,

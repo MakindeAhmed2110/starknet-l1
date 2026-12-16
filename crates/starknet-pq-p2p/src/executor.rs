@@ -73,7 +73,7 @@ pub struct BlockFields {
     pub release_commitment: Digest,
     /// What the transactions the block holds pay its reward address above the block reward
     /// (design §6.4): the sum over them of gas times priority fee, at most `u128::MAX`.
-    pub priority_fees: u128,
+    pub priority_fees: Amount,
     /// The indices, ascending, of the transactions of the selection that the block leaves
     /// out. It holds the others, in the selection's order.
     pub left_out: Vec<usize>,
@@ -233,7 +233,7 @@ impl Executor {
             .map_err(|failure| StateFailure::Release { failure })?;
         let pricing = Pricing::InBlock { base_price };
         let mut gas = GasAmount(0);
-        let mut priority_fees = 0u128;
+        let mut priority_fees = Amount(0);
         let mut left_out = Vec::new();
         let mut failed = Vec::new();
         for (index, transaction) in selection.iter().enumerate() {
@@ -410,7 +410,7 @@ struct BlockTotals {
     /// The sum of their gas.
     gas_sum: u128,
     /// The sum of the producer's part of their fees.
-    priority_fees: u128,
+    priority_fees: Amount,
 }
 
 /// What the transactions of a block came to: their totals, the keys that signed each, and
@@ -431,7 +431,7 @@ fn execute_transactions(
     transactions: &[SignedBody<'_>],
 ) -> Result<ExecutedTransactions, StateFailure> {
     let mut gas_sum = 0u128;
-    let mut priority_fees = 0u128;
+    let mut priority_fees = Amount(0);
     let mut signers = Vec::with_capacity(transactions.len());
     let mut delayed_requests = Vec::new();
     for (index, transaction) in transactions.iter().enumerate() {
@@ -502,7 +502,7 @@ fn close_block(
         .checked_add(rules.block_reward(header))
         .ok_or(overflow)?;
     let mut producer = state.account(header.reward_address);
-    producer.balance = Amount(producer.balance.checked_add(income).ok_or(overflow)?);
+    producer.balance = producer.balance.checked_add(income).ok_or(overflow)?;
     state.set_account(header.reward_address, producer);
     Ok(())
 }

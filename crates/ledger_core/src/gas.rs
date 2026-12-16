@@ -303,9 +303,7 @@ pub fn action_max_gas(body: &ActionBody, num_signatures: NumRequiredSignatures) 
 pub fn action_max_cost(body: &ActionBody, gas: GasAmount) -> Option<Amount> {
     let fees = max_fee(gas, body.price)?;
     match &body.payload {
-        Action::Transfer(_, transfers) => total_amount(transfers.as_slice())?
-            .checked_add(*fees)
-            .map(Amount),
+        Action::Transfer(_, transfers) => total_amount(transfers.as_slice())?.checked_add(fees),
         Action::ChangeConfig(..) | Action::Alert(_) => Some(fees),
     }
 }

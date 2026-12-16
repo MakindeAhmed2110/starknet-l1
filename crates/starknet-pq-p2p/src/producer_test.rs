@@ -34,7 +34,7 @@ fn shared_at(tx_list: Vec<TxListEntry>, gas: u64, timestamp: u64) -> SharedTempl
         gas_used: GasAmount(gas),
         tx_list_commitment: tx_list_root(&tx_list),
         release_commitment: RELEASE_COMMITMENT,
-        priority_fees: 110,
+        priority_fees: Amount(110),
     };
     SharedTemplate::new(
         parent_tip(),
@@ -132,7 +132,7 @@ fn test_a_built_block_is_given_only_for_its_parent_its_selection_and_its_timesta
         gas_used: GasAmount(55),
         tx_list_commitment: tx_list_root(&entries(&[2, 1])),
         release_commitment: RELEASE_COMMITMENT,
-        priority_fees: 110,
+        priority_fees: Amount(110),
     };
     // Transaction 3 was selected and did not fit the block.
     let built = BuiltBlock {

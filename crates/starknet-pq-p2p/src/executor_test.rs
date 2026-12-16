@@ -141,7 +141,7 @@ fn gas_at_tip(executor: &Executor, storage: &impl StateStorage, tx: &Tx) -> u128
 fn valid_at_tip(gas: u128) -> Result<TxOutcome, TxFailure> {
     Ok(TxOutcome {
         gas: GasAmount(u64::try_from(gas).unwrap()),
-        priority_fee: 0,
+        priority_fee: Amount(0),
         release_time: None,
     })
 }
@@ -1384,7 +1384,7 @@ fn test_block_fields_leaves_out_each_failing_transaction_and_holds_the_valid_one
         BlockFields {
             gas_used: GasAmount(gas),
             release_commitment: no_release,
-            priority_fees: 0,
+            priority_fees: Amount(0),
             left_out: vec![1, 2, 4],
             failed: vec![1, 2, 4],
         }
@@ -1395,7 +1395,7 @@ fn test_block_fields_leaves_out_each_failing_transaction_and_holds_the_valid_one
         BlockFields {
             gas_used: GasAmount(gas),
             release_commitment: no_release,
-            priority_fees: 0,
+            priority_fees: Amount(0),
             left_out: vec![],
             failed: vec![],
         }
@@ -1411,7 +1411,7 @@ fn test_block_fields_leaves_out_each_failing_transaction_and_holds_the_valid_one
         BlockFields {
             gas_used: GasAmount(0),
             release_commitment: no_release,
-            priority_fees: 0,
+            priority_fees: Amount(0),
             left_out: vec![0, 1],
             failed: vec![0, 1],
         }
@@ -1476,7 +1476,7 @@ fn test_block_fields_leaves_out_a_priority_fee_that_overflows_the_sum_and_undoes
             gas_used: GasAmount(u64::try_from(3 * gas_updating(0)).unwrap()),
             release_commitment: release_commitment(&[]),
             // The first's alone: the others held pay no priority fee.
-            priority_fees: gas_updating(0) * high_priority,
+            priority_fees: Amount(gas_updating(0) * high_priority),
             left_out: vec![1],
             failed: vec![],
         }

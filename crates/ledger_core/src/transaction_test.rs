@@ -92,6 +92,21 @@ fn test_total_amount_sums_a_list_of_transfers_and_reports_overflow() {
 }
 
 #[test]
+fn test_an_amount_checked_add_gives_the_sum_up_to_the_largest_u128_and_none_past_it() {
+    assert_eq!(
+        Amount(u128::MAX - 1).checked_add(Amount(1)),
+        Some(Amount(u128::MAX))
+    );
+    assert_eq!(Amount(u128::MAX).checked_add(Amount(1)), None);
+}
+
+#[test]
+fn test_an_amount_checked_sub_gives_the_difference_down_to_zero_and_none_below_it() {
+    assert_eq!(Amount(7).checked_sub(Amount(7)), Some(Amount(0)));
+    assert_eq!(Amount(7).checked_sub(Amount(8)), None);
+}
+
+#[test]
 fn test_amount_and_nonce_display_their_values() {
     assert_eq!(Amount(1_234).to_string(), "1234");
     assert_eq!(Nonce(42).to_string(), "42");

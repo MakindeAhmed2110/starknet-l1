@@ -1,4 +1,4 @@
-use ledger_core::{GasAmount, GasPrice};
+use ledger_core::{Amount, GasAmount, GasPrice};
 use serde_json::json;
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::units::Height;
@@ -38,7 +38,7 @@ fn candidate(credit: u128, difficulty_target: CompactTarget) -> AddressCandidate
             difficulty_target,
         },
         height: Height(812_345),
-        credit,
+        credit: Amount(credit),
         forgotten: None,
     }
 }

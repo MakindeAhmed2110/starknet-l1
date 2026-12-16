@@ -1485,7 +1485,7 @@ proptest::proptest! {
             chain_id: ChainId(1),
             target: CompactTarget::EASIEST,
             base_price: BasePriceRule::constant(NonZeroGasPrice::MIN),
-            reward: 1_000,
+            reward: Amount(1_000),
         };
         let params=ExecutionParams{network:NetworkId(1),signature_schemes:SchemeSet::single(SignatureScheme::SlhBlake2s128s),
         delay_params:DelayParams::new(

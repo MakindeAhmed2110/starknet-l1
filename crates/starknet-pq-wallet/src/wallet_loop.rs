@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ledger_core::transaction_kinds::Transaction;
-use ledger_core::{AccountRecord, Address, TxHash};
+use ledger_core::{AccountRecord, Address, Nonce, TxHash};
 use starknet_pq_net::service::{NodeHandle, ServiceStopped};
 use starknet_pq_net::unix_clock::now_secs;
 use starknet_pq_p2p::hash::BlockHash;
@@ -23,24 +23,24 @@ use crate::wallet::{Order, OrderError, TransferEnd, Wallet, WalletStats, WalletT
 /// What the wallet sends next from an account.
 pub trait OrderSource: Send + 'static {
     /// The order of account `account` at `nonce`, the nonce its transaction will carry.
-    fn next_order(&mut self, account: usize, nonce: u64) -> Order;
+    fn next_order(&mut self, account: usize, nonce: Nonce) -> Order;
 
     /// Whether the order of account `account` at `nonce` is sent as soon as the account may
     /// send one, ahead of the accounts whose turn comes first: one that must reach a block soon
     /// after the account's previous transaction, such as a change that cancels the delayed
     /// transfer before it. None is, unless the source says so. An urgent order that was not
     /// sent at its nonce waits its turn there like any other.
-    fn is_urgent(&self, _account: usize, _nonce: u64) -> bool {
+    fn is_urgent(&self, _account: usize, _nonce: Nonce) -> bool {
         false
     }
 }
 
 impl<F, O> OrderSource for F
 where
-    F: FnMut(usize, u64) -> O + Send + 'static,
+    F: FnMut(usize, Nonce) -> O + Send + 'static,
     O: Into<Order>,
 {
-    fn next_order(&mut self, account: usize, nonce: u64) -> Order {
+    fn next_order(&mut self, account: usize, nonce: Nonce) -> Order {
         self(account, nonce).into()
     }
 }
@@ -142,7 +142,7 @@ pub fn spawn(
             if !sender.urgent {
                 next_account = (account + 1) % lock(&wallet).num_accounts();
             }
-            let nonce = *lock(&wallet).record(account).nonce;
+            let nonce = lock(&wallet).record(account).nonce;
             let order = orders.next_order(account, nonce);
             let unsigned = match lock(&wallet).prepare(account, order) {
                 Ok(unsigned) => unsigned,
@@ -242,12 +242,12 @@ fn next_sender(
     wallet: &Wallet,
     orders: &impl OrderSource,
     next_account: usize,
-    failed_at: &[Option<u64>],
+    failed_at: &[Option<Nonce>],
 ) -> Option<Sender> {
     let num_accounts = wallet.num_accounts();
     let may_send = |account: &usize| wallet.may_send(*account);
     let urgent = (0..num_accounts).filter(may_send).find(|account| {
-        let nonce = *wallet.record(*account).nonce;
+        let nonce = wallet.record(*account).nonce;
         failed_at[*account] != Some(nonce) && orders.is_urgent(*account, nonce)
     });
     if let Some(account) = urgent {

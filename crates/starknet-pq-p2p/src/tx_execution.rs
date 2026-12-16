@@ -95,7 +95,7 @@ pub struct TxOutcome {
     pub gas: GasAmount,
     /// The part of its fee that is the block producer's: its gas at its priority fee. Zero
     /// under [`Pricing::AtMost`], where no block gives a priority fee.
-    pub priority_fee: u128,
+    pub priority_fee: Amount,
     /// The initial deadline in Unix seconds, only for a transfer queued by this action.
     pub release_time: Option<u64>,
 }
@@ -103,7 +103,7 @@ pub struct TxOutcome {
 /// The fee of a transaction of `gas` units under `pricing`, and the producer's part of it.
 struct Fee {
     total: Amount,
-    priority_fee: u128,
+    priority_fee: Amount,
 }
 
 impl Fee {
@@ -130,12 +130,10 @@ pub(crate) fn pay(
 ) -> Result<(), TxFailure> {
     for transfer in transfers.as_slice() {
         let mut recipient = state.account(transfer.recipient);
-        recipient.balance = Amount(
-            recipient
-                .balance
-                .checked_add(*transfer.amount)
-                .ok_or(TxFailure::Overflow)?,
-        );
+        recipient.balance = recipient
+            .balance
+            .checked_add(transfer.amount)
+            .ok_or(TxFailure::Overflow)?;
         state.set_account(transfer.recipient, recipient);
     }
     Ok(())
@@ -347,8 +345,7 @@ fn fee_of(
                 fee_in_block(gas, price, priority, base_price).ok_or(TxFailure::Overflow)?;
             let priority_fee = gas
                 .checked_mul(priority_fee_per_gas)
-                .expect("the priority fee is part of the total fee, which fits a u128")
-                .0;
+                .expect("the priority fee is part of the total fee, which fits a u128");
             Ok(Fee {
                 total,
                 priority_fee,
@@ -356,7 +353,7 @@ fn fee_of(
         }
         Pricing::AtMost => Ok(Fee {
             total: max_fee(gas, price).ok_or(TxFailure::Overflow)?,
-            priority_fee: 0,
+            priority_fee: Amount(0),
         }),
     }
 }

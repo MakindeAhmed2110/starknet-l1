@@ -24,7 +24,7 @@ fn rules(difficulty_adjustment: Option<DifficultyAdjustment>) -> DevnetRules {
         start_target: target(START_BITS),
         difficulty_adjustment,
         base_price: BasePriceRule::constant(NonZeroGasPrice::new(GasPrice(3)).unwrap()),
-        reward: 1_000_000,
+        reward: Amount(1_000_000),
     }
 }
 
@@ -125,6 +125,6 @@ fn the_base_price_and_the_reward_are_constant() {
     };
     assert_eq!(rules.next_base_price(&empty), GasPrice(3));
     assert_eq!(rules.next_base_price(&full), GasPrice(3));
-    assert_eq!(rules.block_reward(&empty), 1_000_000);
-    assert_eq!(rules.block_reward(&full), 1_000_000);
+    assert_eq!(rules.block_reward(&empty), Amount(1_000_000));
+    assert_eq!(rules.block_reward(&full), Amount(1_000_000));
 }

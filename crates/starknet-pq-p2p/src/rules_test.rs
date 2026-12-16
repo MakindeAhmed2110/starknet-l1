@@ -276,10 +276,10 @@ fn the_reward_is_constant() {
         gas_used: GasAmount(30),
         ..header(BlockHash::default(), 0)
     };
-    assert_eq!(rules.block_reward(&block), 1_000_000);
+    assert_eq!(rules.block_reward(&block), Amount(1_000_000));
     assert_eq!(
         rules.block_reward(&header(BlockHash::default(), 0)),
-        1_000_000
+        Amount(1_000_000)
     );
 }
 
