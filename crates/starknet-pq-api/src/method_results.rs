@@ -6,9 +6,9 @@ use serde::Serialize;
 use starknet_pq_net::service::{AccountAtTip, BlockContents, BlockParts, TipWithHeader, TxStatus};
 use starknet_pq_p2p::hash::{Address, BlockHash, TxHash};
 use starknet_pq_p2p::release_outcome::{FinalRelease, ReleaseOutcome, outcomes_of};
-use starknet_pq_p2p::storage::{AccountRecord, ChainTip};
+use starknet_pq_p2p::storage::{AccountRecord, BlockBody, ChainTip};
 use starknet_pq_p2p::transaction::ActionBody;
-use starknet_pq_p2p::transfer_status::{DelayedState, DelayedStatus, DropReason};
+use starknet_pq_p2p::transfer_status::{DelayedState, DelayedStatus, DropReason, TransferEffect};
 use starknet_pq_p2p::tx_list_entry::TxListEntry;
 use starknet_pq_p2p::units::Height;
 
@@ -260,15 +260,41 @@ pub struct EntryResult {
     /// Omitted unless requested. A missing body occupies a null slot.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub body: Option<Option<BodyResult>>,
+    /// Whether a canonical transfer paid at inclusion or entered the queue.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effect: Option<TransferEffectName>,
 }
 
 impl EntryResult {
-    fn new(entry: &TxListEntry, body: Option<Option<&ActionBody>>) -> Self {
+    fn new(entry: &TxListEntry, body: Option<Option<&BlockBody>>) -> Self {
         Self {
             tx_hash: entry.tx_hash,
             sender_signers: entry.keys.sender().iter().map(KeyResult::from).collect(),
             guardian_signers: entry.keys.guardian().iter().map(KeyResult::from).collect(),
-            body: body.map(|slot| slot.map(BodyResult::from)),
+            body: body.map(|slot| slot.map(|known| BodyResult::from(&known.body))),
+            effect: body
+                .flatten()
+                .and_then(|known| known.effect)
+                .map(TransferEffectName::from),
+        }
+    }
+}
+
+/// How a transfer was applied by its inclusion block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TransferEffectName {
+    /// Balances changed immediately.
+    Paid,
+    /// Release processing decides the payment later.
+    Delayed,
+}
+
+impl From<TransferEffect> for TransferEffectName {
+    fn from(effect: TransferEffect) -> Self {
+        match effect {
+            TransferEffect::Paid => Self::Paid,
+            TransferEffect::Delayed => Self::Delayed,
         }
     }
 }
@@ -509,7 +535,7 @@ impl BlockResult {
             raw_bodies: Some(block.bodies.as_ref().map(|bodies| {
                 bodies
                     .iter()
-                    .map(|body| body.as_ref().map(|b| to_hex(&b.encode())))
+                    .map(|body| body.as_ref().map(|b| to_hex(&b.body.encode())))
                     .collect()
             })),
             raw_aux_pow: Some(aux_pow.map(|aux_pow| to_hex(&aux_pow.encode()))),

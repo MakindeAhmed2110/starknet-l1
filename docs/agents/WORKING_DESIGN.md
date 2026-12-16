@@ -363,6 +363,8 @@ through them (`Executor::apply_kinds`, item 34):
       `[1]`. `spq_getBlock` returns ordered transaction entries. Decoded bodies
       carry their version and action, with a triplet index for a transfer or
       change and a level for an alert. A change carries the complete proposal.
+      A decoded canonical transfer has a sibling `effect` field, `paid` or
+      `delayed` at inclusion. The release schedule is available through status.
       `spq_getAccount` returns the policy in force, optional
       pending proposal and the account's own alert at the tip. Reading an unused
       address returns the initial policy with null keys and creates no row.

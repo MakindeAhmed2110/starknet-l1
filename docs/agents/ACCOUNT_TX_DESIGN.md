@@ -541,8 +541,12 @@ transaction. A release needs no signature, no record and no proof entry.
   | `outcome` | `accepted` on payment or `rejected` on cancellation or insufficient funds |
 
 - `tx_entries` returns the hash and ordered sender and guardian public keys.
-  Request `raw_bodies` for encoded bodies. Read the transfer's schedule from
-  `spq_getTransactionStatus`, including after a reschedule.
+  With `bodies: true`, an entry has a decoded `body` or `null` in its original
+  position. A known transfer on the current chain also has `effect` alongside
+  `body`. Its value is `paid` or `delayed` according to the inclusion block.
+  This field is derived locally and excluded from both signatures and commitments.
+  With `raw: true`, `raw_bodies` holds the encoded bodies in the same positions.
+  Read the latest release schedule from `spq_getTransactionStatus`.
 
 The local `block_releases` row keeps every examined hash and its effect, including new deadlines.
 This lets disconnect remove the block's status entries and restore the queue atomically. The

@@ -19,6 +19,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::convert::identity;
 use std::net::IpAddr;
 
+use ledger_core::Action;
 pub use ledger_core::{
     AccountPolicyState, AccountRecord, DelayedTransfer, DelayedTransferKey, WatcherState,
 };
@@ -30,7 +31,7 @@ use crate::hash::{Address, BlockHash, TxHash};
 use crate::proven_range::ProvenRange;
 use crate::release_outcome::ReleaseListEntry;
 use crate::transaction::{ActionBody, Transaction};
-use crate::transfer_status::TransferStatusEntry;
+use crate::transfer_status::{TransferEffect, TransferStatusEntry};
 use crate::tx_list_entry::{TxListEntry, listed_tx_hashes};
 use crate::units::Height;
 use starknet_pq_pow::aux_pow::AuxPow;
@@ -43,6 +44,36 @@ pub enum BlockStatus {
     Stored,
     /// Failed state validation, or descends from a block that did. Permanent.
     StateInvalid,
+}
+
+/// The body at one position and its effect at inclusion. Effects are available
+/// only for transfers on the current chain when decoded bodies were requested.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlockBody {
+    /// Signed fields fetched from local storage.
+    pub body: ActionBody,
+    /// Original transfer outcome, independent of later release or rescheduling.
+    pub effect: Option<TransferEffect>,
+}
+
+impl BlockBody {
+    /// Read the inclusion row only for a known transfer on the current chain.
+    pub fn new(
+        body: ActionBody,
+        canonical: Option<BlockHash>,
+        requested: impl FnOnce(BlockHash) -> bool,
+    ) -> Self {
+        let effect = canonical
+            .filter(|_| matches!(body.payload, Action::Transfer(..)))
+            .map(|hash| {
+                if requested(hash) {
+                    TransferEffect::Delayed
+                } else {
+                    TransferEffect::Paid
+                }
+            });
+        Self { body, effect }
+    }
 }
 
 /// A block that passed stateless validation, as stored: table `headers` (design §5.1).
@@ -346,6 +377,28 @@ pub trait Storage: StateStorage {
         tx_hashes
             .iter()
             .map(|tx_hash| self.tx_body(*tx_hash))
+            .collect()
+    }
+
+    /// Read a block's body slots in order. Pass the canonical inclusion hash only
+    /// when transfer effects are requested. Disk storage shares one snapshot.
+    fn block_bodies(
+        &self,
+        tx_hashes: &[TxHash],
+        canonical: Option<BlockHash>,
+    ) -> Vec<Option<BlockBody>> {
+        tx_hashes
+            .iter()
+            .map(|&tx_hash| {
+                let body = self.tx_body(tx_hash)?;
+                Some(BlockBody::new(body, canonical, |hash| {
+                    self.transfer_status(tx_hash)
+                        .into_iter()
+                        .any(|(block, entry)| {
+                            block == hash && matches!(entry, TransferStatusEntry::Requested { .. })
+                        })
+                }))
+            })
             .collect()
     }
 

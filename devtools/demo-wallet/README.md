@@ -34,8 +34,9 @@ It cannot send when the owner or guardian threshold exceeds one.
   index of 3 modulo 4. The wallet derives account 0's key as well as the owner's.
   Account 0 can co-sign before sending its own first transaction. Inclusion
   charges the fee. Release attempts the payment from the then-current balance.
-  Activity shows it as Delayed,
-  then Released, or Dropped when a config change canceled it or the balance no longer covered
+  The wallet reads `effect` beside the block entry's body to identify immediate
+  payments without a separate status lookup for each incoming transfer.
+  Activity shows a queued payment as Delayed, then Released, or Dropped when a config change canceled it or the balance no longer covered
   it. A recipient's Activity shows the amount as received in the block that released it, and
   names its sender from the block that included it: the release block lists the transaction
   (`spq_getBlock` with `releases`). The transaction status gives both the original inclusion

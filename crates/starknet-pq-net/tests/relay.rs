@@ -700,6 +700,7 @@ async fn a_local_submission_reports_the_nonce_and_pool_slot_of_its_own_turn() {
                 selector,
                 BlockParts {
                     bodies: true,
+                    raw: false,
                     releases: false,
                 }
             )
@@ -716,6 +717,7 @@ async fn a_local_submission_reports_the_nonce_and_pool_slot_of_its_own_turn() {
                 selector,
                 BlockParts {
                     bodies: false,
+                    raw: false,
                     releases: true,
                 }
             )
@@ -737,6 +739,7 @@ async fn a_local_submission_reports_the_nonce_and_pool_slot_of_its_own_turn() {
                 selector,
                 BlockParts {
                     bodies: true,
+                    raw: false,
                     releases: true,
                 }
             )
@@ -1143,6 +1146,7 @@ async fn releases_of(
         BlockSelector::Hash(block_hash),
         BlockParts {
             bodies: false,
+            raw: false,
             releases: true,
         },
     )

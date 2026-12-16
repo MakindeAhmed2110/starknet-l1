@@ -26,7 +26,8 @@ use ledger_core::{
     DelayedTransferKey, PublicKey, RoleLists, WatcherState,
 };
 use redb::{
-    Database, Durability, MultimapTableDefinition, ReadableDatabase, ReadableTable, TableDefinition,
+    Database, Durability, MultimapTableDefinition, ReadTransaction, ReadableDatabase,
+    ReadableTable, TableDefinition,
 };
 use starknet_pq_p2p::authorization_record::{AuthorizationRecord, RecordSigners, SignerKeys};
 use starknet_pq_p2p::chain_proof::ChainProof;
@@ -34,7 +35,7 @@ use starknet_pq_p2p::hash::{Address, BlockHash, TxHash};
 use starknet_pq_p2p::proven_range::ProvenRange;
 use starknet_pq_p2p::release_outcome::ReleaseListEntry;
 use starknet_pq_p2p::storage::{
-    BlockUndo, ChainTip, StateRow, StateStorage, Storage, StoredHeader, WriteOp,
+    BlockBody, BlockUndo, ChainTip, StateRow, StateStorage, Storage, StoredHeader, WriteOp,
 };
 use starknet_pq_p2p::transfer_status::TransferStatusEntry;
 use starknet_pq_p2p::tx_list_entry::TxListEntry;
@@ -589,8 +590,11 @@ impl RedbStorage {
     }
 
     /// The body of each of `tx_hashes`, from `txs` or from `tx_bodies`, in one read transaction.
-    fn try_tx_bodies(&self, tx_hashes: &[TxHash]) -> Result<Vec<Option<ActionBody>>, redb::Error> {
-        let read = self.database.begin_read()?;
+    fn try_map_bodies<T>(
+        read: &ReadTransaction,
+        tx_hashes: &[TxHash],
+        map: impl Fn(TxHash, ActionBody) -> T,
+    ) -> Result<Vec<Option<T>>, redb::Error> {
         let (txs, tx_bodies) = (read.open_table(TXS)?, read.open_table(TX_BODIES)?);
         let mut bodies = Vec::with_capacity(tx_hashes.len());
         for tx_hash in tx_hashes {
@@ -604,7 +608,7 @@ impl RedbStorage {
                     .get(tx_hash.as_bytes())?
                     .map(|row| or_abort("tx_bodies", decode_exact(row.value()))),
             };
-            bodies.push(body);
+            bodies.push(body.map(|body| map(*tx_hash, body)));
         }
         Ok(bodies)
     }
@@ -837,7 +841,40 @@ impl Storage for RedbStorage {
 
     /// One read transaction for all of `tx_hashes`.
     fn tx_bodies(&self, tx_hashes: &[TxHash]) -> Vec<Option<ActionBody>> {
-        or_abort("txs and tx_bodies", self.try_tx_bodies(tx_hashes))
+        let read = or_abort("reading bodies", self.database.begin_read());
+        or_abort(
+            "txs and tx_bodies",
+            Self::try_map_bodies(&read, tx_hashes, |_, body| body),
+        )
+    }
+
+    fn block_bodies(
+        &self,
+        tx_hashes: &[TxHash],
+        canonical: Option<BlockHash>,
+    ) -> Vec<Option<BlockBody>> {
+        let read = or_abort("reading block bodies", self.database.begin_read());
+        let status =
+            canonical.map(|_| or_abort("transfer_status", read.open_table(TRANSFER_STATUS)));
+        let bodies = Self::try_map_bodies(&read, tx_hashes, |tx_hash, body| {
+            BlockBody::new(body, canonical, |hash| {
+                let table = status
+                    .as_ref()
+                    .expect("canonical read opens transfer_status");
+                let key = transfer_status_key(tx_hash, hash);
+                or_abort("transfer_status", table.get(&key)).is_some_and(|row| {
+                    matches!(
+                        decoded(
+                            "transfer_status",
+                            row.value(),
+                            TransferStatusEntry::decode_from
+                        ),
+                        TransferStatusEntry::Requested { .. }
+                    )
+                })
+            })
+        });
+        or_abort("txs and tx_bodies", bodies)
     }
 
     /// One read transaction over both tables.

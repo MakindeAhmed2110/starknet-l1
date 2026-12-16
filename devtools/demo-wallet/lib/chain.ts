@@ -260,13 +260,11 @@ export function transfersTo(
   blocks: readonly BlockInfo[],
   address: string,
   excluded: ReadonlySet<string>,
-  origins: ReadonlyMap<string, PaymentOrigin>,
 ): IncomingTransfer[] {
   const found: IncomingTransfer[] = [];
   for (const block of [...blocks].sort((first, second) => first.height - second.height)) {
     block.transactions?.forEach((tx, position) => {
-      const origin = origins.get(tx.hash);
-      if (excluded.has(tx.hash) || tx.sender === address || !origin || origin.delayed || origin.hash !== block.hash) return;
+      if (tx.effect !== "paid" || excluded.has(tx.hash) || tx.sender === address) return;
       for (const transfer of tx.transfers) {
         if (transfer.recipient === address) {
           found.push({ txHash: tx.hash, sender: tx.sender, amount: transfer.amount, height: block.height, position });
@@ -329,13 +327,6 @@ export type IncomingLookup =
   | "no bodies"
   | "too old";
 
-/** A block commits to the transaction, not its execution effect. Only query relevant payments. */
-export function incomingHashes(blocks: readonly (BlockInfo | undefined)[], address: string, excluded: ReadonlySet<string>): string[] {
-  return blocks.flatMap((block) => block?.transactions?.filter((tx) =>
-    !excluded.has(tx.hash) && tx.sender !== address && tx.transfers.some((transfer) => transfer.recipient === address),
-  ).map((tx) => tx.hash) ?? []);
-}
-
 // Skip known local rows before applying the limit on origin lookups.
 export function releasedHashes(blocks: readonly (BlockInfo | undefined)[], excluded: ReadonlySet<string>): string[] {
   return blocks.flatMap(
@@ -347,12 +338,10 @@ export function releasedHashes(blocks: readonly (BlockInfo | undefined)[], exclu
 }
 
 /**
- * The transfers to `address` that `releaseBlock` released, from the bodies of the blocks that
- * include them: `origins` gives each released transaction's height, and `held` the blocks. A
- * transaction whose height or block is not yet read gives "reading". One the node says no block
- * includes (its origin is `null`, as after a restart), or that the block at its height does not
- * hold (as after a reorganization since its height was read), is left out: the wallet gives up
- * on it, and the change's other transfers still show.
+ * Find accepted releases to `address` in their original inclusion blocks.
+ * Return "reading" while the origin height or block is loading and "no bodies" if
+ * the block has no decoded transactions. Skip an individual release if its origin
+ * is unknown, the block hash changed, or the matching entry lacks `effect: "delayed"`.
  */
 function releasedTo(
   releaseBlock: BlockInfo,
@@ -365,7 +354,7 @@ function releasedTo(
   for (const hash of releasedHashes([releaseBlock], excluded)) {
     const payment = origins.get(hash);
     if (payment === undefined) return "reading";
-    if (!payment?.delayed) continue;
+    if (!payment) continue;
     const { height } = payment;
     const origin = held.get(height);
     if (!origin) return "reading";
@@ -373,7 +362,7 @@ function releasedTo(
     if (origin.transactions === undefined) return "no bodies";
     const position = origin.transactions.findIndex((tx) => tx.hash === hash);
     const tx = origin.transactions[position];
-    if (tx === undefined || tx.sender === address) continue;
+    if (tx?.effect !== "delayed" || tx.sender === address) continue;
     for (const transfer of tx.transfers) {
       if (transfer.recipient === address) {
         found.push({ txHash: hash, sender: tx.sender, amount: transfer.amount, height, position, releasedAt: releaseBlock.height });
@@ -415,8 +404,7 @@ export function lookupIncoming(
     if (blocks[index]?.hash !== blocks[index - 1]?.parentHash) return "reading";
   }
   if (blocks.some((block) => block?.transactions === undefined)) return "no bodies";
-  if (incomingHashes(blocks, address, excluded).some((hash) => !origins.has(hash))) return "reading";
-  const found = transfersTo(blocks as BlockInfo[], address, excluded, origins);
+  const found = transfersTo(blocks as BlockInfo[], address, excluded);
   for (const block of [...(blocks as BlockInfo[])].sort((first, second) => first.height - second.height)) {
     const released = releasedTo(block, held, origins, address, excluded);
     if (!Array.isArray(released)) return released;

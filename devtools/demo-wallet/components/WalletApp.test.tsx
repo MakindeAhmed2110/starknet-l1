@@ -107,7 +107,7 @@ function fakeBlock(height: number): unknown {
     reward_address: "0x" + "00".repeat(31) + "01",
     tx_list_commitment: "0x" + "00".repeat(32),
     tx_entries: transactions.map(({ hash, sender, nonce, price, priority, action }) => ({
-      tx_hash: hash, sender_signers: [], guardian_signers: [],
+      tx_hash: hash, sender_signers: [], guardian_signers: [], effect: hash === delayedHash ? "delayed" : "paid",
       body: { version: 1, sender, nonce, price, priority, action: "transfer", triplet_index: 0, transfers: action.transfers },
     })),
     releases:
@@ -278,9 +278,6 @@ function answer(method: string, params: Record<string, unknown> | undefined): un
         },
       };
     case "spq_getTransactionStatus":
-      if (params?.hash === "0x" + "77".repeat(32)) {
-        return { tip: { hash: tipHash, height: chainTip }, inclusion: { hash: tipHash, height: chainTip, position: 0, depth: 1 }, delayed: null };
-      }
       return delayedAt !== undefined && delayedStatus === "included" && params?.hash === delayedHash
         ? { tip: { hash: tipHash, height: chainTip }, inclusion: { hash: blockHash(delayedAt), height: delayedAt, position: 0, depth: chainTip - delayedAt + 1 }, delayed: { release_time: 1000, release_block: { height: releaseHeight ?? chainTip, hash: blockHash(releaseHeight ?? chainTip), depth: 1 }, outcome: "accepted", reason: null } }
         : { tip: { hash: tipHash, height: chainTip }, inclusion: null };

@@ -28,7 +28,6 @@ import {
   heightsToRead,
   inWindow,
   lookupIncoming,
-  incomingHashes,
   releasedHashes,
   replacesHeld,
   summarize,
@@ -410,7 +409,7 @@ export function WalletApp() {
             ...new Set(
               lookedUpChanges.flatMap((change) => {
                 const blocks = changeHeights(change).map((height) => held.get(height));
-                return [...incomingHashes(blocks, active.address, ownRows), ...releasedHashes(blocks, ownRows)];
+                return releasedHashes(blocks, ownRows);
               }),
             ),
           ];
@@ -443,7 +442,7 @@ export function WalletApp() {
     // not: at most the RELEASED_LOOKUPS asked for at each tip.
     for (const hash of [...released.followed, ...released.skipped]) {
       const origin = releaseOrigins.get(hash);
-      if (origin?.delayed) heights.add(origin.height);
+      if (origin) heights.add(origin.height);
     }
     // The panel's block, and its parent for the time between them.
     if (selection !== undefined) {

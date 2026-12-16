@@ -221,7 +221,10 @@ Each signer has `scheme_type` and `public_key`. The optional flags add the follo
 - `bodies` adds `body` per entry. It includes `version`, `sender`, `nonce`, `price`,
   `priority`, nullable `metadata` and `action`. A `transfer` adds `triplet_index`
   and `transfers`. A `change_config` adds `triplet_index` and `proposed_config`.
-  An `alert` adds `level`. Use transaction status for the release schedule.
+  An `alert` adds `level`. An unavailable body is `null`.
+  For a known transfer on the canonical chain, `effect` appears beside `body`.
+  It is `paid` for immediate payment or `delayed` for a queued transfer, even
+  after release. Other entries omit it. Only transaction status gives the schedule.
 - `releases` returns final `tx_hash` and `outcome` pairs in commitment order.
   A reschedule updates status only. The list is empty at genesis and null off chain.
 - `raw` adds `raw_header`, `raw_bodies` in transaction order and `raw_aux_pow`

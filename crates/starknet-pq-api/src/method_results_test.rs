@@ -504,7 +504,14 @@ fn a_block_lists_its_hashes_and_its_bodies_only_when_asked() {
     });
     assert_eq!(
         serde_json::to_value(
-            BlockResult::new(&contents(Some(vec![Some(body.clone())])), BODIES).unwrap()
+            BlockResult::new(
+                &contents(Some(vec![Some(BlockBody {
+                    body: body.clone(),
+                    effect: None
+                })])),
+                BODIES
+            )
+            .unwrap()
         )
         .unwrap(),
         with
@@ -521,8 +528,11 @@ fn a_block_lists_its_hashes_and_its_bodies_only_when_asked() {
 #[test]
 fn test_partial_bodies_keep_their_positions_in_both_forms() {
     let alert = body_with(Action::Alert(Delay::TwoHours));
-    let mut block = block_of(header(), vec![body(), body(), alert.clone()]);
-    block.bodies.as_mut().unwrap()[1] = None;
+    let mut block = block_of(header(), vec![body(), body(), body(), alert.clone()]);
+    let slots = block.bodies.as_mut().unwrap();
+    slots[0].as_mut().unwrap().effect = Some(TransferEffect::Paid);
+    slots[1] = None;
+    slots[2].as_mut().unwrap().effect = Some(TransferEffect::Delayed);
     let value = serde_json::to_value(
         BlockResult::new(&block, BODIES)
             .unwrap()
@@ -535,10 +545,19 @@ fn test_partial_bodies_keep_their_positions_in_both_forms() {
     assert!(entries[0]["body"].get("effect").is_none());
     assert!(entries[0]["body"].get("release_time").is_none());
     assert_eq!(entries[1].get("body"), Some(&Value::Null));
-    assert_eq!(entries[2]["body"]["action"], "alert");
+    assert_eq!(entries[0]["effect"], "paid");
+    assert!(entries[1].get("effect").is_none());
+    assert_eq!(entries[2]["effect"], "delayed");
+    assert_eq!(entries[3]["body"]["action"], "alert");
+    assert!(entries[3].get("effect").is_none());
     assert_eq!(
         value["raw_bodies"],
-        json!([to_hex(&body().encode()), null, to_hex(&alert.encode())])
+        json!([
+            to_hex(&body().encode()),
+            null,
+            to_hex(&body().encode()),
+            to_hex(&alert.encode())
+        ])
     );
 }
 
@@ -607,6 +626,7 @@ fn test_a_block_lists_only_final_releases_in_commitment_order_when_asked() {
                 },
                 BlockParts {
                     bodies: true,
+                    raw: false,
                     releases: true,
                 },
             )
@@ -648,6 +668,7 @@ fn test_unrequested_raw_fields_are_absent() {
     };
     let parts = BlockParts {
         bodies: true,
+        raw: false,
         releases: true,
     };
     // The whole result as text, every field in its order, with nothing of the raw form.
@@ -857,7 +878,12 @@ fn block_of(header: BlockHeader, bodies: Vec<ActionBody>) -> BlockContents {
     let mut contents = block_contents(tx_list);
     contents.hash = header.hash();
     contents.stored.header = header;
-    contents.bodies = Some(bodies.into_iter().map(Some).collect());
+    contents.bodies = Some(
+        bodies
+            .into_iter()
+            .map(|body| Some(BlockBody { body, effect: None }))
+            .collect(),
+    );
     contents
 }
 
@@ -991,12 +1017,14 @@ fn any_body() -> impl Strategy<Value = ActionBody> {
 /// What `spq_getBlock` asks for with `bodies` alone.
 const BODIES: BlockParts = BlockParts {
     bodies: true,
+    raw: false,
     releases: false,
 };
 
 /// What `spq_getBlock` asks for with `releases` alone.
 const RELEASES: BlockParts = BlockParts {
     bodies: false,
+    raw: false,
     releases: true,
 };
 

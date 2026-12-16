@@ -138,6 +138,8 @@ export interface BlockTx {
   priority: string;
   /** What the action does. */
   action: ActionName;
+  /** Present only for a transfer with a canonical inclusion result. */
+  effect?: "paid" | "delayed";
   /** The transfers of an action of transfers, in order; empty for anything else. */
   transfers: BlockTransfer[];
   /** Its metadata, 32 bytes as `0x` hex; absent for none. */
@@ -246,8 +248,8 @@ export type SubmitOutcome =
       poolTx?: string;
     };
 
-/** Canonical inclusion and whether the payment waited for a release. */
-export type PaymentOrigin = { height: number; hash: string; delayed: boolean } | null;
+/** Canonical inclusion of a delayed transfer, or null if it left the chain. */
+export type PaymentOrigin = { height: number; hash: string } | null;
 
 /** A transaction's status, from spq_getTransactionStatus. */
 export type TxStatus =
@@ -429,8 +431,8 @@ export class NodeApi {
   async paymentOrigins(hashes: string[]): Promise<Map<string, PaymentOrigin>> {
     const origins = new Map<string, PaymentOrigin>();
     for (const [hash, status] of await this.statuses(hashes)) {
-      origins.set(hash, status.kind === "included"
-        ? { height: status.height, hash: status.blockHash, delayed: status.delayed !== undefined }
+      origins.set(hash, status.kind === "included" && status.delayed !== undefined
+        ? { height: status.height, hash: status.blockHash }
         : null);
     }
     return origins;
@@ -962,8 +964,12 @@ export function parseBlockTx(value: unknown): BlockTx {
     throw new NodeApiError(-32603, "unexpected transfers on this action", value);
   }
   const metadata = field(record, "metadata");
+  if (action !== "transfer" && entry.effect !== undefined) {
+    throw new NodeApiError(-32603, "unexpected effect on this action", value);
+  }
   return {
     hash: asHex(field(entry, "txHash"), "transaction hash"),
+    ...(entry.effect === undefined ? {} : { effect: asName(entry.effect, ["paid", "delayed"] as const, "transfer effect") }),
     sender: asHex(field(record, "sender"), "sender"),
     nonce: asNumber(field(record, "nonce"), "nonce"),
     price: asDecimal(field(record, "price"), "price"),

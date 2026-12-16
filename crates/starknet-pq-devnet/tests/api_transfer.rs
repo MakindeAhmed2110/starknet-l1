@@ -571,10 +571,9 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
         })
     );
     let mut without_bodies = with_bodies.clone();
-    without_bodies["tx_entries"][0]
-        .as_object_mut()
-        .unwrap()
-        .remove("body");
+    let entry = without_bodies["tx_entries"][0].as_object_mut().unwrap();
+    entry.remove("body");
+    assert_eq!(entry.remove("effect"), Some(json!("paid")));
     assert_eq!(without_bodies, block);
 
     // --- Its raw form, asked for alone: the canonical bytes of its header and of each body,
@@ -1107,6 +1106,7 @@ async fn a_transfer_that_waits_is_queued_until_its_release_time() {
     let position = usize::try_from(included["inclusion"]["position"].as_u64().unwrap()).unwrap();
     let queued = &with_bodies["tx_entries"][position];
     assert_eq!(queued["tx_hash"], transfer_hash);
+    assert_eq!(queued["effect"], "delayed");
     assert_eq!(queued["body"]["triplet_index"], 0);
     assert!(queued["body"].get("release_time").is_none());
     assert!(queued["body"].get("effect").is_none());

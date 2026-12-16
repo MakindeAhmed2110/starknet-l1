@@ -9360,8 +9360,12 @@ fn test_a_transfers_entries_in_the_status_index_and_its_status_come_and_go_with_
 fn test_a_transfer_is_queued_by_the_block_that_holds_its_request_and_paid_by_any_other() {
     let (node, _, transfer, _) = node_with_a_waiting_transfer();
     assert_eq!(
-        node.transfer_effect(transfer.tx_hash(TEST_NETWORK), node.tip().hash),
-        TransferEffect::Delayed
+        node.storage()
+            .block_bodies(&[transfer.tx_hash(TEST_NETWORK)], Some(node.tip().hash))[0]
+            .as_ref()
+            .unwrap()
+            .effect,
+        Some(TransferEffect::Delayed)
     );
 
     // A transfer of an account that waits for nothing: the block paid it.
@@ -9371,8 +9375,12 @@ fn test_a_transfer_is_queued_by_the_block_that_holds_its_request_and_paid_by_any
     let paid = transaction(1, 0, 2, 2, 100);
     assert_eq!(node.tip().hash, block.hash());
     assert_eq!(
-        node.transfer_effect(paid.tx_hash(TEST_NETWORK), block.hash()),
-        TransferEffect::Paid
+        node.storage()
+            .block_bodies(&[paid.tx_hash(TEST_NETWORK)], Some(block.hash()))[0]
+            .as_ref()
+            .unwrap()
+            .effect,
+        Some(TransferEffect::Paid)
     );
 }
 

@@ -28,8 +28,8 @@ use starknet_pq_p2p::proof_check::ProofCheckId;
 use starknet_pq_p2p::proven_ranges_reply::RangeListing;
 use starknet_pq_p2p::release_outcome::ReleaseListEntry;
 use starknet_pq_p2p::rules::ConsensusRules;
-use starknet_pq_p2p::storage::{AccountRecord, ChainTip, Storage, StoredHeader};
-use starknet_pq_p2p::transaction::{ActionBody, Nonce, Transaction};
+use starknet_pq_p2p::storage::{AccountRecord, BlockBody, ChainTip, Storage, StoredHeader};
+use starknet_pq_p2p::transaction::{Nonce, Transaction};
 use starknet_pq_p2p::transfer_status::{DelayedStatus, DelayedStatusError};
 use starknet_pq_p2p::tx_list_entry::{TxListEntry, listed_tx_hashes};
 use starknet_pq_p2p::units::{Height, NetworkId, PeerId};
@@ -157,6 +157,8 @@ pub enum BlockSelector {
 pub struct BlockParts {
     /// The bodies of its transactions.
     pub bodies: bool,
+    /// Return encoded bodies without reading transfer status unless decoded bodies are requested.
+    pub raw: bool,
     /// The list of its releases.
     pub releases: bool,
 }
@@ -170,7 +172,7 @@ pub struct BlockContents {
     /// The block's transaction list: each hash with the public keys of the copy the block holds.
     pub tx_list: Vec<TxListEntry>,
     /// Keep a slot for every transaction even if some bodies are unavailable.
-    pub bodies: Option<Vec<Option<ActionBody>>>,
+    pub bodies: Option<Vec<Option<BlockBody>>>,
 
     /// Each delayed transfer the block's release phase examined, in order, with its hash and
     /// local effect (`docs/agents/ACCOUNT_TX_DESIGN.md`, 4.4): `Ok(None)` when not asked for,
@@ -969,9 +971,10 @@ where
         let stored = *chain.get(hash)?;
         let storage = self.node.storage();
         let tx_list = storage.block_txs(hash)?;
-        let bodies = parts
-            .bodies
-            .then(|| storage.tx_bodies(&listed_tx_hashes(&tx_list)));
+        let bodies = (parts.bodies || parts.raw).then(|| {
+            let canonical = (parts.bodies && chain.is_on_main_chain(hash)).then_some(hash);
+            storage.block_bodies(&listed_tx_hashes(&tx_list), canonical)
+        });
         let releases = if !parts.releases {
             Ok(None)
         } else if stored.height == Height::GENESIS {

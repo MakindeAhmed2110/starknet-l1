@@ -581,8 +581,18 @@ describe("parseBlockTx", () => {
     expect(parseBlockTx(entry(PAYMENT))).toEqual(parsedTx(PAYMENT));
   });
 
-  it("leaves the effect to transaction status", () => {
-    expect(parseBlockTx(entry(PAYMENT))).not.toHaveProperty("delayed");
+  it("accepts an absent, paid or delayed transfer effect and rejects an unknown value", () => {
+    expect(parseBlockTx(entry(PAYMENT))).not.toHaveProperty("effect");
+    for (const effect of ["paid", "delayed"]) {
+      expect(parseBlockTx({ ...entry(PAYMENT), effect }).effect).toBe(effect);
+    }
+    expect(() => parseBlockTx({ ...entry(PAYMENT), effect: "waiting" })).toThrow(NodeApiError);
+  });
+
+  it("rejects a transfer effect on an alert", () => {
+    const { transfers, ...base } = PAYMENT;
+    const alert = entry({ ...base, action: "alert", level: 3 });
+    expect(() => parseBlockTx({ ...alert, effect: "paid" })).toThrow("unexpected effect on this action");
   });
 
   it("reads a transaction's metadata, and none for one that carries none", () => {

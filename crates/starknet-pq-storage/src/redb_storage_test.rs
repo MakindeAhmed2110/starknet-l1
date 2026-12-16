@@ -17,7 +17,7 @@ use starknet_pq_p2p::proven_range::ProvenRange;
 use starknet_pq_p2p::release_outcome::{ReleaseEffect, ReleaseListEntry};
 use starknet_pq_p2p::rules::{BasePriceRule, FixedTargetRules};
 use starknet_pq_p2p::storage::{BlockStatus, MemoryStorage};
-use starknet_pq_p2p::transfer_status::TransferStatusEntry;
+use starknet_pq_p2p::transfer_status::{TransferEffect, TransferStatusEntry};
 use starknet_pq_p2p::tx_execution::{ExecutionParams, Signers};
 use starknet_pq_p2p::tx_list_entry::TxListEntry;
 use starknet_pq_pow::aux_pow::ChainId;
@@ -816,6 +816,49 @@ fn open(directory: &TempDir) -> RedbStorage {
 fn a_new_file_is_empty() {
     let directory = TempDir::new().unwrap();
     assert_eq!(contents(&open(&directory)), contents(&MemoryStorage::new()));
+}
+
+#[test]
+fn test_block_bodies_read_effects_by_inclusion_and_keep_missing_slots() {
+    let directory = TempDir::new().unwrap();
+    let mut disk = open(&directory);
+    let block = BlockHash::from([7; 32]);
+    let paid = transaction(1, 0);
+    let queued = transaction(2, 0);
+    let hashes = [
+        paid.tx_hash(NetworkId(1)),
+        TxHash::from([0; 32]),
+        queued.tx_hash(NetworkId(1)),
+    ];
+    disk.write(vec![
+        WriteOp::PutTx {
+            tx_hash: hashes[0],
+            transaction: paid,
+        },
+        WriteOp::PutProvenBody {
+            tx_hash: hashes[2],
+            body: queued.body,
+            signers: signers(2),
+            after: block,
+        },
+        WriteOp::PutTransferStatus {
+            tx_hash: hashes[2],
+            block_hash: block,
+            entry: TransferStatusEntry::Requested { release_time: 100 },
+        },
+    ]);
+    let bodies = disk.block_bodies(&hashes, Some(block));
+    assert_eq!(
+        bodies[0].as_ref().unwrap().effect,
+        Some(TransferEffect::Paid)
+    );
+    assert!(bodies[1].is_none());
+    assert_eq!(
+        bodies[2].as_ref().unwrap().effect,
+        Some(TransferEffect::Delayed)
+    );
+    let raw = disk.block_bodies(&hashes, None);
+    assert!(raw[2].as_ref().unwrap().effect.is_none());
 }
 
 #[test]

@@ -156,16 +156,11 @@ async fn get_block(
     let parts = BlockParts {
         bodies: params.bodies,
         releases: params.releases,
-    };
-    // The raw form holds the bodies' bytes, so it reads the bodies whether or not their
-    // decoded form was asked for.
-    let parts_to_read = BlockParts {
-        bodies: params.bodies || params.raw,
-        ..parts
+        raw: params.raw,
     };
     let block = context
         .node
-        .block_contents(params.block_id.0, parts_to_read)
+        .block_contents(params.block_id.0, parts)
         .await?;
     let Some(block) = block else {
         return Ok(None);

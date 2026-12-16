@@ -39,9 +39,7 @@ use crate::storage::{
 use crate::transaction::{
     Action as TxAction, ActionBody, Amount, Nonce, Transaction, have_positive_amounts,
 };
-use crate::transfer_status::{
-    self, DelayedStatus, DelayedStatusError, TransferEffect, TransferStatusEntry,
-};
+use crate::transfer_status::{self, DelayedStatus, DelayedStatusError};
 use crate::tx_execution::TxFailure;
 use crate::units::{Height, NetworkId, PeerId, ProtocolVersion};
 use crate::waiting::Waiting;
@@ -861,24 +859,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         transfer_status::delayed_status(self.storage.transfer_status(tx_hash), |block_hash| {
             self.chain.main_chain_height(*block_hash)
         })
-    }
-
-    /// Whether the inclusion block queued the transfer or paid it immediately.
-    /// Read [`Self::delayed_status`] for the current schedule.
-    pub fn transfer_effect(&self, tx_hash: TxHash, block_hash: BlockHash) -> TransferEffect {
-        let queued =
-            self.storage
-                .transfer_status(tx_hash)
-                .into_iter()
-                .any(|(entry_block, entry)| {
-                    entry_block == block_hash
-                        && matches!(entry, TransferStatusEntry::Requested { .. })
-                });
-        if queued {
-            TransferEffect::Delayed
-        } else {
-            TransferEffect::Paid
-        }
     }
 
     pub fn peer(&self, peer: PeerId) -> Option<&Peer> {
