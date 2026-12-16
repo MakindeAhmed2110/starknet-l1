@@ -1,6 +1,4 @@
-use ledger_core::{
-    AlertDelays, BLOCK_GAS_LIMIT, DelayBounds, GasPrice, KIND_GAS_MAX, TipCaps, WatchtowerWhitelist,
-};
+use ledger_core::{BLOCK_GAS_LIMIT, GasPrice, KIND_GAS_MAX, TipCaps};
 
 use super::test_support::config;
 use super::*;
@@ -13,12 +11,7 @@ fn default_test_config_is_valid() {
 
 #[test]
 fn the_execution_params_are_the_network_and_the_delay_parameters() {
-    let alert_delays = AlertDelays::new(&[10, 20, 30])
-        .expect("each step is at least a second and longer than the one before");
     let delay_params = DelayParams::new(
-        DelayBounds::new(120, 604_800, 31_536_000, 31_536_000).expect("the bounds are in order"),
-        alert_delays,
-        WatchtowerWhitelist::EMPTY,
         TipCaps {
             max_config_change_tip: GasPrice(3),
             max_alert_tip: GasPrice(4),
@@ -33,6 +26,7 @@ fn the_execution_params_are_the_network_and_the_delay_parameters() {
         config.execution_params(),
         ExecutionParams {
             network: NetworkId(7),
+            signature_schemes: config.signature_schemes,
             delay_params,
         }
     );

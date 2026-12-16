@@ -15,7 +15,7 @@ import init, {
   seedLength,
 } from "../../signer-pkg/demo_wallet_signer.js";
 import { type KeyRef, keyName } from "../accounts";
-import type { KeyInfo, SignerRequest, SignerResponse } from "./protocol";
+import type { PolicyView, KeyInfo, SignerRequest, SignerResponse } from "./protocol";
 
 const scope = self as unknown as DedicatedWorkerGlobalScope;
 const ready = init({ module_or_path: "/signer/demo_wallet_signer_bg.wasm" });
@@ -30,14 +30,7 @@ function loadKey(ref: KeyRef): { key: WalletKey; loadMs: number } {
   const started = performance.now();
   const key =
     ref.kind === "funded"
-      ? WalletKey.funded(
-          BigInt(ref.network),
-          ref.index,
-          [...ref.schemes],
-          BigInt(ref.blockIntervalSecs),
-          BigInt(ref.minTransferDelaySecs),
-          BigInt(ref.maxTransferDelaySecs),
-        )
+      ? WalletKey.funded(BigInt(ref.network), ref.index, [...ref.schemes])
       : WalletKey.fromSeed(ref.scheme, ref.seed);
   const loadMs = performance.now() - started;
   keys.set(name, key);
@@ -48,12 +41,14 @@ function handle(request: SignerRequest): unknown {
   switch (request.op) {
     case "loadKey": {
       const { key, loadMs } = loadKey(request.key);
+      const policy: PolicyView = JSON.parse(key.setupChange());
       const info: KeyInfo = {
         address: key.address,
         publicKey: key.publicKey,
         scheme: key.scheme,
         guardian: key.guardian ?? null,
-        setup: key.guardian === undefined ? null : JSON.parse(key.setupChange()),
+        setup: key.guardian === undefined ? null : policy,
+        keySlot: policy.keys[0]!.slots[0]!,
         loadMs,
       };
       return info;
@@ -71,7 +66,7 @@ function handle(request: SignerRequest): unknown {
       return JSON.parse(key.previewAction(JSON.stringify(request.request), JSON.stringify(request.context)));
     }
     case "decodeTransaction":
-      return JSON.parse(decodeTransaction(request.raw));
+      return JSON.parse(decodeTransaction(request.raw, BigInt(request.network)));
     case "seedLength":
       return seedLength(request.scheme);
     case "blockGasLimit":

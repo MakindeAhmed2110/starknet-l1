@@ -14,7 +14,7 @@ use std::net::IpAddr;
 use std::sync::Arc;
 
 use ledger_core::{
-    ConfigInForce, ConfigRowError, GasPrice, MAX_BLOCK_TIMESTAMP, PendingChangeTiming,
+    AccountPolicy, CancelCount, MAX_BLOCK_TIMESTAMP, PendingPolicyChange, WatcherState,
 };
 
 use crate::authorization_record::RecordSigners;
@@ -30,15 +30,13 @@ use crate::message::{
 use crate::peer::{Direction, InFlightRequest, Peer, PeerCounts};
 use crate::pending::{BlockOrigin, PendingBlocks};
 use crate::pool::TxPool;
-use crate::pool_replacement::minimum_bump;
 use crate::producer::{BuiltBlock, SharedTemplate, Template};
 use crate::proof_check::ProofCheckId;
 use crate::recent::RecentSet;
 use crate::release_outcome::{ReleaseEffect, ReleaseListEntry};
 use crate::rules::ConsensusRules;
 use crate::storage::{
-    AccountConfig, AccountRecord, AlertLevel, BlockStatus, ChainTip, StateRow, Storage,
-    StoredHeader, WriteOp,
+    AccountRecord, BlockStatus, ChainTip, StateRow, Storage, StoredHeader, WriteOp,
 };
 use crate::transaction::{
     Action as TxAction, ActionBody, Amount, Nonce, Transaction, have_positive_amounts,
@@ -91,27 +89,23 @@ pub struct TxInclusion {
 /// An account's config as the node shows it at its tip ([`Node::account_config`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ConfigAtTip {
-    /// The account's config row: the stored config, the cancel count, and the change in its
-    /// slot, due or not.
-    pub row: AccountConfig,
-    /// The tip's timestamp, in seconds since the Unix epoch: the time `in_force` is at.
-    pub timestamp: u64,
-    /// The config in force at `timestamp`. Its pending change is the row's when that change is
-    /// not due then, and such a change blocks the account's transfers.
-    pub in_force: ConfigInForce,
-    /// When the row's pending change is due, seen from `timestamp`; `None` for an empty slot.
-    pub pending_change_timing: Option<PendingChangeTiming>,
+    /// `None` means the initial policy applies and the signing key derives the address.
+    pub active: Option<AccountPolicy>,
+    /// Number of accepted changes, including pending ones, that cancel older transfers.
+    pub cancel_count: CancelCount,
+    /// Pending proposal and expected activation time in Unix seconds at this tip.
+    pub pending: Option<(PendingPolicyChange, u64)>,
+    /// Alerts this account has issued as a watcher.
+    pub watcher: WatcherState,
 }
 
-impl ConfigAtTip {
-    /// A read of an address with no stored row. This creates no state.
-    pub fn initial(address: Address, timestamp: u64) -> Self {
-        let in_force = ConfigInForce::initial(address);
+impl Default for ConfigAtTip {
+    fn default() -> Self {
         Self {
-            row: AccountConfig::new(in_force.definition.clone()),
-            timestamp,
-            in_force,
-            pending_change_timing: None,
+            active: None,
+            cancel_count: CancelCount(0),
+            pending: None,
+            watcher: WatcherState::default(),
         }
     }
 }
@@ -150,7 +144,7 @@ pub enum DisconnectReason {
         count: usize,
     },
     /// A transaction no block can ever include (design §4.4 step 2): a signature scheme the
-    /// network does not accept, a new definition, or an amount that is not positive.
+    /// network does not accept, a new policy, or an amount that is not positive.
     NeverIncludableTx,
     /// No locator entry on our chain, genesis included: another network (design §3.3).
     UnknownLocator,
@@ -300,16 +294,14 @@ pub enum Refusal {
     BalanceNotCovered,
     /// The pool is full and the transaction would not pay more than its lowest-paying one.
     PoolFull,
-    /// The pool holds a transaction of this sender, and this one does not replace it: it is
-    /// signed by a weaker signer set, or by the same one without both `price` and `priority`
-    /// higher by the replacement margin.
+    /// Both fee bumps are attainable but the bid falls short.
     MarginNotMet,
+    /// The action ranks lower or the required bump cannot fit the cap.
+    ReplacementNotAllowed,
     /// A verified transaction that is not the pool's had no room left in `waiting`.
     WaitingFull,
-    /// Another rule of execution fails it on the tip's state, at the tip's timestamp: the
-    /// rule is the failure's. A rule that reads the state may pass on a later one. One that
-    /// reads only the body and the network's delay parameters (a priority above the tip cap,
-    /// an alert level with no step, a watchtower off the whitelist) never passes.
+    /// Execution rejected the offer at the current tip. A different policy or balance
+    /// can change the result. A priority above the network cap always fails.
     RuleNotMet(TxFailure),
 }
 
@@ -339,7 +331,7 @@ pub enum SubmitOutcome {
     Placed(Placement),
     /// Already in a block of the current chain.
     AlreadyIncluded,
-    /// The authorization is not valid under the sender's definition: the key is not the
+    /// The authorization is not valid under the sender's policy: the key is not the
     /// account's, or the signature does not verify.
     InvalidSignature,
     /// No block can ever include it (design §4.4 step 2).
@@ -567,6 +559,9 @@ pub struct Node<S, R> {
     first_seen_at_height: HashMap<Height, BlockHash>,
     /// Blocks that failed stateless validation (design §5.2).
     invalid_blocks: RecentSet<BlockHash>,
+    /// Exact copies that passed cryptographic checks. Account rules still apply.
+    valid_signatures: RecentSet<(TxHash, AuthorizationDigest)>,
+    /// Keep failures separately so normal traffic cannot evict them.
     invalid_signatures: RecentSet<(TxHash, AuthorizationDigest)>,
     /// Announced blocks not yet relayed to everyone (design §2.5 steps 6–7).
     relay: HashMap<BlockHash, Relay>,
@@ -675,8 +670,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                         AccountRecord {
                             balance: Amount(*balance),
                             nonce: Nonce(0),
-                            alert_level: AlertLevel::None,
-                            alert_raised_at: 0,
                         },
                     ))
                 }));
@@ -705,6 +698,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             pool: TxPool::new(config.pool_limits),
             waiting: Waiting::new(config.waiting_limits),
             invalid_blocks: RecentSet::new(config.invalid_cache_size),
+            valid_signatures: RecentSet::new(config.invalid_cache_size),
             invalid_signatures: RecentSet::new(config.invalid_cache_size),
             config,
             storage,
@@ -827,32 +821,28 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         self.executor.view(&self.storage, address)
     }
 
-    /// The config row of the account at `address` at the tip, with its config in force at the
-    /// tip's timestamp, the time admission judges a transaction at. Without a stored row,
-    /// the account has its initial config. For display: a rule reads a config through
-    /// [`crate::tx_execution`].
-    ///
-    /// # Errors
-    ///
-    /// [`ConfigRowError`] for a row that gives no config in force: the state breaks its own
-    /// rule.
-    pub fn account_config(&self, address: Address) -> Result<ConfigAtTip, ConfigRowError> {
-        let timestamp = self.chain.tip_timestamp();
-        let Some(row) = self.storage.account_config(address) else {
-            return Ok(ConfigAtTip::initial(address, timestamp));
-        };
-        let params = &self.config.delay_params;
-        let in_force = row.in_force(timestamp, params, |watchtower| self.account(watchtower))?;
-        let pending_change_timing =
-            row.pending_change_timing_for_display(timestamp, params, |watchtower| {
-                self.account(watchtower)
-            })?;
-        Ok(ConfigAtTip {
-            row,
-            timestamp,
-            in_force,
-            pending_change_timing,
-        })
+    /// Resolve the policy and any pending change at the canonical tip.
+    pub fn account_config(&self, address: Address) -> ConfigAtTip {
+        let row = self.storage.account_config(address);
+        let mut watchers = HashMap::new();
+        if let Some(policy) = &row {
+            for id in policy.watcher_addresses() {
+                watchers
+                    .entry(id)
+                    .or_insert_with(|| self.storage.watcher(id));
+            }
+        }
+        let view = row.as_ref().map(|policy| {
+            policy.in_force(self.chain.tip_timestamp(), |id| watchers[&id].history())
+        });
+        ConfigAtTip {
+            active: view.map(|v| v.active.clone()),
+            cancel_count: row
+                .as_ref()
+                .map_or(CancelCount(0), |row| row.cancel_count()),
+            pending: view.and_then(|v| v.pending.map(|(p, t)| (p.clone(), t))),
+            watcher: self.storage.watcher(address),
+        }
     }
 
     /// Startup finishes fork choice before exposing the tip (design §5.3 E9).
@@ -1165,7 +1155,11 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         let hashes: Vec<Digest> = match &message {
             Message::TxAnnounce(tx_hashes) => tx_hashes.iter().map(|tx_hash| tx_hash.0).collect(),
             Message::BlockAnnounce(block) => vec![block.hash().0],
-            Message::Txs(reply) => reply.txs.iter().map(|tx| tx.tx_hash().0).collect(),
+            Message::Txs(reply) => reply
+                .txs
+                .iter()
+                .map(|tx| tx.tx_hash(self.config.network).0)
+                .collect(),
             _ => Vec::new(),
         };
         debug_assert!(
@@ -1366,17 +1360,12 @@ fn check_tx_rules(header: &BlockHeader, action: &ActionBody) -> Result<(), Block
     if action.price < header.base_price {
         return Err(BlockRuleFailure::PriceBelowBase);
     }
-    if let TxAction::Transfers(transfers) = &action.action
+    if let TxAction::Transfer(_, transfers) = &action.payload
         && !have_positive_amounts(transfers.as_slice())
     {
         return Err(BlockRuleFailure::NonPositiveAmount);
     }
     Ok(())
-}
-
-/// Whether the new bid reaches the strictly higher minimum, if one exists.
-fn is_bumped(new: GasPrice, old: GasPrice, bump_percent: u64) -> bool {
-    minimum_bump(old, bump_percent).is_some_and(|required| new >= required)
 }
 
 /// Whether `copy`, a transaction whose signatures verified, may be written to `txs`: when the
@@ -1385,16 +1374,20 @@ fn is_bumped(new: GasPrice, old: GasPrice, bump_percent: u64) -> bool {
 /// `tx_hash` covers the body alone, so the copy may be signed by other keys of the account than
 /// those the row has, and the row is the copy of the pool or of the blocks stored with it (a
 /// row holds one copy, design item 35).
-fn may_write_copy<S: Storage>(storage: &S, copy: &Transaction) -> bool {
-    !storage.has_tx(copy.tx_hash()) || replaces_its_body_alone_row(storage, copy)
+fn may_write_copy<S: Storage>(storage: &S, copy: &Transaction, network: NetworkId) -> bool {
+    !storage.has_tx(copy.tx_hash(network)) || replaces_its_body_alone_row(storage, copy, network)
 }
 
 /// Whether the node holds a `txs` row of `copy`'s body alone written with the keys that
 /// signed `copy`, a transaction whose signatures verified: such a row gives way to it (design
 /// §8.7). Only to a copy of those keys, which a proof covers and which execution reads when a
 /// reorg applies the row's block again.
-fn replaces_its_body_alone_row<S: Storage>(storage: &S, copy: &Transaction) -> bool {
-    storage.proven_signers(copy.tx_hash()) == Some(RecordSigners::of_transaction(copy))
+fn replaces_its_body_alone_row<S: Storage>(
+    storage: &S,
+    copy: &Transaction,
+    network: NetworkId,
+) -> bool {
+    storage.proven_signers(copy.tx_hash(network)) == Some(RecordSigners::of_transaction(copy))
 }
 
 /// The keys of the `txs` row of `tx_hash`: those of its signatures, or for a row of its body

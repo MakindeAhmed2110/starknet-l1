@@ -1,5 +1,5 @@
 //! Persistent alerts for configurable policies (see `docs/agents/ACCOUNT_TX_DESIGN.md`,
-//! “Persistent watcher alerts”). The current node still uses `ActiveAlert`.
+//! “Persistent watcher alerts”).
 
 use core::fmt;
 

@@ -14,6 +14,10 @@ fn tip_ref() -> TipRef {
 
 /// Every error with its code, its name and its data: the table of the design's "Errors".
 fn errors() -> Vec<(ApiError, i32, &'static str, Option<Value>)> {
+    let signature = Some(json!({"role":"owner","signature_index":2}));
+    let role = Role::Owner;
+    let signature_index = 2;
+    let pool_tx = Some(TxHash(Digest([2; 32])));
     vec![
         (
             ApiError::MalformedTransaction,
@@ -21,8 +25,97 @@ fn errors() -> Vec<(ApiError, i32, &'static str, Option<Value>)> {
             "MALFORMED_TRANSACTION",
             None,
         ),
-        (ApiError::InvalidSignature, 2, "INVALID_SIGNATURE", None),
-        (ApiError::NeverIncludable, 3, "NEVER_INCLUDABLE", None),
+        (
+            ApiError::InvalidSignature {
+                role,
+                signature_index,
+            },
+            2,
+            "INVALID_SIGNATURE",
+            signature.clone(),
+        ),
+        (
+            ApiError::DuplicateSigner {
+                role,
+                signature_index,
+            },
+            3,
+            "DUPLICATE_SIGNER",
+            signature.clone(),
+        ),
+        (
+            ApiError::InvalidSignatureOrder {
+                role,
+                signature_index,
+            },
+            4,
+            "INVALID_SIGNATURE_ORDER",
+            signature.clone(),
+        ),
+        (
+            ApiError::SignatureCountMismatch {
+                role: Role::Guardian,
+                expected: 2,
+                actual: 1,
+            },
+            5,
+            "SIGNATURE_COUNT_MISMATCH",
+            Some(json!({"role":"guardian","expected":2,"actual":1})),
+        ),
+        (
+            ApiError::UnauthorizedKey {
+                role,
+                signature_index,
+            },
+            6,
+            "UNAUTHORIZED_KEY",
+            signature.clone(),
+        ),
+        (
+            ApiError::WrongSignatureScheme {
+                role,
+                signature_index,
+            },
+            7,
+            "WRONG_SIGNATURE_SCHEME",
+            signature,
+        ),
+        (
+            ApiError::RoleDisabled {
+                role: Role::Watcher,
+            },
+            8,
+            "ROLE_DISABLED",
+            Some(json!({"role":"watcher"})),
+        ),
+        (
+            ApiError::InvalidTripletIndex,
+            9,
+            "INVALID_TRIPLET_INDEX",
+            None,
+        ),
+        (
+            ApiError::NonceExpired { expected_nonce: 4 },
+            10,
+            "NONCE_EXPIRED",
+            Some(json!({"expected_nonce":4})),
+        ),
+        (
+            ApiError::NonceAhead { expected_nonce: 7 },
+            11,
+            "NONCE_AHEAD",
+            Some(json!({"expected_nonce":7})),
+        ),
+        (ApiError::BalanceNotCovered, 12, "BALANCE_NOT_COVERED", None),
+        (
+            ApiError::PriorityAboveCap {
+                priority: GasPrice(7),
+                cap: GasPrice(4),
+            },
+            13,
+            "PRIORITY_ABOVE_CAP",
+            Some(json!({"priority":"7","cap":"4"})),
+        ),
         (
             ApiError::ArithmeticOverflow,
             14,
@@ -36,108 +129,59 @@ fn errors() -> Vec<(ApiError, i32, &'static str, Option<Value>)> {
             "ZERO_TRANSFER_AMOUNT",
             None,
         ),
+        (ApiError::TransferBlocked, 17, "TRANSFER_BLOCKED", None),
         (
-            ApiError::NonceExpired { expected_nonce: 4 },
-            4,
-            "NONCE_EXPIRED",
-            Some(json!({"expected_nonce": 4})),
+            ApiError::InvalidAccountConfig,
+            18,
+            "INVALID_ACCOUNT_CONFIG",
+            None,
         ),
         (
-            ApiError::NonceAhead {
-                expected_nonce: u64::MAX,
-            },
-            5,
-            "NONCE_AHEAD",
-            Some(json!({"expected_nonce": u64::MAX})),
+            ApiError::ChangeDelayLongerThanPending,
+            19,
+            "CHANGE_DELAY_LONGER_THAN_PENDING",
+            None,
         ),
-        (ApiError::BalanceNotCovered, 7, "BALANCE_NOT_COVERED", None),
-        (ApiError::PoolFull, 8, "POOL_FULL", None),
         (
-            ApiError::MarginNotMet {
-                pool_tx: Some(TxHash(Digest([3; 32]))),
+            ApiError::ChangeReplacementTooEarly {
+                replacement_allowed_at: 410,
             },
-            9,
+            20,
+            "CHANGE_REPLACEMENT_TOO_EARLY",
+            Some(json!({"replacement_allowed_at":410})),
+        ),
+        (ApiError::InvalidAlertLevel, 21, "INVALID_ALERT_LEVEL", None),
+        (
+            ApiError::AlertLevelUnchanged,
+            22,
+            "ALERT_LEVEL_UNCHANGED",
+            None,
+        ),
+        (
+            ApiError::AlertLoweringTooEarly {
+                lowering_allowed_at: 8000,
+            },
+            23,
+            "ALERT_LOWERING_TOO_EARLY",
+            Some(json!({"lowering_allowed_at":8000})),
+        ),
+        (ApiError::PoolFull, 24, "POOL_FULL", None),
+        (ApiError::WaitingFull, 25, "WAITING_FULL", None),
+        (
+            ApiError::MarginNotMet { pool_tx },
+            26,
             "MARGIN_NOT_MET",
-            Some(json!({"pool_tx": format!("0x{}", "03".repeat(32))})),
+            Some(json!({"pool_tx": format!("0x{}", "02".repeat(32))})),
         ),
         (
-            ApiError::MarginNotMet { pool_tx: None },
-            9,
-            "MARGIN_NOT_MET",
-            Some(json!({"pool_tx": null})),
+            ApiError::ReplacementNotAllowed { pool_tx: None },
+            27,
+            "REPLACEMENT_NOT_ALLOWED",
+            Some(json!({"pool_tx":null})),
         ),
-        (ApiError::WaitingFull, 10, "WAITING_FULL", None),
-        (
-            ApiError::RuleNotMet {
-                rule: "NoRecipient".to_owned(),
-            },
-            11,
-            "RULE_NOT_MET",
-            Some(json!({"rule": "NoRecipient"})),
-        ),
-        (ApiError::TransferBlocked, 31, "TRANSFER_BLOCKED", None),
-        (
-            ApiError::ChangeWeakerThanPending {
-                pending_signer_set: SignerSet::Both,
-            },
-            32,
-            "CHANGE_WEAKER_THAN_PENDING",
-            Some(json!({"pending_signer_set": "both"})),
-        ),
-        (
-            ApiError::ChangeInsideSpacing {
-                spacing_end: u64::MAX,
-            },
-            33,
-            "CHANGE_INSIDE_SPACING",
-            Some(json!({"spacing_end": u64::MAX})),
-        ),
-        (
-            ApiError::SignerSetNotAllowed {
-                signer_set: SignerSet::Owner,
-            },
-            34,
-            "SIGNER_SET_NOT_ALLOWED",
-            Some(json!({"signer_set": "owner"})),
-        ),
-        (
-            ApiError::PriorityAboveCap {
-                priority: GasPrice(u128::MAX),
-                cap: GasPrice(1_000),
-            },
-            35,
-            "PRIORITY_ABOVE_CAP",
-            Some(json!({"priority": u128::MAX.to_string(), "cap": "1000"})),
-        ),
-        (
-            ApiError::WatchtowerNotOnWhitelist {
-                watchtower: Address(Digest([0xa1; 32])),
-            },
-            36,
-            "WATCHTOWER_NOT_ON_WHITELIST",
-            Some(json!({"watchtower": format!("0x{}", "a1".repeat(32))})),
-        ),
-        (ApiError::ConfigNamesItself, 37, "CONFIG_NAMES_ITSELF", None),
-        (
-            ApiError::AlertLevelNamesNoStep {
-                level: AlertLevel::High,
-            },
-            38,
-            "ALERT_LEVEL_NAMES_NO_STEP",
-            Some(json!({"level": 3})),
-        ),
-        (
-            ApiError::AlertNotAboveActive {
-                active_level: AlertLevel::Medium,
-            },
-            39,
-            "ALERT_NOT_ABOVE_ACTIVE",
-            Some(json!({"active_level": 2})),
-        ),
-        (ApiError::RecoveryOff, 41, "RECOVERY_OFF", None),
         (
             ApiError::TipMoved { tip: tip_ref() },
-            20,
+            28,
             "TIP_MOVED",
             Some(json!({"tip": {"hash": format!("0x{}", "aa".repeat(32)), "height": 9}})),
         ),

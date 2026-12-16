@@ -1,59 +1,26 @@
-//! Executing one transaction of the account design against the state
-//! (`docs/agents/ACCOUNT_TX_DESIGN.md`, parts 3, 4.1 and 6; `docs/agents/WORKING_DESIGN.md`,
-//! item 30): the checks that make it valid at its point, and the rows it writes.
-//!
-//! One function serves a block being applied ([`Executor::apply_kinds`]) and a transaction
-//! being checked against the tip ([`Executor::check_kind_at_tip`]), so the two cannot come to
-//! disagree. A transaction that fails writes nothing.
-//!
-//! [`Executor::apply_kinds`]: crate::executor::Executor::apply_kinds
-//! [`Executor::check_kind_at_tip`]: crate::executor::Executor::check_kind_at_tip
-//!
-//! A transaction is an action: a transfer, a config change or an alert. Every action is
-//! checked in one order:
-//!
-//! 1. on the body alone: the network, [`ActionBody::check`], and that a transfer
-//!    names a recipient;
-//! 2. the nonce;
-//! 3. the sender's config in force at the block's timestamp
-//!    ([`AccountConfig::in_force`](ledger_core::AccountConfig::in_force)) or its initial config
-//!    ([`ConfigInForce::initial`]) when it has no row. Every rule below reads this config,
-//!    and none reads the stored one;
-//! 4. the signers, one key per signer of the body's signer set: the set is one the action
-//!    may have on this account, the owner's key signs under the config in force, and for
-//!    `both` and `guardian` the guardian's key signs under the guardian's own config in force;
-//! 5. what its kind asks;
-//! 6. the gas, then the price;
-//! 7. the balance.
-//!
-//! A transfer pays in its block when its wait is zero, and otherwise becomes a row of the
-//! queue of delayed transfers, which a later block's release phase
-//! ([`crate::release_phase`]) pays. A config change is written to the one slot of the
-//! account's config row, and is in force once it is due without anything being written then.
-//! An alert writes the level and the time it was raised to the sender's record.
+//! One execution path for the pool, production and replay. Validate the body and
+//! nonce, authorize the verified signer lists under the policies at this block
+//! position, then charge gas and apply the prepared action. Roll back every
+//! table together on failure. See ACCOUNT_TX_DESIGN.md, part 1.
+
+use std::collections::HashMap;
 
 use ledger_core::transaction::total_amount;
 use ledger_core::{
-    AccountDefinitionError, Action, ActionBody, ActionBodyError, AlertLevel, BalanceError,
-    BySignerSet, ConfigInForce, DefinitionChange, DefinitionDelayError, DelayParams,
-    DelayedTransfer, GasAmount, GasEffect, GasPrice, KeyHash, MAX_BLOCK_TIMESTAMP, NetworkId,
-    NumRequiredSignatures, RecoveryDelay, SignerSet, action_gas, active_alert, balance_after, due,
-    fee_in_block, max_fee, num_new_recipients, num_required_signatures, priority_fee_per_gas,
-    transfer_wait_seconds,
+    AccountPolicyState, Action, ActionBody, ActionBodyError, Address, Amount, BalanceError,
+    DelayParams, DelayedTransfer, GasAmount, GasEffect, GasPrice, MAX_BLOCK_TIMESTAMP, NetworkId,
+    Nonce, PolicyRef, PreparationError, PreparedAction, PublicKey, RoleLists, SchemeSet, Transfers,
+    WatcherState, action_gas, balance_after, fee_in_block, max_fee, num_new_recipients,
+    num_required_signatures, prepare_action, priority_fee_per_gas,
 };
 
-use crate::authorization_record::{KeyBits, RecordSigners, SignerKeys};
+use crate::authorization_record::{RecordSigners, SignerKeys};
 use crate::block_state::BlockState;
 pub use crate::broken_invariant::{BrokenInvariant, DelayedQueueError};
-use crate::hash::Address;
-use crate::storage::{AccountDefinition, AccountRecord, StateStorage};
-use crate::transaction::{Amount, Nonce, Transfers};
+use crate::storage::StateStorage;
 
-/// Who signed a transaction, as execution is told: one key per signer of a signer set, the
-/// hashes of the keys whose signatures on the transaction were verified, or that a proof the
-/// node verified covers, or that a block's transaction list names for its copy. What it
-/// compares with the configs in force.
-pub type Signers = BySignerSet<KeyHash>;
+/// Verified signer lists in the exact order committed by the block.
+pub type Signers = RoleLists<PublicKey>;
 
 /// The keys that signed a transaction that executed, both ways of naming them.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
@@ -61,15 +28,17 @@ pub struct ResolvedSigners {
     /// The keys as bits under the configs in force at the transaction's point in its block:
     /// the account's for the owner's, its guardian's for the custodian's.
     pub signer_keys: SignerKeys,
-    /// The same keys as their hashes, each role's in its definition's order.
+    /// Hashes of the same keys in each role's canonical signing order.
     pub key_hashes: RecordSigners,
 }
 
 /// What a network fixes for the execution of a transaction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ExecutionParams {
-    /// The network the node is on: a transaction for another is invalid.
+    /// Network ID included in the signing hash. It is absent from the encoded body.
     pub network: NetworkId,
+    /// Signature schemes enabled for key selection and policy validation.
+    pub signature_schemes: SchemeSet,
     /// The network's parameters of delays, alerts and releases.
     pub delay_params: DelayParams,
 }
@@ -84,94 +53,17 @@ pub enum Pricing {
     AtMost,
 }
 
-/// Whose signers a [`TxFailure`] is about.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SignerRole {
-    /// The account's own keys.
-    Owner,
-    /// The keys of the account's guardian.
-    Custodian,
-}
-
-/// Why a transaction is invalid at its point: the first check it fails, in the order of the
-/// module's list. Every variant is a refusal of the transaction for what it asks, but
-/// [`Self::BrokenInvariant`], which is the state breaking a rule of its own; the release
-/// phase of a block reports its broken invariants with that variant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TxFailure {
-    /// An offered transaction carries a signature of a disabled scheme.
     DisabledScheme,
-    /// The body is for `network`, which is not the node's.
-    WrongNetwork { network: NetworkId },
-    /// An action's body is invalid on its own.
     Body(ActionBodyError),
-    /// A transfer names no recipient.
-    NoRecipient,
-    /// An action's nonce is not its sender's.
     Nonce { expected: u64, found: u64 },
-    /// A changed config has a delay outside the network's bounds.
-    DelayNotAllowed(DefinitionDelayError),
-    /// A changed config names its own account as guardian or watchtower.
-    ConfigNamesItself,
-    /// A config names `watchtower`, which is not on the network's whitelist; or an alert was
-    /// sent by `watchtower`, which is not on it.
-    WatchtowerNotOnWhitelist { watchtower: Address },
-    /// The state breaks a rule of its own, which no transaction causes.
     BrokenInvariant(BrokenInvariant),
-    /// The body's `signer_set` is not one this action may have on the sender's account: on an
-    /// account with a guardian a transfer is signed by both, a config change by the owner, by
-    /// both or, as a recovery, by the guardian alone, and an alert by the owner; on an account
-    /// with none everything is signed by the owner.
-    SignerSetNotAllowed { signer_set: SignerSet },
-    /// A recovery, a config change the guardian signs alone, on an account whose config in
-    /// force has a recovery delay of "never".
-    RecoveryOff,
-    /// A signer is not a key of the config it signs under.
-    NotAKey { role: SignerRole, key_hash: KeyHash },
-    /// The config asks for `threshold` signers, and `num_signers` signed: one, as a
-    /// transaction carries one signature per signer.
-    ThresholdNotMet {
-        role: SignerRole,
-        threshold: u8,
-        num_signers: usize,
-    },
-    /// The body names `signer_set`, and the keys said to have signed are those of
-    /// `signers_signer_set`, another set: a block's list names a copy its body does not ask for.
-    SignersNotOfSignerSet {
-        signer_set: SignerSet,
-        signers_signer_set: SignerSet,
-    },
-    /// A transfer of an account that has a pending config change which is not due.
-    TransferBlockedByPendingChange,
-    /// A config change gives no config: its result breaks this rule of the field table.
-    ChangeInvalid(AccountDefinitionError),
-    /// A config change signed by a weaker signer set than the account's pending change, which
-    /// is not due and was signed by `pending_signer_set`.
-    ChangeWeakerThanPending { pending_signer_set: SignerSet },
-    /// A config change signed by the signer set of the account's pending change, which is not
-    /// due, in a block stamped before `spacing_end`, in seconds: the first timestamp at which
-    /// it may replace that change.
-    ChangeInsideSpacing { spacing_end: u64 },
-    /// A config change or an alert whose `priority`, the most it gives the producer per unit
-    /// of gas, is above `cap`, the network's cap for its kind.
+    Preparation(PreparationError),
     PriorityFeeAboveCap { priority: GasPrice, cap: GasPrice },
-    /// An alert to `level`, which names no step of the network's table.
-    AlertLevelNamesNoStep { level: AlertLevel },
-    /// An alert whose step is not above the step of the sender's active alert, which is at
-    /// `active_level`.
-    AlertStepNotAboveActive { active_level: AlertLevel },
-    /// The block's timestamp is above [`MAX_BLOCK_TIMESTAMP`]: nothing executes that late.
-    /// No valid header is stamped so, so only a caller that names its own time gets this.
-    /// Refusing it here is what keeps every time computed from a block's timestamp, and from
-    /// a time a row stores, within a `u64`.
     TimestampPastBound { timestamp: u64 },
-    /// The price is below the block's base price.
     PriceBelowBase,
-    /// The sender's balance does not cover what the transaction takes in its block: its fee,
-    /// and for a transfer that pays in its block its amounts. A transfer that waits takes its
-    /// fee alone, and its amounts are held against the balance at its release.
     Balance,
-    /// An amount, a fee, a balance, a nonce or a cancel count does not fit its type.
     Overflow,
 }
 
@@ -224,74 +116,8 @@ impl Fee {
     }
 }
 
-/// The config in force of the account at `address` in a block stamped `now`, with what the
-/// rules read of the rest of its row: of its row, or its initial config when it has none. The
-/// one way a rule of a transaction reads a config; the release phase, whose senders all have a
-/// row, reads [`stored_config_in_force`].
-pub(crate) fn config_in_force(
-    state: &mut BlockState<'_, impl StateStorage>,
-    params: &ExecutionParams,
-    now: u64,
-    address: Address,
-) -> Result<ConfigInForce, TxFailure> {
-    // The rule itself: an account with no config row has its initial config.
-    Ok(stored_config_in_force(state, params, now, address)?
-        .unwrap_or_else(|| ConfigInForce::initial(address)))
-}
-
-/// [`config_in_force`] for a stored row, or `None` if absent. For the release phase, where a sender with no row
-/// is a broken invariant that the initial config would hide.
-pub(crate) fn stored_config_in_force(
-    state: &mut BlockState<'_, impl StateStorage>,
-    params: &ExecutionParams,
-    now: u64,
-    address: Address,
-) -> Result<Option<ConfigInForce>, TxFailure> {
-    let Some(config) = state.account_config(address) else {
-        return Ok(None);
-    };
-    config
-        .in_force(now, &params.delay_params, |watchtower| {
-            state.account(watchtower)
-        })
-        .map(Some)
-        .map_err(|error| {
-            BrokenInvariant::ConfigRow {
-                account: address,
-                error,
-            }
-            .into()
-        })
-}
-
-/// The longest step, in seconds, among the alerts that are active in a block stamped `now`
-/// of the watchtowers `definition` names, where `definition` is a config in force; 0 when
-/// none is active.
-pub(crate) fn longest_active_alert_step_seconds(
-    state: &mut BlockState<'_, impl StateStorage>,
-    params: &ExecutionParams,
-    now: u64,
-    definition: &AccountDefinition,
-) -> Result<u64, TxFailure> {
-    let delay_params = &params.delay_params;
-    let mut longest_step_seconds = 0;
-    for watchtower in definition.watchtowers() {
-        let record = state.account(*watchtower);
-        let alert = active_alert(&record, delay_params.alert_delays(), now).map_err(|error| {
-            BrokenInvariant::AlertRecord {
-                watchtower: *watchtower,
-                error,
-            }
-        })?;
-        if let Some(alert) = alert {
-            longest_step_seconds = longest_step_seconds.max(alert.step_seconds);
-        }
-    }
-    Ok(longest_step_seconds)
-}
-
 /// The sum of the amounts of a delayed transfer's `transfers`, which its request found to fit a
-/// `u128` ([`total_of`]): a sum that does not is the state breaking its own rule.
+/// `u128`: a sum that does not is the state breaking its own rule.
 pub(crate) fn delayed_total_of(transfers: &Transfers) -> Result<Amount, TxFailure> {
     total_amount(transfers.as_slice()).ok_or(BrokenInvariant::DelayedAmountsOverflow.into())
 }
@@ -325,20 +151,8 @@ pub(crate) const fn check_block_timestamp(now: u64) -> Result<(), TxFailure> {
     Ok(())
 }
 
-/// What a body is held to on its own, with no state read, on the network `network`: it is for
-/// that network, it keeps the rules of [`ActionBody::check`], and a transfer names a
-/// recipient. A body that fails here is in no block of the network, whatever the state.
-pub(crate) fn check_body(network: NetworkId, body: &ActionBody) -> Result<(), TxFailure> {
-    if body.network != network {
-        return Err(TxFailure::WrongNetwork {
-            network: body.network,
-        });
-    }
-    body.check()?;
-    if matches!(&body.action, Action::Transfers(transfers) if transfers.is_empty()) {
-        return Err(TxFailure::NoRecipient);
-    }
-    Ok(())
+pub(crate) fn check_body(enabled: SchemeSet, body: &ActionBody) -> Result<(), TxFailure> {
+    body.check(enabled).map_err(TxFailure::Body)
 }
 
 /// Executes the action with `body`, signed by `signers`, against `state` in a block whose
@@ -350,7 +164,7 @@ pub(crate) fn execute_tx(
     pricing: Pricing,
     now: u64,
     body: &ActionBody,
-    signers: Signers,
+    signers: &Signers,
 ) -> Result<TxOutcome, TxFailure> {
     check_block_timestamp(now)?;
     execute_signed_tx(state, params, pricing, now, body, signers).map(|(outcome, _)| outcome)
@@ -364,10 +178,10 @@ pub(crate) fn execute_signed_tx(
     pricing: Pricing,
     now: u64,
     body: &ActionBody,
-    signers: Signers,
+    signers: &Signers,
 ) -> Result<(TxOutcome, ResolvedSigners), TxFailure> {
     // Nothing is written before the checks of the body on its own.
-    check_body(params.network, body)?;
+    check_body(params.signature_schemes, body)?;
     state.checkpoint();
     let outcome = execute_action(state, params, pricing, now, body, signers);
     if outcome.is_err() {
@@ -376,47 +190,15 @@ pub(crate) fn execute_signed_tx(
     outcome
 }
 
-/// An action that passed the checks every kind of action shares (1 to 4 of the module's list),
-/// with what the rest of its checks read.
-struct CheckedAction<'a> {
-    body: &'a ActionBody,
-    /// The sender's record, with its nonce raised already.
-    sender: AccountRecord,
-    /// The sender's config in force, with what the rules read of the rest of its row.
-    config: ConfigInForce,
-    /// `S` of the gas table: the signatures the state asks of it.
-    num_signatures: NumRequiredSignatures,
-}
-
-impl CheckedAction<'_> {
-    const fn address(&self) -> Address {
-        self.body.sender
-    }
-
-    /// Checks 6 and 7 of the module's list, for every action: takes from the sender's balance
-    /// `amounts_sent` and the fee of the action at `gas` units, at the prices of its body, and
-    /// returns that fee. `amounts_sent` is what the action pays its recipients in this block:
-    /// zero for an action that pays none now.
-    fn charge(
-        &mut self,
-        pricing: Pricing,
-        gas: GasAmount,
-        amounts_sent: Amount,
-    ) -> Result<Fee, TxFailure> {
-        let fee = fee_of(pricing, gas, self.body.price, self.body.priority)?;
-        self.sender.balance = balance_after(self.sender.balance, amounts_sent, fee.total)?;
-        Ok(fee)
-    }
-
-    /// The tip cap of a config change and of an alert: the body's `priority` is at most
-    /// `cap`. What the body signs is what it may pay, so the cap is held against the field
-    /// and not against what a block's base price leaves of it.
-    fn check_tip_cap(&self, cap: GasPrice) -> Result<(), TxFailure> {
-        let priority = self.body.priority;
-        if priority > cap {
-            return Err(TxFailure::PriorityFeeAboveCap { priority, cap });
-        }
-        Ok(())
+pub(crate) fn load_watchers(
+    state: &mut BlockState<'_, impl StateStorage>,
+    policy: &AccountPolicyState,
+    watchers: &mut HashMap<Address, WatcherState>,
+) {
+    for address in policy.watcher_addresses() {
+        watchers
+            .entry(address)
+            .or_insert_with(|| state.watcher(address));
     }
 }
 
@@ -426,7 +208,7 @@ fn execute_action(
     pricing: Pricing,
     now: u64,
     body: &ActionBody,
-    signers: Signers,
+    signers: &Signers,
 ) -> Result<(TxOutcome, ResolvedSigners), TxFailure> {
     let mut sender = state.account(body.sender);
     if body.nonce != sender.nonce {
@@ -435,185 +217,122 @@ fn execute_action(
             found: *body.nonce,
         });
     }
-    let config = config_in_force(state, params, now, body.sender)?;
-    let (guardian_definition, resolved_signers) =
-        check_signers(state, params, now, &config.definition, body, signers)?;
-    // The guardian alone signs a recovery, and the account's threshold counts for no key.
-    let owner_definition = (body.signer_set != SignerSet::Guardian).then_some(&config.definition);
-    let num_signatures = num_required_signatures(owner_definition, guardian_definition.as_ref());
-    sender.nonce = Nonce(sender.nonce.checked_add(1).ok_or(TxFailure::Overflow)?);
-    let action = CheckedAction {
-        body,
-        sender,
-        config,
-        num_signatures,
-    };
-    let outcome = match &body.action {
-        Action::Transfers(transfers) => {
-            request_transfers(state, params, pricing, now, action, transfers)
-        }
-        Action::ChangeDefinition(change) => {
-            request_change(state, params, pricing, now, action, change)
-        }
-        Action::Alert(level) => request_alert(state, params, pricing, now, action, *level),
-    }?;
-    Ok((outcome, resolved_signers))
-}
+    let row = state.account_config(body.sender);
+    let mut watchers = HashMap::new();
+    if let Some(policy) = &row {
+        load_watchers(state, policy, &mut watchers);
+    }
+    if matches!(body.payload, Action::Alert(_)) {
+        watchers
+            .entry(body.sender)
+            .or_insert_with(|| state.watcher(body.sender));
+    }
 
-/// A transfer is refused while its account has a pending change that is not due. Otherwise
-/// it waits the longer of the account's transfer delay and the longest alert step active
-/// among its watchtowers. With no wait it pays its recipients in its block, so its balance
-/// must cover its amounts and its fee. With one it becomes a row of the queue under the time
-/// it is due: its balance must cover its fee alone, whatever its amounts, which move when a
-/// block releases the row if the balance covers them then.
-fn request_transfers(
-    state: &mut BlockState<'_, impl StateStorage>,
-    params: &ExecutionParams,
-    pricing: Pricing,
-    now: u64,
-    mut action: CheckedAction<'_>,
-    transfers: &Transfers,
-) -> Result<TxOutcome, TxFailure> {
-    if action.config.pending_change.is_some() {
-        return Err(TxFailure::TransferBlockedByPendingChange);
-    }
-    let definition = &action.config.definition;
-    let active_alert_step_seconds =
-        longest_active_alert_step_seconds(state, params, now, definition)?;
-    let wait_seconds = transfer_wait_seconds(definition, active_alert_step_seconds);
-    // Refused here for a transfer that waits too: the release sums the amounts of its row.
-    let total = total_of(transfers)?;
-    if wait_seconds == 0 {
-        // Its gas is in the state it executes against: before it changes anything.
-        let effect = GasEffect::pays(transfers, |address| state.account_exists(*address));
-        let gas = action_gas(action.body, action.num_signatures, effect);
-        let fee = action.charge(pricing, gas, total)?;
-        state.set_account(action.address(), action.sender);
-        pay(state, transfers)?;
-        return Ok(fee.outcome(gas, None));
-    }
-    let release_time = due(now, wait_seconds);
-    let num_records_paid_for = num_new_recipients(transfers.as_slice(), |address| {
-        state.account_exists(*address)
+    let active = row.as_ref().map_or(PolicyRef::Initial, |policy| {
+        PolicyRef::Stored(policy.in_force(now, |id| watchers[&id].history()).active)
     });
-    let delayed_transfer = DelayedTransfer::new(
-        action.body.action_hash(),
-        action.address(),
+    let guardian = active.guardian().and_then(|id| state.account_config(id));
+    if let Some(policy) = &guardian {
+        load_watchers(state, policy, &mut watchers);
+    }
+    let prepared = prepare_action(
+        body,
+        signers,
         now,
-        action.config.cancel_count,
-        u8::try_from(num_records_paid_for).expect("at most MAX_RECIPIENTS, which fits a u8"),
-        transfers.clone(),
-    )
-    .expect("the new recipients of a list of transfers are no more than its transfers");
-    let gas = action_gas(
-        action.body,
-        action.num_signatures,
-        GasEffect::delays(&delayed_transfer),
-    );
-    // The amounts are not held against the balance here and nothing is reserved: the
-    // release pays them if the balance covers them then, and drops the transfer otherwise.
-    let fee = action.charge(pricing, gas, Amount(0))?;
-    state.set_account(action.address(), action.sender);
-    state
-        .push_delayed_transfer(release_time, delayed_transfer)
-        .map_err(BrokenInvariant::DelayedQueue)?;
-    Ok(fee.outcome(gas, Some(release_time)))
-}
-
-/// A config change is written to the one slot of the account's row, in place of a change
-/// that was pending, and raises the account's cancel count, which cancels its delayed
-/// transfers. A change that was due is folded into the stored config first. Nothing else is
-/// written, now or when the change becomes due. There is no special case for a delay of zero
-/// and none for a change that changes nothing.
-fn request_change(
-    state: &mut BlockState<'_, impl StateStorage>,
-    params: &ExecutionParams,
-    pricing: Pricing,
-    now: u64,
-    mut action: CheckedAction<'_>,
-    change: &DefinitionChange,
-) -> Result<TxOutcome, TxFailure> {
-    let delay_params = &params.delay_params;
-    let signer_set = action.body.signer_set;
-    let definition = &action.config.definition;
-    let changed = definition
-        .with_change(change)
-        .map_err(TxFailure::ChangeInvalid)?;
-    check_config(params, action.address(), &changed)?;
-    if let Some(pending_change) = action.config.pending_change {
-        let pending_signer_set = pending_change.signer_set;
-        if signer_set.strength() < pending_signer_set.strength() {
-            return Err(TxFailure::ChangeWeakerThanPending { pending_signer_set });
-        }
-        if signer_set == pending_signer_set && now < pending_change.spacing_end {
-            return Err(TxFailure::ChangeInsideSpacing {
-                spacing_end: pending_change.spacing_end,
-            });
-        }
-    }
-    action.check_tip_cap(delay_params.tip_caps().max_config_change_tip)?;
-    let gas = action_gas(
-        action.body,
-        action.num_signatures,
-        GasEffect::writes(&changed),
-    );
-    let fee = action.charge(pricing, gas, Amount(0))?;
-    let address = action.address();
-    let config = action
-        .config
-        .with_change_requested(change.clone(), signer_set, now)
-        .ok_or(TxFailure::Overflow)?;
-    state.set_account(address, action.sender);
-    state.set_account_config(address, Some(config));
-    Ok(fee.outcome(gas, None))
-}
-
-/// An alert is raised by an address on the network's whitelist, at a level that names a step
-/// of the network's table. It only rises: while the sender's alert is active the new step
-/// must be above it, and the alert keeps the time it was first raised. It expires at the due
-/// time of that time and its step, and nothing lowers it. It writes the sender's record and
-/// nothing else.
-fn request_alert(
-    state: &mut BlockState<'_, impl StateStorage>,
-    params: &ExecutionParams,
-    pricing: Pricing,
-    now: u64,
-    mut action: CheckedAction<'_>,
-    level: AlertLevel,
-) -> Result<TxOutcome, TxFailure> {
-    let delay_params = &params.delay_params;
-    let watchtower = action.address();
-    if !delay_params.watchtower_whitelist().contains(&watchtower) {
-        return Err(TxFailure::WatchtowerNotOnWhitelist { watchtower });
-    }
-    let alert_delays = delay_params.alert_delays();
-    let step_seconds = alert_delays
-        .step_seconds(level)
-        .ok_or(TxFailure::AlertLevelNamesNoStep { level })?;
-    let active_alert = active_alert(&action.sender, alert_delays, now)
-        .map_err(|error| BrokenInvariant::AlertRecord { watchtower, error })?;
-    let raised_at = match active_alert {
-        Some(active_alert) => {
-            if step_seconds <= active_alert.step_seconds {
-                return Err(TxFailure::AlertStepNotAboveActive {
-                    active_level: active_alert.level,
-                });
+        |id| {
+            if id == body.sender {
+                row.as_ref()
+            } else {
+                guardian.as_ref()
             }
-            active_alert.raised_at
-        }
-        None => now,
+        },
+        |id| &watchers[&id],
+        params.signature_schemes,
+        &[],
+    )
+    .map_err(TxFailure::Preparation)?;
+    let guardian_policy = guardian.as_ref().map_or(PolicyRef::Initial, |policy| {
+        PolicyRef::Stored(policy.in_force(now, |id| watchers[&id].history()).active)
+    });
+    let resolved = ResolvedSigners {
+        signer_keys: SignerKeys::for_signers(signers, active, guardian_policy),
+        key_hashes: RecordSigners::of_signatures(signers),
     };
-    action.check_tip_cap(delay_params.tip_caps().max_alert_tip)?;
-    let gas = action_gas(action.body, action.num_signatures, GasEffect::NOTHING);
-    let fee = action.charge(pricing, gas, Amount(0))?;
-    action.sender.alert_level = level;
-    action.sender.alert_raised_at = raised_at;
-    state.set_account(watchtower, action.sender);
-    Ok(fee.outcome(gas, None))
+    let caps = params.delay_params.tip_caps();
+    let cap = match body.payload {
+        Action::ChangeConfig(..) => Some(caps.max_config_change_tip),
+        Action::Alert(_) => Some(caps.max_alert_tip),
+        Action::Transfer(..) => None,
+    };
+    if let Some(cap) = cap
+        && body.priority > cap
+    {
+        return Err(TxFailure::PriorityFeeAboveCap {
+            priority: body.priority,
+            cap,
+        });
+    }
+
+    let mut delayed = None;
+    let effect = match (&body.payload, &prepared) {
+        (Action::Transfer(_, transfers), PreparedAction::Pay { .. }) => {
+            GasEffect::pays(transfers, |id| state.account_exists(*id))
+        }
+        (
+            Action::Transfer(_, transfers),
+            PreparedAction::Queue {
+                release_time,
+                cancel_count,
+            },
+        ) => {
+            let num_records =
+                num_new_recipients(transfers.as_slice(), |id| state.account_exists(*id));
+            let request = DelayedTransfer::new(
+                body.action_hash(params.network),
+                body.sender,
+                now,
+                cancel_count.0,
+                u8::try_from(num_records).expect("bounded recipient count"),
+                transfers.clone(),
+            )
+            .expect("each new recipient is named in the transfer list");
+            let effect = GasEffect::delays(&request);
+            delayed = Some((*release_time, request));
+            effect
+        }
+        (Action::ChangeConfig(_, policy), PreparedAction::ChangeConfig(_)) => {
+            GasEffect::writes(policy)
+        }
+        (Action::Alert(_), PreparedAction::Alert(_)) => GasEffect::NOTHING,
+        _ => unreachable!("the prepared action matches the body"),
+    };
+    let gas = action_gas(body, num_required_signatures(signers), effect);
+    let fee = fee_of(pricing, gas, body.price, body.priority)?;
+    sender.nonce = Nonce(sender.nonce.checked_add(1).ok_or(TxFailure::Overflow)?);
+    sender.balance = balance_after(sender.balance, prepared.amount_due_now(), fee.total)?;
+    state.set_account(body.sender, sender);
+    let release_time = delayed.as_ref().map(|(time, _)| *time);
+    match prepared {
+        PreparedAction::Pay { .. } => {
+            let Action::Transfer(_, transfers) = &body.payload else {
+                unreachable!("only a transfer can prepare an immediate payment")
+            };
+            pay(state, transfers)?;
+        }
+        PreparedAction::Queue { .. } => {
+            let (time, request) = delayed.expect("prepared queue entry");
+            state
+                .push_delayed_transfer(time, request)
+                .map_err(BrokenInvariant::DelayedQueue)?;
+        }
+        PreparedAction::ChangeConfig(policy) => {
+            state.set_account_config(body.sender, Some(*policy))
+        }
+        PreparedAction::Alert(watcher) => state.set_watcher(body.sender, watcher),
+    }
+    Ok((fee.outcome(gas, release_time), resolved))
 }
 
-/// Checks 6 of the module's list: the price against the base price, and what the gas costs
-/// at the prices of whoever pays.
 fn fee_of(
     pricing: Pricing,
     gas: GasAmount,
@@ -640,139 +359,6 @@ fn fee_of(
             priority_fee: 0,
         }),
     }
-}
-
-/// Whether the account at `address` may hold `definition` as its config
-/// (`docs/agents/ACCOUNT_TX_DESIGN.md`, 3.1). Its delays are within the network's bounds, it names its own account
-/// neither as its guardian nor among its watchtowers, and every watchtower it names is on the
-/// network's whitelist.
-fn check_config(
-    params: &ExecutionParams,
-    address: Address,
-    definition: &AccountDefinition,
-) -> Result<(), TxFailure> {
-    let delay_params = &params.delay_params;
-    delay_params
-        .delay_bounds()
-        .check_definition(definition)
-        .map_err(TxFailure::DelayNotAllowed)?;
-    if definition.guardian() == Some(address) || definition.watchtowers().contains(&address) {
-        return Err(TxFailure::ConfigNamesItself);
-    }
-    for watchtower in definition.watchtowers() {
-        if !delay_params.watchtower_whitelist().contains(watchtower) {
-            return Err(TxFailure::WatchtowerNotOnWhitelist {
-                watchtower: *watchtower,
-            });
-        }
-    }
-    Ok(())
-}
-
-/// Check 4 of the module's list for an action whose sender has the config in force
-/// `definition`. Returns the guardian's config in force for an action the guardian signs, by
-/// both or alone, which the gas counts the threshold of, and the keys that signed. `signers`
-/// are those of the body's signer set: the owner's key is checked under `definition`, and the
-/// guardian's under its own config in force.
-fn check_signers(
-    state: &mut BlockState<'_, impl StateStorage>,
-    params: &ExecutionParams,
-    now: u64,
-    definition: &AccountDefinition,
-    body: &ActionBody,
-    signers: Signers,
-) -> Result<(Option<AccountDefinition>, ResolvedSigners), TxFailure> {
-    let signer_set = body.signer_set;
-    if signers.signer_set() != signer_set {
-        return Err(TxFailure::SignersNotOfSignerSet {
-            signer_set,
-            signers_signer_set: signers.signer_set(),
-        });
-    }
-    if !is_signer_set_allowed(definition, &body.action, signer_set) {
-        return Err(TxFailure::SignerSetNotAllowed { signer_set });
-    }
-    if signer_set == SignerSet::Guardian
-        && matches!(definition.recovery_delay(), RecoveryDelay::Never)
-    {
-        return Err(TxFailure::RecoveryOff);
-    }
-    let (owner_keys, owner) = match signers.owner() {
-        Some(owner) => check_key(SignerRole::Owner, *owner, definition)?,
-        None => (KeyBits::NONE, Vec::new()),
-    };
-    let Some(custodian) = signers.custodian() else {
-        let resolved = ResolvedSigners {
-            signer_keys: SignerKeys {
-                owner_keys,
-                custody_keys: KeyBits::NONE,
-            },
-            key_hashes: RecordSigners {
-                owner,
-                custodian: Vec::new(),
-            },
-        };
-        return Ok((None, resolved));
-    };
-    // `is_signer_set_allowed` let none through on an account with no guardian but the owner
-    // alone.
-    let guardian = definition
-        .guardian()
-        .ok_or(TxFailure::SignerSetNotAllowed { signer_set })?;
-    let guardian_definition = config_in_force(state, params, now, guardian)?.definition;
-    let (custody_keys, custodian) =
-        check_key(SignerRole::Custodian, *custodian, &guardian_definition)?;
-    let resolved = ResolvedSigners {
-        signer_keys: SignerKeys {
-            owner_keys,
-            custody_keys,
-        },
-        key_hashes: RecordSigners { owner, custodian },
-    };
-    Ok((Some(guardian_definition), resolved))
-}
-
-/// Whether an action of the kind of `action` may be signed by `signer_set` on an account
-/// whose config in force is `definition` (`docs/agents/ACCOUNT_TX_DESIGN.md`, part 1).
-fn is_signer_set_allowed(
-    definition: &AccountDefinition,
-    action: &Action,
-    signer_set: SignerSet,
-) -> bool {
-    if definition.guardian().is_none() {
-        return signer_set == SignerSet::Owner;
-    }
-    match action {
-        Action::Transfers(_) => signer_set == SignerSet::Both,
-        Action::ChangeDefinition(_) => true,
-        Action::Alert(_) => signer_set == SignerSet::Owner,
-    }
-}
-
-/// Checks that `key_hash` signs for the account with `definition`, its config in force: it is
-/// one of its keys, and one signature meets its threshold. Returns it as bits under
-/// `definition` and as the hashes of those bits.
-fn check_key(
-    role: SignerRole,
-    key_hash: KeyHash,
-    definition: &AccountDefinition,
-) -> Result<(KeyBits, Vec<KeyHash>), TxFailure> {
-    let key_bits = KeyBits::naming(&[key_hash], definition)
-        .map_err(|key_hash| TxFailure::NotAKey { role, key_hash })?;
-    let threshold = definition.threshold();
-    if threshold > 1 {
-        return Err(TxFailure::ThresholdNotMet {
-            role,
-            threshold,
-            num_signers: 1,
-        });
-    }
-    Ok((key_bits, vec![key_hash]))
-}
-
-/// The sum of the amounts of `transfers` ([`total_amount`]): a sum that overflows is invalid.
-fn total_of(transfers: &Transfers) -> Result<Amount, TxFailure> {
-    total_amount(transfers.as_slice()).ok_or(TxFailure::Overflow)
 }
 
 #[cfg(test)]

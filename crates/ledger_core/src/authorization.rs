@@ -1,7 +1,7 @@
-//! Authorization under the default account definition.
+//! Authorization under the default account policy.
 //!
 //! An address is the hash of a public key with its scheme's tag,
-//! addr = H(`ADDRESS_TAG`, scheme tag || pk), and the default definition accepts a transaction
+//! addr = H(`ADDRESS_TAG`, scheme tag || pk), and the default policy accepts a transaction
 //! signed by that key. The key travels with the transaction's signature and is not part of the
 //! account's record, so an address is one hash whatever the size of the key.
 //!
@@ -49,7 +49,7 @@ pub const ADDRESS_TAG: DomainTag = DomainTag::new("SNPQ/ADDRESS/v0");
 /// Context string of a transaction authorization, whose message is the transaction hash.
 pub const TX_AUTHORIZATION_CONTEXT: &[u8] = b"SNPQ/TX-AUTHORIZATION/v0";
 
-/// A signature scheme the default definition verifies. Encoded as a one-byte tag: 1 for
+/// A signature scheme the default policy verifies. Encoded as a one-byte tag: 1 for
 /// SLH-DSA-SHA2-128s, 2 for SLH-BLAKE2s-128s, 3 for SLH-BLAKE2s-128f, 4 for SLH-DSA-SHA2-128f.
 /// Tag 0 was a scheme since removed, and is not given to another: an encoding that carries it
 /// does not decode.
@@ -233,13 +233,12 @@ impl PublicKey {
         &self.bytes
     }
 
-    /// The key's hash: H(`ADDRESS_TAG`, scheme tag || the encoded key). What the state keeps
-    /// of a key in an account's stored definition.
+    /// The key's hash: H(`ADDRESS_TAG`, scheme tag || the encoded key).
     pub fn key_hash(&self) -> KeyHash {
         KeyHash(LedgerHasher::hash(ADDRESS_TAG, &self.encode()))
     }
 
-    /// The address of the account this key controls under the default definition: the key's
+    /// The address of the account this key controls under the default policy: the key's
     /// hash ([`Self::key_hash`]).
     pub fn address(&self) -> Address {
         Address(self.key_hash().0)
@@ -336,7 +335,7 @@ fn boxed_bytes(
     Ok(bytes.into())
 }
 
-/// What the default definition requires to accept a transaction: the account's public
+/// What the default policy requires to accept a transaction: the account's public
 /// key, whose address is H(`ADDRESS_TAG`, scheme tag || key), and a signature by it under the
 /// key's scheme. It never reaches the chain.
 ///
@@ -385,7 +384,7 @@ impl Authorization {
     }
 
     /// Whether this authorizes the transaction with hash `tx_hash` for `sender` under the default
-    /// definition: the key's address is `sender`, and the signature verifies on `tx_hash` under
+    /// policy: the key's address is `sender`, and the signature verifies on `tx_hash` under
     /// [`TX_AUTHORIZATION_CONTEXT`].
     pub fn verify_tx(&self, sender: &Address, tx_hash: &TxHash) -> Result<(), AuthorizationError> {
         self.verify(sender, tx_hash.as_bytes(), TX_AUTHORIZATION_CONTEXT)
@@ -393,7 +392,7 @@ impl Authorization {
 
     /// Whether the signature verifies on `tx_hash` under [`TX_AUTHORIZATION_CONTEXT`] for the
     /// authorization's own key. It says nothing about whose key that is: the caller checks the
-    /// key against the account's definition ([`Self::public_key`]).
+    /// key against the account's policy ([`Self::public_key`]).
     pub fn verify_tx_signature(&self, tx_hash: &TxHash) -> Result<(), AuthorizationError> {
         self.verify_signature(tx_hash.as_bytes(), TX_AUTHORIZATION_CONTEXT)
     }
@@ -645,7 +644,7 @@ impl SigningKey {
         &self.public_key
     }
 
-    /// The address of the account this key controls under the default definition.
+    /// The address of the account this key controls under the default policy.
     pub fn address(&self) -> Address {
         self.public_key.address()
     }

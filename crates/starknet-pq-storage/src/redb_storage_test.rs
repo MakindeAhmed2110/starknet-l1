@@ -2,10 +2,9 @@ use starknet_pq_pow::compact_target::CompactTarget;
 
 use ledger_core::transaction::{Transfer, Transfers};
 use ledger_core::{
-    AccountAuthorization, AccountDefinition, Action, ActionBody, AlertDelays, AlertLevel, Amount,
-    Authorization, BLOCK_GAS_LIMIT, Delay, DelayBounds, DelayParams, Digest, GasAmount, GasPrice,
-    KeyHash, NetworkId, NonZeroGasPrice, Nonce, PublicKey, Signature, SignatureScheme, SignerSet,
-    TipCaps, TransactionBody, TransactionVersion, WatchtowerWhitelist,
+    AccountPolicy, Action, Amount, Authorization, BLOCK_GAS_LIMIT, Delay, DelayParams, Digest,
+    GasAmount, GasPrice, NetworkId, NonZeroGasPrice, Nonce, PublicKey, RoleLists, SchemeSet,
+    Signature, SignatureScheme, TipCaps, TransactionVersion, TripletIndex,
 };
 use proptest::prelude::*;
 use redb::TableHandle;
@@ -28,7 +27,7 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::generated_state_rows::{
-    GENERATED_KEY_PARTS, account_config, generated_account_config, generated_queue_key,
+    GENERATED_KEY_PARTS, account_config, configured, generated_account_config, generated_queue_key,
     generated_queued_transfer, generated_watcher, queue_key, queued_transfer,
 };
 
@@ -65,13 +64,13 @@ fn transaction(sender: u8, nonce: u64) -> Transaction {
     .expect("the scheme's signature length");
     let body = ActionBody {
         version: TransactionVersion::V1,
-        network: NetworkId(1),
+
         sender: sender_address(sender),
         nonce: Nonce(nonce),
         price: GasPrice(3),
         priority: GasPrice(1),
-        signer_set: SignerSet::Owner,
-        action: Action::Transfers(
+        payload: Action::Transfer(
+            TripletIndex::new(0).unwrap(),
             Transfers::new(vec![Transfer {
                 recipient: Address::from([9; 32]),
                 amount: Amount(5),
@@ -80,10 +79,11 @@ fn transaction(sender: u8, nonce: u64) -> Transaction {
         ),
         metadata: None,
     };
-    Transaction::Action {
-        body: Box::new(body),
-        authorization: AccountAuthorization::Owner(
-            Authorization::new(public_key(sender), signature).expect("one scheme"),
+    Transaction {
+        body,
+        authorization: RoleLists::from_single_signers(
+            Some(Authorization::new(public_key(sender), signature).unwrap()),
+            None,
         ),
     }
 }
@@ -129,8 +129,6 @@ fn account(balance: u128, nonce: u64) -> AccountRecord {
     AccountRecord {
         balance: Amount(balance),
         nonce: Nonce(nonce),
-        alert_level: AlertLevel::None,
-        alert_raised_at: 0,
     }
 }
 
@@ -139,11 +137,15 @@ fn account(balance: u128, nonce: u64) -> AccountRecord {
 /// bans, then rows that hold a transaction's body alone.
 fn writes() -> Vec<Vec<WriteOp>> {
     let (tx_a, tx_b, tx_c) = (transaction(1, 0), transaction(2, 0), transaction(3, 0));
-    let (hash_a, hash_b, hash_c) = (tx_a.tx_hash(), tx_b.tx_hash(), tx_c.tx_hash());
+    let (hash_a, hash_b, hash_c) = (
+        tx_a.tx_hash(NetworkId(1)),
+        tx_b.tx_hash(NetworkId(1)),
+        tx_c.tx_hash(NetworkId(1)),
+    );
     let (entry_a, entry_b, entry_c) = (
-        TxListEntry::of_transaction(&tx_a),
-        TxListEntry::of_transaction(&tx_b),
-        TxListEntry::of_transaction(&tx_c),
+        TxListEntry::of_transaction(&tx_a, NetworkId(1)),
+        TxListEntry::of_transaction(&tx_b, NetworkId(1)),
+        TxListEntry::of_transaction(&tx_c, NetworkId(1)),
     );
     let (genesis_hash, genesis) = block(BlockHash::default(), 0, 0);
     let (first_hash, first) = block(genesis_hash, 1, 0);
@@ -163,7 +165,7 @@ fn writes() -> Vec<Vec<WriteOp>> {
             },
             WriteOp::PutStateRow(StateRow::Account(address_a, account(1_000, 0))),
             WriteOp::PutStateRow(StateRow::Account(address_b, account(2_000, 0))),
-            // Both accounts set a definition.
+            // Both accounts set a policy.
             WriteOp::PutStateRow(StateRow::AccountConfig(address_a, Some(account_config(1)))),
             WriteOp::PutStateRow(StateRow::AccountConfig(address_b, Some(account_config(5)))),
             // Three transfers wait in the queue, written out of key order: two of one release
@@ -183,19 +185,28 @@ fn writes() -> Vec<Vec<WriteOp>> {
             WriteOp::PutStateRow(StateRow::DelayedSequence(3)),
         ],
         vec![
-            WriteOp::PutTx { transaction: tx_a },
+            WriteOp::PutTx {
+                tx_hash: tx_a.tx_hash(NetworkId(1)),
+                transaction: tx_a,
+            },
             WriteOp::PutPoolMember {
                 tx_hash: hash_a,
                 first_seen: 11,
             },
         ],
         vec![
-            WriteOp::PutTx { transaction: tx_b },
+            WriteOp::PutTx {
+                tx_hash: tx_b.tx_hash(NetworkId(1)),
+                transaction: tx_b,
+            },
             WriteOp::PutPoolMember {
                 tx_hash: hash_b,
                 first_seen: 12,
             },
-            WriteOp::PutTx { transaction: tx_c },
+            WriteOp::PutTx {
+                tx_hash: tx_c.tx_hash(NetworkId(1)),
+                transaction: tx_c,
+            },
             WriteOp::PutBan {
                 ip: "10.0.0.1".parse().unwrap(),
                 banned_at: 13,
@@ -228,7 +239,7 @@ fn writes() -> Vec<Vec<WriteOp>> {
             WriteOp::PutStateRow(StateRow::Account(address_a, account(900, 1))),
             // The empty record deletes the row.
             WriteOp::PutStateRow(StateRow::Account(address_b, AccountRecord::default())),
-            // The first account's definition changed; the second's is gone, as when the
+            // The first account's policy changed; the second's is gone, as when the
             // block that set it is undone.
             WriteOp::PutStateRow(StateRow::AccountConfig(address_a, Some(account_config(3)))),
             WriteOp::PutStateRow(StateRow::AccountConfig(address_b, None)),
@@ -371,23 +382,27 @@ fn writes() -> Vec<Vec<WriteOp>> {
         // afterwards, one is deleted.
         vec![
             WriteOp::PutProvenBody {
-                body: transaction(1, 0).body(),
+                tx_hash: hash_a,
+                body: transaction(1, 0).body,
                 signers: signers(1),
                 after: genesis_hash,
             },
             WriteOp::PutProvenBody {
-                body: transaction(2, 0).body(),
+                tx_hash: hash_b,
+                body: transaction(2, 0).body,
                 signers: signers(2),
                 after: first_hash,
             },
             WriteOp::PutProvenBody {
-                body: transaction(3, 0).body(),
+                tx_hash: hash_c,
+                body: transaction(3, 0).body,
                 signers: signers(3),
                 after: first_hash,
             },
         ],
         vec![
             WriteOp::PutTx {
+                tx_hash: hash_b,
                 transaction: transaction(2, 0),
             },
             WriteOp::DeleteTx { tx_hash: hash_c },
@@ -400,7 +415,7 @@ fn writes() -> Vec<Vec<WriteOp>> {
 struct TxContents {
     tx_hash: TxHash,
     row: Option<Transaction>,
-    body: Option<TransactionBody>,
+    body: Option<ActionBody>,
     held: bool,
     blocks_including: Vec<(BlockHash, u32)>,
     proven_by: Option<BlockHash>,
@@ -432,9 +447,9 @@ fn signer_keys(owner_bits: u8, custody_bits: u8) -> SignerKeys {
 struct Contents {
     txs: Vec<TxContents>,
     /// The bodies of the known transactions, read in one go.
-    bodies_read_together: Vec<Option<TransactionBody>>,
+    bodies_read_together: Vec<Option<ActionBody>>,
     /// The known transactions as a block executes them, read in one go.
-    signed_bodies_read_together: Vec<Option<(TransactionBody, RecordSigners)>>,
+    signed_bodies_read_together: Vec<Option<(ActionBody, RecordSigners)>>,
     pool_members: Vec<(TxHash, u64)>,
     blocks: Vec<BlockRows>,
     /// The undo record of every stored block, `None` for a block that has none.
@@ -449,8 +464,8 @@ struct Contents {
     main_chain: Vec<Option<BlockHash>>,
     tip: Option<ChainTip>,
     accounts: Vec<AccountRecord>,
-    /// The config row of each account the script uses, `None` for one that set no definition.
-    account_configs: Vec<Option<AccountConfig>>,
+    /// The config row of each account the script uses, `None` for one that set no policy.
+    account_configs: Vec<Option<AccountPolicyState>>,
     /// The queue of delayed transfers, from its head to its end.
     queued_transfers: Vec<(DelayedTransferKey, DelayedTransfer)>,
     next_delayed_sequence_number: u64,
@@ -475,7 +490,10 @@ fn queue_rows(storage: &impl Storage) -> Vec<(DelayedTransferKey, DelayedTransfe
 
 fn contents(storage: &impl Storage) -> Contents {
     let known_txs = [transaction(1, 0), transaction(2, 0), transaction(3, 0)];
-    let known_tx_hashes: Vec<TxHash> = known_txs.iter().map(Transaction::tx_hash).collect();
+    let known_tx_hashes: Vec<TxHash> = known_txs
+        .iter()
+        .map(|tx| tx.tx_hash(NetworkId(1)))
+        .collect();
     let bodies_read_together = storage.tx_bodies(&known_tx_hashes);
     let signed_bodies_read_together = storage.signed_bodies(&known_tx_hashes);
     let mut tx_hashes = storage.tx_hashes();
@@ -484,7 +502,7 @@ fn contents(storage: &impl Storage) -> Contents {
     let txs: Vec<TxContents> = known_txs
         .iter()
         .map(|transaction| {
-            let tx_hash = transaction.tx_hash();
+            let tx_hash = transaction.tx_hash(NetworkId(1));
             let mut blocks = storage.blocks_including(tx_hash);
             blocks.sort();
             assert_eq!(storage.has_tx(tx_hash), tx_hashes.contains(&tx_hash));
@@ -529,16 +547,16 @@ fn contents(storage: &impl Storage) -> Contents {
         .collect();
     let transfer_status = [transaction(1, 0), transaction(2, 0), transaction(3, 0)]
         .iter()
-        .map(|tx| storage.transfer_status(tx.tx_hash()))
+        .map(|tx| storage.transfer_status(tx.tx_hash(NetworkId(1))))
         .collect();
     let mut bans = storage.bans();
     bans.sort();
-    let one_by_one: Vec<Option<TransactionBody>> =
+    let one_by_one: Vec<Option<ActionBody>> =
         txs.iter().map(|tx: &TxContents| tx.body.clone()).collect();
     assert_eq!(bodies_read_together, one_by_one);
     // Read together, each is its row's body with the keys of its signatures, or its body
     // with the keys its row without an authorization was written with.
-    let signed_one_by_one: Vec<Option<(TransactionBody, RecordSigners)>> = txs
+    let signed_one_by_one: Vec<Option<(ActionBody, RecordSigners)>> = txs
         .iter()
         .map(|tx: &TxContents| {
             let signers = match &tx.row {
@@ -565,11 +583,11 @@ fn contents(storage: &impl Storage) -> Contents {
         tip: storage.tip(),
         accounts: known_txs
             .iter()
-            .map(|transaction| storage.account(transaction.action_body().sender))
+            .map(|transaction| storage.account(transaction.body.sender))
             .collect(),
         account_configs: known_txs
             .iter()
-            .map(|transaction| storage.account_config(transaction.action_body().sender))
+            .map(|transaction| storage.account_config(transaction.body.sender))
             .collect(),
         queued_transfers: queue_rows(storage),
         next_delayed_sequence_number: storage.next_delayed_sequence_number(),
@@ -841,17 +859,19 @@ fn transactions_read_in_one_go_are_those_read_one_by_one_in_order() {
     let (held, other, never_written) = (transaction(1, 0), transaction(2, 0), transaction(3, 0));
     on_disk.write(vec![
         WriteOp::PutTx {
+            tx_hash: held.tx_hash(NetworkId(1)),
             transaction: held.clone(),
         },
         WriteOp::PutTx {
+            tx_hash: other.tx_hash(NetworkId(1)),
             transaction: other.clone(),
         },
     ]);
     let tx_hashes = [
-        other.tx_hash(),
-        never_written.tx_hash(),
-        held.tx_hash(),
-        other.tx_hash(),
+        other.tx_hash(NetworkId(1)),
+        never_written.tx_hash(NetworkId(1)),
+        held.tx_hash(NetworkId(1)),
+        other.tx_hash(NetworkId(1)),
     ];
     assert_eq!(
         on_disk.txs(&tx_hashes),
@@ -879,13 +899,17 @@ fn a_write_is_applied_in_order() {
     let directory = TempDir::new().unwrap();
     let mut storage = open(&directory);
     let transaction = transaction(1, 0);
-    let tx_hash = transaction.tx_hash();
+    let tx_hash = transaction.tx_hash(NetworkId(1));
     storage.write(vec![
         WriteOp::PutTx {
+            tx_hash: transaction.tx_hash(NetworkId(1)),
             transaction: transaction.clone(),
         },
         WriteOp::DeleteTx { tx_hash },
-        WriteOp::PutTx { transaction },
+        WriteOp::PutTx {
+            tx_hash,
+            transaction,
+        },
         WriteOp::PutPoolMember {
             tx_hash,
             first_seen: 1,
@@ -912,7 +936,7 @@ fn test_a_database_without_a_marker_is_refused_without_changing_its_rows() {
     let directory = TempDir::new().unwrap();
     let path = directory.path().join("chain.redb");
     let whole = transaction(1, 0);
-    let tx_hash = *whole.tx_hash().as_bytes();
+    let tx_hash = *whole.tx_hash(NetworkId(1)).as_bytes();
     {
         let database = Database::create(&path).unwrap();
         let write = database.begin_write().unwrap();
@@ -1100,7 +1124,7 @@ fn a_file_that_is_not_a_database_is_refused() {
 
 /// The address of generated account `index`.
 fn generated_address(index: u8) -> Address {
-    Address::from([index; 32])
+    public_key(index).address()
 }
 
 /// The hash of generated block `index`.
@@ -1115,20 +1139,7 @@ const NUM_GENERATED_BLOCKS: u8 = 3;
 fn generated_record() -> impl proptest::strategy::Strategy<Value = AccountRecord> {
     prop_oneof![
         1 => Just(AccountRecord::default()),
-        3 => (
-            any::<u128>(),
-            any::<u64>(),
-            proptest::sample::select(AlertLevel::ALL.to_vec()),
-            any::<u64>(),
-        )
-            .prop_map(
-                |(balance, nonce, alert_level, alert_raised_at)| AccountRecord {
-                    balance: Amount(balance),
-                    nonce: Nonce(nonce),
-                    alert_level,
-                    alert_raised_at,
-                },
-            ),
+        3 => (any::<u128>(),any::<u64>()).prop_map(|(balance,nonce)|account(balance,nonce)),
     ]
 }
 
@@ -1256,9 +1267,9 @@ fn expected_state_tables_bytes(in_memory: &MemoryStorage) -> StateTablesBytes {
             StateRow::Account(address, record) => {
                 tables.keyed_by_32_bytes[0].push((*address.as_bytes(), encode_account(&record)));
             }
-            StateRow::AccountConfig(address, definition) => {
-                let definition = definition.expect("a row that is there is not absent");
-                tables.keyed_by_32_bytes[1].push((*address.as_bytes(), definition.encode()));
+            StateRow::AccountConfig(address, policy) => {
+                let policy = policy.expect("a row that is there is not absent");
+                tables.keyed_by_32_bytes[1].push((*address.as_bytes(), policy.encode()));
             }
             StateRow::Watcher(address, watcher) => {
                 tables.keyed_by_32_bytes[2].push((*address.as_bytes(), watcher.encode()));
@@ -1296,7 +1307,7 @@ fn assert_same_state_and_undo_records(
         assert_eq!(
             on_disk.account_config(address),
             in_memory.account_config(address),
-            "the definition of account {index}"
+            "the policy of account {index}"
         );
         assert_eq!(
             on_disk.watcher(address),
@@ -1338,18 +1349,13 @@ fn assert_same_state_and_undo_records(
 /// transfer as (sender, recipient, amount) with the accounts by index.
 type GeneratedBlock = (u8, Vec<(u8, u8, u128)>);
 
-/// The hash of the one key of generated account `index`: executing reads no key.
-fn generated_key_hash(index: u8) -> KeyHash {
-    KeyHash(Digest([index; 32]))
-}
-
 /// The transactions of `block` against the state `on_disk` holds, each body with the key hash
 /// of its sender, which signs it: each nonce is the sender's at that point of the block.
 fn generated_txs(
     executor: &Executor,
     on_disk: &RedbStorage,
     block: &GeneratedBlock,
-) -> Vec<(TransactionBody, [KeyHash; 1])> {
+) -> Vec<(ActionBody, Signers)> {
     let mut num_sent = [0u64; NUM_GENERATED_ACCOUNTS as usize];
     block
         .1
@@ -1360,13 +1366,13 @@ fn generated_txs(
             *sent += 1;
             let body = ActionBody {
                 version: TransactionVersion::V1,
-                network: NetworkId(1),
+
                 sender: generated_address(*sender),
                 nonce: Nonce(nonce),
                 price: GasPrice(4),
                 priority: GasPrice(1),
-                signer_set: SignerSet::Owner,
-                action: Action::Transfers(
+                payload: Action::Transfer(
+                    TripletIndex::new(0).unwrap(),
                     Transfers::new(vec![Transfer {
                         recipient: generated_address(*recipient),
                         amount: Amount(*amount),
@@ -1376,8 +1382,8 @@ fn generated_txs(
                 metadata: None,
             };
             (
-                TransactionBody::Action(Box::new(body)),
-                [generated_key_hash(*sender)],
+                body,
+                Signers::from_single_signers(Some(public_key(*sender)), None),
             )
         })
         .collect()
@@ -1438,14 +1444,8 @@ proptest::proptest! {
             base_price: BasePriceRule::constant(NonZeroGasPrice::MIN),
             reward: 1_000,
         };
-        let alert_delays = AlertDelays::new(&[86_400, 172_800, 604_800]).unwrap();
-        let delay_bounds = DelayBounds::new(60, 604_800, 31_536_000, 31_536_000).unwrap();
-        let params = ExecutionParams {
-            network: NetworkId(1),
-            delay_params: DelayParams::new(
-                delay_bounds,
-                alert_delays,
-                WatchtowerWhitelist::EMPTY,
+        let params=ExecutionParams{network:NetworkId(1),signature_schemes:SchemeSet::single(SignatureScheme::SlhBlake2s128s),
+        delay_params:DelayParams::new(
                 TipCaps {
                     max_config_change_tip: GasPrice(1_000),
                     max_alert_tip: GasPrice(1_000),
@@ -1457,14 +1457,14 @@ proptest::proptest! {
         let directory = TempDir::new().unwrap();
         let mut on_disk = open(&directory);
         let mut in_memory = MemoryStorage::new();
-        // A funded account is past its first action, with the definition of its one key.
+        // A funded account is past its first action, with the policy of its one key.
         let genesis_rows: Vec<WriteOp> = (0..NUM_GENERATED_ACCOUNTS)
             .zip(funded)
             .filter(|(_, funded)| *funded)
             .flat_map(|(index, _)| {
                 let address = generated_address(index);
                 let config =
-                    AccountConfig::new(AccountDefinition::single_key(generated_key_hash(index)));
+                    configured(AccountPolicy::single_key(public_key(index)));
                 [
                     StateRow::Account(address, account(1_000_000_000_000, u64::from(index) + 1)),
                     StateRow::AccountConfig(address, Some(config)),
@@ -1487,7 +1487,7 @@ proptest::proptest! {
                 .iter()
                 .map(|(body, owner)| SignedBody {
                     body,
-                    signers: Signers::Owner(owner[0]),
+                    signers:owner,
                 })
                 .collect();
             let mut header = BlockHeader {
@@ -1513,7 +1513,7 @@ proptest::proptest! {
                 outcome = apply(&header);
             }
             let Ok(applied_block) = outcome else {
-                // A sender that was not funded, still at nonce 0 with no definition: the block
+                // A sender that was not funded, still at nonce 0 with no policy: the block
                 // is invalid and nothing is written.
                 continue;
             };

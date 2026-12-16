@@ -1,17 +1,13 @@
 name: Demo wallet
 
-# The demo wallet (devtools/demo-wallet), a dev and testing tool outside the Rust workspace. It
-# runs when the wallet changes, and when crates/ledger_core does, since its signer builds
-# against ledger_core by path: a ledger change that breaks the wallet fails here, in its own
-# pull request. The signer depends on no other crate of the repository.
-# It also runs when the wallets' key derivation vectors change (docs), which the signer's tests
-# read.
+# The WebAssembly signer builds ledger_core and the funded account helper in fakes
+# by path. The signer's tests also read the devnet addresses and derivation vectors.
 on:
   push:
     branches: [main]
-    paths: ["devtools/demo-wallet/**", "crates/starknet-pq-devnet/src/funded_addresses.in", "crates/ledger_core/**", "docs/wallet_key_derivation_vectors.json", ".github/workflows/demo-wallet.yml"]
+    paths: ["devtools/demo-wallet/**", "crates/starknet-pq-devnet/src/funded_addresses.in", "crates/ledger_core/**", "crates/fakes/**", "docs/wallet_key_derivation_vectors.json", ".github/workflows/demo-wallet.yml"]
   pull_request:
-    paths: ["devtools/demo-wallet/**", "crates/starknet-pq-devnet/src/funded_addresses.in", "crates/ledger_core/**", "docs/wallet_key_derivation_vectors.json", ".github/workflows/demo-wallet.yml"]
+    paths: ["devtools/demo-wallet/**", "crates/starknet-pq-devnet/src/funded_addresses.in", "crates/ledger_core/**", "crates/fakes/**", "docs/wallet_key_derivation_vectors.json", ".github/workflows/demo-wallet.yml"]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'pull_request' && 'PR' || github.sha }}

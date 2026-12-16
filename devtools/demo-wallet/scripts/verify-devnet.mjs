@@ -1,32 +1,7 @@
 #!/usr/bin/env node
-// Checks the built signer (signer-pkg/, from `pnpm run build:signer`) against a running devnet:
-// it signs five payments, three config changes and an alert as the wallet does, submits each to the node API
-// and follows it into a block, and checks that the node charged exactly the gas the signer
-// previewed.
-//
-//   1. a mint: the devnet's last funded account of even index, which signs alone, pays an account
-//      made here, which has no record;
-//   2. that account's first payment;
-//   3. its second payment at the same cost;
-//   4. a payment of the funded account of odd index beside the faucet, which the owner signs and
-//      its guardian, funded account 0, co-signs: the block takes its fee, and its transfer waits
-//      out the account's transfer delay in the queue;
-//   5. a config change of that account that sets nothing, co-signed: it cancels the transfer,
-//      whose status waits until a release block records the drop;
-//   6. a config change of the account made here, which has no owner delay: the owner delay it
-//      sets and the watchtower it follows are in force from its block on;
-//   7. an alert of that watchtower, a funded account of even index, one level above its active
-//      alert or level 1: the account records it, until its step after it was first raised.
-//   8. a payment of the account made here while the alert is active: though the account has no
-//      transfer delay, its transfer waits at least the alert's step in the queue.
-//
+// Exercise the built Wasm signer on a fresh local devnet. Keep the simulator off the faucet
+// (last even index) and the odd account beside it. Use fresh keys for the follower and watcher.
 //   node scripts/verify-devnet.mjs [node API URL, default http://127.0.0.1:9545/v0]
-//
-// The devnet's transaction simulator must leave alone the accounts this script signs for: the
-// faucet, the odd account beside it and the watchtower, one of the three even accounts below the
-// faucet. So TX_SIMULATOR_ACCOUNTS is at most the lowest watchtower's index,
-// ((funded - 1) & ~1) - 6: 504 of 512, 248 of 256. Otherwise the simulator races this script for
-// their nonces.
 import { webcrypto } from "node:crypto";
 import { readFileSync } from "node:fs";
 
@@ -86,7 +61,7 @@ async function pay(what, network, key, recipient, amount) {
   };
   // The owner signs a payment from the key's own account.
   const { transfers, ...prices } = request;
-  const payment = { ...prices, signerSet: "owner", action: { kind: "transfers", transfers } };
+  const payment = { ...prices, signingMode: "owner", action: { kind: "transfers", tripletIndex: 0, transfers } };
   const newRecipients = receiver.exists ? [] : [recipient];
   const preview = JSON.parse(
     key.previewAction(
@@ -97,7 +72,7 @@ async function pay(what, network, key, recipient, amount) {
   check(preview.balanceAfter !== null, `${what}: the balance ${sender.balance} does not cover the payment`);
   const signed = JSON.parse(key.signAction(JSON.stringify(payment)));
   const { status, body } = await submitAndCheck(what, key, sender, request, signed, preview.gas, amount);
-  check(Array.isArray(body.action?.transfers), `${what}: the block shows an action of ${JSON.stringify(body.action)}`);
+  check(body.action === "transfer" && Array.isArray(body.transfers), `${what}: the block shows an action of ${JSON.stringify(body.action)}`);
   console.log(`ok  ${what}: nonce ${request.nonce}, body ${preview.bodyBytes} bytes, gas ${preview.gas}, block ${status.inclusion.height}`);
   return preview;
 }
@@ -111,22 +86,9 @@ async function pay(what, network, key, recipient, amount) {
  */
 async function submitAndCheck(what, key, sender, request, signed, gas, amount) {
   const { status, block } = await settleAction(what, key.address, sender, request, gas, signed, amount);
-  const body = block.transactions[status.inclusion.position];
+  const body = block.tx_entries[status.inclusion.position].body;
   check(body.sender === key.address && body.nonce === request.nonce, `${what}: the block shows another sender or nonce`);
   return { status, block, body };
-}
-
-/** A definition as the node gives it, in the signer's shape. */
-function definitionView(definition) {
-  return {
-    keyHashes: definition.key_hashes,
-    threshold: definition.threshold,
-    transferDelaySeconds: definition.transfer_delay_seconds,
-    ownerDelaySeconds: definition.owner_delay_seconds,
-    recoveryDelaySeconds: definition.recovery_delay_seconds,
-    watchtowers: definition.watchtowers,
-    guardian: definition.guardian,
-  };
 }
 
 /**
@@ -135,7 +97,6 @@ function definitionView(definition) {
  * the previewed gas alone. Returns the preview.
  */
 async function coSignedPay(what, network, key, guardian, recipient, amount) {
-  const guardianState = await call("spq_getAccount", { address: guardian.address });
   const initial = await call("spq_getAccount", { address: key.address });
   if (initial.nonce === 0) {
     const tip = await call("spq_getTip");
@@ -144,10 +105,10 @@ async function coSignedPay(what, network, key, guardian, recipient, amount) {
       nonce: 0,
       price: offeredPrice(tip.next_base_price),
       priority: "1",
-      signerSet: "owner",
-      action: { kind: "changeDefinition", change: JSON.parse(key.setupChange()) },
+      signingMode: "owner",
+      action: { kind: "changeConfig", tripletIndex: 0, proposedConfig: JSON.parse(key.setupChange()) },
     };
-    const context = { definition: definitionView(initial.config.in_force), basePrice: tip.next_base_price, balance: initial.balance };
+    const context = { basePrice: tip.next_base_price, balance: initial.balance };
     const preview = JSON.parse(key.previewAction(JSON.stringify(request), JSON.stringify(context)));
     const signed = JSON.parse(key.signAction(JSON.stringify(request)));
     await submitAndCheck("install guardian", key, initial, request, signed, preview.gas, 0n);
@@ -158,18 +119,18 @@ async function coSignedPay(what, network, key, guardian, recipient, amount) {
     nonce: sender.nonce,
     price: offeredPrice(tip.next_base_price),
     priority: "1",
-    signerSet: "both",
-    action: { kind: "transfers", transfers: [{ recipient, amount: amount.toString() }] },
+    signingMode: "both",
+    action: { kind: "transfers", tripletIndex: 0, transfers: [{ recipient, amount: amount.toString() }] },
   };
   const context = {
-    definition: definitionView(sender.config.in_force),
-    guardianDefinition: definitionView(guardianState.config.in_force),
+    policy: JSON.parse(key.setupChange()),
     basePrice: tip.next_base_price,
     balance: sender.balance,
   };
   const preview = JSON.parse(key.previewAction(JSON.stringify(request), JSON.stringify(context)));
   check(preview.waits, `${what}: the signer prices a transfer that does not wait`);
-  check(preview.balanceAfter !== null, `${what}: the balance ${sender.balance} does not cover the payment`);
+  check(preview.balanceAfter !== null, `${what}: the balance does not cover the fee`);
+  check(BigInt(preview.balanceAfter) === BigInt(sender.balance) - BigInt(preview.maxFee), "wrong delayed debit");
   const signed = JSON.parse(key.coSignAction(JSON.stringify(request), guardian));
   // The block takes the fee alone: the amount moves at the release.
   const { status, block } = await submitAndCheck(what, key, sender, request, signed, preview.gas, 0n);
@@ -192,14 +153,17 @@ async function coSignedPay(what, network, key, guardian, recipient, amount) {
  * and the priority fee: equal exactly when the node's gas is the previewed gas. Returns its
  * status, its block and the account after it. `inBlock`, if given, checks the block first.
  */
-async function settleAction(what, address, sender, request, gas, signed, amount = 0n, inBlock = undefined) {
+async function settleAction(what, address, sender, request, gas, signed, amount = 0n) {
   const submitted = await call("spq_submitTransaction", { transaction: signed.raw });
   check(submitted.hash === signed.hash, `${what}: the node names the transaction ${submitted.hash}, the signer ${signed.hash}`);
   const status = await included(signed.hash);
   const block = await call("spq_getBlock", { block_id: status.inclusion.hash, bodies: true });
-  const body = block.transactions[status.inclusion.position];
+  const body = block.tx_entries[status.inclusion.position].body;
   check(body.version === WALLET_TX_VERSION, `${what}: expected transaction version ${WALLET_TX_VERSION}, got ${body.version}`);
-  inBlock?.(block);
+  const entry = block.tx_entries[status.inclusion.position];
+  check(entry.tx_hash === signed.hash, "block entry names a different transaction");
+  check(entry.sender_signers.length === 1, "expected a single sender signature");
+  check(entry.guardian_signers.length === (request.signingMode === "both" ? 1 : 0), "unexpected guardian count");
   const aboveBase = BigInt(request.price) - BigInt(block.base_price);
   const priorityFee = aboveBase < BigInt(request.priority) ? aboveBase : BigInt(request.priority);
   const fee = BigInt(gas) * (BigInt(block.base_price) + priorityFee);
@@ -219,12 +183,12 @@ async function settleAction(what, address, sender, request, gas, signed, amount 
  * returns the preview, the status, the block and the account after it. `inBlock`, if given,
  * checks the block before the fee.
  */
-async function sendAction(what, key, request, context, inBlock = undefined) {
+async function sendAction(what, key, request, context) {
   const sender = await call("spq_getAccount", { address: key.address });
   const preview = JSON.parse(key.previewAction(JSON.stringify(request), JSON.stringify(context)));
   check(preview.balanceAfter !== null, `${what}: the balance ${sender.balance} does not cover it`);
   const signed = JSON.parse(key.signAction(JSON.stringify(request)));
-  const { status, block, after } = await settleAction(what, key.address, sender, request, preview.gas, signed, 0n, inBlock);
+  const { status, block, after } = await settleAction(what, key.address, sender, request, preview.gas, signed, 0n);
   return { preview, status, block, after };
 }
 
@@ -236,35 +200,17 @@ function offeredPrice(nextBasePrice) {
   return (BigInt(nextBasePrice) * 2n || 1n).toString();
 }
 
-/**
- * Sends `change` (the signer's `ChangeView`, `null` for a field it leaves) from the account of
- * `key`, signed by its owner and, with `guardian`, co-signed by it; checks the block took the fee
- * of the previewed gas, and returns the account after it.
- */
-async function changeConfig(what, network, key, guardian, change) {
+/** Submit a complete replacement signed under the current owner rule. */
+async function changeConfig(what, network, key, proposedConfig) {
   const [tip, sender] = await Promise.all([call("spq_getTip"), call("spq_getAccount", { address: key.address })]);
-  check(sender.config !== null, `${what}: the node reported no config for the account`);
-  const guardianState = guardian === undefined ? undefined : await call("spq_getAccount", { address: guardian.address });
   const request = {
-    network: network.network_id,
-    nonce: sender.nonce,
-    price: offeredPrice(tip.next_base_price),
-    priority: "1",
-    signerSet: guardian === undefined ? "owner" : "both",
-    action: { kind: "changeDefinition", change },
+    network: network.network_id, nonce: sender.nonce, price: offeredPrice(tip.next_base_price),
+    priority: "1", signingMode: "owner", action: { kind: "changeConfig", tripletIndex: 0, proposedConfig },
   };
-  const context = {
-    definition: definitionView(sender.config.in_force),
-    ...(guardianState === undefined ? {} : { guardianDefinition: definitionView(guardianState.config.in_force) }),
-    basePrice: tip.next_base_price,
-    balance: sender.balance,
-  };
-  const preview = JSON.parse(key.previewAction(JSON.stringify(request), JSON.stringify(context)));
-  check(!preview.waits && preview.totalAmount === "0", `${what}: the signer prices a change as transfers`);
-  const signed = JSON.parse(
-    guardian === undefined ? key.signAction(JSON.stringify(request)) : key.coSignAction(JSON.stringify(request), guardian),
-  );
-  const { status, block, after } = await settleAction(what, key.address, sender, request, preview.gas, signed);
+  const { after, status, block, preview } = await sendAction(what, key, request, {
+    basePrice: tip.next_base_price, balance: sender.balance,
+  });
+  check(!preview.waits && preview.totalAmount === "0", "unexpected payment in config preview");
   check(
     after.config.cancel_count === sender.config.cancel_count + 1,
     `${what}: the cancel count went from ${sender.config.cancel_count} to ${after.config.cancel_count}`,
@@ -286,15 +232,8 @@ console.log(`network ${network.network_id}, ${schemes.join(", ")}, ${network.fun
 // One of odd index has a guardian, which co-signs its transfers; the faucet is even, so its
 // owner signs alone.
 const faucetIndex = (network.funded_accounts - 1) & ~1;
-const delays = network.delay_params;
-const faucet = WalletKey.funded(
-  BigInt(network.network_id),
-  faucetIndex,
-  schemes,
-  BigInt(network.block_interval_secs),
-  BigInt(delays.min_transfer_delay_seconds),
-  BigInt(delays.max_transfer_delay_seconds),
-);
+const fundedKey = (index) => WalletKey.funded(BigInt(network.network_id), index, schemes);
+const faucet = fundedKey(faucetIndex);
 const faucetState = await call("spq_getAccount", { address: faucet.address });
 check(faucetState.exists && BigInt(faucetState.balance) > 0n, `funded account ${faucetIndex} holds nothing at ${faucet.address}`);
 console.log(`ok  funded account ${faucetIndex} holds ${faucetState.balance} at ${faucet.address}`);
@@ -309,15 +248,6 @@ check(first.gas === second.gas, "first and second payments must cost the same");
 check(mint.gas === second.gas + 20_000, "the mint costs a new record more than a payment");
 
 const oddIndex = faucetIndex + 1 < network.funded_accounts ? faucetIndex + 1 : faucetIndex - 1;
-const fundedKey = (index) =>
-  WalletKey.funded(
-    BigInt(network.network_id),
-    index,
-    schemes,
-    BigInt(network.block_interval_secs),
-    BigInt(delays.min_transfer_delay_seconds),
-    BigInt(delays.max_transfer_delay_seconds),
-  );
 const odd = fundedKey(oddIndex);
 const account0 = fundedKey(0);
 check(odd.guardian === account0.address, `funded account ${oddIndex} names ${odd.guardian} as its guardian, not account 0`);
@@ -327,19 +257,11 @@ const delayed = await coSignedPay(
   odd,
   account0,
   faucet.address,
-  1_000n,
+  // Even the largest amount can wait. Adding it to the fee here would overflow.
+  (1n << 128n) - 1n,
 );
 
-const NO_CHANGE = {
-  keyHashes: null,
-  threshold: null,
-  transferDelaySeconds: null,
-  ownerDelaySeconds: null,
-  recoveryDelay: null,
-  watchtowers: null,
-  guardian: null,
-};
-const cancel = await changeConfig(`funded account ${oddIndex} cancels its waiting transfer`, network, odd, account0, NO_CHANGE);
+const cancel = await changeConfig("cancel the waiting transfer", network, odd, JSON.parse(odd.setupChange()));
 const canceled = (await call("spq_getTransactionStatus", { hash: delayed.hash })).delayed;
 check(
   canceled?.release_time > cancel.block.timestamp &&
@@ -348,119 +270,35 @@ check(
   `the canceled transfer is ${JSON.stringify(canceled)}`,
 );
 const pendingCancel = cancel.after.config.pending_change;
-check(
-  pendingCancel?.signer_set === "both" && pendingCancel.due === false && cancel.after.config.transfers_blocked,
-  `the cancel waits, and blocks the account's transfers: ${JSON.stringify(cancel.after.config)}`,
-);
-check(
-  pendingCancel.own_due_time >= cancel.block.timestamp + cancel.after.config.in_force.transfer_delay_seconds,
-  `the cancel is due at ${pendingCancel.own_due_time}, before its block's ${cancel.block.timestamp} and the transfer delay`,
-);
-console.log(`ok  the canceled transfer is ${canceled.outcome}, and the account's transfers wait until ${pendingCancel.own_due_time}`);
+check(pendingCancel?.triplet_index === 0, "missing pending cancellation");
+const delay = oddIndex % 4 === 3 ? 1800 : 600;
+check(pendingCancel.own_due_time === cancel.block.timestamp + delay, "unexpected config deadline");
 
-const watchtower = delays.watchtowers[0];
-check(watchtower !== undefined, "the network lists no watchtower");
-const changed = await changeConfig("the account made here follows a watchtower", network, own, undefined, {
-  ...NO_CHANGE,
-  ownerDelaySeconds: 60,
-  watchtowers: [watchtower],
+const watcherSeed = webcrypto.getRandomValues(new Uint8Array(seedLength(schemes[0])));
+const watcher = WalletKey.fromSeed(schemes[0], "0x" + Buffer.from(watcherSeed).toString("hex"));
+await pay("fund a watcher", network, faucet, watcher.address, 10_000_000n);
+const optedIn = await changeConfig("enable alerts", network, watcher, {
+  ...JSON.parse(watcher.setupChange()), thresholdAsWatcher: 1,
 });
-const inForce = changed.after.config.in_force;
-check(
-  inForce.owner_delay_seconds === 60 && inForce.watchtowers.length === 1 && inForce.watchtowers[0] === watchtower,
-  `with no owner delay the change is in force at once, and the config in force is ${JSON.stringify(inForce)}`,
-);
+check(optedIn.after.config.in_force.threshold_as_watcher === 1, "watcher threshold is disabled");
+const changed = await changeConfig("follow a watcher", network, own, {
+  ...JSON.parse(own.setupChange()), watchers: [watcher.address],
+});
+check(changed.after.config.in_force.watchers[0] === watcher.address, "missing watcher");
 
-// The watchtower is a funded account of even index, below the faucet.
-let towerIndex = faucetIndex - 2;
-while (towerIndex >= 0 && fundedKey(towerIndex).address !== watchtower) towerIndex -= 2;
-check(towerIndex >= 0, `no funded account of even index is the watchtower ${watchtower}`);
-const tower = fundedKey(towerIndex);
-const [alertTip, towerBefore] = await Promise.all([call("spq_getTip"), call("spq_getAccount", { address: tower.address })]);
-// A run before this one may have left an alert active: this one rises above it.
-const activeBefore =
-  towerBefore.alert !== null && towerBefore.alert !== undefined && towerBefore.config?.timestamp < towerBefore.alert.expires_at
-    ? towerBefore.alert
-    : undefined;
-const level = (activeBefore?.level ?? 0) + 1;
-check(
-  level <= delays.alert_delays_seconds.length,
-  `the watchtower's alert is at its top level until ${activeBefore?.expires_at}: run again after that`,
-);
-const step = delays.alert_delays_seconds[level - 1];
-const raised = await sendAction(
-  `funded account ${towerIndex}, a watchtower, raises an alert`,
-  tower,
-  {
-    network: network.network_id,
-    nonce: towerBefore.nonce,
-    price: offeredPrice(alertTip.next_base_price),
-    priority: "1",
-    signerSet: "owner",
-    action: { kind: "alert", level },
-  },
-  {
-    ...(towerBefore.config === null ? {} : { definition: definitionView(towerBefore.config.in_force) }),
-    basePrice: alertTip.next_base_price,
-    balance: towerBefore.balance,
-  },
-);
-// The node keeps an alert's first raise only while it is active at the raising block's time.
-const raisedAt =
-  activeBefore !== undefined && raised.block.timestamp < activeBefore.expires_at
-    ? activeBefore.raised_at
-    : raised.block.timestamp;
-const alert = raised.after.alert;
-check(
-  alert?.level === level &&
-    alert.raised_at === raisedAt &&
-    alert.expires_at === raisedAt + step,
-  `the watchtower records the alert ${JSON.stringify(alert)}, not level ${level} raised at ${raisedAt} for ${step} s`,
-);
-console.log(
-  `ok  the watchtower raised level ${level}: gas ${raised.preview.gas}, block ${raised.status.inclusion.height}, until ${alert.expires_at}`,
-);
+const tip = await call("spq_getTip");
+const raised = await sendAction("raise the two-hour alert", watcher, {
+  network: network.network_id, nonce: optedIn.after.nonce, price: offeredPrice(tip.next_base_price),
+  priority: "1", signingMode: "owner", action: { kind: "alert", level: 3 },
+}, { basePrice: tip.next_base_price, balance: optedIn.after.balance });
+check(raised.after.alert?.level === 3 && raised.after.alert.level_set_at === raised.block.timestamp, "incorrect alert");
 
-const [followerTip, follower] = await Promise.all([call("spq_getTip"), call("spq_getAccount", { address: own.address })]);
-// The node applies the alert as it stands at the transfer's block. One that ends within a few
-// block intervals may be over by then, and the transfer would be paid at once: not this check.
-const alertLeft = alert.expires_at - follower.config.timestamp;
-if (alertLeft < 4 * network.block_interval_secs) {
-  // Not a pass: the run checked everything but the follower's wait, and exits with 2 to say so.
-  console.log(`--  the alert ends in ${alertLeft} s, too soon to check a follower's wait: run again after it ends`);
-  process.exitCode = 2;
-} else {
-  // The wallet passes `waits`: the signer reads only the definition, which has no transfer delay.
-  const followed = await sendAction(
-    "the account made here pays while its watchtower's alert is active",
-    own,
-    {
-      network: network.network_id,
-      nonce: follower.nonce,
-      price: offeredPrice(followerTip.next_base_price),
-      priority: "1",
-      signerSet: "owner",
-      action: { kind: "transfers", transfers: [{ recipient: faucet.address, amount: "1000" }] },
-    },
-    {
-      definition: definitionView(follower.config.in_force),
-      waits: true,
-      basePrice: followerTip.next_base_price,
-      balance: follower.balance,
-    },
-    (block) =>
-      check(
-        block.timestamp < alert.expires_at,
-        `the alert ended at ${alert.expires_at}, before the follower's block at ${block.timestamp}: run again`,
-      ),
-  );
-  const queued = followed.status.delayed;
-  check(
-    queued?.outcome === null && queued.release_time >= followed.block.timestamp + step,
-    `the follower's transfer is ${JSON.stringify(queued)}, not waiting ${step} s from its block's ${followed.block.timestamp}`,
-  );
-  console.log(
-    `ok  the follower's transfer waits until ${queued.release_time}, ${queued.release_time - followed.block.timestamp} s after its block`,
-  );
-  console.log("ok  every payment, change and alert was included at the gas the signer previewed");
-}
+const afterAlert = await call("spq_getTip");
+const followed = await sendAction("pay under an active alert", own, {
+  network: network.network_id, nonce: changed.after.nonce, price: offeredPrice(afterAlert.next_base_price),
+  priority: "1", signingMode: "owner",
+  action: { kind: "transfers", tripletIndex: 0, transfers: [{ recipient: faucet.address, amount: "1000" }] },
+}, { waits: true, basePrice: afterAlert.next_base_price, balance: changed.after.balance });
+const queued = followed.status.delayed;
+check(queued?.outcome === null && queued.release_time === followed.block.timestamp + 7200, "wrong follower release time");
+console.log("ok  fees match the signer preview and the follower waits exactly two hours");

@@ -201,13 +201,18 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 continue;
             }
             if let Some(transaction) = self.pending.unhold(entry) {
-                ops.push(WriteOp::PutTx { transaction });
+                ops.push(WriteOp::PutTx {
+                    tx_hash: *tx_hash,
+                    transaction,
+                });
             } else if let Some(transaction) = self.waiting.get(*tx_hash) {
                 ops.push(WriteOp::PutTx {
+                    tx_hash: *tx_hash,
                     transaction: transaction.clone(),
                 });
             } else if let Some(transaction) = candidate_tx(tx_hash) {
                 ops.push(WriteOp::PutTx {
+                    tx_hash: *tx_hash,
                     transaction: transaction.clone(),
                 });
             }
@@ -291,14 +296,12 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         // reading the next transaction.
         let signed = self.storage.map_txs(&selected, |copy| {
             let transaction = copy.expect("a pool transaction is stored with its signatures");
-            let entry = TxListEntry::of_transaction(&transaction);
-            (transaction.into_body(), entry)
+            let entry = TxListEntry::of_transaction(&transaction, self.config.network);
+            (transaction.body, entry)
         });
         let signed_bodies: Vec<SignedBody<'_>> = signed
             .iter()
-            .map(|(body, entry)| {
-                SignedBody::from_entry(body, entry).expect("one key per signing role")
-            })
+            .map(|(body, entry)| SignedBody::from_entry(body, entry))
             .collect();
         // The one failure is the release phase's: no block on this tip at this time.
         let fields = self

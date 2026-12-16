@@ -165,7 +165,7 @@ pub async fn read_message<R: AsyncRead + Unpin>(
 
 #[cfg(test)]
 mod tests {
-    use ledger_core::{BySignerSet, PublicKey, SignatureScheme};
+    use ledger_core::{PublicKey, RoleLists, SignatureScheme};
     use starknet_pq_p2p::hash::{BlockHash, TxHash};
     use starknet_pq_p2p::message::{BlockTxHashes, BlockTxHashesReply};
     use starknet_pq_p2p::tx_list_entry::TxListEntry;
@@ -199,10 +199,12 @@ mod tests {
                     .take(8_192)
                     .map(|i| TxListEntry {
                         tx_hash: TxHash::from([i; 32]),
-                        keys: BySignerSet::Owner(
-                            PublicKey::new(SignatureScheme::SlhBlake2s128s, &[0; 32]).unwrap(),
-                        )
-                        .into(),
+                        keys: RoleLists::from_single_signers(
+                            Some(
+                                PublicKey::new(SignatureScheme::SlhBlake2s128s, &[0; 32]).unwrap(),
+                            ),
+                            None,
+                        ),
                     })
                     .collect(),
             }],

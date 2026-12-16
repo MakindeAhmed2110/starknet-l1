@@ -133,7 +133,7 @@ pub const AUTHORIZATION_LIST_TAG: DomainTag = DomainTag::new("SNPQ/AUTHORIZATION
 pub const AUTHORIZATION_ENTRY_BYTES: usize = 2 * DIGEST_LEN;
 
 /// What a proof states of one signature (design §8.1): a key with hash `key_hash` signed the
-/// transaction `tx_hash`. The key hash is the one an account's definition holds in the state.
+/// transaction `tx_hash`. The key hash identifies the tagged public key that signed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct AuthorizationEntry {
     pub tx_hash: TxHash,

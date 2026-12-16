@@ -1,11 +1,11 @@
 //! What a prover takes of one block (design §8.2, §8.3): the record of each transaction and
-//! the signatures a proof covers. A transaction is covered only when every signature it
-//! carries is of [`PROVEN_SCHEME`]; one with a signature of another scheme the network accepts
-//! is not covered, and nodes fetch it whole.
+//! the signatures a proof covers. A transaction needs both a representable signer
+//! layout and signatures entirely under [`PROVEN_SCHEME`]. Other transactions travel whole.
 
 use circuit_proofs::TxSignature;
 use starknet_pq_p2p::authorization_record::{AuthorizationRecord, SignerKeys, record_of};
 use starknet_pq_p2p::transaction::Transaction;
+use starknet_pq_p2p::units::NetworkId;
 
 use crate::chain_prover::PROVEN_SCHEME;
 
@@ -15,7 +15,7 @@ pub(crate) struct BlockAuthorizations {
     /// One per transaction, in block order.
     pub(crate) records: Vec<AuthorizationRecord>,
     /// The signatures of the covered transactions, in block order, and within a transaction
-    /// the owner's, then the custodian's: the order of the entries (design §8.3).
+    /// sender keys, then guardian keys in list order (design §8.3).
     pub(crate) signatures: Vec<TxSignature>,
 }
 
@@ -23,6 +23,7 @@ pub(crate) struct BlockAuthorizations {
 /// whose keys that signed each are `block_signer_keys`, as the node found them when it
 /// executed the block, one per transaction: the caller checks that, and a mismatch panics here.
 pub(crate) fn block_authorizations(
+    network: NetworkId,
     transactions: &[Transaction],
     block_signer_keys: &[SignerKeys],
 ) -> BlockAuthorizations {
@@ -43,12 +44,14 @@ pub(crate) fn block_authorizations(
         .zip(&records)
         .filter(|(_, record)| **record != AuthorizationRecord::NotCovered)
         .flat_map(|(transaction, _)| {
-            let Transaction::Action { authorization, .. } = transaction;
-            let tx_hash = transaction.tx_hash();
-            authorization.iter().map(move |signature| TxSignature {
-                tx_hash,
-                authorization: signature.clone(),
-            })
+            let tx_hash = transaction.tx_hash(network);
+            transaction
+                .authorization
+                .entries()
+                .map(move |(_, signature)| TxSignature {
+                    tx_hash,
+                    authorization: signature.clone(),
+                })
         })
         .collect();
     BlockAuthorizations {

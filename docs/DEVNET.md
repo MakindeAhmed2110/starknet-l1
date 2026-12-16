@@ -157,6 +157,11 @@ is not published).
 `POST /v0`, with parameters by name and batches of up to 50 calls. The default 1 MiB HTTP limit
 covers the entire request, including a batch. Larger requests receive HTTP 413. Each hex
 transaction must also fit the protocol byte limit or the call returns `-32602`.
+
+The default 4 MiB response limit also covers the entire batch. If several
+`spq_getBlock` calls together exceed it (`-32011`), split the batch. If a single
+response is too large (`-32008`), request fewer optional fields.
+
 `GET /health` answers 200
 while no header sync or block download from a peer is under way and the tip is the best block
 the node stores, and 503 otherwise, for a load balancer. Startup runs fork choice on the stored
@@ -180,12 +185,49 @@ the tip is another block. `spq_getNetwork` and `spq_getBlock` name no tip and ta
 
 | Method | Parameters | Result |
 |---|---|---|
-| `spq_getNetwork` | none | `api_version`, `network_id`, `genesis_hash`, `schemes` (enabled numeric wire IDs in increasing order, 1 for SHA2-128s, 2 for BLAKE2s-128s, 3 for BLAKE2s-128f, 4 for SHA2-128f), `tx_versions` (accepted transaction versions in strictly increasing order, currently `[1]`), `block_interval_secs`, `max_future_timestamp_secs`, `funded_accounts` (of all the schemes together; with `k` schemes, index `i` of the scheme at position `j` of `schemes` is funded when `i * k + j < funded_accounts`), `node_commit` (`null` unless the build was given `SPQ_NODE_COMMIT`), and `delay_params`, what the rules of delays, alerts and config changes read: `min_transfer_delay_seconds` (the shortest an account with a guardian may set), `max_transfer_delay_seconds`, `max_owner_delay_seconds`, `max_recovery_delay_seconds` (besides "never"), `alert_delays_seconds` (the delay of each level, level 1 first), `watchtowers` (the whitelist, in increasing order), `max_config_change_tip` and `max_alert_tip` (the most each names as its priority, per unit of gas, in base units), and `block_release_gas_limit` |
+| `spq_getNetwork` | none | `api_version`, `network_id`, `genesis_hash`, `schemes`, `tx_versions`, `block_interval_secs`, `max_future_timestamp_secs`, `funded_accounts`, `node_commit` and `delay_params` |
 | `spq_getTip` | none | `hash`, `height`, `timestamp`, `next_base_price` |
-| `spq_getAccount` | `address`, `at` | `tip`, `address`, `exists`, `balance`, `nonce`, `config` (always present, including for an unknown address, whose initial key hash is the address itself; its `timestamp`, the tip's, the time the node judges a submitted transaction at, and at that time: the `stored` config, the config `in_force`, each with `key_hashes`, `threshold`, `transfer_delay_seconds`, `owner_delay_seconds`, `recovery_delay_seconds` (`null` when the guardian alone changes nothing), `watchtowers` and `guardian` (`null` for an account without one); the `cancel_count`; the `pending_change`, the change it requested last or `null`, with the fields its `change` sets and no other (a `recovery_delay_seconds` or `guardian` of `null` there clears it), its `signer_set`, `requested_at`, `own_due_time`, `held_until` (while alerts of the watchtowers the `stored` config names hold it, before its own due time or after, when the last of them ends; else `null`) and whether it is `due`; and `transfers_blocked`, true while that change is not due), `alert` (`null` for an account that never raised one; else its last alert, active or expired: its `level`, `raised_at`, the timestamp of the block that first raised it, and `expires_at`, `raised_at` plus the level's step, the first block timestamp at which it is not active) |
+| `spq_getAccount` | `address`, optional `at` | `tip`, `address`, `exists`, `balance`, `nonce`, `config` and `alert` |
 | `spq_submitTransaction` | `transaction`: the canonical encoding, as hex | `hash`, and `status`: `pool`, `waiting` or `included` |
 | `spq_getTransactionStatus` | `hash`, `at` | `tip` and `inclusion`. A transaction outside the current chain returns `inclusion: null` and no other fields besides `tip`. An inclusion gives `hash`, `height`, zero-based `position` and `depth`. The separate `delayed` field is null unless this transaction requested a delayed transfer. Otherwise it gives `release_time`, `outcome`, `reason` and `release_block` as described below. |
-| `spq_getBlock` | `block_id`: a hash, a height on the current chain or `"latest"`; `bodies`; `releases`; `raw` | `hash`, `height`, `parent_hash`, `timestamp`, `gas_used`, `base_price`, `reward_address`, `tx_list_commitment`, `release_commitment` (the root over each final `tx_hash` and its accepted or rejected outcome in release order), `difficulty_target` (the header's target in Bitcoin's compact form, `bits`, as eight hex digits), `tx_hashes`, `tx_key_hashes` (in the same order, the hashes of the keys that signed the block's copy of each, as its transaction list names them: the `owner`'s, `null` for a recovery, which the guardian signs alone, and the `guardian`'s, `null` when the guardian did not sign), and with `bodies` the decoded `transactions` (each with its `hash` and its body's fields as the ledger writes them: its numeric `version`, `sender`, `nonce`, `price`, `priority`, `signer_set` (`owner`, `both` or `guardian`), and its `action`, an object of one field named for the action, which holds what that action carries: `transfers` holds the list of transfers, each a `recipient` and an `amount`; `change_definition` holds the fields the change sets and no other, as `spq_getAccount`'s `pending_change` gives them; `alert` holds a positive level from the network's table; and for a transfer in a block of the current chain its `effect` (`paid` or `delayed`, otherwise `null`). Read the current schedule from `spq_getTransactionStatus`. The entry also includes its `metadata`, 32 bytes as hex, or `null` for none), which is `null` if the node does not hold every body of the block; with `releases`, the `releases` array in commitment order, each entry containing only `tx_hash` and `outcome` (`accepted` for payment or `rejected` for cancellation or insufficient funds). A reschedule updates transaction status and adds no entry. The array is empty for genesis and `null` off the current chain. With `raw`, beside the decoded fields and with or without `bodies`, the canonical bytes as hex: `raw_header`, the header's encoding, whose hash under the tag `SNPQ/BLOCK/v0` is `hash`, and `raw_bodies`, each transaction body's encoding in block order, whose hash under the tag `SNPQ/TX/ACTION/v0` is the entry of `tx_hashes` at the same position (a body has no authorization, so it is not what `spq_submitTransaction` takes), which is `null` if the node does not hold every body of the block, and `raw_aux_pow`, the encoding of the block's AuxPoW, its proof of work, which commits to `hash` and meets the header's difficulty target, and is `null` for genesis, which has none; the whole result is `null` for a block the node does not store |
+| `spq_getBlock` | `block_id` (hash, canonical height or `"latest"`), optional `bodies`, `releases` and `raw` flags | `hash`, `height`, `parent_hash`, `timestamp`, `gas_used`, `base_price`, `reward_address`, `difficulty_target` (compact target as eight hex digits prefixed with `0x`), `tx_list_commitment`, `release_commitment` and `tx_entries`. An unknown block returns `null`. |
+
+**Network.** `schemes` and `tx_versions` give enabled IDs in ascending order.
+Version 1 is supported. The scheme IDs are 1 for SHA2-128s, 2 for BLAKE2s-128s,
+3 for BLAKE2s-128f and 4 for SHA2-128f. With `k` schemes, index `i` of scheme
+position `j` is funded when `i * k + j < funded_accounts`. `node_commit` is
+null unless built with `SPQ_NODE_COMMIT`. `delay_params` gives the priority
+caps `max_config_change_tip` and `max_alert_tip` and the `block_release_gas_limit`.
+Triplet `delay` and alert `level` use the same [delay tags](agents/ACCOUNT_TX_DESIGN.md#triplet-encoding).
+For example, tag 8 means one week. Alert transactions accept 3 through 9 or 0 to
+clear. A cleared alert appears as `null` on the account.
+
+**Account.** The `config` object always includes `in_force`, `cancel_count` and
+`pending_change`. The active policy contains `keys`, `transfer_triplets`,
+`change_config_triplets`, `guardian`, `watchers`, `threshold_as_guardian` and
+`threshold_as_watcher`. Each logical key has ordered `slots` with `scheme_type`
+and `public_key`. Initial keys are null. A triplet contains `guardian_required`,
+`owner_threshold` and `delay`. A null role threshold disables that role.
+
+A pending change blocks outgoing transfers. It has `triplet_index`, `proposed_config`,
+`requested_at`, `own_due_time` and `expected_activation_at`. The last field
+includes eligible watcher raises known at this tip. Once active, the proposal
+appears in `in_force` and `pending_change` is null. The account's own `alert` is
+null or contains `level` and `level_set_at`.
+
+**Block.** Entries give `tx_hash`, `sender_signers` and `guardian_signers`.
+Each signer has `scheme_type` and `public_key`. The optional flags add the following.
+
+- `bodies` adds `body` per entry. It includes `version`, `sender`, `nonce`, `price`,
+  `priority`, nullable `metadata` and `action`. A `transfer` adds `triplet_index`
+  and `transfers`. A `change_config` adds `triplet_index` and `proposed_config`.
+  An `alert` adds `level`. Use transaction status for the release schedule.
+- `releases` returns final `tx_hash` and `outcome` pairs in commitment order.
+  A reschedule updates status only. The list is empty at genesis and null off chain.
+- `raw` adds `raw_header`, `raw_bodies` in transaction order and `raw_aux_pow`
+  (null at genesis). An unavailable body has a null slot. The signing hash
+  uses the little-endian network ID followed by the encoded body under
+  `SNPQ/TX/ACTION/v0`. Submission also needs the two authorization lists.
 
 A transaction refusal carries a code, a symbolic message and any details in the table below.
 An invalid transaction parameter, including malformed or oversized hex, gives `-32602`
@@ -196,33 +238,44 @@ should check for inclusion after a submission returns an internal error.
 
 | Code | Name | `data` |
 |---|---|---|
-| 1 | `MALFORMED_TRANSACTION`: the bytes do not decode, or not canonically | |
-| 2 | `INVALID_SIGNATURE` | |
-| 3 | `NEVER_INCLUDABLE`: no block can include it | |
-| 4 | `NONCE_EXPIRED`: the nonce is below the account's | `expected_nonce` |
-| 5 | `NONCE_AHEAD`: the nonce is above the account's, which has one live transaction | `expected_nonce` |
-| 7 | `BALANCE_NOT_COVERED`: the balance does not cover the most it can cost | |
-| 8 | `POOL_FULL` | |
-| 9 | `MARGIN_NOT_MET`: the account's pool transaction is not outbid in both price and priority | `pool_tx` |
-| 10 | `WAITING_FULL` | |
-| 11 | `RULE_NOT_MET`: a rule of execution without a code of its own refuses it at the tip, such as a key that is not the account's. One that reads the state may pass later; one that reads only the transaction and the network's parameters never does | `rule` |
-| 14 | `ARITHMETIC_OVERFLOW` during transaction validation | |
-| 15 | `EMPTY_TRANSFER_LIST` when a transfer names no recipient | |
-| 16 | `ZERO_TRANSFER_AMOUNT` when any amount is zero | |
-| 31 | `TRANSFER_BLOCKED`: the account's pending config change is not due (`spq_getAccount` says when it is) | |
-| 32 | `CHANGE_WEAKER_THAN_PENDING`: a config change signed by a weaker signer set than the pending one, which is not due | `pending_signer_set` |
-| 33 | `CHANGE_INSIDE_SPACING`: a config change of the pending one's signer set before the spacing after it ends | `spacing_end` (a timestamp, in seconds since the Unix epoch) |
-| 34 | `SIGNER_SET_NOT_ALLOWED`: the body's signer set is not one its action may have on the account | `signer_set` |
-| 35 | `PRIORITY_ABOVE_CAP`: a config change or an alert whose priority is above the network's cap for its kind | `priority`, `cap` (each per unit of gas, in base units) |
-| 36 | `WATCHTOWER_NOT_ON_WHITELIST`: a config names it, or it sent an alert | `watchtower` |
-| 37 | `CONFIG_NAMES_ITSELF`: a config names its own account as its guardian or a watchtower | |
-| 38 | `ALERT_LEVEL_NAMES_NO_STEP`: an alert to a level that names no step of the network's table, such as level 0 | `level` |
-| 39 | `ALERT_NOT_ABOVE_ACTIVE`: the alert's step is not above the sender's active alert's | `active_level` |
-| 41 | `RECOVERY_OFF`: a recovery, a config change the guardian signs alone, on an account whose recovery delay is never | |
-| 20 | `TIP_MOVED`: a read pinned with `at`, at another tip | `tip` |
+| 1 | `MALFORMED_TRANSACTION` |  |
+| 2 | `INVALID_SIGNATURE` | `role`, `signature_index` |
+| 3 | `DUPLICATE_SIGNER` | `role`, `signature_index` |
+| 4 | `INVALID_SIGNATURE_ORDER` | `role`, `signature_index` |
+| 5 | `SIGNATURE_COUNT_MISMATCH` | `role`, `expected`, `actual` |
+| 6 | `UNAUTHORIZED_KEY` | `role`, `signature_index` |
+| 7 | `WRONG_SIGNATURE_SCHEME` | `role`, `signature_index` |
+| 8 | `ROLE_DISABLED` | `role` |
+| 9 | `INVALID_TRIPLET_INDEX` |  |
+| 10 | `NONCE_EXPIRED` | `expected_nonce` |
+| 11 | `NONCE_AHEAD` | `expected_nonce` |
+| 12 | `BALANCE_NOT_COVERED` |  |
+| 13 | `PRIORITY_ABOVE_CAP` | `priority`, `cap` |
+| 14 | `ARITHMETIC_OVERFLOW` |  |
+| 15 | `EMPTY_TRANSFER_LIST` |  |
+| 16 | `ZERO_TRANSFER_AMOUNT` |  |
+| 17 | `TRANSFER_BLOCKED` |  |
+| 18 | `INVALID_ACCOUNT_CONFIG` |  |
+| 19 | `CHANGE_DELAY_LONGER_THAN_PENDING` |  |
+| 20 | `CHANGE_REPLACEMENT_TOO_EARLY` | `replacement_allowed_at` |
+| 21 | `INVALID_ALERT_LEVEL` |  |
+| 22 | `ALERT_LEVEL_UNCHANGED` |  |
+| 23 | `ALERT_LOWERING_TOO_EARLY` | `lowering_allowed_at` |
+| 24 | `POOL_FULL` |  |
+| 25 | `WAITING_FULL` |  |
+| 26 | `MARGIN_NOT_MET` | `pool_tx` |
+| 27 | `REPLACEMENT_NOT_ALLOWED` | `pool_tx` |
+| 28 | `TIP_MOVED` | `tip` |
 
-The signature is checked once the bytes decode and before the node's own checks, so a
-transaction with a bad signature and a spent nonce is `INVALID_SIGNATURE`. A price below the next base price can
+An empty data column means the error omits `data`. Roles are `owner`, `guardian`
+or `watcher`. Signature indices are zero-based within a role. A pool hash may be
+null. Both `replacement_allowed_at` and `lowering_allowed_at` are inclusive Unix
+timestamps. Code 19 compares base delays on chain. Codes 26 and 27 concern the
+local pool.
+
+The RPC checks the decoded body and signatures before local admission. Signing
+for a different network changes the hash and fails signature verification.
+A price below the next base price can
 leave the transaction in the pool. Submission reports placement at that moment. An absent
 inclusion cannot tell a client whether the node still holds the transaction.
 
@@ -251,46 +304,30 @@ version 1. An older database can pass the startup check and then fail when
 reading release or status entries or disconnecting a block. Start with a fresh
 development chain for this layout.
 
-Every devnet has the same delays: a shortest transfer delay of 3 minutes for an account with a
-guardian, a longest of 2 days, deadlines in exact seconds, alert steps of 5, 10 and 20
-minutes, and 365 days for the longest owner delay and the longest recovery delay. The shortest
-delay is above the 60 seconds a block may be stamped ahead, so a producer cannot skip it.
-
-Genesis funds each account at the hash of its original public key. An address with no stored
-config has that one key, threshold 1, no delays, no guardian or watchtowers, and recovery off.
+Genesis funds addresses derived from the original public keys. The initial
+policy permits immediate owner-only transfers and changes. Its guardian
+threshold is one and watcher authority starts disabled. All deadlines use
+exact seconds. An account may opt into issuing alerts, follow up to six
+watchers and set separate triplets for transfers and changes.
 The node accepts transaction version 1, speaks peer protocol 1 and uses storage
 format 1. Run matching builds of the nodes and wallets.
 
-Even-indexed accounts pay immediately. At nonce 0 the owner of each odd-indexed account
-installs account 0 as guardian and sets the delays. The initial owner delay is zero, so the
-policy applies by the next block. Account 0 can co-sign without sending a transaction first.
-Both keys sign each payment. The transfer waits at least 3 minutes and the first block at or
-after its due time releases it unless it was canceled or lacks funds.
+Even accounts pay immediately. The simulator installs a policy on odd accounts
+at nonce zero. The change takes effect immediately. Account 0 co-signs their
+payments. The transfer and owner-only change rows wait ten minutes for an
+index of 1 modulo 4 and thirty minutes for 3 modulo 4.
 
-Account 5, one of these, is the one account with recovery on: its guardian, account 0, may replace
-its keys alone, the network's shortest transfer delay (its owner delay, the shortest recovery delay
-it may set) after the block that requests it. Its recovery key is derived as the funded keys are,
-under another tag (`RECOVERY_KEY_TAG` in `crates/starknet-pq-devnet/src/chain_params.rs`), so anyone
-can derive it too. At nonce 1 after setup, account 0 signs a recovery alone. That change makes the
-recovery key the account's one key, at a threshold of 1. Like every change it cancels the account's
-waiting payments, and the transaction simulator sends nothing from the account until it is due; it
-then signs the account's payments with the recovery key, with account 0's. When it starts, the
-simulator logs the account it recovers (`the transaction simulator recovers this account by its
-guardian account=5 address=… recovery_key_hash=… nonce=1`), so that `spq_getAccount` can show the
-recovery: a `pending_change` whose `signer_set` is `guardian`, `due` once in force, and the recovery
-key alone in the config `in_force`. A devnet of fewer than 6 accounts has no account 5, and no
-recovery.
+Account 5 adds a second change row. Account 0 can sign it alone to install
+a recovery key. At nonce 1 the simulator submits this replacement and waits
+for activation. The pending proposal has `triplet_index` 1. After activation,
+the new key in `in_force` signs transfers together with account 0. Networks
+with fewer than six funded accounts skip this case.
 
-Every fourth funded account, those of index 3 modulo 4, waits ten block intervals instead, held
-within the network's transfer delays (at least the shortest, so 3 minutes under 18-second blocks,
-and at most 2 days, the longest), for its transfers and for its owner's config changes, so that the
-transaction simulator can cancel its payments. Once a block includes one, the simulator sends that
-account's next transaction ahead of the other accounts' turns: a config change that changes nothing,
-signed by the account's key alone. Like every change it raises the account's cancel count, and the
-release phase that reaches the payment drops it as canceled
-(`spq_releases_total{effect="dropped_canceled"}`). A node refuses the account's transfers until the
-change is due, that long delay after its block, and the transaction simulator sends nothing from the
-account while the node shows that change not yet due.
+For accounts at index 3 modulo 4 the simulator exercises cancellation. Once
+a block includes a transfer, the simulator sends the
+account's current policy again. This increments the cancel count and the next
+examination of the transfer drops it (`spq_releases_total{effect="dropped_canceled"}`).
+The simulator waits for the change to activate before issuing another payment.
 
 The same accounts then overdraw: a payment of 1,000,000,000 and, once a block includes it and again
 ahead of the other accounts' turns, a transfer from the account to itself of all its balance but the
@@ -303,17 +340,17 @@ the second first, both being due in the same second, it pays both, the second to
 The transaction simulator sends nothing from the account until neither waits or its balance covers
 both again.
 
-The network's watchtowers, the only accounts whose alerts it takes and the only ones a config may
-name as watchtowers (code 36 otherwise), are up to three funded accounts: those of even index just
-below the last one of even index, account 0 left out (504, 506 and 508 of 512; 248, 250 and 252 of
-256). A devnet of 5 to 8 accounts has as many as fit above account 0, and one of 2 to 4 has none.
-Each signs alone, and anyone can derive its key. The devnet's transaction simulator sends no alert;
-the accounts are at the top of the funded range so that a person can use them next to it.
+To issue an alert, install a policy with a positive `threshold_as_watcher`.
+A follower must name this address in its own `watchers`. Upload an alert
+with a level from 3 through 9. It persists until the watcher changes it.
+A decrease or clear (level 0) requires waiting the current level's duration
+from `level_set_at`. Any strict increase takes effect immediately.
 
 To use funded accounts by hand next to the devnet's transaction simulator, start it with
 `--tx-simulator-accounts N` (`TX_SIMULATOR_ACCOUNTS=N scripts/devnet.sh`): it pays between the first
-`N` funded accounts only, and neither spends from the others nor pays them. With `N` the funded
-count less twelve (500 of 512), that leaves the watchtowers to people too.
+`N` funded accounts only, and neither spends from the others nor pays them. Use `funded_accounts`
+from `spq_getNetwork` minus twelve for `N`. With the local default of 256 funded accounts,
+`TX_SIMULATOR_ACCOUNTS=244` leaves accounts 244 through 255 free for manual testing.
 
 Several transaction simulators can run on one network when each pays between a range of the
 funded accounts of its own: `--tx-simulator-first-account F --tx-simulator-accounts N` pays between
@@ -370,7 +407,7 @@ The others are gauges.
 | `spq_blocks_invalid_total{validation}` | blocks that failed `stateless` or `state` validation |
 | `spq_chain_blocks_connected_total`, `spq_chain_blocks_disconnected_total` | blocks that joined the chain, a block again each time it joins, and blocks reverted off it |
 | `spq_chain_txs_connected_total`, `spq_chain_txs_disconnected_total` | the transactions of those blocks; their difference is what the chain gained |
-| `spq_releases_total{effect}` | delayed transfers the release phases of those blocks examined, by what they did with each: `released`, `rescheduled` (an alert of a watchtower moved it later), `dropped_canceled` (a config change of the sender canceled it) or `dropped_insufficient_funds` |
+| `spq_releases_total{effect}` | delayed transfers the release phases of those blocks examined, by what they did with each: `released`, `rescheduled` (a watcher alert moved it later), `dropped_canceled` (a config change of the sender canceled it) or `dropped_insufficient_funds` |
 | `spq_block_interval_seconds` | histogram: the time between the timestamps of a block that joined the chain and of its parent, to the second; the first block after genesis is not measured |
 | `spq_messages_total{message, direction}`, `spq_message_bytes_total{message, direction}` | protocol messages `received` and `sent`, and the bytes they took on the wire, by kind of message (`Txs`, `BlockAnnounce`, …) |
 | `spq_message_handling_seconds_total{message}` | time the node took to handle the messages it received, by kind: for `Txs` it is mostly signature verification, for `BlockAnnounce` and `BlockTxHashes` validation and execution |

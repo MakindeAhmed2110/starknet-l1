@@ -8,7 +8,9 @@
 //! ([`crate::release_outcome`]). It charges nothing: the request of each transfer paid for
 //! the weight of its row.
 
-use ledger_core::{DelayedTransferKey, delayed_transfer_weight, due, transfer_wait_seconds};
+use std::collections::HashMap;
+
+use ledger_core::{DelayedTransferKey, ReleaseDecision, delayed_transfer_weight, release_decision};
 
 use crate::block_state::BlockState;
 use crate::release_outcome::{ReleaseEffect, ReleaseListEntry};
@@ -16,7 +18,7 @@ use crate::storage::StateStorage;
 use crate::transaction::Amount;
 use crate::tx_execution::{
     BrokenInvariant, ExecutionParams, TxFailure, check_block_timestamp, delayed_total_of,
-    longest_active_alert_step_seconds, pay, stored_config_in_force,
+    load_watchers, pay,
 };
 
 /// The least key: the head of the queue is the first row at or after it.
@@ -80,28 +82,31 @@ pub(crate) fn run_release_phase(
         budget = budget_left;
         let tx_hash = delayed_transfer.tx_hash();
         let sender_address = delayed_transfer.sender();
-        let config = stored_config_in_force(state, params, now, sender_address)?
+        let config = state
+            .account_config(sender_address)
             .ok_or(BrokenInvariant::DelayedTransferSenderHasNoConfig { tx_hash })?;
         state
             .delete_delayed_transfer(key)
             .map_err(BrokenInvariant::DelayedQueue)?;
-        let effect = if delayed_transfer.cancel_count() != config.cancel_count {
-            ReleaseEffect::DroppedCanceled
-        } else {
-            let active_alert_step_seconds =
-                longest_active_alert_step_seconds(state, params, now, &config.definition)?;
-            let release_point = due(
-                delayed_transfer.requested_at(),
-                transfer_wait_seconds(&config.definition, active_alert_step_seconds),
-            );
-            if release_point > now {
+        let mut watchers = HashMap::new();
+        if delayed_transfer.cancel_count() == config.cancel_count().0 {
+            load_watchers(state, &config, &mut watchers);
+        }
+        let effect = match release_decision(&delayed_transfer, &config, now, |address| {
+            &watchers[&address]
+        }) {
+            ReleaseDecision::Canceled => ReleaseEffect::DroppedCanceled,
+            ReleaseDecision::Reschedule {
+                release_time: release_point,
+            } => {
                 state
                     .push_delayed_transfer(release_point, delayed_transfer)
                     .map_err(BrokenInvariant::DelayedQueue)?;
                 ReleaseEffect::Rescheduled {
                     release_time: release_point,
                 }
-            } else {
+            }
+            ReleaseDecision::AttemptPayment => {
                 let total = delayed_total_of(delayed_transfer.transfers())?;
                 let mut sender = state.account(sender_address);
                 match sender.balance.checked_sub(*total) {

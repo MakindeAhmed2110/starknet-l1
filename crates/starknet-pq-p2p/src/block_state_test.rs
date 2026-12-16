@@ -1,4 +1,5 @@
-use ledger_core::{AccountDefinition, AccountDelays};
+use crate::transaction::test_support::{configured, policy};
+use ledger_core::Delay;
 
 use super::*;
 use crate::hash::{Digest, TxHash};
@@ -116,17 +117,10 @@ fn test_a_block_state_holds_the_tables_read_by_key_and_gives_their_undo_rows_in_
     state.set_account(address(2), funded(5));
     state.set_account(address(1), funded(3));
     assert!(state.account_exists(address(1)));
-    let definition = AccountDefinition::new(
-        vec![ledger_core::KeyHash(Digest([9; 32]))],
-        1,
-        AccountDelays::without_recovery(0).unwrap(),
-        vec![],
-        None,
-    )
-    .expect("one key of one");
+    let policy = policy(&[9], Delay::Zero, vec![]);
     // An account with no row gets one.
     assert_eq!(state.account_config(address(1)), None);
-    let config = AccountConfig::new(definition);
+    let config = configured(policy);
     state.set_account_config(address(1), Some(config.clone()));
     assert_eq!(state.account_config(address(1)), Some(config.clone()));
 

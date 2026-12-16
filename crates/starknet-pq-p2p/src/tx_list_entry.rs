@@ -33,38 +33,16 @@ impl TxListEntry {
     }
 
     /// Collect the keys of the signatures carried by this copy, without verifying them.
-    pub fn of_transaction(transaction: &Transaction) -> Self {
-        let keys = transaction
-            .account_authorization()
-            .as_ref()
-            .map(|auth| auth.public_key().clone())
-            .into();
+    pub fn of_transaction(transaction: &Transaction, network: ledger_core::NetworkId) -> Self {
         Self {
-            tx_hash: transaction.tx_hash(),
-            keys,
+            tx_hash: transaction.tx_hash(network),
+            keys: transaction.authorization.signers(),
         }
     }
 
-    /// An empty entry or multiple keys in one role cannot match a signed
-    /// transaction in the current signer-set format.
-    pub(crate) fn fits_signer_set(&self) -> bool {
-        matches!(
-            (self.keys.sender(), self.keys.guardian()),
-            ([_], []) | ([], [_]) | ([_], [_])
-        )
-    }
-
-    /// Key hashes for account execution and the authorization records.
+    /// Key hashes for proof records and matching copies stored without signatures.
     pub fn signers(&self) -> RecordSigners {
-        RecordSigners {
-            owner: self.keys.sender().iter().map(PublicKey::key_hash).collect(),
-            custodian: self
-                .keys
-                .guardian()
-                .iter()
-                .map(PublicKey::key_hash)
-                .collect(),
-        }
+        RecordSigners::of_signatures(&self.keys)
     }
 }
 

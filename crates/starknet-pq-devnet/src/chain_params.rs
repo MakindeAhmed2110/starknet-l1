@@ -5,10 +5,11 @@
 use std::num::NonZeroU64;
 use std::sync::Arc;
 
+pub use fakes::funded_account::{FUNDED_KEY_TAG, RECOVERED_ACCOUNT_INDEX, has_long_delay};
+use fakes::funded_account::{devnet_seed, funded_policy, funded_seed};
 use ledger_core::{
-    AccountDefinition, AccountDelays, AlertDelays, BLOCK_GAS_LIMIT, DelayBounds, DelayParams,
-    Encode, GasAmount, GasPrice, Height, KeyHash, MAX_ALERT_STEPS, MAX_DELAY_BOUND_SECONDS,
-    NonZeroGasPrice, RecoveryDelay, SigningKey, TipCaps, WatchtowerWhitelist,
+    AccountPolicy, BLOCK_GAS_LIMIT, DelayParams, Encode, GasAmount, GasPrice, Height,
+    NonZeroGasPrice, PolicyRef, SigningKey, TipCaps,
 };
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::candidate_book::{CandidateCap, CandidateRefreshSecs};
@@ -28,9 +29,6 @@ use starknet_pq_wallet::wallet::WalletAccount;
 use crate::devnet_rules::DevnetRules;
 use crate::difficulty_adjustment::DifficultyAdjustment;
 
-/// Domain tag of a funded account's key seed, `H(tag, network id, index, counter)`, so that
-/// networks differ in their genesis accounts.
-pub const FUNDED_KEY_TAG: DomainTag = DomainTag::new("SNPQ/DEVNET-ACCOUNT/v0");
 /// Domain tag of the seed of the key a recovery of [`RECOVERED_ACCOUNT_INDEX`] installs,
 /// `H(tag, network id, index, counter)` as a funded account's key seed is under
 /// [`FUNDED_KEY_TAG`], so that anyone can derive it too.
@@ -66,48 +64,12 @@ pub const GENESIS_TIMESTAMP: u64 = 1_762_000_000;
 /// must cover the clock disagreement between honest producers, which is not measured yet, and
 /// every delay measured in block timestamps must be well above it.
 pub const MAX_FUTURE_TIMESTAMP_SECS: u64 = 60;
-/// The shortest transfer delay an account with a guardian may set, in seconds
-/// (`MIN_TRANSFER_DELAY`): 3 minutes, which a person watching a devnet can wait out. It is
-/// above [`MAX_FUTURE_TIMESTAMP_SECS`], so a producer cannot skip it by stamping its block
-/// ahead.
-pub const MIN_TRANSFER_DELAY_SECS: u64 = 3 * 60;
-/// The longest transfer delay an account may set, in seconds (`MAX_TRANSFER_DELAY`): 2 days.
-pub const MAX_TRANSFER_DELAY_SECS: u64 = 2 * 24 * 60 * 60;
-/// The longest owner delay and the longest recovery delay an account may set, in seconds
-/// (`MAX_OWNER_DELAY`, `MAX_RECOVERY_DELAY`): 365 days, the longest any network allows.
-pub const MAX_OWNER_DELAY_SECS: u64 = MAX_DELAY_BOUND_SECONDS;
-/// The steps of the network's alerts, in seconds, the step of level 1 first: 5, 10 and 20
-/// minutes. Each is longer than [`MIN_TRANSFER_DELAY_SECS`], so that an alert lengthens the
-/// wait of an account with the shortest delay.
-pub const ALERT_DELAYS_SECS: [u64; MAX_ALERT_STEPS] = [5 * 60, 10 * 60, 20 * 60];
 /// The most a config change names as its priority fee per unit of gas, in base units
 /// (`MAX_CONFIG_CHANGE_TIP`). A placeholder: the production value is open.
 pub const MAX_CONFIG_CHANGE_TIP: GasPrice = GasPrice(1_000);
 /// The most an alert names as its priority fee per unit of gas, in base units
 /// (`MAX_ALERT_TIP`). A placeholder: the production value is open.
 pub const MAX_ALERT_TIP: GasPrice = GasPrice(1_000);
-/// The transfer delay and the owner delay of a funded account of index 1 modulo 4, in
-/// seconds: the shortest an account with a guardian may set.
-pub const FUNDED_TRANSFER_DELAY_SECS: u64 = MIN_TRANSFER_DELAY_SECS;
-/// The transfer delay and the owner delay of a funded account of index 3 modulo 4, in block
-/// intervals ([`ChainParams::long_delay_secs`]): long enough that the network's transaction
-/// simulator has a block include the account's next transaction, a config change that cancels
-/// the account's waiting transfer, before a block releases that transfer.
-pub const LONG_DELAY_BLOCK_INTERVALS: u64 = 10;
-/// The one funded account with recovery on: its guardian, account 0, may replace its key alone, and
-/// the network's transaction simulator has it do so once
-/// ([`crate::fake_payments::RECOVERY_NONCE`]). It has the short delay. A devnet of fewer than six
-/// accounts has no recovery account.
-pub const RECOVERED_ACCOUNT_INDEX: u64 = 5;
-// It has a guardian, and the short delay.
-const _: () = assert!(RECOVERED_ACCOUNT_INDEX % 2 == 1 && !has_long_delay(RECOVERED_ACCOUNT_INDEX));
-/// The recovery delay of [`RECOVERED_ACCOUNT_INDEX`], in seconds: its owner delay,
-/// [`FUNDED_TRANSFER_DELAY_SECS`], the shortest recovery delay an account may set, since a
-/// recovery delay is at least the owner delay.
-pub const FUNDED_RECOVERY_DELAY_SECS: u64 = FUNDED_TRANSFER_DELAY_SECS;
-/// Maximum number of funded accounts selected by [`ChainParams::watchtower_indexes`]
-/// for the devnet watchtower whitelist.
-pub const NUM_WATCHTOWERS: u64 = 3;
 /// Accounts the genesis state funds when a network names no number, so that transactions can
 /// be sent from the first block.
 pub const DEFAULT_NUM_FUNDED_ACCOUNTS: u64 = 256;
@@ -196,19 +158,6 @@ impl ChainParams {
             .expect("the target of a difficulty from 2 to 2^64 - 1 is in range")
     }
 
-    /// The transfer delay and the owner delay of a funded account that [`has_long_delay`], in
-    /// seconds: [`LONG_DELAY_BLOCK_INTERVALS`] block intervals, held within
-    /// [`MIN_TRANSFER_DELAY_SECS`], which a block interval under 18 seconds falls below, and
-    /// [`MAX_TRANSFER_DELAY_SECS`], which a block interval of 4.8 hours (17,280 seconds) or
-    /// more reaches.
-    pub fn long_delay_secs(&self) -> u64 {
-        // The `clamp` is the rule. The product saturates only far above the bound, so the
-        // result is exact.
-        self.block_interval_secs
-            .saturating_mul(LONG_DELAY_BLOCK_INTERVALS)
-            .clamp(MIN_TRANSFER_DELAY_SECS, MAX_TRANSFER_DELAY_SECS)
-    }
-
     /// The genesis block: no parent, no transactions, no reward; the starting target and base
     /// price. The network id is in its reward address, so that networks differ in their
     /// genesis hash.
@@ -226,47 +175,9 @@ impl ChainParams {
         }
     }
 
-    /// The funded accounts that are the network's watchtowers, the only accounts whose alerts
-    /// the network takes and the only ones a config may name as watchtowers: up to
-    /// [`NUM_WATCHTOWERS`] accounts of even index just below the last account of even index,
-    /// highest first, account 0 left out (504, 506 and 508 of 512). A devnet of 5 to 8
-    /// accounts has fewer, and one of 2 to 4 has none. An account of even index
-    /// signs alone ([`funded_definition`]), so its key alone sends its alerts, and anyone can
-    /// derive it. They are at the top of the funded range, which the network's transaction
-    /// simulator leaves to people when it runs with `--tx-simulator-accounts` below the funded
-    /// count, so a person who raises an alert does not race the simulator for the account's
-    /// nonce. The last even one is left out: the demo wallet's faucet.
-    pub fn watchtower_indexes(&self) -> Vec<u64> {
-        let last_even = self.num_funded_accounts.saturating_sub(1) & !1;
-        (1..=NUM_WATCHTOWERS)
-            .filter_map(|step| last_even.checked_sub(2 * step))
-            .filter(|&index| index > 0)
-            .collect()
-    }
-
-    /// The addresses of [`Self::watchtower_indexes`]: the hashes of their keys, which the
-    /// genesis state funds. Only those keys are derived, not every funded account's.
-    pub fn watchtowers(&self) -> Vec<Address> {
-        self.watchtower_indexes()
-            .into_iter()
-            .map(|index| {
-                let (scheme, scheme_index) = self.funded_account(index);
-                let key = SigningKey::from_seed(scheme, &self.funded_seed(scheme, scheme_index))
-                    .expect("a funded seed has the scheme's length");
-                key.address()
-            })
-            .collect()
-    }
-
-    /// The network's rules of delayed actions ([`delay_params`]), with [`Self::watchtowers`] on
-    /// its whitelist.
+    /// Common fee limits and budget for the release phase.
     pub fn delay_params(&self) -> DelayParams {
-        let mut watchtowers = self.watchtowers();
-        watchtowers.sort();
-        let whitelist = WatchtowerWhitelist::new(&watchtowers).expect(
-            "at most NUM_WATCHTOWERS distinct addresses, sorted, below the whitelist's capacity",
-        );
-        delay_params(whitelist)
+        delay_params()
     }
 
     /// The scheme of funded account `index`, and its index among the accounts of that scheme:
@@ -288,29 +199,7 @@ impl ChainParams {
 
     /// The key seed of funded account `scheme_index` of `scheme`, of the scheme's seed length.
     fn funded_seed(&self, scheme: SignatureScheme, scheme_index: u64) -> Vec<u8> {
-        self.seed(FUNDED_KEY_TAG, scheme, scheme_index)
-    }
-
-    /// A key seed of account `index` under `tag`, of `scheme`'s seed length: the blocks
-    /// `H(tag, network id, index, counter)` for a counter from 0, concatenated and cut. It
-    /// depends on the network and the index; the scheme only cuts it to its length.
-    fn seed(&self, tag: DomainTag, scheme: SignatureScheme, index: u64) -> Vec<u8> {
-        let mut seed = Vec::new();
-        let mut counter = 0u64;
-        while seed.len() < scheme.seed_bytes() {
-            let block = ledger_hash(
-                tag,
-                &[
-                    &self.network.0.to_be_bytes(),
-                    &index.to_be_bytes(),
-                    &counter.to_be_bytes(),
-                ],
-            );
-            seed.extend_from_slice(block.as_bytes());
-            counter += 1;
-        }
-        seed.truncate(scheme.seed_bytes());
-        seed
+        funded_seed(self.network.0, scheme_index, scheme)
     }
 
     /// How the target follows the block times; `None` for a fixed difficulty.
@@ -408,14 +297,14 @@ impl ChainParams {
 ///
 /// Each account starts at the hash of its public key. Every other account,
 /// those of odd index, has account 0 as its guardian and transfers that wait
-/// [`FUNDED_TRANSFER_DELAY_SECS`], or [`ChainParams::long_delay_secs`] for those of index 3
+/// ten minutes, or thirty minutes for those of index 3
 /// modulo 4. Account [`RECOVERED_ACCOUNT_INDEX`] alone has recovery on, and a recovery key
 /// anyone can derive too. The transaction simulator installs non-default policies at nonce
 /// zero.
 pub struct FundedAccounts {
     keys: Vec<Arc<SigningKey>>,
-    /// The intended definition of each account, in account order.
-    definitions: Vec<AccountDefinition>,
+    /// The intended policy of each account, in account order.
+    policies: Vec<AccountPolicy>,
     /// The key a recovery of account [`RECOVERED_ACCOUNT_INDEX`] installs; `None` when the
     /// network does not fund that account.
     recovery_key: Option<Arc<SigningKey>>,
@@ -467,27 +356,27 @@ impl FundedAccounts {
                 Arc::clone(&per_thread[thread][position])
             })
             .collect();
-        let mut definitions: Vec<AccountDefinition> = Vec::with_capacity(keys.len());
+        let mut policies: Vec<AccountPolicy> = Vec::with_capacity(keys.len());
         for (index, key) in (0..params.num_funded_accounts).zip(&keys) {
             let guardian = || keys[0].address();
-            let definition = funded_definition(
-                index,
-                key.public_key().key_hash(),
-                params.long_delay_secs(),
-                guardian,
-            );
-            definitions.push(definition);
+            let policy = funded_policy(index, key.public_key().clone(), guardian);
+            policies.push(policy);
         }
         let recovery_key = (RECOVERED_ACCOUNT_INDEX < params.num_funded_accounts).then(|| {
             let (scheme, _) = params.funded_account(RECOVERED_ACCOUNT_INDEX);
-            let seed = params.seed(RECOVERY_KEY_TAG, scheme, RECOVERED_ACCOUNT_INDEX);
+            let seed = devnet_seed(
+                RECOVERY_KEY_TAG,
+                params.network.0,
+                RECOVERED_ACCOUNT_INDEX,
+                scheme,
+            );
             let key =
                 SigningKey::from_seed(scheme, &seed).expect("the seed has the scheme's length");
             Arc::new(key)
         });
         Self {
             keys,
-            definitions,
+            policies,
             recovery_key,
         }
     }
@@ -519,21 +408,21 @@ impl FundedAccounts {
         self.keys[index].address()
     }
 
-    /// The definition intended for this account after setup.
-    pub fn definition(&self, index: usize) -> &AccountDefinition {
-        &self.definitions[index]
+    /// The policy intended for this account after setup.
+    pub fn policy(&self, index: usize) -> &AccountPolicy {
+        &self.policies[index]
     }
 
     /// The accounts as a wallet of the `starknet-pq-wallet` library holds them, with their
-    /// intended definitions, guardians and recovery keys.
+    /// intended policies, guardians and recovery keys.
     pub fn wallet_accounts(&self) -> Vec<WalletAccount> {
         let mut accounts: Vec<WalletAccount> = Vec::with_capacity(self.keys.len());
-        for (index, (key, definition)) in self.keys.iter().zip(&self.definitions).enumerate() {
+        for (index, (key, policy)) in self.keys.iter().zip(&self.policies).enumerate() {
             let account = match accounts.first() {
-                Some(guardian) if definition.guardian().is_some() => {
+                Some(guardian) if PolicyRef::Stored(policy).guardian().is_some() => {
                     let account = WalletAccount::with_guardian(
                         Arc::clone(key),
-                        definition.clone(),
+                        policy.clone(),
                         guardian,
                     )
                     .expect(
@@ -549,7 +438,7 @@ impl FundedAccounts {
                         _ => account,
                     }
                 }
-                _ => WalletAccount::new(Arc::clone(key), definition.clone()).expect(
+                _ => WalletAccount::new(Arc::clone(key), policy.clone()).expect(
                     "a funded account of even index lists its key alone, at a threshold of 1, \
                      and names no guardian",
                 ),
@@ -573,66 +462,9 @@ pub(crate) fn account_index(position: usize) -> u64 {
     u64::try_from(position).expect("a funded account index fits in u64")
 }
 
-/// Whether funded account `index` is one whose transfers and owner's config changes wait
-/// [`ChainParams::long_delay_secs`]: one of index 3 modulo 4.
-pub const fn has_long_delay(index: u64) -> bool {
-    index % 4 == 3
-}
-
-/// The definition of funded account `index`, whose key has the hash `key_hash`. The key signs
-/// alone, and no watchtower is named. An account of even index transfers at once and has no
-/// guardian. One of odd index has `guardian()`, account 0's address, as its guardian; its
-/// transfers and its owner's config changes wait [`FUNDED_TRANSFER_DELAY_SECS`], or
-/// `long_delay_secs` seconds if it [`has_long_delay`], and its guardian alone changes nothing,
-/// but for [`RECOVERED_ACCOUNT_INDEX`], which its guardian alone may recover after
-/// [`FUNDED_RECOVERY_DELAY_SECS`].
-fn funded_definition(
-    index: u64,
-    key_hash: KeyHash,
-    long_delay_secs: u64,
-    guardian: impl FnOnce() -> Address,
-) -> AccountDefinition {
-    if index.is_multiple_of(2) {
-        return AccountDefinition::single_key(key_hash);
-    }
-    let delay_secs = if has_long_delay(index) {
-        long_delay_secs
-    } else {
-        FUNDED_TRANSFER_DELAY_SECS
-    };
-    let recovery_delay = if index == RECOVERED_ACCOUNT_INDEX {
-        RecoveryDelay::After(FUNDED_RECOVERY_DELAY_SECS)
-    } else {
-        RecoveryDelay::Never
-    };
-    let delays = AccountDelays::new(delay_secs, delay_secs, recovery_delay).expect(
-        "a delay of at most the longest transfer delay is within the bound, and the recovery \
-         delay, never or the owner delay, is in order",
-    );
-    AccountDefinition::new(vec![key_hash], 1, delays, vec![], Some(guardian()))
-        .expect("one key at a threshold of 1, no watchtower and a guardian is a valid definition")
-}
-
-/// What every devnet sets for delayed actions: the bounds on an account's delays
-/// ([`MIN_TRANSFER_DELAY_SECS`], [`MAX_TRANSFER_DELAY_SECS`],
-/// [`MAX_OWNER_DELAY_SECS`] for the owner delay and the recovery delay),
-/// [`ALERT_DELAYS_SECS`], `whitelist` as its watchtowers ([`ChainParams::watchtowers`] for a
-/// devnet's own), the tip caps ([`MAX_CONFIG_CHANGE_TIP`], [`MAX_ALERT_TIP`]), and a release
-/// limit of [`BLOCK_GAS_LIMIT`].
-pub fn delay_params(whitelist: WatchtowerWhitelist) -> DelayParams {
-    let alert_delays = AlertDelays::new(&ALERT_DELAYS_SECS)
-        .expect("three steps, each between a second and 365 days and longer than the one before");
-    let delay_bounds = DelayBounds::new(
-        MIN_TRANSFER_DELAY_SECS,
-        MAX_TRANSFER_DELAY_SECS,
-        MAX_OWNER_DELAY_SECS,
-        MAX_OWNER_DELAY_SECS,
-    )
-    .expect("the devnet's bounds are in order");
+/// The network caps and release budget. Delays are fixed by the ledger.
+pub fn delay_params() -> DelayParams {
     DelayParams::new(
-        delay_bounds,
-        alert_delays,
-        whitelist,
         TipCaps {
             max_config_change_tip: MAX_CONFIG_CHANGE_TIP,
             max_alert_tip: MAX_ALERT_TIP,

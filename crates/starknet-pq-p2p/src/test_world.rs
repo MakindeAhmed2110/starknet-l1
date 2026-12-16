@@ -2,13 +2,6 @@
 //! [`crate::release_phase`]): a network's parameters, accounts named by the hashes of their
 //! keys, the transactions they send, and a chain's state with the blocks a test applies to it.
 
-use ledger_core::{
-    AccountDelays, Action, ActionBody, AlertDelays, BLOCK_GAS_LIMIT, ConfigInForce,
-    DefinitionChange, DelayBounds, DelayParams, DelayedTransfer, DelayedTransferKey, Digest,
-    GasAmount, GasPrice, KeyHash, NetworkId, RecoveryDelay, SignerSet, TipCaps, TransactionBody,
-    TransactionVersion, WatchtowerWhitelist,
-};
-
 use crate::block::BlockHeader;
 use crate::block::test_support::header;
 use crate::block_state::BlockState;
@@ -17,22 +10,21 @@ use crate::hash::{Address, BlockHash, TxHash};
 use crate::release_outcome::{ReleaseListEntry, outcomes_of, release_commitment};
 use crate::release_phase::run_release_phase;
 use crate::rules::test_support::rules;
-use crate::storage::{
-    AccountConfig, AccountDefinition, AccountRecord, AlertLevel, MemoryStorage, StateRow,
-    StateStorage, Storage, WriteOp,
-};
+use crate::storage::{AccountRecord, MemoryStorage, StateRow, StateStorage, Storage, WriteOp};
+use crate::transaction::test_support::{TEST_SCHEME, configured, first_row};
 use crate::transaction::{Amount, Nonce, Transfer, Transfers};
 use crate::tx_execution::{
     ExecutionParams, Pricing, ResolvedSigners, Signers, TxFailure, TxOutcome, execute_tx,
+};
+use ledger_core::{
+    AccountPolicy, AccountPolicyState, Action, ActionBody, BLOCK_GAS_LIMIT, BoundedVec, Delay,
+    DelayParams, DelayedTransfer, DelayedTransferKey, Digest, GasAmount, GasPrice, LogicalKey,
+    NetworkId, PublicKey, SchemeSet, TipCaps, TransactionVersion, Triplet, TripletIndex,
 };
 
 pub(crate) const NETWORK: NetworkId = NetworkId(9);
 pub(crate) const HOUR: u64 = 60 * 60;
 pub(crate) const DAY: u64 = 24 * HOUR;
-/// The alert steps of the requirements: 24 hours, 48 hours and 7 days.
-pub(crate) const STEPS: [u64; 3] = [DAY, 2 * DAY, 7 * DAY];
-/// The shortest transfer delay of an account with a guardian on the test network.
-pub(crate) const MIN_TRANSFER_DELAY: u64 = 2 * HOUR;
 /// The timestamp of the first block of a test.
 pub(crate) const START: u64 = 1_800_000_000;
 /// What the test rules mint per block.
@@ -48,111 +40,82 @@ pub(crate) const TIP_CAP: u128 = 1_000;
 /// Where the test blocks' reward goes.
 pub(crate) const PRODUCER: Address = Address(Digest([0xee; 32]));
 
-/// The watchtower of the test network with this number, 1 to 3: an account with no delay,
-/// on the network's whitelist.
-pub(crate) fn tower(number: u8) -> TestAccount {
-    assert!(
-        (1..=3).contains(&number),
-        "the test network has towers 1 to 3"
-    );
-    plain(0xa0 + number)
-}
-
-/// The test network with these alert steps and this limit on the weight a block releases: a
-/// transfer delay of 2 hours to 7 days, 365 days for the other two delays, the three [`tower`]s on the whitelist, and tips of at most [`TIP_CAP`].
-pub(crate) fn params_with(
-    step_seconds: &[u64],
-    block_release_gas_limit: GasAmount,
-) -> ExecutionParams {
-    let mut whitelist: Vec<Address> = (1..=3).map(|number| tower(number).address).collect();
-    whitelist.sort();
+pub(crate) fn params_with(block_release_gas_limit: GasAmount) -> ExecutionParams {
     ExecutionParams {
         network: NETWORK,
+        signature_schemes: SchemeSet::single(TEST_SCHEME),
         delay_params: DelayParams::new(
-            DelayBounds::new(MIN_TRANSFER_DELAY, 7 * DAY, 365 * DAY, 365 * DAY)
-                .expect("the bounds are in order"),
-            AlertDelays::new(step_seconds).expect("steps in rising order"),
-            WatchtowerWhitelist::new(&whitelist).expect("three sorted addresses"),
             TipCaps {
                 max_config_change_tip: GasPrice(TIP_CAP),
                 max_alert_tip: GasPrice(TIP_CAP),
             },
             block_release_gas_limit,
         )
-        .expect("within the bounds"),
+        .unwrap(),
     }
 }
 
-/// The test network with the steps [`STEPS`] and a release limit of a full block.
 pub(crate) fn params() -> ExecutionParams {
-    params_with(&STEPS, BLOCK_GAS_LIMIT)
+    params_with(BLOCK_GAS_LIMIT)
 }
 
-pub(crate) fn key_hash(seed: u8) -> KeyHash {
-    KeyHash(Digest([seed; 32]))
+pub(crate) fn key(seed: u8) -> PublicKey {
+    PublicKey::new(TEST_SCHEME, &[seed; 32]).unwrap()
 }
 
-/// A test account: its keys are named by their hashes alone, since execution reads no key.
-/// Its address is the hash of its first key, so with no config row it has the initial config
-/// of that key; `definition` is the config a test gives it with [`World::seed_configured`].
 #[derive(Clone, Debug)]
 pub(crate) struct TestAccount {
-    /// The hash of its one key, unless a test builds it with more.
-    pub key_hash: KeyHash,
-    pub definition: AccountDefinition,
+    pub key: PublicKey,
+    pub policy: AccountPolicy,
     pub address: Address,
 }
 
-impl TestAccount {
-    pub(crate) fn definition(&self) -> &AccountDefinition {
-        &self.definition
-    }
-}
-
-/// The account at the address of the key `key_hash(seed)`, with `definition`.
-pub(crate) fn account_of(seed: u8, definition: AccountDefinition) -> TestAccount {
-    TestAccount {
-        key_hash: key_hash(seed),
-        address: Address(key_hash(seed).0),
-        definition,
-    }
-}
-
-/// The account whose one key hashes to `key_hash(seed)`, with the delays, the watchtowers
-/// and the guardian given.
-pub(crate) fn account(
-    seed: u8,
-    delays: AccountDelays,
-    mut watchtowers: Vec<Address>,
-    guardian: Option<Address>,
-) -> TestAccount {
-    watchtowers.sort();
-    let definition = AccountDefinition::new(vec![key_hash(seed)], 1, delays, watchtowers, guardian)
-        .expect("one key of one, sorted watchtowers, a recovery delay only with a guardian");
-    account_of(seed, definition)
-}
-
-/// An account with no delay and no watchtowers or guardian.
 pub(crate) fn plain(seed: u8) -> TestAccount {
-    account(seed, AccountDelays::NONE, vec![], None)
+    let key = key(seed);
+    TestAccount {
+        policy: AccountPolicy::single_key(key.clone()),
+        address: key.address(),
+        key,
+    }
 }
 
-/// An account with the guardian `guardian` and these watchtowers: its transfers wait 2
-/// hours, its owner's changes a day, and its guardian alone changes nothing.
-pub(crate) fn guarded(seed: u8, guardian: &TestAccount, watchtowers: Vec<Address>) -> TestAccount {
-    account(
-        seed,
-        AccountDelays::new(MIN_TRANSFER_DELAY, DAY, RecoveryDelay::Never)
-            .expect("two hours, a day, never"),
-        watchtowers,
-        Some(guardian.address),
+pub(crate) fn tower(number: u8) -> TestAccount {
+    let mut watcher = plain(100 + number);
+    let rows = BoundedVec::new(vec![Triplet::INITIAL]).unwrap();
+    watcher.policy = AccountPolicy::new(
+        BoundedVec::new(watcher.policy.keys().to_vec()).unwrap(),
+        rows.clone(),
+        rows,
+        None,
+        BoundedVec::new(vec![]).unwrap(),
+        Some(1),
+        Some(1),
     )
+    .unwrap();
+    watcher
 }
 
-/// A transaction as a test builds it: a body and the keys said to have signed it.
+pub(crate) fn guarded(seed: u8, guardian: &TestAccount, watchers: Vec<Address>) -> TestAccount {
+    let mut owner = plain(seed);
+    let both = Triplet::new(true, 1, Delay::TwoHours).unwrap();
+    let owner_only = Triplet::new(false, 1, Delay::OneDay).unwrap();
+    let guardian_only = Triplet::new(true, 0, Delay::TwoDays).unwrap();
+    owner.policy = AccountPolicy::new(
+        BoundedVec::new(vec![LogicalKey::new(owner.key.clone(), None).unwrap()]).unwrap(),
+        BoundedVec::new(vec![both]).unwrap(),
+        BoundedVec::new(vec![owner_only, both, guardian_only]).unwrap(),
+        Some(guardian.address),
+        BoundedVec::new(watchers).unwrap(),
+        Some(1),
+        None,
+    )
+    .unwrap();
+    owner
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Tx {
-    pub body: TransactionBody,
+    pub body: ActionBody,
     pub signers: Signers,
 }
 
@@ -160,76 +123,29 @@ impl Tx {
     pub(crate) fn signed(&self) -> SignedBody<'_> {
         SignedBody {
             body: &self.body,
-            signers: self.signers,
+            signers: &self.signers,
         }
     }
-
-    /// The body of the action. Every transaction a test builds here is one.
-    pub(crate) fn action_body(&self) -> &ActionBody {
-        match &self.body {
-            TransactionBody::Action(body) => body,
-        }
-    }
-
-    /// The hash a delayed transfer keeps of the transaction that requested it.
     pub(crate) fn tx_hash(&self) -> TxHash {
-        self.action_body().action_hash()
+        self.body.action_hash(NETWORK)
     }
-
-    /// The same transaction with its body changed by `change`. The signers stay.
-    pub(crate) fn with_body(mut self, change: impl FnOnce(&mut ActionBody)) -> Self {
-        match &mut self.body {
-            TransactionBody::Action(body) => change(body),
+    pub(crate) fn by_both(mut self, guardian: &TestAccount) -> Self {
+        if let Action::ChangeConfig(index, _) = &mut self.body.payload {
+            *index = TripletIndex::new(1).unwrap();
         }
+        self.signers = Signers::from_single_signers(
+            Some(self.signers.sender()[0].clone()),
+            Some(guardian.key.clone()),
+        );
         self
     }
-
-    /// The same transaction signed by both: its body says so, and the key of `guardian`
-    /// signs beside the owner's.
-    pub(crate) fn by_both(self, guardian: &TestAccount) -> Self {
-        let owner = *self
-            .signers
-            .owner()
-            .expect("a transaction the owner signs, alone or beside the guardian");
-        self.with_body(|body| body.signer_set = SignerSet::Both)
-            .signed_as(Signers::Both {
-                owner,
-                custodian: guardian.key_hash,
-            })
-    }
-
-    /// The same transaction as a recovery: its body names the guardian alone, which signs it
-    /// with the one key of `guardian`, and no key of the owner's signs.
-    pub(crate) fn by_guardian(self, guardian: &TestAccount) -> Self {
-        self.with_body(|body| body.signer_set = SignerSet::Guardian)
-            .signed_as(Signers::Guardian(guardian.key_hash))
-    }
-
-    /// The same transaction, said to be signed by `signers`. The body is not changed.
-    pub(crate) fn signed_as(mut self, signers: Signers) -> Self {
-        self.signers = signers;
+    pub(crate) fn by_guardian(mut self, guardian: &TestAccount) -> Self {
+        let Action::ChangeConfig(index, _) = &mut self.body.payload else {
+            panic!("guardian recovery requires a change")
+        };
+        *index = TripletIndex::new(2).unwrap();
+        self.signers = Signers::from_single_signers(None, Some(guardian.key.clone()));
         self
-    }
-
-    /// The same transaction, said to be signed for the guardian by `custodian` in place of
-    /// the key that did. The body is not changed.
-    pub(crate) fn with_custodian_signer(self, custodian: KeyHash) -> Self {
-        let signers = match self.signers {
-            Signers::Both { owner, .. } => Signers::Both { owner, custodian },
-            Signers::Guardian(_) => Signers::Guardian(custodian),
-            Signers::Owner(_) => panic!("a transaction the guardian does not sign"),
-        };
-        self.signed_as(signers)
-    }
-
-    /// The same transaction, said to be signed by `owner` in place of its sender's key.
-    pub(crate) fn with_owner_signer(self, owner: KeyHash) -> Self {
-        let signers = match self.signers {
-            Signers::Owner(_) => Signers::Owner(owner),
-            Signers::Both { custodian, .. } => Signers::Both { owner, custodian },
-            Signers::Guardian(_) => panic!("a transaction the owner does not sign"),
-        };
-        self.signed_as(signers)
     }
 }
 
@@ -249,38 +165,40 @@ pub(crate) fn transfers(list: &[(Address, u128)]) -> Transfers {
 /// signed by the owner alone: by the key of `sender`.
 pub(crate) fn action(sender: &TestAccount, nonce: u64, action: Action) -> Tx {
     Tx {
-        body: TransactionBody::Action(Box::new(ActionBody {
+        body: ActionBody {
             version: TransactionVersion::V1,
-            network: NETWORK,
             sender: sender.address,
             nonce: Nonce(nonce),
             price: GasPrice(PRICE),
             priority: GasPrice(PRIORITY),
-            signer_set: SignerSet::Owner,
-            action,
+            payload: action,
             metadata: None,
-        })),
-        signers: Signers::Owner(sender.key_hash),
+        },
+        signers: Signers::from_single_signers(Some(sender.key.clone()), None),
     }
 }
 
 /// A transfer of `sender` at `nonce`, signed by the owner alone.
 pub(crate) fn transfer(sender: &TestAccount, nonce: u64, list: &[(Address, u128)]) -> Tx {
-    action(sender, nonce, Action::Transfers(transfers(list)))
+    action(
+        sender,
+        nonce,
+        Action::Transfer(first_row(), transfers(list)),
+    )
 }
 
 /// A config change of `sender` at `nonce`, signed by the owner alone.
-pub(crate) fn change(sender: &TestAccount, nonce: u64, change: DefinitionChange) -> Tx {
-    action(sender, nonce, Action::ChangeDefinition(change))
+pub(crate) fn change(sender: &TestAccount, nonce: u64, change: AccountPolicy) -> Tx {
+    action(sender, nonce, Action::ChangeConfig(first_row(), change))
 }
 
 /// The trivial change of `sender` at `nonce`, signed by the owner alone.
 pub(crate) fn trivial_change(sender: &TestAccount, nonce: u64) -> Tx {
-    change(sender, nonce, DefinitionChange::default())
+    change(sender, nonce, sender.policy.clone())
 }
 
 /// An alert of `sender` to `level` at `nonce`.
-pub(crate) fn alert(sender: &TestAccount, nonce: u64, level: AlertLevel) -> Tx {
+pub(crate) fn alert(sender: &TestAccount, nonce: u64, level: Delay) -> Tx {
     action(sender, nonce, Action::Alert(level))
 }
 
@@ -336,15 +254,12 @@ impl World {
         self.seed(vec![StateRow::Account(address, record(FUNDS, 0))]);
     }
 
-    /// Makes `account` one that already changed its config to its definition: [`FUNDS`],
+    /// Makes `account` one that already changed its config to its policy: [`FUNDS`],
     /// nonce 1, and its config row in the state.
     pub(crate) fn seed_configured(&mut self, account: &TestAccount) {
         self.seed(vec![
             StateRow::Account(account.address, record(FUNDS, 1)),
-            StateRow::AccountConfig(
-                account.address,
-                Some(AccountConfig::new(account.definition().clone())),
-            ),
+            StateRow::AccountConfig(account.address, Some(configured(account.policy.clone()))),
         ]);
     }
 
@@ -370,18 +285,21 @@ impl World {
     }
 
     /// The config row of `address`, as the state holds it.
-    pub(crate) fn config(&self, address: Address) -> Option<AccountConfig> {
+    pub(crate) fn config(&self, address: Address) -> Option<AccountPolicyState> {
         self.storage.account_config(address)
     }
 
-    /// The config in force of `address` in a block stamped `now`. The account has a row.
-    pub(crate) fn in_force(&self, address: Address, now: u64) -> ConfigInForce {
-        self.config(address)
-            .expect("the account has a config row")
-            .in_force(now, &self.params.delay_params, |watchtower| {
-                self.storage.account(watchtower)
-            })
-            .expect("a row the rules wrote")
+    pub(crate) fn in_force(&self, address: Address, now: u64) -> (AccountPolicy, Option<u64>) {
+        let row = self.config(address).unwrap();
+        let watchers: std::collections::HashMap<_, _> = row
+            .watcher_addresses()
+            .map(|id| (id, self.storage.watcher(id)))
+            .collect();
+        let view = row.in_force(now, |id| watchers[&id].history());
+        (
+            view.active.clone(),
+            view.pending.map(|(_, deadline)| deadline),
+        )
     }
 
     /// Every row of the queue of delayed transfers, in key order.
@@ -434,7 +352,7 @@ impl World {
                     &self.params,
                     pricing,
                     now,
-                    signed.body.action_body(),
+                    signed.body,
                     signed.signers,
                 )
                 .ok()
@@ -558,8 +476,6 @@ pub(crate) fn record(balance: u128, nonce: u64) -> AccountRecord {
     AccountRecord {
         balance: Amount(balance),
         nonce: Nonce(nonce),
-        alert_level: AlertLevel::None,
-        alert_raised_at: 0,
     }
 }
 

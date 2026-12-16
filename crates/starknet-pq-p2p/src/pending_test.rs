@@ -1,5 +1,6 @@
 use super::*;
 use crate::block::test_support::{aux_pow, header};
+use crate::transaction::test_support::TEST_NETWORK;
 use crate::transaction::test_support::{body, signed_by, transaction};
 use crate::tx_list_entry::listed_tx_hashes;
 use crate::tx_list_entry::test_support::entry_of_hash;
@@ -219,27 +220,33 @@ fn a_transaction_is_held_only_while_a_pending_block_lists_it() {
         false,
     );
 
-    assert!(!pending.hold(unlisted.clone()), "no pending block lists it");
-    assert!(!pending.holds(unlisted.tx_hash()));
-    assert!(pending.hold(shared.clone()));
-    assert!(pending.hold(shared.clone()), "holding twice counts once");
-    assert!(pending.hold(own.clone()));
-    assert_eq!(pending.held(shared.tx_hash()), Some(&shared));
+    assert!(
+        !pending.hold(unlisted.clone(), TEST_NETWORK),
+        "no pending block lists it"
+    );
+    assert!(!pending.holds(unlisted.tx_hash(TEST_NETWORK)));
+    assert!(pending.hold(shared.clone(), TEST_NETWORK));
+    assert!(
+        pending.hold(shared.clone(), TEST_NETWORK),
+        "holding twice counts once"
+    );
+    assert!(pending.hold(own.clone(), TEST_NETWORK));
+    assert_eq!(pending.held(shared.tx_hash(TEST_NETWORK)), Some(&shared));
     assert_eq!(pending.held_bytes(), size_bytes(&shared) + size_bytes(&own));
 
     // The first block goes: `own` is released, `shared` stays held for the second.
     let removed = pending.remove(first).unwrap();
     assert_eq!(
         listed_tx_hashes(&removed.block.tx_list),
-        vec![shared.tx_hash(), own.tx_hash()]
+        vec![shared.tx_hash(TEST_NETWORK), own.tx_hash(TEST_NETWORK)]
     );
     assert_eq!(removed.released, vec![own.clone()]);
-    assert!(pending.holds(shared.tx_hash()));
-    assert!(!pending.holds(own.tx_hash()));
+    assert!(pending.holds(shared.tx_hash(TEST_NETWORK)));
+    assert!(!pending.holds(own.tx_hash(TEST_NETWORK)));
     assert_eq!(pending.held_bytes(), size_bytes(&shared));
 
     // Taken by the tables: no longer held, and nothing left to release.
-    let shared_entry = TxListEntry::of_transaction(&shared);
+    let shared_entry = TxListEntry::of_transaction(&shared, TEST_NETWORK);
     assert_eq!(pending.unhold(&shared_entry), Some(shared.clone()));
     assert_eq!(pending.unhold(&shared_entry), None);
     assert_eq!(pending.held_bytes(), 0);
@@ -303,8 +310,8 @@ fn a_block_lists_held_bytes_alone_or_shared_but_not_when_nothing_of_it_is_held()
         block_listing(block_hash(0), entries(&[&unheld]), 12, 1),
         false,
     );
-    assert!(pending.hold(shared.clone()));
-    assert!(pending.hold(own.clone()));
+    assert!(pending.hold(shared.clone(), TEST_NETWORK));
+    assert!(pending.hold(own.clone(), TEST_NETWORK));
 
     assert!(pending.lists_held(with_own));
     assert!(pending.lists_held(with_shared), "shared with another block");
@@ -348,8 +355,12 @@ fn test_a_copy_signed_by_other_keys_than_a_block_lists_completes_nothing() {
 fn test_two_blocks_listing_one_transaction_under_other_keys_hold_a_copy_each() {
     let by_sender = signed_by(1, body(1, 0, 2, 2, 5));
     let by_other_key = signed_by(4, body(1, 0, 2, 2, 5));
-    let tx_hash = by_sender.tx_hash();
-    assert_eq!(by_other_key.tx_hash(), tx_hash, "one body, so one hash");
+    let tx_hash = by_sender.tx_hash(TEST_NETWORK);
+    assert_eq!(
+        by_other_key.tx_hash(TEST_NETWORK),
+        tx_hash,
+        "one body, so one hash"
+    );
     let mut pending = PendingBlocks::new();
     let (first, second) = (block_hash(1), block_hash(2));
     pending.insert(
@@ -363,18 +374,18 @@ fn test_two_blocks_listing_one_transaction_under_other_keys_hold_a_copy_each() {
         false,
     );
 
-    assert!(pending.hold(by_sender.clone()));
+    assert!(pending.hold(by_sender.clone(), TEST_NETWORK));
     assert_eq!(
-        pending.tx_arrived(&TxListEntry::of_transaction(&by_sender)),
+        pending.tx_arrived(&TxListEntry::of_transaction(&by_sender, TEST_NETWORK)),
         vec![first]
     );
     assert!(
         pending.misses(tx_hash),
         "the second block lists the other copy"
     );
-    assert!(pending.hold(by_other_key.clone()));
+    assert!(pending.hold(by_other_key.clone(), TEST_NETWORK));
     assert_eq!(
-        pending.tx_arrived(&TxListEntry::of_transaction(&by_other_key)),
+        pending.tx_arrived(&TxListEntry::of_transaction(&by_other_key, TEST_NETWORK)),
         vec![second]
     );
     assert_eq!(
@@ -398,7 +409,7 @@ fn test_two_blocks_listing_one_transaction_under_other_keys_hold_a_copy_each() {
     );
     assert_eq!(pending.held_bytes(), size_bytes(&by_other_key));
     assert!(
-        !pending.hold(by_sender),
+        !pending.hold(by_sender, TEST_NETWORK),
         "no pending block lists its keys any more"
     );
 }
@@ -407,6 +418,6 @@ fn test_two_blocks_listing_one_transaction_under_other_keys_hold_a_copy_each() {
 fn entries(transactions: &[&Transaction]) -> Vec<TxListEntry> {
     transactions
         .iter()
-        .map(|transaction| TxListEntry::of_transaction(transaction))
+        .map(|transaction| TxListEntry::of_transaction(transaction, TEST_NETWORK))
         .collect()
 }

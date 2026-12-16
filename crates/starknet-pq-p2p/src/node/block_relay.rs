@@ -98,11 +98,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             self.disconnect(peer, DisconnectReason::DuplicateTxHash, now);
             return BlockOutcome::Rejected;
         }
-        // No signed copy can satisfy this committed list. Do not request one.
-        if !block.tx_list.iter().all(TxListEntry::fits_signer_set) {
-            self.mark_invalid(block_hash);
-            return BlockOutcome::Rejected;
-        }
         // After every check a failure of which is the peer's fault: a block ahead of the clock
         // is not excused from them.
         if self.config.is_too_new(header.timestamp, now) {
@@ -187,8 +182,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         // Held now, so no other pending block misses them either.
         let mut complete = Vec::new();
         for transaction in from_waiting {
-            let entry = TxListEntry::of_transaction(&transaction);
-            if self.pending.hold(transaction) {
+            let entry = TxListEntry::of_transaction(&transaction, self.config.network);
+            if self.pending.hold(transaction, self.config.network) {
                 complete.extend(self.pending.tx_arrived(&entry));
             }
         }
@@ -254,8 +249,11 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         let mut ops: Vec<WriteOp> = tx_list
             .iter()
             .filter_map(|entry| self.pending.unhold(entry))
-            .filter(|transaction| may_write_copy(storage, transaction))
-            .map(|transaction| WriteOp::PutTx { transaction })
+            .filter(|transaction| may_write_copy(storage, transaction, self.config.network))
+            .map(|transaction| WriteOp::PutTx {
+                tx_hash: transaction.tx_hash(self.config.network),
+                transaction,
+            })
             .collect();
         let removed = self.pending.remove(block_hash).expect("present");
         debug_assert!(
@@ -325,7 +323,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             let Some(body) = self.held_body(entry.tx_hash) else {
                 return Err(BlockRuleFailure::MissingTx);
             };
-            check_tx_rules(header, body.action_body())?;
+            check_tx_rules(header, &body)?;
         }
         Ok(())
     }
@@ -355,20 +353,20 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         let mut missing = Vec::new();
         for entry in tx_list {
             if let Some(held) = self.pending.held_copy(entry) {
-                check_tx_rules(header, held.action_body())?;
+                check_tx_rules(header, &held.body)?;
                 continue;
             }
             let row = rows
                 .next()
                 .expect("one row is read for each entry without a held copy");
             if let Some((body, _)) = row.filter(|(_, signers)| *signers == entry.signers()) {
-                check_tx_rules(header, body.action_body())?;
+                check_tx_rules(header, &body)?;
             } else if let Some(waiting) = self
                 .waiting
                 .get(entry.tx_hash)
-                .filter(|copy| TxListEntry::of_transaction(copy) == *entry)
+                .filter(|copy| TxListEntry::of_transaction(copy, self.config.network) == *entry)
             {
-                check_tx_rules(header, waiting.action_body())?;
+                check_tx_rules(header, &waiting.body)?;
                 from_waiting.push(waiting.clone());
             } else {
                 missing.push(entry.tx_hash);
@@ -423,7 +421,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         }
         // Design §4.5 step 8: a transaction the dropped blocks alone held is offered to the
         // pool once; refused, it is dropped. It was only in memory.
-        released.sort_by_cached_key(Transaction::tx_hash);
+        released.sort_by_cached_key(|tx| tx.tx_hash(self.config.network));
         for transaction in released {
             let offer = Offer {
                 from: None,

@@ -83,8 +83,13 @@ impl Waiting {
     /// Adds a transaction of account `sender` received at `received`. Returns false if it is
     /// already here or the cache is full. The cache lists it under `sender` and does not read
     /// the sender from the transaction.
-    pub fn insert(&mut self, transaction: Transaction, sender: Address, received: u64) -> bool {
-        let tx_hash = transaction.tx_hash();
+    pub fn insert(
+        &mut self,
+        tx_hash: TxHash,
+        transaction: Transaction,
+        sender: Address,
+        received: u64,
+    ) -> bool {
         if self.by_hash.contains_key(&tx_hash) || self.by_hash.len() >= self.limits.max_txs {
             return false;
         }

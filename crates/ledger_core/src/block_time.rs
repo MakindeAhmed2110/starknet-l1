@@ -1,7 +1,9 @@
 //! Deadlines use exact Unix seconds of block time (ACCOUNT_TX_DESIGN.md, part 1).
 
-use crate::delay_bounds::MAX_DELAY_BOUND_SECONDS;
-use crate::encoding::{DecodeError, Reader};
+use crate::{DecodeError, Delay, Reader};
+
+/// Reserve this much space above every block timestamp so deadlines fit in a `u64`.
+pub const MAX_DELAY_BOUND_SECONDS: u64 = Delay::EightWeeks.seconds();
 
 /// Last valid block timestamp, leaving room for the longest allowed delay.
 pub const MAX_BLOCK_TIMESTAMP: u64 = u64::MAX - MAX_DELAY_BOUND_SECONDS;

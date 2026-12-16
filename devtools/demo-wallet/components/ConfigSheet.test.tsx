@@ -8,7 +8,6 @@ import type { SentTransaction } from "@/lib/sentLog";
 import type { ActionPreview, SignedAction } from "@/lib/signer/protocol";
 import type { SignerClient } from "@/lib/signer/signerClient";
 
-import { NO_CHANGE } from "@/lib/configChange";
 import { ConfigSheet, PendingNote } from "./ConfigSheet";
 
 afterEach(cleanup);
@@ -22,28 +21,23 @@ const alone: ActiveAccount = {
   label: "My account 1",
   badge: "M1",
   address: ME,
+  keySlot: { schemeType: 2, publicKey: ME },
   key: { kind: "seed", scheme, seed: "0x" + "09".repeat(48) },
 };
 const guarded: ActiveAccount = { ...alone, guardian: { address: GUARDIAN, label: "Account 0", key: guardianKey } };
 
 const PARAMS: DelayParams = {
-  maxOwnerDelaySecs: 172_800,
-  maxRecoveryDelaySecs: 604_800,
-  alertDelaysSecs: [600],
-  watchtowers: [TOWER],
   maxConfigChangeTip: "10",
   maxAlertTip: "10",
 };
 
-/** A definition as the node writes it. */
-function definitionJson(guardian: string | null, delay: number) {
+/** A policy as the node writes it. */
+function policyJson(guardian: string | null, delay: number) {
   return {
-    key_hashes: ["0x" + "11".repeat(32)],
-    threshold: 1,
-    transfer_delay_seconds: delay,
-    owner_delay_seconds: delay,
-    recovery_delay_seconds: null,
-    watchtowers: [],
+    keys: [{ slots: [{ scheme_type: 2, public_key: ME }] }],
+    transfer_triplets: [{ guardian_required: guardian !== null, owner_threshold: 1, delay }],
+    change_config_triplets: [{ guardian_required: guardian !== null, owner_threshold: 1, delay }],
+    threshold_as_guardian: 1, threshold_as_watcher: null, watchers: [],
     guardian,
   };
 }
@@ -56,12 +50,9 @@ function accountJson(guardian: string | null, delay: number, pending: unknown = 
     balance: "1000000000",
     nonce: 4,
     config: {
-      timestamp: 1_050,
-      stored: definitionJson(guardian, delay),
-      in_force: definitionJson(guardian, delay),
+      in_force: policyJson(guardian, delay),
       cancel_count: 1,
       pending_change: pending,
-      transfers_blocked: pending !== null,
     },
   };
 }
@@ -86,6 +77,9 @@ function node(account: unknown, error?: { code: number; message: string; data?: 
   return (async (_url: string | URL | Request, init?: RequestInit) => {
     const calls = JSON.parse(String(init?.body)) as { id: number; method: string; params?: { address?: string } }[];
     const answers = calls.map((call) => {
+      if (call.method === "spq_getTip") {
+        return { jsonrpc: "2.0", id: call.id, result: { hash: ME, height: 119, timestamp: 1050, next_base_price: "1" } };
+      }
       if (call.method === "spq_getTransactionStatus") {
         return { jsonrpc: "2.0", id: call.id, result: { tip: { hash: "0x" + "22".repeat(32), height: 119 }, inclusion: null } };
       }
@@ -117,7 +111,8 @@ function sheetProps(
     signer: signer as SignerClient,
     networkId: 1,
     scheme,
-    transferDelays: { minSecs: 120, maxSecs: 172_800 },
+    timestamp: 1_050,
+    watcherChoices: [TOWER],
     delayParams: PARAMS,
     me: account,
     myAccount,
@@ -135,222 +130,136 @@ function renderSheet(...args: Parameters<typeof sheetProps>) {
   return props.onSent;
 }
 
+const pending = {
+  proposed_config: policyJson(null, 1), requested_at: 1000, own_due_time: 1600,
+  triplet_index: 0, expected_activation_at: 8200,
+};
+
+function signerMock() {
+  return {
+    previewAction: vi.fn<SignerClient["previewAction"]>().mockResolvedValue(preview),
+    signAction: vi.fn<SignerClient["signAction"]>().mockResolvedValue(signed),
+  };
+}
+
+function cancelAndReview() {
+  fireEvent.click(screen.getByLabelText(/Cancel waiting transfers/));
+  fireEvent.click(screen.getByRole("button", { name: "Review" }));
+}
+
 describe("PendingNote", () => {
-  it("names no time for a change that is due, which an alert may have held past its due time", () => {
-    const pending = { change: { ...NO_CHANGE, ownerDelaySeconds: 600 }, signerSet: "owner" as const, requestedAt: 1_000, ownDueTime: 1_200, heldUntil: undefined, due: true };
-    const { container } = render(<PendingNote pending={pending} labelOf={(address) => address} />);
-    expect(container.textContent).toBe("In force: Owner delay: 10 min.");
+  it("shows the activation estimate including watcher extensions", () => {
+    const account = parseAccount(ME, accountJson(null, 1, pending));
+    render(<PendingNote pending={account.config?.pendingChange} labelOf={String} />);
+    expect(screen.getByText(/Pending change/).textContent).toContain("02:16:40 UTC");
   });
 });
 
 describe("ConfigSheet", () => {
-  it("says Config needs a node that reports the account's config", () => {
-    const nodeAccount = { ...accountJson(null, 0), config: null };
-    renderSheet({}, alone, nodeAccount as unknown as ReturnType<typeof accountJson>);
-    expect(screen.getByText(/The node reported no config for this account/)).toBeTruthy();
+  it("shows the actual rules and alert opt-in", () => {
+    renderSheet({}, alone, accountJson(null, 0));
+    expect(screen.getByLabelText(/Allow this account/)).toHaveProperty("checked", false);
+    expect(screen.getAllByText("1 owner · immediate")).toHaveLength(2);
   });
 
-  it("sends the fields that changed, signed by the owner of an account without a guardian", async () => {
-    const previewAction = vi.fn<SignerClient["previewAction"]>().mockResolvedValue(preview);
-    const signAction = vi.fn<SignerClient["signAction"]>().mockResolvedValue(signed);
-    const onSent = renderSheet({ previewAction, signAction }, alone, accountJson(null, 0));
-
-    fireEvent.change(screen.getByLabelText("Transfer delay, in seconds"), { target: { value: "300" } });
-    // The node refuses a transfer delay above the owner delay.
-    fireEvent.change(screen.getByLabelText("Owner delay, in seconds"), { target: { value: "300" } });
+  it("submits a complete proposal with the selected delay, watcher and threshold", async () => {
+    const signer = signerMock();
+    const onSent = renderSheet(signer, alone, accountJson(null, 0));
+    fireEvent.change(screen.getByLabelText(/Transfer delay/), { target: { value: "1" } });
     fireEvent.click(screen.getByLabelText("Account 252"));
+    fireEvent.click(screen.getByLabelText(/Allow this account/));
     fireEvent.click(screen.getByRole("button", { name: "Review" }));
-    await screen.findByText("Transfer delay: 5 min");
-    expect(screen.getByText("Watchtowers: Account 252")).toBeTruthy();
-    // No owner delay in force: a change the owner signs is in force in the block that includes it.
-    expect(screen.getByText(/It takes effect in the block that includes it/)).toBeTruthy();
-    const request = previewAction.mock.calls[0]?.[1];
-    expect(request).toEqual({
-      network: 1,
-      nonce: 4,
-      price: "2",
-      priority: "1",
-      signerSet: "owner",
-      action: {
-        kind: "changeDefinition",
-        change: {
-          keyHashes: null,
-          threshold: null,
-          transferDelaySeconds: 300,
-          ownerDelaySeconds: 300,
-          recoveryDelay: null,
-          watchtowers: [TOWER],
-          guardian: null,
-        },
-      },
+    await screen.findByText("Watchers · Account 252");
+    const request = signer.previewAction.mock.calls[0]?.[1];
+    expect(request).toMatchObject({
+      nonce: 4, signingMode: "owner",
+      action: { kind: "changeConfig", tripletIndex: 0, proposedConfig: {
+        keys: [{ slots: [alone.keySlot] }], watchers: [TOWER], thresholdAsWatcher: 1,
+        transferTriplets: [{ delay: 1 }], changeConfigTriplets: [{ delay: 0 }],
+      } },
     });
-
     fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
     await waitFor(() => expect(onSent).toHaveBeenCalledTimes(1));
-    expect(signAction).toHaveBeenCalledWith(alone.key, request, undefined);
-    expect(onSent.mock.calls[0]?.[0]).toMatchObject({
-      kind: "change",
-      nonce: 4,
-      transfers: [],
-      change: ["Transfer delay: 5 min", "Owner delay: 5 min", "Watchtowers: Account 252"],
-      gas: 60_000,
-    });
+    expect(signer.signAction).toHaveBeenCalledWith(alone.key, request, undefined);
   });
 
-  it("signs the request it reviewed, at the price shown, when the base price moves before Confirm", async () => {
-    const previewAction = vi.fn<SignerClient["previewAction"]>().mockResolvedValue(preview);
-    const signAction = vi.fn<SignerClient["signAction"]>().mockResolvedValue(signed);
-    const props = sheetProps({ previewAction, signAction }, alone, accountJson(null, 0));
+  it("signs the same request when the base price moves after review", async () => {
+    const signer = signerMock();
+    const props = sheetProps(signer, alone, accountJson(null, 0));
     const { rerender } = render(<ConfigSheet {...props} />);
-    fireEvent.click(screen.getByLabelText(/Cancel the waiting transfers/));
-    fireEvent.click(screen.getByRole("button", { name: "Review" }));
-    await screen.findByText("Cancels the account's delayed transfers, and changes nothing else");
+    cancelAndReview();
+    await screen.findByRole("button", { name: "Confirm" });
     rerender(<ConfigSheet {...props} nextBasePrice="5" />);
     fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
     await waitFor(() => expect(props.onSent).toHaveBeenCalledTimes(1));
-    expect(signAction.mock.calls[0]?.[1]).toBe(previewAction.mock.calls[0]?.[1]);
-    expect(signAction.mock.calls[0]?.[1]).toMatchObject({ price: "2" });
+    expect(signer.signAction.mock.calls[0]?.[1]).toBe(signer.previewAction.mock.calls[0]?.[1]);
+    expect(signer.signAction.mock.calls[0]?.[1]).toMatchObject({ price: "2" });
   });
 
-  it("lets the form follow at most MAX_WATCHTOWERS of a longer list, unless the checks are off", () => {
-    const towers = Array.from({ length: 9 }, (_, index) => "0x" + (index + 16).toString(16).padStart(64, "0"));
-    const props = { ...sheetProps({}, alone, accountJson(null, 0)), delayParams: { ...PARAMS, watchtowers: towers }, labelOf: (address: string) => address };
-    const { rerender } = render(<ConfigSheet {...props} />);
-    const box = (address: string) => screen.getByLabelText(address) as HTMLInputElement;
-    towers.slice(0, 8).forEach((address) => fireEvent.click(box(address)));
-    expect(towers.slice(0, 8).every((address) => box(address).checked)).toBe(true);
-    expect(box(towers[8] as string).disabled).toBe(true);
-    expect(screen.getByText("A config follows at most 8 of them.")).toBeTruthy();
-    // Unchecking one makes room again.
-    fireEvent.click(box(towers[0] as string));
-    expect(box(towers[8] as string).disabled).toBe(false);
-    fireEvent.click(box(towers[0] as string));
-    rerender(<ConfigSheet {...props} checksOff />);
-    expect(box(towers[8] as string).disabled).toBe(false);
+  it("caps the watcher selection at six", () => {
+    const ids = Array.from({ length: 7 }, (_, i) => "0x" + String(i).repeat(64));
+    const props = sheetProps({}, alone, accountJson(null, 0));
+    render(<ConfigSheet {...props} watcherChoices={ids} labelOf={String} />);
+    for (const id of ids.slice(0, 6)) fireEvent.click(screen.getByLabelText(id));
+    expect(screen.getByLabelText(ids[6]!)).toHaveProperty("disabled", true);
   });
 
-  it("seeds the form again from a config that comes into force while it is open", () => {
+  it("refreshes the form when the active configuration changes", () => {
     const props = sheetProps({}, alone, accountJson(null, 0));
     const { rerender } = render(<ConfigSheet {...props} />);
-    const field = (label: string) => (screen.getByLabelText(label) as HTMLInputElement).value;
-    expect(field("Transfer delay, in seconds")).toBe("0");
-    // A poll at the same config keeps what was typed.
-    fireEvent.change(screen.getByLabelText("Owner delay, in seconds"), { target: { value: "600" } });
-    rerender(<ConfigSheet {...props} myAccount={parseAccount(ME, accountJson(null, 0))} />);
-    expect(field("Owner delay, in seconds")).toBe("600");
-    // A change falls due: the fields are the config in force now.
-    rerender(<ConfigSheet {...props} myAccount={parseAccount(ME, accountJson(null, 300))} />);
-    expect(field("Transfer delay, in seconds")).toBe("300");
-    expect(field("Owner delay, in seconds")).toBe("300");
+    fireEvent.change(screen.getByLabelText(/Transfer delay/), { target: { value: "3" } });
+    rerender(<ConfigSheet {...sheetProps({}, alone, accountJson(null, 2))} />);
+    expect(screen.getByLabelText(/Transfer delay/)).toHaveProperty("value", "2");
   });
 
-  it("cancels the waiting transfers of an account with a guardian, co-signed, and says how long it waits", async () => {
-    const previewAction = vi.fn<SignerClient["previewAction"]>().mockResolvedValue(preview);
-    const signAction = vi.fn<SignerClient["signAction"]>().mockResolvedValue(signed);
-    const onSent = renderSheet({ previewAction, signAction }, guarded, accountJson(GUARDIAN, 180));
-
-    fireEvent.click(screen.getByLabelText(/Cancel the waiting transfers/));
-    fireEvent.click(screen.getByRole("button", { name: "Review" }));
-    await screen.findByText("Cancels the account's delayed transfers, and changes nothing else");
-    expect(screen.getByText(/It waits 3 min from the block that includes it: due at 00:20:30 UTC at the earliest/)).toBeTruthy();
-    expect(previewAction.mock.calls[0]?.[2]).toMatchObject({
-      definition: { transferDelaySeconds: 180, guardian: GUARDIAN },
-      guardianDefinition: { guardian: null },
-    });
-
-    fireEvent.click(screen.getByRole("button", { name: "Sign with both keys" }));
+  it("uses an unchanged proposal to cancel and co-signs when the row requires it", async () => {
+    const signer = signerMock();
+    const onSent = renderSheet(signer, guarded, accountJson(GUARDIAN, 1));
+    cancelAndReview();
+    fireEvent.click(await screen.findByRole("button", { name: "Sign with both keys" }));
     await waitFor(() => expect(onSent).toHaveBeenCalledTimes(1));
-    expect(signAction.mock.calls[0]?.[1]).toMatchObject({ signerSet: "both", action: { kind: "changeDefinition" } });
-    expect(signAction.mock.calls[0]?.[2]).toBe(guardianKey);
-    expect(onSent.mock.calls[0]?.[0]).toMatchObject({ kind: "change", coSignedBy: "Account 0" });
+    const call = signer.signAction.mock.calls[0]!;
+    expect(call[1].signingMode).toBe("both");
+    expect(call[1].action).toMatchObject({ proposedConfig: signer.previewAction.mock.calls[0]?.[2].policy });
+    expect(call[2]).toEqual(guardianKey);
   });
 
-  it("stops a change of the same signers inside the spacing after the one that waits, and says until when", async () => {
-    const pending = {
-      change: {},
-      signer_set: "both",
-      requested_at: 1_000,
-      own_due_time: 1_200,
-      held_until: null,
-      due: false,
-    };
-    const previewAction = vi.fn<SignerClient["previewAction"]>().mockResolvedValue(preview);
-    renderSheet({ previewAction }, guarded, accountJson(GUARDIAN, 180, pending));
-    expect(screen.getByText(/A change waits, signed by the owner and the guardian/)).toBeTruthy();
-
-    fireEvent.click(screen.getByLabelText(/Cancel the waiting transfers/));
-    fireEvent.click(screen.getByRole("button", { name: "Review" }));
-    await screen.findByText(/replaces the one that waits only from 00:18:40 UTC/);
-    expect(previewAction).not.toHaveBeenCalled();
+  it("blocks an equal delay during the five minute spacing", async () => {
+    renderSheet({}, alone, accountJson(null, 1, pending));
+    cancelAndReview();
+    expect(await screen.findByText(/Wait five minutes/)).toBeTruthy();
   });
 
-  it("with the checks off, signs as the owner alone under a co-signed change and shows the node's refusal as expected", async () => {
-    const pending = {
-      change: {},
-      signer_set: "both",
-      requested_at: 1_000,
-      own_due_time: 1_200,
-      held_until: null,
-      due: false,
-    };
-    const previewAction = vi.fn<SignerClient["previewAction"]>().mockResolvedValue(preview);
-    const signAction = vi.fn<SignerClient["signAction"]>().mockResolvedValue(signed);
-    renderSheet({ previewAction, signAction }, guarded, accountJson(GUARDIAN, 180, pending), {
-      checksOff: true,
-      error: { code: 32, message: "CHANGE_WEAKER_THAN_PENDING", data: { pending_signer_set: "both" } },
+  it("shows the expected refusal when sending a self guardian fault", async () => {
+    const signer = signerMock();
+    renderSheet(signer, alone, accountJson(null, 0), {
+      checksOff: true, error: { code: 18, message: "INVALID_ACCOUNT_CONFIG" },
     });
-
-    fireEvent.click(screen.getByLabelText(/Cancel the waiting transfers/));
-    fireEvent.click(screen.getByLabelText(/Weaker than the change that waits/));
-    fireEvent.click(screen.getByRole("button", { name: "Review" }));
-    await screen.findByText(/Refused: The change that waits was signed by the owner and the guardian/);
-
-    fireEvent.click(screen.getByRole("button", { name: "Send unchecked" }));
-    await screen.findByText("As expected");
-    expect(signAction.mock.calls[0]?.[1]).toMatchObject({ signerSet: "owner" });
-    expect(signAction.mock.calls[0]?.[2]).toBeUndefined();
+    fireEvent.click(screen.getByLabelText(/Names itself/));
+    cancelAndReview();
+    fireEvent.click(await screen.findByRole("button", { name: "Send unchecked" }));
+    expect(await screen.findByText("As expected")).toBeTruthy();
+    expect(signer.signAction.mock.calls[0]?.[1].action).toMatchObject({ proposedConfig: { guardian: ME } });
   });
 
-  it("with the checks off, previews an owner-only form that the spacing fault signs with both keys with the guardian's definition", async () => {
-    const pending = {
-      change: {},
-      signer_set: "both",
-      requested_at: 1_000,
-      own_due_time: 1_200,
-      held_until: null,
-      due: false,
-    };
-    const previewAction = vi.fn<SignerClient["previewAction"]>().mockResolvedValue(preview);
-    renderSheet({ previewAction }, guarded, accountJson(GUARDIAN, 180, pending), { checksOff: true });
-
-    fireEvent.click(screen.getByLabelText(/Cancel the waiting transfers/));
-    fireEvent.click(screen.getByLabelText(/The owner alone/));
+  it("uses the pending index for a spacing fault with the guardian", async () => {
+    const signer = signerMock();
+    renderSheet(signer, guarded, accountJson(GUARDIAN, 1, pending), { checksOff: true });
     fireEvent.click(screen.getByLabelText(/Inside the spacing/));
-    fireEvent.click(screen.getByRole("button", { name: "Review" }));
-    await waitFor(() => expect(previewAction).toHaveBeenCalledTimes(1));
-    expect(previewAction.mock.calls[0]?.[1]).toMatchObject({ signerSet: "both" });
-    expect(previewAction.mock.calls[0]?.[2]).toMatchObject({ guardianDefinition: { guardian: null } });
+    cancelAndReview();
+    await screen.findByRole("button", { name: "Send unchecked" });
+    expect(signer.previewAction.mock.calls[0]?.[1]).toMatchObject({ signingMode: "both", action: { tripletIndex: 0 } });
   });
 
-  it("with the checks off, stops the spacing fault that would co-sign when the wallet has no key of the guardian", async () => {
-    const pending = { change: {}, signer_set: "both", requested_at: 1_000, own_due_time: 1_200, held_until: null, due: false };
-    const previewAction = vi.fn<SignerClient["previewAction"]>().mockResolvedValue(preview);
-    const keyless: ActiveAccount = { ...alone, guardian: { address: GUARDIAN, label: "Account 0", key: undefined } };
-    renderSheet({ previewAction }, keyless, accountJson(GUARDIAN, 180, pending), { checksOff: true });
-
-    fireEvent.click(screen.getByLabelText(/Cancel the waiting transfers/));
-    fireEvent.click(screen.getByLabelText(/The owner alone/));
-    fireEvent.click(screen.getByLabelText(/Inside the spacing/));
-    fireEvent.click(screen.getByRole("button", { name: "Review" }));
-    await screen.findByText("This account's guardian is one whose key this wallet cannot derive, so it cannot co-sign.");
-    expect(previewAction).not.toHaveBeenCalled();
+  it("stops a co-signature when the guardian key is missing", async () => {
+    renderSheet({}, alone, accountJson(GUARDIAN, 1));
+    cancelAndReview();
+    expect(await screen.findByText(/cannot co-sign/)).toBeTruthy();
   });
 
-  it("stops a change that changes nothing, and points at the cancel", async () => {
-    const previewAction = vi.fn<SignerClient["previewAction"]>().mockResolvedValue(preview);
-    renderSheet({ previewAction }, alone, accountJson(null, 0));
+  it("distinguishes accidental no-op edits from deliberate cancellation", async () => {
+    renderSheet({}, alone, accountJson(null, 0));
     fireEvent.click(screen.getByRole("button", { name: "Review" }));
-    await screen.findByText(/Nothing differs from the config in force/);
-    expect(previewAction).not.toHaveBeenCalled();
+    expect(await screen.findByText(/Nothing differs/)).toBeTruthy();
   });
 });

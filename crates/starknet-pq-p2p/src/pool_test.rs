@@ -1,5 +1,3 @@
-use ledger_core::SignerSet;
-
 use super::*;
 use crate::transaction::test_support::address;
 
@@ -13,13 +11,13 @@ fn entry(sender: u8, priority: u128, size_bytes: usize, first_seen: u64) -> Pool
     PoolEntry {
         sender: address(sender),
         nonce: 0,
-        signer_set: SignerSet::Owner,
         gas: GasAmount(15),
         price: GasPrice(3 + priority),
         priority: GasPrice(priority),
         size_bytes,
         first_seen,
         announced_by: BTreeSet::new(),
+        checked_bid: None,
     }
 }
 

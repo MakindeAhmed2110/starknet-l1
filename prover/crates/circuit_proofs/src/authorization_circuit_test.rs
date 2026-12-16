@@ -4,7 +4,7 @@
 use circuit_common::finalize::{ComponentSizes, raw_component_sizes};
 use circuits::context::FinalizedContext;
 use circuits::ivalue::IValue;
-use fakes::{FakeAccount, FakeTxGenerator};
+use fakes::{FAKE_NETWORK, FakeAccount, FakeTxGenerator};
 use ledger_core::{SignatureScheme, Transaction};
 use stwo::core::fields::qm31::QM31;
 
@@ -193,5 +193,5 @@ fn sign(account: &FakeAccount, generator: &mut FakeTxGenerator) -> Transaction {
 
 /// The one signature of `transaction`, which its owner signs alone.
 fn signature_of(transaction: &Transaction) -> TxSignature {
-    TxSignature::of_transaction(transaction).expect("the owner signs alone")
+    TxSignature::of_transaction(FAKE_NETWORK, transaction).expect("the owner signs alone")
 }

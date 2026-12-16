@@ -19,7 +19,7 @@ use starknet_pq_p2p::hash::BlockHash;
 use starknet_pq_p2p::node::ExtendProvenChainError;
 use starknet_pq_p2p::proven_ranges_reply::{ListedRange, RangeListing};
 use starknet_pq_p2p::transaction::SignatureScheme;
-use starknet_pq_p2p::units::Height;
+use starknet_pq_p2p::units::{Height, NetworkId};
 use starknet_pq_proof_verifier::{AuthorizationVerifier, ProofFormat};
 use tokio::sync::oneshot;
 use tokio::sync::oneshot::error::TryRecvError;
@@ -51,6 +51,8 @@ pub struct ChainProver {
     /// The node's handle. The node must have a verifier of `format`'s proofs: it verifies
     /// the prover's listings before it keeps them.
     pub handle: NodeHandle,
+    /// Network used when computing the signed transaction hashes.
+    pub network: NetworkId,
     /// The proving workers.
     pub pool: WorkerPool,
     pub policy: RangePolicy,
@@ -250,7 +252,7 @@ impl ChainProver {
             let BlockAuthorizations {
                 records: block_records,
                 signatures: block_signatures,
-            } = block_authorizations(&transactions, &block_signer_keys);
+            } = block_authorizations(self.network, &transactions, &block_signer_keys);
             match records_room(
                 range.records.len(),
                 range.signatures.len(),

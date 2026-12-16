@@ -10,7 +10,7 @@ use crate::message::Message;
 use crate::node::fast_sync::count_of;
 use crate::rules::ConsensusRules;
 use crate::storage::{BlockStatus, Storage, WriteOp};
-use crate::transaction::{Transaction, TransactionBody};
+use crate::transaction::{ActionBody, Transaction};
 use crate::tx_list_entry::listed_tx_hashes;
 
 use crate::node::{Action, FIRST_SEEN_RETENTION, Node, Offer, Relay, touched_address};
@@ -139,7 +139,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     pub(crate) fn stored_signed_bodies(
         &self,
         tx_hashes: &[TxHash],
-    ) -> Vec<(TransactionBody, RecordSigners)> {
+    ) -> Vec<(ActionBody, RecordSigners)> {
         self.storage
             .signed_bodies(tx_hashes)
             .into_iter()
@@ -212,21 +212,17 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         let tx_hashes = listed_tx_hashes(&tx_list);
         // The block executes under the keys its list names, which its commitment covers,
         // whatever the keys of the `txs` rows of its transactions (design §4.4 step 3).
-        let bodies: Vec<TransactionBody> = self
+        let bodies: Vec<ActionBody> = self
             .storage
             .tx_bodies(&tx_hashes)
             .into_iter()
             .map(|body| body.expect("the transactions of a stored block are stored"))
             .collect();
-        let Some(signed_bodies) = bodies
+        let signed_bodies = bodies
             .iter()
             .zip(&tx_list)
             .map(|(body, entry)| SignedBody::from_entry(body, entry))
-            .collect::<Option<Vec<_>>>()
-        else {
-            self.state_invalid(block_hash, now);
-            return false;
-        };
+            .collect::<Vec<_>>();
         let applied = self.executor.apply_kinds(
             &self.storage,
             &self.rules,
@@ -400,8 +396,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         // Within a nonce the pool's own goes first: a tip change is no new offer, so another of
         // the sender's takes the slot only by the replacement margin, as on arrival.
         offers.sort_by_key(|(transaction, _)| {
-            let body = transaction.action_body();
-            let tx_hash = transaction.tx_hash();
+            let body = &transaction.body;
+            let tx_hash = transaction.tx_hash(self.config.network);
             let is_not_the_pool_tx = pool_tx != Some(tx_hash);
             (
                 body.nonce,

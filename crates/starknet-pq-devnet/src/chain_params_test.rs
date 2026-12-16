@@ -1,4 +1,4 @@
-use ledger_core::{NonZeroGasPrice, RecoveryDelay};
+use ledger_core::{Delay, NonZeroGasPrice, Triplet};
 
 use super::*;
 use starknet_pq_pow::compact_target::CompactTarget;
@@ -83,7 +83,7 @@ fn funded_accounts_are_distinct_reproducible_and_differ_per_network() {
     let wallet_accounts = accounts.wallet_accounts();
     assert_eq!(wallet_accounts.len(), accounts.len());
     assert_eq!(wallet_accounts[3].address(), accounts.address(3));
-    assert_eq!(wallet_accounts[3].definition(), accounts.definition(3));
+    assert_eq!(wallet_accounts[3].policy(), accounts.policy(3));
     // The same network gives the same accounts; another network, others.
     assert_eq!(
         FundedAccounts::new(&params(7, 99)).address(3),
@@ -145,47 +145,24 @@ fn the_pinned_addresses_are_the_ones_the_genesis_state_funds() {
 #[test]
 fn funded_accounts_start_at_their_key_hash_and_odd_accounts_install_a_policy() {
     let accounts = FundedAccounts::new(&params(7, 10));
-    // An account of even index: its key signs alone, at once, with no watchtowers or
-    // guardian.
     assert_eq!(
-        accounts.definition(4),
-        &AccountDefinition::initial(accounts.address(4))
+        accounts.policy(4),
+        &AccountPolicy::single_key(accounts.key(4).public_key().clone())
     );
-    let definition = accounts.definition(4);
-    assert_eq!(
-        definition.key_hashes(),
-        [accounts.key(4).public_key().key_hash()]
-    );
-    assert_eq!(definition.threshold(), 1);
-    assert_eq!(definition.transfer_delay_seconds(), 0);
-    assert!(definition.watchtowers().is_empty());
-    assert_eq!(definition.guardian(), None);
-    // One of odd index: its key signs alone, its transfers and its owner's changes wait the
-    // shortest delay, 3 minutes, or ten block intervals at index 3 modulo 4, 100 seconds held
-    // at that shortest delay, account 0 is its guardian, and its guardian alone changes
-    // nothing, but for account 5, which it may recover after 3 minutes.
-    for (index, delay_secs, recovery_delay) in [
-        (1, 180, RecoveryDelay::Never),
-        (3, 180, RecoveryDelay::Never),
-        (5, 180, RecoveryDelay::After(180)),
-        (7, 180, RecoveryDelay::Never),
-    ] {
-        let definition = accounts.definition(index);
-        assert_eq!(
-            definition.key_hashes(),
-            [accounts.key(index).public_key().key_hash()]
+    let wallet = accounts.wallet_accounts();
+    for (index, entry) in wallet.iter().enumerate() {
+        let policy = accounts.policy(index);
+        let active = PolicyRef::Stored(policy);
+        assert_eq!(policy.keys().len(), 1);
+        assert!(
+            policy.keys()[0]
+                .slots()
+                .eq([accounts.key(index).public_key()])
         );
-        assert_eq!(definition.threshold(), 1);
-        assert_eq!(definition.transfer_delay_seconds(), delay_secs);
-        assert_eq!(definition.owner_delay_seconds(), delay_secs);
-        assert_eq!(definition.recovery_delay(), recovery_delay);
-        assert!(definition.watchtowers().is_empty());
-        assert_eq!(definition.guardian(), Some(accounts.address(0)));
-        assert!(accounts.wallet_accounts()[index].transfers_wait());
+        let odd = index % 2 == 1;
+        assert_eq!(active.guardian(), odd.then(|| accounts.address(0)));
+        assert_eq!(entry.transfers_wait(), odd);
     }
-    assert!(!accounts.wallet_accounts()[4].transfers_wait());
-    // Account 0, the guardian, has none of its own.
-    assert_eq!(accounts.definition(0).guardian(), None);
     assert_eq!(accounts.genesis_accounts()[3].0, accounts.address(3));
     assert_eq!(
         accounts.address(3).as_bytes(),
@@ -197,31 +174,23 @@ fn funded_accounts_start_at_their_key_hash_and_odd_accounts_install_a_policy() {
 fn test_account_5_alone_has_recovery_on_with_a_recovery_key_anyone_can_derive() {
     let params = params(7, 10);
     let accounts = FundedAccounts::new(&params);
-    // Of the 8 accounts, account 5 alone: its guardian may recover it after its owner delay,
-    // 3 minutes, which the network's bounds accept. A second shorter is below its owner delay.
     let with_recovery: Vec<usize> = (0..accounts.len())
-        .filter(|&index| accounts.definition(index).recovery_delay() != RecoveryDelay::Never)
+        .filter(|&index| {
+            PolicyRef::Stored(accounts.policy(index))
+                .change_config_triplets()
+                .iter()
+                .any(|row| row.guardian_required() && row.owner_threshold() == 0)
+        })
         .collect();
     assert_eq!(with_recovery, [5]);
-    let definition = accounts.definition(5);
-    assert_eq!(definition.recovery_delay(), RecoveryDelay::After(180));
-    assert_eq!(definition.owner_delay_seconds(), 180);
-    assert_eq!(definition.guardian(), Some(accounts.address(0)));
+    let active = PolicyRef::Stored(accounts.policy(5));
+    assert_eq!(active.guardian(), Some(accounts.address(0)));
     assert_eq!(
-        params
-            .delay_params()
-            .delay_bounds()
-            .check_definition(definition),
-        Ok(())
-    );
-    assert_eq!(
-        AccountDelays::new(180, 180, RecoveryDelay::After(179)),
-        Err(
-            ledger_core::AccountDelaysError::RecoveryDelayBelowOwnerDelay {
-                owner_delay_seconds: 180,
-                recovery_delay_seconds: 179,
-            }
-        )
+        active.change_config_triplets(),
+        [
+            Triplet::new(false, 1, Delay::TenMinutes).unwrap(),
+            Triplet::new(true, 0, Delay::TenMinutes).unwrap(),
+        ]
     );
     // Its recovery key's seed: the first 48 bytes of the blocks
     // H("SNPQ/DEVNET-RECOVERY-KEY/v0", network id, index, counter) for counters 0 and 1.
@@ -360,13 +329,8 @@ fn the_number_of_funded_accounts_is_the_network_s_and_keeps_each_account() {
         let scheme = params.schemes.first();
         let key = SigningKey::from_seed(scheme, &params.funded_seed(scheme, index)).unwrap();
         assert_eq!(
-            *many.definition(usize::try_from(index).unwrap()),
-            funded_definition(
-                index,
-                key.public_key().key_hash(),
-                params.long_delay_secs(),
-                || many.address(0)
-            )
+            *many.policy(usize::try_from(index).unwrap()),
+            funded_policy(index, key.public_key().clone(), || many.address(0))
         );
         assert_eq!(
             many.key(usize::try_from(index).unwrap()).public_key(),
@@ -480,11 +444,10 @@ fn the_schemes_take_the_funded_accounts_in_turn() {
         );
         // The policy follows the account's place in the funded range, not its scheme's index.
         assert_eq!(
-            *accounts.definition(position),
-            funded_definition(
+            *accounts.policy(position),
+            funded_policy(
                 u64::try_from(position).unwrap(),
-                accounts.key(position).public_key().key_hash(),
-                two_schemes.long_delay_secs(),
+                accounts.key(position).public_key().clone(),
                 || accounts.address(0)
             )
         );
@@ -548,59 +511,27 @@ fn a_transaction_stays_in_the_pool_an_hour_or_sixty_intervals() {
 }
 
 #[test]
-fn the_watchtowers_are_up_to_three_even_accounts_below_the_last_even_one() {
-    let indexes = |num_funded_accounts: u64| {
-        ChainParams {
-            num_funded_accounts,
-            ..params(7, 10)
-        }
-        .watchtower_indexes()
-    };
-    // dev-01's 512 leaves 510 to the demo wallet's faucet; a local devnet's 256 leaves 254.
-    assert_eq!(indexes(512), [508, 506, 504]);
-    assert_eq!(indexes(511), [508, 506, 504]);
-    assert_eq!(indexes(256), [252, 250, 248]);
-    // A small devnet has as many as fit above account 0, the guardian of the odd ones.
-    assert_eq!(indexes(8), [4, 2]);
-    assert_eq!(indexes(5), [2]);
-    assert!(indexes(4).is_empty());
-    assert!(indexes(MIN_FUNDED_ACCOUNTS).is_empty());
-}
-
-#[test]
-fn the_watchtowers_are_the_funded_accounts_at_their_indexes() {
-    let params = params(7, 10);
-    let accounts = FundedAccounts::new(&params);
-    assert_eq!(
-        params.watchtowers(),
-        [accounts.address(4), accounts.address(2)]
-    );
-    // Each signs alone: its alerts need no guardian's signature.
-    for index in params.watchtower_indexes() {
-        let index = usize::try_from(index).unwrap();
-        assert_eq!(accounts.definition(index).guardian(), None);
+fn test_funded_accounts_require_explicit_watcher_opt_in() {
+    let accounts = FundedAccounts::new(&params(7, 10));
+    for index in 0..accounts.len() {
+        let active = PolicyRef::Stored(accounts.policy(index));
+        assert!(active.watchers().is_empty());
+        assert_eq!(active.threshold_as_watcher(), None);
+        assert_eq!(active.threshold_as_guardian(), Some(1));
     }
-    let mut sorted = params.watchtowers();
-    sorted.sort();
-    assert_eq!(
-        params.delay_params().watchtower_whitelist().addresses(),
-        sorted.as_slice()
-    );
 }
 
 #[test]
-fn every_node_of_a_devnet_has_the_devnet_s_delay_parameters() {
+fn test_every_node_of_a_devnet_has_the_devnet_s_delay_parameters() {
     let delay_params = params(7, 10).delay_params();
-    let delay_bounds = delay_params.delay_bounds();
-    assert_eq!(delay_bounds.min_transfer_delay_seconds(), 180);
-    assert_eq!(delay_bounds.max_transfer_delay_seconds(), 172_800);
-    assert_eq!(delay_bounds.max_owner_delay_seconds(), 31_536_000);
-    assert_eq!(delay_bounds.max_recovery_delay_seconds(), 31_536_000);
-    assert_eq!(delay_params.alert_delays().steps(), [300, 600, 1_200]);
-    // Every step lengthens the wait of an account with the shortest delay.
-    for step in ALERT_DELAYS_SECS {
-        assert!(step > MIN_TRANSFER_DELAY_SECS, "{step} s");
-    }
+    assert_eq!(
+        delay_params.tip_caps(),
+        TipCaps {
+            max_config_change_tip: GasPrice(1_000),
+            max_alert_tip: GasPrice(1_000)
+        }
+    );
+    assert_eq!(delay_params.block_release_gas_limit(), BLOCK_GAS_LIMIT);
     let accounts = FundedAccounts::new(&params(7, 10));
     for relay_txs in [true, false] {
         let config = params(7, 10).node_config(accounts.genesis_accounts(), relay_txs, None);
@@ -609,29 +540,24 @@ fn every_node_of_a_devnet_has_the_devnet_s_delay_parameters() {
 }
 
 #[test]
-fn test_the_accounts_with_a_guardian_wait_the_network_s_shortest_transfer_delay() {
-    // At 10-second blocks the long delay, 100 seconds, is held at the shortest, 3 minutes.
-    let params = params(7, 10);
-    let accounts = FundedAccounts::new(&params);
-    let bounds = *params.delay_params().delay_bounds();
+fn test_guarded_accounts_use_the_two_funded_delays() {
+    let accounts = FundedAccounts::new(&params(7, 10));
     for index in 0..accounts.len() {
-        let definition = accounts.definition(index);
-        let expected = if index % 2 == 1 { 180 } else { 0 };
+        let active = PolicyRef::Stored(accounts.policy(index));
+        let delay = match index % 4 {
+            1 => Delay::TenMinutes,
+            3 => Delay::ThirtyMinutes,
+            _ => Delay::Zero,
+        };
         assert_eq!(
-            definition.transfer_delay_seconds(),
-            expected,
-            "account {index}"
+            active.transfer_triplets(),
+            [Triplet::new(index % 2 == 1, 1, delay).unwrap()]
         );
         assert_eq!(
-            bounds.check_definition(definition),
-            Ok(()),
-            "account {index}"
+            active.change_config_triplets()[0],
+            Triplet::new(false, 1, delay).unwrap()
         );
     }
-    assert_eq!(
-        accounts.definition(5).recovery_delay(),
-        RecoveryDelay::After(180)
-    );
 }
 
 #[test]
@@ -641,17 +567,8 @@ fn test_a_stored_chain_is_bound_to_each_delay_parameter() {
     let line = network_params(&config, None);
     // The devnet's own values, written out: 3 minutes to 2 days, a year,
     // steps of 5, 10 and 20 minutes, tips of at most 1,000 and a release limit of a full block.
-    let build = |bounds: [u64; 4],
-                 steps: &[u64],
-                 watchtowers: &[Address],
-                 tips: [u128; 2],
-                 block_release_gas_limit: GasAmount| {
-        let [min_transfer, max_transfer, max_owner, max_recovery] = bounds;
+    let build = |tips: [u128; 2], block_release_gas_limit: GasAmount| {
         DelayParams::new(
-            DelayBounds::new(min_transfer, max_transfer, max_owner, max_recovery)
-                .expect("the bounds are in order"),
-            AlertDelays::new(steps).expect("steps in increasing order"),
-            WatchtowerWhitelist::new(watchtowers).expect("sorted and distinct"),
             TipCaps {
                 max_config_change_tip: GasPrice(tips[0]),
                 max_alert_tip: GasPrice(tips[1]),
@@ -660,10 +577,6 @@ fn test_a_stored_chain_is_bound_to_each_delay_parameter() {
         )
         .expect("a full block covers the heaviest delayed transfer")
     };
-    let bounds = [180, 172_800, 31_536_000, 31_536_000];
-    let steps = [300, 600, 1_200];
-    let mut watchtowers = params(7, 10).watchtowers();
-    watchtowers.sort();
     let tips = [1_000, 1_000];
     let line_of = |delay_params: DelayParams| {
         network_params(
@@ -675,127 +588,12 @@ fn test_a_stored_chain_is_bound_to_each_delay_parameter() {
         )
     };
     // The same values give the same line.
-    assert_eq!(
-        build(bounds, &steps, &watchtowers, tips, BLOCK_GAS_LIMIT),
-        config.delay_params
-    );
-    assert_eq!(
-        line_of(build(bounds, &steps, &watchtowers, tips, BLOCK_GAS_LIMIT)),
-        line
-    );
-    // Any one value that differs gives another line: a run with it is refused on the data
-    // directory of this one.
+    assert_eq!(build(tips, BLOCK_GAS_LIMIT), config.delay_params);
+    assert_eq!(line_of(build(tips, BLOCK_GAS_LIMIT)), line);
     let others = [
-        (
-            "the shortest transfer delay",
-            build(
-                [181, 172_800, 31_536_000, 31_536_000],
-                &steps,
-                &watchtowers,
-                tips,
-                BLOCK_GAS_LIMIT,
-            ),
-        ),
-        (
-            "the longest transfer delay",
-            build(
-                [180, 172_801, 31_536_000, 31_536_000],
-                &steps,
-                &watchtowers,
-                tips,
-                BLOCK_GAS_LIMIT,
-            ),
-        ),
-        (
-            "the longest owner delay",
-            build(
-                [180, 172_800, 31_535_999, 31_536_000],
-                &steps,
-                &watchtowers,
-                tips,
-                BLOCK_GAS_LIMIT,
-            ),
-        ),
-        (
-            // The devnet's is the highest a network may set, so it is lowered with the owner's:
-            // this differs from the entry above in the recovery delay alone.
-            "the longest recovery delay",
-            build(
-                [180, 172_800, 31_535_999, 31_535_999],
-                &steps,
-                &watchtowers,
-                tips,
-                BLOCK_GAS_LIMIT,
-            ),
-        ),
-        (
-            "the first alert step",
-            build(
-                bounds,
-                &[301, 600, 1_200],
-                &watchtowers,
-                tips,
-                BLOCK_GAS_LIMIT,
-            ),
-        ),
-        (
-            "the second alert step",
-            build(
-                bounds,
-                &[300, 601, 1_200],
-                &watchtowers,
-                tips,
-                BLOCK_GAS_LIMIT,
-            ),
-        ),
-        (
-            "the third alert step",
-            build(
-                bounds,
-                &[300, 600, 1_201],
-                &watchtowers,
-                tips,
-                BLOCK_GAS_LIMIT,
-            ),
-        ),
-        (
-            "the number of alert steps",
-            build(bounds, &[300, 600], &watchtowers, tips, BLOCK_GAS_LIMIT),
-        ),
-        (
-            "a watchtower",
-            build(bounds, &steps, &watchtowers[1..], tips, BLOCK_GAS_LIMIT),
-        ),
-        (
-            "the tip cap of a config change",
-            build(
-                bounds,
-                &steps,
-                &watchtowers,
-                [1_001, 1_000],
-                BLOCK_GAS_LIMIT,
-            ),
-        ),
-        (
-            "the tip cap of an alert",
-            build(
-                bounds,
-                &steps,
-                &watchtowers,
-                [1_000, 1_001],
-                BLOCK_GAS_LIMIT,
-            ),
-        ),
-        (
-            "the release gas limit",
-            build(
-                bounds,
-                &steps,
-                &watchtowers,
-                tips,
-                GasAmount(BLOCK_GAS_LIMIT.0 - 1),
-            ),
-        ),
+        ("config tip", build([1_001, 1_000], BLOCK_GAS_LIMIT)),
+        ("alert tip", build([1_000, 1_001], BLOCK_GAS_LIMIT)),
+        ("release gas", build(tips, GasAmount(BLOCK_GAS_LIMIT.0 - 1))),
     ];
     let mut lines = vec![line];
     for (name, other) in others {
@@ -806,27 +604,15 @@ fn test_a_stored_chain_is_bound_to_each_delay_parameter() {
 }
 
 #[test]
-fn test_a_long_delay_is_ten_block_intervals_within_the_transfer_delays() {
-    let long_delay_secs = |block_interval_secs| {
-        ChainParams {
+fn test_long_delay_does_not_depend_on_the_block_interval() {
+    for block_interval_secs in [1, 60, MAX_BLOCK_INTERVAL_SECS] {
+        let accounts = FundedAccounts::new(&ChainParams {
             block_interval_secs,
             ..params(7, 10)
-        }
-        .long_delay_secs()
-    };
-    // Ten intervals of up to 18 seconds are at most the shortest delay of 3 minutes, which
-    // holds the long delay there.
-    assert_eq!(long_delay_secs(1), 180);
-    assert_eq!(long_delay_secs(10), 180);
-    assert_eq!(long_delay_secs(18), 180);
-    assert_eq!(long_delay_secs(19), 190);
-    assert_eq!(long_delay_secs(60), 600);
-    // The longest interval whose ten fit the longest transfer delay of 2 days, and the first
-    // past it.
-    assert_eq!(long_delay_secs(17_280), 172_800);
-    assert_eq!(long_delay_secs(17_281), 172_800);
-    assert_eq!(long_delay_secs(MAX_BLOCK_INTERVAL_SECS), 172_800);
-    // Only the accounts of index 3 modulo 4 have it.
+        });
+        let active = PolicyRef::Stored(accounts.policy(3));
+        assert_eq!(active.transfer_triplets()[0].delay(), Delay::ThirtyMinutes);
+    }
     let with_long_delay: Vec<u64> = (0..12).filter(|index| has_long_delay(*index)).collect();
     assert_eq!(with_long_delay, [3, 7, 11]);
 }

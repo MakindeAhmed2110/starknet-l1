@@ -15,7 +15,7 @@ use std::time::Instant;
 use circuit_proofs::{
     AuthorizationProofConfig, AuthorizationProver, AuthorizationVerifier, ProofFormat, TxSignature,
 };
-use fakes::FakeTxGenerator;
+use fakes::{FAKE_NETWORK, FakeTxGenerator};
 use ledger_core::SignatureScheme;
 use num_traits::ToPrimitive;
 use starknet_pq_authorization_proof::AuthorizationEntry;
@@ -46,7 +46,8 @@ fn prove(num_signatures: usize, proof_path: &str) -> Result<(), Box<dyn std::err
     let signatures = (0..num_signatures)
         .map(|_| {
             generator.action_transaction().map(|fake| {
-                TxSignature::of_transaction(&fake.transaction).expect("the owner signs alone")
+                TxSignature::of_transaction(FAKE_NETWORK, &fake.transaction)
+                    .expect("the owner signs alone")
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -81,7 +82,7 @@ fn verify(num_signatures: usize, proof_path: &str) -> Result<(), Box<dyn std::er
         .map(|_| {
             let account = generator.account();
             AuthorizationEntry {
-                tx_hash: generator.action_body(&account).action_hash(),
+                tx_hash: generator.action_body(&account).action_hash(FAKE_NETWORK),
                 key_hash: account.signing_key().public_key().key_hash(),
             }
         })

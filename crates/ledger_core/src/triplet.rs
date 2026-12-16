@@ -7,7 +7,7 @@ use crate::{Decode, DecodeError, Delay, Encode, Reader};
 /// Each of the two ordered lists in an account policy has this limit.
 pub const MAX_TRIPLETS: u16 = 6;
 /// Limit for configurable policies. Each logical key contributes at most one signature.
-/// The current account definition still uses [`crate::MAX_KEYS`] key hashes. The policy
+/// The policy
 /// containing a triplet must check the threshold against its own logical key count.
 pub const MAX_LOGICAL_KEYS: u16 = 12;
 

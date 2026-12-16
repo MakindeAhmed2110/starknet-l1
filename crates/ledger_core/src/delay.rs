@@ -1,4 +1,4 @@
-//! The one-byte durations for account triplets and future watchtower alerts (account design, part 1).
+//! One-byte durations for account triplets and watcher alerts (account design, part 1).
 
 use crate::{Decode, DecodeError, Encode, Reader};
 
@@ -21,6 +21,11 @@ pub enum Delay {
 }
 
 impl Delay {
+    /// The one-byte wire discriminant.
+    pub const fn tag(self) -> u8 {
+        self as u8
+    }
+
     /// Duration in seconds. The current node uses [`crate::due`] for deadlines.
     pub const fn seconds(self) -> u64 {
         match self {
@@ -53,7 +58,7 @@ impl Delay {
 
 impl Encode for Delay {
     fn encode_to(&self, out: &mut Vec<u8>) {
-        out.push(*self as u8);
+        out.push(self.tag());
     }
 }
 

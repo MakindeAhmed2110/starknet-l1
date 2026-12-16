@@ -1,7 +1,4 @@
-use ledger_core::{
-    BySignerSet, Delay, Digest, GasAmount, GasPrice, MAX_ALERT_LEVEL, MAX_BLOCK_TIMESTAMP,
-    MAX_DELAY_BOUND_SECONDS, PublicKey, SignatureScheme,
-};
+use ledger_core::{Delay, Digest, GasAmount, GasPrice, PublicKey, RoleLists, SignatureScheme};
 use proptest::prelude::*;
 use starknet_pq_p2p::authorization_record::{KeyBits, SignerKeys};
 use starknet_pq_p2p::hash::{Address, TxHash};
@@ -147,15 +144,11 @@ fn a_chain_tip_and_a_transaction_hash_list_round_trip() {
     let key = |byte| PublicKey::new(SignatureScheme::SlhBlake2s128s, &[byte; 32]).unwrap();
     let owner_only = TxListEntry {
         tx_hash: TxHash::from([4; 32]),
-        keys: BySignerSet::Owner(key(6)).into(),
+        keys: RoleLists::from_single_signers(Some(key(6)), None),
     };
     let co_signed = TxListEntry {
         tx_hash: TxHash::from([5; 32]),
-        keys: BySignerSet::Both {
-            owner: key(7),
-            custodian: key(8),
-        }
-        .into(),
+        keys: RoleLists::from_single_signers(Some(key(7)), Some(key(8))),
     };
     for tx_list in [vec![], vec![owner_only, co_signed]] {
         let row = encode_tx_list(&tx_list);
@@ -171,73 +164,18 @@ fn a_chain_tip_and_a_transaction_hash_list_round_trip() {
 }
 
 #[test]
-fn test_an_account_row_is_the_balance_the_nonce_the_alert_level_and_its_time_in_33_bytes() {
-    let record = AccountRecord {
-        alert_raised_at: 1_700_000_000,
-        ..account(0x0102, 3, AlertLevel::Medium)
-    };
-    let mut expected = 0x0102_u128.to_le_bytes().to_vec();
-    expected.extend_from_slice(&3_u64.to_le_bytes());
-    expected.push(2);
-    expected.extend_from_slice(&1_700_000_000_u64.to_le_bytes());
-    let bytes = encode_account(&record);
-    assert_eq!(bytes, expected);
-    assert_eq!(bytes.len(), 33);
-    for alert_level in AlertLevel::ALL {
-        for alert_raised_at in [0, 1, MAX_BLOCK_TIMESTAMP] {
-            let record = AccountRecord {
-                alert_raised_at,
-                ..account(u128::MAX, 77, alert_level)
-            };
-            let bytes = encode_account(&record);
-            let mut reader = Reader::new(&bytes);
-            assert_eq!(decode_account(&mut reader), Ok(record));
-            assert_eq!(reader.remaining_len(), 0);
-        }
-    }
-    // An alert raised past the last timestamp a block may carry is no block's.
-    let past_bound = AccountRecord {
-        alert_raised_at: MAX_BLOCK_TIMESTAMP + 1,
-        ..account(0x0102, 3, AlertLevel::Medium)
-    };
+fn test_account_row_is_the_balance_and_nonce_in_24_bytes() {
+    let value = account(0x0102, 3);
+    let bytes = encode_account(&value);
     assert_eq!(
-        decode_account(&mut Reader::new(&encode_account(&past_bound))),
-        Err(DecodeError::Invalid {
-            type_name: "AccountRecord",
-            reason: "a stored time is at most the last timestamp a block may carry",
-        })
+        bytes,
+        [
+            0x0102u128.to_le_bytes().as_slice(),
+            3u64.to_le_bytes().as_slice()
+        ]
+        .concat()
     );
-}
-
-#[test]
-fn test_an_account_row_written_before_the_alert_time_is_refused() {
-    // A row of a build before the alert time ends with the alert level, in 25 bytes.
-    let mut bytes = 500_u128.to_le_bytes().to_vec();
-    bytes.extend_from_slice(&4_u64.to_le_bytes());
-    bytes.push(0);
-    assert_eq!(
-        decode_account(&mut Reader::new(&bytes)),
-        Err(DecodeError::UnexpectedEnd {
-            needed: 8,
-            remaining: 0
-        })
-    );
-}
-
-#[test]
-fn an_account_row_with_a_level_above_the_highest_or_cut_short_is_refused() {
-    let mut bytes = encode_account(&account(1, 0, AlertLevel::None));
-    // The level follows the balance and the nonce.
-    assert_eq!(bytes[24], 0);
-    bytes[24] = MAX_ALERT_LEVEL + 1;
-    assert_eq!(
-        decode_account(&mut Reader::new(&bytes)),
-        Err(DecodeError::UnknownTag {
-            type_name: "AlertLevel",
-            tag: MAX_ALERT_LEVEL + 1
-        })
-    );
-    let bytes = encode_account(&account(1, 0, AlertLevel::None));
+    assert_eq!(decode_account(&mut Reader::new(&bytes)), Ok(value));
     for len in 0..bytes.len() {
         assert!(matches!(
             decode_account(&mut Reader::new(&bytes[..len])),
@@ -246,28 +184,20 @@ fn an_account_row_with_a_level_above_the_highest_or_cut_short_is_refused() {
     }
 }
 
-/// A record whose alert was raised at second 0, as every record is until a rule writes the
-/// time.
-fn account(balance: u128, nonce: u64, alert_level: AlertLevel) -> AccountRecord {
+fn account(balance: u128, nonce: u64) -> AccountRecord {
     AccountRecord {
         balance: Amount(balance),
         nonce: Nonce(nonce),
-        alert_level,
-        alert_raised_at: 0,
     }
 }
 
-/// Covers all five state table encodings, including watcher rows, in key order.
 fn sample_block_undo() -> BlockUndo {
     let mut watcher = WatcherState::default();
     watcher.transition(Delay::TwoHours, 1).unwrap();
     BlockUndo {
         rows_before: vec![
-            StateRow::Account(Address(Digest([1; 32])), account(700, 3, AlertLevel::None)),
-            StateRow::Account(
-                Address(Digest([2; 32])),
-                account(u128::MAX, u64::MAX, AlertLevel::High),
-            ),
+            StateRow::Account(Address(Digest([1; 32])), account(700, 3)),
+            StateRow::Account(Address(Digest([2; 32])), account(u128::MAX, u64::MAX)),
             StateRow::Account(Address(Digest([3; 32])), AccountRecord::default()),
             StateRow::Account(Address(Digest([4; 32])), AccountRecord::default()),
             StateRow::AccountConfig(Address(Digest([1; 32])), Some(account_config(1))),
@@ -393,25 +323,19 @@ fn a_block_undo_round_trips_with_and_without_records() {
 fn a_block_undo_is_a_count_then_per_entry_a_table_tag_a_key_and_the_earlier_value() {
     let undo = BlockUndo {
         rows_before: vec![
-            StateRow::Account(
-                Address(Digest([0xa1; 32])),
-                account(0x0102, 3, AlertLevel::None),
-            ),
+            StateRow::Account(Address(Digest([0xa1; 32])), account(0x0102, 3)),
             StateRow::Account(Address(Digest([0xa2; 32])), AccountRecord::default()),
         ],
     };
     let mut expected = vec![2, 0, 0, 0];
     // The first entry: the `accounts` table, the address, the mark of a row that existed,
-    // and the row with its length: a balance of 16 bytes, a nonce of 8, the alert level and
-    // the time it was raised.
+    // and the row with its length: a balance of 16 bytes and a nonce of 8.
     expected.push(0);
     expected.extend_from_slice(&[0xa1; 32]);
     expected.push(1);
-    expected.extend_from_slice(&[33, 0, 0, 0]);
+    expected.extend_from_slice(&[24, 0, 0, 0]);
     expected.extend_from_slice(&0x0102_u128.to_le_bytes());
     expected.extend_from_slice(&3_u64.to_le_bytes());
-    expected.push(0);
-    expected.extend_from_slice(&[0; 8]);
     // The second: the same table, the address, and the mark of an absent row with no value.
     expected.push(0);
     expected.extend_from_slice(&[0xa2; 32]);
@@ -420,7 +344,7 @@ fn a_block_undo_is_a_count_then_per_entry_a_table_tag_a_key_and_the_earlier_valu
     // The helpers of the tests below build the same bytes.
     assert_eq!(
         block_undo_bytes(&[
-            present_entry(0xa1, &encode_account(&account(0x0102, 3, AlertLevel::None))),
+            present_entry(0xa1, &encode_account(&account(0x0102, 3))),
             absent_entry(0xa2),
         ]),
         expected
@@ -475,7 +399,7 @@ fn a_block_undo_entry_with_an_unknown_presence_mark_is_refused() {
 
 #[test]
 fn block_undo_entries_out_of_key_order_are_refused() {
-    let row = encode_account(&account(1, 0, AlertLevel::None));
+    let row = encode_account(&account(1, 0));
     // In order, the entries decode.
     assert!(
         decode_whole_block_undo(&block_undo_bytes(&[
@@ -504,7 +428,7 @@ fn block_undo_entries_out_of_key_order_are_refused() {
 
 #[test]
 fn a_repeated_block_undo_entry_is_refused() {
-    let row = encode_account(&account(1, 0, AlertLevel::None));
+    let row = encode_account(&account(1, 0));
     // The same key twice, with the same value or with another.
     for second in [absent_entry(2), present_entry(2, &row)] {
         assert_eq!(
@@ -534,7 +458,7 @@ fn a_block_undo_entry_marked_present_with_the_empty_record_is_refused() {
 #[test]
 fn a_block_undo_entry_whose_row_is_longer_than_its_record_or_malformed_is_refused() {
     // An account row ends at the time its alert was raised.
-    let mut long_row = encode_account(&account(1, 0, AlertLevel::None));
+    let mut long_row = encode_account(&account(1, 0));
     long_row.push(0);
     assert_eq!(
         decode_whole_block_undo(&block_undo_bytes(&[present_entry(1, &long_row)])),
@@ -543,7 +467,7 @@ fn a_block_undo_entry_whose_row_is_longer_than_its_record_or_malformed_is_refuse
         }))
     );
     // A row cut short inside the entry, with the next entry's bytes after it.
-    let short_row = &encode_account(&account(1, 0, AlertLevel::None))[..32];
+    let short_row = &encode_account(&account(1, 0))[..23];
     assert_eq!(
         decode_whole_block_undo(&block_undo_bytes(&[
             present_entry(1, short_row),
@@ -552,16 +476,6 @@ fn a_block_undo_entry_whose_row_is_longer_than_its_record_or_malformed_is_refuse
         Err(BlockUndoDecodeError::Encoding(DecodeError::UnexpectedEnd {
             needed: 8,
             remaining: 7
-        }))
-    );
-    // The level follows the balance and the nonce.
-    let mut unknown_alert_level = encode_account(&account(1, 0, AlertLevel::None));
-    unknown_alert_level[24] = 7;
-    assert_eq!(
-        decode_whole_block_undo(&block_undo_bytes(&[present_entry(1, &unknown_alert_level)])),
-        Err(BlockUndoDecodeError::Encoding(DecodeError::UnknownTag {
-            type_name: "AlertLevel",
-            tag: 7
         }))
     );
     // Bytes after the last entry are left to the caller, which refuses them.
@@ -611,18 +525,8 @@ fn each_block_undo_error_says_what_is_wrong() {
 
 /// An account record that is not the empty one.
 fn generated_record() -> impl proptest::strategy::Strategy<Value = AccountRecord> {
-    (
-        any::<u128>(),
-        any::<u64>(),
-        proptest::sample::select(AlertLevel::ALL.to_vec()),
-        any::<u64>(),
-    )
-        .prop_map(
-            |(balance, nonce, alert_level, alert_raised_at)| AccountRecord {
-                alert_raised_at,
-                ..account(balance, nonce, alert_level)
-            },
-        )
+    (any::<u128>(), any::<u64>())
+        .prop_map(|(balance, nonce)| account(balance, nonce))
         .prop_filter("the empty record is the absent row", |record| {
             *record != AccountRecord::default()
         })
@@ -719,19 +623,7 @@ fn a_block_undo_holds_rows_of_the_account_configs_table_under_its_own_tag() {
             StateRow::AccountConfig(Address(Digest([0xd2; 32])), None),
         ],
     };
-    // The row is the config row's own encoding. First the definition: two key hashes, the
-    // threshold, the transfer delay, the owner delay, no recovery delay, one watchtower and the
-    // guardian, 27 bytes and 32 for each hash or address. Then the cancel count, and the
-    // pending change behind its byte: seven presence bytes, the transfer delay and the owner
-    // delay, the signer set and the time of the request.
-    assert_eq!(
-        config.stored_definition_for_display().encode().len(),
-        27 + 4 * 32
-    );
-    assert_eq!(
-        config.encode().len(),
-        27 + 4 * 32 + 8 + 1 + 7 + 2 * 8 + 1 + 8
-    );
+    // A complete stored policy, its cancellation count and the pending proposal.
     let expected = block_undo_bytes(&[
         present_entry_of(ACCOUNT_CONFIGS, 0xd1, &config.encode()),
         absent_entry_of(ACCOUNT_CONFIGS, 0xd2),
@@ -750,99 +642,34 @@ fn a_block_undo_entry_whose_account_config_is_malformed_is_refused() {
             row,
         )]))
     };
-    let invalid = |reason: &'static str| {
-        Err(BlockUndoDecodeError::Encoding(DecodeError::Invalid {
-            type_name: "AccountDefinition",
-            reason,
-        }))
-    };
     let row = account_config(1).encode();
-    // The definition comes first. The count of key hashes, then the two hashes: the second set
-    // below the first.
-    let mut hashes_out_of_order = row.clone();
-    hashes_out_of_order[36..68].copy_from_slice(&[0; 32]);
+    let mut oversized = row.clone();
+    oversized[0] = 13;
     assert_eq!(
-        entry_error(&hashes_out_of_order),
-        invalid("the keys are not sorted without repeats")
-    );
-    // The threshold follows the hashes: 3 of two keys.
-    let mut threshold_above_the_keys = row.clone();
-    assert_eq!(threshold_above_the_keys[68], 1);
-    threshold_above_the_keys[68] = 3;
-    assert_eq!(
-        entry_error(&threshold_above_the_keys),
-        invalid("the threshold is out of range")
-    );
-    // The delays follow, and are refused as delays: the transfer delay and the owner delay,
-    // which are an hour each, then the recovery delay's tag.
-    let invalid_delays = |reason: &'static str| {
-        Err(BlockUndoDecodeError::Encoding(DecodeError::Invalid {
-            type_name: "AccountDelays",
-            reason,
-        }))
-    };
-    assert_eq!(row[69..77], 3_600u64.to_le_bytes());
-    assert_eq!(row[77..85], 3_600u64.to_le_bytes());
-    assert_eq!(row[85], 0);
-    // A transfer delay a second above the owner delay.
-    let mut transfer_above_owner = row.clone();
-    transfer_above_owner[69..77].copy_from_slice(&3_601u64.to_le_bytes());
-    assert_eq!(
-        entry_error(&transfer_above_owner),
-        invalid_delays("the transfer delay is above the owner delay")
-    );
-    // An owner delay a second past the longest a delay can be.
-    let mut long_owner_delay = row.clone();
-    long_owner_delay[77..85].copy_from_slice(&(MAX_DELAY_BOUND_SECONDS + 1).to_le_bytes());
-    assert_eq!(
-        entry_error(&long_owner_delay),
-        invalid_delays("the owner delay is too long")
-    );
-    // A tag of the recovery delay that names neither "never" nor a delay.
-    let mut unknown_recovery_tag = row.clone();
-    unknown_recovery_tag[85] = 2;
-    assert_eq!(
-        entry_error(&unknown_recovery_tag),
-        Err(BlockUndoDecodeError::Encoding(DecodeError::UnknownTag {
-            type_name: "RecoveryDelay",
-            tag: 2,
+        entry_error(&oversized),
+        Err(BlockUndoDecodeError::Encoding(DecodeError::LengthOverCap {
+            type_name: "AccountPolicy.keys",
+            len: 13,
+            cap: 12
         }))
     );
-    let mut long_row = row.clone();
-    long_row.push(0);
+    let mut reader = Reader::new(&row);
+    ledger_core::AccountPolicy::decode_from(&mut reader).unwrap();
+    let count_start = row.len() - reader.remaining_len();
     assert_eq!(
-        entry_error(&long_row),
-        Err(BlockUndoDecodeError::Encoding(DecodeError::TrailingBytes {
-            num_bytes: 1
-        }))
-    );
-    // The row ends with the time its pending change was requested.
-    assert_eq!(
-        entry_error(&row[..row.len() - 1]),
-        Err(BlockUndoDecodeError::Encoding(DecodeError::UnexpectedEnd {
-            needed: 8,
-            remaining: 7
-        }))
-    );
-    // The byte of the pending change follows the definition and the cancel count: neither none
-    // nor some.
-    let pending_change_at = 27 + 4 * 32 + 8;
-    let mut unknown_pending_change = row.clone();
-    assert_eq!(unknown_pending_change[pending_change_at], 1);
-    unknown_pending_change[pending_change_at] = 2;
-    assert_eq!(
-        entry_error(&unknown_pending_change),
-        Err(BlockUndoDecodeError::Encoding(DecodeError::UnknownTag {
-            type_name: "AccountConfig.pending_change",
-            tag: 2
-        }))
-    );
-    // A row that ends where the definition does has no cancel count.
-    assert_eq!(
-        entry_error(&row[..27 + 4 * 32]),
+        entry_error(&row[..count_start]),
         Err(BlockUndoDecodeError::Encoding(DecodeError::UnexpectedEnd {
             needed: 8,
             remaining: 0
+        }))
+    );
+    let mut unknown_pending = row;
+    unknown_pending[count_start + 8] = 2;
+    assert_eq!(
+        entry_error(&unknown_pending),
+        Err(BlockUndoDecodeError::Encoding(DecodeError::UnknownTag {
+            type_name: "AccountPolicyState.pending",
+            tag: 2
         }))
     );
 }

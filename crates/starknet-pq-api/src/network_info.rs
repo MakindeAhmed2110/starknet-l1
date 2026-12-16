@@ -6,7 +6,7 @@ use serde::Serialize;
 
 use starknet_pq_p2p::hash::BlockHash;
 
-use crate::hex_param::{serialize_block_hash, to_hex};
+use crate::hex_param::serialize_block_hash;
 
 /// The API's version: its first number changes with the path (`/v0`), the others with what
 /// the methods take and return, from the first release on. Until that release the API may
@@ -48,23 +48,6 @@ pub struct NetworkInfo {
 /// base units.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct DelayParamsInfo {
-    /// The shortest transfer delay an account with a guardian may set; one without a guardian
-    /// may set any, none included.
-    pub min_transfer_delay_seconds: u64,
-    /// The longest transfer delay any account may set.
-    pub max_transfer_delay_seconds: u64,
-    /// The longest owner delay any account may set.
-    pub max_owner_delay_seconds: u64,
-    /// The longest recovery delay any account may set, besides "never".
-    pub max_recovery_delay_seconds: u64,
-    /// How long each alert level delays a follower's transfers, level 1 first: an alert names
-    /// one of these levels, 1 to the list's length.
-    pub alert_delays_seconds: Vec<u64>,
-    /// The accounts whose alerts the network takes, and the only ones a config may name as
-    /// watchtowers, in increasing order, `0x` hex.
-    pub watchtowers: Vec<String>,
-    /// The most a config change names as its priority fee per unit of gas, in base units.
-    /// Inclusive.
     pub max_config_change_tip: String,
     /// The most an alert names as its priority fee per unit of gas, in base units. Inclusive.
     pub max_alert_tip: String,
@@ -76,20 +59,8 @@ pub struct DelayParamsInfo {
 impl DelayParamsInfo {
     /// `params` as `spq_getNetwork` gives them.
     pub fn new(params: &DelayParams) -> Self {
-        let bounds = params.delay_bounds();
         let tip_caps = params.tip_caps();
         Self {
-            min_transfer_delay_seconds: bounds.min_transfer_delay_seconds(),
-            max_transfer_delay_seconds: bounds.max_transfer_delay_seconds(),
-            max_owner_delay_seconds: bounds.max_owner_delay_seconds(),
-            max_recovery_delay_seconds: bounds.max_recovery_delay_seconds(),
-            alert_delays_seconds: params.alert_delays().steps().to_vec(),
-            watchtowers: params
-                .watchtower_whitelist()
-                .addresses()
-                .iter()
-                .map(|address| to_hex(address.as_bytes()))
-                .collect(),
             max_config_change_tip: tip_caps.max_config_change_tip.to_string(),
             max_alert_tip: tip_caps.max_alert_tip.to_string(),
             block_release_gas_limit: params.block_release_gas_limit().0,

@@ -42,10 +42,10 @@ use crate::proven_ranges_reply::{ProvenRangesReply, RangeListing};
 use crate::release_outcome::ReleaseListEntry;
 use crate::rules::ConsensusRules;
 use crate::storage::{
-    AccountConfig, AccountRecord, BlockStatus, ChainTip, DelayedTransfer, DelayedTransferKey,
+    AccountPolicyState, AccountRecord, BlockStatus, ChainTip, DelayedTransfer, DelayedTransferKey,
     StateRow, StateRowKey, StateStorage, Storage, StoredHeader, WatcherState, WriteOp,
 };
-use crate::transaction::{Transaction, TransactionBody};
+use crate::transaction::{ActionBody, Transaction};
 use crate::tx_list_entry::{TxListEntry, listed_tx_hashes};
 use crate::units::PeerId;
 use starknet_pq_authorization_proof::ProofOutput;
@@ -111,7 +111,7 @@ struct IntervalCheck {
     /// The size of the listing.
     listed: IntervalSize,
     /// The bodies of each block's transactions, in the block's order.
-    block_bodies: Vec<Vec<TransactionBody>>,
+    block_bodies: Vec<Vec<ActionBody>>,
     /// The keys of each block's transactions, in the block's order: those its entry names,
     /// which every transaction executed under, a covered body and a copy fetched whole alike.
     /// Each covered record was checked against their bits ([`check_record`]).
@@ -186,7 +186,7 @@ pub(crate) struct IntervalSync {
     range_num_txs: usize,
     /// The blocks whose transaction hashes were asked for and not answered yet.
     tx_hashes_asked: Vec<BlockHash>,
-    bodies: HashMap<TxHash, TransactionBody>,
+    bodies: HashMap<TxHash, ActionBody>,
     /// The transactions the proof does not cover, each with its signature verified.
     transactions: HashMap<TxHash, Transaction>,
     bodies_to_ask: VecDeque<TxHash>,
@@ -255,7 +255,7 @@ impl<S: StateStorage> StateStorage for IntervalState<'_, S> {
         }
     }
 
-    fn account_config(&self, address: Address) -> Option<AccountConfig> {
+    fn account_config(&self, address: Address) -> Option<AccountPolicyState> {
         match self.rows.get(&StateRowKey::AccountConfig(address)) {
             Some(StateRow::AccountConfig(_, config)) => config.clone(),
             _ => self.base.account_config(address),
@@ -719,9 +719,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             if !tx_list.iter().all(|entry| listed.insert(entry.tx_hash)) {
                 return Err(IntervalEnd::Fault(DisconnectReason::DuplicateTxHash));
             }
-            if !tx_list.iter().all(TxListEntry::fits_signer_set) {
-                return Err(IntervalEnd::NotTaken);
-            }
             // The block's records are the next of its range's, one per transaction (design
             // §8.5 step 2), and the range's last block takes the last of them: a listing
             // with fewer or more is not of these blocks, and no more of them are held. A
@@ -816,7 +813,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         };
         let mut num_taken = 0;
         for body in reply.bodies {
-            let tx_hash = body.tx_hash();
+            let tx_hash = body.action_hash(self.config.network);
             if sync.bodies_awaited.remove(&tx_hash) {
                 sync.bodies.insert(tx_hash, body);
                 num_taken += 1;
@@ -852,7 +849,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         transaction: &Transaction,
         now: u64,
     ) -> bool {
-        let entry = TxListEntry::of_transaction(transaction);
+        let entry = TxListEntry::of_transaction(transaction, self.config.network);
         if !self.interval_sync.as_ref().is_some_and(|sync| {
             sync.peer == peer
                 && sync.stage == Stage::Transactions
@@ -1001,14 +998,14 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         };
         let mut executor = Executor::new(self.config.account_cache_size);
         let mut block_writes: Vec<Vec<WriteOp>> = Vec::with_capacity(sync.blocks.len());
-        let mut block_bodies: Vec<Vec<TransactionBody>> = Vec::with_capacity(sync.blocks.len());
+        let mut block_bodies: Vec<Vec<ActionBody>> = Vec::with_capacity(sync.blocks.len());
         let mut block_signers: Vec<Vec<RecordSigners>> = Vec::with_capacity(sync.blocks.len());
         let mut block_releases: Vec<Vec<ReleaseListEntry>> = Vec::with_capacity(sync.blocks.len());
         for block in &sync.blocks {
             let header = &block.stored.header;
             // Each transaction's body: of a covered one as the interval holds it, of another
             // the copy fetched whole, signed by the keys its entry names.
-            let mut tx_bodies: Vec<TransactionBody> = Vec::with_capacity(block.tx_list.len());
+            let mut tx_bodies: Vec<ActionBody> = Vec::with_capacity(block.tx_list.len());
             for (tx_hash, record) in block
                 .tx_list
                 .iter()
@@ -1033,7 +1030,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                             "a complete interval holds every transaction whose record is not \
                              covered",
                         );
-                        tx_bodies.push(transaction.body());
+                        tx_bodies.push(transaction.body.clone());
                     }
                 }
             }
@@ -1041,8 +1038,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             // it. The sync by signatures marks it invalid.
             if header.gas_used > self.config.block_gas_limit
                 || tx_bodies.iter().any(|body| {
-                    !self.is_body_includable(body.action_body())
-                        || check_tx_rules(header, body.action_body()).is_err()
+                    !self.is_body_includable(body) || check_tx_rules(header, body).is_err()
                 })
             {
                 return Err(IntervalEnd::NotTaken);
@@ -1051,8 +1047,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 .iter()
                 .zip(&block.tx_list)
                 .map(|(body, entry)| SignedBody::from_entry(body, entry))
-                .collect::<Option<Vec<_>>>()
-                .ok_or(IntervalEnd::NotTaken)?;
+                .collect::<Vec<_>>();
             // A block that fails on the state, its listed keys included, is not the peer's
             // fault: the header chain holds it. The sync by signatures marks it invalid.
             let applied = executor
@@ -1244,8 +1239,12 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                     .find(|copy| signed_by_these_keys(copy))
                     .cloned();
                 match signed {
-                    Some(transaction) => ops.push(WriteOp::PutTx { transaction }),
+                    Some(transaction) => ops.push(WriteOp::PutTx {
+                        tx_hash: *tx_hash,
+                        transaction,
+                    }),
                     None => ops.push(WriteOp::PutProvenBody {
+                        tx_hash: *tx_hash,
                         body,
                         signers,
                         after: range_start,

@@ -1,6 +1,8 @@
 //! One signature for a proof to cover: the transaction it signs, and the key with its signature.
 
-use ledger_core::{Authorization, Decode, DecodeError, Encode, Reader, Transaction, TxHash};
+use ledger_core::{
+    Authorization, Decode, DecodeError, Encode, NetworkId, Reader, Transaction, TxHash,
+};
 use starknet_pq_authorization_proof::AuthorizationEntry;
 
 /// A signature on a transaction, as a prover takes it: the transaction's hash, which the
@@ -17,12 +19,10 @@ pub struct TxSignature {
 }
 
 impl TxSignature {
-    /// The signature of `transaction` when it carries exactly one, the owner's alone or the
-    /// guardian's alone (`Transaction::sole_signature`), on the transaction's hash. `None` for
-    /// a transaction both sign: it has two signatures, each a [`TxSignature`] of its own.
-    pub fn of_transaction(transaction: &Transaction) -> Option<Self> {
+    /// The signature on this network if the transaction carries exactly one.
+    pub fn of_transaction(network: NetworkId, transaction: &Transaction) -> Option<Self> {
         Some(Self {
-            tx_hash: transaction.tx_hash(),
+            tx_hash: transaction.tx_hash(network),
             authorization: transaction.sole_signature()?.clone(),
         })
     }

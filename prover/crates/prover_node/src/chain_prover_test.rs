@@ -95,6 +95,7 @@ async fn prover_on(rows: impl FnOnce(BlockHash) -> Vec<WriteOp>) -> ChainProver 
         .await
         .expect("a free port");
     ChainProver {
+        network: PARAMS.network,
         handle,
         pool,
         policy: RangePolicy::DEFAULT,

@@ -9,8 +9,8 @@ use ledger_core::encoding::{
     Decode, DecodeError, Encode, Reader, decode_list, encode_len, encode_list,
 };
 use ledger_core::{
-    AccountConfig, AccountRecord, AlertLevel, Amount, DELAYED_TRANSFER_KEY_BYTES, DelayedTransfer,
-    DelayedTransferKey, Nonce, WatcherState, read_block_timestamp,
+    AccountPolicyState, AccountRecord, Amount, DELAYED_TRANSFER_KEY_BYTES, DelayedTransfer,
+    DelayedTransferKey, Nonce, WatcherState,
 };
 use starknet_pq_p2p::authorization_record::{AuthorizationRecord, SignerKeys};
 use starknet_pq_p2p::block::BlockHeader;
@@ -143,13 +143,10 @@ pub fn decode_block_releases(
     decode_list(reader, "block releases", usize::MAX)
 }
 
-/// An `accounts` row: the balance, the nonce, the alert level and the time the alert was
-/// raised, 33 bytes.
+/// Each account stores its balance and nonce in 24 bytes. Alerts use the watcher table.
 pub fn encode_account(record: &AccountRecord) -> Vec<u8> {
     let mut out = record.balance.encode();
     record.nonce.encode_to(&mut out);
-    record.alert_level.encode_to(&mut out);
-    record.alert_raised_at.encode_to(&mut out);
     out
 }
 
@@ -157,8 +154,6 @@ pub fn decode_account(reader: &mut Reader<'_>) -> Result<AccountRecord, DecodeEr
     Ok(AccountRecord {
         balance: Amount::decode_from(reader)?,
         nonce: Nonce::decode_from(reader)?,
-        alert_level: AlertLevel::decode_from(reader)?,
-        alert_raised_at: read_block_timestamp(reader, "AccountRecord")?,
     })
 }
 
@@ -225,7 +220,7 @@ pub fn encode_block_undo(undo: &BlockUndo) -> Vec<u8> {
             StateRow::AccountConfig(address, config) => (
                 STATE_TABLE_ACCOUNT_CONFIGS,
                 address.as_bytes().as_slice(),
-                config.as_ref().map(AccountConfig::encode),
+                config.as_ref().map(AccountPolicyState::encode),
             ),
             StateRow::Watcher(address, watcher) => (
                 STATE_TABLE_WATCHER_HISTORY,
@@ -288,8 +283,11 @@ pub fn decode_block_undo(reader: &mut Reader<'_>) -> Result<BlockUndo, BlockUndo
             }
             STATE_TABLE_ACCOUNT_CONFIGS => {
                 let address = Address::decode_from(reader)?;
-                let config =
-                    decode_row_before(reader, "AccountConfig row", AccountConfig::decode_from)?;
+                let config = decode_row_before(
+                    reader,
+                    "AccountPolicyState row",
+                    AccountPolicyState::decode_from,
+                )?;
                 let was_present = config.is_some();
                 (StateRow::AccountConfig(address, config), was_present)
             }

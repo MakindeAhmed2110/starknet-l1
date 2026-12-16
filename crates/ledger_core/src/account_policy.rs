@@ -5,8 +5,9 @@ use core::fmt;
 use std::collections::BTreeSet;
 
 use crate::{
-    Address, BoundedVec, Decode, DecodeError, Delay, Encode, LogicalKey, MAX_LOGICAL_KEYS,
-    MAX_TRIPLETS, Reader, SchemeSet, Triplet, WatcherState, decode_option, encode_option,
+    Address, BoundedVec, DIGEST_LEN, Decode, DecodeError, Delay, Encode, LogicalKey,
+    MAX_LOGICAL_KEYS, MAX_TRIPLETS, PublicKey, Reader, SchemeSet, Triplet, WatcherState,
+    decode_option, encode_option,
 };
 
 /// Maximum number of distinct watchtower addresses in an account policy.
@@ -26,6 +27,76 @@ pub struct AccountPolicy {
 }
 
 impl AccountPolicy {
+    /// Keys (two tagged public keys per logical key), both lists of triplets,
+    /// an optional guardian, watcher addresses and both optional thresholds.
+    pub const MAX_ENCODED_BYTES: usize = Self::encoded_size(
+        MAX_LOGICAL_KEYS as usize,
+        MAX_LOGICAL_KEYS as usize * 2,
+        MAX_TRIPLETS as usize * 2,
+        1 + MAX_WATCHERS as usize,
+        2,
+    );
+
+    /// Exact wire size for body limits and gas, without serializing the proposal.
+    pub fn encoded_len(&self) -> usize {
+        Self::encoded_size(
+            self.keys.len(),
+            self.keys().iter().map(|key| key.slots().count()).sum(),
+            self.transfer_triplets.len() + self.change_config_triplets.len(),
+            usize::from(self.guardian.is_some()) + self.watchers.len(),
+            usize::from(self.threshold_as_guardian.is_some())
+                + usize::from(self.threshold_as_watcher.is_some()),
+        )
+    }
+
+    const fn encoded_size(
+        num_keys: usize,
+        num_slots: usize,
+        num_triplets: usize,
+        num_addresses: usize,
+        num_thresholds: usize,
+    ) -> usize {
+        // Four list counts, three option flags and one slot count per logical key.
+        4 + 3
+            + num_keys
+            + num_slots * (1 + DIGEST_LEN)
+            + num_triplets * 3
+            + num_addresses * DIGEST_LEN
+            + num_thresholds
+    }
+
+    /// One key with the initial transfer and change rules and no watcher authority.
+    pub fn single_key(key: PublicKey) -> Self {
+        let key = LogicalKey::new(key, None).expect("one slot");
+        Self::new(
+            BoundedVec::new(vec![key]).expect("one key"),
+            BoundedVec::new(vec![Triplet::INITIAL]).expect("one transfer triplet"),
+            BoundedVec::new(vec![Triplet::INITIAL]).expect("one change triplet"),
+            None,
+            BoundedVec::new(vec![]).expect("no watchers"),
+            Some(1),
+            None,
+        )
+        .expect("initial policy with one key")
+    }
+
+    /// Replace all logical keys in a complete proposal with one new key.
+    ///
+    /// # Errors
+    ///
+    /// Rejects thresholds that the replacement key cannot meet alone.
+    pub fn with_single_key(&self, key: PublicKey) -> Result<Self, PolicyError> {
+        Self::new(
+            BoundedVec::new(vec![LogicalKey::new(key, None).expect("one slot")]).expect("one key"),
+            self.transfer_triplets.clone(),
+            self.change_config_triplets.clone(),
+            self.guardian,
+            self.watchers.clone(),
+            self.threshold_as_guardian,
+            self.threshold_as_watcher,
+        )
+    }
+
     /// Checks the proposal's own fields. `None` disables the corresponding signing role.
     /// Call [`Self::check_for_account`] when installing a policy on a network.
     ///

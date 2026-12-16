@@ -1,15 +1,14 @@
+use fakes::funded_account::funded_seed;
 use ledger_core::transaction_kinds::Transaction;
 use ledger_core::{
-    AccountDefinition, AccountDelays, RecoveryDelay, SignatureScheme, SignerKeyHashes, SigningKey,
-    decode_exact,
+    AccountPolicy, Delay, NetworkId, PolicyRef, RoleLists, SchemeSet, SignatureScheme, SigningKey,
+    Triplet, decode_exact,
 };
 
 use super::WalletAccount;
 use crate::action::{
-    ActionKindRequest, ActionRequest, SignerSetName, TransferLine, action_body, sign_action,
+    ActionKindRequest, ActionRequest, SigningMode, TransferLine, action_body, sign_action,
 };
-use crate::funded_account::funded_account_test::devnet_delays;
-use crate::funded_account::{FundedDelays, funded_seed};
 use crate::hex_bytes::{HexError, from_hex, to_hex};
 use crate::seed_key::SeedKeyError;
 
@@ -22,22 +21,23 @@ fn test_an_account_is_its_key_alone() {
     assert_eq!(account.address(), key().address());
     assert_eq!(account.signing_key().public_key(), key().public_key());
     // The key signs alone, at once, with no guardians.
-    let definition = account.definition();
-    assert_eq!(definition.threshold(), 1);
-    assert_eq!(definition.delays(), ledger_core::AccountDelays::NONE);
-    assert!(definition.watchtowers().is_empty());
-    assert_eq!(definition.guardian(), None);
+    let active = PolicyRef::Stored(account.policy());
+    assert_eq!(active.transfer_triplets(), [Triplet::INITIAL]);
+    assert_eq!(active.change_config_triplets(), [Triplet::INITIAL]);
+    assert_eq!(active.guardian(), None);
+    assert!(active.watchers().is_empty());
+    assert_eq!(active.threshold_as_watcher(), None);
 }
 
 #[test]
 fn test_a_funded_account_of_even_index_is_the_devnet_s_key_alone() {
     for scheme in SignatureScheme::ALL {
-        let account = WalletAccount::funded(7, 4, &[scheme], devnet_delays(10));
+        let account = WalletAccount::funded(7, 4, &[scheme]);
         let key = SigningKey::from_seed(scheme, &funded_seed(7, 4, scheme)).unwrap();
         assert_eq!(account.address(), key.address());
         assert_eq!(
-            account.definition(),
-            &AccountDefinition::initial(key.address())
+            account.policy(),
+            &AccountPolicy::single_key(key.public_key().clone())
         );
         assert_eq!(account.guardian(), None);
     }
@@ -45,29 +45,18 @@ fn test_a_funded_account_of_even_index_is_the_devnet_s_key_alone() {
 
 #[test]
 fn test_a_funded_account_of_odd_index_has_account_0_as_guardian_and_waits() {
-    let account_0 = WalletAccount::funded(7, 0, &[SLH_BLAKE2S], devnet_delays(10)).address();
-    // Index 1 modulo 4 waits the shortest delay; index 3 modulo 4 ten block intervals, at
-    // least the shortest delay. A node built when the delays were 2 seconds to 7 days gives
-    // other ones.
-    let older = FundedDelays {
-        block_interval_secs: 10,
-        min_transfer_delay_secs: 2,
-        max_transfer_delay_secs: 604_800,
-    };
-    for (index, delays, delay_secs) in [
-        (1, devnet_delays(60), 180),
-        (3, devnet_delays(10), 180),
-        (3, devnet_delays(60), 600),
-        (1, older, 2),
-        (3, older, 100),
-    ] {
-        let account = WalletAccount::funded(7, index, &[SLH_BLAKE2S], delays);
-        let definition = account.definition();
-        assert_eq!(account.guardian(), Some(account_0), "account {index}");
+    let guardian = WalletAccount::funded(7, 0, &[SLH_BLAKE2S]).address();
+    for (index, delay) in [(1, Delay::TenMinutes), (3, Delay::ThirtyMinutes)] {
+        let account = WalletAccount::funded(7, index, &[SLH_BLAKE2S]);
+        let config = PolicyRef::Stored(account.policy());
+        assert_eq!(account.guardian(), Some(guardian));
         assert_eq!(
-            definition.delays(),
-            AccountDelays::new(delay_secs, delay_secs, RecoveryDelay::Never).unwrap(),
-            "account {index} under {delays:?}"
+            config.transfer_triplets(),
+            [Triplet::new(true, 1, delay).unwrap()]
+        );
+        assert_eq!(
+            config.change_config_triplets(),
+            [Triplet::new(false, 1, delay).unwrap()]
         );
     }
 }
@@ -79,10 +68,11 @@ fn test_signs_a_transfer_of_an_odd_account_with_account_0_as_its_guardian() {
         nonce: 1,
         price: "2".to_owned(),
         priority: "1".to_owned(),
-        signer_set: SignerSetName::Both,
+        signing_mode: SigningMode::Both,
         sender: None,
         metadata: None,
         action: ActionKindRequest::Transfers {
+            triplet_index: 0,
             transfers: vec![TransferLine {
                 recipient: to_hex(&[5; 32]),
                 amount: "1".to_owned(),
@@ -90,23 +80,38 @@ fn test_signs_a_transfer_of_an_odd_account_with_account_0_as_its_guardian() {
             allow_zero_amounts: false,
         },
     };
-    let odd = WalletAccount::funded(7, 1, &[SLH_BLAKE2S], devnet_delays(10));
-    let account_0 = WalletAccount::funded(7, 0, &[SLH_BLAKE2S], devnet_delays(10));
+    let odd = WalletAccount::funded(7, 1, &[SLH_BLAKE2S]);
+    let account_0 = WalletAccount::funded(7, 0, &[SLH_BLAKE2S]);
     assert_eq!(odd.guardian(), Some(account_0.address()));
     let body = action_body(odd.address(), &request).unwrap();
-    assert_eq!(body.check(), Ok(()));
-    let signed = sign_action(body, Some(odd.signing_key()), Some(account_0.signing_key())).unwrap();
+    let enabled = SchemeSet::single(SLH_BLAKE2S);
+    assert_eq!(body.check(enabled), Ok(()));
+    let signed = sign_action(
+        body,
+        NetworkId(7),
+        SigningMode::Both,
+        Some(odd.signing_key()),
+        Some(account_0.signing_key()),
+    )
+    .unwrap();
     let transaction: Transaction = decode_exact(&from_hex(&signed.raw).unwrap()).unwrap();
     assert_eq!(
-        transaction.verify_signatures(),
-        Ok(SignerKeyHashes {
-            owner: Some(odd.signing_key().public_key().key_hash()),
-            custodian: Some(account_0.signing_key().public_key().key_hash()),
-        })
+        transaction
+            .authorization
+            .verify_signatures(&transaction.tx_hash(NetworkId(7)), enabled),
+        Ok(())
     );
     assert_eq!(
-        account_0.definition().key_hashes(),
-        [account_0.signing_key().public_key().key_hash()]
+        transaction.authorization.signers(),
+        RoleLists::from_single_signers(
+            Some(odd.signing_key().public_key().clone()),
+            Some(account_0.signing_key().public_key().clone())
+        )
+    );
+    assert!(
+        account_0.policy().keys()[0]
+            .slots()
+            .eq([account_0.signing_key().public_key()])
     );
 }
 
@@ -116,7 +121,7 @@ fn test_gives_the_address_the_browser_build_gives_for_a_funded_account() {
     // pins the same address for the WebAssembly build.
     assert_eq!(
         to_hex(
-            WalletAccount::funded(1, 450, &[SLH_BLAKE2S], devnet_delays(10))
+            WalletAccount::funded(1, 450, &[SLH_BLAKE2S])
                 .address()
                 .as_bytes()
         ),

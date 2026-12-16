@@ -3,7 +3,7 @@
  * their pace and fill, one block's figures, and the transfers into an account.
  */
 
-import type { BlockInfo, BlockTx } from "./nodeApi";
+import type { BlockInfo, BlockTx, PaymentOrigin } from "./nodeApi";
 
 /** How many blocks, up to the tip, the chain panel shows. */
 export const CHAIN_WINDOW = 20;
@@ -196,11 +196,11 @@ export function blockStats(block: BlockInfo, parent: BlockInfo | undefined): Blo
  */
 export function txKindLabel(tx: BlockTx): string | undefined {
   switch (tx.action) {
-    case "change_definition":
-      return "Definition change";
+    case "change_config":
+      return "Policy change";
     case "alert":
       return "Alert";
-    case "transfers":
+    case "transfer":
       return undefined;
   }
 }
@@ -260,12 +260,13 @@ export function transfersTo(
   blocks: readonly BlockInfo[],
   address: string,
   excluded: ReadonlySet<string>,
+  origins: ReadonlyMap<string, PaymentOrigin>,
 ): IncomingTransfer[] {
   const found: IncomingTransfer[] = [];
   for (const block of [...blocks].sort((first, second) => first.height - second.height)) {
     block.transactions?.forEach((tx, position) => {
-      // Only an action pays, and an action has a sender.
-      if (excluded.has(tx.hash) || tx.sender === address || tx.delayed) return;
+      const origin = origins.get(tx.hash);
+      if (excluded.has(tx.hash) || tx.sender === address || !origin || origin.delayed || origin.hash !== block.hash) return;
       for (const transfer of tx.transfers) {
         if (transfer.recipient === address) {
           found.push({ txHash: tx.hash, sender: tx.sender, amount: transfer.amount, height: block.height, position });
@@ -328,6 +329,13 @@ export type IncomingLookup =
   | "no bodies"
   | "too old";
 
+/** A block commits to the transaction, not its execution effect. Only query relevant payments. */
+export function incomingHashes(blocks: readonly (BlockInfo | undefined)[], address: string, excluded: ReadonlySet<string>): string[] {
+  return blocks.flatMap((block) => block?.transactions?.filter((tx) =>
+    !excluded.has(tx.hash) && tx.sender !== address && tx.transfers.some((transfer) => transfer.recipient === address),
+  ).map((tx) => tx.hash) ?? []);
+}
+
 // Skip known local rows before applying the limit on origin lookups.
 export function releasedHashes(blocks: readonly (BlockInfo | undefined)[], excluded: ReadonlySet<string>): string[] {
   return blocks.flatMap(
@@ -349,16 +357,19 @@ export function releasedHashes(blocks: readonly (BlockInfo | undefined)[], exclu
 function releasedTo(
   releaseBlock: BlockInfo,
   held: ReadonlyMap<number, BlockInfo>,
-  origins: ReadonlyMap<string, number | null>,
+  origins: ReadonlyMap<string, PaymentOrigin>,
   address: string,
   excluded: ReadonlySet<string>,
 ): IncomingTransfer[] | "reading" | "no bodies" {
   const found: IncomingTransfer[] = [];
   for (const hash of releasedHashes([releaseBlock], excluded)) {
-    const height = origins.get(hash);
-    if (height === null) continue;
-    const origin = height === undefined ? undefined : held.get(height);
-    if (height === undefined || origin === undefined) return "reading";
+    const payment = origins.get(hash);
+    if (payment === undefined) return "reading";
+    if (!payment?.delayed) continue;
+    const { height } = payment;
+    const origin = held.get(height);
+    if (!origin) return "reading";
+    if (origin.hash !== payment.hash) continue;
     if (origin.transactions === undefined) return "no bodies";
     const position = origin.transactions.findIndex((tx) => tx.hash === hash);
     const tx = origin.transactions[position];
@@ -385,7 +396,7 @@ export function lookupIncoming(
   unavailable: ReadonlySet<number>,
   address: string,
   excluded: ReadonlySet<string>,
-  origins: ReadonlyMap<string, number | null> = new Map(),
+  origins: ReadonlyMap<string, PaymentOrigin> = new Map(),
 ): IncomingLookup {
   if (change.height - change.heightBefore > BLOCKS_PER_LOOKUP) return "too wide";
   const heights = changeHeights(change);
@@ -404,7 +415,8 @@ export function lookupIncoming(
     if (blocks[index]?.hash !== blocks[index - 1]?.parentHash) return "reading";
   }
   if (blocks.some((block) => block?.transactions === undefined)) return "no bodies";
-  const found = transfersTo(blocks as BlockInfo[], address, excluded);
+  if (incomingHashes(blocks, address, excluded).some((hash) => !origins.has(hash))) return "reading";
+  const found = transfersTo(blocks as BlockInfo[], address, excluded, origins);
   for (const block of [...(blocks as BlockInfo[])].sort((first, second) => first.height - second.height)) {
     const released = releasedTo(block, held, origins, address, excluded);
     if (!Array.isArray(released)) return released;

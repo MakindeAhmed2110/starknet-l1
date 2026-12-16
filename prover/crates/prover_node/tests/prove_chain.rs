@@ -144,14 +144,15 @@ impl BlockWithTxs {
 
 /// Whether every signature `transaction` carries is of [`PROVEN_SCHEME`].
 fn is_covered(transaction: &Transaction) -> bool {
-    let Transaction::Action { authorization, .. } = transaction;
-    authorization
-        .iter()
-        .all(|signature| signature.scheme() == PROVEN_SCHEME)
+    transaction
+        .authorization
+        .entries()
+        .all(|(_, signature)| signature.scheme() == PROVEN_SCHEME)
 }
 
 /// The blocks of the node's chain that hold transactions, in chain order.
 async fn blocks_with_txs(handle: &NodeHandle) -> Vec<BlockWithTxs> {
+    let network = params().network;
     let tip = handle.tip().await.unwrap();
     let mut blocks = Vec::new();
     for height in 1..=tip.height.0 {
@@ -168,16 +169,13 @@ async fn blocks_with_txs(handle: &NodeHandle) -> Vec<BlockWithTxs> {
             let entries = covered
                 .into_iter()
                 .flat_map(|transaction| {
-                    let signers = transaction.signer_key_hashes();
-                    let owner = signers
-                        .owner
-                        .expect("an action carries its owner's authorization");
-                    [Some(owner), signers.custodian]
-                        .into_iter()
-                        .flatten()
-                        .map(|key_hash| AuthorizationEntry {
-                            tx_hash: transaction.tx_hash(),
-                            key_hash,
+                    let tx_hash = transaction.tx_hash(network);
+                    transaction
+                        .authorization
+                        .entries()
+                        .map(move |(_, signature)| AuthorizationEntry {
+                            tx_hash,
+                            key_hash: signature.public_key().key_hash(),
                         })
                 })
                 .collect();
@@ -303,6 +301,7 @@ async fn a_prover_proves_its_node_s_chain_into_one_chain_proof() {
     };
     let prover = tokio::spawn(
         ChainProver {
+            network: params().network,
             handle: handle.clone(),
             pool,
             policy: RangePolicy {

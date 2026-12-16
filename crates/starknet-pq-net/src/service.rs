@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use ledger_core::{ConfigRowError, GasPrice};
+use ledger_core::GasPrice;
 use starknet_pq_authorization_proof::ProofVerifier;
 use starknet_pq_p2p::authorization_record::SignerKeys;
 use starknet_pq_p2p::block::BlockHeader;
@@ -29,8 +29,8 @@ use starknet_pq_p2p::proven_ranges_reply::RangeListing;
 use starknet_pq_p2p::release_outcome::ReleaseListEntry;
 use starknet_pq_p2p::rules::ConsensusRules;
 use starknet_pq_p2p::storage::{AccountRecord, ChainTip, Storage, StoredHeader};
-use starknet_pq_p2p::transaction::{Action as TxAction, Nonce, Transaction, TransactionBody};
-use starknet_pq_p2p::transfer_status::{DelayedStatus, DelayedStatusError, TransferEffect};
+use starknet_pq_p2p::transaction::{ActionBody, Nonce, Transaction};
+use starknet_pq_p2p::transfer_status::{DelayedStatus, DelayedStatusError};
 use starknet_pq_p2p::tx_list_entry::{TxListEntry, listed_tx_hashes};
 use starknet_pq_p2p::units::{Height, NetworkId, PeerId};
 use starknet_pq_pow::aux_pow::AuxPow;
@@ -116,10 +116,8 @@ pub enum NodeEvent {
 pub struct AccountAtTip {
     pub tip: ChainTip,
     pub record: AccountRecord,
-    /// The account's config row with its config in force at the tip ([`Node::account_config`]):
-    /// the initial config for an account with no row, and an error for a row that gives no
-    /// config in force.
-    pub config: Result<ConfigAtTip, ConfigRowError>,
+    /// Policy and watcher state in force at the tip, including any pending change.
+    pub config: ConfigAtTip,
 }
 
 /// The tip with its header, and the base price of the block after it, read in one turn of the
@@ -171,14 +169,9 @@ pub struct BlockContents {
     pub stored: StoredHeader,
     /// The block's transaction list: each hash with the public keys of the copy the block holds.
     pub tx_list: Vec<TxListEntry>,
-    /// The bodies, in block order: `None` when not asked for, or when the node does not hold
-    /// them all.
-    pub bodies: Option<Vec<TransactionBody>>,
-    /// With the bodies, for a block of the current chain: what the block did with each
-    /// transaction, in block order ([`Node::transfer_effect`]), `None` for one that does not
-    /// transfer. `None` when there are no bodies, and for a block off the current chain, which
-    /// the status index does not cover.
-    pub transfer_effects: Option<Vec<Option<TransferEffect>>>,
+    /// Keep a slot for every transaction even if some bodies are unavailable.
+    pub bodies: Option<Vec<Option<ActionBody>>>,
+
     /// Each delayed transfer the block's release phase examined, in order, with its hash and
     /// local effect (`docs/agents/ACCOUNT_TX_DESIGN.md`, 4.4): `Ok(None)` when not asked for,
     /// or for a block off the current chain, whose list the node does not hold. Empty for
@@ -976,27 +969,9 @@ where
         let stored = *chain.get(hash)?;
         let storage = self.node.storage();
         let tx_list = storage.block_txs(hash)?;
-        let bodies = if parts.bodies {
-            storage
-                .tx_bodies(&listed_tx_hashes(&tx_list))
-                .into_iter()
-                .collect::<Option<Vec<_>>>()
-        } else {
-            None
-        };
-        let transfer_effects = bodies
-            .as_ref()
-            .filter(|_| chain.is_on_main_chain(hash))
-            .map(|bodies| {
-                bodies
-                    .iter()
-                    .zip(&tx_list)
-                    .map(|(body, entry)| {
-                        matches!(body.action_body().action, TxAction::Transfers(_))
-                            .then(|| self.node.transfer_effect(entry.tx_hash, hash))
-                    })
-                    .collect()
-            });
+        let bodies = parts
+            .bodies
+            .then(|| storage.tx_bodies(&listed_tx_hashes(&tx_list)));
         let releases = if !parts.releases {
             Ok(None)
         } else if stored.height == Height::GENESIS {
@@ -1018,7 +993,6 @@ where
             stored,
             tx_list,
             bodies,
-            transfer_effects,
             releases,
         })
     }
@@ -1031,7 +1005,7 @@ where
                 let _ = reply.send(self.node.submit_transaction(*transaction, now));
             }
             Command::SubmitTransactionReporting(transaction, reply) => {
-                let sender = transaction.action_body().sender;
+                let sender = transaction.body.sender;
                 let outcome = self.node.submit_transaction(*transaction, now);
                 let _ = reply.send(SubmitReport {
                     outcome,
@@ -1624,7 +1598,7 @@ async fn writer_task<W: AsyncWrite + Unpin>(
 
 #[cfg(test)]
 mod tests {
-    use ledger_core::{BySignerSet, PublicKey, SignatureScheme};
+    use ledger_core::{PublicKey, RoleLists, SignatureScheme};
     use starknet_pq_p2p::message::{BlockTxHashes, BlockTxHashesReply, TxsReply};
     use tokio::io::AsyncWriteExt;
 
@@ -1663,10 +1637,12 @@ mod tests {
                     .take(8_192)
                     .map(|i| TxListEntry {
                         tx_hash: tx_hash(i),
-                        keys: BySignerSet::Owner(
-                            PublicKey::new(SignatureScheme::SlhBlake2s128s, &[0; 32]).unwrap(),
-                        )
-                        .into(),
+                        keys: RoleLists::from_single_signers(
+                            Some(
+                                PublicKey::new(SignatureScheme::SlhBlake2s128s, &[0; 32]).unwrap(),
+                            ),
+                            None,
+                        ),
                     })
                     .collect(),
             }],

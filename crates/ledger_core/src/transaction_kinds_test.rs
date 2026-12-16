@@ -1,1845 +1,442 @@
-use proptest::prelude::*;
+use proptest::prelude::{any, prop_assert, prop_assert_eq, proptest};
+use proptest::{collection, option, sample};
 
 use super::*;
-use crate::account_definition::DefinitionChange;
-use crate::account_delays::RecoveryDelay;
-use crate::authorization::{PublicKey, Signature, SignatureScheme, SigningKey};
-use crate::encoding::{BoundedVec, decode_exact};
-use crate::hash::{Digest, DomainTag};
-use crate::metadata::{METADATA_BYTES, Metadata};
-use crate::transaction::{Amount, Transfer};
+use crate::{
+    Amount, BoundedVec, LogicalKey, PublicKey, RoleListError, Signature, SignaturePosition,
+    SignatureScheme, SigningKey, Transfer, Triplet, decode_exact,
+};
 
-/// The network the samples are for.
-const TEST_NETWORK: NetworkId = NetworkId(9);
-
-fn digest(byte: u8) -> Digest {
-    Digest([byte; 32])
-}
-
-/// A key of the scheme the devnet runs by default, derived from `seed_byte`.
-fn key(seed_byte: u8) -> SigningKey {
-    let scheme = SignatureScheme::SlhBlake2s128s;
-    SigningKey::from_seed(scheme, &vec![seed_byte; scheme.seed_bytes()])
-        .expect("a seed of the scheme's length")
-}
-
-fn one_transfer() -> Transfers {
-    Transfers::new(vec![Transfer {
-        recipient: Address(digest(0x33)),
-        amount: Amount(1_000),
-    }])
-    .expect("one transfer")
-}
-
-/// One transfer.
-fn sample_action_body(sender: Address) -> ActionBody {
-    ActionBody {
-        version: TransactionVersion::V1,
-        network: TEST_NETWORK,
-        sender,
-        nonce: Nonce(7),
-        price: GasPrice(5),
-        priority: GasPrice(3),
-        signer_set: SignerSet::Owner,
-        action: Action::Transfers(one_transfer()),
-        metadata: None,
-    }
-}
-
-/// The authorization of the transaction under `tx_hash` by `signer` alone.
-fn signed_by(signer: &SigningKey, tx_hash: &TxHash) -> AccountAuthorization {
-    AccountAuthorization::Owner(signer.authorize_tx(tx_hash).expect("signs"))
-}
-
-/// The authorization of the transaction under `tx_hash` by `signer`, and the
-/// guardian's by `guardian`.
-fn co_signed_by(
-    signer: &SigningKey,
-    guardian: &SigningKey,
-    tx_hash: &TxHash,
-) -> AccountAuthorization {
-    AccountAuthorization::Both {
-        owner: signer.authorize_tx(tx_hash).expect("signs"),
-        custodian: guardian.authorize_tx(tx_hash).expect("signs"),
-    }
-}
-
-/// The authorization of `signer_set` made of `owner` and `custody`: the owner's alone, both,
-/// or the guardian's alone.
-fn authorization_of(
-    signer_set: SignerSet,
-    owner: Authorization,
-    custody: Authorization,
-) -> AccountAuthorization {
-    match signer_set {
-        SignerSet::Owner => AccountAuthorization::Owner(owner),
-        SignerSet::Both => AccountAuthorization::Both {
-            owner,
-            custodian: custody,
-        },
-        SignerSet::Guardian => AccountAuthorization::Guardian(custody),
-    }
-}
-
-/// The owner's authorization in `authorization`, to tamper with.
-fn owner_mut(authorization: &mut AccountAuthorization) -> &mut Authorization {
-    match authorization {
-        AccountAuthorization::Owner(owner) | AccountAuthorization::Both { owner, .. } => owner,
-        AccountAuthorization::Guardian(_) => panic!("the guardian's alone carries no owner's"),
-    }
-}
-
-/// The guardian's authorization in `authorization`, to tamper with.
-fn custody_mut(authorization: &mut AccountAuthorization) -> &mut Authorization {
-    match authorization {
-        AccountAuthorization::Both { custodian, .. }
-        | AccountAuthorization::Guardian(custodian) => custodian,
-        AccountAuthorization::Owner(_) => panic!("the owner's alone carries no guardian's"),
-    }
-}
-
-/// The owner's authorization of `body` by `signer`, with no custody authorization.
-fn owner_only(signer: &SigningKey, body: &ActionBody) -> AccountAuthorization {
-    signed_by(signer, &body.action_hash())
-}
-
-/// The owner's authorization of `body` by `signer`, and the guardian's by `guardian`.
-fn with_custody_authorization(
-    signer: &SigningKey,
-    body: &ActionBody,
-    guardian: &SigningKey,
-) -> AccountAuthorization {
-    co_signed_by(signer, guardian, &body.action_hash())
-}
-
-/// The sample action, signed by `key(1)`.
-fn sample_action() -> Transaction {
-    let signer = key(1);
-    let action_body = sample_action_body(signer.address());
-    Transaction::Action {
-        authorization: owner_only(&signer, &action_body),
-        body: Box::new(action_body),
-    }
-}
-
-#[test]
-fn an_action_body_encodes_its_fields_then_its_action() {
-    let sender = Address(digest(0x11));
-    let transfers = sample_action_body(sender);
-    let mut expected = Vec::new();
-    expected.push(1); // Version 1.
-    expected.extend(9u64.to_le_bytes()); // The network.
-    expected.extend([0x11; 32]);
-    expected.extend(7u64.to_le_bytes());
-    expected.extend(5u128.to_le_bytes());
-    expected.extend(3u128.to_le_bytes());
-    expected.push(0); // The signer set: the owner.
-    expected.push(0); // Transfers.
-    expected.extend(one_transfer().encode());
-    expected.push(0); // No metadata.
-    assert_eq!(transfers.encode(), expected);
-    assert_eq!(transfers.encoded_len(), expected.len());
-    assert_eq!(decode_exact::<ActionBody>(&expected), Ok(transfers));
-
-    // A change of one field.
-    let change = DefinitionChange {
-        transfer_delay_seconds: Some(60),
-        owner_delay_seconds: Some(60),
-        ..DefinitionChange::default()
-    };
-    let change_body = ActionBody {
-        version: TransactionVersion::V1,
-        network: TEST_NETWORK,
-        sender,
-        nonce: Nonce(7),
-        price: GasPrice(5),
-        priority: GasPrice(3),
-        signer_set: SignerSet::Owner,
-        action: Action::ChangeDefinition(change.clone()),
-        metadata: None,
-    };
-    let mut expected = Vec::new();
-    expected.push(1); // Version 1.
-    expected.extend(9u64.to_le_bytes()); // The network.
-    expected.extend([0x11; 32]);
-    expected.extend(7u64.to_le_bytes());
-    expected.extend(5u128.to_le_bytes());
-    expected.extend(3u128.to_le_bytes());
-    expected.push(0); // The signer set: the owner.
-    expected.push(1); // A definition change.
-    expected.extend(change.encode());
-    expected.push(0); // No metadata.
-    assert_eq!(change_body.encode(), expected);
-    assert_eq!(change_body.encoded_len(), expected.len());
-    assert_eq!(decode_exact::<ActionBody>(&expected), Ok(change_body));
-
-    // An alert: the level alone.
-    let alert = ActionBody {
-        version: TransactionVersion::V1,
-        network: TEST_NETWORK,
-        sender,
-        nonce: Nonce(8),
-        price: GasPrice(5),
-        priority: GasPrice(3),
-        signer_set: SignerSet::Owner,
-        action: Action::Alert(AlertLevel::Medium),
-        metadata: None,
-    };
-    let mut expected = Vec::new();
-    expected.push(1); // Version 1.
-    expected.extend(9u64.to_le_bytes()); // The network.
-    expected.extend([0x11; 32]);
-    expected.extend(8u64.to_le_bytes());
-    expected.extend(5u128.to_le_bytes());
-    expected.extend(3u128.to_le_bytes());
-    expected.push(0); // The signer set: the owner.
-    expected.push(2); // An alert.
-    expected.push(2); // Medium.
-    expected.push(0); // No metadata.
-    assert_eq!(alert.encode(), expected);
-    assert_eq!(alert.encoded_len(), expected.len());
-    assert_eq!(decode_exact::<ActionBody>(&expected), Ok(alert.clone()));
-    // Another nonce is another alert, so one cannot be included twice.
-    assert_ne!(
-        alert.action_hash(),
-        ActionBody {
-            version: TransactionVersion::V1,
-            network: TEST_NETWORK,
-            nonce: Nonce(9),
-            ..alert
-        }
-        .action_hash()
-    );
-}
-
-/// Metadata whose 32 bytes all differ, so that a byte out of place shows.
-fn sample_metadata() -> Metadata {
-    Metadata(core::array::from_fn(|index| {
-        0x40 + u8::try_from(index).expect("32 bytes")
-    }))
-}
-
-/// One body of each kind of action, with no metadata.
-fn a_body_of_each_action() -> [ActionBody; 3] {
-    let transfers = sample_action_body(Address(digest(0x11)));
-    let change = ActionBody {
-        action: Action::ChangeDefinition(DefinitionChange {
-            transfer_delay_seconds: Some(60),
-            owner_delay_seconds: Some(60),
-            ..DefinitionChange::default()
-        }),
-        ..transfers.clone()
-    };
-    let alert = ActionBody {
-        action: Action::Alert(AlertLevel::Medium),
-        ..transfers.clone()
-    };
-    [transfers, change, alert]
-}
-
-#[test]
-fn test_metadata_is_the_last_field_of_a_body_a_one_and_then_its_32_bytes() {
-    let metadata = sample_metadata();
-    let with_metadata = ActionBody {
-        metadata: Some(metadata),
-        ..sample_action_body(Address(digest(0x11)))
-    };
-    let mut expected = Vec::new();
-    expected.push(1); // Version 1.
-    expected.extend(9u64.to_le_bytes()); // The network.
-    expected.extend([0x11; 32]);
-    expected.extend(7u64.to_le_bytes());
-    expected.extend(5u128.to_le_bytes());
-    expected.extend(3u128.to_le_bytes());
-    expected.push(0); // The signer set: the owner.
-    expected.push(0); // Transfers.
-    expected.push(1);
-    expected.extend([0x33; 32]);
-    expected.extend(1_000u128.to_le_bytes());
-    expected.push(1); // Some metadata.
-    expected.extend(0x40..0x60u8); // Its 32 bytes, as they are, with no length.
-    assert_eq!(expected.len(), 165);
-    assert_eq!(with_metadata.encode(), expected);
-    assert_eq!(with_metadata.encoded_len(), 165);
-    assert_eq!(
-        decode_exact::<ActionBody>(&expected),
-        Ok(with_metadata.clone())
-    );
-    // The hash every signer signs is over those bytes, the metadata included.
-    assert_eq!(
-        with_metadata.action_hash(),
-        TxHash(LedgerHasher::hash(
-            DomainTag::new("SNPQ/TX/ACTION/v0"),
-            &expected
-        ))
-    );
-
-    // Every kind of action carries the field the same way: where a body with none ends with
-    // a zero, the same body with some ends with a one and the 32 bytes.
-    for body in a_body_of_each_action() {
-        let without_metadata = body.encode();
-        let (fields_and_action, metadata_field) =
-            without_metadata.split_at(without_metadata.len() - 1);
-        assert_eq!(metadata_field, [0]);
-        let mut expected = fields_and_action.to_vec();
-        expected.push(1);
-        expected.extend(metadata.as_bytes());
-        let with_metadata = ActionBody {
-            metadata: Some(metadata),
-            ..body
+proptest! {
+    #[test]
+    fn test_transaction_and_body_round_trip_with_exact_sizes(
+        sender in any::<[u8; 32]>(),
+        nonce in any::<u64>(),
+        price in any::<u128>(),
+        priority in any::<u128>(),
+        metadata in option::of(any::<[u8; 32]>()),
+        kind in 0..3_u8,
+        index in 0..6_u8,
+        recipients in collection::vec((any::<[u8; 32]>(), any::<u128>()), 0..=16),
+        level in 0..=11_u8,
+        scheme in sample::select(SignatureScheme::ALL.to_vec()),
+        owner_count in 0..=12_u8,
+        guardian_count in 0..=12_u8,
+    ) {
+        let key = |byte| PublicKey::new(scheme, &[byte; 32]).unwrap();
+        let index = TripletIndex::new(index).unwrap();
+        let payload = match kind {
+            0 => Action::Transfer(index, list(recipients.into_iter().map(|(address, amount)| {
+                Transfer { recipient: address.into(), amount: Amount(amount) }
+            }).collect())),
+            1 => Action::ChangeConfig(index, AccountPolicy::single_key(key(sender[0]))),
+            _ => Action::Alert(decode_exact(&[level]).unwrap()),
         };
-        assert_eq!(with_metadata.encode(), expected);
-        assert_eq!(with_metadata.encoded_len(), without_metadata.len() + 32);
-        assert_eq!(decode_exact::<ActionBody>(&expected), Ok(with_metadata));
+        let body = ActionBody {
+            version: TransactionVersion::V1,
+            sender: sender.into(),
+            nonce: Nonce(nonce),
+            price: GasPrice(price),
+            priority: GasPrice(priority),
+            payload,
+            metadata: metadata.map(Metadata),
+        };
+        let bytes = body.encode();
+        prop_assert_eq!(body.encoded_len(), bytes.len());
+        prop_assert!(bytes.len() <= ActionBody::MAX_ENCODED_BYTES);
+        prop_assert_eq!(decode_exact::<ActionBody>(&bytes), Ok(body.clone()));
+
+        let role = |count| list((0..count).map(|byte| {
+            let signature = Signature::new(scheme, &vec![byte; scheme.signature_bytes()]).unwrap();
+            Authorization::new(key(byte), signature).unwrap()
+        }).collect());
+        let transaction = Transaction {
+            body,
+            authorization: RoleLists::new(role(owner_count), role(guardian_count)).unwrap(),
+        };
+        let bytes = transaction.encode();
+        prop_assert_eq!(transaction.encoded_len(), bytes.len());
+        prop_assert!(bytes.len() <= Transaction::MAX_ENCODED_BYTES);
+        prop_assert_eq!(decode_exact::<Transaction>(&bytes), Ok(transaction));
     }
 }
 
 #[test]
-fn test_no_metadata_zeros_and_other_bytes_are_three_transactions() {
-    let no_metadata = sample_action_body(Address(digest(0x11)));
-    let zeros = ActionBody {
-        metadata: Some(Metadata([0; METADATA_BYTES])),
-        ..no_metadata.clone()
-    };
-    let other_bytes = ActionBody {
-        metadata: Some(sample_metadata()),
-        ..no_metadata.clone()
-    };
-    // Metadata of zeros is not no metadata: it is 32 more bytes of the body.
+fn test_transfer_id_binds_the_network_and_triplet_but_the_body_omits_the_network() {
+    let transfers = Transfers::new(vec![Transfer {
+        recipient: Address::from([0x33; 32]),
+        amount: Amount(1000),
+    }])
+    .unwrap();
+    let index = TripletIndex::new(2).unwrap();
+    let payment = body(Action::Transfer(index, transfers.clone()));
     assert_eq!(
-        decode_exact::<ActionBody>(&zeros.encode()),
-        Ok(zeros.clone())
+        payment.check(SchemeSet::single(SignatureScheme::SlhBlake2s128f)),
+        Ok(())
     );
-    assert_eq!(zeros.encoded_len(), no_metadata.encoded_len() + 32);
-    // Each body hashes as its own bytes, so the three are three transactions.
-    let mut hashes = Vec::new();
-    for body in [&no_metadata, &zeros, &other_bytes] {
-        let hash = TxHash(LedgerHasher::hash(
-            DomainTag::new("SNPQ/TX/ACTION/v0"),
-            &body.encode(),
-        ));
-        assert_eq!(body.action_hash(), hash);
-        if !hashes.contains(&hash) {
-            hashes.push(hash);
-        }
-    }
-    assert_eq!(hashes.len(), 3);
-}
-
-#[test]
-fn test_a_first_byte_of_the_metadata_field_other_than_zero_or_one_is_refused() {
-    for body in a_body_of_each_action() {
-        let without_metadata = body.encode();
-        let metadata_field_at = without_metadata.len() - 1;
-        for unknown_byte in [2, 3, 0x80, u8::MAX] {
-            let refused = Err(DecodeError::UnknownTag {
-                type_name: "ActionBody.metadata",
-                tag: unknown_byte,
-            });
-            // In place of the zero of a body with none.
-            let mut encoded = without_metadata.clone();
-            encoded[metadata_field_at] = unknown_byte;
-            assert_eq!(decode_exact::<ActionBody>(&encoded), refused);
-            // And with 32 bytes after it, as if it said there is some: one is the only byte
-            // that says so.
-            encoded.extend(sample_metadata().as_bytes());
-            assert_eq!(decode_exact::<ActionBody>(&encoded), refused);
-            // The same holds inside the body of a transaction.
-            let mut encoded = TransactionBody::Action(Box::new(body.clone())).encode();
-            encoded[metadata_field_at] = unknown_byte;
-            assert_eq!(
-                decode_exact::<TransactionBody>(&encoded),
-                Err(DecodeError::UnknownTag {
-                    type_name: "ActionBody.metadata",
-                    tag: unknown_byte,
-                })
-            );
-        }
-    }
-}
-
-#[test]
-fn test_metadata_of_another_length_is_refused_in_a_body() {
-    let no_metadata = sample_action_body(Address(digest(0x11)));
-    let encoded = ActionBody {
-        metadata: Some(sample_metadata()),
-        ..no_metadata.clone()
-    }
-    .encode();
-    // Cut short: the bytes cut off the end, then the read that fails as (bytes needed, bytes
-    // left). With all 32 gone the one that promises them is left; with it gone too, the field
-    // itself is missing.
-    for (num_cut, needed, remaining) in [(1, 32, 31), (31, 32, 1), (32, 32, 0), (33, 1, 0)] {
-        assert_eq!(
-            decode_exact::<ActionBody>(&encoded[..encoded.len() - num_cut]),
-            Err(DecodeError::UnexpectedEnd { needed, remaining }),
-            "{num_cut} bytes cut off"
-        );
-    }
-    // A 33rd byte is no part of the metadata.
-    let mut one_byte_more = encoded;
-    one_byte_more.push(0);
+    assert_eq!(payment.payload.action(), PolicyAction::Transfer(index));
+    let bytes = payment.encode();
+    let mut expected_bytes = vec![1];
+    expected_bytes.extend([0x11; 32]);
+    expected_bytes.extend(7_u64.to_le_bytes());
+    expected_bytes.extend(5_u128.to_le_bytes());
+    expected_bytes.extend(3_u128.to_le_bytes());
+    expected_bytes.extend([0, 2, 1]); // Transfer, third row, one recipient.
+    expected_bytes.extend([0x33; 32]);
+    expected_bytes.extend(1000_u128.to_le_bytes());
+    expected_bytes.push(0); // No metadata.
+    assert_eq!(bytes, expected_bytes);
+    let id = payment.action_hash(NetworkId(42));
     assert_eq!(
-        decode_exact::<ActionBody>(&one_byte_more),
+        id.0.to_string(),
+        "e080c424854bb9647db900d56636672a6d63da92c9b7d329dcc37a2b0366fc32"
+    );
+    let other_triplet = body(Action::Transfer(TripletIndex::new(1).unwrap(), transfers));
+    assert_eq!(
+        other_triplet.action_hash(NetworkId(42)).0.to_string(),
+        "a71358eb768f8e23ed2f0dfcb422f7137ced3ed01a9800e9e0c43df8afaf9798"
+    );
+
+    let signature = SigningKey::slh_blake2s_128f(&[1; 48])
+        .authorize_tx(&id)
+        .unwrap();
+    let transaction = Transaction {
+        body: payment,
+        authorization: RoleLists::new(list(vec![signature]), list(vec![])).unwrap(),
+    };
+    let mut wire = transaction.encode();
+    assert_eq!(wire, [bytes, transaction.authorization.encode()].concat());
+    let decoded_tx = decode_exact::<Transaction>(&wire).unwrap();
+    assert_eq!(decoded_tx, transaction);
+    let enabled = SchemeSet::single(SignatureScheme::SlhBlake2s128f);
+    assert_eq!(decoded_tx.verify_stateless(NetworkId(42), enabled), Ok(id));
+    assert_eq!(
+        decoded_tx.verify_stateless(NetworkId(43), enabled),
+        Err(TransactionError::Signatures {
+            action: PolicyAction::Transfer(index),
+            error: RoleListError::InvalidSignature(SignaturePosition::Sender(0)),
+        })
+    );
+    assert_eq!(
+        decoded_tx.verify_stateless(
+            NetworkId(42),
+            SchemeSet::single(SignatureScheme::SlhBlake2s128s)
+        ),
+        Err(TransactionError::Signatures {
+            action: PolicyAction::Transfer(index),
+            error: RoleListError::DisabledScheme(SignaturePosition::Sender(0)),
+        })
+    );
+    assert_eq!(
+        decode_exact::<Transaction>(&wire[..wire.len() - 1]),
+        Err(DecodeError::UnexpectedEnd {
+            needed: 1,
+            remaining: 0
+        })
+    );
+    wire.push(0);
+    assert_eq!(
+        decode_exact::<Transaction>(&wire),
         Err(DecodeError::TrailingBytes { num_bytes: 1 })
     );
-    // Nor do 32 bytes follow the zero of a body with none.
-    let mut bytes_after_none = no_metadata.encode();
-    bytes_after_none.extend(sample_metadata().as_bytes());
+}
+
+#[test]
+fn test_alert_has_only_a_level_and_triplet_indices_are_bounded() {
+    let clear = Action::Alert(Delay::Zero);
+    assert_eq!(clear.action(), PolicyAction::Alert);
+    assert_eq!(clear.encode(), [2, 0]);
+    assert_eq!(decode_exact::<Action>(&[2, 0]), Ok(clear));
     assert_eq!(
-        decode_exact::<ActionBody>(&bytes_after_none),
-        Err(DecodeError::TrailingBytes { num_bytes: 32 })
+        decode_exact::<Action>(&[2, 11]),
+        Ok(Action::Alert(Delay::EightWeeks))
     );
-}
-
-#[test]
-fn test_no_rule_of_a_body_reads_its_metadata() {
-    // Whatever a body's rules say of it with no metadata, they say with any: of one body the
-    // rules accept and one of each they refuse.
-    let signer = key(1);
-    let accepted = sample_action_body(signer.address());
-    let alert_with_custodian = ActionBody {
-        signer_set: SignerSet::Both,
-        action: Action::Alert(AlertLevel::High),
-        ..accepted.clone()
-    };
-    let transfers_by_the_guardian = ActionBody {
-        signer_set: SignerSet::Guardian,
-        ..accepted.clone()
-    };
-    let transfer_of_nothing = ActionBody {
-        action: Action::Transfers(
-            Transfers::new(vec![Transfer {
-                recipient: Address(digest(0x33)),
-                amount: Amount(0),
-            }])
-            .expect("one transfer"),
-        ),
-        ..accepted.clone()
-    };
-    let bodies_and_verdicts = [
-        (accepted, Ok(())),
-        (
-            alert_with_custodian,
-            Err(ActionBodyError::AlertSignedWithCustodian),
-        ),
-        (
-            transfers_by_the_guardian,
-            Err(ActionBodyError::GuardianSignsOnlyChanges),
-        ),
-        (transfer_of_nothing, Err(ActionBodyError::NonPositiveAmount)),
-    ];
-    for (body, verdict) in bodies_and_verdicts {
-        assert_eq!(body.check(), verdict);
-        for metadata in [
-            Metadata([0; METADATA_BYTES]),
-            Metadata([u8::MAX; METADATA_BYTES]),
-            sample_metadata(),
-        ] {
-            let with_metadata = ActionBody {
-                metadata: Some(metadata),
-                ..body.clone()
-            };
-            assert_eq!(with_metadata.check(), verdict);
-        }
-    }
-}
-
-#[test]
-fn test_a_signature_is_over_the_metadata_too() {
-    let signer = key(1);
-    let no_metadata = sample_action_body(signer.address());
-    let with_metadata = ActionBody {
-        metadata: Some(sample_metadata()),
-        ..no_metadata.clone()
-    };
-    let other_metadata = ActionBody {
-        metadata: Some(Metadata([0; METADATA_BYTES])),
-        ..no_metadata.clone()
-    };
-    let authorization_of_none = owner_only(&signer, &no_metadata);
-    let authorization_of_some = owner_only(&signer, &with_metadata);
-    // A transaction with metadata verifies under its signer's signature of it.
-    let signed = Transaction::Action {
-        authorization: authorization_of_some.clone(),
-        body: Box::new(with_metadata.clone()),
-    };
     assert_eq!(
-        signed.verify_signatures(),
-        Ok(SignerKeyHashes {
-            owner: Some(signer.public_key().key_hash()),
-            custodian: None,
+        decode_exact::<Action>(&[2, 12]),
+        Err(DecodeError::UnknownTag {
+            type_name: "Delay",
+            tag: 12
         })
     );
     assert_eq!(
-        decode_exact::<Transaction>(&signed.encode()),
-        Ok(signed.clone())
-    );
-    // Nobody adds metadata to a signed transaction, removes it or changes it: the signature of
-    // one body is none of another's.
-    for (authorization, carried_body) in [
-        (&authorization_of_none, &with_metadata),
-        (&authorization_of_some, &no_metadata),
-        (&authorization_of_some, &other_metadata),
-    ] {
-        let changed = Transaction::Action {
-            authorization: authorization.clone(),
-            body: Box::new(carried_body.clone()),
-        };
-        assert_eq!(
-            changed.verify_signatures(),
-            Err(VerifyError::Authorization(
-                AuthorizationError::InvalidSignature
-            ))
-        );
-    }
-}
-
-#[test]
-fn test_a_body_of_more_transfers_than_the_cap_is_refused_before_they_are_read() {
-    let transfer = Transfer {
-        recipient: Address(digest(0x33)),
-        amount: Amount(1_000),
-    };
-    // The most a body holds decodes.
-    let at_the_cap = ActionBody {
-        action: Action::Transfers(
-            Transfers::new(vec![transfer; MAX_RECIPIENTS]).expect("at the cap"),
-        ),
-        ..sample_action_body(Address(digest(0x11)))
-    };
-    let encoded = at_the_cap.encode();
-    assert_eq!(decode_exact::<ActionBody>(&encoded), Ok(at_the_cap));
-    // One more: the body ends with its transfers and the one byte of no metadata, so their
-    // count is the byte before them.
-    let transfers_end = encoded.len() - 1;
-    let count_at = transfers_end - MAX_RECIPIENTS * TRANSFER_BYTES - 1;
-    let num_transfers = u8::try_from(MAX_RECIPIENTS + 1).expect("far below a u8");
-    let mut one_more = encoded[..transfers_end].to_vec();
-    one_more[count_at] = num_transfers;
-    transfer.encode_to(&mut one_more);
-    one_more.push(0); // No metadata.
-    assert_eq!(
-        decode_exact::<ActionBody>(&one_more),
-        Err(DecodeError::LengthOverCap {
-            type_name: "ActionBody.transfers",
-            len: 17,
-            cap: MAX_RECIPIENTS,
-        })
-    );
-    // The count alone is enough: nothing of the list is read first.
-    assert_eq!(
-        decode_exact::<ActionBody>(&one_more[..count_at + 1]),
-        Err(DecodeError::LengthOverCap {
-            type_name: "ActionBody.transfers",
-            len: 17,
-            cap: MAX_RECIPIENTS,
-        })
-    );
-}
-
-#[test]
-fn an_action_is_one_of_three() {
-    let body = sample_action_body(Address(digest(0x11)));
-    let signer_set_byte_at = 1 + 8 + DIGEST_LEN + NONCE_BYTES + 2 * GAS_PRICE_BYTES;
-    let action_tag_at = signer_set_byte_at + 1;
-    let mut encoded = body.encode();
-    assert_eq!(encoded[action_tag_at], 0);
-    encoded[action_tag_at] = 3;
-    assert_eq!(
-        decode_exact::<ActionBody>(&encoded),
+        decode_exact::<Action>(&[3]),
         Err(DecodeError::UnknownTag {
             type_name: "Action",
             tag: 3
         })
     );
-    let mut encoded = body.encode();
-    assert_eq!(encoded[signer_set_byte_at], 0);
-    encoded[signer_set_byte_at] = 3;
     assert_eq!(
-        decode_exact::<ActionBody>(&encoded),
-        Err(DecodeError::UnknownTag {
-            type_name: "SignerSet",
-            tag: 3
+        decode_exact::<Action>(&[0, 0, 17]),
+        Err(DecodeError::LengthOverCap {
+            type_name: "Action.transfers",
+            len: 17,
+            cap: 16
         })
     );
-    // An alert above the highest level.
-    let mut encoded = body.encode();
-    encoded.truncate(action_tag_at);
-    encoded.push(2);
-    encoded.push(MAX_ALERT_LEVEL + 1);
-    assert_eq!(
-        decode_exact::<ActionBody>(&encoded),
-        Err(DecodeError::UnknownTag {
-            type_name: "AlertLevel",
-            tag: MAX_ALERT_LEVEL + 1
-        })
-    );
-}
-
-#[test]
-fn the_version_is_the_first_byte_of_every_body_and_an_unknown_one_is_rejected() {
-    assert_eq!(TransactionVersion::default(), TransactionVersion::V1);
-    assert_eq!(TransactionVersion::V1.number(), 1);
-    assert_eq!(
-        TransactionVersion::from_number(1),
-        Some(TransactionVersion::V1)
-    );
-    assert_eq!(TransactionVersion::V1.encode(), vec![1]);
-    assert_eq!(TransactionVersion::V1.to_string(), "1");
-
-    for unknown_version in [0, 2, u8::MAX] {
-        let refused = DecodeError::UnknownTag {
-            type_name: "TransactionVersion",
-            tag: unknown_version,
-        };
-        let mut action = sample_action_body(Address(digest(0x11))).encode();
-        assert_eq!(action[0], 1);
-        action[0] = unknown_version;
-        assert_eq!(decode_exact::<ActionBody>(&action), Err(refused.clone()));
-        // The same holds inside a transaction, which starts with its body.
-        let mut encoded = sample_action().encode();
-        assert_eq!(encoded[0], 1);
-        encoded[0] = unknown_version;
-        assert_eq!(decode_exact::<Transaction>(&encoded), Err(refused));
-    }
-}
-
-#[test]
-fn alert_levels_are_numbered_from_none_to_the_highest() {
-    assert_eq!(AlertLevel::default(), AlertLevel::None);
-    for (number, level) in AlertLevel::ALL.iter().enumerate() {
-        let number = u8::try_from(number).expect("few levels");
-        assert_eq!(level.number(), number);
-        assert_eq!(AlertLevel::from_number(number), Some(*level));
-        assert_eq!(level.encode(), vec![number]);
-        assert_eq!(decode_exact::<AlertLevel>(&[number]), Ok(*level));
-    }
-    assert_eq!(AlertLevel::High.number(), MAX_ALERT_LEVEL);
-    assert_eq!(AlertLevel::from_number(MAX_ALERT_LEVEL + 1), None);
-    assert!(AlertLevel::None < AlertLevel::Low && AlertLevel::Low < AlertLevel::High);
-}
-
-#[test]
-fn a_transaction_encodes_as_its_body_then_its_authorization_with_nothing_before() {
-    let transaction = sample_action();
-    let encoded = transaction.encode();
-    // Its first byte is the body's own first: the version.
-    assert_eq!(encoded[0], 1);
-    let Transaction::Action {
-        body,
-        authorization,
-    } = &transaction;
-    let mut expected = Vec::new();
-    body.encode_to(&mut expected);
-    authorization.encode_to(&mut expected);
-    assert_eq!(encoded, expected);
-    assert_eq!(transaction.encoded_len(), expected.len());
-    assert!(encoded.len() <= Transaction::MAX_ENCODED_BYTES);
-    assert_eq!(decode_exact::<Transaction>(&encoded), Ok(transaction));
-}
-
-#[test]
-fn test_a_body_is_its_transaction_without_the_authorization() {
-    let transaction = sample_action();
-    // The sample action's body, of 133 bytes.
-    let body_length = 133;
-    let body = transaction.body();
-    // The transaction's hash covers its body alone.
-    assert_eq!(body.tx_hash(), transaction.tx_hash());
-    assert_eq!(body.network(), TEST_NETWORK);
-    // The action's body and nothing else: the transaction's encoding up to its authorization,
-    // whose hash under the action's tag is the transaction's.
-    let encoded = body.encode();
-    assert_eq!(encoded, transaction.action_body().encode());
-    assert_eq!(
-        TxHash(LedgerHasher::hash(ACTION_HASH_TAG, &encoded)),
-        transaction.tx_hash()
-    );
-    assert_eq!(encoded.len(), body_length);
-    assert_eq!(body.encoded_len(), body_length);
-    assert!(encoded.len() <= TransactionBody::MAX_ENCODED_BYTES);
-    let transaction_bytes = transaction.encode();
-    assert_eq!(&transaction_bytes[..encoded.len()], &encoded[..]);
-    assert_eq!(decode_exact::<TransactionBody>(&encoded), Ok(body.clone()));
-    assert_eq!(transaction.into_body(), body);
-    // The longest action body.
-    assert_eq!(TransactionBody::MAX_ENCODED_BYTES, 885);
-}
-
-#[test]
-fn a_body_in_the_earlier_format_or_of_another_length_is_rejected() {
-    let action = sample_action();
-    let encoded = action.body().encode();
-    // Until the kind byte was removed a body started with it, 0 for an action: read now, that
-    // byte is a version, and no version is 0.
-    let mut with_kind_byte = vec![0];
-    with_kind_byte.extend(&encoded);
-    assert_eq!(
-        decode_exact::<TransactionBody>(&with_kind_byte),
-        Err(DecodeError::UnknownTag {
-            type_name: "TransactionVersion",
-            tag: 0
-        })
-    );
-    assert_eq!(
-        decode_exact::<TransactionBody>(&[]),
-        Err(DecodeError::UnexpectedEnd {
-            needed: 1,
-            remaining: 0
-        })
-    );
-    // The sample body ends with the one byte that says it carries no metadata.
-    assert_eq!(
-        decode_exact::<TransactionBody>(&encoded[..encoded.len() - 1]),
-        Err(DecodeError::UnexpectedEnd {
-            needed: 1,
-            remaining: 0
-        })
-    );
-    let mut padded = encoded.clone();
-    padded.push(0);
-    assert_eq!(
-        decode_exact::<TransactionBody>(&padded),
-        Err(DecodeError::TrailingBytes { num_bytes: 1 })
-    );
-    // What the action's body refuses, the body of a transaction refuses: an unknown version,
-    // and a whole transaction, whose authorization is no part of a body.
-    let mut unknown_version = encoded;
-    assert_eq!(unknown_version[0], 1);
-    unknown_version[0] = 2;
-    assert_eq!(
-        decode_exact::<TransactionBody>(&unknown_version),
-        Err(DecodeError::UnknownTag {
-            type_name: "TransactionVersion",
-            tag: 2
-        })
-    );
-    let with_authorization = action.encode();
-    let num_authorization_bytes = with_authorization.len() - action.body().encoded_len();
-    assert_eq!(
-        decode_exact::<TransactionBody>(&with_authorization),
-        Err(DecodeError::TrailingBytes {
-            num_bytes: num_authorization_bytes
-        })
-    );
-}
-
-#[test]
-fn an_action_authorization_is_its_signer_set_then_the_owners_then_the_guardians() {
-    let signer = key(1);
-    let guardian = key(2);
-    let body = sample_action_body(signer.address());
-    let owners = signer.authorize_tx(&body.action_hash()).expect("signs");
-    let guardians = guardian.authorize_tx(&body.action_hash()).expect("signs");
-    for (authorization, mut expected) in [
-        (
-            AccountAuthorization::Owner(owners.clone()),
-            [vec![0], owners.encode()].concat(),
-        ),
-        (
-            AccountAuthorization::Both {
-                owner: owners.clone(),
-                custodian: guardians.clone(),
-            },
-            [vec![1], owners.encode(), guardians.encode()].concat(),
-        ),
-        (
-            AccountAuthorization::Guardian(guardians.clone()),
-            [vec![2], guardians.encode()].concat(),
-        ),
-    ] {
-        assert_eq!(authorization.encode(), expected);
-        assert_eq!(authorization.encoded_len(), expected.len());
-        assert!(expected.len() <= MAX_ACCOUNT_AUTHORIZATION_BYTES);
+    for tag in [0, 1] {
         assert_eq!(
-            decode_exact::<AccountAuthorization>(&expected),
-            Ok(authorization.clone())
-        );
-        // Cut short by a byte, which the last signature's read does not fit, and one byte past
-        // it.
-        let signature_len = authorization
-            .iter()
-            .last()
-            .expect("one or two")
-            .signature()
-            .as_bytes()
-            .len();
-        let last = expected.pop().expect("not empty");
-        assert_eq!(
-            decode_exact::<AccountAuthorization>(&expected),
-            Err(DecodeError::UnexpectedEnd {
-                needed: signature_len,
-                remaining: signature_len - 1,
+            decode_exact::<Action>(&[tag, 6]),
+            Err(DecodeError::Invalid {
+                type_name: "TripletIndex",
+                reason: "index exceeds the triplet list limit",
             })
         );
-        expected.extend([last, 0]);
-        assert_eq!(
-            decode_exact::<AccountAuthorization>(&expected),
-            Err(DecodeError::TrailingBytes { num_bytes: 1 })
-        );
-    }
-
-    let unknown = [vec![3], owners.encode()].concat();
-    assert_eq!(
-        decode_exact::<AccountAuthorization>(&unknown),
-        Err(DecodeError::UnknownTag {
-            type_name: "SignerSet",
-            tag: 3
-        })
-    );
-}
-
-#[test]
-fn a_co_signed_action_carries_the_signatures_its_body_names() {
-    let signer = key(1);
-    let guardian = key(2);
-    let body = ActionBody {
-        signer_set: SignerSet::Both,
-        ..sample_action_body(signer.address())
-    };
-    let mut flagged = Vec::new();
-    flagged.push(1); // Version 1.
-    flagged.extend(9u64.to_le_bytes()); // The network.
-    flagged.extend(signer.address().encode());
-    flagged.extend(7u64.to_le_bytes());
-    flagged.extend(5u128.to_le_bytes());
-    flagged.extend(3u128.to_le_bytes());
-    flagged.extend([1]); // The signer set: both.
-    flagged.push(0); // Transfers.
-    flagged.extend(one_transfer().encode());
-    flagged.push(0); // No metadata.
-    assert_eq!(body.encode(), flagged);
-    let authorization = with_custody_authorization(&signer, &body, &guardian);
-    let transaction = Transaction::Action {
-        body: Box::new(body.clone()),
-        authorization: authorization.clone(),
-    };
-    assert_eq!(
-        transaction.verify_signatures(),
-        Ok(SignerKeyHashes {
-            owner: Some(signer.public_key().key_hash()),
-            custodian: Some(guardian.public_key().key_hash()),
-        })
-    );
-    assert_eq!(
-        decode_exact::<Transaction>(&transaction.encode()),
-        Ok(transaction.clone())
-    );
-
-    // Not signed with the custodian.
-    let alone_body = sample_action_body(signer.address());
-    let alone = Transaction::Action {
-        authorization: owner_only(&signer, &alone_body),
-        body: Box::new(alone_body.clone()),
-    };
-    assert_eq!(
-        alone.verify_signatures(),
-        Ok(SignerKeyHashes {
-            owner: Some(signer.public_key().key_hash()),
-            custodian: None,
-        })
-    );
-
-    // Adding or removing the guardian's authorization changes the signer set without
-    // changing the body. Both the signer-set check and the decoder reject the mismatch.
-    let mismatch = Err(DecodeError::Invalid {
-        type_name: "Transaction",
-        reason: "an action's authorization carries the signatures of the signer set its body \
-                 names",
-    });
-    let stripped = Transaction::Action {
-        body: Box::new(body.clone()),
-        authorization: owner_only(&signer, &body),
-    };
-    assert_eq!(
-        stripped.check_signer_set_matches(),
-        Err(VerifyError::SignerSetMismatch {
-            signer_set: SignerSet::Both,
-            authorization_signer_set: SignerSet::Owner,
-        })
-    );
-    assert_eq!(decode_exact::<Transaction>(&stripped.encode()), mismatch);
-    let added = Transaction::Action {
-        authorization: with_custody_authorization(&signer, &alone_body, &guardian),
-        body: Box::new(alone_body),
-    };
-    assert_eq!(
-        added.check_signer_set_matches(),
-        Err(VerifyError::SignerSetMismatch {
-            signer_set: SignerSet::Owner,
-            authorization_signer_set: SignerSet::Both,
-        })
-    );
-    assert_eq!(decode_exact::<Transaction>(&added.encode()), mismatch);
-
-    // The owner's authorization by the guardian's key, with the guardian's right: the
-    // signatures are good, and the owner's key they give is the guardian's, for execution to
-    // refuse.
-    let mut forged_authorization = authorization;
-    *owner_mut(&mut forged_authorization) =
-        guardian.authorize_tx(&body.action_hash()).expect("signs");
-    let forged = Transaction::Action {
-        body: Box::new(body.clone()),
-        authorization: forged_authorization,
-    };
-    assert_eq!(
-        forged.verify_signatures(),
-        Ok(SignerKeyHashes {
-            owner: Some(guardian.public_key().key_hash()),
-            custodian: Some(guardian.public_key().key_hash()),
-        })
-    );
-}
-
-/// The first body of the single-key account of `signer`: one transfer.
-fn first_action_body(signer: &SigningKey) -> ActionBody {
-    ActionBody {
-        nonce: Nonce(0),
-        ..sample_action_body(signer.address())
     }
 }
 
 #[test]
-fn a_body_is_held_to_its_own_rules_before_any_state_or_signature() {
-    let signer = key(1);
-    let sender = signer.address();
-    assert_eq!(sample_action_body(sender).check(), Ok(()));
-    let first = first_action_body(&signer);
-    assert_eq!(first.check(), Ok(()));
-
-    // An alert is the account's keys' alone, at every level.
-    for level in AlertLevel::ALL {
-        let alert = ActionBody {
-            action: Action::Alert(level),
-            ..sample_action_body(sender)
-        };
-        assert_eq!(alert.check(), Ok(()));
-        assert_eq!(
-            ActionBody {
-                signer_set: SignerSet::Both,
-                ..alert
-            }
-            .check(),
-            Err(ActionBodyError::AlertSignedWithCustodian)
-        );
-    }
-    // The guardian alone signs a recovery and nothing else.
-    for action in [
-        Action::Transfers(one_transfer()),
-        Action::Alert(AlertLevel::Low),
-    ] {
-        assert_eq!(
-            ActionBody {
-                signer_set: SignerSet::Guardian,
-                action,
-                ..sample_action_body(sender)
-            }
-            .check(),
-            Err(ActionBodyError::GuardianSignsOnlyChanges)
-        );
-    }
-    let recovery_of = |change: DefinitionChange| ActionBody {
-        signer_set: SignerSet::Guardian,
-        action: Action::ChangeDefinition(change),
-        ..sample_action_body(sender)
-    };
-    let new_key_hashes =
-        || Some(BoundedVec::new(vec![key(5).public_key().key_hash()]).expect("one key"));
-    // A recovery may name the owner's key hashes, the threshold, both or neither.
-    for change in [
-        DefinitionChange::default(),
-        DefinitionChange {
-            key_hashes: new_key_hashes(),
-            ..DefinitionChange::default()
-        },
-        DefinitionChange {
-            threshold: Some(1),
-            ..DefinitionChange::default()
-        },
-        DefinitionChange {
-            key_hashes: new_key_hashes(),
-            threshold: Some(1),
-            ..DefinitionChange::default()
-        },
-    ] {
-        assert_eq!(recovery_of(change.clone()).check(), Ok(()), "{change:?}");
-    }
-    // A recovery that names any other field is refused, a field at a time, and beside the
-    // owner's keys as well.
-    for other_field in [
-        DefinitionChange {
-            transfer_delay_seconds: Some(3_600),
-            ..DefinitionChange::default()
-        },
-        DefinitionChange {
-            owner_delay_seconds: Some(86_400),
-            ..DefinitionChange::default()
-        },
-        DefinitionChange {
-            recovery_delay: Some(RecoveryDelay::Never),
-            ..DefinitionChange::default()
-        },
-        DefinitionChange {
-            watchtowers: Some(BoundedVec::default()),
-            ..DefinitionChange::default()
-        },
-        DefinitionChange {
-            guardian: Some(None),
-            ..DefinitionChange::default()
-        },
-        DefinitionChange {
-            guardian: Some(Some(Address(digest(0x44)))),
-            ..DefinitionChange::default()
-        },
-    ] {
-        assert_eq!(
-            recovery_of(other_field.clone()).check(),
-            Err(ActionBodyError::RecoveryChangesOtherFields),
-            "{other_field:?}"
-        );
-        assert_eq!(
-            recovery_of(DefinitionChange {
-                key_hashes: new_key_hashes(),
-                threshold: Some(1),
-                ..other_field.clone()
-            })
-            .check(),
-            Err(ActionBodyError::RecoveryChangesOtherFields),
-            "{other_field:?}"
-        );
-    }
-    // A transfer and a definition change may be signed with the custodian.
-    for action in [
-        Action::Transfers(one_transfer()),
-        Action::ChangeDefinition(DefinitionChange::default()),
-    ] {
-        for signer_set in [SignerSet::Owner, SignerSet::Both] {
-            assert_eq!(
-                ActionBody {
-                    signer_set,
-                    action: action.clone(),
-                    ..sample_action_body(sender)
-                }
-                .check(),
-                Ok(())
-            );
-        }
-    }
-
-    // Every transfer moves a positive amount, the last of a list as the first.
-    let transfer = |amount: u128| Transfer {
-        recipient: Address(digest(0x33)),
-        amount: Amount(amount),
-    };
-    for amounts in [vec![0], vec![1, 0], vec![0, 1], vec![1, 2, 0, 3]] {
-        let transfers = Transfers::new(amounts.iter().map(|amount| transfer(*amount)).collect())
-            .expect("within the cap");
-        assert_eq!(
-            ActionBody {
-                action: Action::Transfers(transfers),
-                ..sample_action_body(sender)
-            }
-            .check(),
-            Err(ActionBodyError::NonPositiveAmount),
-            "{amounts:?}"
-        );
-    }
-    for amounts in [vec![], vec![1], vec![u128::MAX, 1]] {
-        let transfers = Transfers::new(amounts.iter().map(|amount| transfer(*amount)).collect())
-            .expect("within the cap");
-        assert_eq!(
-            ActionBody {
-                action: Action::Transfers(transfers),
-                ..sample_action_body(sender)
-            }
-            .check(),
-            Ok(()),
-            "{amounts:?}"
-        );
-    }
-}
-
-#[test]
-fn body_errors_display_their_cause() {
+fn test_body_check_rejects_empty_transfers_zero_amounts_and_non_alert_durations() {
+    let enabled = SchemeSet::single(SignatureScheme::SlhBlake2s128s);
+    let index = TripletIndex::new(0).unwrap();
+    let payment = |entries| body(Action::Transfer(index, list(entries)));
     assert_eq!(
-        ActionBodyError::AlertSignedWithCustodian.to_string(),
-        "an alert that is signed with the custodian"
+        payment(vec![]).check(enabled),
+        Err(ActionBodyError::EmptyTransferList)
     );
-    assert_eq!(
-        ActionBodyError::GuardianSignsOnlyChanges.to_string(),
-        "an action other than a config change that the guardian alone signs"
-    );
-    assert_eq!(
-        ActionBodyError::RecoveryChangesOtherFields.to_string(),
-        "a recovery that changes more than the owner's key hashes and threshold"
-    );
-    assert_eq!(
-        ActionBodyError::NonPositiveAmount.to_string(),
-        "a transfer of no amount"
-    );
-}
-
-#[test]
-fn a_signature_for_one_network_is_invalid_on_another() {
-    let signer = key(1);
-    let other_network = NetworkId(10);
-
-    let body = sample_action_body(signer.address());
-    let replayed_body = ActionBody {
-        network: other_network,
-        ..body.clone()
-    };
-    let replayed = Transaction::Action {
-        authorization: owner_only(&signer, &body),
-        body: Box::new(replayed_body),
+    let transfer = Transfer {
+        recipient: [3; 32].into(),
+        amount: Amount(0),
     };
     assert_eq!(
-        replayed.verify_signatures(),
-        Err(VerifyError::Authorization(
-            AuthorizationError::InvalidSignature
-        ))
-    );
-}
-
-#[test]
-fn test_the_hash_is_the_bodys_hash_under_the_actions_tag() {
-    // Each tag and preimage spelled out, independently of the constants and encoders under
-    // test, so that a wrong tag string or a wrong byte layout fails here.
-    let sender = Address(digest(0x11));
-    let action = sample_action_body(sender);
-    let mut action_preimage = Vec::new();
-    action_preimage.push(1); // Version 1.
-    action_preimage.extend(9u64.to_le_bytes()); // The network.
-    action_preimage.extend([0x11; 32]);
-    action_preimage.extend(7u64.to_le_bytes());
-    action_preimage.extend(5u128.to_le_bytes());
-    action_preimage.extend(3u128.to_le_bytes());
-    action_preimage.push(0); // The signer set: the owner.
-    action_preimage.push(0); // Transfers.
-    action_preimage.push(1);
-    action_preimage.extend([0x33; 32]);
-    action_preimage.extend(1_000u128.to_le_bytes());
-    action_preimage.push(0); // No metadata.
-    assert_eq!(
-        action.action_hash(),
-        TxHash(LedgerHasher::hash(
-            DomainTag::new("SNPQ/TX/ACTION/v0"),
-            &action_preimage
-        ))
-    );
-    // The signer set is one byte of what every signer signs: the same action under another
-    // set has another hash, so a signature for one set serves no other.
-    let signer_set_byte_at = 1 + 8 + DIGEST_LEN + NONCE_BYTES + 2 * GAS_PRICE_BYTES;
-    assert_eq!(action_preimage[signer_set_byte_at], 0);
-    for (signer_set, byte) in [(SignerSet::Both, 1), (SignerSet::Guardian, 2)] {
-        let mut preimage = action_preimage.clone();
-        preimage[signer_set_byte_at] = byte;
-        let under_the_set = ActionBody {
-            signer_set,
-            ..action.clone()
-        };
-        assert_eq!(
-            under_the_set.action_hash(),
-            TxHash(LedgerHasher::hash(
-                DomainTag::new("SNPQ/TX/ACTION/v0"),
-                &preimage
-            ))
-        );
-        assert_ne!(under_the_set.action_hash(), action.action_hash());
-    }
-}
-
-#[test]
-fn test_the_body_names_the_sender() {
-    assert_eq!(sample_action().sender(), key(1).address());
-}
-
-/// The sample action's body, signed with the custodian, and authorized by `signer` and by
-/// `guardian` as the guardian.
-fn co_signed_action(signer: &SigningKey, guardian: &SigningKey) -> Transaction {
-    let body = ActionBody {
-        signer_set: SignerSet::Both,
-        ..sample_action_body(signer.address())
-    };
-    Transaction::Action {
-        authorization: with_custody_authorization(signer, &body, guardian),
-        body: Box::new(body),
-    }
-}
-
-/// `authorization` with the first byte of its signature flipped: a byte of SLH-DSA's
-/// randomizer R, so the signature is of another message.
-fn tampered(authorization: &Authorization) -> Authorization {
-    let mut signature_bytes = authorization.signature().as_bytes().to_vec();
-    signature_bytes[0] ^= 1;
-    let signature =
-        Signature::new(authorization.scheme(), &signature_bytes).expect("the same length");
-    Authorization::new(authorization.public_key().clone(), signature).expect("the same scheme")
-}
-
-/// `authorization` with every byte of its signature set to all ones: still a signature
-/// encoding, as every byte string of the scheme's length is, of no message.
-fn all_ones(authorization: &Authorization) -> Authorization {
-    let signature_bytes = vec![0xff; authorization.signature().as_bytes().len()];
-    let signature =
-        Signature::new(authorization.scheme(), &signature_bytes).expect("the same length");
-    Authorization::new(authorization.public_key().clone(), signature).expect("the same scheme")
-}
-
-#[test]
-fn test_the_signatures_a_transaction_carries_are_named() {
-    let signer = key(1);
-    let guardian = key(2);
-    let owner_key_hash = signer.public_key().key_hash();
-    let guardian_key_hash = guardian.public_key().key_hash();
-
-    // Signed by the owner alone: one signature, the sole one.
-    let action = sample_action();
-    let authorization = action.account_authorization();
-    let owners = authorization.owner().expect("the owner's");
-    assert_eq!(owners.public_key().key_hash(), owner_key_hash);
-    assert_eq!(authorization.custodian(), None);
-    assert_eq!(action.num_signatures(), 1);
-    assert_eq!(action.sole_signature(), Some(owners));
-    assert_eq!(
-        action.signer_key_hashes(),
-        SignerKeyHashes {
-            owner: Some(owner_key_hash),
-            custodian: None,
-        }
-    );
-    // Co-signed: two signatures, and no sole one.
-    let co_signed = co_signed_action(&signer, &guardian);
-    let authorization = co_signed.account_authorization();
-    assert_eq!(
-        authorization
-            .custodian()
-            .map(|custody| custody.public_key().key_hash()),
-        Some(guardian_key_hash)
-    );
-    assert_eq!(co_signed.num_signatures(), 2);
-    assert_eq!(co_signed.sole_signature(), None);
-    assert_eq!(
-        co_signed.signer_key_hashes(),
-        SignerKeyHashes {
-            owner: Some(owner_key_hash),
-            custodian: Some(guardian_key_hash),
-        }
-    );
-    assert_eq!(
-        SignerKeyHashes::default(),
-        SignerKeyHashes {
-            owner: None,
-            custodian: None
-        }
-    );
-}
-
-#[test]
-fn verifying_the_signatures_gives_the_keys_that_signed() {
-    let signer = key(1);
-    let guardian = key(2);
-    let owner_key_hash = signer.public_key().key_hash();
-    assert_eq!(
-        sample_action().verify_signatures(),
-        Ok(SignerKeyHashes {
-            owner: Some(owner_key_hash),
-            custodian: None
-        })
-    );
-    assert_eq!(
-        co_signed_action(&signer, &guardian).verify_signatures(),
-        Ok(SignerKeyHashes {
-            owner: Some(owner_key_hash),
-            custodian: Some(guardian.public_key().key_hash())
-        })
+        payment(vec![transfer]).check(enabled),
+        Err(ActionBodyError::ZeroTransferAmount)
     );
 
-    // A first action, by the initial key.
-    let first_body = first_action_body(&signer);
-    let first = Transaction::Action {
-        authorization: owner_only(&signer, &first_body),
-        body: Box::new(first_body),
-    };
-    assert_eq!(first.check_signer_set_matches(), Ok(()));
-    assert_eq!(
-        first.verify_signatures(),
-        Ok(SignerKeyHashes {
-            owner: Some(owner_key_hash),
-            custodian: None
-        })
-    );
-}
-
-#[test]
-fn a_signature_that_does_not_verify_is_refused_whichever_it_is() {
-    let signer = key(1);
-    let guardian = key(2);
-    let invalid = Err(VerifyError::Authorization(
-        AuthorizationError::InvalidSignature,
-    ));
-    // Tampering with the owner's signature leaves the signer set unchanged, whether
-    // the owner signs alone or with the guardian.
-    for transaction in [sample_action(), co_signed_action(&signer, &guardian)] {
-        let mut tampered_owner = transaction.clone();
-        tamper_with_owner_signature(&mut tampered_owner);
-        assert_eq!(tampered_owner.check_signer_set_matches(), Ok(()));
-        assert_eq!(
-            tampered_owner.verify_signatures(),
-            invalid,
-            "{transaction:?}"
-        );
-        // Extracting the key hashes does not verify the signatures.
-        assert_eq!(
-            tampered_owner.signer_key_hashes(),
-            transaction.signer_key_hashes()
-        );
-    }
-    // The guardian's signature tampered with.
-    let mut tampered_custody = co_signed_action(&signer, &guardian);
-    let Transaction::Action { authorization, .. } = &mut tampered_custody;
-    let custody = custody_mut(authorization);
-    *custody = tampered(custody);
-    assert_eq!(tampered_custody.check_signer_set_matches(), Ok(()));
-    assert_eq!(tampered_custody.verify_signatures(), invalid);
-    // The guardian's signature on the hash of another body: the one not signed with
-    // the custodian.
-    let alone_body = sample_action_body(signer.address());
-    let crossed_body = ActionBody {
-        signer_set: SignerSet::Both,
-        ..alone_body.clone()
-    };
-    let crossed = Transaction::Action {
-        authorization: AccountAuthorization::Both {
-            owner: signer
-                .authorize_tx(&crossed_body.action_hash())
-                .expect("signs"),
-            custodian: guardian
-                .authorize_tx(&alone_body.action_hash())
-                .expect("signs"),
-        },
-        body: Box::new(crossed_body),
-    };
-    assert_eq!(crossed.verify_signatures(), invalid);
-    // Both bad. No byte string of a signature's length is refused as malformed, so all ones
-    // is an invalid signature like any other, the owner's or the guardian's.
-    let mut all_ones_owner = tampered_custody;
-    let Transaction::Action { authorization, .. } = &mut all_ones_owner;
-    let owner = owner_mut(authorization);
-    *owner = all_ones(owner);
-    assert_eq!(all_ones_owner.verify_signatures(), invalid);
-    let mut all_ones_custody = co_signed_action(&signer, &guardian);
-    let Transaction::Action { authorization, .. } = &mut all_ones_custody;
-    let custody = custody_mut(authorization);
-    *custody = all_ones(custody);
-    assert_eq!(all_ones_custody.check_signer_set_matches(), Ok(()));
-    assert_eq!(all_ones_custody.verify_signatures(), invalid);
-    tamper_with_owner_signature(&mut all_ones_custody);
-    assert_eq!(all_ones_custody.verify_signatures(), invalid);
-}
-
-/// Tampers with the owner's signature of `transaction`.
-fn tamper_with_owner_signature(transaction: &mut Transaction) {
-    let Transaction::Action { authorization, .. } = transaction;
-    let owner = owner_mut(authorization);
-    *owner = tampered(owner);
-}
-
-#[test]
-fn test_an_authorization_is_of_the_signer_set_its_body_names() {
-    // Built in memory, since none decodes: every pair of a body's signer set and another
-    // authorization's, on a change every signer set may sign. Every signature on each is
-    // good.
-    let signer = key(1);
-    let guardian = key(2);
-    let change_body = ActionBody {
-        action: Action::ChangeDefinition(DefinitionChange::default()),
-        ..sample_action_body(signer.address())
-    };
-    for signer_set in SignerSet::ALL {
-        for authorization_signer_set in SignerSet::ALL {
-            if authorization_signer_set == signer_set {
-                continue;
-            }
-            let body = ActionBody {
-                signer_set,
-                ..change_body.clone()
-            };
-            assert_eq!(body.check(), Ok(()));
-            let action_hash = body.action_hash();
-            let transaction = Transaction::Action {
-                authorization: authorization_of(
-                    authorization_signer_set,
-                    signer.authorize_tx(&action_hash).expect("signs"),
-                    guardian.authorize_tx(&action_hash).expect("signs"),
-                ),
-                body: Box::new(body),
-            };
-            let expected = Err(VerifyError::SignerSetMismatch {
-                signer_set,
-                authorization_signer_set,
-            });
-            assert_eq!(
-                transaction.check_signer_set_matches(),
-                expected,
-                "{transaction:?}"
-            );
-            assert_eq!(
-                transaction.verify_signatures(),
-                expected.map(|()| SignerKeyHashes::default()),
-                "{transaction:?}"
-            );
-            assert_eq!(
-                decode_exact::<Transaction>(&transaction.encode()),
-                Err(DecodeError::Invalid {
-                    type_name: "Transaction",
-                    reason: "an action's authorization carries the signatures of the signer set \
-                             its body names",
-                })
-            );
-        }
-    }
-}
-
-#[test]
-fn test_a_body_names_any_signer_set_and_a_transaction_carries_its_signatures() {
-    let signer = key(1);
-    let guardian = key(2);
-    let signer_set_byte_at = 1 + 8 + DIGEST_LEN + NONCE_BYTES + 2 * GAS_PRICE_BYTES;
-    let owner_body = sample_action_body(signer.address());
-    for (signer_set, byte) in [
-        (SignerSet::Owner, 0),
-        (SignerSet::Both, 1),
-        (SignerSet::Guardian, 2),
-    ] {
-        let body = ActionBody {
-            signer_set,
-            ..owner_body.clone()
-        };
-        let mut expected = owner_body.encode();
-        expected[signer_set_byte_at] = byte;
-        assert_eq!(body.encode(), expected);
-        assert_eq!(decode_exact::<ActionBody>(&expected), Ok(body.clone()));
-        assert_eq!(body.signed_with_custodian(), signer_set == SignerSet::Both);
-    }
-
-    // A recovery, the guardian's alone: the guardian's authorization alone, which round trips
-    // and verifies under a definition that names the guardian, and attests the guardian's key
-    // alone.
-    let recovery_body = ActionBody {
-        signer_set: SignerSet::Guardian,
-        action: Action::ChangeDefinition(DefinitionChange::default()),
-        ..owner_body
-    };
-    assert_eq!(recovery_body.check(), Ok(()));
-    let recovery = Transaction::Action {
-        authorization: AccountAuthorization::Guardian(
-            guardian
-                .authorize_tx(&recovery_body.action_hash())
-                .expect("signs"),
-        ),
-        body: Box::new(recovery_body),
-    };
-    assert_eq!(
-        decode_exact::<Transaction>(&recovery.encode()),
-        Ok(recovery.clone())
-    );
-    assert_eq!(recovery.num_signatures(), 1);
-    assert_eq!(
-        recovery.verify_signatures(),
-        Ok(SignerKeyHashes {
-            owner: None,
-            custodian: Some(guardian.public_key().key_hash()),
-        })
-    );
-}
-
-#[test]
-fn a_later_action_by_any_key_has_good_signatures() {
-    // Whose keys sign a later action is the state's to say when it executes:
-    // the transaction alone names no definition. A good signature by a foreign key verifies,
-    // and the key it gives is the forger's, for execution to refuse.
-    let signer = key(1);
-    let forger = key(2);
-    let later_body = sample_action_body(signer.address());
-    let forged = Transaction::Action {
-        authorization: owner_only(&forger, &later_body),
-        body: Box::new(later_body),
-    };
-    assert_eq!(forged.check_signer_set_matches(), Ok(()));
-    assert_eq!(
-        forged.verify_signatures(),
-        Ok(SignerKeyHashes {
-            owner: Some(forger.public_key().key_hash()),
-            custodian: None
-        })
-    );
-}
-
-#[test]
-fn test_the_nonce_the_network_and_the_action_body_are_read() {
-    let action = sample_action();
-    assert_eq!(action.nonce(), Nonce(7));
-    assert_eq!(action.network(), TEST_NETWORK);
-    let Transaction::Action { body, .. } = &action;
-    assert_eq!(action.action_body(), body.as_ref());
-    // The same on the body alone.
-    assert_eq!(action.body().action_body(), body.as_ref());
-    // A transaction for another network says so.
-    let other_network = Transaction::Action {
-        body: Box::new(ActionBody {
-            network: NetworkId(10),
-            ..body.as_ref().clone()
-        }),
-        authorization: owner_only(&key(1), body),
-    };
-    assert_eq!(other_network.network(), NetworkId(10));
-}
-
-#[test]
-fn a_transaction_in_the_earlier_format_with_its_kind_byte_is_rejected() {
-    // Until the kind byte was removed a transaction started with it, 0 for an action: read
-    // now, that byte is a version, and no version is 0.
-    let mut with_kind_byte = vec![0];
-    with_kind_byte.extend(sample_action().encode());
-    assert_eq!(
-        decode_exact::<Transaction>(&with_kind_byte),
-        Err(DecodeError::UnknownTag {
-            type_name: "TransactionVersion",
-            tag: 0
-        })
-    );
-    assert_eq!(
-        decode_exact::<Transaction>(&[]),
-        Err(DecodeError::UnexpectedEnd {
-            needed: 1,
-            remaining: 0
-        })
-    );
-}
-
-#[test]
-fn truncated_and_padded_encodings_are_rejected() {
-    // Cut short, the read that does not fit says so: the bytes cut off the end, then the read
-    // that fails as (bytes needed, bytes left). After the version alone, the network's eight
-    // bytes do not fit. An action ends with the last signature of its signer set, here the owner's.
-    let signature_bytes = SignatureScheme::SlhBlake2s128s.signature_bytes();
-    let short_ends = [
-        (1, signature_bytes, signature_bytes - 1),
-        (signature_bytes, signature_bytes, 0),
-    ];
-    let transaction = sample_action();
-    let encoded = transaction.encode();
-    assert_eq!(
-        decode_exact::<Transaction>(&encoded[..1]),
-        Err(DecodeError::UnexpectedEnd {
-            needed: 8,
-            remaining: 0
-        })
-    );
-    for (num_cut, needed, remaining) in short_ends {
-        assert_eq!(
-            decode_exact::<Transaction>(&encoded[..encoded.len() - num_cut]),
-            Err(DecodeError::UnexpectedEnd { needed, remaining }),
-            "{num_cut} bytes cut off"
-        );
-    }
-    let mut padded = encoded.clone();
-    padded.push(0);
-    assert_eq!(
-        decode_exact::<Transaction>(&padded),
-        Err(DecodeError::TrailingBytes { num_bytes: 1 })
-    );
-}
-
-#[test]
-fn verify_errors_display_their_cause() {
-    assert_eq!(
-        VerifyError::from(AuthorizationError::InvalidSignature).to_string(),
-        AuthorizationError::InvalidSignature.to_string()
-    );
-    assert_eq!(
-        VerifyError::SignerSetMismatch {
-            signer_set: SignerSet::Both,
-            authorization_signer_set: SignerSet::Owner,
-        }
-        .to_string(),
-        "the body names the signer set both, and the authorization is of the signer set owner"
-    );
-    assert_eq!(
-        VerifyError::SignerSetMismatch {
-            signer_set: SignerSet::Guardian,
-            authorization_signer_set: SignerSet::Both,
-        }
-        .to_string(),
-        "the body names the signer set guardian, and the authorization is of the signer set both"
-    );
-}
-
-fn arb_address() -> impl Strategy<Value = Address> {
-    any::<[u8; 32]>().prop_map(|bytes| Address(Digest(bytes)))
-}
-
-fn arb_transfers() -> impl Strategy<Value = Transfers> {
-    prop::collection::vec((arb_address(), any::<u128>()), 0..4).prop_map(|transfers| {
-        Transfers::new(
-            transfers
-                .into_iter()
-                .map(|(recipient, amount)| Transfer {
-                    recipient,
-                    amount: Amount(amount),
-                })
-                .collect(),
-        )
-        .expect("under 4 transfers")
-    })
-}
-
-/// An authorization of any scheme whose key and signature are random bytes of the scheme's
-/// lengths. It encodes, decodes and names its key like a signed one, and verifies for nothing:
-/// for the tests whose subject verifies no signature.
-fn arb_authorization() -> impl Strategy<Value = Authorization> {
-    prop::sample::select(SignatureScheme::ALL.to_vec())
-        .prop_flat_map(|scheme| {
-            (
-                Just(scheme),
-                prop::collection::vec(any::<u8>(), scheme.public_key_bytes()),
-                prop::collection::vec(any::<u8>(), scheme.signature_bytes()),
-            )
-        })
-        .prop_map(|(scheme, key_bytes, signature_bytes)| {
-            let public_key = PublicKey::new(scheme, &key_bytes).expect("the scheme's key length");
-            let signature =
-                Signature::new(scheme, &signature_bytes).expect("the scheme's signature length");
-            Authorization::new(public_key, signature).expect("one scheme")
-        })
-}
-
-/// An action body under any signer set, on any kind of action, with metadata or without,
-/// whether or not it keeps the rules of [`ActionBody::check`].
-fn arb_action_body() -> impl Strategy<Value = ActionBody> {
-    (
-        (
-            arb_address(),
-            prop_oneof![Just(0u64), any::<u64>()],
-            any::<u128>(),
-            any::<u128>(),
-            prop::sample::select(SignerSet::ALL.to_vec()),
-        ),
-        prop_oneof![
-            arb_transfers().prop_map(Action::Transfers),
-            (
-                prop::option::of(1..=2u8),
-                prop::option::of(prop::option::of(arb_address()))
-            )
-                .prop_map(|(threshold, guardian)| {
-                    Action::ChangeDefinition(DefinitionChange {
-                        threshold,
-                        guardian,
-                        ..DefinitionChange::default()
-                    })
-                }),
-            prop::sample::select(AlertLevel::ALL.to_vec()).prop_map(Action::Alert),
-        ],
-        prop::option::of(any::<[u8; METADATA_BYTES]>().prop_map(Metadata)),
-    )
-        .prop_map(
-            |((sender, nonce, price, priority, signer_set), action, metadata)| ActionBody {
-                version: TransactionVersion::V1,
-                network: TEST_NETWORK,
-                sender,
-                nonce: Nonce(nonce),
-                price: GasPrice(price),
-                priority: GasPrice(priority),
-                signer_set,
-                action,
-                metadata,
-            },
-        )
-}
-
-/// The encoding of a body.
-fn arb_body_encoding() -> impl Strategy<Value = Vec<u8>> {
-    arb_action_body().prop_map(|body| TransactionBody::Action(Box::new(body)).encode())
-}
-
-/// Byte strings that are mostly not a body's encoding: any bytes at all, and a body's encoding
-/// with one byte replaced, cut short, or followed by more bytes.
-fn arb_body_like_bytes() -> impl Strategy<Value = Vec<u8>> {
-    prop_oneof![
-        prop::collection::vec(any::<u8>(), 0..=TransactionBody::MAX_ENCODED_BYTES + 2),
-        (
-            arb_body_encoding(),
-            any::<prop::sample::Index>(),
-            any::<u8>()
-        )
-            .prop_map(|(mut bytes, position, byte)| {
-                let position = position.index(bytes.len());
-                bytes[position] = byte;
-                bytes
-            }),
-        (arb_body_encoding(), any::<prop::sample::Index>()).prop_map(|(bytes, length)| {
-            // Shorter than the encoding: an index is below the length it is taken of.
-            bytes[..length.index(bytes.len())].to_vec()
-        }),
-        (
-            arb_body_encoding(),
-            prop::collection::vec(any::<u8>(), 1..4)
-        )
-            .prop_map(|(mut bytes, trailing)| {
-                bytes.extend(trailing);
-                bytes
-            }),
-    ]
-}
-
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(32))]
-
-    #[test]
-    fn bodies_round_trip(action in arb_action_body()) {
-        let encoded = action.encode();
-        prop_assert_eq!(encoded.len(), action.encoded_len());
-        prop_assert!(encoded.len() <= MAX_ACTION_BODY_BYTES);
-        prop_assert_eq!(decode_exact::<ActionBody>(&encoded), Ok(action));
-    }
-
-    #[test]
-    fn test_transaction_bodies_round_trip(action in arb_action_body()) {
-        let hash = action.action_hash();
-        let body = TransactionBody::Action(Box::new(action));
-        let encoded = body.encode();
-        prop_assert_eq!(encoded.len(), body.encoded_len());
-        prop_assert!(encoded.len() <= TransactionBody::MAX_ENCODED_BYTES);
-        prop_assert_eq!(body.tx_hash(), hash);
-        prop_assert_eq!(decode_exact::<TransactionBody>(&encoded), Ok(body));
-    }
-
-    /// `check` against the rules written out a second time, on bodies of every shape, under every signer
-    /// set on every kind of action, and with and without a transfer of nothing.
-    #[test]
-    fn a_body_passes_its_check_exactly_when_it_keeps_every_rule(
-        mut body in arb_action_body(),
-        transfer_of_nothing in prop::option::of(any::<prop::sample::Index>()),
-    ) {
-        if let (Some(index), Action::Transfers(transfers)) = (transfer_of_nothing, &body.action)
-            && !transfers.is_empty()
-        {
-            let mut transfers = transfers.as_slice().to_vec();
-            let position = index.index(transfers.len());
-            transfers[position].amount = Amount(0);
-            body.action =
-                Action::Transfers(Transfers::new(transfers).expect("as many as before"));
-        }
-        let expected = if body.signer_set == SignerSet::Guardian {
-            match &body.action {
-                Action::Transfers(_) | Action::Alert(_) => {
-                    Err(ActionBodyError::GuardianSignsOnlyChanges)
-                }
-                Action::ChangeDefinition(change) => {
-                    let names_another_field = change.transfer_delay_seconds.is_some()
-                        || change.owner_delay_seconds.is_some()
-                        || change.recovery_delay.is_some()
-                        || change.watchtowers.is_some()
-                        || change.guardian.is_some();
-                    if names_another_field {
-                        Err(ActionBodyError::RecoveryChangesOtherFields)
-                    } else {
-                        Ok(())
-                    }
-                }
-            }
+    for tag in 0..=11 {
+        let alert = decode_exact::<Action>(&[2, tag]).unwrap();
+        let result = body(alert).check(enabled);
+        if matches!(tag, 0 | 3..=9) {
+            assert_eq!(result, Ok(()), "delay tag {tag}");
         } else {
-            match &body.action {
-                Action::Alert(_) if body.signer_set == SignerSet::Both => {
-                    Err(ActionBodyError::AlertSignedWithCustodian)
-                }
-                Action::Transfers(transfers)
-                    if transfers.as_slice().iter().any(|transfer| transfer.amount == Amount(0)) =>
-                {
-                    Err(ActionBodyError::NonPositiveAmount)
-                }
-                _ => Ok(()),
-            }
-        };
-        prop_assert_eq!(body.check(), expected);
-        prop_assert_eq!(decode_exact::<ActionBody>(&body.encode()), Ok(body));
-    }
-
-    /// The authorization bytes need not verify for the encoding to round-trip, so they are
-    /// random bytes of any scheme, the owner's and the guardian's as the body's signer set
-    /// names them.
-    #[test]
-    fn transactions_round_trip(
-        action in arb_action_body(),
-        owner in arb_authorization(),
-        custody in arb_authorization(),
-    ) {
-        let transaction = Transaction::Action {
-            authorization: authorization_of(action.signer_set, owner, custody),
-            body: Box::new(action),
-        };
-        let encoded = transaction.encode();
-        prop_assert!(encoded.len() <= Transaction::MAX_ENCODED_BYTES);
-        prop_assert_eq!(decode_exact::<Transaction>(&encoded), Ok(transaction));
-    }
-
-    /// What a transaction's accessors read agrees with its encoding and its body, on bodies of
-    /// every shape under every signer set. No accessor verifies a signature, so the
-    /// authorizations are random bytes of any scheme, the owner's and the guardian's apart.
-    #[test]
-    fn the_accessors_agree_with_the_encoding_and_the_body(
-        action in arb_action_body(),
-        owner in arb_authorization(),
-        custody in arb_authorization(),
-    ) {
-        let signer_set = action.signer_set;
-        let with_owner = signer_set != SignerSet::Guardian;
-        let with_custody = signer_set != SignerSet::Owner;
-        let transaction = Transaction::Action {
-            authorization: authorization_of(signer_set, owner.clone(), custody.clone()),
-            body: Box::new(action.clone()),
-        };
-        let body = transaction.body();
-        prop_assert_eq!(transaction.encoded_len(), transaction.encode().len());
-        prop_assert_eq!(transaction.network(), body.network());
-        prop_assert_eq!(transaction.action_body(), &action);
-        prop_assert_eq!(body.action_body(), &action);
-        prop_assert_eq!(transaction.sender(), action.sender);
-        prop_assert_eq!(transaction.nonce(), action.nonce);
-        prop_assert_eq!(
-            transaction.num_signatures(),
-            usize::from(with_owner) + usize::from(with_custody)
-        );
-        let sole_signature = match signer_set {
-            SignerSet::Owner => Some(&owner),
-            SignerSet::Both => None,
-            SignerSet::Guardian => Some(&custody),
-        };
-        prop_assert_eq!(transaction.sole_signature(), sole_signature);
-        prop_assert_eq!(
-            transaction.signer_key_hashes(),
-            SignerKeyHashes {
-                owner: with_owner.then(|| owner.public_key().key_hash()),
-                custodian: with_custody.then(|| custody.public_key().key_hash()),
-            }
-        );
+            assert_eq!(
+                result,
+                Err(ActionBodyError::InvalidAlertLevel),
+                "delay tag {tag}"
+            );
+        }
     }
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig::with_cases(1_024))]
+#[test]
+fn test_largest_policy_change_with_two_full_signature_lists() {
+    let scheme = SignatureScheme::SlhDsaSha2_128f;
+    let first_key = |byte| PublicKey::new(scheme, &[byte; 32]).unwrap();
+    let keys = (1..=12)
+        .map(|byte| {
+            let second_key = PublicKey::new(SignatureScheme::SlhBlake2s128f, &[byte; 32]).unwrap();
+            LogicalKey::new(first_key(byte), Some(second_key)).unwrap()
+        })
+        .collect();
+    let triplets = list(
+        (7..=12)
+            .map(|count| Triplet::new(true, count, Delay::OneWeek).unwrap())
+            .collect(),
+    );
+    let policy = AccountPolicy::new(
+        list(keys),
+        triplets.clone(),
+        triplets,
+        Some([8; 32].into()),
+        list((1..=6).map(|byte| [byte; 32].into()).collect()),
+        Some(12),
+        Some(1),
+    )
+    .unwrap();
+    let index = TripletIndex::new(5).unwrap();
+    let mut change = body(Action::ChangeConfig(index, policy));
+    change.metadata = Some(Metadata([0; 32]));
+    assert_eq!(change.payload.action(), PolicyAction::ChangeConfig(index));
+    assert_eq!(change.check(SchemeSet::single(scheme)), Ok(()));
+    assert_eq!(
+        change.check(SchemeSet::single(SignatureScheme::SlhBlake2s128s)),
+        Err(ActionBodyError::InvalidPolicy(PolicyError::NoEnabledScheme))
+    );
+    let bytes = change.encode();
+    assert_eq!(bytes.len(), 1181);
+    assert_eq!(&bytes[73..75], &[1, 5]);
 
-    /// The other half of the round trip: a byte string that decodes as a body is that body's
-    /// encoding. So every body has exactly one encoding, and any other byte string is
-    /// rejected rather than read as a body.
-    #[test]
-    fn a_byte_string_is_rejected_or_is_the_encoding_of_the_body_it_decodes_to(
-        bytes in arb_body_like_bytes(),
-    ) {
-        if let Ok(body) = decode_exact::<TransactionBody>(&bytes) {
-            prop_assert_eq!(body.encode(), bytes);
-        }
+    // Fill both roles with maximum-width entries for a codec test, without signing.
+    let signature = Signature::new(scheme, &vec![0; scheme.signature_bytes()]).unwrap();
+    let role = list(
+        (1..=12)
+            .map(|byte| Authorization::new(first_key(byte), signature.clone()).unwrap())
+            .collect(),
+    );
+    let transaction = Transaction {
+        body: change,
+        authorization: RoleLists::new(role.clone(), role).unwrap(),
+    };
+    let wire = transaction.encode();
+    assert_eq!(wire.len(), 412_087);
+    assert_eq!(transaction.encoded_len(), Transaction::MAX_ENCODED_BYTES);
+    assert_eq!(transaction.encoded_len(), wire.len());
+    assert_eq!(transaction.body.encoded_len(), bytes.len());
+    assert_eq!(decode_exact::<Transaction>(&wire), Ok(transaction));
+}
+
+#[test]
+fn test_two_empty_lists_decode_but_cannot_authorize_an_initial_transfer() {
+    let payment = body(Action::Transfer(
+        TripletIndex::new(0).unwrap(),
+        list(vec![Transfer {
+            recipient: [3; 32].into(),
+            amount: Amount(1),
+        }]),
+    ));
+    let wire = [payment.encode(), vec![0, 0]].concat();
+    let transaction = decode_exact::<Transaction>(&wire).unwrap();
+    let enabled = SchemeSet::single(SignatureScheme::SlhBlake2s128f);
+    assert_eq!(transaction.encode(), wire);
+    assert_eq!(
+        transaction.verify_stateless(NetworkId(42), enabled),
+        Ok(payment.action_hash(NetworkId(42)))
+    );
+    assert_eq!(
+        transaction.body.authorize(
+            &transaction.authorization.signers(),
+            |address| {
+                assert_eq!(address, payment.sender);
+                PolicyRef::Initial
+            },
+            enabled,
+            &[]
+        ),
+        Err(SignerError::SenderCount {
+            expected: 1,
+            actual: 0
+        })
+    );
+}
+
+#[test]
+fn test_duplicate_watcher_keeps_the_action_and_the_list_position() {
+    let scheme = SignatureScheme::SlhBlake2s128f;
+    let entry = Authorization::new(
+        PublicKey::new(scheme, &[2; 32]).unwrap(),
+        Signature::new(scheme, &vec![0; scheme.signature_bytes()]).unwrap(),
+    )
+    .unwrap()
+    .encode();
+    let wire = [
+        body(Action::Alert(Delay::TwoHours)).encode(),
+        vec![2],
+        entry.clone(),
+        entry,
+        vec![0],
+    ]
+    .concat();
+    assert_eq!(
+        decode_exact::<Transaction>(&wire),
+        Err(DecodeError::InvalidPolicySignatures {
+            action: PolicyAction::Alert,
+            error: RoleListError::DuplicateSigner(SignaturePosition::Sender(1))
+        })
+    );
+}
+
+#[test]
+fn test_authorization_uses_the_active_guardian_and_rechecks_slot_safety() {
+    let scheme = SignatureScheme::SlhBlake2s128f;
+    let fallback = SignatureScheme::SlhDsaSha2_128f;
+    let enabled = SchemeSet::new(&[scheme, fallback]).unwrap();
+    let key = PublicKey::new(scheme, &[3; 32]).unwrap();
+    let other = PublicKey::new(fallback, &[4; 32]).unwrap();
+    let guardian = key.address();
+    let active = AccountPolicy::new(
+        list(vec![LogicalKey::new(key.clone(), Some(other)).unwrap()]),
+        list(vec![Triplet::new(true, 1, Delay::OneDay).unwrap()]),
+        list(vec![Triplet::INITIAL]),
+        Some(guardian),
+        list(vec![]),
+        None,
+        Some(1),
+    )
+    .unwrap();
+    let payment = body(Action::Transfer(
+        TripletIndex::new(0).unwrap(),
+        list(vec![Transfer {
+            recipient: [3; 32].into(),
+            amount: Amount(1),
+        }]),
+    ));
+    let signers = RoleLists::new(list(vec![key.clone()]), list(vec![key.clone()])).unwrap();
+    let mut reads = Vec::new();
+    let result = payment.authorize(
+        &signers,
+        |address| {
+            reads.push(address);
+            if address == payment.sender {
+                PolicyRef::Stored(&active)
+            } else {
+                PolicyRef::Initial
+            }
+        },
+        enabled,
+        &[],
+    );
+    assert_eq!(reads, [payment.sender, guardian]);
+    assert_eq!(result, Ok(Delay::OneDay));
+    assert_eq!(
+        payment.authorize(
+            &signers,
+            |address| if address == payment.sender {
+                PolicyRef::Stored(&active)
+            } else {
+                PolicyRef::Initial
+            },
+            enabled,
+            &[scheme]
+        ),
+        Err(SignerError::WrongScheme(SignaturePosition::Sender(0)))
+    );
+    let alert = body(Action::Alert(Delay::Zero));
+    let watcher = RoleLists::new(list(vec![key]), list(vec![])).unwrap();
+    assert_eq!(
+        alert.authorize(
+            &watcher,
+            |address| {
+                assert_eq!(address, alert.sender);
+                PolicyRef::Stored(&active)
+            },
+            enabled,
+            &[]
+        ),
+        Ok(Delay::Zero)
+    );
+}
+
+#[test]
+fn test_signature_errors_identify_the_action_and_entry() {
+    let duplicate = DecodeError::InvalidPolicySignatures {
+        action: PolicyAction::Alert,
+        error: RoleListError::DuplicateSigner(SignaturePosition::Sender(1)),
+    };
+    assert_eq!(
+        duplicate.to_string(),
+        "duplicate signer at sender signature 1 for watcher alert"
+    );
+    let disabled = TransactionError::Signatures {
+        action: PolicyAction::Transfer(TripletIndex::new(2).unwrap()),
+        error: RoleListError::DisabledScheme(SignaturePosition::Sender(0)),
+    };
+    assert_eq!(
+        disabled.to_string(),
+        "disabled signature scheme at sender signature 0 for transfer with triplet 2"
+    );
+}
+
+fn body(payload: Action) -> ActionBody {
+    ActionBody {
+        version: TransactionVersion::V1,
+        sender: Address::from([0x11; 32]),
+        nonce: Nonce(7),
+        price: GasPrice(5),
+        priority: GasPrice(3),
+        payload,
+        metadata: None,
     }
+}
+
+fn list<T, const MAX: u16>(items: Vec<T>) -> BoundedVec<T, MAX> {
+    BoundedVec::new(items).unwrap()
 }

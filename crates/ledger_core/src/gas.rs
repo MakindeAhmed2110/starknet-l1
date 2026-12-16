@@ -13,15 +13,15 @@
 //!
 //! Gas costs and limits are provisional.
 
-use crate::account_definition::{AccountDefinition, MAX_ACCOUNT_DEFINITION_BYTES, MAX_KEYS};
 use crate::delayed_transfer::DelayedTransfer;
 use crate::fee::max_fee;
 use crate::quantities::GasAmount;
 use crate::transaction::{Address, Amount, MAX_RECIPIENTS, Transfer, Transfers, total_amount};
 use crate::transaction_kinds::{Action, ActionBody, MAX_ACTION_BODY_BYTES};
+use crate::{AccountPolicy, MAX_LOGICAL_KEYS, RoleLists};
 
-/// Authorization gas per signature the sender's definition requires: one under the default
-/// definition. The size of the authorization is not charged for separately.
+/// Authorization gas per entry across the sender and guardian lists. Signature length
+/// does not change the charge.
 pub const SIGNATURE_VERIFICATION_GAS: u64 = 50_000;
 /// Execution gas per balance change: the sender's debit and each recipient's credit.
 pub const BALANCE_CHANGE_GAS: u64 = 500;
@@ -29,8 +29,8 @@ pub const BALANCE_CHANGE_GAS: u64 = 500;
 pub const BODY_BYTE_GAS: u64 = 16;
 /// State-diff gas per account record the transaction creates.
 pub const RECORD_CREATE_GAS: u64 = 20_000;
-/// State-diff gas per byte of a new definition.
-pub const DEFINITION_BYTE_GAS: u64 = 64;
+/// State-diff gas per byte of a new policy.
+pub const POLICY_BYTE_GAS: u64 = 64;
 
 /// The most gas one block holds, `block_gas_limit`.
 pub const BLOCK_GAS_LIMIT: GasAmount = GasAmount(30_000_000);
@@ -59,9 +59,9 @@ pub const MAX_DELAYED_TRANSFER_WEIGHT: GasAmount =
     GasAmount(DELAYED_ROW_GAS + MAX_RECIPIENTS as u64 * (BALANCE_CHANGE_GAS + RECORD_CREATE_GAS));
 
 /// The gas of the dearest [`GasEffect`]: the larger of the heaviest delayed transfer and the
-/// longest definition written.
+/// longest policy written.
 const MAX_EFFECT_GAS: u64 = {
-    let writes = MAX_ACCOUNT_DEFINITION_BYTES as u64 * DEFINITION_BYTE_GAS;
+    let writes = AccountPolicy::MAX_ENCODED_BYTES as u64 * POLICY_BYTE_GAS;
     if MAX_DELAYED_TRANSFER_WEIGHT.0 > writes {
         MAX_DELAYED_TRANSFER_WEIGHT.0
     } else {
@@ -75,7 +75,7 @@ const MAX_EFFECT_GAS: u64 = {
 /// field is capped. A network's block gas limit is at least it, so every transaction
 /// fits a block of its own.
 pub const KIND_GAS_MAX: GasAmount = GasAmount(
-    2 * MAX_KEYS as u64 * SIGNATURE_VERIFICATION_GAS
+    2 * MAX_LOGICAL_KEYS as u64 * SIGNATURE_VERIFICATION_GAS
         + MAX_ACTION_BODY_BYTES as u64 * BODY_BYTE_GAS
         + BALANCE_CHANGE_GAS
         + MAX_EFFECT_GAS,
@@ -87,7 +87,7 @@ const _: () = assert!(
 
 // The gas of a transaction of the account design is summed in a `u64` from counts held in
 // narrower types: a signature count in a `u16`, the counts of a list of transfers in a `u8`,
-// and the bytes of a body or of a definition in a `u16`. Every cap fits its type, so each count
+// and the bytes of a body or of a policy in a `u16`. Every cap fits its type, so each count
 // is exact; and even at the widest values of the types, whatever the caps, the terms of the gas
 // table sum to a `u64`, so no sum below overflows.
 const _: () = assert!(
@@ -95,16 +95,15 @@ const _: () = assert!(
     "the counts of a list of transfers fit a u8"
 );
 const _: () = assert!(
-    MAX_ACCOUNT_DEFINITION_BYTES <= u16::MAX as usize,
-    "the length of a definition fits a u16"
+    AccountPolicy::MAX_ENCODED_BYTES <= u16::MAX as usize,
+    "the length of a policy fits a u16"
 );
 const _: () = assert!(
     MAX_ACTION_BODY_BYTES <= u16::MAX as usize,
     "the length of every body of the account design fits a u16"
 );
 const _: () = assert!(
-    u16::MAX as u128
-        * (SIGNATURE_VERIFICATION_GAS + BODY_BYTE_GAS + 2 * DEFINITION_BYTE_GAS) as u128
+    u16::MAX as u128 * (SIGNATURE_VERIFICATION_GAS + BODY_BYTE_GAS + 2 * POLICY_BYTE_GAS) as u128
         + u8::MAX as u128 * (BALANCE_CHANGE_GAS + RECORD_CREATE_GAS) as u128
         + (BALANCE_CHANGE_GAS + DELAYED_ROW_GAS) as u128
         <= u64::MAX as u128,
@@ -129,45 +128,19 @@ pub fn num_new_recipients(
         .count()
 }
 
-/// `S` of the gas table: how many signatures the state asks of an action. Built
-/// only inside this module: by [`num_required_signatures`], from at most two thresholds of at
-/// most [`MAX_KEYS`] each, or from one signature per signer for the lower bound. So it is at
-/// most `2 × MAX_KEYS`.
-///
-/// ```compile_fail,E0423
-/// // A count past the cap cannot be built outside the gas module.
-/// let _ = ledger_core::NumRequiredSignatures(17);
-/// ```
+/// The number of signatures charged. Authorization enforces the exact role counts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NumRequiredSignatures(u16);
 
-/// Signature count for an action (gas table, item 30): the threshold of each config whose
-/// keys sign it, the account's `owner_definition` unless the guardian signs alone, and the
-/// guardian's `custodian_definition` when the guardian signs, with the owner or alone.
-pub fn num_required_signatures(
-    owner_definition: Option<&AccountDefinition>,
-    custodian_definition: Option<&AccountDefinition>,
-) -> NumRequiredSignatures {
-    let threshold = |definition: Option<&AccountDefinition>| {
-        definition.map_or(0, |definition| u16::from(definition.threshold()))
-    };
-    // Two `u8` thresholds sum to at most 510, which a `u16` holds.
-    NumRequiredSignatures(threshold(owner_definition) + threshold(custodian_definition))
+/// Charge for each verified key in both role lists.
+pub fn num_required_signatures<T>(keys: &RoleLists<T>) -> NumRequiredSignatures {
+    NumRequiredSignatures(
+        u16::try_from(keys.sender().len() + keys.guardian().len())
+            .expect("two bounded role lists fit a u16"),
+    )
 }
 
-/// What a transaction of the account design does to the state when it executes, as far as gas
-/// measures it (the gas table of `docs/agents/WORKING_DESIGN.md`, item 30). The block that
-/// includes the transaction decides which, not the signer: one transfer pays at once in one
-/// state and waits in another.
-///
-/// Its counts are built only by [`Self::pays`], [`Self::delays`] and [`Self::writes`], from a
-/// list of transfers, a delayed transfer and a definition, so none is past the cap of what it
-/// counts.
-///
-/// ```compile_fail,E0423
-/// // Its counts cannot be built outside `pays`, `delays` and `writes`.
-/// let _ = ledger_core::GasEffect(todo!());
-/// ```
+/// The gas effect of one action at its point in the block.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GasEffect(Effect);
 
@@ -219,16 +192,16 @@ impl GasEffect {
         })
     }
 
-    /// A config change: the effect of writing a pending change that gives `definition` when
+    /// A config change: the effect of writing a pending change that gives `policy` when
     /// it is in force.
-    pub fn writes(definition: &AccountDefinition) -> Self {
-        Self::writes_bytes(definition.encoded_len())
+    pub fn writes(policy: &AccountPolicy) -> Self {
+        Self::writes_bytes(policy.encoded_len())
     }
 
     fn writes_bytes(len: usize) -> Self {
-        Self(Effect::WritesDefinition {
-            num_definition_bytes: u16::try_from(len).expect(
-                "a definition encodes to at most MAX_ACCOUNT_DEFINITION_BYTES, which fits a u16",
+        Self(Effect::WritesPolicy {
+            num_policy_bytes: u16::try_from(len).expect(
+                "a policy encodes to at most AccountPolicy::MAX_ENCODED_BYTES, which fits a u16",
             ),
         })
     }
@@ -252,9 +225,9 @@ impl GasEffect {
                 u64::from(num_transfers) * BALANCE_CHANGE_GAS
                     + u64::from(num_created_records) * RECORD_CREATE_GAS
             }
-            Effect::WritesDefinition {
-                num_definition_bytes,
-            } => u64::from(num_definition_bytes) * DEFINITION_BYTE_GAS,
+            Effect::WritesPolicy { num_policy_bytes } => {
+                u64::from(num_policy_bytes) * POLICY_BYTE_GAS
+            }
         }
     }
 }
@@ -275,9 +248,9 @@ enum Effect {
         num_transfers: u8,
         num_created_records: u8,
     },
-    /// The changed definition, of `num_definition_bytes` encoded bytes, is written.
-    WritesDefinition {
-        num_definition_bytes: u16,
+    /// The changed policy, of `num_policy_bytes` encoded bytes, is written.
+    WritesPolicy {
+        num_policy_bytes: u16,
     },
 }
 
@@ -302,49 +275,39 @@ fn base_gas(num_signatures: u16, num_body_bytes: u16) -> u64 {
         + BALANCE_CHANGE_GAS
 }
 
-/// Lower bound on the gas of the action with body `action` in any state.
-/// It counts one signature per signer and the cheapest possible
-/// effect. Transfers pay in the block to records that exist, which costs less than waiting;
-/// an alert has no effect. A config change counts no effect, since what it writes depends on
-/// the state.
-///
-/// Exact for transfers: some state charges this much.
+/// A valid action needs at least one signature. Even a delayed transfer
+/// costs at least the gas of immediate credits to existing accounts.
 pub fn action_least_gas(action: &ActionBody) -> GasAmount {
-    let num_signatures = NumRequiredSignatures(if action.signed_with_custodian() { 2 } else { 1 });
-    let effect = match &action.action {
-        Action::Transfers(transfers) => GasEffect::pays(transfers, |_| true),
-        Action::ChangeDefinition(_) | Action::Alert(_) => GasEffect::NOTHING,
+    let effect = match &action.payload {
+        Action::Transfer(_, transfers) => GasEffect::pays(transfers, |_| true),
+        Action::ChangeConfig(_, policy) => GasEffect::writes(policy),
+        Action::Alert(_) => GasEffect::NOTHING,
     };
-    action_gas(action, num_signatures, effect)
+    action_gas(action, NumRequiredSignatures(1), effect)
 }
 
-/// Upper bound on the gas of `body` in any state that requires `num_signatures`
-/// ([`num_required_signatures`]). Counts the dearest effect: transfers that wait and pay for a
-/// record for every distinct recipient; for a change, a definition of
-/// [`MAX_ACCOUNT_DEFINITION_BYTES`]; for an alert, nothing. Pass the result to
-/// [`action_max_cost`].
+/// Upper bound for this body and signer count, including the cost of
+/// queuing a payment to previously unknown recipients.
 pub fn action_max_gas(body: &ActionBody, num_signatures: NumRequiredSignatures) -> GasAmount {
-    let effect = match &body.action {
-        Action::Transfers(transfers) => GasEffect::delays_every_new_recipient(transfers),
-        Action::ChangeDefinition(_) => GasEffect::writes_bytes(MAX_ACCOUNT_DEFINITION_BYTES),
+    let effect = match &body.payload {
+        Action::Transfer(_, transfers) => GasEffect::delays_every_new_recipient(transfers),
+        Action::ChangeConfig(_, policy) => GasEffect::writes(policy),
         Action::Alert(_) => GasEffect::NOTHING,
     };
     action_gas(body, num_signatures, effect)
 }
 
-/// The most `body` can take from the sender's balance at `gas` units, which a sender budgets
-/// for: the amounts of its transfers plus `gas` at its `price`. A block charges less when its
-/// fee per unit of gas is below `price`, and it takes the amounts of a transfer that pays in
-/// it. A transfer that waits is charged its fee alone in its block and debited its amounts
-/// when it is released. A change or an alert transfers nothing.
-/// `None` if the sum overflows a `u128`, which no balance covers.
+/// Budget for the largest fee and the full principal. The wallet wants a
+/// delayed payment to succeed at release even though inclusion only costs its fee.
+/// Returns `None` if the maximum fee, total principal or their sum overflows `u128`.
 pub fn action_max_cost(body: &ActionBody, gas: GasAmount) -> Option<Amount> {
     let fees = max_fee(gas, body.price)?;
-    let transferred = match &body.action {
-        Action::Transfers(transfers) => total_amount(transfers.as_slice())?,
-        Action::ChangeDefinition(_) | Action::Alert(_) => Amount(0),
-    };
-    transferred.checked_add(*fees).map(Amount)
+    match &body.payload {
+        Action::Transfer(_, transfers) => total_amount(transfers.as_slice())?
+            .checked_add(*fees)
+            .map(Amount),
+        Action::ChangeConfig(..) | Action::Alert(_) => Some(fees),
+    }
 }
 
 #[cfg(test)]

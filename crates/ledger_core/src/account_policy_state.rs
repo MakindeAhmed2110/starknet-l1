@@ -93,6 +93,20 @@ impl AccountPolicyState {
         })
     }
 
+    /// Watchers needed to resolve the stored policy and read a proposal if it just activated.
+    pub fn watcher_addresses(&self) -> impl Iterator<Item = Address> + '_ {
+        PolicyRef::Stored(&self.stored)
+            .watchers()
+            .iter()
+            .copied()
+            .chain(self.pending.iter().flat_map(|change| {
+                PolicyRef::Stored(change.proposal())
+                    .watchers()
+                    .iter()
+                    .copied()
+            }))
+    }
+
     /// Number of accepted configuration changes, including pending ones.
     pub const fn cancel_count(&self) -> CancelCount {
         self.cancel_count

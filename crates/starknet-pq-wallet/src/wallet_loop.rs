@@ -7,10 +7,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ledger_core::transaction_kinds::Transaction;
-use ledger_core::{AccountRecord, Address, ConfigInForce, ConfigRowError, TxHash};
+use ledger_core::{AccountRecord, Address, TxHash};
 use starknet_pq_net::service::{NodeHandle, ServiceStopped};
 use starknet_pq_net::unix_clock::now_secs;
 use starknet_pq_p2p::hash::BlockHash;
+use starknet_pq_p2p::node::ConfigAtTip;
 use starknet_pq_p2p::node::{Placement, SubmitOutcome};
 use starknet_pq_p2p::transfer_status::{DelayedStatus, DelayedStatusError};
 use starknet_pq_p2p::units::PeerId;
@@ -122,8 +123,8 @@ pub fn spawn(
             let now = now_secs();
             let due = lock(&wallet).due_rebroadcasts(now);
             for (account, transaction) in due {
-                let tx_hash = transaction.tx_hash();
-                if announce(&handle, routing, account, transaction)
+                let tx_hash = transaction.tx_hash(lock(&wallet).network());
+                if announce(&handle, routing, account, tx_hash, transaction)
                     .await
                     .is_err()
                 {
@@ -172,12 +173,12 @@ pub fn spawn(
                 Err(_) => break,
             };
             let transaction = signed.transaction.clone();
-            let tx_hash = transaction.tx_hash();
+            let tx_hash = transaction.tx_hash(lock(&wallet).network());
             let tx_nonce = signed.nonce;
             // Sent now, not at the start of the round: signing and the announcements before
             // it took time that is not this transaction's wait for a block.
             lock(&wallet).record_sent(account, signed, now_secs());
-            match announce(&handle, routing, account, transaction).await {
+            match announce(&handle, routing, account, tx_hash, transaction).await {
                 Ok(outcome) if node_holds(outcome) => {
                     debug!(target: "wallet", account, %tx_hash, ?outcome, "transaction sent");
                 }
@@ -199,6 +200,7 @@ async fn announce(
     handle: &NodeHandle,
     routing: Routing,
     account: usize,
+    tx_hash: TxHash,
     transaction: Transaction,
 ) -> Result<SubmitOutcome, ServiceStopped> {
     if routing == Routing::OnePeerPerAccount
@@ -206,7 +208,7 @@ async fn announce(
     {
         return handle.submit_transaction_to(transaction, peer).await;
     }
-    let tx_hash = transaction.tx_hash();
+
     // The node may have dropped it; hand it over again, then announce it.
     let outcome = handle.submit_transaction(transaction).await?;
     handle.rebroadcast_transaction(tx_hash).await?;
@@ -293,9 +295,7 @@ fn lock(wallet: &SharedWallet) -> std::sync::MutexGuard<'_, Wallet> {
 /// and its config are read in one turn of the node, so a change the record shows included is
 /// in the config, pending while it is not due, and holds the account
 /// ([`Wallet::observe_config`]). The tip's hash is read before the records: if the tip moves
-/// during the reads, the next round sees a different hash and refreshes the records again. An
-/// account whose config in force the node cannot give, because its row breaks its own rules,
-/// keeps the config the wallet last saw, and a warning says why.
+/// during the reads, the next round sees a different hash and refreshes the records again.
 async fn refresh(
     node: &impl NodeReads,
     wallet: &SharedWallet,
@@ -320,12 +320,7 @@ async fn refresh(
         let now = now_secs();
         for (account, reading) in readings.into_iter().enumerate() {
             wallet.observe(account, reading.record, now);
-            match reading.config_in_force {
-                Ok(config_in_force) => wallet.observe_config(account, config_in_force),
-                Err(error) => {
-                    warn!(target: "wallet", account, %error, "no config in force of an account");
-                }
-            }
+            wallet.observe_config(account, reading.config_in_force);
         }
     }
     follow_releases(node, wallet).await?;
@@ -337,8 +332,8 @@ async fn refresh(
 pub(crate) struct AccountReading {
     pub record: AccountRecord,
     /// The account's config in force at the tip's timestamp, with its pending change while
-    /// that change is not due there, or an error for a broken row.
-    pub config_in_force: Result<ConfigInForce, ConfigRowError>,
+    /// that change is not due there.
+    pub config_in_force: ConfigAtTip,
 }
 
 /// What the wallet reads from its node: the tip and the accounts' records with their configs
@@ -368,7 +363,7 @@ impl NodeReads for NodeHandle {
         let at_tip = self.account_at_tip(address).await?;
         Ok(AccountReading {
             record: at_tip.record,
-            config_in_force: at_tip.config.map(|config| config.in_force),
+            config_in_force: at_tip.config,
         })
     }
 

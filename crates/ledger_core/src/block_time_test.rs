@@ -1,4 +1,4 @@
-use crate::delay_bounds::MAX_DELAY_BOUND_SECONDS;
+use crate::block_time::MAX_DELAY_BOUND_SECONDS;
 use crate::{MAX_BLOCK_TIMESTAMP, due};
 
 #[test]

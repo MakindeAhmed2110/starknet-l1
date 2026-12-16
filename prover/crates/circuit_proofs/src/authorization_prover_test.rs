@@ -1,7 +1,7 @@
 //! The prover refuses every list it cannot prove, naming the signature at fault, before it
 //! builds a circuit.
 
-use fakes::FakeTxGenerator;
+use fakes::{FAKE_NETWORK, FakeTxGenerator};
 use ledger_core::{Authorization, AuthorizationError, Signature, SignatureScheme};
 
 use crate::authorization_prover::{ProveError, check_signatures};
@@ -75,8 +75,11 @@ fn test_two_keys_may_sign_one_transaction() {
     let (first, second) = (generator.account(), generator.account());
     let body = generator.action_body(&first);
     let signatures = [&first, &second].map(|account| {
-        TxSignature::of_transaction(&account.sign_action(body.clone()).expect("signs"))
-            .expect("the owner signs alone")
+        TxSignature::of_transaction(
+            FAKE_NETWORK,
+            &account.sign_action(body.clone()).expect("signs"),
+        )
+        .expect("the owner signs alone")
     });
     assert_eq!(check_signatures(&signatures), Ok(()));
     assert_eq!(signatures[0].tx_hash, signatures[1].tx_hash);
@@ -95,8 +98,11 @@ fn signed(scheme: SignatureScheme, count: usize) -> Vec<TxSignature> {
     let mut generator = FakeTxGenerator::with_scheme(3, scheme);
     (0..count)
         .map(|_| {
-            TxSignature::of_transaction(&generator.action_transaction().expect("signs").transaction)
-                .expect("the owner signs alone")
+            TxSignature::of_transaction(
+                FAKE_NETWORK,
+                &generator.action_transaction().expect("signs").transaction,
+            )
+            .expect("the owner signs alone")
         })
         .collect()
 }

@@ -13,7 +13,8 @@ use crate::delayed_queue_in_block::{DelayedQueueError, DelayedQueueInBlock};
 use crate::executor::Executor;
 use crate::hash::Address;
 use crate::storage::{
-    AccountConfig, AccountRecord, DelayedTransfer, DelayedTransferKey, StateRow, StateStorage,
+    AccountPolicyState, AccountRecord, DelayedTransfer, DelayedTransferKey, StateRow, StateStorage,
+    WatcherState,
 };
 
 /// One state table as a block sees it while it executes: the tip's rows, with the rows the
@@ -100,7 +101,8 @@ pub(crate) struct BlockState<'a, S> {
     executor: &'a Executor,
     storage: &'a S,
     accounts: TableInBlock<Address, AccountRecord>,
-    account_configs: TableInBlock<Address, Option<AccountConfig>>,
+    account_configs: TableInBlock<Address, Option<AccountPolicyState>>,
+    watchers: TableInBlock<Address, WatcherState>,
     delayed_queue: DelayedQueueInBlock,
 }
 
@@ -112,6 +114,7 @@ impl<'a, S: StateStorage> BlockState<'a, S> {
             storage,
             accounts: TableInBlock::new(),
             account_configs: TableInBlock::new(),
+            watchers: TableInBlock::new(),
             delayed_queue: DelayedQueueInBlock::new(),
         }
     }
@@ -137,24 +140,39 @@ impl<'a, S: StateStorage> BlockState<'a, S> {
     }
 
     /// The config row of the account at `address`, as the block sees it now; `None` for an
-    /// account that set no definition.
-    pub(crate) fn account_config(&mut self, address: Address) -> Option<AccountConfig> {
+    /// account that set no policy.
+    pub(crate) fn account_config(&mut self, address: Address) -> Option<AccountPolicyState> {
         let storage = self.storage;
         self.account_configs
             .read(address, || storage.account_config(address))
     }
 
     /// Writes the config row of the account at `address`; `None` deletes it.
-    pub(crate) fn set_account_config(&mut self, address: Address, config: Option<AccountConfig>) {
+    pub(crate) fn set_account_config(
+        &mut self,
+        address: Address,
+        config: Option<AccountPolicyState>,
+    ) {
         let storage = self.storage;
         self.account_configs
             .write(address, config, || storage.account_config(address));
+    }
+
+    pub(crate) fn watcher(&mut self, address: Address) -> WatcherState {
+        self.watchers
+            .read(address, || self.storage.watcher(address))
+    }
+
+    pub(crate) fn set_watcher(&mut self, address: Address, watcher: WatcherState) {
+        self.watchers
+            .write(address, watcher, || self.storage.watcher(address));
     }
 
     /// Marks the point [`Self::rollback`] returns to, in every table: before a transaction.
     pub(crate) fn checkpoint(&mut self) {
         self.accounts.checkpoint();
         self.account_configs.checkpoint();
+        self.watchers.checkpoint();
         self.delayed_queue.checkpoint();
     }
 
@@ -163,6 +181,7 @@ impl<'a, S: StateStorage> BlockState<'a, S> {
     pub(crate) fn rollback(&mut self) {
         self.accounts.rollback();
         self.account_configs.rollback();
+        self.watchers.rollback();
         self.delayed_queue.rollback();
     }
 
@@ -190,6 +209,16 @@ impl<'a, S: StateStorage> BlockState<'a, S> {
                 });
         let (rows, mut rows_at_tip): (Vec<StateRow>, Vec<StateRow>) = accounts
             .chain(account_configs)
+            .chain(
+                self.watchers
+                    .into_written()
+                    .map(|(address, watcher, before)| {
+                        (
+                            StateRow::Watcher(address, watcher),
+                            StateRow::Watcher(address, before),
+                        )
+                    }),
+            )
             .chain(self.delayed_queue.into_written())
             .unzip();
         rows_at_tip.sort_by_key(StateRow::key);

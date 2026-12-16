@@ -12,9 +12,10 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use ledger_core::{GasAmount, GasPrice, SignerSet};
+use ledger_core::{GasAmount, GasPrice};
 
-use crate::hash::{Address, TxHash};
+use crate::hash::{Address, BlockHash, TxHash};
+use crate::pool_replacement::ReplacementBid;
 use crate::units::PeerId;
 
 /// What the pool keeps per transaction (design §5.2, `PoolEntry`).
@@ -22,11 +23,8 @@ use crate::units::PeerId;
 pub struct PoolEntry {
     pub sender: Address,
     pub nonce: u64,
-    /// The signer set its body names: a transaction of the same account signed by a stronger
-    /// one takes its place (`ACCOUNT_TX_DESIGN.md`, 4.5).
-    pub signer_set: SignerSet,
-    /// Its gas at the tip's state when it was last placed. Along one chain the gas of a pool
-    /// transaction never rises, so this bounds its gas in the next block.
+    /// Estimated gas at the tip when last placed. The producer checks actual gas
+    /// after releases and earlier transactions in the candidate block.
     pub gas: GasAmount,
     /// The most the transaction pays per unit of gas: it fits a block iff
     /// `base_price <= price`.
@@ -38,6 +36,16 @@ pub struct PoolEntry {
     /// Seconds since the Unix epoch.
     pub first_seen: u64,
     pub announced_by: BTreeSet<PeerId>,
+    /// Last comparison of this pooled transaction at a tip. Only filled on competition.
+    pub(crate) checked_bid: Option<CheckedBid>,
+}
+
+/// An incumbent can become invalid while still pooled, for example at policy activation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CheckedBid {
+    pub tip: BlockHash,
+    /// A stale incumbent yields to any valid offer.
+    pub bid: Option<ReplacementBid>,
 }
 
 /// The priority fee per unit of gas a transaction with `price` and `priority` pays in a block
@@ -115,6 +123,14 @@ impl TxPool {
         self.entries
             .get_mut(&tx_hash)
             .map(|entry| &mut entry.announced_by)
+    }
+
+    /// Cache only the incumbent's bid, never a competing offer.
+    pub(crate) fn record_bid(&mut self, tx_hash: TxHash, checked: CheckedBid) {
+        self.entries
+            .get_mut(&tx_hash)
+            .expect("pooled incumbent")
+            .checked_bid = Some(checked);
     }
 
     /// Records the transaction's gas at the tip's state.

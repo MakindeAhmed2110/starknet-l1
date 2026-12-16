@@ -5,9 +5,8 @@ use core::cmp::Ordering;
 use core::fmt;
 
 use crate::{
-    Address, Authorization, BoundedVec, BySignerSet, Decode, DecodeError, Delay, Encode,
-    MAX_LOGICAL_KEYS, PolicyAction, PolicyRef, PublicKey, Reader, SchemeSet, SignatureScheme,
-    SignerError, TxHash,
+    Address, Authorization, BoundedVec, Decode, DecodeError, Delay, Encode, MAX_LOGICAL_KEYS,
+    PolicyAction, PolicyRef, PublicKey, Reader, SchemeSet, SignatureScheme, SignerError, TxHash,
 };
 
 /// Up to twelve entries in each list. An alert has sender entries only.
@@ -15,6 +14,43 @@ use crate::{
 pub struct RoleLists<T> {
     sender: BoundedVec<T, MAX_LOGICAL_KEYS>,
     guardian: BoundedVec<T, MAX_LOGICAL_KEYS>,
+}
+
+impl<T> RoleLists<T> {
+    /// Construct one entry per participating role. Use `new` for larger thresholds.
+    pub fn from_single_signers(sender: Option<T>, guardian: Option<T>) -> Self {
+        let list = |entry: Option<T>| {
+            BoundedVec::new(entry.into_iter().collect()).expect("a role list can hold one entry")
+        };
+        Self {
+            sender: list(sender),
+            guardian: list(guardian),
+        }
+    }
+
+    /// The owner or watcher entries, in canonical order.
+    pub fn sender(&self) -> &[T] {
+        self.sender.as_slice()
+    }
+
+    /// The guardian entries, in canonical order.
+    pub fn guardian(&self) -> &[T] {
+        self.guardian.as_slice()
+    }
+
+    /// Transaction order for verification and proof inputs. Keeps shared keys in both roles.
+    pub fn entries(&self) -> impl Iterator<Item = (SignaturePosition, &T)> {
+        self.sender()
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| (SignaturePosition::Sender(index), entry))
+            .chain(
+                self.guardian()
+                    .iter()
+                    .enumerate()
+                    .map(|(index, entry)| (SignaturePosition::Guardian(index), entry)),
+            )
+    }
 }
 
 impl<T: AsRef<PublicKey>> RoleLists<T> {
@@ -46,45 +82,6 @@ impl<T: AsRef<PublicKey>> RoleLists<T> {
             }
         }
         Ok(())
-    }
-
-    /// The owner or watchtower entries, in canonical order.
-    pub fn sender(&self) -> &[T] {
-        self.sender.as_slice()
-    }
-
-    /// The guardian entries, in canonical order.
-    pub fn guardian(&self) -> &[T] {
-        self.guardian.as_slice()
-    }
-
-    /// Transaction order for verification and proof inputs. Keeps shared keys in both roles.
-    pub fn entries(&self) -> impl Iterator<Item = (SignaturePosition, &T)> {
-        self.sender()
-            .iter()
-            .enumerate()
-            .map(|(index, entry)| (SignaturePosition::Sender(index), entry))
-            .chain(
-                self.guardian()
-                    .iter()
-                    .enumerate()
-                    .map(|(index, entry)| (SignaturePosition::Guardian(index), entry)),
-            )
-    }
-}
-
-/// The current transaction format carries one entry per signing role.
-impl<T> From<BySignerSet<T>> for RoleLists<T> {
-    fn from(entries: BySignerSet<T>) -> Self {
-        let (sender, guardian) = match entries {
-            BySignerSet::Owner(key) => (vec![key], vec![]),
-            BySignerSet::Both { owner, custodian } => (vec![owner], vec![custodian]),
-            BySignerSet::Guardian(key) => (vec![], vec![key]),
-        };
-        Self {
-            sender: BoundedVec::new(sender).expect("at most one sender key"),
-            guardian: BoundedVec::new(guardian).expect("at most one guardian key"),
-        }
     }
 }
 

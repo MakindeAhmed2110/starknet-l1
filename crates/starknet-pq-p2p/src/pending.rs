@@ -225,8 +225,8 @@ impl PendingBlocks {
     /// pending block lists that entry any more ([`Self::remove`]). The caller holds only what
     /// the tables do not. Returns whether it is held after the call: `false` when no pending
     /// block lists its entry, as for a copy signed by other keys than a block lists.
-    pub fn hold(&mut self, transaction: Transaction) -> bool {
-        let entry = TxListEntry::of_transaction(&transaction);
+    pub fn hold(&mut self, transaction: Transaction, network: ledger_core::NetworkId) -> bool {
+        let entry = TxListEntry::of_transaction(&transaction, network);
         if !self.lists_entry(&entry) {
             return false;
         }

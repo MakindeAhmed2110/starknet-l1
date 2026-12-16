@@ -2,16 +2,17 @@
 
 use core::fmt;
 
+use crate::FAKE_NETWORK;
 use ledger_core::{
-    AccountAuthorization, AccountDefinition, AccountDefinitionError, AccountDelays, ActionBody,
-    Address, SchemeLengthError, SignatureScheme, SigningError, SigningKey, Transaction,
+    AccountPolicy, ActionBody, Address, RoleLists, SchemeLengthError, SignatureScheme,
+    SigningError, SigningKey, Transaction,
 };
 
 /// A fake signing key and the policy a test can install for it.
 /// Its seed comes from fake, non-secret randomness, so the key protects nothing.
 pub struct FakeAccount {
     signing_key: SigningKey,
-    definition: AccountDefinition,
+    policy: AccountPolicy,
 }
 
 impl FakeAccount {
@@ -19,10 +20,10 @@ impl FakeAccount {
     /// long. The account starts with the single-key policy.
     pub fn from_seed(scheme: SignatureScheme, seed: &[u8]) -> Result<Self, SchemeLengthError> {
         let signing_key = SigningKey::from_seed(scheme, seed)?;
-        let definition = AccountDefinition::initial(signing_key.address());
+        let policy = AccountPolicy::single_key(signing_key.public_key().clone());
         Ok(Self {
             signing_key,
-            definition,
+            policy,
         })
     }
 
@@ -37,31 +38,14 @@ impl FakeAccount {
     }
 
     /// The policy used by the fixture.
-    pub fn definition(&self) -> &AccountDefinition {
-        &self.definition
+    pub fn policy(&self) -> &AccountPolicy {
+        &self.policy
     }
 
-    /// This account with a definition of its one key that has `delays`, the watchtowers
-    /// `watchtowers` and the guardian `guardian`, with the same address. Watchtowers are sorted with no
-    /// address twice, and a recovery delay needs a guardian.
-    ///
-    /// # Errors
-    ///
-    /// [`AccountDefinitionError`] for a definition [`AccountDefinition::new`] refuses.
-    pub fn with_policy(
-        mut self,
-        delays: AccountDelays,
-        watchtowers: Vec<Address>,
-        guardian: Option<Address>,
-    ) -> Result<Self, AccountDefinitionError> {
-        self.definition = AccountDefinition::new(
-            vec![self.signing_key.public_key().key_hash()],
-            1,
-            delays,
-            watchtowers,
-            guardian,
-        )?;
-        Ok(self)
+    /// Set a complete policy without changing this account's signing key.
+    pub fn with_policy(mut self, policy: AccountPolicy) -> Self {
+        self.policy = policy;
+        self
     }
 
     /// The account's signing key.
@@ -73,40 +57,38 @@ impl FakeAccount {
     /// the owner's, and no custody authorization. It signs whatever body it is given, even one whose sender is another account or one that says it is signed
     /// with the custodian, so tests can build mismatched transactions.
     pub fn sign_action(&self, body: ActionBody) -> Result<Transaction, SigningError> {
-        let owner = self.signing_key.authorize_tx(&body.action_hash())?;
-        Ok(Transaction::Action {
-            body: Box::new(body),
-            authorization: AccountAuthorization::Owner(owner),
+        let owner = self
+            .signing_key
+            .authorize_tx(&body.action_hash(FAKE_NETWORK))?;
+        Ok(Transaction {
+            body,
+            authorization: RoleLists::from_single_signers(Some(owner), None),
         })
     }
 
-    /// `body` as a transaction of the account design with this account's authorization as the
-    /// owner's and `guardian`'s as the custodian's: what a body whose signer set is `both`
-    /// carries. Like [`Self::sign_action`], it signs whatever body it is given.
+    /// Sign with one key in each role on the fake network.
     pub fn co_sign_action(
         &self,
         body: ActionBody,
         guardian: &FakeAccount,
     ) -> Result<Transaction, SigningError> {
-        let tx_hash = body.action_hash();
-        let owner = self.signing_key.authorize_tx(&tx_hash)?;
-        let custodian = guardian.signing_key.authorize_tx(&tx_hash)?;
-        Ok(Transaction::Action {
-            body: Box::new(body),
-            authorization: AccountAuthorization::Both { owner, custodian },
+        let digest = body.action_hash(FAKE_NETWORK);
+        let owner = self.signing_key.authorize_tx(&digest)?;
+        let guardian = guardian.signing_key.authorize_tx(&digest)?;
+        Ok(Transaction {
+            body,
+            authorization: RoleLists::from_single_signers(Some(owner), Some(guardian)),
         })
     }
 
-    /// `body` as a transaction of the account design with this account's authorization as the
-    /// guardian's alone: what a body whose signer set is `guardian`, a recovery of an account
-    /// this one guards, carries. Like [`Self::sign_action`], it signs whatever body it is given, so
-    /// tests can build mismatched transactions: verifying the signatures of one whose signer
-    /// set is not `guardian` fails with [`ledger_core::VerifyError::SignerSetMismatch`].
+    /// Sign the guardian role alone on the fake network.
     pub fn sign_as_guardian(&self, body: ActionBody) -> Result<Transaction, SigningError> {
-        let guardian = self.signing_key.authorize_tx(&body.action_hash())?;
-        Ok(Transaction::Action {
-            body: Box::new(body),
-            authorization: AccountAuthorization::Guardian(guardian),
+        let guardian = self
+            .signing_key
+            .authorize_tx(&body.action_hash(FAKE_NETWORK))?;
+        Ok(Transaction {
+            body,
+            authorization: RoleLists::from_single_signers(None, Some(guardian)),
         })
     }
 }

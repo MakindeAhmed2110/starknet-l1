@@ -28,6 +28,7 @@ import {
   heightsToRead,
   inWindow,
   lookupIncoming,
+  incomingHashes,
   releasedHashes,
   replacesHeld,
   summarize,
@@ -38,7 +39,7 @@ import { type PeopleAccounts, fundedAccountsSetting, peopleAccounts } from "@/li
 import {
   type AccountAlert,
   type AccountState,
-  type DelayParams,
+  type PaymentOrigin,
   type BlockInfo,
   NODE_API_URL,
   NodeApi,
@@ -47,9 +48,9 @@ import {
   type TxStatus,
   WALLET_TX_VERSION,
 } from "@/lib/nodeApi";
-import { activeAlert, isWatchtower, levelText, longestActiveStep } from "@/lib/alerts";
+import { levelText, longestActiveStep } from "@/lib/alerts";
 import { PENDING_WARNING } from "@/lib/faults";
-import { formatDuration } from "@/lib/duration";
+import { DELAY_SECONDS, formatDuration } from "@/lib/duration";
 import { parseRecipient, shortAddress } from "@/lib/recipient";
 import {
   type SentTransaction,
@@ -57,7 +58,6 @@ import {
   isOpen,
   mergeSentLogs,
   normalizeSentLog,
-  utcTime,
   withSent,
   withStatuses,
 } from "@/lib/sentLog";
@@ -139,7 +139,7 @@ export function WalletApp() {
   // The height of the block that includes each transaction whose delayed transfers a looked-up
   // change's blocks released, by hash: the transfers' recipients and amounts are in its body.
   // `null` for one the node says no block includes, which the wallet gives up on.
-  const [releaseOrigins, setReleaseOrigins] = useState<ReadonlyMap<string, number | null>>(() => new Map());
+  const [releaseOrigins, setReleaseOrigins] = useState<ReadonlyMap<string, PaymentOrigin>>(() => new Map());
   // Counts the reads of those heights that ended, so the effect that asks for them runs again
   // after each, for what was found missing while one ran.
   const [originReadsDone, setOriginReadsDone] = useState(0);
@@ -159,18 +159,16 @@ export function WalletApp() {
     () => (network === undefined ? undefined : peopleAccounts(network.fundedAccounts ?? NUM_FUNDED_ACCOUNTS)),
     [network],
   );
-  // The config sheet and the pending change on the dashboard name the network's watchtowers,
-  // which are funded accounts of the people's range of even index: their addresses come from
-  // their keys, derived once per network.
+  // Any funded account can opt in to sending alerts.
   useEffect(() => {
     if (signer === undefined || network === undefined || people === undefined) return;
     let live = true;
     void (async () => {
       const labels = new Map<string, string>();
-      for (const index of people.pickable.filter((each) => each % 2 === 0)) {
+      for (const index of people.pickable) {
         try {
           const info = await signer.loadKey(
-            fundedKeyRef(network.networkId, network.schemes, index, network.blockIntervalSecs, network.transferDelays),
+            fundedKeyRef(network.networkId, network.schemes, index),
           );
           labels.set(info.address, `Account ${index}`);
         } catch {
@@ -279,7 +277,7 @@ export function WalletApp() {
           // A stored address the seed no longer gives is one of an earlier transaction format:
           // the effect below gives the account its address, and this one runs again.
           if (info.address !== own.address) return;
-          next = { label: own.label, badge: `M${own.label.replace(/\D/g, "")}`, address: own.address, scheme: info.scheme, key };
+          next = { label: own.label, badge: `M${own.label.replace(/\D/g, "")}`, address: own.address, scheme: info.scheme, key, keySlot: info.keySlot };
         } else {
           // A stored choice the devnet no longer offers (the faucet, or an index past the
           // accounts it funds) is dropped, from storage too, or the next load of what the wallet
@@ -291,10 +289,10 @@ export function WalletApp() {
             return;
           }
           const keyOf = (index: number) =>
-            fundedKeyRef(network.networkId, network.schemes, index, network.blockIntervalSecs, network.transferDelays);
+            fundedKeyRef(network.networkId, network.schemes, index);
           const key = keyOf(choice.index);
           const info = await signer.loadKey(key);
-          next = { label: `Account ${choice.index}`, badge: String(choice.index), address: info.address, scheme: info.scheme, key };
+          next = { label: `Account ${choice.index}`, badge: String(choice.index), address: info.address, scheme: info.scheme, key, keySlot: info.keySlot };
           if (info.setup) next.setup = info.setup;
           if (typeof info.guardian === "string") {
             // A devnet's funded account names funded account 0, whose key anyone can derive.
@@ -362,7 +360,7 @@ export function WalletApp() {
       const derived = await staleWatched(
         watched,
         async (index) =>
-          (await signer.loadKey(fundedKeyRef(network.networkId, network.schemes, index, network.blockIntervalSecs, network.transferDelays))).address,
+          (await signer.loadKey(fundedKeyRef(network.networkId, network.schemes, index))).address,
       );
       if (cancelled || derived.size === 0) return;
       // The list as it is now; an entry that moves onto an address already watched is one entry.
@@ -410,12 +408,10 @@ export function WalletApp() {
         ? []
         : [
             ...new Set(
-              lookedUpChanges.flatMap((change) =>
-                releasedHashes(
-                  changeHeights(change).map((height) => held.get(height)),
-                  ownRows,
-                ),
-              ),
+              lookedUpChanges.flatMap((change) => {
+                const blocks = changeHeights(change).map((height) => held.get(height));
+                return [...incomingHashes(blocks, active.address, ownRows), ...releasedHashes(blocks, ownRows)];
+              }),
             ),
           ];
     const previous = releasedRef.current;
@@ -447,7 +443,7 @@ export function WalletApp() {
     // not: at most the RELEASED_LOOKUPS asked for at each tip.
     for (const hash of [...released.followed, ...released.skipped]) {
       const origin = releaseOrigins.get(hash);
-      if (origin !== undefined && origin !== null) heights.add(origin);
+      if (origin?.delayed) heights.add(origin.height);
     }
     // The panel's block, and its parent for the time between them.
     if (selection !== undefined) {
@@ -477,7 +473,7 @@ export function WalletApp() {
     for (const hash of missing) askedOrigins.current.set(hash, tipHeight);
     resolvingOrigins.current = true;
     void api
-      .includedHeights(missing)
+      .paymentOrigins(missing)
       .then((found) => {
         setReleaseOrigins((before) => {
           const kept = [...before].filter(([hash]) => wanted.has(hash));
@@ -594,7 +590,7 @@ export function WalletApp() {
       const { active: current, watched: watchList, sent: log, tracked: trackedNow } = latest.current;
       // The watchtowers the account follows, for their alerts: as of the last read of it.
       const followed =
-        current === undefined ? [] : (trackedNow[current.address]?.account?.config?.inForce.watchtowers ?? []);
+        current === undefined ? [] : (trackedNow[current.address]?.account?.config?.inForce.watchers ?? []);
       const addresses = [...new Set([current?.address, ...watchList.map((entry) => entry.address)])].filter(
         (address): address is string => address !== undefined,
       );
@@ -611,7 +607,7 @@ export function WalletApp() {
       // since the last read: those not read with it are read now, not a poll later.
       const readNow = current === undefined ? undefined : accounts.get(current.address);
       const followedNow =
-        readNow === undefined || readNow instanceof Error ? followed : (readNow.config?.inForce.watchtowers ?? []);
+        readNow === undefined || readNow instanceof Error ? followed : (readNow.config?.inForce.watchers ?? []);
       const unread = followedNow.filter((address) => !accounts.has(address));
       const towers = unread.length > 0 ? await api.accounts(unread) : new Map<string, AccountState | Error>();
       // Each with the alert just read, or the one read before when this read failed: a failed
@@ -711,9 +707,7 @@ export function WalletApp() {
   const setup = myAccount?.nonce === 0 && myAccount.config?.inForce.guardian === null ? active?.setup : undefined;
   const current = active && myAccount?.config?.inForce.guardian === null ? { ...active, guardian: undefined } : active;
 
-  // Whether the active account is one of the network's watchtowers, which raise alerts.
-  const myWatchtower =
-    active !== undefined && network?.delayParams !== undefined && isWatchtower(active.address, network.delayParams);
+  const myWatchtower = myAccount?.config?.inForce.thresholdAsWatcher != null;
   const submitted = sent.find(
     (entry) => entry.kind !== "mint" && entry.from === active?.address && isOpen(entry) && entry.status?.kind !== "included" &&
       (myAccount === undefined || entry.nonce === myAccount.nonce),
@@ -734,11 +728,10 @@ export function WalletApp() {
         nonce: 0,
         price: offeredPrice(tip.nextBasePrice),
         priority: "1",
-        signerSet: "owner",
-        action: { kind: "changeDefinition", change: setup },
+        signingMode: "owner",
+        action: { kind: "changeConfig", tripletIndex: 0, proposedConfig: setup },
       } as const;
       const preview = await signer.previewAction(active.key, request, {
-        definition: account.config.inForce,
         balance: account.balance,
         basePrice: tip.nextBasePrice,
       });
@@ -805,7 +798,7 @@ export function WalletApp() {
     if (signer === undefined || network === undefined) return "The signer is not ready yet.";
     let key: { address: string };
     try {
-      key = await signer.loadKey(fundedKeyRef(network.networkId, network.schemes, parsed.index, network.blockIntervalSecs, network.transferDelays));
+      key = await signer.loadKey(fundedKeyRef(network.networkId, network.schemes, parsed.index));
     } catch (error) {
       return `Could not derive account ${parsed.index}: ${errorText(error)}`;
     }
@@ -964,18 +957,16 @@ export function WalletApp() {
                     )}
                   </span>
                 </div>
-                {myAccount?.config?.pendingChange !== undefined && !myAccount.config.pendingChange.due && (
+                {myAccount?.config?.pendingChange !== undefined && (
                   <PendingNote pending={myAccount.config.pendingChange} labelOf={labelOf} />
                 )}
                 {myWatchtower && myAccount?.config !== undefined && network?.delayParams !== undefined && (
-                  <AlertNote alert={myAccount.alert} now={myAccount.config.timestamp} params={network.delayParams} />
+                  <AlertNote alert={myAccount.alert} />
                 )}
                 {myAccount?.config !== undefined && network?.delayParams !== undefined && (
                   <FollowedAlertsNote
                     alerts={followedAlerts}
-                    followed={myAccount.config.inForce.watchtowers}
-                    now={myAccount.config.timestamp}
-                    params={network.delayParams}
+                    followed={myAccount.config.inForce.watchers}
                     labelOf={labelOf}
                   />
                 )}
@@ -987,7 +978,7 @@ export function WalletApp() {
                 {setup && (
                   <p className="note">
                     Before sending, sign a one-time transaction to make Account 0 your guardian.
-                    Transfers and owner changes will wait {setup.transferDelaySeconds} seconds.
+                    Transfers and owner changes will wait {formatDuration(DELAY_SECONDS[setup.transferTriplets[0]!.delay]!)}.
                   </p>
                 )}
                 {setup && submitted && !setupBusy && <p className="note warn">{PENDING_WARNING}</p>}
@@ -1025,15 +1016,13 @@ export function WalletApp() {
                   <button
                     className="btn"
                     onClick={() => setSheet("config")}
-                    // The rules of a change need the network's delay bounds, its transfer delays among them.
                     // While the guardian setup waits, its change takes nonce 0: another change there would
                     // spend it and leave the account without the guardian the wallet co-signs with.
                     disabled={
                       !ready ||
                       setup !== undefined ||
                       myAccount === undefined ||
-                      network?.delayParams === undefined ||
-                      network.transferDelays === undefined
+                      network?.delayParams === undefined
                     }
                   >
                     Config
@@ -1125,9 +1114,6 @@ export function WalletApp() {
           signer={signer}
           networkId={network.networkId}
           schemes={network.schemes}
-          blockIntervalSecs={network.blockIntervalSecs}
-          transferDelays={network.transferDelays}
-          delayParams={network.delayParams}
           numFundedAccounts={numFunded}
           me={current}
           myAccount={myAccount}
@@ -1147,7 +1133,6 @@ export function WalletApp() {
           schemes={network.schemes}
           faucetIndex={people.faucet}
           blockIntervalSecs={network.blockIntervalSecs}
-          transferDelays={network.transferDelays}
           me={active}
           meExists={myAccount?.exists ?? false}
           onClose={() => setSheet(undefined)}
@@ -1161,9 +1146,10 @@ export function WalletApp() {
         myAccount !== undefined &&
         tip !== undefined &&
         signer !== undefined &&
-        network?.delayParams !== undefined &&
-        network.transferDelays !== undefined && (
+        network?.delayParams !== undefined && (
           <ConfigSheet
+            watcherChoices={[...fundedLabels.keys()]}
+            timestamp={tip.timestamp}
             // The form starts from the config in force: one that arrives after the sheet opened
             // starts it again, so Review never builds a change from an empty form. Another
             // account starts a sheet of its own, so a review never signs as an account it did not show.
@@ -1172,7 +1158,6 @@ export function WalletApp() {
             signer={signer}
             networkId={network.networkId}
             scheme={activeScheme}
-            transferDelays={network.transferDelays}
             delayParams={network.delayParams}
             me={active}
             myAccount={myAccount}
@@ -1192,6 +1177,7 @@ export function WalletApp() {
         signer !== undefined &&
         network?.delayParams !== undefined && (
           <AlertSheet
+            timestamp={tip.timestamp}
             // Another account starts a sheet of its own, so a review never signs as an account it did not show.
             key={active.address}
             api={api}
@@ -1438,27 +1424,22 @@ function ReceiveSheet(props: { me: ActiveAccount; onClose: () => void }) {
 function FollowedAlertsNote(props: {
   alerts: ReadonlyMap<string, AccountAlert | undefined>;
   followed: readonly string[];
-  now: number;
-  params: DelayParams;
   labelOf: (address: string) => string;
 }) {
   const active = props.followed.flatMap((address) => {
-    const alert = activeAlert(props.alerts.get(address), props.now);
+    const alert = props.alerts.get(address);
     return alert === undefined ? [] : [{ address, alert }];
   });
   const longest = longestActiveStep(
     active.map((each) => each.alert),
-    props.now,
-    props.params,
   );
   if (active.length === 0 || longest === undefined) return null;
   return (
     <p className="note warn">
       {active
-        .map(({ address, alert }) => `${props.labelOf(address)} raised an alert, ${levelText(alert.level, props.params)}, until ${utcTime(alert.expiresAt)}`)
+        .map(({ address, alert }) => props.labelOf(address) + " · " + levelText(alert.level))
         .join(". ")}
-      . Until then, this account&apos;s transfers wait at least {formatDuration(longest)} from their request, and a
-      config change not yet due when the alert was raised, and due before then, waits until the alert expires.
+      . Transfers and configuration changes wait at least {formatDuration(longest)} from their request.
     </p>
   );
 }

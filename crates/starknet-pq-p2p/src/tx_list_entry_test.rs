@@ -1,15 +1,15 @@
 use std::slice::from_ref;
 
 use ledger_core::{
-    AccountAuthorization, DecodeError, Encode, MAX_LOGICAL_KEYS, RoleListError, SignaturePosition,
-    TxHash, decode_exact,
+    DecodeError, Encode, MAX_LOGICAL_KEYS, RoleListError, RoleLists, SignaturePosition, TxHash,
+    decode_exact,
 };
 use proptest::prelude::*;
 
 use crate::authorization_record::RecordSigners;
 use crate::merkle::tx_list_root;
 use crate::transaction::Transaction;
-use crate::transaction::test_support::{key_hash, transaction};
+use crate::transaction::test_support::{TEST_NETWORK, key_hash, transaction};
 use crate::tx_list_entry::test_support::{arb_entry_keys, keys};
 use crate::tx_list_entry::{TxListEntry, listed_tx_hashes};
 
@@ -148,32 +148,28 @@ fn test_empty_and_full_lists_set_the_entry_size_bounds() {
 fn test_the_entry_of_a_transaction_names_the_keys_of_its_signatures() {
     let signed = transaction(1, 0, 1, 2, 10);
     assert_eq!(
-        TxListEntry::of_transaction(&signed).signers(),
+        TxListEntry::of_transaction(&signed, TEST_NETWORK).signers(),
         RecordSigners {
             owner: vec![key_hash(1)],
             custodian: vec![]
         }
     );
 
-    let Transaction::Action {
+    let Transaction {
         body,
         authorization,
     } = signed;
     let guardians = transaction(3, 0, 1, 2, 10);
-    let guardians = guardians
-        .account_authorization()
-        .owner()
-        .expect("the owner's")
-        .clone();
-    let co_signed = Transaction::Action {
+    let guardians = guardians.authorization.sender()[0].clone();
+    let co_signed = Transaction {
         body: body.clone(),
-        authorization: AccountAuthorization::Both {
-            owner: authorization.owner().expect("the owner's").clone(),
-            custodian: guardians.clone(),
-        },
+        authorization: RoleLists::from_single_signers(
+            Some(authorization.sender()[0].clone()),
+            Some(guardians.clone()),
+        ),
     };
     assert_eq!(
-        TxListEntry::of_transaction(&co_signed).signers(),
+        TxListEntry::of_transaction(&co_signed, TEST_NETWORK).signers(),
         RecordSigners {
             owner: vec![key_hash(1)],
             custodian: vec![key_hash(3)]
@@ -181,12 +177,12 @@ fn test_the_entry_of_a_transaction_names_the_keys_of_its_signatures() {
     );
     // The guardian's alone: the entry names its key alone. Its body is the owner's, which
     // this does not check.
-    let guardian_alone = Transaction::Action {
+    let guardian_alone = Transaction {
         body,
-        authorization: AccountAuthorization::Guardian(guardians),
+        authorization: RoleLists::from_single_signers(None, Some(guardians)),
     };
     assert_eq!(
-        TxListEntry::of_transaction(&guardian_alone).signers(),
+        TxListEntry::of_transaction(&guardian_alone, TEST_NETWORK).signers(),
         RecordSigners {
             owner: vec![],
             custodian: vec![key_hash(3)]

@@ -3,193 +3,221 @@
 
 use jsonrpsee::types::ErrorObjectOwned;
 use jsonrpsee::types::error::{INTERNAL_ERROR_CODE, INTERNAL_ERROR_MSG};
-use ledger_core::{AlertLevel, GasPrice, SignerSet};
+use ledger_core::GasPrice;
 use serde_json::{Value, json};
 use starknet_pq_net::service::ServiceStopped;
-use starknet_pq_p2p::hash::{Address, TxHash};
+use starknet_pq_p2p::hash::TxHash;
 use tracing::error;
 
 use crate::hex_param::to_hex;
 use crate::method_results::TipRef;
 
-/// Why a call failed, beyond JSON-RPC's own errors (a request that does not parse, an unknown
-/// method, parameters of the wrong shape).
+/// The account role whose authorization failed. Signature indices start at zero within each role.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    /// The sender approving a transfer or configuration change.
+    Owner,
+    /// The account named by the sender to co-sign or recover it.
+    Guardian,
+    /// The account signing an alert about its own level.
+    Watcher,
+}
+
+/// A JSON-RPC failure. Clients branch on the code and use the optional data for details.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ApiError {
-    /// The submitted bytes do not decode as a transaction, or not canonically.
+    /// The submitted bytes do not decode to one complete transaction.
     MalformedTransaction,
-    /// The authorization does not verify under the sender's definition.
-    InvalidSignature,
-    /// No block can ever include the transaction.
-    NeverIncludable,
-    /// The transaction's nonce is below the account's, which is `expected_nonce`.
+    /// A signature does not verify over the network-bound transaction hash.
+    InvalidSignature { role: Role, signature_index: usize },
+    /// A role counts the same key more than once.
+    DuplicateSigner { role: Role, signature_index: usize },
+    /// The signing keys for a role are out of canonical order.
+    InvalidSignatureOrder { role: Role, signature_index: usize },
+    /// The number of signatures differs from the count required for this role.
+    SignatureCountMismatch {
+        role: Role,
+        expected: u8,
+        actual: usize,
+    },
+    /// The key does not belong to the account authorizing this role.
+    UnauthorizedKey { role: Role, signature_index: usize },
+    /// The signature uses a scheme unavailable for this key on this network.
+    WrongSignatureScheme { role: Role, signature_index: usize },
+    /// The policy does not permit this account to act in the requested role.
+    RoleDisabled { role: Role },
+    /// The active policy has no row at the selected index for this action.
+    InvalidTripletIndex,
+    /// The account has already used this nonce.
     NonceExpired { expected_nonce: u64 },
-    /// The transaction's nonce is above the account's, which is `expected_nonce`: an account
-    /// has one live transaction, the one with its next nonce.
+    /// The nonce exceeds the next one the account can use.
     NonceAhead { expected_nonce: u64 },
-    /// The sender's balance does not cover the most the transaction can cost.
+    /// The balance cannot cover the maximum fee and any principal due immediately.
     BalanceNotCovered,
-    /// The pool is full and the transaction pays no more than its lowest-paying one.
-    PoolFull,
-    /// The account has `pool_tx` in the pool, and this transaction does not raise both price
-    /// and priority by the replacement margin. `pool_tx` is read in the turn that refused the
-    /// transaction, where the pool holds it.
-    MarginNotMet { pool_tx: Option<TxHash> },
-    /// The node has no room to keep a transaction that is not the pool's.
-    WaitingFull,
-    /// The transaction breaks a rule of execution at the tip that has no code of its own, such
-    /// as a signer that is not a key of the account. `rule` names it, for a person to read:
-    /// its text is not part of the API. A rule that reads the state may pass on a later one;
-    /// one that reads only the transaction and the network's parameters never does, so a
-    /// client does not retry on this code alone.
-    RuleNotMet { rule: String },
-    /// Validation overflowed a quantity.
-    ArithmeticOverflow,
-    /// The transfer list has no recipients.
-    EmptyTransferList,
-    /// At least one transfer has amount zero.
-    ZeroTransferAmount,
-    /// A transfer of an account whose pending config change is not due: `spq_getAccount`
-    /// says when it is.
-    TransferBlocked,
-    /// A config change signed by a weaker signer set than the account's pending change, which
-    /// is not due and was signed by `pending_signer_set`.
-    ChangeWeakerThanPending { pending_signer_set: SignerSet },
-    /// A config change signed by the signer set of the account's pending change, which is not
-    /// due, before `spacing_end`: the first block timestamp, in seconds since the Unix epoch,
-    /// at which it may replace that one.
-    ChangeInsideSpacing { spacing_end: u64 },
-    /// The body's `signer_set` is not one its action may have on the sender's account.
-    SignerSetNotAllowed { signer_set: SignerSet },
-    /// A config change or an alert whose `priority`, the most it gives the producer per unit
-    /// of gas, in base units, is above `cap`, the network's cap for its kind, in the same unit.
+    /// The priority fee per gas exceeds the limit for this action.
     PriorityAboveCap { priority: GasPrice, cap: GasPrice },
-    /// A config names `watchtower`, or an alert was sent by it, and it is not on the network's
-    /// whitelist.
-    WatchtowerNotOnWhitelist { watchtower: Address },
-    /// A config names its own account as its guardian or among its watchtowers.
-    ConfigNamesItself,
-    /// An alert to `level`, which names no step of the network's table.
-    AlertLevelNamesNoStep { level: AlertLevel },
-    /// An alert whose step is not above the step of the sender's active alert, at
-    /// `active_level`.
-    AlertNotAboveActive { active_level: AlertLevel },
-    /// A recovery, a config change the guardian signs alone, on an account whose recovery
-    /// delay is "never".
-    RecoveryOff,
-    /// A read pinned with `at`, and the tip is another block.
+    /// A transaction calculation exceeds its numeric range.
+    ArithmeticOverflow,
+    /// A transfer must name at least one recipient.
+    EmptyTransferList,
+    /// At least one recipient would receive zero.
+    ZeroTransferAmount,
+    /// A pending change prevents outgoing transfers.
+    TransferBlocked,
+    /// The proposed account policy violates a configuration rule.
+    InvalidAccountConfig,
+    /// The proposed change has a longer base delay than the pending change.
+    ChangeDelayLongerThanPending,
+    /// An equal-delay replacement must wait until the given Unix second.
+    ChangeReplacementTooEarly { replacement_allowed_at: u64 },
+    /// The delay tag is outside the permitted alert levels.
+    InvalidAlertLevel,
+    /// The requested level already applies, including a clear when no alert is active.
+    AlertLevelUnchanged,
+    /// The current level cannot be lowered or cleared before the given Unix second.
+    AlertLoweringTooEarly { lowering_allowed_at: u64 },
+    /// The transaction cannot enter the pool under its capacity and admission limits.
+    PoolFull,
+    /// The waiting cache has no room for the transaction.
+    WaitingFull,
+    /// The bid falls short of the fee increase required to replace a pooled transaction.
+    MarginNotMet { pool_tx: Option<TxHash> },
+    /// The competing action or delay has precedence under the pool replacement rules.
+    ReplacementNotAllowed { pool_tx: Option<TxHash> },
+    /// The requested tip no longer matches the current chain tip.
     TipMoved { tip: TipRef },
-    /// The node could not complete the call. Only the node log receives the reason.
+    /// An internal failure. Its reason is logged locally and omitted from the response.
     Internal { reason: String },
 }
 
 impl ApiError {
-    /// The JSON-RPC error code. Codes 6, 12, 21, 30 and 40 are retired in this
-    /// format. Internal failures use the standard JSON-RPC code.
+    /// Numeric JSON-RPC error code.
     pub const fn code(&self) -> i32 {
         match self {
             Self::MalformedTransaction => 1,
-            Self::InvalidSignature => 2,
-            Self::NeverIncludable => 3,
-            Self::NonceExpired { .. } => 4,
-            Self::NonceAhead { .. } => 5,
-            Self::BalanceNotCovered => 7,
-            Self::PoolFull => 8,
-            Self::MarginNotMet { .. } => 9,
-            Self::WaitingFull => 10,
-            Self::RuleNotMet { .. } => 11,
+            Self::InvalidSignature { .. } => 2,
+            Self::DuplicateSigner { .. } => 3,
+            Self::InvalidSignatureOrder { .. } => 4,
+            Self::SignatureCountMismatch { .. } => 5,
+            Self::UnauthorizedKey { .. } => 6,
+            Self::WrongSignatureScheme { .. } => 7,
+            Self::RoleDisabled { .. } => 8,
+            Self::InvalidTripletIndex => 9,
+            Self::NonceExpired { .. } => 10,
+            Self::NonceAhead { .. } => 11,
+            Self::BalanceNotCovered => 12,
+            Self::PriorityAboveCap { .. } => 13,
             Self::ArithmeticOverflow => 14,
             Self::EmptyTransferList => 15,
             Self::ZeroTransferAmount => 16,
-            Self::TransferBlocked => 31,
-            Self::ChangeWeakerThanPending { .. } => 32,
-            Self::ChangeInsideSpacing { .. } => 33,
-            Self::SignerSetNotAllowed { .. } => 34,
-            Self::PriorityAboveCap { .. } => 35,
-            Self::WatchtowerNotOnWhitelist { .. } => 36,
-            Self::ConfigNamesItself => 37,
-            Self::AlertLevelNamesNoStep { .. } => 38,
-            Self::AlertNotAboveActive { .. } => 39,
-            Self::RecoveryOff => 41,
-            Self::TipMoved { .. } => 20,
+            Self::TransferBlocked => 17,
+            Self::InvalidAccountConfig => 18,
+            Self::ChangeDelayLongerThanPending => 19,
+            Self::ChangeReplacementTooEarly { .. } => 20,
+            Self::InvalidAlertLevel => 21,
+            Self::AlertLevelUnchanged => 22,
+            Self::AlertLoweringTooEarly { .. } => 23,
+            Self::PoolFull => 24,
+            Self::WaitingFull => 25,
+            Self::MarginNotMet { .. } => 26,
+            Self::ReplacementNotAllowed { .. } => 27,
+            Self::TipMoved { .. } => 28,
             Self::Internal { .. } => INTERNAL_ERROR_CODE,
         }
     }
-
-    /// The error's name, which is its JSON-RPC message.
+    /// Error name sent in the JSON-RPC message field.
     pub const fn name(&self) -> &'static str {
         match self {
             Self::MalformedTransaction => "MALFORMED_TRANSACTION",
-            Self::InvalidSignature => "INVALID_SIGNATURE",
-            Self::NeverIncludable => "NEVER_INCLUDABLE",
+            Self::InvalidSignature { .. } => "INVALID_SIGNATURE",
+            Self::DuplicateSigner { .. } => "DUPLICATE_SIGNER",
+            Self::InvalidSignatureOrder { .. } => "INVALID_SIGNATURE_ORDER",
+            Self::SignatureCountMismatch { .. } => "SIGNATURE_COUNT_MISMATCH",
+            Self::UnauthorizedKey { .. } => "UNAUTHORIZED_KEY",
+            Self::WrongSignatureScheme { .. } => "WRONG_SIGNATURE_SCHEME",
+            Self::RoleDisabled { .. } => "ROLE_DISABLED",
+            Self::InvalidTripletIndex => "INVALID_TRIPLET_INDEX",
             Self::NonceExpired { .. } => "NONCE_EXPIRED",
             Self::NonceAhead { .. } => "NONCE_AHEAD",
             Self::BalanceNotCovered => "BALANCE_NOT_COVERED",
-            Self::PoolFull => "POOL_FULL",
-            Self::MarginNotMet { .. } => "MARGIN_NOT_MET",
-            Self::WaitingFull => "WAITING_FULL",
-            Self::RuleNotMet { .. } => "RULE_NOT_MET",
+            Self::PriorityAboveCap { .. } => "PRIORITY_ABOVE_CAP",
             Self::ArithmeticOverflow => "ARITHMETIC_OVERFLOW",
             Self::EmptyTransferList => "EMPTY_TRANSFER_LIST",
             Self::ZeroTransferAmount => "ZERO_TRANSFER_AMOUNT",
             Self::TransferBlocked => "TRANSFER_BLOCKED",
-            Self::ChangeWeakerThanPending { .. } => "CHANGE_WEAKER_THAN_PENDING",
-            Self::ChangeInsideSpacing { .. } => "CHANGE_INSIDE_SPACING",
-            Self::SignerSetNotAllowed { .. } => "SIGNER_SET_NOT_ALLOWED",
-            Self::PriorityAboveCap { .. } => "PRIORITY_ABOVE_CAP",
-            Self::WatchtowerNotOnWhitelist { .. } => "WATCHTOWER_NOT_ON_WHITELIST",
-            Self::ConfigNamesItself => "CONFIG_NAMES_ITSELF",
-            Self::AlertLevelNamesNoStep { .. } => "ALERT_LEVEL_NAMES_NO_STEP",
-            Self::AlertNotAboveActive { .. } => "ALERT_NOT_ABOVE_ACTIVE",
-            Self::RecoveryOff => "RECOVERY_OFF",
+            Self::InvalidAccountConfig => "INVALID_ACCOUNT_CONFIG",
+            Self::ChangeDelayLongerThanPending => "CHANGE_DELAY_LONGER_THAN_PENDING",
+            Self::ChangeReplacementTooEarly { .. } => "CHANGE_REPLACEMENT_TOO_EARLY",
+            Self::InvalidAlertLevel => "INVALID_ALERT_LEVEL",
+            Self::AlertLevelUnchanged => "ALERT_LEVEL_UNCHANGED",
+            Self::AlertLoweringTooEarly { .. } => "ALERT_LOWERING_TOO_EARLY",
+            Self::PoolFull => "POOL_FULL",
+            Self::WaitingFull => "WAITING_FULL",
+            Self::MarginNotMet { .. } => "MARGIN_NOT_MET",
+            Self::ReplacementNotAllowed { .. } => "REPLACEMENT_NOT_ALLOWED",
             Self::TipMoved { .. } => "TIP_MOVED",
             Self::Internal { .. } => INTERNAL_ERROR_MSG,
         }
     }
-
-    /// The error's `data`: the fields a client acts on, or `None` for an error without any.
+    /// Structured error details. A fieldless failure omits the data member.
     pub fn data(&self) -> Option<Value> {
         match self {
+            Self::InvalidSignature {
+                role,
+                signature_index,
+            }
+            | Self::DuplicateSigner {
+                role,
+                signature_index,
+            }
+            | Self::InvalidSignatureOrder {
+                role,
+                signature_index,
+            }
+            | Self::UnauthorizedKey {
+                role,
+                signature_index,
+            }
+            | Self::WrongSignatureScheme {
+                role,
+                signature_index,
+            } => Some(json!({"role":role,"signature_index":signature_index})),
+            Self::SignatureCountMismatch {
+                role,
+                expected,
+                actual,
+            } => Some(json!({"role":role,"expected":expected,"actual":actual})),
+            Self::RoleDisabled { role } => Some(json!({"role":role})),
             Self::NonceExpired { expected_nonce } | Self::NonceAhead { expected_nonce } => {
-                Some(json!({ "expected_nonce": expected_nonce }))
+                Some(json!({"expected_nonce":expected_nonce}))
             }
-            Self::MarginNotMet { pool_tx } => Some(json!({
-                "pool_tx": pool_tx.map(|tx_hash| to_hex(tx_hash.as_bytes())),
-            })),
-            Self::RuleNotMet { rule } => Some(json!({ "rule": rule })),
-            Self::ChangeWeakerThanPending { pending_signer_set } => Some(json!({
-                "pending_signer_set": pending_signer_set,
-            })),
-            Self::ChangeInsideSpacing { spacing_end } => {
-                Some(json!({ "spacing_end": spacing_end }))
+            Self::PriorityAboveCap { priority, cap } => {
+                Some(json!({"priority":priority.to_string(),"cap":cap.to_string()}))
             }
-            Self::SignerSetNotAllowed { signer_set } => Some(json!({
-                "signer_set": signer_set,
-            })),
-            Self::PriorityAboveCap { priority, cap } => Some(json!({
-                "priority": priority.to_string(),
-                "cap": cap.to_string(),
-            })),
-            Self::WatchtowerNotOnWhitelist { watchtower } => Some(json!({
-                "watchtower": to_hex(watchtower.as_bytes()),
-            })),
-            Self::AlertLevelNamesNoStep { level } => Some(json!({ "level": level.number() })),
-            Self::AlertNotAboveActive { active_level } => {
-                Some(json!({ "active_level": active_level.number() }))
+            Self::ChangeReplacementTooEarly {
+                replacement_allowed_at,
+            } => Some(json!({"replacement_allowed_at":replacement_allowed_at})),
+            Self::AlertLoweringTooEarly {
+                lowering_allowed_at,
+            } => Some(json!({"lowering_allowed_at":lowering_allowed_at})),
+            Self::MarginNotMet { pool_tx } | Self::ReplacementNotAllowed { pool_tx } => {
+                Some(json!({"pool_tx":pool_tx.map(|id| to_hex(id.as_bytes()))}))
             }
-            Self::TipMoved { tip } => Some(json!({ "tip": tip })),
-            Self::InvalidSignature
-            | Self::TransferBlocked
-            | Self::ConfigNamesItself
-            | Self::RecoveryOff
+            Self::TipMoved { tip } => Some(json!({"tip":tip})),
+            Self::MalformedTransaction
+            | Self::InvalidTripletIndex
+            | Self::BalanceNotCovered
             | Self::ArithmeticOverflow
             | Self::EmptyTransferList
             | Self::ZeroTransferAmount
-            | Self::NeverIncludable
-            | Self::BalanceNotCovered
+            | Self::TransferBlocked
+            | Self::InvalidAccountConfig
+            | Self::ChangeDelayLongerThanPending
+            | Self::InvalidAlertLevel
+            | Self::AlertLevelUnchanged
             | Self::PoolFull
             | Self::WaitingFull
-            | Self::MalformedTransaction
             | Self::Internal { .. } => None,
         }
     }

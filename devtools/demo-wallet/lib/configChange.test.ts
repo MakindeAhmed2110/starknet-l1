@@ -1,325 +1,139 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  type ChangeContext,
-  type ChangeDraft,
-  NO_CHANGE,
-  UNLISTED_WATCHTOWER,
-  applyChange,
-  applyChangeFault,
-  brokenChangeRule,
-  changeDelaySeconds,
-  changeFaultUnavailable,
-  changeFrom,
-  describeChange,
-  dueTime,
-  expectChangeAnswer,
-  formOf,
-  isTrivial,
+  CHANGE_FAULTS, type ChangeContext, type ChangeDraft, type ChangeFaultId,
+  applyChangeFault, brokenChangeRule, changeFaultUnavailable, changeFrom, delayText,
+  describeChange, describeRule, expectChangeAnswer, formOf,
 } from "./configChange";
-import { type DelayParams, MAX_WATCHTOWERS, type PendingChange, type TransferDelays } from "./nodeApi";
-import type { DefinitionView } from "./signer/protocol";
+import type { PolicyView } from "./signer/protocol";
 
-const ME = `0x${"0e".repeat(32)}`;
-const GUARDIAN = `0x${"00".repeat(32)}`;
-const TOWER_A = `0x${"0a".repeat(32)}`;
-const TOWER_B = `0x${"0b".repeat(32)}`;
-
-const DEFINITION: DefinitionView = {
-  keyHashes: [`0x${"11".repeat(32)}`],
-  threshold: 1,
-  transferDelaySeconds: 180,
-  ownerDelaySeconds: 180,
-  recoveryDelaySeconds: null,
-  watchtowers: [],
-  guardian: GUARDIAN,
+const address = (n: number) => "0x" + n.toString(16).padStart(64, "0");
+const row = { guardianRequired: false, ownerThreshold: 1, delay: 1 };
+const policy: PolicyView = {
+  keys: [{ slots: [{ schemeType: 2, publicKey: address(1) }, { schemeType: 1, publicKey: address(2) }] }],
+  transferTriplets: [row],
+  changeConfigTriplets: [row, { ...row, delay: 2 }, { ...row, guardianRequired: true, delay: 0 }],
+  guardian: address(3), watchers: [], thresholdAsGuardian: 1, thresholdAsWatcher: null,
 };
-const DELAYS: TransferDelays = { minSecs: 120, maxSecs: 172_800 };
-const PARAMS: DelayParams = {
-  maxOwnerDelaySecs: 172_800,
-  maxRecoveryDelaySecs: 604_800,
-  alertDelaysSecs: [600, 3_600],
-  watchtowers: [TOWER_A, TOWER_B],
-  maxConfigChangeTip: "10",
-  maxAlertTip: "10",
+const context: ChangeContext = {
+  address: address(4), nonce: 4, policy, now: 1299,
+  params: { maxAlertTip: "10", maxConfigChangeTip: "10" },
+  pending: { proposedConfig: policy, tripletIndex: 0, requestedAt: 1000, ownDueTime: 1600, expectedActivationAt: 8200 },
 };
-const PENDING: PendingChange = {
-  change: NO_CHANGE,
-  signerSet: "both",
-  requestedAt: 1_000,
-  ownDueTime: 1_200,
-  heldUntil: undefined,
-  due: false,
+const draft: ChangeDraft = {
+  proposedConfig: policy, signingMode: "owner", tripletIndex: 0, nonce: 4, priority: "1",
 };
 
-function context(overrides: Partial<ChangeContext & { hasGuardian: boolean }> = {}): ChangeContext & { nonce: number; hasGuardian: boolean } {
-  return {
-    address: ME,
-    definition: DEFINITION,
-    pendingNotDue: undefined,
-    now: 1_050,
-    transferDelays: DELAYS,
-    params: PARAMS,
-    nonce: 4,
-    hasGuardian: true,
-    ...overrides,
-  };
-}
-
-const draft = (overrides: Partial<ChangeDraft> = {}): ChangeDraft => ({
-  nonce: 4,
-  priority: "1",
-  signerSet: "both",
-  change: NO_CHANGE,
-  ...overrides,
-});
-
-describe("the change a form makes", () => {
-  it("sets only the fields that differ, and watchtowers in increasing order whatever the form's order", () => {
-    expect(isTrivial(changeFrom(DEFINITION, formOf(DEFINITION)))).toBe(true);
-    expect(changeFrom(DEFINITION, { transferDelaySeconds: 300, ownerDelaySeconds: 180, watchtowers: [TOWER_B, TOWER_A] })).toEqual({
-      ...NO_CHANGE,
-      transferDelaySeconds: 300,
-      watchtowers: [TOWER_A, TOWER_B],
-    });
-    const following = { ...DEFINITION, watchtowers: [TOWER_A, TOWER_B] };
-    expect(isTrivial(changeFrom(following, { ...formOf(following), watchtowers: [TOWER_B, TOWER_A] }))).toBe(true);
-    expect(changeFrom(following, { ...formOf(following), watchtowers: [] })).toEqual({ ...NO_CHANGE, watchtowers: [] });
+describe("complete policy changes", () => {
+  it("reproduces the active policy when cancelling", () => {
+    expect(changeFrom(policy, formOf(policy))).toEqual(policy);
   });
 
-  it("applies to a definition: never turns recovery off, clear removes the guardian", () => {
-    expect(applyChange(DEFINITION, NO_CHANGE)).toEqual(DEFINITION);
-    expect(
-      applyChange({ ...DEFINITION, recoveryDelaySeconds: 600 }, { ...NO_CHANGE, recoveryDelay: "never", guardian: "clear" }),
-    ).toEqual({ ...DEFINITION, recoveryDelaySeconds: null, guardian: null });
-    expect(applyChange(DEFINITION, { ...NO_CHANGE, recoveryDelay: { after: 900 }, guardian: { set: TOWER_A } })).toEqual({
-      ...DEFINITION,
-      recoveryDelaySeconds: 900,
-      guardian: TOWER_A,
-    });
+  it("orders watchers and preserves slot and triplet order", () => {
+    const proposed = changeFrom(policy, { ...formOf(policy), transferDelay: 3, watchers: [address(7), address(2)] });
+    expect(proposed.watchers).toEqual([address(2), address(7)]);
+    expect(proposed.keys).toEqual(policy.keys);
+    expect(proposed.changeConfigTriplets).toEqual(policy.changeConfigTriplets);
+    expect(proposed.transferTriplets).toEqual([{ ...row, delay: 3 }]);
   });
 
-  it("describes each field it sets, and the trivial change as the cancel it is", () => {
-    const label = (address: string) => (address === TOWER_A ? "Account 504" : "someone");
-    expect(describeChange(NO_CHANGE, label)).toEqual(["Cancels the account's delayed transfers, and changes nothing else"]);
-    expect(
-      describeChange({ ...NO_CHANGE, transferDelaySeconds: 0, ownerDelaySeconds: 7_200, watchtowers: [TOWER_A] }, label),
-    ).toEqual(["Transfer delay: none", "Owner delay: 2 h", "Watchtowers: Account 504"]);
-    expect(describeChange({ ...NO_CHANGE, watchtowers: [], recoveryDelay: "never", guardian: "clear" }, label)).toEqual([
-      "Recovery: off",
-      "Watchtowers: none",
-      "Guardian: none",
-    ]);
+  it("changes only the first config delay", () => {
+    const proposed = changeFrom(policy, { ...formOf(policy), changeDelay: 11 });
+    expect(proposed.changeConfigTriplets.slice(1)).toEqual(policy.changeConfigTriplets.slice(1));
+    expect(proposed.changeConfigTriplets[0]?.delay).toBe(11);
+  });
+
+  it("opts in to alerts with one key and disables them with null", () => {
+    const enabled = changeFrom(policy, { ...formOf(policy), alerts: true });
+    expect(enabled.thresholdAsWatcher).toBe(1);
+    expect(changeFrom(enabled, formOf(policy))).toEqual(policy);
+  });
+
+  it("describes the selected rules and the guardian", () => {
+    expect(describeRule({ ...row, guardianRequired: true, ownerThreshold: 0 })).toContain("Guardian");
+    expect(describeChange(policy, () => "Account 0")).toContain("Guardian · Account 0");
+    expect(delayText(1)).toBe("10 min");
   });
 });
 
-describe("when a change is due", () => {
-  it("waits the delay of its signer set", () => {
-    const definition = { ...DEFINITION, transferDelaySeconds: 300, ownerDelaySeconds: 600, recoveryDelaySeconds: 900 };
-    expect(changeDelaySeconds(definition, "both")).toBe(300);
-    expect(changeDelaySeconds(definition, "owner")).toBe(600);
-    expect(changeDelaySeconds(definition, "guardian")).toBe(900);
-    expect(changeDelaySeconds(DEFINITION, "guardian")).toBeUndefined();
+describe("replacing a pending proposal", () => {
+  it("allows an equal base delay at exactly five minutes, regardless of watcher extension", () => {
+    expect(brokenChangeRule(draft, context)?.refusal).toBe("CHANGE_REPLACEMENT_TOO_EARLY");
+    expect(brokenChangeRule(draft, { ...context, now: 1300 })).toBeUndefined();
   });
 
-  it("adds the exact delay in seconds, including zero", () => {
-    expect(dueTime(1_001, 0)).toBe(1_001);
-    expect(dueTime(1_001, 180)).toBe(1_181);
-    expect(dueTime(1_020, 180)).toBe(1_200);
-    expect(dueTime(1_021, 180)).toBe(1_201);
-  });
-});
-
-describe("the rules of a change, in the node's order", () => {
-  it("keeps a change within the bounds that names listed watchtowers", () => {
-    expect(brokenChangeRule({ ...NO_CHANGE, watchtowers: [TOWER_A] }, "both", "10", context())).toBeUndefined();
+  it("rejects a longer base delay even after five minutes", () => {
+    expect(brokenChangeRule({ ...draft, tripletIndex: 1 }, { ...context, now: 1500 })?.refusal)
+      .toBe("CHANGE_DELAY_LONGER_THAN_PENDING");
   });
 
-  it("names at most MAX_WATCHTOWERS watchtowers, a bound of the definition the network's come after", () => {
-    const towers = (count: number) => Array.from({ length: count }, (_, index) => "0x" + (index + 1).toString(16).padStart(64, "0"));
-    const listing = context({ params: { ...PARAMS, watchtowers: towers(MAX_WATCHTOWERS + 1) } });
-    expect(brokenChangeRule({ ...NO_CHANGE, watchtowers: towers(MAX_WATCHTOWERS) }, "both", "1", listing)).toBeUndefined();
-    expect(brokenChangeRule({ ...NO_CHANGE, watchtowers: towers(MAX_WATCHTOWERS + 1) }, "both", "1", listing)).toEqual({
-      refusal: "RULE_NOT_MET",
-      text: "A config follows at most 8 watchtowers; this one names 9.",
-    });
-    // Before the network's bound on the transfer delay.
-    expect(
-      brokenChangeRule({ ...NO_CHANGE, watchtowers: towers(MAX_WATCHTOWERS + 1), transferDelaySeconds: 119 }, "both", "1", listing)
-        ?.text,
-    ).toBe("A config follows at most 8 watchtowers; this one names 9.");
+  it("permits a shorter delay immediately", () => {
+    expect(brokenChangeRule({ ...draft, tripletIndex: 2, signingMode: "both" }, context)).toBeUndefined();
   });
 
-  it("bounds the delays, the shortest only for an account with a guardian", () => {
-    expect(brokenChangeRule({ ...NO_CHANGE, transferDelaySeconds: 119 }, "both", "1", context())?.refusal).toBe(
-      "RULE_NOT_MET",
-    );
-    const alone = context({ definition: { ...DEFINITION, guardian: null }, hasGuardian: false });
-    expect(brokenChangeRule({ ...NO_CHANGE, transferDelaySeconds: 0 }, "owner", "1", alone)).toBeUndefined();
-    // Removing the guardian lifts the shortest delay in the same change.
-    expect(brokenChangeRule({ ...NO_CHANGE, transferDelaySeconds: 0, guardian: "clear" }, "both", "1", context())).toBeUndefined();
-    expect(
-      brokenChangeRule({ ...NO_CHANGE, transferDelaySeconds: 172_801, ownerDelaySeconds: 172_801 }, "both", "1", context())
-        ?.text,
-    ).toBe("The network's longest transfer delay is 2 days.");
-    expect(brokenChangeRule({ ...NO_CHANGE, ownerDelaySeconds: 172_801 }, "both", "1", context())?.refusal).toBe(
-      "RULE_NOT_MET",
-    );
-    expect(brokenChangeRule({ ...NO_CHANGE, recoveryDelay: { after: 604_801 } }, "both", "1", context())?.refusal).toBe(
-      "RULE_NOT_MET",
-    );
+  it("checks signatures and index against the active policy", () => {
+    expect(brokenChangeRule({ ...draft, tripletIndex: 2 }, context)?.refusal).toBe("SIGNATURE_COUNT_MISMATCH");
+    expect(brokenChangeRule({ ...draft, tripletIndex: 5 }, context)?.refusal).toBe("INVALID_TRIPLET_INDEX");
   });
 
-  it("keeps the definition's order of delays, before the network's bounds: transfer, then owner, then recovery", () => {
-    expect(brokenChangeRule({ ...NO_CHANGE, transferDelaySeconds: 181 }, "both", "1", context())?.text).toBe(
-      "The transfer delay, 181 s, may not exceed the owner delay, 180 s.",
-    );
-    const recovering = context({ definition: { ...DEFINITION, recoveryDelaySeconds: 600 } });
-    expect(brokenChangeRule({ ...NO_CHANGE, ownerDelaySeconds: 601 }, "both", "1", recovering)?.text).toBe(
-      "The owner delay, 601 s, may not exceed the recovery delay, 600 s.",
-    );
-    expect(brokenChangeRule({ ...NO_CHANGE, ownerDelaySeconds: 600 }, "both", "1", recovering)).toBeUndefined();
-    // Recovery off bounds nothing.
-    expect(brokenChangeRule({ ...NO_CHANGE, ownerDelaySeconds: 172_800 }, "both", "1", context())).toBeUndefined();
-    // Above the network's bound too, the order of delays is what the node reports first.
-    expect(brokenChangeRule({ ...NO_CHANGE, transferDelaySeconds: 172_801 }, "both", "1", context())?.text).toMatch(
-      /may not exceed the owner delay/,
-    );
+  it("allows an account to follow itself but disallows self guardianship", () => {
+    const noPending = { ...context, pending: undefined };
+    expect(brokenChangeRule({ ...draft, proposedConfig: { ...policy, watchers: [context.address] } }, noPending)).toBeUndefined();
+    expect(brokenChangeRule({ ...draft, proposedConfig: { ...policy, guardian: context.address } }, noPending)?.refusal)
+      .toBe("INVALID_ACCOUNT_CONFIG");
   });
 
-  it("refuses a config that names its own account before one that names an unlisted watchtower", () => {
-    // The account is not listed either: naming itself is the rule the node checks first.
-    expect(brokenChangeRule({ ...NO_CHANGE, watchtowers: [ME] }, "both", "1", context())?.refusal).toBe(
-      "CONFIG_NAMES_ITSELF",
-    );
-    expect(brokenChangeRule({ ...NO_CHANGE, guardian: { set: ME } }, "both", "1", context())?.refusal).toBe(
-      "CONFIG_NAMES_ITSELF",
-    );
-    expect(brokenChangeRule({ ...NO_CHANGE, watchtowers: [UNLISTED_WATCHTOWER] }, "both", "1", context())?.refusal).toBe(
-      "WATCHTOWER_NOT_ON_WHITELIST",
-    );
+  it("checks the pending change before the priority cap", () => {
+    const aboveCap = { ...draft, priority: "11" };
+    expect(brokenChangeRule(aboveCap, context)?.refusal).toBe("CHANGE_REPLACEMENT_TOO_EARLY");
+    expect(brokenChangeRule({ ...aboveCap, tripletIndex: 1 }, context)?.refusal)
+      .toBe("CHANGE_DELAY_LONGER_THAN_PENDING");
   });
 
-  it("replaces a change that waits by a stronger signer set, or by the same one after the spacing", () => {
-    const waiting = context({ pendingNotDue: PENDING });
-    expect(brokenChangeRule(NO_CHANGE, "owner", "1", waiting)?.refusal).toBe("CHANGE_WEAKER_THAN_PENDING");
-    // The spacing ends at 1,000 + 120 = 1,120.
-    expect(brokenChangeRule(NO_CHANGE, "both", "1", waiting)?.refusal).toBe("CHANGE_INSIDE_SPACING");
-    expect(brokenChangeRule(NO_CHANGE, "both", "1", context({ pendingNotDue: PENDING, now: 1_119 }))?.refusal).toBe(
-      "CHANGE_INSIDE_SPACING",
-    );
-    expect(brokenChangeRule(NO_CHANGE, "both", "1", context({ pendingNotDue: PENDING, now: 1_120 }))).toBeUndefined();
-    const byOwner = context({ pendingNotDue: { ...PENDING, signerSet: "owner" } });
-    expect(brokenChangeRule(NO_CHANGE, "both", "1", byOwner)).toBeUndefined();
-  });
-
-  it("caps the priority of a change, inclusive", () => {
-    expect(brokenChangeRule(NO_CHANGE, "both", "10", context())).toBeUndefined();
-    expect(brokenChangeRule(NO_CHANGE, "both", "11", context())?.refusal).toBe("PRIORITY_ABOVE_CAP");
+  it("accepts the tip cap exactly", () => {
+    const noPending = { ...context, pending: undefined };
+    expect(brokenChangeRule({ ...draft, priority: "10" }, noPending)).toBeUndefined();
+    expect(brokenChangeRule({ ...draft, priority: "11" }, noPending)?.refusal).toBe("PRIORITY_ABOVE_CAP");
   });
 });
 
-describe("the faults of a change", () => {
-  it("are unavailable where the account cannot show them", () => {
-    const fresh = { nonce: 0, pendingNotDue: undefined, insideSpacing: false };
-    expect(changeFaultUnavailable("spentNonce", fresh)).toBe("The account has sent nothing yet, so it has no spent nonce.");
-    expect(changeFaultUnavailable("weakerThanPending", fresh)).toBeDefined();
-    expect(changeFaultUnavailable("insideSpacing", fresh)).toBeDefined();
-    const waiting = { nonce: 3, pendingNotDue: PENDING, insideSpacing: true };
-    expect(changeFaultUnavailable("spentNonce", waiting)).toBeUndefined();
-    expect(changeFaultUnavailable("weakerThanPending", waiting)).toBeUndefined();
-    expect(changeFaultUnavailable("insideSpacing", waiting)).toBeUndefined();
-    // Past the spacing, a change of the same signers is accepted: the fault would show nothing.
-    expect(changeFaultUnavailable("insideSpacing", { ...waiting, insideSpacing: false })).toBe(
-      "The change that waits is past its spacing: a change of the same signers replaces it now.",
-    );
-    // A recovery waits: the fault would sign as the guardian alone, which the sheet does not.
-    expect(changeFaultUnavailable("insideSpacing", { ...waiting, pendingNotDue: { ...PENDING, signerSet: "guardian" } })).toBe(
-      "The change that waits is the guardian's alone, a recovery: this sheet signs only the owner's changes.",
-    );
-    expect(
-      changeFaultUnavailable("weakerThanPending", { ...waiting, pendingNotDue: { ...PENDING, signerSet: "owner" } }),
-    ).toBeDefined();
+describe("config faults", () => {
+  it("keeps each option distinct", () => {
+    expect(new Set(CHANGE_FAULTS.map((fault) => fault.id)).size).toBe(CHANGE_FAULTS.length);
   });
 
-  it("each gets the refusal the node's rules give it", () => {
-    const at = context({ pendingNotDue: PENDING, now: 1_050 });
-    const expectFor = (id: Parameters<typeof applyChangeFault>[0]) => {
-      const faulty = applyChangeFault(id, draft(), at, DELAYS, PARAMS);
-      return expectChangeAnswer(id, faulty, at, true, false).refusals;
+  it("requires a pending request for replacement faults", () => {
+    for (const id of ["longerDelay", "insideSpacing"] as const) {
+      expect(changeFaultUnavailable(id, { ...context, pending: undefined })).toBeDefined();
+      expect(changeFaultUnavailable(id, context)).toBeUndefined();
+    }
+  });
+
+  it("predicts the refusal for each injected fault", () => {
+    const expected: Record<Exclude<ChangeFaultId, "none">, string> = {
+      longerDelay: "CHANGE_DELAY_LONGER_THAN_PENDING", insideSpacing: "CHANGE_REPLACEMENT_TOO_EARLY",
+      spentNonce: "NONCE_EXPIRED", nonceAhead: "NONCE_AHEAD", namesItself: "INVALID_ACCOUNT_CONFIG",
+      unknownRule: "INVALID_TRIPLET_INDEX", withoutGuardian: "SIGNATURE_COUNT_MISMATCH",
+      truncated: "MALFORMED_TRANSACTION", badSignature: "INVALID_SIGNATURE", priorityAboveCap: "PRIORITY_ABOVE_CAP",
     };
-    expect(expectFor("spentNonce")).toEqual(["NONCE_EXPIRED"]);
-    expect(expectFor("nonceAhead")).toEqual(["NONCE_AHEAD"]);
-    expect(expectFor("transferDelayTooLong")).toEqual(["RULE_NOT_MET"]);
-    expect(expectFor("namesItself")).toEqual(["CONFIG_NAMES_ITSELF"]);
-    expect(expectFor("watchtowerNotListed")).toEqual(["WATCHTOWER_NOT_ON_WHITELIST"]);
-    expect(expectFor("weakerThanPending")).toEqual(["CHANGE_WEAKER_THAN_PENDING"]);
-    expect(expectFor("insideSpacing")).toEqual(["CHANGE_INSIDE_SPACING"]);
-    expect(expectFor("badSignature")).toEqual(["INVALID_SIGNATURE"]);
-    expect(expectFor("truncated")).toEqual(["MALFORMED_TRANSACTION"]);
-    // Past the spacing, with no change waiting to refuse it, the cap is what is left.
-    const free = context({ now: 2_000 });
-    const capped = applyChangeFault("priorityAboveCap", draft(), free, DELAYS, PARAMS);
-    expect(capped.priority).toBe("11");
-    expect(expectChangeAnswer("priorityAboveCap", capped, free, true, false).refusals).toEqual(["PRIORITY_ABOVE_CAP"]);
+    for (const { id } of CHANGE_FAULTS) {
+      if (id === "none") continue;
+      // Isolate the cap fault from the earlier replacement check.
+      const scenario = id === "priorityAboveCap" ? { ...context, pending: undefined } : context;
+      const sent = applyChangeFault(id, draft, scenario);
+      expect(expectChangeAnswer(id, sent, scenario, true, false).refusals).toEqual([expected[id]]);
+    }
   });
 
-  it("puts the fault where it says, and leaves the rest of the change", () => {
-    const at = context({ definition: { ...DEFINITION, watchtowers: [TOWER_B] } });
-    const base = draft({ change: { ...NO_CHANGE, ownerDelaySeconds: 600 } });
-    expect(applyChangeFault("namesItself", base, at, DELAYS, PARAMS).change).toEqual({
-      ...NO_CHANGE,
-      ownerDelaySeconds: 600,
-      watchtowers: [TOWER_B, ME],
-    });
-    expect(applyChangeFault("watchtowerNotListed", base, at, DELAYS, PARAMS).change.watchtowers).toEqual([
-      UNLISTED_WATCHTOWER,
-      TOWER_B,
-    ]);
-    // On a full list, the fault's watchtower takes the place of the last, so the change still
-    // names MAX_WATCHTOWERS and the refusal is the fault's.
-    const full = Array.from({ length: MAX_WATCHTOWERS }, (_, index) => "0x" + (index + 16).toString(16).padStart(64, "0"));
-    const fullAt = context({ definition: { ...DEFINITION, watchtowers: full } });
-    expect(applyChangeFault("watchtowerNotListed", draft(), fullAt, DELAYS, PARAMS).change.watchtowers).toEqual(
-      [...full.slice(0, MAX_WATCHTOWERS - 1), UNLISTED_WATCHTOWER].sort(),
-    );
-    expect(applyChangeFault("namesItself", draft(), fullAt, DELAYS, PARAMS).change.watchtowers).toHaveLength(MAX_WATCHTOWERS);
-    expect(applyChangeFault("transferDelayTooLong", base, at, DELAYS, PARAMS).change.transferDelaySeconds).toBe(172_801);
-    // With recovery on below it, the recovery delay rises too, so the refusal is the network's
-    // bound on transfer delays and not the definition's order of delays.
-    const recoverable = context({ definition: { ...DEFINITION, ownerDelaySeconds: 180, recoveryDelaySeconds: 180 } });
-    const tooLong = applyChangeFault("transferDelayTooLong", draft(), recoverable, DELAYS, PARAMS);
-    expect(tooLong.change).toMatchObject({
-      transferDelaySeconds: 172_801,
-      ownerDelaySeconds: 172_801,
-      recoveryDelay: { after: 172_801 },
-    });
-    expect(brokenChangeRule(tooLong.change, tooLong.signerSet, tooLong.priority, recoverable)?.text).toBe(
-      "The network's longest transfer delay is 2 days.",
-    );
-    // A recovery delay already above it, or recovery off, is left as it is.
-    const off = context({ definition: { ...DEFINITION, recoveryDelaySeconds: null } });
-    expect(applyChangeFault("transferDelayTooLong", draft(), off, DELAYS, PARAMS).change.recoveryDelay).toBeNull();
-    expect(applyChangeFault("badSignature", base, at, DELAYS, PARAMS)).toEqual(base);
+  it("leaves the active policy intact when injecting a fault", () => {
+    const sent = applyChangeFault("namesItself", draft, context);
+    expect(sent.proposedConfig.guardian).toBe(context.address);
+    expect(policy.guardian).toBe(address(3));
   });
 
-  it("expects a change without faults accepted, and one the balance does not cover refused", () => {
-    expect(expectChangeAnswer("none", draft(), context(), true, false)).toEqual({
-      accepts: true,
-      refusals: [],
-      text: "Accepted.",
-    });
-    expect(expectChangeAnswer("none", draft(), context(), false, false).refusals).toEqual(["BALANCE_NOT_COVERED"]);
-    expect(expectChangeAnswer("none", draft(), context(), true, true)).toMatchObject({ accepts: true, refusals: ["MARGIN_NOT_MET"] });
-    // The earlier submission might already have left the pool.
-    expect(expectChangeAnswer("none", draft({ priority: "0" }), context(), true, true)).toEqual({
-      accepts: true,
-      refusals: ["MARGIN_NOT_MET"],
-      text: "The earlier submission may still be in the pool. Expect acceptance or MARGIN_NOT_MET.",
-    });
-    expect(
-      expectChangeAnswer("none", draft(), context({ definition: { ...DEFINITION, guardian: null }, hasGuardian: false }), true, false)
-        .refusals,
-    ).toEqual(["SIGNER_SET_NOT_ALLOWED"]);
+  it("distinguishes insufficient balance from a valid request", () => {
+    const free = { ...context, pending: undefined };
+    expect(expectChangeAnswer("none", draft, free, true, false).accepts).toBe(true);
+    expect(expectChangeAnswer("none", draft, free, false, false).refusals).toEqual(["BALANCE_NOT_COVERED"]);
   });
 });

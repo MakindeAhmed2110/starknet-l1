@@ -1,15 +1,10 @@
-//! Transactions as the peer protocol relays them: the ledger crate's transaction of the
-//! account design, an action's body with the authorization of its signer set
-//! (`docs/agents/WORKING_DESIGN.md`, items 28 and 31), in the ledger crate's own encoding.
-//!
-//! A transaction's hash covers its body alone, so a block commits to which transactions
-//! it holds, not to which signature bytes were relayed.
+//! The canonical action body and both ordered lists of authorizations.
+//! A block commits the signing keys separately from the network-bound transaction hash.
 
 pub use ledger_core::transaction::have_positive_amounts;
 pub use ledger_core::transaction_kinds::{MAX_ACTION_BODY_BYTES, Transaction};
 pub use ledger_core::{
-    Action, ActionBody, Amount, Nonce, SignatureScheme, SignerKeyHashes, TransactionBody, Transfer,
-    Transfers, action_least_gas,
+    Action, ActionBody, Amount, Nonce, SignatureScheme, Transfer, Transfers, action_least_gas,
 };
 
 use crate::hash::{AuthorizationDigest, DomainTag, ledger_hash};
@@ -18,18 +13,17 @@ use ledger_core::Encode;
 /// Longest encoded transaction, in bytes.
 pub const MAX_TRANSACTION_BYTES: usize = Transaction::MAX_ENCODED_BYTES;
 /// Longest encoded transaction body, in bytes.
-pub const MAX_TX_BODY_BYTES: usize = TransactionBody::MAX_ENCODED_BYTES;
+pub const MAX_TX_BODY_BYTES: usize = ActionBody::MAX_ENCODED_BYTES;
 
-/// Domain tag of the digest that keys invalid-signature verdicts.
+/// Domain tag of the digest that keys signature verdicts.
 pub const AUTHORIZATION_DIGEST_TAG: DomainTag = DomainTag::new("SNPQ/AUTHORIZATION-BYTES/v0");
 
-/// `H` over the transaction's authorization bytes: with the transaction hash, the key of an
-/// invalid verdict (design §5.2), so that only the exact combination that failed is blocked.
+/// `H` over the transaction's authorization bytes: with the transaction hash, the key of a
+/// signature verdict (design §5.2). A different signed copy needs its own verification.
 pub fn authorization_digest(transaction: &Transaction) -> AuthorizationDigest {
-    let Transaction::Action { authorization, .. } = transaction;
     AuthorizationDigest(ledger_hash(
         AUTHORIZATION_DIGEST_TAG,
-        &[&authorization.encode()],
+        &[&transaction.authorization.encode()],
     ))
 }
 
@@ -54,13 +48,13 @@ pub(crate) mod test_support {
     use std::sync::{Mutex, OnceLock};
 
     use ledger_core::{
-        AccountAuthorization, AccountDefinition, Authorization, GasAmount, GasEffect, GasPrice,
-        KeyHash, NetworkId, SignerSet, SigningKey, TransactionVersion, action_gas,
-        num_required_signatures,
+        Authorization, GasAmount, GasEffect, GasPrice, KeyHash, NetworkId, RoleLists, SigningKey,
+        TransactionVersion, TripletIndex, action_gas, num_required_signatures,
     };
 
     use super::*;
     use crate::hash::{Address, Digest, TxHash};
+    use ledger_core::{AccountPolicy, AccountPolicyState, BoundedVec, Delay, LogicalKey, Triplet};
 
     /// The network of the test transactions: the one of the test config.
     pub(crate) const TEST_NETWORK: NetworkId = NetworkId(1);
@@ -175,19 +169,44 @@ pub(crate) mod test_support {
         Address(key_hash(seed).0)
     }
 
+    pub(crate) fn first_row() -> TripletIndex {
+        TripletIndex::new(0).unwrap()
+    }
+
+    pub(crate) fn configured(policy: AccountPolicy) -> AccountPolicyState {
+        AccountPolicyState::request(None, policy, first_row(), 0, |_| unreachable!()).unwrap()
+    }
+
+    pub(crate) fn policy(seeds: &[u8], delay: Delay, watchers: Vec<Address>) -> AccountPolicy {
+        let keys = seeds
+            .iter()
+            .map(|&seed| LogicalKey::new(signing_key(seed).public_key().clone(), None).unwrap())
+            .collect();
+        let row = Triplet::new(false, 1, delay).unwrap();
+        AccountPolicy::new(
+            BoundedVec::new(keys).unwrap(),
+            BoundedVec::new(vec![row]).unwrap(),
+            BoundedVec::new(vec![row]).unwrap(),
+            None,
+            BoundedVec::new(watchers).unwrap(),
+            Some(1),
+            None,
+        )
+        .unwrap()
+    }
+
     /// A body of account `from` paying `amount` to account `to`, with a `priority` per unit of
     /// gas and a price that leaves room for all of it at any base price up to
     /// [`MAX_BASE_PRICE`]. Signed by the owner alone, for [`TEST_NETWORK`].
     pub(crate) fn body(from: u8, nonce: u64, priority: u128, to: u8, amount: u128) -> ActionBody {
         ActionBody {
             version: TransactionVersion::V1,
-            network: TEST_NETWORK,
             sender: address(from),
             nonce: Nonce(nonce),
             price: GasPrice(MAX_BASE_PRICE + priority),
             priority: GasPrice(priority),
-            signer_set: SignerSet::Owner,
-            action: Action::Transfers(
+            payload: Action::Transfer(
+                TripletIndex::new(0).unwrap(),
                 Transfers::new(vec![Transfer {
                     recipient: address(to),
                     amount: Amount(amount),
@@ -200,10 +219,10 @@ pub(crate) mod test_support {
 
     /// `body` signed by test account `signer` as the owner, with no custody authorization.
     pub(crate) fn signed_by(signer: u8, body: ActionBody) -> Transaction {
-        let owner = authorization_by(signer, body.action_hash());
-        Transaction::Action {
-            body: Box::new(body),
-            authorization: AccountAuthorization::Owner(owner),
+        let owner = authorization_by(signer, body.action_hash(TEST_NETWORK));
+        Transaction {
+            body,
+            authorization: RoleLists::from_single_signers(Some(owner), None),
         }
     }
 
@@ -225,17 +244,17 @@ pub(crate) mod test_support {
             price: GasPrice(body.price.0 + 1_000),
             ..body.clone()
         };
-        let owner = authorization_by(from, other.action_hash());
-        Transaction::Action {
-            body: Box::new(body),
-            authorization: AccountAuthorization::Owner(owner),
+        let owner = authorization_by(from, other.action_hash(TEST_NETWORK));
+        Transaction {
+            body,
+            authorization: RoleLists::from_single_signers(Some(owner), None),
         }
     }
 
     /// The gas of `body`, a transfer of a single-key test account with no delay, where
     /// `num_created_records` of its recipients have no record yet.
     pub(crate) fn gas_of(body: &ActionBody, num_created_records: usize) -> GasAmount {
-        let Action::Transfers(transfers) = &body.action else {
+        let Action::Transfer(_, transfers) = &body.payload else {
             panic!("a test transfer");
         };
         let mut num_to_create = num_created_records;
@@ -244,12 +263,9 @@ pub(crate) mod test_support {
             num_to_create = num_to_create.saturating_sub(1);
             exists
         });
-        let definition = AccountDefinition::single_key(key_hash(1));
-        action_gas(
-            body,
-            num_required_signatures(Some(&definition), None),
-            effect,
-        )
+        let signers =
+            RoleLists::from_single_signers(Some(signing_key(1).public_key().clone()), None);
+        action_gas(body, num_required_signatures(&signers), effect)
     }
 
     /// The gas of a test transaction, one transfer, where the recipient has a record already.

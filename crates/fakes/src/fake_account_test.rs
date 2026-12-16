@@ -1,11 +1,9 @@
+use crate::{FAKE_NETWORK, FakeAccount};
 use ledger_core::{
-    AccountDefinition, AccountDefinitionError, AccountDelays, Action, ActionBody, Address,
-    BoundedVec, DefinitionChange, Digest, GasPrice, KeyHash, NetworkId, Nonce, RecoveryDelay,
-    SchemeLengthError, SignatureScheme, SignerKeyHashes, SignerSet, SigningKey, TransactionVersion,
-    Transfers, VerifyError,
+    AccountPolicy, Action, ActionBody, Address, GasPrice, Nonce, PolicyRef, SchemeLengthError,
+    SchemeSet, SignaturePosition, SignatureScheme, SignerError, SigningKey, TransactionVersion,
+    Transfers, TripletIndex,
 };
-
-use crate::FakeAccount;
 
 #[test]
 fn test_account_is_the_key_from_its_seed() {
@@ -24,17 +22,14 @@ fn test_account_starts_with_the_original_key() {
     for scheme in SignatureScheme::ALL {
         let seed = vec![4; scheme.seed_bytes()];
         let account = FakeAccount::from_seed(scheme, &seed).expect("the scheme's length");
-        let key_hash = account.signing_key().public_key().key_hash();
-        assert_eq!(
-            account.definition(),
-            &AccountDefinition::single_key(key_hash)
-        );
+        let key = account.signing_key().public_key().clone();
+        assert_eq!(account.policy(), &AccountPolicy::single_key(key));
     }
     let first =
         FakeAccount::from_seed(SignatureScheme::SlhBlake2s128s, &[4; 48]).expect("48 bytes");
     let other =
         FakeAccount::from_seed(SignatureScheme::SlhBlake2s128s, &[5; 48]).expect("48 bytes");
-    assert_ne!(first.definition(), other.definition());
+    assert_ne!(first.policy(), other.policy());
 }
 
 #[test]
@@ -55,175 +50,82 @@ fn test_signed_action_is_authorized_for_its_sender() {
     for nonce in [0, 1] {
         let body = action_body(account.address(), nonce);
         let transaction = account.sign_action(body.clone()).expect("signs");
-        assert_eq!(transaction.action_body(), &body);
-        assert_eq!(transaction.num_signatures(), 1);
+        assert_eq!(transaction.body, body);
         assert_eq!(
-            transaction.verify_signatures(),
-            Ok(SignerKeyHashes {
-                owner: Some(account.signing_key().public_key().key_hash()),
-                custodian: None,
-            })
+            transaction.authorization.sender()[0].public_key(),
+            account.signing_key().public_key()
         );
+        assert!(transaction.authorization.guardian().is_empty());
         assert_eq!(
-            account.definition().key_hashes(),
-            [account.signing_key().public_key().key_hash()]
+            transaction.authorization.verify_signatures(
+                &transaction.tx_hash(FAKE_NETWORK),
+                SchemeSet::single(account.scheme())
+            ),
+            Ok(())
         );
     }
 }
 
 #[test]
-fn test_action_of_another_sender_is_signed_but_not_authorized() {
-    let account = account();
-    let other =
-        FakeAccount::from_seed(SignatureScheme::SlhBlake2s128s, &[5; 48]).expect("48 bytes");
-    let first = account
-        .sign_action(action_body(other.address(), 0))
-        .expect("signs");
-    assert_eq!(first.verify_signatures(), Ok(first.signer_key_hashes()));
-    // A later action of the other account: the signature is this account's key's, and only
-    // the other account's definition, which lists its own key alone, says the key is not one
-    // of its own.
-    let later = account
-        .sign_action(action_body(other.address(), 1))
-        .expect("signs");
-    assert_eq!(
-        later.verify_signatures().map(|signers| signers.owner),
-        Ok(Some(account.signing_key().public_key().key_hash()))
-    );
-    assert_eq!(
-        other.definition().key_hashes(),
-        [other.signing_key().public_key().key_hash()]
-    );
+fn test_signature_valid_for_another_sender_is_unauthorized() {
+    let owner = account();
+    let other = another();
+    let enabled = SchemeSet::single(owner.scheme());
+    for nonce in [0, 1] {
+        let tx = owner
+            .sign_action(action_body(other.address(), nonce))
+            .unwrap();
+        assert_eq!(
+            tx.authorization
+                .verify_signatures(&tx.tx_hash(FAKE_NETWORK), enabled),
+            Ok(())
+        );
+        assert_eq!(
+            tx.authorization.signers().authorize(
+                tx.body.payload.action(),
+                (other.address(), PolicyRef::Stored(other.policy())),
+                || None,
+                enabled,
+                &[]
+            ),
+            Err(SignerError::UnauthorizedKey(SignaturePosition::Sender(0)))
+        );
+    }
 }
 
 #[test]
-fn test_a_policy_replaces_the_definition_and_keeps_the_key_and_the_address() {
-    let plain = account();
-    let key_hash = plain.signing_key().public_key().key_hash();
-    let plain_address = plain.address();
-    let delays = AccountDelays::new(3_600, 86_400, RecoveryDelay::After(172_800)).unwrap();
-    let (first_tower, second_tower) = (Address(Digest([1; 32])), Address(Digest([2; 32])));
-    let guardian = Address(Digest([3; 32]));
-    let guarded = plain
-        .with_policy(delays, vec![first_tower, second_tower], Some(guardian))
-        .expect("a valid definition");
-    let definition = AccountDefinition::new(
-        vec![key_hash],
-        1,
-        delays,
-        vec![first_tower, second_tower],
-        Some(guardian),
-    )
-    .unwrap();
-    assert_eq!(guarded.definition(), &definition);
-    assert_eq!(guarded.signing_key().public_key().key_hash(), key_hash);
-    assert_eq!(guarded.address(), plain_address);
-}
-
-#[test]
-fn test_a_policy_the_definition_refuses_is_refused() {
-    let delays = AccountDelays::new(3_600, 86_400, RecoveryDelay::Never).unwrap();
-    let (first_tower, second_tower) = (Address(Digest([1; 32])), Address(Digest([2; 32])));
+fn test_co_signatures_and_recovery_keep_the_roles_separate() {
+    let owner = account();
+    let guardian = another();
+    let body = action_body(owner.address(), 0);
+    let both = owner.co_sign_action(body.clone(), &guardian).unwrap();
+    assert_eq!(both.body, body);
     assert_eq!(
-        account()
-            .with_policy(delays, vec![second_tower, first_tower], None)
-            .map(|_| ()),
-        Err(AccountDefinitionError::WatchtowersNotSorted)
+        both.authorization.sender()[0].public_key(),
+        owner.signing_key().public_key()
     );
-    let recovering = AccountDelays::new(3_600, 86_400, RecoveryDelay::After(86_400)).unwrap();
-    assert_eq!(
-        account().with_policy(recovering, vec![], None).map(|_| ()),
-        Err(AccountDefinitionError::RecoveryDelayWithoutGuardian {
-            recovery_delay_seconds: 86_400
-        })
-    );
-}
-
-#[test]
-fn test_a_co_signed_action_carries_the_owners_signature_and_the_guardians() {
-    let guardian =
-        FakeAccount::from_seed(SignatureScheme::SlhBlake2s128s, &[5; 48]).expect("48 bytes");
-    let owner = account()
-        .with_policy(
-            AccountDelays::new(3_600, 86_400, RecoveryDelay::Never).unwrap(),
-            vec![],
-            Some(guardian.address()),
-        )
-        .expect("a valid definition");
-    let body = ActionBody {
-        signer_set: SignerSet::Both,
-        ..action_body(owner.address(), 0)
+    let change = ActionBody {
+        payload: Action::ChangeConfig(TripletIndex::new(0).unwrap(), owner.policy().clone()),
+        ..body
     };
-    let transaction = owner
-        .co_sign_action(body.clone(), &guardian)
-        .expect("signs");
-    assert_eq!(transaction.action_body(), &body);
-    assert_eq!(transaction.num_signatures(), 2);
-    assert_eq!(
-        transaction.verify_signatures(),
-        Ok(SignerKeyHashes {
-            owner: Some(owner.signing_key().public_key().key_hash()),
-            custodian: Some(guardian.signing_key().public_key().key_hash()),
-        })
-    );
-    // A body that names the owner alone is co-signed all the same, and refused for it.
-    let owner_alone = action_body(owner.address(), 0);
-    let mismatched = owner.co_sign_action(owner_alone, &guardian).expect("signs");
-    assert_eq!(
-        mismatched.verify_signatures().map(|_| ()),
-        Err(VerifyError::SignerSetMismatch {
-            signer_set: SignerSet::Owner,
-            authorization_signer_set: SignerSet::Both,
-        })
-    );
+    let recovery = guardian.sign_as_guardian(change.clone()).unwrap();
+    assert_eq!(recovery.body, change);
+    assert!(recovery.authorization.sender().is_empty());
+    for tx in [both, recovery] {
+        assert_eq!(
+            tx.authorization.guardian()[0].public_key(),
+            guardian.signing_key().public_key()
+        );
+        assert_eq!(
+            tx.authorization
+                .verify_signatures(&tx.tx_hash(FAKE_NETWORK), SchemeSet::single(owner.scheme())),
+            Ok(())
+        );
+    }
 }
 
-#[test]
-fn test_a_recovery_signed_as_guardian_carries_the_guardians_signature_alone() {
-    let guardian =
-        FakeAccount::from_seed(SignatureScheme::SlhBlake2s128s, &[5; 48]).expect("48 bytes");
-    let owner = account()
-        .with_policy(
-            AccountDelays::new(3_600, 86_400, RecoveryDelay::After(172_800)).unwrap(),
-            vec![],
-            Some(guardian.address()),
-        )
-        .expect("a valid definition");
-    let new_key_hash = KeyHash(Digest([0x99; 32]));
-    let recovery = ActionBody {
-        signer_set: SignerSet::Guardian,
-        action: Action::ChangeDefinition(DefinitionChange {
-            key_hashes: Some(BoundedVec::new(vec![new_key_hash]).expect("one key hash")),
-            threshold: Some(1),
-            ..DefinitionChange::default()
-        }),
-        ..action_body(owner.address(), 3)
-    };
-    let transaction = guardian.sign_as_guardian(recovery.clone()).expect("signs");
-    assert_eq!(transaction.action_body(), &recovery);
-    assert_eq!(transaction.num_signatures(), 1);
-    assert_eq!(
-        transaction.account_authorization().signer_set(),
-        SignerSet::Guardian
-    );
-    assert_eq!(transaction.account_authorization().owner(), None);
-    assert_eq!(
-        transaction.verify_signatures(),
-        Ok(SignerKeyHashes {
-            owner: None,
-            custodian: Some(guardian.signing_key().public_key().key_hash()),
-        })
-    );
-    // A body that names the owner alone is signed all the same, and refused for it.
-    let owner_alone = action_body(owner.address(), 3);
-    let mismatched = guardian.sign_as_guardian(owner_alone).expect("signs");
-    assert_eq!(
-        mismatched.verify_signatures().map(|_| ()),
-        Err(VerifyError::SignerSetMismatch {
-            signer_set: SignerSet::Owner,
-            authorization_signer_set: SignerSet::Guardian,
-        })
-    );
+fn another() -> FakeAccount {
+    FakeAccount::from_seed(SignatureScheme::SlhBlake2s128s, &[5; 48]).unwrap()
 }
 
 #[test]
@@ -245,13 +147,14 @@ fn account() -> FakeAccount {
 fn action_body(sender: Address, nonce: u64) -> ActionBody {
     ActionBody {
         version: TransactionVersion::V1,
-        network: NetworkId(1),
         sender,
         nonce: Nonce(nonce),
         price: GasPrice(1),
         priority: GasPrice(0),
-        signer_set: SignerSet::Owner,
-        action: Action::Transfers(Transfers::new(Vec::new()).expect("empty")),
+        payload: Action::Transfer(
+            TripletIndex::new(0).unwrap(),
+            Transfers::new(Vec::new()).expect("empty"),
+        ),
         metadata: None,
     }
 }

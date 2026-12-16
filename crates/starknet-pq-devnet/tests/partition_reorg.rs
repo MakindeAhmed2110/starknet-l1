@@ -19,7 +19,7 @@ use starknet_pq_devnet::chain_params::{BLOCK_REWARD, ChainParams, FUNDED_BALANCE
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, DevnetProducer, launch};
 use starknet_pq_devnet::local_miner::LocalMiner;
 use starknet_pq_p2p::scheme_set::SchemeSet;
-use starknet_pq_p2p::storage::{AccountRecord, AlertLevel};
+use starknet_pq_p2p::storage::AccountRecord;
 use starknet_pq_p2p::transaction::{Amount, Nonce, SignatureScheme};
 use starknet_pq_p2p::units::{Height, NetworkId};
 
@@ -192,8 +192,6 @@ async fn a_follower_switches_to_a_heavier_chain_mined_apart_and_reverts_its_stat
     let genesis_record = AccountRecord {
         balance: Amount(FUNDED_BALANCE),
         nonce: Nonce(0),
-        alert_level: AlertLevel::None,
-        alert_raised_at: 0,
     };
     assert!(
         funded_accounts(&follower)

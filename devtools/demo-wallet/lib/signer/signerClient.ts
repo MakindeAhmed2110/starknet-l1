@@ -74,9 +74,7 @@ export class SignerClient {
   }
 
   /**
-   * `request` signed with the key `key` names, in the role its signer set gives it (the owner
-   * of its own account, or for `guardian` the guardian of the request's sender), and for
-   * `both` with `guardian`'s key beside it.
+   * Sign with the selected role's key and the guardian key when both roles participate.
    */
   signAction(key: KeyRef, request: ActionRequest, guardian?: KeyRef): Promise<SignedAction> {
     return this.send({
@@ -111,8 +109,8 @@ export class SignerClient {
     return this.previewAction(key, paymentAction(request), { newRecipients, basePrice, balance });
   }
 
-  decodeTransaction(raw: string): Promise<TransactionView> {
-    return this.send({ op: "decodeTransaction", raw }) as Promise<TransactionView>;
+  decodeTransaction(raw: string, network: number): Promise<TransactionView> {
+    return this.send({ op: "decodeTransaction", raw, network }) as Promise<TransactionView>;
   }
 
   /** How many random bytes a new key of `scheme` takes. */

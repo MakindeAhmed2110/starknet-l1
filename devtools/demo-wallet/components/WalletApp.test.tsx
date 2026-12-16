@@ -53,15 +53,16 @@ let failingAccounts = new Set<string>();
 /** The network's `delay_params`, if the fake node reports any. */
 let delayParams: Record<string, unknown> | undefined;
 const FULL_DELAY_PARAMS = {
-  min_transfer_delay_seconds: 180,
-  max_transfer_delay_seconds: 172_800,
-  max_owner_delay_seconds: 172_800,
-  max_recovery_delay_seconds: 604_800,
-  alert_delays_seconds: [600],
-  watchtowers: [],
   max_config_change_tip: "10",
   max_alert_tip: "10",
 };
+const row = { owner_threshold: 1, guardian_required: false, delay: 0 };
+const policy = {
+  keys: [{ slots: [{ scheme_type: 2, public_key: sender }] }],
+  transfer_triplets: [row], change_config_triplets: [row], threshold_as_guardian: 1,
+  threshold_as_watcher: null, guardian: null, watchers: [],
+};
+let towers = new Set<string>();
 const delayedHash = "0x" + "88".repeat(32);
 
 function blockHash(height: number): string {
@@ -80,7 +81,6 @@ function fakeBlock(height: number): unknown {
               price: "2",
               priority: "1",
               action: { transfers: [{ recipient: releaseRecipient, amount: "700" }] },
-              effect: "delayed",
             },
           ]
         : []
@@ -88,13 +88,11 @@ function fakeBlock(height: number): unknown {
       ? [
           {
             hash: "0x" + "77".repeat(32),
-            kind: "action",
             sender,
             nonce: 4,
             price: "2",
             priority: "1",
             action: { transfers: [{ recipient: watchedAddress, amount: "2500000" }] },
-            pending: null,
           },
         ]
       : [];
@@ -108,8 +106,10 @@ function fakeBlock(height: number): unknown {
     base_price: "1",
     reward_address: "0x" + "00".repeat(31) + "01",
     tx_list_commitment: "0x" + "00".repeat(32),
-    tx_hashes: transactions.map((tx) => tx.hash),
-    transactions,
+    tx_entries: transactions.map(({ hash, sender, nonce, price, priority, action }) => ({
+      tx_hash: hash, sender_signers: [], guardian_signers: [],
+      body: { version: 1, sender, nonce, price, priority, action: "transfer", triplet_index: 0, transfers: action.transfers },
+    })),
     releases:
       delayedAt !== undefined && height === crowdAt
         ? Array.from({ length: crowdReleases }, (_, index) => ({
@@ -189,11 +189,14 @@ class FundedKeysWorker extends SilentWorker {
     if (message.op === "loadKey" && message.key?.kind === "funded" && message.key.index !== undefined) {
       const address = "0x" + message.key.index.toString(16).padStart(64, "0");
       const guardian = message.key.index % 2 === 1 ? "0x" + "0".repeat(64) : null;
-      const setup = guardian && { guardian: { set: guardian }, transferDelaySeconds: 180, ownerDelaySeconds: 180 };
+      const setup = guardian && {
+        guardian, transferTriplets: [{ delay: 1, ownerThreshold: 1, guardianRequired: true }],
+        changeConfigTriplets: [{ delay: 1, ownerThreshold: 1, guardianRequired: false }],
+      };
       return reply({
         id: message.id,
         ok: true,
-        value: { address, publicKey: "0x00", scheme: "SLH-BLAKE2s-128s", guardian, setup, loadMs: 0 },
+        value: { address, keySlot: { schemeType: 2, publicKey: address }, publicKey: address, scheme: "SLH-BLAKE2s-128s", guardian, setup, loadMs: 0 },
       });
     }
     reply({ id: message.id, ok: false, error: `no ${message.op} here` });
@@ -270,19 +273,17 @@ function answer(method: string, params: Record<string, unknown> | undefined): un
         nonce: 0,
         alert: alerts[String(params?.address)] ?? null,
         config: {
-          timestamp: Math.floor(Date.now() / 1_000),
           cancel_count: 0,
           pending_change: pendingChange,
-          in_force: {
-            key_hashes: [params?.address], threshold: 1, guardian: null, watchtowers: followedTowers,
-            transfer_delay_seconds: 0, owner_delay_seconds: 0, recovery_delay_seconds: null,
-          },
-          transfers_blocked: false,
+          in_force: { ...policy, watchers: followedTowers, threshold_as_watcher: towers.has(String(params?.address)) ? 1 : null },
         },
       };
     case "spq_getTransactionStatus":
+      if (params?.hash === "0x" + "77".repeat(32)) {
+        return { tip: { hash: tipHash, height: chainTip }, inclusion: { hash: tipHash, height: chainTip, position: 0, depth: 1 }, delayed: null };
+      }
       return delayedAt !== undefined && delayedStatus === "included" && params?.hash === delayedHash
-        ? { tip: { hash: tipHash, height: chainTip }, inclusion: { hash: blockHash(delayedAt), height: delayedAt, position: 0, depth: chainTip - delayedAt + 1 }, delayed: null }
+        ? { tip: { hash: tipHash, height: chainTip }, inclusion: { hash: blockHash(delayedAt), height: delayedAt, position: 0, depth: chainTip - delayedAt + 1 }, delayed: { release_time: 1000, release_block: { height: releaseHeight ?? chainTip, hash: blockHash(releaseHeight ?? chainTip), depth: 1 }, outcome: "accepted", reason: null } }
         : { tip: { hash: tipHash, height: chainTip }, inclusion: null };
     case "spq_getBlock":
       // Unless asked for, no blocks: the chain panel stays empty, which most flows do not look at.
@@ -316,6 +317,7 @@ describe("WalletApp", () => {
     releaseHeight = undefined;
     missingHeights = new Set();
     delayParams = undefined;
+    towers = new Set();
     pendingChange = null;
     followedTowers = [];
     alerts = {};
@@ -493,16 +495,15 @@ describe("WalletApp", () => {
     vi.stubGlobal("fetch", fetchImpl);
     const now = Math.floor(Date.now() / 1_000);
     pendingChange = {
-      change: { watchtowers: ["0x" + (504).toString(16).padStart(64, "0")] },
-      signer_set: "owner",
+      triplet_index: 0,
+      proposed_config: { ...policy, watchers: ["0x" + (504).toString(16).padStart(64, "0")] },
       requested_at: now,
-      own_due_time: now + 3_600,
-      held_until: null,
-      due: false,
+      own_due_time: now + 600,
+      expected_activation_at: now + 600,
     };
     render(<WalletApp />);
-    const note = await screen.findByText((_, element) => element?.tagName === "P" && /^A change waits/.test(element.textContent ?? ""));
-    await waitFor(() => expect(note.textContent).toContain("Watchtowers: Account 504"));
+    const note = await screen.findByText((_, element) => element?.tagName === "P" && /^Pending change/.test(element.textContent ?? ""));
+    await waitFor(() => expect(note.textContent).toContain("Watchers · Account 504"));
   });
 
   it("drops a review of one account's change when another account becomes the active one", async () => {
@@ -527,7 +528,7 @@ describe("WalletApp", () => {
     await configButton();
     fireEvent.change(screen.getByLabelText("Switch account"), { target: { value: "funded:502" } });
     fireEvent.click(await configButton());
-    fireEvent.change(await screen.findByLabelText("Owner delay, in seconds"), { target: { value: "600" } });
+    fireEvent.change(await screen.findByLabelText(/Config delay/), { target: { value: "1" } });
     fireEvent.click(screen.getByRole("button", { name: "Review" }));
     await screen.findByRole("button", { name: "Confirm" });
     fireEvent.change(screen.getByLabelText("Switch account"), { target: { value: "funded:504" } });
@@ -546,14 +547,14 @@ describe("WalletApp", () => {
     node.accountsDown = false;
     vi.stubGlobal("fetch", fetchImpl);
     const tower = "0x" + "77".repeat(32);
-    delayParams = { ...FULL_DELAY_PARAMS, watchtowers: [tower] };
+    delayParams = FULL_DELAY_PARAMS;
     followedTowers = [tower];
     const now = Math.floor(Date.now() / 1_000);
-    alerts = { [tower]: { level: 1, raised_at: now, expires_at: now + 3_600 } };
+    alerts = { [tower]: { level: 3, level_set_at: now } };
     render(<WalletApp />);
     await screen.findByText("250,000");
     // The tip has not moved: one read of the account, and the watchtower's with it.
-    expect(await screen.findByText(/raised an alert/)).toBeTruthy();
+    expect(await screen.findByText(/Level 3 · 2 h/)).toBeTruthy();
   });
 
   it("keeps showing a followed watchtower's alert when a read of it fails", async () => {
@@ -566,10 +567,10 @@ describe("WalletApp", () => {
     node.accountsDown = false;
     vi.stubGlobal("fetch", fetchImpl);
     const tower = "0x" + "77".repeat(32);
-    delayParams = { ...FULL_DELAY_PARAMS, watchtowers: [tower] };
+    delayParams = FULL_DELAY_PARAMS;
     followedTowers = [tower];
     const now = Math.floor(Date.now() / 1_000);
-    alerts = { [tower]: { level: 1, raised_at: now, expires_at: now + 3_600 } };
+    alerts = { [tower]: { level: 3, level_set_at: now } };
     render(<WalletApp />);
     // A poll reads the account, which names the watchtower; the poll of the next tip reads it.
     await screen.findByText("250,000");
@@ -580,13 +581,13 @@ describe("WalletApp", () => {
       await screen.findByRole("button", { name: new RegExp(`Block ${height}`) });
     };
     await nextTip(11);
-    await screen.findByText(/raised an alert/);
+    await screen.findByText(/Level 3 · 2 h/);
     failingAccounts = new Set([tower]);
     const reads = node.accountReads;
     await nextTip(12);
     await waitFor(() => expect(node.accountReads).toBeGreaterThan(reads));
     // A failed read is no news that the alert ended.
-    expect(screen.getByText(/raised an alert/)).toBeTruthy();
+    expect(screen.getByText(/Level 3 · 2 h/)).toBeTruthy();
   });
 
   it("drops a review of one watchtower's alert when another account becomes the active one", async () => {
@@ -599,7 +600,8 @@ describe("WalletApp", () => {
     node.accountsDown = false;
     vi.stubGlobal("fetch", fetchImpl);
     const towerAt = (index: number) => "0x" + index.toString(16).padStart(64, "0");
-    delayParams = { ...FULL_DELAY_PARAMS, watchtowers: [towerAt(502), towerAt(504)] };
+    delayParams = FULL_DELAY_PARAMS;
+    towers = new Set([towerAt(502), towerAt(504)]);
     render(<WalletApp />);
     const alertButton = async () => {
       const alert = (await screen.findByRole("button", { name: "Alert" })) as HTMLButtonElement;
@@ -743,10 +745,9 @@ describe("WalletApp", () => {
 
   for (const [reported, enabled] of [
     [FULL_DELAY_PARAMS, true],
-    // Every config-change rule but the transfer delays: no stand-in bounds pass for the network's.
-    [{ ...FULL_DELAY_PARAMS, min_transfer_delay_seconds: undefined, max_transfer_delay_seconds: undefined }, false],
+    [{ ...FULL_DELAY_PARAMS, max_config_change_tip: undefined }, false],
   ] as const) {
-    it(`${enabled ? "opens" : "keeps closed"} Config on a network that reports ${enabled ? "every" : "no transfer delay among its"} delay bounds`, async () => {
+    it(`${enabled ? "opens" : "keeps closed"} Config based on the network tip caps`, async () => {
       delayParams = reported;
       await renderBeforeRelease();
       const config = (await screen.findByRole("button", { name: "Config" })) as HTMLButtonElement;

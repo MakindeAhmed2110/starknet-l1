@@ -15,13 +15,13 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ledger_core::{
-    AccountAuthorization, AlertLevel, BLOCK_GAS_LIMIT, DefinitionChange, Encode, GasPrice,
-    Metadata, SignerSet, TransactionVersion, decode_exact,
+    AccountPolicy, BLOCK_GAS_LIMIT, BoundedVec, Delay, Encode, GasPrice, LogicalKey, Metadata,
+    RoleLists, TransactionVersion, Triplet, TripletIndex, decode_exact,
 };
 use serde_json::{Value, json};
 use starknet_pq_api::hex_param::from_hex;
 use starknet_pq_devnet::chain_params::{
-    BASE_PRICE, CHAIN_ID, ChainParams, FUNDED_BALANCE, FUNDED_TRANSFER_DELAY_SECS, reward_address,
+    BASE_PRICE, CHAIN_ID, ChainParams, FUNDED_BALANCE, reward_address,
 };
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, DevnetProducer, NODE_COMMIT, launch, run};
 use starknet_pq_devnet::local_miner::LocalMiner;
@@ -30,8 +30,7 @@ use starknet_pq_p2p::hash::Address;
 use starknet_pq_p2p::release_outcome::release_commitment;
 use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::transaction::{
-    Action, ActionBody, Amount, Nonce, SignatureScheme, Transaction, TransactionBody, Transfer,
-    Transfers,
+    Action, ActionBody, Amount, Nonce, SignatureScheme, Transaction, Transfer, Transfers,
 };
 use starknet_pq_p2p::units::NetworkId;
 use starknet_pq_pow::aux_pow::AuxPow;
@@ -54,7 +53,7 @@ const PARAMS: ChainParams = ChainParams {
 /// The funded account the test pays from, and the priority fee it offers per unit of gas.
 const PAYER: usize = 6;
 /// A funded account of index 1 modulo 4: its transfers, which its guardian co-signs, wait
-/// [`FUNDED_TRANSFER_DELAY_SECS`].
+/// ten minutes.
 const DELAYED_PAYER: usize = 5;
 /// The guardian of every funded account of odd index.
 const GUARDIAN: usize = 0;
@@ -220,26 +219,15 @@ fn hex(bytes: &[u8]) -> String {
 
 /// The bytes a result's hex string `field` stands for: a raw header or a raw body.
 fn bytes_of_hex(field: &Value) -> Vec<u8> {
-    from_hex(field.as_str().unwrap(), TransactionBody::MAX_ENCODED_BYTES).unwrap()
+    from_hex(field.as_str().unwrap(), ActionBody::MAX_ENCODED_BYTES).unwrap()
 }
 
-fn initial_config(address: &str, timestamp: u64) -> Value {
-    let single_key = json!({
-        "key_hashes": [address],
-        "threshold": 1,
-        "transfer_delay_seconds": 0,
-        "owner_delay_seconds": 0,
-        "recovery_delay_seconds": null,
-        "watchtowers": [],
-        "guardian": null,
-    });
+fn initial_config() -> Value {
+    let initial = json!([{"guardian_required": false, "owner_threshold": 1, "delay": 0}]);
     json!({
-        "timestamp": timestamp,
-        "stored": single_key,
-        "in_force": single_key,
-        "cancel_count": 0,
-        "pending_change": null,
-        "transfers_blocked": false,
+        "in_force": {"keys": null, "transfer_triplets": initial,"change_config_triplets": initial,
+            "guardian": null, "watchers": [], "threshold_as_guardian": 1, "threshold_as_watcher": null},
+        "cancel_count": 0, "pending_change": null,
     })
 }
 
@@ -257,13 +245,12 @@ fn transfer_body(
 ) -> ActionBody {
     ActionBody {
         version: TransactionVersion::V1,
-        network: PARAMS.network,
         sender: node.accounts.address(PAYER),
         nonce: Nonce(nonce),
         price: GasPrice(BASE_PRICE.0 + PRIORITY),
         priority: GasPrice(PRIORITY),
-        signer_set: SignerSet::Owner,
-        action: Action::Transfers(
+        payload: Action::Transfer(
+            TripletIndex::new(0).unwrap(),
             Transfers::new(vec![Transfer {
                 recipient,
                 amount: Amount(amount),
@@ -284,11 +271,11 @@ fn signed_by(node: &DevnetProducer, account: usize, body: ActionBody) -> Transac
     let owner = node
         .accounts
         .key(account)
-        .authorize_tx(&body.action_hash())
+        .authorize_tx(&body.action_hash(PARAMS.network))
         .unwrap();
-    Transaction::Action {
-        body: Box::new(body),
-        authorization: AccountAuthorization::Owner(owner),
+    Transaction {
+        body,
+        authorization: RoleLists::from_single_signers(Some(owner), None),
     }
 }
 
@@ -334,13 +321,6 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     let recipient_address = Address::from([0xab; 32]);
     let recipient = hex(recipient_address.as_bytes());
 
-    let mut watchtower_addresses = [api_node.accounts.address(2), api_node.accounts.address(4)];
-    watchtower_addresses.sort();
-    let watchtowers: Vec<String> = watchtower_addresses
-        .iter()
-        .map(|address| hex(address.as_bytes()))
-        .collect();
-
     // --- The network, the tip and the accounts before anything is sent. No miner runs yet,
     // so the chain stands at genesis and the pool keeps what it is given.
     assert_eq!(
@@ -356,13 +336,6 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             "funded_accounts": 8,
             "node_commit": NODE_COMMIT.filter(|commit| !commit.is_empty()),
             "delay_params": {
-                "min_transfer_delay_seconds": 180,
-                "max_transfer_delay_seconds": 172_800,
-                "max_owner_delay_seconds": 31_536_000,
-                "max_recovery_delay_seconds": 31_536_000,
-                "alert_delays_seconds": [300, 600, 1_200],
-                // Funded accounts 2 and 4 of 8, in increasing order of address.
-                "watchtowers": watchtowers,
                 "max_config_change_tip": "1000",
                 "max_alert_tip": "1000",
                 "block_release_gas_limit": BLOCK_GAS_LIMIT.0,
@@ -388,7 +361,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             "exists": true,
             "balance": FUNDED_BALANCE.to_string(),
             "nonce": 0,
-            "config": initial_config(&payer, PARAMS.genesis().timestamp),
+            "config": initial_config(),
             "alert": null,
         })
     );
@@ -400,14 +373,14 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             "exists": false,
             "balance": "0",
             "nonce": 0,
-            "config": initial_config(&recipient, PARAMS.genesis().timestamp),
+            "config": initial_config(),
             "alert": null,
         })
     );
 
     // --- Submission reports the pool while the chain still has no inclusion.
     let paid = transfer(&api_node, 0, recipient_address, AMOUNT);
-    let paid_hash = hex(paid.tx_hash().as_bytes());
+    let paid_hash = hex(paid.tx_hash(PARAMS.network).as_bytes());
     let pooled = json!({"hash": paid_hash, "status": "pool"});
     assert_eq!(submit(api, &paid).await["result"], pooled);
     // The same transaction again is found where it is.
@@ -435,13 +408,13 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     // The account's next transaction, before this one is included.
     assert_eq!(
         refused(api, &transfer(&api_node, 1, recipient_address, AMOUNT)).await,
-        (5, "NONCE_AHEAD".to_string(), json!({"expected_nonce": 0}))
+        (11, "NONCE_AHEAD".to_string(), json!({"expected_nonce": 0}))
     );
     // Another transaction at the same nonce that pays no more.
     assert_eq!(
         refused(api, &transfer(&api_node, 0, recipient_address, AMOUNT + 1)).await,
         (
-            9,
+            26,
             "MARGIN_NOT_MET".to_string(),
             json!({"pool_tx": paid_hash})
         )
@@ -461,26 +434,24 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
         (16, "ZERO_TRANSFER_AMOUNT".to_string(), Value::Null)
     );
     let no_recipient = ActionBody {
-        action: Action::Transfers(Transfers::new(Vec::new()).expect("no transfer is in bounds")),
+        payload: Action::Transfer(
+            TripletIndex::new(0).unwrap(),
+            Transfers::new(Vec::new()).expect("no transfer is in bounds"),
+        ),
         ..transfer_body(&api_node, 0, recipient_address, AMOUNT)
     };
     assert_eq!(
         refused(api, &signed(&api_node, no_recipient)).await,
         (15, "EMPTY_TRANSFER_LIST".to_string(), Value::Null)
     );
-    // An alert from an account that is not on the network's whitelist of watchtowers: a rule
-    // of the account design, with its own code.
+    // The default policy disables alerts.
     let alert = ActionBody {
-        action: Action::Alert(AlertLevel::Low),
+        payload: Action::Alert(Delay::TwoHours),
         ..transfer_body(&api_node, 0, recipient_address, AMOUNT)
     };
     assert_eq!(
         refused(api, &signed(&api_node, alert)).await,
-        (
-            36,
-            "WATCHTOWER_NOT_ON_WHITELIST".to_string(),
-            json!({"watchtower": payer})
-        )
+        (8, "ROLE_DISABLED".to_string(), json!({"role":"watcher"}))
     );
     // A valid transaction with one bit of its signature changed: the signature's last byte,
     // which the byte that says there is no custody authorization follows.
@@ -494,7 +465,11 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             json!({"transaction": hex(&tampered)})
         )
         .await,
-        (2, "INVALID_SIGNATURE".to_string(), Value::Null)
+        (
+            2,
+            "INVALID_SIGNATURE".to_string(),
+            json!({"role":"owner","signature_index":0})
+        )
     );
     // Bytes that are not a transaction.
     let (code, message, data) =
@@ -564,15 +539,16 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     .await;
     assert_eq!(block["hash"], included["inclusion"]["hash"]);
     assert_eq!(block["height"], json!(included_height));
-    assert_eq!(block["tx_hashes"], json!([paid_hash]));
-    // The key that signed it: the payer's own, and no guardian's.
-    let payer_key_hash = api_node.accounts.key(PAYER).public_key().key_hash();
+    let payer_key = api_node.accounts.key(PAYER).public_key();
     assert_eq!(
-        block["tx_key_hashes"],
-        json!([{"owner": hex(payer_key_hash.as_bytes()), "guardian": null}])
+        block["tx_entries"],
+        json!([{
+            "tx_hash": paid_hash, "sender_signers": [{"scheme_type":2,"public_key":hex(payer_key.as_bytes())}],
+            "guardian_signers": []
+        }])
     );
     assert_eq!(block["base_price"], json!(BASE_PRICE.to_string()));
-    assert_eq!(block.get("transactions"), None);
+    assert!(block["tx_entries"][0].get("body").is_none());
     let with_bodies = result(
         api,
         "spq_getBlock",
@@ -580,27 +556,25 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     )
     .await;
     assert_eq!(
-        with_bodies["transactions"],
-        json!([{
-            "hash": paid_hash,
+        with_bodies["tx_entries"][0]["body"],
+        json!({
             "version": 1,
             "sender": payer,
             "nonce": 0,
             "price": (BASE_PRICE.0 + PRIORITY).to_string(),
             "priority": PRIORITY.to_string(),
-            "signer_set": "owner",
-            "action": {"transfers": [{"recipient": recipient, "amount": AMOUNT.to_string()}]},
+            "triplet_index": 0,
+            "action": "transfer", "transfers": [{"recipient": recipient, "amount": AMOUNT.to_string()}],
             // The payer's transfers wait for nothing: the block paid it.
-            "effect": "paid",
             // It carries no metadata.
             "metadata": null,
-        }])
+        })
     );
     let mut without_bodies = with_bodies.clone();
-    without_bodies
+    without_bodies["tx_entries"][0]
         .as_object_mut()
         .unwrap()
-        .remove("transactions");
+        .remove("body");
     assert_eq!(without_bodies, block);
 
     // --- Its raw form, asked for alone: the canonical bytes of its header and of each body,
@@ -629,21 +603,21 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     // Genesis has none.
     let raw_genesis = result(api, "spq_getBlock", json!({"block_id": 0, "raw": true})).await;
     assert_eq!(raw_genesis.get("raw_aux_pow"), Some(&json!(null)));
-    let raw_bodies: Vec<TransactionBody> = raw["raw_bodies"]
+    let raw_bodies: Vec<ActionBody> = raw["raw_bodies"]
         .as_array()
         .unwrap()
         .iter()
         .map(|raw_body| decode_exact(&bytes_of_hex(raw_body)).unwrap())
         .collect();
-    assert_eq!(raw_bodies, vec![paid.body()]);
+    assert_eq!(raw_bodies, vec![paid.body.clone()]);
     let hashes_of_raw_bodies: Vec<String> = raw_bodies
         .iter()
-        .map(|body| hex(body.tx_hash().as_bytes()))
+        .map(|body| hex(body.action_hash(PARAMS.network).as_bytes()))
         .collect();
-    assert_eq!(json!(hashes_of_raw_bodies), block["tx_hashes"]);
+    assert_eq!(json!(hashes_of_raw_bodies), json!([paid_hash]));
     // The bodies were read for their bytes, not decoded, and every other field is the one of
     // the read without the raw form.
-    assert_eq!(raw.get("transactions"), None);
+    assert_eq!(raw["tx_entries"][0].get("body"), None);
     let raw_fields = raw.as_object_mut().unwrap();
     assert!(raw_fields.remove("raw_header").is_some());
     assert!(raw_fields.remove("raw_bodies").is_some());
@@ -656,11 +630,8 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
         json!({"block_id": included_height, "bodies": true, "raw": true}),
     )
     .await;
-    assert_eq!(both_forms["transactions"], with_bodies["transactions"]);
-    assert_eq!(
-        both_forms["raw_bodies"],
-        json!([hex(&paid.body().encode())])
-    );
+    assert_eq!(both_forms["tx_entries"], with_bodies["tx_entries"]);
+    assert_eq!(both_forms["raw_bodies"], json!([hex(&paid.body.encode())]));
     assert_eq!(both_forms["raw_header"], json!(hex(&raw_header.encode())));
 
     let latest = result(api, "spq_getBlock", json!({"block_id": "latest"})).await;
@@ -693,7 +664,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             "exists": true,
             "balance": (FUNDED_BALANCE - AMOUNT - fee).to_string(),
             "nonce": 1,
-            "config": initial_config(&payer, tip["timestamp"].as_u64().unwrap()),
+            "config": initial_config(),
             "alert": null,
         })
     );
@@ -705,7 +676,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             "exists": true,
             "balance": AMOUNT.to_string(),
             "nonce": 0,
-            "config": initial_config(&recipient, tip["timestamp"].as_u64().unwrap()),
+            "config": initial_config(),
             "alert": null,
         })
     );
@@ -718,7 +689,11 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     );
     assert_eq!(
         refused(api, &transfer(&api_node, 0, recipient_address, AMOUNT + 7)).await,
-        (4, "NONCE_EXPIRED".to_string(), json!({"expected_nonce": 1}))
+        (
+            10,
+            "NONCE_EXPIRED".to_string(),
+            json!({"expected_nonce": 1})
+        )
     );
     assert_eq!(
         refused(
@@ -726,7 +701,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             &transfer(&api_node, 1, recipient_address, FUNDED_BALANCE)
         )
         .await,
-        (7, "BALANCE_NOT_COVERED".to_string(), Value::Null)
+        (12, "BALANCE_NOT_COVERED".to_string(), Value::Null)
     );
     // A transaction the node never saw.
     assert_eq!(
@@ -747,7 +722,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             json!({"address": payer, "at": genesis_hash})
         )
         .await,
-        (20, "TIP_MOVED".to_string(), json!({"tip": tip_ref}))
+        (28, "TIP_MOVED".to_string(), json!({"tip": tip_ref}))
     );
     assert_eq!(
         error(
@@ -757,7 +732,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
         )
         .await
         .0,
-        20
+        28
     );
 
     // --- Calls that are not well formed, under JSON-RPC's own codes.
@@ -857,9 +832,9 @@ async fn a_transfer_with_metadata_is_included_and_read_back_with_it() {
         ..transfer_body(&api_node, 0, recipient_address, AMOUNT)
     };
     let body_length = body.encoded_len();
-    assert_eq!(body_length, 165);
+    assert_eq!(body_length, 157);
     let sent = signed(&api_node, body);
-    let sent_hash = hex(sent.tx_hash().as_bytes());
+    let sent_hash = hex(sent.tx_hash(PARAMS.network).as_bytes());
 
     // A field whose first byte is neither 0, for none, nor 1, for some, is refused before any
     // rule runs: the field begins 33 bytes before the end of the body, which the transaction
@@ -903,26 +878,24 @@ async fn a_transfer_with_metadata_is_included_and_read_back_with_it() {
     )
     .await;
     assert_eq!(
-        block["transactions"],
-        json!([{
-            "hash": sent_hash,
+        block["tx_entries"][0]["body"],
+        json!({
             "version": 1,
             "sender": payer,
             "nonce": 0,
             "price": (BASE_PRICE.0 + PRIORITY).to_string(),
             "priority": PRIORITY.to_string(),
-            "signer_set": "owner",
-            "action": {"transfers": [{"recipient": recipient, "amount": AMOUNT.to_string()}]},
-            "effect": "paid",
+            "triplet_index": 0,
+            "action": "transfer", "transfers": [{"recipient": recipient, "amount": AMOUNT.to_string()}],
             "metadata": "0x404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
-        }])
+        })
     );
-    // It cost the gas of its bytes and nothing else: one signature, the body of 165 bytes,
+    // It cost the gas of its bytes and nothing else: one signature, the body of 157 bytes,
     // the payer's balance change, and a credit that creates the recipient's record. The block
     // holds this transaction alone.
     assert_eq!(
         block["gas_used"],
-        json!(50_000 + 165 * 16 + 500 + 500 + 20_000)
+        json!(50_000 + 157 * 16 + 500 + 500 + 20_000)
     );
 
     api_server.stop().await;
@@ -943,29 +916,58 @@ async fn an_alert_from_a_watchtower_is_pooled_and_mined() {
     })
     .await;
 
-    // A watchtower of the devnet's whitelist raises an alert, in its first action:
-    // the node takes it, where it refuses the same alert from any other account
-    // (`a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code`).
-    let watchtower = usize::try_from(PARAMS.watchtower_indexes()[0]).unwrap();
-    let alert = signed_by(
-        &api_node,
-        watchtower,
-        ActionBody {
-            sender: api_node.accounts.address(watchtower),
-            action: Action::Alert(AlertLevel::Low),
-            ..transfer_body(&api_node, 0, Address::from([0xab; 32]), AMOUNT)
-        },
+    // Install a watcher policy before sending an alert at the next nonce.
+    let watchtower = 2;
+    let sender = api_node.accounts.address(watchtower);
+    let key =
+        LogicalKey::new(api_node.accounts.key(watchtower).public_key().clone(), None).unwrap();
+    let initial = BoundedVec::new(vec![Triplet::INITIAL]).unwrap();
+    let policy = AccountPolicy::new(
+        BoundedVec::new(vec![key]).unwrap(),
+        initial.clone(),
+        initial,
+        None,
+        BoundedVec::new(vec![]).unwrap(),
+        Some(1),
+        Some(1),
+    )
+    .unwrap();
+    let make = |nonce, payload| {
+        signed_by(
+            &api_node,
+            watchtower,
+            ActionBody {
+                sender,
+                payload,
+                ..transfer_body(&api_node, nonce, Address::default(), AMOUNT)
+            },
+        )
+    };
+    let setup = make(
+        0,
+        Action::ChangeConfig(TripletIndex::new(0).unwrap(), policy),
     );
-    let alert_hash = hex(alert.tx_hash().as_bytes());
-    assert_eq!(
-        submit(api, &alert).await["result"],
-        json!({"hash": alert_hash, "status": "pool"})
-    );
-
-    // A miner starts, and a block includes the alert.
+    let setup_hash = hex(setup.tx_hash(PARAMS.network).as_bytes());
+    assert_eq!(submit(api, &setup).await["result"]["hash"], setup_hash);
     let miner = LocalMiner::launch(&producer, reward_address(1))
         .await
         .unwrap();
+    wait_for("the watcher opt-in to take effect", || async {
+        let account = result(
+            api,
+            "spq_getAccount",
+            json!({"address":hex(sender.as_bytes())}),
+        )
+        .await;
+        (account["config"]["in_force"]["threshold_as_watcher"] == 1).then_some(())
+    })
+    .await;
+    let alert = make(1, Action::Alert(Delay::TwoHours));
+    let alert_hash = hex(alert.tx_hash(PARAMS.network).as_bytes());
+    assert_eq!(
+        submit(api, &alert).await["result"],
+        json!({"hash":alert_hash,"status":"pool"})
+    );
     let block_hash = wait_for("the alert to be included", || async {
         let status = result(api, "spq_getTransactionStatus", json!({"hash": alert_hash})).await;
         status["inclusion"]
@@ -975,13 +977,10 @@ async fn an_alert_from_a_watchtower_is_pooled_and_mined() {
     .await;
     miner.shutdown().await;
 
-    // The watchtower's account shows the alert: raised at its block's timestamp, and ending
-    // at that time plus level 1's step.
+    // The account reports when the level was set. It remains until changed.
     let raised_at = result(api, "spq_getBlock", json!({"block_id": block_hash})).await["timestamp"]
         .as_u64()
         .unwrap();
-    let delay_params = &result(api, "spq_getNetwork", json!({})).await["delay_params"];
-    let step = delay_params["alert_delays_seconds"][0].as_u64().unwrap();
     let account = result(
         api,
         "spq_getAccount",
@@ -991,9 +990,8 @@ async fn an_alert_from_a_watchtower_is_pooled_and_mined() {
     assert_eq!(
         account["alert"],
         json!({
-            "level": 1,
-            "raised_at": raised_at,
-            "expires_at": raised_at + step,
+            "level": 3,
+            "level_set_at": raised_at,
         })
     );
 }
@@ -1015,23 +1013,17 @@ async fn a_transfer_that_waits_is_queued_until_its_release_time() {
         .unwrap();
 
     // The owner installs the policy. The guardian can co-sign at nonce zero.
-    let policy = api_node.accounts.definition(DELAYED_PAYER);
+    let policy = api_node.accounts.policy(DELAYED_PAYER);
     let setup = signed_by(
         &api_node,
         DELAYED_PAYER,
         ActionBody {
             sender: api_node.accounts.address(DELAYED_PAYER),
-            action: Action::ChangeDefinition(DefinitionChange {
-                transfer_delay_seconds: Some(policy.transfer_delay_seconds()),
-                owner_delay_seconds: Some(policy.owner_delay_seconds()),
-                recovery_delay: Some(policy.recovery_delay()),
-                guardian: Some(policy.guardian()),
-                ..DefinitionChange::default()
-            }),
+            payload: Action::ChangeConfig(TripletIndex::new(0).unwrap(), policy.clone()),
             ..transfer_body(&api_node, 0, Address::default(), AMOUNT)
         },
     );
-    let setup_hash = hex(setup.tx_hash().as_bytes());
+    let setup_hash = hex(setup.tx_hash(PARAMS.network).as_bytes());
     // Exercise the default public listener with a signed config change. Pad the JSON
     // with whitespace to reach the exact transport cap without changing signed bytes.
     let request = json!({
@@ -1062,10 +1054,9 @@ async fn a_transfer_that_waits_is_queued_until_its_release_time() {
     .await;
     let body = ActionBody {
         sender: api_node.accounts.address(DELAYED_PAYER),
-        signer_set: SignerSet::Both,
         ..transfer_body(&api_node, 1, Address::from([0xac; 32]), AMOUNT)
     };
-    let action_hash = body.action_hash();
+    let action_hash = body.action_hash(PARAMS.network);
     let sign = |account: usize| {
         api_node
             .accounts
@@ -1073,12 +1064,12 @@ async fn a_transfer_that_waits_is_queued_until_its_release_time() {
             .authorize_tx(&action_hash)
             .unwrap()
     };
-    let transfer = Transaction::Action {
-        authorization: AccountAuthorization::Both {
-            owner: sign(DELAYED_PAYER),
-            custodian: sign(GUARDIAN),
-        },
-        body: Box::new(body),
+    let transfer = Transaction {
+        authorization: RoleLists::from_single_signers(
+            Some(sign(DELAYED_PAYER)),
+            Some(sign(GUARDIAN)),
+        ),
+        body,
     };
     let transfer_hash = hex(action_hash.as_bytes());
     let submitted = submit(api, &transfer).await;
@@ -1106,7 +1097,7 @@ async fn a_transfer_that_waits_is_queued_until_its_release_time() {
         (&requested["release_commitment"], &requested["releases"]),
         (&json!(empty_root), &json!([]))
     );
-    let due_time = requested["timestamp"].as_u64().unwrap() + FUNDED_TRANSFER_DELAY_SECS;
+    let due_time = requested["timestamp"].as_u64().unwrap() + Delay::TenMinutes.seconds();
     let with_bodies = result(
         api,
         "spq_getBlock",
@@ -1114,18 +1105,16 @@ async fn a_transfer_that_waits_is_queued_until_its_release_time() {
     )
     .await;
     let position = usize::try_from(included["inclusion"]["position"].as_u64().unwrap()).unwrap();
-    let queued = &with_bodies["transactions"][position];
-    assert!(queued.get("release_time").is_none());
-    assert_eq!(
-        (&queued["hash"], &queued["effect"]),
-        (&json!(transfer_hash), &json!("delayed")),
-        "{with_bodies}"
-    );
+    let queued = &with_bodies["tx_entries"][position];
+    assert_eq!(queued["tx_hash"], transfer_hash);
+    assert_eq!(queued["body"]["triplet_index"], 0);
+    assert!(queued["body"].get("release_time").is_none());
+    assert!(queued["body"].get("effect").is_none());
 
     miner.shutdown().await;
 
-    // Its status shows it waiting until then. The release itself is three minutes away, longer
-    // than this test should run, so other tests cover it: `tx_execution_test.rs` follows a
+    // Status shows the wait. Other tests cover the release without waiting here.
+    // `tx_execution_test.rs` follows a
     // transfer to its release, `release_outcome_test.rs` the commitment of a block's releases, and the API's
     // `method_results_test.rs` how a block lists its releases and a released transfer's status.
     let waiting_status =

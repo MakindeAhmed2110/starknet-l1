@@ -1,5 +1,5 @@
 use circuit_proofs::TxSignature;
-use fakes::{FakeAccount, FakeTxGenerator};
+use fakes::{FAKE_NETWORK, FakeAccount, FakeTxGenerator};
 use starknet_pq_authorization_proof::AuthorizationEntry;
 use starknet_pq_p2p::authorization_record::{AuthorizationRecord, KeyBits, SignerKeys};
 use starknet_pq_p2p::transaction::{SignatureScheme, Transaction};
@@ -14,7 +14,7 @@ fn account(scheme: SignatureScheme, seed_byte: u8) -> FakeAccount {
 /// The entry of `signer`'s signature on `transaction`, from the account's own key.
 fn entry(transaction: &Transaction, signer: &FakeAccount) -> AuthorizationEntry {
     AuthorizationEntry {
-        tx_hash: transaction.tx_hash(),
+        tx_hash: transaction.tx_hash(FAKE_NETWORK),
         key_hash: signer.signing_key().public_key().key_hash(),
     }
 }
@@ -71,7 +71,7 @@ fn test_only_transactions_signed_wholly_under_the_proven_scheme_are_covered() {
     let BlockAuthorizations {
         records,
         signatures,
-    } = block_authorizations(&transactions, &block_signer_keys);
+    } = block_authorizations(FAKE_NETWORK, &transactions, &block_signer_keys);
     assert_eq!(
         records,
         [
@@ -121,14 +121,14 @@ fn test_a_block_of_no_proven_signature_has_records_and_no_signature() {
     };
 
     assert_eq!(
-        block_authorizations(&[transaction], &[owner_only_signer_keys]),
+        block_authorizations(FAKE_NETWORK, &[transaction], &[owner_only_signer_keys]),
         BlockAuthorizations {
             records: vec![AuthorizationRecord::NotCovered],
             signatures: Vec::new(),
         }
     );
     assert_eq!(
-        block_authorizations(&[], &[]),
+        block_authorizations(FAKE_NETWORK, &[], &[]),
         BlockAuthorizations {
             records: Vec::new(),
             signatures: Vec::new(),
@@ -139,5 +139,5 @@ fn test_a_block_of_no_proven_signature_has_records_and_no_signature() {
 #[test]
 #[should_panic(expected = "the caller checks the signer keys are one per transaction")]
 fn test_signer_keys_not_one_per_transaction_panic() {
-    block_authorizations(&[], &[SignerKeys::default()]);
+    block_authorizations(FAKE_NETWORK, &[], &[SignerKeys::default()]);
 }

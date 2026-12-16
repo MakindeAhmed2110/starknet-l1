@@ -136,7 +136,6 @@ async fn two_tx_simulators_of_their_own_accounts_leave_the_others_untouched() {
             AccountRecord {
                 balance: Amount(FUNDED_BALANCE),
                 nonce: Nonce(0),
-                ..AccountRecord::default()
             },
             "funded account {index} is outside both transaction simulators'"
         );

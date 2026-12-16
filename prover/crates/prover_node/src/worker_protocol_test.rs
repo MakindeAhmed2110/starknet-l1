@@ -1,7 +1,7 @@
 //! The messages' exact bytes, their round trips, and what a reader refuses.
 
 use circuit_proofs::TxSignature;
-use fakes::FakeTxGenerator;
+use fakes::{FAKE_NETWORK, FakeTxGenerator};
 use ledger_core::{DecodeError, Encode, SignatureScheme, decode_exact};
 
 use starknet_pq_authorization_proof::MAX_AUTHORIZATION_PROOF_BYTES;
@@ -18,6 +18,7 @@ fn signatures(count: usize) -> Vec<TxSignature> {
     (0..count)
         .map(|_| {
             TxSignature::of_transaction(
+                FAKE_NETWORK,
                 &generator
                     .action_transaction()
                     .expect("a fake signs")

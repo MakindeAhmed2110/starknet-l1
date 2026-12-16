@@ -1,14 +1,14 @@
 use ledger_core::{
-    AccountAuthorization, AccountDefinition, AccountDelays, DecodeError, Digest, Encode, KeyHash,
-    MAX_KEYS, TxHash, decode_exact,
+    DecodeError, Delay, Digest, Encode, KeyHash, MAX_LOGICAL_KEYS, PolicyRef, RoleLists, TxHash,
+    decode_exact,
 };
 use proptest::prelude::*;
 
 use crate::authorization_record::{
-    AuthorizationRecord, KeyBitOutOfRange, KeyBits, NotTheSigners, RecordSigners, SignerKeys,
-    check_record, covered_entries, record_of,
+    AuthorizationRecord, KeyBits, NotTheSigners, RecordSigners, SignerKeys, check_record,
+    covered_entries, record_of,
 };
-use crate::transaction::test_support::{TEST_SCHEME, transaction};
+use crate::transaction::test_support::{TEST_SCHEME, policy, transaction};
 use crate::transaction::{SignatureScheme, Transaction};
 use starknet_pq_authorization_proof::AuthorizationEntry;
 
@@ -16,18 +16,7 @@ fn key_hash(byte: u8) -> KeyHash {
     KeyHash(Digest([byte; 32]))
 }
 
-/// A definition with the keys `bytes`, which must be increasing, and a threshold of 1.
-fn definition(bytes: &[u8]) -> AccountDefinition {
-    let key_hashes = bytes.iter().copied().map(key_hash).collect();
-    AccountDefinition::new(
-        key_hashes,
-        1,
-        AccountDelays::without_recovery(0).unwrap(),
-        vec![],
-        None,
-    )
-    .expect("a valid definition")
-}
+const MAX_KEYS: usize = MAX_LOGICAL_KEYS as usize;
 
 fn covered(owner_byte: u8, custody_byte: u8) -> AuthorizationRecord {
     AuthorizationRecord::Covered {
@@ -89,30 +78,6 @@ fn encodings_that_are_not_a_record_s_own_are_refused() {
 }
 
 #[test]
-fn bits_name_the_keys_of_a_definition_in_its_order() {
-    let three_keys = definition(&[10, 20, 30]);
-    assert_eq!(KeyBits::NONE.key_hashes(&three_keys), Ok(vec![]));
-    assert_eq!(
-        KeyBits::from_byte(0b101).key_hashes(&three_keys),
-        Ok(vec![key_hash(10), key_hash(30)])
-    );
-    assert_eq!(KeyBits::from_byte(0b101).num_keys(), 2);
-    // The same bits under another definition are other keys.
-    assert_eq!(
-        KeyBits::from_byte(0b101).key_hashes(&definition(&[1, 2, 3, 4])),
-        Ok(vec![key_hash(1), key_hash(3)])
-    );
-    // A bit past the last key names no key: the lowest such bit is reported.
-    assert_eq!(
-        KeyBits::from_byte(0b1_1001).key_hashes(&three_keys),
-        Err(KeyBitOutOfRange {
-            index: 3,
-            num_keys: 3
-        })
-    );
-}
-
-#[test]
 fn test_signers_give_the_proof_its_entries_owner_first() {
     let signers = RecordSigners {
         owner: vec![key_hash(20), key_hash(30)],
@@ -150,29 +115,31 @@ fn test_signers_give_the_proof_its_entries_owner_first() {
 }
 
 #[test]
-fn test_key_hashes_are_named_by_the_bits_of_their_places_in_a_definition() {
-    let three_keys = definition(&[10, 20, 30]);
-    assert_eq!(KeyBits::naming(&[], &three_keys), Ok(KeyBits::NONE));
-    // In any order: the bits are a set.
+fn test_only_single_signers_in_the_first_eight_positions_are_representable() {
+    let policy = policy(&[1, 2, 3, 4, 5, 6, 7, 8, 9], Delay::Zero, vec![]);
+    let view = PolicyRef::Stored(&policy);
+    let keys: Vec<_> = policy
+        .keys()
+        .iter()
+        .map(|key| key.slots().next().unwrap().clone())
+        .collect();
+    assert_eq!(KeyBits::for_role(&[], view), Some(KeyBits::NONE));
+    for (i, key) in keys[..8].iter().enumerate() {
+        assert_eq!(
+            KeyBits::for_role(std::slice::from_ref(key), view),
+            Some(KeyBits::from_byte(1 << i))
+        );
+    }
+    assert_eq!(KeyBits::for_role(&keys[8..], view), None);
+    assert_eq!(KeyBits::for_role(&keys[..2], view), None);
+    let empty = SignerKeys::default();
     assert_eq!(
-        KeyBits::naming(&[key_hash(30), key_hash(10)], &three_keys),
-        Ok(KeyBits::from_byte(0b101))
+        record_of(&transaction(1, 0, 1, 2, 10), empty, |_| true),
+        AuthorizationRecord::NotCovered
     );
-    // The same keys under a definition that holds them elsewhere have other bits.
     assert_eq!(
-        KeyBits::naming(&[key_hash(30), key_hash(10)], &definition(&[5, 10, 30])),
-        Ok(KeyBits::from_byte(0b110))
-    );
-    // A hash that is no key of the definition is returned: the first such.
-    assert_eq!(
-        KeyBits::naming(&[key_hash(10), key_hash(11), key_hash(12)], &three_keys),
-        Err(key_hash(11))
-    );
-    // The last key of the largest definition has the byte's highest bit.
-    let eight_keys = definition(&[1, 2, 3, 4, 5, 6, 7, 8]);
-    assert_eq!(
-        KeyBits::naming(&[key_hash(8)], &eight_keys),
-        Ok(KeyBits::from_byte(0b1000_0000))
+        check_record(covered(0, 0), empty),
+        Err(NotTheSigners { signer_keys: empty })
     );
 }
 
@@ -231,30 +198,11 @@ proptest! {
         }
     }
 
-    /// The bits of a definition's keys name exactly the keys at the set bits, in its order.
     #[test]
-    fn bits_name_the_keys_at_the_set_bits(num_keys in 1usize..=8, byte in any::<u8>()) {
-        let keys: Vec<u8> = (1..=num_keys).map(|index| u8::try_from(index * 10).unwrap()).collect();
-        let definition = definition(&keys);
-        let bits = KeyBits::from_byte(byte);
-        match bits.key_hashes(&definition) {
-            Ok(named) => {
-                let keys_at_set_bits: Vec<KeyHash> = keys
-                    .iter()
-                    .enumerate()
-                    .filter(|(index, _)| byte >> index & 1 == 1)
-                    .map(|(_, key)| key_hash(*key))
-                    .collect();
-                prop_assert_eq!(&named, &keys_at_set_bits);
-                // And the keys name the bits back.
-                prop_assert_eq!(KeyBits::naming(&named, &definition), Ok(bits));
-            }
-            Err(error) => {
-                prop_assert_eq!(error.num_keys, num_keys);
-                prop_assert!(error.index >= num_keys);
-                prop_assert!(byte >> num_keys != 0);
-            }
-        }
+    fn test_proof_mask_counts_all_positions(byte in any::<u8>()){
+       let mask=KeyBits::from_byte(byte);
+       prop_assert_eq!(mask.num_keys(),byte.count_ones());
+       prop_assert_eq!(mask.is_empty(),byte==0);
     }
 }
 
@@ -277,17 +225,14 @@ fn test_a_transaction_is_covered_with_the_keys_that_signed_it_when_its_scheme_is
 
 #[test]
 fn test_a_co_signed_transaction_is_covered_when_both_signatures_are_of_a_proven_scheme() {
-    let Transaction::Action {
+    let Transaction {
         body: signed_body,
         authorization,
     } = transaction(1, 0, 1, 2, 10);
-    let owner = authorization.owner().expect("the owner's").clone();
-    let co_signed = Transaction::Action {
+    let owner = authorization.sender()[0].clone();
+    let co_signed = Transaction {
         body: signed_body.clone(),
-        authorization: AccountAuthorization::Both {
-            custodian: owner.clone(),
-            owner: owner.clone(),
-        },
+        authorization: RoleLists::from_single_signers(Some(owner.clone()), Some(owner.clone())),
     };
     assert_eq!(
         record_of(&co_signed, signer_keys(0b1, 0b10), |scheme| {
@@ -297,9 +242,9 @@ fn test_a_co_signed_transaction_is_covered_when_both_signatures_are_of_a_proven_
     );
     // The guardian's alone, a recovery: covered with the guardian's bits and none of the
     // account's.
-    let guardian_alone = Transaction::Action {
+    let guardian_alone = Transaction {
         body: signed_body,
-        authorization: AccountAuthorization::Guardian(owner),
+        authorization: RoleLists::from_single_signers(None, Some(owner)),
     };
     assert_eq!(
         record_of(&guardian_alone, signer_keys(0, 0b10), |scheme| {
@@ -377,8 +322,8 @@ fn test_record_signers_encode_as_two_counted_lists_of_key_hashes() {
 }
 
 #[test]
-fn test_record_signers_of_more_keys_than_a_definition_has_or_cut_short_do_not_decode() {
-    // As many keys as a definition can have, for each role.
+fn test_record_signers_of_more_keys_than_a_policy_has_or_cut_short_do_not_decode() {
+    // As many keys as a policy can have, for each role.
     let full = RecordSigners {
         owner: vec![key_hash(1); MAX_KEYS],
         custodian: vec![key_hash(2); MAX_KEYS],

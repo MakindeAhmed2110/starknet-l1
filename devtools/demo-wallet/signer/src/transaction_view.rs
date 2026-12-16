@@ -1,259 +1,190 @@
-//! A transaction decoded for people to read: its fields, the sizes of its parts, and whether
-//! its signatures verify. The wallet's tests read a signed transaction back through it.
-//!
-//! The names of the actions and of the signer sets are the node API's (`spq_getBlock`), and
-//! what an action does not carry is `None`, as it is `null` there.
+//! Decode the signed transaction with the network selected by the wallet.
 
-use ledger_core::transaction_kinds::Transaction;
 use ledger_core::{
-    AccountDefinition, Action, Authorization, DecodeError, DefinitionChange, RecoveryDelay,
+    AccountPolicy, Action, Authorization, DecodeError, NetworkId, PolicyRef, Transaction, Triplet,
     decode_exact,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::hex_bytes::to_hex;
 
-/// A decoded transaction. Amounts are decimal strings, hashes, addresses and keys `0x` hex.
+/// Decoded signed transaction for the wallet inspector, including byte counts and verification.
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct TransactionView {
-    /// The hash of the body under the action's tag.
     pub hash: String,
-    /// The number of the body's format.
     pub version: u8,
-    /// The id of the network the transaction is for.
-    pub network: u64,
-    /// The account that pays.
     pub sender: String,
-    /// The sender's nonce the action uses.
     pub nonce: u64,
-    /// The most the action pays per unit of gas.
     pub price: String,
-    /// The most of `price` per unit of gas that goes to the producer.
     pub priority: String,
-    /// Who signs: `owner`, `both` (the owner and the guardian) or `guardian`.
-    pub signer_set: String,
-    /// What the action does: `transfers`, `change_definition` or `alert`.
     pub action: &'static str,
-    /// The transfers of an action of transfers, in order; empty for any other action.
+    pub triplet_index: Option<u8>,
     pub transfers: Vec<TransferView>,
-    /// The fields a definition change sets; `None` for any other action.
-    pub change: Option<ChangeView>,
-    /// The level an alert sets, 0 to 3; `None` for any other action.
+    pub proposed_config: Option<PolicyView>,
+    /// Alert delay tag, with zero to clear. Absent for other actions.
     pub alert_level: Option<u8>,
-    /// The body's metadata as `0x` hex; `None` for none.
     pub metadata: Option<String>,
-    /// The owner's signature; `None` for a recovery, which the guardian signs alone.
-    pub owner: Option<SignerView>,
-    /// The guardian's signature; `None` where the transaction carries none.
-    pub custody: Option<SignerView>,
-    /// Whether the signatures are good as far as the transaction alone says
-    /// (`Transaction::verify_signatures`): each verifies on the hash under its own key, the
-    /// guardian signs when required. Execution checks key membership against state.
+    pub sender_signers: Vec<SignerView>,
+    pub guardian_signers: Vec<SignerView>,
+    /// Whether all signatures verify for the selected network. Account rules are checked by the node.
     pub signatures_verify: bool,
-    /// Bytes of the encoded body.
     pub body_bytes: usize,
-    /// Bytes of the whole encoding.
     pub transaction_bytes: usize,
 }
 
-/// One transfer of a [`TransactionView`].
+/// One transfer destination with a decimal amount.
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct TransferView {
-    /// The recipient's address.
     pub recipient: String,
-    /// The amount, a decimal string.
     pub amount: String,
 }
 
-/// The fields of a definition: the keys and their threshold, the three delays, the
-/// watchtowers and the guardian. The page sends one back, as the node API's
-/// `config.in_force` gives it in camel case, to price a config change against it.
+/// Complete proposed policy in the order the wallet signs and displays.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct DefinitionView {
-    /// The hashes of the keys that may sign for the account, in increasing order.
-    pub key_hashes: Vec<String>,
-    /// How many of those keys must sign.
-    pub threshold: u8,
-    /// How long a transfer waits, in seconds; 0 for none.
-    pub transfer_delay_seconds: u64,
-    /// How long a change the owner alone signs waits, in seconds.
-    pub owner_delay_seconds: u64,
-    /// How long a change the guardian alone signs waits, in seconds; `None` for never.
-    pub recovery_delay_seconds: Option<u64>,
-    /// The accounts whose alerts make the account's transfers wait longer.
-    pub watchtowers: Vec<String>,
-    /// The account that co-signs; `None` for none.
+pub struct PolicyView {
+    pub keys: Vec<LogicalKeyView>,
+    pub transfer_triplets: Vec<TripletView>,
+    pub change_config_triplets: Vec<TripletView>,
     pub guardian: Option<String>,
+    pub watchers: Vec<String>,
+    pub threshold_as_guardian: Option<u8>,
+    pub threshold_as_watcher: Option<u8>,
 }
 
-/// The fields a definition change sets; each `None` is a field the change leaves as it is. A
-/// field the page leaves out of the JSON it sends is `None` too.
+/// One logical key with its scheme slots in protocol selection order.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ChangeView {
-    pub key_hashes: Option<Vec<String>>,
-    pub threshold: Option<u8>,
-    pub transfer_delay_seconds: Option<u64>,
-    pub owner_delay_seconds: Option<u64>,
-    pub recovery_delay: Option<RecoveryChange>,
-    pub watchtowers: Option<Vec<String>>,
-    pub guardian: Option<GuardianChange>,
+pub struct LogicalKeyView {
+    pub slots: Vec<KeyView>,
 }
 
-/// The recovery delay a change sets: `{"after": seconds}`, or `"never"`, which turns recovery
-/// off. A plain `null` could not tell "never" from a field the change leaves as it is.
+/// One signature scheme and its full public key.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub enum RecoveryChange {
-    After(u64),
-    Never,
+pub struct KeyView {
+    /// Numeric tag of the signature scheme on the wire.
+    pub scheme_type: u8,
+    pub public_key: String,
 }
 
-/// What a change does to the guardian: `{"set": address}`, or `"clear"`. A plain `null` could
-/// not tell a cleared guardian from a field the change leaves as it is.
+/// Signature requirements and base delay for one transfer or policy change row.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub enum GuardianChange {
-    Set(String),
-    Clear,
+pub struct TripletView {
+    pub guardian_required: bool,
+    pub owner_threshold: u8,
+    /// Base delay as the protocol delay tag, with zero for immediate execution.
+    pub delay: u8,
 }
 
-/// One signature of a [`TransactionView`].
+/// One signer in the authorization, with the encoded signature length.
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct SignerView {
-    /// The signature scheme, as its standard names it.
     pub scheme: &'static str,
-    /// The public key that signed.
     pub public_key: String,
-    /// The key's hash: what an account's definition lists.
     pub key_hash: String,
-    /// Bytes of the signature.
     pub signature_bytes: usize,
 }
 
-/// The transaction `raw` encodes, read for display.
+/// Decode on the selected network and check each signature against the resulting hash.
 ///
 /// # Errors
 ///
-/// The [`DecodeError`] of a truncated, non-canonical or over-long encoding: the node refuses
-/// such bytes before any rule runs.
-pub fn view_transaction(raw: &[u8]) -> Result<TransactionView, DecodeError> {
-    let transaction: Transaction = decode_exact(raw)?;
-    let signatures_verify = transaction.verify_signatures().is_ok();
-    let hash = to_hex(transaction.tx_hash().as_bytes());
-    let Transaction::Action {
-        body,
-        authorization,
-    } = transaction;
-    let body_bytes = body.encoded_len();
-    let (action, transfers, change, alert_level) = match &body.action {
-        Action::Transfers(transfers) => (
-            "transfers",
-            transfers
+/// Returns the ledger error on malformed or trailing bytes.
+pub fn view_transaction(raw: &[u8], network: NetworkId) -> Result<TransactionView, DecodeError> {
+    let tx: Transaction = decode_exact(raw)?;
+    let hash = tx.tx_hash(network);
+    let body = &tx.body;
+    let auth = &tx.authorization;
+    let (action, triplet_index, transfers, proposed_config, alert_level) = match &body.payload {
+        Action::Transfer(index, items) => (
+            "transfer",
+            Some(index.get()),
+            items
                 .as_slice()
                 .iter()
-                .map(|transfer| TransferView {
-                    recipient: to_hex(transfer.recipient.as_bytes()),
-                    amount: transfer.amount.to_string(),
+                .map(|line| TransferView {
+                    recipient: to_hex(line.recipient.as_bytes()),
+                    amount: line.amount.to_string(),
                 })
                 .collect(),
             None,
             None,
         ),
-        Action::ChangeDefinition(change) => (
-            "change_definition",
+        Action::ChangeConfig(index, proposal) => (
+            "change_config",
+            Some(index.get()),
             Vec::new(),
-            Some(change_view(change)),
+            Some(policy_view(proposal)),
             None,
         ),
-        Action::Alert(level) => ("alert", Vec::new(), None, Some(level.number())),
+        Action::Alert(level) => ("alert", None, Vec::new(), None, Some(level.tag())),
     };
     Ok(TransactionView {
-        hash,
+        hash: to_hex(hash.as_bytes()),
         version: body.version.number(),
-        network: body.network.0,
         sender: to_hex(body.sender.as_bytes()),
         nonce: *body.nonce,
         price: body.price.to_string(),
         priority: body.priority.to_string(),
-        signer_set: body.signer_set.to_string(),
         action,
+        triplet_index,
         transfers,
-        change,
+        proposed_config,
         alert_level,
-        metadata: body
-            .metadata
-            .as_ref()
-            .map(|metadata| to_hex(metadata.as_bytes())),
-        owner: authorization.owner().map(signer_view),
-        custody: authorization.custodian().map(signer_view),
-        signatures_verify,
-        body_bytes,
+        metadata: body.metadata.as_ref().map(|data| to_hex(data.as_bytes())),
+        sender_signers: auth.sender().iter().map(signer_view).collect(),
+        guardian_signers: auth.guardian().iter().map(signer_view).collect(),
+        signatures_verify: tx.num_signatures() > 0
+            && auth
+                .entries()
+                .all(|(_, sig)| sig.verify_tx_signature(&hash).is_ok()),
+        body_bytes: body.encoded_len(),
         transaction_bytes: raw.len(),
     })
 }
 
-fn recovery_seconds(delay: RecoveryDelay) -> Option<u64> {
-    match delay {
-        RecoveryDelay::Never => None,
-        RecoveryDelay::After(seconds) => Some(seconds),
-    }
-}
-
-/// `definition`'s fields, as [`DefinitionView`] shows them.
-pub fn definition_view(definition: &AccountDefinition) -> DefinitionView {
-    DefinitionView {
-        key_hashes: definition
-            .key_hashes()
+/// Export a ledger policy without changing the order of keys, slots, triplets or watchers.
+pub fn policy_view(policy: &AccountPolicy) -> PolicyView {
+    let active = PolicyRef::Stored(policy);
+    let rows = |items: &[Triplet]| {
+        items
             .iter()
-            .map(|key_hash| to_hex(key_hash.as_bytes()))
-            .collect(),
-        threshold: definition.threshold(),
-        transfer_delay_seconds: definition.transfer_delay_seconds(),
-        owner_delay_seconds: definition.owner_delay_seconds(),
-        recovery_delay_seconds: recovery_seconds(definition.recovery_delay()),
-        watchtowers: definition
-            .watchtowers()
+            .map(|row| TripletView {
+                guardian_required: row.guardian_required(),
+                owner_threshold: row.owner_threshold(),
+                delay: row.delay().tag(),
+            })
+            .collect()
+    };
+    PolicyView {
+        keys: policy
+            .keys()
             .iter()
-            .map(|watchtower| to_hex(watchtower.as_bytes()))
+            .map(|key| LogicalKeyView {
+                slots: key
+                    .slots()
+                    .map(|slot| KeyView {
+                        scheme_type: slot.scheme().tag(),
+                        public_key: to_hex(slot.as_bytes()),
+                    })
+                    .collect(),
+            })
             .collect(),
-        guardian: definition
-            .guardian()
-            .map(|guardian| to_hex(guardian.as_bytes())),
-    }
-}
-
-pub fn change_view(change: &DefinitionChange) -> ChangeView {
-    ChangeView {
-        key_hashes: change.key_hashes.as_ref().map(|key_hashes| {
-            key_hashes
-                .as_slice()
-                .iter()
-                .map(|key_hash| to_hex(key_hash.as_bytes()))
-                .collect()
-        }),
-        threshold: change.threshold,
-        transfer_delay_seconds: change.transfer_delay_seconds,
-        owner_delay_seconds: change.owner_delay_seconds,
-        recovery_delay: change.recovery_delay.map(|delay| match delay {
-            RecoveryDelay::Never => RecoveryChange::Never,
-            RecoveryDelay::After(seconds) => RecoveryChange::After(seconds),
-        }),
-        watchtowers: change.watchtowers.as_ref().map(|watchtowers| {
-            watchtowers
-                .as_slice()
-                .iter()
-                .map(|watchtower| to_hex(watchtower.as_bytes()))
-                .collect()
-        }),
-        guardian: change.guardian.map(|guardian| match guardian {
-            Some(address) => GuardianChange::Set(to_hex(address.as_bytes())),
-            None => GuardianChange::Clear,
-        }),
+        transfer_triplets: rows(active.transfer_triplets()),
+        change_config_triplets: rows(active.change_config_triplets()),
+        guardian: active.guardian().map(|id| to_hex(id.as_bytes())),
+        watchers: active
+            .watchers()
+            .iter()
+            .map(|id| to_hex(id.as_bytes()))
+            .collect(),
+        threshold_as_guardian: active.threshold_as_guardian(),
+        threshold_as_watcher: active.threshold_as_watcher(),
     }
 }
 

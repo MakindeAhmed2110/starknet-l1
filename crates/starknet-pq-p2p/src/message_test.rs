@@ -79,8 +79,8 @@ fn every_message_round_trips() {
         Message::GetListedTxs(vec![]),
         Message::Bodies(BodiesReply {
             bodies: vec![
-                transaction(1, 0, 5, 2, 10).body(),
-                transaction(2, 3, 1, 1, 7).body(),
+                transaction(1, 0, 5, 2, 10).body.clone(),
+                transaction(2, 3, 1, 1, 7).body.clone(),
             ],
             not_found: vec![TxHash::from([17; 32])],
         }),

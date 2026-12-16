@@ -3,21 +3,15 @@
  * answers a transaction it must not take, and the answer the node's admission rules give for
  * each (`docs/DEVNET.md`, the API's errors).
  *
- * A chain block never holds a transaction that fails: the node refuses it when it is submitted,
- * so the refusal is what a fault shows. `spq_submitTransaction` checks a submission in this
- * order: the bytes decode; the signature verifies (the API checks it before handing the
- * transaction to the node); the node holds this very transaction already, which it answers with
- * where it is; no block could ever include it (a zero amount); the nonce; the signer set the
- * account allows (`SIGNER_SET_NOT_ALLOWED`); a config change that blocks its transfers
- * (`TRANSFER_BLOCKED`); the balance; the replacement margin against the account's pool
- * transaction.
+ * The RPC checks the encoding, body and signatures. Admission checks the nonce,
+ * selected policy row, pending changes, balance and any competing submission.
  */
 
 import { MAX_AMOUNT } from "./amounts";
 import type { AlertFaultId } from "./alerts";
 import type { ChangeFaultId } from "./configChange";
 import type { SubmitOutcome } from "./nodeApi";
-import type { TransferRequest } from "./signer/protocol";
+import type { ActionPreview, TransferRequest } from "./signer/protocol";
 
 export type FaultId =
   | "none"
@@ -77,7 +71,7 @@ export const FAULTS: readonly Fault[] = [
     label: "Without the guardian",
     detail: "Signed by the owner alone, on an account whose guardian co-signs its transfers.",
   },
-  { id: "badSignature", label: "Broken signature", detail: "The last bit of the last signature flipped." },
+  { id: "badSignature", label: "Broken signature", detail: "One bit of the last signature flipped." },
   { id: "truncated", label: "Truncated bytes", detail: "The encoding without its last byte." },
   { id: "trailingByte", label: "A byte too many", detail: "The encoding with a zero byte after it." },
 ];
@@ -133,9 +127,8 @@ export function applyFault(id: FaultId, request: TransferRequest, context: Fault
 export function tamperRaw(id: FaultId | ChangeFaultId | AlertFaultId, raw: string): string {
   switch (id) {
     case "badSignature": {
-      // The last signature ends the encoding: the owner's, or with a guardian the guardian's
-      // (the signer's test `the_owner_s_signature_ends_the_encoding`).
-      const at = raw.length - 2;
+      // The penultimate byte is in the last signature with or without a trailing empty role.
+      const at = raw.length - 4;
       const byte = Number.parseInt(raw.slice(at, at + 2), 16);
       return raw.slice(0, at) + (byte ^ 1).toString(16).padStart(2, "0") + raw.slice(at + 2);
     }
@@ -184,15 +177,13 @@ export interface ActionChecks {
 }
 
 /**
- * The node's answer to a transaction, from its checks in their order: the bytes, the signature
- * (the API verifies it before the node reads any state), a check of the body alone, the nonce,
- * the action's own rules, the balance, and the margin over the pool transaction it replaces.
- * The first that fails names the refusal.
+ * Predict the RPC result in check order. Body checks run before signatures.
+ * The first failing check names the refusal.
  */
 export function expectActionAnswer(checks: ActionChecks): Expectation {
   if (checks.bytes === "malformed") return refused("MALFORMED_TRANSACTION", "Refused: the bytes do not decode.");
-  if (checks.bytes === "badSignature") return refused("INVALID_SIGNATURE", "Refused: the signature does not verify.");
   if (checks.beforeNonce !== undefined) return checks.beforeNonce;
+  if (checks.bytes === "badSignature") return refused("INVALID_SIGNATURE", "Refused: the signature does not verify.");
   if (checks.sentNonce < checks.accountNonce) return refused("NONCE_EXPIRED", "Refused: the account already used this nonce.");
   if (checks.sentNonce > checks.accountNonce) return refused("NONCE_AHEAD", "Refused: the nonce is ahead of the account's.");
   if (checks.rule !== undefined) return checks.rule;
@@ -207,16 +198,12 @@ export function expectActionAnswer(checks: ActionChecks): Expectation {
   return checks.accepted ?? { accepts: true, refusals: [], text: "Accepted." };
 }
 
-/**
- * What the node should answer `request` (as signed, with the fault `id`), sent by an account at
- * `context`, where `covered` says whether its balance covers the amounts and the most the fee can
- * be.
- */
+/** Admission covers just the fee when the payment will wait for release. */
 export function expectAnswer(
   id: FaultId,
   request: TransferRequest,
   context: FaultContext,
-  covered: boolean,
+  preview: Pick<ActionPreview, "balanceAfter" | "waits">,
 ): Expectation {
   return expectActionAnswer({
     bytes: id === "truncated" || id === "trailingByte" ? "malformed" : id === "badSignature" ? "badSignature" : undefined,
@@ -229,14 +216,14 @@ export function expectAnswer(
     rule:
       id === "withoutGuardian"
         ? refused(
-            "SIGNER_SET_NOT_ALLOWED",
-            "Refused: on an account with a guardian, the owner and the guardian sign a transfer together.",
+            "SIGNATURE_COUNT_MISMATCH",
+            "Refused: the selected transfer rule requires a guardian signature.",
           )
         : context.transfersBlocked
           ? refused("TRANSFER_BLOCKED", "Refused: a config change of this account waits, and blocks its transfers until it is due.")
           : undefined,
-    covered,
-    balanceCovers: "the amounts and the fee",
+    covered: preview.balanceAfter !== null,
+    balanceCovers: preview.waits ? "the fee" : "the amounts and the fee",
     hasPending: context.hasPending,
     accepted:
       BigInt(request.price) < BigInt(context.nextBasePrice)

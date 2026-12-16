@@ -11,6 +11,7 @@
 //! is deterministic.
 
 use core::fmt;
+use std::cell::LazyCell;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,12 +19,13 @@ use std::time::Duration;
 use ledger_core::transaction::total_amount;
 use ledger_core::transaction_kinds::Transaction;
 use ledger_core::{
-    AccountDefinition, AccountRecord, Action, ActionBody, Address, Amount, BoundedVec, BySignerSet,
-    ConfigInForce, DefinitionChange, GasPrice, KeyHash, Metadata, NetworkId, Nonce,
-    NumRequiredSignatures, RecoveryDelay, SigningError, SigningKey, TransactionVersion, Transfer,
-    Transfers, TxHash, action_max_cost, action_max_gas, max_fee, num_required_signatures,
+    AccountPolicy, AccountRecord, Action, ActionBody, Address, Amount, Delay, GasPrice, KeyHash,
+    Metadata, NetworkId, Nonce, PolicyRef, RoleLists, SigningError, SigningKey, TransactionVersion,
+    Transfer, Transfers, Triplet, TripletIndex, TxHash, action_max_cost, action_max_gas, max_fee,
+    num_required_signatures,
 };
 use starknet_pq_metrics::histogram::Histogram;
+use starknet_pq_p2p::node::ConfigAtTip;
 use starknet_pq_p2p::transfer_status::{DelayedState, DelayedStatus};
 
 /// The buckets of [`WalletTimings::inclusion`], in milliseconds: 1 second to 10 minutes.
@@ -63,18 +65,14 @@ pub struct Payment {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Order {
     Pay(Payment),
-    /// Install the wallet account's definition with an owner-signed change at nonce zero.
+    /// Install the wallet account's policy with an owner-signed change at nonce zero.
     Configure {
         price: GasPrice,
         priority: GasPrice,
     },
-    /// A config change that changes nothing, signed by the account's owner alone, at `price`
-    /// and `priority` as in a [`Payment`]. Like every change it raises the account's cancel
-    /// count, which cancels the account's delayed transfers that await their release. The node
-    /// refuses the account's transfers until the change is due: an owner delay after its block,
-    /// or later while an alert holds it. The wallet
-    /// sends nothing from the account while the account's config in force at the node's tip
-    /// has it pending ([`Wallet::observe_config`]).
+    /// Resubmit the active policy with the first change row one owner can sign alone. Its new
+    /// cancellation count prevents earlier queued payments. The wallet waits
+    /// for activation before sending more orders ([`Wallet::observe_config`]).
     Cancel {
         price: GasPrice,
         priority: GasPrice,
@@ -95,10 +93,9 @@ pub enum Order {
     /// A recovery, at `price` and `priority` as in a [`Payment`]: a config change that makes the
     /// account's recovery key ([`WalletAccount::with_recovery_key`]) its one key, at a threshold
     /// of 1, signed alone by the guardian the account's config in force names, which must be
-    /// the one the wallet holds a key of, under a config whose recovery delay is not "never".
-    /// Like every change it cancels the account's delayed transfers and blocks its transfers
-    /// until it is due: a recovery delay after its block,
-    /// or later while an alert holds it. The account pays its fee. The wallet sends
+    /// the one the wallet holds a key of. The selected guardian-only row determines
+    /// the base wait. Any applicable watcher raises can extend it. The account pays the fee.
+    /// The wallet sends
     /// nothing from the account while the account's config in force at the node's tip has it
     /// pending, and signs the account's orders with the recovery key once that config lists it
     /// ([`Wallet::observe_config`]).
@@ -148,16 +145,22 @@ pub enum OrderError {
     /// wallet last observed it, lists none of the keys the wallet holds for it: the node would
     /// refuse the guardian's signature.
     NoGuardianKeyInForce,
+    /// The named account has disabled guardian signatures.
+    GuardianDisabled,
     /// The account's guardian is an account of the wallet whose own config in force, as the
     /// wallet last observed it, asks for `threshold` signatures, more than 1, and the wallet
     /// signs for the guardian with one key: the node would refuse the guardian's signature.
     GuardianThresholdInForceAboveOne { threshold: u8 },
     /// A recovery of an account whose config in force names no guardian, the one signer of a
-    /// recovery. Such a config has a recovery delay of "never" too.
+    /// recovery. Such a config has no guardian-only change row too.
     NoGuardian,
-    /// A recovery of an account whose config in force has a recovery delay of "never": the
+    /// No change row allows cancellation with one owner key and no guardian.
+    NoCancelRow,
+    /// A recovery of an account whose config in force has no guardian-only change row: the
     /// node refuses every recovery of it.
     RecoveryOff,
+    /// A threshold in the proposed policy cannot be met by the one recovery key.
+    RecoveryThresholdAboveOne,
     /// The scheme's signing failed.
     Signing,
 }
@@ -175,7 +178,7 @@ impl fmt::Display for OrderError {
             }
             Self::SetupRequired => write!(
                 formatter,
-                "install the requested definition at nonce zero first"
+                "install the requested policy at nonce zero first"
             ),
             Self::AlreadyUsed => write!(formatter, "setup requires nonce zero"),
             Self::NoRecoveryKey => write!(formatter, "the wallet holds no recovery key"),
@@ -193,6 +196,9 @@ impl fmt::Display for OrderError {
                 "the account's config in force names the guardian {named}, and the wallet holds \
                  no key of it"
             ),
+            Self::GuardianDisabled => {
+                formatter.write_str("the named account has disabled guardian signatures")
+            }
             Self::NoGuardianKeyInForce => write!(
                 formatter,
                 "the guardian's config in force lists no key the wallet holds"
@@ -206,10 +212,15 @@ impl fmt::Display for OrderError {
                 formatter,
                 "the account's config in force names no guardian to sign a recovery"
             ),
+            Self::NoCancelRow => {
+                formatter.write_str("no change row allows cancellation with one owner key alone")
+            }
             Self::RecoveryOff => write!(
                 formatter,
-                "the account's config in force has a recovery delay of never"
+                "the account's config in force has no guardian-only change row"
             ),
+            Self::RecoveryThresholdAboveOne => formatter
+                .write_str("the replacement policy requires more than the one recovery key"),
             Self::Signing => write!(formatter, "signing failed"),
         }
     }
@@ -254,12 +265,10 @@ struct Sent {
     confirmed: bool,
     /// Whether its time to inclusion is in the wallet's timings.
     inclusion_timed: bool,
-    /// Whether it is a delayed transfer: a transfer of an account whose transfers wait, so its
-    /// block requests it and a later block's release phase releases or drops it.
-    waits: bool,
-    /// While it is confirmed and `waits`: where it stands at the tip, as the node last said.
-    /// `None` while the node has said nothing of it, or that the current chain holds no
-    /// request of it.
+    /// A nonzero base delay guarantees a queue entry even without watcher alerts.
+    base_delayed: bool,
+    /// A watched transfer reserves its amount until the node reports its inclusion result.
+    /// Once observed, only a queued transfer has a delayed state.
     delayed_state: Option<DelayedState>,
     /// While it has ended: its account's nonce when the wallet saw the block that ended it
     /// end it, set again when a reorg has another block end it. Its account may have used
@@ -272,7 +281,15 @@ impl Sent {
     /// Whether it is a delayed transfer the chain includes that no release phase has released
     /// or dropped: its amounts are in its account's balance, promised to it.
     fn awaits_release(&self) -> bool {
-        self.confirmed && self.waits && self.end().is_none()
+        self.confirmed
+            && match self.delayed_state {
+                Some(state) => state == DelayedState::Waiting,
+                None => self.base_delayed,
+            }
+    }
+
+    fn confirmed_transfer(&self) -> bool {
+        self.confirmed && matches!(self.transaction.body.payload, Action::Transfer(..))
     }
 
     /// The nonce from which `keep_nonces` counts, at `nonce`: its own, or the account's nonce
@@ -305,17 +322,17 @@ pub enum TransferEnd {
     Dropped,
 }
 
-/// Why a key and a definition do not make an account the wallet can send from.
+/// Why a key and a policy do not make an account the wallet can send from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WalletAccountError {
-    /// The definition does not list the hash of the key, `key_hash`.
-    KeyNotInDefinition { key_hash: KeyHash },
-    /// The definition asks for `threshold` signatures, and the wallet signs with one key.
+    /// The policy omits the key identified by `key_hash`.
+    KeyNotInPolicy { key_hash: KeyHash },
+    /// The policy asks for `threshold` signatures, and the wallet signs with one key.
     ThresholdAboveOne { threshold: u8 },
-    /// The definition names `guardian`, which co-signs every transfer, and the wallet was
+    /// The policy names `guardian`, which co-signs every transfer, and the wallet was
     /// given no key of it.
     NoGuardianKey { guardian: Address },
-    /// The guardian the wallet was given, at `given`, is not the one the definition names:
+    /// The guardian the wallet was given, at `given`, is not the one the policy names:
     /// `named`, or none.
     NotTheGuardian {
         named: Option<Address>,
@@ -323,26 +340,25 @@ pub enum WalletAccountError {
     },
     /// A recovery key for an account with no guardian, the one signer of a recovery.
     RecoveryKeyWithoutGuardian,
-    /// A recovery key for an account whose requested definition has a recovery delay of
-    /// "never": no recovery of it is valid.
+    /// A recovery key requires a guardian-only change triplet.
     RecoveryOff,
 }
 
 impl fmt::Display for WalletAccountError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::KeyNotInDefinition { key_hash } => write!(
+            Self::KeyNotInPolicy { key_hash } => write!(
                 formatter,
-                "the requested definition does not list the key, whose hash is {key_hash}"
+                "the requested policy does not list the key, whose hash is {key_hash}"
             ),
             Self::ThresholdAboveOne { threshold } => write!(
                 formatter,
-                "the requested definition asks for {threshold} signatures, and the wallet signs \
+                "the requested policy asks for {threshold} signatures, and the wallet signs \
                  with one key"
             ),
             Self::NoGuardianKey { guardian } => write!(
                 formatter,
-                "the requested definition names the guardian {guardian}, and the wallet holds no \
+                "the requested policy names the guardian {guardian}, and the wallet holds no \
                  key of it"
             ),
             Self::NotTheGuardian {
@@ -350,18 +366,18 @@ impl fmt::Display for WalletAccountError {
                 given,
             } => write!(
                 formatter,
-                "the requested definition names the guardian {named}, not {given}"
+                "the requested policy names the guardian {named}, not {given}"
             ),
             Self::NotTheGuardian { named: None, given } => write!(
                 formatter,
-                "the requested definition names no guardian, and {given} was given as one"
+                "the requested policy names no guardian, and {given} was given as one"
             ),
             Self::RecoveryKeyWithoutGuardian => {
                 write!(formatter, "the account has no guardian to sign a recovery")
             }
             Self::RecoveryOff => write!(
                 formatter,
-                "the requested definition has a recovery delay of never"
+                "the requested policy has no guardian-only change row"
             ),
         }
     }
@@ -369,11 +385,11 @@ impl fmt::Display for WalletAccountError {
 
 impl std::error::Error for WalletAccountError {}
 
-/// A key and the definition to install with [`Order::Configure`]. Until that change takes
-/// effect the account signs under its initial definition.
+/// A key and the policy to install with [`Order::Configure`]. Until that change takes
+/// effect the account signs under its initial policy.
 pub struct WalletAccount {
     key: Arc<SigningKey>,
-    definition: AccountDefinition,
+    policy: AccountPolicy,
     guardian: Option<Guardian>,
 }
 
@@ -382,54 +398,54 @@ impl WalletAccount {
     ///
     /// # Errors
     ///
-    /// The definition does not list the key's hash, asks for more than one
+    /// The policy does not list the key, asks for more than one
     /// signature (the wallet signs with this key alone), or names a guardian, whose signature
     /// every transfer of the account needs ([`Self::with_guardian`]).
     pub fn new(
         key: impl Into<Arc<SigningKey>>,
-        definition: AccountDefinition,
+        policy: AccountPolicy,
     ) -> Result<Self, WalletAccountError> {
-        if let Some(guardian) = definition.guardian() {
+        if let Some(guardian) = PolicyRef::Stored(&policy).guardian() {
             return Err(WalletAccountError::NoGuardianKey { guardian });
         }
         let key = key.into();
-        check_signs_alone(&key, &definition)?;
+        check_signs_alone(&key, &policy)?;
         Ok(Self {
             key,
-            definition,
+            policy,
             guardian: None,
         })
     }
 
     /// The account at the hash of `key`, signed for by `key`, whose guardian is the
     /// wallet account `guardian`: its key co-signs every payment, which is signed by `both`,
-    /// while the account's config in force names it. The wallet takes the definition `guardian`
+    /// while the account's config in force names it. The wallet takes the policy `guardian`
     /// requests as the guardian's config in force, unless `guardian` is one of the wallet's
     /// accounts too, whose config in force the wallet observes.
     ///
     /// # Errors
     ///
-    /// The definition does not list the key's hash, asks for more than one
+    /// The policy does not list the key, asks for more than one
     /// signature, or does not name `guardian`'s address as its guardian.
     pub fn with_guardian(
         key: impl Into<Arc<SigningKey>>,
-        definition: AccountDefinition,
+        policy: AccountPolicy,
         guardian: &Self,
     ) -> Result<Self, WalletAccountError> {
         let given = guardian.address();
-        let named = definition.guardian();
+        let named = PolicyRef::Stored(&policy).guardian();
         if named != Some(given) {
             return Err(WalletAccountError::NotTheGuardian { named, given });
         }
         let key = key.into();
-        check_signs_alone(&key, &definition)?;
+        check_signs_alone(&key, &policy)?;
         Ok(Self {
             key,
-            definition,
+            policy,
             guardian: Some(Guardian {
                 key: Arc::clone(&guardian.key),
                 address: given,
-                definition: guardian.definition.clone(),
+
                 recovery: None,
             }),
         })
@@ -441,8 +457,7 @@ impl WalletAccount {
     /// # Errors
     ///
     /// [`WalletAccountError::RecoveryKeyWithoutGuardian`] for an account with no guardian, and
-    /// [`WalletAccountError::RecoveryOff`] for one whose requested definition has a recovery
-    /// delay of "never".
+    /// [`WalletAccountError::RecoveryOff`] for one without a guardian-only change row.
     pub fn with_recovery_key(
         mut self,
         recovery_key: impl Into<Arc<SigningKey>>,
@@ -450,7 +465,7 @@ impl WalletAccount {
         let Some(guardian) = &mut self.guardian else {
             return Err(WalletAccountError::RecoveryKeyWithoutGuardian);
         };
-        if self.definition.recovery_delay() == RecoveryDelay::Never {
+        if recovery_row(&self.policy).is_none() {
             return Err(WalletAccountError::RecoveryOff);
         }
         guardian.recovery = Some(Recovery {
@@ -475,26 +490,25 @@ impl WalletAccount {
         self.key.address()
     }
 
-    /// The definition requested by [`Order::Configure`].
-    pub fn definition(&self) -> &AccountDefinition {
-        &self.definition
+    /// The policy requested by [`Order::Configure`].
+    pub fn policy(&self) -> &AccountPolicy {
+        &self.policy
     }
 
-    /// Whether payments wait under the requested definition.
+    /// Whether payments wait under the requested policy.
     pub fn transfers_wait(&self) -> bool {
-        self.definition.transfer_delay_seconds() > 0
+        PolicyRef::Stored(&self.policy).transfer_triplets()[0].delay() != Delay::Zero
     }
 }
 
 /// The guardian of a wallet account, as the wallet signs for it: its key, which signs alone,
-/// and the definition it requests. When the guardian is not an account of the wallet, the
-/// wallet does not read its config in force: it signs with this key and takes this definition
+/// and the policy it requests. When the guardian is not an account of the wallet, the
+/// wallet does not read its config in force: it signs with this key and takes this policy
 /// as that config. When it is one, the wallet signs as the guardian's own config in force asks
 /// instead ([`Wallet::observe_config`]).
 struct Guardian {
     key: Arc<SigningKey>,
     address: Address,
-    definition: AccountDefinition,
     /// What a recovery the guardian signs does ([`Order::Recover`]); `None` when the wallet
     /// sends no recovery of the account.
     recovery: Option<Recovery>,
@@ -506,24 +520,40 @@ struct Recovery {
     key: Arc<SigningKey>,
 }
 
-/// Checks that `key` signs for an account of `definition` alone: the definition lists its hash,
+/// The first change row a guardian can sign alone.
+fn recovery_row(policy: &AccountPolicy) -> Option<TripletIndex> {
+    change_row(policy, |row| {
+        row.guardian_required() && row.owner_threshold() == 0
+    })
+}
+
+fn change_row(policy: &AccountPolicy, matches: impl Fn(&Triplet) -> bool) -> Option<TripletIndex> {
+    let index = PolicyRef::Stored(policy)
+        .change_config_triplets()
+        .iter()
+        .position(matches)?;
+    TripletIndex::new(u8::try_from(index).expect("at most six change rows"))
+}
+
+/// Checks that `key` signs for an account of `policy` alone: the policy lists the key,
 /// at a threshold of 1.
-fn check_signs_alone(
-    key: &SigningKey,
-    definition: &AccountDefinition,
-) -> Result<(), WalletAccountError> {
+fn check_signs_alone(key: &SigningKey, policy: &AccountPolicy) -> Result<(), WalletAccountError> {
     let key_hash = key.public_key().key_hash();
-    if !definition.key_hashes().contains(&key_hash) {
-        return Err(WalletAccountError::KeyNotInDefinition { key_hash });
+    if !policy
+        .keys()
+        .iter()
+        .any(|logical| logical.slots().any(|slot| slot == key.public_key()))
+    {
+        return Err(WalletAccountError::KeyNotInPolicy { key_hash });
     }
-    let threshold = definition.threshold();
-    if threshold != 1 {
+    let threshold = PolicyRef::Stored(policy).transfer_triplets()[0].owner_threshold();
+    if threshold > 1 {
         return Err(WalletAccountError::ThresholdAboveOne { threshold });
     }
     Ok(())
 }
 
-/// One account: its key and requested definition, what the node's state says about it, and what was
+/// One account: its key and requested policy, what the node's state says about it, and what was
 /// sent from it.
 struct Account {
     account: WalletAccount,
@@ -532,28 +562,21 @@ struct Account {
     record: AccountRecord,
     sent: BTreeMap<u64, Sent>,
     /// The last observation, initially the single key at this address.
-    config_in_force: ConfigInForce,
+    config_in_force: ConfigAtTip,
 }
 
 impl Account {
-    /// The definition the account's orders are signed under: that of its config in force, as
+    /// The policy the account's orders are signed under: that of its config in force, as
     /// the wallet last observed it.
-    fn config_in_force(&self) -> &AccountDefinition {
-        &self.config_in_force.definition
+    fn config_in_force(&self) -> PolicyRef<'_> {
+        self.config_in_force
+            .active
+            .as_ref()
+            .map_or(PolicyRef::Initial, PolicyRef::Stored)
     }
 
-    /// The key that signs for the account alone under its config in force: its original key
-    /// or its recovery key, whichever that config lists, the original key first.
-    ///
-    /// # Errors
-    ///
-    /// [`NoSoleKey`] when the config asks for more than one signature, or lists neither key.
-    fn key_in_force(&self) -> Result<&Arc<SigningKey>, NoSoleKey> {
-        let definition = self.config_in_force();
-        let threshold = definition.threshold();
-        if threshold != 1 {
-            return Err(NoSoleKey::ThresholdAboveOne { threshold });
-        }
+    fn key_in_force(&self) -> Option<&Arc<SigningKey>> {
+        let policy = self.config_in_force();
         let recovery_key = self
             .account
             .guardian
@@ -561,47 +584,14 @@ impl Account {
             .and_then(|guardian| Some(&guardian.recovery.as_ref()?.key));
         core::iter::once(&self.account.key)
             .chain(recovery_key)
-            .find(|key| {
-                definition
-                    .key_hashes()
-                    .contains(&key.public_key().key_hash())
-            })
-            .ok_or(NoSoleKey::NotListed)
-    }
-
-    /// [`Self::key_in_force`], for the account's own signature.
-    ///
-    /// # Errors
-    ///
-    /// [`OrderError::ThresholdInForceAboveOne`] when the account's config in force asks for
-    /// more than one signature, and [`OrderError::NoKeyInForce`] when it lists neither key.
-    fn owner_key(&self) -> Result<&Arc<SigningKey>, OrderError> {
-        self.key_in_force()
-            .map_err(|no_sole_key| match no_sole_key {
-                NoSoleKey::ThresholdAboveOne { threshold } => {
-                    OrderError::ThresholdInForceAboveOne { threshold }
-                }
-                NoSoleKey::NotListed => OrderError::NoKeyInForce,
+            .find(|key| match policy {
+                PolicyRef::Initial => key.address() == self.address,
+                PolicyRef::Stored(policy) => policy
+                    .keys()
+                    .iter()
+                    .any(|logical| logical.slots().any(|slot| slot == key.public_key())),
             })
     }
-}
-
-/// Why no key the wallet holds for an account signs for it alone under its config in force
-/// ([`Account::key_in_force`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum NoSoleKey {
-    /// The config asks for `threshold` signatures, more than 1.
-    ThresholdAboveOne { threshold: u8 },
-    /// The config lists none of the keys the wallet holds for the account.
-    NotListed,
-}
-
-/// The guardian that signs an order of an account, as the account's config in force names it:
-/// the key the wallet signs for it with, and the definition the node checks that key under,
-/// whose threshold the gas counts.
-struct GuardianSigner<'a> {
-    key: &'a Arc<SigningKey>,
-    definition: &'a AccountDefinition,
 }
 
 /// An order the wallet agreed to send, before its signature. Signing takes long
@@ -610,7 +600,9 @@ pub struct UnsignedOrder {
     body: ActionBody,
     /// The sum of the order's transfer amounts; zero for a change.
     amounts: Amount,
-    signers: OrderSigners,
+    owner: Option<Arc<SigningKey>>,
+    guardian: Option<Arc<SigningKey>>,
+    network: NetworkId,
 }
 
 impl UnsignedOrder {
@@ -622,25 +614,24 @@ impl UnsignedOrder {
     ///
     /// The scheme's signing failed.
     pub fn sign(self) -> Result<SignedOrder, OrderError> {
-        let tx_hash = self.body.action_hash();
-        let authorization = self.signers.try_map(|key| key.authorize_tx(&tx_hash))?;
-        let nonce = self.body.nonce;
+        let tx_hash = self.body.action_hash(self.network);
+        let sign = |key: Arc<SigningKey>| key.authorize_tx(&tx_hash);
+        let authorization = RoleLists::from_single_signers(
+            self.owner.map(sign).transpose()?,
+            self.guardian.map(sign).transpose()?,
+        );
         Ok(SignedOrder {
-            transaction: Transaction::Action {
-                body: Box::new(self.body),
+            nonce: self.body.nonce,
+            transaction: Transaction {
+                body: self.body,
                 authorization,
             },
-            nonce,
             amounts: self.amounts,
         })
     }
 }
 
-/// The keys that sign an order, one per signature of its body's signer set: the account's key
-/// that its config in force lists, the guardian's, or both.
-type OrderSigners = BySignerSet<Arc<SigningKey>>;
-
-/// A signed order, with the nonce of its account that it was signed at.
+/// A signed transaction ready to hand to the node.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SignedOrder {
     pub transaction: Transaction,
@@ -707,6 +698,10 @@ pub struct Wallet {
 }
 
 impl Wallet {
+    pub(crate) const fn network(&self) -> NetworkId {
+        self.config.network
+    }
+
     /// A wallet over `accounts`, numbered in that order. Every account starts with the record
     /// of an address the state does not know; [`Self::observe`] sets the real one.
     pub fn new(accounts: impl IntoIterator<Item = WalletAccount>, config: WalletConfig) -> Self {
@@ -719,7 +714,7 @@ impl Wallet {
                     account,
                     record: AccountRecord::default(),
                     sent: BTreeMap::new(),
-                    config_in_force: ConfigInForce::initial(address),
+                    config_in_force: ConfigAtTip::default(),
                 }
             })
             .collect();
@@ -788,12 +783,9 @@ impl Wallet {
     /// ([`Self::observe_config`]), has a pending change that is not due: the node refuses the
     /// account's transfers while it does, whoever sent the change and whatever holds it, its
     /// own due time or an alert. False until the wallet observes a config of the account, and
-    /// while the node holds none: an account that set no definition has no pending change.
+    /// while the node holds none: an account that set no policy has no pending change.
     fn change_pending(&self, account: usize) -> bool {
-        self.accounts[account]
-            .config_in_force
-            .pending_change
-            .is_some()
+        self.accounts[account].config_in_force.pending.is_some()
     }
 
     /// The account of the wallet at `address`, if it has one.
@@ -803,49 +795,33 @@ impl Wallet {
             .find(|account| account.address == address)
     }
 
-    /// The guardian that signs for account `account`, with its owner or alone: the one the
-    /// account's config in force, as last observed, names; `None` when that config names none.
-    /// A guardian that is an account of the wallet, the one the account was given or another,
-    /// signs with the key its own config in force lists ([`Account::key_in_force`]), under
-    /// that config. One that is not signs with the key the wallet was given, under the
-    /// definition it requests ([`WalletAccount::with_guardian`]).
-    ///
-    /// # Errors
-    ///
-    /// [`OrderError::GuardianNotHeld`] when the config names a guardian the wallet holds no key
-    /// of. When the guardian is an account of the wallet:
-    /// [`OrderError::GuardianThresholdInForceAboveOne`] when its own config in force asks for
-    /// more than one signature, and [`OrderError::NoGuardianKeyInForce`] when that config lists
-    /// none of its keys.
-    fn guardian_signer(&self, account: usize) -> Result<Option<GuardianSigner<'_>>, OrderError> {
+    /// Use the named guardian's own opt-in threshold and active key when it
+    /// belongs to this wallet. Otherwise only the configured external key is available.
+    fn guardian_signer(&self, account: usize) -> Result<&Arc<SigningKey>, OrderError> {
         let entry = &self.accounts[account];
-        let Some(named) = entry.config_in_force().guardian() else {
-            return Ok(None);
-        };
-        let Some(guardian_entry) = self.account_at(named) else {
-            let guardian = entry
-                .account
-                .guardian
-                .as_ref()
-                .filter(|guardian| guardian.address == named)
-                .ok_or(OrderError::GuardianNotHeld { named })?;
-            return Ok(Some(GuardianSigner {
-                key: &guardian.key,
-                definition: &guardian.definition,
-            }));
-        };
-        let key = guardian_entry
-            .key_in_force()
-            .map_err(|no_sole_key| match no_sole_key {
-                NoSoleKey::ThresholdAboveOne { threshold } => {
-                    OrderError::GuardianThresholdInForceAboveOne { threshold }
-                }
-                NoSoleKey::NotListed => OrderError::NoGuardianKeyInForce,
-            })?;
-        Ok(Some(GuardianSigner {
-            key,
-            definition: guardian_entry.config_in_force(),
-        }))
+        let named = entry
+            .config_in_force()
+            .guardian()
+            .ok_or(OrderError::NoGuardian)?;
+        if let Some(guardian) = self.account_at(named) {
+            let threshold = guardian
+                .config_in_force()
+                .threshold_as_guardian()
+                .ok_or(OrderError::GuardianDisabled)?;
+            if threshold > 1 {
+                return Err(OrderError::GuardianThresholdInForceAboveOne { threshold });
+            }
+            return guardian
+                .key_in_force()
+                .ok_or(OrderError::NoGuardianKeyInForce);
+        }
+        entry
+            .account
+            .guardian
+            .as_ref()
+            .filter(|guardian| guardian.address == named)
+            .map(|guardian| &guardian.key)
+            .ok_or(OrderError::GuardianNotHeld { named })
     }
 
     /// Takes in the account's record at the node's tip, read at `now` in seconds. A nonce past
@@ -857,10 +833,16 @@ impl Wallet {
         let keep_nonces = self.config.keep_nonces;
         let state_nonce = *record.nonce;
         let entry = &mut self.accounts[account];
+        let watched = !entry.config_in_force().watchers().is_empty();
         for (nonce, sent) in &mut entry.sent {
             let included = *nonce < state_nonce;
             if included && !sent.confirmed {
                 sent.confirmed = true;
+                // A watcher can delay even a zero-delay transfer. Keep it through pruning
+                // until the first successful status read, including after reinclusion.
+                if watched && sent.confirmed_transfer() {
+                    sent.delayed_state = Some(DelayedState::Waiting);
+                }
                 self.confirmed += 1;
                 if !sent.inclusion_timed {
                     sent.inclusion_timed = true;
@@ -894,14 +876,14 @@ impl Wallet {
     /// it. With no config row the account is back to its initial key.
     ///
     /// The wallet signs the account's orders with whichever of its keys that config's
-    /// definition lists, so a recovery in force has them signed with the recovery key, and a
+    /// policy lists, so a recovery in force has them signed with the recovery key, and a
     /// reorg that takes the recovery out has them signed with the original key again. While
-    /// the config has a pending change that is not due (`ConfigInForce::pending_change`), the
+    /// the config has a pending change that is not due (`ConfigAtTip::pending_change`), the
     /// node refuses the account's transfers, and the wallet sends nothing from the account
     /// ([`OrderError::ChangePending`]): a change it sent or not, held by its own due time or by
     /// an alert. The next config the node shows says when that ends, or, after a reorg, that
     /// a change holds the account again.
-    pub fn observe_config(&mut self, account: usize, config_in_force: ConfigInForce) {
+    pub fn observe_config(&mut self, account: usize, config_in_force: ConfigAtTip) {
         self.accounts[account].config_in_force = config_in_force;
     }
 
@@ -929,16 +911,18 @@ impl Wallet {
     ///
     /// # Errors
     ///
-    /// At nonce zero, a requested definition different from the one in force must be
+    /// At nonce zero, a requested policy different from the one in force must be
     /// installed first ([`OrderError::SetupRequired`]) with [`Order::Configure`].
+    /// Cancel requires a change row one owner can sign alone ([`OrderError::NoCancelRow`]).
     /// Setup requires nonce zero ([`OrderError::AlreadyUsed`]). The account is busy,
     /// its config has a pending change
     /// ([`OrderError::ChangePending`]), or its balance does not cover the order. For an
     /// overdraft: its balance does not cover the most the transfer can cost in fees and an
     /// amount of 1. For a recovery: the wallet holds no recovery key of the account
     /// ([`OrderError::NoRecoveryKey`]), or its config in force names no guardian
-    /// ([`OrderError::NoGuardian`]) or has a recovery delay of "never"
-    /// ([`OrderError::RecoveryOff`]). For every other order: the account's config in force
+    /// ([`OrderError::NoGuardian`]) or has no guardian-only change row
+    /// ([`OrderError::RecoveryOff`]), or a threshold needs more than the one replacement key
+    /// ([`OrderError::RecoveryThresholdAboveOne`]). For every other order: the account's config in force
     /// asks for more than one signature ([`OrderError::ThresholdInForceAboveOne`]) or lists
     /// none of its keys ([`OrderError::NoKeyInForce`]). For a transfer or a recovery, which
     /// the guardian signs: that config names a guardian the wallet holds no key of
@@ -960,46 +944,33 @@ impl Wallet {
         let entry = &self.accounts[account];
         let nonce = entry.record.nonce;
         let order = order.into();
+        let initial =
+            LazyCell::new(|| AccountPolicy::single_key(entry.account.key.public_key().clone()));
+        let current_policy = || {
+            entry
+                .config_in_force
+                .active
+                .as_ref()
+                .unwrap_or_else(|| &initial)
+        };
         if *nonce == 0
-            && entry.account.definition() != entry.config_in_force()
             && !matches!(order, Order::Configure { .. })
+            && current_policy() != entry.account.policy()
         {
             return Err(OrderError::SetupRequired);
         }
         let overdraws = matches!(order, Order::Overdraw { .. });
-        // Who signs, and the signatures the state asks of it, which gas counts: the account's
-        // threshold under its config in force, one since the wallet signs with one key, unless
-        // the guardian signs alone, and the guardian's own when it signs.
-        let in_force = entry.config_in_force();
-        let owner_alone = || -> Result<(OrderSigners, NumRequiredSignatures), OrderError> {
-            Ok((
-                OrderSigners::Owner(Arc::clone(entry.owner_key()?)),
-                num_required_signatures(Some(in_force), None),
-            ))
-        };
-        // A transfer is signed by both while the account's config in force names a guardian,
-        // and by the owner alone while it names none, as the node allows.
-        let transfer_signers = || match self.guardian_signer(account)? {
-            None => owner_alone(),
-            Some(guardian) => Ok((
-                OrderSigners::Both {
-                    owner: Arc::clone(entry.owner_key()?),
-                    custodian: Arc::clone(guardian.key),
-                },
-                num_required_signatures(Some(in_force), Some(guardian.definition)),
-            )),
-        };
-        // Only a payment names metadata.
-        let (action, amounts, price, priority, signing, metadata) = match order {
+        let active = entry.config_in_force();
+        let first = TripletIndex::new(0).expect("first row");
+        let (payload, amounts, price, priority, metadata) = match order {
             Order::Pay(payment) => {
-                let amounts = total_amount(payment.transfers.as_slice())
+                let total = total_amount(payment.transfers.as_slice())
                     .ok_or(OrderError::BalanceNotCovered)?;
                 (
-                    Action::Transfers(payment.transfers),
-                    amounts,
+                    Action::Transfer(first, payment.transfers),
+                    total,
                     payment.price,
                     payment.priority,
-                    transfer_signers()?,
                     payment.metadata,
                 )
             }
@@ -1007,100 +978,93 @@ impl Wallet {
                 if *nonce != 0 {
                     return Err(OrderError::AlreadyUsed);
                 }
-                let definition = entry.account.definition();
-                let change = DefinitionChange {
-                    key_hashes: Some(
-                        BoundedVec::new(definition.key_hashes().to_vec())
-                            .expect("a definition has at most MAX_KEYS keys"),
-                    ),
-                    threshold: Some(definition.threshold()),
-                    transfer_delay_seconds: Some(definition.transfer_delay_seconds()),
-                    owner_delay_seconds: Some(definition.owner_delay_seconds()),
-                    recovery_delay: Some(definition.recovery_delay()),
-                    watchtowers: Some(
-                        BoundedVec::new(definition.watchtowers().to_vec())
-                            .expect("a definition has at most MAX_WATCHTOWERS watchtowers"),
-                    ),
-                    guardian: Some(definition.guardian()),
-                };
                 (
-                    Action::ChangeDefinition(change),
+                    Action::ChangeConfig(first, entry.account.policy().clone()),
                     Amount(0),
                     price,
                     priority,
-                    owner_alone()?,
                     None,
                 )
             }
-            // A change is signed by the owner alone.
-            Order::Cancel { price, priority } => (
-                Action::ChangeDefinition(DefinitionChange::default()),
-                Amount(0),
-                price,
-                priority,
-                owner_alone()?,
-                None,
-            ),
-            // A stand-in amount of 1: the amount is set once the most the transfer can cost in
-            // fees is known.
+            Order::Cancel { price, priority } => {
+                let policy = current_policy();
+                let index = change_row(policy, |row| {
+                    !row.guardian_required() && row.owner_threshold() == 1
+                })
+                .ok_or(OrderError::NoCancelRow)?;
+                (
+                    Action::ChangeConfig(index, policy.clone()),
+                    Amount(0),
+                    price,
+                    priority,
+                    None,
+                )
+            }
             Order::Overdraw { price, priority } => (
-                Action::Transfers(one_transfer(entry.address, Amount(1))),
+                Action::Transfer(first, one_transfer(entry.address, Amount(1))),
                 Amount(1),
                 price,
                 priority,
-                transfer_signers()?,
                 None,
             ),
-            // A recovery is signed by the guardian alone: the one the account's config in force
-            // names, under that config's recovery delay.
             Order::Recover { price, priority } => {
                 let recovery = entry
                     .account
                     .guardian
                     .as_ref()
-                    .and_then(|guardian| guardian.recovery.as_ref())
+                    .and_then(|g| g.recovery.as_ref())
                     .ok_or(OrderError::NoRecoveryKey)?;
-                let guardian = self
-                    .guardian_signer(account)?
+                let policy = entry
+                    .config_in_force
+                    .active
+                    .as_ref()
                     .ok_or(OrderError::NoGuardian)?;
-                if in_force.recovery_delay() == RecoveryDelay::Never {
-                    return Err(OrderError::RecoveryOff);
-                }
-                let change = DefinitionChange {
-                    key_hashes: Some(
-                        BoundedVec::new(vec![recovery.key.public_key().key_hash()])
-                            .expect("one key hash is within `MAX_KEYS`"),
-                    ),
-                    threshold: Some(1),
-                    ..DefinitionChange::default()
-                };
+                let index = recovery_row(policy).ok_or(OrderError::RecoveryOff)?;
+                let proposal = policy
+                    .with_single_key(recovery.key.public_key().clone())
+                    .map_err(|_| OrderError::RecoveryThresholdAboveOne)?;
                 (
-                    Action::ChangeDefinition(change),
+                    Action::ChangeConfig(index, proposal),
                     Amount(0),
                     price,
                     priority,
-                    (
-                        OrderSigners::Guardian(Arc::clone(guardian.key)),
-                        num_required_signatures(None, Some(guardian.definition)),
-                    ),
                     None,
                 )
             }
         };
-        let (signers, num_signatures) = signing;
+        let triplet = match &payload {
+            Action::Transfer(index, _) => active.transfer_triplets()[usize::from(index.get())],
+            Action::ChangeConfig(index, _) => {
+                active.change_config_triplets()[usize::from(index.get())]
+            }
+            Action::Alert(_) => unreachable!("simulator orders are transfers or policy changes"),
+        };
+        let owner = match triplet.owner_threshold() {
+            0 => None,
+            1 => Some(Arc::clone(
+                entry.key_in_force().ok_or(OrderError::NoKeyInForce)?,
+            )),
+            threshold => return Err(OrderError::ThresholdInForceAboveOne { threshold }),
+        };
+        let guardian = if triplet.guardian_required() {
+            Some(Arc::clone(self.guardian_signer(account)?))
+        } else {
+            None
+        };
+        let keys = RoleLists::from_single_signers(
+            owner.as_ref().map(|key| key.public_key().clone()),
+            guardian.as_ref().map(|key| key.public_key().clone()),
+        );
+        let num_signatures = num_required_signatures(&keys);
         let mut body = ActionBody {
             version: TransactionVersion::V1,
-            network: self.config.network,
             sender: entry.address,
             nonce,
             price,
             priority,
-            signer_set: signers.signer_set(),
-            action,
+            payload,
             metadata,
         };
-        // The wallet does not know which recipients have a record: it budgets for all of
-        // them being new, which is the most the gas can be.
         let max_gas = action_max_gas(&body, num_signatures);
         let (amounts, promised) = if overdraws {
             // The body's encoding is fixed-width, so its gas does not depend on the amount:
@@ -1113,16 +1077,14 @@ impl Wallet {
                 .checked_sub(*most_fees)
                 .filter(|amount| *amount > 0)
                 .ok_or(OrderError::BalanceNotCovered)?;
-            body.action = Action::Transfers(one_transfer(entry.address, Amount(amount)));
+            body.payload = Action::Transfer(first, one_transfer(entry.address, Amount(amount)));
             (Amount(amount), Some(0))
         } else {
             // The amounts of the account's delayed transfers that await their release are
             // still in its balance: they are promised, and the order may not spend them.
             (amounts, self.promised(account))
         };
-        // Stricter than the node on purpose. A block includes a transfer that waits when the
-        // balance covers its fee alone, but the release drops one the balance cannot pay: the
-        // wallet sends only transfers it can pay in full.
+        // Inclusion charges a delayed payment only its fee. Budget for release as well.
         let needed = action_max_cost(&body, max_gas)
             .zip(promised)
             .and_then(|(max_cost, promised)| max_cost.checked_add(promised));
@@ -1133,17 +1095,16 @@ impl Wallet {
         Ok(UnsignedOrder {
             body,
             amounts,
-            signers,
+            owner,
+            guardian,
+            network: self.config.network,
         })
     }
 
     /// Records `signed`, signed from a [`Self::prepare`] of `account`, as sent at `now`.
     pub fn record_sent(&mut self, account: usize, signed: SignedOrder, now: u64) {
         let nonce = *signed.nonce;
-        let is_transfer = matches!(
-            signed.transaction.action_body().action,
-            Action::Transfers(_)
-        );
+        let is_transfer = matches!(signed.transaction.body.payload, Action::Transfer(..));
         let sent = Sent {
             transaction: signed.transaction,
             amounts: signed.amounts,
@@ -1151,11 +1112,9 @@ impl Wallet {
             last_broadcast: now,
             confirmed: false,
             inclusion_timed: false,
-            waits: is_transfer
-                && self.accounts[account]
-                    .config_in_force()
-                    .transfer_delay_seconds()
-                    > 0,
+            base_delayed: is_transfer
+                && self.accounts[account].config_in_force().transfer_triplets()[0].delay()
+                    != Delay::Zero,
             delayed_state: None,
             ended_at_nonce: None,
         };
@@ -1164,9 +1123,8 @@ impl Wallet {
         }
     }
 
-    /// The delayed transfers to ask the node about ([`Self::observe_release`]), each with its
-    /// account and nonce: every one the chain includes that the wallet remembers, released or
-    /// dropped ones too, since a reorg can take out the block that released or dropped one.
+    /// Query every remembered confirmed transfer. A watcher may change the outcome
+    /// between signing and inclusion, or the same transfer may land on a different branch.
     pub fn followed_transfers(&self) -> Vec<(usize, Nonce, TxHash)> {
         self.accounts
             .iter()
@@ -1175,18 +1133,21 @@ impl Wallet {
                 account
                     .sent
                     .iter()
-                    .filter(|(_, sent)| sent.confirmed && sent.waits)
-                    .map(move |(nonce, sent)| (index, Nonce(*nonce), sent.transaction.tx_hash()))
+                    .filter(|(_, sent)| sent.confirmed_transfer())
+                    .map(move |(nonce, sent)| {
+                        (
+                            index,
+                            Nonce(*nonce),
+                            sent.transaction.tx_hash(self.config.network),
+                        )
+                    })
             })
             .collect()
     }
 
-    /// Takes in what the node says of the delayed transfer sent from `account` at `nonce`:
-    /// `status`, where it stands at the tip by the node's status index (`Node::delayed_status`).
-    /// With `None`, the current chain holds no request of it, as for a moment after a reorg,
-    /// and it waits again. Returns how the transfer ended if it just did: released or dropped
-    /// now, and not when the wallet last looked. Nothing changes for a transaction that is not
-    /// a confirmed delayed transfer.
+    /// Apply the node's delayed status to a confirmed transfer. With no queued request
+    /// an immediate transfer reserves nothing. A transfer with a nonzero base delay
+    /// stays reserved if a reorg temporarily removes its request. Report a new end once.
     pub fn observe_release(
         &mut self,
         account: usize,
@@ -1195,7 +1156,7 @@ impl Wallet {
     ) -> Option<TransferEnd> {
         let state_nonce = *self.accounts[account].record.nonce;
         let sent = self.accounts[account].sent.get_mut(&*nonce)?;
-        if !(sent.confirmed && sent.waits) {
+        if !sent.confirmed_transfer() {
             return None;
         }
         let end_before = sent.end();

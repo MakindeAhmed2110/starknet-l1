@@ -5,7 +5,7 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use circuit_proofs::TxSignature;
-use fakes::FakeTxGenerator;
+use fakes::{FAKE_NETWORK, FakeTxGenerator};
 use ledger_core::SignatureScheme;
 use tokio::io::AsyncReadExt;
 use tokio::net::TcpStream;
@@ -25,6 +25,7 @@ fn signatures(seed: u64, count: usize) -> Vec<TxSignature> {
     (0..count)
         .map(|_| {
             TxSignature::of_transaction(
+                FAKE_NETWORK,
                 &generator
                     .action_transaction()
                     .expect("a fake signs")

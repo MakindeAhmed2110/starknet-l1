@@ -2,9 +2,9 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use ledger_core::{
-    AccountDefinition, AccountDelays, AccountRecord, Amount, BoundedVec, ConfigInForce,
-    ConfigRowError, DefinitionChange, Digest, GasPrice, KeyHash, NetworkId, Nonce, PendingNotDue,
-    RecoveryDelay, SignerSet, SigningKey, Transfer, Transfers,
+    AccountPolicy, AccountRecord, Amount, BoundedVec, CancelCount, Delay, Digest, GasPrice,
+    KeyHash, LogicalKey, NetworkId, Nonce, PendingPolicyChange, PolicyRef, SigningKey, Transfer,
+    Transfers, Triplet, TripletIndex,
 };
 use starknet_pq_p2p::node::Refusal;
 use starknet_pq_p2p::transfer_status::{DelayedState, DropReason};
@@ -103,14 +103,7 @@ async fn test_a_refresh_carries_a_pending_change_through_to_the_hold() {
     // stamped 1_010 includes it, and the node's tip shows it pending until 1_012.
     let mut wallet = Wallet::new(vec![delayed_account(), single_key_account(2)], CONFIG);
     wallet.observe(0, record(1), 1_000);
-    wallet.observe_config(
-        0,
-        ConfigInForce {
-            definition: delayed_account().definition().clone(),
-            cancel_count: 1,
-            pending_change: None,
-        },
-    );
+    wallet.observe_config(0, observed(delayed_account().policy().clone()));
 
     let cancel = Order::Cancel {
         price: GasPrice(3),
@@ -119,21 +112,27 @@ async fn test_a_refresh_carries_a_pending_change_through_to_the_hold() {
     wallet.send(0, cancel, 1_000).unwrap();
     let wallet = Arc::new(Mutex::new(wallet));
     let address = lock(&wallet).address(0);
-    let definition = delayed_account().definition().clone();
+    let policy = delayed_account().policy().clone();
     let mut node = ScriptedNode {
         record: record(2),
         ..ScriptedNode::default()
     };
-    let cancel_pending = ConfigInForce {
-        definition: definition.clone(),
-        cancel_count: 2,
-        pending_change: Some(PendingNotDue {
-            signer_set: SignerSet::Owner,
-            own_due_time: 1_012,
-            spacing_end: 1_012,
-        }),
-    };
-    node.configs.insert(address, Ok(cancel_pending));
+    let pending = PendingPolicyChange::schedule(
+        PolicyRef::Stored(&policy),
+        None,
+        policy.clone(),
+        TripletIndex::new(0).unwrap(),
+        1010,
+        Delay::Zero,
+    )
+    .unwrap();
+    node.configs.insert(
+        address,
+        ConfigAtTip {
+            pending: Some((pending, 1610)),
+            ..observed(policy.clone())
+        },
+    );
     refresh(&node, &wallet, &mut None).await.unwrap();
     assert!(!lock(&wallet).may_send(0));
     assert_eq!(
@@ -144,23 +143,7 @@ async fn test_a_refresh_carries_a_pending_change_through_to_the_hold() {
     assert!(lock(&wallet).may_send(1));
     // The account's row then gives no config in force: the wallet keeps the config it saw, and
     // the hold with it.
-    node.configs.insert(
-        address,
-        Err(ConfigRowError::GuardianChangeWithoutRecoveryDelay),
-    );
-    refresh(&node, &wallet, &mut None).await.unwrap();
-    assert_eq!(
-        lock(&wallet).prepare(0, payment()).err(),
-        Some(OrderError::ChangePending)
-    );
-
-    // The node's tip shows the cancel due: nothing is pending, and the account pays again.
-    let cancel_due = ConfigInForce {
-        definition,
-        cancel_count: 2,
-        pending_change: None,
-    };
-    node.configs.insert(address, Ok(cancel_due));
+    node.configs.insert(address, observed(policy));
     refresh(&node, &wallet, &mut None).await.unwrap();
     assert!(lock(&wallet).may_send(0));
     assert!(lock(&wallet).prepare(0, payment()).is_ok());
@@ -171,25 +154,15 @@ async fn test_a_refresh_takes_in_the_config_in_force_the_node_shows() {
     // Account 0 guards account 1, which its guardian recovers to the key of seed 7.
     let guardian = single_key_account(1);
     let key = SigningKey::slh_blake2s_128s(&[3; 48]);
-    let definition = AccountDefinition::new(
-        vec![key.public_key().key_hash()],
-        1,
-        AccountDelays::new(2, 2, RecoveryDelay::After(5)).unwrap(),
-        vec![],
-        Some(guardian.address()),
-    )
-    .unwrap();
+    let policy = policy(&key, Some(guardian.address()));
     let recovery_key = SigningKey::slh_blake2s_128s(&[7; 48]);
     let recovery_key_hash = recovery_key.public_key().key_hash();
-    let recovered = definition
-        .with_change(&DefinitionChange {
-            key_hashes: Some(BoundedVec::new(vec![recovery_key_hash]).unwrap()),
-            ..DefinitionChange::default()
-        })
+    let recovered = policy
+        .with_single_key(recovery_key.public_key().clone())
         .unwrap();
     let address = key.address();
     let key_hash = key.public_key().key_hash();
-    let account = WalletAccount::with_guardian(key, definition, &guardian)
+    let account = WalletAccount::with_guardian(key, policy, &guardian)
         .unwrap()
         .with_recovery_key(recovery_key)
         .unwrap();
@@ -200,22 +173,9 @@ async fn test_a_refresh_takes_in_the_config_in_force_the_node_shows() {
     };
 
     // The recovery is in force at the node's tip: the recovery key signs.
-    let recovered = ConfigInForce {
-        definition: recovered,
-        cancel_count: 1,
-        pending_change: None,
-    };
-    node.configs.insert(address, Ok(recovered));
+    node.configs.insert(address, observed(recovered));
     refresh(&node, &wallet, &mut None).await.unwrap();
     assert_eq!(owner_of_payment(&wallet), Some(recovery_key_hash));
-    // The account's row gives no config in force: the wallet keeps the one it saw.
-    node.configs.insert(
-        address,
-        Err(ConfigRowError::GuardianChangeWithoutRecoveryDelay),
-    );
-    refresh(&node, &wallet, &mut None).await.unwrap();
-    assert_eq!(owner_of_payment(&wallet), Some(recovery_key_hash));
-    // The node holds no config of the account: its original key signs.
     node.configs.remove(&address);
     refresh(&node, &wallet, &mut None).await.unwrap();
     assert_eq!(owner_of_payment(&wallet), Some(key_hash));
@@ -228,8 +188,10 @@ fn owner_of_payment(wallet: &SharedWallet) -> Option<KeyHash> {
         .sign()
         .unwrap()
         .transaction
-        .signer_key_hashes()
-        .owner
+        .authorization
+        .sender()
+        .first()
+        .map(|entry| entry.public_key().key_hash())
 }
 
 #[test]
@@ -337,7 +299,7 @@ struct ScriptedNode {
     /// The config in force of each account at the node's tip, with its pending change while
     /// that change is not due, or the error of a row that gives none; an account not here has
     /// its initial config.
-    configs: HashMap<Address, Result<ConfigInForce, ConfigRowError>>,
+    configs: HashMap<Address, ConfigAtTip>,
     /// What the node's status index says of each transfer, or the error of an index that
     /// breaks its rules; a transfer not here is one whose request the current chain does not
     /// hold.
@@ -354,11 +316,7 @@ impl NodeReads for ScriptedNode {
     async fn account(&self, address: Address) -> Result<AccountReading, ServiceStopped> {
         Ok(AccountReading {
             record: self.record.clone(),
-            config_in_force: self
-                .configs
-                .get(&address)
-                .cloned()
-                .unwrap_or_else(|| Ok(ConfigInForce::initial(address))),
+            config_in_force: self.configs.get(&address).cloned().unwrap_or_default(),
         })
     }
 
@@ -379,35 +337,55 @@ impl NodeReads for ScriptedNode {
 /// Returns it with the hashes of the two transfers.
 fn wallet_with_two_delayed_transfers() -> (SharedWallet, [TxHash; 2]) {
     let mut wallet = Wallet::new(vec![delayed_account()], CONFIG);
-    wallet.observe_config(
-        0,
-        ConfigInForce {
-            definition: delayed_account().definition().clone(),
-            cancel_count: 1,
-            pending_change: None,
-        },
-    );
+    wallet.observe_config(0, observed(delayed_account().policy().clone()));
     let mut transfers = [TxHash::default(); 2];
     for (nonce, transfer) in (0u64..).zip(&mut transfers) {
         wallet.observe(0, record(nonce), 1_000);
-        *transfer = wallet.send(0, payment(), 1_000).unwrap().tx_hash();
+        *transfer = wallet
+            .send(0, payment(), 1_000)
+            .unwrap()
+            .tx_hash(CONFIG.network);
     }
     wallet.observe(0, record(2), 1_001);
     (Arc::new(Mutex::new(wallet)), transfers)
 }
 
 /// The account of key 1 whose transfers and owner's changes wait 2 seconds.
-fn delayed_account() -> WalletAccount {
-    let key = SigningKey::slh_blake2s_128s(&[1; 48]);
-    let definition = AccountDefinition::new(
-        vec![key.public_key().key_hash()],
-        1,
-        AccountDelays::without_recovery(2).unwrap(),
-        vec![],
+fn observed(policy: AccountPolicy) -> ConfigAtTip {
+    ConfigAtTip {
+        active: Some(policy),
+        cancel_count: CancelCount(1),
+        ..ConfigAtTip::default()
+    }
+}
+
+fn policy(key: &SigningKey, guardian: Option<Address>) -> AccountPolicy {
+    let mut changes = vec![Triplet::new(false, 1, Delay::TenMinutes).unwrap()];
+    if guardian.is_some() {
+        changes.push(Triplet::new(true, 0, Delay::TwoHours).unwrap());
+    }
+    AccountPolicy::new(
+        BoundedVec::new(vec![
+            LogicalKey::new(key.public_key().clone(), None).unwrap(),
+        ])
+        .unwrap(),
+        BoundedVec::new(vec![
+            Triplet::new(guardian.is_some(), 1, Delay::TenMinutes).unwrap(),
+        ])
+        .unwrap(),
+        BoundedVec::new(changes).unwrap(),
+        guardian,
+        BoundedVec::new(vec![]).unwrap(),
+        Some(1),
         None,
     )
-    .unwrap();
-    WalletAccount::new(key, definition).unwrap()
+    .unwrap()
+}
+
+fn delayed_account() -> WalletAccount {
+    let key = SigningKey::slh_blake2s_128s(&[1; 48]);
+    let policy = policy(&key, None);
+    WalletAccount::new(key, policy).unwrap()
 }
 
 /// A record of 10,000,000 at `nonce`.
@@ -415,7 +393,6 @@ fn record(nonce: u64) -> AccountRecord {
     AccountRecord {
         balance: Amount(10_000_000),
         nonce: Nonce(nonce),
-        ..AccountRecord::default()
     }
 }
 
@@ -459,6 +436,6 @@ fn payment() -> Payment {
 /// The account of key `seed` that signs alone and pays at once.
 fn single_key_account(seed: u8) -> WalletAccount {
     let key = SigningKey::slh_blake2s_128s(&[seed; 48]);
-    let definition = AccountDefinition::single_key(key.public_key().key_hash());
-    WalletAccount::new(key, definition).unwrap()
+    let policy = AccountPolicy::single_key(key.public_key().clone());
+    WalletAccount::new(key, policy).unwrap()
 }

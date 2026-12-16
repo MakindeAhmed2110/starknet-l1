@@ -6,8 +6,7 @@ import {
   MAX_BLOCK_RELEASES,
   MAX_KEYS,
   MAX_NODE_TEXT,
-  MAX_WATCHTOWERS,
-  MAX_WHITELISTED_WATCHTOWERS,
+  MAX_WATCHERS,
   NodeApi,
   NodeApiError,
   accountIn,
@@ -15,8 +14,8 @@ import {
   parseAccount,
   parseBlock,
   parseBlockTx,
-  parseChange,
-  parseDefinition,
+  withOwnerKey,
+  parsePolicy,
   parseNetwork,
   parseStatus,
   parseSubmit,
@@ -55,7 +54,7 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
         max_future_timestamp_secs: 60,
         funded_accounts: 512,
         node_commit: "1697780",
-        delay_params: { min_transfer_delay_seconds: 180, max_transfer_delay_seconds: 172_800 },
+        delay_params: { max_alert_tip: "10", max_config_change_tip: "1" },
       }),
     ).toEqual({
       apiVersion: "0.2.0",
@@ -67,13 +66,9 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
       maxFutureTimestampSecs: 60,
       fundedAccounts: 512,
       nodeCommit: "1697780",
-      transferDelays: { minSecs: 180, maxSecs: 172_800 },
+      delayParams: { maxAlertTip: "10", maxConfigChangeTip: "1" },
     });
     // A node that reports no delays, or not both bounds in order, gives none.
-    for (const delayParams of [undefined, null, [], { min_transfer_delay_seconds: 180 }, { min_transfer_delay_seconds: 3, max_transfer_delay_seconds: 2 }]) {
-      const network = { network_id: 1, tx_versions: [1], schemes: [2], delay_params: delayParams };
-      expect(parseNetwork(network).transferDelays).toBeUndefined();
-    }
     const offDevnet = parseNetwork({
       network_id: 7,
       tx_versions: [1],
@@ -128,14 +123,13 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
 
   it("read a watchtower's alert, and none for an account that never raised one", () => {
     const account = { exists: true, balance: "5", nonce: 1 };
-    expect(parseAccount("0x01", { ...account, alert: { level: 2, raised_at: 1_000, expires_at: 1_600 } }).alert).toEqual({
-      level: 2,
-      raisedAt: 1_000,
-      expiresAt: 1_600,
+    expect(parseAccount("0x01", { ...account, alert: { level: 3, level_set_at: 1_000 } }).alert).toEqual({
+      level: 3,
+      levelSetAt: 1_000,
     });
     expect(parseAccount("0x01", { ...account, alert: null }).alert).toBeUndefined();
     expect(parseAccount("0x01", account).alert).toBeUndefined();
-    expect(() => parseAccount("0x01", { ...account, alert: { level: "2", raised_at: 1_000, expires_at: 1_600 } })).toThrow(
+    expect(() => parseAccount("0x01", { ...account, alert: { level: "3", level_set_at: 1_000 } })).toThrow(
       NodeApiError,
     );
   });
@@ -189,211 +183,49 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
     }
   });
 
-  it("read an account's config in force, and whether a pending change blocks its transfers", () => {
-    const definition = {
-      key_hashes: ["0x" + "0A".repeat(32)],
-      threshold: 1,
-      transfer_delay_seconds: 180,
-      owner_delay_seconds: 180,
-      recovery_delay_seconds: null,
-      watchtowers: ["0x" + "04".repeat(32)],
-      guardian: "0x" + "00".repeat(32),
-    };
-    const account = {
-      exists: true,
-      balance: "5",
-      nonce: 3,
-      config: { timestamp: 1, stored: definition, in_force: definition, cancel_count: 0, pending_change: null, transfers_blocked: true },
-    };
-    expect(parseAccount("0x01", account).config).toEqual({
-      inForce: {
-        keyHashes: ["0x" + "0a".repeat(32)],
-        threshold: 1,
-        transferDelaySeconds: 180,
-        ownerDelaySeconds: 180,
-        recoveryDelaySeconds: null,
-        watchtowers: ["0x" + "04".repeat(32)],
-        guardian: "0x" + "00".repeat(32),
-      },
-      timestamp: 1,
-      cancelCount: 0,
-      pendingChange: undefined,
-      transfersBlocked: true,
-    });
-    expect(parseAccount("0x01", { ...account, config: null }).config).toBeUndefined();
-    expect(
-      parseAccount("0x01", { ...account, config: { ...account.config, in_force: { ...definition, recovery_delay_seconds: 600 } } })
-        .config?.inForce.recoveryDelaySeconds,
-    ).toBe(600);
-    expect(() =>
-      parseAccount("0x01", { ...account, config: { ...account.config, in_force: { ...definition, key_hashes: "0x0a" } } }),
-    ).toThrow(NodeApiError);
-    expect(() =>
-      parseAccount("0x01", { ...account, config: { ...account.config, in_force: { ...definition, threshold: -1 } } }),
-    ).toThrow(NodeApiError);
+  const row = { guardian_required: false, owner_threshold: 1, delay: 0 };
+  const slot = { scheme_type: 2, public_key: hash };
+  const policy = {
+    keys: [{ slots: [slot] }], transfer_triplets: [row], change_config_triplets: [row],
+    guardian: null, watchers: [], threshold_as_guardian: 1, threshold_as_watcher: null,
+  };
+
+  it("supplies the initial public key locally and preserves the active keys once configured", () => {
+    const initial = parsePolicy({ ...policy, keys: null });
+    const stored = parsePolicy(policy);
+    expect(initial.keys).toBeNull();
+    expect(withOwnerKey(initial, { schemeType: 2, publicKey: hash })).toEqual(stored);
+    expect(withOwnerKey(stored, { schemeType: 3, publicKey: hash })).toEqual(stored);
+    expect(stored.thresholdAsWatcher).toBeNull();
+    expect(stored.transferTriplets).toEqual([{ guardianRequired: false, ownerThreshold: 1, delay: 0 }]);
   });
 
-  it("reads a pending change: the fields it sets, absent for one it leaves, null to turn off or remove", () => {
-    const definition = {
-      key_hashes: ["0x" + "0a".repeat(32)],
-      threshold: 1,
-      transfer_delay_seconds: 0,
-      owner_delay_seconds: 0,
-      recovery_delay_seconds: null,
-      watchtowers: [],
-      guardian: null,
-    };
-    const pending = {
-      change: { owner_delay_seconds: 60, watchtowers: ["0x" + "04".repeat(32)], recovery_delay_seconds: null, guardian: null },
-      signer_set: "owner",
-      requested_at: 100,
-      own_due_time: 164,
-      held_until: null,
-      due: false,
-    };
-    const config = (pending_change: unknown) => ({
-      timestamp: 120,
-      stored: definition,
-      in_force: definition,
-      cancel_count: 2,
-      pending_change,
-      transfers_blocked: true,
+  it("reads a full pending proposal, its index and both deadlines", () => {
+    const pending = { triplet_index: 0, proposed_config: policy, requested_at: 100, own_due_time: 700, expected_activation_at: 7300 };
+    const account = { exists: true, balance: "1", nonce: 1, config: { in_force: policy, cancel_count: 1, pending_change: pending } };
+    expect(parseAccount(hash, account).config).toEqual({
+      inForce: parsePolicy(policy), cancelCount: 1,
+      pendingChange: { tripletIndex: 0, proposedConfig: parsePolicy(policy), requestedAt: 100, ownDueTime: 700, expectedActivationAt: 7300 },
     });
-    const account = { exists: true, balance: "5", nonce: 3, config: config(pending) };
-    expect(parseAccount("0x01", account).config?.pendingChange).toEqual({
-      change: {
-        keyHashes: null,
-        threshold: null,
-        transferDelaySeconds: null,
-        ownerDelaySeconds: 60,
-        recoveryDelay: "never",
-        watchtowers: ["0x" + "04".repeat(32)],
-        guardian: "clear",
-      },
-      signerSet: "owner",
-      requestedAt: 100,
-      ownDueTime: 164,
-      heldUntil: undefined,
-      due: false,
-    });
-    expect(parseAccount("0x01", account).config?.cancelCount).toBe(2);
-    // The trivial change sets nothing.
-    expect(
-      parseAccount("0x01", { ...account, config: config({ ...pending, change: {}, held_until: 200 }) }).config
-        ?.pendingChange,
-    ).toMatchObject({
-      change: {
-        keyHashes: null,
-        threshold: null,
-        transferDelaySeconds: null,
-        ownerDelaySeconds: null,
-        recoveryDelay: null,
-        watchtowers: null,
-        guardian: null,
-      },
-      heldUntil: 200,
-    });
-    expect(
-      parseAccount("0x01", {
-        ...account,
-        config: config({ ...pending, change: { recovery_delay_seconds: 600, guardian: "0x" + "05".repeat(32) } }),
-      }).config?.pendingChange?.change,
-    ).toMatchObject({ recoveryDelay: { after: 600 }, guardian: { set: "0x" + "05".repeat(32) } });
-    expect(() => parseAccount("0x01", { ...account, config: config({ ...pending, signer_set: "anyone" }) })).toThrow(
-      NodeApiError,
-    );
-    expect(() =>
-      parseAccount("0x01", { ...account, config: config({ ...pending, change: { watchtowers: "0x04" } }) }),
-    ).toThrow(NodeApiError);
-    // Hex of an odd number of digits is no whole number of bytes: the signer refuses it too.
-    for (const change of [{ watchtowers: ["0x" + "04".repeat(31) + "0"] }, { guardian: "0x123" }]) {
-      expect(() => parseAccount("0x01", { ...account, config: config({ ...pending, change }) })).toThrow(
-        "is not a whole number of bytes",
-      );
+    expect(() => parseAccount(hash, { ...account, config: { ...account.config, pending_change: { ...pending, proposed_config: { ...policy, keys: null } } } })).toThrow("missing proposed keys");
+  });
+
+  it("reads the two tip caps together", () => {
+    const network = { network_id: 1, tx_versions: [1], schemes: [2] };
+    for (const delay_params of [null, [], { max_alert_tip: "1" }, { max_config_change_tip: "1" }]) {
+      expect(parseNetwork({ ...network, delay_params }).delayParams).toBeUndefined();
     }
+    expect(parseNetwork({ ...network, delay_params: { max_alert_tip: "2", max_config_change_tip: "3" } }).delayParams)
+      .toEqual({ maxAlertTip: "2", maxConfigChangeTip: "3" });
   });
 
-  it("reads the network's config-change rules, and none from a node that reports them partly", () => {
-    const delayParams = {
-      min_transfer_delay_seconds: 180,
-      max_transfer_delay_seconds: 172_800,
-      max_owner_delay_seconds: 172_800,
-      max_recovery_delay_seconds: 604_800,
-      alert_delays_seconds: [600, 3_600, 86_400],
-      watchtowers: ["0x" + "AB".repeat(32)],
-      max_config_change_tip: "10",
-      max_alert_tip: "20",
-    };
-    const network = {
-      api_version: "0.1.0",
-      network_id: 1,
-      tx_versions: [1],
-      schemes: [2],
-      delay_params: delayParams,
-    };
-    expect(parseNetwork(network).delayParams).toEqual({
-      maxOwnerDelaySecs: 172_800,
-      maxRecoveryDelaySecs: 604_800,
-      alertDelaysSecs: [600, 3_600, 86_400],
-      watchtowers: ["0x" + "ab".repeat(32)],
-      maxConfigChangeTip: "10",
-      maxAlertTip: "20",
-    });
-    expect(parseNetwork({ ...network, delay_params: { ...delayParams, watchtowers: "0xab" } }).delayParams).toBeUndefined();
-    expect(parseNetwork({ ...network, delay_params: { ...delayParams, watchtowers: ["0xabc"] } }).delayParams).toBeUndefined();
-    expect(parseNetwork({ ...network, delay_params: null }).delayParams).toBeUndefined();
-    // A whitelist or alert delays longer than the ledger's are no rules at all.
-    const tower = "0x" + "04".repeat(32);
-    const whitelist = (length: number) => Array.from({ length }, () => tower);
-    expect(
-      parseNetwork({ ...network, delay_params: { ...delayParams, watchtowers: whitelist(MAX_WHITELISTED_WATCHTOWERS) } })
-        .delayParams?.watchtowers,
-    ).toHaveLength(MAX_WHITELISTED_WATCHTOWERS);
-    expect(
-      parseNetwork({ ...network, delay_params: { ...delayParams, watchtowers: whitelist(MAX_WHITELISTED_WATCHTOWERS + 1) } })
-        .delayParams,
-    ).toBeUndefined();
-    expect(
-      parseNetwork({ ...network, delay_params: { ...delayParams, alert_delays_seconds: [60, 120, 180, 240] } }).delayParams,
-    ).toBeUndefined();
-  });
-
-  it("refuse a node's definition or hex value longer than the ledger's", () => {
-    const keyHash = "0x" + "0a".repeat(32);
-    const definition = {
-      key_hashes: Array.from({ length: MAX_KEYS }, () => keyHash),
-      threshold: 1,
-      transfer_delay_seconds: 180,
-      owner_delay_seconds: 180,
-      recovery_delay_seconds: null,
-      watchtowers: Array.from({ length: MAX_WATCHTOWERS }, () => keyHash),
-      guardian: null,
-    };
-    // At the caps, the definition is read.
-    expect(parseDefinition(definition).keyHashes).toHaveLength(MAX_KEYS);
-    expect(parseDefinition(definition).watchtowers).toHaveLength(MAX_WATCHTOWERS);
-    // One over either list's cap, or a hex value over 32 bytes, is refused.
-    expect(() => parseDefinition({ ...definition, key_hashes: [...definition.key_hashes, keyHash] })).toThrow(
-      "the node lists 9 key hashes, above the 8 it may",
-    );
-    expect(() => parseDefinition({ ...definition, watchtowers: [...definition.watchtowers, keyHash] })).toThrow(
-      "the node lists 9 watchtowers, above the 8 it may",
-    );
-    expect(() => parseDefinition({ ...definition, guardian: keyHash + "00" })).toThrow(
-      "the node's guardian is longer than 32 bytes",
-    );
-    expect(parseDefinition({ ...definition, guardian: keyHash }).guardian).toBe(keyHash);
-    expect(() =>
-      parseTip({ hash: "0x" + "ab".repeat(33), height: 1, timestamp: 1, next_base_price: "1" }),
-    ).toThrow("the node's tip hash is longer than 32 bytes");
-    // A pending change's lists have the definition's caps.
-    expect(parseChange({ key_hashes: definition.key_hashes }).keyHashes).toHaveLength(MAX_KEYS);
-    expect(() => parseChange({ key_hashes: [...definition.key_hashes, keyHash] })).toThrow(
-      "the node lists 9 key hashes, above the 8 it may",
-    );
-    expect(() => parseChange({ watchtowers: [...definition.watchtowers, keyHash] })).toThrow(
-      "the node lists 9 watchtowers, above the 8 it may",
-    );
+  it("bounds each policy list, scheme slot and mandatory threshold", () => {
+    for (const fields of [
+      { keys: Array(MAX_KEYS + 1).fill(policy.keys[0]) }, { watchers: Array(MAX_WATCHERS + 1).fill(hash) },
+      { keys: [{ slots: [slot, slot, slot] }] }, { keys: [{ slots: [] }] }, { transfer_triplets: Array(7).fill(row) },
+      { change_config_triplets: [] }, { guardian: hash + "00" }, { threshold_as_guardian: 0 },
+      { threshold_as_watcher: 2 }, { transfer_triplets: [{ ...row, delay: 9 }] },
+    ]) expect(() => parsePolicy({ ...policy, ...fields })).toThrow(NodeApiError);
   });
 });
 
@@ -435,7 +267,7 @@ describe("NodeApi", () => {
 
   it("takes a refusal as an answer, with its name and fields", async () => {
     const expired = nodeFetch(() => ({
-      error: { code: 4, message: "NONCE_EXPIRED", data: { expected_nonce: 7 } },
+      error: { code: 10, message: "NONCE_EXPIRED", data: { expected_nonce: 7 } },
     }));
     expect(await new NodeApi(endpoint, expired.fetchImpl).submit("0x00")).toEqual({
       kind: "refused",
@@ -444,7 +276,7 @@ describe("NodeApi", () => {
       expectedNonce: 7,
     });
     const margin = nodeFetch(() => ({
-      error: { code: 9, message: "MARGIN_NOT_MET", data: { pool_tx: hash } },
+      error: { code: 26, message: "MARGIN_NOT_MET", data: { pool_tx: hash } },
     }));
     expect(await new NodeApi(endpoint, margin.fetchImpl).submit("0x00")).toEqual({
       kind: "refused",
@@ -452,57 +284,18 @@ describe("NodeApi", () => {
       code: "MARGIN_NOT_MET",
       poolTx: hash,
     });
-    const rule = nodeFetch(() => ({ error: { code: 11, message: "RULE_NOT_MET", data: { rule: "NotAKey" } } }));
-    expect(await new NodeApi(endpoint, rule.fetchImpl).submit("0x00")).toEqual({
-      kind: "refused",
-      reason: "a rule of execution refuses it at the tip: NotAKey (RULE_NOT_MET)",
-      code: "RULE_NOT_MET",
-      rule: "NotAKey",
-    });
-    // No rule named is still a refusal.
-    const ruleBare = nodeFetch(() => ({ error: { code: 11, message: "RULE_NOT_MET" } }));
-    expect(await new NodeApi(endpoint, ruleBare.fetchImpl).submit("0x00")).toEqual({
-      kind: "refused",
-      reason: "a rule of execution refuses it at the tip (RULE_NOT_MET)",
-      code: "RULE_NOT_MET",
-    });
-    // The account design's refusals, each with its code and the fields it names.
     const refusal = async (error: { code: number; message: string; data?: unknown }) =>
       new NodeApi(endpoint, nodeFetch(() => ({ error })).fetchImpl).submit("0x00");
     for (const [code, message] of [[14, "ARITHMETIC_OVERFLOW"], [15, "EMPTY_TRANSFER_LIST"], [16, "ZERO_TRANSFER_AMOUNT"]] as const) {
       expect(await refusal({ code, message })).toMatchObject({ kind: "refused", code: message });
     }
-    expect(await refusal({ code: 31, message: "TRANSFER_BLOCKED" })).toEqual({
-      kind: "refused",
-      reason: "the account's pending config change is not due yet, and blocks its transfers until it is (TRANSFER_BLOCKED)",
-      code: "TRANSFER_BLOCKED",
-    });
-    expect(await refusal({ code: 32, message: "CHANGE_WEAKER_THAN_PENDING", data: { pending_signer_set: "both" } })).toEqual({
-      kind: "refused",
-      reason: "a weaker signer set cannot replace the pending change, signed by both (CHANGE_WEAKER_THAN_PENDING)",
-      code: "CHANGE_WEAKER_THAN_PENDING",
-    });
-    expect(await refusal({ code: 33, message: "CHANGE_INSIDE_SPACING", data: { spacing_end: 1796900000 } })).toEqual({
-      kind: "refused",
-      reason: "a change of the pending one's signer set must wait for the spacing to end, at 1796900000 (CHANGE_INSIDE_SPACING)",
-      code: "CHANGE_INSIDE_SPACING",
-    });
-    expect(await refusal({ code: 35, message: "PRIORITY_ABOVE_CAP", data: { priority: "2000", cap: "1000" } })).toEqual({
-      kind: "refused",
-      reason: "the priority 2000 is above the network's cap of 1000 (PRIORITY_ABOVE_CAP)",
-      code: "PRIORITY_ABOVE_CAP",
-    });
-    expect(await refusal({ code: 39, message: "ALERT_NOT_ABOVE_ACTIVE", data: { active_level: 2 } })).toEqual({
-      kind: "refused",
-      reason: "the alert is not above the active one, at level 2 (ALERT_NOT_ABOVE_ACTIVE)",
-      code: "ALERT_NOT_ABOVE_ACTIVE",
-    });
-    // Code 12 is no longer one the node gives: an answer with it keeps the node's message.
-    expect(await refusal({ code: 12, message: "SIGNED_BY_OTHER_KEYS" })).toEqual({
-      kind: "refused",
-      reason: "SIGNED_BY_OTHER_KEYS",
-      code: undefined,
-    });
+    for (const [code, message] of [
+      [3, "DUPLICATE_SIGNER"], [5, "SIGNATURE_COUNT_MISMATCH"], [8, "ROLE_DISABLED"], [17, "TRANSFER_BLOCKED"],
+      [19, "CHANGE_DELAY_LONGER_THAN_PENDING"], [20, "CHANGE_REPLACEMENT_TOO_EARLY"], [22, "ALERT_LEVEL_UNCHANGED"],
+      [23, "ALERT_LOWERING_TOO_EARLY"], [28, "TIP_MOVED"],
+    ] as const) expect(await refusal({ code, message })).toMatchObject({ kind: "refused", code: message });
+    expect(await refusal({ code: 13, message: "PRIORITY_ABOVE_CAP", data: { priority: "2000", cap: "1000" } }))
+      .toMatchObject({ kind: "refused", reason: expect.stringContaining("1000") });
     const unknownCode = nodeFetch(() => ({ error: { code: 77, message: "something new" } }));
     expect(await new NodeApi(endpoint, unknownCode.fetchImpl).submit("0x00")).toEqual({
       kind: "refused",
@@ -520,7 +313,7 @@ describe("NodeApi", () => {
       reason: "the transaction does not decode (MALFORMED_TRANSACTION)",
       code: "MALFORMED_TRANSACTION",
     });
-    const ahead = nodeFetch(() => ({ error: { code: 5, message: "NONCE_AHEAD", data: { expected_nonce: 3 } } }));
+    const ahead = nodeFetch(() => ({ error: { code: 11, message: "NONCE_AHEAD", data: { expected_nonce: 3 } } }));
     expect(await new NodeApi(endpoint, ahead.fetchImpl).submit("0x00")).toEqual({
       kind: "refused",
       reason:
@@ -652,7 +445,7 @@ describe("NodeApi.submitSigned", () => {
       hash,
       where: "pool",
     });
-    const refused = nodeFetch(() => ({ error: { code: 7, message: "BALANCE_NOT_COVERED" } }));
+    const refused = nodeFetch(() => ({ error: { code: 12, message: "BALANCE_NOT_COVERED" } }));
     expect(await new NodeApi(endpoint, refused.fetchImpl).submitSigned(raw, hash)).toEqual({
       kind: "refused",
       reason: "the balance does not cover the most this transaction can cost (BALANCE_NOT_COVERED)",
@@ -675,9 +468,9 @@ describe("NodeApi.submitSigned", () => {
       kind: "refused",
       reason: `${"x".repeat(MAX_NODE_TEXT)}…`,
     });
-    const ruleNotMet = nodeFetch(() => ({ error: { code: 11, message: "RULE_NOT_MET", data: { rule: longText } } }));
-    const outcome = await new NodeApi(endpoint, ruleNotMet.fetchImpl).submitSigned(raw, hash);
-    expect(outcome.kind === "refused" && outcome.rule).toBe(`${"x".repeat(MAX_NODE_TEXT)}…`);
+    const replacement = nodeFetch(() => ({ error: { code: 27, message: "REPLACEMENT_NOT_ALLOWED", data: { pool_tx: longText } } }));
+    const outcome = await new NodeApi(endpoint, replacement.fetchImpl).submitSigned(raw, hash);
+    expect(outcome.kind === "refused" && outcome.poolTx).toBe("x".repeat(MAX_NODE_TEXT) + "…");
   });
 
   it("takes a lost answer as unconfirmed, since the node may hold the transaction", async () => {
@@ -749,37 +542,26 @@ describe("NodeApi.account", () => {
   });
 });
 
-/**
- * Block 1 of a local devnet of the action format, as spq-devnet answered it with bodies: the
- * first payment of a funded account.
- */
+const txHash = hash;
 const PAYMENT = {
-  hash: "0xf67dd043a92e26893edc8ccff945fd19fe68800732450cfca956b32209553a45",
+  version: 1,
+  triplet_index: 0,
   sender: "0xfb4339ff0ef353c21c54172a49d29729a6460a05c386211f3ca9c4be1f0d4aa9",
   nonce: 0,
   price: "2",
   priority: "1",
-  action: {
-    transfers: [{ recipient: "0xfd3c701871f975836fd8fcfa5567c515a3cf80557a9f14fb2331aa7de19feabc", amount: "10000000" }],
-  },
-  effect: "paid",
+  action: "transfer",
+  transfers: [{ recipient: "0xfd3c701871f975836fd8fcfa5567c515a3cf80557a9f14fb2331aa7de19feabc", amount: "10000000" }],
+
   metadata: null,
 };
 
-/**
- * A body as the wallet reads `body`, one as the node answers it: whether it waits, from its
- * effect, and its metadata if it carries some.
- */
-function parsedTx(body: Record<string, unknown>): Record<string, unknown> {
-  const { effect, metadata, action, ...fields } = body;
-  const [[name, carried] = []] = Object.entries(action as Record<string, unknown>);
-  return {
-    ...fields,
-    action: name,
-    transfers: name === "transfers" ? carried : [],
-    delayed: effect === "delayed",
-    ...(metadata === null ? {} : { metadata }),
-  };
+const entry = (body: unknown) => ({ tx_hash: txHash, sender_signers: [slotForPayment], guardian_signers: [], body });
+const slotForPayment = { scheme_type: 2, public_key: hash };
+
+function parsedTx(body: typeof PAYMENT) {
+  const { sender, nonce, price, priority, action, transfers } = body;
+  return { sender, nonce, price, priority, action, transfers, hash: txHash };
 }
 
 const BLOCK_1 = {
@@ -791,99 +573,72 @@ const BLOCK_1 = {
   base_price: "1",
   reward_address: "0x0000000000000000000000000000000000000000000000000000000000000001",
   tx_list_commitment: "0xc81dccc17ad39cd05e3b6b41b8a933dd8e56cfbe4bdcc2c5c36e83bd15858c3f",
-  tx_hashes: [PAYMENT.hash],
-  transactions: [PAYMENT],
+  tx_entries: [entry(PAYMENT)],
 };
 
 describe("parseBlockTx", () => {
   it("reads a payment as the node answers it", () => {
-    expect(parseBlockTx(PAYMENT)).toEqual(parsedTx(PAYMENT));
+    expect(parseBlockTx(entry(PAYMENT))).toEqual(parsedTx(PAYMENT));
   });
 
-  it("reads whether a payment's transfers wait for their release", () => {
-    const waits = { ...PAYMENT, effect: "delayed" };
-    expect(parseBlockTx(waits).delayed).toBe(true);
-    expect(parseBlockTx(PAYMENT).delayed).toBe(false);
-    // A block off the current chain gives no effect, and an older node leaves it out.
-    expect(parseBlockTx({ ...PAYMENT, effect: null }).delayed).toBe(false);
-    expect(parseBlockTx({ ...PAYMENT, effect: undefined }).delayed).toBe(false);
-    expect(() => parseBlockTx({ ...PAYMENT, effect: "later" })).toThrow(
-      "the node's transfer effect is not one the wallet knows: later",
-    );
+  it("leaves the effect to transaction status", () => {
+    expect(parseBlockTx(entry(PAYMENT))).not.toHaveProperty("delayed");
   });
 
   it("reads a transaction's metadata, and none for one that carries none", () => {
     const metadata = "0x404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f";
-    expect(parseBlockTx({ ...PAYMENT, metadata })).toEqual({ ...parsedTx(PAYMENT), metadata });
+    expect(parseBlockTx(entry({ ...PAYMENT, metadata }))).toEqual({ ...parsedTx(PAYMENT), metadata });
     // None is `null`; a node of before the field leaves it out.
-    expect("metadata" in parseBlockTx(PAYMENT)).toBe(false);
-    expect("metadata" in parseBlockTx({ ...PAYMENT, metadata: undefined })).toBe(false);
+    expect("metadata" in parseBlockTx(entry(PAYMENT))).toBe(false);
+    expect("metadata" in parseBlockTx(entry({ ...PAYMENT, metadata: undefined }))).toBe(false);
     // 32 zero bytes are metadata, not none.
     const zeros = `0x${"00".repeat(32)}`;
-    expect(parseBlockTx({ ...PAYMENT, metadata: zeros }).metadata).toBe(zeros);
+    expect(parseBlockTx(entry({ ...PAYMENT, metadata: zeros })).metadata).toBe(zeros);
     // Any action carries it.
-    const alert = { ...PAYMENT, action: { alert: 2 }, effect: null, metadata };
-    expect(parseBlockTx(alert).metadata).toBe(metadata);
+    const { transfers, ...base } = PAYMENT;
+    const alert = { ...base, action: "alert", level: 3, metadata };
+    expect(parseBlockTx(entry(alert)).metadata).toBe(metadata);
     // It is 32 bytes of hex: 31 and 33 are refused, and so is what is not hex.
-    expect(() => parseBlockTx({ ...PAYMENT, metadata: metadata.slice(0, -2) })).toThrow(
+    expect(() => parseBlockTx(entry({ ...PAYMENT, metadata: metadata.slice(0, -2) }))).toThrow(
       "the node's metadata is not 32 bytes",
     );
-    expect(() => parseBlockTx({ ...PAYMENT, metadata: `${metadata}60` })).toThrow(
+    expect(() => parseBlockTx(entry({ ...PAYMENT, metadata: `${metadata}60` }))).toThrow(
       "the node's metadata is longer than 32 bytes",
     );
-    expect(() => parseBlockTx({ ...PAYMENT, metadata: "0x" })).toThrow("the node's metadata is not 32 bytes");
-    expect(() => parseBlockTx({ ...PAYMENT, metadata: 7 })).toThrow("the node's metadata is not 0x hex");
+    expect(() => parseBlockTx(entry({ ...PAYMENT, metadata: "0x" }))).toThrow("the node's metadata is not 32 bytes");
+    expect(() => parseBlockTx(entry({ ...PAYMENT, metadata: 7 }))).toThrow("the node's metadata is not 0x hex");
   });
 
-  it("reads an action that is not a payment, which has no transfers", () => {
-    const alert = { ...PAYMENT, action: { alert: 2 }, effect: null };
-    expect(parseBlockTx(alert)).toEqual(parsedTx(alert));
-    const change = { ...PAYMENT, action: { change_definition: { threshold: 2 } }, effect: null };
-    expect(parseBlockTx(change)).toEqual(parsedTx(change));
+  it("reads an alert and a config proposal without transfers", () => {
+    const { transfers, ...base } = PAYMENT;
+    for (const action of ["alert", "change_config"]) {
+      expect(parseBlockTx(entry({ ...base, action }))).toMatchObject({ action, transfers: [] });
+    }
   });
 
-  it("reads the body of a node of before the nested action: its name, with the transfers beside it", () => {
-    const { transfers } = PAYMENT.action;
-    expect(parseBlockTx({ ...PAYMENT, action: "transfers", transfers })).toEqual(parsedTx(PAYMENT));
-    const alert = { ...PAYMENT, action: { alert: 2 }, effect: null };
-    expect(parseBlockTx({ ...alert, action: "alert", transfers: [] })).toEqual(parsedTx(alert));
-    // The empty transfers may be left out.
-    expect(parseBlockTx({ ...alert, action: "alert" })).toEqual(parsedTx(alert));
+  it("requires the hash on the enclosing entry", () => {
+    expect(() => parseBlockTx({ body: PAYMENT })).toThrow(NodeApiError);
   });
 
   it("refuses an action it does not know", () => {
-    expect(() => parseBlockTx({ ...PAYMENT, action: { stake: 1 } })).toThrow(
-      "the node's action is not one the wallet knows: stake",
-    );
-    expect(() => parseBlockTx({ ...PAYMENT, action: "stake" })).toThrow(
-      "the node's action is not one the wallet knows: stake",
-    );
-    expect(() => parseBlockTx({ ...PAYMENT, action: null })).toThrow(
-      "the node's action is not one the wallet knows: null",
-    );
-    // An action is one field: none and two are refused.
-    for (const action of [{}, { alert: 2, transfers: [] }]) {
-      expect(() => parseBlockTx({ ...PAYMENT, action })).toThrow("the node's action does not have exactly one field");
+    for (const action of ["stake", null, {}, { transfers: [] }]) {
+      expect(() => parseBlockTx(entry({ ...PAYMENT, action }))).toThrow(NodeApiError);
     }
   });
 
   it("refuses a body that lacks a field or whose fields are malformed", () => {
-    expect(() => parseBlockTx({ ...PAYMENT, sender: null })).toThrow("the node's sender is not 0x hex");
-    expect(() => parseBlockTx({ ...PAYMENT, nonce: null })).toThrow("the node's nonce is not a whole number");
-    expect(() => parseBlockTx({ ...PAYMENT, price: null })).toThrow("the node's price is not a decimal amount");
-    expect(() => parseBlockTx({ ...PAYMENT, priority: "1.5" })).toThrow("the node's priority is not a decimal amount");
+    expect(() => parseBlockTx(entry({ ...PAYMENT, sender: null }))).toThrow("the node's sender is not 0x hex");
+    expect(() => parseBlockTx(entry({ ...PAYMENT, nonce: null }))).toThrow("the node's nonce is not a whole number");
+    expect(() => parseBlockTx(entry({ ...PAYMENT, price: null }))).toThrow("the node's price is not a decimal amount");
+    expect(() => parseBlockTx(entry({ ...PAYMENT, priority: "1.5" }))).toThrow("the node's priority is not a decimal amount");
     // The largest u128 is accepted; one more, of the same 39 digits, and a 40-digit value are refused.
     const largestU128 = (2n ** 128n - 1n).toString();
-    expect(parseBlockTx({ ...PAYMENT, price: largestU128 }).price).toBe(largestU128);
+    expect(parseBlockTx(entry({ ...PAYMENT, price: largestU128 })).price).toBe(largestU128);
     for (const tooLarge of [(2n ** 128n).toString(), `${largestU128}0`]) {
-      expect(() => parseBlockTx({ ...PAYMENT, price: tooLarge })).toThrow("the node's price is not a decimal amount");
+      expect(() => parseBlockTx(entry({ ...PAYMENT, price: tooLarge }))).toThrow("the node's price is not a decimal amount");
     }
-    expect(() => parseBlockTx({ ...PAYMENT, action: "alert", transfers: PAYMENT.action.transfers })).toThrow(
-      "the node's transfers are in a transaction that is not a payment",
-    );
-    expect(() => parseBlockTx({ ...PAYMENT, action: { transfers: "none" } })).toThrow(
-      "the node's transfers are not a list",
-    );
+    expect(() => parseBlockTx(entry({ ...PAYMENT, action: "alert" }))).toThrow("unexpected transfers");
+    expect(() => parseBlockTx(entry({ ...PAYMENT, transfers: "none" }))).toThrow(NodeApiError);
   });
 });
 
@@ -898,27 +653,25 @@ describe("NodeApi.blocks", () => {
       gas: 78_408,
       basePrice: "1",
       rewardAddress: BLOCK_1.reward_address,
-      txHashes: BLOCK_1.tx_hashes,
+      txHashes: [txHash],
       transactions: [parsedTx(PAYMENT)],
       // Not asked for.
       releases: undefined,
     });
     // One body that is malformed fails the block's read.
-    expect(() => parseBlock({ ...BLOCK_1, transactions: [{ ...PAYMENT, action: { vote: 1 } }] })).toThrow(
-      "the node's action is not one the wallet knows: vote",
-    );
-    // Without bodies, and with bodies the node does not hold.
-    expect(parseBlock({ ...BLOCK_1, transactions: undefined }).transactions).toBeUndefined();
-    expect(parseBlock({ ...BLOCK_1, transactions: null }).transactions).toBeUndefined();
-    expect(() => parseBlock({ ...BLOCK_1, tx_hashes: "0x01" })).toThrow("the node's transaction hashes are not a list");
+    expect(() => parseBlock({ ...BLOCK_1, tx_entries: [entry({ ...PAYMENT, action: "vote" })] })).toThrow("vote");
+    for (const body of [null, undefined]) {
+      expect(parseBlock({ ...BLOCK_1, tx_entries: [entry(body)] }).transactions).toBeUndefined();
+    }
+    expect(() => parseBlock({ ...BLOCK_1, tx_entries: "0x01" })).toThrow("expected a transaction list");
   });
 
   it("reads final release hashes and outcomes in commitment order", () => {
-    const release = (outcome: string) => ({ tx_hash: PAYMENT.hash, outcome });
+    const release = (outcome: string) => ({ tx_hash: txHash, outcome });
     const releases = ["accepted", "rejected"].map(release);
     expect(parseBlock({ ...BLOCK_1, releases }).releases).toEqual([
-      { hash: PAYMENT.hash, outcome: "accepted" },
-      { hash: PAYMENT.hash, outcome: "rejected" },
+      { hash: txHash, outcome: "accepted" },
+      { hash: txHash, outcome: "rejected" },
     ]);
     expect(parseBlock({ ...BLOCK_1, releases: null }).releases).toBeUndefined();
     expect(() => parseBlock({ ...BLOCK_1, releases: [release("rescheduled")] })).toThrow(

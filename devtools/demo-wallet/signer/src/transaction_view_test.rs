@@ -1,19 +1,16 @@
-use ledger_core::transaction_kinds::Transaction;
-use ledger_core::{
-    AccountAuthorization, Action, ActionBody, AlertLevel, BoundedVec, DefinitionChange, Encode,
-    Metadata, RecoveryDelay, SignatureScheme, SigningKey,
-};
-
-use super::{
-    ChangeView, GuardianChange, RecoveryChange, SignerView, TransactionView, TransferView,
-    view_transaction,
-};
+use super::{SignerView, TransactionView, TransferView, policy_view, view_transaction};
 use crate::action::{
-    ActionKindRequest, ActionRequest, SignerSetName, TransferLine, action_body, sign_action,
+    ActionKindRequest, ActionRequest, SigningMode, TransferLine, action_body, sign_action,
 };
 use crate::hex_bytes::{from_hex, to_hex};
 use crate::wallet_account::WalletAccount;
+use ledger_core::transaction_kinds::Transaction;
+use ledger_core::{
+    Action, ActionBody, Delay, Encode, Metadata, NetworkId, RoleLists, SignatureScheme, SigningKey,
+    TripletIndex, decode_exact,
+};
 
+const NETWORK: NetworkId = NetworkId(45);
 const SCHEME: SignatureScheme = SignatureScheme::SlhDsaSha2_128s;
 
 fn account() -> WalletAccount {
@@ -27,10 +24,11 @@ fn request(nonce: u64) -> ActionRequest {
         nonce,
         price: "3".to_owned(),
         priority: "2".to_owned(),
-        signer_set: SignerSetName::Owner,
+        signing_mode: SigningMode::Owner,
         sender: None,
         metadata: None,
         action: ActionKindRequest::Transfers {
+            triplet_index: 0,
             transfers: vec![TransferLine {
                 recipient: to_hex(&[5; 32]),
                 amount: "1200000".to_owned(),
@@ -46,7 +44,14 @@ fn payment_body(nonce: u64) -> ActionBody {
 
 /// A signed payment of [`account`] at `nonce`: its raw bytes and its hash.
 fn signed_payment(nonce: u64) -> (Vec<u8>, String) {
-    let signed = sign_action(payment_body(nonce), Some(account().signing_key()), None).unwrap();
+    let signed = sign_action(
+        payment_body(nonce),
+        NETWORK,
+        SigningMode::Owner,
+        Some(account().signing_key()),
+        None,
+    )
+    .unwrap();
     (from_hex(&signed.raw).unwrap(), signed.hash)
 }
 
@@ -54,12 +59,12 @@ fn signed_payment(nonce: u64) -> (Vec<u8>, String) {
 fn signed_body(body: ActionBody) -> (Vec<u8>, String) {
     let owner = account()
         .signing_key()
-        .authorize_tx(&body.action_hash())
+        .authorize_tx(&body.action_hash(NETWORK))
         .unwrap();
-    let hash = to_hex(body.action_hash().as_bytes());
-    let raw = Transaction::Action {
-        body: Box::new(body),
-        authorization: AccountAuthorization::Owner(owner),
+    let hash = to_hex(body.action_hash(NETWORK).as_bytes());
+    let raw = Transaction {
+        body,
+        authorization: RoleLists::from_single_signers(Some(owner), None),
     }
     .encode();
     (raw, hash)
@@ -80,39 +85,39 @@ fn later_payment_view(raw: &[u8], hash: String) -> TransactionView {
     TransactionView {
         hash,
         version: 1,
-        network: 45,
         sender: to_hex(account().address().as_bytes()),
         nonce: 7,
         price: "3".to_owned(),
         priority: "2".to_owned(),
-        signer_set: "owner".to_owned(),
-        action: "transfers",
+        triplet_index: Some(0),
+        action: "transfer",
         transfers: vec![TransferView {
             recipient: to_hex(&[5; 32]),
             amount: "1200000".to_owned(),
         }],
-        change: None,
+        proposed_config: None,
         alert_level: None,
         metadata: None,
-        owner: Some(owner_view()),
-        custody: None,
+        sender_signers: vec![owner_view()],
+        guardian_signers: vec![],
         signatures_verify: true,
         body_bytes: raw.len() - account_authorization_bytes(raw),
         transaction_bytes: raw.len(),
     }
 }
 
-/// The bytes of `raw`'s authorization: the byte of its signer set, and the owner's key and
-/// signature.
 fn account_authorization_bytes(raw: &[u8]) -> usize {
-    let Transaction::Action { authorization, .. } = ledger_core::decode_exact(raw).unwrap();
-    authorization.encode().len()
+    decode_exact::<Transaction>(raw)
+        .unwrap()
+        .authorization
+        .encode()
+        .len()
 }
 
 #[test]
 fn test_shows_every_field_of_a_signed_payment() {
     let (raw, hash) = signed_payment(7);
-    let view = view_transaction(&raw).unwrap();
+    let view = view_transaction(&raw, NETWORK).unwrap();
     assert_eq!(view, later_payment_view(&raw, hash));
     assert_eq!(view.body_bytes, payment_body(7).encoded_len());
 }
@@ -125,7 +130,7 @@ fn test_shows_the_metadata_of_a_body_that_carries_some() {
         metadata: Some(Metadata(metadata_bytes)),
         ..payment_body(7)
     });
-    let view = view_transaction(&raw).unwrap();
+    let view = view_transaction(&raw, NETWORK).unwrap();
     assert_eq!(
         view,
         TransactionView {
@@ -144,71 +149,48 @@ fn test_shows_the_metadata_of_a_body_that_carries_some() {
         ..payment_body(7)
     });
     assert_eq!(
-        view_transaction(&raw).unwrap().metadata,
+        view_transaction(&raw, NETWORK).unwrap().metadata,
         Some(format!("0x{}", "00".repeat(32)))
     );
 }
 
 #[test]
 fn test_names_an_alert_and_its_level() {
-    let (raw, hash) = signed_body(ActionBody {
-        action: Action::Alert(AlertLevel::High),
+    let (raw, _) = signed_body(ActionBody {
+        payload: Action::Alert(Delay::TwoHours),
         ..payment_body(7)
     });
-    assert_eq!(
-        view_transaction(&raw).unwrap(),
-        TransactionView {
-            action: "alert",
-            transfers: vec![],
-            alert_level: Some(3),
-            body_bytes: raw.len() - account_authorization_bytes(&raw),
-            ..later_payment_view(&raw, hash)
-        }
-    );
+    let result = view_transaction(&raw, NETWORK).unwrap();
+    assert_eq!(result.action, "alert");
+    assert_eq!(result.alert_level, Some(3));
+    assert_eq!(result.triplet_index, None);
+    assert_eq!(result.proposed_config, None);
+    assert!(result.transfers.is_empty());
 }
 
 #[test]
-fn test_shows_the_fields_a_definition_change_sets_and_only_those() {
-    let watchtower = ledger_core::Address(ledger_core::Digest([9; 32]));
-    let change = DefinitionChange {
-        transfer_delay_seconds: Some(120),
-        recovery_delay: Some(RecoveryDelay::Never),
-        watchtowers: Some(BoundedVec::new(vec![watchtower]).unwrap()),
-        guardian: Some(None),
-        ..DefinitionChange::default()
-    };
-    let (raw, hash) = signed_body(ActionBody {
-        action: Action::ChangeDefinition(change),
+fn test_displays_a_policy_change_in_full() {
+    let policy = WalletAccount::funded(45, 5, &[SCHEME]).policy().clone();
+    let (raw, _) = signed_body(ActionBody {
+        payload: Action::ChangeConfig(TripletIndex::new(1).unwrap(), policy.clone()),
         ..payment_body(7)
     });
-    assert_eq!(
-        view_transaction(&raw).unwrap(),
-        TransactionView {
-            action: "change_definition",
-            transfers: vec![],
-            change: Some(ChangeView {
-                key_hashes: None,
-                threshold: None,
-                transfer_delay_seconds: Some(120),
-                owner_delay_seconds: None,
-                recovery_delay: Some(RecoveryChange::Never),
-                watchtowers: Some(vec![to_hex(&[9; 32])]),
-                guardian: Some(GuardianChange::Clear),
-            }),
-            body_bytes: raw.len() - account_authorization_bytes(&raw),
-            ..later_payment_view(&raw, hash)
-        }
-    );
+    let result = view_transaction(&raw, NETWORK).unwrap();
+    assert_eq!(result.action, "change_config");
+    assert_eq!(result.triplet_index, Some(1));
+    assert_eq!(result.proposed_config, Some(policy_view(&policy)));
+    assert_eq!(result.alert_level, None);
+    assert!(result.transfers.is_empty());
 }
 
 #[test]
 fn test_says_a_tampered_signature_does_not_verify() {
     let (mut raw, hash) = signed_payment(7);
     // The last byte ends the owner's signature.
-    let last_of_signature = raw.len() - 1;
+    let last_of_signature = raw.len() - 2;
     raw[last_of_signature] ^= 0x01;
     assert_eq!(
-        view_transaction(&raw).unwrap(),
+        view_transaction(&raw, NETWORK).unwrap(),
         TransactionView {
             signatures_verify: false,
             ..later_payment_view(&raw, hash)
@@ -219,12 +201,20 @@ fn test_says_a_tampered_signature_does_not_verify() {
 #[test]
 fn test_signature_verification_leaves_key_membership_to_state() {
     let other_key = SigningKey::from_seed(SCHEME, &[4; 48]).expect("48 bytes is SLH-DSA's seed");
-    let signed = sign_action(payment_body(0), Some(&other_key), None).unwrap();
-    let view = view_transaction(&from_hex(&signed.raw).unwrap()).unwrap();
+    let signed = sign_action(
+        payment_body(0),
+        NETWORK,
+        SigningMode::Owner,
+        Some(&other_key),
+        None,
+    )
+    .unwrap();
+    let view = view_transaction(&from_hex(&signed.raw).unwrap(), NETWORK).unwrap();
     assert!(view.signatures_verify);
     assert_ne!(view.sender, to_hex(other_key.address().as_bytes()));
     assert_eq!(
-        view.owner
+        view.sender_signers
+            .first()
             .expect("a payment is signed by its owner")
             .public_key,
         to_hex(other_key.public_key().as_bytes())
@@ -234,51 +224,21 @@ fn test_signature_verification_leaves_key_membership_to_state() {
 #[test]
 fn test_refuses_bytes_that_are_not_one_transaction() {
     let (raw, _) = signed_payment(7);
-    assert!(view_transaction(&raw[..raw.len() - 1]).is_err());
+    assert!(view_transaction(&raw[..raw.len() - 1], NETWORK).is_err());
     let mut longer = raw.clone();
     longer.push(0);
-    assert!(view_transaction(&longer).is_err());
-    assert!(view_transaction(&[]).is_err());
+    assert!(view_transaction(&longer, NETWORK).is_err());
+    assert!(view_transaction(&[], NETWORK).is_err());
     // A version the format does not have, where the body starts.
     let mut unknown_version = raw;
     unknown_version[0] = 3;
-    assert!(view_transaction(&unknown_version).is_err());
+    assert!(view_transaction(&unknown_version, NETWORK).is_err());
 }
 
-/// A change's guardian and recovery delay keep "left as it is" apart from "cleared" and
-/// "never" in JSON, where `null` would make them one.
 #[test]
-fn test_tells_a_cleared_guardian_and_a_recovery_of_never_from_an_unchanged_field() {
-    let unchanged = ChangeView {
-        key_hashes: None,
-        threshold: None,
-        transfer_delay_seconds: None,
-        owner_delay_seconds: None,
-        recovery_delay: None,
-        watchtowers: None,
-        guardian: None,
-    };
-    let json = |change: &ChangeView| serde_json::to_value(change).unwrap();
-    assert_eq!(json(&unchanged)["guardian"], serde_json::Value::Null);
-    assert_eq!(json(&unchanged)["recoveryDelay"], serde_json::Value::Null);
-    let cleared = ChangeView {
-        recovery_delay: Some(RecoveryChange::Never),
-        guardian: Some(GuardianChange::Clear),
-        ..unchanged.clone()
-    };
-    assert_eq!(json(&cleared)["guardian"], "clear");
-    assert_eq!(json(&cleared)["recoveryDelay"], "never");
-    let set = ChangeView {
-        recovery_delay: Some(RecoveryChange::After(600)),
-        guardian: Some(GuardianChange::Set(to_hex(&[7; 32]))),
-        ..unchanged
-    };
-    assert_eq!(
-        json(&set)["guardian"],
-        serde_json::json!({ "set": to_hex(&[7; 32]) })
-    );
-    assert_eq!(
-        json(&set)["recoveryDelay"],
-        serde_json::json!({ "after": 600 })
-    );
+fn test_another_network_changes_the_hash_and_invalidates_the_signature() {
+    let (raw, hash) = signed_payment(7);
+    let view = view_transaction(&raw, NetworkId(46)).unwrap();
+    assert_ne!(view.hash, hash);
+    assert!(!view.signatures_verify);
 }

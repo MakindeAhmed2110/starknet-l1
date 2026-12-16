@@ -1,10 +1,9 @@
 //! Fake signed transactions, and the account records that fund them.
 
 use ledger_core::{
-    AccountDefinition, AccountDefinitionError, AccountDelays, AccountRecord, Action, ActionBody,
-    Address, AlertLevel, Amount, DefinitionChange, GasPrice, NetworkId, Nonce, SignatureScheme,
-    SignerSet, SigningError, Transaction, TransactionVersion, Transfer, Transfers, action_max_cost,
-    action_max_gas, num_required_signatures,
+    AccountPolicy, AccountRecord, Action, ActionBody, Address, Amount, GasPrice, NetworkId, Nonce,
+    SignatureScheme, SigningError, Transaction, TransactionVersion, Transfer, Transfers,
+    TripletIndex, action_max_cost, action_max_gas, num_required_signatures,
 };
 
 use crate::fake_account::FakeAccount;
@@ -29,53 +28,21 @@ pub struct FakeAction {
     /// The sender's record in a state where the action is valid: see [`funded_action_record`].
     pub sender_record: AccountRecord,
     /// The policy expected in the test state.
-    pub sender_definition: AccountDefinition,
+    pub sender_policy: AccountPolicy,
 }
 
-/// The record that funds `body`, an action of an account whose definition is `definition`
-/// and has no guardian, in every state: the nonce is `body`'s, the balance is the
-/// most the action can cost ([`action_max_cost`] at [`action_max_gas`], where every recipient
-/// is a new record or the action waits, whichever costs more), and no alert. `None` if that
-/// cost overflows a `u128`.
-pub fn funded_action_record(
-    body: &ActionBody,
-    definition: &AccountDefinition,
-) -> Option<AccountRecord> {
-    funded_guarded_action_record(body, definition, None)
-}
-
-/// [`funded_action_record`] of an action that `guardian_definition`, the config in force of
-/// the account's guardian, co-signs: `None` for one the owner signs alone. The guardian's
-/// threshold adds to the signatures the gas counts.
-pub fn funded_guarded_action_record(
-    body: &ActionBody,
-    definition: &AccountDefinition,
-    guardian_definition: Option<&AccountDefinition>,
-) -> Option<AccountRecord> {
-    let max_gas = action_max_gas(
-        body,
-        num_required_signatures(Some(definition), guardian_definition),
+/// Fund every recipient and the largest possible fee, even if payment is delayed.
+pub fn funded_action_record(transaction: &Transaction) -> Option<AccountRecord> {
+    let gas = action_max_gas(
+        &transaction.body,
+        num_required_signatures(&transaction.authorization),
     );
     Some(AccountRecord {
-        balance: action_max_cost(body, max_gas)?,
-        nonce: body.nonce,
-        alert_level: AlertLevel::None,
-        alert_raised_at: 0,
+        balance: action_max_cost(&transaction.body, gas)?,
+        nonce: transaction.body.nonce,
     })
 }
 
-/// Generates plausible fake accounts of one signature scheme, and transactions signed by them.
-///
-/// The shape of a generated action ([`Self::action_body`]): for [`FAKE_NETWORK`], signed by
-/// the owner alone, with a nonce of 0 to 3, a price of [`MIN_FAKE_PRICE`] (1) to
-/// [`MAX_FAKE_PRICE`] (10), a priority of 0 to [`MAX_FAKE_PRIORITY`] (9). One time in eight it changes the account's transfer delay
-/// and owner delay, both to the same 16 to 128 seconds; otherwise it holds zero to three
-/// transfers of 1 to 10,000 to random addresses. All bounds are inclusive.
-///
-/// For accounts with delays, watchtowers and a guardian ([`Self::account_with_policy`]) the
-/// caller chooses the action, its nonce and its signer set ([`Self::action_body_with`]): a
-/// transfer of such an account waits, a change waits for the owner's delay, and an alert is
-/// raised by a watchtower on the network's whitelist.
 #[derive(Clone, Debug)]
 pub struct FakeTxGenerator {
     rng: FakeRng,
@@ -107,24 +74,7 @@ impl FakeTxGenerator {
         let seed = self.rng.bytes(self.scheme.seed_bytes());
         FakeAccount::from_seed(self.scheme, &seed).expect("the stream gives the seed's length")
     }
-
-    /// A fresh account of this generator's scheme ([`Self::account`]) whose definition has
-    /// `delays`, the watchtowers `watchtowers` and the guardian `guardian`
-    /// ([`FakeAccount::with_policy`]).
-    ///
-    /// # Errors
-    ///
-    /// [`AccountDefinitionError`] for a definition [`AccountDefinition::new`] refuses.
-    pub fn account_with_policy(
-        &mut self,
-        delays: AccountDelays,
-        watchtowers: Vec<Address>,
-        guardian: Option<Address>,
-    ) -> Result<FakeAccount, AccountDefinitionError> {
-        self.account().with_policy(delays, watchtowers, guardian)
-    }
-
-    /// One to three transfers of 1 to 10,000 to random addresses.
+    /// At least one recipient, with positive amounts.
     pub fn transfers(&mut self) -> Transfers {
         let num_transfers = 1 + self.rng.below(3);
         self.transfers_of(num_transfers)
@@ -143,56 +93,46 @@ impl FakeTxGenerator {
 
     /// A random action of the account design from `account`.
     pub fn action_body(&mut self, account: &FakeAccount) -> ActionBody {
+        let index = TripletIndex::new(0).expect("the first triplet index");
         let action = if self.rng.below(8) == 0 {
-            let delay_seconds = 16 + self.rng.below(113);
-            Action::ChangeDefinition(DefinitionChange {
-                transfer_delay_seconds: Some(delay_seconds),
-                owner_delay_seconds: Some(delay_seconds),
-                ..DefinitionChange::default()
-            })
+            Action::ChangeConfig(index, account.policy().clone())
         } else {
-            let num_transfers = self.rng.below(4);
-            Action::Transfers(self.transfers_of(num_transfers))
+            Action::Transfer(index, self.transfers())
         };
         let nonce = Nonce(self.rng.below(4));
-        self.action_body_with(account, nonce, SignerSet::Owner, action)
+        self.action_body_with(account, nonce, action)
     }
 
-    /// An action of `account` at `nonce`, signed by `signer_set`, that
-    /// does `action`: for [`FAKE_NETWORK`], with a random price and priority in the ranges of
-    /// [`Self::action_body`]. Nothing
-    /// checks that the account may send `action` with `signer_set`: execution does.
+    /// Choose the nonce and action explicitly and draw prices from the usual ranges.
     pub fn action_body_with(
         &mut self,
         account: &FakeAccount,
         nonce: Nonce,
-        signer_set: SignerSet,
         action: Action,
     ) -> ActionBody {
         ActionBody {
             version: TransactionVersion::V1,
-            network: FAKE_NETWORK,
             sender: account.address(),
             nonce,
             price: GasPrice(MIN_FAKE_PRICE.0 + u128::from(self.rng.below(10))),
             priority: GasPrice(u128::from(self.rng.below(10))),
-            signer_set,
-            action,
+            payload: action,
             metadata: None,
         }
     }
 
     /// An action of the account design from a fresh account, signed by it, with the record
-    /// and the definition a state must hold of its sender.
+    /// and the policy a state must hold of its sender.
     pub fn action_transaction(&mut self) -> Result<FakeAction, SigningError> {
         let account = self.account();
         let body = self.action_body(&account);
-        let sender_record = funded_action_record(&body, account.definition())
-            .expect("fake amounts are far too small to overflow");
+        let transaction = account.sign_action(body)?;
+        let sender_record =
+            funded_action_record(&transaction).expect("fake amounts are far too small to overflow");
         Ok(FakeAction {
-            transaction: account.sign_action(body)?,
+            transaction,
             sender_record,
-            sender_definition: account.definition().clone(),
+            sender_policy: account.policy().clone(),
         })
     }
 }

@@ -1,7 +1,6 @@
 /** The accounts a wallet acts for, and the keys behind them. */
 
-import type { ChangeView } from "./signer/protocol";
-import type { TransferDelays } from "./nodeApi";
+import type { PolicyView, KeySlot } from "./signer/protocol";
 
 /** Which key signs: a devnet's funded account, or a seed this browser drew. */
 export type KeyRef =
@@ -10,14 +9,6 @@ export type KeyRef =
       network: number;
       schemes: readonly string[];
       index: number;
-      /**
-       * The network's block interval, in seconds: a funded account of index 3 modulo 4 waits ten
-       * of them, held within the transfer delays.
-       */
-      blockIntervalSecs: number;
-      /** The network's shortest transfer delay, which an account of index 1 modulo 4 waits. */
-      minTransferDelaySecs: number;
-      maxTransferDelaySecs: number;
     }
   | { kind: "seed"; scheme: string; seed: string };
 
@@ -147,7 +138,8 @@ export interface ActiveAccount {
   key: KeyRef;
   /** Its guardian, which co-signs its transfers; `undefined` for an account with none. */
   guardian?: Guardian;
-  setup?: ChangeView;
+  setup?: PolicyView;
+  keySlot: KeySlot;
 }
 
 /** An account's guardian: its address, and the key the wallet co-signs with, when it has it. */
@@ -158,46 +150,15 @@ export interface Guardian {
   key: KeyRef | undefined;
 }
 
-/**
- * The transfer delays of a devnet whose node reports none, built before it did: 2 seconds to 7
- * days. A node that reports them is taken at its word.
- */
-export const UNREPORTED_TRANSFER_DELAYS: TransferDelays = { minSecs: 2, maxSecs: 604_800 };
-
-/**
- * The key of funded account `index` of network `network` with its enabled schemes, on a network whose
- * blocks come every `blockIntervalSecs` seconds and whose transfer delays are `transferDelays`,
- * as the node reports them. The address is the key's alone; the delays set what an account of
- * odd index's guardian setup requests: the shortest transfer delay, or at index 3 modulo 4 ten
- * block intervals held within the transfer delays. Unreported delays are
- * `UNREPORTED_TRANSFER_DELAYS`.
- */
-export function fundedKeyRef(
-  network: number,
-  schemes: readonly string[],
-  index: number,
-  blockIntervalSecs: number | undefined,
-  transferDelays: TransferDelays | undefined,
-): KeyRef {
-  if (blockIntervalSecs === undefined && index % 4 === 3) {
-    throw new Error(`the node reports no block interval, which account ${index}'s setup delay depends on`);
-  }
-  const delays = transferDelays ?? UNREPORTED_TRANSFER_DELAYS;
-  return {
-    kind: "funded",
-    network,
-    schemes,
-    index,
-    blockIntervalSecs: blockIntervalSecs ?? 0,
-    minTransferDelaySecs: delays.minSecs,
-    maxTransferDelaySecs: delays.maxSecs,
-  };
+/** The funded key depends only on the network, enabled schemes and account index. */
+export function fundedKeyRef(network: number, schemes: readonly string[], index: number): KeyRef {
+  return { kind: "funded", network, schemes, index };
 }
 
 /** The map key of a key in the signer worker. */
 export function keyName(ref: KeyRef): string {
   return ref.kind === "funded"
-    ? `funded/${ref.network}/${ref.schemes.join(",")}/${ref.blockIntervalSecs}/${ref.minTransferDelaySecs}/${ref.maxTransferDelaySecs}/${ref.index}`
+    ? `funded/${ref.network}/${ref.schemes.join(",")}/${ref.index}`
     : `seed/${ref.scheme}/${ref.seed}`;
 }
 

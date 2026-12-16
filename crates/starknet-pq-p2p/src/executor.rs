@@ -30,7 +30,7 @@ use crate::release_outcome::{ReleaseListEntry, outcomes_of, release_commitment};
 use crate::release_phase::run_release_phase;
 use crate::rules::ConsensusRules;
 use crate::storage::{AccountRecord, BlockUndo, StateRow, StateStorage, WriteOp};
-use crate::transaction::{ActionBody, Amount, TransactionBody};
+use crate::transaction::{ActionBody, Amount};
 use crate::transfer_status::TransferStatusEntry;
 use crate::tx_execution::{
     ExecutionParams, Pricing, ResolvedSigners, Signers, TxFailure, TxOutcome, execute_signed_tx,
@@ -100,17 +100,16 @@ pub struct AppliedBlock {
 /// signatures on it were verified or proven.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SignedBody<'a> {
-    pub body: &'a TransactionBody,
-    pub signers: Signers,
+    pub body: &'a ActionBody,
+    pub signers: &'a Signers,
 }
 
 impl<'a> SignedBody<'a> {
-    /// The active transaction format permits exactly one key per signing role.
-    pub(crate) fn from_entry(body: &'a TransactionBody, entry: &TxListEntry) -> Option<Self> {
-        Some(Self {
+    pub(crate) fn from_entry(body: &'a ActionBody, entry: &'a TxListEntry) -> Self {
+        Self {
             body,
-            signers: entry.signers().as_signers()?,
-        })
+            signers: &entry.keys,
+        }
     }
 }
 
@@ -243,7 +242,7 @@ impl Executor {
                 params,
                 pricing,
                 now,
-                transaction.body.action_body(),
+                transaction.body,
                 transaction.signers,
             ) else {
                 // A failed transaction left the state as it was.
@@ -308,7 +307,7 @@ impl Executor {
         now: u64,
         transaction: SignedBody<'_>,
     ) -> Result<TxOutcome, TxFailure> {
-        let TransactionBody::Action(body) = transaction.body;
+        let body = transaction.body;
         self.check_action_at_tip(storage, params, now, body, transaction.signers)
     }
 
@@ -320,7 +319,7 @@ impl Executor {
         params: &ExecutionParams,
         now: u64,
         body: &ActionBody,
-        signers: Signers,
+        signers: &Signers,
     ) -> Result<TxOutcome, TxFailure> {
         let mut state = BlockState::new(self, storage);
         execute_tx(&mut state, params, Pricing::AtMost, now, body, signers)
@@ -441,7 +440,7 @@ fn execute_transactions(
             params,
             pricing,
             now,
-            transaction.body.action_body(),
+            transaction.body,
             transaction.signers,
         )
         .map_err(|failure| StateFailure::Tx { index, failure })?;
@@ -451,7 +450,7 @@ fn execute_transactions(
             .ok_or(StateFailure::Overflow { index })?;
         signers.push(tx_signers);
         if let Some(release_time) = outcome.release_time {
-            delayed_requests.push((transaction.body.tx_hash(), release_time));
+            delayed_requests.push((transaction.body.action_hash(params.network), release_time));
         }
     }
     let block_totals = BlockTotals {

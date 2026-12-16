@@ -1,139 +1,160 @@
-//! The stored and effective configs at the tip. Without a row both show the initial key
-//! (`docs/agents/ACCOUNT_TX_DESIGN.md`, 3.2 and 3.6).
+//! The account and change proposal share one policy representation.
 
-use ledger_core::{AccountDefinition, DefinitionChange, RecoveryDelay, SignerSet};
+use ledger_core::{PolicyRef, PublicKey, Triplet, due};
 use serde::Serialize;
-use starknet_pq_p2p::hash::Address;
 use starknet_pq_p2p::node::ConfigAtTip;
 
 use crate::hex_param::to_hex;
 
-/// An account's config row at the tip, with the config in force at the tip's timestamp.
+/// Configuration of an account at the requested tip.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ConfigResult {
-    /// The tip's timestamp, in seconds since the Unix epoch: the time `in_force`,
-    /// `pending_change` and `transfers_blocked` are at, which is the time the node judges a
-    /// submitted transaction at.
-    pub timestamp: u64,
-    /// The stored config: the account's config as its last folded change left it. A pending
-    /// change that is due is in force without being stored.
-    pub stored: DefinitionResult,
-    /// The config in force at `timestamp`: the stored config, with the pending change applied
-    /// when that change is due.
-    pub in_force: DefinitionResult,
-    /// How many times the account's delayed transfers were canceled: each config change
-    /// cancels them.
+    /// Policy applied at the tip.
+    pub in_force: PolicyResult,
+    /// Number of accepted changes that cancel older queued transfers, including pending changes.
     pub cancel_count: u64,
-    /// The config change the account requested last, due or not; `null` when it has none.
-    /// Its next change request folds it into the stored config if it is due, and replaces it
-    /// if not.
+    /// Proposed replacement, if a change is pending.
     pub pending_change: Option<PendingChangeResult>,
-    /// Whether the account's transfers are refused at `timestamp`: they are while its pending
-    /// change is not due.
-    pub transfers_blocked: bool,
 }
 
 impl From<&ConfigAtTip> for ConfigResult {
     fn from(config: &ConfigAtTip) -> Self {
-        let not_due = config.in_force.pending_change.is_some();
-        let pending_change = config.row.pending_change().map(|slot| {
-            let timing = config
-                .pending_change_timing
-                .expect("a row with a pending change has its timing");
-            PendingChangeResult {
-                change: slot.change.clone(),
-                signer_set: slot.signer_set,
-                requested_at: slot.requested_at,
-                own_due_time: timing.own_due_time,
-                held_until: timing.alert_hold_end,
-                due: !not_due,
-            }
-        });
+        let active = config
+            .active
+            .as_ref()
+            .map_or(PolicyRef::Initial, PolicyRef::Stored);
         Self {
-            timestamp: config.timestamp,
-            stored: config.row.stored_definition_for_display().into(),
-            in_force: (&config.in_force.definition).into(),
-            cancel_count: config.in_force.cancel_count,
-            pending_change,
-            transfers_blocked: not_due,
+            in_force: active.into(),
+            cancel_count: config.cancel_count.0,
+            pending_change: config.pending.as_ref().map(|(change, deadline)| {
+                let index = change.triplet_index().get();
+                let base = active.change_config_triplets()[usize::from(index)].delay();
+                PendingChangeResult {
+                    triplet_index: index,
+                    proposed_config: PolicyRef::Stored(change.proposal()).into(),
+                    requested_at: change.requested_at(),
+                    own_due_time: due(change.requested_at(), base.seconds()),
+                    expected_activation_at: *deadline,
+                }
+            }),
         }
     }
 }
 
-/// An account definition: the fields of the requirements' field table.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct DefinitionResult {
-    /// The hashes of the keys that sign for the owner, in increasing order.
-    pub key_hashes: Vec<String>,
-    /// How many of them sign for the owner.
-    pub threshold: u8,
-    /// How long a transfer waits, and a config change signed by both, in seconds.
-    pub transfer_delay_seconds: u64,
-    /// How long a config change signed by the owner alone waits, in seconds.
-    pub owner_delay_seconds: u64,
-    /// How long a config change signed by the guardian alone waits, in seconds; `null` when
-    /// the guardian alone changes nothing.
-    pub recovery_delay_seconds: Option<u64>,
-    /// The watchtowers whose alerts lengthen the account's waits, in increasing order.
-    pub watchtowers: Vec<String>,
-    /// The guardian's account; `null` for an account without one.
-    pub guardian: Option<String>,
-}
-
-impl From<&AccountDefinition> for DefinitionResult {
-    fn from(definition: &AccountDefinition) -> Self {
-        Self {
-            key_hashes: definition
-                .key_hashes()
-                .iter()
-                .map(|key_hash| to_hex(key_hash.as_bytes()))
-                .collect(),
-            threshold: definition.threshold(),
-            transfer_delay_seconds: definition.transfer_delay_seconds(),
-            owner_delay_seconds: definition.owner_delay_seconds(),
-            recovery_delay_seconds: recovery_delay_seconds(definition.recovery_delay()),
-            watchtowers: addresses(definition.watchtowers()),
-            guardian: definition.guardian().map(|guardian| address(&guardian)),
-        }
-    }
-}
-
-/// The config change an account requested last, seen from the tip's timestamp.
+/// A proposed policy awaiting activation.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct PendingChangeResult {
-    /// The fields the change sets, each as [`DefinitionResult`] names it, as
-    /// [`DefinitionChange`] writes its JSON.
-    pub change: DefinitionChange,
-    /// Who signed it: `owner`, `both` or `guardian`.
-    pub signer_set: SignerSet,
-    /// The timestamp of the block that requested it, in seconds since the Unix epoch.
+    /// Zero-based change row in the active policy.
+    pub triplet_index: u8,
+    /// Complete replacement policy.
+    pub proposed_config: PolicyResult,
+    /// Inclusion time in Unix seconds.
     pub requested_at: u64,
-    /// Its own due time: the first block timestamp at which it is due unless an alert holds
-    /// it, from its signer set's delay in the stored config.
+    /// Base deadline in Unix seconds before watcher delays.
     pub own_due_time: u64,
-    /// While alerts hold it, the first block timestamp at which none of them is active: an
-    /// alert of a watchtower the stored config names, raised before `own_due_time` and active
-    /// at the tip's timestamp, holds it. `null` when none holds it. It is not due before the
-    /// later of this and `own_due_time`, unless an alert raised later holds it longer.
-    pub held_until: Option<u64>,
-    /// Whether it is due at the tip's timestamp, and so in force: it has reached
-    /// `own_due_time`, and no alert holds it.
-    pub due: bool,
+    /// Expected activation in Unix seconds given the alerts at the tip.
+    pub expected_activation_at: u64,
 }
 
-const fn recovery_delay_seconds(recovery_delay: RecoveryDelay) -> Option<u64> {
-    match recovery_delay {
-        RecoveryDelay::Never => None,
-        RecoveryDelay::After(seconds) => Some(seconds),
+/// The initial or configured rules for this account.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct PolicyResult {
+    /// Logical keys in canonical order. `null` means the initial signing key derives the address.
+    pub keys: Option<Vec<LogicalKeyResult>>,
+    /// Rules indexed by the signed transfer triplet index.
+    pub transfer_triplets: Vec<TripletResult>,
+    /// Rules indexed by the signed configuration change triplet index.
+    pub change_config_triplets: Vec<TripletResult>,
+    /// Hex address of the account that can co-sign, if any.
+    pub guardian: Option<String>,
+    /// Ordered hex addresses whose alerts can delay this account's actions.
+    pub watchers: Vec<String>,
+    /// Signatures required to act as a guardian. `null` disables that role.
+    pub threshold_as_guardian: Option<u8>,
+    /// Signatures required to publish alerts. `null` disables alerts.
+    pub threshold_as_watcher: Option<u8>,
+}
+
+impl From<PolicyRef<'_>> for PolicyResult {
+    fn from(policy: PolicyRef<'_>) -> Self {
+        Self {
+            keys: match policy {
+                PolicyRef::Initial => None,
+                PolicyRef::Stored(row) => Some(
+                    row.keys()
+                        .iter()
+                        .map(|key| LogicalKeyResult {
+                            slots: key.slots().map(KeyResult::from).collect(),
+                        })
+                        .collect(),
+                ),
+            },
+            transfer_triplets: policy
+                .transfer_triplets()
+                .iter()
+                .map(TripletResult::from)
+                .collect(),
+            change_config_triplets: policy
+                .change_config_triplets()
+                .iter()
+                .map(TripletResult::from)
+                .collect(),
+            guardian: policy.guardian().map(|address| to_hex(address.as_bytes())),
+            watchers: policy
+                .watchers()
+                .iter()
+                .map(|address| to_hex(address.as_bytes()))
+                .collect(),
+            threshold_as_guardian: policy.threshold_as_guardian(),
+            threshold_as_watcher: policy.threshold_as_watcher(),
+        }
     }
 }
 
-fn address(address: &Address) -> String {
-    to_hex(address.as_bytes())
+/// One authorization rule and its base delay.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct TripletResult {
+    /// Whether the guardian must also authorize this action.
+    pub guardian_required: bool,
+    /// Number of distinct owner keys required.
+    pub owner_threshold: u8,
+    /// Explicit one-byte wire tag from `ledger_core::Delay`. For example, 1 means ten minutes.
+    pub delay: u8,
 }
 
-fn addresses(addresses: &[Address]) -> Vec<String> {
-    addresses.iter().map(address).collect()
+impl From<&Triplet> for TripletResult {
+    fn from(row: &Triplet) -> Self {
+        Self {
+            guardian_required: row.guardian_required(),
+            owner_threshold: row.owner_threshold(),
+            delay: row.delay().tag(),
+        }
+    }
+}
+
+/// One key that counts once toward a threshold.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct LogicalKeyResult {
+    /// Scheme alternatives in the account's selection order.
+    pub slots: Vec<KeyResult>,
+}
+
+/// A public key for one signature scheme.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct KeyResult {
+    /// Signature scheme wire tag.
+    pub scheme_type: u8,
+    /// Hex-encoded public key without the scheme tag.
+    pub public_key: String,
+}
+
+impl From<&PublicKey> for KeyResult {
+    fn from(key: &PublicKey) -> Self {
+        Self {
+            scheme_type: key.scheme().tag(),
+            public_key: to_hex(key.as_bytes()),
+        }
+    }
 }
 
 #[cfg(test)]

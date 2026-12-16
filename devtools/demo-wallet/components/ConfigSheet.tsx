@@ -6,38 +6,14 @@ import { useEffect, useRef, useState } from "react";
 import type { ActiveAccount } from "@/lib/accounts";
 import { formatAmount, offeredPrice } from "@/lib/amounts";
 import {
-  CHANGE_FAULTS,
-  type ChangeContext,
-  type ChangeDraft,
-  type ChangeFaultContext,
-  type ChangeFaultId,
-  NO_CHANGE,
-  applyChangeFault,
-  brokenChangeRule,
-  changeDelaySeconds,
-  changeFaultUnavailable,
-  changeFrom,
-  delayText,
-  describeChange,
-  dueTime,
-  expectChangeAnswer,
-  formOf,
-  isTrivial,
-  signerSetText,
-  spacingEnd,
+  CHANGE_FAULTS, type ChangeContext, type ChangeDraft, type ChangeFaultId, applyChangeFault,
+  brokenChangeRule, changeFaultUnavailable, changeFrom, delayText, describeChange, describeRule, expectChangeAnswer, formOf,
 } from "@/lib/configChange";
+import { DELAY_SECONDS, formatDuration } from "@/lib/duration";
 import { type Expectation, pendingStop, tamperRaw } from "@/lib/faults";
-import {
-  type AccountState,
-  type DelayParams,
-  MAX_WATCHTOWERS,
-  type NodeApi,
-  accountIn,
-  type PendingChange,
-  type TransferDelays,
-} from "@/lib/nodeApi";
+import { type AccountState, type DelayParams, MAX_WATCHERS, type NodeApi, withOwnerKey } from "@/lib/nodeApi";
 import { type SentTransaction, describeSent, utcTime } from "@/lib/sentLog";
-import type { ActionPreview, ActionRequest, DefinitionView, SignerSetName } from "@/lib/signer/protocol";
+import type { ActionPreview, ActionRequest } from "@/lib/signer/protocol";
 import type { SignerClient } from "@/lib/signer/signerClient";
 
 import { FaultPicker } from "./FaultPicker";
@@ -48,7 +24,8 @@ interface ConfigSheetProps {
   signer: SignerClient;
   networkId: number;
   scheme: string;
-  transferDelays: TransferDelays;
+  timestamp: number;
+  watcherChoices: string[];
   delayParams: DelayParams;
   /** The account whose config changes. */
   me: ActiveAccount;
@@ -90,61 +67,30 @@ type Step =
   | { kind: "signing"; review: Review }
   | { kind: "done"; sent: SentTransaction; expectation: Expectation | undefined };
 
-/** The form's fields as the config in force sets them, as text inputs hold them; zero and none without one. */
-function fieldsOf(inForce: DefinitionView | undefined): { transferDelay: string; ownerDelay: string; watchtowers: string[] } {
-  const form = inForce === undefined ? undefined : formOf(inForce);
-  return {
-    transferDelay: String(form?.transferDelaySeconds ?? 0),
-    ownerDelay: String(form?.ownerDelaySeconds ?? 0),
-    watchtowers: form?.watchtowers ?? [],
-  };
-}
-
-/**
- * Changes the account's config, or cancels its delayed transfers with the change that sets
- * nothing; then a review, then sign.
- */
+/** Re-submit the active policy to cancel transfers without editing any rule. */
 export function ConfigSheet(props: ConfigSheetProps) {
   const config = props.myAccount.config;
-  const inForce = config?.inForce;
+  const inForce = config && withOwnerKey(config.inForce, props.me.keySlot);
   const [mode, setMode] = useState<Mode>("change");
-  const [transferDelay, setTransferDelay] = useState(() => fieldsOf(inForce).transferDelay);
-  const [ownerDelay, setOwnerDelay] = useState(() => fieldsOf(inForce).ownerDelay);
-  const [watchtowers, setWatchtowers] = useState<string[]>(() => fieldsOf(inForce).watchtowers);
-  const hasGuardian = inForce?.guardian !== null && inForce?.guardian !== undefined;
-  const [signerSet, setSignerSet] = useState<SignerSetName>(hasGuardian ? "both" : "owner");
+  const [form, setForm] = useState(() => inForce && formOf(inForce));
+  const [index, setIndex] = useState(0);
   const [step, setStep] = useState<Step>({ kind: "form", error: undefined, busy: false });
-  // A config that comes into force while the sheet is open, as a change that falls due, seeds
-  // the form again: Review builds its change from the fields, against the config in force.
-  const seededFrom = useRef(JSON.stringify(inForce ?? null));
-  useEffect(() => {
-    const seed = JSON.stringify(inForce ?? null);
-    if (seed === seededFrom.current) return;
-    seededFrom.current = seed;
-    const fields = fieldsOf(inForce);
-    setTransferDelay(fields.transferDelay);
-    setOwnerDelay(fields.ownerDelay);
-    setWatchtowers(fields.watchtowers);
-    setSignerSet(inForce?.guardian !== null && inForce?.guardian !== undefined ? "both" : "owner");
-  }, [inForce]);
   const [pickedFault, setFault] = useState<ChangeFaultId>("none");
   const fault = props.checksOff ? pickedFault : "none";
-  const pendingNotDue = config?.pendingChange?.due === false ? config.pendingChange : undefined;
-  const insideSpacingAt = (pending: PendingChange | undefined, now: number) =>
-    pending !== undefined && now < spacingEnd(pending, props.transferDelays);
-  const faultContext: ChangeFaultContext = {
-    nonce: props.myAccount.nonce,
-    pendingNotDue,
-    insideSpacing: insideSpacingAt(pendingNotDue, config?.timestamp ?? 0),
-  };
-
-  if (config === undefined || inForce === undefined) {
+  const seededFrom = useRef(JSON.stringify(inForce));
+  useEffect(() => {
+    const seed = JSON.stringify(inForce);
+    if (seed === seededFrom.current) return;
+    seededFrom.current = seed;
+    setForm(inForce && formOf(inForce));
+    setIndex(0);
+  }, [inForce]);
+  if (!config || !inForce || !form) {
     return (
       <Frame>
         <h2 id="config-title">Config</h2>
         <p>
-          The node reported no config for this account, as a node older than this wallet does. Config needs
-          a node that reports the account&apos;s config.
+          The node did not return the account configuration.
         </p>
         <div className="sheet-actions">
           <button className="btn primary big" onClick={props.onClose}>
@@ -154,92 +100,53 @@ export function ConfigSheet(props: ConfigSheetProps) {
       </Frame>
     );
   }
-  const definition: DefinitionView = inForce;
+  const policy = inForce;
+  const fields = form;
+  const faultContext: ChangeContext = {
+    address: props.me.address, nonce: props.myAccount.nonce, policy,
+    pending: config.pendingChange, now: props.timestamp, params: props.delayParams,
+  };
+  const watchers = [...new Set([...props.watcherChoices, ...policy.watchers])];
 
   async function review() {
     const fail = (error: string) => setStep({ kind: "form", error, busy: false });
-    const parsedTransfer = parseSeconds(transferDelay);
-    const parsedOwner = parseSeconds(ownerDelay);
-    if (mode === "change") {
-      if (parsedTransfer === undefined) return fail("The transfer delay is a whole number of seconds.");
-      if (parsedOwner === undefined) return fail("The owner delay is a whole number of seconds.");
-    }
-    const guardian = props.me.guardian;
-    const noGuardianKey = "This account's guardian is one whose key this wallet cannot derive, so it cannot co-sign.";
-    if (signerSet === "both" && guardian?.key === undefined) return fail(noGuardianKey);
     setStep({ kind: "form", error: undefined, busy: true });
     const warnings: string[] = [];
     try {
-      // Read now, not at the last poll: the nonce and the change that waits may have moved. The
-      // guardian too, whose definition a draft that a fault signs with both keys needs.
-      const accounts = await props.api.accounts([props.me.address, ...(guardian !== undefined ? [guardian.address] : [])]);
-      const read = (address: string): AccountState => accountIn(accounts, address);
-      const mine = read(props.me.address);
+      const [mine, { timestamp: now }] = await Promise.all([props.api.account(props.me.address), props.api.tip()]);
       const current = mine.config;
-      if (current === undefined) return fail("The node shows no config for this account.");
+      if (!current || JSON.stringify(withOwnerKey(current.inForce, props.me.keySlot)) !== JSON.stringify(policy)) {
+        return fail("The configuration changed. Reopen Config to review the current rules.");
+      }
       const hasPending = props.submission?.nonce === mine.nonce;
       const pendingError = pendingStop(hasPending, props.checksOff || props.submission?.status !== undefined, warnings);
       if (pendingError !== undefined) return fail(pendingError);
-      const change =
-        mode === "cancel"
-          ? NO_CHANGE
-          : changeFrom(current.inForce, {
-              transferDelaySeconds: parsedTransfer ?? 0,
-              ownerDelaySeconds: parsedOwner ?? 0,
-              watchtowers,
-            });
-      if (mode === "change" && isTrivial(change)) {
+      const proposedConfig = mode === "cancel" ? policy : changeFrom(policy, fields);
+      if (mode === "change" && JSON.stringify(proposedConfig) === JSON.stringify(policy)) {
         const text = "Nothing differs from the config in force. To cancel the waiting transfers, pick that instead.";
         if (!props.checksOff) return fail(text);
         warnings.push(text);
       }
-      const pending = current.pendingChange?.due === false ? current.pendingChange : undefined;
-      const context: ChangeContext & { nonce: number; hasGuardian: boolean } = {
-        address: props.me.address,
-        definition: current.inForce,
-        pendingNotDue: pending,
-        now: current.timestamp,
-        transferDelays: props.transferDelays,
-        params: props.delayParams,
-        nonce: mine.nonce,
-        hasGuardian: current.inForce.guardian !== null,
-      };
-      const built: ChangeDraft = { nonce: mine.nonce, priority: "1", signerSet, change };
-      const broken = brokenChangeRule(built.change, built.signerSet, built.priority, context);
-      if (broken !== undefined) {
+      const pending = current.pendingChange;
+      const context: ChangeContext = { ...faultContext, now, pending, nonce: mine.nonce };
+      const unavailable = changeFaultUnavailable(fault, context);
+      if (unavailable) return fail(unavailable);
+      const row = policy.changeConfigTriplets[index]!;
+      const draft = applyChangeFault(fault, {
+        nonce: mine.nonce, priority: "1", signingMode: row.guardianRequired ? "both" : "owner",
+        tripletIndex: index, proposedConfig,
+      }, context);
+      const broken = brokenChangeRule(draft, context);
+      if (broken) {
         if (!props.checksOff) return fail(broken.text);
         warnings.push(broken.text);
       }
-      const unavailable = changeFaultUnavailable(fault, {
-        ...faultContext,
-        nonce: mine.nonce,
-        pendingNotDue: pending,
-        insideSpacing: insideSpacingAt(pending, current.timestamp),
-      });
-      if (unavailable !== undefined) return fail(unavailable);
-      const draft = applyChangeFault(
-        fault,
-        built,
-        { ...context, pendingNotDue: pending },
-        props.transferDelays,
-        props.delayParams,
-      );
-      // The guardian's key and definition for the signer set the draft has, which a fault may
-      // have changed to the guardian's and the owner's.
-      if (draft.signerSet === "both" && guardian?.key === undefined) return fail(noGuardianKey);
-      let guardianDefinition: DefinitionView | undefined;
-      if (draft.signerSet === "both" && guardian !== undefined) {
-        guardianDefinition = read(guardian.address).config?.inForce;
-        if (guardianDefinition === undefined) {
-          return fail(
-            `The node reported no config for ${guardian.label}, this account's guardian, so the wallet cannot check its key co-signs.`,
-          );
-        }
+      if (draft.signingMode === "both" && (!props.me.guardian?.key || props.me.guardian.address !== policy.guardian)) {
+        return fail("This wallet cannot co-sign with the configured guardian.");
       }
       const request = actionOf(draft, props.networkId, props.nextBasePrice);
       const preview = await props.signer.previewAction(props.me.key, request, {
-        definition: current.inForce,
-        guardianDefinition,
+        policy,
         basePrice: props.nextBasePrice,
         balance: mine.balance,
       });
@@ -247,9 +154,9 @@ export function ConfigSheet(props: ConfigSheetProps) {
         kind: "review",
         review: {
           draft,
-          lines: describeChange(draft.change, props.labelOf),
-          delaySeconds: changeDelaySeconds(current.inForce, draft.signerSet) ?? 0,
-          now: current.timestamp,
+          lines: describeChange(draft.proposedConfig, props.labelOf),
+          delaySeconds: DELAY_SECONDS[policy.changeConfigTriplets[draft.tripletIndex]?.delay ?? 0]!,
+          now,
           replaces: pending !== undefined,
           preview,
           fault,
@@ -271,7 +178,7 @@ export function ConfigSheet(props: ConfigSheetProps) {
       const signed = await props.signer.signAction(
         props.me.key,
         review.request,
-        review.draft.signerSet === "both" ? props.me.guardian?.key : undefined,
+        review.draft.signingMode === "both" ? props.me.guardian?.key : undefined,
       );
       const sentAt = Date.now();
       const answer = await props.api.submitSigned(tamperRaw(review.fault, signed.raw), signed.hash);
@@ -291,7 +198,7 @@ export function ConfigSheet(props: ConfigSheetProps) {
         status: undefined,
         change: review.lines,
         fault: review.fault === "none" ? undefined : CHANGE_FAULTS.find((each) => each.id === review.fault)?.label,
-        ...(review.draft.signerSet === "both" ? { coSignedBy: props.me.guardian?.label } : {}),
+        ...(review.draft.signingMode === "both" ? { coSignedBy: props.me.guardian?.label } : {}),
       };
       props.onSent(sent);
       setStep({ kind: "done", sent, expectation: review.expectation });
@@ -307,20 +214,14 @@ export function ConfigSheet(props: ConfigSheetProps) {
           <h2 id="config-title">Config</h2>
           <div className="step">Step 1 of 2</div>
           <dl className="facts">
-            <dt>Transfer delay</dt>
-            <dd>{delayText(definition.transferDelaySeconds)}</dd>
-            <dt>Owner delay</dt>
-            <dd>{delayText(definition.ownerDelaySeconds)}</dd>
-            <dt>Recovery</dt>
-            <dd>
-              {definition.recoveryDelaySeconds === null
-                ? "off"
-                : `after ${delayText(definition.recoveryDelaySeconds)}`}
-            </dd>
+            <dt>Transfers</dt>
+            <dd>{policy.transferTriplets.map(describeRule).join(", ")}</dd>
+            <dt>Config changes</dt>
+            <dd>{policy.changeConfigTriplets.map(describeRule).join(", ")}</dd>
             <dt>Guardian</dt>
-            <dd>{definition.guardian === null ? "none" : props.labelOf(definition.guardian)}</dd>
+            <dd>{policy.guardian === null ? "none" : props.labelOf(policy.guardian)}</dd>
             <dt>Watchtowers</dt>
-            <dd>{definition.watchtowers.length === 0 ? "none" : definition.watchtowers.map(props.labelOf).join(", ")}</dd>
+            <dd>{policy.watchers.length === 0 ? "none" : policy.watchers.map(props.labelOf).join(", ")}</dd>
             <dt>Canceled</dt>
             <dd>
               {config.cancelCount === 1 ? "once" : `${config.cancelCount} times`}
@@ -337,78 +238,58 @@ export function ConfigSheet(props: ConfigSheetProps) {
             </label>
             <label>
               <input type="radio" name="config-mode" checked={mode === "cancel"} onChange={() => setMode("cancel")} />
-              Cancel the waiting transfers: a change that sets nothing
+              Cancel waiting transfers and keep the current config
             </label>
           </fieldset>
           {mode === "change" && (
             <>
               <div className="field">
-                <label htmlFor="config-transfer-delay">Transfer delay, in seconds</label>
-                <input
-                  id="config-transfer-delay"
-                  value={transferDelay}
-                  onChange={(event) => setTransferDelay(event.target.value)}
-                  inputMode="numeric"
-                  autoComplete="off"
-                />
-                <span className="hint small">
-                  {secondsHint(transferDelay)} The network allows{" "}
-                  {hasGuardian ? `${delayText(props.transferDelays.minSecs)} to ` : "none to "}
-                  {delayText(props.transferDelays.maxSecs)}
-                  {hasGuardian ? " for an account with a guardian." : "."}
-                </span>
+                <label htmlFor="config-transfer-delay">Transfer delay (first rule)</label>
+                <select id="config-transfer-delay" value={form.transferDelay}
+                  onChange={(e) => setForm({ ...form, transferDelay: Number(e.target.value) })}>
+                  {DELAY_SECONDS.slice(0, 9).map((_, tag) => <option key={tag} value={tag}>{delayText(tag)}</option>)}
+                </select>
               </div>
               <div className="field">
-                <label htmlFor="config-owner-delay">Owner delay, in seconds</label>
-                <input
-                  id="config-owner-delay"
-                  value={ownerDelay}
-                  onChange={(event) => setOwnerDelay(event.target.value)}
-                  inputMode="numeric"
-                  autoComplete="off"
-                />
-                <span className="hint small">
-                  {secondsHint(ownerDelay)} How long a change the owner signs alone waits; at most{" "}
-                  {delayText(props.delayParams.maxOwnerDelaySecs)}.
-                </span>
+                <label htmlFor="config-change-delay">Config delay (first rule)</label>
+                <select id="config-change-delay" value={form.changeDelay}
+                  onChange={(e) => setForm({ ...form, changeDelay: Number(e.target.value) })}>
+                  {DELAY_SECONDS.map((_, tag) => <option key={tag} value={tag}>{delayText(tag)}</option>)}
+                </select>
               </div>
               <fieldset className="choice">
+                <legend>Alerts</legend>
+                <label>
+                  <input type="checkbox" checked={form.alerts} onChange={(e) => setForm({ ...form, alerts: e.target.checked })} />
+                  Allow this account to send alerts
+                </label>
+              </fieldset>
+              <fieldset className="choice">
                 <legend>Watchtowers</legend>
-                {props.delayParams.watchtowers.length === 0 && <span className="hint small">The network lists none.</span>}
-                {props.delayParams.watchtowers.length > MAX_WATCHTOWERS && (
-                  <span className="hint small">A config follows at most {MAX_WATCHTOWERS} of them.</span>
-                )}
-                {props.delayParams.watchtowers.map((address) => (
+                {watchers.map((address) => (
                   <label key={address}>
-                    <input
-                      type="checkbox"
-                      checked={watchtowers.includes(address)}
-                      // A full list takes no more, unless the checks are off.
-                      disabled={!props.checksOff && !watchtowers.includes(address) && watchtowers.length >= MAX_WATCHTOWERS}
-                      onChange={(event) =>
-                        setWatchtowers((previous) =>
-                          event.target.checked ? [...previous, address] : previous.filter((each) => each !== address),
-                        )
-                      }
+                    <input type="checkbox" checked={form.watchers.includes(address)}
+                      disabled={!form.watchers.includes(address) && form.watchers.length >= MAX_WATCHERS}
+                      onChange={(e) => setForm({ ...form, watchers: e.target.checked
+                        ? [...form.watchers, address] : form.watchers.filter((id) => id !== address) })}
                     />
                     {props.labelOf(address)}
                   </label>
                 ))}
-                <span className="hint small">An alert of a watchtower the account follows makes its transfers and changes wait longer.</span>
+                <span className="hint small">Follow up to {MAX_WATCHERS} accounts. Their alerts can delay transfers and changes.</span>
               </fieldset>
             </>
           )}
-          {hasGuardian && (
+          {policy.changeConfigTriplets.length > 1 && (
             <fieldset className="choice">
-              <legend>Signed by</legend>
-              <label>
-                <input type="radio" name="config-signers" checked={signerSet === "both"} onChange={() => setSignerSet("both")} />
-                The owner and the guardian: waits the transfer delay, {delayText(definition.transferDelaySeconds)}
-              </label>
-              <label>
-                <input type="radio" name="config-signers" checked={signerSet === "owner"} onChange={() => setSignerSet("owner")} />
-                The owner alone: waits the owner delay, {delayText(definition.ownerDelaySeconds)}
-              </label>
+              <legend>Authorize this change</legend>
+              {policy.changeConfigTriplets.map((row, i) => (
+                <label key={i}>
+                  <input type="radio" name="config-rule" checked={index === i}
+                    disabled={row.ownerThreshold !== 1} onChange={() => setIndex(i)} />
+                  {describeRule(row)}
+                </label>
+              ))}
             </fieldset>
           )}
           {props.checksOff && (
@@ -483,23 +364,11 @@ function Frame(props: { children: React.ReactNode }) {
 export function PendingNote(props: { pending: NonNullable<AccountState["config"]>["pendingChange"]; labelOf: (address: string) => string }) {
   const pending = props.pending;
   if (pending === undefined) return null;
-  const lines = describeChange(pending.change, props.labelOf).join(". ");
-  if (pending.due) {
-    return (
-      <p className="note">
-        {/* No time: an alert active at the due time holds the change past it, and the node reports no hold once it is due. */}
-        In force: {lines}.
-      </p>
-    );
-  }
-  const held =
-    pending.heldUntil !== undefined && pending.heldUntil > pending.ownDueTime
-      ? ` An alert holds it until ${utcTime(pending.heldUntil)}.`
-      : "";
+  const lines = describeChange(pending.proposedConfig, props.labelOf).join(". ");
   return (
     <p className="note warn">
-      A change waits, signed by {signerSetText(pending.signerSet)}: {lines}. It is due at {utcTime(pending.ownDueTime)}.
-      {held} Until then the node refuses this account&apos;s transfers.
+      Pending change · {lines}. Expected at {utcTime(pending.expectedActivationAt)}.
+      Transfers are blocked until activation.
     </p>
   );
 }
@@ -516,7 +385,7 @@ function ReviewStep(props: {
   const preview = review.preview;
   const covered = preview.balanceAfter !== null;
   const unchecked = review.expectation !== undefined;
-  const earliestDue = dueTime(review.now, review.delaySeconds);
+  const earliestDue = review.now + review.delaySeconds;
   return (
     <>
       <h2 id="config-title">Review</h2>
@@ -528,12 +397,12 @@ function ReviewStep(props: {
       </ul>
       <p className="note">
         {review.delaySeconds === 0
-          ? "It takes effect in the block that includes it at the earliest: an alert of a watchtower the account follows holds it until the alert ends."
-          : `It waits ${delayText(review.delaySeconds)} from the block that includes it: due at ${utcTime(earliestDue)} at the earliest. Until then the node refuses this account's transfers.`}{" "}
+          ? "It can take effect in the inclusion block. A watcher alert can delay activation."
+          : `It waits ${formatDuration(review.delaySeconds)} from the block that includes it: due at ${utcTime(earliestDue)} at the earliest. Until then the node refuses this account's transfers.`}{" "}
         It cancels the transfers of this account that wait for their release.
         {review.replaces && " It replaces the change that waits."}
       </p>
-      {review.draft.signerSet === "both" && (
+      {review.draft.signingMode === "both" && (
         <p className="note">
           Signed by this account&apos;s key and co-signed by its guardian, {props.guardianLabel}, whose key this wallet
           derives: anyone can, on a devnet.
@@ -561,7 +430,7 @@ function ReviewStep(props: {
           <dd>{CHANGE_FAULTS.find((fault) => fault.id === review.fault)?.label}</dd>
           <dt>Nonce, priority, signers</dt>
           <dd className="num">
-            {review.draft.nonce} · {review.draft.priority} · {review.draft.signerSet}
+            {review.draft.nonce} · {review.draft.priority} · {review.draft.signingMode}
           </dd>
           <dt>Expected</dt>
           <dd>{review.expectation.text}</dd>
@@ -580,7 +449,7 @@ function ReviewStep(props: {
             ? `Signing with ${props.scheme}…`
             : unchecked
               ? "Send unchecked"
-              : review.draft.signerSet === "both"
+              : review.draft.signingMode === "both"
                 ? "Sign with both keys"
                 : "Confirm"}
         </button>
@@ -596,21 +465,9 @@ function actionOf(draft: ChangeDraft, networkId: number, nextBasePrice: string):
     nonce: draft.nonce,
     price: offeredPrice(nextBasePrice),
     priority: draft.priority,
-    signerSet: draft.signerSet,
-    action: { kind: "changeDefinition", change: draft.change },
+    signingMode: draft.signingMode,
+    action: { kind: "changeConfig", proposedConfig: draft.proposedConfig, tripletIndex: draft.tripletIndex },
   };
 }
 
 /** A whole number of seconds typed in a field, or `undefined` for anything else. */
-function parseSeconds(text: string): number | undefined {
-  const trimmed = text.trim().replace(/[,_]/g, "");
-  if (!/^\d+$/.test(trimmed)) return undefined;
-  const seconds = Number(trimmed);
-  return Number.isSafeInteger(seconds) ? seconds : undefined;
-}
-
-function secondsHint(text: string): string {
-  const seconds = parseSeconds(text);
-  return seconds === undefined ? "" : `That is ${delayText(seconds)}.`;
-}
-

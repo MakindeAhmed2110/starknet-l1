@@ -22,8 +22,8 @@ use std::path::Path;
 use ledger_core::encoding::{Decode, DecodeError, Encode, Reader, decode_exact};
 use ledger_core::transaction_kinds::Transaction;
 use ledger_core::{
-    AccountConfig, AccountRecord, DELAYED_TRANSFER_KEY_BYTES, DelayedTransfer, DelayedTransferKey,
-    TransactionBody, WatcherState,
+    AccountPolicyState, AccountRecord, ActionBody, DELAYED_TRANSFER_KEY_BYTES, DelayedTransfer,
+    DelayedTransferKey, PublicKey, RoleLists, WatcherState,
 };
 use redb::{
     Database, Durability, MultimapTableDefinition, ReadableDatabase, ReadableTable, TableDefinition,
@@ -62,9 +62,8 @@ const TX_BLOCKS: MultimapTableDefinition<'_, HashKey, (HashKey, u32)> =
     MultimapTableDefinition::new("tx_blocks");
 const MAIN_CHAIN: TableDefinition<'_, u64, HashKey> = TableDefinition::new("main_chain");
 const ACCOUNTS: TableDefinition<'_, HashKey, &[u8]> = TableDefinition::new("accounts");
-/// Address → the encoded config row of an account that set a definition: the definition, with
-/// each of its keys as the hash of the key (design §4.2), the cancel count and the pending
-/// change; no row for an account that set none.
+/// Address → stored policy with tagged public keys, cancellation count and any pending change.
+/// Accounts using the initial rules have no row.
 const ACCOUNT_CONFIGS: TableDefinition<'_, HashKey, &[u8]> =
     TableDefinition::new("account_configs");
 /// Watcher address → current level with its bounded history of strict increases.
@@ -320,19 +319,21 @@ impl RedbStorage {
             let mut checkpoints = transaction.open_table(CHECKPOINTS)?;
             for op in ops {
                 match op {
-                    WriteOp::PutTx { transaction } => {
-                        let tx_hash = transaction.tx_hash();
+                    WriteOp::PutTx {
+                        transaction,
+                        tx_hash,
+                    } => {
                         proven_txs.remove(tx_hash.as_bytes())?;
                         proven_signers.remove(tx_hash.as_bytes())?;
                         tx_bodies.remove(tx_hash.as_bytes())?;
                         txs.insert(tx_hash.as_bytes(), transaction.encode().as_slice())?;
                     }
                     WriteOp::PutProvenBody {
+                        tx_hash,
                         body,
                         signers,
                         after,
                     } => {
-                        let tx_hash = body.tx_hash();
                         proven_txs.insert(tx_hash.as_bytes(), after.as_bytes())?;
                         proven_signers.insert(tx_hash.as_bytes(), signers.encode().as_slice())?;
                         txs.remove(tx_hash.as_bytes())?;
@@ -588,19 +589,17 @@ impl RedbStorage {
     }
 
     /// The body of each of `tx_hashes`, from `txs` or from `tx_bodies`, in one read transaction.
-    fn try_tx_bodies(
-        &self,
-        tx_hashes: &[TxHash],
-    ) -> Result<Vec<Option<TransactionBody>>, redb::Error> {
+    fn try_tx_bodies(&self, tx_hashes: &[TxHash]) -> Result<Vec<Option<ActionBody>>, redb::Error> {
         let read = self.database.begin_read()?;
         let (txs, tx_bodies) = (read.open_table(TXS)?, read.open_table(TX_BODIES)?);
         let mut bodies = Vec::with_capacity(tx_hashes.len());
         for tx_hash in tx_hashes {
             let body = match txs.get(tx_hash.as_bytes())? {
-                Some(row) => {
-                    let transaction: Transaction = or_abort("txs", decode_exact(row.value()));
-                    Some(transaction.into_body())
-                }
+                // A signed copy starts with the body. Leave the entire authorization unread.
+                Some(row) => Some(or_abort(
+                    "txs",
+                    ActionBody::decode_from(&mut Reader::new(row.value())),
+                )),
                 None => tx_bodies
                     .get(tx_hash.as_bytes())?
                     .map(|row| or_abort("tx_bodies", decode_exact(row.value()))),
@@ -615,16 +614,19 @@ impl RedbStorage {
     fn try_signed_bodies(
         &self,
         tx_hashes: &[TxHash],
-    ) -> Result<Vec<Option<(TransactionBody, RecordSigners)>>, redb::Error> {
+    ) -> Result<Vec<Option<(ActionBody, RecordSigners)>>, redb::Error> {
         let read = self.database.begin_read()?;
         let (txs, tx_bodies) = (read.open_table(TXS)?, read.open_table(TX_BODIES)?);
         let proven_signers = read.open_table(PROVEN_SIGNERS)?;
         let mut signed_bodies = Vec::with_capacity(tx_hashes.len());
         for tx_hash in tx_hashes {
             if let Some(row) = txs.get(tx_hash.as_bytes())? {
-                let transaction: Transaction = or_abort("txs", decode_exact(row.value()));
-                let signers = RecordSigners::of_transaction(&transaction);
-                signed_bodies.push(Some((transaction.into_body(), signers)));
+                let signed = decoded("txs", row.value(), |reader| {
+                    let body = ActionBody::decode_from(reader)?;
+                    let signers = RoleLists::<StoredSigner>::decode_from(reader)?;
+                    Ok::<_, DecodeError>((body, RecordSigners::of_signatures(&signers)))
+                });
+                signed_bodies.push(Some(signed));
                 continue;
             }
             let Some(body_row) = tx_bodies.get(tx_hash.as_bytes())? else {
@@ -774,12 +776,12 @@ impl StateStorage for RedbStorage {
             .unwrap_or_default()
     }
 
-    fn account_config(&self, address: Address) -> Option<AccountConfig> {
+    fn account_config(&self, address: Address) -> Option<AccountPolicyState> {
         self.row(
             ACCOUNT_CONFIGS,
             "account_configs",
             address.as_bytes(),
-            AccountConfig::decode_from,
+            AccountPolicyState::decode_from,
         )
     }
 
@@ -829,12 +831,12 @@ impl Storage for RedbStorage {
     }
 
     /// One read transaction over both tables.
-    fn tx_body(&self, tx_hash: TxHash) -> Option<TransactionBody> {
+    fn tx_body(&self, tx_hash: TxHash) -> Option<ActionBody> {
         self.tx_bodies(&[tx_hash]).pop().flatten()
     }
 
     /// One read transaction for all of `tx_hashes`.
-    fn tx_bodies(&self, tx_hashes: &[TxHash]) -> Vec<Option<TransactionBody>> {
+    fn tx_bodies(&self, tx_hashes: &[TxHash]) -> Vec<Option<ActionBody>> {
         or_abort("txs and tx_bodies", self.try_tx_bodies(tx_hashes))
     }
 
@@ -856,7 +858,7 @@ impl Storage for RedbStorage {
     }
 
     /// One read transaction for all of `tx_hashes`, over the three tables.
-    fn signed_bodies(&self, tx_hashes: &[TxHash]) -> Vec<Option<(TransactionBody, RecordSigners)>> {
+    fn signed_bodies(&self, tx_hashes: &[TxHash]) -> Vec<Option<(ActionBody, RecordSigners)>> {
         or_abort(
             "txs, tx_bodies and proven_signers",
             self.try_signed_bodies(tx_hashes),
@@ -1035,6 +1037,24 @@ const fn must_survive_a_crash(op: &WriteOp) -> bool {
         | WriteOp::DeleteCheckpoint { .. }
         | WriteOp::PutChainProof { .. }
         | WriteOp::DeleteChainProof => true,
+    }
+}
+
+/// A signer read from a stored authorization. Keep the key and consume its signature
+/// without allocating or copying the signature bytes.
+struct StoredSigner(PublicKey);
+
+impl Decode for StoredSigner {
+    fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let key = PublicKey::decode_from(reader)?;
+        reader.take(key.scheme().signature_bytes())?;
+        Ok(Self(key))
+    }
+}
+
+impl AsRef<PublicKey> for StoredSigner {
+    fn as_ref(&self) -> &PublicKey {
+        &self.0
     }
 }
 

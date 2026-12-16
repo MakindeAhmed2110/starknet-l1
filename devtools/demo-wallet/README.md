@@ -15,61 +15,51 @@ It signs and prices transactions with `ledger_core` itself, compiled to WebAssem
 encoding, hashes, signatures and gas are the node's.
 
 The wallet signs version 1 transactions. It warns that it needs an update if the node's
-`spq_getNetwork.tx_versions` list omits 1. The owner signs each payment, together with the
-guardian if the account has one.
+`spq_getNetwork.tx_versions` list omits 1. The demo uses the first transfer row and can sign
+with at most one key per role. If the row requires a guardian, the wallet needs its key too.
+It cannot send when the owner or guardian threshold exceeds one.
 
 ## Accounts and Mint
 
 - **Addresses.** Genesis funds the hash of each original public key. An account starts with
-  one key, no guardian and no delay. A payment to an existing recipient costs 53,128 gas
-  without metadata and 53,640 with it, whether it is the first payment or a later one.
+  one key, no guardian and no delay. A single-signature payment to an existing
+  recipient costs 53,000 gas without metadata and 53,512 with it.
 - **Accounts made in the browser.** The wallet draws the seed with `crypto.getRandomValues`
   and stores it in this browser. On load it re-derives addresses from saved seeds. Start a
   fresh devnet after the address change. Balances at old addresses do not migrate.
 - **Even and odd funded accounts.** A funded account of even index is its key alone, with no
   delay. For a fresh odd account, choose **Set up guardian** to sign an owner-only config
   change at nonce zero. Once it lands, account 0 co-signs transfers and
-  they wait: the network's shortest transfer delay (3 minutes), or ten block intervals within the
-  transfer delays for one of index 3 modulo
-  4, which is why the signer's derivation takes the block interval and the transfer delays the
-  node reports (`spq_getNetwork`'s `delay_params`; a node that reports none was built when they
-  were 2 seconds to 7 days). For an odd one the wallet derives account 0's key too and signs
-  with both: Send says so and its button reads "Sign with both keys". Account 0 can co-sign before sending its own
-  first transaction. The block that includes the transfer takes its fee; a later block, the
-  first stamped at or after its release time, pays the amounts. Activity shows it as Delayed,
+  they wait ten minutes for an index of 1 modulo 4 and thirty minutes for an
+  index of 3 modulo 4. The wallet derives account 0's key as well as the owner's.
+  Account 0 can co-sign before sending its own first transaction. Inclusion
+  charges the fee. Release attempts the payment from the then-current balance.
+  Activity shows it as Delayed,
   then Released, or Dropped when a config change canceled it or the balance no longer covered
   it. A recipient's Activity shows the amount as received in the block that released it, and
   names its sender from the block that included it: the release block lists the transaction
   (`spq_getBlock` with `releases`). The transaction status gives both the original inclusion
   height and the final release height. The wallet keeps checking absent submissions because
   absence from the chain says nothing about eviction.
-- **Config.** The account's Config sheet shows its config in force (its delays, recovery,
-  guardian and watchtowers) and the change it requested last. It sends a change of the
-  transfer delay, the owner delay or the watchtowers it follows, from the network's list, or the
-  change that sets nothing, which cancels the account's waiting transfers and does nothing else.
-  Every change cancels them, and waits its signers' delay: the transfer delay when the owner and
-  the guardian sign, the owner delay when the owner signs alone. Until it is due the node refuses
-  the account's transfers, and the account shows when that is. A later change replaces one that
-  waits: at once if stronger signers sign it, and if the same ones do, once the network's
-  shortest transfer delay has passed since the first.
-- **Alerts.** A funded account that is one of the network's watchtowers has an Alert button. It
-  raises the watchtower's alert to a level of the network's table, signed by the watchtower alone.
-  An alert only rises: a level at or below the active one is refused, and it ends when it expires,
-  its level's step after it was first raised. While it is
-  active, a transfer of an account that follows the watchtower waits at least that step from its
-  request, whatever the account's transfer delay, and a change of that account not yet due when
-  the alert is raised, and due before the alert expires, waits until it does. The watchtower shows
-  its alert, a follower the active alerts of the watchtowers it follows, and Send prices a
-  follower's transfer as one that waits.
-- **The faucet.** One account the genesis funds, the last even one by default (510 of 512), whose
+- **Config.** Review the active triplets, guardian and watchers. Config changes
+  submit a full proposal. The demo lets you edit the first transfer and change
+  delays, enable watcher authority and choose funded accounts to follow.
+  Resubmitting the active policy cancels earlier queued payments. A pending
+  change blocks outgoing transfers until activation. A shorter base delay
+  can replace it immediately and an equal one after five minutes.
+- **Alerts.** Enable the account's watcher threshold to issue alerts. A strict
+  increase applies immediately. A decrease or clear requires the current
+  duration to have elapsed from the last change. Alerts persist until changed.
+  Send includes the largest active watcher delay when previewing a payment.
+- **The faucet.** One account the genesis funds, the last even one by default (254 of 256 locally, 510 of 512 on dev-01), whose
   key every wallet derives, as anyone can derive a devnet's funded keys. Mint is a transfer from
   the faucet to your account; the faucet pays the fee. It sends one transaction per block, since the pool holds one per
   account: when it is busy, Mint waits for the next block and tries again, up to 5 times.
-- **The last twelve funded accounts** (500 to 511 of 512) are left to people: the faucet and,
+- **The last twelve funded accounts** (244 to 255 on a default local devnet) are left to people: the faucet and,
   for people who want a funded key, the other eleven. The wallet reads how many accounts the
   devnet funds from the node. The devnet's transaction simulator stays off them when it runs
-  with `--tx-simulator-accounts` set to the funded count less twelve (`TX_SIMULATOR_ACCOUNTS=500`
-  of 512); otherwise it races anyone using those accounts for their nonces, the faucet included.
+  with `--tx-simulator-accounts` set to the funded count less twelve (`TX_SIMULATOR_ACCOUNTS=244`
+  for 256 accounts); otherwise it races anyone using those accounts for their nonces, the faucet included.
 
 ## Checks off
 
@@ -82,18 +72,11 @@ refuses it when it is submitted, so the refusal is what there is to see.
   A **Break it** list puts one fault in the transfer on purpose: an amount above the balance or of
   0, a spent nonce or one ahead, a price below the base price, a replacement that does not
   outbid the pool transaction, a transfer of an account with a guardian signed by the owner
-  alone, a broken signature, or bytes one short or one too many (`lib/faults.ts`). Config has a
-  list of its own (`lib/configChange.ts`): a spent nonce or one ahead, a delay above the
-  network's longest, a config that names its own account or a watchtower the network does not
-  list, a change weaker than the one that waits or inside the spacing after it, a priority above
-  the network's cap for a change, a broken signature, or bytes one short.
-  So does Alert (`lib/alerts.ts`): a spent nonce or one ahead, a level that names no step, one not
-  above the active alert, a priority above the network's cap for an alert, a broken signature, or
-  bytes one short.
-- **What it expects.** The review gives the answer the node's rules give the transfer, in the
-  order `spq_submitTransaction` checks: the bytes, the signature, whether the node already holds
-  this very transaction (the same body), the Amount rule, the nonce, the signer set, a pending
-  config change that blocks transfers, the balance and the replacement margin. Account reads
+  alone, a broken signature or malformed bytes (`lib/faults.ts`).
+  Config and Alert offer their own policy, level, nonce and fee faults.
+- **What it expects.** The RPC checks the body and signatures before admission.
+  The node checks the nonce, selected row, required roles, pending changes,
+  balance and any competing submission. Account reads
   show chain state only. A locally pending transaction might have left the pool, so a retry can
   succeed or return `MARGIN_NOT_MET` with the competing hash. After sending, the sheet shows
   the node's answer against the prediction, and Activity keeps the fault
@@ -115,7 +98,7 @@ when it gets a 403.
 
 | Path | What |
 | --- | --- |
-| `signer/` | A Rust crate in a Cargo workspace of its own: `ledger_core` compiled to WebAssembly with wasm-bindgen. It derives the devnet's funded accounts (`funded_account.rs`, a copy of the devnet's derivations, checked against addresses the devnet's tests pin too) and accounts from browser-drawn seeds, holds the reference implementation of the wallets' key derivation from a mnemonic (`mnemonic_account.rs`, `docs/WALLET_KEY_DERIVATION.md`; the wallet's pages do not use it yet), builds, prices and signs payments, and decodes transactions of every kind. |
+| `signer/` | Rust compiled to WebAssembly with wasm-bindgen. The signer uses [the shared devnet key derivation](../../crates/fakes/src/funded_account.rs) and `ledger_core` to build, price, sign and decode transactions. It also derives accounts from browser-generated seeds. The mnemonic reference implementation in `mnemonic_account.rs` follows [the derivation guide](../../docs/WALLET_KEY_DERIVATION.md). The wallet pages do not use it yet. |
 | `lib/` | The TypeScript side: the node API client (`nodeApi.ts`), the chain panel's figures (`chain.ts`), the faults and the answers they should get (`faults.ts`), accounts and the faucet, the signer worker (`signer/`), amounts, balance tracking and the log of sent transactions. |
 | `components/`, `app/` | The Next.js app: the wallet screen (`WalletApp`), its activity rows (`ActivityList`), the status line and chain panel (`ChainPanel`), the copy chips (`Copy`), and the Send and Mint flows. |
 | `scripts/` | `build-signer.sh` builds `signer/` into `signer-pkg/` and `public/signer/`; `vercel-build.sh` is Vercel's build; `verify-devnet.mjs` sends payments signed by the built signer to a running devnet. |
@@ -165,8 +148,10 @@ pnpm run build:signer && pnpm run typecheck && pnpm test && pnpm exec next build
 
 The TypeScript tests load the built signer in Node, so they need `pnpm run build:signer` first.
 The build uses webpack: Turbopack's production build copies the signer worker's TypeScript as a
-raw file instead of bundling it, and the page then has no signer. CI runs all of this
-(`.github/workflows/demo-wallet.yml`) when anything here changes.
+raw file instead of bundling it, and the page then has no signer. The [CI workflow](../../.github/workflows/demo-wallet.yml)
+runs these checks when the demo wallet, `crates/ledger_core`, `crates/fakes`,
+`crates/starknet-pq-devnet/src/funded_addresses.in`, `docs/wallet_key_derivation_vectors.json`
+or the workflow itself changes.
 
 None of those checks runs a node. To check the built signer against one, start a devnet as above
 and run:
@@ -178,14 +163,12 @@ node scripts/verify-devnet.mjs
 It pays an account made on the spot from the last funded account, sends that account's first
 payment and its second, then a payment of the odd funded account beside the faucet, co-signed by
 account 0, and checks that each is included at the gas the signer previewed and that the
-co-signed one waits for its release. Then that account cancels the transfer with a change that
-sets nothing. Its outcome stays null until a release block records the cancellation.
-The new account sets an owner delay and follows a watchtower, in force from its block on. That watchtower then raises
-an alert, which its record must hold for the level's step from the initial raise. The account
-made on the spot then pays. Though it has no transfer
-delay, the transfer must wait at least the alert's step. When a rerun finds the watchtower's
-alert ending within four block intervals, too soon to check that wait, it sends no payment and
-exits with 2, not a pass: run it again once the alert has ended. It takes the node API's URL as its argument when that is not the default.
+co-signed one queues the largest possible amount while paying just the fee.
+Resubmitting the active policy cancels it.
+The new account follows a fresh account that opts into watcher authority.
+The script raises a two-hour alert and checks that the follower's payment
+is scheduled for exactly two hours after inclusion. Pass the node API URL
+as the script argument for a different endpoint.
 
 ## Deploy on Vercel
 

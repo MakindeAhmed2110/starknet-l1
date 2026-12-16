@@ -18,28 +18,22 @@ const tower: ActiveAccount = {
   label: "Account 252",
   badge: "252",
   address: TOWER,
+  keySlot: { schemeType: 2, publicKey: TOWER },
   key: { kind: "seed", scheme, seed: "0x" + "09".repeat(48) },
 };
 
 const PARAMS: DelayParams = {
-  maxOwnerDelaySecs: 172_800,
-  maxRecoveryDelaySecs: 604_800,
-  alertDelaysSecs: [300, 600, 1_200],
-  watchtowers: [TOWER],
   maxConfigChangeTip: "10",
   maxAlertTip: "10",
 };
 
 /** The watchtower as the node writes it, at timestamp 1,050, with `alert` the one it raised last. */
 function accountJson(alert: unknown = null) {
-  const definition = {
-    key_hashes: ["0x" + "11".repeat(32)],
-    threshold: 1,
-    transfer_delay_seconds: 0,
-    owner_delay_seconds: 0,
-    recovery_delay_seconds: null,
-    watchtowers: [],
-    guardian: null,
+  const row = { owner_threshold: 1, guardian_required: false, delay: 0 };
+  const policy = {
+    keys: [{ slots: [{ scheme_type: 2, public_key: TOWER }] }],
+    transfer_triplets: [row], change_config_triplets: [row],
+    threshold_as_guardian: 1, threshold_as_watcher: 1 as number | null, watchers: [], guardian: null,
   };
   return {
     tip: { hash: "0x" + "22".repeat(32), height: 119 },
@@ -47,12 +41,9 @@ function accountJson(alert: unknown = null) {
     balance: "1000000000",
     nonce: 4,
     config: {
-      timestamp: 1_050,
-      stored: definition,
-      in_force: definition,
+      in_force: policy,
       cancel_count: 0,
       pending_change: null,
-      transfers_blocked: false,
     },
     alert,
   };
@@ -101,6 +92,7 @@ function sheetProps(
     networkId: 1,
     scheme,
     delayParams: PARAMS,
+    timestamp: 2_000,
     me: tower,
     myAccount,
     nextBasePrice: "1",
@@ -121,30 +113,30 @@ function renderSheet(
 }
 
 describe("AlertSheet", () => {
-  it("raises an alert, signed by the watchtower alone, and says until when it holds", async () => {
+  it("raises an alert, signed by the watchtower alone, and explains the minimum duration", async () => {
     const previewAction = vi.fn<SignerClient["previewAction"]>().mockResolvedValue(preview);
     const signAction = vi.fn<SignerClient["signAction"]>().mockResolvedValue(signed);
     const onSent = renderSheet({ previewAction, signAction }, accountJson());
 
-    expect(screen.getByText("This watchtower has raised no alert.")).toBeTruthy();
-    fireEvent.click(screen.getByLabelText("Level 2: 10 min"));
+    expect(screen.getByText("No active alert.")).toBeTruthy();
+    fireEvent.click(screen.getByLabelText("Level 4 · 6 h"));
     fireEvent.click(screen.getByRole("button", { name: "Review" }));
-    await screen.findByText("Raise the alert to Level 2: 10 min");
-    expect(screen.getByText(/until 00:27:30 UTC at the earliest/)).toBeTruthy();
+    await screen.findByText("Set alert to Level 4 · 6 h");
+    expect(screen.getByText(/minimum duration starts/)).toBeTruthy();
     const request = previewAction.mock.calls[0]?.[1];
     expect(request).toEqual({
       network: 1,
       nonce: 4,
       price: "2",
       priority: "1",
-      signerSet: "owner",
-      action: { kind: "alert", level: 2 },
+      signingMode: "owner",
+      action: { kind: "alert", level: 4 },
     });
 
     fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
     await waitFor(() => expect(onSent).toHaveBeenCalledTimes(1));
     expect(signAction).toHaveBeenCalledWith(tower.key, request);
-    expect(onSent.mock.calls[0]?.[0]).toMatchObject({ kind: "alert", nonce: 4, alertLevel: 2, transfers: [], amount: "0" });
+    expect(onSent.mock.calls[0]?.[0]).toMatchObject({ kind: "alert", nonce: 4, alertLevel: 4, transfers: [], amount: "0" });
   });
 
   it("signs the request it reviewed, at the price shown, when the base price moves before Confirm", async () => {
@@ -153,7 +145,7 @@ describe("AlertSheet", () => {
     const props = sheetProps({ previewAction, signAction }, accountJson());
     const { rerender } = render(<AlertSheet {...props} />);
     fireEvent.click(screen.getByRole("button", { name: "Review" }));
-    await screen.findByText("Raise the alert to Level 1: 5 min");
+    await screen.findByText("Set alert to Level 3 · 2 h");
     rerender(<AlertSheet {...props} nextBasePrice="5" />);
     fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
     await waitFor(() => expect(props.onSent).toHaveBeenCalledTimes(1));
@@ -161,84 +153,50 @@ describe("AlertSheet", () => {
     expect(signAction.mock.calls[0]?.[1]).toMatchObject({ price: "2" });
   });
 
-  it("raises an alert from the tip's time when the node reports no config for the watchtower", async () => {
-    const previewAction = vi.fn<SignerClient["previewAction"]>().mockResolvedValue(preview);
-    renderSheet({ previewAction }, { ...accountJson(), nonce: 0, config: null } as unknown as ReturnType<typeof accountJson>);
+  it("rejects a request after the account disables the role", async () => {
+    const account = accountJson();
+    account.config.in_force.threshold_as_watcher = null;
+    renderSheet({}, account);
     fireEvent.click(screen.getByRole("button", { name: "Review" }));
-    await screen.findByText("Raise the alert to Level 1: 5 min");
-    expect(screen.getByText(/until 00:38:20 UTC at the earliest/)).toBeTruthy();
-    // No config read, so none to give the signer.
-    expect(previewAction.mock.calls[0]?.[2]?.definition).toBeUndefined();
-    expect(previewAction.mock.calls[0]?.[1]).toMatchObject({ nonce: 0, action: { kind: "alert", level: 1 } });
+    expect(await screen.findByText(/Enable alerts/)).toBeTruthy();
   });
 
-  it("shows the active alert, offers only the levels above it, and stops one that is not above", async () => {
-    // Level 2 raised at 1,000, until 1,620: active at 1,050.
-    const nodeAccount = accountJson({ level: 2, raised_at: 1_000, expires_at: 1_600 });
-    const previewAction = vi.fn<SignerClient["previewAction"]>().mockResolvedValue(preview);
-    renderSheet({ previewAction }, nodeAccount);
-    expect(screen.getByText(/An alert is active: Level 2: 10 min, raised at 00:16:40 UTC, until 00:26:40 UTC/)).toBeTruthy();
-    const level2 = screen.getByLabelText(/Level 2: 10 min/) as HTMLInputElement;
-    const level3 = screen.getByLabelText(/Level 3: 20 min/) as HTMLInputElement;
-    expect(level2.disabled).toBe(true);
-    expect(level3.checked).toBe(true);
-    fireEvent.click(screen.getByRole("button", { name: "Review" }));
-    await screen.findByText("Raise the alert to Level 3: 20 min");
-    expect(screen.getByText(/until 00:36:40 UTC at the earliest/)).toBeTruthy();
+  it("blocks repeats and early lowering while allowing an increase", () => {
+    renderSheet({}, accountJson({ level: 4, level_set_at: 1000 }));
+    expect(screen.getByLabelText("Clear alert")).toHaveProperty("disabled", true);
+    expect(screen.getByLabelText(/Level 3/)).toHaveProperty("disabled", true);
+    expect(screen.getByLabelText(/Level 4/)).toHaveProperty("disabled", true);
+    expect(screen.getByLabelText(/Level 5/)).toHaveProperty("checked", true);
   });
 
-  it("picks no level and keeps Review off while the active alert is at the top level", async () => {
-    const nodeAccount = accountJson({ level: 3, raised_at: 1_000, expires_at: 2_200 });
-    renderSheet({}, nodeAccount);
-    const levels = screen.getAllByRole("radio", { name: /Level \d/ }) as HTMLInputElement[];
-    expect(levels.map((each) => [each.checked, each.disabled])).toEqual([
-      [false, true],
-      [false, true],
-      [false, true],
-    ]);
-    expect((screen.getByRole("button", { name: "Review" }) as HTMLButtonElement).disabled).toBe(true);
+  it("offers no level when a new alert is already at the maximum", () => {
+    renderSheet({}, accountJson({ level: 9, level_set_at: 1000 }));
+    expect(screen.getByRole("button", { name: "Review" })).toHaveProperty("disabled", true);
   });
 
-  it("with the checks off, sends a level not above the active alert and expects the node's refusal", async () => {
-    const nodeAccount = accountJson({ level: 2, raised_at: 1_000, expires_at: 1_600 });
-    const previewAction = vi.fn<SignerClient["previewAction"]>().mockResolvedValue(preview);
-    const signAction = vi.fn<SignerClient["signAction"]>().mockResolvedValue(signed);
-    const onSent = renderSheet({ previewAction, signAction }, nodeAccount, {
-      checksOff: true,
-      error: { code: 39, message: "alert level 2 is not above the active level 2", data: { reason: "ALERT_NOT_ABOVE_ACTIVE" } },
+  it("shows the rejection of an early clear when sending unchecked", async () => {
+    const previewAction = vi.fn().mockResolvedValue(preview);
+    const signAction = vi.fn().mockResolvedValue(signed);
+    renderSheet({ previewAction, signAction }, accountJson({ level: 3, level_set_at: 1000 }), {
+      checksOff: true, error: { code: 23, message: "ALERT_LOWERING_TOO_EARLY" },
     });
-    fireEvent.click(screen.getByLabelText(/Not above the active alert/));
+    fireEvent.click(screen.getByRole("radio", { name: "Clear alert" }));
     fireEvent.click(screen.getByRole("button", { name: "Review" }));
-    await screen.findByText("Raise the alert to Level 2: 10 min");
-    expect(screen.getByText(/Refused: An alert at level 2 is active/)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Send unchecked" }));
-    await waitFor(() => expect(onSent).toHaveBeenCalledTimes(1));
-    expect(previewAction.mock.calls[0]?.[1].action).toEqual({ kind: "alert", level: 2 });
-    expect(onSent.mock.calls[0]?.[0]).toMatchObject({ kind: "alert", alertLevel: 2, fault: "Not above the active alert" });
+    fireEvent.click(await screen.findByRole("button", { name: "Send unchecked" }));
     expect(await screen.findByText("As expected")).toBeTruthy();
   });
 
-  it("stops an alert of an account that is not a watchtower", async () => {
-    // The wallet opens the sheet only for a watchtower; the review checks the whitelist again.
-    const previewAction = vi.fn<SignerClient["previewAction"]>();
-    const other = { ...tower, address: "0x" + "0c".repeat(32) };
-    render(
-      <AlertSheet
-        api={new NodeApi("https://node.test/v0", node(accountJson()))}
-        signer={{ previewAction } as unknown as SignerClient}
-        networkId={1}
-        scheme={scheme}
-        delayParams={PARAMS}
-        me={other}
-        myAccount={parseAccount(other.address, accountJson())}
-        nextBasePrice="1"
-        checksOff={false}
-        onClose={() => {}}
-        onSent={() => {}}
-      />,
-    );
+  it("signs an explicit clear once the minimum duration has passed", async () => {
+    const previewAction = vi.fn().mockResolvedValue(preview);
+    const signAction = vi.fn().mockResolvedValue(signed);
+    const props = sheetProps({ previewAction, signAction }, accountJson({ level: 3, level_set_at: 1000 }));
+    const api = props.api;
+    vi.spyOn(api, "tip").mockResolvedValue({ hash: TOWER, height: 50, timestamp: 8200, nextBasePrice: "1" });
+    render(<AlertSheet {...props} timestamp={8200} />);
+    fireEvent.click(screen.getByLabelText("Clear alert"));
     fireEvent.click(screen.getByRole("button", { name: "Review" }));
-    expect(await screen.findByText(/takes alerts from its watchtowers alone/)).toBeTruthy();
-    expect(previewAction).not.toHaveBeenCalled();
+    fireEvent.click(await screen.findByRole("button", { name: "Confirm" }));
+    await waitFor(() => expect(props.onSent).toHaveBeenCalledTimes(1));
+    expect(signAction.mock.calls[0]?.[1].action).toEqual({ kind: "alert", level: 0 });
   });
 });

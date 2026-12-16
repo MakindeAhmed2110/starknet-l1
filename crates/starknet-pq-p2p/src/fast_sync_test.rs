@@ -7,9 +7,8 @@
 //! transaction, so the records there are made up to tell the blocks apart. The tests of
 //! extending run on blocks with transactions, with a verifier of their own.
 
-use ledger_core::{
-    AccountAuthorization, AccountDefinition, AccountDelays, GasPrice, RecoveryDelay, SignerSet,
-};
+use crate::transaction::test_support::TEST_NETWORK;
+use ledger_core::{AccountPolicy, BoundedVec, Delay, GasPrice, LogicalKey, RoleLists, Triplet};
 
 use crate::authorization_record::{AuthorizationRecord, KeyBits, RecordSigners, SignerKeys};
 use crate::block::RelayedBlock;
@@ -35,8 +34,8 @@ use crate::proven_ranges_reply::{
 };
 use crate::rules::test_support::rules;
 use crate::storage::{Storage, WriteOp};
-use crate::transaction::test_support::{address, body, key_hash, signing_key, transaction};
-use crate::transaction::{ActionBody, Transaction, TransactionBody};
+use crate::transaction::Transaction;
+use crate::transaction::test_support::{address, body, key_hash, policy, signing_key, transaction};
 use crate::units::{Height, PeerId};
 use starknet_pq_authorization_proof::ProofVerifier;
 use starknet_pq_authorization_proof::{
@@ -343,8 +342,10 @@ const FOLD_TAG: DomainTag = DomainTag::new("TEST/FOLD");
 /// The entry of `transaction`: its hash with the hash of its sender's one key.
 fn entry(transaction: &Transaction) -> AuthorizationEntry {
     AuthorizationEntry {
-        tx_hash: transaction.tx_hash(),
-        key_hash: transaction.signer_key_hashes().owner.unwrap(),
+        tx_hash: transaction.tx_hash(TEST_NETWORK),
+        key_hash: transaction.authorization.sender()[0]
+            .public_key()
+            .key_hash(),
     }
 }
 
@@ -436,14 +437,18 @@ pub(crate) fn node_on_blocks_with_transactions() -> (TestNode, Vec<BlockHash>, V
 
 /// Account 8 has already installed account 9 as its guardian.
 pub(crate) fn guarded_node(config: NodeConfig) -> TestNode {
-    let policy = AccountDefinition::new(
-        vec![key_hash(8)],
-        1,
-        AccountDelays::new(3_600, 86_400, RecoveryDelay::Never).expect("an hour, a day"),
-        vec![],
+    let key = LogicalKey::new(signing_key(8).public_key().clone(), None).unwrap();
+    let row = Triplet::new(true, 1, Delay::TwoHours).unwrap();
+    let policy = AccountPolicy::new(
+        BoundedVec::new(vec![key]).unwrap(),
+        BoundedVec::new(vec![row]).unwrap(),
+        BoundedVec::new(vec![Triplet::INITIAL]).unwrap(),
         Some(address(9)),
+        BoundedVec::new(vec![]).unwrap(),
+        Some(1),
+        None,
     )
-    .expect("one key of one, a guardian");
+    .unwrap();
     crate::node::tests::node_with_policy(config, 8, policy)
 }
 
@@ -461,17 +466,14 @@ pub(crate) fn node_on_blocks_with_a_guarded_account() -> (TestNode, Vec<BlockHas
     let mut node = guarded_node(config_with_a_guarded_account());
     node.set_proof_verifier(Box::new(HashingVerifier));
     let peer = pool_peer(&mut node, 1);
-    let guarded_body = ActionBody {
-        signer_set: SignerSet::Both,
-        ..body(8, 0, 1, 2, 10)
-    };
-    let tx_hash = guarded_body.action_hash();
-    let co_signed = Transaction::Action {
-        body: Box::new(guarded_body),
-        authorization: AccountAuthorization::Both {
-            owner: signing_key(8).authorize_tx(&tx_hash).expect("a signature"),
-            custodian: signing_key(9).authorize_tx(&tx_hash).expect("a signature"),
-        },
+    let guarded_body = body(8, 0, 1, 2, 10);
+    let tx_hash = guarded_body.action_hash(TEST_NETWORK);
+    let co_signed = Transaction {
+        body: guarded_body,
+        authorization: RoleLists::from_single_signers(
+            Some(signing_key(8).authorize_tx(&tx_hash).expect("a signature")),
+            Some(signing_key(9).authorize_tx(&tx_hash).expect("a signature")),
+        ),
     };
     let txs = vec![
         transaction(9, 0, 1, 2, 10),
@@ -486,17 +488,13 @@ pub(crate) fn node_on_blocks_with_a_guarded_account() -> (TestNode, Vec<BlockHas
     // The gas of the second block is what the state asks of its transactions: one waits,
     // signed by two.
     let block_txs = [&txs[1], &txs[2]];
-    let signers: Vec<RecordSigners> = block_txs
-        .iter()
-        .map(|tx| RecordSigners::of_signatures(tx.signer_key_hashes()))
-        .collect();
-    let bodies: Vec<TransactionBody> = block_txs.iter().map(|tx| tx.body()).collect();
-    let signed: Vec<SignedBody<'_>> = bodies
+    let signers = block_txs.map(|tx| tx.authorization.signers());
+    let signed: Vec<_> = block_txs
         .iter()
         .zip(&signers)
-        .map(|(body, signers)| SignedBody {
-            body,
-            signers: signers.as_signers().expect("one key per signer"),
+        .map(|(tx, signers)| SignedBody {
+            body: &tx.body,
+            signers,
         })
         .collect();
     let fields = Executor::new(0)
@@ -537,7 +535,7 @@ pub(crate) const CO_SIGNED: AuthorizationRecord = AuthorizationRecord::Covered {
 /// then the guardian's, with the guardian's second.
 pub(crate) fn guarded_account_digests(txs: &[Transaction]) -> [ProofOutput; 2] {
     let entry_of = |tx: &Transaction, seed: u8| AuthorizationEntry {
-        tx_hash: tx.tx_hash(),
+        tx_hash: tx.tx_hash(TEST_NETWORK),
         key_hash: key_hash(seed),
     };
     let second = [
@@ -553,10 +551,7 @@ pub(crate) fn guarded_account_digests(txs: &[Transaction]) -> [ProofOutput; 2] {
 
 /// Account 5 has already added key 6. Either key can sign alone.
 pub(crate) fn two_key_node(config: NodeConfig) -> TestNode {
-    let mut keys = vec![key_hash(5), key_hash(6)];
-    keys.sort();
-    let policy = AccountDefinition::new(keys, 1, AccountDelays::NONE, vec![], None)
-        .expect("two keys, either of which signs");
+    let policy = policy(&[5, 6], Delay::Zero, vec![]);
     crate::node::tests::node_with_policy(config, 5, policy)
 }
 
@@ -596,7 +591,7 @@ fn test_a_co_signed_transaction_and_a_later_one_are_covered_under_the_configs_in
         assert_eq!(
             node.extend_proven_chain(hashes[0], &listed(&[record, SIGNED], output)),
             Err(ExtendProvenChainError::NotTheListedKeys {
-                tx_hash: txs[1].tx_hash(),
+                tx_hash: txs[1].tx_hash(TEST_NETWORK),
                 signer_keys: co_signed_keys,
             }),
             "{record:?}"
@@ -606,7 +601,7 @@ fn test_a_co_signed_transaction_and_a_later_one_are_covered_under_the_configs_in
     assert_eq!(
         node.extend_proven_chain(hashes[0], &listed(&[CO_SIGNED, CO_SIGNED], output)),
         Err(ExtendProvenChainError::NotTheListedKeys {
-            tx_hash: txs[2].tx_hash(),
+            tx_hash: txs[2].tx_hash(TEST_NETWORK),
             signer_keys: FIRST_KEY_SIGNED,
         })
     );
@@ -632,7 +627,7 @@ fn test_a_co_signed_transaction_and_a_later_one_are_covered_under_the_configs_in
     node.tick(NOW);
     assert!(held_as_body_alone(&node, &txs[1], hashes[1]));
     assert_eq!(
-        node.storage.proven_signers(txs[1].tx_hash()),
+        node.storage.proven_signers(txs[1].tx_hash(TEST_NETWORK)),
         Some(RecordSigners {
             owner: vec![key_hash(8)],
             custodian: vec![key_hash(9)],
@@ -640,7 +635,7 @@ fn test_a_co_signed_transaction_and_a_later_one_are_covered_under_the_configs_in
     );
     assert!(held_as_body_alone(&node, &txs[2], hashes[1]));
     assert_eq!(
-        node.storage.proven_signers(txs[2].tx_hash()),
+        node.storage.proven_signers(txs[2].tx_hash(TEST_NETWORK)),
         Some(RecordSigners {
             owner: vec![key_hash(9)],
             custodian: vec![],
@@ -727,7 +722,7 @@ fn a_listing_over_held_blocks_extends_the_proven_chain_and_is_then_served() {
     );
     // The signatures stay: the node verified them itself.
     for tx in &txs[..4] {
-        assert_eq!(node.storage.tx(tx.tx_hash()), Some(tx.clone()));
+        assert_eq!(node.storage.tx(tx.tx_hash(TEST_NETWORK)), Some(tx.clone()));
     }
 
     // A peer that asks from genesis is sent the listing back.
@@ -771,7 +766,7 @@ fn a_listing_that_does_not_hold_is_refused_and_nothing_is_written() {
         custody_keys: KeyBits::from_byte(1),
     };
     let not_the_listed_keys = |tx: &Transaction| ExtendProvenChainError::NotTheListedKeys {
-        tx_hash: tx.tx_hash(),
+        tx_hash: tx.tx_hash(TEST_NETWORK),
         signer_keys: FIRST_KEY_SIGNED,
     };
     let side: RelayedBlock = block_on(hashes[2], &[], 77);
@@ -905,14 +900,15 @@ fn a_transaction_the_proof_does_not_cover_needs_the_signature_the_node_holds() {
     without_signature
         .storage
         .write(vec![WriteOp::PutProvenBody {
-            body: txs[1].body(),
-            signers: RecordSigners::of_signatures(txs[1].signer_key_hashes()),
+            tx_hash: txs[1].tx_hash(TEST_NETWORK),
+            body: txs[1].body.clone(),
+            signers: RecordSigners::of_transaction(&txs[1]),
             after: hashes[0],
         }]);
     assert_eq!(
         without_signature.extend_proven_chain(hashes[0], &listed),
         Err(ExtendProvenChainError::NotCoveredWithoutSignature {
-            tx_hash: txs[1].tx_hash()
+            tx_hash: txs[1].tx_hash(TEST_NETWORK)
         })
     );
 
@@ -937,9 +933,9 @@ fn a_transaction_the_proof_does_not_cover_needs_the_signature_the_node_holds() {
 
 /// Whether the node holds `tx` as its body alone, marked with the block `after` (design §8.7).
 fn held_as_body_alone(node: &TestNode, tx: &Transaction, after: BlockHash) -> bool {
-    let tx_hash = tx.tx_hash();
+    let tx_hash = tx.tx_hash(TEST_NETWORK);
     node.storage.tx(tx_hash).is_none()
-        && node.storage.tx_body(tx_hash) == Some(tx.body())
+        && node.storage.tx_body(tx_hash) == Some(tx.body.clone())
         && node.storage.proven_by(tx_hash) == Some(after)
 }
 
@@ -958,7 +954,7 @@ fn a_node_set_to_replace_signatures_holds_what_its_proven_chain_covers_as_bodies
     assert!(held_as_body_alone(&node, &txs[0], hashes[0]));
     assert!(held_as_body_alone(&node, &txs[2], hashes[0]));
     for tx in [&txs[1], &txs[3], &txs[4]] {
-        assert_eq!(node.storage.tx(tx.tx_hash()), Some(tx.clone()));
+        assert_eq!(node.storage.tx(tx.tx_hash(TEST_NETWORK)), Some(tx.clone()));
     }
 
     extend_by_one_range(
@@ -971,7 +967,10 @@ fn a_node_set_to_replace_signatures_holds_what_its_proven_chain_covers_as_bodies
     );
     node.tick(NOW);
     assert!(held_as_body_alone(&node, &txs[3], hashes[3]));
-    assert_eq!(node.storage.tx(txs[4].tx_hash()), Some(txs[4].clone()));
+    assert_eq!(
+        node.storage.tx(txs[4].tx_hash(TEST_NETWORK)),
+        Some(txs[4].clone())
+    );
 }
 
 #[test]
@@ -1001,7 +1000,7 @@ fn a_node_set_to_replace_signatures_at_a_start_does_so_for_the_ranges_it_proved_
     // Not set to replace them, it keeps them.
     node.tick(NOW);
     for tx in &txs {
-        assert_eq!(node.storage.tx(tx.tx_hash()), Some(tx.clone()));
+        assert_eq!(node.storage.tx(tx.tx_hash(TEST_NETWORK)), Some(tx.clone()));
     }
 
     // Started again and set to, it goes through its ranges from genesis, at most a range
@@ -1011,17 +1010,26 @@ fn a_node_set_to_replace_signatures_at_a_start_does_so_for_the_ranges_it_proved_
     let mut node: TestNode = Node::new(config, node.into_storage(), rules(), NOW);
     node.replace_signatures(1);
     assert!(held_as_body_alone(&node, &txs[0], hashes[0]));
-    assert_eq!(node.storage.tx(txs[1].tx_hash()), Some(txs[1].clone()));
+    assert_eq!(
+        node.storage.tx(txs[1].tx_hash(TEST_NETWORK)),
+        Some(txs[1].clone())
+    );
     node.replace_signatures(1);
     assert!(held_as_body_alone(&node, &txs[1], hashes[1]));
     assert!(held_as_body_alone(&node, &txs[2], hashes[1]));
-    assert_eq!(node.storage.tx(txs[3].tx_hash()), Some(txs[3].clone()));
+    assert_eq!(
+        node.storage.tx(txs[3].tx_hash(TEST_NETWORK)),
+        Some(txs[3].clone())
+    );
     node.replace_signatures(1);
     assert!(held_as_body_alone(&node, &txs[3], hashes[3]));
     // At the proven chain's end it stops: block 6 keeps its signature.
     node.replace_signatures(1);
     assert_eq!(node.replaced_signatures_to, (hashes[4], Height(4)));
-    assert_eq!(node.storage.tx(txs[4].tx_hash()), Some(txs[4].clone()));
+    assert_eq!(
+        node.storage.tx(txs[4].tx_hash(TEST_NETWORK)),
+        Some(txs[4].clone())
+    );
 }
 
 #[test]
@@ -1043,7 +1051,10 @@ fn a_reverted_transaction_whose_signature_was_replaced_does_not_return_to_the_po
         // second, the first of its sender's, is valid on the branch, and returns to the pool
         // only from the node that holds its signature.
         let branch = reorg_to_a_branch_on(&mut node, hashes[2], &[&txs[1], &txs[4]], 5);
-        assert_eq!(node.pool().contains(txs[2].tx_hash()), !replaces);
+        assert_eq!(
+            node.pool().contains(txs[2].tx_hash(TEST_NETWORK)),
+            !replaces
+        );
 
         // The proven chain, back at block 1, goes on over the branch, and the node replaces
         // the signature of block 6's transaction once its new range is proven.
@@ -1903,7 +1914,7 @@ fn test_a_record_of_other_keys_than_its_block_lists_disconnects_its_sender() {
         digest(&[&txs[0], &txs[1], &txs[2]]),
     );
     let not_the_listed_keys = ExtendProvenChainError::NotTheListedKeys {
-        tx_hash: txs[1].tx_hash(),
+        tx_hash: txs[1].tx_hash(TEST_NETWORK),
         signer_keys: FIRST_KEY_SIGNED,
     };
     assert_eq!(
@@ -1929,13 +1940,16 @@ fn test_a_record_of_other_keys_than_its_block_lists_disconnects_its_sender() {
 #[test]
 fn test_a_range_covers_the_keys_its_block_lists_whatever_copy_the_node_holds() {
     let account_body = body(5, 0, 1, 2, 10);
-    let tx_hash = account_body.action_hash();
-    let signed_by = |seed: u8| Transaction::Action {
-        body: Box::new(account_body.clone()),
-        authorization: AccountAuthorization::Owner(
-            signing_key(seed)
-                .authorize_tx(&tx_hash)
-                .expect("a signature"),
+    let tx_hash = account_body.action_hash(TEST_NETWORK);
+    let signed_by = |seed: u8| Transaction {
+        body: account_body.clone(),
+        authorization: RoleLists::from_single_signers(
+            Some(
+                signing_key(seed)
+                    .authorize_tx(&tx_hash)
+                    .expect("a signature"),
+            ),
+            None,
         ),
     };
     let (by_first_key, by_second_key) = (signed_by(5), signed_by(6));
@@ -1997,7 +2011,10 @@ fn test_a_range_covers_the_keys_its_block_lists_whatever_copy_the_node_holds() {
     // other keys, so what the node serves agrees with its records.
     node.replace_signatures(1);
     assert_eq!(node.storage.tx(tx_hash), None);
-    assert_eq!(node.storage.tx_body(tx_hash), Some(by_second_key.body()));
+    assert_eq!(
+        node.storage.tx_body(tx_hash),
+        Some(by_second_key.body.clone())
+    );
     assert_eq!(
         node.storage.proven_signers(tx_hash),
         Some(RecordSigners {
@@ -2009,7 +2026,7 @@ fn test_a_range_covers_the_keys_its_block_lists_whatever_copy_the_node_holds() {
 
 #[test]
 fn the_errors_that_are_the_listing_s_fault_are_those_no_state_of_the_node_explains() {
-    let tx_hash = transaction(1, 0, 1, 2, 10).tx_hash();
+    let tx_hash = transaction(1, 0, 1, 2, 10).tx_hash(TEST_NETWORK);
     let block = BlockHash::from([9; 32]);
     let the_listing_s = [
         ExtendProvenChainError::WrongFormat { found: 0 },

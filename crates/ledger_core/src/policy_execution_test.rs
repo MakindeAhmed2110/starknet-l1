@@ -1,7 +1,7 @@
 use crate::{
-    AccountPolicy, AccountPolicyState, Address, AlertTransitionError, Amount, BalanceError,
-    BoundedVec, CancelCount, Delay, DelayedTransfer, GasPrice, LogicalKey, MAX_BLOCK_TIMESTAMP,
-    NetworkId, Nonce, PolicyBody, PolicyPayload, PreparationError, PreparedAction, PublicKey,
+    AccountPolicy, AccountPolicyState, Action, ActionBody, Address, AlertTransitionError, Amount,
+    BalanceError, BoundedVec, CancelCount, Delay, DelayedTransfer, GasPrice, LogicalKey,
+    MAX_BLOCK_TIMESTAMP, NetworkId, Nonce, PreparationError, PreparedAction, PublicKey,
     ReleaseDecision, RoleLists, SchemeSet, SignatureScheme, SignerError, TransactionVersion,
     Transfer, Transfers, Triplet, TripletIndex, WatcherState, balance_after, prepare_action,
     release_decision,
@@ -74,7 +74,7 @@ fn test_an_increase_extends_a_due_entry_from_its_request_time_and_a_change_cance
             cancel_count: CancelCount(1)
         }
     );
-    let PolicyPayload::Transfer(_, transfers) = &payment.payload else {
+    let Action::Transfer(_, transfers) = &payment.payload else {
         unreachable!()
     };
     let entry = DelayedTransfer::new(
@@ -96,10 +96,7 @@ fn test_an_increase_extends_a_due_entry_from_its_request_time_and_a_change_cance
         ReleaseDecision::AttemptPayment
     );
 
-    let change = body(PolicyPayload::ChangeConfig(
-        index(),
-        policy(Delay::Zero, vec![]),
-    ));
+    let change = body(Action::ChangeConfig(index(), policy(Delay::Zero, vec![])));
     let PreparedAction::ChangeConfig(next) =
         prepare(&change, Some(&sender), 701, &watcher).unwrap()
     else {
@@ -122,7 +119,7 @@ fn test_an_increase_extends_a_due_entry_from_its_request_time_and_a_change_cance
 #[test]
 fn test_alerts_require_opt_in_and_apply_to_the_previous_watcher_row() {
     let idle = WatcherState::default();
-    let alert = body(PolicyPayload::Alert(Delay::TwoHours));
+    let alert = body(Action::Alert(Delay::TwoHours));
     assert_eq!(
         prepare(&alert, None, 10, &idle),
         Err(PreparationError::Signers(SignerError::WatcherDisabled))
@@ -138,7 +135,7 @@ fn test_alerts_require_opt_in_and_apply_to_the_previous_watcher_row() {
             level: Delay::TwoHours
         }))
     );
-    let clear = body(PolicyPayload::Alert(Delay::Zero));
+    let clear = body(Action::Alert(Delay::Zero));
     assert_eq!(
         prepare(&clear, Some(&sender), 7209, &raised),
         Err(PreparationError::Alert(AlertTransitionError::TooEarly {
@@ -154,7 +151,7 @@ fn test_alerts_require_opt_in_and_apply_to_the_previous_watcher_row() {
 }
 
 fn prepare(
-    body: &PolicyBody,
+    body: &ActionBody,
     sender: Option<&AccountPolicyState>,
     timestamp: u64,
     watcher: &WatcherState,
@@ -181,10 +178,7 @@ fn prepare(
 }
 
 fn configure(delay: Delay, watchers: Vec<Address>) -> AccountPolicyState {
-    let change = body(PolicyPayload::ChangeConfig(
-        index(),
-        policy(delay, watchers),
-    ));
+    let change = body(Action::ChangeConfig(index(), policy(delay, watchers)));
     let PreparedAction::ChangeConfig(row) =
         prepare(&change, None, 1, &WatcherState::default()).unwrap()
     else {
@@ -206,7 +200,7 @@ fn policy(delay: Delay, watchers: Vec<Address>) -> AccountPolicy {
     .unwrap()
 }
 
-fn transfer(amounts: &[u128]) -> PolicyBody {
+fn transfer(amounts: &[u128]) -> ActionBody {
     let transfers = amounts
         .iter()
         .map(|&amount| Transfer {
@@ -214,14 +208,14 @@ fn transfer(amounts: &[u128]) -> PolicyBody {
             amount: Amount(amount),
         })
         .collect();
-    body(PolicyPayload::Transfer(
+    body(Action::Transfer(
         index(),
         Transfers::new(transfers).unwrap(),
     ))
 }
 
-fn body(payload: PolicyPayload) -> PolicyBody {
-    PolicyBody {
+fn body(payload: Action) -> ActionBody {
+    ActionBody {
         version: TransactionVersion::V1,
         sender: key().address(),
         nonce: Nonce(0),

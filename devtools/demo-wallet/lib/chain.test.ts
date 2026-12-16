@@ -27,6 +27,12 @@ function hashOf(height: number, branch = "0"): string {
   return "0x" + branch + height.toString(16).padStart(63, "0");
 }
 
+function originsOf(blocks: BlockInfo[], delayed?: string) {
+  return new Map(blocks.flatMap((block) => block.txHashes.map((id) =>
+    [id, { height: block.height, hash: block.hash, delayed: id === delayed }] as const,
+  )));
+}
+
 function tx(hash: string, sender: string, transfers: [string, string][], nonce = 0): BlockTx {
   return {
     hash,
@@ -34,9 +40,8 @@ function tx(hash: string, sender: string, transfers: [string, string][], nonce =
     nonce,
     price: "2",
     priority: "1",
-    action: "transfers",
+    action: "transfer",
     transfers: transfers.map(([recipient, amount]) => ({ recipient, amount })),
-    delayed: false,
   };
 }
 
@@ -47,7 +52,7 @@ function block(height: number, transactions: BlockTx[] | undefined = [], branch 
     height,
     parentHash: hashOf(height - 1, parentBranch),
     timestamp: 1_000 + height * 10,
-    gas: 53_128 * (transactions?.length ?? 0),
+    gas: 53_000 * (transactions?.length ?? 0),
     basePrice: "3",
     rewardAddress: "0x" + "00".repeat(31) + "01",
     txHashes: transactions?.map((transaction) => transaction.hash) ?? [],
@@ -117,7 +122,7 @@ describe("summarize", () => {
       avgIntervalSecs: 20,
       txPerSec: 3 / 40,
       txsInSpan: 3,
-      avgFill: (53_128 * 4) / 3 / 1_000_000,
+      avgFill: (53_000 * 4) / 3 / 1_000_000,
       busiest: window[1],
       longestGap: { block: window[2], secs: 30 },
     });
@@ -155,7 +160,7 @@ describe("summarize", () => {
 
 describe("a block with transactions that are not payments", () => {
   const alert: BlockTx = { ...tx("0x06", other, []), action: "alert" };
-  const change: BlockTx = { ...tx("0x07", me, []), action: "change_definition" };
+  const change: BlockTx = { ...tx("0x07", me, []), action: "change_config" };
   const payment = tx("0x08", faucet, [[other, "5"]]);
   const mixed = block(7, [tx("0x01", other, [[me, "100"]]), alert, change, payment]);
 
@@ -166,13 +171,13 @@ describe("a block with transactions that are not payments", () => {
       // `other` twice, `me` and `faucet` once each.
       senders: 3,
       intervalSecs: 10,
-      burned: 53_128n * 4n * 3n,
+      burned: 53_000n * 4n * 3n,
       valueMoved: 105n,
     });
   });
 
   it("finds the transfers in and the account's own actions", () => {
-    expect(transfersTo([mixed], me, new Set())).toEqual([
+    expect(transfersTo([mixed], me, new Set(), originsOf([mixed]))).toEqual([
       { txHash: "0x01", sender: other, amount: "100", height: 7, position: 0 },
     ]);
     expect(touches(block(7, [change]), me, new Set())).toBe(true);
@@ -181,7 +186,7 @@ describe("a block with transactions that are not payments", () => {
   });
 
   it("names what is not a payment", () => {
-    expect(mixed.transactions?.map(txKindLabel)).toEqual([undefined, "Alert", "Definition change", undefined]);
+    expect(mixed.transactions?.map(txKindLabel)).toEqual([undefined, "Alert", "Policy change", undefined]);
   });
 });
 
@@ -197,7 +202,7 @@ describe("blockStats", () => {
       transfers: 4,
       senders: 2,
       intervalSecs: 10,
-      burned: 53_128n * 3n * 3n,
+      burned: 53_000n * 3n * 3n,
       valueMoved: 127n,
     });
   });
@@ -209,7 +214,7 @@ describe("blockStats", () => {
       transfers: undefined,
       senders: undefined,
       intervalSecs: undefined,
-      burned: 53_128n * 3n,
+      burned: 53_000n * 3n,
       valueMoved: undefined,
     });
   });
@@ -243,7 +248,7 @@ describe("transfersTo", () => {
       block(9, [tx("0x09", other, [[faucet, "7"], [me, "250"]]), tx("0x0a", me, [[me, "1"]])]),
       block(8, [tx("0x08", faucet, [[me, "1000"]]), tx("0x07", other, [[me, "3"]])]),
     ];
-    expect(transfersTo(blocks, me, new Set(["0x08"]))).toEqual([
+    expect(transfersTo(blocks, me, new Set(["0x08"]), originsOf(blocks))).toEqual([
       { txHash: "0x07", sender: other, amount: "3", height: 8, position: 1 },
       { txHash: "0x09", sender: other, amount: "250", height: 9, position: 0 },
     ]);
@@ -265,7 +270,7 @@ describe("lookupIncoming", () => {
   const paid = [block(8, [tx("0x08", other, [[me, "5"]])]), block(9, [])];
 
   it("finds the transfers once the change's blocks are read", () => {
-    expect(lookupIncoming(change, held(...paid), 12, new Set(), me, new Set())).toEqual([
+    expect(lookupIncoming(change, held(...paid), 12, new Set(), me, new Set(), originsOf(paid))).toEqual([
       { txHash: "0x08", sender: other, amount: "5", height: 8, position: 0 },
     ]);
     expect(lookupIncoming(change, held(paid[1] as BlockInfo), 12, new Set(), me, new Set())).toBe("reading");
@@ -286,7 +291,7 @@ describe("lookupIncoming", () => {
     // The change came with another block 9 than the one held now: a reorganization replaced it.
     const withHash = { ...change, blockHash: hashOf(9, "7") };
     expect(lookupIncoming(withHash, held(...paid), 12, new Set(), me, new Set())).toBe("replaced");
-    expect(lookupIncoming({ ...change, blockHash: hashOf(9) }, held(...paid), 12, new Set(), me, new Set())).toEqual([
+    expect(lookupIncoming({ ...change, blockHash: hashOf(9) }, held(...paid), 12, new Set(), me, new Set(), originsOf(paid))).toEqual([
       { txHash: "0x08", sender: other, amount: "5", height: 8, position: 0 },
     ]);
     // The node does not hold the bodies.
@@ -297,7 +302,7 @@ describe("lookupIncoming", () => {
 
 describe("lookupIncoming of a transfer that waited", () => {
   // Block 3 includes a payment to `me` that waits, beside one paid at once; block 9 releases it.
-  const waiting = { ...tx("0x03", other, [[me, "7"], [faucet, "1"]]), delayed: true };
+  const waiting = tx("0x03", other, [[me, "7"], [faucet, "1"]]);
   const including = block(3, [waiting, tx("0x04", faucet, [[me, "2"]])]);
   const releasing = (outcome: "accepted" | "rejected") => ({
     ...block(9, []),
@@ -306,13 +311,13 @@ describe("lookupIncoming of a transfer that waited", () => {
   const change = { heightBefore: 8, height: 9 };
 
   it("moves nothing in the block that includes it: its release does", () => {
-    expect(transfersTo([including], me, new Set())).toEqual([
+    expect(transfersTo([including], me, new Set(), originsOf([including], "0x03"))).toEqual([
       { txHash: "0x04", sender: faucet, amount: "2", height: 3, position: 1 },
     ]);
   });
 
   it("names the sender and amount from the block that includes it, once that is read", () => {
-    const origins = new Map([["0x03", 3]]);
+    const origins = originsOf([including], "0x03");
     expect(lookupIncoming(change, held(releasing("accepted"), including), 12, new Set(), me, new Set(), origins)).toEqual([
       { txHash: "0x03", sender: other, amount: "7", height: 3, position: 0, releasedAt: 9 },
     ]);
@@ -326,6 +331,7 @@ describe("lookupIncoming of a transfer that waited", () => {
       [],
     );
     const alsoPaid = { ...releasing("accepted"), transactions: [tx("0x09", faucet, [[me, "4"]])] };
+    origins.set("0x09", { height: 9, hash: alsoPaid.hash, delayed: false });
     expect(lookupIncoming(change, held(alsoPaid, block(3, [])), 12, new Set(), me, new Set(), origins)).toEqual([
       { txHash: "0x09", sender: faucet, amount: "4", height: 9, position: 0 },
     ]);
@@ -341,7 +347,7 @@ describe("lookupIncoming of a transfer that waited", () => {
     const accepted = releasing("accepted");
     expect(releasedHashes([accepted], new Set(["0x03"]))).toEqual([]);
     const self = block(3, [{ ...waiting, sender: me }]);
-    expect(lookupIncoming(change, held(accepted, self), 12, new Set(), me, new Set(), new Map([["0x03", 3]]))).toEqual([]);
+    expect(lookupIncoming(change, held(accepted, self), 12, new Set(), me, new Set(), originsOf([including], "0x03"))).toEqual([]);
   });
 });
 

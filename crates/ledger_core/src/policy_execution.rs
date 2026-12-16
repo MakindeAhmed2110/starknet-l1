@@ -6,8 +6,8 @@ use core::fmt;
 
 use crate::transaction::total_amount;
 use crate::{
-    AccountPolicyState, Address, AlertTransitionError, Amount, CancelCount, Delay, DelayedTransfer,
-    MAX_BLOCK_TIMESTAMP, PolicyBody, PolicyChangeError, PolicyPayload, PolicyRef, PublicKey,
+    AccountPolicyState, Action, ActionBody, Address, AlertTransitionError, Amount, CancelCount,
+    Delay, DelayedTransfer, MAX_BLOCK_TIMESTAMP, PolicyChangeError, PolicyRef, PublicKey,
     RoleLists, SchemeSet, SignatureScheme, SignerError, WatcherState, due,
 };
 
@@ -87,7 +87,7 @@ impl std::error::Error for PreparationError {}
 /// Rejects invalid timestamps, ineligible signers, blocked or overflowing transfers,
 /// forbidden replacements and invalid alert transitions.
 pub fn prepare_action<'a, 'w>(
-    body: &PolicyBody,
+    body: &ActionBody,
     signers: &RoleLists<PublicKey>,
     timestamp: u64,
     mut account: impl FnMut(Address) -> Option<&'a AccountPolicyState>,
@@ -118,7 +118,7 @@ pub fn prepare_action<'a, 'w>(
         .map_err(PreparationError::Signers)?;
 
     match &body.payload {
-        PolicyPayload::Transfer(_, transfers) => {
+        Action::Transfer(_, transfers) => {
             if sender.is_some_and(|view| view.pending.is_some()) {
                 return Err(PreparationError::PendingChange);
             }
@@ -133,13 +133,13 @@ pub fn prepare_action<'a, 'w>(
                 cancel_count: current.map_or(CancelCount(0), AccountPolicyState::cancel_count),
             })
         }
-        PolicyPayload::ChangeConfig(index, proposal) => {
+        Action::ChangeConfig(index, proposal) => {
             AccountPolicyState::request(current, proposal.clone(), *index, timestamp, watcher)
                 .map(Box::new)
                 .map(PreparedAction::ChangeConfig)
                 .map_err(PreparationError::ChangeConfig)
         }
-        PolicyPayload::Alert(level) => {
+        Action::Alert(level) => {
             let mut next = watcher(body.sender).clone();
             next.transition(*level, timestamp)
                 .map_err(PreparationError::Alert)?;

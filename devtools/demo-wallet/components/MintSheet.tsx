@@ -3,10 +3,10 @@
 import { errorText } from "@/lib/errorText";
 import { useEffect, useRef, useState } from "react";
 
-import { type ActiveAccount, type KeyRef, fundedKeyRef } from "@/lib/accounts";
+import { type ActiveAccount, fundedKeyRef } from "@/lib/accounts";
 import { describeAmountInputError, formatAmount, offeredPrice, parseAmountInput } from "@/lib/amounts";
 import { DEFAULT_MINT_AMOUNT, MAX_MINT_AMOUNT, MAX_MINT_ATTEMPTS, isFaucetBusy } from "@/lib/faucet";
-import type { AccountState, NodeApi, TransferDelays } from "@/lib/nodeApi";
+import type { AccountState, NodeApi } from "@/lib/nodeApi";
 import { shortAddress } from "@/lib/recipient";
 import { type SentTransaction, describeSent } from "@/lib/sentLog";
 import type { SignerClient } from "@/lib/signer/signerClient";
@@ -22,7 +22,6 @@ interface MintSheetProps {
   /** The network's block interval in seconds, when the node reports it: how long to wait for a block. */
   blockIntervalSecs: number | undefined;
   /** The network's transfer delays, when the node reports them. */
-  transferDelays: TransferDelays | undefined;
   /** The account that receives the mint. */
   me: ActiveAccount;
   /** Whether that account has a record yet: a first mint creates it. */
@@ -42,14 +41,7 @@ type Step =
  * derives, to the person's own account. The faucet pays the fee.
  */
 export function MintSheet(props: MintSheetProps) {
-  // The faucet is of even index, whose address the block interval and the delays do not change.
-  const faucetKey: KeyRef = fundedKeyRef(
-    props.networkId,
-    props.schemes,
-    props.faucetIndex,
-    props.blockIntervalSecs,
-    props.transferDelays,
-  );
+  const faucetKey = fundedKeyRef(props.networkId, props.schemes, props.faucetIndex);
   const [amountText, setAmountText] = useState(formatAmount(DEFAULT_MINT_AMOUNT));
   const [faucet, setFaucet] = useState<{ address: string; state: AccountState | undefined }>();
   const [step, setStep] = useState<Step>({ kind: "form", error: undefined });

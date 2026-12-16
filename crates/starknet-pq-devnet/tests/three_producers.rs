@@ -216,7 +216,7 @@ async fn three_producers_converge_on_one_chain_and_one_state() {
         },
     )
     .await;
-    // The payments of every other account wait 3 minutes, longer than the test runs: the
+    // The payments of every other account wait 10 minutes, longer than the test runs: the
     // transaction simulator, refreshing on each tip, sees one included and waiting. The executor's
     // tests follow a delayed transfer to its release.
     wait_for(

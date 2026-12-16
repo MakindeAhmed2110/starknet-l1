@@ -12,30 +12,31 @@
 
 mod action;
 mod decimal_amount;
-mod definition_fields;
-mod funded_account;
+#[cfg(test)]
+mod funded_account_test;
 mod hex_bytes;
 mod js_api;
 mod mnemonic_account;
+mod policy_fields;
 mod seed_key;
 mod transaction_view;
 mod wallet_account;
 
 pub use action::{
     ActionError, ActionKindRequest, ActionPreview, ActionRequest, PreviewContext, SignedAction,
-    SignerSetName, TransferLine, action_body, preview_action, sign_action,
+    SigningMode, TransferLine, action_body, preview_action, sign_action,
 };
 pub use decimal_amount::{AmountError, parse_amount};
-pub use definition_fields::{DefinitionFieldError, change_from_view, definition_from_view};
-pub use funded_account::{FUNDED_KEY_TAG, funded_seed};
+pub use fakes::funded_account::{FUNDED_KEY_TAG, funded_seed};
 pub use hex_bytes::{HexError, from_hex, from_hex_capped, parse_address, parse_digest, to_hex};
 pub use js_api::{WalletKey, block_gas_limit, decode_transaction_json, seed_length};
 pub use mnemonic_account::{
     AccountIndex, AccountIndexError, BIP39_SEED_BYTES, MAX_ACCOUNT_INDEX, key_of_mnemonic_account,
 };
+pub use policy_fields::{PolicyFieldError, policy_from_view};
 pub use seed_key::{SeedKeyError, key_from_seed_hex};
 pub use transaction_view::{
-    ChangeView, DefinitionView, GuardianChange, RecoveryChange, SignerView, TransactionView,
-    TransferView, change_view, definition_view, view_transaction,
+    KeyView, LogicalKeyView, PolicyView, SignerView, TransactionView, TransferView, TripletView,
+    policy_view, view_transaction,
 };
 pub use wallet_account::WalletAccount;

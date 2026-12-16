@@ -14,9 +14,8 @@ use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use ledger_core::{
-    AccountAuthorization, AccountDefinition, AlertDelays, BLOCK_GAS_LIMIT, DelayBounds,
-    DelayParams, GasAmount, GasEffect, GasPrice, NonZeroGasPrice, SignerSet, SigningKey, TipCaps,
-    TransactionVersion, WatchtowerWhitelist, action_gas, num_required_signatures,
+    BLOCK_GAS_LIMIT, DelayParams, GasAmount, GasEffect, GasPrice, NonZeroGasPrice, RoleLists,
+    SigningKey, TipCaps, TransactionVersion, TripletIndex, action_gas, num_required_signatures,
 };
 use starknet_pq_authorization_proof::ProofVerifier;
 use starknet_pq_authorization_proof::{AuthorizationEntry, ProofBytes, ProofOutput};
@@ -78,14 +77,8 @@ fn genesis() -> BlockHeader {
     }
 }
 
-/// The delay parameters of the test network; no rule a node runs reads them yet.
 fn delay_params() -> DelayParams {
-    let alert_delays = AlertDelays::new(&[86_400, 172_800, 604_800])
-        .expect("each step is at least a second and longer than the one before");
     DelayParams::new(
-        DelayBounds::new(60, 604_800, 31_536_000, 31_536_000).expect("the bounds are in order"),
-        alert_delays,
-        WatchtowerWhitelist::EMPTY,
         TipCaps {
             max_config_change_tip: GasPrice(1_000),
             max_alert_tip: GasPrice(1_000),
@@ -184,13 +177,12 @@ async fn serve(node: Node<MemoryStorage, FixedTargetRules>) -> NodeHandle {
 fn payment_body(nonce: u64, priority: u128, to: Address, amount: u128) -> ActionBody {
     ActionBody {
         version: TransactionVersion::V1,
-        network: NETWORK,
         sender: payer_address(),
         nonce: Nonce(nonce),
         price: GasPrice(2 + priority),
         priority: GasPrice(priority),
-        signer_set: SignerSet::Owner,
-        action: Action::Transfers(
+        payload: Action::Transfer(
+            TripletIndex::new(0).unwrap(),
             Transfers::new(vec![Transfer {
                 recipient: to,
                 amount: Amount(amount),
@@ -203,23 +195,23 @@ fn payment_body(nonce: u64, priority: u128, to: Address, amount: u128) -> Action
 
 /// `body` signed by the funded account.
 fn signed(body: ActionBody) -> Transaction {
-    let owner = PAYER.authorize_tx(&body.action_hash()).unwrap();
-    Transaction::Action {
-        body: Box::new(body),
-        authorization: AccountAuthorization::Owner(owner),
+    let owner = PAYER.authorize_tx(&body.action_hash(NETWORK)).unwrap();
+    Transaction {
+        body,
+        authorization: RoleLists::from_single_signers(Some(owner), None),
     }
 }
 
 /// The gas of `transaction`, a payment of the funded account, where its recipient has no
 /// record yet.
 fn gas_creating_a_record(transaction: &Transaction) -> GasAmount {
-    let body = transaction.action_body();
-    let Action::Transfers(transfers) = &body.action else {
+    let body = &transaction.body;
+    let Action::Transfer(_, transfers) = &body.payload else {
         panic!("a payment");
     };
     action_gas(
         body,
-        num_required_signatures(Some(&AccountDefinition::initial(payer_address())), None),
+        num_required_signatures(&transaction.authorization),
         GasEffect::pays(transfers, |_| false),
     )
 }
@@ -294,7 +286,7 @@ async fn transactions_and_blocks_relay_and_a_late_joiner_syncs() {
     let tx = payment(0, payee, 100);
     // The payee has no record: the transfer creates it.
     let gas = u128::from(gas_creating_a_record(&tx).0);
-    let tx_hash = tx.tx_hash();
+    let tx_hash = tx.tx_hash(NETWORK);
     assert_eq!(
         producer.submit_transaction(tx.clone()).await.unwrap(),
         SubmitOutcome::Placed(Placement::Pool)
@@ -310,7 +302,7 @@ async fn transactions_and_blocks_relay_and_a_late_joiner_syncs() {
     // An account has a single live transaction: the sender's next one is refused until the
     // first is included, and so is a cheaper one with the same nonce.
     let next = payment(1, payee, 5);
-    let next_hash = next.tx_hash();
+    let next_hash = next.tx_hash(NETWORK);
     assert_eq!(
         producer.submit_transaction(next.clone()).await.unwrap(),
         SubmitOutcome::Placed(Placement::Refused(Refusal::NonceAhead))
@@ -522,7 +514,7 @@ async fn a_burst_of_requests_larger_than_the_send_queue_is_answered_in_full() {
     const NUM_REQUESTS: u64 = 300;
     let node = spawn_node(true, false).await;
     let tx = payment(0, Address::from([9; 32]), 100);
-    let tx_hash = tx.tx_hash();
+    let tx_hash = tx.tx_hash(NETWORK);
     assert_eq!(
         node.submit_transaction(tx.clone()).await.unwrap(),
         SubmitOutcome::Placed(Placement::Pool)
@@ -613,7 +605,7 @@ async fn a_local_submission_reports_the_nonce_and_pool_slot_of_its_own_turn() {
             balance: Amount(PAYER_FUNDS),
             ..AccountRecord::default()
         },
-        config: Ok(ConfigAtTip::initial(payer, genesis().timestamp)),
+        config: ConfigAtTip::default(),
     };
     assert_eq!(node.account_at_tip(payer).await.unwrap(), funded);
     assert_eq!(
@@ -636,7 +628,7 @@ async fn a_local_submission_reports_the_nonce_and_pool_slot_of_its_own_turn() {
 
     // The submission sees the local pool. The canonical account stays unchanged.
     let first = payment(0, recipient, 100);
-    let first_hash = first.tx_hash();
+    let first_hash = first.tx_hash(NETWORK);
     assert_eq!(
         node.submit_transaction_reporting(first).await.unwrap(),
         SubmitReport {
@@ -660,7 +652,7 @@ async fn a_local_submission_reports_the_nonce_and_pool_slot_of_its_own_turn() {
     // before this one is included. Each report carries the pool transaction and the nonce the
     // refusal was decided against.
     let rival = payment(0, recipient, 101);
-    let rival_hash = rival.tx_hash();
+    let rival_hash = rival.tx_hash(NETWORK);
     assert_eq!(
         node.submit_transaction_reporting(rival).await.unwrap(),
         SubmitReport {
@@ -689,7 +681,6 @@ async fn a_local_submission_reports_the_nonce_and_pool_slot_of_its_own_turn() {
         stored: node.header(genesis_tip.hash).await.unwrap().unwrap(),
         tx_list: vec![],
         bodies: None,
-        transfer_effects: None,
         releases: Ok(None),
     };
     for selector in [
@@ -716,7 +707,6 @@ async fn a_local_submission_reports_the_nonce_and_pool_slot_of_its_own_turn() {
             .unwrap(),
             Some(BlockContents {
                 bodies: Some(vec![]),
-                transfer_effects: Some(vec![]),
                 ..genesis_block.clone()
             }),
             "{selector:?} with bodies"

@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use ledger_core::TransactionVersion;
+use ledger_core::{Digest, TransactionVersion};
 use starknet_pq_api::api_server::{ApiLimits, ApiServer};
 use starknet_pq_api::aux_calls::{AuxCalls, TargetName};
 use starknet_pq_api::mining_counters::MiningCounters;
@@ -301,7 +301,7 @@ pub async fn launch(config: &DevnetConfig) -> Result<DevnetProducer, RunError> {
                     target: "devnet::tx_simulator",
                     account,
                     address = %payer.address(),
-                    recovery_key_hash = %recovery_key.public_key().key_hash(),
+                    recovery_public_key = %Digest(recovery_key.public_key().as_bytes().try_into().expect("32-byte public key")),
                     nonce = RECOVERY_NONCE,
                     "the transaction simulator recovers this account by its guardian"
                 );
@@ -442,7 +442,7 @@ pub fn devnet_build() -> NodeBuild {
 /// or the file holds the chain of a network with another genesis block (another `--network` or
 /// `--difficulty`), signature scheme (`--scheme`), funded accounts (`--funded-accounts`),
 /// difficulty adjustment (`--block-interval-secs` with an adjustment, `--fixed-difficulty`
-/// without) or delay parameters (another build's, or another watchtower whitelist).
+/// without) or delay parameters (another build's).
 fn open_storage(
     data_dir: &Path,
     node_config: &NodeConfig,

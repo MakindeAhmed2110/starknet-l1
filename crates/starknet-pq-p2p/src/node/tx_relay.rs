@@ -35,7 +35,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         peer: PeerId,
         now: u64,
     ) -> SubmitOutcome {
-        let tx_hash = transaction.tx_hash();
+        let tx_hash = transaction.tx_hash(self.config.network);
         let outcome = self.submit(transaction, false, now);
         if outcome == SubmitOutcome::Placed(Placement::Pool)
             && self
@@ -363,7 +363,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
 
     /// Design §4.4 steps 1–5, up to the authorization; the rest is [`Self::accept_verified`].
     fn on_tx_received(&mut self, peer: PeerId, transaction: Transaction, now: u64) {
-        let tx_hash = transaction.tx_hash();
+        let tx_hash = transaction.tx_hash(self.config.network);
         let Some(request) = self
             .in_flight
             .get(&tx_hash)
@@ -371,7 +371,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         else {
             return;
         };
-        let entry = TxListEntry::of_transaction(&transaction);
+        let entry = TxListEntry::of_transaction(&transaction, self.config.network);
         // A copy signed by other keys than the request named is not its reply: it is refused
         // before any state is read, and the request waits for its reply or its deadline
         // (design §4.4 step 3). It is no violation: the peer may be answering an earlier

@@ -192,7 +192,7 @@ payments_included() {
     [ "${confirmed:-0}" -ge "$target_confirmed_payments" ]
 }
 
-# Every other funded account's payments wait at least 3 minutes, longer than the run: the
+# Every other funded account's payments wait at least 10 minutes, longer than the run: the
 # transaction simulator saw one included and waiting for its release.
 delayed_payments_wait() {
     local waiting
@@ -203,20 +203,20 @@ delayed_payments_wait() {
 
 # One funded account has recovery on: at the nonce after setup the transaction simulator sends a
 # recovery its guardian signs alone, which makes the account's recovery key its one key at its
-# block's timestamp plus exactly 3 minutes. The
-# simulator logs the account's address, the key's hash and the recovery's nonce when it starts. The
+# block's timestamp plus exactly 10 minutes. The
+# simulator logs the account's address, the public key and the recovery's nonce when it starts. The
 # second producer's API shows the account at the nonce past the recovery's, a key other than the
 # recovery key in force, and the recovery pending: a change its guardian signed alone, not due yet.
 recovery_line=""
 recovery_pending() {
-    local address key_hash recovery_nonce account nonce in_force signer_set due
+    local address public_key recovery_nonce account nonce in_force proposed triplet_index
     [ -n "$recovery_line" ] \
         || recovery_line=$(grep 'the transaction simulator recovers this account' \
             "$log_dir/tx-simulator.log" || true)
     address=$(printf '%s' "$recovery_line" | sed -n 's/.* address=\([0-9a-f]*\).*/\1/p')
-    key_hash=$(printf '%s' "$recovery_line" | sed -n 's/.* recovery_key_hash=\([0-9a-f]*\).*/\1/p')
+    public_key=$(printf '%s' "$recovery_line" | sed -n 's/.* recovery_public_key=\([0-9a-f]*\).*/\1/p')
     recovery_nonce=$(printf '%s' "$recovery_line" | sed -n 's/.* nonce=\([0-9][0-9]*\).*/\1/p')
-    if [ -z "$address" ] || [ -z "$key_hash" ] || [ -z "$recovery_nonce" ]; then
+    if [ -z "$address" ] || [ -z "$public_key" ] || [ -z "$recovery_nonce" ]; then
         seen="the transaction simulator logged no account it recovers"
         return 1
     fi
@@ -224,13 +224,12 @@ recovery_pending() {
         --data "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"spq_getAccount\",\"params\":{\"address\":\"0x$address\"}}" \
         "http://127.0.0.1:$api_port/v0" || true)
     nonce=$(printf '%s' "$account" | grep -o '"nonce":[0-9]*' | head -n 1 | cut -d: -f2 || true)
-    in_force=$(printf '%s' "$account" | sed -n 's/.*"in_force":{"key_hashes":\[\([^]]*\)\].*/\1/p')
-    signer_set=$(printf '%s' "$account" | sed -n 's/.*"signer_set":"\([a-z]*\)".*/\1/p')
-    due=$(printf '%s' "$account" | sed -n 's/.*"due":\([a-z]*\).*/\1/p')
-    seen="account 0x$address, recovery key 0x$key_hash at nonce $recovery_nonce: nonce=${nonce:-?}"
-    seen+=" keys in force=${in_force:-?} last change signed by ${signer_set:-none} due=${due:-?}"
-    [ -n "$in_force" ] && [ "$in_force" != "\"0x$key_hash\"" ] && [ "$signer_set" = guardian ] \
-        && [ "$due" = false ] && [ "${nonce:-0}" -eq $((recovery_nonce + 1)) ]
+    in_force=$(printf '%s' "$account" | sed -n 's/.*"in_force":{"keys":\[{"slots":\[{"scheme_type":[0-9]*,"public_key":"0x\([0-9a-f]*\)".*/\1/p')
+    proposed=$(printf '%s' "$account" | sed -n 's/.*"proposed_config":{"keys":\[{"slots":\[{"scheme_type":[0-9]*,"public_key":"0x\([0-9a-f]*\)".*/\1/p')
+    triplet_index=$(printf '%s' "$account" | sed -n 's/.*"pending_change":{"triplet_index":\([0-9]*\).*/\1/p')
+    seen="account 0x$address, recovery at nonce $recovery_nonce, nonce=$nonce, pending triplet=$triplet_index"
+    [ -n "$in_force" ] && [ "$in_force" != "$public_key" ] && [ "$proposed" = "$public_key" ] \
+        && [ "$triplet_index" = 1 ] && [ "$nonce" = "$((recovery_nonce + 1))" ]
 }
 
 # Two samples of one producer are not atomic, so the tip is read as (height, hash prefix) and

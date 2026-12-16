@@ -109,7 +109,7 @@ pub struct NodeConfig {
     /// the transaction; an outbound peer is asked at once (design §2.2 step 3). Zero asks an
     /// inbound peer at once too.
     pub inbound_tx_request_delay_millis: u64,
-    /// Capacity of the `invalid_signatures` and `invalid_blocks` caches.
+    /// Capacity of each of the valid signature, invalid signature and invalid block caches.
     pub invalid_cache_size: usize,
     /// Capacity of each peer's `known_inventory`.
     pub known_inventory_size: usize,
@@ -125,6 +125,7 @@ impl NodeConfig {
     pub const fn execution_params(&self) -> ExecutionParams {
         ExecutionParams {
             network: self.network,
+            signature_schemes: self.signature_schemes,
             delay_params: self.delay_params,
         }
     }
@@ -277,25 +278,15 @@ impl std::error::Error for ConfigError {}
 
 #[cfg(test)]
 pub(crate) mod test_support {
-    use ledger_core::{
-        AlertDelays, BLOCK_GAS_LIMIT, DelayBounds, GasPrice, TipCaps, WatchtowerWhitelist,
-    };
+    use ledger_core::{BLOCK_GAS_LIMIT, GasPrice, TipCaps};
 
     use super::*;
     use crate::block::test_support::header;
     use crate::transaction::test_support::TEST_SCHEME;
 
-    /// Delay parameters for tests: a transfer delay of a
-    /// minute to 7 days with 365 days for the other two, the alert delays of the
-    /// requirements (24 hours, 48 hours and 7 days), no watchtower, tips of at most 1,000 and
-    /// a release limit of a full block.
+    /// Cap both tips at 1,000 and allow up to a full block of releases.
     pub(crate) fn delay_params() -> DelayParams {
-        let alert_delays = AlertDelays::new(&[86_400, 172_800, 604_800])
-            .expect("each step is at least a second and longer than the one before");
         DelayParams::new(
-            DelayBounds::new(60, 604_800, 31_536_000, 31_536_000).expect("the bounds are in order"),
-            alert_delays,
-            WatchtowerWhitelist::EMPTY,
             TipCaps {
                 max_config_change_tip: GasPrice(1_000),
                 max_alert_tip: GasPrice(1_000),

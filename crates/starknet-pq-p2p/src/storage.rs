@@ -20,8 +20,7 @@ use std::convert::identity;
 use std::net::IpAddr;
 
 pub use ledger_core::{
-    AccountConfig, AccountDefinition, AccountRecord, AlertLevel, DelayedTransfer,
-    DelayedTransferKey, WatcherState,
+    AccountPolicyState, AccountRecord, DelayedTransfer, DelayedTransferKey, WatcherState,
 };
 
 use crate::authorization_record::{AuthorizationRecord, RecordSigners, SignerKeys};
@@ -30,7 +29,7 @@ use crate::chain_proof::ChainProof;
 use crate::hash::{Address, BlockHash, TxHash};
 use crate::proven_range::ProvenRange;
 use crate::release_outcome::ReleaseListEntry;
-use crate::transaction::{Transaction, TransactionBody};
+use crate::transaction::{ActionBody, Transaction};
 use crate::transfer_status::TransferStatusEntry;
 use crate::tx_list_entry::{TxListEntry, listed_tx_hashes};
 use crate::units::Height;
@@ -71,11 +70,8 @@ pub enum StateRow {
     /// `accounts[address] = record`. The empty record (no balance, nonce zero, no alert) is
     /// the absent row.
     Account(Address, AccountRecord),
-    /// `account_configs[address] = config`: the config row of an account that set a definition,
-    /// which holds the definition, with each of its keys as the hash of the key, the account's
-    /// cancel count and its pending config change. `None` is the absent row: an account that
-    /// set no definition.
-    AccountConfig(Address, Option<AccountConfig>),
+    /// Full policy, cancellation count and pending change. Initial accounts have no row.
+    AccountConfig(Address, Option<AccountPolicyState>),
     /// `delayed_transfers[key] = delayed_transfer`: a transfer that waits in the queue of
     /// delayed transfers, under its release time and its sequence number
     /// (`docs/agents/ACCOUNT_TX_DESIGN.md`, 2.1). `None` is the absent row.
@@ -146,6 +142,7 @@ pub enum WriteOp {
     /// `txs[transaction.tx_hash()] = transaction`: a transaction whose signature verified. It
     /// replaces a row without an authorization.
     PutTx {
+        tx_hash: TxHash,
         transaction: Transaction,
     },
     /// `txs[body.tx_hash()] = body`, without an authorization, marked with the block hash
@@ -155,7 +152,8 @@ pub enum WriteOp {
     /// (design §8.5, §8.7) and the keys the proof covers: what executing the transaction
     /// checks in place of its signatures, in whichever block holds it.
     PutProvenBody {
-        body: TransactionBody,
+        tx_hash: TxHash,
+        body: ActionBody,
         signers: RecordSigners,
         after: BlockHash,
     },
@@ -293,10 +291,9 @@ pub trait StateStorage {
     /// The account's record after the tip; the empty record for an address with no row.
     fn account(&self, address: Address) -> AccountRecord;
 
-    /// The config row of the account at `address`: the definition it set, with each of its keys
-    /// as the hash of the key, its cancel count and its pending config change; `None` for an
-    /// account with no row, which set no definition.
-    fn account_config(&self, address: Address) -> Option<AccountConfig>;
+    /// The stored policy with its scheme-tagged public keys, the cancellation count and
+    /// any pending policy change. An account without a row uses the initial policy.
+    fn account_config(&self, address: Address) -> Option<AccountPolicyState>;
 
     /// A watcher that has never raised an alert reads as the empty state.
     fn watcher(&self, address: Address) -> WatcherState;
@@ -341,11 +338,11 @@ pub trait Storage: StateStorage {
     }
 
     /// The transaction's body, with or without its authorization; `None` for no row.
-    fn tx_body(&self, tx_hash: TxHash) -> Option<TransactionBody>;
+    fn tx_body(&self, tx_hash: TxHash) -> Option<ActionBody>;
 
     /// [`Self::tx_body`] of each of `tx_hashes`, in their order: an implementation on disk reads
     /// them in one go.
-    fn tx_bodies(&self, tx_hashes: &[TxHash]) -> Vec<Option<TransactionBody>> {
+    fn tx_bodies(&self, tx_hashes: &[TxHash]) -> Vec<Option<ActionBody>> {
         tx_hashes
             .iter()
             .map(|tx_hash| self.tx_body(*tx_hash))
@@ -372,13 +369,13 @@ pub trait Storage: StateStorage {
     /// its signatures, which the node verified before it wrote the row. A row without one has
     /// the keys it was written with ([`Self::proven_signers`]), which a proof the node
     /// verified covers. An implementation on disk reads them in one go.
-    fn signed_bodies(&self, tx_hashes: &[TxHash]) -> Vec<Option<(TransactionBody, RecordSigners)>> {
+    fn signed_bodies(&self, tx_hashes: &[TxHash]) -> Vec<Option<(ActionBody, RecordSigners)>> {
         tx_hashes
             .iter()
             .map(|tx_hash| {
                 if let Some(transaction) = self.tx(*tx_hash) {
                     let signers = RecordSigners::of_transaction(&transaction);
-                    return Some((transaction.into_body(), signers));
+                    return Some((transaction.body, signers));
                 }
                 let body = self.tx_body(*tx_hash)?;
                 let signers = self
@@ -418,7 +415,7 @@ pub trait Storage: StateStorage {
         self.txs(&listed_tx_hashes(&tx_list))
             .into_iter()
             .zip(&tx_list)
-            .map(|(copy, entry)| copy.filter(|copy| TxListEntry::of_transaction(copy) == *entry))
+            .map(|(copy, entry)| copy.filter(|copy| copy.authorization.signers() == entry.keys))
             .collect()
     }
 
@@ -474,7 +471,7 @@ pub struct MemoryStorage {
     /// The `txs` rows with their authorization.
     txs: HashMap<TxHash, Transaction>,
     /// The `txs` rows without one: bodies a proof authorized (design §8.7).
-    tx_bodies: HashMap<TxHash, TransactionBody>,
+    tx_bodies: HashMap<TxHash, ActionBody>,
     /// `tx_hash` → the block hash its row without an authorization is marked with; absent for
     /// a row authorized by its signature.
     proven_txs: HashMap<TxHash, (BlockHash, RecordSigners)>,
@@ -490,7 +487,7 @@ pub struct MemoryStorage {
     main_chain: BTreeMap<Height, BlockHash>,
     tip: Option<ChainTip>,
     accounts: HashMap<Address, AccountRecord>,
-    account_configs: HashMap<Address, AccountConfig>,
+    account_configs: HashMap<Address, AccountPolicyState>,
     watchers: HashMap<Address, WatcherState>,
     /// The queue of delayed transfers, in the order of its keys.
     delayed_transfers: BTreeMap<DelayedTransferKey, DelayedTransfer>,
@@ -558,7 +555,7 @@ impl StateStorage for MemoryStorage {
         self.accounts.get(&address).cloned().unwrap_or_default()
     }
 
-    fn account_config(&self, address: Address) -> Option<AccountConfig> {
+    fn account_config(&self, address: Address) -> Option<AccountPolicyState> {
         self.account_configs.get(&address).cloned()
     }
 
@@ -585,18 +582,20 @@ impl Storage for MemoryStorage {
     fn write(&mut self, ops: Vec<WriteOp>) {
         for op in ops {
             match op {
-                WriteOp::PutTx { transaction } => {
-                    let tx_hash = transaction.tx_hash();
+                WriteOp::PutTx {
+                    transaction,
+                    tx_hash,
+                } => {
                     self.proven_txs.remove(&tx_hash);
                     self.tx_bodies.remove(&tx_hash);
                     self.txs.insert(tx_hash, transaction);
                 }
                 WriteOp::PutProvenBody {
+                    tx_hash,
                     body,
                     signers,
                     after,
                 } => {
-                    let tx_hash = body.tx_hash();
                     self.proven_txs.insert(tx_hash, (after, signers));
                     self.txs.remove(&tx_hash);
                     self.tx_bodies.insert(tx_hash, body);
@@ -757,10 +756,10 @@ impl Storage for MemoryStorage {
         self.txs.get(&tx_hash).cloned()
     }
 
-    fn tx_body(&self, tx_hash: TxHash) -> Option<TransactionBody> {
+    fn tx_body(&self, tx_hash: TxHash) -> Option<ActionBody> {
         self.txs
             .get(&tx_hash)
-            .map(Transaction::body)
+            .map(|transaction| transaction.body.clone())
             .or_else(|| self.tx_bodies.get(&tx_hash).cloned())
     }
 

@@ -341,7 +341,7 @@ function actionView(
   props: ActivityListProps,
 ): RowView {
   const alert = entry.kind === "alert";
-  const what = alert ? `Raise the alert to level ${entry.alertLevel ?? "?"}` : (entry.change ?? []).join(". ");
+  const what = alert ? (entry.alertLevel === 0 ? "Clear alert" : `Set alert to level ${entry.alertLevel ?? "?"}`) : (entry.change ?? []).join(". ");
   return {
     icon: state.pill === "Refused" ? "x" : void_ ? "undo" : state.inFlight ? "clock" : "out",
     tone: state.pill === "Refused" ? "refused" : void_ ? "replaced" : state.inFlight ? "pending" : "out",

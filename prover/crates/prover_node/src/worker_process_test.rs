@@ -12,7 +12,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use circuit_proofs::{AuthorizationVerifier, TxSignature, VerifyError};
-use fakes::FakeTxGenerator;
+use fakes::{FAKE_NETWORK, FakeTxGenerator};
 use ledger_core::{Digest, SignatureScheme};
 use starknet_pq_authorization_proof::AuthorizationEntry;
 use tokio::net::{TcpListener, TcpSocket, TcpStream};
@@ -32,6 +32,7 @@ fn signatures(count: usize) -> Vec<TxSignature> {
     (0..count)
         .map(|_| {
             TxSignature::of_transaction(
+                FAKE_NETWORK,
                 &generator
                     .action_transaction()
                     .expect("a fake signs")
@@ -321,6 +322,7 @@ async fn test_a_connection_end_cancels_the_job_it_carried() {
     let mut generator = FakeTxGenerator::with_scheme(32, SignatureScheme::SlhBlake2s128s);
     let range = vec![
         TxSignature::of_transaction(
+            FAKE_NETWORK,
             &generator
                 .action_transaction()
                 .expect("a fake signs")

@@ -1,3 +1,4 @@
+use crate::transaction::test_support::TEST_NETWORK;
 use proptest::prelude::*;
 
 use super::*;
@@ -19,7 +20,7 @@ fn senders_are_listed_once_each_until_their_last_transaction_leaves() {
         transaction(4, 0, 1, 2, 10),
     );
     for (tx, sender) in [(&first, 1), (&second, 1), (&other, 4)] {
-        assert!(waiting.insert(tx.clone(), address(sender), 1));
+        assert!(waiting.insert(tx.tx_hash(TEST_NETWORK), tx.clone(), address(sender), 1));
     }
     let listed = |waiting: &Waiting| {
         let mut senders: Vec<Address> = waiting.senders().collect();
@@ -29,9 +30,9 @@ fn senders_are_listed_once_each_until_their_last_transaction_leaves() {
     let mut both = vec![address(1), address(4)];
     both.sort();
     assert_eq!(listed(&waiting), both);
-    waiting.remove(first.tx_hash());
+    waiting.remove(first.tx_hash(TEST_NETWORK));
     assert_eq!(listed(&waiting), both);
-    waiting.remove(second.tx_hash());
+    waiting.remove(second.tx_hash(TEST_NETWORK));
     assert_eq!(listed(&waiting), vec![address(4)]);
 }
 
@@ -43,32 +44,46 @@ fn several_transactions_may_share_a_nonce() {
         transaction(1, 0, 2, 2, 10),
         transaction(1, 0, 1, 2, 10),
     );
-    assert!(waiting.insert(cheap.clone(), address(1), 1));
-    assert!(waiting.insert(cheaper.clone(), address(1), 2));
-    assert!(waiting.insert(next.clone(), address(1), 3));
+    assert!(waiting.insert(cheap.tx_hash(TEST_NETWORK), cheap.clone(), address(1), 1));
+    assert!(waiting.insert(
+        cheaper.tx_hash(TEST_NETWORK),
+        cheaper.clone(),
+        address(1),
+        2
+    ));
+    assert!(waiting.insert(next.tx_hash(TEST_NETWORK), next.clone(), address(1), 3));
     assert!(
-        !waiting.insert(cheap.clone(), address(1), 4),
+        !waiting.insert(cheap.tx_hash(TEST_NETWORK), cheap.clone(), address(1), 4),
         "already here"
     );
     assert_eq!(waiting.len(), 3);
-    assert!(waiting.contains(cheaper.tx_hash()));
-    assert_eq!(waiting.get(cheaper.tx_hash()), Some(&cheaper));
+    assert!(waiting.contains(cheaper.tx_hash(TEST_NETWORK)));
+    assert_eq!(waiting.get(cheaper.tx_hash(TEST_NETWORK)), Some(&cheaper));
     assert!(waiting.has_sender(address(1)));
     assert!(!waiting.has_sender(address(2)));
 
-    assert_eq!(waiting.remove(cheap.tx_hash()).unwrap().received, 1);
+    assert_eq!(
+        waiting
+            .remove(cheap.tx_hash(TEST_NETWORK))
+            .unwrap()
+            .received,
+        1
+    );
     assert!(
-        waiting.contains(cheaper.tx_hash()),
+        waiting.contains(cheaper.tx_hash(TEST_NETWORK)),
         "the others are still there"
     );
     assert_eq!(
-        waiting.remove(cheaper.tx_hash()).unwrap().transaction,
+        waiting
+            .remove(cheaper.tx_hash(TEST_NETWORK))
+            .unwrap()
+            .transaction,
         cheaper
     );
-    assert_eq!(waiting.remove(cheaper.tx_hash()), None);
-    assert_eq!(waiting.get(cheaper.tx_hash()), None);
+    assert_eq!(waiting.remove(cheaper.tx_hash(TEST_NETWORK)), None);
+    assert_eq!(waiting.get(cheaper.tx_hash(TEST_NETWORK)), None);
     assert!(waiting.has_sender(address(1)));
-    waiting.remove(next.tx_hash());
+    waiting.remove(next.tx_hash(TEST_NETWORK));
     assert!(!waiting.has_sender(address(1)));
     assert!(waiting.is_empty());
 }
@@ -79,13 +94,13 @@ fn a_transaction_is_listed_under_the_sender_it_was_inserted_with() {
     // The cache does not read the sender from the transaction: account 1's transaction
     // inserted under account 5 is account 5's.
     let listed = transaction(1, 0, 3, 2, 10);
-    assert!(waiting.insert(listed.clone(), address(5), 7));
+    assert!(waiting.insert(listed.tx_hash(TEST_NETWORK), listed.clone(), address(5), 7));
     assert!(waiting.has_sender(address(5)));
     assert!(!waiting.has_sender(address(1)));
     assert_eq!(waiting.senders().collect::<Vec<_>>(), vec![address(5)]);
     assert!(waiting.take_sender(address(1)).is_empty());
     assert_eq!(
-        waiting.remove(listed.tx_hash()),
+        waiting.remove(listed.tx_hash(TEST_NETWORK)),
         Some(WaitingTx {
             transaction: listed,
             sender: address(5),
@@ -98,8 +113,18 @@ fn a_transaction_is_listed_under_the_sender_it_was_inserted_with() {
 #[test]
 fn the_size_limit_refuses_new_entries() {
     let mut waiting = waiting(1);
-    assert!(waiting.insert(transaction(1, 1, 5, 2, 10), address(1), 0));
-    assert!(!waiting.insert(transaction(2, 1, 5, 2, 10), address(2), 0));
+    assert!(waiting.insert(
+        transaction(1, 1, 5, 2, 10).tx_hash(TEST_NETWORK),
+        transaction(1, 1, 5, 2, 10),
+        address(1),
+        0
+    ));
+    assert!(!waiting.insert(
+        transaction(2, 1, 5, 2, 10).tx_hash(TEST_NETWORK),
+        transaction(2, 1, 5, 2, 10),
+        address(2),
+        0
+    ));
     assert_eq!(waiting.limits().max_txs, 1);
 }
 
@@ -108,36 +133,47 @@ fn take_sender_removes_and_returns_every_transaction_of_the_sender_and_no_other(
     let mut waiting = waiting(8);
     let (third, second) = (transaction(1, 3, 5, 2, 10), transaction(1, 2, 5, 2, 10));
     let other_sender = transaction(2, 1, 5, 2, 10);
-    waiting.insert(third.clone(), address(1), 7);
-    waiting.insert(second.clone(), address(1), 8);
-    waiting.insert(other_sender.clone(), address(2), 9);
+    waiting.insert(third.tx_hash(TEST_NETWORK), third.clone(), address(1), 7);
+    waiting.insert(second.tx_hash(TEST_NETWORK), second.clone(), address(1), 8);
+    waiting.insert(
+        other_sender.tx_hash(TEST_NETWORK),
+        other_sender.clone(),
+        address(2),
+        9,
+    );
     // The order is not part of the contract: the caller sorts.
     let mut taken: Vec<(TxHash, u64)> = waiting
         .take_sender(address(1))
         .into_iter()
-        .map(|waiting| (waiting.transaction.tx_hash(), waiting.received))
+        .map(|waiting| (waiting.transaction.tx_hash(TEST_NETWORK), waiting.received))
         .collect();
     taken.sort();
-    let mut expected = vec![(third.tx_hash(), 7), (second.tx_hash(), 8)];
+    let mut expected = vec![
+        (third.tx_hash(TEST_NETWORK), 7),
+        (second.tx_hash(TEST_NETWORK), 8),
+    ];
     expected.sort();
     assert_eq!(taken, expected);
     assert_eq!(waiting.len(), 1);
     assert!(!waiting.has_sender(address(1)));
-    assert!(!waiting.contains(second.tx_hash()));
+    assert!(!waiting.contains(second.tx_hash(TEST_NETWORK)));
     assert!(waiting.take_sender(address(1)).is_empty());
-    assert_eq!(waiting.get(other_sender.tx_hash()), Some(&other_sender));
+    assert_eq!(
+        waiting.get(other_sender.tx_hash(TEST_NETWORK)),
+        Some(&other_sender)
+    );
 }
 
 #[test]
 fn old_entries_are_dropped() {
     let mut waiting = waiting(8);
     let (old, fresh) = (transaction(1, 1, 5, 2, 10), transaction(2, 1, 5, 2, 10));
-    waiting.insert(old.clone(), address(1), 10);
-    waiting.insert(fresh.clone(), address(2), 20);
+    waiting.insert(old.tx_hash(TEST_NETWORK), old.clone(), address(1), 10);
+    waiting.insert(fresh.tx_hash(TEST_NETWORK), fresh.clone(), address(2), 20);
     assert_eq!(waiting.drop_received_before(10), 0);
     assert_eq!(waiting.drop_received_before(20), 1);
-    assert!(!waiting.contains(old.tx_hash()));
-    assert!(waiting.contains(fresh.tx_hash()));
+    assert!(!waiting.contains(old.tx_hash(TEST_NETWORK)));
+    assert!(waiting.contains(fresh.tx_hash(TEST_NETWORK)));
 }
 
 /// A few transactions of three senders, several with one nonce, signed once for every case.
@@ -163,8 +199,12 @@ fn sender_address(sender: u8) -> Address {
 }
 
 /// The hashes of [`CANDIDATES`], hashed once.
-static CANDIDATE_HASHES: std::sync::LazyLock<Vec<TxHash>> =
-    std::sync::LazyLock::new(|| CANDIDATES.iter().map(Transaction::tx_hash).collect());
+static CANDIDATE_HASHES: std::sync::LazyLock<Vec<TxHash>> = std::sync::LazyLock::new(|| {
+    CANDIDATES
+        .iter()
+        .map(|tx| tx.tx_hash(TEST_NETWORK))
+        .collect()
+});
 
 #[derive(Clone, Debug)]
 enum Operation {
@@ -206,7 +246,7 @@ proptest::proptest! {
                 Operation::Insert { candidate, received } => {
                     let fits = model.len() < 5 && !model.iter().any(|(held, _)| *held == candidate);
                     proptest::prop_assert_eq!(
-                        waiting.insert(CANDIDATES[candidate].clone(), sender_of(candidate), received),
+                        waiting.insert(CANDIDATES[candidate].tx_hash(TEST_NETWORK),CANDIDATES[candidate].clone(), sender_of(candidate), received),
                         fits
                     );
                     if fits {
@@ -225,7 +265,7 @@ proptest::proptest! {
                     let mut taken: Vec<(TxHash, u64)> = waiting
                         .take_sender(sender_address(sender))
                         .into_iter()
-                        .map(|taken| (taken.transaction.tx_hash(), taken.received))
+                        .map(|taken| (taken.transaction.tx_hash(TEST_NETWORK), taken.received))
                         .collect();
                     taken.sort();
                     let mut expected: Vec<(TxHash, u64)> = model

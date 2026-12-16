@@ -53,9 +53,8 @@ describe("ChainPanel", () => {
       nonce: 0,
       price: "2",
       priority: "1",
-      action: "transfers",
+      action: "transfer",
       transfers: [{ recipient: "0x" + "bb".repeat(32), amount: "5" }],
-      delayed: false,
     });
     const metadata = "0x" + "4a".repeat(32);
     // 32 zero bytes are metadata, not none.

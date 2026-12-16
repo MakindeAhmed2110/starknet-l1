@@ -8,7 +8,7 @@ use starknet_pq_p2p::proven_ranges_reply::MAX_RECORDS_PER_REPLY;
 /// stays open until one comes (design §8.4).
 pub const MAX_RANGE_BLOCKS: usize = 1_024;
 /// Signature limit on a range sent to a worker. It must fit one whole block.
-/// With the current signer sets, all 8,192 wire entries can have two signatures each.
+/// Each of 8,192 wire entries can contribute up to two proof-covered signatures.
 /// Keep this worker limit independent of the peer transaction list limit.
 pub const MAX_RANGE_SIGNATURES: usize = 16_384;
 

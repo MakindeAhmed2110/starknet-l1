@@ -881,6 +881,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 let signed_bodies = self.stored_signed_bodies(&listed_tx_hashes(&signed_covered));
                 ops.extend(signed_bodies.into_iter().zip(&signed_covered).map(
                     |((body, _), entry)| WriteOp::PutProvenBody {
+                        tx_hash: entry.tx_hash,
                         body,
                         signers: entry.signers(),
                         after: range.after,

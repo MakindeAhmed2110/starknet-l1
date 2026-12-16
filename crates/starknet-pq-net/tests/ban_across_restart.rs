@@ -12,8 +12,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ledger_core::{
-    AlertDelays, BLOCK_GAS_LIMIT, DelayBounds, DelayParams, GasAmount, GasPrice, Height,
-    NonZeroGasPrice, TipCaps, WatchtowerWhitelist,
+    BLOCK_GAS_LIMIT, DelayParams, GasAmount, GasPrice, Height, NonZeroGasPrice, TipCaps,
 };
 use starknet_pq_net::service::{NodeHandle, ServiceConfig, start};
 use starknet_pq_net::transport::NoSessionAuth;
@@ -39,14 +38,8 @@ const LOCALHOST: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 /// How often the service looks for addresses to dial.
 const TICK_INTERVAL: Duration = Duration::from_millis(20);
 
-/// The delay parameters of the test network; no rule a node runs reads them yet.
 fn delay_params() -> DelayParams {
-    let alert_delays = AlertDelays::new(&[86_400, 172_800, 604_800])
-        .expect("each step is at least a second and longer than the one before");
     DelayParams::new(
-        DelayBounds::new(60, 604_800, 31_536_000, 31_536_000).expect("the bounds are in order"),
-        alert_delays,
-        WatchtowerWhitelist::EMPTY,
         TipCaps {
             max_config_change_tip: GasPrice(1_000),
             max_alert_tip: GasPrice(1_000),

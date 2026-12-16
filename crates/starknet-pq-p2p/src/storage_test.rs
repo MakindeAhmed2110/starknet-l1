@@ -1,6 +1,8 @@
+use crate::transaction::test_support::TEST_NETWORK;
 use std::net::{IpAddr, Ipv4Addr};
 
-use ledger_core::{AccountDelays, DefinitionChange, Digest, KeyHash, PendingChange, SignerSet};
+use crate::transaction::test_support::{configured, first_row, policy};
+use ledger_core::{Delay, RoleLists};
 use starknet_pq_authorization_proof::{ProofBytes, ProofOutput};
 
 use super::*;
@@ -9,24 +11,12 @@ use crate::block::test_support::{aux_pow, header};
 use crate::chain_proof::ChainProof;
 use crate::proven_range::ProvenRange;
 use crate::transaction::test_support::{address, body, signed_by, signing_key, transaction};
-use crate::transaction::{ActionBody, Amount, Nonce};
+use crate::transaction::{Amount, Nonce};
 
 /// The middle one of three addresses, in address order.
 fn median_address(mut addresses: [Address; 3]) -> Address {
     addresses.sort();
     addresses[1]
-}
-
-/// A definition of one key, whose hash is `key_byte`s, and a delay of `delay_seconds`.
-fn account_definition(key_byte: u8, delay_seconds: u64) -> AccountDefinition {
-    AccountDefinition::new(
-        vec![KeyHash(Digest([key_byte; 32]))],
-        1,
-        AccountDelays::without_recovery(delay_seconds).unwrap(),
-        vec![],
-        None,
-    )
-    .expect("one key with a threshold of one is a definition")
 }
 
 fn stored(parent: BlockHash, height: u64, work: u128) -> StoredHeader {
@@ -45,10 +35,11 @@ fn stored(parent: BlockHash, height: u64, work: u128) -> StoredHeader {
 fn txs_and_pool_members() {
     let mut storage = MemoryStorage::new();
     let tx = transaction(1, 0, 5, 2, 10);
-    let tx_hash = tx.tx_hash();
+    let tx_hash = tx.tx_hash(TEST_NETWORK);
     assert!(!storage.has_tx(tx_hash));
     storage.write(vec![
         WriteOp::PutTx {
+            tx_hash: tx.tx_hash(TEST_NETWORK),
             transaction: tx.clone(),
         },
         WriteOp::PutPoolMember {
@@ -73,9 +64,12 @@ fn txs_and_pool_members() {
 fn one_write_applies_its_ops_in_order() {
     let mut storage = MemoryStorage::new();
     let tx = transaction(1, 0, 5, 2, 10);
-    let tx_hash = tx.tx_hash();
+    let tx_hash = tx.tx_hash(TEST_NETWORK);
     storage.write(vec![
-        WriteOp::PutTx { transaction: tx },
+        WriteOp::PutTx {
+            tx_hash: tx.tx_hash(TEST_NETWORK),
+            transaction: tx,
+        },
         WriteOp::DeleteTx { tx_hash },
     ]);
     assert!(!storage.has_tx(tx_hash));
@@ -85,8 +79,8 @@ fn one_write_applies_its_ops_in_order() {
 fn blocks_reverse_index_and_status() {
     let mut storage = MemoryStorage::new();
     let (first_entry, second_entry) = (
-        TxListEntry::of_transaction(&transaction(1, 0, 5, 2, 10)),
-        TxListEntry::of_transaction(&transaction(3, 0, 5, 2, 10)),
+        TxListEntry::of_transaction(&transaction(1, 0, 5, 2, 10), TEST_NETWORK),
+        TxListEntry::of_transaction(&transaction(3, 0, 5, 2, 10), TEST_NETWORK),
     );
     let (first, second) = (first_entry.tx_hash, second_entry.tx_hash);
     let block_a = stored(BlockHash::default(), 1, 2);
@@ -146,8 +140,6 @@ fn block_undo_records_are_kept_per_block() {
             AccountRecord {
                 balance: Amount(700),
                 nonce: Nonce(3),
-                alert_level: AlertLevel::None,
-                alert_raised_at: 0,
             },
         ),
         StateRow::Account(address(2), AccountRecord::default()),
@@ -199,8 +191,6 @@ fn main_chain_tip_accounts_and_bans() {
     let record = AccountRecord {
         balance: Amount(50),
         nonce: Nonce(2),
-        alert_level: AlertLevel::None,
-        alert_raised_at: 0,
     };
     storage.write(vec![WriteOp::PutStateRow(StateRow::Account(
         address(1),
@@ -224,8 +214,6 @@ fn a_state_row_with_the_absent_value_is_no_row_and_the_rows_read_in_key_order() 
     let record = |balance: u128, nonce: u64| AccountRecord {
         balance: Amount(balance),
         nonce: Nonce(nonce),
-        alert_level: AlertLevel::None,
-        alert_raised_at: 0,
     };
     // A record with a nonce and no balance is a record: only the empty one is absent.
     let rows = [
@@ -276,39 +264,42 @@ fn a_state_row_with_the_absent_value_is_no_row_and_the_rows_read_in_key_order() 
 fn a_txs_row_without_an_authorization_holds_the_body_alone() {
     let mut storage = MemoryStorage::new();
     let tx = transaction(1, 0, 5, 2, 10);
-    let tx_hash = tx.tx_hash();
+    let tx_hash = tx.tx_hash(TEST_NETWORK);
     let after = BlockHash::from([4; 32]);
-    let signers = RecordSigners::of_signatures(tx.signer_key_hashes());
+    let signers = RecordSigners::of_transaction(&tx);
     storage.write(vec![WriteOp::PutProvenBody {
-        body: tx.body(),
+        tx_hash: tx.tx_hash(TEST_NETWORK),
+        body: tx.body.clone(),
         signers: signers.clone(),
         after,
     }]);
     assert_eq!(storage.proven_signers(tx_hash), Some(signers.clone()));
     assert!(storage.has_tx(tx_hash));
     assert_eq!(storage.tx(tx_hash), None);
-    assert_eq!(storage.tx_body(tx_hash), Some(tx.body()));
+    assert_eq!(storage.tx_body(tx_hash), Some(tx.body.clone()));
     assert_eq!(storage.proven_by(tx_hash), Some(after));
     assert_eq!(storage.tx_hashes(), vec![tx_hash]);
     assert_eq!(storage.num_txs(), 1);
     // A copy whose signature verified: held with its authorization, by its signature.
     storage.write(vec![WriteOp::PutTx {
+        tx_hash: tx.tx_hash(TEST_NETWORK),
         transaction: tx.clone(),
     }]);
     assert_eq!(storage.tx(tx_hash), Some(tx.clone()));
-    assert_eq!(storage.tx_body(tx_hash), Some(tx.body()));
+    assert_eq!(storage.tx_body(tx_hash), Some(tx.body.clone()));
     assert_eq!(storage.proven_by(tx_hash), None);
     assert_eq!(storage.proven_signers(tx_hash), None);
     assert_eq!(storage.num_txs(), 1);
     // Written as its body alone again: the authorization is discarded, the body kept.
     storage.write(vec![WriteOp::PutProvenBody {
-        body: tx.body(),
+        tx_hash: tx.tx_hash(TEST_NETWORK),
+        body: tx.body.clone(),
         signers: signers.clone(),
         after,
     }]);
     assert_eq!(storage.proven_signers(tx_hash), Some(signers));
     assert_eq!(storage.tx(tx_hash), None);
-    assert_eq!(storage.tx_body(tx_hash), Some(tx.body()));
+    assert_eq!(storage.tx_body(tx_hash), Some(tx.body.clone()));
     assert_eq!(storage.proven_by(tx_hash), Some(after));
     assert_eq!(storage.num_txs(), 1);
     // Deleting the row deletes the body and the mark.
@@ -325,13 +316,17 @@ fn test_a_blocks_copies_are_its_rows_signed_by_the_keys_its_list_names() {
     let first = transaction(1, 0, 5, 2, 10);
     // The same body, so the same hash, signed by another key than the sender's.
     let first_of_other_keys = signed_by(3, body(1, 0, 5, 2, 10));
-    assert_eq!(first_of_other_keys.tx_hash(), first.tx_hash());
+    assert_eq!(
+        first_of_other_keys.tx_hash(TEST_NETWORK),
+        first.tx_hash(TEST_NETWORK)
+    );
     let second = transaction(4, 0, 5, 2, 10);
     let block = stored(BlockHash::default(), 1, 2);
     let block_hash = block.header.hash();
     assert_eq!(storage.block_copies(block_hash), None, "no block stored");
     storage.write(vec![
         WriteOp::PutTx {
+            tx_hash: first.tx_hash(TEST_NETWORK),
             transaction: first.clone(),
         },
         WriteOp::PutBlock {
@@ -339,8 +334,8 @@ fn test_a_blocks_copies_are_its_rows_signed_by_the_keys_its_list_names() {
             stored: block,
             aux_pow: None,
             tx_list: vec![
-                TxListEntry::of_transaction(&first),
-                TxListEntry::of_transaction(&second),
+                TxListEntry::of_transaction(&first, TEST_NETWORK),
+                TxListEntry::of_transaction(&second, TEST_NETWORK),
             ],
         },
     ]);
@@ -350,6 +345,7 @@ fn test_a_blocks_copies_are_its_rows_signed_by_the_keys_its_list_names() {
         "no row of the second"
     );
     storage.write(vec![WriteOp::PutTx {
+        tx_hash: second.tx_hash(TEST_NETWORK),
         transaction: second.clone(),
     }]);
     assert_eq!(
@@ -358,18 +354,21 @@ fn test_a_blocks_copies_are_its_rows_signed_by_the_keys_its_list_names() {
     );
     // A row of a copy signed by other keys than the entry names is not the block's.
     storage.write(vec![WriteOp::PutTx {
+        tx_hash: first_of_other_keys.tx_hash(TEST_NETWORK),
         transaction: first_of_other_keys.clone(),
     }]);
     assert_eq!(storage.block_copies(block_hash), None);
     // Nor is a row of the body alone, though it was written with the entry's keys.
     storage.write(vec![WriteOp::PutProvenBody {
-        body: first.body(),
-        signers: TxListEntry::of_transaction(&first).signers(),
+        tx_hash: first.tx_hash(TEST_NETWORK),
+        body: first.body.clone(),
+        signers: TxListEntry::of_transaction(&first, TEST_NETWORK).signers(),
         after: BlockHash::default(),
     }]);
     assert_eq!(storage.block_copies(block_hash), None);
     // The entry's copy back in the row makes the block's copies whole again.
     storage.write(vec![WriteOp::PutTx {
+        tx_hash: first.tx_hash(TEST_NETWORK),
         transaction: first.clone(),
     }]);
     assert_eq!(
@@ -381,20 +380,24 @@ fn test_a_blocks_copies_are_its_rows_signed_by_the_keys_its_list_names() {
     let co_signed_by_guardian = co_signed(9);
     let co_signed_by_other_guardian = co_signed(3);
     assert_eq!(
-        co_signed_by_other_guardian.tx_hash(),
-        co_signed_by_guardian.tx_hash()
+        co_signed_by_other_guardian.tx_hash(TEST_NETWORK),
+        co_signed_by_guardian.tx_hash(TEST_NETWORK)
     );
     let co_signed_block = stored(block_hash, 2, 3);
     let co_signed_block_hash = co_signed_block.header.hash();
     storage.write(vec![
         WriteOp::PutTx {
+            tx_hash: co_signed_by_guardian.tx_hash(TEST_NETWORK),
             transaction: co_signed_by_guardian.clone(),
         },
         WriteOp::PutBlock {
             block_hash: co_signed_block_hash,
             stored: co_signed_block,
             aux_pow: None,
-            tx_list: vec![TxListEntry::of_transaction(&co_signed_by_guardian)],
+            tx_list: vec![TxListEntry::of_transaction(
+                &co_signed_by_guardian,
+                TEST_NETWORK,
+            )],
         },
     ]);
     assert_eq!(
@@ -402,6 +405,7 @@ fn test_a_blocks_copies_are_its_rows_signed_by_the_keys_its_list_names() {
         Some(vec![co_signed_by_guardian])
     );
     storage.write(vec![WriteOp::PutTx {
+        tx_hash: co_signed_by_other_guardian.tx_hash(TEST_NETWORK),
         transaction: co_signed_by_other_guardian,
     }]);
     assert_eq!(storage.block_copies(co_signed_block_hash), None);
@@ -418,23 +422,19 @@ fn account_configs_are_rows_of_their_own_table() {
     let record = |balance: u128, nonce: u64| AccountRecord {
         balance: Amount(balance),
         nonce: Nonce(nonce),
-        alert_level: AlertLevel::None,
-        alert_raised_at: 0,
     };
 
     // A row without a pending change, and one with a count and a pending change.
-    let (first_config, second_config) = (
-        AccountConfig::new(account_definition(7, 0)),
-        AccountConfig::from_parts(
-            account_definition(8, 3_600),
-            2,
-            Some(PendingChange {
-                change: DefinitionChange::default(),
-                signer_set: SignerSet::Both,
-                requested_at: 1_000,
-            }),
-        ),
-    );
+    let first_config = configured(policy(&[7], Delay::Zero, vec![]));
+    let base = configured(policy(&[8], Delay::TenMinutes, vec![]));
+    let second_config = AccountPolicyState::request(
+        Some(&base),
+        policy(&[8], Delay::Zero, vec![]),
+        first_row(),
+        1000,
+        |_| unreachable!(),
+    )
+    .unwrap();
     let rows = [
         StateRow::AccountConfig(second, Some(second_config.clone())),
         StateRow::AccountConfig(first, Some(first_config.clone())),
@@ -444,13 +444,13 @@ fn account_configs_are_rows_of_their_own_table() {
     storage.write(rows.iter().cloned().map(WriteOp::PutStateRow).collect());
     assert_eq!(storage.account_config(first), Some(first_config.clone()));
     assert_eq!(storage.account_config(second), Some(second_config.clone()));
-    // The tables are apart: a definition is no account record, and the account's record does
-    // not stand in for a definition it never set.
+    // The tables are apart: a policy is no account record, and the account's record does
+    // not stand in for a policy it never set.
     assert_eq!(storage.account(first), record(500, 1));
     assert_eq!(storage.account(second), AccountRecord::default());
     assert_eq!(storage.num_accounts(), 1);
     assert_eq!(storage.account_config(address(3)), None);
-    // Rows read by table, then by key: the accounts before the definitions.
+    // Rows read by table, then by key: the accounts before the policies.
     assert_eq!(
         storage.state_rows(),
         vec![
@@ -461,7 +461,7 @@ fn account_configs_are_rows_of_their_own_table() {
     );
 
     // A write replaces a row, and the absent value deletes it and nothing else.
-    let replaced = AccountConfig::new(account_definition(9, 60));
+    let replaced = configured(policy(&[9], Delay::TenMinutes, vec![]));
     let absent = StateRow::AccountConfig(second, None);
     assert!(absent.is_absent());
     storage.write(vec![WriteOp::PutStateRow(StateRow::AccountConfig(
@@ -709,20 +709,19 @@ fn the_proven_chain_is_kept_by_range_start_block_and_checkpoint_height() {
 }
 
 /// A transfer of test account 5 that the account's key and test account `guardian`'s key
-/// co-signed ([`SignerSet::Both`]). Its hash does not depend on `guardian`.
+/// co-signed. Its hash does not depend on `guardian`.
 fn co_signed(guardian: u8) -> Transaction {
-    let co_signed_body = ActionBody {
-        signer_set: SignerSet::Both,
-        ..body(5, 0, 5, 2, 10)
-    };
-    let tx_hash = co_signed_body.action_hash();
-    Transaction::Action {
-        body: Box::new(co_signed_body),
-        authorization: ledger_core::AccountAuthorization::Both {
-            owner: signing_key(5).authorize_tx(&tx_hash).expect("a signature"),
-            custodian: signing_key(guardian)
-                .authorize_tx(&tx_hash)
-                .expect("a signature"),
-        },
+    let co_signed_body = body(5, 0, 5, 2, 10);
+    let tx_hash = co_signed_body.action_hash(TEST_NETWORK);
+    Transaction {
+        body: co_signed_body,
+        authorization: RoleLists::from_single_signers(
+            Some(signing_key(5).authorize_tx(&tx_hash).expect("a signature")),
+            Some(
+                signing_key(guardian)
+                    .authorize_tx(&tx_hash)
+                    .expect("a signature"),
+            ),
+        ),
     }
 }

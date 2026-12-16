@@ -3192,6 +3192,7 @@ dependencies = [
 name = "starknet-pq-devnet"
 version = "0.1.0"
 dependencies = [
+ "fakes",
  "ledger_core",
  "num-traits",
  "redb",

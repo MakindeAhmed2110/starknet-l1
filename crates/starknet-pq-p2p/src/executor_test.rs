@@ -1,7 +1,8 @@
 use ledger_core::gas::RECORD_CREATE_GAS;
 use ledger_core::{
-    AccountDelays, Action, ActionBody, BLOCK_GAS_LIMIT, Digest, GasEffect, Height, KeyHash,
-    NetworkId, SignerSet, TransactionVersion, action_gas, num_required_signatures,
+    AccountPolicy, AccountPolicyState, Action, ActionBody, BLOCK_GAS_LIMIT, Delay, Digest,
+    GasEffect, Height, NetworkId, PreparationError, SchemeSet, SignaturePosition, SignerError,
+    TransactionVersion, action_gas, num_required_signatures,
 };
 use proptest::prelude::*;
 
@@ -12,13 +13,12 @@ use crate::config::test_support::delay_params;
 use crate::hash::{BlockHash, TxHash};
 use crate::release_outcome::{FinalRelease, ReleaseEffect, ReleaseOutcome};
 use crate::rules::test_support::rules;
-use crate::storage::{
-    AccountConfig, AccountDefinition, AlertLevel, DelayedTransfer, DelayedTransferKey,
-    MemoryStorage, Storage, WatcherState,
-};
+use crate::storage::{DelayedTransfer, DelayedTransferKey, MemoryStorage, Storage, WatcherState};
+use crate::test_world::key;
+use crate::transaction::test_support::{TEST_SCHEME, configured, first_row, policy};
 use crate::transaction::{Amount, Nonce, Transfer, Transfers};
 use crate::transfer_status::TransferStatusEntry;
-use crate::tx_execution::{ExecutionParams, SignerRole, Signers, TxFailure, TxOutcome};
+use crate::tx_execution::{ExecutionParams, Signers, TxFailure, TxOutcome};
 
 const FUNDS: u128 = 10_000_000;
 const REWARD: u128 = 1_000_000;
@@ -32,33 +32,27 @@ const NOW: u64 = 1_700_000_000;
 fn params() -> ExecutionParams {
     ExecutionParams {
         network: NETWORK,
+        signature_schemes: SchemeSet::single(TEST_SCHEME),
         delay_params: delay_params(),
     }
 }
 
-/// The hash of the one key of test account `seed`: execution reads no key.
-fn key_hash(seed: u8) -> KeyHash {
-    KeyHash(Digest([seed; 32]))
-}
-
-/// The address of test account `seed`: the hash of its one key, so with no config row the
-/// account has the initial config of that key.
 fn address(seed: u8) -> Address {
-    Address(key_hash(seed).0)
+    key(seed).address()
 }
 
 /// A transaction as a test builds it: its body, and the key said to have signed it.
 #[derive(Clone, Debug)]
 struct Tx {
-    body: TransactionBody,
-    owner: [KeyHash; 1],
+    body: ActionBody,
+    signers: Signers,
 }
 
 impl Tx {
     fn signed(&self) -> SignedBody<'_> {
         SignedBody {
             body: &self.body,
-            signers: Signers::Owner(self.owner[0]),
+            signers: &self.signers,
         }
     }
 }
@@ -85,13 +79,14 @@ fn transfer_body(
         .collect();
     ActionBody {
         version: TransactionVersion::V1,
-        network: NETWORK,
         sender,
         nonce: Nonce(nonce),
         price: GasPrice(MAX_BASE_PRICE + priority),
         priority: GasPrice(priority),
-        signer_set: SignerSet::Owner,
-        action: Action::Transfers(Transfers::new(transfers).expect("within the cap")),
+        payload: Action::Transfer(
+            first_row(),
+            Transfers::new(transfers).expect("within the cap"),
+        ),
         metadata: None,
     }
 }
@@ -104,8 +99,8 @@ fn body(from: u8, nonce: u64, priority: u128, to: u8, amount: u128) -> ActionBod
 /// `body` signed by the key of test account `signer`.
 fn signed_by(signer: u8, body: ActionBody) -> Tx {
     Tx {
-        body: TransactionBody::Action(Box::new(body)),
-        owner: [key_hash(signer)],
+        body,
+        signers: Signers::from_single_signers(Some(key(signer)), None),
     }
 }
 
@@ -117,10 +112,10 @@ fn transaction(from: u8, nonce: u64, priority: u128, to: u8, amount: u128) -> Tx
 /// The gas of `body`, a transfer signed by one key, where `record_exists` says which recipients
 /// have a record.
 fn gas_with(body: &ActionBody, record_exists: impl FnMut(&Address) -> bool) -> u128 {
-    let Action::Transfers(transfers) = &body.action else {
+    let Action::Transfer(_, transfers) = &body.payload else {
         unreachable!("a test body is a transfer");
     };
-    let one_key = num_required_signatures(Some(&AccountDefinition::single_key(key_hash(1))), None);
+    let one_key = num_required_signatures(&Signers::from_single_signers(Some(key(1)), None));
     u128::from(action_gas(body, one_key, GasEffect::pays(transfers, record_exists)).0)
 }
 
@@ -155,8 +150,6 @@ fn record(balance: u128, nonce: u64) -> AccountRecord {
     AccountRecord {
         balance: Amount(balance),
         nonce: Nonce(nonce),
-        alert_level: AlertLevel::None,
-        alert_raised_at: 0,
     }
 }
 
@@ -762,22 +755,19 @@ fn check_kind_at_tip_names_each_outcome() {
         check(&storage, &transaction(1, 0, 1, 4, 100)),
         valid_at_tip(gas_updating(0))
     );
-    // The signers are checked against the definition: a body signed by a key it does not
+    // The signers are checked against the policy: a body signed by a key it does not
     // list is refused.
     assert_eq!(
         check(&storage, &signed_by(7, body(1, 0, 1, 2, 100))),
-        Err(TxFailure::NotAKey {
-            role: SignerRole::Owner,
-            key_hash: key_hash(7)
-        })
+        Err(TxFailure::Preparation(PreparationError::Signers(
+            SignerError::UnauthorizedKey(SignaturePosition::Sender(0))
+        )))
     );
     storage.write(vec![
         WriteOp::PutStateRow(StateRow::Account(address(1), record(FUNDS, 4))),
         WriteOp::PutStateRow(StateRow::AccountConfig(
             address(1),
-            Some(AccountConfig::new(AccountDefinition::single_key(key_hash(
-                1,
-            )))),
+            Some(configured(AccountPolicy::single_key(key(1)))),
         )),
     ]);
     assert_eq!(
@@ -795,7 +785,7 @@ fn check_kind_at_tip_names_each_outcome() {
     );
     assert_eq!(
         check(&storage, &signed_by(1, overflowing)),
-        Err(TxFailure::Overflow)
+        Err(TxFailure::Preparation(PreparationError::AmountOverflow))
     );
 }
 
@@ -893,7 +883,7 @@ impl StateStorage for AccountsOnly {
     fn account(&self, address: Address) -> AccountRecord {
         self.0.get(&address).cloned().unwrap_or_default()
     }
-    fn account_config(&self, _address: Address) -> Option<AccountConfig> {
+    fn account_config(&self, _address: Address) -> Option<AccountPolicyState> {
         None
     }
     fn watcher(&self, _address: Address) -> WatcherState {
@@ -960,7 +950,7 @@ fn apply_and_revert_need_the_execution_state_and_no_node_storage() {
     expected.push(WriteOp::DeleteBlockReleases { block_hash });
     // The block's one transaction has no entry in the status index: deleting it deletes
     // nothing, and the executor need not know.
-    let tx_hash = txs[0].body.tx_hash();
+    let tx_hash = txs[0].body.action_hash(NETWORK);
     expected.push(WriteOp::DeleteTransferStatus {
         tx_hash,
         block_hash,
@@ -1064,17 +1054,7 @@ fn generated_record() -> impl proptest::strategy::Strategy<Value = AccountRecord
         4 => (
             1_000_000_000u128..1_000_000_000_000,
             1u64..6,
-            proptest::sample::select(AlertLevel::ALL.to_vec()),
-            any::<u64>(),
-        )
-            .prop_map(
-                |(balance, nonce, alert_level, alert_raised_at)| AccountRecord {
-                    balance: Amount(balance),
-                    nonce: Nonce(nonce),
-                    alert_level,
-                    alert_raised_at,
-                },
-            ),
+        ).prop_map(|(balance,nonce)|AccountRecord{balance:Amount(balance),nonce:Nonce(nonce)}),
     ]
 }
 
@@ -1123,7 +1103,7 @@ fn total_balance(storage: &MemoryStorage) -> u128 {
         .map(|row| match row {
             StateRow::Account(_, record) => *record.balance,
             // No generated block writes these: the rules that do come with the
-            // transactions that change a definition and those that delay a
+            // transactions that change a policy and those that delay a
             // transfer.
             StateRow::AccountConfig(..)
             | StateRow::DelayedTransfer(..)
@@ -1150,13 +1130,13 @@ proptest::proptest! {
         cache_capacity in proptest::sample::select(vec![0usize, 1, 3, 64]),
     ) {
         let mut storage = MemoryStorage::new();
-        // Every account has the definition of its one key, as after its first action.
+        // Every account has the policy of its one key, as after its first action.
         storage.write(
             (0..NUM_GENERATED_ACCOUNTS)
                 .zip(records)
                 .flat_map(|(index, record)| {
                     let address = generated_address(index);
-                    let config = AccountConfig::new(AccountDefinition::single_key(key_hash(index)));
+                    let config = configured(AccountPolicy::single_key(key(index)));
                     [
                         StateRow::Account(address, record),
                         StateRow::AccountConfig(address, Some(config)),
@@ -1285,19 +1265,9 @@ fn revert_writes_back_the_rows_of_every_state_table() {
         .unwrap(),
     )
     .unwrap();
-    // One key, a delay of an hour, no watchtowers or guardian.
-    let config = AccountConfig::new(
-        AccountDefinition::new(
-            vec![KeyHash(Digest([8; 32]))],
-            1,
-            AccountDelays::without_recovery(3_600).unwrap(),
-            vec![],
-            None,
-        )
-        .unwrap(),
-    );
+    let config = configured(policy(&[8], Delay::TwoHours, vec![]));
     // What a block that released one transfer and delayed another would leave behind: the
-    // account as it was, its definition as it was, the definition of an account that set its
+    // account as it was, its policy as it was, the policy of an account that set its
     // first (absent before), the transfer it released, the one it put in the queue (absent
     // before), and the queue's counter as it was.
     let mut rows_before = vec![

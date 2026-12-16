@@ -1,10 +1,12 @@
-use ledger_core::{AccountRecord, BoundedVec, ConfigInForce, DefinitionChange, SignerKeyHashes};
+use ledger_core::{AccountRecord, CancelCount, RoleLists};
+use starknet_pq_p2p::node::ConfigAtTip;
 use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::transaction::SignatureScheme;
+use starknet_pq_p2p::units::NetworkId;
 
 /// The gas of a fabricated payment signed by the owner alone: one signature verification, the
-/// fee's balance change and the transfer's, and a body of 133 bytes at 16 gas a byte.
-const PINNED_GAS: u64 = 50_000 + 2 * 500 + 133 * 16;
+/// fee's balance change and the transfer's, and a body of 125 bytes at 16 gas a byte.
+const PINNED_GAS: u64 = 50_000 + 2 * 500 + 125 * 16;
 
 use starknet_pq_wallet::wallet::{Wallet, WalletConfig};
 
@@ -67,13 +69,11 @@ fn every_payment_has_the_fake_payment_gas() {
         let payment = payments.payment(account, nonce);
         ActionBody {
             version: TransactionVersion::V1,
-            network: NetworkId(7),
             sender: accounts.address(account),
             nonce: Nonce(nonce),
             price: payment.price,
             priority: payment.priority,
-            signer_set: SignerSet::Owner,
-            action: Action::Transfers(payment.transfers),
+            payload: Action::Transfer(TripletIndex::new(0).unwrap(), payment.transfers),
             metadata: None,
         }
     };
@@ -212,60 +212,57 @@ fn test_the_wallet_has_account_0_alone_recover_account_5_then_pays_with_its_reco
     let record = |nonce: u64| AccountRecord {
         balance: Amount(FUNDED_BALANCE),
         nonce: Nonce(nonce),
-        ..AccountRecord::default()
     };
-    let in_force = |definition, cancel_count| ConfigInForce {
-        definition,
-        cancel_count,
-        pending_change: None,
+    let in_force = |policy, cancel_count| ConfigAtTip {
+        active: Some(policy),
+        cancel_count: CancelCount(cancel_count),
+        ..ConfigAtTip::default()
     };
-    let guardian_key_hash = accounts.key(0).public_key().key_hash();
-    let recovery_key_hash = accounts.recovery_key(5).unwrap().public_key().key_hash();
-    // Account 5 has installed its policy.
+    let guardian = accounts.key(0).public_key();
+    let recovery_key = accounts.recovery_key(5).unwrap().public_key();
+    let schemes = SchemeSet::single(SignatureScheme::SlhBlake2s128s);
     wallet.observe(0, record(0), 1_000);
     wallet.observe(5, record(RECOVERY_NONCE), 1_000);
-    let policy = accounts.definition(5).clone();
+    let policy = accounts.policy(5).clone();
     wallet.observe_config(5, in_force(policy.clone(), 1));
     // The recovery: account 0's key alone signs a change to the recovery key alone, at a
     // threshold of 1.
     let recovery = wallet
         .send(5, payments.order(5, RECOVERY_NONCE), 1_000)
         .unwrap();
-    let change = DefinitionChange {
-        key_hashes: Some(BoundedVec::new(vec![recovery_key_hash]).unwrap()),
-        threshold: Some(1),
-        ..DefinitionChange::default()
-    };
-    assert_eq!(recovery.action_body().signer_set, SignerSet::Guardian);
-    assert_eq!(recovery.action_body().nonce, Nonce(RECOVERY_NONCE));
+    let change = policy.with_single_key(recovery_key.clone()).unwrap();
+    assert_eq!(recovery.body.nonce, Nonce(RECOVERY_NONCE));
     assert_eq!(
-        recovery.action_body().action,
-        Action::ChangeDefinition(change.clone())
+        recovery.body.payload,
+        Action::ChangeConfig(TripletIndex::new(1).unwrap(), change.clone())
     );
+    recovery
+        .authorization
+        .verify_signatures(&recovery.tx_hash(NetworkId(7)), schemes)
+        .unwrap();
     assert_eq!(
-        recovery.verify_signatures().unwrap(),
-        SignerKeyHashes {
-            owner: None,
-            custodian: Some(guardian_key_hash),
-        }
+        recovery.authorization.signers(),
+        RoleLists::from_single_signers(None, Some(guardian.clone()))
     );
-    // Once it is in force, the payment at the next nonce is signed by the recovery key, with
-    // account 0's.
     wallet.observe(5, record(RECOVERY_NONCE + 1), 1_010);
-    wallet.observe_config(5, in_force(policy.with_change(&change).unwrap(), 2));
+    wallet.observe_config(5, in_force(change, 2));
     let payment = wallet
         .send(5, payments.order(5, RECOVERY_NONCE + 1), 1_010)
         .unwrap();
     assert_eq!(
-        payment.action_body().action,
-        Action::Transfers(payments.payment(5, RECOVERY_NONCE + 1).transfers)
+        payment.body.payload,
+        Action::Transfer(
+            TripletIndex::new(0).unwrap(),
+            payments.payment(5, RECOVERY_NONCE + 1).transfers
+        )
     );
+    payment
+        .authorization
+        .verify_signatures(&payment.tx_hash(NetworkId(7)), schemes)
+        .unwrap();
     assert_eq!(
-        payment.verify_signatures().unwrap(),
-        SignerKeyHashes {
-            owner: Some(recovery_key_hash),
-            custodian: Some(guardian_key_hash),
-        }
+        payment.authorization.signers(),
+        RoleLists::from_single_signers(Some(recovery_key.clone()), Some(guardian.clone()))
     );
 }
 
@@ -286,16 +283,15 @@ fn test_the_overdrawn_amount_is_far_above_the_most_a_fake_payment_costs_in_fees(
     let balance = ledger_core::AccountRecord {
         balance: Amount(FUNDED_BALANCE),
         nonce: Nonce(5),
-        ..ledger_core::AccountRecord::default()
     };
     wallet.observe(0, balance.clone(), 1_000);
     wallet.observe(3, balance, 1_000);
     wallet.observe_config(
         3,
-        ConfigInForce {
-            definition: accounts.definition(3).clone(),
-            cancel_count: 2,
-            pending_change: None,
+        ConfigAtTip {
+            active: Some(accounts.policy(3).clone()),
+            cancel_count: CancelCount(2),
+            ..ConfigAtTip::default()
         },
     );
     let highest_price = FAKE_MAX_BASE_PRICE.0 + u128::from(MAX_FAKE_PRIORITY);
@@ -309,7 +305,7 @@ fn test_the_overdrawn_amount_is_far_above_the_most_a_fake_payment_costs_in_fees(
             1_000,
         )
         .unwrap();
-    let Action::Transfers(transfers) = &overdraft.action_body().action else {
+    let Action::Transfer(_, transfers) = &overdraft.body.payload else {
         panic!("an overdraft is a transfer");
     };
     let most_fees = FUNDED_BALANCE - *transfers.as_slice()[0].amount;

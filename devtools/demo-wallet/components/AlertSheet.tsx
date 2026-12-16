@@ -10,12 +10,12 @@ import {
   type AlertContext,
   type AlertDraft,
   type AlertFaultId,
-  activeAlert,
+  ALERT_LEVELS,
   alertFaultUnavailable,
   applyAlertFault,
   brokenAlertRule,
   expectAlertAnswer,
-  expiryOf,
+  loweringAllowedAt,
   levelText,
 } from "@/lib/alerts";
 import { type Expectation, pendingStop, tamperRaw } from "@/lib/faults";
@@ -33,6 +33,7 @@ interface AlertSheetProps {
   networkId: number;
   scheme: string;
   delayParams: DelayParams;
+  timestamp: number;
   /** The watchtower that raises the alert. */
   me: ActiveAccount;
   /** The account as last read. */
@@ -50,8 +51,6 @@ interface Review {
   draft: AlertDraft;
   /** The request the review previewed, at the price it showed: Confirm signs this one. */
   request: ActionRequest;
-  /** When the alert would expire if a block stamped at `now` takes it. */
-  expiresAt: number | undefined;
   preview: ActionPreview;
   fault: AlertFaultId;
   expectation: Expectation | undefined;
@@ -64,14 +63,16 @@ type Step =
   | { kind: "signing"; review: Review }
   | { kind: "done"; sent: SentTransaction; expectation: Expectation | undefined };
 
-/** Raises a watchtower's alert to a level of the network's table; then a review, then sign. */
+/** Sets a watcher's level; then a review, then sign. */
 export function AlertSheet(props: AlertSheetProps) {
   const params = props.delayParams;
-  const timestamp = props.myAccount.config?.timestamp ?? 0;
-  const active = activeAlert(props.myAccount.alert, timestamp);
-  const lowestAbove = params.alertDelaysSecs.findIndex((_, index) => active === undefined || index + 1 > active.level);
-  // None picked when no level is above the active one: each is refused with the checks on.
-  const [level, setLevel] = useState<number | undefined>(lowestAbove === -1 ? undefined : lowestAbove + 1);
+  const active = props.myAccount.alert;
+  const choices = (each: number) => brokenAlertRule(each, "0", {
+    threshold: props.myAccount.config?.inForce.thresholdAsWatcher ?? null, alert: active, now: props.timestamp, params,
+  });
+  const [level, setLevel] = useState<number | undefined>(() =>
+    ALERT_LEVELS.find((each) => each > (active?.level ?? 0)) ?? (choices(0) ? undefined : 0),
+  );
   const [step, setStep] = useState<Step>({ kind: "form", error: undefined, busy: false });
   const [pickedFault, setFault] = useState<AlertFaultId>("none");
   const fault = props.checksOff ? pickedFault : "none";
@@ -83,27 +84,23 @@ export function AlertSheet(props: AlertSheetProps) {
     const warnings: string[] = [];
     try {
       // Read now, not at the last poll: the nonce and the alert may have moved.
-      const read = await props.api.account(props.me.address);
-      // A node that reports no config carries no time in the account read: the tip's is the time.
-      const current = read.config;
-      const now = current?.timestamp ?? (await props.api.tip()).timestamp;
+      const [read, { timestamp: now }] = await Promise.all([props.api.account(props.me.address), props.api.tip()]);
       const hasPending = props.submission?.nonce === read.nonce;
       const pendingError = pendingStop(hasPending, props.checksOff || props.submission?.status !== undefined, warnings);
       if (pendingError !== undefined) return fail(pendingError);
-      const context: AlertContext = { address: props.me.address, alert: read.alert, now, params };
+      const context: AlertContext = { threshold: read.config?.inForce.thresholdAsWatcher ?? null, alert: read.alert, now, params };
       const built: AlertDraft = { nonce: read.nonce, priority: "1", level };
       const broken = brokenAlertRule(built.level, built.priority, context);
       if (broken !== undefined) {
         if (!props.checksOff) return fail(broken.text);
         warnings.push(broken.text);
       }
-      const nowActive = activeAlert(read.alert, now);
+      const nowActive = read.alert;
       const unavailable = alertFaultUnavailable(fault, read.nonce, nowActive);
       if (unavailable !== undefined) return fail(unavailable);
       const draft = applyAlertFault(fault, built, read.nonce, nowActive, params);
       const request = actionOf(draft, props.networkId, props.nextBasePrice);
       const preview = await props.signer.previewAction(props.me.key, request, {
-        definition: current?.inForce,
         basePrice: props.nextBasePrice,
         balance: read.balance,
       });
@@ -112,7 +109,6 @@ export function AlertSheet(props: AlertSheetProps) {
         review: {
           draft,
           request,
-          expiresAt: expiryOf(draft.level, now, nowActive, params),
           preview,
           fault,
           expectation: props.checksOff
@@ -164,31 +160,29 @@ export function AlertSheet(props: AlertSheetProps) {
             <h2 id="alert-title">Alert</h2>
             <div className="step">Step 1 of 2</div>
             <p>
-              This account is one of the network&apos;s watchtowers. An alert makes every account that follows it wait:
-              while it is active, their transfers wait at least its level&apos;s step from their request, and a config
-              change of theirs not yet due when the alert is raised, and due before it expires, waits until it does.
+              Followers can use your alert to delay transfers and configuration changes. The alert stays active
+              until you lower or clear it.
             </p>
-            <AlertNote alert={props.myAccount.alert} now={timestamp} params={params} />
+            <AlertNote alert={active} />
             <fieldset className="choice">
               <legend>Level</legend>
-              {params.alertDelaysSecs.map((_, index) => {
-                const each = index + 1;
-                const notAbove = active !== undefined && each <= active.level;
+              {ALERT_LEVELS.map((each) => {
+                const blocked = choices(each);
                 return (
                   <label key={each}>
                     <input
                       type="radio"
                       name="alert-level"
                       checked={level === each}
-                      disabled={notAbove && !props.checksOff}
+                      disabled={blocked !== undefined && !props.checksOff}
                       onChange={() => setLevel(each)}
                     />
-                    {levelText(each, params)}
-                    {notAbove ? " (not above the active alert)" : ""}
+                    {levelText(each)}
+                    {each === (active?.level ?? 0) ? " (current)" : ""}
                   </label>
                 );
               })}
-              <span className="hint small">An alert only rises: one at or below the active level is refused, and it ends when it expires.</span>
+              <span className="hint small">You can raise an alert immediately. Lowering it requires waiting the current duration.</span>
             </fieldset>
             {props.checksOff && (
               <FaultPicker
@@ -215,7 +209,6 @@ export function AlertSheet(props: AlertSheetProps) {
             review={step.review}
             signing={step.kind === "signing"}
             scheme={props.scheme}
-            params={params}
             onBack={() => setStep({ kind: "form", error: undefined, busy: false })}
             onConfirm={() => confirm(step.review)}
           />
@@ -251,21 +244,12 @@ export function AlertSheet(props: AlertSheetProps) {
   );
 }
 
-/** A watchtower's own alert, as its record holds it at `now`. */
-export function AlertNote(props: { alert: AccountState["alert"]; now: number; params: DelayParams }) {
-  const alert = props.alert;
-  if (alert === undefined) return <p className="note">This watchtower has raised no alert.</p>;
-  if (activeAlert(alert, props.now) === undefined) {
-    return (
-      <p className="note">
-        Its last alert, {levelText(alert.level, props.params)}, expired at {utcTime(alert.expiresAt)}.
-      </p>
-    );
-  }
+export function AlertNote({ alert }: { alert: AccountState["alert"] }) {
+  if (!alert) return <p className="note">No active alert.</p>;
   return (
     <p className="note warn">
-      An alert is active: {levelText(alert.level, props.params)}, raised at {utcTime(alert.raisedAt)}, until{" "}
-      {utcTime(alert.expiresAt)}.
+      {levelText(alert.level)} active since {utcTime(alert.levelSetAt)}. You can lower or clear it
+      from {utcTime(loweringAllowedAt(alert))}.
     </p>
   );
 }
@@ -274,7 +258,6 @@ function ReviewStep(props: {
   review: Review;
   signing: boolean;
   scheme: string;
-  params: DelayParams;
   onBack: () => void;
   onConfirm: () => void;
 }) {
@@ -287,14 +270,9 @@ function ReviewStep(props: {
       <h2 id="alert-title">Review</h2>
       <div className="step">Step 2 of 2</div>
       <ul className="review-transfers">
-        <li>Raise the alert to {levelText(review.draft.level, props.params)}</li>
+        <li>{review.draft.level === 0 ? "Clear alert" : "Set alert to " + levelText(review.draft.level)}</li>
       </ul>
-      {review.expiresAt !== undefined && (
-        <p className="note">
-          Active from the block that includes it until {utcTime(review.expiresAt)} at the earliest. Every account that
-          follows this watchtower waits for it.
-        </p>
-      )}
+      {review.draft.level !== 0 && <p className="note">The minimum duration starts in the inclusion block.</p>}
       <dl className="facts">
         <dt>Fee, at most</dt>
         <dd>{formatAmount(preview.maxFee)}</dd>
@@ -346,7 +324,7 @@ function actionOf(draft: AlertDraft, networkId: number, nextBasePrice: string): 
     nonce: draft.nonce,
     price: offeredPrice(nextBasePrice),
     priority: draft.priority,
-    signerSet: "owner",
+    signingMode: "owner",
     action: { kind: "alert", level: draft.level },
   };
 }

@@ -21,7 +21,7 @@ use circuit_proofs::{
     AuthorizationProofConfig, AuthorizationProver, AuthorizationVerifier, CombinedSide,
     ProofFormat, ProveError, TxSignature, VerifyError, circuit_keys,
 };
-use fakes::{FakeTxGenerator, proof_vector_inputs};
+use fakes::{FAKE_NETWORK, FakeTxGenerator, proof_vector_inputs};
 use ledger_core::{
     Authorization, AuthorizationError, Digest, KeyHash, Signature, SignatureScheme, TxHash,
 };
@@ -154,6 +154,7 @@ fn test_a_proof_pushed_as_transactions_arrive_is_the_same_proof_and_another_conf
     );
     proof.push(&signatures[0]).expect("authorized");
     let slh_dsa_sha2 = TxSignature::of_transaction(
+        FAKE_NETWORK,
         &FakeTxGenerator::with_scheme(12, SignatureScheme::SlhDsaSha2_128s)
             .action_transaction()
             .expect("signs")
@@ -341,8 +342,11 @@ fn signed(count: usize) -> Vec<TxSignature> {
     let mut generator = FakeTxGenerator::with_scheme(11, SignatureScheme::SlhBlake2s128s);
     (0..count)
         .map(|_| {
-            TxSignature::of_transaction(&generator.action_transaction().expect("signs").transaction)
-                .expect("the owner signs alone")
+            TxSignature::of_transaction(
+                FAKE_NETWORK,
+                &generator.action_transaction().expect("signs").transaction,
+            )
+            .expect("the owner signs alone")
         })
         .collect()
 }

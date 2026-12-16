@@ -11,7 +11,7 @@ use std::ops::Range;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ledger_core::{GasAmount, GasPrice, NetworkId, SignerSet, TransactionVersion};
+use ledger_core::{GasAmount, GasPrice, TransactionVersion, TripletIndex};
 use starknet_pq_p2p::hash::Address;
 use starknet_pq_p2p::transaction::{
     Action, ActionBody, Amount, Nonce, Transfer, Transfers, action_least_gas,
@@ -56,13 +56,12 @@ pub const RECOVERY_NONCE: u64 = 1;
 pub fn fake_payment_gas() -> GasAmount {
     let body = ActionBody {
         version: TransactionVersion::V1,
-        network: NetworkId(0),
         sender: Address::default(),
         nonce: Nonce(1),
         price: GasPrice(FAKE_MAX_BASE_PRICE.0 + 1),
         priority: GasPrice(1),
-        signer_set: SignerSet::Owner,
-        action: Action::Transfers(
+        payload: Action::Transfer(
+            TripletIndex::new(0).expect("the initial transfer row"),
             Transfers::new(vec![Transfer {
                 recipient: Address::default(),
                 amount: Amount(1),

@@ -137,16 +137,13 @@ async fn blocks_with_txs(handle: &NodeHandle) -> Vec<(BlockHash, Height, Vec<Aut
             let entries = transactions
                 .iter()
                 .flat_map(|transaction| {
-                    let signers = transaction.signer_key_hashes();
-                    let owner = signers
-                        .owner
-                        .expect("an action carries its owner's authorization");
-                    [Some(owner), signers.custodian]
-                        .into_iter()
-                        .flatten()
-                        .map(|key_hash| AuthorizationEntry {
-                            tx_hash: transaction.tx_hash(),
-                            key_hash,
+                    let tx_hash = transaction.tx_hash(PARAMS.network);
+                    transaction
+                        .authorization
+                        .entries()
+                        .map(move |(_, signature)| AuthorizationEntry {
+                            tx_hash,
+                            key_hash: signature.public_key().key_hash(),
                         })
                 })
                 .collect();
@@ -205,6 +202,7 @@ async fn a_prover_resumes_from_the_chain_proof_it_kept_at_the_range_end_before_a
     let worker = tokio::spawn(async move { run_worker(&worker_config).await });
     let prover = tokio::spawn(
         ChainProver {
+            network: PARAMS.network,
             handle: handle.clone(),
             pool,
             // One range per block with transactions, each taken once a block is above it.

@@ -74,7 +74,7 @@ macro_rules! digest_newtype {
 }
 
 digest_newtype!(
-    /// An account address. Under the default definition it is the hash of the account's public
+    /// An account address. Under the default policy it is the hash of the account's public
     /// key (see the `authorization` module).
     Address
 );

@@ -1,23 +1,22 @@
 //! What the methods return, as JSON: field names in snake case, hashes and addresses as hex,
 //! amounts and prices as decimal strings.
 
-use ledger_core::{AlertDelays, AlertLevel, Encode, PublicKey, due};
+use ledger_core::{Action, Encode, Metadata, PolicyRef, TransactionVersion, Transfer};
 use serde::Serialize;
 use starknet_pq_net::service::{AccountAtTip, BlockContents, BlockParts, TipWithHeader, TxStatus};
 use starknet_pq_p2p::hash::{Address, BlockHash, TxHash};
 use starknet_pq_p2p::release_outcome::{FinalRelease, ReleaseOutcome, outcomes_of};
 use starknet_pq_p2p::storage::{AccountRecord, ChainTip};
-use starknet_pq_p2p::transaction::{ActionBody, TransactionBody};
-use starknet_pq_p2p::transfer_status::{DelayedState, DelayedStatus, DropReason, TransferEffect};
+use starknet_pq_p2p::transaction::ActionBody;
+use starknet_pq_p2p::transfer_status::{DelayedState, DelayedStatus, DropReason};
 use starknet_pq_p2p::tx_list_entry::TxListEntry;
 use starknet_pq_p2p::units::Height;
 
 use starknet_pq_pow::aux_pow::AuxPow;
 
 use crate::api_error::ApiError;
-use crate::config_result::ConfigResult;
+use crate::config_result::{ConfigResult, KeyResult, PolicyResult};
 use crate::hex_param::{HEX_PREFIX, to_hex};
-use crate::network_info::DelayParamsInfo;
 
 /// The tip a read was made at.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -69,93 +68,36 @@ pub struct AccountResult {
     pub nonce: u64,
     /// The config at the tip, initially the single key whose hash is the address.
     pub config: ConfigResult,
-    /// The account's last alert, active or expired; `null` for an account that never raised
-    /// one. Only a watchtower of the network raises one.
+    /// The active alert. Absent before the first raise or after an explicit clear.
     pub alert: Option<AlertResult>,
 }
 
 impl AccountResult {
-    /// The account at `address` as the node read it, on a network with `delay_params`.
-    ///
-    /// # Errors
-    ///
-    /// [`ApiError::Internal`] for a config row that gives no config in force, or a record
-    /// whose alert names no step of the network.
-    pub fn new(
-        address: Address,
-        account: &AccountAtTip,
-        delay_params: &DelayParamsInfo,
-    ) -> Result<Self, ApiError> {
-        let address = to_hex(address.as_bytes());
-        let config = account
-            .config
-            .as_ref()
-            .map_err(|error| ApiError::Internal {
-                reason: format!("the config row of {address}: {error}"),
-            })?;
-        Ok(Self {
+    pub fn new(address: Address, account: &AccountAtTip) -> Self {
+        Self {
             tip: account.tip.into(),
-            address,
-            // A record exists exactly when it is not the empty one (design §4.2).
+            address: to_hex(address.as_bytes()),
             exists: account.record != AccountRecord::default(),
             balance: account.record.balance.to_string(),
             nonce: account.record.nonce.0,
-            config: ConfigResult::from(config),
-            alert: AlertResult::new(&account.record, delay_params)?,
-        })
+            config: ConfigResult::from(&account.config),
+            alert: account.config.watcher.current().map(|alert| AlertResult {
+                level: alert.level().tag(),
+                level_set_at: alert.level_set_at(),
+            }),
+        }
     }
 }
 
-/// An account's alert as its record holds it (`docs/agents/ACCOUNT_TX_DESIGN.md`, 6.3). The
-/// record keeps an alert after it expires, since nothing lowers one.
+/// An alert currently published by the account.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct AlertResult {
-    /// Its level, 1 to the number of the network's alert steps (`spq_getNetwork`'s
-    /// `delay_params.alert_delays_seconds`).
+    /// Delay tag 3 through 9 from `ledger_core::Delay`. Tag 8 means one week.
     pub level: u8,
-    /// The timestamp, in seconds, of the block that first raised it. An alert that rose while
-    /// it was active keeps this time.
-    pub raised_at: u64,
-    /// The first block timestamp, in seconds, at which it is not active: `raised_at` plus its
-    /// level's step. It is active in a block stamped
-    /// before this time. While it is active, a transfer that an account naming it as a
-    /// watchtower requests waits at least the step from its own request, and that account's
-    /// pending change is held until this time if the alert was raised before the change's own
-    /// due time (`docs/agents/ACCOUNT_TX_DESIGN.md`, 6.3).
-    pub expires_at: u64,
+    /// Unix seconds when the current level took effect.
+    pub level_set_at: u64,
 }
 
-impl AlertResult {
-    /// The alert `record` holds, on a network with `delay_params`; `None` for a record that
-    /// never raised one.
-    ///
-    /// # Errors
-    ///
-    /// [`ApiError::Internal`] for a record whose level names no step of the network, or a
-    /// network whose parameters are not ones the node runs with.
-    fn new(
-        record: &AccountRecord,
-        delay_params: &DelayParamsInfo,
-    ) -> Result<Option<Self>, ApiError> {
-        let level = record.alert_level;
-        if level == AlertLevel::None {
-            return Ok(None);
-        }
-        let broken = |reason: String| ApiError::Internal { reason };
-        let alert_delays = AlertDelays::new(&delay_params.alert_delays_seconds)
-            .map_err(|error| broken(format!("the network's alert steps: {error}")))?;
-        let step_seconds = alert_delays
-            .step_seconds(level)
-            .ok_or_else(|| broken(format!("an alert at level {level}, which names no step")))?;
-        Ok(Some(Self {
-            level: level.number(),
-            raised_at: record.alert_raised_at,
-            expires_at: due(record.alert_raised_at, step_seconds),
-        }))
-    }
-}
-
-/// Where the node placed a transaction at submission.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StatusName {
@@ -306,66 +248,100 @@ impl DelayedResult {
     }
 }
 
-/// A transaction of a block: its body as `ledger_core` writes it, with what only the block
-/// knows of it. The body's fields sit beside `hash` and `effect`. They include its
-/// `version`, `sender`, `nonce`, `price`, `priority` and `signer_set`, its `action`, an object
-/// of one field named for the action (`transfers`, `change_definition` or `alert`) that holds
-/// what the action carries, and its `metadata`, `null` for none.
+/// The keys always come from the committed lists, including on competing branches.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct EntryResult {
+    /// Network-bound hash of the signed body.
+    pub tx_hash: TxHash,
+    /// Ordered owner or watcher keys committed by the block.
+    pub sender_signers: Vec<KeyResult>,
+    /// Ordered guardian keys committed by the block.
+    pub guardian_signers: Vec<KeyResult>,
+    /// Omitted unless requested. A missing body occupies a null slot.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body: Option<Option<BodyResult>>,
+}
+
+impl EntryResult {
+    fn new(entry: &TxListEntry, body: Option<Option<&ActionBody>>) -> Self {
+        Self {
+            tx_hash: entry.tx_hash,
+            sender_signers: entry.keys.sender().iter().map(KeyResult::from).collect(),
+            guardian_signers: entry.keys.guardian().iter().map(KeyResult::from).collect(),
+            body: body.map(|slot| slot.map(BodyResult::from)),
+        }
+    }
+}
+
+/// Decoded fields signed by the participating keys.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct BodyResult {
-    pub hash: TxHash,
-    /// The body. The API has no type of its own for it, so a field `ledger_core` adds to a
-    /// body, or to an action, is in this result.
+    /// Transaction format version.
+    pub version: TransactionVersion,
+    /// Account issuing the action.
+    pub sender: Address,
+    /// Sender nonce consumed by the action.
+    pub nonce: u64,
+    /// Maximum price per gas unit in decimal.
+    pub price: String,
+    /// Maximum priority fee per gas unit in decimal.
+    pub priority: String,
+    /// Optional 32-byte transaction metadata.
+    pub metadata: Option<Metadata>,
+    /// Action name and its signed payload fields.
     #[serde(flatten)]
-    pub body: ActionBody,
-    /// The inclusion effect is `paid` or `delayed` for canonical transfers and null otherwise.
-    pub effect: Option<EffectName>,
+    pub action: ActionResult,
 }
 
-impl BodyResult {
-    /// `body`, with what its block did with it if it transfers (`None` for any other action,
-    /// and for a block off the current chain).
-    pub fn new(body: &TransactionBody, effect: Option<TransferEffect>) -> Self {
+impl From<&ActionBody> for BodyResult {
+    fn from(body: &ActionBody) -> Self {
         Self {
-            hash: body.tx_hash(),
-            body: body.action_body().clone(),
-            effect: effect.map(|effect| match effect {
-                TransferEffect::Paid => EffectName::Paid,
-                TransferEffect::Delayed => EffectName::Delayed,
-            }),
+            version: body.version,
+            sender: body.sender,
+            nonce: body.nonce.0,
+            price: body.price.to_string(),
+            priority: body.priority.to_string(),
+            metadata: body.metadata,
+            action: match &body.payload {
+                Action::Transfer(index, transfers) => ActionResult::Transfer {
+                    triplet_index: index.get(),
+                    transfers: transfers.as_slice().to_vec(),
+                },
+                Action::ChangeConfig(index, policy) => ActionResult::ChangeConfig {
+                    triplet_index: index.get(),
+                    proposed_config: PolicyRef::Stored(policy).into(),
+                },
+                Action::Alert(level) => ActionResult::Alert { level: level.tag() },
+            },
         }
     }
 }
 
-/// What a block did with a transfer it includes, as `spq_getBlock` names it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum EffectName {
-    Paid,
-    Delayed,
-}
-
-/// Hash the public keys in the block entry for the current signer-set response.
+/// Signed payload of a transfer, policy change or alert.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct TxKeyHashesResult {
-    /// The hash of the owner's key that signed; `null` for a recovery, which the guardian
-    /// signs alone.
-    pub owner: Option<String>,
-    /// The hash of the guardian's key that signed; `null` when the guardian did not sign.
-    pub guardian: Option<String>,
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum ActionResult {
+    /// Payment to one or more recipients.
+    Transfer {
+        /// Zero-based transfer row in the policy in force.
+        triplet_index: u8,
+        /// Recipients and amounts in signed order.
+        transfers: Vec<Transfer>,
+    },
+    /// Replacement of the entire account policy.
+    ChangeConfig {
+        /// Zero-based change row in the policy in force.
+        triplet_index: u8,
+        /// Complete proposed policy, including its public keys.
+        proposed_config: PolicyResult,
+    },
+    /// Immediate change to the sender's watcher alert.
+    Alert {
+        /// Wire tag from `ledger_core::Delay`. Zero clears the alert and 3 through 9 set it.
+        level: u8,
+    },
 }
 
-impl From<&TxListEntry> for TxKeyHashesResult {
-    fn from(entry: &TxListEntry) -> Self {
-        let hex = |key: &PublicKey| to_hex(key.key_hash().as_bytes());
-        Self {
-            owner: entry.keys.sender().first().map(hex),
-            guardian: entry.keys.guardian().first().map(hex),
-        }
-    }
-}
-
-/// The two outcomes committed by a block.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReleaseOutcomeName {
@@ -431,15 +407,7 @@ pub struct BlockResult {
     /// the first byte is the target's size in bytes and the other three its most significant
     /// bytes.
     pub difficulty_target: String,
-    /// The block's transactions, in block order.
-    pub tx_hashes: Vec<String>,
-    /// The keys that signed each, in the same order: those the block's transaction list names
-    /// with its hash, which `tx_list_commitment` commits to.
-    pub tx_key_hashes: Vec<TxKeyHashesResult>,
-    /// Their bodies, in the same order: present when `bodies` was asked for, and `null` if the
-    /// node does not hold them all.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub transactions: Option<Option<Vec<BodyResult>>>,
+    pub tx_entries: Vec<EntryResult>,
     /// Each final release in commitment order, present when
     /// `releases` was asked for, and `null` for a block off the current chain, whose list the
     /// node does not hold.
@@ -450,13 +418,11 @@ pub struct BlockResult {
     /// is `raw_aux_pow`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub raw_header: Option<String>,
-    /// The canonical encoding of each transaction's body, in block order, whose hash under
-    /// the tag of an action's hash is the entry of `tx_hashes` at the same position: present
-    /// when `raw` was asked for, and `null` if the node does not hold every body. A body is
-    /// a transaction without its authorization, so it is not what `spq_submitTransaction`
-    /// takes.
+    /// Encoded bodies in block order when requested with `raw`. Each hash uses
+    /// the local network ID and the body at that position. Missing bodies have null
+    /// slots. Submissions also require the authorization lists.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub raw_bodies: Option<Option<Vec<String>>>,
+    pub raw_bodies: Option<Option<Vec<Option<String>>>>,
     /// The block's AuxPoW in its canonical encoding, its merge-mined proof of work: present
     /// when `raw` was asked for, and `null` for the genesis block, which has none. It
     /// commits to `hash`, and its work is held to the difficulty target of `raw_header`.
@@ -490,28 +456,17 @@ impl BlockResult {
             tx_list_commitment: to_hex(header.tx_list_commitment.as_bytes()),
             release_commitment: to_hex(header.release_commitment.as_bytes()),
             difficulty_target: format!("{HEX_PREFIX}{}", header.difficulty_target),
-            tx_hashes: block
+            tx_entries: block
                 .tx_list
                 .iter()
-                .map(|entry| to_hex(entry.tx_hash.as_bytes()))
+                .enumerate()
+                .map(|(index, entry)| {
+                    let body = parts
+                        .bodies
+                        .then(|| block.bodies.as_ref()?.get(index)?.as_ref());
+                    EntryResult::new(entry, body)
+                })
                 .collect(),
-            tx_key_hashes: block.tx_list.iter().map(TxKeyHashesResult::from).collect(),
-            transactions: parts.bodies.then(|| {
-                block
-                    .bodies
-                    .as_ref()
-                    .map(|bodies| match &block.transfer_effects {
-                        Some(effects) => bodies
-                            .iter()
-                            .zip(effects)
-                            .map(|(body, effect)| BodyResult::new(body, *effect))
-                            .collect(),
-                        None => bodies
-                            .iter()
-                            .map(|body| BodyResult::new(body, None))
-                            .collect(),
-                    })
-            }),
             releases: parts.releases.then(|| {
                 releases.as_ref().map(|releases| {
                     outcomes_of(releases)
@@ -526,13 +481,8 @@ impl BlockResult {
         })
     }
 
-    /// This result with the raw form of `block`, the block it was made of, which must have
-    /// been read with its bodies whether or not their decoded form was asked for:
-    /// `raw_bodies` encodes them, and is `null` when the node does not hold them all. Not
-    /// public, since a block read without its bodies looks the same as one whose bodies the
-    /// node does not hold: `spq_getBlock`, the one caller, reads them whenever it asks for
-    /// this form. `aux_pow` is the AuxPoW the node stores for `block`, `None` if it stores
-    /// none.
+    /// For a raw block response, `raw_bodies` encodes each available body and keeps a null slot for any missing
+    /// body. The caller reads the bodies and the stored AuxPoW together.
     ///
     /// # Errors
     ///
@@ -556,12 +506,12 @@ impl BlockResult {
         }
         Ok(Self {
             raw_header: Some(to_hex(&block.stored.header.encode())),
-            raw_bodies: Some(
-                block
-                    .bodies
-                    .as_ref()
-                    .map(|bodies| bodies.iter().map(|body| to_hex(&body.encode())).collect()),
-            ),
+            raw_bodies: Some(block.bodies.as_ref().map(|bodies| {
+                bodies
+                    .iter()
+                    .map(|body| body.as_ref().map(|b| to_hex(&b.encode())))
+                    .collect()
+            })),
             raw_aux_pow: Some(aux_pow.map(|aux_pow| to_hex(&aux_pow.encode()))),
             ..self
         })
