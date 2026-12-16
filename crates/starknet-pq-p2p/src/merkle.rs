@@ -5,7 +5,9 @@
 //! unpaired node is carried up unchanged instead of being duplicated, so no two lists share a
 //! root. An empty list has its own constant root.
 
-use crate::hash::{Digest, DomainTag, ledger_hash};
+use ledger_core::{LedgerHash, LedgerHasher};
+
+use crate::hash::{DIGEST_LEN, Digest, DomainTag, ledger_hash};
 use crate::tx_list_entry::TxListEntry;
 
 /// Domain tag of a leaf: `H(tag, tx_hash || signer_keys_hash)`.
@@ -49,16 +51,9 @@ pub struct PathSibling {
     pub digest: Digest,
 }
 
-/// The root of the tree over `leaves`, the encoded leaves of a list in its order, under `tags`.
-pub(crate) fn list_root<'a>(leaves: impl IntoIterator<Item = &'a [u8]>, tags: ListTags) -> Digest {
-    let hashes = leaves
-        .into_iter()
-        .map(|leaf| ledger_hash(tags.leaf, &[leaf]))
-        .collect();
-    root_from_hashes(hashes, tags)
-}
-
-fn root_from_hashes(mut level: Vec<Digest>, tags: ListTags) -> Digest {
+/// The root of the tree over the encoded leaves in list order.
+pub(crate) fn list_root(leaves: impl Iterator<Item = Vec<u8>>, tags: ListTags) -> Digest {
+    let mut level = leaf_hashes(leaves, tags.leaf);
     if level.is_empty() {
         return ledger_hash(tags.empty, &[]);
     }
@@ -68,31 +63,15 @@ fn root_from_hashes(mut level: Vec<Digest>, tags: ListTags) -> Digest {
     level[0]
 }
 
-/// The level above `level`: each pair of nodes hashed under `node_tag`, and an unpaired last
-/// node carried up unchanged.
-fn next_level(level: &[Digest], node_tag: DomainTag) -> Vec<Digest> {
-    level
-        .chunks(2)
-        .map(|pair| match pair {
-            [left, right] => ledger_hash(node_tag, &[left.as_bytes(), right.as_bytes()]),
-            [alone] => *alone,
-            _ => unreachable!("chunks(2) yields one or two items"),
-        })
-        .collect()
-}
-
 /// The path from the leaf at `leaf_index` of `leaves` to the root of their tree under `tags`:
 /// the sibling of each node on the way up, lowest first. `None` when the list has no leaf at
 /// `leaf_index`.
-pub(crate) fn list_path<'a>(
-    leaves: impl IntoIterator<Item = &'a [u8]>,
+pub(crate) fn list_path(
+    leaves: impl Iterator<Item = Vec<u8>>,
     leaf_index: usize,
     tags: ListTags,
 ) -> Option<Vec<PathSibling>> {
-    let mut level: Vec<Digest> = leaves
-        .into_iter()
-        .map(|leaf| ledger_hash(tags.leaf, &[leaf]))
-        .collect();
+    let mut level = leaf_hashes(leaves, tags.leaf);
     if leaf_index >= level.len() {
         return None;
     }
@@ -122,7 +101,7 @@ pub(crate) fn list_path<'a>(
 /// in the list whose root this is, and nothing about its position.
 pub(crate) fn root_of_path(leaf: &[u8], path: &[PathSibling], tags: ListTags) -> Digest {
     path.iter()
-        .fold(ledger_hash(tags.leaf, &[leaf]), |node, sibling| {
+        .fold(LedgerHasher::hash(tags.leaf, leaf), |node, sibling| {
             let (left, right) = match sibling.side {
                 SiblingSide::Left => (sibling.digest, node),
                 SiblingSide::Right => (node, sibling.digest),
@@ -131,21 +110,33 @@ pub(crate) fn root_of_path(leaf: &[u8], path: &[PathSibling], tags: ListTags) ->
         })
 }
 
-/// Commit each transaction hash with the digest of its ordered signer lists.
+/// Each leaf is two fixed-width digests, transaction first and signer lists second.
 pub fn tx_list_root(tx_list: &[TxListEntry]) -> Digest {
-    let hashes = tx_list
-        .iter()
-        .map(|entry| {
-            ledger_hash(
-                TX_LIST_TAGS.leaf,
-                &[
-                    entry.tx_hash.as_bytes(),
-                    entry.signer_keys_hash().as_bytes(),
-                ],
-            )
+    let leaves = tx_list.iter().map(|entry| {
+        let mut leaf = Vec::with_capacity(2 * DIGEST_LEN);
+        leaf.extend_from_slice(entry.tx_hash.as_bytes());
+        leaf.extend_from_slice(entry.signer_keys_hash().as_bytes());
+        leaf
+    });
+    list_root(leaves, TX_LIST_TAGS)
+}
+
+/// Hash one encoded leaf at a time, keeping only the digests for the first level.
+fn leaf_hashes(leaves: impl Iterator<Item = Vec<u8>>, tag: DomainTag) -> Vec<Digest> {
+    leaves.map(|leaf| LedgerHasher::hash(tag, &leaf)).collect()
+}
+
+/// The level above `level`: each pair of nodes hashed under `node_tag`, and an unpaired last
+/// node carried up unchanged.
+fn next_level(level: &[Digest], node_tag: DomainTag) -> Vec<Digest> {
+    level
+        .chunks(2)
+        .map(|pair| match pair {
+            [left, right] => ledger_hash(node_tag, &[left.as_bytes(), right.as_bytes()]),
+            [alone] => *alone,
+            _ => unreachable!("chunks(2) yields one or two items"),
         })
-        .collect();
-    root_from_hashes(hashes, TX_LIST_TAGS)
+        .collect()
 }
 
 #[cfg(test)]

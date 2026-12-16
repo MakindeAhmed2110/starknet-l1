@@ -164,7 +164,7 @@ pub fn outcomes_of(entries: &[ReleaseListEntry]) -> Vec<FinalRelease> {
 /// ([`crate::merkle`]), under tags of its own. A block with no final releases has the constant
 /// root of the empty list.
 pub fn release_commitment(outcomes: &[FinalRelease]) -> Digest {
-    list_root(leaves(outcomes).iter().map(Vec::as_slice), RELEASE_TAGS)
+    list_root(outcomes.iter().map(Encode::encode), RELEASE_TAGS)
 }
 
 /// A proof that one outcome is among those a header's `release_commitment` commits to. It
@@ -180,7 +180,7 @@ impl ReleasePath {
     /// none there.
     pub fn of(outcomes: &[FinalRelease], outcome_index: usize) -> Option<Self> {
         list_path(
-            leaves(outcomes).iter().map(Vec::as_slice),
+            outcomes.iter().map(Encode::encode),
             outcome_index,
             RELEASE_TAGS,
         )
@@ -192,11 +192,6 @@ impl ReleasePath {
     pub fn verifies(&self, outcome: &FinalRelease, release_commitment: Digest) -> bool {
         root_of_path(&outcome.encode(), &self.siblings, RELEASE_TAGS) == release_commitment
     }
-}
-
-/// The encoded leaves of `outcomes`, in their order.
-fn leaves(outcomes: &[FinalRelease]) -> Vec<Vec<u8>> {
-    outcomes.iter().map(Encode::encode).collect()
 }
 
 #[cfg(test)]
