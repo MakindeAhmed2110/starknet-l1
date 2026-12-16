@@ -90,7 +90,7 @@ pub struct AppliedBlock {
     pub writes: Vec<WriteOp>,
     /// The keys that signed each of the block's transactions, in block order.
     pub signers: Vec<ResolvedSigners>,
-    /// Every ID and local effect in examination order, including reschedules.
+    /// Every hash and local effect in examination order, including reschedules.
     /// Only final outcomes enter the header commitment.
     pub releases: Vec<ReleaseListEntry>,
 }
@@ -173,21 +173,22 @@ impl Executor {
             block_hash,
             releases: releases.clone(),
         });
-        let requested = delayed_requests
-            .into_iter()
-            .map(|(tx_id, release_time)| (tx_id, TransferStatusEntry::Requested { release_time }));
-        let examined = releases
-            .iter()
-            .map(|release| (release.tx_id, TransferStatusEntry::Examined(release.effect)));
-        writes.extend(
-            requested
-                .chain(examined)
-                .map(|(tx_id, entry)| WriteOp::PutTransferStatus {
-                    tx_id,
-                    block_hash,
-                    entry,
-                }),
-        );
+        let requested = delayed_requests.into_iter().map(|(tx_hash, release_time)| {
+            (tx_hash, TransferStatusEntry::Requested { release_time })
+        });
+        let examined = releases.iter().map(|release| {
+            (
+                release.tx_hash,
+                TransferStatusEntry::Examined(release.effect),
+            )
+        });
+        writes.extend(requested.chain(examined).map(|(tx_hash, entry)| {
+            WriteOp::PutTransferStatus {
+                tx_hash,
+                block_hash,
+                entry,
+            }
+        }));
         Ok(AppliedBlock {
             writes,
             signers,
@@ -266,7 +267,7 @@ impl Executor {
     }
 
     /// The rows the release phase of a block after the tip stamped `now`, in seconds since
-    /// the Unix epoch, would examine, in order: each with its ID and local effect. The
+    /// the Unix epoch, would examine, in order: each with its hash and local effect. The
     /// final outcomes are what the block's `release_commitment` commits to. Nothing is written.
     ///
     /// # Errors
@@ -335,14 +336,14 @@ impl Executor {
     /// that was absent. The state is then the one after the parent. The returned writes hold
     /// the state rows and then delete the undo record, the keys that signed the block's
     /// transactions, its list of releases, and its entry in the status index for each of
-    /// `transfer_ids`: the IDs of its transactions and of the transfers its release phase
-    /// examined, which an entry of the block can only be of. An ID the block has no entry for
+    /// `transfer_hashes`: the hashes of its transactions and of the transfers its release phase
+    /// examined, which an entry of the block can only be of. A hash the block has no entry for
     /// deletes nothing. No transaction is read, and neither is the state.
     pub fn revert(
         &mut self,
         header: &BlockHeader,
         undo: BlockUndo,
-        transfer_ids: &[TxHash],
+        transfer_hashes: &[TxHash],
     ) -> Vec<WriteOp> {
         let block_hash = header.hash();
         let mut ops = self.commit(undo.rows_before);
@@ -350,9 +351,12 @@ impl Executor {
         ops.push(WriteOp::DeleteBlockSignerKeys { block_hash });
         ops.push(WriteOp::DeleteBlockReleases { block_hash });
         ops.extend(
-            transfer_ids
+            transfer_hashes
                 .iter()
-                .map(|&tx_id| WriteOp::DeleteTransferStatus { tx_id, block_hash }),
+                .map(|&tx_hash| WriteOp::DeleteTransferStatus {
+                    tx_hash,
+                    block_hash,
+                }),
         );
         ops
     }
@@ -400,7 +404,7 @@ struct BlockTotals {
 }
 
 /// What the transactions of a block came to: their totals, the keys that signed each, and
-/// each transfer that waits, with its ID, in block order.
+/// each transfer that waits, with its hash, in block order.
 struct ExecutedTransactions {
     block_totals: BlockTotals,
     signers: Vec<ResolvedSigners>,

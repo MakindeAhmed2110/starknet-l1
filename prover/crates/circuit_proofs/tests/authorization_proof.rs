@@ -6,7 +6,7 @@
 //!
 //! Three transactions make three leaves: the leaf fold folds the first two, and the third with
 //! itself, then the fold folds those two leaf folds. The proof verifies for exactly their
-//! `(tx_id, key_hash)` entries, in order. A reordered, shortened, extended or changed list, a verifier of another config, and
+//! `(tx_hash, key_hash)` entries, in order. A reordered, shortened, extended or changed list, a verifier of another config, and
 //! changed, truncated or extended proof bytes are each refused with their exact error.
 //!
 //! A proof whose transactions are pushed one by one as they arrive is the same proof, and a
@@ -49,15 +49,18 @@ fn test_a_proof_verifies_for_its_own_list_only() {
         key_hash: KeyHash(Digest([0x5e; 32])),
         ..second
     };
-    let other_tx_id = AuthorizationEntry {
-        tx_id: TxHash(Digest([0x5f; 32])),
+    let other_tx_hash = AuthorizationEntry {
+        tx_hash: TxHash(Digest([0x5f; 32])),
         ..second
     };
     let refused: [(&str, Vec<AuthorizationEntry>); 7] = [
         ("first two swapped", vec![second, first, third]),
         ("last two swapped", vec![first, third, second]),
         ("another key hash", vec![first, other_key_hash, third]),
-        ("another transaction ID", vec![first, other_tx_id, third]),
+        (
+            "another transaction hash",
+            vec![first, other_tx_hash, third],
+        ),
         ("another transaction", vec![first, second, fourth]),
         ("the last entry dropped", vec![first, second]),
         ("an entry added", vec![first, second, third, fourth]),
@@ -361,9 +364,9 @@ fn test_the_committed_proof_vector_is_the_proof_of_its_signatures() {
     let format = ProofFormat::InsecureTest;
     let signatures: Vec<TxSignature> = proof_vector_inputs()
         .into_iter()
-        .map(|(tx_id, key)| TxSignature {
-            tx_id,
-            authorization: key.authorize_tx(&tx_id).expect("the fake key signs"),
+        .map(|(tx_hash, key)| TxSignature {
+            tx_hash,
+            authorization: key.authorize_tx(&tx_hash).expect("the fake key signs"),
         })
         .collect();
     let proof = AuthorizationProver::new(&format.config())

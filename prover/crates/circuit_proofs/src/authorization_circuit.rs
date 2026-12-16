@@ -1,21 +1,21 @@
 //! The leaf circuit of an authorization proof.
 //!
-//! For an ordered list of `(tx_id, key_hash)` entries (design §8.1), its witness is, per entry,
-//! the 32-byte transaction ID, the 32-byte key hash, and an SLH-BLAKE2s-128s public key and
+//! For an ordered list of `(tx_hash, key_hash)` entries (design §8.1), its witness is, per entry,
+//! the 32-byte transaction hash, the 32-byte key hash, and an SLH-BLAKE2s-128s public key and
 //! signature. It proves that for every entry:
 //!
 //! 1. the key hash is the key's: H(`ADDRESS_TAG`, scheme tag || key), what an account's
 //!    definition holds of a key (`PublicKey::key_hash`), with the SLH-BLAKE2s-128s tag a constant
 //!    of the preimage, so a key of another scheme never matches;
-//! 2. the signature verifies on the transaction ID under the transaction context: on
-//!    `0x00 || |context| || context || tx_id`, pure SLH-DSA with a context (FIPS 205 §10.2).
+//! 2. the signature verifies on the transaction hash under the transaction context: on
+//!    `0x00 || |context| || context || tx_hash`, pure SLH-DSA with a context (FIPS 205 §10.2).
 //!
 //! Its single public output is [`authorization_list_hash`] of the entries, computed in the
 //! circuit from the same range-checked bytes the checks read, so the entries that are checked
 //! are exactly those the verifier hashes.
 //!
 //! The circuit does not hash transaction bodies: a signature signs the body's hash, which is
-//! the transaction ID. The circuit's shape therefore depends only on the number of entries.
+//! the transaction hash. The circuit's shape therefore depends only on the number of entries.
 //!
 //! It does not say whose key signed: a transaction is authorized when the keys of its entries
 //! are keys of its account's definition, enough of them, which a node checks against its state
@@ -45,7 +45,7 @@ const PUBLIC_KEY_BYTES: usize = 32;
 /// One entry's witness: the entry itself, and the key and signature that make it true.
 #[derive(Clone)]
 pub(crate) struct AuthorizationWitness {
-    pub tx_id: [u8; DIGEST_LEN],
+    pub tx_hash: [u8; DIGEST_LEN],
     pub key_hash: [u8; DIGEST_LEN],
     pub public_key: [u8; PUBLIC_KEY_BYTES],
     pub signature_words: Vec<u32>,
@@ -61,7 +61,7 @@ impl AuthorizationWitness {
             "the circuit verifies SLH-BLAKE2s-128s only"
         );
         Self {
-            tx_id: signature.tx_id.0.0,
+            tx_hash: signature.tx_hash.0.0,
             key_hash: authorization.public_key().key_hash().0.0,
             public_key: authorization
                 .public_key()
@@ -80,7 +80,7 @@ impl AuthorizationWitness {
     /// An all-zero witness: only the shape matters to a verifier.
     fn zero() -> Self {
         Self {
-            tx_id: [0; DIGEST_LEN],
+            tx_hash: [0; DIGEST_LEN],
             key_hash: [0; DIGEST_LEN],
             public_key: [0; PUBLIC_KEY_BYTES],
             signature_words: vec![0; SMALL_128.signature_bytes() / WORD_BYTES],
@@ -104,10 +104,10 @@ fn build<Value: IValue>(witnesses: &[AuthorizationWitness]) -> FinalizedContext<
     let mut context = Context::<Value>::new(N_RESERVED);
     let mut list_entries = Vec::new();
     for witness in witnesses {
-        let tx_id = guess_bytes(&mut context, &witness.tx_id);
+        let tx_hash = guess_bytes(&mut context, &witness.tx_hash);
         let key_hash = guess_bytes(&mut context, &witness.key_hash);
-        verify_signature_of_key(&mut context, witness, &tx_id, &key_hash);
-        list_entries.extend_from_slice(&tx_id);
+        verify_signature_of_key(&mut context, witness, &tx_hash, &key_hash);
+        list_entries.extend_from_slice(&tx_hash);
         list_entries.extend_from_slice(&key_hash);
     }
     let list_hash = ledger_hash(&mut context, AUTHORIZATION_LIST_TAG, &list_entries);
@@ -117,11 +117,11 @@ fn build<Value: IValue>(witnesses: &[AuthorizationWitness]) -> FinalizedContext<
 }
 
 /// Constrains `witness`'s key to have the hash `key_hash`, and its signature to verify on
-/// `tx_id` under [`TX_AUTHORIZATION_CONTEXT`].
+/// `tx_hash` under [`TX_AUTHORIZATION_CONTEXT`].
 fn verify_signature_of_key<Value: IValue>(
     context: &mut Context<Value>,
     witness: &AuthorizationWitness,
-    tx_id: &[Byte],
+    tx_hash: &[Byte],
     key_hash: &[Byte],
 ) {
     let public_key = guess_bytes(context, &witness.public_key);
@@ -141,7 +141,7 @@ fn verify_signature_of_key<Value: IValue>(
     let message: Vec<Byte> = [
         constant_bytes(&[0, context_len]),
         constant_bytes(TX_AUTHORIZATION_CONTEXT),
-        tx_id.to_vec(),
+        tx_hash.to_vec(),
     ]
     .concat();
     verify_blake2s_signature(context, &SMALL_128, &key, &signature, &message);

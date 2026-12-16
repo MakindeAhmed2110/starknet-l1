@@ -31,9 +31,9 @@ pub enum BrokenInvariant {
     /// The queue of delayed transfers refused a write: a broken rule of the queue, or every
     /// sequence number given out ([`DelayedQueueError::SequenceNumbersExhausted`]).
     DelayedQueue(DelayedQueueError),
-    /// The release phase read the delayed transfer `tx_id`, whose sender has no config row: a
+    /// The release phase read the delayed transfer `tx_hash`, whose sender has no config row: a
     /// transfer waits only once its account has one.
-    DelayedTransferSenderHasNoConfig { tx_id: TxHash },
+    DelayedTransferSenderHasNoConfig { tx_hash: TxHash },
     /// The amounts of a delayed transfer do not sum to a `u128`: a transfer whose amounts do
     /// not is refused at its request.
     DelayedAmountsOverflow,

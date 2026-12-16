@@ -622,8 +622,8 @@ impl UnsignedOrder {
     ///
     /// The scheme's signing failed.
     pub fn sign(self) -> Result<SignedOrder, OrderError> {
-        let tx_id = self.body.action_hash();
-        let authorization = self.signers.try_map(|key| key.authorize_tx(&tx_id))?;
+        let tx_hash = self.body.action_hash();
+        let authorization = self.signers.try_map(|key| key.authorize_tx(&tx_hash))?;
         let nonce = self.body.nonce;
         Ok(SignedOrder {
             transaction: Transaction::Action {

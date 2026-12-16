@@ -139,10 +139,10 @@ async fn get_transaction_status(
     context: &ApiContext,
     params: StatusParams,
 ) -> Result<TxStatusResult, ApiError> {
-    let tx_id = params.hash.tx_hash();
-    let status = context.node.tx_status(tx_id).await?;
+    let tx_hash = params.hash.tx_hash();
+    let status = context.node.tx_status(tx_hash).await?;
     check_pinned(params.at, status.tip)?;
-    TxStatusResult::new(tx_id, status)
+    TxStatusResult::new(tx_hash, status)
 }
 
 async fn get_block(
@@ -278,7 +278,7 @@ async fn submit_transaction(
     if !verifies {
         return Err(ApiError::InvalidSignature.into());
     }
-    let tx_id = transaction.tx_hash();
+    let tx_hash = transaction.tx_hash();
     let report = context
         .node
         .submit_transaction_reporting(transaction)
@@ -294,7 +294,7 @@ async fn submit_transaction(
         SubmitOutcome::InvalidSignature => return Err(ApiError::InvalidSignature.into()),
         SubmitOutcome::NeverIncludable(failure) => return Err(rule_error(failure).into()),
     };
-    Ok(SubmitResult::new(tx_id, status))
+    Ok(SubmitResult::new(tx_hash, status))
 }
 
 #[cfg(test)]

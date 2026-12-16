@@ -5,7 +5,7 @@
 //! workspace made it of two fake signatures under the insecure test format, and a test there
 //! checks that it still makes the same bytes
 //! (`test_the_committed_proof_vector_is_the_proof_of_its_signatures`). Both workspaces use
-//! the same fixed IDs and fake accounts, independent of the current transaction encoding.
+//! the same fixed hashes and fake accounts, independent of the current transaction encoding.
 
 use fakes::proof_vector_inputs;
 use ledger_core::{Digest, KeyHash};
@@ -18,8 +18,8 @@ const VECTOR: &[u8] = include_bytes!("vectors/insecure_test_two_signatures.proof
 fn vector_entries() -> Vec<AuthorizationEntry> {
     proof_vector_inputs()
         .into_iter()
-        .map(|(tx_id, key)| AuthorizationEntry {
-            tx_id,
+        .map(|(tx_hash, key)| AuthorizationEntry {
+            tx_hash,
             key_hash: key.public_key().key_hash(),
         })
         .collect()

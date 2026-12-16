@@ -381,7 +381,7 @@ fn node(circuit_hash_byte: u8, output_byte: u8) -> NodeOutput {
 
 fn entry(byte: u8) -> AuthorizationEntry {
     AuthorizationEntry {
-        tx_id: TxHash(Digest([byte; 32])),
+        tx_hash: TxHash(Digest([byte; 32])),
         key_hash: KeyHash(Digest([byte + 0x80; 32])),
     }
 }

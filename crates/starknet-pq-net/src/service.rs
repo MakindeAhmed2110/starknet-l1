@@ -31,7 +31,7 @@ use starknet_pq_p2p::rules::ConsensusRules;
 use starknet_pq_p2p::storage::{AccountRecord, ChainTip, Storage, StoredHeader};
 use starknet_pq_p2p::transaction::{Action as TxAction, Nonce, Transaction, TransactionBody};
 use starknet_pq_p2p::transfer_status::{DelayedStatus, DelayedStatusError, TransferEffect};
-use starknet_pq_p2p::tx_list_entry::{TxListEntry, listed_tx_ids};
+use starknet_pq_p2p::tx_list_entry::{TxListEntry, listed_tx_hashes};
 use starknet_pq_p2p::units::{Height, NetworkId, PeerId};
 use starknet_pq_pow::aux_pow::AuxPow;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
@@ -169,7 +169,7 @@ pub struct BlockParts {
 pub struct BlockContents {
     pub hash: BlockHash,
     pub stored: StoredHeader,
-    /// The block's transaction list: each ID with the key hashes of the copy the block holds.
+    /// The block's transaction list: each hash with the key hashes of the copy the block holds.
     pub tx_list: Vec<TxListEntry>,
     /// The bodies, in block order: `None` when not asked for, or when the node does not hold
     /// them all.
@@ -179,7 +179,7 @@ pub struct BlockContents {
     /// transfer. `None` when there are no bodies, and for a block off the current chain, which
     /// the status index does not cover.
     pub transfer_effects: Option<Vec<Option<TransferEffect>>>,
-    /// Each delayed transfer the block's release phase examined, in order, with its ID and
+    /// Each delayed transfer the block's release phase examined, in order, with its hash and
     /// local effect (`docs/agents/ACCOUNT_TX_DESIGN.md`, 4.4): `Ok(None)` when not asked for,
     /// or for a block off the current chain, whose list the node does not hold. Empty for
     /// genesis, which has no release phase. [`MissingReleaseList`] for a block of the current
@@ -393,8 +393,8 @@ impl NodeHandle {
 
     /// Announces a transaction of this node's pool to every pool peer again; `false` if it is
     /// not in the pool. For the transaction's originator when it is not included after a while.
-    pub async fn rebroadcast_transaction(&self, tx_id: TxHash) -> Result<bool, ServiceStopped> {
-        self.ask(|reply| Command::RebroadcastTransaction(tx_id, reply))
+    pub async fn rebroadcast_transaction(&self, tx_hash: TxHash) -> Result<bool, ServiceStopped> {
+        self.ask(|reply| Command::RebroadcastTransaction(tx_hash, reply))
             .await
     }
 
@@ -464,8 +464,8 @@ impl NodeHandle {
 
     /// Whether the node's tables hold the transaction: in the pool, in a stored block, or held
     /// for a pending block.
-    pub async fn has_tx(&self, tx_id: TxHash) -> Result<bool, ServiceStopped> {
-        self.ask(|reply| Command::HasTx(tx_id, reply)).await
+    pub async fn has_tx(&self, tx_hash: TxHash) -> Result<bool, ServiceStopped> {
+        self.ask(|reply| Command::HasTx(tx_hash, reply)).await
     }
 
     /// The account's balance and nonce at the tip.
@@ -486,18 +486,18 @@ impl NodeHandle {
     }
 
     /// The canonical inclusion and delayed status at one tip.
-    pub async fn tx_status(&self, tx_id: TxHash) -> Result<TxStatus, ServiceStopped> {
-        self.ask(|reply| Command::TxStatus(tx_id, reply)).await
+    pub async fn tx_status(&self, tx_hash: TxHash) -> Result<TxStatus, ServiceStopped> {
+        self.ask(|reply| Command::TxStatus(tx_hash, reply)).await
     }
 
-    /// Where the delayed transfer requested by each of `tx_ids` stands at the tip, in their
+    /// Where the delayed transfer requested by each of `tx_hashes` stands at the tip, in their
     /// order ([`Node::delayed_status`]). One round trip answers for all of them, on one view
     /// of the chain.
     pub async fn delayed_statuses(
         &self,
-        tx_ids: Vec<TxHash>,
+        tx_hashes: Vec<TxHash>,
     ) -> Result<Vec<Result<Option<DelayedStatus>, DelayedStatusError>>, ServiceStopped> {
-        self.ask(|reply| Command::DelayedStatuses(tx_ids, reply))
+        self.ask(|reply| Command::DelayedStatuses(tx_hashes, reply))
             .await
     }
 
@@ -978,7 +978,7 @@ where
         let tx_list = storage.block_txs(hash)?;
         let bodies = if parts.bodies {
             storage
-                .tx_bodies(&listed_tx_ids(&tx_list))
+                .tx_bodies(&listed_tx_hashes(&tx_list))
                 .into_iter()
                 .collect::<Option<Vec<_>>>()
         } else {
@@ -993,7 +993,7 @@ where
                     .zip(&tx_list)
                     .map(|(body, entry)| {
                         matches!(body.action_body().action, TxAction::Transfers(_))
-                            .then(|| self.node.transfer_effect(entry.tx_id, hash))
+                            .then(|| self.node.transfer_effect(entry.tx_hash, hash))
                     })
                     .collect()
             });
@@ -1053,8 +1053,8 @@ where
                 let _ = reply.send(peers);
             }
             Command::RemoveStaticPeer(addr) => self.manager.remove_static_peer(addr),
-            Command::RebroadcastTransaction(tx_id, reply) => {
-                let _ = reply.send(self.node.rebroadcast_transaction(tx_id));
+            Command::RebroadcastTransaction(tx_hash, reply) => {
+                let _ = reply.send(self.node.rebroadcast_transaction(tx_hash));
             }
             Command::CandidateFor(reward_address, reply) => {
                 let candidate = self.node.candidate_for(reward_address, now);
@@ -1102,8 +1102,8 @@ where
             Command::PeerCounts(reply) => {
                 let _ = reply.send(self.node.peer_counts());
             }
-            Command::HasTx(tx_id, reply) => {
-                let _ = reply.send(self.node.storage().has_tx(tx_id));
+            Command::HasTx(tx_hash, reply) => {
+                let _ = reply.send(self.node.storage().has_tx(tx_hash));
             }
             Command::Account(address, reply) => {
                 let _ = reply.send(self.node.account(address));
@@ -1119,10 +1119,10 @@ where
                     next_base_price: self.node.pool().base_price(),
                 }));
             }
-            Command::TxStatus(tx_id, reply) => {
-                let inclusion = self.node.tx_inclusion(tx_id);
+            Command::TxStatus(tx_hash, reply) => {
+                let inclusion = self.node.tx_inclusion(tx_hash);
                 let delayed = if inclusion.is_some() {
-                    self.node.delayed_status(tx_id)
+                    self.node.delayed_status(tx_hash)
                 } else {
                     Ok(None)
                 };
@@ -1132,10 +1132,10 @@ where
                     delayed,
                 });
             }
-            Command::DelayedStatuses(tx_ids, reply) => {
-                let statuses = tx_ids
+            Command::DelayedStatuses(tx_hashes, reply) => {
+                let statuses = tx_hashes
                     .iter()
-                    .map(|tx_id| self.node.delayed_status(*tx_id))
+                    .map(|tx_hash| self.node.delayed_status(*tx_hash))
                     .collect();
                 let _ = reply.send(statuses);
             }
@@ -1625,7 +1625,7 @@ async fn writer_task<W: AsyncWrite + Unpin>(
 #[cfg(test)]
 mod tests {
     use ledger_core::{Digest, KeyHash};
-    use starknet_pq_p2p::message::{BlockTxIds, BlockTxIdsReply, TxsReply};
+    use starknet_pq_p2p::message::{BlockTxHashes, BlockTxHashesReply, TxsReply};
     use starknet_pq_p2p::tx_list_entry::EntryKeys;
     use tokio::io::AsyncWriteExt;
 
@@ -1637,33 +1637,33 @@ mod tests {
     /// Long enough for a task that could run to have run.
     const SETTLE: Duration = Duration::from_millis(100);
 
-    fn tx_id(byte: u8) -> TxHash {
+    fn tx_hash(byte: u8) -> TxHash {
         TxHash::from([byte; 32])
     }
 
     /// A control message, which a node may answer with a bulk one.
     fn request() -> Message {
-        Message::GetTxs(vec![tx_id(1)])
+        Message::GetTxs(vec![tx_hash(1)])
     }
 
     fn small_reply() -> Message {
         Message::Txs(TxsReply {
             txs: vec![],
-            not_found: vec![tx_id(2)],
+            not_found: vec![tx_hash(2)],
         })
     }
 
     /// A message of a few hundred kilobytes: the transaction list of a block of 8,192
     /// transactions.
     fn big_reply() -> Message {
-        Message::BlockTxIds(BlockTxIdsReply {
-            blocks: vec![BlockTxIds {
+        Message::BlockTxHashes(BlockTxHashesReply {
+            blocks: vec![BlockTxHashes {
                 block_hash: BlockHash::from([1; 32]),
                 tx_list: (0..=u8::MAX)
                     .cycle()
                     .take(8_192)
                     .map(|i| TxListEntry {
-                        tx_id: tx_id(i),
+                        tx_hash: tx_hash(i),
                         keys: EntryKeys::Owner(KeyHash(Digest([0; 32]))),
                     })
                     .collect(),
@@ -1708,7 +1708,7 @@ mod tests {
         let messages = [
             request(),
             big_reply(),
-            Message::TxAnnounce(vec![tx_id(3)]),
+            Message::TxAnnounce(vec![tx_hash(3)]),
             small_reply(),
             request(),
         ];
@@ -1775,7 +1775,7 @@ mod tests {
             gate_tx,
             Arc::new(MessageStats::default()),
         ));
-        let announce = Message::TxAnnounce(vec![tx_id(7)]);
+        let announce = Message::TxAnnounce(vec![tx_hash(7)]);
         send_queue.send(Outgoing::new(&big_reply())).await.unwrap();
         send_queue.send(Outgoing::new(&announce)).await.unwrap();
         assert_eq!(read_message(&mut far).await.unwrap().0, big_reply());
@@ -1919,7 +1919,7 @@ mod tests {
     #[tokio::test]
     async fn the_next_control_message_waits_until_the_one_before_is_handled() {
         let mut side = receive_side();
-        let announce = Message::TxAnnounce(vec![tx_id(5)]);
+        let announce = Message::TxAnnounce(vec![tx_hash(5)]);
         side.peer_sends(&request()).await;
         side.peer_sends(&announce).await;
         let being_handled = match side.next_inbound().await {
@@ -1947,7 +1947,7 @@ mod tests {
     #[tokio::test]
     async fn control_messages_reach_the_service_in_order_and_the_end_comes_after_them() {
         let mut side = receive_side();
-        let announce = Message::TxAnnounce(vec![tx_id(5)]);
+        let announce = Message::TxAnnounce(vec![tx_hash(5)]);
         side.peer_sends(&request()).await;
         side.peer_sends(&announce).await;
         side.peer_sends(&request()).await;
@@ -2003,7 +2003,7 @@ mod tests {
     #[tokio::test]
     async fn a_failed_write_is_reported_after_the_control_messages_already_read() {
         let mut side = receive_side();
-        let announce = Message::TxAnnounce(vec![tx_id(5)]);
+        let announce = Message::TxAnnounce(vec![tx_hash(5)]);
         // The queue is busy when the write fails, as it is while a large reply goes out.
         side.send_load.add(SEND_QUEUE_BUSY_BYTES);
         side.peer_sends(&announce).await;

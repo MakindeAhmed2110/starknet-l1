@@ -30,7 +30,7 @@ fn test_empty_list_has_no_proof_and_short_bytes_are_malformed() {
 
 fn entry(byte: u8) -> AuthorizationEntry {
     AuthorizationEntry {
-        tx_id: TxHash(Digest([byte; 32])),
+        tx_hash: TxHash(Digest([byte; 32])),
         key_hash: KeyHash(Digest([byte; 32])),
     }
 }

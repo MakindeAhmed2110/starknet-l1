@@ -206,7 +206,7 @@ pub(crate) fn generated_queued_transfer() -> impl Strategy<Value = DelayedTransf
         any::<proptest::sample::Index>(),
     )
         .prop_map(
-            |(tx_id, sender, requested_at, cancel_count, transfers, num_records)| {
+            |(tx_hash, sender, requested_at, cancel_count, transfers, num_records)| {
                 let transfers: Vec<Transfer> = transfers
                     .into_iter()
                     .map(|(recipient, amount)| Transfer {
@@ -218,7 +218,7 @@ pub(crate) fn generated_queued_transfer() -> impl Strategy<Value = DelayedTransf
                 let num_records_paid_for = u8::try_from(num_records.index(transfers.len() + 1))
                     .expect("at most MAX_RECIPIENTS, which fits a byte");
                 DelayedTransfer::new(
-                    TxHash::from(tx_id),
+                    TxHash::from(tx_hash),
                     Address(Digest(sender)),
                     requested_at,
                     cancel_count,

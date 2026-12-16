@@ -340,10 +340,10 @@ impl ProofVerifier for HashingVerifier {
 
 const FOLD_TAG: DomainTag = DomainTag::new("TEST/FOLD");
 
-/// The entry of `transaction`: its ID with the hash of its sender's one key.
+/// The entry of `transaction`: its hash with the hash of its sender's one key.
 fn entry(transaction: &Transaction) -> AuthorizationEntry {
     AuthorizationEntry {
-        tx_id: transaction.tx_hash(),
+        tx_hash: transaction.tx_hash(),
         key_hash: transaction.signer_key_hashes().owner.unwrap(),
     }
 }
@@ -465,12 +465,12 @@ pub(crate) fn node_on_blocks_with_a_guarded_account() -> (TestNode, Vec<BlockHas
         signer_set: SignerSet::Both,
         ..body(8, 0, 1, 2, 10)
     };
-    let tx_id = guarded_body.action_hash();
+    let tx_hash = guarded_body.action_hash();
     let co_signed = Transaction::Action {
         body: Box::new(guarded_body),
         authorization: AccountAuthorization::Both {
-            owner: signing_key(8).authorize_tx(&tx_id).expect("a signature"),
-            custodian: signing_key(9).authorize_tx(&tx_id).expect("a signature"),
+            owner: signing_key(8).authorize_tx(&tx_hash).expect("a signature"),
+            custodian: signing_key(9).authorize_tx(&tx_hash).expect("a signature"),
         },
     };
     let txs = vec![
@@ -537,7 +537,7 @@ pub(crate) const CO_SIGNED: AuthorizationRecord = AuthorizationRecord::Covered {
 /// then the guardian's, with the guardian's second.
 pub(crate) fn guarded_account_digests(txs: &[Transaction]) -> [ProofOutput; 2] {
     let entry_of = |tx: &Transaction, seed: u8| AuthorizationEntry {
-        tx_id: tx.tx_hash(),
+        tx_hash: tx.tx_hash(),
         key_hash: key_hash(seed),
     };
     let second = [
@@ -596,7 +596,7 @@ fn test_a_co_signed_transaction_and_a_later_one_are_covered_under_the_configs_in
         assert_eq!(
             node.extend_proven_chain(hashes[0], &listed(&[record, SIGNED], output)),
             Err(ExtendProvenChainError::NotTheListedKeys {
-                tx_id: txs[1].tx_hash(),
+                tx_hash: txs[1].tx_hash(),
                 signer_keys: co_signed_keys,
             }),
             "{record:?}"
@@ -606,7 +606,7 @@ fn test_a_co_signed_transaction_and_a_later_one_are_covered_under_the_configs_in
     assert_eq!(
         node.extend_proven_chain(hashes[0], &listed(&[CO_SIGNED, CO_SIGNED], output)),
         Err(ExtendProvenChainError::NotTheListedKeys {
-            tx_id: txs[2].tx_hash(),
+            tx_hash: txs[2].tx_hash(),
             signer_keys: FIRST_KEY_SIGNED,
         })
     );
@@ -771,7 +771,7 @@ fn a_listing_that_does_not_hold_is_refused_and_nothing_is_written() {
         custody_keys: KeyBits::from_byte(1),
     };
     let not_the_listed_keys = |tx: &Transaction| ExtendProvenChainError::NotTheListedKeys {
-        tx_id: tx.tx_hash(),
+        tx_hash: tx.tx_hash(),
         signer_keys: FIRST_KEY_SIGNED,
     };
     let side: RelayedBlock = block_on(hashes[2], &[], 77);
@@ -912,7 +912,7 @@ fn a_transaction_the_proof_does_not_cover_needs_the_signature_the_node_holds() {
     assert_eq!(
         without_signature.extend_proven_chain(hashes[0], &listed),
         Err(ExtendProvenChainError::NotCoveredWithoutSignature {
-            tx_id: txs[1].tx_hash()
+            tx_hash: txs[1].tx_hash()
         })
     );
 
@@ -937,10 +937,10 @@ fn a_transaction_the_proof_does_not_cover_needs_the_signature_the_node_holds() {
 
 /// Whether the node holds `tx` as its body alone, marked with the block `after` (design §8.7).
 fn held_as_body_alone(node: &TestNode, tx: &Transaction, after: BlockHash) -> bool {
-    let tx_id = tx.tx_hash();
-    node.storage.tx(tx_id).is_none()
-        && node.storage.tx_body(tx_id) == Some(tx.body())
-        && node.storage.proven_by(tx_id) == Some(after)
+    let tx_hash = tx.tx_hash();
+    node.storage.tx(tx_hash).is_none()
+        && node.storage.tx_body(tx_hash) == Some(tx.body())
+        && node.storage.proven_by(tx_hash) == Some(after)
 }
 
 #[test]
@@ -1903,7 +1903,7 @@ fn test_a_record_of_other_keys_than_its_block_lists_disconnects_its_sender() {
         digest(&[&txs[0], &txs[1], &txs[2]]),
     );
     let not_the_listed_keys = ExtendProvenChainError::NotTheListedKeys {
-        tx_id: txs[1].tx_hash(),
+        tx_hash: txs[1].tx_hash(),
         signer_keys: FIRST_KEY_SIGNED,
     };
     assert_eq!(
@@ -1929,11 +1929,13 @@ fn test_a_record_of_other_keys_than_its_block_lists_disconnects_its_sender() {
 #[test]
 fn test_a_range_covers_the_keys_its_block_lists_whatever_copy_the_node_holds() {
     let account_body = body(5, 0, 1, 2, 10);
-    let tx_id = account_body.action_hash();
+    let tx_hash = account_body.action_hash();
     let signed_by = |seed: u8| Transaction::Action {
         body: Box::new(account_body.clone()),
         authorization: AccountAuthorization::Owner(
-            signing_key(seed).authorize_tx(&tx_id).expect("a signature"),
+            signing_key(seed)
+                .authorize_tx(&tx_hash)
+                .expect("a signature"),
         ),
     };
     let (by_first_key, by_second_key) = (signed_by(5), signed_by(6));
@@ -1952,7 +1954,7 @@ fn test_a_range_covers_the_keys_its_block_lists_whatever_copy_the_node_holds() {
     node.drain_actions();
     let hashes = vec![genesis, block.hash()];
     assert_eq!(node.tip().hash, hashes[1]);
-    assert_eq!(node.storage.tx(tx_id), Some(by_first_key));
+    assert_eq!(node.storage.tx(tx_hash), Some(by_first_key));
     let second_key_signed = SignerKeys {
         owner_keys: KeyBits::from_byte(0b10),
         custody_keys: KeyBits::NONE,
@@ -1960,7 +1962,7 @@ fn test_a_range_covers_the_keys_its_block_lists_whatever_copy_the_node_holds() {
     let digest_of_key = |seed: u8| {
         HashingVerifier
             .range_digest(&[AuthorizationEntry {
-                tx_id,
+                tx_hash,
                 key_hash: key_hash(seed),
             }])
             .expect("an entry")
@@ -1973,7 +1975,7 @@ fn test_a_range_covers_the_keys_its_block_lists_whatever_copy_the_node_holds() {
             &listing(&hashes, &[(1, &[SIGNED])], digest_of_key(5))
         ),
         Err(ExtendProvenChainError::NotTheListedKeys {
-            tx_id,
+            tx_hash,
             signer_keys: second_key_signed,
         })
     );
@@ -1994,10 +1996,10 @@ fn test_a_range_covers_the_keys_its_block_lists_whatever_copy_the_node_holds() {
     // The body is then held alone with the keys the block lists, in place of the copy of
     // other keys, so what the node serves agrees with its records.
     node.replace_signatures(1);
-    assert_eq!(node.storage.tx(tx_id), None);
-    assert_eq!(node.storage.tx_body(tx_id), Some(by_second_key.body()));
+    assert_eq!(node.storage.tx(tx_hash), None);
+    assert_eq!(node.storage.tx_body(tx_hash), Some(by_second_key.body()));
     assert_eq!(
-        node.storage.proven_signers(tx_id),
+        node.storage.proven_signers(tx_hash),
         Some(RecordSigners {
             owner: vec![key_hash(6)],
             custodian: vec![],
@@ -2007,13 +2009,13 @@ fn test_a_range_covers_the_keys_its_block_lists_whatever_copy_the_node_holds() {
 
 #[test]
 fn the_errors_that_are_the_listing_s_fault_are_those_no_state_of_the_node_explains() {
-    let tx_id = transaction(1, 0, 1, 2, 10).tx_hash();
+    let tx_hash = transaction(1, 0, 1, 2, 10).tx_hash();
     let block = BlockHash::from([9; 32]);
     let the_listing_s = [
         ExtendProvenChainError::WrongFormat { found: 0 },
         ExtendProvenChainError::RecordCount { index: 0 },
         ExtendProvenChainError::NotTheListedKeys {
-            tx_id,
+            tx_hash,
             signer_keys: FIRST_KEY_SIGNED,
         },
         ExtendProvenChainError::EmptyRange { index: 0 },
@@ -2027,7 +2029,7 @@ fn the_errors_that_are_the_listing_s_fault_are_those_no_state_of_the_node_explai
         ExtendProvenChainError::NotAtProvenEnd { proven_end: block },
         ExtendProvenChainError::ProvenEndNotOnChain { proven_end: block },
         ExtendProvenChainError::RangeNotOnChain { index: 0 },
-        ExtendProvenChainError::NotCoveredWithoutSignature { tx_id },
+        ExtendProvenChainError::NotCoveredWithoutSignature { tx_hash },
         ExtendProvenChainError::NoOutputToFoldOnto,
     ];
     for error in the_listing_s {

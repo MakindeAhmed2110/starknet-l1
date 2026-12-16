@@ -57,7 +57,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             return BlockOutcome::Rejected;
         }
         // Cheap header checks; any failure is a protocol violation. Those that do not read the
-        // IDs come first (the size check takes only their count), the proof of work among them.
+        // hashes come first (the size check takes only their count), the proof of work among them.
         if block.tx_list.len() > self.config.max_txs_per_block {
             self.disconnect(
                 peer,
@@ -83,15 +83,19 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 return self.unknown_parent(peer, origin, now);
             }
         }
-        // The list itself is read only now: hashing it and looking for a repeated ID grow with
+        // The list itself is read only now: hashing it and looking for a repeated hash grow with
         // the block, and until here the header could have cost its sender nothing.
         if tx_list_root(&block.tx_list) != header.tx_list_commitment {
             self.disconnect(peer, DisconnectReason::CommitmentMismatch, now);
             return BlockOutcome::Rejected;
         }
         let mut listed: HashSet<TxHash> = HashSet::new();
-        if !block.tx_list.iter().all(|entry| listed.insert(entry.tx_id)) {
-            self.disconnect(peer, DisconnectReason::DuplicateTxId, now);
+        if !block
+            .tx_list
+            .iter()
+            .all(|entry| listed.insert(entry.tx_hash))
+        {
+            self.disconnect(peer, DisconnectReason::DuplicateTxHash, now);
             return BlockOutcome::Rejected;
         }
         // After every check a failure of which is the peer's fault: a block ahead of the clock
@@ -313,7 +317,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             return Err(BlockRuleFailure::GasAboveLimit);
         }
         for entry in tx_list {
-            let Some(body) = self.held_body(entry.tx_id) else {
+            let Some(body) = self.held_body(entry.tx_hash) else {
                 return Err(BlockRuleFailure::MissingTx);
             };
             check_tx_rules(header, body.action_body())?;
@@ -323,7 +327,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
 
     /// The rules of [`Self::check_block_rules`] over the transactions held (design §4.5 step 4)
     /// and, from the same lookups, what step 5 needs: the transactions held only in `waiting`,
-    /// to be held for the block too (step 7), and the IDs of the transactions not held, in the
+    /// to be held for the block too (step 7), and the hashes of the transactions not held, in the
     /// block's order. A transaction counts as held only with a copy signed by the keys its
     /// entry names (§4.4 step 3): a `txs` row of its body alone written with them (§8.7) is
     /// one. A copy held for pending blocks costs no storage read; the rows of the other
@@ -336,12 +340,12 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         if header.gas_used > self.config.block_gas_limit {
             return Err(BlockRuleFailure::GasAboveLimit);
         }
-        let unheld_tx_ids: Vec<TxHash> = tx_list
+        let unheld_tx_hashes: Vec<TxHash> = tx_list
             .iter()
             .filter(|entry| self.pending.held_copy(entry).is_none())
-            .map(|entry| entry.tx_id)
+            .map(|entry| entry.tx_hash)
             .collect();
-        let mut rows = self.storage.signed_bodies(&unheld_tx_ids).into_iter();
+        let mut rows = self.storage.signed_bodies(&unheld_tx_hashes).into_iter();
         let mut from_waiting = Vec::new();
         let mut missing = Vec::new();
         for entry in tx_list {
@@ -356,13 +360,13 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 check_tx_rules(header, body.action_body())?;
             } else if let Some(waiting) = self
                 .waiting
-                .get(entry.tx_id)
+                .get(entry.tx_hash)
                 .filter(|copy| TxListEntry::of_transaction(copy) == *entry)
             {
                 check_tx_rules(header, waiting.action_body())?;
                 from_waiting.push(waiting.clone());
             } else {
-                missing.push(entry.tx_id);
+                missing.push(entry.tx_hash);
             }
         }
         Ok((from_waiting, missing))

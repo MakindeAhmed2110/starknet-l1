@@ -258,8 +258,8 @@ proptest! {
             aux_pow: Box::new(aux_pow_with_extra_nonce(&block_header, extra_nonce)),
             tx_list: entries
                 .into_iter()
-                .map(|(tx_id, keys)| TxListEntry {
-                    tx_id: TxHash::from(tx_id),
+                .map(|(tx_hash, keys)| TxListEntry {
+                    tx_hash: TxHash::from(tx_hash),
                     keys,
                 })
                 .collect(),

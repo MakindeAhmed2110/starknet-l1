@@ -55,9 +55,9 @@ fn test_a_tampered_signature_is_refused() {
 
 #[test]
 fn test_a_signature_on_another_transaction_is_refused() {
-    // The second signature is given the first's transaction ID, which its key did not sign.
+    // The second signature is given the first's transaction hash, which its key did not sign.
     let mut signatures = signed(SignatureScheme::SlhBlake2s128s, 2);
-    signatures[1].tx_id = signatures[0].tx_id;
+    signatures[1].tx_hash = signatures[0].tx_hash;
     assert_eq!(
         check_signatures(&signatures),
         Err(ProveError::InvalidSignature {
@@ -79,7 +79,7 @@ fn test_two_keys_may_sign_one_transaction() {
             .expect("the owner signs alone")
     });
     assert_eq!(check_signatures(&signatures), Ok(()));
-    assert_eq!(signatures[0].tx_id, signatures[1].tx_id);
+    assert_eq!(signatures[0].tx_hash, signatures[1].tx_hash);
     assert_eq!(
         signatures.map(|signature| signature.entry().key_hash),
         [

@@ -32,7 +32,7 @@ use starknet_pq_p2p::config::{NodeConfig, ProducerConfig};
 use starknet_pq_p2p::hash::{Address, BlockHash, Digest};
 use starknet_pq_p2p::interval_size::IntervalSize;
 use starknet_pq_p2p::merkle::tx_list_root;
-use starknet_pq_p2p::message::{Channel, Handshake, MAX_TX_IDS_PER_REQUEST, Message, TxsReply};
+use starknet_pq_p2p::message::{Channel, Handshake, MAX_TX_HASHES_PER_REQUEST, Message, TxsReply};
 use starknet_pq_p2p::node::{
     AuxProofRefusal, CandidateRefusal, ConfigAtTip, ExtendProvenChainError, Node, Placement,
     ProvenTip, Refusal, SubmitOutcome,
@@ -46,7 +46,7 @@ use starknet_pq_p2p::storage::{AccountRecord, MemoryStorage, Storage, WriteOp};
 use starknet_pq_p2p::transaction::{
     Action, ActionBody, Amount, Nonce, SignatureScheme, Transaction, Transfer, Transfers,
 };
-use starknet_pq_p2p::tx_list_entry::listed_tx_ids;
+use starknet_pq_p2p::tx_list_entry::listed_tx_hashes;
 use starknet_pq_p2p::units::{Height, NetworkId, ProtocolVersion};
 use starknet_pq_p2p::waiting::WaitingLimits;
 use starknet_pq_pow::aux_pow::{AuxPow, AuxPowError, ChainId};
@@ -294,23 +294,23 @@ async fn transactions_and_blocks_relay_and_a_late_joiner_syncs() {
     let tx = payment(0, payee, 100);
     // The payee has no record: the transfer creates it.
     let gas = u128::from(gas_creating_a_record(&tx).0);
-    let tx_id = tx.tx_hash();
+    let tx_hash = tx.tx_hash();
     assert_eq!(
         producer.submit_transaction(tx.clone()).await.unwrap(),
         SubmitOutcome::Placed(Placement::Pool)
     );
     wait_for("transaction relay", || async {
-        pool_node.has_tx(tx_id).await.unwrap()
+        pool_node.has_tx(tx_hash).await.unwrap()
     })
     .await;
     assert_eq!(pool_node.pool_size().await.unwrap(), 1);
     tokio::time::sleep(Duration::from_millis(200)).await;
-    assert!(!observer.has_tx(tx_id).await.unwrap());
+    assert!(!observer.has_tx(tx_hash).await.unwrap());
 
     // An account has a single live transaction: the sender's next one is refused until the
     // first is included, and so is a cheaper one with the same nonce.
     let next = payment(1, payee, 5);
-    let next_id = next.tx_hash();
+    let next_hash = next.tx_hash();
     assert_eq!(
         producer.submit_transaction(next.clone()).await.unwrap(),
         SubmitOutcome::Placed(Placement::Refused(Refusal::NonceAhead))
@@ -328,7 +328,7 @@ async fn transactions_and_blocks_relay_and_a_late_joiner_syncs() {
     let template = loop {
         match producer_events.recv().await.unwrap() {
             NodeEvent::Template(Some(template))
-                if listed_tx_ids(&template.tx_list) == vec![tx_id] =>
+                if listed_tx_hashes(&template.tx_list) == vec![tx_hash] =>
             {
                 break template;
             }
@@ -389,7 +389,7 @@ async fn transactions_and_blocks_relay_and_a_late_joiner_syncs() {
     .await;
     // The observer fetched the transaction to validate the block (design §2.8, "a node
     // without a pool"). Every node reached the same state by applying the block.
-    assert!(observer.has_tx(tx_id).await.unwrap());
+    assert!(observer.has_tx(tx_hash).await.unwrap());
     for node in [&producer, &pool_node, &observer] {
         assert_eq!(*node.account(payee).await.unwrap().balance, 100);
         let payer = node.account(payer_address()).await.unwrap();
@@ -414,7 +414,7 @@ async fn transactions_and_blocks_relay_and_a_late_joiner_syncs() {
         SubmitOutcome::Placed(Placement::Pool)
     );
     wait_for("the next nonce in the pools", || async {
-        pool_node.has_tx(next_id).await.unwrap()
+        pool_node.has_tx(next_hash).await.unwrap()
     })
     .await;
     assert_eq!(producer.pool_size().await.unwrap(), 1);
@@ -429,7 +429,7 @@ async fn transactions_and_blocks_relay_and_a_late_joiner_syncs() {
         late.tip().await.unwrap().hash == block_hash
     })
     .await;
-    assert!(late.has_tx(tx_id).await.unwrap());
+    assert!(late.has_tx(tx_hash).await.unwrap());
     assert_eq!(*late.account(payee).await.unwrap().balance, 100);
 
     let metrics = producer.metrics().await.unwrap();
@@ -522,7 +522,7 @@ async fn a_burst_of_requests_larger_than_the_send_queue_is_answered_in_full() {
     const NUM_REQUESTS: u64 = 300;
     let node = spawn_node(true, false).await;
     let tx = payment(0, Address::from([9; 32]), 100);
-    let tx_id = tx.tx_hash();
+    let tx_hash = tx.tx_hash();
     assert_eq!(
         node.submit_transaction(tx.clone()).await.unwrap(),
         SubmitOutcome::Placed(Placement::Pool)
@@ -543,7 +543,7 @@ async fn a_burst_of_requests_larger_than_the_send_queue_is_answered_in_full() {
     write_message(&mut control, &handshake).await.unwrap();
     // Each reply carries the transaction as many times as a request can name it, so the
     // replies together are far more than the sockets buffer.
-    let request = Message::GetTxs(vec![tx_id; MAX_TX_IDS_PER_REQUEST]);
+    let request = Message::GetTxs(vec![tx_hash; MAX_TX_HASHES_PER_REQUEST]);
     let requests = tokio::spawn(async move {
         for _ in 0..NUM_REQUESTS {
             write_message(&mut control, &request).await.unwrap();
@@ -567,7 +567,7 @@ async fn a_burst_of_requests_larger_than_the_send_queue_is_answered_in_full() {
     .await;
 
     let expected_reply = Message::Txs(TxsReply {
-        txs: vec![tx; MAX_TX_IDS_PER_REQUEST],
+        txs: vec![tx; MAX_TX_HASHES_PER_REQUEST],
         not_found: vec![],
     });
     for num_read in 0..NUM_REQUESTS {
@@ -636,17 +636,17 @@ async fn a_local_submission_reports_the_nonce_and_pool_slot_of_its_own_turn() {
 
     // The submission sees the local pool. The canonical account stays unchanged.
     let first = payment(0, recipient, 100);
-    let first_id = first.tx_hash();
+    let first_hash = first.tx_hash();
     assert_eq!(
         node.submit_transaction_reporting(first).await.unwrap(),
         SubmitReport {
             outcome: SubmitOutcome::Placed(Placement::Pool),
             expected_nonce: Nonce(0),
-            pool_tx: Some(first_id),
+            pool_tx: Some(first_hash),
         }
     );
     assert_eq!(
-        node.tx_status(first_id).await.unwrap(),
+        node.tx_status(first_hash).await.unwrap(),
         TxStatus {
             tip: genesis_tip,
             inclusion: None,
@@ -660,13 +660,13 @@ async fn a_local_submission_reports_the_nonce_and_pool_slot_of_its_own_turn() {
     // before this one is included. Each report carries the pool transaction and the nonce the
     // refusal was decided against.
     let rival = payment(0, recipient, 101);
-    let rival_id = rival.tx_hash();
+    let rival_hash = rival.tx_hash();
     assert_eq!(
         node.submit_transaction_reporting(rival).await.unwrap(),
         SubmitReport {
             outcome: SubmitOutcome::Placed(Placement::Refused(Refusal::MarginNotMet)),
             expected_nonce: Nonce(0),
-            pool_tx: Some(first_id),
+            pool_tx: Some(first_hash),
         }
     );
     assert_eq!(
@@ -676,10 +676,10 @@ async fn a_local_submission_reports_the_nonce_and_pool_slot_of_its_own_turn() {
         SubmitReport {
             outcome: SubmitOutcome::Placed(Placement::Refused(Refusal::NonceAhead)),
             expected_nonce: Nonce(0),
-            pool_tx: Some(first_id),
+            pool_tx: Some(first_hash),
         }
     );
-    assert_eq!(node.tx_status(rival_id).await.unwrap().inclusion, None);
+    assert_eq!(node.tx_status(rival_hash).await.unwrap().inclusion, None);
 
     // Blocks: the genesis block by each way of naming it, with and without its bodies and its
     // list of releases, which is empty: genesis has no release phase. Nothing above the tip

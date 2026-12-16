@@ -1065,12 +1065,12 @@ async fn a_transfer_that_waits_is_queued_until_its_release_time() {
         signer_set: SignerSet::Both,
         ..transfer_body(&api_node, 1, Address::from([0xac; 32]), AMOUNT)
     };
-    let transfer_id = body.action_hash();
+    let action_hash = body.action_hash();
     let sign = |account: usize| {
         api_node
             .accounts
             .key(account)
-            .authorize_tx(&transfer_id)
+            .authorize_tx(&action_hash)
             .unwrap()
     };
     let transfer = Transaction::Action {
@@ -1080,7 +1080,7 @@ async fn a_transfer_that_waits_is_queued_until_its_release_time() {
         },
         body: Box::new(body),
     };
-    let transfer_hash = hex(transfer_id.as_bytes());
+    let transfer_hash = hex(action_hash.as_bytes());
     let submitted = submit(api, &transfer).await;
     assert_eq!(submitted["result"]["hash"], transfer_hash, "{submitted}");
     let included = wait_for("the transfer to be included", || async {

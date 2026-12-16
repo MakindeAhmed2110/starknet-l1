@@ -23,11 +23,11 @@ fn every_message_round_trips() {
         header(BlockHash::from([1; 32]), 5),
         vec![
             TxListEntry {
-                tx_id: TxHash::from([2; 32]),
+                tx_hash: TxHash::from([2; 32]),
                 keys: EntryKeys::Owner(KeyHash(Digest([12; 32]))),
             },
             TxListEntry {
-                tx_id: TxHash::from([3; 32]),
+                tx_hash: TxHash::from([3; 32]),
                 keys: EntryKeys::Both {
                     owner: KeyHash(Digest([13; 32])),
                     custodian: KeyHash(Digest([14; 32])),
@@ -59,9 +59,9 @@ fn every_message_round_trips() {
         }),
         Message::Headers(vec![with_aux_pow(block.header), with_aux_pow(block.header)]),
         Message::Headers(vec![]),
-        Message::GetBlockTxIds(vec![block.hash()]),
-        Message::BlockTxIds(BlockTxIdsReply {
-            blocks: vec![BlockTxIds {
+        Message::GetBlockTxHashes(vec![block.hash()]),
+        Message::BlockTxHashes(BlockTxHashesReply {
+            blocks: vec![BlockTxHashes {
                 block_hash: block.hash(),
                 tx_list: block.tx_list.clone(),
             }],
@@ -71,11 +71,11 @@ fn every_message_round_trips() {
         Message::GetBodies(vec![]),
         Message::GetListedTxs(vec![
             TxListEntry {
-                tx_id: TxHash::from([17; 32]),
+                tx_hash: TxHash::from([17; 32]),
                 keys: EntryKeys::Owner(KeyHash(Digest([18; 32]))),
             },
             TxListEntry {
-                tx_id: TxHash::from([19; 32]),
+                tx_hash: TxHash::from([19; 32]),
                 keys: EntryKeys::Both {
                     owner: KeyHash(Digest([20; 32])),
                     custodian: KeyHash(Digest([21; 32])),
@@ -146,8 +146,8 @@ fn kinds_are_named_in_tag_order() {
             "BlockAnnounce",
             "GetHeaders",
             "Headers",
-            "GetBlockTxIds",
-            "BlockTxIds",
+            "GetBlockTxHashes",
+            "BlockTxHashes",
             "GetBodies",
             "Bodies",
             "GetProvenRanges",
@@ -155,7 +155,7 @@ fn kinds_are_named_in_tag_order() {
             "GetListedTxs",
         ]
     );
-    assert_eq!(Message::GetBlockTxIds(vec![]).kind(), 7);
+    assert_eq!(Message::GetBlockTxHashes(vec![]).kind(), 7);
     assert_eq!(Message::GetBodies(vec![]).kind(), 9);
     assert_eq!(Message::Bodies(BodiesReply::default()).kind(), 10);
     assert_eq!(
@@ -245,9 +245,9 @@ fn list_caps_are_enforced() {
         (
             Message::TX_ANNOUNCE_TAG,
             "TxAnnounce",
-            MAX_TX_IDS_PER_ANNOUNCE,
+            MAX_TX_HASHES_PER_ANNOUNCE,
         ),
-        (Message::GET_TXS_TAG, "GetTxs", MAX_TX_IDS_PER_REQUEST),
+        (Message::GET_TXS_TAG, "GetTxs", MAX_TX_HASHES_PER_REQUEST),
         (Message::HEADERS_TAG, "Headers", MAX_HEADERS_PER_MESSAGE),
         (
             Message::GET_HEADERS_TAG,
@@ -255,20 +255,24 @@ fn list_caps_are_enforced() {
             MAX_LOCATOR_HASHES,
         ),
         (
-            Message::GET_BLOCK_TX_IDS_TAG,
-            "GetBlockTxIds",
-            MAX_BLOCKS_PER_TX_IDS_REQUEST,
+            Message::GET_BLOCK_TX_HASHES_TAG,
+            "GetBlockTxHashes",
+            MAX_BLOCKS_PER_TX_HASHES_REQUEST,
         ),
-        (Message::GET_BODIES_TAG, "GetBodies", MAX_TX_IDS_PER_REQUEST),
+        (
+            Message::GET_BODIES_TAG,
+            "GetBodies",
+            MAX_TX_HASHES_PER_REQUEST,
+        ),
         (
             Message::GET_LISTED_TXS_TAG,
             "GetListedTxs",
-            MAX_TX_IDS_PER_REQUEST,
+            MAX_TX_HASHES_PER_REQUEST,
         ),
         (
             Message::BODIES_TAG,
             "BodiesReply.bodies",
-            MAX_TX_IDS_PER_REQUEST,
+            MAX_TX_HASHES_PER_REQUEST,
         ),
     ];
     for (tag, what, max) in cases {
@@ -287,16 +291,16 @@ fn list_caps_are_enforced() {
 
 #[test]
 fn a_bodies_reply_s_not_found_list_is_capped() {
-    // An empty list of bodies, then one ID more than the cap.
+    // An empty list of bodies, then one hash more than the cap.
     let mut bytes = vec![Message::BODIES_TAG];
     0u32.encode_to(&mut bytes);
-    (u32::try_from(MAX_TX_IDS_PER_REQUEST).unwrap() + 1).encode_to(&mut bytes);
+    (u32::try_from(MAX_TX_HASHES_PER_REQUEST).unwrap() + 1).encode_to(&mut bytes);
     assert_eq!(
         decode_exact::<Message>(&bytes),
         Err(DecodeError::LengthOverCap {
             type_name: "BodiesReply.not_found",
-            len: u64::try_from(MAX_TX_IDS_PER_REQUEST + 1).unwrap(),
-            cap: MAX_TX_IDS_PER_REQUEST,
+            len: u64::try_from(MAX_TX_HASHES_PER_REQUEST + 1).unwrap(),
+            cap: MAX_TX_HASHES_PER_REQUEST,
         })
     );
 }
@@ -305,7 +309,7 @@ fn a_bodies_reply_s_not_found_list_is_capped() {
 fn only_payloads_use_the_bulk_channel() {
     assert_eq!(Message::Txs(TxsReply::default()).channel(), Channel::Bulk);
     assert_eq!(
-        Message::BlockTxIds(BlockTxIdsReply::default()).channel(),
+        Message::BlockTxHashes(BlockTxHashesReply::default()).channel(),
         Channel::Bulk
     );
     assert_eq!(
@@ -321,7 +325,7 @@ fn only_payloads_use_the_bulk_channel() {
         Message::TxAnnounce(vec![]),
         Message::GetTxs(vec![]),
         Message::Headers(vec![]),
-        Message::GetBlockTxIds(vec![]),
+        Message::GetBlockTxHashes(vec![]),
         Message::GetBodies(vec![]),
         Message::GetProvenRanges(BlockHash::from([1; 32])),
         Message::GetListedTxs(vec![]),
@@ -337,7 +341,7 @@ fn the_messages_with_an_aux_pow_fit_a_frame_at_their_largest() {
     assert_eq!(TxListEntry::MAX_ENCODED_BYTES, 97);
     assert_eq!(MAX_BLOCK_ANNOUNCE_BYTES, 1 + 172 + 18_490 + 4 + 8_192 * 97);
     assert_eq!(
-        MAX_BLOCK_TX_IDS_REPLY_BYTES,
+        MAX_BLOCK_TX_HASHES_REPLY_BYTES,
         1 + 4 + 8 * (32 + 4 + 8_192 * 97) + 4 + 8 * 32
     );
     assert_eq!(MAX_MESSAGE_BYTES, 67_108_864);
@@ -346,19 +350,19 @@ fn the_messages_with_an_aux_pow_fit_a_frame_at_their_largest() {
 #[test]
 fn test_block_lists_round_trip_at_both_wire_limits() {
     let entry = TxListEntry {
-        tx_id: TxHash::from([2; 32]),
+        tx_hash: TxHash::from([2; 32]),
         keys: EntryKeys::Both {
             owner: KeyHash(Digest([13; 32])),
             custodian: KeyHash(Digest([14; 32])),
         },
     };
-    let blocks = (0..MAX_BLOCKS_PER_TX_IDS_REQUEST)
-        .map(|index| BlockTxIds {
+    let blocks = (0..MAX_BLOCKS_PER_TX_HASHES_REQUEST)
+        .map(|index| BlockTxHashes {
             block_hash: BlockHash::from([u8::try_from(index).unwrap(); 32]),
             tx_list: vec![entry; MAX_TXS_PER_BLOCK_WIRE],
         })
         .collect();
-    let reply = Message::BlockTxIds(BlockTxIdsReply {
+    let reply = Message::BlockTxHashes(BlockTxHashesReply {
         blocks,
         not_found: vec![],
     });
@@ -366,31 +370,31 @@ fn test_block_lists_round_trip_at_both_wire_limits() {
     // Each requested block was found, so there are no missing hashes.
     assert_eq!(
         bytes.len(),
-        MAX_BLOCK_TX_IDS_REPLY_BYTES - MAX_BLOCKS_PER_TX_IDS_REQUEST * 32
+        MAX_BLOCK_TX_HASHES_REPLY_BYTES - MAX_BLOCKS_PER_TX_HASHES_REQUEST * 32
     );
     assert_eq!(decode_exact::<Message>(&bytes), Ok(reply));
 }
 
 #[test]
 fn test_block_list_limits_are_checked_before_reading_entries() {
-    let mut bytes = vec![Message::BLOCK_TX_IDS_TAG];
-    let block_count = u32::try_from(MAX_BLOCKS_PER_TX_IDS_REQUEST).unwrap() + 1;
+    let mut bytes = vec![Message::BLOCK_TX_HASHES_TAG];
+    let block_count = u32::try_from(MAX_BLOCKS_PER_TX_HASHES_REQUEST).unwrap() + 1;
     block_count.encode_to(&mut bytes);
     assert_eq!(
         decode_exact::<Message>(&bytes),
         Err(DecodeError::LengthOverCap {
-            type_name: "BlockTxIdsReply.blocks",
+            type_name: "BlockTxHashesReply.blocks",
             len: u64::from(block_count),
-            cap: MAX_BLOCKS_PER_TX_IDS_REQUEST,
+            cap: MAX_BLOCKS_PER_TX_HASHES_REQUEST,
         })
     );
     let mut bytes = BlockHash::from([1; 32]).encode();
     let entry_count = u32::try_from(MAX_TXS_PER_BLOCK_WIRE).unwrap() + 1;
     entry_count.encode_to(&mut bytes);
     assert_eq!(
-        decode_exact::<BlockTxIds>(&bytes),
+        decode_exact::<BlockTxHashes>(&bytes),
         Err(DecodeError::LengthOverCap {
-            type_name: "BlockTxIds.tx_list",
+            type_name: "BlockTxHashes.tx_list",
             len: u64::from(entry_count),
             cap: MAX_TXS_PER_BLOCK_WIRE,
         })

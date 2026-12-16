@@ -364,19 +364,19 @@ impl NodeReads for ScriptedNode {
 
     async fn delayed_statuses(
         &self,
-        tx_ids: Vec<TxHash>,
+        tx_hashes: Vec<TxHash>,
     ) -> Result<Vec<Result<Option<DelayedStatus>, DelayedStatusError>>, ServiceStopped> {
-        let statuses = tx_ids
+        let statuses = tx_hashes
             .iter()
-            .map(|tx_id| self.statuses.get(tx_id).copied().transpose())
+            .map(|tx_hash| self.statuses.get(tx_hash).copied().transpose())
             .collect();
-        self.asked.borrow_mut().push(tx_ids);
+        self.asked.borrow_mut().push(tx_hashes);
         Ok(statuses)
     }
 }
 
 /// A wallet of [`delayed_account`], which paid at nonces 0 and 1, both payments included.
-/// Returns it with the IDs of the two transfers.
+/// Returns it with the hashes of the two transfers.
 fn wallet_with_two_delayed_transfers() -> (SharedWallet, [TxHash; 2]) {
     let mut wallet = Wallet::new(vec![delayed_account()], CONFIG);
     wallet.observe_config(

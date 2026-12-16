@@ -20,7 +20,7 @@ use crate::range_policy::MAX_RANGE_SIGNATURES;
 
 /// Bytes of a frame's length prefix.
 const FRAME_LEN_BYTES: usize = 4;
-/// The longest message a worker reads: a range of the most signatures, each a transaction ID
+/// The longest message a worker reads: a range of the most signatures, each a transaction hash
 /// and an authorization at its longest.
 pub const MAX_PROVER_MESSAGE_BYTES: usize =
     16 + MAX_RANGE_SIGNATURES * (DIGEST_LEN + MAX_AUTHORIZATION_BYTES);

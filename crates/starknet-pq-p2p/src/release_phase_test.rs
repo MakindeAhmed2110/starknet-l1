@@ -36,14 +36,14 @@ const DUE_TIME: u64 = START + 2 * HOUR;
 fn status(world: &World, tx: &Tx) -> HashMap<BlockHash, TransferStatusEntry> {
     world
         .storage
-        .transfer_status(tx.tx_id())
+        .transfer_status(tx.tx_hash())
         .into_iter()
         .collect()
 }
 
 fn release(tx: &Tx, effect: ReleaseEffect) -> ReleaseListEntry {
     ReleaseListEntry {
-        tx_id: tx.tx_id(),
+        tx_hash: tx.tx_hash(),
         effect,
     }
 }
@@ -484,7 +484,7 @@ fn test_the_phase_stops_at_the_first_row_that_does_not_fit_its_budget() {
 #[test]
 fn test_a_queue_row_whose_sender_has_no_config_row_fails_the_block() {
     let mut world = World::new();
-    let tx_id = TxHash(Digest([0x77; 32]));
+    let tx_hash = TxHash(Digest([0x77; 32]));
     world.seed(vec![
         StateRow::Account(fresh(0x71), record(FUNDS, 1)),
         StateRow::DelayedTransfer(
@@ -494,7 +494,7 @@ fn test_a_queue_row_whose_sender_has_no_config_row_fails_the_block() {
             },
             Some(
                 DelayedTransfer::new(
-                    tx_id,
+                    tx_hash,
                     fresh(0x71),
                     START - 2 * HOUR,
                     0,
@@ -508,7 +508,7 @@ fn test_a_queue_row_whose_sender_has_no_config_row_fails_the_block() {
     ]);
     let rows_before = world.storage.state_rows();
     let failure = StateFailure::Release {
-        failure: BrokenInvariant::DelayedTransferSenderHasNoConfig { tx_id }.into(),
+        failure: BrokenInvariant::DelayedTransferSenderHasNoConfig { tx_hash }.into(),
     };
     assert_eq!(world.apply(START, &[]), Err(failure));
     assert_eq!(world.storage.state_rows(), rows_before);
@@ -629,8 +629,8 @@ proptest! {
                     (recipient, *amount)
                 })
                 .collect();
-            let mut tx_id = [0u8; 32];
-            tx_id[..8].copy_from_slice(&sequence_number.to_le_bytes());
+            let mut tx_hash = [0u8; 32];
+            tx_hash[..8].copy_from_slice(&sequence_number.to_le_bytes());
             rows.push(StateRow::DelayedTransfer(
                 DelayedTransferKey {
                     release_time: START + seeded_row.release_offset,
@@ -638,7 +638,7 @@ proptest! {
                 },
                 Some(
                     DelayedTransfer::new(
-                        TxHash(Digest(tx_id)),
+                        TxHash(Digest(tx_hash)),
                         senders[seeded_row.sender_index].address,
                         requested_at,
                         seeded_row.cancel_count,
@@ -676,7 +676,7 @@ proptest! {
         prop_assert!(num_examined <= queue_before.len());
         let mut budget_left = block_release_gas_limit;
         for (release, (key, delayed_transfer)) in applied.releases.iter().zip(&queue_before) {
-            prop_assert_eq!(release.tx_id, delayed_transfer.tx_id());
+            prop_assert_eq!(release.tx_hash, delayed_transfer.tx_hash());
             prop_assert!(key.release_time <= now);
             let weight = delayed_transfer_weight(delayed_transfer);
             let Some(budget_after) = budget_left.checked_sub(weight) else {

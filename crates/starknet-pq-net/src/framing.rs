@@ -167,7 +167,7 @@ pub async fn read_message<R: AsyncRead + Unpin>(
 mod tests {
     use ledger_core::KeyHash;
     use starknet_pq_p2p::hash::{BlockHash, Digest, TxHash};
-    use starknet_pq_p2p::message::{BlockTxIds, BlockTxIdsReply};
+    use starknet_pq_p2p::message::{BlockTxHashes, BlockTxHashesReply};
     use starknet_pq_p2p::tx_list_entry::{EntryKeys, TxListEntry};
 
     use super::*;
@@ -178,11 +178,11 @@ mod tests {
         }
     }
 
-    fn announce(num_ids: usize) -> Message {
+    fn announce(num_hashes: usize) -> Message {
         Message::TxAnnounce(
             (0..=u8::MAX)
                 .cycle()
-                .take(num_ids)
+                .take(num_hashes)
                 .map(|i| TxHash::from([i; 32]))
                 .collect(),
         )
@@ -191,14 +191,14 @@ mod tests {
     /// A message of a few hundred kilobytes: the transaction list of a block of 8,192
     /// transactions.
     fn big_reply() -> Message {
-        Message::BlockTxIds(BlockTxIdsReply {
-            blocks: vec![BlockTxIds {
+        Message::BlockTxHashes(BlockTxHashesReply {
+            blocks: vec![BlockTxHashes {
                 block_hash: BlockHash::from([1; 32]),
                 tx_list: (0..=u8::MAX)
                     .cycle()
                     .take(8_192)
                     .map(|i| TxListEntry {
-                        tx_id: TxHash::from([i; 32]),
+                        tx_hash: TxHash::from([i; 32]),
                         keys: EntryKeys::Owner(KeyHash(Digest([0; 32]))),
                     })
                     .collect(),

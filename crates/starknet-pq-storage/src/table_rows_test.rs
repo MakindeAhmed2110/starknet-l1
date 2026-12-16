@@ -93,14 +93,14 @@ fn test_a_block_signer_keys_row_is_a_count_and_two_bytes_a_transaction() {
 }
 
 #[test]
-fn test_a_block_releases_row_records_each_id_and_local_effect() {
+fn test_a_block_releases_row_records_each_hash_and_local_effect() {
     let releases = vec![
         ReleaseListEntry {
-            tx_id: TxHash::from([1; 32]),
+            tx_hash: TxHash::from([1; 32]),
             effect: ReleaseEffect::Released,
         },
         ReleaseListEntry {
-            tx_id: TxHash::from([2; 32]),
+            tx_hash: TxHash::from([2; 32]),
             effect: ReleaseEffect::Rescheduled {
                 release_time: 0x0102_0304_0506_0708,
             },
@@ -134,7 +134,7 @@ fn test_a_block_releases_row_records_each_id_and_local_effect() {
 }
 
 #[test]
-fn a_chain_tip_and_a_transaction_id_list_round_trip() {
+fn a_chain_tip_and_a_transaction_hash_list_round_trip() {
     let tip = ChainTip {
         hash: BlockHash::from([1; 32]),
         height: Height(2),
@@ -145,11 +145,11 @@ fn a_chain_tip_and_a_transaction_id_list_round_trip() {
         Ok(tip)
     );
     let owner_only = TxListEntry {
-        tx_id: TxHash::from([4; 32]),
+        tx_hash: TxHash::from([4; 32]),
         keys: EntryKeys::Owner(KeyHash(Digest([6; 32]))),
     };
     let co_signed = TxListEntry {
-        tx_id: TxHash::from([5; 32]),
+        tx_hash: TxHash::from([5; 32]),
         keys: EntryKeys::Both {
             owner: KeyHash(Digest([7; 32])),
             custodian: KeyHash(Digest([8; 32])),

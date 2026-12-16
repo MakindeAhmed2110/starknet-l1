@@ -29,10 +29,10 @@ fn a_truncated_transaction_is_an_unexpected_end() {
 }
 
 #[test]
-fn the_id_covers_the_body_and_the_digest_covers_the_authorization() {
+fn the_hash_covers_the_body_and_the_digest_covers_the_authorization() {
     let tx = transaction(1, 0, 5, 2, 100);
     assert_eq!(tx.verify_signatures(), Ok(tx.signer_key_hashes()));
-    // The same body signed by another key: the same ID, another authorization.
+    // The same body signed by another key: the same hash, another authorization.
     let other = signed_by(7, tx.action_body().clone());
     assert_eq!(tx.tx_hash(), other.tx_hash());
     let digest_of = |transaction: &Transaction| {

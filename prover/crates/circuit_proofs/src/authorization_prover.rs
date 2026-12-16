@@ -26,7 +26,7 @@ pub enum ProveError {
         signature_index: usize,
         scheme: SignatureScheme,
     },
-    /// The signature at `signature_index` does not verify on its transaction ID under its key,
+    /// The signature at `signature_index` does not verify on its transaction hash under its key,
     /// so the statement is false.
     InvalidSignature {
         signature_index: usize,
@@ -395,7 +395,7 @@ fn check_signatures(signatures: &[TxSignature]) -> Result<(), ProveError> {
 }
 
 /// Checks natively what the leaf circuit proves of `signature`, at `signature_index` in its
-/// list: that its key signed its transaction ID. The key's hash is the entry's by
+/// list: that its key signed its transaction hash. The key's hash is the entry's by
 /// construction ([`TxSignature::entry`]).
 ///
 /// # Errors
@@ -412,7 +412,7 @@ fn check_signature(signature_index: usize, signature: &TxSignature) -> Result<()
     }
     signature
         .authorization
-        .verify_tx_signature(&signature.tx_id)
+        .verify_tx_signature(&signature.tx_hash)
         .map_err(|error| ProveError::InvalidSignature {
             signature_index,
             error,

@@ -14,7 +14,7 @@ fn account(scheme: SignatureScheme, seed_byte: u8) -> FakeAccount {
 /// The entry of `signer`'s signature on `transaction`, from the account's own key.
 fn entry(transaction: &Transaction, signer: &FakeAccount) -> AuthorizationEntry {
     AuthorizationEntry {
-        tx_id: transaction.tx_hash(),
+        tx_hash: transaction.tx_hash(),
         key_hash: signer.signing_key().public_key().key_hash(),
     }
 }

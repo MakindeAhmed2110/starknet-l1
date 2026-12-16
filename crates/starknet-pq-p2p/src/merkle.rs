@@ -1,5 +1,5 @@
 //! The transaction-list commitment: a simple Merkle root over a block's ordered transaction
-//! list, each entry a transaction's ID with the hashes of the keys that signed it (design
+//! list, each entry a transaction's hash with the hashes of the keys that signed it (design
 //! §6.1).
 //!
 //! The tree is RFC 6962-shaped: leaves and inner nodes hash under different tags, and an
@@ -130,7 +130,7 @@ pub(crate) fn root_of_path(leaf: &[u8], path: &[PathSibling], tags: ListTags) ->
         })
 }
 
-/// The commitment to `tx_list` in that order: each leaf is an entry's encoding, the ID with
+/// The commitment to `tx_list` in that order: each leaf is an entry's encoding, the hash with
 /// the key hashes of the copy the block holds.
 pub fn tx_list_root(tx_list: &[TxListEntry]) -> Digest {
     let leaves: Vec<Vec<u8>> = tx_list.iter().map(Encode::encode).collect();
@@ -145,10 +145,10 @@ mod tests {
     use crate::hash::TxHash;
     use crate::tx_list_entry::EntryKeys;
 
-    /// The entry of ID `[byte; 32]` signed by the owner's key with hash `[0xaa; 32]` alone.
-    fn id(byte: u8) -> TxListEntry {
+    /// The entry of hash `[byte; 32]` signed by the owner's key with hash `[0xaa; 32]` alone.
+    fn entry(byte: u8) -> TxListEntry {
         TxListEntry {
-            tx_id: TxHash::from([byte; 32]),
+            tx_hash: TxHash::from([byte; 32]),
             keys: EntryKeys::Owner(KeyHash(Digest([0xaa; 32]))),
         }
     }
@@ -156,12 +156,12 @@ mod tests {
     #[test]
     fn empty_list_has_a_constant_root_distinct_from_any_leaf() {
         assert_eq!(tx_list_root(&[]), ledger_hash(EMPTY_TAG, &[]));
-        assert_ne!(tx_list_root(&[]), tx_list_root(&[id(0)]));
+        assert_ne!(tx_list_root(&[]), tx_list_root(&[entry(0)]));
     }
 
     #[test]
     fn single_leaf_root_is_the_hash_of_the_whole_entry() {
-        // The ID, the signer set's byte, then the key hashes of its form.
+        // The hash, the signer set's byte, then the key hashes of its form.
         let cases = [
             (
                 EntryKeys::Owner(KeyHash(Digest([0xaa; 32]))),
@@ -187,7 +187,7 @@ mod tests {
             entry_bytes.push(signer_set_byte);
             entry_bytes.extend(key_hashes.concat());
             assert_eq!(
-                tx_list_root(&[TxListEntry { keys, ..id(1) }]),
+                tx_list_root(&[TxListEntry { keys, ..entry(1) }]),
                 ledger_hash(LEAF_TAG, &[&entry_bytes]),
                 "{keys:?}"
             );
@@ -196,26 +196,29 @@ mod tests {
 
     #[test]
     fn three_leaves_carry_the_odd_leaf_up() {
-        let leaf = |byte| ledger_hash(LEAF_TAG, &[&id(byte).encode()]);
+        let leaf = |byte| ledger_hash(LEAF_TAG, &[&entry(byte).encode()]);
         let node = |left: Digest, right: Digest| {
             ledger_hash(NODE_TAG, &[left.as_bytes(), right.as_bytes()])
         };
         let expected = node(node(leaf(1), leaf(2)), leaf(3));
-        assert_eq!(tx_list_root(&[id(1), id(2), id(3)]), expected);
+        assert_eq!(tx_list_root(&[entry(1), entry(2), entry(3)]), expected);
     }
 
     #[test]
     fn order_matters_and_duplicating_the_last_leaf_changes_the_root() {
-        assert_ne!(tx_list_root(&[id(1), id(2)]), tx_list_root(&[id(2), id(1)]));
         assert_ne!(
-            tx_list_root(&[id(1), id(2), id(3)]),
-            tx_list_root(&[id(1), id(2), id(3), id(3)])
+            tx_list_root(&[entry(1), entry(2)]),
+            tx_list_root(&[entry(2), entry(1)])
+        );
+        assert_ne!(
+            tx_list_root(&[entry(1), entry(2), entry(3)]),
+            tx_list_root(&[entry(1), entry(2), entry(3), entry(3)])
         );
     }
 
     #[test]
     fn leaf_and_node_tags_separate_domains() {
-        // A node over two leaves must not equal a leaf whose id is the leaves' concatenation
+        // A node over two leaves must not equal a leaf whose hash is the leaves' concatenation
         // prefix; checked by construction of distinct tags.
         assert_ne!(LEAF_TAG, NODE_TAG);
         assert_ne!(

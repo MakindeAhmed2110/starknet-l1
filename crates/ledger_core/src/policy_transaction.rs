@@ -159,7 +159,7 @@ impl PolicyBody {
         )
     }
 
-    /// The transaction ID and signing digest. The network comes from the caller.
+    /// The transaction hash and signing digest. The network comes from the caller.
     pub fn action_hash(&self, network: NetworkId) -> TxHash {
         let mut input = network.encode();
         self.encode_to(&mut input);
@@ -221,7 +221,7 @@ impl fmt::Display for PolicyBodyError {
 
 impl std::error::Error for PolicyBodyError {}
 
-/// The signed copy includes both role lists, sender first. Neither list enters the ID.
+/// The signed copy includes both role lists, sender first. Neither list enters the hash.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PolicyTransaction {
     pub body: PolicyBody,
@@ -230,7 +230,7 @@ pub struct PolicyTransaction {
 
 impl PolicyTransaction {
     /// Check the action and all supplied signatures before looking up any accounts.
-    /// The submitter and the node each compute the ID with their own network ID.
+    /// The submitter and the node each compute the transaction hash with their own network ID.
     /// Success does not authorize inclusion. Required counts depend on the policy in force.
     ///
     /// # Errors
@@ -244,14 +244,14 @@ impl PolicyTransaction {
         self.body
             .check(enabled)
             .map_err(PolicyTransactionError::Body)?;
-        let id = self.body.action_hash(network);
+        let tx_hash = self.body.action_hash(network);
         self.authorization
-            .verify_signatures(&id, enabled)
+            .verify_signatures(&tx_hash, enabled)
             .map_err(|error| PolicyTransactionError::Signatures {
                 action: self.body.payload.action(),
                 error,
             })?;
-        Ok(id)
+        Ok(tx_hash)
     }
 }
 

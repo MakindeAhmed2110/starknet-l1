@@ -11,7 +11,7 @@ use crate::node::fast_sync::count_of;
 use crate::rules::ConsensusRules;
 use crate::storage::{BlockStatus, Storage, WriteOp};
 use crate::transaction::{Transaction, TransactionBody};
-use crate::tx_list_entry::listed_tx_ids;
+use crate::tx_list_entry::listed_tx_hashes;
 
 use crate::node::{Action, FIRST_SEEN_RETENTION, Node, Offer, Relay, touched_address};
 
@@ -117,9 +117,9 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         self.chain.best_block(Some(stood_on))
     }
 
-    /// The ordered transaction IDs of a stored block.
-    fn stored_block_tx_ids(&self, block_hash: BlockHash) -> Vec<TxHash> {
-        listed_tx_ids(
+    /// The ordered transaction hashes of a stored block.
+    fn stored_block_tx_hashes(&self, block_hash: BlockHash) -> Vec<TxHash> {
+        listed_tx_hashes(
             &self
                 .storage
                 .block_txs(block_hash)
@@ -127,7 +127,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         )
     }
 
-    /// The stored transactions `tx_ids`, those of a stored block or of the pool, in the same
+    /// The stored transactions `tx_hashes`, those of a stored block or of the pool, in the same
     /// order, each as its body and the keys that signed it: what executing them reads.
     /// The keys of a transaction held with its authorization, which the node verified, are
     /// those of its signatures. One held as its body alone (design §8.7) has the keys its row
@@ -138,10 +138,10 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// transaction is read the same way, for a template.
     pub(crate) fn stored_signed_bodies(
         &self,
-        tx_ids: &[TxHash],
+        tx_hashes: &[TxHash],
     ) -> Vec<(TransactionBody, RecordSigners)> {
         self.storage
-            .signed_bodies(tx_ids)
+            .signed_bodies(tx_hashes)
             .into_iter()
             .map(|signed_body| {
                 signed_body.expect("the transactions of a stored block and of the pool are stored")
@@ -158,7 +158,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             .get(block_hash)
             .expect("the tip is stored")
             .header;
-        let tx_ids = self.stored_block_tx_ids(block_hash);
+        let tx_hashes = self.stored_block_tx_hashes(block_hash);
         // The executor reads no node storage: the undo record is read here and handed to it.
         let undo = self
             .storage
@@ -169,8 +169,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             .extend(undo.rows_before.iter().filter_map(touched_address));
         // The block's entries in the status index are of its transactions and of the
         // transfers its release phase examined, which its list of releases names.
-        let mut transfer_ids = tx_ids.clone();
-        transfer_ids.extend(
+        let mut transfer_hashes = tx_hashes.clone();
+        transfer_hashes.extend(
             self.storage
                 .block_releases(block_hash)
                 .expect(
@@ -178,9 +178,9 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                      releases",
                 )
                 .iter()
-                .map(|release| release.tx_id),
+                .map(|release| release.tx_hash),
         );
-        let mut ops = self.executor.revert(&header, undo, &transfer_ids);
+        let mut ops = self.executor.revert(&header, undo, &transfer_hashes);
         self.undone_since_tip_change = true;
         // What the block takes with it of the proven chain (design §8.6), in the same write.
         let proven_drops = self.proven_drops_at_disconnect(tip.height);
@@ -195,8 +195,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             self.proven_chain_cut_back();
         }
         self.metrics.blocks_disconnected += 1;
-        self.metrics.txs_disconnected += count_of(tx_ids.len());
-        self.returning.extend(tx_ids);
+        self.metrics.txs_disconnected += count_of(tx_hashes.len());
+        self.returning.extend(tx_hashes);
     }
 
     /// E4: applies a stored child of the tip, which is its state validation, and makes it the
@@ -209,12 +209,12 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             .storage
             .block_txs(block_hash)
             .expect("a stored block's transaction list is stored with it");
-        let tx_ids = listed_tx_ids(&tx_list);
+        let tx_hashes = listed_tx_hashes(&tx_list);
         // The block executes under the keys its list names, which its commitment covers,
         // whatever the keys of the `txs` rows of its transactions (design §4.4 step 3).
         let bodies: Vec<TransactionBody> = self
             .storage
-            .tx_bodies(&tx_ids)
+            .tx_bodies(&tx_hashes)
             .into_iter()
             .map(|body| body.expect("the transactions of a stored block are stored"))
             .collect();
@@ -249,15 +249,15 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         ops.push(WriteOp::ConnectTip {
             tip: self.chain.tip(),
         });
-        for tx_id in tx_ids.iter().copied() {
-            if self.pool.remove(tx_id).is_some() {
-                ops.push(WriteOp::DeletePoolMember { tx_id });
+        for tx_hash in tx_hashes.iter().copied() {
+            if self.pool.remove(tx_hash).is_some() {
+                ops.push(WriteOp::DeletePoolMember { tx_hash });
             }
-            self.waiting.remove(tx_id);
+            self.waiting.remove(tx_hash);
         }
         self.storage.write(ops);
         self.metrics.blocks_connected += 1;
-        self.metrics.txs_connected += count_of(tx_ids.len());
+        self.metrics.txs_connected += count_of(tx_hashes.len());
         self.metrics.count_releases(&applied.releases);
         true
     }
@@ -295,11 +295,11 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         // transactions that no block of the new chain includes; together, in nonce order.
         let mut returning: BTreeMap<Address, Vec<Transaction>> = BTreeMap::new();
         let mut seen: HashSet<TxHash> = HashSet::new();
-        for tx_id in std::mem::take(&mut self.returning) {
-            if !seen.insert(tx_id) || self.pool.contains(tx_id) || self.is_included(tx_id) {
+        for tx_hash in std::mem::take(&mut self.returning) {
+            if !seen.insert(tx_hash) || self.pool.contains(tx_hash) || self.is_included(tx_hash) {
                 continue;
             }
-            if let Some(transaction) = self.storage.tx(tx_id) {
+            if let Some(transaction) = self.storage.tx(tx_hash) {
                 returning
                     .entry(transaction.sender())
                     .or_default()
@@ -400,13 +400,13 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         // the sender's takes the slot only by the replacement margin, as on arrival.
         offers.sort_by_key(|(transaction, _)| {
             let body = transaction.action_body();
-            let tx_id = transaction.tx_hash();
-            let is_not_the_pool_tx = pool_tx != Some(tx_id);
+            let tx_hash = transaction.tx_hash();
+            let is_not_the_pool_tx = pool_tx != Some(tx_hash);
             (
                 body.nonce,
                 is_not_the_pool_tx,
                 core::cmp::Reverse(body.priority),
-                tx_id,
+                tx_hash,
             )
         });
         for (transaction, offer) in offers {

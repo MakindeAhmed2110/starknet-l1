@@ -129,28 +129,28 @@ pub const STANDARD_PROOF_FORMAT: u8 = 0;
 /// Domain tag of the digest of a list of entries (design §8.1).
 pub const AUTHORIZATION_LIST_TAG: DomainTag = DomainTag::new("SNPQ/AUTHORIZATION-LIST/v0");
 
-/// Bytes one entry adds to the digest's preimage: the transaction ID, then the key hash.
+/// Bytes one entry adds to the digest's preimage: the transaction hash, then the key hash.
 pub const AUTHORIZATION_ENTRY_BYTES: usize = 2 * DIGEST_LEN;
 
 /// What a proof states of one signature (design §8.1): a key with hash `key_hash` signed the
-/// transaction `tx_id`. The key hash is the one an account's definition holds in the state.
+/// transaction `tx_hash`. The key hash is the one an account's definition holds in the state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct AuthorizationEntry {
-    pub tx_id: TxHash,
+    pub tx_hash: TxHash,
     pub key_hash: KeyHash,
 }
 
 impl AuthorizationEntry {
-    /// The entry's preimage bytes: the transaction ID's 32 bytes, then the key hash's 32.
+    /// The entry's preimage bytes: the transaction hash's 32 bytes, then the key hash's 32.
     pub fn to_bytes(&self) -> [u8; AUTHORIZATION_ENTRY_BYTES] {
         let mut bytes = [0; AUTHORIZATION_ENTRY_BYTES];
-        bytes[..DIGEST_LEN].copy_from_slice(self.tx_id.as_bytes());
+        bytes[..DIGEST_LEN].copy_from_slice(self.tx_hash.as_bytes());
         bytes[DIGEST_LEN..].copy_from_slice(self.key_hash.as_bytes());
         bytes
     }
 }
 
-/// H([`AUTHORIZATION_LIST_TAG`], `tx_id_1 || key_hash_1 || … || tx_id_n || key_hash_n`), over
+/// H([`AUTHORIZATION_LIST_TAG`], `tx_hash_1 || key_hash_1 || … || tx_hash_n || key_hash_n`), over
 /// `entries` in order: the output of a proof's leaf over them (design §8.1). Every entry is
 /// [`AUTHORIZATION_ENTRY_BYTES`] long, so the concatenation fixes the list.
 pub fn authorization_list_hash(entries: &[AuthorizationEntry]) -> Digest {

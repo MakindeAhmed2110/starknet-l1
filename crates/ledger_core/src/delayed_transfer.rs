@@ -106,7 +106,7 @@ impl std::error::Error for DelayedTransferError {}
 /// transaction carries them in. A transfer to one recipient is 130 bytes.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct DelayedTransfer {
-    tx_id: TxHash,
+    tx_hash: TxHash,
     sender: Address,
     requested_at: u64,
     cancel_count: u64,
@@ -122,7 +122,7 @@ impl DelayedTransfer {
     /// [`DelayedTransferError::MoreRecordsThanTransfers`] when `num_records_paid_for` is above
     /// the number of `transfers`.
     pub fn new(
-        tx_id: TxHash,
+        tx_hash: TxHash,
         sender: Address,
         requested_at: u64,
         cancel_count: u64,
@@ -133,7 +133,7 @@ impl DelayedTransfer {
             return Err(DelayedTransferError::MoreRecordsThanTransfers);
         }
         Ok(Self {
-            tx_id,
+            tx_hash,
             sender,
             requested_at,
             cancel_count,
@@ -142,9 +142,9 @@ impl DelayedTransfer {
         })
     }
 
-    /// The ID of the transaction that requested the transfer.
-    pub const fn tx_id(&self) -> TxHash {
-        self.tx_id
+    /// The hash of the transaction that requested the transfer.
+    pub const fn tx_hash(&self) -> TxHash {
+        self.tx_hash
     }
 
     /// The account that requested the transfer, which pays its amounts at the release.
@@ -178,7 +178,7 @@ impl DelayedTransfer {
 
 impl Encode for DelayedTransfer {
     fn encode_to(&self, out: &mut Vec<u8>) {
-        self.tx_id.encode_to(out);
+        self.tx_hash.encode_to(out);
         self.sender.encode_to(out);
         self.requested_at.encode_to(out);
         self.cancel_count.encode_to(out);
@@ -189,14 +189,14 @@ impl Encode for DelayedTransfer {
 
 impl Decode for DelayedTransfer {
     fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let tx_id = TxHash::decode_from(reader)?;
+        let tx_hash = TxHash::decode_from(reader)?;
         let sender = Address::decode_from(reader)?;
         let requested_at = read_block_timestamp(reader, "DelayedTransfer")?;
         let cancel_count = reader.read_u64()?;
         let num_records_paid_for = reader.read_u8()?;
         let transfers = Transfers::decode_named(reader, "DelayedTransfer.transfers")?;
         Self::new(
-            tx_id,
+            tx_hash,
             sender,
             requested_at,
             cancel_count,

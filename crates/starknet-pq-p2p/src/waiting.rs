@@ -29,13 +29,13 @@ pub struct WaitingTx {
     pub received: u64,
 }
 
-/// The waiting transactions by ID, and the IDs of each sender's. Nothing reads them in nonce
+/// The waiting transactions by hash, and the hashes of each sender's. Nothing reads them in nonce
 /// order: the one caller that takes a sender's transactions sorts them itself.
 #[derive(Debug)]
 pub struct Waiting {
     limits: WaitingLimits,
-    by_id: HashMap<TxHash, WaitingTx>,
-    /// Sender → the IDs of its waiting transactions. A sender with none has no entry.
+    by_hash: HashMap<TxHash, WaitingTx>,
+    /// Sender → the hashes of its waiting transactions. A sender with none has no entry.
     by_sender: HashMap<Address, Vec<TxHash>>,
 }
 
@@ -43,7 +43,7 @@ impl Waiting {
     pub fn new(limits: WaitingLimits) -> Self {
         Self {
             limits,
-            by_id: HashMap::new(),
+            by_hash: HashMap::new(),
             by_sender: HashMap::new(),
         }
     }
@@ -53,19 +53,21 @@ impl Waiting {
     }
 
     pub fn len(&self) -> usize {
-        self.by_id.len()
+        self.by_hash.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.by_id.is_empty()
+        self.by_hash.is_empty()
     }
 
-    pub fn contains(&self, tx_id: TxHash) -> bool {
-        self.by_id.contains_key(&tx_id)
+    pub fn contains(&self, tx_hash: TxHash) -> bool {
+        self.by_hash.contains_key(&tx_hash)
     }
 
-    pub fn get(&self, tx_id: TxHash) -> Option<&Transaction> {
-        self.by_id.get(&tx_id).map(|waiting| &waiting.transaction)
+    pub fn get(&self, tx_hash: TxHash) -> Option<&Transaction> {
+        self.by_hash
+            .get(&tx_hash)
+            .map(|waiting| &waiting.transaction)
     }
 
     /// Whether `sender` has any waiting transaction.
@@ -82,13 +84,13 @@ impl Waiting {
     /// already here or the cache is full. The cache lists it under `sender` and does not read
     /// the sender from the transaction.
     pub fn insert(&mut self, transaction: Transaction, sender: Address, received: u64) -> bool {
-        let tx_id = transaction.tx_hash();
-        if self.by_id.contains_key(&tx_id) || self.by_id.len() >= self.limits.max_txs {
+        let tx_hash = transaction.tx_hash();
+        if self.by_hash.contains_key(&tx_hash) || self.by_hash.len() >= self.limits.max_txs {
             return false;
         }
-        self.by_sender.entry(sender).or_default().push(tx_id);
-        self.by_id.insert(
-            tx_id,
+        self.by_sender.entry(sender).or_default().push(tx_hash);
+        self.by_hash.insert(
+            tx_hash,
             WaitingTx {
                 transaction,
                 sender,
@@ -98,12 +100,12 @@ impl Waiting {
         true
     }
 
-    pub fn remove(&mut self, tx_id: TxHash) -> Option<WaitingTx> {
-        let removed = self.by_id.remove(&tx_id)?;
+    pub fn remove(&mut self, tx_hash: TxHash) -> Option<WaitingTx> {
+        let removed = self.by_hash.remove(&tx_hash)?;
         let sender = removed.sender;
-        if let Some(tx_ids) = self.by_sender.get_mut(&sender) {
-            tx_ids.retain(|waiting_id| *waiting_id != tx_id);
-            if tx_ids.is_empty() {
+        if let Some(tx_hashes) = self.by_sender.get_mut(&sender) {
+            tx_hashes.retain(|waiting_hash| *waiting_hash != tx_hash);
+            if tx_hashes.is_empty() {
                 self.by_sender.remove(&sender);
             }
         }
@@ -116,20 +118,20 @@ impl Waiting {
             .remove(&sender)
             .unwrap_or_default()
             .into_iter()
-            .filter_map(|tx_id| self.by_id.remove(&tx_id))
+            .filter_map(|tx_hash| self.by_hash.remove(&tx_hash))
             .collect()
     }
 
     /// Drops every entry received before `cutoff` (design §5.3 E6, Age). Returns how many.
     pub fn drop_received_before(&mut self, cutoff: u64) -> usize {
         let old: Vec<TxHash> = self
-            .by_id
+            .by_hash
             .iter()
             .filter(|(_, waiting)| waiting.received < cutoff)
-            .map(|(tx_id, _)| *tx_id)
+            .map(|(tx_hash, _)| *tx_hash)
             .collect();
-        for tx_id in &old {
-            self.remove(*tx_id);
+        for tx_hash in &old {
+            self.remove(*tx_hash);
         }
         old.len()
     }

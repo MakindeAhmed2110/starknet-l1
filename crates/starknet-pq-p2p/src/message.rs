@@ -1,6 +1,6 @@
 //! The messages peers exchange (design §2.0), and their encoding.
 //!
-//! `NotFound` travels inside the `Txs` and `BlockTxIds` replies. Each message is a tag byte
+//! `NotFound` travels inside the `Txs` and `BlockTxHashes` replies. Each message is a tag byte
 //! followed by its fields.
 
 use crate::block::{BlockHeader, HeaderWithAuxPow, MAX_TXS_PER_BLOCK_WIRE, RelayedBlock};
@@ -18,14 +18,14 @@ use starknet_pq_authorization_proof::MAX_AUTHORIZATION_PROOF_BYTES;
 use starknet_pq_pow::aux_pow::AuxPow;
 use starknet_pq_pow::work::Work;
 
-/// Most transaction IDs in one `TxAnnounce`.
-pub const MAX_TX_IDS_PER_ANNOUNCE: usize = 1_024;
-/// Most transaction IDs in one `GetTxs`, and most entries in one `GetListedTxs`, and so most
+/// Most transaction hashes in one `TxAnnounce`.
+pub const MAX_TX_HASHES_PER_ANNOUNCE: usize = 1_024;
+/// Most transaction hashes in one `GetTxs`, and most entries in one `GetListedTxs`, and so most
 /// transactions in one `Txs` reply. A block with more transactions is fetched in several
 /// requests.
-pub const MAX_TX_IDS_PER_REQUEST: usize = 32;
-/// Most block hashes in one `GetBlockTxIds`.
-pub const MAX_BLOCKS_PER_TX_IDS_REQUEST: usize = 8;
+pub const MAX_TX_HASHES_PER_REQUEST: usize = 32;
+/// Most block hashes in one `GetBlockTxHashes`.
+pub const MAX_BLOCKS_PER_TX_HASHES_REQUEST: usize = 8;
 /// Most hashes in a block locator: 10 dense entries plus a doubling walk (design §3.2) stay far
 /// below this for any reachable height.
 pub const MAX_LOCATOR_HASHES: usize = 128;
@@ -93,7 +93,7 @@ fn decode_flag(reader: &mut Reader<'_>, type_name: &'static str) -> Result<bool,
 }
 
 /// The reply to `GetTxs` or `GetListedTxs`: the requested transactions the sender holds
-/// verified, and the IDs of those it does not hold (for `GetListedTxs`, of the entries whose copy
+/// verified, and the hashes of those it does not hold (for `GetListedTxs`, of the entries whose copy
 /// it does not hold).
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct TxsReply {
@@ -111,15 +111,15 @@ impl Encode for TxsReply {
 impl Decode for TxsReply {
     fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Ok(Self {
-            txs: decode_list(reader, "TxsReply.txs", MAX_TX_IDS_PER_REQUEST)?,
-            not_found: decode_list(reader, "TxsReply.not_found", MAX_TX_IDS_PER_REQUEST)?,
+            txs: decode_list(reader, "TxsReply.txs", MAX_TX_HASHES_PER_REQUEST)?,
+            not_found: decode_list(reader, "TxsReply.not_found", MAX_TX_HASHES_PER_REQUEST)?,
         })
     }
 }
 
 /// The reply to `GetBodies`: the bodies of the requested transactions the sender holds, without
-/// their authorizations, and the IDs it does not hold (design §8.7). A body is checked by its
-/// hash, which is the transaction's ID.
+/// their authorizations, and the hashes it does not hold (design §8.7). A body is checked by its
+/// hash, which must be one of the hashes `GetBodies` asked for.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct BodiesReply {
     pub bodies: Vec<TransactionBody>,
@@ -136,41 +136,41 @@ impl Encode for BodiesReply {
 impl Decode for BodiesReply {
     fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Ok(Self {
-            bodies: decode_list(reader, "BodiesReply.bodies", MAX_TX_IDS_PER_REQUEST)?,
-            not_found: decode_list(reader, "BodiesReply.not_found", MAX_TX_IDS_PER_REQUEST)?,
+            bodies: decode_list(reader, "BodiesReply.bodies", MAX_TX_HASHES_PER_REQUEST)?,
+            not_found: decode_list(reader, "BodiesReply.not_found", MAX_TX_HASHES_PER_REQUEST)?,
         })
     }
 }
 
-/// The reply to `GetBlockTxIds`: the ordered transaction list of each requested block the
-/// sender holds, each transaction's ID with the hashes of the keys that signed the block's copy,
+/// The reply to `GetBlockTxHashes`: the ordered transaction list of each requested block the
+/// sender holds, each transaction's hash with the hashes of the keys that signed the block's copy,
 /// and the hashes of the blocks it does not hold. The receiver checks each list against the
 /// header's commitment.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
-pub struct BlockTxIdsReply {
-    pub blocks: Vec<BlockTxIds>,
+pub struct BlockTxHashesReply {
+    pub blocks: Vec<BlockTxHashes>,
     pub not_found: Vec<BlockHash>,
 }
 
-impl Encode for BlockTxIdsReply {
+impl Encode for BlockTxHashesReply {
     fn encode_to(&self, out: &mut Vec<u8>) {
         encode_list(&self.blocks, out);
         encode_list(&self.not_found, out);
     }
 }
 
-impl Decode for BlockTxIdsReply {
+impl Decode for BlockTxHashesReply {
     fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Ok(Self {
             blocks: decode_list(
                 reader,
-                "BlockTxIdsReply.blocks",
-                MAX_BLOCKS_PER_TX_IDS_REQUEST,
+                "BlockTxHashesReply.blocks",
+                MAX_BLOCKS_PER_TX_HASHES_REQUEST,
             )?,
             not_found: decode_list(
                 reader,
-                "BlockTxIdsReply.not_found",
-                MAX_BLOCKS_PER_TX_IDS_REQUEST,
+                "BlockTxHashesReply.not_found",
+                MAX_BLOCKS_PER_TX_HASHES_REQUEST,
             )?,
         })
     }
@@ -178,23 +178,23 @@ impl Decode for BlockTxIdsReply {
 
 /// One block's transaction list.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct BlockTxIds {
+pub struct BlockTxHashes {
     pub block_hash: BlockHash,
     pub tx_list: Vec<TxListEntry>,
 }
 
-impl Encode for BlockTxIds {
+impl Encode for BlockTxHashes {
     fn encode_to(&self, out: &mut Vec<u8>) {
         self.block_hash.encode_to(out);
         encode_list(&self.tx_list, out);
     }
 }
 
-impl Decode for BlockTxIds {
+impl Decode for BlockTxHashes {
     fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Ok(Self {
             block_hash: BlockHash::decode_from(reader)?,
-            tx_list: decode_list(reader, "BlockTxIds.tx_list", MAX_TXS_PER_BLOCK_WIRE)?,
+            tx_list: decode_list(reader, "BlockTxHashes.tx_list", MAX_TXS_PER_BLOCK_WIRE)?,
         })
     }
 }
@@ -228,9 +228,9 @@ impl Decode for GetHeaders {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Message {
     Handshake(Handshake),
-    /// The sender holds these transactions, verified. At most [`MAX_TX_IDS_PER_ANNOUNCE`].
+    /// The sender holds these transactions, verified. At most [`MAX_TX_HASHES_PER_ANNOUNCE`].
     TxAnnounce(Vec<TxHash>),
-    /// At most [`MAX_TX_IDS_PER_REQUEST`] IDs.
+    /// At most [`MAX_TX_HASHES_PER_REQUEST`] hashes.
     GetTxs(Vec<TxHash>),
     Txs(TxsReply),
     BlockAnnounce(RelayedBlock),
@@ -238,11 +238,11 @@ pub enum Message {
     /// At most [`MAX_HEADERS_PER_MESSAGE`] headers, each with its AuxPoW, without their
     /// transaction lists.
     Headers(Vec<HeaderWithAuxPow>),
-    /// At most [`MAX_BLOCKS_PER_TX_IDS_REQUEST`] block hashes.
-    GetBlockTxIds(Vec<BlockHash>),
-    BlockTxIds(BlockTxIdsReply),
+    /// At most [`MAX_BLOCKS_PER_TX_HASHES_REQUEST`] block hashes.
+    GetBlockTxHashes(Vec<BlockHash>),
+    BlockTxHashes(BlockTxHashesReply),
     /// The bodies of these transactions, without their authorizations (design §8.7). At most
-    /// [`MAX_TX_IDS_PER_REQUEST`] IDs.
+    /// [`MAX_TX_HASHES_PER_REQUEST`] hashes.
     GetBodies(Vec<TxHash>),
     Bodies(BodiesReply),
     /// The ranges of the replier's proven chain that start after this block, up to its next
@@ -251,8 +251,8 @@ pub enum Message {
     ProvenRanges(ProvenRangesReply),
     /// The copies of these transactions signed by the keys each entry names, as a block lists
     /// them (design §2.3): a peer answers with each such copy it holds, in a `Txs` reply, or
-    /// with its ID in `not_found`, and with no copy of other keys. At most
-    /// [`MAX_TX_IDS_PER_REQUEST`] entries.
+    /// with its hash in `not_found`, and with no copy of other keys. At most
+    /// [`MAX_TX_HASHES_PER_REQUEST`] entries.
     GetListedTxs(Vec<TxListEntry>),
 }
 
@@ -264,8 +264,8 @@ impl Message {
     const BLOCK_ANNOUNCE_TAG: u8 = 4;
     const GET_HEADERS_TAG: u8 = 5;
     const HEADERS_TAG: u8 = 6;
-    const GET_BLOCK_TX_IDS_TAG: u8 = 7;
-    const BLOCK_TX_IDS_TAG: u8 = 8;
+    const GET_BLOCK_TX_HASHES_TAG: u8 = 7;
+    const BLOCK_TX_HASHES_TAG: u8 = 8;
     const GET_BODIES_TAG: u8 = 9;
     const BODIES_TAG: u8 = 10;
     const GET_PROVEN_RANGES_TAG: u8 = 11;
@@ -275,7 +275,7 @@ impl Message {
     /// The connection this message travels on.
     pub const fn channel(&self) -> Channel {
         match self {
-            Self::Txs(_) | Self::BlockTxIds(_) | Self::Bodies(_) | Self::ProvenRanges(_) => {
+            Self::Txs(_) | Self::BlockTxHashes(_) | Self::Bodies(_) | Self::ProvenRanges(_) => {
                 Channel::Bulk
             }
             _ => Channel::Control,
@@ -291,8 +291,8 @@ impl Message {
         "BlockAnnounce",
         "GetHeaders",
         "Headers",
-        "GetBlockTxIds",
-        "BlockTxIds",
+        "GetBlockTxHashes",
+        "BlockTxHashes",
         "GetBodies",
         "Bodies",
         "GetProvenRanges",
@@ -310,8 +310,8 @@ impl Message {
             Self::BlockAnnounce(_) => Self::BLOCK_ANNOUNCE_TAG,
             Self::GetHeaders(_) => Self::GET_HEADERS_TAG,
             Self::Headers(_) => Self::HEADERS_TAG,
-            Self::GetBlockTxIds(_) => Self::GET_BLOCK_TX_IDS_TAG,
-            Self::BlockTxIds(_) => Self::BLOCK_TX_IDS_TAG,
+            Self::GetBlockTxHashes(_) => Self::GET_BLOCK_TX_HASHES_TAG,
+            Self::BlockTxHashes(_) => Self::BLOCK_TX_HASHES_TAG,
             Self::GetBodies(_) => Self::GET_BODIES_TAG,
             Self::Bodies(_) => Self::BODIES_TAG,
             Self::GetProvenRanges(_) => Self::GET_PROVEN_RANGES_TAG,
@@ -333,13 +333,13 @@ impl Encode for Message {
                 out.push(Self::HANDSHAKE_TAG);
                 handshake.encode_to(out);
             }
-            Self::TxAnnounce(tx_ids) => {
+            Self::TxAnnounce(tx_hashes) => {
                 out.push(Self::TX_ANNOUNCE_TAG);
-                encode_list(tx_ids, out);
+                encode_list(tx_hashes, out);
             }
-            Self::GetTxs(tx_ids) => {
+            Self::GetTxs(tx_hashes) => {
                 out.push(Self::GET_TXS_TAG);
-                encode_list(tx_ids, out);
+                encode_list(tx_hashes, out);
             }
             Self::Txs(reply) => {
                 out.push(Self::TXS_TAG);
@@ -357,17 +357,17 @@ impl Encode for Message {
                 out.push(Self::HEADERS_TAG);
                 encode_list(headers, out);
             }
-            Self::GetBlockTxIds(block_hashes) => {
-                out.push(Self::GET_BLOCK_TX_IDS_TAG);
+            Self::GetBlockTxHashes(block_hashes) => {
+                out.push(Self::GET_BLOCK_TX_HASHES_TAG);
                 encode_list(block_hashes, out);
             }
-            Self::BlockTxIds(reply) => {
-                out.push(Self::BLOCK_TX_IDS_TAG);
+            Self::BlockTxHashes(reply) => {
+                out.push(Self::BLOCK_TX_HASHES_TAG);
                 reply.encode_to(out);
             }
-            Self::GetBodies(tx_ids) => {
+            Self::GetBodies(tx_hashes) => {
                 out.push(Self::GET_BODIES_TAG);
-                encode_list(tx_ids, out);
+                encode_list(tx_hashes, out);
             }
             Self::Bodies(reply) => {
                 out.push(Self::BODIES_TAG);
@@ -393,11 +393,13 @@ impl Decode for Message {
     fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Ok(match reader.read_u8()? {
             Self::HANDSHAKE_TAG => Self::Handshake(Handshake::decode_from(reader)?),
-            Self::TX_ANNOUNCE_TAG => {
-                Self::TxAnnounce(decode_list(reader, "TxAnnounce", MAX_TX_IDS_PER_ANNOUNCE)?)
-            }
+            Self::TX_ANNOUNCE_TAG => Self::TxAnnounce(decode_list(
+                reader,
+                "TxAnnounce",
+                MAX_TX_HASHES_PER_ANNOUNCE,
+            )?),
             Self::GET_TXS_TAG => {
-                Self::GetTxs(decode_list(reader, "GetTxs", MAX_TX_IDS_PER_REQUEST)?)
+                Self::GetTxs(decode_list(reader, "GetTxs", MAX_TX_HASHES_PER_REQUEST)?)
             }
             Self::TXS_TAG => Self::Txs(TxsReply::decode_from(reader)?),
             Self::BLOCK_ANNOUNCE_TAG => Self::BlockAnnounce(RelayedBlock::decode_from(reader)?),
@@ -405,21 +407,25 @@ impl Decode for Message {
             Self::HEADERS_TAG => {
                 Self::Headers(decode_list(reader, "Headers", MAX_HEADERS_PER_MESSAGE)?)
             }
-            Self::GET_BLOCK_TX_IDS_TAG => Self::GetBlockTxIds(decode_list(
+            Self::GET_BLOCK_TX_HASHES_TAG => Self::GetBlockTxHashes(decode_list(
                 reader,
-                "GetBlockTxIds",
-                MAX_BLOCKS_PER_TX_IDS_REQUEST,
+                "GetBlockTxHashes",
+                MAX_BLOCKS_PER_TX_HASHES_REQUEST,
             )?),
-            Self::BLOCK_TX_IDS_TAG => Self::BlockTxIds(BlockTxIdsReply::decode_from(reader)?),
+            Self::BLOCK_TX_HASHES_TAG => {
+                Self::BlockTxHashes(BlockTxHashesReply::decode_from(reader)?)
+            }
             Self::GET_BODIES_TAG => {
-                Self::GetBodies(decode_list(reader, "GetBodies", MAX_TX_IDS_PER_REQUEST)?)
+                Self::GetBodies(decode_list(reader, "GetBodies", MAX_TX_HASHES_PER_REQUEST)?)
             }
             Self::BODIES_TAG => Self::Bodies(BodiesReply::decode_from(reader)?),
             Self::GET_PROVEN_RANGES_TAG => Self::GetProvenRanges(BlockHash::decode_from(reader)?),
             Self::PROVEN_RANGES_TAG => Self::ProvenRanges(ProvenRangesReply::decode_from(reader)?),
-            Self::GET_LISTED_TXS_TAG => {
-                Self::GetListedTxs(decode_list(reader, "GetListedTxs", MAX_TX_IDS_PER_REQUEST)?)
-            }
+            Self::GET_LISTED_TXS_TAG => Self::GetListedTxs(decode_list(
+                reader,
+                "GetListedTxs",
+                MAX_TX_HASHES_PER_REQUEST,
+            )?),
             tag => {
                 return Err(DecodeError::UnknownTag {
                     type_name: "Message",
@@ -433,20 +439,20 @@ impl Decode for Message {
 /// Longest encoded `Txs` reply, in bytes.
 pub const MAX_TXS_REPLY_BYTES: usize = 1
     + 4
-    + MAX_TX_IDS_PER_REQUEST * Transaction::MAX_ENCODED_BYTES
+    + MAX_TX_HASHES_PER_REQUEST * Transaction::MAX_ENCODED_BYTES
     + 4
-    + MAX_TX_IDS_PER_REQUEST * 32;
+    + MAX_TX_HASHES_PER_REQUEST * 32;
 /// Longest encoded `Headers` reply, in bytes: every AuxPoW at its largest, about 37 MB. An AuxPoW a
 /// simulated miner makes is under 250 bytes.
 pub const MAX_HEADERS_REPLY_BYTES: usize =
     1 + 4 + MAX_HEADERS_PER_MESSAGE * HeaderWithAuxPow::MAX_ENCODED_BYTES;
-/// Longest encoded `BlockTxIds` reply, in bytes.
-pub const MAX_BLOCK_TX_IDS_REPLY_BYTES: usize = 1
+/// Longest encoded `BlockTxHashes` reply, in bytes.
+pub const MAX_BLOCK_TX_HASHES_REPLY_BYTES: usize = 1
     + 4
-    + MAX_BLOCKS_PER_TX_IDS_REQUEST
+    + MAX_BLOCKS_PER_TX_HASHES_REQUEST
         * (32 + 4 + MAX_TXS_PER_BLOCK_WIRE * TxListEntry::MAX_ENCODED_BYTES)
     + 4
-    + MAX_BLOCKS_PER_TX_IDS_REQUEST * 32;
+    + MAX_BLOCKS_PER_TX_HASHES_REQUEST * 32;
 /// Longest encoded `BlockAnnounce`, in bytes.
 pub const MAX_BLOCK_ANNOUNCE_BYTES: usize = 1
     + BlockHeader::ENCODED_BYTES
@@ -456,7 +462,7 @@ pub const MAX_BLOCK_ANNOUNCE_BYTES: usize = 1
 
 /// Longest encoded `Bodies` reply, in bytes.
 pub const MAX_BODIES_REPLY_BYTES: usize =
-    1 + 4 + MAX_TX_IDS_PER_REQUEST * MAX_TX_BODY_BYTES + 4 + MAX_TX_IDS_PER_REQUEST * 32;
+    1 + 4 + MAX_TX_HASHES_PER_REQUEST * MAX_TX_BODY_BYTES + 4 + MAX_TX_HASHES_PER_REQUEST * 32;
 
 /// Longest encoded `ProvenRanges` reply, in bytes: every range with its hash and its count,
 /// every record at its three bytes, and a proof at the most bytes.
@@ -471,7 +477,7 @@ pub const MAX_PROVEN_RANGES_REPLY_BYTES: usize = 1
 // Every message's worst case fits one frame.
 const _: () = assert!(MAX_TXS_REPLY_BYTES <= MAX_MESSAGE_BYTES);
 const _: () = assert!(MAX_HEADERS_REPLY_BYTES <= MAX_MESSAGE_BYTES);
-const _: () = assert!(MAX_BLOCK_TX_IDS_REPLY_BYTES <= MAX_MESSAGE_BYTES);
+const _: () = assert!(MAX_BLOCK_TX_HASHES_REPLY_BYTES <= MAX_MESSAGE_BYTES);
 const _: () = assert!(MAX_BLOCK_ANNOUNCE_BYTES <= MAX_MESSAGE_BYTES);
 const _: () = assert!(MAX_BODIES_REPLY_BYTES <= MAX_MESSAGE_BYTES);
 const _: () = assert!(MAX_PROVEN_RANGES_REPLY_BYTES <= MAX_MESSAGE_BYTES);

@@ -154,7 +154,7 @@ impl ApiError {
                 Some(json!({ "expected_nonce": expected_nonce }))
             }
             Self::MarginNotMet { pool_tx } => Some(json!({
-                "pool_tx": pool_tx.map(|tx_id| to_hex(tx_id.as_bytes())),
+                "pool_tx": pool_tx.map(|tx_hash| to_hex(tx_hash.as_bytes())),
             })),
             Self::RuleNotMet { rule } => Some(json!({ "rule": rule })),
             Self::ChangeWeakerThanPending { pending_signer_set } => Some(json!({

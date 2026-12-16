@@ -518,7 +518,7 @@ fn test_a_body_shows_its_metadata_as_hex_and_none_as_null() {
 #[test]
 fn test_a_transactions_key_hashes_name_the_keys_of_its_signer_set() {
     let owner_alone = TxListEntry {
-        tx_id: TxHash::from([1; 32]),
+        tx_hash: TxHash::from([1; 32]),
         keys: EntryKeys::Owner(KeyHash::from([0xc1; 32])),
     };
     assert_eq!(
@@ -552,7 +552,7 @@ fn a_block_lists_its_hashes_and_its_bodies_only_when_asked() {
     let contents = |bodies| BlockContents {
         bodies,
         ..block_contents(vec![TxListEntry {
-            tx_id: body.tx_hash(),
+            tx_hash: body.tx_hash(),
             keys: EntryKeys::Both {
                 owner: KeyHash::from([0xc1; 32]),
                 custodian: KeyHash::from([0xc2; 32]),
@@ -633,7 +633,7 @@ fn test_each_transfer_of_a_block_on_the_chain_shows_whether_it_was_paid_or_queue
             bodies
                 .iter()
                 .map(|body| TxListEntry {
-                    tx_id: body.tx_hash(),
+                    tx_hash: body.tx_hash(),
                     keys: EntryKeys::Owner(KeyHash::from([0xc1; 32])),
                 })
                 .collect(),
@@ -670,8 +670,8 @@ fn test_each_transfer_of_a_block_on_the_chain_shows_whether_it_was_paid_or_queue
 
 #[test]
 fn test_a_block_lists_only_final_releases_in_commitment_order_when_asked() {
-    let release = |tx_id: u8, effect| ReleaseListEntry {
-        tx_id: TxHash(Digest([tx_id; 32])),
+    let release = |tx_hash: u8, effect| ReleaseListEntry {
+        tx_hash: TxHash(Digest([tx_hash; 32])),
         effect,
     };
     let releases = vec![
@@ -697,9 +697,9 @@ fn test_a_block_lists_only_final_releases_in_commitment_order_when_asked() {
     // Asked for, and held: each in order, with what became of it.
     let mut with = without.clone();
     with["releases"] = json!([
-        {"tx_id": hex_of(0xd1), "outcome": "accepted"},
-        {"tx_id": hex_of(0xd3), "outcome": "rejected"},
-        {"tx_id": hex_of(0xd4), "outcome": "rejected"},
+        {"tx_hash": hex_of(0xd1), "outcome": "accepted"},
+        {"tx_hash": hex_of(0xd3), "outcome": "rejected"},
+        {"tx_hash": hex_of(0xd4), "outcome": "rejected"},
     ]);
     assert_eq!(
         serde_json::to_value(BlockResult::new(&contents(Ok(Some(releases))), RELEASES).unwrap())
@@ -769,7 +769,7 @@ fn a_block_without_its_raw_form_serializes_to_the_bytes_it_did_before_there_was_
     let contents = BlockContents {
         releases: Ok(Some(Vec::new())),
         ..block_contents(vec![TxListEntry {
-            tx_id: TxHash(Digest([0xd1; 32])),
+            tx_hash: TxHash(Digest([0xd1; 32])),
             keys: EntryKeys::Owner(KeyHash::from([0xc1; 32])),
         }])
     };
@@ -976,13 +976,13 @@ fn aux_pow_of(contents: &BlockContents) -> AuxPow {
         .unwrap()
 }
 
-/// A stored block with `header` under its own hash and `bodies`, each listed under its own ID,
+/// A stored block with `header` under its own hash and `bodies`, each listed under its own hash,
 /// read with its bodies.
 fn block_of(header: BlockHeader, bodies: Vec<TransactionBody>) -> BlockContents {
     let tx_list = bodies
         .iter()
         .map(|body| TxListEntry {
-            tx_id: body.tx_hash(),
+            tx_hash: body.tx_hash(),
             keys: EntryKeys::Owner(KeyHash::from([0xc1; 32])),
         })
         .collect();

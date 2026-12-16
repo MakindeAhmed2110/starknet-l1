@@ -143,7 +143,7 @@ fn test_a_transfer_requested_at_the_last_block_timestamp_decodes_and_one_past_it
 #[test]
 fn test_a_delayed_transfer_reads_back_its_fields() {
     let delayed = delayed_transfer(1, transfers_to(2)).unwrap();
-    assert_eq!(delayed.tx_id(), TxHash(Digest([3; DIGEST_LEN])));
+    assert_eq!(delayed.tx_hash(), TxHash(Digest([3; DIGEST_LEN])));
     assert_eq!(delayed.sender(), address(1));
     assert_eq!(delayed.requested_at(), 1_700_000_000);
     assert_eq!(delayed.cancel_count(), 4);
@@ -231,7 +231,7 @@ fn arbitrary_delayed_transfer() -> impl Strategy<Value = DelayedTransfer> {
         any::<proptest::sample::Index>(),
     )
         .prop_map(
-            |(tx_id, sender, requested_at, cancel_count, pairs, num_records)| {
+            |(tx_hash, sender, requested_at, cancel_count, pairs, num_records)| {
                 let transfers: Vec<Transfer> = pairs
                     .into_iter()
                     .map(|(recipient, amount)| Transfer {
@@ -243,7 +243,7 @@ fn arbitrary_delayed_transfer() -> impl Strategy<Value = DelayedTransfer> {
                 let num_records_paid_for =
                     u8::try_from(num_records.index(transfers.len() + 1)).unwrap();
                 DelayedTransfer::new(
-                    TxHash(Digest(tx_id)),
+                    TxHash(Digest(tx_hash)),
                     address(sender),
                     requested_at,
                     cancel_count,

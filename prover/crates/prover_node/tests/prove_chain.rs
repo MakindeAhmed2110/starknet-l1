@@ -176,7 +176,7 @@ async fn blocks_with_txs(handle: &NodeHandle) -> Vec<BlockWithTxs> {
                         .into_iter()
                         .flatten()
                         .map(|key_hash| AuthorizationEntry {
-                            tx_id: transaction.tx_hash(),
+                            tx_hash: transaction.tx_hash(),
                             key_hash,
                         })
                 })

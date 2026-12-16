@@ -6,15 +6,15 @@ use crate::block::BlockHeader;
 use crate::block::test_support::header;
 use crate::hash::{BlockHash, ledger_hash};
 use crate::merkle::{SiblingSide, tx_list_root};
-use crate::tx_list_entry::test_support::entry_of_id;
+use crate::tx_list_entry::test_support::entry_of_hash;
 
-fn tx_id(byte: u8) -> TxHash {
+fn tx_hash(byte: u8) -> TxHash {
     TxHash::from([byte; 32])
 }
 
 fn final_release(byte: u8, outcome: ReleaseOutcome) -> FinalRelease {
     FinalRelease {
-        tx_id: tx_id(byte),
+        tx_hash: tx_hash(byte),
         outcome,
     }
 }
@@ -38,7 +38,7 @@ fn node(left: Digest, right: Digest) -> Digest {
 }
 
 #[test]
-fn test_final_release_is_an_id_and_one_outcome_byte() {
+fn test_final_release_is_a_hash_and_one_outcome_byte() {
     let mut bytes = vec![7; 32];
     assert_eq!(
         decode_exact::<FinalRelease>(&bytes),
@@ -65,7 +65,7 @@ fn test_final_release_is_an_id_and_one_outcome_byte() {
 }
 
 #[test]
-fn test_an_entry_refuses_a_cut_id_or_an_unknown_effect() {
+fn test_an_entry_refuses_a_cut_hash_or_an_unknown_effect() {
     assert_eq!(
         decode_exact::<ReleaseListEntry>(&[0; 31]),
         Err(DecodeError::UnexpectedEnd {
@@ -86,8 +86,8 @@ fn test_an_entry_refuses_a_cut_id_or_an_unknown_effect() {
 
 #[test]
 fn test_reschedules_and_rejection_reasons_stay_local() {
-    let entry = |id, effect| ReleaseListEntry {
-        tx_id: tx_id(id),
+    let entry = |byte, effect| ReleaseListEntry {
+        tx_hash: tx_hash(byte),
         effect,
     };
     let rescheduled = entry(2, ReleaseEffect::Rescheduled { release_time: 17 });
@@ -114,7 +114,7 @@ fn test_reschedules_and_rejection_reasons_stay_local() {
 proptest! {
     #[test]
     fn test_any_entry_round_trips(
-        tx_id_bytes in any::<[u8; 32]>(),
+        tx_hash_bytes in any::<[u8; 32]>(),
         effect_number in 0..4_u8,
         release_time in any::<u64>(),
     ) {
@@ -124,7 +124,7 @@ proptest! {
             2 => ReleaseEffect::DroppedCanceled,
             _ => ReleaseEffect::DroppedInsufficientFunds,
         };
-        let entry = ReleaseListEntry { tx_id: TxHash::from(tx_id_bytes), effect };
+        let entry = ReleaseListEntry { tx_hash: TxHash::from(tx_hash_bytes), effect };
         prop_assert_eq!(decode_exact::<ReleaseListEntry>(&entry.encode()), Ok(entry));
     }
 
@@ -178,7 +178,7 @@ fn test_the_commitment_of_one_outcome_is_its_leaf() {
     // And it is no leaf of a transaction list.
     assert_ne!(
         release_commitment(&[released]),
-        tx_list_root(&[entry_of_id(tx_id(1))])
+        tx_list_root(&[entry_of_hash(tx_hash(1))])
     );
 }
 

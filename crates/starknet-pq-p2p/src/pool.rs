@@ -93,12 +93,12 @@ impl TxPool {
         self.entries.is_empty()
     }
 
-    pub fn contains(&self, tx_id: TxHash) -> bool {
-        self.entries.contains_key(&tx_id)
+    pub fn contains(&self, tx_hash: TxHash) -> bool {
+        self.entries.contains_key(&tx_hash)
     }
 
-    pub fn get(&self, tx_id: TxHash) -> Option<&PoolEntry> {
-        self.entries.get(&tx_id)
+    pub fn get(&self, tx_hash: TxHash) -> Option<&PoolEntry> {
+        self.entries.get(&tx_hash)
     }
 
     /// The sender's pool transaction, if it has one.
@@ -111,15 +111,15 @@ impl TxPool {
         self.by_sender.keys().copied()
     }
 
-    pub fn announced_by_mut(&mut self, tx_id: TxHash) -> Option<&mut BTreeSet<PeerId>> {
+    pub fn announced_by_mut(&mut self, tx_hash: TxHash) -> Option<&mut BTreeSet<PeerId>> {
         self.entries
-            .get_mut(&tx_id)
+            .get_mut(&tx_hash)
             .map(|entry| &mut entry.announced_by)
     }
 
     /// Records the transaction's gas at the tip's state.
-    pub fn set_gas(&mut self, tx_id: TxHash, gas: GasAmount) {
-        if let Some(entry) = self.entries.get_mut(&tx_id) {
+    pub fn set_gas(&mut self, tx_hash: TxHash, gas: GasAmount) {
+        if let Some(entry) = self.entries.get_mut(&tx_hash) {
             entry.gas = gas;
         }
     }
@@ -143,10 +143,10 @@ impl TxPool {
         self.by_priority_fee = self
             .entries
             .iter()
-            .map(|(tx_id, entry)| {
+            .map(|(tx_hash, entry)| {
                 let fee =
                     priority_fee(entry.price, entry.priority, base_price).unwrap_or(GasPrice(0));
-                (fee, *tx_id)
+                (fee, *tx_hash)
             })
             .collect();
     }
@@ -160,8 +160,8 @@ impl TxPool {
     /// The priority fee of a pool transaction in the next block, or `None` if it is not
     /// eligible for it.
     #[cfg(test)]
-    fn eligible_priority_fee(&self, tx_id: TxHash) -> Option<GasPrice> {
-        let entry = self.entries.get(&tx_id)?;
+    fn eligible_priority_fee(&self, tx_hash: TxHash) -> Option<GasPrice> {
+        let entry = self.entries.get(&tx_hash)?;
         priority_fee(entry.price, entry.priority, self.base_price)
     }
 
@@ -190,7 +190,7 @@ impl TxPool {
             return None;
         }
         let mut evict = Vec::new();
-        for (lowest_fee, tx_id) in &self.by_priority_fee {
+        for (lowest_fee, tx_hash) in &self.by_priority_fee {
             if count <= self.limits.max_txs && bytes <= self.limits.max_bytes {
                 break;
             }
@@ -198,8 +198,8 @@ impl TxPool {
                 return None;
             }
             count -= 1;
-            bytes = bytes.saturating_sub(self.entries[tx_id].size_bytes);
-            evict.push(*tx_id);
+            bytes = bytes.saturating_sub(self.entries[tx_hash].size_bytes);
+            evict.push(*tx_hash);
         }
         (count <= self.limits.max_txs && bytes <= self.limits.max_bytes).then_some(evict)
     }
@@ -209,34 +209,34 @@ impl TxPool {
     /// # Panics
     ///
     /// If the sender already has a pool transaction: the caller replaces it first.
-    pub fn insert(&mut self, tx_id: TxHash, entry: PoolEntry) {
-        let previous = self.by_sender.insert(entry.sender, tx_id);
+    pub fn insert(&mut self, tx_hash: TxHash, entry: PoolEntry) {
+        let previous = self.by_sender.insert(entry.sender, tx_hash);
         assert!(
-            previous.is_none() || previous == Some(tx_id),
+            previous.is_none() || previous == Some(tx_hash),
             "pool: one transaction per sender"
         );
         if previous.is_some() {
             return;
         }
         self.by_priority_fee
-            .insert((self.priority_fee(entry.price, entry.priority), tx_id));
+            .insert((self.priority_fee(entry.price, entry.priority), tx_hash));
         self.bytes = self.bytes.saturating_add(entry.size_bytes);
-        self.entries.insert(tx_id, entry);
+        self.entries.insert(tx_hash, entry);
     }
 
-    pub fn remove(&mut self, tx_id: TxHash) -> Option<PoolEntry> {
-        let entry = self.entries.remove(&tx_id)?;
+    pub fn remove(&mut self, tx_hash: TxHash) -> Option<PoolEntry> {
+        let entry = self.entries.remove(&tx_hash)?;
         self.by_sender.remove(&entry.sender);
         self.by_priority_fee
-            .remove(&(self.priority_fee(entry.price, entry.priority), tx_id));
+            .remove(&(self.priority_fee(entry.price, entry.priority), tx_hash));
         self.bytes = self.bytes.saturating_sub(entry.size_bytes);
         Some(entry)
     }
 
-    /// Removes `tx_id` for lack of room and remembers its priority fee in the next block
+    /// Removes `tx_hash` for lack of room and remembers its priority fee in the next block
     /// (design §5.3 E7).
-    pub fn evict(&mut self, tx_id: TxHash) -> Option<PoolEntry> {
-        let entry = self.remove(tx_id)?;
+    pub fn evict(&mut self, tx_hash: TxHash) -> Option<PoolEntry> {
+        let entry = self.remove(tx_hash)?;
         self.last_evicted = Some((entry.price, entry.priority));
         Some(entry)
     }
@@ -249,13 +249,13 @@ impl TxPool {
         }
     }
 
-    /// Transactions first seen before `cutoff` (seconds since the Unix epoch), in ID order.
+    /// Transactions first seen before `cutoff` (seconds since the Unix epoch), in hash order.
     pub fn first_seen_before(&self, cutoff: u64) -> Vec<TxHash> {
         let mut old: Vec<TxHash> = self
             .entries
             .iter()
             .filter(|(_, entry)| entry.first_seen < cutoff)
-            .map(|(tx_id, _)| *tx_id)
+            .map(|(tx_hash, _)| *tx_hash)
             .collect();
         old.sort();
         old

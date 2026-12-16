@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use crate::block::{BlockHeader, HeaderWithAuxPow, RelayedBlock};
 use crate::hash::{BlockHash, TxHash};
 use crate::message::{
-    BlockTxIds, BlockTxIdsReply, GetHeaders, MAX_BLOCKS_PER_TX_IDS_REQUEST, Message,
+    BlockTxHashes, BlockTxHashesReply, GetHeaders, MAX_BLOCKS_PER_TX_HASHES_REQUEST, Message,
 };
 use crate::pending::BlockOrigin;
 use crate::rules::ConsensusRules;
@@ -79,8 +79,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
 
     /// Design §2.4: the transaction list of every requested block the node stores or holds as
     /// pending.
-    pub(super) fn on_get_block_tx_ids(&mut self, peer: PeerId, block_hashes: &[BlockHash]) {
-        let mut reply = BlockTxIdsReply::default();
+    pub(super) fn on_get_block_tx_hashes(&mut self, peer: PeerId, block_hashes: &[BlockHash]) {
+        let mut reply = BlockTxHashesReply::default();
         for block_hash in block_hashes {
             let tx_list = self.storage.block_txs(*block_hash).or_else(|| {
                 self.pending
@@ -88,14 +88,14 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                     .map(|pending| pending.tx_list.clone())
             });
             match tx_list {
-                Some(tx_list) => reply.blocks.push(BlockTxIds {
+                Some(tx_list) => reply.blocks.push(BlockTxHashes {
                     block_hash: *block_hash,
                     tx_list,
                 }),
                 None => reply.not_found.push(*block_hash),
             }
         }
-        self.send(peer, Message::BlockTxIds(reply));
+        self.send(peer, Message::BlockTxHashes(reply));
     }
 
     /// The checks of a header that need its parent and nothing of its transactions: the
@@ -174,7 +174,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// Headers a peer's sync holds: queued, awaiting their transaction lists, or pending blocks.
     fn sync_backlog(&self, peer: PeerId) -> usize {
         let queued = self.peers.get(&peer).map_or(0, |state| {
-            state.header_queue.len() + state.tx_ids_in_flight.len()
+            state.header_queue.len() + state.tx_hashes_in_flight.len()
         });
         queued + self.pending.count_from(peer)
     }
@@ -200,7 +200,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             let views = state
                 .header_queue
                 .iter()
-                .chain(&state.tx_ids_in_flight)
+                .chain(&state.tx_hashes_in_flight)
                 .chain(&state.last_header)
                 .map(|stored| (stored.header.hash(), *stored))
                 .collect();
@@ -340,13 +340,13 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
 
     /// Design §3.5 step 4, first half: the transaction lists of synced headers. Each block
     /// is then handled like an announced one, in chain order.
-    pub(super) fn on_block_tx_ids(&mut self, peer: PeerId, reply: BlockTxIdsReply, now: u64) {
-        if self.on_interval_block_tx_ids(peer, &reply, now) {
+    pub(super) fn on_block_tx_hashes(&mut self, peer: PeerId, reply: BlockTxHashesReply, now: u64) {
+        if self.on_interval_block_tx_hashes(peer, &reply, now) {
             return;
         }
         let mut expected = {
             let state = self.peers.get_mut(&peer).expect("checked by caller");
-            std::mem::take(&mut state.tx_ids_in_flight)
+            std::mem::take(&mut state.tx_hashes_in_flight)
         };
         if expected.is_empty() {
             return;
@@ -450,16 +450,17 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         let count = state
             .header_queue
             .iter()
-            .take(MAX_BLOCKS_PER_TX_IDS_REQUEST)
+            .take(MAX_BLOCKS_PER_TX_HASHES_REQUEST)
             .count();
-        if state.tx_ids_in_flight.is_empty() && count > 0 && self.pending.count_from(peer) < cap {
+        if state.tx_hashes_in_flight.is_empty() && count > 0 && self.pending.count_from(peer) < cap
+        {
             let deadline = self.config.sync_reply_deadline(now);
             let state = self.peers.get_mut(&peer).expect("checked above");
             let batch: Vec<StoredHeader> = state.header_queue.drain(..count).collect();
             let block_hashes = batch.iter().map(|queued| queued.header.hash()).collect();
-            state.tx_ids_in_flight.extend(batch);
-            state.tx_ids_deadline = deadline;
-            self.send(peer, Message::GetBlockTxIds(block_hashes));
+            state.tx_hashes_in_flight.extend(batch);
+            state.tx_hashes_deadline = deadline;
+            self.send(peer, Message::GetBlockTxHashes(block_hashes));
         }
 
         // Transactions, block by block. One pass asks for at most `max_sync_txs_per_pass`

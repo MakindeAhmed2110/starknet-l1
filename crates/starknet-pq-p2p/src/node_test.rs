@@ -22,7 +22,7 @@ use crate::chain_proof::ChainProof;
 use crate::config::ProducerConfig;
 use crate::config::test_support::config;
 use crate::merkle::tx_list_root;
-use crate::message::{BlockTxIds, BlockTxIdsReply, BodiesReply, GetHeaders, TxsReply};
+use crate::message::{BlockTxHashes, BlockTxHashesReply, BodiesReply, GetHeaders, TxsReply};
 use crate::pool::PoolEntry;
 use crate::producer::BlockContent;
 use crate::proven_range::ProvenRange;
@@ -46,8 +46,8 @@ use crate::transfer_status::{
     DelayedState, DelayedStatus, DropReason, TransferEffect, TransferStatusEntry,
 };
 use crate::tx_execution::SignerRole;
-use crate::tx_list_entry::test_support::entry_of_id;
-use crate::tx_list_entry::{EntryKeys, TxListEntry, listed_tx_ids};
+use crate::tx_list_entry::test_support::entry_of_hash;
+use crate::tx_list_entry::{EntryKeys, TxListEntry, listed_tx_hashes};
 use starknet_pq_pow::aux_pow::AuxPow;
 use starknet_pq_pow::aux_pow::{BITCOIN_HEADER_BYTES, ChainId, CoinbaseError, Sha256dHash};
 use starknet_pq_pow::compact_target::CompactTarget;
@@ -504,7 +504,7 @@ fn test_a_copy_signed_by_other_keys_than_a_row_of_its_body_alone_is_pooled_in_it
     let definition = AccountDefinition::new(key_hashes, 1, AccountDelays::NONE, vec![], None)
         .expect("two distinct keys in order, and a threshold of one of them");
     let tx = transaction(1, 1, 2, 2, 100);
-    let tx_id = tx.tx_hash();
+    let tx_hash = tx.tx_hash();
     let signers = RecordSigners::of_transaction(&tx);
     let after = BlockHash::from([9; 32]);
     let mut storage = MemoryStorage::new();
@@ -535,16 +535,16 @@ fn test_a_copy_signed_by_other_keys_than_a_row_of_its_body_alone_is_pooled_in_it
     // of a block off the current chain, which a block executes under the keys its list names:
     // the copy is pooled and announced, and becomes the row.
     let other_copy = signed_by(9, body(1, 1, 2, 2, 100));
-    assert_eq!(other_copy.tx_hash(), tx_id);
+    assert_eq!(other_copy.tx_hash(), tx_hash);
     let actions = deliver(&mut node, first, &other_copy);
     assert_eq!(node.metrics().signatures_verified, 1);
-    assert_eq!(node.storage().proven_by(tx_id), None);
-    assert_eq!(node.storage().proven_signers(tx_id), None);
-    assert_eq!(node.storage().tx(tx_id), Some(other_copy.clone()));
-    assert!(node.pool().contains(tx_id));
+    assert_eq!(node.storage().proven_by(tx_hash), None);
+    assert_eq!(node.storage().proven_signers(tx_hash), None);
+    assert_eq!(node.storage().tx(tx_hash), Some(other_copy.clone()));
+    assert!(node.pool().contains(tx_hash));
     assert_eq!(
         messages_to(&actions, second),
-        vec![Message::TxAnnounce(vec![tx_id])]
+        vec![Message::TxAnnounce(vec![tx_hash])]
     );
 
     // Submitted locally, either copy finds it in the pool.
@@ -552,7 +552,7 @@ fn test_a_copy_signed_by_other_keys_than_a_row_of_its_body_alone_is_pooled_in_it
         node.submit_transaction(tx, NOW),
         SubmitOutcome::Placed(Placement::Pool)
     );
-    assert_eq!(node.storage().tx(tx_id), Some(other_copy));
+    assert_eq!(node.storage().tx(tx_hash), Some(other_copy));
 }
 
 #[test]
@@ -691,7 +691,7 @@ fn test_an_accounts_config_is_its_row_with_the_config_in_force_at_the_tips_times
 #[test]
 fn a_row_held_as_its_body_alone_is_served_as_a_body_until_a_verified_copy_replaces_it() {
     let tx = transaction(1, 0, 2, 2, 100);
-    let tx_id = tx.tx_hash();
+    let tx_hash = tx.tx_hash();
     let mut storage = MemoryStorage::new();
     storage.write(vec![WriteOp::PutProvenBody {
         body: tx.body(),
@@ -703,14 +703,14 @@ fn a_row_held_as_its_body_alone_is_served_as_a_body_until_a_verified_copy_replac
     let (first, second) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
 
     // No signature of it was verified: it is not served as a transaction, and is as a body.
-    node.handle_message(first, Message::GetTxs(vec![tx_id]), NOW);
-    node.handle_message(first, Message::GetBodies(vec![tx_id]), NOW);
+    node.handle_message(first, Message::GetTxs(vec![tx_hash]), NOW);
+    node.handle_message(first, Message::GetBodies(vec![tx_hash]), NOW);
     assert_eq!(
         messages_to(&node.drain_actions(), first),
         vec![
             Message::Txs(TxsReply {
                 txs: vec![],
-                not_found: vec![tx_id],
+                not_found: vec![tx_hash],
             }),
             Message::Bodies(BodiesReply {
                 bodies: vec![tx.body()],
@@ -718,20 +718,20 @@ fn a_row_held_as_its_body_alone_is_served_as_a_body_until_a_verified_copy_replac
             }),
         ]
     );
-    assert!(!node.pool().contains(tx_id));
+    assert!(!node.pool().contains(tx_hash));
 
     // In no block and listed by no pending block, it counts as not held: an announced copy
     // is fetched, and once its signature verifies it replaces the row and is pooled.
     let actions = deliver(&mut node, first, &tx);
-    assert_eq!(node.storage().proven_by(tx_id), None);
-    assert_eq!(node.storage().tx(tx_id), Some(tx.clone()));
-    assert!(node.pool().contains(tx_id));
+    assert_eq!(node.storage().proven_by(tx_hash), None);
+    assert_eq!(node.storage().tx(tx_hash), Some(tx.clone()));
+    assert!(node.pool().contains(tx_hash));
     assert_eq!(node.metrics().signatures_verified, 1);
     assert_eq!(
         messages_to(&actions, second),
-        vec![Message::TxAnnounce(vec![tx_id])]
+        vec![Message::TxAnnounce(vec![tx_hash])]
     );
-    node.handle_message(second, Message::GetTxs(vec![tx_id]), NOW);
+    node.handle_message(second, Message::GetTxs(vec![tx_hash]), NOW);
     assert_eq!(
         messages_to(&node.drain_actions(), second),
         vec![Message::Txs(TxsReply {
@@ -1011,11 +1011,11 @@ fn a_network_of_two_schemes_admits_both_and_puts_them_in_one_block() {
     // the chain.
     node.tick(NOW + 1);
     let template = templates(&node.drain_actions()).pop().unwrap().unwrap();
-    let mut tx_ids = listed_tx_ids(&template.tx_list);
-    tx_ids.sort();
+    let mut tx_hashes = listed_tx_hashes(&template.tx_list);
+    tx_hashes.sort();
     let mut expected = vec![blake2s_tx.tx_hash(), sha2_tx.tx_hash()];
     expected.sort();
-    assert_eq!(tx_ids, expected);
+    assert_eq!(tx_hashes, expected);
     assert_eq!(
         template.header.gas_used,
         GasAmount(2 * one_transfer_gas().0)
@@ -1538,31 +1538,31 @@ fn payment_from_each(count: u8) -> Vec<Transaction> {
         .collect()
 }
 
-/// The ID lists of the `GetTxs` among `messages`, in order; panics on any other message.
-fn requested_ids(messages: Vec<Message>) -> Vec<Vec<TxHash>> {
+/// The hash lists of the `GetTxs` among `messages`, in order; panics on any other message.
+fn requested_hashes(messages: Vec<Message>) -> Vec<Vec<TxHash>> {
     messages
         .into_iter()
         .map(|message| match message {
-            Message::GetTxs(tx_ids) => tx_ids,
+            Message::GetTxs(tx_hashes) => tx_hashes,
             other => panic!("expected GetTxs, got {other:?}"),
         })
         .collect()
 }
 
-/// The IDs of the entries each `GetListedTxs` among `messages` asks for, in order; panics on
+/// The hashes of the entries each `GetListedTxs` among `messages` asks for, in order; panics on
 /// any other message.
-fn requested_listed_ids(messages: Vec<Message>) -> Vec<Vec<TxHash>> {
+fn requested_listed_hashes(messages: Vec<Message>) -> Vec<Vec<TxHash>> {
     messages
         .into_iter()
         .map(|message| match message {
-            Message::GetListedTxs(entries) => entries.iter().map(|entry| entry.tx_id).collect(),
+            Message::GetListedTxs(entries) => entries.iter().map(|entry| entry.tx_hash).collect(),
             other => panic!("expected GetListedTxs, got {other:?}"),
         })
         .collect()
 }
 
 /// The request for the copies of `txs` that a pending block lists: each transaction's entry,
-/// its ID with the hashes of the keys that signed it.
+/// its hash with the hashes of the keys that signed it.
 fn listed_request(txs: &[&Transaction]) -> Message {
     Message::GetListedTxs(
         txs.iter()
@@ -1571,20 +1571,20 @@ fn listed_request(txs: &[&Transaction]) -> Message {
     )
 }
 
-/// The transactions of `txs` with the IDs `tx_ids`, in the order of `tx_ids`.
-fn with_ids<'a>(txs: &'a [Transaction], tx_ids: &[TxHash]) -> Vec<&'a Transaction> {
-    tx_ids
+/// The transactions of `txs` with the hashes `tx_hashes`, in the order of `tx_hashes`.
+fn with_hashes<'a>(txs: &'a [Transaction], tx_hashes: &[TxHash]) -> Vec<&'a Transaction> {
+    tx_hashes
         .iter()
-        .map(|tx_id| {
+        .map(|tx_hash| {
             txs.iter()
-                .find(|tx| tx.tx_hash() == *tx_id)
-                .expect("an ID of one of the transactions")
+                .find(|tx| tx.tx_hash() == *tx_hash)
+                .expect("a hash of one of the transactions")
         })
         .collect()
 }
 
-/// A synthetic transaction ID, distinct for each `index`.
-fn synthetic_tx_id(index: u16) -> TxHash {
+/// A synthetic transaction hash, distinct for each `index`.
+fn synthetic_tx_hash(index: u16) -> TxHash {
     let mut bytes = [0; 32];
     bytes[..2].copy_from_slice(&index.to_be_bytes());
     TxHash(Digest(bytes))
@@ -1602,7 +1602,8 @@ fn a_reply_that_pools_many_transactions_announces_them_to_a_peer_in_one_message(
     let (source, other) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
     let txs = payment_from_each(35);
     let block = block_on(node.tip().hash, &txs.iter().collect::<Vec<_>>(), 1);
-    let requests = requested_listed_ids(messages_to(&announce(&mut node, source, &block), source));
+    let requests =
+        requested_listed_hashes(messages_to(&announce(&mut node, source, &block), source));
     assert_eq!(
         requests.iter().map(Vec::len).collect::<Vec<_>>(),
         vec![32, 3],
@@ -1611,7 +1612,7 @@ fn a_reply_that_pools_many_transactions_announces_them_to_a_peer_in_one_message(
 
     // The first reply's 32 transactions enter the pool while the block waits for the rest,
     // and go to the other pool peer in one announcement, in the order they arrived.
-    node.handle_message(source, txs_reply(&with_ids(&txs, &requests[0])), NOW);
+    node.handle_message(source, txs_reply(&with_hashes(&txs, &requests[0])), NOW);
     let actions = node.drain_actions();
     assert_eq!(node.pool().len(), 32);
     assert_eq!(
@@ -1621,7 +1622,7 @@ fn a_reply_that_pools_many_transactions_announces_them_to_a_peer_in_one_message(
 
     // The second reply's first 2 enter the pool the same way and go in one announcement; its
     // last completes the block, which joins the chain with every transaction it lists.
-    node.handle_message(source, txs_reply(&with_ids(&txs, &requests[1])), NOW);
+    node.handle_message(source, txs_reply(&with_hashes(&txs, &requests[1])), NOW);
     let actions = node.drain_actions();
     assert_eq!(
         messages_to(&actions, other),
@@ -1635,14 +1636,14 @@ fn a_reply_that_pools_many_transactions_announces_them_to_a_peer_in_one_message(
 fn requests_handed_to_a_fallback_together_go_in_full_messages() {
     let mut node = new_node();
     let (first, second) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
-    // IDs alone: no transaction is delivered here, so none is built or signed.
-    let tx_ids: Vec<TxHash> = (0..40).map(synthetic_tx_id).collect();
-    node.handle_message(first, Message::TxAnnounce(tx_ids.clone()), NOW);
+    // Hashes alone: no transaction is delivered here, so none is built or signed.
+    let tx_hashes: Vec<TxHash> = (0..40).map(synthetic_tx_hash).collect();
+    node.handle_message(first, Message::TxAnnounce(tx_hashes.clone()), NOW);
     assert_eq!(
-        requested_ids(messages_to(&node.drain_actions(), first)),
-        vec![tx_ids[..32].to_vec(), tx_ids[32..].to_vec()]
+        requested_hashes(messages_to(&node.drain_actions(), first)),
+        vec![tx_hashes[..32].to_vec(), tx_hashes[32..].to_vec()]
     );
-    node.handle_message(second, Message::TxAnnounce(tx_ids.clone()), NOW);
+    node.handle_message(second, Message::TxAnnounce(tx_hashes.clone()), NOW);
     assert!(
         node.drain_actions().is_empty(),
         "the second announcer is a fallback"
@@ -1651,35 +1652,35 @@ fn requests_handed_to_a_fallback_together_go_in_full_messages() {
     // The first announcer goes away: its 40 requests move to the fallback one by one, and go
     // out in a request of 32 and one of 8.
     node.peer_disconnected(first, NOW);
-    let requests = requested_ids(messages_to(&node.drain_actions(), second));
+    let requests = requested_hashes(messages_to(&node.drain_actions(), second));
     assert_eq!(
         requests.iter().map(Vec::len).collect::<Vec<_>>(),
         vec![32, 8]
     );
     let requested: HashSet<TxHash> = requests.into_iter().flatten().collect();
-    assert_eq!(requested, tx_ids.into_iter().collect::<HashSet<_>>());
+    assert_eq!(requested, tx_hashes.into_iter().collect::<HashSet<_>>());
 }
 
 #[test]
 fn test_requests_for_listed_copies_join_up_to_the_request_limit_and_never_other_kinds() {
-    let entry = |index: u16| entry_of_id(synthetic_tx_id(index));
-    let limit = u16::try_from(MAX_TX_IDS_PER_REQUEST).expect("the limit fits a u16");
+    let entry = |index: u16| entry_of_hash(synthetic_tx_hash(index));
+    let limit = u16::try_from(MAX_TX_HASHES_PER_REQUEST).expect("the limit fits a u16");
     let mut queued = Message::GetListedTxs(vec![entry(0)]);
-    assert!(append_tx_ids(
+    assert!(append_tx_hashes(
         &mut queued,
         &Message::GetListedTxs(vec![entry(1)])
     ));
     assert_eq!(queued, Message::GetListedTxs(vec![entry(0), entry(1)]));
     // A request for any copy does not join one for listed copies, nor the other way round.
-    let any_copy = Message::GetTxs(vec![synthetic_tx_id(2)]);
-    assert!(!append_tx_ids(&mut queued, &any_copy));
-    assert!(!append_tx_ids(&mut any_copy.clone(), &queued));
+    let any_copy = Message::GetTxs(vec![synthetic_tx_hash(2)]);
+    assert!(!append_tx_hashes(&mut queued, &any_copy));
+    assert!(!append_tx_hashes(&mut any_copy.clone(), &queued));
     // Up to the limit they join; the first entry past it does not, and changes nothing.
     let rest: Vec<TxListEntry> = (2..limit).map(entry).collect();
-    assert!(append_tx_ids(&mut queued, &Message::GetListedTxs(rest)));
+    assert!(append_tx_hashes(&mut queued, &Message::GetListedTxs(rest)));
     let full = Message::GetListedTxs((0..limit).map(entry).collect());
     assert_eq!(queued, full);
-    assert!(!append_tx_ids(
+    assert!(!append_tx_hashes(
         &mut queued,
         &Message::GetListedTxs(vec![entry(limit)])
     ));
@@ -1706,11 +1707,11 @@ fn delay_of(batch: u64) -> Action {
 fn an_inbound_announcer_is_asked_only_once_its_delay_ended() {
     let mut node = new_node();
     let inbound = inbound_pool_peer(&mut node, 1);
-    let tx_ids = vec![synthetic_tx_id(0), synthetic_tx_id(1)];
-    node.handle_message(inbound, Message::TxAnnounce(tx_ids.clone()), NOW);
+    let tx_hashes = vec![synthetic_tx_hash(0), synthetic_tx_hash(1)];
+    node.handle_message(inbound, Message::TxAnnounce(tx_hashes.clone()), NOW);
     assert_eq!(node.drain_actions(), vec![delay_of(0)]);
     // Repeating the announcement neither asks nor starts another delay.
-    node.handle_message(inbound, Message::TxAnnounce(tx_ids.clone()), NOW);
+    node.handle_message(inbound, Message::TxAnnounce(tx_hashes.clone()), NOW);
     assert_eq!(node.drain_actions(), vec![]);
 
     node.delayed_tx_requests_due(0, NOW);
@@ -1718,7 +1719,7 @@ fn an_inbound_announcer_is_asked_only_once_its_delay_ended() {
         node.drain_actions(),
         vec![Action::Send {
             peer: inbound,
-            message: Message::GetTxs(tx_ids)
+            message: Message::GetTxs(tx_hashes)
         }]
     );
     node.delayed_tx_requests_due(0, NOW);
@@ -1769,7 +1770,7 @@ fn a_delayed_transaction_that_arrived_meanwhile_is_not_asked_for() {
 fn inbound_announcers_of_one_transaction_are_asked_in_the_order_they_announced() {
     let mut node = new_node();
     let peers: Vec<PeerId> = (1..=3).map(|id| inbound_pool_peer(&mut node, id)).collect();
-    let (early, late) = (synthetic_tx_id(0), synthetic_tx_id(1));
+    let (early, late) = (synthetic_tx_hash(0), synthetic_tx_hash(1));
     node.handle_message(peers[0], Message::TxAnnounce(vec![early]), NOW);
     assert_eq!(node.drain_actions(), vec![delay_of(0)]);
     // A later announcer of the same transaction does not get a delay of its own for it: only
@@ -1808,13 +1809,13 @@ fn with_no_delay_an_inbound_announcer_is_asked_at_once() {
     config.inbound_tx_request_delay_millis = 0;
     let mut node = node_with(config);
     let inbound = inbound_pool_peer(&mut node, 1);
-    let tx_id = synthetic_tx_id(0);
-    node.handle_message(inbound, Message::TxAnnounce(vec![tx_id]), NOW);
+    let tx_hash = synthetic_tx_hash(0);
+    node.handle_message(inbound, Message::TxAnnounce(vec![tx_hash]), NOW);
     assert_eq!(
         node.drain_actions(),
         vec![Action::Send {
             peer: inbound,
-            message: Message::GetTxs(vec![tx_id])
+            message: Message::GetTxs(vec![tx_hash])
         }]
     );
 }
@@ -1823,73 +1824,73 @@ fn with_no_delay_an_inbound_announcer_is_asked_at_once() {
 fn consecutive_announcements_and_requests_to_a_peer_join_up_to_their_limits_in_order() {
     let mut node = new_node();
     let (first, second) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
-    let tx_ids: Vec<TxHash> = (0..1_030).map(synthetic_tx_id).collect();
+    let tx_hashes: Vec<TxHash> = (0..1_030).map(synthetic_tx_hash).collect();
 
-    // 1,030 announcements to one peer, one at a time: a message of 1,024 IDs and one of the
+    // 1,030 announcements to one peer, one at a time: a message of 1,024 hashes and one of the
     // other 6. An announcement to another peer in between goes in that peer's own message.
-    for (index, tx_id) in tx_ids.iter().enumerate() {
-        node.send(first, Message::TxAnnounce(vec![*tx_id]));
+    for (index, tx_hash) in tx_hashes.iter().enumerate() {
+        node.send(first, Message::TxAnnounce(vec![*tx_hash]));
         if index == 0 {
-            node.send(second, Message::TxAnnounce(vec![*tx_id]));
+            node.send(second, Message::TxAnnounce(vec![*tx_hash]));
         }
     }
     let actions = node.drain_actions();
     assert_eq!(
         messages_to(&actions, first),
         vec![
-            Message::TxAnnounce(tx_ids[..MAX_TX_IDS_PER_ANNOUNCE].to_vec()),
-            Message::TxAnnounce(tx_ids[MAX_TX_IDS_PER_ANNOUNCE..].to_vec()),
+            Message::TxAnnounce(tx_hashes[..MAX_TX_HASHES_PER_ANNOUNCE].to_vec()),
+            Message::TxAnnounce(tx_hashes[MAX_TX_HASHES_PER_ANNOUNCE..].to_vec()),
         ]
     );
     assert_eq!(
         messages_to(&actions, second),
-        vec![Message::TxAnnounce(vec![tx_ids[0]])]
+        vec![Message::TxAnnounce(vec![tx_hashes[0]])]
     );
 
-    // Requests join up to 32 IDs. A bulk message in between does not end the join; a
+    // Requests join up to 32 hashes. A bulk message in between does not end the join; a
     // control message of another kind does, so the order of the control messages stays as sent.
-    for tx_id in &tx_ids[..33] {
-        node.send(first, Message::GetTxs(vec![*tx_id]));
+    for tx_hash in &tx_hashes[..33] {
+        node.send(first, Message::GetTxs(vec![*tx_hash]));
     }
     let reply = Message::Txs(TxsReply {
         txs: vec![],
-        not_found: vec![tx_ids[40]],
+        not_found: vec![tx_hashes[40]],
     });
     node.send(first, reply.clone());
-    node.send(first, Message::GetTxs(vec![tx_ids[33]]));
+    node.send(first, Message::GetTxs(vec![tx_hashes[33]]));
     let get_headers = Message::GetHeaders(GetHeaders {
         locator: vec![node.tip().hash],
         stop_hash: None,
     });
     node.send(first, get_headers.clone());
-    node.send(first, Message::GetTxs(vec![tx_ids[34]]));
-    node.send(first, Message::TxAnnounce(vec![tx_ids[35]]));
+    node.send(first, Message::GetTxs(vec![tx_hashes[34]]));
+    node.send(first, Message::TxAnnounce(vec![tx_hashes[35]]));
     assert_eq!(
         messages_to(&node.drain_actions(), first),
         vec![
-            Message::GetTxs(tx_ids[..MAX_TX_IDS_PER_REQUEST].to_vec()),
-            Message::GetTxs(tx_ids[32..34].to_vec()),
+            Message::GetTxs(tx_hashes[..MAX_TX_HASHES_PER_REQUEST].to_vec()),
+            Message::GetTxs(tx_hashes[32..34].to_vec()),
             reply,
             get_headers,
-            Message::GetTxs(vec![tx_ids[34]]),
-            Message::TxAnnounce(vec![tx_ids[35]]),
+            Message::GetTxs(vec![tx_hashes[34]]),
+            Message::TxAnnounce(vec![tx_hashes[35]]),
         ]
     );
 
     // Draining ends every join: an announcement after it starts a message of its own, even
     // where the drained one stood first.
-    node.send(first, Message::TxAnnounce(vec![tx_ids[36]]));
+    node.send(first, Message::TxAnnounce(vec![tx_hashes[36]]));
     node.drain_actions();
-    node.send(second, Message::TxAnnounce(vec![tx_ids[37]]));
-    node.send(first, Message::TxAnnounce(vec![tx_ids[38]]));
+    node.send(second, Message::TxAnnounce(vec![tx_hashes[37]]));
+    node.send(first, Message::TxAnnounce(vec![tx_hashes[38]]));
     let actions = node.drain_actions();
     assert_eq!(
         messages_to(&actions, second),
-        vec![Message::TxAnnounce(vec![tx_ids[37]])]
+        vec![Message::TxAnnounce(vec![tx_hashes[37]])]
     );
     assert_eq!(
         messages_to(&actions, first),
-        vec![Message::TxAnnounce(vec![tx_ids[38]])]
+        vec![Message::TxAnnounce(vec![tx_hashes[38]])]
     );
 }
 
@@ -2066,13 +2067,13 @@ fn a_block_with_a_missing_transaction_is_pending_until_it_arrives() {
     assert!(node.pending().contains(block.hash()));
     assert_eq!(node.tip().height, Height::GENESIS);
 
-    // Another announcer becomes a fallback source; the ID list is served while pending.
+    // Another announcer becomes a fallback source; the hash list is served while pending.
     node.handle_message(other, Message::BlockAnnounce(block.clone()), NOW);
-    node.handle_message(other, Message::GetBlockTxIds(vec![block.hash()]), NOW);
+    node.handle_message(other, Message::GetBlockTxHashes(vec![block.hash()]), NOW);
     assert_eq!(
         messages_to(&node.drain_actions(), other),
-        vec![Message::BlockTxIds(BlockTxIdsReply {
-            blocks: vec![BlockTxIds {
+        vec![Message::BlockTxHashes(BlockTxHashesReply {
+            blocks: vec![BlockTxHashes {
                 block_hash: block.hash(),
                 tx_list: block.tx_list.clone()
             }],
@@ -2344,7 +2345,7 @@ fn a_block_that_came_by_a_header_sync_is_left_to_its_sync() {
         NOW,
     );
     node.handle_message(source, Message::Headers(vec![]), NOW);
-    node.handle_message(source, tx_ids_reply(std::slice::from_ref(&block)), NOW);
+    node.handle_message(source, tx_hashes_reply(std::slice::from_ref(&block)), NOW);
     assert_eq!(
         messages_to(&node.drain_actions(), source).last(),
         Some(&listed_request(&[&tx]))
@@ -2495,26 +2496,26 @@ fn leaving_a_block_whose_undo_record_is_gone_panics() {
                     .collect(),
             );
         }
-        fn tx(&self, tx_id: TxHash) -> Option<Transaction> {
-            self.0.tx(tx_id)
+        fn tx(&self, tx_hash: TxHash) -> Option<Transaction> {
+            self.0.tx(tx_hash)
         }
-        fn tx_body(&self, tx_id: TxHash) -> Option<TransactionBody> {
-            self.0.tx_body(tx_id)
+        fn tx_body(&self, tx_hash: TxHash) -> Option<TransactionBody> {
+            self.0.tx_body(tx_hash)
         }
-        fn has_tx(&self, tx_id: TxHash) -> bool {
-            self.0.has_tx(tx_id)
+        fn has_tx(&self, tx_hash: TxHash) -> bool {
+            self.0.has_tx(tx_hash)
         }
-        fn proven_by(&self, tx_id: TxHash) -> Option<BlockHash> {
-            self.0.proven_by(tx_id)
+        fn proven_by(&self, tx_hash: TxHash) -> Option<BlockHash> {
+            self.0.proven_by(tx_hash)
         }
-        fn proven_signers(&self, tx_id: TxHash) -> Option<RecordSigners> {
-            self.0.proven_signers(tx_id)
+        fn proven_signers(&self, tx_hash: TxHash) -> Option<RecordSigners> {
+            self.0.proven_signers(tx_hash)
         }
         fn pool_members(&self) -> Vec<(TxHash, u64)> {
             self.0.pool_members()
         }
-        fn tx_ids(&self) -> Vec<TxHash> {
-            self.0.tx_ids()
+        fn tx_hashes(&self) -> Vec<TxHash> {
+            self.0.tx_hashes()
         }
         fn header(&self, block_hash: BlockHash) -> Option<StoredHeader> {
             self.0.header(block_hash)
@@ -2528,8 +2529,8 @@ fn leaving_a_block_whose_undo_record_is_gone_panics() {
         fn block_txs(&self, block_hash: BlockHash) -> Option<Vec<TxListEntry>> {
             self.0.block_txs(block_hash)
         }
-        fn blocks_including(&self, tx_id: TxHash) -> Vec<(BlockHash, u32)> {
-            self.0.blocks_including(tx_id)
+        fn blocks_including(&self, tx_hash: TxHash) -> Vec<(BlockHash, u32)> {
+            self.0.blocks_including(tx_hash)
         }
         fn main_chain_at(&self, height: Height) -> Option<BlockHash> {
             self.0.main_chain_at(height)
@@ -2546,8 +2547,8 @@ fn leaving_a_block_whose_undo_record_is_gone_panics() {
         fn block_releases(&self, block_hash: BlockHash) -> Option<Vec<ReleaseListEntry>> {
             self.0.block_releases(block_hash)
         }
-        fn transfer_status(&self, tx_id: TxHash) -> Vec<(BlockHash, TransferStatusEntry)> {
-            self.0.transfer_status(tx_id)
+        fn transfer_status(&self, tx_hash: TxHash) -> Vec<(BlockHash, TransferStatusEntry)> {
+            self.0.transfer_status(tx_hash)
         }
         fn bans(&self) -> Vec<(IpAddr, u64)> {
             self.0.bans()
@@ -2629,29 +2630,29 @@ impl Storage for CountingStorage {
     fn write(&mut self, ops: Vec<WriteOp>) {
         self.inner.write(ops);
     }
-    fn tx(&self, tx_id: TxHash) -> Option<Transaction> {
+    fn tx(&self, tx_hash: TxHash) -> Option<Transaction> {
         self.count_tx_read();
-        self.inner.tx(tx_id)
+        self.inner.tx(tx_hash)
     }
-    fn tx_body(&self, tx_id: TxHash) -> Option<TransactionBody> {
+    fn tx_body(&self, tx_hash: TxHash) -> Option<TransactionBody> {
         self.count_tx_read();
-        self.inner.tx_body(tx_id)
+        self.inner.tx_body(tx_hash)
     }
-    fn has_tx(&self, tx_id: TxHash) -> bool {
+    fn has_tx(&self, tx_hash: TxHash) -> bool {
         self.count_tx_read();
-        self.inner.has_tx(tx_id)
+        self.inner.has_tx(tx_hash)
     }
-    fn proven_by(&self, tx_id: TxHash) -> Option<BlockHash> {
+    fn proven_by(&self, tx_hash: TxHash) -> Option<BlockHash> {
         self.count_tx_read();
-        self.inner.proven_by(tx_id)
+        self.inner.proven_by(tx_hash)
     }
-    fn proven_signers(&self, tx_id: TxHash) -> Option<RecordSigners> {
-        self.inner.proven_signers(tx_id)
+    fn proven_signers(&self, tx_hash: TxHash) -> Option<RecordSigners> {
+        self.inner.proven_signers(tx_hash)
     }
     /// One read for each transaction, as the storage on disk reads each row once.
-    fn signed_bodies(&self, tx_ids: &[TxHash]) -> Vec<Option<(TransactionBody, RecordSigners)>> {
-        tx_ids.iter().for_each(|_| self.count_tx_read());
-        self.inner.signed_bodies(tx_ids)
+    fn signed_bodies(&self, tx_hashes: &[TxHash]) -> Vec<Option<(TransactionBody, RecordSigners)>> {
+        tx_hashes.iter().for_each(|_| self.count_tx_read());
+        self.inner.signed_bodies(tx_hashes)
     }
     fn aux_pow(&self, block_hash: BlockHash) -> Option<AuxPow> {
         self.inner.aux_pow(block_hash)
@@ -2659,8 +2660,8 @@ impl Storage for CountingStorage {
     fn pool_members(&self) -> Vec<(TxHash, u64)> {
         self.inner.pool_members()
     }
-    fn tx_ids(&self) -> Vec<TxHash> {
-        self.inner.tx_ids()
+    fn tx_hashes(&self) -> Vec<TxHash> {
+        self.inner.tx_hashes()
     }
     fn header(&self, block_hash: BlockHash) -> Option<StoredHeader> {
         self.inner.header(block_hash)
@@ -2671,9 +2672,9 @@ impl Storage for CountingStorage {
     fn block_txs(&self, block_hash: BlockHash) -> Option<Vec<TxListEntry>> {
         self.inner.block_txs(block_hash)
     }
-    fn blocks_including(&self, tx_id: TxHash) -> Vec<(BlockHash, u32)> {
+    fn blocks_including(&self, tx_hash: TxHash) -> Vec<(BlockHash, u32)> {
         self.count_tx_read();
-        self.inner.blocks_including(tx_id)
+        self.inner.blocks_including(tx_hash)
     }
     fn main_chain_at(&self, height: Height) -> Option<BlockHash> {
         self.inner.main_chain_at(height)
@@ -2690,8 +2691,8 @@ impl Storage for CountingStorage {
     fn block_releases(&self, block_hash: BlockHash) -> Option<Vec<ReleaseListEntry>> {
         self.inner.block_releases(block_hash)
     }
-    fn transfer_status(&self, tx_id: TxHash) -> Vec<(BlockHash, TransferStatusEntry)> {
-        self.inner.transfer_status(tx_id)
+    fn transfer_status(&self, tx_hash: TxHash) -> Vec<(BlockHash, TransferStatusEntry)> {
+        self.inner.transfer_status(tx_hash)
     }
     fn bans(&self) -> Vec<(IpAddr, u64)> {
         self.inner.bans()
@@ -2920,7 +2921,7 @@ fn test_a_template_is_built_from_storage_again_only_for_another_block_or_another
         .flatten()
         .expect("a template with the three transactions");
     assert_eq!(rebuilt.tx_list.len(), 3);
-    assert_eq!(rebuilt.tx_list[0].tx_id, third.tx_hash());
+    assert_eq!(rebuilt.tx_list[0].tx_hash, third.tx_hash());
     assert_eq!(
         rebuilt.header.tx_list_commitment,
         tx_list_root(&rebuilt.tx_list)
@@ -2990,20 +2991,21 @@ fn a_repeated_announcement_of_a_pending_block_reads_no_storage() {
     node.handle_message(second, neither_found.clone(), NOW);
     node.drain_actions();
     let num_tx_reads = node.storage().num_tx_reads.get();
-    let mut missing_tx_ids = vec![tx.tx_hash(), other_tx.tx_hash()];
-    missing_tx_ids.sort();
+    let mut missing_tx_hashes = vec![tx.tx_hash(), other_tx.tx_hash()];
+    missing_tx_hashes.sort();
     let asked_of_first = |node: &mut Node<CountingStorage, FixedTargetRules>| {
         let mut asked = messages_to(&node.drain_actions(), first);
         assert_eq!(asked.len(), 1);
         let Some(Message::GetListedTxs(asked_entries)) = asked.pop() else {
             panic!("the node asks the announcer for the missing transactions");
         };
-        let mut asked_tx_ids: Vec<TxHash> = asked_entries.iter().map(|entry| entry.tx_id).collect();
-        asked_tx_ids.sort();
-        asked_tx_ids
+        let mut asked_tx_hashes: Vec<TxHash> =
+            asked_entries.iter().map(|entry| entry.tx_hash).collect();
+        asked_tx_hashes.sort();
+        asked_tx_hashes
     };
     node.handle_message(first, Message::BlockAnnounce(block.clone()), NOW);
-    assert_eq!(asked_of_first(&mut node), missing_tx_ids);
+    assert_eq!(asked_of_first(&mut node), missing_tx_hashes);
     assert_eq!(node.storage().num_tx_reads.get(), num_tx_reads);
 
     // So does the node when it asks the announcers again by itself.
@@ -3011,7 +3013,7 @@ fn a_repeated_announcement_of_a_pending_block_reads_no_storage() {
     node.handle_message(second, neither_found, NOW);
     node.drain_actions();
     node.tick(NOW + node.config().request_timeout_secs);
-    assert_eq!(asked_of_first(&mut node), missing_tx_ids);
+    assert_eq!(asked_of_first(&mut node), missing_tx_hashes);
     assert_eq!(node.storage().num_tx_reads.get(), num_tx_reads);
 }
 
@@ -3064,16 +3066,16 @@ fn a_header_sync_asks_for_the_missing_transactions_of_a_block_that_is_already_pe
         Message::Headers(vec![with_aux_pow(block.header), with_aux_pow(child.header)]),
         NOW,
     );
-    // The pending block joins the sync: the ID list of the new header is asked for, then the
+    // The pending block joins the sync: the hash list of the new header is asked for, then the
     // transaction the pending block lacks.
     assert_eq!(
         messages_to(&node.drain_actions(), second),
         vec![
-            Message::GetBlockTxIds(vec![child.hash()]),
+            Message::GetBlockTxHashes(vec![child.hash()]),
             listed_request(&[&tx]),
         ]
     );
-    node.handle_message(second, tx_ids_reply(std::slice::from_ref(&child)), NOW);
+    node.handle_message(second, tx_hashes_reply(std::slice::from_ref(&child)), NOW);
     node.handle_message(second, txs_reply(&[&tx]), NOW);
     assert_eq!(node.tip().hash, child.hash());
     assert!(node.pending().is_empty());
@@ -3108,9 +3110,9 @@ fn a_sync_pass_asks_for_no_more_transactions_than_its_cap_and_never_splits_a_blo
     node.handle_message(source, Message::Headers(headers), NOW);
     node.handle_message(source, Message::Headers(vec![]), NOW);
     node.drain_actions();
-    // The IDs each `GetListedTxs` of a pass asks for; within a request they come in no set
+    // The hashes each `GetListedTxs` of a pass asks for; within a request they come in no set
     // order.
-    let tx_ids = |range: std::ops::Range<usize>| -> HashSet<TxHash> {
+    let tx_hashes = |range: std::ops::Range<usize>| -> HashSet<TxHash> {
         txs[range].iter().map(Transaction::tx_hash).collect()
     };
     let tx_requests = |node: &mut TestNode| -> Vec<HashSet<TxHash>> {
@@ -3118,19 +3120,19 @@ fn a_sync_pass_asks_for_no_more_transactions_than_its_cap_and_never_splits_a_blo
             .into_iter()
             .filter_map(|message| match message {
                 Message::GetListedTxs(entries) => {
-                    Some(entries.iter().map(|entry| entry.tx_id).collect())
+                    Some(entries.iter().map(|entry| entry.tx_hash).collect())
                 }
                 _ => None,
             })
             .collect()
     };
 
-    node.handle_message(source, tx_ids_reply(&blocks), NOW);
-    assert_eq!(tx_requests(&mut node), vec![tx_ids(0..2)]);
+    node.handle_message(source, tx_hashes_reply(&blocks), NOW);
+    assert_eq!(tx_requests(&mut node), vec![tx_hashes(0..2)]);
     // The first block is stored: the next pass takes the other two, 3 transactions.
     node.handle_message(source, txs_reply(&[&txs[0], &txs[1]]), NOW);
     assert_eq!(node.tip().hash, blocks[0].hash());
-    assert_eq!(tx_requests(&mut node), vec![tx_ids(2..5)]);
+    assert_eq!(tx_requests(&mut node), vec![tx_hashes(2..5)]);
     node.handle_message(source, txs_reply(&[&txs[2], &txs[3], &txs[4]]), NOW);
     assert_eq!(node.tip().hash, blocks[2].hash());
 
@@ -3146,8 +3148,8 @@ fn a_sync_pass_asks_for_no_more_transactions_than_its_cap_and_never_splits_a_blo
         NOW,
     );
     node.drain_actions();
-    node.handle_message(source, tx_ids_reply(std::slice::from_ref(&block)), NOW);
-    assert_eq!(tx_requests(&mut node), vec![tx_ids(0..2)]);
+    node.handle_message(source, tx_hashes_reply(std::slice::from_ref(&block)), NOW);
+    assert_eq!(tx_requests(&mut node), vec![tx_hashes(0..2)]);
 }
 
 #[test]
@@ -3271,7 +3273,7 @@ fn test_a_pending_blocks_transaction_signed_under_keys_that_are_not_the_accounts
     assert_eq!(node.tip().hash, block.hash());
 
     // Its second names no key. A copy signed by account 9's key, whose signature verifies,
-    // has the same ID: the ID covers the body alone.
+    // has the same hash: the hash covers the body alone.
     let second = transaction(1, 1, 2, 2, 100);
     let impostor = signed_by(9, body(1, 1, 2, 2, 100));
     assert_eq!(impostor.tx_hash(), second.tx_hash());
@@ -3478,7 +3480,7 @@ fn test_a_peer_that_declines_every_blocks_copy_leaves_the_request_to_the_next_an
 }
 
 #[test]
-fn test_an_id_a_reply_names_twice_as_not_found_declines_one_entry() {
+fn test_a_hash_a_reply_names_twice_as_not_found_declines_one_entry() {
     let mut node = new_node();
     let (first_peer, second_peer) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
     let (block, second) = node_past_account_1s_first_transaction(&mut node, first_peer);
@@ -3828,7 +3830,7 @@ fn a_wrong_key_payload_is_not_held_for_a_block_and_the_real_transaction_validate
     let (liar, honest) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
     let tx = transaction(1, 0, 2, 2, 100);
     // A valid signature under a key that is not account 1's, on the same body: the same
-    // transaction ID, so the block lists it either way.
+    // transaction hash, so the block lists it either way.
     let wrong_key = signed_by(77, tx.action_body().clone());
     assert_eq!(wrong_key.tx_hash(), tx.tx_hash());
     let block = block_on(node.tip().hash, &[&tx], 1);
@@ -3887,8 +3889,8 @@ fn header_violations_disconnect_the_relayer() {
     let genesis = new_node().tip().hash;
     let tx = transaction(1, 0, 2, 2, 100);
     let good = block_on(genesis, &[&tx], 1);
-    let rebuilt = |header: BlockHeader, tx_ids: Vec<TxHash>| {
-        let tx_list: Vec<TxListEntry> = tx_ids.into_iter().map(entry_of_id).collect();
+    let rebuilt = |header: BlockHeader, tx_hashes: Vec<TxHash>| {
+        let tx_list: Vec<TxListEntry> = tx_hashes.into_iter().map(entry_of_hash).collect();
         relayed(
             BlockHeader {
                 tx_list_commitment: tx_list_root(&tx_list),
@@ -3906,7 +3908,7 @@ fn header_violations_disconnect_the_relayer() {
             },
             DisconnectReason::CommitmentMismatch,
         ),
-        // The same ID under keys the header does not commit to: the leaf covers the keys.
+        // The same hash under keys the header does not commit to: the leaf covers the keys.
         (
             RelayedBlock {
                 tx_list: vec![TxListEntry {
@@ -3919,7 +3921,7 @@ fn header_violations_disconnect_the_relayer() {
         ),
         (
             rebuilt(good.header, vec![tx.tx_hash(), tx.tx_hash()]),
-            DisconnectReason::DuplicateTxId,
+            DisconnectReason::DuplicateTxHash,
         ),
         (
             rebuilt(
@@ -4023,15 +4025,15 @@ fn a_header_missing_its_target_disconnects_the_relayer() {
 }
 
 #[test]
-fn a_header_that_fails_is_refused_before_the_id_list_is_looked_at() {
-    // The ID list of each block neither matches the header's commitment nor is free of
+fn a_header_that_fails_is_refused_before_the_hash_list_is_looked_at() {
+    // The hash list of each block neither matches the header's commitment nor is free of
     // repeats. The header's own failure is the one reported: hashing a list of up to the
     // largest block is work a peer could otherwise have for a header that cost it nothing.
     let unmet_target = FixedTargetRules {
         target: CompactTarget::HARDEST,
         ..rules()
     };
-    let repeated_id = TxHash::from([7; 32]);
+    let repeated_hash = TxHash::from([7; 32]);
     let cases = [
         (
             unmet_target,
@@ -4074,7 +4076,7 @@ fn a_header_that_fails_is_refused_before_the_id_list_is_looked_at() {
         let block = RelayedBlock {
             header,
             aux_pow: Box::new(aux_pow(&header)),
-            tx_list: vec![entry_of_id(repeated_id), entry_of_id(repeated_id)],
+            tx_list: vec![entry_of_hash(repeated_hash), entry_of_hash(repeated_hash)],
         };
         let actions = announce(&mut node, peer, &block);
         assert_eq!(disconnects(&actions), vec![(peer, reason)]);
@@ -4266,7 +4268,7 @@ fn a_silent_peer_after_a_block_with_an_unknown_parent_is_dropped_and_mining_resu
 }
 
 #[test]
-fn a_peer_that_answers_headers_but_never_the_id_lists_is_dropped() {
+fn a_peer_that_answers_headers_but_never_the_hash_lists_is_dropped() {
     let mut node = node_with(with_producer(funded(&[(1, FUNDS), (2, FUNDS), (3, FUNDS)])));
     let timeout = node.config().request_timeout_secs;
     let genesis = node.tip().hash;
@@ -4280,7 +4282,7 @@ fn a_peer_that_answers_headers_but_never_the_id_lists_is_dropped() {
     let source = PeerId(1);
 
     // The headers come two seconds later, in time: a full page, so the node asks for the next
-    // one and for the ID lists of this one. The next page comes at once, and is empty.
+    // one and for the hash lists of this one. The next page comes at once, and is empty.
     let headers_at = NOW + 2;
     node.handle_message(source, Message::Headers(headers), headers_at);
     assert_eq!(
@@ -4290,14 +4292,14 @@ fn a_peer_that_answers_headers_but_never_the_id_lists_is_dropped() {
                 locator: vec![hashes[2], genesis],
                 stop_hash: None
             }),
-            Message::GetBlockTxIds(hashes),
+            Message::GetBlockTxHashes(hashes),
         ]
     );
     node.handle_message(source, Message::Headers(vec![]), headers_at);
     assert_eq!(node.drain_actions(), vec![]);
 
     // The deadline of the first header request passes: it was answered, so nothing happens.
-    // The ID lists have their own deadline, counted from their request.
+    // The hash lists have their own deadline, counted from their request.
     node.tick(NOW + timeout);
     node.tick(headers_at + timeout - 1);
     assert_eq!(disconnects(&node.drain_actions()), vec![]);
@@ -4754,7 +4756,7 @@ fn a_competitor_of_a_block_that_arrived_by_header_sync_is_not_forwarded() {
         NOW,
     );
     node.drain_actions();
-    node.handle_message(source, tx_ids_reply(std::slice::from_ref(&synced)), NOW);
+    node.handle_message(source, tx_hashes_reply(std::slice::from_ref(&synced)), NOW);
     node.drain_actions();
     assert_eq!(node.tip().hash, synced.hash());
 
@@ -4943,11 +4945,11 @@ pub(super) fn three_blocks(genesis: BlockHash) -> (Vec<RelayedBlock>, Transactio
     (vec![first, second, third], first_tx, third_tx)
 }
 
-pub(super) fn tx_ids_reply(blocks: &[RelayedBlock]) -> Message {
-    Message::BlockTxIds(BlockTxIdsReply {
+pub(super) fn tx_hashes_reply(blocks: &[RelayedBlock]) -> Message {
+    Message::BlockTxHashes(BlockTxHashesReply {
         blocks: blocks
             .iter()
-            .map(|block| BlockTxIds {
+            .map(|block| BlockTxHashes {
                 block_hash: block.hash(),
                 tx_list: block.tx_list.clone(),
             })
@@ -4957,7 +4959,7 @@ pub(super) fn tx_ids_reply(blocks: &[RelayedBlock]) -> Message {
 }
 
 #[test]
-fn a_new_node_syncs_headers_then_id_lists_then_transactions() {
+fn a_new_node_syncs_headers_then_hash_lists_then_transactions() {
     let mut node = node_with(with_producer(funded(&[(1, FUNDS), (2, FUNDS), (3, FUNDS)])));
     let bystander = pool_peer(&mut node, 2);
     let genesis = node.tip().hash;
@@ -4981,7 +4983,7 @@ fn a_new_node_syncs_headers_then_id_lists_then_transactions() {
     assert_eq!(templates(&actions), vec![None]);
     assert!(!node.is_synced());
 
-    // A full page (three headers): the next page is asked for, and the ID lists of this one.
+    // A full page (three headers): the next page is asked for, and the hash lists of this one.
     node.handle_message(source, Message::Headers(headers), NOW);
     assert_eq!(
         messages_to(&node.drain_actions(), source),
@@ -4990,15 +4992,15 @@ fn a_new_node_syncs_headers_then_id_lists_then_transactions() {
                 locator: vec![hashes[2], genesis],
                 stop_hash: None
             }),
-            Message::GetBlockTxIds(hashes.clone()),
+            Message::GetBlockTxHashes(hashes.clone()),
         ]
     );
     node.handle_message(source, Message::Headers(vec![]), NOW);
     assert!(node.drain_actions().is_empty());
 
-    // The ID lists: every block is pending, and the transactions are asked for block by block,
+    // The hash lists: every block is pending, and the transactions are asked for block by block,
     // in chain order, in one request while they fit in one.
-    node.handle_message(source, tx_ids_reply(&blocks), NOW);
+    node.handle_message(source, tx_hashes_reply(&blocks), NOW);
     assert_eq!(
         messages_to(&node.drain_actions(), source),
         vec![listed_request(&[&first_tx, &third_tx])]
@@ -5088,7 +5090,7 @@ fn synced_headers_are_checked_for_their_base_price_before_anything_is_fetched() 
         disconnects(&actions),
         vec![(PeerId(1), DisconnectReason::WrongBasePrice)]
     );
-    // The ID list of a block whose header fails is never asked for.
+    // The hash list of a block whose header fails is never asked for.
     assert_eq!(messages_to(&actions, PeerId(1)), vec![]);
 }
 
@@ -5139,7 +5141,7 @@ fn a_block_stamped_too_far_ahead_is_still_held_to_the_commitment_rule() {
     let peer = pool_peer(&mut node, 1);
     let max_future = node.config().max_future_timestamp_secs;
     let mut block = block_on(node.tip().hash, &[], max_future + 1);
-    block.tx_list = vec![entry_of_id(TxHash::from([7; 32]))];
+    block.tx_list = vec![entry_of_hash(TxHash::from([7; 32]))];
     let actions = announce(&mut node, peer, &block);
     assert_eq!(
         disconnects(&actions),
@@ -5160,10 +5162,10 @@ fn a_sync_stops_unpenalized_at_a_header_stamped_too_far_ahead() {
     let actions = node.drain_actions();
     assert_eq!(disconnects(&actions), vec![]);
     let sent = messages_to(&actions, PeerId(1));
-    assert!(sent.contains(&Message::GetBlockTxIds(vec![first.hash()])));
+    assert!(sent.contains(&Message::GetBlockTxHashes(vec![first.hash()])));
     assert!(!sent.iter().any(|message| matches!(
         message,
-        Message::GetBlockTxIds(hashes) if hashes.contains(&too_new.hash())
+        Message::GetBlockTxHashes(hashes) if hashes.contains(&too_new.hash())
     )));
 }
 
@@ -5234,17 +5236,17 @@ fn the_header_backlog_of_a_peer_is_capped_and_resumes() {
         .map(|block| with_aux_pow(block.header))
         .collect();
     node.handle_message(source, Message::Headers(headers), NOW);
-    // Only two headers fit: their ID lists are asked for, the page is paused.
+    // Only two headers fit: their hash lists are asked for, the page is paused.
     assert_eq!(
         messages_to(&node.drain_actions(), source),
-        vec![Message::GetBlockTxIds(vec![
+        vec![Message::GetBlockTxHashes(vec![
             blocks[0].hash(),
             blocks[1].hash()
         ])]
     );
     assert!(node.peer(source).unwrap().headers_paused);
     // Once they are stored, the header sync resumes from the last accepted header.
-    node.handle_message(source, tx_ids_reply(&blocks[..2]), NOW);
+    node.handle_message(source, tx_hashes_reply(&blocks[..2]), NOW);
     assert_eq!(node.tip().hash, blocks[1].hash());
     assert_eq!(
         messages_to(&node.drain_actions(), source),
@@ -5258,13 +5260,13 @@ fn the_header_backlog_of_a_peer_is_capped_and_resumes() {
         Message::Headers(vec![with_aux_pow(blocks[2].header)]),
         NOW,
     );
-    node.handle_message(source, tx_ids_reply(&blocks[2..]), NOW);
+    node.handle_message(source, tx_hashes_reply(&blocks[2..]), NOW);
     assert_eq!(node.tip().hash, blocks[2].hash());
     assert!(node.is_synced());
 }
 
 #[test]
-fn a_missing_id_list_restarts_the_header_sync() {
+fn a_missing_hash_list_restarts_the_header_sync() {
     let mut node = new_node();
     let genesis = node.tip().hash;
     let block = block_on(genesis, &[], 1);
@@ -5278,7 +5280,7 @@ fn a_missing_id_list_restarts_the_header_sync() {
     node.drain_actions();
     node.handle_message(
         source,
-        Message::BlockTxIds(BlockTxIdsReply {
+        Message::BlockTxHashes(BlockTxHashesReply {
             blocks: vec![],
             not_found: vec![block.hash()],
         }),
@@ -5294,7 +5296,7 @@ fn a_missing_id_list_restarts_the_header_sync() {
 }
 
 #[test]
-fn headers_id_lists_and_transactions_are_served_from_the_chain() {
+fn headers_hash_lists_and_transactions_are_served_from_the_chain() {
     let mut node = new_node();
     let peer = pool_peer(&mut node, 1);
     let genesis = node.tip().hash;
@@ -5326,13 +5328,13 @@ fn headers_id_lists_and_transactions_are_served_from_the_chain() {
     let unknown = BlockHash::from([9; 32]);
     node.handle_message(
         asker,
-        Message::GetBlockTxIds(vec![blocks[2].hash(), unknown]),
+        Message::GetBlockTxHashes(vec![blocks[2].hash(), unknown]),
         NOW,
     );
     assert_eq!(
         messages_to(&node.drain_actions(), asker),
-        vec![Message::BlockTxIds(BlockTxIdsReply {
-            blocks: vec![BlockTxIds {
+        vec![Message::BlockTxHashes(BlockTxHashesReply {
+            blocks: vec![BlockTxHashes {
                 block_hash: blocks[2].hash(),
                 tx_list: vec![TxListEntry::of_transaction(&third_tx)]
             }],
@@ -5425,7 +5427,7 @@ fn a_template_takes_pool_transactions_by_price_and_an_own_block_goes_to_all_peer
     // Highest priority fee first; the free one's price is below the base price; the waiting one is never a
     // candidate, whatever it pays.
     assert_eq!(
-        listed_tx_ids(&template.tx_list),
+        listed_tx_hashes(&template.tx_list),
         vec![high.tx_hash(), low.tx_hash()]
     );
     // Both pay account 9, which has no record: the first one in the block creates it, the
@@ -5475,7 +5477,7 @@ fn a_transaction_enters_a_template_only_once_mature() {
     assert!(template.tx_list.is_empty());
     node.tick(NOW + 5);
     let template = templates(&node.drain_actions()).pop().unwrap().unwrap();
-    assert_eq!(listed_tx_ids(&template.tx_list), vec![tx.tx_hash()]);
+    assert_eq!(listed_tx_hashes(&template.tx_list), vec![tx.tx_hash()]);
 }
 
 #[test]
@@ -5553,11 +5555,11 @@ fn genesis_accounts_are_written_once() {
     assert_eq!(balance(&restarted, 2), 0);
 }
 
-/// Sorted, for comparing sets of transaction IDs.
-fn sorted_tx_ids(tx_ids: impl IntoIterator<Item = TxHash>) -> Vec<TxHash> {
-    let mut tx_ids: Vec<TxHash> = tx_ids.into_iter().collect();
-    tx_ids.sort();
-    tx_ids
+/// Sorted, for comparing sets of transaction hashes.
+fn sorted_tx_hashes(tx_hashes: impl IntoIterator<Item = TxHash>) -> Vec<TxHash> {
+    let mut tx_hashes: Vec<TxHash> = tx_hashes.into_iter().collect();
+    tx_hashes.sort();
+    tx_hashes
 }
 
 #[test]
@@ -5601,8 +5603,8 @@ fn a_transaction_held_from_waiting_reaches_txs_only_with_its_block() {
     // `replacing` spent no nonce on this chain and left the pool as expired, so `txs` holds
     // exactly the block's two transactions.
     assert_eq!(
-        sorted_tx_ids(node.storage().tx_ids()),
-        sorted_tx_ids([replaced.tx_hash(), other.tx_hash()])
+        sorted_tx_hashes(node.storage().tx_hashes()),
+        sorted_tx_hashes([replaced.tx_hash(), other.tx_hash()])
     );
 }
 
@@ -5645,7 +5647,7 @@ fn a_pool_transaction_a_pending_block_lists_moves_to_memory_when_it_leaves_the_p
     assert!(!node.pool().contains(pooled.tx_hash()));
     assert!(!node.storage().has_tx(pooled.tx_hash()));
     assert_eq!(
-        sorted_tx_ids(node.storage().tx_ids()),
+        sorted_tx_hashes(node.storage().tx_hashes()),
         vec![replacing.tx_hash()]
     );
 }
@@ -5679,7 +5681,7 @@ fn past_the_held_bytes_cap_the_oldest_of_equally_deep_pending_blocks_is_forgotte
         node.metrics().held_bytes,
         u64::try_from(size_bytes(&newer_tx)).unwrap()
     );
-    assert_eq!(node.storage().tx_ids(), vec![]);
+    assert_eq!(node.storage().tx_hashes(), vec![]);
 }
 
 #[test]
@@ -5702,10 +5704,10 @@ fn a_restart_finds_in_txs_only_the_pool_and_the_stored_blocks() {
     node.drain_actions();
     assert!(node.pending().holds(ahead.tx_hash()));
 
-    let expected = sorted_tx_ids([included.tx_hash(), pooled.tx_hash()]);
-    assert_eq!(sorted_tx_ids(node.storage().tx_ids()), expected);
+    let expected = sorted_tx_hashes([included.tx_hash(), pooled.tx_hash()]);
+    assert_eq!(sorted_tx_hashes(node.storage().tx_hashes()), expected);
     let restarted: TestNode = Node::new(config, node.into_storage(), rules(), NOW);
-    assert_eq!(sorted_tx_ids(restarted.storage().tx_ids()), expected);
+    assert_eq!(sorted_tx_hashes(restarted.storage().tx_hashes()), expected);
     assert!(restarted.pool().contains(pooled.tx_hash()));
     assert!(restarted.pending().is_empty());
     assert_eq!(restarted.metrics().held_bytes, 0);
@@ -5754,17 +5756,17 @@ mod held_for_pending_property {
     fn check(node: &TestNode, universe: &[Transaction]) {
         let mut held_bytes = 0;
         for transaction in universe {
-            let tx_id = transaction.tx_hash();
-            if node.pending().holds(tx_id) {
-                assert!(node.pending().lists(tx_id), "held but listed by no block");
-                assert!(!node.storage().has_tx(tx_id), "held and stored");
-                assert!(!node.pool().contains(tx_id), "held and pooled");
+            let tx_hash = transaction.tx_hash();
+            if node.pending().holds(tx_hash) {
+                assert!(node.pending().lists(tx_hash), "held but listed by no block");
+                assert!(!node.storage().has_tx(tx_hash), "held and stored");
+                assert!(!node.pool().contains(tx_hash), "held and pooled");
                 held_bytes += size_bytes(transaction);
             }
-            if node.storage().has_tx(tx_id) {
+            if node.storage().has_tx(tx_hash) {
                 assert!(
-                    node.pool().contains(tx_id)
-                        || !node.storage().blocks_including(tx_id).is_empty(),
+                    node.pool().contains(tx_hash)
+                        || !node.storage().blocks_including(tx_hash).is_empty(),
                     "a row in neither the pool nor a stored block"
                 );
             }
@@ -5772,7 +5774,7 @@ mod held_for_pending_property {
         assert_eq!(node.pending().held_bytes(), held_bytes);
         assert!(held_bytes <= node.config().max_held_bytes);
         assert_eq!(
-            node.storage().tx_ids().len(),
+            node.storage().tx_hashes().len(),
             universe
                 .iter()
                 .filter(|transaction| node.storage().has_tx(transaction.tx_hash()))
@@ -5861,8 +5863,8 @@ fn a_restart_deletes_the_row_of_a_pool_transaction_it_does_not_place_back_in_the
     deliver(&mut node, peer, &cheaper);
     deliver(&mut node, peer, &dearer);
     assert_eq!(
-        sorted_tx_ids(node.storage().tx_ids()),
-        sorted_tx_ids([cheaper.tx_hash(), dearer.tx_hash()])
+        sorted_tx_hashes(node.storage().tx_hashes()),
+        sorted_tx_hashes([cheaper.tx_hash(), dearer.tx_hash()])
     );
 
     // Restarted with room for one: the dearer stays, and the cheaper has no row left.
@@ -5871,7 +5873,7 @@ fn a_restart_deletes_the_row_of_a_pool_transaction_it_does_not_place_back_in_the
     let restarted: TestNode = Node::new(smaller, node.into_storage(), rules(), NOW);
     assert!(restarted.pool().contains(dearer.tx_hash()));
     assert!(!restarted.pool().contains(cheaper.tx_hash()));
-    assert_eq!(restarted.storage().tx_ids(), vec![dearer.tx_hash()]);
+    assert_eq!(restarted.storage().tx_hashes(), vec![dearer.tx_hash()]);
     assert_eq!(
         restarted.storage().pool_members(),
         vec![(dearer.tx_hash(), NOW)]
@@ -5914,20 +5916,20 @@ fn a_crash_at_any_write_of_a_restart_leaves_every_row_of_txs_in_the_pool_or_a_st
                 self.inner.write(ops);
             }
         }
-        fn tx(&self, tx_id: TxHash) -> Option<Transaction> {
-            self.inner.tx(tx_id)
+        fn tx(&self, tx_hash: TxHash) -> Option<Transaction> {
+            self.inner.tx(tx_hash)
         }
-        fn tx_body(&self, tx_id: TxHash) -> Option<TransactionBody> {
-            self.inner.tx_body(tx_id)
+        fn tx_body(&self, tx_hash: TxHash) -> Option<TransactionBody> {
+            self.inner.tx_body(tx_hash)
         }
-        fn has_tx(&self, tx_id: TxHash) -> bool {
-            self.inner.has_tx(tx_id)
+        fn has_tx(&self, tx_hash: TxHash) -> bool {
+            self.inner.has_tx(tx_hash)
         }
         fn pool_members(&self) -> Vec<(TxHash, u64)> {
             self.inner.pool_members()
         }
-        fn tx_ids(&self) -> Vec<TxHash> {
-            self.inner.tx_ids()
+        fn tx_hashes(&self) -> Vec<TxHash> {
+            self.inner.tx_hashes()
         }
         fn header(&self, block_hash: BlockHash) -> Option<StoredHeader> {
             self.inner.header(block_hash)
@@ -5938,8 +5940,8 @@ fn a_crash_at_any_write_of_a_restart_leaves_every_row_of_txs_in_the_pool_or_a_st
         fn block_txs(&self, block_hash: BlockHash) -> Option<Vec<TxListEntry>> {
             self.inner.block_txs(block_hash)
         }
-        fn blocks_including(&self, tx_id: TxHash) -> Vec<(BlockHash, u32)> {
-            self.inner.blocks_including(tx_id)
+        fn blocks_including(&self, tx_hash: TxHash) -> Vec<(BlockHash, u32)> {
+            self.inner.blocks_including(tx_hash)
         }
         fn main_chain_at(&self, height: Height) -> Option<BlockHash> {
             self.inner.main_chain_at(height)
@@ -5956,8 +5958,8 @@ fn a_crash_at_any_write_of_a_restart_leaves_every_row_of_txs_in_the_pool_or_a_st
         fn block_releases(&self, block_hash: BlockHash) -> Option<Vec<ReleaseListEntry>> {
             self.inner.block_releases(block_hash)
         }
-        fn transfer_status(&self, tx_id: TxHash) -> Vec<(BlockHash, TransferStatusEntry)> {
-            self.inner.transfer_status(tx_id)
+        fn transfer_status(&self, tx_hash: TxHash) -> Vec<(BlockHash, TransferStatusEntry)> {
+            self.inner.transfer_status(tx_hash)
         }
         fn bans(&self) -> Vec<(IpAddr, u64)> {
             self.inner.bans()
@@ -5977,11 +5979,11 @@ fn a_crash_at_any_write_of_a_restart_leaves_every_row_of_txs_in_the_pool_or_a_st
         fn chain_proof(&self) -> Option<ChainProof> {
             self.inner.chain_proof()
         }
-        fn proven_by(&self, tx_id: TxHash) -> Option<BlockHash> {
-            self.inner.proven_by(tx_id)
+        fn proven_by(&self, tx_hash: TxHash) -> Option<BlockHash> {
+            self.inner.proven_by(tx_hash)
         }
-        fn proven_signers(&self, tx_id: TxHash) -> Option<RecordSigners> {
-            self.inner.proven_signers(tx_id)
+        fn proven_signers(&self, tx_hash: TxHash) -> Option<RecordSigners> {
+            self.inner.proven_signers(tx_hash)
         }
         fn aux_pow(&self, block_hash: BlockHash) -> Option<AuxPow> {
             self.inner.aux_pow(block_hash)
@@ -6028,10 +6030,10 @@ fn a_crash_at_any_write_of_a_restart_leaves_every_row_of_txs_in_the_pool_or_a_st
             .into_iter()
             .map(|(id, _)| id)
             .collect();
-        for tx_id in storage.tx_ids() {
+        for tx_hash in storage.tx_hashes() {
             assert!(
-                members.contains(&tx_id) || !storage.blocks_including(tx_id).is_empty(),
-                "after {writes_left} of {num_writes} writes, {tx_id:?} is in neither"
+                members.contains(&tx_hash) || !storage.blocks_including(tx_hash).is_empty(),
+                "after {writes_left} of {num_writes} writes, {tx_hash:?} is in neither"
             );
         }
     }
@@ -6084,11 +6086,11 @@ fn a_header_sync_whose_queued_headers_lost_their_parent_ends_and_keeps_the_peer(
         NOW,
     );
     let asked = messages_to(&node.drain_actions(), source);
-    let Some(Message::GetBlockTxIds(requested)) = asked
+    let Some(Message::GetBlockTxHashes(requested)) = asked
         .iter()
-        .find(|message| matches!(message, Message::GetBlockTxIds(_)))
+        .find(|message| matches!(message, Message::GetBlockTxHashes(_)))
     else {
-        panic!("no ID lists asked for: {asked:?}");
+        panic!("no hash lists asked for: {asked:?}");
     };
     let lists: Vec<RelayedBlock> = [&parent, &child]
         .into_iter()
@@ -6105,7 +6107,7 @@ fn a_header_sync_whose_queued_headers_lost_their_parent_ends_and_keeps_the_peer(
 
     // The child's ID list finds no parent: no fault of the peer's, which stays. The sync ends
     // there, and the node mines again.
-    node.handle_message(source, tx_ids_reply(&lists), NOW);
+    node.handle_message(source, tx_hashes_reply(&lists), NOW);
     let actions = node.drain_actions();
     assert_eq!(disconnects(&actions), vec![]);
     assert!(!node.pending().contains(child.hash()));
@@ -6141,7 +6143,7 @@ fn forgetting_a_subtree_asks_for_no_transaction_of_a_block_in_it() {
     // A window of two: the first two blocks' transactions are asked for, the third waits.
     node.handle_message(
         source,
-        tx_ids_reply(&[first.clone(), second.clone(), third.clone()]),
+        tx_hashes_reply(&[first.clone(), second.clone(), third.clone()]),
         NOW,
     );
     assert_eq!(
@@ -6252,11 +6254,11 @@ fn a_header_sync_whose_blocks_age_out_ends_and_the_node_mines_again() {
         NOW,
     );
     node.handle_message(source, Message::Headers(vec![]), NOW);
-    node.handle_message(source, tx_ids_reply(&chain), NOW);
+    node.handle_message(source, tx_hashes_reply(&chain), NOW);
     node.drain_actions();
-    // Every ID list is in: nothing is queued or asked for but the transactions.
+    // Every hash list is in: nothing is queued or asked for but the transactions.
     let state = node.peer(source).unwrap();
-    assert!(state.header_queue.is_empty() && state.tx_ids_in_flight.is_empty());
+    assert!(state.header_queue.is_empty() && state.tx_hashes_in_flight.is_empty());
 
     // The transactions never come and the blocks are forgotten by age, as an announced block
     // would be. Nothing of the sync is left: it ends, with no disconnect and no new request,
@@ -6303,7 +6305,7 @@ fn past_the_held_bytes_cap_blocks_holding_nothing_are_kept_while_others_release_
         NOW,
     );
     node.handle_message(source, Message::Headers(vec![]), NOW);
-    node.handle_message(source, tx_ids_reply(&chain), NOW);
+    node.handle_message(source, tx_hashes_reply(&chain), NOW);
     node.drain_actions();
 
     // Another peer's block on genesis holds a transaction past the cap. The sync's blocks are
@@ -6394,7 +6396,7 @@ fn a_synced_header_with_a_bad_aux_pow_disconnects_its_peer_and_is_accepted_with_
             disconnects(&actions),
             vec![(liar, DisconnectReason::InvalidProofOfWork)]
         );
-        // The ID list of a header whose AuxPoW fails is never asked for.
+        // The hash list of a header whose AuxPoW fails is never asked for.
         assert_eq!(messages_to(&actions, liar), vec![]);
         assert_eq!(node.metrics().invalid_blocks, 0);
 
@@ -6410,12 +6412,12 @@ fn a_synced_header_with_a_bad_aux_pow_disconnects_its_peer_and_is_accepted_with_
         assert_eq!(disconnects(&actions), vec![]);
         assert_eq!(
             messages_to(&actions, honest),
-            vec![Message::GetBlockTxIds(vec![good.hash()])]
+            vec![Message::GetBlockTxHashes(vec![good.hash()])]
         );
         node.handle_message(
             honest,
-            Message::BlockTxIds(BlockTxIdsReply {
-                blocks: vec![BlockTxIds {
+            Message::BlockTxHashes(BlockTxHashesReply {
+                blocks: vec![BlockTxHashes {
                     block_hash: good.hash(),
                     tx_list: vec![],
                 }],
@@ -6610,13 +6612,13 @@ fn a_page_in_flight_when_queued_headers_lose_their_parent_is_dropped_and_the_pee
     node.drain_actions();
     assert!(node.peer(source).unwrap().headers_in_flight);
 
-    // The cap forgets the announced parent; the ID lists then find no parent, and the sync
+    // The cap forgets the announced parent; the hash lists then find no parent, and the sync
     // ends. The page asked for before continues from the old position: it is dropped, and
     // the peer stays.
     node.handle_message(announcer, txs_reply(&[&ahead]), NOW);
     node.drain_actions();
     assert!(!node.pending().contains(parent.hash()));
-    node.handle_message(source, tx_ids_reply(&[child, grandchild]), NOW);
+    node.handle_message(source, tx_hashes_reply(&[child, grandchild]), NOW);
     node.handle_message(
         source,
         Message::Headers(vec![with_aux_pow(next.header)]),
@@ -7238,7 +7240,7 @@ fn new_transactions_give_an_address_a_new_candidate_only_once_the_refresh_time_p
     deliver(&mut node, peer, &tx);
     node.tick(NOW + 1);
     let with_tx = node.template().unwrap().clone();
-    assert_eq!(listed_tx_ids(&with_tx.tx_list), vec![tx.tx_hash()]);
+    assert_eq!(listed_tx_hashes(&with_tx.tx_list), vec![tx.tx_hash()]);
     // An address that asks for the first time gets the template as it is now.
     let newcomer = node.candidate_for(address(51), NOW + 1).unwrap();
     assert_eq!(
@@ -7309,7 +7311,7 @@ fn a_candidate_whose_transaction_left_the_pool_is_replaced_at_once() {
     deliver(&mut node, peer, &replacement);
     assert_eq!(templates(&node.drain_actions()), vec![]);
     assert_eq!(
-        listed_tx_ids(&node.template().unwrap().tx_list),
+        listed_tx_hashes(&node.template().unwrap().tx_list),
         vec![replaced.tx_hash()]
     );
 
@@ -7335,7 +7337,7 @@ fn a_candidate_whose_transaction_left_the_pool_is_replaced_at_once() {
     assert_eq!(
         rebuilt[0]
             .as_ref()
-            .map(|template| listed_tx_ids(&template.tx_list)),
+            .map(|template| listed_tx_hashes(&template.tx_list)),
         Some(vec![replacement.tx_hash()])
     );
     // The earlier candidate is still remembered, and the new one stands.
@@ -7703,7 +7705,7 @@ fn a_proof_whose_transaction_is_no_coinbase_fails_and_the_candidate_stays() {
     node.drain_actions();
 
     // The proof of the candidate with a transaction that spends an output: offset 5 is the
-    // first byte of the previous transaction's ID.
+    // first byte of the previous transaction's hash.
     let proof = proof_of(&candidate);
     let mut spends_an_output = proof.clone();
     spends_an_output[5] = 1;
@@ -7981,8 +7983,8 @@ fn test_a_template_leaves_out_a_transaction_that_fails_and_the_last_ones_above_t
     let producer = node.producer.as_ref().expect("a producing node");
     let no_release = release_commitment(&[]);
     let parent = node.tip().hash;
-    let block_of = |selection: &[TxHash], tx_ids: &[TxHash], gas: u64| {
-        let tx_list: Vec<TxListEntry> = tx_ids.iter().map(|tx_id| entries[tx_id]).collect();
+    let block_of = |selection: &[TxHash], tx_hashes: &[TxHash], gas: u64| {
+        let tx_list: Vec<TxListEntry> = tx_hashes.iter().map(|tx_hash| entries[tx_hash]).collect();
         BuiltBlock {
             parent,
             selection: selection.to_vec(),
@@ -8154,7 +8156,10 @@ fn test_a_delayed_transfer_is_released_by_a_later_block_that_commits_to_the_outc
         .pop()
         .flatten()
         .expect("a template with the request");
-    assert_eq!(listed_tx_ids(&requesting.tx_list), vec![delayed.tx_hash()]);
+    assert_eq!(
+        listed_tx_hashes(&requesting.tx_list),
+        vec![delayed.tx_hash()]
+    );
     assert_eq!(
         requesting.header.release_commitment,
         release_commitment(&[])
@@ -8184,9 +8189,9 @@ fn test_a_delayed_transfer_is_released_by_a_later_block_that_commits_to_the_outc
         .flatten()
         .expect("a template that releases");
     assert_eq!(releasing.header.timestamp, due_time);
-    assert_eq!(listed_tx_ids(&releasing.tx_list), vec![]);
+    assert_eq!(listed_tx_hashes(&releasing.tx_list), vec![]);
     let released = release_commitment(&[FinalRelease {
-        tx_id: delayed.tx_hash(),
+        tx_hash: delayed.tx_hash(),
         outcome: ReleaseOutcome::Accepted,
     }]);
     assert_eq!(releasing.header.release_commitment, released);
@@ -8309,7 +8314,7 @@ fn test_admission_reads_the_tip_alone_and_a_transaction_that_fails_in_a_template
         .expect("a template with the second transfer");
     assert_eq!(before_release.header.timestamp, due_time - 1);
     assert_eq!(
-        listed_tx_ids(&before_release.tx_list),
+        listed_tx_hashes(&before_release.tx_list),
         vec![second.tx_hash()]
     );
     assert!(node.pool().contains(second.tx_hash()));
@@ -8333,11 +8338,11 @@ fn test_admission_reads_the_tip_alone_and_a_transaction_that_fails_in_a_template
         .flatten()
         .expect("a template that releases");
     assert_eq!(releasing.header.timestamp, due_time);
-    assert_eq!(listed_tx_ids(&releasing.tx_list), vec![]);
+    assert_eq!(listed_tx_hashes(&releasing.tx_list), vec![]);
     assert_eq!(
         releasing.header.release_commitment,
         release_commitment(&[FinalRelease {
-            tx_id: first.tx_hash(),
+            tx_hash: first.tx_hash(),
             outcome: ReleaseOutcome::Accepted,
         }])
     );
@@ -8377,7 +8382,7 @@ fn test_a_candidate_that_lists_a_transaction_a_later_template_dropped_is_still_m
         .flatten()
         .expect("a template with the second transfer");
     assert_eq!(
-        listed_tx_ids(&before_release.tx_list),
+        listed_tx_hashes(&before_release.tx_list),
         vec![second.tx_hash()]
     );
     // The candidate of that template for the configured address is the template's block.
@@ -8468,7 +8473,7 @@ fn test_a_proof_for_a_candidate_many_templates_old_stores_its_block_with_a_dropp
 }
 
 /// The transactions a producer keeps for its candidates after a template dropped them from
-/// the pool, by ID.
+/// the pool, by hash.
 fn kept_candidate_txs(node: &TestNode) -> Vec<(TxHash, Transaction)> {
     let mut kept: Vec<(TxHash, Transaction)> = node
         .producer
@@ -8476,9 +8481,9 @@ fn kept_candidate_txs(node: &TestNode) -> Vec<(TxHash, Transaction)> {
         .expect("a producer")
         .candidate_txs
         .iter()
-        .map(|(tx_id, transaction)| (*tx_id, transaction.clone()))
+        .map(|(tx_hash, transaction)| (*tx_hash, transaction.clone()))
         .collect();
-    kept.sort_by_key(|(tx_id, _)| *tx_id);
+    kept.sort_by_key(|(tx_hash, _)| *tx_hash);
     kept
 }
 
@@ -8589,7 +8594,7 @@ fn test_a_dropped_transaction_that_no_candidate_lists_is_not_kept() {
         .flatten()
         .expect("a template with the second transfer");
     assert_eq!(
-        listed_tx_ids(&before_release.tx_list),
+        listed_tx_hashes(&before_release.tx_list),
         vec![second.tx_hash()]
     );
     assert_eq!(node.producer.as_ref().unwrap().candidates.len(), 0);
@@ -8622,7 +8627,7 @@ fn test_a_tip_change_forgets_every_transaction_kept_for_a_candidate() {
         .pop()
         .flatten()
         .expect("a template that releases");
-    assert_eq!(listed_tx_ids(&releasing.tx_list), vec![]);
+    assert_eq!(listed_tx_hashes(&releasing.tx_list), vec![]);
     assert_eq!(
         kept_candidate_txs(&node),
         vec![(second.tx_hash(), second.clone())]
@@ -8672,7 +8677,7 @@ fn test_a_waiting_transaction_takes_the_place_of_one_dropped_in_a_template() {
         .pop()
         .flatten()
         .expect("a template with the waiting transfer");
-    assert_eq!(listed_tx_ids(&template.tx_list), vec![covered.tx_hash()]);
+    assert_eq!(listed_tx_hashes(&template.tx_list), vec![covered.tx_hash()]);
 }
 
 #[test]
@@ -8708,7 +8713,10 @@ fn test_admission_judges_a_transaction_at_the_tips_timestamp_and_not_at_the_cloc
         .pop()
         .flatten()
         .expect("a template with the change");
-    assert_eq!(listed_tx_ids(&requesting.tx_list), vec![change.tx_hash()]);
+    assert_eq!(
+        listed_tx_hashes(&requesting.tx_list),
+        vec![change.tx_hash()]
+    );
     let requested_at = requesting.header.timestamp;
     let request_block = relayed(requesting.header, requesting.tx_list);
     node.handle_message(peer, Message::BlockAnnounce(request_block.clone()), NOW + 1);
@@ -8814,7 +8822,7 @@ fn test_a_fake_guarded_accounts_co_signed_transfer_waits_and_is_released() {
         .flatten()
         .expect("a template with the guardian's transaction");
     assert_eq!(
-        listed_tx_ids(&guardian_template.tx_list),
+        listed_tx_hashes(&guardian_template.tx_list),
         vec![guardian_first.tx_hash()]
     );
     let guardian_block = relayed(guardian_template.header, guardian_template.tx_list);
@@ -8847,7 +8855,10 @@ fn test_a_fake_guarded_accounts_co_signed_transfer_waits_and_is_released() {
         .pop()
         .flatten()
         .expect("a template with the request");
-    assert_eq!(listed_tx_ids(&requesting.tx_list), vec![delayed.tx_hash()]);
+    assert_eq!(
+        listed_tx_hashes(&requesting.tx_list),
+        vec![delayed.tx_hash()]
+    );
     let requested_at = requesting.header.timestamp;
     let request_block = relayed(requesting.header, requesting.tx_list);
     node.handle_message(peer, Message::BlockAnnounce(request_block.clone()), NOW + 2);
@@ -8884,7 +8895,7 @@ fn test_a_fake_guarded_accounts_co_signed_transfer_waits_and_is_released() {
     assert_eq!(
         releasing.header.release_commitment,
         release_commitment(&[FinalRelease {
-            tx_id: delayed.tx_hash(),
+            tx_hash: delayed.tx_hash(),
             outcome: ReleaseOutcome::Accepted,
         }])
     );
@@ -8963,10 +8974,10 @@ fn test_a_blocks_list_of_releases_is_stored_with_it_and_deleted_when_it_leaves_t
         Some(Vec::new())
     );
 
-    // The block at the due time records the payment by transaction ID.
+    // The block at the due time records the payment by transaction hash.
     let release_block = release_at(&mut node, peer, due_time);
     let released = ReleaseListEntry {
-        tx_id: transfer.tx_hash(),
+        tx_hash: transfer.tx_hash(),
         effect: ReleaseEffect::Released,
     };
     assert_eq!(
@@ -9135,7 +9146,7 @@ fn test_cancellation_is_reported_only_while_the_drop_block_is_canonical() {
         .pop()
         .flatten()
         .expect("a template with the change");
-    assert_eq!(listed_tx_ids(&changing.tx_list), vec![change.tx_hash()]);
+    assert_eq!(listed_tx_hashes(&changing.tx_list), vec![change.tx_hash()]);
     let change_block = relayed(changing.header, changing.tx_list);
     node.handle_message(
         peer,

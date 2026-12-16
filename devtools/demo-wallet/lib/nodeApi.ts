@@ -1111,7 +1111,7 @@ function asMetadata(value: unknown): string {
 function parseRelease(value: unknown): BlockRelease {
   const record = asRecord(value, "release");
   return {
-    hash: asHex(field(record, "tx_id"), "released transaction hash"),
+    hash: asHex(field(record, "tx_hash"), "released transaction hash"),
     outcome: asName(field(record, "outcome"), RELEASE_OUTCOMES, "release outcome"),
   };
 }

@@ -122,14 +122,14 @@ pub fn spawn(
             let now = now_secs();
             let due = lock(&wallet).due_rebroadcasts(now);
             for (account, transaction) in due {
-                let tx_id = transaction.tx_hash();
+                let tx_hash = transaction.tx_hash();
                 if announce(&handle, routing, account, transaction)
                     .await
                     .is_err()
                 {
                     return;
                 }
-                info!(target: "wallet", tx_id = %short(tx_id), "transaction announced again");
+                info!(target: "wallet", tx_hash = %short(tx_hash), "transaction announced again");
             }
 
             // One order per round.
@@ -172,19 +172,19 @@ pub fn spawn(
                 Err(_) => break,
             };
             let transaction = signed.transaction.clone();
-            let tx_id = transaction.tx_hash();
+            let tx_hash = transaction.tx_hash();
             let tx_nonce = signed.nonce;
             // Sent now, not at the start of the round: signing and the announcements before
             // it took time that is not this transaction's wait for a block.
             lock(&wallet).record_sent(account, signed, now_secs());
             match announce(&handle, routing, account, transaction).await {
                 Ok(outcome) if node_holds(outcome) => {
-                    debug!(target: "wallet", account, %tx_id, ?outcome, "transaction sent");
+                    debug!(target: "wallet", account, %tx_hash, ?outcome, "transaction sent");
                 }
                 Ok(outcome) => {
                     failed_at[account] = Some(nonce);
                     lock(&wallet).forget(account, tx_nonce);
-                    warn!(target: "wallet", account, %tx_id, ?outcome, "the node did not take the transaction");
+                    warn!(target: "wallet", account, %tx_hash, ?outcome, "the node did not take the transaction");
                 }
                 Err(_) => break,
             }
@@ -206,10 +206,10 @@ async fn announce(
     {
         return handle.submit_transaction_to(transaction, peer).await;
     }
-    let tx_id = transaction.tx_hash();
+    let tx_hash = transaction.tx_hash();
     // The node may have dropped it; hand it over again, then announce it.
     let outcome = handle.submit_transaction(transaction).await?;
-    handle.rebroadcast_transaction(tx_id).await?;
+    handle.rebroadcast_transaction(tx_hash).await?;
     Ok(outcome)
 }
 
@@ -277,9 +277,9 @@ fn node_holds(outcome: SubmitOutcome) -> bool {
     }
 }
 
-/// The first 12 hex digits of a transaction ID.
-fn short(tx_id: impl core::fmt::Display) -> String {
-    let mut text = tx_id.to_string();
+/// The first 12 hex digits of a transaction hash.
+fn short(tx_hash: impl core::fmt::Display) -> String {
+    let mut text = tx_hash.to_string();
     text.truncate(12);
     text
 }
@@ -352,10 +352,10 @@ pub(crate) trait NodeReads {
     async fn account(&self, address: Address) -> Result<AccountReading, ServiceStopped>;
 
     /// [`NodeHandle::delayed_statuses`]: where the delayed transfer requested by each of
-    /// `tx_ids` stands, in their order, in one round trip.
+    /// `tx_hashes` stands, in their order, in one round trip.
     async fn delayed_statuses(
         &self,
-        tx_ids: Vec<TxHash>,
+        tx_hashes: Vec<TxHash>,
     ) -> Result<Vec<Result<Option<DelayedStatus>, DelayedStatusError>>, ServiceStopped>;
 }
 
@@ -374,9 +374,9 @@ impl NodeReads for NodeHandle {
 
     async fn delayed_statuses(
         &self,
-        tx_ids: Vec<TxHash>,
+        tx_hashes: Vec<TxHash>,
     ) -> Result<Vec<Result<Option<DelayedStatus>, DelayedStatusError>>, ServiceStopped> {
-        NodeHandle::delayed_statuses(self, tx_ids).await
+        NodeHandle::delayed_statuses(self, tx_hashes).await
     }
 }
 
@@ -392,28 +392,28 @@ async fn follow_releases(
     if followed.is_empty() {
         return Ok(());
     }
-    let tx_ids = followed.iter().map(|(_, _, tx_id)| *tx_id).collect();
-    let statuses = node.delayed_statuses(tx_ids).await?;
+    let tx_hashes = followed.iter().map(|(_, _, tx_hash)| *tx_hash).collect();
+    let statuses = node.delayed_statuses(tx_hashes).await?;
     assert_eq!(
         statuses.len(),
         followed.len(),
         "the node answers for every transfer it is asked about"
     );
-    for ((account, nonce, tx_id), status) in followed.into_iter().zip(statuses) {
+    for ((account, nonce, tx_hash), status) in followed.into_iter().zip(statuses) {
         let status = match status {
             Ok(status) => status,
             Err(error) => {
-                warn!(target: "wallet", account, tx = %tx_id, %error, "no status of a delayed transfer");
+                warn!(target: "wallet", account, tx = %tx_hash, %error, "no status of a delayed transfer");
                 continue;
             }
         };
         match lock(wallet).observe_release(account, nonce, status) {
             Some(TransferEnd::Released) => {
-                debug!(target: "wallet", account, tx = %tx_id, "delayed transfer released");
+                debug!(target: "wallet", account, tx = %tx_hash, "delayed transfer released");
             }
             Some(TransferEnd::Dropped) => {
                 let state = status.map(|status| status.state);
-                info!(target: "wallet", account, tx = %tx_id, state = ?state, "delayed transfer dropped");
+                info!(target: "wallet", account, tx = %tx_hash, state = ?state, "delayed transfer dropped");
             }
             None => {}
         }

@@ -118,32 +118,32 @@ fn test_signers_give_the_proof_its_entries_owner_first() {
         owner: vec![key_hash(20), key_hash(30)],
         custodian: vec![key_hash(5)],
     };
-    let tx_id = TxHash(Digest([7; 32]));
+    let tx_hash = TxHash(Digest([7; 32]));
     let entries = [20, 30, 5].map(|byte| AuthorizationEntry {
-        tx_id,
+        tx_hash,
         key_hash: key_hash(byte),
     });
-    assert_eq!(signers.entries(tx_id).collect::<Vec<_>>(), entries);
+    assert_eq!(signers.entries(tx_hash).collect::<Vec<_>>(), entries);
     // A covered record's entries are those of the keys that signed, and a record that is not
     // covered has none, whoever signed.
     assert_eq!(
-        covered_entries(tx_id, covered(0b110, 0b1), &signers),
+        covered_entries(tx_hash, covered(0b110, 0b1), &signers),
         entries.to_vec()
     );
     assert_eq!(
-        covered_entries(tx_id, AuthorizationRecord::NotCovered, &signers),
+        covered_entries(tx_hash, AuthorizationRecord::NotCovered, &signers),
         vec![]
     );
-    assert_eq!(RecordSigners::default().entries(tx_id).count(), 0);
+    assert_eq!(RecordSigners::default().entries(tx_hash).count(), 0);
     // A recovery's are the guardian's alone.
     let guardian_alone = RecordSigners {
         owner: vec![],
         custodian: vec![key_hash(5)],
     };
     assert_eq!(
-        covered_entries(tx_id, covered(0, 0b1), &guardian_alone),
+        covered_entries(tx_hash, covered(0, 0b1), &guardian_alone),
         vec![AuthorizationEntry {
-            tx_id,
+            tx_hash,
             key_hash: key_hash(5)
         }]
     );

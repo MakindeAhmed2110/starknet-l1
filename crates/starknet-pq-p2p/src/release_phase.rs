@@ -27,7 +27,7 @@ const LEAST_KEY: DelayedTransferKey = DelayedTransferKey {
 
 /// Runs the release phase of a block stamped `now`, in seconds since the Unix epoch, on
 /// `state`, which holds what the block's parent left, and returns each row it examined, in
-/// order, with its transaction ID and local effect.
+/// order, with its transaction hash and local effect.
 ///
 /// With a budget that starts at the network's `block_release_gas_limit`, it reads the head of
 /// the queue until there is none, the head's release time is above `now`, or the head's
@@ -78,10 +78,10 @@ pub(crate) fn run_release_phase(
             break;
         };
         budget = budget_left;
-        let tx_id = delayed_transfer.tx_id();
+        let tx_hash = delayed_transfer.tx_hash();
         let sender_address = delayed_transfer.sender();
         let config = stored_config_in_force(state, params, now, sender_address)?
-            .ok_or(BrokenInvariant::DelayedTransferSenderHasNoConfig { tx_id })?;
+            .ok_or(BrokenInvariant::DelayedTransferSenderHasNoConfig { tx_hash })?;
         state
             .delete_delayed_transfer(key)
             .map_err(BrokenInvariant::DelayedQueue)?;
@@ -116,7 +116,7 @@ pub(crate) fn run_release_phase(
                 }
             }
         };
-        releases.push(ReleaseListEntry { tx_id, effect });
+        releases.push(ReleaseListEntry { tx_hash, effect });
     }
     Ok(releases)
 }

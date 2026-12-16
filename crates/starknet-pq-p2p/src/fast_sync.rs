@@ -23,7 +23,7 @@ use crate::proven_ranges_reply::{
 };
 use crate::rules::ConsensusRules;
 use crate::storage::{Storage, WriteOp};
-use crate::tx_list_entry::{TxListEntry, listed_tx_ids};
+use crate::tx_list_entry::{TxListEntry, listed_tx_hashes};
 use crate::units::{Height, PeerId};
 use starknet_pq_authorization_proof::ProofVerifier;
 use starknet_pq_authorization_proof::{CHECKPOINT_ENTRIES, ProofBytes, ProofOutput};
@@ -127,13 +127,13 @@ pub enum ExtendProvenChainError {
     RecordCount { index: usize },
     /// A record says the proof does not cover the transaction, and the node holds no
     /// signature of it.
-    NotCoveredWithoutSignature { tx_id: TxHash },
+    NotCoveredWithoutSignature { tx_hash: TxHash },
     /// A covered record does not name `signer_keys`: the keys the block's transaction list
     /// names for the transaction, as bits under the configs in force at its point in its
     /// block, as executing the block found them. The header commits to the list, so the
     /// record is not the block's (design §8.4).
     NotTheListedKeys {
-        tx_id: TxHash,
+        tx_hash: TxHash,
         signer_keys: SignerKeys,
     },
     /// The range at `index` has no entry: no proof covers it, and a prover closes no such
@@ -174,13 +174,16 @@ impl fmt::Display for ExtendProvenChainError {
                 formatter,
                 "range {index} does not list one record per transaction of its blocks"
             ),
-            Self::NotCoveredWithoutSignature { tx_id } => write!(
+            Self::NotCoveredWithoutSignature { tx_hash } => write!(
                 formatter,
-                "{tx_id} is listed as not covered, and the node holds no signature of it"
+                "{tx_hash} is listed as not covered, and the node holds no signature of it"
             ),
-            Self::NotTheListedKeys { tx_id, signer_keys } => write!(
+            Self::NotTheListedKeys {
+                tx_hash,
+                signer_keys,
+            } => write!(
                 formatter,
-                "the record of {tx_id}: {}",
+                "the record of {tx_hash}: {}",
                 NotTheSigners {
                     signer_keys: *signer_keys
                 }
@@ -242,12 +245,12 @@ pub(crate) fn count_of(num_items: usize) -> u64 {
     u64::try_from(num_items).expect("a count of items in memory fits a u64")
 }
 
-/// One block of a range a node derives: its transactions' IDs, the keys that signed each,
+/// One block of a range a node derives: its transactions' hashes, the keys that signed each,
 /// and the record of each, all in block order.
 #[derive(Clone, Copy)]
 pub(crate) struct RangeBlock<'a> {
     pub(crate) block_hash: BlockHash,
-    pub(crate) tx_ids: &'a [TxHash],
+    pub(crate) tx_hashes: &'a [TxHash],
     pub(crate) signers: &'a [RecordSigners],
     pub(crate) records: &'a [AuthorizationRecord],
 }
@@ -262,7 +265,7 @@ pub(crate) struct DerivedRange {
 impl DerivedRange {
     /// The range at `index` of a listing, which starts after the block `after` and ends at
     /// `last`: its row, with the digest of its entries, and the records of its blocks.
-    /// `blocks` are the range's blocks in chain order, each with the IDs of its
+    /// `blocks` are the range's blocks in chain order, each with the hashes of its
     /// transactions, the keys that signed each and one record per transaction; the entries
     /// are those of the covered ones ([`covered_entries`], design §8.3). The caller has the
     /// keys of a transaction be the ones its block's transaction list names, and has checked
@@ -277,10 +280,10 @@ impl DerivedRange {
         let mut entries = Vec::new();
         let mut block_records = Vec::new();
         for block in blocks {
-            for ((tx_id, signers), record) in
-                block.tx_ids.iter().zip(block.signers).zip(block.records)
+            for ((tx_hash, signers), record) in
+                block.tx_hashes.iter().zip(block.signers).zip(block.records)
             {
-                entries.extend(covered_entries(*tx_id, *record, signers));
+                entries.extend(covered_entries(*tx_hash, *record, signers));
             }
             block_records.push((block.block_hash, block.records.to_vec()));
         }
@@ -868,14 +871,14 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                     .zip(records)
                     .filter(|(entry, record)| {
                         *record != AuthorizationRecord::NotCovered
-                            && self.storage.proven_by(entry.tx_id).is_none()
+                            && self.storage.proven_by(entry.tx_hash).is_none()
                     })
                     .map(|(entry, _)| entry)
                     .collect();
                 // Each is held with signatures, which the node verified, of the keys the block
                 // lists or of other keys: the row keeps the keys the proof covers, which are
                 // the list's, checked against the record when the range was stored.
-                let signed_bodies = self.stored_signed_bodies(&listed_tx_ids(&signed_covered));
+                let signed_bodies = self.stored_signed_bodies(&listed_tx_hashes(&signed_covered));
                 ops.extend(signed_bodies.into_iter().zip(&signed_covered).map(
                     |((body, _), entry)| WriteOp::PutProvenBody {
                         body,
@@ -1032,9 +1035,9 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 .storage
                 .block_txs(block_hash)
                 .expect("a stored block's transaction list is stored with it");
-            let tx_ids = listed_tx_ids(&tx_list);
+            let tx_hashes = listed_tx_hashes(&tx_list);
             let (records, rest) = records_left
-                .split_at_checked(tx_ids.len())
+                .split_at_checked(tx_hashes.len())
                 .ok_or(ExtendProvenChainError::RecordCount { index })?;
             records_left = rest;
             // A covered record names exactly the keys the block lists for the transaction, as
@@ -1045,26 +1048,28 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             );
             assert_eq!(
                 signer_keys.len(),
-                tx_ids.len(),
+                tx_hashes.len(),
                 "a block's signer keys are one per transaction, as execution wrote them"
             );
-            for ((tx_id, record), signer_keys) in tx_ids.iter().zip(records).zip(signer_keys) {
+            for ((tx_hash, record), signer_keys) in tx_hashes.iter().zip(records).zip(signer_keys) {
                 check_record(*record, signer_keys).map_err(|NotTheSigners { signer_keys }| {
                     ExtendProvenChainError::NotTheListedKeys {
-                        tx_id: *tx_id,
+                        tx_hash: *tx_hash,
                         signer_keys,
                     }
                 })?;
             }
-            if let Some((tx_id, _)) = tx_ids.iter().zip(records).find(|(tx_id, record)| {
+            if let Some((tx_hash, _)) = tx_hashes.iter().zip(records).find(|(tx_hash, record)| {
                 **record == AuthorizationRecord::NotCovered
-                    && self.storage.proven_by(**tx_id).is_some()
+                    && self.storage.proven_by(**tx_hash).is_some()
             }) {
-                return Err(ExtendProvenChainError::NotCoveredWithoutSignature { tx_id: *tx_id });
+                return Err(ExtendProvenChainError::NotCoveredWithoutSignature {
+                    tx_hash: *tx_hash,
+                });
             }
             // The entries are of the keys the block lists, whichever copy the node holds.
             let signers: Vec<RecordSigners> = tx_list.iter().map(TxListEntry::signers).collect();
-            blocks.push((block_hash, tx_ids, signers, records));
+            blocks.push((block_hash, tx_hashes, signers, records));
         }
         if !records_left.is_empty() {
             return Err(ExtendProvenChainError::RecordCount { index });
@@ -1076,9 +1081,9 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             (listed_range.last, last_height),
             blocks
                 .iter()
-                .map(|(block_hash, tx_ids, signers, records)| RangeBlock {
+                .map(|(block_hash, tx_hashes, signers, records)| RangeBlock {
                     block_hash: *block_hash,
-                    tx_ids,
+                    tx_hashes,
                     signers,
                     records,
                 }),

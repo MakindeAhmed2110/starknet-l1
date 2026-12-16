@@ -129,10 +129,10 @@ fn exchange_draining(
 
 /// Asserts that the syncing node holds `tx` as its body alone, marked with `range_start`.
 fn assert_held_as_body(syncer: &TestNode, tx: &Transaction, range_start: BlockHash) {
-    let tx_id = tx.tx_hash();
-    assert_eq!(syncer.storage.tx(tx_id), None);
-    assert_eq!(syncer.storage.tx_body(tx_id), Some(tx.body()));
-    assert_eq!(syncer.storage.proven_by(tx_id), Some(range_start));
+    let tx_hash = tx.tx_hash();
+    assert_eq!(syncer.storage.tx(tx_hash), None);
+    assert_eq!(syncer.storage.tx_body(tx_hash), Some(tx.body()));
+    assert_eq!(syncer.storage.proven_by(tx_hash), Some(range_start));
 }
 
 fn count(asked: &[&str], kind: &str) -> usize {
@@ -165,11 +165,11 @@ fn a_new_node_syncs_a_proven_interval_without_a_signature_and_ends_in_the_same_s
     assert_eq!(exchange.disconnected, vec![]);
 
     // The listing, the headers up to its end (in as many pages as they take), the
-    // transaction IDs and the bodies. No transaction was asked for whole, and with the
+    // transaction hashes and the bodies. No transaction was asked for whole, and with the
     // lister's tip reached there is nothing more to ask.
     assert_eq!(exchange.asked[0], "GetProvenRanges");
     assert_eq!(count(&exchange.asked, "GetProvenRanges"), 1);
-    assert_eq!(count(&exchange.asked, "GetBlockTxIds"), 1);
+    assert_eq!(count(&exchange.asked, "GetBlockTxHashes"), 1);
     assert_eq!(count(&exchange.asked, "GetBodies"), 1);
     assert_eq!(count(&exchange.asked, "GetTxs"), 0);
     assert_eq!(
@@ -260,7 +260,7 @@ fn test_a_new_node_reads_the_keys_of_a_co_signed_and_a_later_transaction_from_th
         syncer
             .storage
             .first_delayed_transfer(DelayedTransferKey::from_bytes([0; 16]))
-            .map(|(_, delayed_transfer)| delayed_transfer.tx_id()),
+            .map(|(_, delayed_transfer)| delayed_transfer.tx_hash()),
         Some(txs[1].tx_hash())
     );
     // The keys it holds each body with are the ones the records name under the configs in
@@ -308,7 +308,7 @@ fn test_a_release_in_a_synced_interval_is_logged_and_counted() {
     let requested_at = lister.chain().get(hashes[2]).unwrap().header.timestamp;
     let due_time = requested_at + hour;
     let released = [FinalRelease {
-        tx_id: txs[1].tx_hash(),
+        tx_hash: txs[1].tx_hash(),
         outcome: ReleaseOutcome::Accepted,
     }];
     let release_block = relayed(
@@ -358,7 +358,7 @@ fn test_a_release_in_a_synced_interval_is_logged_and_counted() {
     assert_eq!(
         syncer.storage().block_releases(release_block.hash()),
         Some(vec![ReleaseListEntry {
-            tx_id: txs[1].tx_hash(),
+            tx_hash: txs[1].tx_hash(),
             effect: ReleaseEffect::Released,
         }])
     );
@@ -415,7 +415,7 @@ fn test_a_record_that_names_a_key_the_guardian_does_not_have_fails_the_interval(
         vec![(
             LISTER,
             DisconnectReason::InvalidProvenRanges(ExtendProvenChainError::NotTheListedKeys {
-                tx_id: txs[1].tx_hash(),
+                tx_hash: txs[1].tx_hash(),
                 signer_keys: SignerKeys {
                     owner_keys: KeyBits::from_byte(0b1),
                     custody_keys: KeyBits::from_byte(0b1),
@@ -515,11 +515,13 @@ fn a_transaction_the_proof_does_not_cover_is_fetched_whole_and_its_signature_ver
 #[test]
 fn test_a_transaction_the_proof_does_not_cover_is_the_copy_its_block_lists() {
     let account_body = body(5, 0, 1, 2, 10);
-    let tx_id = account_body.action_hash();
+    let tx_hash = account_body.action_hash();
     let signed_by = |seed: u8| Transaction::Action {
         body: Box::new(account_body.clone()),
         authorization: AccountAuthorization::Owner(
-            signing_key(seed).authorize_tx(&tx_id).expect("a signature"),
+            signing_key(seed)
+                .authorize_tx(&tx_hash)
+                .expect("a signature"),
         ),
     };
     let (by_first_key, by_second_key) = (signed_by(5), signed_by(6));
@@ -560,18 +562,18 @@ fn test_a_transaction_the_proof_does_not_cover_is_the_copy_its_block_lists() {
         syncer.storage.block_signer_keys(hashes[1]),
         Some(vec![FIRST_KEY_SIGNED, FIRST_KEY_SIGNED])
     );
-    assert_eq!(syncer.storage.tx(tx_id), Some(by_first_key));
-    assert_eq!(syncer.storage.proven_by(tx_id), None);
+    assert_eq!(syncer.storage.tx(tx_hash), Some(by_first_key));
+    assert_eq!(syncer.storage.proven_by(tx_hash), None);
 }
 
 #[test]
 fn a_transaction_of_the_interval_whose_signature_does_not_verify_bans_its_peer_as_a_fault() {
     let account_body = body(5, 0, 1, 2, 10);
-    let tx_id = account_body.action_hash();
+    let tx_hash = account_body.action_hash();
     let by_first_key = Transaction::Action {
         body: Box::new(account_body.clone()),
         authorization: AccountAuthorization::Owner(
-            signing_key(5).authorize_tx(&tx_id).expect("a signature"),
+            signing_key(5).authorize_tx(&tx_hash).expect("a signature"),
         ),
     };
     let mut config = config_with_a_two_key_account();
@@ -740,7 +742,7 @@ fn a_record_no_account_can_have_fails_the_interval_before_its_proof_is_looked_at
         vec![(
             LISTER,
             DisconnectReason::InvalidProvenRanges(ExtendProvenChainError::NotTheListedKeys {
-                tx_id: txs[0].tx_hash(),
+                tx_hash: txs[0].tx_hash(),
                 signer_keys: FIRST_KEY_SIGNED,
             })
         )]
@@ -781,7 +783,7 @@ fn test_a_record_of_fewer_keys_than_the_threshold_or_of_more_than_one_fails_the_
             vec![(
                 LISTER,
                 DisconnectReason::InvalidProvenRanges(ExtendProvenChainError::NotTheListedKeys {
-                    tx_id: txs[0].tx_hash(),
+                    tx_hash: txs[0].tx_hash(),
                     signer_keys: FIRST_KEY_SIGNED,
                 })
             )]
@@ -1438,7 +1440,7 @@ fn no_proof_is_verified_for_an_interval_with_a_transaction_that_breaks_a_rule() 
         [
             "GetProvenRanges",
             "GetHeaders",
-            "GetBlockTxIds",
+            "GetBlockTxHashes",
             "GetBodies",
             "GetHeaders"
         ]
@@ -1456,11 +1458,13 @@ fn no_proof_is_verified_for_an_interval_with_a_transaction_that_breaks_a_rule() 
 #[test]
 fn test_a_held_copy_signed_by_other_keys_than_its_record_names_gives_way_to_the_body() {
     let account_body = body(5, 0, 1, 2, 10);
-    let tx_id = account_body.action_hash();
+    let tx_hash = account_body.action_hash();
     let signed_by = |seed: u8| Transaction::Action {
         body: Box::new(account_body.clone()),
         authorization: AccountAuthorization::Owner(
-            signing_key(seed).authorize_tx(&tx_id).expect("a signature"),
+            signing_key(seed)
+                .authorize_tx(&tx_hash)
+                .expect("a signature"),
         ),
     };
     let (by_first_key, by_second_key) = (signed_by(5), signed_by(6));
@@ -1477,7 +1481,7 @@ fn test_a_held_copy_signed_by_other_keys_than_its_record_names_gives_way_to_the_
     assert_eq!(lister.tip().hash, hashes[1]);
     let output = HashingVerifier
         .range_digest(&[AuthorizationEntry {
-            tx_id,
+            tx_hash,
             key_hash: key_hash(5),
         }])
         .expect("an entry");
@@ -1490,7 +1494,7 @@ fn test_a_held_copy_signed_by_other_keys_than_its_record_names_gives_way_to_the_
     syncer.set_proof_verifier(Box::new(HashingVerifier));
     let announcer = pool_peer(&mut syncer, 3);
     deliver(&mut syncer, announcer, &by_second_key);
-    assert_eq!(syncer.storage.tx(tx_id), Some(by_second_key));
+    assert_eq!(syncer.storage.tx(tx_hash), Some(by_second_key));
 
     let first = connect_with_work(&mut syncer, LISTER.0, true, lister.tip().total_work);
     let exchange = exchange(&mut syncer, &mut lister, first);
@@ -1498,10 +1502,10 @@ fn test_a_held_copy_signed_by_other_keys_than_its_record_names_gives_way_to_the_
     assert_eq!(syncer.tip(), lister.tip());
     // The body is held alone with the key the record names, in place of the copy, so what
     // the node serves and extends its proven chain over agrees with its records.
-    assert_eq!(syncer.storage.tx(tx_id), None);
-    assert_eq!(syncer.storage.tx_body(tx_id), Some(by_first_key.body()));
+    assert_eq!(syncer.storage.tx(tx_hash), None);
+    assert_eq!(syncer.storage.tx_body(tx_hash), Some(by_first_key.body()));
     assert_eq!(
-        syncer.storage.proven_signers(tx_id),
+        syncer.storage.proven_signers(tx_hash),
         Some(RecordSigners {
             owner: vec![key_hash(5)],
             custodian: vec![],
@@ -1526,7 +1530,7 @@ fn test_a_copy_held_for_a_pending_block_does_not_replace_the_body_an_interval_wr
         ),
     };
     let included = account_body(1);
-    let tx_id = included.action_hash();
+    let tx_hash = included.action_hash();
     let (by_first_key, by_second_key) = (signed(&included, 5), signed(&included, 6));
     let record_keys = RecordSigners {
         owner: vec![key_hash(5)],
@@ -1545,7 +1549,7 @@ fn test_a_copy_held_for_a_pending_block_does_not_replace_the_body_an_interval_wr
     assert_eq!(lister.tip().hash, hashes[1]);
     let output = HashingVerifier
         .range_digest(&[AuthorizationEntry {
-            tx_id,
+            tx_hash,
             key_hash: key_hash(5),
         }])
         .expect("an entry");
@@ -1573,9 +1577,9 @@ fn test_a_copy_held_for_a_pending_block_does_not_replace_the_body_an_interval_wr
         NOW,
     );
     syncer.drain_actions();
-    assert!(syncer.pending.holds(tx_id));
+    assert!(syncer.pending.holds(tx_hash));
     assert!(syncer.pending.contains(side.hash()));
-    assert!(!syncer.storage.has_tx(tx_id));
+    assert!(!syncer.storage.has_tx(tx_hash));
 
     // The interval writes the body alone with the key the record names.
     let first = connect_with_work(&mut syncer, LISTER.0, true, lister.tip().total_work);
@@ -1583,7 +1587,7 @@ fn test_a_copy_held_for_a_pending_block_does_not_replace_the_body_an_interval_wr
     assert_eq!(exchange.disconnected, vec![]);
     assert_eq!(syncer.tip(), lister.tip());
     assert_eq!(
-        syncer.storage.proven_signers(tx_id),
+        syncer.storage.proven_signers(tx_hash),
         Some(record_keys.clone())
     );
 
@@ -1591,9 +1595,9 @@ fn test_a_copy_held_for_a_pending_block_does_not_replace_the_body_an_interval_wr
     // body alone and its key, which the proven chain's records name.
     deliver_listed(&mut syncer, peer, &other);
     assert!(syncer.storage.header(side.hash()).is_some());
-    assert!(!syncer.pending.holds(tx_id));
-    assert_eq!(syncer.storage.tx(tx_id), None);
-    assert_eq!(syncer.storage.tx_body(tx_id), Some(by_first_key.body()));
-    assert_eq!(syncer.storage.proven_signers(tx_id), Some(record_keys));
+    assert!(!syncer.pending.holds(tx_hash));
+    assert_eq!(syncer.storage.tx(tx_hash), None);
+    assert_eq!(syncer.storage.tx_body(tx_hash), Some(by_first_key.body()));
+    assert_eq!(syncer.storage.proven_signers(tx_hash), Some(record_keys));
     assert_eq!(syncer.tip(), lister.tip());
 }

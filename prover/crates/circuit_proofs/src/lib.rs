@@ -1,7 +1,7 @@
 //! Authorization proofs on the stwo circuit prover, and the circuit gadgets they are built from.
 //!
 //! An authorization proof covers an ordered list of entries, one per signature: a transaction
-//! ID and a key hash (design §8.1). It attests of every one that an SLH-BLAKE2s-128s key with
+//! hash and a key hash (design §8.1). It attests of every one that an SLH-BLAKE2s-128s key with
 //! that hash signed that transaction. It does not say whose key it is: a node compares the key
 //! hashes with the account definitions in its state. It proves no execution and carries no
 //! state root.

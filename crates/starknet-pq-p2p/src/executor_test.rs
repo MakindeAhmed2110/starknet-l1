@@ -307,7 +307,7 @@ fn test_a_block_whose_release_commitment_is_not_the_one_of_no_outcome_is_refused
     let storage = funded(&[(1, FUNDS)]);
     let expected = release_commitment(&[]);
     let released_something = release_commitment(&[FinalRelease {
-        tx_id: TxHash::from([7; 32]),
+        tx_hash: TxHash::from([7; 32]),
         outcome: ReleaseOutcome::Accepted,
     }]);
     for release_commitment in [released_something, Digest([0; 32])] {
@@ -960,9 +960,12 @@ fn apply_and_revert_need_the_execution_state_and_no_node_storage() {
     expected.push(WriteOp::DeleteBlockReleases { block_hash });
     // The block's one transaction has no entry in the status index: deleting it deletes
     // nothing, and the executor need not know.
-    let tx_id = txs[0].body.tx_hash();
-    expected.push(WriteOp::DeleteTransferStatus { tx_id, block_hash });
-    assert_eq!(executor.revert(&header, undo, &[tx_id]), expected);
+    let tx_hash = txs[0].body.tx_hash();
+    expected.push(WriteOp::DeleteTransferStatus {
+        tx_hash,
+        block_hash,
+    });
+    assert_eq!(executor.revert(&header, undo, &[tx_hash]), expected);
     assert_eq!(executor.view(&state, address(1)), record(FUNDS, 0));
     assert_eq!(executor.view(&state, address(2)), AccountRecord::default());
 }
@@ -1309,25 +1312,25 @@ fn revert_writes_back_the_rows_of_every_state_table() {
     // The block's transaction requested the transfer it delayed; the other is the one its
     // release phase examined.
     let block_hash = header.hash();
-    let (delayed_id, released_id) = (TxHash::from([6; 32]), queued.tx_id());
+    let (delayed_hash, released_hash) = (TxHash::from([6; 32]), queued.tx_hash());
 
     let ops = executor.revert(
         &header,
         BlockUndo {
             rows_before: rows_before.clone(),
         },
-        &[delayed_id, released_id],
+        &[delayed_hash, released_hash],
     );
     let mut expected: Vec<WriteOp> = rows_before.into_iter().map(WriteOp::PutStateRow).collect();
     expected.push(WriteOp::DeleteBlockUndo { block_hash });
     expected.push(WriteOp::DeleteBlockSignerKeys { block_hash });
     expected.push(WriteOp::DeleteBlockReleases { block_hash });
     expected.push(WriteOp::DeleteTransferStatus {
-        tx_id: delayed_id,
+        tx_hash: delayed_hash,
         block_hash,
     });
     expected.push(WriteOp::DeleteTransferStatus {
-        tx_id: released_id,
+        tx_hash: released_hash,
         block_hash,
     });
     assert_eq!(ops, expected);
@@ -1344,27 +1347,27 @@ fn revert_writes_back_the_rows_of_every_state_table() {
         WriteOp::PutStateRow(StateRow::DelayedTransfer(created_key, Some(queued.clone()))),
         WriteOp::PutStateRow(StateRow::DelayedSequence(5)),
         WriteOp::PutTransferStatus {
-            tx_id: released_id,
+            tx_hash: released_hash,
             block_hash: request_block,
             entry: request,
         },
         WriteOp::PutTransferStatus {
-            tx_id: released_id,
+            tx_hash: released_hash,
             block_hash,
             entry: TransferStatusEntry::Examined(ReleaseEffect::Released),
         },
         WriteOp::PutTransferStatus {
-            tx_id: delayed_id,
+            tx_hash: delayed_hash,
             block_hash,
             entry: TransferStatusEntry::Requested { release_time: 9 },
         },
     ]);
     storage.write(ops);
     assert_eq!(
-        storage.transfer_status(released_id),
+        storage.transfer_status(released_hash),
         vec![(request_block, request)]
     );
-    assert_eq!(storage.transfer_status(delayed_id), vec![]);
+    assert_eq!(storage.transfer_status(delayed_hash), vec![]);
     assert_eq!(executor.view(&storage, address(1)), record(FUNDS, 2));
     assert_eq!(storage.account(address(1)), record(FUNDS, 2));
     assert_eq!(storage.account_config(address(1)), Some(config));

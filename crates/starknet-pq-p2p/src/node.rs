@@ -25,7 +25,7 @@ use crate::config::NodeConfig;
 use crate::executor::Executor;
 use crate::hash::{Address, AuthorizationDigest, BlockHash, Digest, TxHash};
 use crate::message::{
-    Channel, Handshake, MAX_TX_IDS_PER_ANNOUNCE, MAX_TX_IDS_PER_REQUEST, Message,
+    Channel, Handshake, MAX_TX_HASHES_PER_ANNOUNCE, MAX_TX_HASHES_PER_REQUEST, Message,
 };
 use crate::peer::{Direction, InFlightRequest, Peer, PeerCounts};
 use crate::pending::{BlockOrigin, PendingBlocks};
@@ -143,8 +143,8 @@ pub enum DisconnectReason {
     TimestampPastBound,
     /// The announced transaction list does not match the header's commitment.
     CommitmentMismatch,
-    /// A transaction ID twice in a block's list.
-    DuplicateTxId,
+    /// A transaction hash twice in a block's list.
+    DuplicateTxHash,
     /// More transactions than `max_txs_per_block`.
     TooManyTxs {
         count: usize,
@@ -154,7 +154,7 @@ pub enum DisconnectReason {
     NeverIncludableTx,
     /// No locator entry on our chain, genesis included: another network (design §3.3).
     UnknownLocator,
-    /// No `Headers` or `BlockTxIds` reply within `request_timeout_secs` of the request
+    /// No `Headers` or `BlockTxHashes` reply within `request_timeout_secs` of the request
     /// (design §3.7).
     SyncRequestTimedOut,
     /// A `ProvenRanges` reply the node asked for that does not hold: its ranges, records or
@@ -537,9 +537,9 @@ impl ProducerState {
         if self.candidate_txs.is_empty() {
             return;
         }
-        let listed_tx_ids = self.candidates.listed_tx_ids();
+        let listed_tx_hashes = self.candidates.listed_tx_hashes();
         self.candidate_txs
-            .retain(|tx_id, _| listed_tx_ids.contains(tx_id));
+            .retain(|tx_hash, _| listed_tx_hashes.contains(tx_hash));
     }
 
     /// Shared contents of the current template, absent while production is stopped.
@@ -747,10 +747,10 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         // verified.
         let mut members = node.storage.pool_members();
         members.sort();
-        for (tx_id, first_seen) in members {
-            let Some(transaction) = node.storage.tx(tx_id) else {
+        for (tx_hash, first_seen) in members {
+            let Some(transaction) = node.storage.tx(tx_hash) else {
                 node.storage
-                    .write(vec![WriteOp::DeletePoolMember { tx_id }]);
+                    .write(vec![WriteOp::DeletePoolMember { tx_hash }]);
                 continue;
             };
             // The membership stays until the transaction is placed, so that its rows change in
@@ -769,9 +769,9 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             // includes it, so that every row of `txs` stays in the pool or in a stored block
             // (design §5.1). No pending block exists yet.
             if placement != Placement::Pool {
-                let mut ops = vec![WriteOp::DeletePoolMember { tx_id }];
-                if node.storage.blocks_including(tx_id).is_empty() {
-                    ops.push(WriteOp::DeleteTx { tx_id });
+                let mut ops = vec![WriteOp::DeletePoolMember { tx_hash }];
+                if node.storage.blocks_including(tx_hash).is_empty() {
+                    ops.push(WriteOp::DeleteTx { tx_hash });
                 }
                 node.storage.write(ops);
             }
@@ -861,9 +861,9 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     }
 
     /// The transaction's inclusion on the current chain, if any.
-    pub fn tx_inclusion(&self, tx_id: TxHash) -> Option<TxInclusion> {
+    pub fn tx_inclusion(&self, tx_hash: TxHash) -> Option<TxInclusion> {
         self.storage
-            .blocks_including(tx_id)
+            .blocks_including(tx_hash)
             .into_iter()
             .find_map(|(block_hash, position)| {
                 Some(TxInclusion {
@@ -874,7 +874,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             })
     }
 
-    /// Where the delayed transfer requested by `tx_id` stands at the tip, from its entries in
+    /// Where the delayed transfer requested by `tx_hash` stands at the tip, from its entries in
     /// the status index ([`transfer_status::delayed_status`]):
     /// `None` for a transaction that requested no delayed transfer on the current chain; else
     /// its state, waiting, released or dropped.
@@ -884,23 +884,24 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     /// [`DelayedStatusError`] for an inconsistent history.
     pub fn delayed_status(
         &self,
-        tx_id: TxHash,
+        tx_hash: TxHash,
     ) -> Result<Option<DelayedStatus>, DelayedStatusError> {
-        transfer_status::delayed_status(self.storage.transfer_status(tx_id), |block_hash| {
+        transfer_status::delayed_status(self.storage.transfer_status(tx_hash), |block_hash| {
             self.chain.main_chain_height(*block_hash)
         })
     }
 
     /// Whether the inclusion block queued the transfer or paid it immediately.
     /// Read [`Self::delayed_status`] for the current schedule.
-    pub fn transfer_effect(&self, tx_id: TxHash, block_hash: BlockHash) -> TransferEffect {
-        let queued = self
-            .storage
-            .transfer_status(tx_id)
-            .into_iter()
-            .any(|(entry_block, entry)| {
-                entry_block == block_hash && matches!(entry, TransferStatusEntry::Requested { .. })
-            });
+    pub fn transfer_effect(&self, tx_hash: TxHash, block_hash: BlockHash) -> TransferEffect {
+        let queued =
+            self.storage
+                .transfer_status(tx_hash)
+                .into_iter()
+                .any(|(entry_block, entry)| {
+                    entry_block == block_hash
+                        && matches!(entry, TransferStatusEntry::Requested { .. })
+                });
         if queued {
             TransferEffect::Delayed
         } else {
@@ -1023,8 +1024,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         }
         match message {
             Message::Handshake(_) => unreachable!("handled above"),
-            Message::TxAnnounce(tx_ids) => self.on_tx_announce(peer, &tx_ids, now),
-            Message::GetTxs(tx_ids) => self.on_get_txs(peer, &tx_ids),
+            Message::TxAnnounce(tx_hashes) => self.on_tx_announce(peer, &tx_hashes, now),
+            Message::GetTxs(tx_hashes) => self.on_get_txs(peer, &tx_hashes),
             Message::GetListedTxs(entries) => self.on_get_listed_txs(peer, &entries),
             Message::Txs(reply) => self.on_txs(peer, reply, now),
             Message::BlockAnnounce(block) => {
@@ -1033,9 +1034,11 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             }
             Message::GetHeaders(request) => self.on_get_headers(peer, &request, now),
             Message::Headers(headers) => self.on_headers(peer, headers, now),
-            Message::GetBlockTxIds(block_hashes) => self.on_get_block_tx_ids(peer, &block_hashes),
-            Message::BlockTxIds(reply) => self.on_block_tx_ids(peer, reply, now),
-            Message::GetBodies(tx_ids) => self.on_get_bodies(peer, &tx_ids),
+            Message::GetBlockTxHashes(block_hashes) => {
+                self.on_get_block_tx_hashes(peer, &block_hashes)
+            }
+            Message::BlockTxHashes(reply) => self.on_block_tx_hashes(peer, reply, now),
+            Message::GetBodies(tx_hashes) => self.on_get_bodies(peer, &tx_hashes),
             Message::Bodies(reply) => self.on_bodies(peer, reply, now),
             Message::GetProvenRanges(after) => self.on_get_proven_ranges(peer, after),
             Message::ProvenRanges(reply) => self.on_proven_ranges(peer, reply, now),
@@ -1063,10 +1066,10 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             .in_flight
             .iter()
             .filter(|(_, request)| request.deadline <= now)
-            .map(|(tx_id, _)| *tx_id)
+            .map(|(tx_hash, _)| *tx_hash)
             .collect();
-        for tx_id in timed_out {
-            self.retry_from_fallback(tx_id, now);
+        for tx_hash in timed_out {
+            self.retry_from_fallback(tx_hash, now);
         }
 
         let cutoff = now.saturating_sub(
@@ -1160,13 +1163,13 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
 
     fn send(&mut self, peer: PeerId, message: Message) {
         let hashes: Vec<Digest> = match &message {
-            Message::TxAnnounce(tx_ids) => tx_ids.iter().map(|tx_id| tx_id.0).collect(),
+            Message::TxAnnounce(tx_hashes) => tx_hashes.iter().map(|tx_hash| tx_hash.0).collect(),
             Message::BlockAnnounce(block) => vec![block.hash().0],
             Message::Txs(reply) => reply.txs.iter().map(|tx| tx.tx_hash().0).collect(),
             _ => Vec::new(),
         };
         debug_assert!(
-            !matches!(&message, Message::TxAnnounce(tx_ids) if tx_ids.len() > MAX_TX_IDS_PER_ANNOUNCE)
+            !matches!(&message, Message::TxAnnounce(tx_hashes) if tx_hashes.len() > MAX_TX_HASHES_PER_ANNOUNCE)
         );
         if let Some(state) = self.peers.get_mut(&peer) {
             for hash in hashes {
@@ -1176,7 +1179,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         if message.channel() == Channel::Control {
             // A transaction announcement or request joins the control message queued to the
             // peer just before it, up to the list's limit (design §2, "One message for
-            // many IDs"). One event can announce or ask for many transactions one at a time: a
+            // many hashes"). One event can announce or ask for many transactions one at a time: a
             // reply of a block's transactions puts each in the pool, and a peer that goes away
             // hands each of its requests to a fallback. One message per transaction fills the
             // peer's send queue, and the service drops a peer whose queue is full. Only
@@ -1185,7 +1188,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 && let Some(Action::Send {
                     message: queued, ..
                 }) = self.actions.get_mut(index)
-                && append_tx_ids(queued, &message)
+                && append_tx_hashes(queued, &message)
             {
                 return;
             }
@@ -1274,14 +1277,14 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             return;
         }
         let mut to_retry = Vec::new();
-        for (tx_id, request) in &mut self.in_flight {
+        for (tx_hash, request) in &mut self.in_flight {
             request.forget(peer);
             if request.asked == peer {
-                to_retry.push(*tx_id);
+                to_retry.push(*tx_hash);
             }
         }
-        for tx_id in to_retry {
-            self.retry_from_fallback(tx_id, now);
+        for tx_hash in to_retry {
+            self.retry_from_fallback(tx_hash, now);
         }
         self.forget_proven_ranges_peer(peer);
         self.interval_attempts.forget(peer);
@@ -1292,20 +1295,20 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     }
 }
 
-/// Appends the IDs or entries of `message` to `queued` when both are transaction
+/// Appends the hashes or entries of `message` to `queued` when both are transaction
 /// announcements, both requests for any copy or both requests for listed copies, and they fit
-/// under the kind's limit ([`MAX_TX_IDS_PER_ANNOUNCE`], [`MAX_TX_IDS_PER_REQUEST`]). Returns
+/// under the kind's limit ([`MAX_TX_HASHES_PER_ANNOUNCE`], [`MAX_TX_HASHES_PER_REQUEST`]). Returns
 /// whether they were appended; `queued` is unchanged otherwise.
-fn append_tx_ids(queued: &mut Message, message: &Message) -> bool {
+fn append_tx_hashes(queued: &mut Message, message: &Message) -> bool {
     match (queued, message) {
-        (Message::TxAnnounce(queued_ids), Message::TxAnnounce(tx_ids)) => {
-            append_within(queued_ids, tx_ids, MAX_TX_IDS_PER_ANNOUNCE)
+        (Message::TxAnnounce(queued_hashes), Message::TxAnnounce(tx_hashes)) => {
+            append_within(queued_hashes, tx_hashes, MAX_TX_HASHES_PER_ANNOUNCE)
         }
-        (Message::GetTxs(queued_ids), Message::GetTxs(tx_ids)) => {
-            append_within(queued_ids, tx_ids, MAX_TX_IDS_PER_REQUEST)
+        (Message::GetTxs(queued_hashes), Message::GetTxs(tx_hashes)) => {
+            append_within(queued_hashes, tx_hashes, MAX_TX_HASHES_PER_REQUEST)
         }
         (Message::GetListedTxs(queued_entries), Message::GetListedTxs(entries)) => {
-            append_within(queued_entries, entries, MAX_TX_IDS_PER_REQUEST)
+            append_within(queued_entries, entries, MAX_TX_HASHES_PER_REQUEST)
         }
         _ => false,
     }
@@ -1379,7 +1382,7 @@ fn is_bumped(new: GasPrice, old: GasPrice, bump_percent: u64) -> bool {
 /// Whether `copy`, a transaction whose signatures verified, may be written to `txs`: when the
 /// node holds no row of it, or a row of its body alone written with the keys that signed the
 /// copy, which gives way to it as in E1 (design §8.7). Any other row stays as it is: the
-/// `tx_id` covers the body alone, so the copy may be signed by other keys of the account than
+/// `tx_hash` covers the body alone, so the copy may be signed by other keys of the account than
 /// those the row has, and the row is the copy of the pool or of the blocks stored with it (a
 /// row holds one copy, design item 35).
 fn may_write_copy<S: Storage>(storage: &S, copy: &Transaction) -> bool {
@@ -1394,12 +1397,12 @@ fn replaces_its_body_alone_row<S: Storage>(storage: &S, copy: &Transaction) -> b
     storage.proven_signers(copy.tx_hash()) == Some(RecordSigners::of_transaction(copy))
 }
 
-/// The keys of the `txs` row of `tx_id`: those of its signatures, or for a row of its body
+/// The keys of the `txs` row of `tx_hash`: those of its signatures, or for a row of its body
 /// alone the keys it was written with (design §8.7). `None` when the node holds no row of it.
-fn row_signers<S: Storage>(storage: &S, tx_id: TxHash) -> Option<RecordSigners> {
-    storage.proven_signers(tx_id).or_else(|| {
+fn row_signers<S: Storage>(storage: &S, tx_hash: TxHash) -> Option<RecordSigners> {
+    storage.proven_signers(tx_hash).or_else(|| {
         storage
-            .tx(tx_id)
+            .tx(tx_hash)
             .map(|row| RecordSigners::of_transaction(&row))
     })
 }

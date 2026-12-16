@@ -199,7 +199,7 @@ impl NodeConfig {
         Ok(())
     }
 
-    /// When a `GetHeaders` or `GetBlockTxIds` sent at `now` is given up on.
+    /// When a `GetHeaders` or `GetBlockTxHashes` sent at `now` is given up on.
     pub(crate) const fn sync_reply_deadline(&self, now: u64) -> u64 {
         now.saturating_add(self.request_timeout_secs)
     }

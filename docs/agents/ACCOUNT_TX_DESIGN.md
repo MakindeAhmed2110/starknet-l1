@@ -169,7 +169,7 @@ schemes. Checking whether the selected triplet exists needs the active policy.
 The caller supplies the network ID. Hash its eight little-endian bytes
 followed by the encoded body under `SNPQ/TX/POLICY/v0`. This domain keeps a
 policy signature separate from a signer-set signature even if their hash
-inputs would otherwise be identical. Both roles sign the same transaction ID.
+inputs would otherwise be identical. Both roles sign the same transaction hash.
 Neither signature list contributes to it. The network ID takes no space on the wire.
 
 A full configuration change with metadata has a 1,181-byte body.
@@ -187,7 +187,7 @@ action because every valid rule requires at least one signature.
 
 Within each list, require strictly increasing pairs of numeric scheme
 tag and unsigned public key bytes. Signature bytes never break a tie.
-`PolicyTransaction::verify_stateless` checks the body, derives the ID
+`PolicyTransaction::verify_stateless` checks the body, derives the transaction hash
 with the caller's network ID and verifies each supplied signature against
 it. Check the sender before the guardian and stop at the first disabled
 scheme or invalid signature. Positions start at zero in each list.
@@ -346,7 +346,7 @@ safe, 2 when only 4 is unsafe, and 4 when both are unsafe and enabled.
 
 | Table | Key | Row |
 |---|---|---|
-| `delayed_transfers` | release time (`u64`, big-endian) ‖ sequence number (`u64`, big-endian): 16 bytes | the transaction's ID (32), the sender (32), the time of the request (8), the sender's **cancel count** at the request (8), the number of records the request paid to create (1 byte: a transfer has at most `MAX_RECIPIENTS`, 16), and the transfers as the transaction carries them |
+| `delayed_transfers` | release time (`u64`, big-endian) ‖ sequence number (`u64`, big-endian): 16 bytes | the transaction's hash (32), the sender (32), the time of the request (8), the sender's **cancel count** at the request (8), the number of records the request paid to create (1 byte: a transfer has at most `MAX_RECIPIENTS`, 16), and the transfers as the transaction carries them |
 | `delayed_meta` | one row | the next sequence number (`u64`) |
 
 A one-recipient transfer is 16 bytes of key and 130 of row.
@@ -355,7 +355,7 @@ A one-recipient transfer is 16 bytes of key and 130 of row.
   state that starts at 0; a transfer takes its next value each time it is put in the queue, at its request
   and at each reschedule. Transfers that share a release time leave in the order they got it.
 - **A transfer enters by its key and leaves at the head.** Nothing reads or removes a row in the middle.
-  There is no index from a transaction's ID or from an account to its rows.
+  There is no index from a transaction's hash or from an account to its rows.
 - **Cancelling writes nothing to the queue.** An account's config row holds a cancel count, a `u64` that
   grows by one each time the account starts a config change (3.5). A queue row carries the count it was
   requested under. A block that reads a row whose count is not the account's deletes it; the row is **dead**
@@ -428,7 +428,7 @@ release (config reads, credits) is in no number.
   146 bytes for one recipient and 866 for sixteen. The measurements above predate this change.
 - **Memory.** When the table does not fit the page cache, each insertion at a spread place reads a leaf from
   disk: up to 1,000 reads a block.
-- A row per account beside the queue (for a cap, reserved funds or a cancel by ID) more than doubled the queue
+- A row per account beside the queue (for a cap, reserved funds or a cancel by hash) more than doubled the queue
   operations and the bytes written. That is the cost of deciding any of the three in 2.1 the other way.
 
 ### 2.5 What bounds the queue
@@ -491,7 +491,7 @@ Reverting it removes the row and restores the initial config implicitly.
 - **Only the fields it changes are stored**, not the config it gives. The stored config cannot move while a
   change is pending, so the config the change gives is the same at the request, where it is checked, and at
   every later read.
-- The ID of the requesting transaction is not in the state.
+- The hash of the requesting transaction is not in the state.
 
 ### 3.3 A config change, step by step
 
@@ -724,7 +724,7 @@ no guardian can have one (6.1).
 
 - The Merkle root covers final releases in examination order. It uses the transaction list's
   tree shape (`starknet-pq-p2p/src/merkle.rs`) with separate leaf, node and empty-list tags.
-  Each leaf contains the original 32-byte transaction ID followed by one outcome byte,
+  Each leaf contains the original 32-byte transaction hash followed by one outcome byte,
   `0x00` for accepted or `0x01` for rejected. All other tags are invalid.
 - A reschedule changes the schedule and contributes no leaf. A block with only
   reschedules has the empty-list root. Both rejection reasons produce the same tag.
@@ -746,14 +746,14 @@ transaction. A release needs no signature, no record and no proof entry.
 
   | Field | Meaning |
   |---|---|
-  | `tx_id` | Original transaction ID |
+  | `tx_hash` | Original transaction hash |
   | `outcome` | `accepted` on payment or `rejected` on cancellation or insufficient funds |
 
 - Each canonical transfer entry reports its inclusion effect (`paid` or `delayed`).
   The entry omits the initial deadline. Read the current `delayed.release_time` from
   `spq_getTransactionStatus`, including after a reschedule.
 
-The local `block_releases` row keeps every examined ID and its effect, including new deadlines.
+The local `block_releases` row keeps every examined hash and its effect, including new deadlines.
 This lets disconnect remove the block's status entries and restore the queue atomically. The
 queue keeps the sender. The RPC returns `[]` for genesis and `null` for blocks off the current
 chain. A missing row on the canonical chain above genesis is an internal error.
@@ -771,7 +771,7 @@ The release block has its own hash, height and depth. Both depths count from the
 block through the same tip, inclusive.
 
 - **The status index.** Each canonical block that requests or examines a delayed transfer
-  contributes an entry keyed by transaction ID and block hash. A request stores tag 0 and its
+  contributes an entry keyed by transaction hash and block hash. A request stores tag 0 and its
   initial release time as a little-endian `u64`. An examination stores tag 1 and the local
   release effect. Read these entries in chain order to recover the last scheduled time and
   any final outcome. This lookup reads neither the queue nor the sender's configuration.
@@ -889,13 +889,13 @@ nodes store the chain in storage format 1.
   metadata and with some. Reject a mismatched authorization, an unknown version, a
   truncated body and a malformed metadata field.
 - Check that a transaction with metadata leaves the same state as one without, but for
-  the fee of its bytes and its own ID.
+  the fee of its bytes and its own hash.
 - Exercise the initial policy with a first payment, a first config change and a guardian
   with no config row. Revert the change and check that the row disappears.
 - Check a guardian-only recovery with recovery enabled and disabled. Reject changes to
   fields other than the owner's key hashes and threshold. Check the old and new keys on
   both sides of the due time, including a change held by an alert.
-- Verify the authorization proof against its pinned keys and the transaction IDs and
+- Verify the authorization proof against its pinned keys and the transaction hashes and
   signer key hashes derived from the same inputs.
 
 ### 5.4 Queue and execution checks
@@ -940,7 +940,7 @@ nodes store the chain in storage format 1.
   the earlier of the two, in one case where the hold ends first and one where the spacing does.
 - A priority fee at the cap accepted, and one above it refused, for a config change and for an alert.
 - Check exact roots for the empty list, one payment and an odd number of final outcomes.
-  A reschedule alone gives the empty root. A proof fails for another ID, outcome or header.
+  A reschedule alone gives the empty root. A proof fails for another hash, outcome or header.
 - The flow on a running devnet (`scripts/verify-devnet.sh`): a delayed transfer that is
   released, one that is canceled by a trivial change, one that is dropped for funds.
 

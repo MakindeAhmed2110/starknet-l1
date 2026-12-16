@@ -18,7 +18,7 @@ fn a_sync_reply_is_overdue_from_its_deadline_and_only_while_awaited() {
     let mut peer = Peer::new(IpAddr::V4(Ipv4Addr::LOCALHOST), Direction::Outbound, 4);
     // Nothing is awaited: no deadline counts, whatever the fields hold.
     peer.headers_deadline = 10;
-    peer.tx_ids_deadline = 10;
+    peer.tx_hashes_deadline = 10;
     assert!(!peer.is_sync_reply_overdue(u64::MAX));
 
     peer.headers_in_flight = true;
@@ -28,20 +28,20 @@ fn a_sync_reply_is_overdue_from_its_deadline_and_only_while_awaited() {
     peer.headers_in_flight = false;
     assert!(!peer.is_sync_reply_overdue(11));
 
-    peer.tx_ids_in_flight.push_back(StoredHeader {
+    peer.tx_hashes_in_flight.push_back(StoredHeader {
         header: header(BlockHash::default(), 0),
         height: Height(1),
         total_work: Work::from(2),
         status: BlockStatus::Stored,
     });
-    peer.tx_ids_deadline = 20;
+    peer.tx_hashes_deadline = 20;
     assert!(!peer.is_sync_reply_overdue(19));
     assert!(peer.is_sync_reply_overdue(20));
     // Either reply being late is enough.
     peer.headers_in_flight = true;
     peer.headers_deadline = 30;
     assert!(peer.is_sync_reply_overdue(20));
-    peer.tx_ids_in_flight.clear();
+    peer.tx_hashes_in_flight.clear();
     assert!(!peer.is_sync_reply_overdue(29));
     assert!(peer.is_sync_reply_overdue(30));
 }
@@ -69,9 +69,9 @@ fn syncing_covers_every_phase() {
     });
     assert!(peer.is_syncing());
     let queued = peer.header_queue.pop_front().unwrap();
-    peer.tx_ids_in_flight.push_back(queued);
+    peer.tx_hashes_in_flight.push_back(queued);
     assert!(peer.is_syncing());
-    peer.tx_ids_in_flight.clear();
+    peer.tx_hashes_in_flight.clear();
     assert!(!peer.is_syncing());
     assert!(!peer.is_pool_peer());
     peer.relay_txs = Some(false);

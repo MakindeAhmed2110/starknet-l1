@@ -2,7 +2,7 @@
 //! account design, an action's body with the authorization of its signer set
 //! (`docs/agents/WORKING_DESIGN.md`, items 28 and 31), in the ledger crate's own encoding.
 //!
-//! A transaction's ID is the hash of its body alone, so a block commits to which transactions
+//! A transaction's hash covers its body alone, so a block commits to which transactions
 //! it holds, not to which signature bytes were relayed.
 
 pub use ledger_core::transaction::have_positive_amounts;

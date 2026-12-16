@@ -7,10 +7,10 @@ use crate::authorization_record::RecordSigners;
 use crate::transaction::Transaction;
 use crate::transaction::test_support::{key_hash, transaction};
 use crate::tx_list_entry::test_support::arb_entry_keys;
-use crate::tx_list_entry::{EntryKeys, TxListEntry, listed_tx_ids};
+use crate::tx_list_entry::{EntryKeys, TxListEntry, listed_tx_hashes};
 
 #[test]
-fn test_an_entry_encodes_its_id_its_signer_set_and_the_key_hashes_of_that_set() {
+fn test_an_entry_encodes_its_hash_its_signer_set_and_the_key_hashes_of_that_set() {
     let owner_only = entry(1, 2, None);
     let expected = [vec![1; 32], vec![0], vec![2; 32]].concat();
     assert_eq!(owner_only.encode(), expected);
@@ -22,7 +22,7 @@ fn test_an_entry_encodes_its_id_its_signer_set_and_the_key_hashes_of_that_set() 
     assert_eq!(expected.len(), TxListEntry::MAX_ENCODED_BYTES);
 
     let recovery = TxListEntry {
-        tx_id: TxHash::from([1; 32]),
+        tx_hash: TxHash::from([1; 32]),
         keys: EntryKeys::Guardian(test_key_hash(3)),
     };
     let expected = [vec![1; 32], vec![2], vec![3; 32]].concat();
@@ -75,7 +75,7 @@ fn test_the_entry_of_a_transaction_names_the_keys_of_its_signatures() {
     assert_eq!(
         TxListEntry::of_transaction(&signed),
         TxListEntry {
-            tx_id: signed.tx_hash(),
+            tx_hash: signed.tx_hash(),
             keys: EntryKeys::Owner(key_hash(1)),
         }
     );
@@ -100,7 +100,7 @@ fn test_the_entry_of_a_transaction_names_the_keys_of_its_signatures() {
     assert_eq!(
         TxListEntry::of_transaction(&co_signed),
         TxListEntry {
-            tx_id: co_signed.tx_hash(),
+            tx_hash: co_signed.tx_hash(),
             keys: EntryKeys::Both {
                 owner: key_hash(1),
                 custodian: key_hash(3)
@@ -116,7 +116,7 @@ fn test_the_entry_of_a_transaction_names_the_keys_of_its_signatures() {
     assert_eq!(
         TxListEntry::of_transaction(&guardian_alone),
         TxListEntry {
-            tx_id: guardian_alone.tx_hash(),
+            tx_hash: guardian_alone.tx_hash(),
             keys: EntryKeys::Guardian(key_hash(3)),
         }
     );
@@ -124,7 +124,7 @@ fn test_the_entry_of_a_transaction_names_the_keys_of_its_signatures() {
 
 #[test]
 fn test_an_entry_is_made_of_at_most_one_key_of_each_role_and_at_least_one_key() {
-    let tx_id = TxHash::from([9; 32]);
+    let tx_hash = TxHash::from([9; 32]);
     let signers = |owner: &[u8], custodian: &[u8]| RecordSigners {
         owner: owner.iter().copied().map(test_key_hash).collect(),
         custodian: custodian.iter().copied().map(test_key_hash).collect(),
@@ -136,7 +136,7 @@ fn test_an_entry_is_made_of_at_most_one_key_of_each_role_and_at_least_one_key() 
             &[],
             &[3],
             Some(TxListEntry {
-                tx_id,
+                tx_hash,
                 keys: EntryKeys::Guardian(test_key_hash(3)),
             }),
         ),
@@ -146,7 +146,7 @@ fn test_an_entry_is_made_of_at_most_one_key_of_each_role_and_at_least_one_key() 
         (&[2], &[3, 4], None),
     ] {
         let record_signers = signers(owner, custodian);
-        let made = TxListEntry::of_signers(tx_id, &record_signers);
+        let made = TxListEntry::of_signers(tx_hash, &record_signers);
         assert_eq!(made, expected, "owner {owner:?}, guardian {custodian:?}");
         if let Some(made) = made {
             assert_eq!(made.signers(), record_signers);
@@ -155,10 +155,10 @@ fn test_an_entry_is_made_of_at_most_one_key_of_each_role_and_at_least_one_key() 
 }
 
 #[test]
-fn test_the_ids_of_a_list_are_in_its_order() {
+fn test_the_hashes_of_a_list_are_in_its_order() {
     let tx_list = [entry(3, 1, None), entry(1, 2, Some(4)), entry(2, 1, None)];
     assert_eq!(
-        listed_tx_ids(&tx_list),
+        listed_tx_hashes(&tx_list),
         vec![
             TxHash::from([3; 32]),
             TxHash::from([1; 32]),
@@ -170,11 +170,11 @@ fn test_the_ids_of_a_list_are_in_its_order() {
 proptest! {
     #[test]
     fn test_an_entry_round_trips_and_its_encoding_has_its_stated_length(
-        tx_id in any::<[u8; 32]>(),
+        tx_hash in any::<[u8; 32]>(),
         keys in arb_entry_keys(),
     ) {
         let listed = TxListEntry {
-            tx_id: TxHash::from(tx_id),
+            tx_hash: TxHash::from(tx_hash),
             keys,
         };
         let bytes = listed.encode();
@@ -187,12 +187,12 @@ proptest! {
     }
 }
 
-/// The entry of ID `[tx_id; 32]` signed by the keys with hashes `[owner; 32]` and, if given,
+/// The entry of hash `[tx_hash; 32]` signed by the keys with hashes `[owner; 32]` and, if given,
 /// `[custodian; 32]`.
-fn entry(tx_id: u8, owner: u8, custodian: Option<u8>) -> TxListEntry {
+fn entry(tx_hash: u8, owner: u8, custodian: Option<u8>) -> TxListEntry {
     let owner = test_key_hash(owner);
     TxListEntry {
-        tx_id: TxHash::from([tx_id; 32]),
+        tx_hash: TxHash::from([tx_hash; 32]),
         keys: match custodian {
             None => EntryKeys::Owner(owner),
             Some(custodian) => EntryKeys::Both {

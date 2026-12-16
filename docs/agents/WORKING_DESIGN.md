@@ -95,7 +95,7 @@ For authorization proofs (section 8):
     checkpoint interval by a proof for the transactions the proof covers, in place of their signatures, and by
     the signatures of the rest, which it fetches whole (8.2, 8.3, 8.5). Block validity does not change: a
     block is valid by the rules of 4.1 alone, and a proof is only another way for a node to check the
-    Authorization rule of blocks on its chain. A block commits to `tx_id`s, not to authorization bytes
+    Authorization rule of blocks on its chain. A block commits to `tx_hash`s, not to authorization bytes
     (2.0), so the rule asks that a valid authorization exist; a proof shows that one does.
 22. **Proving is not a protocol role.** Anyone may prove; nodes trust no prover. In the design of
     section 8 every node has a verifier (8.8), and keeps and serves the checkpoints (8.4, 8.7). Of that, a node
@@ -161,7 +161,7 @@ item 34 says, with what of it is provisional):
     sender's own alert. Its body may end with 32 bytes of metadata, which no rule reads (item 36). Item 30
     has the rules. An action is the one kind of transaction, and its encoding says so nowhere: a
     transaction is its body, which starts with the version, then its authorization, and a body is hashed
-    whole, so a transaction's ID is the hash of its body's bytes. The kind byte 0 that came first while
+    whole, so a transaction's hash covers its body's bytes. The kind byte 0 that came first while
     there were other kinds (a cancel and an execute) is gone; no version changed for it, of the body, the
     peer protocol or the storage format: a devnet takes the change by starting over. Unlike item 8, an account may have several transfers waiting.
     An action is authorized by the account's keys at its threshold and, when its body names the signer
@@ -189,7 +189,7 @@ item 34 says, with what of it is provisional):
     together, then check the guardian address against the sender and every
     key against the network's enabled schemes. The ledger verifies
     [both signature lists](ACCOUNT_TX_DESIGN.md#signatures-under-an-account-policy)
-    over one ID and checks the supplied public keys against the two
+    over one hash and checks the supplied public keys against the two
     accounts independently.
 
     The library's [policy transaction format](ACCOUNT_TX_DESIGN.md#policy-transaction-encoding)
@@ -209,7 +209,7 @@ For the state of the account design (sections 4.2 and 5.1; the node storage layo
     (item 30); an account that never raised one has no alert and the time 0. The
     config is not part of the record: it is in a table of its own (item 31). Two state tables hold the
     transfers that wait: `delayed_transfers`, the **queue**, has one row per transfer under the key
-    `(release time, sequence number)`, and `delayed_meta` has the next sequence number. A row holds the ID
+    `(release time, sequence number)`, and `delayed_meta` has the next sequence number. A row holds the hash
     of the transaction that requested the transfer, its sender, the timestamp of the request, the sender's
     cancel count at the request, the number of recipient records the request paid to create, and the
     transfers. The release time in a key is the time the row is next examined, not a promise: the release
@@ -435,7 +435,7 @@ Two more rules, numbered after the account design's: one of consensus and one of
     size. An action body holds up to 16 transfers, a config change or an alert, and its optional
     metadata (item 36). A one-byte transfer count precedes up to 16 entries of 48 bytes each.
     The delayed row uses the same count. General lists and byte strings
-    retain four-byte lengths. This changes transfer IDs and stored rows,
+    retain four-byte lengths. This changes transaction hashes and stored rows,
     so existing devnets start over with the same version numbers.
     The body is at most 885 bytes. An authorization is the owner's, the guardian's or
     both (`MAX_ACCOUNT_AUTHORIZATION_BYTES`), each one key and one signature of a scheme the code supports, whose
@@ -579,22 +579,22 @@ step):
       initial key, even for an unknown address. Reading creates no row. Section 4.4 of
       `ACCOUNT_TX_DESIGN.md` describes block, status and account reads.
 
-35. **A block commits to the copy of each transaction it holds.** A transaction's ID is the hash of its body
+35. **A block commits to the copy of each transaction it holds.** A transaction's hash covers its body
     alone, so it does not say which signed copy a block holds. Each entry of a block's transaction list is the
-    ID with the signer set of the block's copy and the hashes of the keys that signed it, the owner's, the
+    hash with the signer set of the block's copy and the hashes of the keys that signed it, the owner's, the
     owner's and the guardian's, or the guardian's (`tx_entry`, 2.0), and the leaf of `tx_list_commitment` is
     the entry (6.1). `BlockAnnounce`,
-    `BlockTxIds` and the table `block_txs` carry the entries,
+    `BlockTxHashes` and the table `block_txs` carry the entries,
     so a node that holds a body without its signatures can still recompute and serve a block's commitment.
-    A producer lists each transaction with the keys of the copy it executed. The ID, the pool and every lookup
-    by ID are unchanged. A copy is the block's only when it is signed by the keys its entry names: a node
+    A producer lists each transaction with the keys of the copy it executed. The hash, the pool and every lookup
+    by hash are unchanged. A copy is the block's only when it is signed by the keys its entry names: a node
     holds the copies pending blocks need by entry, asks for the block's copy though it holds another, and
     executes a block under the keys its list names, whatever the keys of its `txs` rows (4.4 step 3, 4.5
     step 5, E4). A request for a block's transactions names their entries (`GetListedTxs`), and a peer answers with the copy each entry names or not at all (2.3); a copy of other keys in
     the reply is refused before any state is read (4.4). Fast sync takes the keys from the list too (8.4,
     8.5): a covered record must name the keys its block's entry names, a record that names others is the
     listing's fault, and a node that holds a copy of other keys extends its proven chain all the same.
-    `spq_getBlock` shows each transaction's key hashes beside its ID (`tx_key_hashes`), and a prover proves
+    `spq_getBlock` shows each transaction's key hashes beside its hash (`tx_key_hashes`), and a prover proves
     a block only from the copies its list names (8.9).
     *Open:* a `txs` row holds one copy of a transaction, so a block stored with a copy signed by other keys
     than its row's is stored without that copy (E3): the node cannot serve it, and a prover on it cannot prove
@@ -602,7 +602,7 @@ step):
 
 36. **A transaction may carry 32 bytes of metadata, which no rule reads.** The last field of an action's
     body, on every action, is always one byte, 0 for none or 1 followed by the 32 bytes; any other value
-    fails to decode. It is signed, part of the transaction's ID, charged as bytes of the body and shown
+    fails to decode. It is signed, part of the transaction's hash, charged as bytes of the body and shown
     by `spq_getBlock`; no state holds it. No version changed for it, of the body, the peer protocol or
     the storage format: a devnet takes the field by starting over.
 37. **A header states its height** (decided 2026-12-16). `height` is a field of the header, after
@@ -620,7 +620,7 @@ and gas are the ledger crate's (`ledger_core`), in its encoding; a network accep
 config value, and each key and signature names its scheme by a tag, so a later scheme is a new tag; every
 constant is a field of a config struct, with provisional values.
 
-**The hash function.** Every hash of the protocol is `H`: a transaction's ID, a key hash and an address, a
+**The hash function.** Every hash of the protocol is `H`: a transaction's hash, a key hash and an address, a
 block's hash, the commitments to a block's transactions and releases, the digest of an authorization's bytes, and
 the digest of an authorization list. Code reaches it only through `ledger_core::LedgerHasher`, and a lint refuses
 BLAKE2s by name elsewhere (`disallowed-types` in `clippy.toml`), so replacing `H` is a new implementation behind
@@ -645,7 +645,7 @@ node for the state and announces its transaction again until a block includes it
 asks one over a JSON-RPC API outside the peer protocol (`starknet-pq-api`, on `spq-devnet` with `--api-listen`):
 an account's record at the tip, the tip, a block (decoded, and when asked the
 canonical bytes of its header, of its transactions' bodies and of its AuxPoW beside, so a client can check
-them against the block's hash and its transactions' IDs itself, each the hash of those bytes, and check the
+them against the block's hash and its transactions' hashes itself, each the hash of those bytes, and check the
 block's proof of work),
 transaction status and submission of canonical transaction bytes. Transfers, config changes and alerts
 share the same submission method. The node checks signatures before the service loop processes the
@@ -798,7 +798,7 @@ waits for the send queue. That matters because the connection is shared: our rea
 replies to us while our own send queue to it is busy, or two nodes that each waited for the other's replies would
 stop. What waits for the gate is bounded: at most 4,096 control messages or 8 MiB on the wire (a single message may
 exceed the bytes when it is alone), and a peer further ahead than that is disconnected. An honest peer's requests
-are a few hundred of about a kilobyte each (`max_sync_txs_per_pass` at 32 IDs a request).
+are a few hundred of about a kilobyte each (`max_sync_txs_per_pass` at 32 hashes a request).
 
 **The end of a connection.** A connection ends when its reader meets the end of the stream or an error, or its writer
 fails a write. Either tells the gate, and the gate reports the end to the service loop after the control messages
@@ -875,16 +875,16 @@ validation, execution) is section 4.
 
 | RPC | Response | Use |
 |---|---|---|
-| `TxAnnounce(List[tx_id])` | (none) | transaction relay; any peer may send it, and it is sent only to pool peers |
-| `GetTxs(List[tx_id])` | `Txs(List[tx])` + `NotFound(List[tx_id])` for the ones not held | fetching announced transactions, any copy of each |
-| `GetListedTxs(List[tx_entry])` | `Txs(List[tx])` + `NotFound(List[tx_id])` for the entries whose copy is not held | fetching the transactions of a block: each entry names the copy the block lists, signed by its keys (item 35) |
-| `GetBodies(List[tx_id])` | `Bodies(List[body])` + `NotFound(List[tx_id])` for the ones not held | the bodies of transactions, without their authorizations: any node serves them, and a node asks for them when it syncs an interval from proofs (8.5, 8.7) |
+| `TxAnnounce(List[tx_hash])` | (none) | transaction relay; any peer may send it, and it is sent only to pool peers |
+| `GetTxs(List[tx_hash])` | `Txs(List[tx])` + `NotFound(List[tx_hash])` for the ones not held | fetching announced transactions, any copy of each |
+| `GetListedTxs(List[tx_entry])` | `Txs(List[tx])` + `NotFound(List[tx_hash])` for the entries whose copy is not held | fetching the transactions of a block: each entry names the copy the block lists, signed by its keys (item 35) |
+| `GetBodies(List[tx_hash])` | `Bodies(List[body])` + `NotFound(List[tx_hash])` for the ones not held | the bodies of transactions, without their authorizations: any node serves them, and a node asks for them when it syncs an interval from proofs (8.5, 8.7) |
 | `GetProvenRanges(after)` | `ProvenRanges`: the ranges of the replier's proven chain that start after `after`, up to its next checkpoint or its latest chain proof, each with its last block and its records, and that proof; or nothing | fast sync (8.5): every node serves it; a node with a verifier sends it once it is synced, and one that is behind, with its proven chain ending at its tip, sends it when a peer's handshake claims more work |
 | `BlockAnnounce(header, aux_pow, List[tx_entry])` | (none) | a block is relayed as its header, its AuxPoW (6.1) and its transaction list, not the full block |
 | `GetHeaders(locator, stop_hash?)` | `Headers(List[(header, aux_pow)])` | unknown parent, sync (section 3) |
-| `GetBlockTxIds(List[block_hash])` | `BlockTxIds(List[(block_hash, List[tx_entry])])` + `NotFound(List[block_hash])` | the transaction list of a block known only by its header (section 3) |
+| `GetBlockTxHashes(List[block_hash])` | `BlockTxHashes(List[(block_hash, List[tx_entry])])` + `NotFound(List[block_hash])` | the transaction list of a block known only by its header (section 3) |
 
-- `tx_entry` = an entry of a block's transaction list (item 35): the `tx_id`, the byte of the signer set of the
+- `tx_entry` = an entry of a block's transaction list (item 35): the `tx_hash`, the byte of the signer set of the
   block's copy (0 the owner, 1 the owner and the guardian, 2 the guardian), then the hashes of the keys that
   signed it, the owner's first: 65 or 97 bytes. Any other byte there does not decode.
 - `tx` = body + authorization, in the encoding of the account design (items 28 to 31 and 34): the authorization is
@@ -899,7 +899,7 @@ validation, execution) is section 4.
 - What a transaction pays per unit of gas in a block with base price `base_price`: the base price, which is
   burned, and `priority_fee = min(priority, price − base_price)`, which goes to the producer. Never more than
   `price`.
-- `tx_id` = hash of the body, **without the signature** (`H`, the protocol's one hash function). A block commits to which
+- `tx_hash` = hash of the body, **without the signature** (`H`, the protocol's one hash function). A block commits to which
   transactions it holds, and to the keys that signed each copy it holds (`tx_entry`, item 35), not to which
   signature bytes were relayed.
 - The header commits to the ordered list of `tx_entry` by a simple Merkle root (6.1).
@@ -910,7 +910,7 @@ validation, execution) is section 4.
   accepts a transaction on its own checks, not on who sent it. What limits abuse is the check against the state,
   made before the authorization is verified, and the node's policy: rate limits, and a ban for an invalid
   authorization (2.2).
-- **One message for many IDs.** The rules below announce and request transactions one `tx_id` at a time. IDs that one
+- **One message for many hashes.** The rules below announce and request transactions one `tx_hash` at a time. Hashes that one
   event announces to a peer, or asks of it, one after the other go in one `TxAnnounce`, `GetTxs` or `GetListedTxs`, up
   to 1,024, 32 and 32 a message. A control message of another kind to the peer in between starts a new one, so the
   messages keep the order the rules give them. A node sends a peer's messages through a queue of bounded length and
@@ -935,9 +935,9 @@ validation, execution) is section 4.
 2. Otherwise reply with our own `Handshake` and run session authentication. Remember the peer's `relay_txs`.
 3. Peer's `work` > ours → `GetHeaders(locator)` to it (sync, section 3).
 
-### 2.2 Received `TxAnnounce(List[tx_id])` (from any peer)
+### 2.2 Received `TxAnnounce(List[tx_hash])` (from any peer)
 
-Per `tx_id`:
+Per `tx_hash`:
 
 1. We already hold the transaction (its signature verified) → ignore, unless we hold it only with a reverted or
    pending block: then it is offered to the pool from the data we hold, with no fetch (5.3 E10), and the announced
@@ -945,10 +945,10 @@ Per `tx_id`:
    a copy of it, signed by the keys it lists, makes the announcer a source of that copy whatever we hold (step 2 or
    3). A `txs` row that holds the body alone (8.7) has nothing to offer: while a pending block lists it or a block of
    the current chain includes it, it is left as it is; once none does, it does not count as held, and the announced
-   copy is fetched (step 3). An earlier invalid signature of the same `tx_id` does not count: the ID excludes the
+   copy is fetched (step 3). An earlier invalid signature of the same `tx_hash` does not count: the hash excludes the
    signature, so another signature of the same body may be valid (section 5).
 2. We already requested it from another peer → remember this announcer as a fallback, and wait.
-3. Otherwise → `GetTxs` to the announcer (one request for all the IDs of the announcement that reach this step;
+3. Otherwise → `GetTxs` to the announcer (one request for all the hashes of the announcement that reach this step;
    `GetListedTxs` with the entry of the copy a pending block misses, for one a pending block misses).
    An **outbound** announcer (we dialed it) is asked at once. An **inbound** one (it dialed us) is asked only
    `inbound_tx_request_delay` after it announced, 0.3 seconds as **a placeholder** (Bitcoin waits 2 seconds);
@@ -974,23 +974,23 @@ Per `tx_id`:
    a pending block misses, if one does (4.5 step 5). A `NotFound` for an entry first asks the same peer for any
    other entry a pending block misses that it has not declined (2.5 step 5).
 
-### 2.3 Received `GetTxs(List[tx_id])` or `GetListedTxs(List[tx_entry])`
+### 2.3 Received `GetTxs(List[tx_hash])` or `GetListedTxs(List[tx_entry])`
 
 1. Reply `Txs` with every requested transaction we hold whose signature we verified: in the pool, in a block, in
    `held_for_pending` (5.2), or in `waiting`. We never serve a transaction whose signature we haven't verified, so a
    `txs` row that holds the body alone is not served: we hold no authorization of it. Its body is served by
    `GetBodies` (8.7). For `GetListedTxs`, each entry is served the copy signed by its keys, from the same places,
    and never another copy: the requester would refuse it (4.4).
-2. Add `NotFound(List[tx_id])` for the rest. A pool peer forwards blocks before holding all their transactions,
+2. Add `NotFound(List[tx_hash])` for the rest. A pool peer forwards blocks before holding all their transactions,
    so this happens.
 
-### 2.4 Received `GetBlockTxIds(List[block_hash])`
+### 2.4 Received `GetBlockTxHashes(List[block_hash])`
 
 A peer can request up to eight blocks at once. Each block's transaction list holds at most
 8,192 entries on the wire. The same list limit applies to `BlockAnnounce`. The network can
 set a lower limit for block production and validation.
 
-1. Reply `BlockTxIds` with the transaction list (each ID with its key hashes, item 35) of every requested block we
+1. Reply `BlockTxHashes` with the transaction list (each hash with its key hashes, item 35) of every requested block we
    store or hold as pending (the receiver checks each list against the header's commitment).
 2. Add `NotFound(List[block_hash])` for the rest.
 
@@ -1096,7 +1096,7 @@ P2 [B extends the tip → apply to the state: nonces and balances ok]
 P2 ── BlockAnnounce(B) ──▶ its non-pool peers     (only after validation)
 ```
 
-No transaction traffic at all: a block is a header plus its transaction list, each ID with the hashes of the keys
+No transaction traffic at all: a block is a header plus its transaction list, each transaction's hash with the hashes of the keys
 that signed it.
 
 #### A block arrives with a missing transaction
@@ -1151,8 +1151,8 @@ P2 ── BlockAnnounce(B102) ──▶ P3            (P3 doesn't know B101)
 P3 [don't store, don't forward]
 P3 ── GetHeaders(locator) ──▶ P2
 P2 ── Headers(B101, B102) ──▶ P3            [check links + headers]
-P3 ── GetBlockTxIds(B101, B102) ──▶ P2
-P2 ── BlockTxIds ─────────────────▶ P3      [check each list against its header's commitment]
+P3 ── GetBlockTxHashes(B101, B102) ──▶ P2
+P2 ── BlockTxHashes ─────────────────▶ P3      [check each list against its header's commitment]
 P3 ── GetListedTxs(B101's missing) ──▶ P2   (block by block)
 P3 ── GetListedTxs(B102's missing) ──▶ P2
 ```
@@ -1165,7 +1165,7 @@ Each block received this way is then handled like a `BlockAnnounce` (forwarding 
 New ── Handshake ──▶ P1                      (learns P1's tip + total work)
 New ── GetHeaders(genesis) ──▶ P1
 P1  ── Headers(1..k) ────────▶ New           (repeat until P1's tip)
-New ── GetBlockTxIds(1..j) ──▶ P1
+New ── GetBlockTxHashes(1..j) ──▶ P1
 New ── GetListedTxs(block 1) ──▶ P1          (block by block)
 P1  ── Txs ──────────────────▶ New           [verify signatures, validate, apply block 1 to the state]
 ...  until the tip
@@ -1246,7 +1246,7 @@ Copied from Bitcoin's **headers-first sync** (Bitcoin Core since 0.10, 2015). On
 ### 3.1 Messages
 
 - `GetHeaders(locator, stop_hash?)` → `Headers(List[(header, aux_pow)])`
-- then `GetBlockTxIds(List[block_hash])` → `BlockTxIds` + `NotFound` (2.4)
+- then `GetBlockTxHashes(List[block_hash])` → `BlockTxHashes` + `NotFound` (2.4)
 - then `GetListedTxs(List[tx_entry])` → `Txs` + `NotFound` (2.3)
 
 `Headers` carries each header with its AuxPoW, and no transactions. A block's transaction list can be long, so it
@@ -1320,7 +1320,7 @@ Our locator (heights): 100 99 98 97 96 95 94 93 92 91 | 89 85 77 61 29 | 0
    not: it and the headers after it are not taken, no further page is asked for, the peer is not penalized, and
    the work-claim check of 3.8 does not hold it to the work it claimed. The peer's next announcement of a block we cannot link
    lists them again.
-4. **Download the blocks' transactions block by block**, in chain order, from the same peer: `GetBlockTxIds` for
+4. **Download the blocks' transactions block by block**, in chain order, from the same peer: `GetBlockTxHashes` for
    the transaction lists (several blocks per request), then `GetListedTxs(the entries we lack)`. Each block then goes
    through stateless validation and is stored (section 4). Its nonces and balances are checked when it joins the
    current chain: at once if it extends the tip, otherwise when the new chain has more work and the node switches
@@ -1329,7 +1329,7 @@ Our locator (heights): 100 99 98 97 96 95 94 93 92 91 | 89 85 77 61 29 | 0
      from an announcement or from another peer's sync. The peer is then another source of it, and the block joins
      this sync's window like the others: what it lacks is asked for within the window's blocks in flight, not all
      at once. A peer's headers can cover every pending block; asking for all they lack in one go would queue more
-     requests than a peer's send queue holds (2, "One message for many IDs"), which drops the peer at every
+     requests than a peer's send queue holds (2, "One message for many hashes"), which drops the peer at every
      redial. One pass asks for at most 4,096 transactions for the same reason (`max_sync_txs_per_pass`), or for
      one block's if that block alone lacks more; the rest of the window follows as its blocks are stored. A block
      that is in the window with every request for it given up (`NotFound`, a timeout) is asked for again when
@@ -1353,7 +1353,7 @@ Our locator (heights): 100 99 98 97 96 95 94 93 92 91 | 89 85 77 61 29 | 0
 
 ### 3.6 Small gaps vs big gaps
 
-- **Small gap** (we missed a few blocks): one `GetHeaders` round trip, one `GetBlockTxIds`, then `GetListedTxs` only for
+- **Small gap** (we missed a few blocks): one `GetHeaders` round trip, one `GetBlockTxHashes`, then `GetListedTxs` only for
   transactions we lack. These are usually few, since transaction relay already gave us most of them.
 - **Big gap** (offline for days, or a new node): many `GetHeaders` rounds, then nearly every transaction is missing,
   so it's
@@ -1370,10 +1370,10 @@ Our locator (heights): 100 99 98 97 96 95 94 93 92 91 | 89 85 77 61 29 | 0
   and mines, on what it took.
 - Bitcoin additionally treats a node as still syncing while its tip's timestamp is more than 24 h old.
 - **Before synced: don't mine.** Mining is only on a fully validated chain. The node still serves what it has.
-- **A sync request has a deadline.** The node waits for a peer's `Headers` and `BlockTxIds` replies
+- **A sync request has a deadline.** The node waits for a peer's `Headers` and `BlockTxHashes` replies
   before it mines again, and any peer can start a sync at no cost: by claiming more work in its `Handshake`, or by
   announcing a block with an unknown parent, which is asked about before any proof of work is checked. A peer
-  that has not answered a `GetHeaders` or a `GetBlockTxIds` within `request_timeout` of the request is
+  that has not answered a `GetHeaders` or a `GetBlockTxHashes` within `request_timeout` of the request is
   disconnected, and the node mines again if no other peer is mid-sync. Each request has its own deadline, counted
   from when it was sent. A sync can also wait with no request in flight: for the headers and pending blocks held
   from the peer to fall under their cap (3.8). That count includes the pending blocks the peer announced, which
@@ -1397,7 +1397,7 @@ Our locator (heights): 100 99 98 97 96 95 94 93 92 91 | 89 85 77 61 29 | 0
 
 - Maximum headers per reply (Bitcoin's 2,000?).
 - Parallel transaction download across peers: testnet or later?
-- A `GetBlockBodies` message returning a block's transactions directly, to save the ID round trip when a node
+- A `GetBlockBodies` message returning a block's transactions directly, to save the hash round trip when a node
   holds none of them (sync from genesis).
 - The exact "synced" definition (tip age?).
 - **Fake low-work header chains (3.8): how to handle them**, on testnet and on mainnet (cap per peer + work-claim
@@ -1421,7 +1421,7 @@ are marked *policy*. Discovery traffic is handled by `discv5` (section 1).
 | Authorized transactions: body + authorization | table `txs` (5.1): in the pool or in a stored block; map `held_for_pending` (5.2, memory only): listed by a pending block and in neither. A `txs` row may also hold a body alone, with no signature verified: a sync of an interval from proofs writes one for a covered transaction the node holds no copy of signed by the keys its block lists, with those keys (8.5, 8.7) |
 | Transaction pool: transactions valid on the tip's state, one per sender | maps `pool`, `by_sender`, `by_priority_fee` (5.2); membership persisted in table `pool_members` |
 | Waiting transactions: verified, not in the pool, may be valid in another block or on another branch | map `waiting` (5.2), memory only, bounded, short TTL |
-| Verdicts on authorizations | **authorized** = present in `txs`, with its authorization or as a body alone (8.7), or in `held_for_pending`; **invalid signature** = map `invalid_signatures`, keyed by `(tx_id, H(authorization bytes))` |
+| Verdicts on authorizations | **authorized** = present in `txs`, with its authorization or as a body alone (8.7), or in `held_for_pending`; **invalid signature** = map `invalid_signatures`, keyed by `(tx_hash, H(authorization bytes))` |
 | Stored blocks (all forks; stateless validation passed) and their total work | tables `headers`, `block_txs`, `tx_blocks` |
 | Current chain and tip | tables `main_chain`, `chain_meta` |
 | **Account state at the tip: balance, nonce, alert level and the time the alert was raised, per address** | table `accounts` (5.1), with the executor's cache in front of it (4.2) |
@@ -1441,7 +1441,7 @@ A block is valid when every rule below holds. The rules split by what they read:
 | Rule | Reads | Level |
 |---|---|---|
 | **Work**: the target is the one the difficulty adjustment prescribes, and the header meets it | ancestor headers | stateless |
-| **Commitment**: the Merkle root of the transaction list (each ID with its key hashes, item 35) equals the header's `tx_list_commitment`; no ID twice | header + list | stateless |
+| **Commitment**: the Merkle root of the transaction list (each hash with its key hashes, item 35) equals the header's `tx_list_commitment`; no hash twice | header + list | stateless |
 | **Amount**: every transfer has a positive amount | the block's transactions | stateless |
 | **Price**: `base_price` is the value computed from the parent header's base price and gas; every transaction has `price ≥ base_price` | parent header, the block's transactions | stateless |
 | **Height**: `height` is the parent header's plus one (item 37) | parent header | stateless |
@@ -1542,7 +1542,7 @@ Operations:
   value of every state row the block wrote, in key order. A phase or a transaction that fails leaves the
   state unchanged, and the block is reported invalid.
   `block_fields` computes gas, priority fees and the root of final releases. `releases`
-  returns each ID and local effect in examination order, including reschedules.
+  returns each hash and local effect in examination order, including reschedules.
   Both leave storage unchanged.
 - **`revert(block, undo record)`**, for the tip block only, with the record the node read from `block_undo`.
   Write back the earlier value of every row in the record; a row whose earlier value is absent is deleted. It
@@ -1561,14 +1561,14 @@ What this relies on:
 - The reward is minted **after** the block's transactions, so a producer cannot spend it in
   the same block.
 
-### 4.3 `TxAnnounce(List[tx_id])`
+### 4.3 `TxAnnounce(List[tx_hash])`
 
-An announcement carries transaction IDs and nothing else. The node decides which ones to fetch; nothing about
+An announcement carries transaction hashes and nothing else. The node decides which ones to fetch; nothing about
 a transaction is validated here. Its data is validated when it arrives (4.4). One exception needs no fetch: a
 transaction the node holds only with a reverted block (in `txs`) or for a pending block (in `held_for_pending`)
 was validated when it was first held, and is placed from that data (step 1, E10).
 
-Per `tx_id`:
+Per `tx_hash`:
 
 1. Held, in `txs` or `held_for_pending` (authorized) or in `waiting` (verified) → ignore, unless it is not in
    `waiting` and is either in `held_for_pending` or in `txs` and in neither the pool nor a block of the current
@@ -1602,7 +1602,7 @@ data if no block of the current chain does.
 
 Per transaction (body + authorization). A copy in reply to `GetListedTxs` that is not signed by the keys of
 the entry asked for is no reply: it is refused before any of these steps, with no penalty (the peer may be
-answering an earlier `GetTxs` for that ID), and the request waits for its reply or its deadline (2.2 step 7).
+answering an earlier `GetTxs` for that hash), and the request waits for its reply or its deadline (2.2 step 7).
 
 1. Malformed or over the size limit → protocol violation (4.8).
 2. **Never includable** → don't admit or forward; protocol violation (4.8), since an honest node never forwards such a
@@ -1610,7 +1610,7 @@ answering an earlier `GetTxs` for that ID), and the request waits for its reply 
    own (`ActionBody::check` rejects a guardian alone signing anything but a recovery, a co-signed
    alert or a nonpositive amount under the Amount
    rule, 4.1), or an empty list of transfers.
-3. **A pending block lists this copy** (`listed_by_pending`): its ID with the keys of its signatures
+3. **A pending block lists this copy** (`listed_by_pending`): its hash with the keys of its signatures
    (`tx_entry`, 2.0) → the block needs the copy whatever the tip's state says of it, so its authorization is
    verified now, as in step 5. Valid → it is **held for validation** whatever happens next, since a
    competing branch may need it (4.6): in `held_for_pending`, by its entry, in memory like the block, unless
@@ -1648,7 +1648,7 @@ answering an earlier `GetTxs` for that ID), and the request waits for its reply 
 
    A refused transaction's authorization is not verified (unless step 3 did), and nothing is cached about it.
 5. **Authorization, then the pool → E1** (section 5.3). Unless step 3 verified it already:
-   `(tx_id, H(authorization bytes))` in `invalid_signatures` → the same failed pair again: invalid without
+   `(tx_hash, H(authorization bytes))` in `invalid_signatures` → the same failed pair again: invalid without
    verifying. Otherwise verify each signature it carries on the body's hash, under the key it carries it with
    (`Transaction::verify_signatures`, which repeats the stateless judgment of step 3 first). Whether those keys
    are the ones the configs in force ask for is a rule of execution (steps 3 and 4).
@@ -1670,7 +1670,7 @@ answering an earlier `GetTxs` for that ID), and the request waits for its reply 
    `price` is not compared with the base price here: the base price changes with every block. A pool transaction
    with `price` below the next block's base price is not eligible for it (6.2) and stays in the pool.
 6. **Pending blocks waiting for it** (after step 3): look up `waiting_on_tx[entry]`, the entry of this copy (its
-   ID and the hashes of the keys that signed it): a block that lists the same body under other keys waits on.
+   hash and the hashes of the keys that signed it): a block that lists the same body under other keys waits on.
    For each pending block there, remove the transaction from its missing set; a block with nothing missing left goes to step 9 of 4.5. This
    runs whatever the pool would say, and **before** the state checks of step 4: if one of those blocks joins the
    current chain, the transaction is included, and is neither pooled nor announced on its own.
@@ -1700,7 +1700,7 @@ Steps in the agreed order (2.5), with the local work.
    - **base price**: equals the value computed from the parent header (Price rule, first half);
    - **height**: the parent header's plus one (item 37);
    - **timestamp**: greater than the parent header's and at most `MAX_BLOCK_TIMESTAMP` (6.3);
-   - **Commitment** rule, including no ID twice. It is the last of these: it hashes the whole list, and none
+   - **Commitment** rule, including no hash twice. It is the last of these: it hashes the whole list, and none
      of the checks before it reads the entries (the size check takes only their count), so a peer pays for the
      proof of work before the node hashes its list.
 
@@ -1716,7 +1716,7 @@ Steps in the agreed order (2.5), with the local work.
    → send `GetListedTxs` with their entries to the announcer and don't wait. `NotFound` → while pending
    blocks list the transaction under other keys too and miss the copy of another entry, ask the same peer for
    that entry, one entry it has not declined at a time (a request remembers the entries its peer declined);
-   then ask another peer that announced the same block. An ID a reply names twice in its `NotFound` counts
+   then ask another peer that announced the same block. A hash a reply names twice in its `NotFound` counts
    once. An invalid authorization in the reply → E2; the block stays pending
    until a valid authorization of that transaction arrives.
    - **Asking again** (*policy*). While an announced block lacks transactions, the node asks
@@ -1737,7 +1737,7 @@ Steps in the agreed order (2.5), with the local work.
      (3.5 step 4).
    - One tick asks again for at most `max_sync_txs_per_pass` transactions, the lowest block first and the first
      block whole, so that a chain of pending blocks does not fill the peer's send queue (2, "One message for
-     many IDs"); the blocks left are asked for at the next tick.
+     many hashes"); the blocks left are asked for at the next tick.
    - What this adds to what peers can make the node send: for each announced pending block, one round of
      requests per `request_timeout_secs`, to that block's announcers only. A peer is the first announcer of at
      most `max_pending_blocks_per_peer` pending blocks, and each of them carries a proof of work. The round
@@ -1859,11 +1859,11 @@ Notes:
 - This is the order Bitcoin Core's `ActivateBestChain` uses: disconnect to the fork point, connect the new branch,
   and on a failure mark the block invalid and pick the best remaining chain.
 
-### 4.7 Serving `GetTxs`, `GetListedTxs`, `GetBlockTxIds`, `GetHeaders`
+### 4.7 Serving `GetTxs`, `GetListedTxs`, `GetBlockTxHashes`, `GetHeaders`
 
 `GetTxs`: every transaction the node holds with its signature verified, from table `txs`, from
 `held_for_pending` or from `waiting`; anything else, a `txs` row that holds the body alone included, →
-`NotFound` (2.3). `GetListedTxs`: the same, of the copy each entry names alone (2.3). `GetBlockTxIds`: from
+`NotFound` (2.3). `GetListedTxs`: the same, of the copy each entry names alone (2.3). `GetBlockTxHashes`: from
 `block_txs` and `pending_blocks` (2.4). `GetHeaders` / `Headers`: section 3. `GetBodies`: 8.7. Own block found:
 section 6.5.
 
@@ -1884,9 +1884,9 @@ The actions:
 |---|---|---|
 | Invalid authorization, on a transaction that passed the state checks or that a pending block lists | **Ban** | *policy* |
 | Header failing PoW or its target, or carrying the wrong base price or height | Disconnect | *policy* (open: or a misbehavior counter) |
-| Transaction list not matching the commitment, repeating an ID, or over the size bound | Disconnect | *policy* |
+| Transaction list not matching the commitment, repeating a hash, or over the size bound | Disconnect | *policy* |
 | Malformed or oversized message; wrong network or no common version | Disconnect | *policy* |
-| No `Headers` or `BlockTxIds` reply within `request_timeout` of the request | Disconnect | *policy* (3.7) |
+| No `Headers` or `BlockTxHashes` reply within `request_timeout` of the request | Disconnect | *policy* (3.7) |
 | Transaction with an amount that is not positive | Disconnect | *policy* |
 | Transaction not valid on our state (expired, a nonce ahead, balance not covered), not replacing, or pool full | Ignore: no penalty | the peer may be on another tip |
 | Block failing the Price or Amount rule on its transactions, or a state rule (Gas included) | Ignore: no penalty | the peer may have relayed it before validating (4.5) |
@@ -1987,24 +1987,24 @@ this and needs a new decision.
 
 | Table | Key → value | Contents | Written on |
 |---|---|---|---|
-| `txs` | `tx_id` → body + authorization, or the body alone (8.7) | Every **authorized** transaction that is in the pool or included in a stored block. One that only pending blocks need is held in memory instead (`held_for_pending`, 5.2), so a restart has nothing to clean up. A row may instead hold the body alone, with no authorization and no signature verified, marked with a block hash: a sync of an interval from proofs writes one for a covered transaction the node holds no copy of signed by the keys its block lists, in place of any row of other keys, and replacing signatures writes one for each covered transaction (8.5, 8.7). On disk the rows without an authorization are a table of their own, `tx_bodies`. Presence with an authorization means "a valid signature of this body is known". | E1, E3 (added; each also puts a verified copy signed by the row's keys in place of a row that holds the body alone), E4, E6, E7, E9 (deleted) |
-| `proven_signers` | `tx_id` → `(List[owner key hash], List[guardian key hash])` | For each `txs` row that holds the body alone (8.7), the keys its block's transaction list names for it, which its record covers (item 35): they say which block's copy the row stands for, since a block runs under the keys its list names, and a reorg can put that body in a block that comes with no record. On disk: the number of the owner's keys in one byte and their hashes, then the same for the guardian's. Written in the same write as the body alone, and deleted with it or when a verified copy takes its place: a copy signed by those keys, or any copy the pool takes, which takes the row whatever its keys. | With the body alone (8.5, 8.7); deleted with the row (E4, E6, E7, E9), when a verified copy signed by its keys replaces it (E1, E3, 8.5), or when the pool takes any copy (E1) |
-| `pool_members` | `tx_id` → `first_seen` | The pool's transactions, to rebuild the pool after a restart. | E1, E4, E6, E7 |
+| `txs` | `tx_hash` → body + authorization, or the body alone (8.7) | Every **authorized** transaction that is in the pool or included in a stored block. One that only pending blocks need is held in memory instead (`held_for_pending`, 5.2), so a restart has nothing to clean up. A row may instead hold the body alone, with no authorization and no signature verified, marked with a block hash: a sync of an interval from proofs writes one for a covered transaction the node holds no copy of signed by the keys its block lists, in place of any row of other keys, and replacing signatures writes one for each covered transaction (8.5, 8.7). On disk the rows without an authorization are a table of their own, `tx_bodies`. Presence with an authorization means "a valid signature of this body is known". | E1, E3 (added; each also puts a verified copy signed by the row's keys in place of a row that holds the body alone), E4, E6, E7, E9 (deleted) |
+| `proven_signers` | `tx_hash` → `(List[owner key hash], List[guardian key hash])` | For each `txs` row that holds the body alone (8.7), the keys its block's transaction list names for it, which its record covers (item 35): they say which block's copy the row stands for, since a block runs under the keys its list names, and a reorg can put that body in a block that comes with no record. On disk: the number of the owner's keys in one byte and their hashes, then the same for the guardian's. Written in the same write as the body alone, and deleted with it or when a verified copy takes its place: a copy signed by those keys, or any copy the pool takes, which takes the row whatever its keys. | With the body alone (8.5, 8.7); deleted with the row (E4, E6, E7, E9), when a verified copy signed by its keys replaces it (E1, E3, 8.5), or when the pool takes any copy (E1) |
+| `pool_members` | `tx_hash` → `first_seen` | The pool's transactions, to rebuild the pool after a restart. | E1, E4, E6, E7 |
 | `headers` | `block_hash` → `(header, height, total_work, status)` | Every block that passed stateless validation, current chain and side chains. `status`: stored, or failed state validation. | E3, E8 |
 | `aux_pows` | `block_hash` → `aux_pow` | The AuxPoW each stored block arrived with, in its one encoding (6.1), for relaying the block and serving its header. Genesis has none. | E3 |
-| `block_txs` | `block_hash` → `List[tx_entry]` | The ordered transaction list of each stored block (the block body, minus the payloads in `txs`): each ID with the key hashes of the block's copy (item 35), so the commitment can be recomputed and served once the signatures are gone. | E3 |
-| `tx_blocks` | `tx_id` → set of `(block_hash, position)` | Reverse index of `block_txs` with the zero-based `u32` position on each fork. | E3 |
+| `block_txs` | `block_hash` → `List[tx_entry]` | The ordered transaction list of each stored block (the block body, minus the payloads in `txs`): each hash with the key hashes of the block's copy (item 35), so the commitment can be recomputed and served once the signatures are gone. | E3 |
+| `tx_blocks` | `tx_hash` → set of `(block_hash, position)` | Reverse index of `block_txs` with the zero-based `u32` position on each fork. | E3 |
 | `main_chain` | `height` → `block_hash` | The current chain. | E4, E5 |
 | `chain_meta` | key → value | `tip` (hash, height, total work). `latest_chain_proof`: the node's latest chain proof (8.4). | E4, E5; the chain proof when the proven chain changes (8.4 to 8.6) |
 | `accounts` | address → `(balance, nonce, alert level, time the alert was raised)` | The account state after `chain_meta.tip`. Changed only together with the tip, in the same write batch. No row = no record: balance 0, nonce 0, no alert (4.1). On disk: 33 bytes, the balance, the nonce, the level as one byte and the time as a `u64`, which is 0 in every row until a rule writes it. | E4, E5 |
 | `account_configs` | address → `((List[key hash], threshold, transfer delay, owner delay, recovery delay or never, List[watchtower], guardian or none), cancel count, pending change or none)` | The config row of an account that requested a config change (4.2, item 31). First the definition, as stored after folding due changes, with each key as its hash: 1 to 8 key hashes, the number of them that sign (1 to their number), the three delays in seconds (the transfer delay at most the owner delay, the owner delay at most 365 days, the recovery delay never or from the owner delay to 365 days, and never when there is no guardian; the network's bounds on the three delays, item 30, are parameters and no bound of the row: the shortest transfer delay, which holds only an account with a guardian, and the longest transfer, owner and recovery delays), at most 8 watchtower addresses and at most one guardian address. On disk: a `u32` count and the key hashes, the threshold as one byte, the transfer delay and the owner delay as a `u64` each, the recovery delay as one byte that is 0 for never or 1 followed by a `u64`, a `u32` count and the watchtowers, then one byte that is 0 for no guardian or 1 followed by its address: 27 bytes, 8 more with a recovery delay, and 32 per key hash or address, so 155 for two of three keys with one watchtower, and at most 579. Each list is sorted with no entry twice, and a row that breaks a bound or the order does not decode. Then the cancel count as a `u64`, and one byte that is 0 for no pending change or 1 followed by it: the change as stored after folding due changes, the signer set as one byte (0 the owner, 1 the owner and the guardian, 2 the guardian) and the time of the request as a `u64`. The executor's rules for the transaction kinds write them (item 30) when the node connects a block (`Executor::apply_kinds`), and read the row only as the config in force at a block's timestamp (item 31). No row = the account has never requested a config change, and has its initial config (item 28). State after `chain_meta.tip`, changed only together with the tip. | E4, E5 |
-| `delayed_transfers` | `(release time, sequence number)` → `(tx ID, sender, requested at, cancel count, records paid for, List[transfer])` | The queue of delayed transfers (4.2), written when a transfer comes to wait and read, deleted and rewritten by the release phase of a block (item 30), both when the node connects a block (`Executor::apply_kinds`). The key is 16 bytes, the release time then the sequence number, each a big-endian `u64`, so the order of the table is the order of the queue: by release time, then by the order the transfers were queued in. The row: the ID of the transaction that requested the transfer, its sender, the timestamp of the block that included the request and the sender's cancel count at the request as `u64`s, the number of recipient records the request paid to create in one byte, then the transfers as a transaction carries them (130 bytes for one recipient). More records paid for than transfers does not decode. Read in key order: the first row at or after a key. State after `chain_meta.tip`, changed only together with the tip. | E4, E5 |
+| `delayed_transfers` | `(release time, sequence number)` → `(tx hash, sender, requested at, cancel count, records paid for, List[transfer])` | The queue of delayed transfers (4.2), written when a transfer comes to wait and read, deleted and rewritten by the release phase of a block (item 30), both when the node connects a block (`Executor::apply_kinds`). The key is 16 bytes, the release time then the sequence number, each a big-endian `u64`, so the order of the table is the order of the queue: by release time, then by the order the transfers were queued in. The row: the hash of the transaction that requested the transfer, its sender, the timestamp of the block that included the request and the sender's cancel count at the request as `u64`s, the number of recipient records the request paid to create in one byte, then the transfers as a transaction carries them (130 bytes for one recipient). More records paid for than transfers does not decode. Read in key order: the first row at or after a key. State after `chain_meta.tip`, changed only together with the tip. | E4, E5 |
 | `delayed_meta` | `"next_sequence_number"` → `u64` | The sequence number the next queued transfer takes (4.2), the one row of the table. No row = 0, where the counter starts. State after `chain_meta.tip`, changed only together with the tip. | E4, E5 |
 | `watcher_history` | watcher address → `WatcherState` | The current alert, if any, and up to 175 retained raises. Clearing the alert leaves the raises intact. See [Watcher history](ACCOUNT_TX_DESIGN.md#watcher-history) for the encoding. Live alert execution still uses the account record. | E4, E5 |
 | `block_undo` | `block_hash` → `List[(state table, key, value before the block or absent)]`, in key order, one entry per row | The undo record of each block of the current chain (4.2): the state rows the block wrote, each as it was before the block. The state tables are `accounts`, `account_configs`, `delayed_transfers`, `delayed_meta` and `watcher_history`, so a key is an address, the 16 bytes of a queued transfer's key, or nothing for the one row of `delayed_meta`. On disk: a `u32` count, then per entry the table's tag byte (0 for `accounts`, 1 for `account_configs`, 2 for `delayed_transfers`, 3 for `delayed_meta`, 4 for `watcher_history`), the key, and a byte that is 0 for a row that was absent or 1 followed by the length-prefixed row, which for `delayed_meta` is the counter as 8 little-endian bytes. An unknown tag, entries out of key order, a repeated entry and an entry marked as a row that existed whose value is the one an absent row reads as (an empty account, a zero counter or an empty watcher row) do not decode. Written when the block is connected, deleted when it is disconnected; a side-chain block has none. How far back they are kept: *open* (4.9). | E4, E5 |
 | `block_signer_keys` | `block_hash` → `List[(owner bits, custody bits)]`, in block order | The keys that signed each transaction of a block of the current chain, as bits under the configs in force at the transaction's point in the block (8.2, 8.3, item 34): what a prover makes the block's records of, and what a listed record is checked against. On disk: a `u32` count, then two bytes a transaction. Written when the block is connected, deleted when it is disconnected, with the undo record; genesis, which holds no transaction, has none. | E4, E5 |
-| `block_releases` | `block_hash` → `List[(tx_id, effect, release time if rescheduled)]` | Each row examined in order, including reschedules. The local row holds a `u32` count, then each 32-byte ID and its effect (0 released, 1 rescheduled, 2 dropped as canceled, 3 dropped for insufficient funds). A reschedule adds its new `u64` deadline. The queue holds the sender only while the transfer waits. Write on connect and delete on disconnect with the undo record for each canonical block above genesis. | E4, E5 |
-| `transfer_status` | `(tx_id, block_hash)` → `requested(release time)` or `examined(effect, release time if rescheduled)` | The status index (`ACCOUNT_TX_DESIGN.md`, 4.4): what each block of the current chain did with the delayed transfer `tx_id` requested. The request entry holds only the initial release time. Each examination records its effect. Reading entries by canonical height gives the latest schedule and any final outcome. A cancellation appears here only when the release phase drops the transfer. A local table, not state. On disk the key is the ID then the hash, so that one transfer's entries are one range. Written when the block is connected, deleted when it is disconnected, with the undo record: the revert deletes the entry of each of the block's transactions and of each transfer its `block_releases` row names, and an ID the block has none for deletes nothing. Every block of the current chain above genesis has its entries. | E4, E5 |
+| `block_releases` | `block_hash` → `List[(tx_hash, effect, release time if rescheduled)]` | Each row examined in order, including reschedules. The local row holds a `u32` count, then each 32-byte hash and its effect (0 released, 1 rescheduled, 2 dropped as canceled, 3 dropped for insufficient funds). A reschedule adds its new `u64` deadline. The queue holds the sender only while the transfer waits. Write on connect and delete on disconnect with the undo record for each canonical block above genesis. | E4, E5 |
+| `transfer_status` | `(tx_hash, block_hash)` → `requested(release time)` or `examined(effect, release time if rescheduled)` | The status index (`ACCOUNT_TX_DESIGN.md`, 4.4): what each block of the current chain did with the delayed transfer `tx_hash` requested. The request entry holds only the initial release time. Each examination records its effect. Reading entries by canonical height gives the latest schedule and any final outcome. A cancellation appears here only when the release phase drops the transfer. A local table, not state. On disk the key is the transaction's hash then the block's hash, so that one transfer's entries are one range. Written when the block is connected, deleted when it is disconnected, with the undo record: the revert deletes the entry of each of the block's transactions and of each transfer its `block_releases` row names, and a hash the block has none for deletes nothing. Every block of the current chain above genesis has its entries. | E4, E5 |
 | `bans` | IP → `banned_at` | Bans for invalid signatures. The ban ends at `banned_at + ban_duration`, with `ban_duration` from the config, so a config change applies to existing bans too. | E2 |
 | `proven_ranges` | `after` (block hash) → `(last, last_height, num_entries, digest or none)` | Fast sync (8.4): each range of the proven chain, keyed by the block before it. Ranges chain from genesis. | when the proven chain changes (8.4 to 8.6) |
 | `block_records` | `block_hash` → `List[record]`, in block order | Fast sync (8.2): which keys signed each transaction of a block of a proven range. | when the proven chain changes (8.4 to 8.6) |
@@ -2015,7 +2015,7 @@ batch as its transaction list. Status reads select the pair on the current
 chain without loading the list. On a reorganization the canonical choice
 can change without rewriting the index.
 
-- **Deleting a transaction's data** (E4, E6, E7, E9): `txs[tx_id]` is deleted when it leaves the pool and no stored
+- **Deleting a transaction's data** (E4, E6, E7, E9): `txs[tx_hash]` is deleted when it leaves the pool and no stored
   block references it (`tx_blocks`). If a pending block lists it (`listed_by_pending`), it moves to
   `held_for_pending` in the same step. So every row of `txs` is in `pool_members` or in `tx_blocks`, after a crash
   as well.
@@ -2039,23 +2039,23 @@ retention is *open*: when side-chain blocks are deleted, transactions only they 
 
 | Map | Key → value | Rebuilt from | Bound |
 |---|---|---|---|
-| `pool` | `tx_id` → `PoolEntry` (below) | `pool_members` + `txs` | pool limits (bytes, count, per sender: *policy*) |
+| `pool` | `tx_hash` → `PoolEntry` (below) | `pool_members` + `txs` | pool limits (bytes, count, per sender: *policy*) |
 | `by_sender` | sender → its pool transaction (one) | `pool` | same as `pool` |
-| `by_priority_fee` | `(priority fee in the next block, tx_id)` (ordered set): read highest first for selection, lowest first for eviction. The fee is `min(priority, price − base_price)` at the next block's base price; a transaction with `price` below it is not eligible, would pay nothing and is last. Built again when the tip changes (E6) | `pool` | same as `pool` |
+| `by_priority_fee` | `(priority fee in the next block, tx_hash)` (ordered set): read highest first for selection, lowest first for eviction. The fee is `min(priority, price − base_price)` at the next block's base price; a transaction with `price` below it is not eligible, would pay nothing and is last. Built again when the tip changes (E6) | `pool` | same as `pool` |
 | `last_evicted_priority_fee` | the priority fee, in the next block, of the transaction most recently evicted for lack of room. The node keeps that transaction's `price` and `priority`, so the fee follows the base price as the fees in `by_priority_fee` do | none: empty on restart | — |
-| `returning` | `{tx_id}` of blocks disconnected during a reorg, waiting for the reorg to finish | nothing | one reorg |
+| `returning` | `{tx_hash}` of blocks disconnected during a reorg, waiting for the reorg to finish | nothing | one reorg |
 | `touched` | `{address}`: accounts a just-applied or just-reverted block changed (senders, recipients, reward address), waiting for E6 | nothing | one tip change |
 | `waiting` | sender → nonce → **set** of its verified transactions that are valid on the current state but not in the pool: same-nonce transactions that are not the pool's (several may share a nonce: one replaced in the pool, and one verified for a pending block or returned by a reorg that did not replace it) (4.4 step 5) | nothing (memory only; lost on restart) | `waiting_ttl` (short), and a size limit: values *open* (4.9) |
-| `invalid_signatures` | `(tx_id, H(authorization bytes))` → `()` | nothing (pure cache) | LRU, size *policy* |
+| `invalid_signatures` | `(tx_hash, H(authorization bytes))` → `()` | nothing (pure cache) | LRU, size *policy* |
 | `pending_blocks` | `block_hash` → (header, transaction list, missing transactions, announcers, `first_received`) | nothing (memory only) | forgotten after `N` block intervals; cap per peer (4.9) |
 | `waiting_on_tx` | `tx_entry` → {pending `block_hash`}: the blocks that miss the copy of that entry | `pending_blocks` | with `pending_blocks` |
 | `waiting_on_parent` | pending parent `block_hash` → {child `block_hash`} | `pending_blocks` | with `pending_blocks` |
-| `listed_by_pending` | `tx_id` → {pending `block_hash` → `tx_entry`}: every transaction a pending block lists, missing or held, with the keys each block lists it with | `pending_blocks` | with `pending_blocks` |
+| `listed_by_pending` | `tx_hash` → {pending `block_hash` → `tx_entry`}: every transaction a pending block lists, missing or held, with the keys each block lists it with | `pending_blocks` | with `pending_blocks` |
 | `held_for_pending` | `tx_entry` → body + authorization: the authorized copies a pending block lists that `txs` does not hold, by the keys of their signatures (4.4 step 3, 4.5 step 7) | nothing (memory only; lost on restart with the blocks) | until the pool or a stored block takes it (E1, E3), or no pending block lists it (4.5 step 8); at most `max_held_bytes` once each step is handled (4.5 step 8, 4.9) |
 | `invalid_blocks` | `block_hash` → `()`: blocks that failed stateless validation (never stored) | nothing (pure cache) | LRU, size *policy* |
 | `first_seen_at_height` | height → first block hash received there by announcement, or mined here; a height the current chain has reached counts as taken without an entry (4.5 step 6) | nothing | heights near the tip |
-| `in_flight` | `tx_id` → (asked peer, fallback announcers, deadline, the entry asked for or any copy, the entries the asked peer declined) | nothing | request timeout |
-| `delayed_requests` | `tx_id` → inbound announcers not asked yet, first announcer first, by batch (4.3 step 3) | nothing | `inbound_tx_request_delay_millis` after the first of them announced |
+| `in_flight` | `tx_hash` → (asked peer, fallback announcers, deadline, the entry asked for or any copy, the entries the asked peer declined) | nothing | request timeout |
+| `delayed_requests` | `tx_hash` → inbound announcers not asked yet, first announcer first, by batch (4.3 step 3) | nothing | `inbound_tx_request_delay_millis` after the first of them announced |
 | `known_inventory` | peer → recent transaction/block hashes it has or was sent | nothing | small LRU per peer |
 
 **Producing the next block** (section 6):
@@ -2064,8 +2064,8 @@ retention is *open*: when side-chain blocks are deleted, transactions only they 
 |---|---|---|---|
 | `template` | the next block: an ordered `List[tx_entry]` of transactions chosen from `pool`, each with the keys of its pool copy (6.2; this order is what the Merkle root commits to, 6.1), plus the header fields | `pool`, tip | replaced on every rebuild (6.5) |
 
-The invalid verdict is keyed by the **pair** `(tx_id, H(authorization bytes))`. The ID excludes the signature, so
-keying by the ID alone would block a later valid signature of the same body; the pair blocks only the exact
+The invalid verdict is keyed by the **pair** `(tx_hash, H(authorization bytes))`. The hash excludes the signature, so
+keying by the hash alone would block a later valid signature of the same body; the pair blocks only the exact
 combination that failed.
 
 **`last_evicted_priority_fee`.** When the pool is full, the node evicts the last transaction of
@@ -2123,14 +2123,14 @@ pending block, E10): it starts at step 3, with no signature verified again.
    `last_evicted_priority_fee`; then E7. Memory:
    insert into `pool`, `by_sender`, `by_priority_fee`; remove this copy from `held_for_pending` (a copy of other
    keys a pending block lists stays). DB, one write batch:
-   `txs[tx_id] = (body, authorization)`, `pool_members[tx_id] = first_seen`.
+   `txs[tx_hash] = (body, authorization)`, `pool_members[tx_hash] = first_seen`.
 5. `waiting`: insert into `waiting` (memory only; nothing is written).
 6. Pool only. Producing: recompute `template`; restart the search for an AuxPoW if it changed (6.5).
 7. Pool only. Network: `TxAnnounce` to pool peers not in `known_inventory` for it (2.2).
 
 **E2. A transaction arrives and its signature does not verify** (4.4).
 
-1. `invalid_signatures`: insert `(tx_id, H(authorization bytes))`.
+1. `invalid_signatures`: insert `(tx_hash, H(authorization bytes))`.
 2. *Policy* (4.8): DB: `bans[peer IP] = now` (`banned_at`); disconnect.
 3. `in_flight`: ask the next fallback announcer, if any.
 4. A pending block needing this transaction stays pending until a valid signature arrives.
@@ -2138,15 +2138,15 @@ pending block, E10): it starts at step 3, with no signature verified again.
 **E3. A block passes stateless validation** (4.5 step 9; any branch). Pending blocks are memory-only; a block reaches
 the disk only here. Its state is not validated yet.
 
-1. DB, one write batch: `txs[tx_id]` for each copy held for it in `held_for_pending`, which leaves that map,
+1. DB, one write batch: `txs[tx_hash]` for each copy held for it in `held_for_pending`, which leaves that map,
    unless `txs` already has a row of it. That row stays as it is, except that a row of the body alone gives way
-   to a copy signed by the keys it was written with, as in E1 (8.7): the `tx_id` covers the body alone, so a
+   to a copy signed by the keys it was written with, as in E1 (8.7): the `tx_hash` covers the body alone, so a
    held copy may be signed by other keys than the row's, and the row is the copy of the pool or of the
    blocks stored with it, until a copy the pool takes replaces it (E1 step 3). *Open* (item 35): such a
    block is stored without its copy;
    `headers[block_hash]`
    (status: stored); `block_txs[block_hash]`;
-   the block hash and position in `tx_blocks[tx_id]` for each of its transactions.
+   the block hash and position in `tx_blocks[tx_hash]` for each of its transactions.
 2. Neither the pool nor `accounts` changes: a block affects them only when it joins the current chain (E4).
 
 **E4. A block is connected to the current chain at height `h`** (it extends the tip; during a switch, once per block
@@ -2156,9 +2156,9 @@ of the new branch, oldest first).
    block's list names for it (4.4 step 3), whatever the keys of its `txs` row. Invalid → E8 instead; nothing
    below happens.
 2. DB, one write batch: `main_chain[h] = block_hash`; `chain_meta.tip`; the state rows the block changed, of every state table (4.2); `block_undo[block_hash]`;
-   `block_signer_keys[block_hash]`; `block_releases[block_hash]`, the IDs and effects of all rows its release phase examined;
-   `transfer_status[(tx_id, block_hash)]` for each transfer that waits it requested and each row its release phase examined; delete
-   `pool_members[tx_id]` for each of its
+   `block_signer_keys[block_hash]`; `block_releases[block_hash]`, the hashes and effects of all rows its release phase examined;
+   `transfer_status[(tx_hash, block_hash)]` for each transfer that waits it requested and each row its release phase examined; delete
+   `pool_members[tx_hash]` for each of its
    transactions that is in `pool`.
 3. Memory: remove those transactions from `pool`, `by_sender`, `by_priority_fee`. Their data stays in `txs`: the block
    references it.
@@ -2171,7 +2171,7 @@ newest first).
 
 1. Executor: `revert(block, block_undo[block_hash])` (4.2).
 2. DB, one write batch: delete `main_chain[h]`; `chain_meta.tip`; the state rows the revert changed, of every state table; delete `block_undo[block_hash]`,
-   `block_signer_keys[block_hash]`, `block_releases[block_hash]`, and `transfer_status[(tx_id, block_hash)]` of
+   `block_signer_keys[block_hash]`, `block_releases[block_hash]`, and `transfer_status[(tx_hash, block_hash)]` of
    each of its transactions and of each transfer that row names. The block
    stays in `headers` / `block_txs` /
    `tx_blocks` as a side-chain block.
@@ -2197,8 +2197,8 @@ newest first).
    dropped.
    - A transaction that enters the pool is announced if this node never announced it. A returning transaction is
      **not announced again** (propagation is one-shot).
-   - Dropped (expired, 5.4; a nonce ahead; or a balance no longer covered): DB: delete `pool_members[tx_id]`, and delete
-     `txs[tx_id]` if no stored block references it (moving it to `held_for_pending` if a pending block lists it). A returning transaction's data stays on disk
+   - Dropped (expired, 5.4; a nonce ahead; or a balance no longer covered): DB: delete `pool_members[tx_hash]`, and delete
+     `txs[tx_hash]` if no stored block references it (moving it to `held_for_pending` if a pending block lists it). A returning transaction's data stays on disk
      in any case, as part of the side-chain block.
 2. Clear `touched` and `returning`.
 3. **Age:** drop `waiting` entries older than `waiting_ttl` (short: a few block intervals), and pool transactions
@@ -2213,7 +2213,7 @@ newest first).
 
 1. Pop the last entry of `by_priority_fee`.
 2. `last_evicted_priority_fee` = its priority fee in the next block.
-3. Remove it from `pool`, `by_sender`, `by_priority_fee`; DB: delete `pool_members[tx_id]`, and delete `txs[tx_id]` if no
+3. Remove it from `pool`, `by_sender`, `by_priority_fee`; DB: delete `pool_members[tx_hash]`, and delete `txs[tx_hash]` if no
    stored block references it (moving it to `held_for_pending` if a pending block lists it).
 
 **E8. A block fails state validation** (`apply` reported it invalid: 4.5 step 10 or 4.6 step 4).
@@ -2321,7 +2321,7 @@ What gets mined with proof of work, how a producer fills each field, and when it
 ### 6.1 The header and its AuxPoW
 
 PoW is over the **block header**, through its hash. The transactions enter only through a commitment to their list
-entries, each an ID with the hashes of the keys that signed the block's copy (`tx_entry`, item 35). An ID covers the
+entries, each a transaction's hash with the hashes of the keys that signed the block's copy (`tx_entry`, item 35). A transaction hash covers the
 transaction body, not its signature: the PoW binds which transactions a block holds and which keys signed them, not
 which signature bytes were relayed.
 
@@ -2377,8 +2377,8 @@ parameter (`0x5350` on the devnets).
 |---|---|
 | `parent_hash` | the current tip (always fully validated), never a pending or side-branch block |
 | `height` | the tip's height plus one (item 37) |
-| `tx_list_commitment` | **simple Merkle root** of the ordered transaction list of the template (6.2): each leaf is a `tx_entry`, a transaction's ID with the hashes of the keys that signed the copy the block holds (item 35), under the tag `SNPQ/TX-LIST/LEAF/v0`. Hash function to be decided; leaf/node domain separation, the odd-node rule and the value for an empty list are fixed with it. Lets a light client be shown that one transaction, signed by those keys, is in a block |
-| `release_commitment` | Merkle root of final releases in examination order (item 30). Each leaf contains the original 32-byte transaction ID followed by 0 for accepted or 1 for rejected. Both rejection reasons share the same tag. Reschedules add no leaf. With no final release the root is the empty-list root. Leaf, node and empty-list hashes have their own domain tags (`SNPQ/RELEASE-LIST/...`). Each node derives the list from the parent state and timestamp and checks the root when applying the block (`Executor::apply_kinds`, 4.2). |
+| `tx_list_commitment` | **simple Merkle root** of the ordered transaction list of the template (6.2): each leaf is a `tx_entry`, a transaction's hash with the hashes of the keys that signed the copy the block holds (item 35), under the tag `SNPQ/TX-LIST/LEAF/v0`. Hash function to be decided; leaf/node domain separation, the odd-node rule and the value for an empty list are fixed with it. Lets a light client be shown that one transaction, signed by those keys, is in a block |
+| `release_commitment` | Merkle root of final releases in examination order (item 30). Each leaf contains the original 32-byte transaction hash followed by 0 for accepted or 1 for rejected. Both rejection reasons share the same tag. Reschedules add no leaf. With no final release the root is the empty-list root. Leaf, node and empty-list hashes have their own domain tags (`SNPQ/RELEASE-LIST/...`). Each node derives the list from the parent state and timestamp and checks the root when applying the block (`Executor::apply_kinds`, 4.2). |
 | `gas_used` | sum of the gas of the block's transactions, each in the state it executes against (6.2); ≤ `block_gas_limit` |
 | `base_price` | a `u128`, as a transaction's `price` is; from the parent header: its base price and its `gas_used` (EIP-1559 style). Every included transaction executes, so the parent's `gas_used` is its paid gas; no lagged field is needed. Rounded down, and by at least one unit when the gas is off the target (item 19) |
 | `reward_address` | the producer's reward account, from the config (6.4) |
@@ -2862,7 +2862,7 @@ For every **entry**, the proof states that a key with that hash signed that tran
 the state stores in an account's definition (4.2).
 
 ```
-entry         tx_id (32 bytes), key_hash (32 bytes); one per signature
+entry         tx_hash (32 bytes), key_hash (32 bytes); one per signature
 leaf output   H("SNPQ/AUTHORIZATION-LIST/v0", SIGNATURES_PER_LEAF entries)
 fold output   BLAKE2s(circuit_hash_left ‖ output_left ‖ circuit_hash_right ‖ output_right)
 ```
@@ -2875,8 +2875,8 @@ fold output   BLAKE2s(circuit_hash_left ‖ output_left ‖ circuit_hash_right �
   the fold then folds those two by two, left to right, layer by layer, and a last node without a partner moves
   up a layer. A single leaf fold folds with itself, so the root is always a proof of the fold.
 - **Keys and signatures stay with the prover.** The one public output is the root's digest. A signature signs
-  the body's hash, which is `tx_id`, so the proof never sees a body.
-- **Entries are never sent.** A node derives them from the block: the transaction ID and the key hashes its
+  the body's hash, which is `tx_hash`, so the proof never sees a body.
+- **Entries are never sent.** A node derives them from the block: the transaction hash and the key hashes its
   transaction list names (item 35). A covered record must have the bits of those keys under the configs in
   force at the transaction's point in its block (8.3, item 34).
 - **Not a proof of execution.** This one proves which keys signed, and names no header and no state.
@@ -2951,7 +2951,7 @@ For each covered transaction, as it executes under the keys its block's transact
    `guardian`. If it names `owner`, none is listed.
 4. The record must have the bits of the listed keys under those configs (`check_record`); one with other
    bits is `NotTheListedKeys`, the listing's fault (8.4).
-5. Emit one entry per listed key: the transaction ID with that key's hash, owner keys first, in the
+5. Emit one entry per listed key: the transaction hash with that key's hash, owner keys first, in the
    definition's order.
 
 | Kind | Account | Bits expected |
@@ -3073,7 +3073,7 @@ be tuned once execution speed is measured. An interval is one reply, so no listi
 | Request | Reply |
 |---|---|
 | `GetProvenRanges(after)` | The range ends and records from `after` to the replier's next checkpoint, or to its latest chain proof if none lies ahead; and that proof |
-| `GetBodies(tx ids)` | Covered transactions, without signatures (8.7) |
+| `GetBodies(tx hashes)` | Covered transactions, without signatures (8.7) |
 
 **The reply** is nothing, or a listing:
 
@@ -3134,7 +3134,7 @@ what its peers list, over blocks it already holds and verified by their signatur
 2. Fetch and validate the headers up to that block and each block's transaction list (section 3). There must
    be one record per transaction of each block, and at most `CHECKPOINT_ENTRIES` entries, and at least one in
    each range.
-3. Fetch covered transactions as bodies, which must hash to their IDs, and the rest whole.
+3. Fetch covered transactions as bodies, each of which must hash to the transaction hash its block's list names, and the rest whole.
 4. Execute the interval's blocks in memory, running the authorization check (8.3) and collecting the entries.
    Nothing is written, relayed or served.
 5. Fold the entries into range digests onto the output the node holds, and verify the reply's proof.
@@ -3153,7 +3153,7 @@ the state they reach is kept in memory until the verdict. The rules a block must
 proof is verified for it.)
 
 - A peer cannot invent transactions: the blocks are on the validated header chain and the bodies hash to the
-  IDs the headers commit to. For one interval, in memory, the node takes only the signatures on trust.
+  hashes the headers commit to. For one interval, in memory, the node takes only the signatures on trust.
 - The peer that sent the records sent the proof, so a failure is that peer's.
 - A peer that does not answer holds the sync back for `INTERVAL_REPLY_TIMEOUT`, once; the next peer is then
   asked.
@@ -3173,7 +3173,7 @@ In the code:
   not asked for (one fetched whole only when the node holds that copy), and an interval whose transactions it all holds is
   complete once their lists are in. The blocks of a range name as many transactions as the range has
   records: with more, or with fewer once the list of its last block is in, the peer is disconnected, and no
-  more IDs are held. All of it comes from the peer that
+  more hashes are held. All of it comes from the peer that
   sent the listing, and is held in memory. A reply that brings nothing the node waits for does not move the
   deadline of what it does wait for.
 - **Executing, verifying and committing.** With every transaction held, the node applies the blocks in order
@@ -3193,7 +3193,7 @@ In the code:
   the records, and the proof (with a
   checkpoint by the rule of 8.4). A transaction the node already held with signatures, in a row or in memory,
   is written with them if they are of the keys execution read, those its block's entry names.
-  The `tx_id` covers the body alone, so a copy held may be signed by other keys of the account: the body is
+  The `tx_hash` covers the body alone, so a copy held may be signed by other keys of the account: the body is
   then written alone with the entry's keys, in place of the copy, so that what the node stores, serves and
   extends its proven chain over agrees with its records. The blocks can be undone like any other (4.6), and
   a reorg drops their ranges (8.6).
@@ -3299,7 +3299,7 @@ proofs.
   proven before, and every start reads the proven chain's records again. A reorg or a rewind that cuts the
   proven chain back before that range end takes it back to the new end.
 - Each body alone is written with the keys its block's transaction list names (`proven_signers`, item 35),
-  the keys its record covers, whatever copy the row held: the `tx_id` covers the body alone, so the row may
+  the keys its record covers, whatever copy the row held: the `tx_hash` covers the body alone, so the row may
   have held a copy signed by other keys of the account.
 - Replacing is each node's choice, not a rule of the network: its blocks and state are the same either way.
   It is off unless set. A prover's node never replaces: after a reorg its prover proves the ranges since a
@@ -3319,13 +3319,13 @@ proofs.
 
 | RPC | Response |
 |---|---|
-| `GetBodies(List[tx_id])` | `Bodies(List[body])` + `NotFound(List[tx_id])` |
+| `GetBodies(List[tx_hash])` | `Bodies(List[body])` + `NotFound(List[tx_hash])` |
 
-- At most `MAX_TX_IDS_PER_REQUEST` IDs per request, as `GetTxs`, so a reply is at most 32 bodies of
+- At most `MAX_TX_HASHES_PER_REQUEST` hashes per request, as `GetTxs`, so a reply is at most 32 bodies of
   `MAX_TX_BODY_BYTES` each. The reply is a bulk message.
 - **Any node serves bodies:** the body of every transaction it holds, in `txs` (with or without its
   authorization), in `held_for_pending` or in `waiting`. A body is public, and the requester checks it by its
-  hash, which is the `tx_id` it asked for.
+  hash, which is the `tx_hash` it asked for.
 - **A `txs` row may hold the body alone** (5.1), with no authorization. Such a row is:
   - served as a body (`GetBodies`), not as a transaction (2.3): the node verified no signature of it;
   - not pooled. Once no pending block lists it and no block of the current chain includes it, it does not
@@ -3385,7 +3385,7 @@ protocol role: it is trusted by no one, and any node may run one.
   hardly speeds up past 16 threads, so a prover gives its ranges to **proving workers**, each on a machine of
   its own. A worker has no node and no chain. It connects to the prover, proves the ranges it is given, one at
   a time, and sends each proof back; it also folds proofs the prover gives it into one.
-  - The prover gives each closed range, as its signatures (each a transaction ID with a key and its
+  - The prover gives each closed range, as its signatures (each a transaction hash with a key and its
     signature), to the first worker that is free, and goes on with the ranges after it.
   - A worker whose connection fails, that breaks the protocol, or that stays silent past a range's deadline
     (10 minutes and 30 seconds per signature) loses the range to another worker. A worker on a machine that

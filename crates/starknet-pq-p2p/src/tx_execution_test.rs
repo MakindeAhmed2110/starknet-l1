@@ -814,7 +814,7 @@ fn test_metadata_changes_no_state_but_the_fee_of_its_bytes() {
         // The state of the chain that took the transaction with no metadata, as it must be
         // on the chain that took the one with: the sender paid for 32 more bytes, at 1 a
         // unit of gas burned and 3 to the producer, and a row of the queue names the
-        // transaction that requested it by its ID, which is another. Nothing else differs:
+        // transaction that requested it by its hash, which is another. Nothing else differs:
         // no row holds the metadata.
         let with_metadata_paid_for = |rows: Vec<StateRow>| -> Vec<StateRow> {
             rows.into_iter()
@@ -837,7 +837,7 @@ fn test_metadata_changes_no_state_but_the_fee_of_its_bytes() {
                         key,
                         Some(
                             DelayedTransfer::new(
-                                with.tx_id(),
+                                with.tx_hash(),
                                 queued.sender(),
                                 queued.requested_at(),
                                 queued.cancel_count(),
@@ -859,8 +859,8 @@ fn test_metadata_changes_no_state_but_the_fee_of_its_bytes() {
             .apply(now, core::slice::from_ref(&without))
             .unwrap();
         let applied_with = world_with.apply(now, core::slice::from_ref(&with)).unwrap();
-        assert_eq!(applied_without.tx_ids, vec![without.tx_id()], "{what}");
-        assert_eq!(applied_with.tx_ids, vec![with.tx_id()], "{what}");
+        assert_eq!(applied_without.tx_hashes, vec![without.tx_hash()], "{what}");
+        assert_eq!(applied_with.tx_hashes, vec![with.tx_hash()], "{what}");
         assert_eq!(
             applied_with.gas,
             vec![GasAmount(applied_without.gas[0].0 + METADATA_GAS)],
@@ -880,7 +880,7 @@ fn test_metadata_changes_no_state_but_the_fee_of_its_bytes() {
             assert_eq!(delayed_transfer_weight(queued), GasAmount(40_500), "{what}");
         }
 
-        // The block that releases what waits: the release names the request by its ID, and
+        // The block that releases what waits: the release names the request by its hash, and
         // does the same.
         let released_without = world_without.apply(release_time, &[]).unwrap();
         let released_with = world_with.apply(release_time, &[]).unwrap();
@@ -889,7 +889,7 @@ fn test_metadata_changes_no_state_but_the_fee_of_its_bytes() {
                 .releases
                 .iter()
                 .map(|release| ReleaseListEntry {
-                    tx_id: tx.tx_id(),
+                    tx_hash: tx.tx_hash(),
                     ..*release
                 })
                 .collect()
@@ -941,7 +941,7 @@ fn test_a_transfer_that_waits_is_queued_under_its_due_time_and_pays_its_weight()
                 sequence_number: 0,
             },
             DelayedTransfer::new(
-                tx.tx_id(),
+                tx.tx_hash(),
                 alice.address,
                 now,
                 0,

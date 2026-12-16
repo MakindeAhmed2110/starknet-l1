@@ -79,13 +79,13 @@ impl Decode for ReleaseEffect {
 /// A local status update for every queue row examined, including reschedules.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ReleaseListEntry {
-    pub tx_id: TxHash,
+    pub tx_hash: TxHash,
     pub effect: ReleaseEffect,
 }
 
 impl Encode for ReleaseListEntry {
     fn encode_to(&self, out: &mut Vec<u8>) {
-        self.tx_id.encode_to(out);
+        self.tx_hash.encode_to(out);
         self.effect.encode_to(out);
     }
 }
@@ -93,7 +93,7 @@ impl Encode for ReleaseListEntry {
 impl Decode for ReleaseListEntry {
     fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Ok(Self {
-            tx_id: TxHash::decode_from(reader)?,
+            tx_hash: TxHash::decode_from(reader)?,
             effect: ReleaseEffect::decode_from(reader)?,
         })
     }
@@ -107,24 +107,24 @@ pub enum ReleaseOutcome {
     Rejected = 1,
 }
 
-/// A release leaf encodes the original 32-byte transaction ID followed by one
+/// A release leaf encodes the original 32-byte transaction hash followed by one
 /// outcome byte (0 accepted, 1 rejected). See ACCOUNT_TX_DESIGN.md, section 4.3.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct FinalRelease {
-    pub tx_id: TxHash,
+    pub tx_hash: TxHash,
     pub outcome: ReleaseOutcome,
 }
 
 impl Encode for FinalRelease {
     fn encode_to(&self, out: &mut Vec<u8>) {
-        self.tx_id.encode_to(out);
+        self.tx_hash.encode_to(out);
         out.push(self.outcome as u8);
     }
 }
 
 impl Decode for FinalRelease {
     fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
-        let tx_id = TxHash::decode_from(reader)?;
+        let tx_hash = TxHash::decode_from(reader)?;
         let outcome = match reader.read_u8()? {
             0 => ReleaseOutcome::Accepted,
             1 => ReleaseOutcome::Rejected,
@@ -135,7 +135,7 @@ impl Decode for FinalRelease {
                 });
             }
         };
-        Ok(Self { tx_id, outcome })
+        Ok(Self { tx_hash, outcome })
     }
 }
 
@@ -152,7 +152,7 @@ pub fn outcomes_of(entries: &[ReleaseListEntry]) -> Vec<FinalRelease> {
                 ReleaseEffect::Rescheduled { .. } => return None,
             };
             Some(FinalRelease {
-                tx_id: entry.tx_id,
+                tx_hash: entry.tx_hash,
                 outcome,
             })
         })

@@ -113,14 +113,14 @@ function fakeBlock(height: number): unknown {
     releases:
       delayedAt !== undefined && height === crowdAt
         ? Array.from({ length: crowdReleases }, (_, index) => ({
-            tx_id: "0x" + (1_000 + index).toString(16).padStart(64, "0"),
+            tx_hash: "0x" + (1_000 + index).toString(16).padStart(64, "0"),
             outcome: "accepted",
           }))
         : delayedAt !== undefined && height === (releaseHeight ?? chainTip)
         ? [
-            { tx_id: delayedHash, outcome: "accepted" },
+            { tx_hash: delayedHash, outcome: "accepted" },
             ...Array.from({ length: extraReleases }, (_, index) => ({
-              tx_id: "0x" + (index + 1).toString(16).padStart(64, "0"),
+              tx_hash: "0x" + (index + 1).toString(16).padStart(64, "0"),
               outcome: "accepted",
             })),
           ]

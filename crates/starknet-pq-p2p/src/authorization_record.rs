@@ -318,14 +318,14 @@ impl RecordSigners {
         })
     }
 
-    /// The entries the proof must cover for the transaction `tx_id`: one per key, the
+    /// The entries the proof must cover for the transaction `tx_hash`: one per key, the
     /// account's first, each in its definition's order (design §8.3 step 4).
-    pub fn entries(&self, tx_id: TxHash) -> impl Iterator<Item = AuthorizationEntry> + '_ {
+    pub fn entries(&self, tx_hash: TxHash) -> impl Iterator<Item = AuthorizationEntry> + '_ {
         self.owner
             .iter()
             .chain(&self.custodian)
             .map(move |key_hash| AuthorizationEntry {
-                tx_id,
+                tx_hash,
                 key_hash: *key_hash,
             })
     }
@@ -400,19 +400,19 @@ pub fn check_record(
     }
 }
 
-/// The entries a proof must cover for the transaction `tx_id`, whose record is `record` and
+/// The entries a proof must cover for the transaction `tx_hash`, whose record is `record` and
 /// which `signers` signed (design §8.3): none for a record that is not covered, and for a
-/// covered one the transaction's ID with the hash of each of `signers`. The caller has
+/// covered one the transaction's hash with the hash of each of `signers`. The caller has
 /// `signers` be the keys the block's transaction list names, whose bits under the configs in
 /// force the record was checked against ([`check_record`]).
 pub fn covered_entries(
-    tx_id: TxHash,
+    tx_hash: TxHash,
     record: AuthorizationRecord,
     signers: &RecordSigners,
 ) -> Vec<AuthorizationEntry> {
     match record {
         AuthorizationRecord::NotCovered => Vec::new(),
-        AuthorizationRecord::Covered { .. } => signers.entries(tx_id).collect(),
+        AuthorizationRecord::Covered { .. } => signers.entries(tx_hash).collect(),
     }
 }
 

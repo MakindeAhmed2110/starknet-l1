@@ -81,7 +81,7 @@ fn verify(num_signatures: usize, proof_path: &str) -> Result<(), Box<dyn std::er
         .map(|_| {
             let account = generator.account();
             AuthorizationEntry {
-                tx_id: generator.action_body(&account).action_hash(),
+                tx_hash: generator.action_body(&account).action_hash(),
                 key_hash: account.signing_key().public_key().key_hash(),
             }
         })

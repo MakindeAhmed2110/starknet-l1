@@ -1,13 +1,13 @@
 use super::*;
 use crate::hash::{BlockHash, Digest};
 use crate::merkle::tx_list_root;
-use crate::tx_list_entry::test_support::entry_of_id;
+use crate::tx_list_entry::test_support::entry_of_hash;
 use starknet_pq_pow::compact_target::CompactTarget;
 use starknet_pq_pow::work::Work;
 
 fn candidate(byte: u8, gas: u64, priority_fee: u128, first_seen: u64) -> TemplateCandidate {
     TemplateCandidate {
-        tx_id: TxHash::from([byte; 32]),
+        tx_hash: TxHash::from([byte; 32]),
         gas: GasAmount(gas),
         priority_fee: GasPrice(priority_fee),
         first_seen,
@@ -56,13 +56,13 @@ fn template_at(tx_list: Vec<TxListEntry>, gas: u64, timestamp: u64) -> Template 
     shared_at(tx_list, gas, timestamp).into_template(Address::from(REWARD_ADDRESS))
 }
 
-fn ids(bytes: &[u8]) -> Vec<TxHash> {
+fn tx_hashes(bytes: &[u8]) -> Vec<TxHash> {
     bytes.iter().map(|byte| TxHash::from([*byte; 32])).collect()
 }
 
-/// The entries of [`ids`] of `bytes`, each signed by one key alone.
+/// The entries of [`tx_hashes`] of `bytes`, each signed by one key alone.
 fn entries(bytes: &[u8]) -> Vec<TxListEntry> {
-    ids(bytes).into_iter().map(entry_of_id).collect()
+    tx_hashes(bytes).into_iter().map(entry_of_hash).collect()
 }
 
 #[test]
@@ -76,16 +76,16 @@ fn selection_follows_priority_fee_then_age_and_respects_gas_and_count() {
     // Fee 9 first, the older of the two before the newer; the third 40 does not fit in 100,
     // the 10 does.
     let (selected, gas) = select_transactions(candidates.clone(), GasAmount(100), 8);
-    assert_eq!(selected, ids(&[3, 2, 4]));
+    assert_eq!(selected, tx_hashes(&[3, 2, 4]));
     assert_eq!(gas, GasAmount(90));
     // The count cap stops the selection.
     let (selected, gas) = select_transactions(candidates, GasAmount(1_000), 2);
-    assert_eq!(selected, ids(&[3, 2]));
+    assert_eq!(selected, tx_hashes(&[3, 2]));
     assert_eq!(gas, GasAmount(80));
 }
 
 #[test]
-fn selection_dedups_ties_by_id_and_handles_overflow() {
+fn selection_dedups_ties_by_hash_and_handles_overflow() {
     let candidates = vec![
         candidate(2, 1, 5, 0),
         candidate(1, 1, 5, 0),
@@ -93,7 +93,7 @@ fn selection_dedups_ties_by_id_and_handles_overflow() {
         candidate(3, u64::MAX, 5, 0),
     ];
     let (selected, gas) = select_transactions(candidates, GasAmount(u64::MAX), 8);
-    assert_eq!(selected, ids(&[1, 2]));
+    assert_eq!(selected, tx_hashes(&[1, 2]));
     assert_eq!(gas, GasAmount(2));
     assert_eq!(
         select_transactions(vec![], GasAmount(100), 8),
@@ -137,26 +137,26 @@ fn test_a_built_block_is_given_only_for_its_parent_its_selection_and_its_timesta
     // Transaction 3 was selected and did not fit the block.
     let built = BuiltBlock {
         parent,
-        selection: ids(&[2, 1, 3]),
+        selection: tx_hashes(&[2, 1, 3]),
         timestamp: 7,
         tx_list: entries(&[2, 1]),
         content,
     };
     assert_eq!(
-        built.block_for(parent, &ids(&[2, 1, 3]), 7),
+        built.block_for(parent, &tx_hashes(&[2, 1, 3]), 7),
         Some((entries(&[2, 1]).as_slice(), content))
     );
     // Another order, another selection or another parent is another block: the list the
     // block holds is not the selection it came from.
-    assert_eq!(built.block_for(parent, &ids(&[1, 2, 3]), 7), None);
-    assert_eq!(built.block_for(parent, &ids(&[2, 1]), 7), None);
+    assert_eq!(built.block_for(parent, &tx_hashes(&[1, 2, 3]), 7), None);
+    assert_eq!(built.block_for(parent, &tx_hashes(&[2, 1]), 7), None);
     assert_eq!(
-        built.block_for(BlockHash::from([9; 32]), &ids(&[2, 1, 3]), 7),
+        built.block_for(BlockHash::from([9; 32]), &tx_hashes(&[2, 1, 3]), 7),
         None
     );
     // So is the cell before and the cell after: what a block releases depends on it.
-    assert_eq!(built.block_for(parent, &ids(&[2, 1, 3]), 6), None);
-    assert_eq!(built.block_for(parent, &ids(&[2, 1, 3]), 8), None);
+    assert_eq!(built.block_for(parent, &tx_hashes(&[2, 1, 3]), 6), None);
+    assert_eq!(built.block_for(parent, &tx_hashes(&[2, 1, 3]), 8), None);
 }
 
 #[test]

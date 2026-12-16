@@ -18,7 +18,7 @@ use starknet_pq_pow::compact_target::CompactTarget;
 pub struct Template {
     pub height: Height,
     pub header: BlockHeader,
-    /// Each transaction's ID with the key hashes of the copy the block holds.
+    /// Each transaction's hash with the key hashes of the copy the block holds.
     pub tx_list: Vec<TxListEntry>,
 }
 
@@ -96,7 +96,7 @@ impl BuiltBlock {
 /// and Balance rules.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TemplateCandidate {
-    pub tx_id: TxHash,
+    pub tx_hash: TxHash,
     /// Its gas at the tip's state, which bounds the selection. Its gas inside the block is
     /// found by executing the selection.
     pub gas: GasAmount,
@@ -183,7 +183,9 @@ impl SharedTemplate {
 
     /// A replacement or eviction can invalidate a template before its next refresh.
     pub(crate) fn all_in_pool(&self, pool: &TxPool) -> bool {
-        self.tx_list.iter().all(|entry| pool.contains(entry.tx_id))
+        self.tx_list
+            .iter()
+            .all(|entry| pool.contains(entry.tx_hash))
     }
 }
 
@@ -201,10 +203,10 @@ pub fn select_transactions(
         (
             Reverse(candidate.priority_fee),
             candidate.first_seen,
-            candidate.tx_id,
+            candidate.tx_hash,
         )
     });
-    candidates.dedup_by_key(|candidate| candidate.tx_id);
+    candidates.dedup_by_key(|candidate| candidate.tx_hash);
     let mut selected = Vec::new();
     let mut gas = GasAmount(0);
     for candidate in candidates {
@@ -218,7 +220,7 @@ pub fn select_transactions(
             continue;
         }
         gas = gas_with;
-        selected.push(candidate.tx_id);
+        selected.push(candidate.tx_hash);
     }
     (selected, gas)
 }

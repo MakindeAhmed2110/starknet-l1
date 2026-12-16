@@ -184,29 +184,29 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             .producer
             .as_ref()
             .map(|producer| &producer.candidate_txs);
-        let candidate_tx = |tx_id: &TxHash| candidate_txs.and_then(|txs| txs.get(tx_id));
+        let candidate_tx = |tx_hash: &TxHash| candidate_txs.and_then(|txs| txs.get(tx_hash));
         let gone = template.tx_list.iter().any(|entry| {
-            !self.storage.has_tx(entry.tx_id)
+            !self.storage.has_tx(entry.tx_hash)
                 && self.pending.held_copy(entry).is_none()
-                && !self.waiting.contains(entry.tx_id)
-                && candidate_tx(&entry.tx_id).is_none()
+                && !self.waiting.contains(entry.tx_hash)
+                && candidate_tx(&entry.tx_hash).is_none()
         });
         if gone {
             return Err(NotStored::TransactionGone);
         }
         let mut ops = Vec::new();
         for entry in &template.tx_list {
-            let tx_id = &entry.tx_id;
-            if self.storage.has_tx(*tx_id) {
+            let tx_hash = &entry.tx_hash;
+            if self.storage.has_tx(*tx_hash) {
                 continue;
             }
             if let Some(transaction) = self.pending.unhold(entry) {
                 ops.push(WriteOp::PutTx { transaction });
-            } else if let Some(transaction) = self.waiting.get(*tx_id) {
+            } else if let Some(transaction) = self.waiting.get(*tx_hash) {
                 ops.push(WriteOp::PutTx {
                     transaction: transaction.clone(),
                 });
-            } else if let Some(transaction) = candidate_tx(tx_id) {
+            } else if let Some(transaction) = candidate_tx(tx_hash) {
                 ops.push(WriteOp::PutTx {
                     transaction: transaction.clone(),
                 });
@@ -319,15 +319,15 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         let mut selection = Vec::with_capacity(selected.len());
         let mut tx_list = Vec::with_capacity(selected.len());
         let mut failed = Vec::new();
-        for (index, (tx_id, (_, signers))) in selected.into_iter().zip(&signed).enumerate() {
+        for (index, (tx_hash, (_, signers))) in selected.into_iter().zip(&signed).enumerate() {
             let is_held = left_out.next_if_eq(&index).is_none();
             if failed_indices.next_if_eq(&index).is_some() {
-                failed.push(tx_id);
+                failed.push(tx_hash);
                 continue;
             }
-            selection.push(tx_id);
+            selection.push(tx_hash);
             if is_held {
-                tx_list.push(TxListEntry::of_signers(tx_id, signers).expect(
+                tx_list.push(TxListEntry::of_signers(tx_hash, signers).expect(
                     "a pool transaction is stored with its authorization, which carries the \
                      signatures of one signer set: the owner's, the guardian's, or one of each",
                 ));
@@ -390,23 +390,23 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                     .pool
                     .iter()
                     .filter(|(_, entry)| entry.first_seen <= mature_before)
-                    .filter_map(|(tx_id, entry)| {
+                    .filter_map(|(tx_hash, entry)| {
                         let priority_fee = priority_fee(entry.price, entry.priority, base_price)?;
                         Some(TemplateCandidate {
-                            tx_id: *tx_id,
+                            tx_hash: *tx_hash,
                             gas: entry.gas,
                             priority_fee,
                             first_seen: entry.first_seen,
                         })
                     })
                     .collect();
-                let (tx_ids, _) = select_transactions(
+                let (tx_hashes, _) = select_transactions(
                     candidates,
                     self.config.block_gas_limit,
                     self.config.max_txs_per_block,
                 );
                 let (built_block, failed) =
-                    self.template_block(producer, tx_ids, base_price, timestamp)?;
+                    self.template_block(producer, tx_hashes, base_price, timestamp)?;
                 let shared = Arc::new(SharedTemplate::new(
                     tip,
                     base_price,
@@ -458,16 +458,16 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         }
         let mut freed_senders = Vec::new();
         // Read once for all of them, and not at all in the common case of none.
-        let listed_tx_ids = if failed.is_empty() {
+        let listed_tx_hashes = if failed.is_empty() {
             HashSet::new()
         } else {
             self.producer
                 .as_ref()
-                .map(|producer| producer.candidates.listed_tx_ids())
+                .map(|producer| producer.candidates.listed_tx_hashes())
                 .unwrap_or_default()
         };
         for failed_tx in failed {
-            if listed_tx_ids.contains(&failed_tx) {
+            if listed_tx_hashes.contains(&failed_tx) {
                 self.keep_for_candidates(failed_tx);
             }
             if let Some(entry) = self.remove_from_pool(failed_tx) {
@@ -484,14 +484,14 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         }
     }
 
-    /// Keeps the body of `tx_id`, which leaves the pool for failing in a template and which a
+    /// Keeps the body of `tx_hash`, which leaves the pool for failing in a template and which a
     /// block candidate this producer remembers lists ([`ProducerState::candidate_txs`]).
-    fn keep_for_candidates(&mut self, tx_id: TxHash) {
-        let Some(transaction) = self.storage.tx(tx_id) else {
+    fn keep_for_candidates(&mut self, tx_hash: TxHash) {
+        let Some(transaction) = self.storage.tx(tx_hash) else {
             return;
         };
         if let Some(producer) = self.producer.as_mut() {
-            producer.candidate_txs.insert(tx_id, transaction);
+            producer.candidate_txs.insert(tx_hash, transaction);
         }
     }
 

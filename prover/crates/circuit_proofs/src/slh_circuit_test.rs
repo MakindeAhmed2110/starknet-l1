@@ -36,11 +36,11 @@ fn test_128f_accepts_a_native_signature_and_rejects_a_changed_final_path_node() 
 #[test]
 fn test_sha2_128s_matches_a_native_transaction_signature_and_rejects_a_changed_path() {
     let signer = SigningKey::slh_dsa_sha2_128s(&[1; 48]);
-    let id = TxHash::from([7; 32]);
-    let authorization = signer.authorize_tx(&id).unwrap();
-    authorization.verify_tx_signature(&id).unwrap();
+    let tx_hash = TxHash::from([7; 32]);
+    let authorization = signer.authorize_tx(&tx_hash).unwrap();
+    authorization.verify_tx_signature(&tx_hash).unwrap();
     let mut signature = node_words(authorization.signature().as_bytes());
-    let message = slh_dsa::pure_message(TX_AUTHORIZATION_CONTEXT, id.as_bytes()).unwrap();
+    let message = slh_dsa::pure_message(TX_AUTHORIZATION_CONTEXT, tx_hash.as_bytes()).unwrap();
     let key = authorization.public_key().as_bytes();
     assert!(sha2_holds(key, &signature, &message));
     *signature.last_mut().unwrap() ^= 1;

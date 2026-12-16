@@ -719,7 +719,7 @@ fn delayed_account(seed: u8, delay_seconds: u64) -> WalletAccount {
 
 /// A wallet of an account of key 1 whose transfers wait 2 seconds, then the single-key
 /// account of key 2, each having paid once at nonce 0, its payment included. Returns the
-/// wallet and the ID of the delayed transfer.
+/// wallet and the hash of the delayed transfer.
 fn wallet_with_a_delayed_transfer() -> (Wallet, TxHash) {
     let delayed = delayed_account(1, 2);
     assert!(delayed.transfers_wait());

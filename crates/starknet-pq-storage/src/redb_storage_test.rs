@@ -139,7 +139,7 @@ fn account(balance: u128, nonce: u64) -> AccountRecord {
 /// bans, then rows that hold a transaction's body alone.
 fn writes() -> Vec<Vec<WriteOp>> {
     let (tx_a, tx_b, tx_c) = (transaction(1, 0), transaction(2, 0), transaction(3, 0));
-    let (id_a, id_b, id_c) = (tx_a.tx_hash(), tx_b.tx_hash(), tx_c.tx_hash());
+    let (hash_a, hash_b, hash_c) = (tx_a.tx_hash(), tx_b.tx_hash(), tx_c.tx_hash());
     let (entry_a, entry_b, entry_c) = (
         TxListEntry::of_transaction(&tx_a),
         TxListEntry::of_transaction(&tx_b),
@@ -185,14 +185,14 @@ fn writes() -> Vec<Vec<WriteOp>> {
         vec![
             WriteOp::PutTx { transaction: tx_a },
             WriteOp::PutPoolMember {
-                tx_id: id_a,
+                tx_hash: hash_a,
                 first_seen: 11,
             },
         ],
         vec![
             WriteOp::PutTx { transaction: tx_b },
             WriteOp::PutPoolMember {
-                tx_id: id_b,
+                tx_hash: hash_b,
                 first_seen: 12,
             },
             WriteOp::PutTx { transaction: tx_c },
@@ -223,8 +223,8 @@ fn writes() -> Vec<Vec<WriteOp>> {
             WriteOp::ConnectTip {
                 tip: tip_of(first_hash, &first),
             },
-            WriteOp::DeletePoolMember { tx_id: id_a },
-            WriteOp::DeletePoolMember { tx_id: id_b },
+            WriteOp::DeletePoolMember { tx_hash: hash_a },
+            WriteOp::DeletePoolMember { tx_hash: hash_b },
             WriteOp::PutStateRow(StateRow::Account(address_a, account(900, 1))),
             // The empty record deletes the row.
             WriteOp::PutStateRow(StateRow::Account(address_b, AccountRecord::default())),
@@ -267,40 +267,40 @@ fn writes() -> Vec<Vec<WriteOp>> {
             WriteOp::PutBlockReleases {
                 block_hash: first_hash,
                 releases: vec![
-                    release(id_a, ReleaseEffect::Released),
+                    release(hash_a, ReleaseEffect::Released),
                     release(
-                        id_b,
+                        hash_b,
                         ReleaseEffect::Rescheduled {
                             release_time: u64::MAX,
                         },
                     ),
-                    release(id_c, ReleaseEffect::DroppedCanceled),
-                    release(id_a, ReleaseEffect::DroppedInsufficientFunds),
+                    release(hash_c, ReleaseEffect::DroppedCanceled),
+                    release(hash_a, ReleaseEffect::DroppedInsufficientFunds),
                 ],
             },
             // The first block's entries in the status index: a request, and an examination of
             // each effect. These stay too.
             WriteOp::PutTransferStatus {
-                tx_id: id_a,
+                tx_hash: hash_a,
                 block_hash: first_hash,
                 entry: TransferStatusEntry::Requested {
                     release_time: u64::MAX,
                 },
             },
             WriteOp::PutTransferStatus {
-                tx_id: id_b,
+                tx_hash: hash_b,
                 block_hash: first_hash,
                 entry: TransferStatusEntry::Examined(ReleaseEffect::Rescheduled {
                     release_time: u64::MAX,
                 }),
             },
             WriteOp::PutTransferStatus {
-                tx_id: id_c,
+                tx_hash: hash_c,
                 block_hash: first_hash,
                 entry: TransferStatusEntry::Examined(ReleaseEffect::DroppedCanceled),
             },
             WriteOp::PutTransferStatus {
-                tx_id: id_c,
+                tx_hash: hash_c,
                 block_hash: side_hash,
                 entry: TransferStatusEntry::Examined(ReleaseEffect::DroppedInsufficientFunds),
             },
@@ -325,10 +325,10 @@ fn writes() -> Vec<Vec<WriteOp>> {
             },
             WriteOp::PutBlockReleases {
                 block_hash: second_hash,
-                releases: vec![release(id_b, ReleaseEffect::Released)],
+                releases: vec![release(hash_b, ReleaseEffect::Released)],
             },
             WriteOp::PutTransferStatus {
-                tx_id: id_b,
+                tx_hash: hash_b,
                 block_hash: second_hash,
                 entry: TransferStatusEntry::Examined(ReleaseEffect::Released),
             },
@@ -349,11 +349,11 @@ fn writes() -> Vec<Vec<WriteOp>> {
             // The second block's entry goes, the first block's of the same transfer stays, and
             // an entry the block does not have deletes nothing.
             WriteOp::DeleteTransferStatus {
-                tx_id: id_b,
+                tx_hash: hash_b,
                 block_hash: second_hash,
             },
             WriteOp::DeleteTransferStatus {
-                tx_id: id_a,
+                tx_hash: hash_a,
                 block_hash: second_hash,
             },
             WriteOp::SetBlockStatus {
@@ -365,7 +365,7 @@ fn writes() -> Vec<Vec<WriteOp>> {
                 block_hash: BlockHash::from([0xee; 32]),
                 status: BlockStatus::StateInvalid,
             },
-            WriteOp::DeleteTx { tx_id: id_c },
+            WriteOp::DeleteTx { tx_hash: hash_c },
         ],
         // Rows that hold a body alone: one stays so, one gains a copy with its authorization
         // afterwards, one is deleted.
@@ -390,7 +390,7 @@ fn writes() -> Vec<Vec<WriteOp>> {
             WriteOp::PutTx {
                 transaction: transaction(2, 0),
             },
-            WriteOp::DeleteTx { tx_id: id_c },
+            WriteOp::DeleteTx { tx_hash: hash_c },
         ],
     ]
 }
@@ -398,7 +398,7 @@ fn writes() -> Vec<Vec<WriteOp>> {
 /// What the trait reads of one transaction.
 #[derive(Debug, PartialEq, Eq)]
 struct TxContents {
-    tx_id: TxHash,
+    tx_hash: TxHash,
     row: Option<Transaction>,
     body: Option<TransactionBody>,
     held: bool,
@@ -416,8 +416,8 @@ struct BlockRows {
     tx_list: Option<Vec<TxListEntry>>,
 }
 
-fn release(tx_id: TxHash, effect: ReleaseEffect) -> ReleaseListEntry {
-    ReleaseListEntry { tx_id, effect }
+fn release(tx_hash: TxHash, effect: ReleaseEffect) -> ReleaseListEntry {
+    ReleaseListEntry { tx_hash, effect }
 }
 
 fn signer_keys(owner_bits: u8, custody_bits: u8) -> SignerKeys {
@@ -475,27 +475,27 @@ fn queue_rows(storage: &impl Storage) -> Vec<(DelayedTransferKey, DelayedTransfe
 
 fn contents(storage: &impl Storage) -> Contents {
     let known_txs = [transaction(1, 0), transaction(2, 0), transaction(3, 0)];
-    let known_tx_ids: Vec<TxHash> = known_txs.iter().map(Transaction::tx_hash).collect();
-    let bodies_read_together = storage.tx_bodies(&known_tx_ids);
-    let signed_bodies_read_together = storage.signed_bodies(&known_tx_ids);
-    let mut tx_ids = storage.tx_ids();
-    tx_ids.sort();
-    // Asked by ID, so a transaction that is no longer stored is looked up too.
+    let known_tx_hashes: Vec<TxHash> = known_txs.iter().map(Transaction::tx_hash).collect();
+    let bodies_read_together = storage.tx_bodies(&known_tx_hashes);
+    let signed_bodies_read_together = storage.signed_bodies(&known_tx_hashes);
+    let mut tx_hashes = storage.tx_hashes();
+    tx_hashes.sort();
+    // Asked by hash, so a transaction that is no longer stored is looked up too.
     let txs: Vec<TxContents> = known_txs
         .iter()
         .map(|transaction| {
-            let tx_id = transaction.tx_hash();
-            let mut blocks = storage.blocks_including(tx_id);
+            let tx_hash = transaction.tx_hash();
+            let mut blocks = storage.blocks_including(tx_hash);
             blocks.sort();
-            assert_eq!(storage.has_tx(tx_id), tx_ids.contains(&tx_id));
+            assert_eq!(storage.has_tx(tx_hash), tx_hashes.contains(&tx_hash));
             TxContents {
-                tx_id,
-                row: storage.tx(tx_id),
-                body: storage.tx_body(tx_id),
-                held: storage.has_tx(tx_id),
+                tx_hash,
+                row: storage.tx(tx_hash),
+                body: storage.tx_body(tx_hash),
+                held: storage.has_tx(tx_hash),
                 blocks_including: blocks,
-                proven_by: storage.proven_by(tx_id),
-                proven_signers: storage.proven_signers(tx_id),
+                proven_by: storage.proven_by(tx_hash),
+                proven_signers: storage.proven_signers(tx_hash),
             }
         })
         .collect();
@@ -847,14 +847,14 @@ fn transactions_read_in_one_go_are_those_read_one_by_one_in_order() {
             transaction: other.clone(),
         },
     ]);
-    let tx_ids = [
+    let tx_hashes = [
         other.tx_hash(),
         never_written.tx_hash(),
         held.tx_hash(),
         other.tx_hash(),
     ];
     assert_eq!(
-        on_disk.txs(&tx_ids),
+        on_disk.txs(&tx_hashes),
         vec![Some(other.clone()), None, Some(held), Some(other)]
     );
     assert_eq!(on_disk.txs(&[]), vec![]);
@@ -879,24 +879,24 @@ fn a_write_is_applied_in_order() {
     let directory = TempDir::new().unwrap();
     let mut storage = open(&directory);
     let transaction = transaction(1, 0);
-    let tx_id = transaction.tx_hash();
+    let tx_hash = transaction.tx_hash();
     storage.write(vec![
         WriteOp::PutTx {
             transaction: transaction.clone(),
         },
-        WriteOp::DeleteTx { tx_id },
+        WriteOp::DeleteTx { tx_hash },
         WriteOp::PutTx { transaction },
         WriteOp::PutPoolMember {
-            tx_id,
+            tx_hash,
             first_seen: 1,
         },
         WriteOp::PutPoolMember {
-            tx_id,
+            tx_hash,
             first_seen: 2,
         },
     ]);
-    assert!(storage.has_tx(tx_id));
-    assert_eq!(storage.pool_members(), vec![(tx_id, 2)]);
+    assert!(storage.has_tx(tx_hash));
+    assert_eq!(storage.pool_members(), vec![(tx_hash, 2)]);
 }
 
 #[test]
@@ -912,7 +912,7 @@ fn test_a_database_without_a_marker_is_refused_without_changing_its_rows() {
     let directory = TempDir::new().unwrap();
     let path = directory.path().join("chain.redb");
     let whole = transaction(1, 0);
-    let tx_id = *whole.tx_hash().as_bytes();
+    let tx_hash = *whole.tx_hash().as_bytes();
     {
         let database = Database::create(&path).unwrap();
         let write = database.begin_write().unwrap();
@@ -924,12 +924,12 @@ fn test_a_database_without_a_marker_is_refused_without_changing_its_rows() {
             write
                 .open_table(TXS)
                 .unwrap()
-                .insert(&tx_id, whole.encode().as_slice())
+                .insert(&tx_hash, whole.encode().as_slice())
                 .unwrap();
             write
                 .open_table(PROVEN_TXS)
                 .unwrap()
-                .insert(&tx_id, &[9; 32])
+                .insert(&tx_hash, &[9; 32])
                 .unwrap();
         }
         write.commit().unwrap();
@@ -946,13 +946,13 @@ fn test_a_database_without_a_marker_is_refused_without_changing_its_rows() {
     // The transaction is still whole in `txs`, and no table of this build was created.
     let txs = read.open_table(TXS).unwrap();
     assert_eq!(
-        txs.get(&tx_id).unwrap().unwrap().value(),
+        txs.get(&tx_hash).unwrap().unwrap().value(),
         whole.encode().as_slice()
     );
     assert_eq!(
         read.open_table(PROVEN_TXS)
             .unwrap()
-            .get(&tx_id)
+            .get(&tx_hash)
             .unwrap()
             .unwrap()
             .value(),

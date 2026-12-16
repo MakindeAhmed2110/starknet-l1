@@ -1,9 +1,9 @@
-//! One entry of a block's transaction list: a transaction's ID with the hashes of the keys
+//! One entry of a block's transaction list: a transaction's hash with the hashes of the keys
 //! whose signatures the block's copy of it carries (design §6.1, "Which signed copy a block
 //! holds").
 //!
-//! An ID is the hash of a body alone, and one body can be signed by several keys, so the ID
-//! does not say which copy a block holds. The block's commitment is over the entries
+//! A transaction hash covers the body alone, and one body can be signed by several keys, so the
+//! hash does not say which copy a block holds. The block's commitment is over the entries
 //! ([`crate::merkle::tx_list_root`]), so it names the keys of each copy as well.
 
 use ledger_core::{BySignerSet, DIGEST_LEN, Decode, DecodeError, Encode, KeyHash, Reader, TxHash};
@@ -11,14 +11,14 @@ use ledger_core::{BySignerSet, DIGEST_LEN, Decode, DecodeError, Encode, KeyHash,
 use crate::authorization_record::RecordSigners;
 use crate::transaction::Transaction;
 
-/// A transaction of a block's list: its ID, and the hashes of the keys whose signatures the
+/// A transaction of a block's list: its hash, and the hashes of the keys whose signatures the
 /// block's copy carries.
 ///
-/// Encoded as the ID, then the keys ([`EntryKeys`]): [`Self::MIN_ENCODED_BYTES`] or
+/// Encoded as the hash, then the keys ([`EntryKeys`]): [`Self::MIN_ENCODED_BYTES`] or
 /// [`Self::MAX_ENCODED_BYTES`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TxListEntry {
-    pub tx_id: TxHash,
+    pub tx_hash: TxHash,
     pub keys: EntryKeys,
 }
 
@@ -36,16 +36,16 @@ impl TxListEntry {
             .as_ref()
             .map(|authorization| authorization.public_key().key_hash());
         Self {
-            tx_id: transaction.tx_hash(),
+            tx_hash: transaction.tx_hash(),
             keys,
         }
     }
 
-    /// The entry of the transaction `tx_id` signed by `signers`, or `None` where they are not
+    /// The entry of the transaction `tx_hash` signed by `signers`, or `None` where they are not
     /// at most one key of each role and at least one key, as no transaction's signatures are.
-    pub fn of_signers(tx_id: TxHash, signers: &RecordSigners) -> Option<Self> {
+    pub fn of_signers(tx_hash: TxHash, signers: &RecordSigners) -> Option<Self> {
         let keys = signers.as_signers()?;
-        Some(Self { tx_id, keys })
+        Some(Self { tx_hash, keys })
     }
 
     /// The entry's keys as execution and the records take them.
@@ -59,7 +59,7 @@ impl TxListEntry {
 
 impl Encode for TxListEntry {
     fn encode_to(&self, out: &mut Vec<u8>) {
-        self.tx_id.encode_to(out);
+        self.tx_hash.encode_to(out);
         self.keys.encode_to(out);
     }
 }
@@ -67,7 +67,7 @@ impl Encode for TxListEntry {
 impl Decode for TxListEntry {
     fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         Ok(Self {
-            tx_id: TxHash::decode_from(reader)?,
+            tx_hash: TxHash::decode_from(reader)?,
             keys: EntryKeys::decode_from(reader)?,
         })
     }
@@ -80,9 +80,9 @@ impl Decode for TxListEntry {
 /// the owner's, then the guardian's when it has the guardian's.
 pub type EntryKeys = BySignerSet<KeyHash>;
 
-/// The IDs of `tx_list`, in its order.
-pub fn listed_tx_ids(tx_list: &[TxListEntry]) -> Vec<TxHash> {
-    tx_list.iter().map(|entry| entry.tx_id).collect()
+/// The hashes of `tx_list`, in its order.
+pub fn listed_tx_hashes(tx_list: &[TxListEntry]) -> Vec<TxHash> {
+    tx_list.iter().map(|entry| entry.tx_hash).collect()
 }
 
 #[cfg(test)]
@@ -103,11 +103,11 @@ pub(crate) mod test_support {
         ]
     }
 
-    /// The entry of `tx_id` signed by the owner's key with hash `[0xaa; 32]` alone: for a test
+    /// The entry of `tx_hash` signed by the owner's key with hash `[0xaa; 32]` alone: for a test
     /// of a transaction it does not build.
-    pub(crate) fn entry_of_id(tx_id: TxHash) -> TxListEntry {
+    pub(crate) fn entry_of_hash(tx_hash: TxHash) -> TxListEntry {
         TxListEntry {
-            tx_id,
+            tx_hash,
             keys: EntryKeys::Owner(KeyHash(Digest([0xaa; 32]))),
         }
     }

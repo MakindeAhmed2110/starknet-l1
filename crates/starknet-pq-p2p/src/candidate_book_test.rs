@@ -7,7 +7,7 @@ use crate::hash::{Digest, TxHash};
 use crate::merkle::tx_list_root;
 use crate::producer::BlockContent;
 use crate::storage::ChainTip;
-use crate::tx_list_entry::test_support::entry_of_id;
+use crate::tx_list_entry::test_support::entry_of_hash;
 use crate::units::Height;
 use starknet_pq_pow::work::Work;
 
@@ -27,7 +27,7 @@ fn template_at(tx_byte: u8, timestamp: u64) -> Arc<SharedTemplate> {
         height: Height(41),
         total_work: Work::from(100),
     };
-    let tx_list = vec![entry_of_id(TxHash::from([tx_byte; 32]))];
+    let tx_list = vec![entry_of_hash(TxHash::from([tx_byte; 32]))];
     let content = BlockContent {
         gas_used: GasAmount(30),
         tx_list_commitment: tx_list_root(&tx_list),
@@ -288,18 +288,18 @@ fn clearing_forgets_every_candidate_and_every_latest() {
 }
 
 /// The only transaction of [`template_at`]`(tx_byte, _)`.
-fn tx_id(tx_byte: u8) -> TxHash {
+fn tx_hash(tx_byte: u8) -> TxHash {
     TxHash::from([tx_byte; 32])
 }
 
-/// Whether a candidate `book` holds lists the transaction `tx_id`.
-fn lists(book: &CandidateBook, tx_id: TxHash) -> bool {
-    book.listed_tx_ids().contains(&tx_id)
+/// Whether a candidate `book` holds lists the transaction `tx_hash`.
+fn lists(book: &CandidateBook, tx_hash: TxHash) -> bool {
+    book.listed_tx_hashes().contains(&tx_hash)
 }
 
 #[test]
 fn an_empty_book_lists_no_transaction() {
-    assert!(!lists(&book(2), tx_id(1)));
+    assert!(!lists(&book(2), tx_hash(1)));
 }
 
 #[test]
@@ -309,21 +309,21 @@ fn a_book_lists_the_transactions_of_its_candidates_templates_and_no_other() {
     let shared = template(1);
     let _ = book.insert(Candidate::new(Arc::clone(&shared), address(5), MADE_AT));
     let _ = book.insert(Candidate::new(Arc::clone(&shared), address(6), MADE_AT));
-    assert!(lists(&book, tx_id(1)));
-    assert!(!lists(&book, tx_id(2)));
+    assert!(lists(&book, tx_hash(1)));
+    assert!(!lists(&book, tx_hash(2)));
     let _ = book.insert(Candidate::new(template(2), address(5), MADE_AT));
-    assert!(lists(&book, tx_id(1)));
-    assert!(lists(&book, tx_id(2)));
-    assert!(!lists(&book, tx_id(3)));
+    assert!(lists(&book, tx_hash(1)));
+    assert!(lists(&book, tx_hash(2)));
+    assert!(!lists(&book, tx_hash(3)));
     // A third template: every distinct one is looked at.
     let _ = book.insert(Candidate::new(template_at(3, 20), address(7), MADE_AT));
-    assert!(lists(&book, tx_id(3)));
-    assert!(lists(&book, tx_id(1)));
-    assert!(lists(&book, tx_id(2)));
-    assert!(!lists(&book, tx_id(4)));
+    assert!(lists(&book, tx_hash(3)));
+    assert!(lists(&book, tx_hash(1)));
+    assert!(lists(&book, tx_hash(2)));
+    assert!(!lists(&book, tx_hash(4)));
     assert_eq!(
-        book.listed_tx_ids(),
-        HashSet::from([tx_id(1), tx_id(2), tx_id(3)])
+        book.listed_tx_hashes(),
+        HashSet::from([tx_hash(1), tx_hash(2), tx_hash(3)])
     );
 }
 
@@ -345,8 +345,8 @@ fn a_book_lists_a_transaction_until_the_last_candidate_that_lists_it_is_forgotte
             forgotten: Some(first.block_hash())
         }
     );
-    assert!(lists(&book, tx_id(1)));
-    assert!(lists(&book, tx_id(2)));
+    assert!(lists(&book, tx_hash(1)));
+    assert!(lists(&book, tx_hash(2)));
     // The next forgets the last that lists it.
     assert_eq!(
         book.insert(Candidate::new(template(3), address(8), MADE_AT)),
@@ -354,9 +354,9 @@ fn a_book_lists_a_transaction_until_the_last_candidate_that_lists_it_is_forgotte
             forgotten: Some(second.block_hash())
         }
     );
-    assert!(!lists(&book, tx_id(1)));
-    assert!(lists(&book, tx_id(2)));
-    assert!(lists(&book, tx_id(3)));
+    assert!(!lists(&book, tx_hash(1)));
+    assert!(lists(&book, tx_hash(2)));
+    assert!(lists(&book, tx_hash(3)));
 }
 
 #[test]
@@ -367,7 +367,7 @@ fn a_book_of_one_lists_the_transaction_of_the_candidate_it_holds() {
     let _ = book.insert(candidate(5, 10));
     let _ = book.insert(candidate(5, 20));
     assert_eq!(book.len(), 1);
-    assert!(lists(&book, tx_id(1)));
+    assert!(lists(&book, tx_hash(1)));
 }
 
 #[test]
@@ -375,11 +375,11 @@ fn a_cleared_book_lists_no_transaction() {
     let mut book = book(2);
     let _ = book.insert(candidate(5, 10));
     let _ = book.insert(Candidate::new(template(2), address(6), MADE_AT));
-    assert!(lists(&book, tx_id(1)));
-    assert!(lists(&book, tx_id(2)));
+    assert!(lists(&book, tx_hash(1)));
+    assert!(lists(&book, tx_hash(2)));
     book.clear();
-    assert!(!lists(&book, tx_id(1)));
-    assert!(!lists(&book, tx_id(2)));
+    assert!(!lists(&book, tx_hash(1)));
+    assert!(!lists(&book, tx_hash(2)));
 }
 
 /// One step of a book's life.

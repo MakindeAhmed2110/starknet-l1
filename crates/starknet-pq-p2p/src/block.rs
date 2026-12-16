@@ -25,7 +25,7 @@ pub struct BlockHeader {
     /// height plus one (design §6.1). The block hash covers it, so a header states its own
     /// place in the chain.
     pub height: Height,
-    /// Merkle root of the block's ordered transaction list, each transaction's ID with the
+    /// Merkle root of the block's ordered transaction list, each transaction's hash with the
     /// hashes of the keys that signed it ([`crate::merkle::tx_list_root`]).
     pub tx_list_commitment: Digest,
     /// Merkle root of final releases in order ([`crate::release_outcome::release_commitment`]).
@@ -116,7 +116,7 @@ impl Decode for HeaderWithAuxPow {
 }
 
 /// A block as relayed: its header, its AuxPoW and its ordered transaction list, each
-/// transaction's ID with the hashes of the keys of the copy the block holds, whose payloads
+/// transaction's hash with the hashes of the keys of the copy the block holds, whose payloads
 /// travel separately (design §2.0).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct RelayedBlock {

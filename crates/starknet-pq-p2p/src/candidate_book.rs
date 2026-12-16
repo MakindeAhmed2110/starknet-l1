@@ -260,13 +260,13 @@ impl CandidateBook {
     /// The transactions that the candidates the book holds list in their blocks, each once.
     /// Candidates of one template share its list, which is read once: the cost is the book's
     /// candidates and then the lists of its distinct templates.
-    pub fn listed_tx_ids(&self) -> HashSet<TxHash> {
+    pub fn listed_tx_hashes(&self) -> HashSet<TxHash> {
         let mut templates_seen = HashSet::new();
         self.by_hash
             .values()
             .map(Candidate::template)
             .filter(|template| templates_seen.insert(Arc::as_ptr(template)))
-            .flat_map(|template| template.tx_list.iter().map(|entry| entry.tx_id))
+            .flat_map(|template| template.tx_list.iter().map(|entry| entry.tx_hash))
             .collect()
     }
 

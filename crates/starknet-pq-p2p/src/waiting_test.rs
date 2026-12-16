@@ -162,8 +162,8 @@ fn sender_address(sender: u8) -> Address {
     SENDERS[usize::from(sender) - 1]
 }
 
-/// The IDs of [`CANDIDATES`], hashed once.
-static CANDIDATE_IDS: std::sync::LazyLock<Vec<TxHash>> =
+/// The hashes of [`CANDIDATES`], hashed once.
+static CANDIDATE_HASHES: std::sync::LazyLock<Vec<TxHash>> =
     std::sync::LazyLock::new(|| CANDIDATES.iter().map(Transaction::tx_hash).collect());
 
 #[derive(Clone, Debug)]
@@ -217,7 +217,7 @@ proptest::proptest! {
                     let position = model.iter().position(|(held, _)| *held == candidate);
                     let expected = position.map(|position| model.remove(position).1);
                     proptest::prop_assert_eq!(
-                        waiting.remove(CANDIDATE_IDS[candidate]).map(|removed| removed.received),
+                        waiting.remove(CANDIDATE_HASHES[candidate]).map(|removed| removed.received),
                         expected
                     );
                 }
@@ -231,7 +231,7 @@ proptest::proptest! {
                     let mut expected: Vec<(TxHash, u64)> = model
                         .iter()
                         .filter(|(held, _)| sender_of(*held) == sender_address(sender))
-                        .map(|(held, received)| (CANDIDATE_IDS[*held], *received))
+                        .map(|(held, received)| (CANDIDATE_HASHES[*held], *received))
                         .collect();
                     expected.sort();
                     model.retain(|(held, _)| sender_of(*held) != sender_address(sender));
@@ -244,10 +244,10 @@ proptest::proptest! {
                 }
             }
             proptest::prop_assert_eq!(waiting.len(), model.len());
-            for (candidate, tx_id) in CANDIDATE_IDS.iter().enumerate() {
+            for (candidate, tx_hash) in CANDIDATE_HASHES.iter().enumerate() {
                 let held = model.iter().any(|(held, _)| *held == candidate);
                 proptest::prop_assert_eq!(
-                    waiting.get(*tx_id),
+                    waiting.get(*tx_hash),
                     held.then(|| &CANDIDATES[candidate])
                 );
             }

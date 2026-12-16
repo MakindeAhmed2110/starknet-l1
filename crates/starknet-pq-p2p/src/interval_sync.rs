@@ -4,7 +4,7 @@
 //!
 //! The node asks a peer for the ranges after its tip, which is where its proven chain ends.
 //! From the listing it then fetches, from the same peer, the headers up to the listing's end,
-//! each block's transaction IDs, the covered transactions as bodies and the others whole. All
+//! each block's transaction hashes, the covered transactions as bodies and the others whole. All
 //! of it is held in memory. Once it is complete the node executes the blocks on a copy of its
 //! state that lives in memory, derives the entries from what executing found and the records,
 //! folds them onto the output its proven chain ends with, and asks for the proof to be
@@ -28,8 +28,8 @@ use crate::hash::{Address, BlockHash, TxHash};
 use crate::interval_size::IntervalSize;
 use crate::merkle::tx_list_root;
 use crate::message::{
-    BlockTxIdsReply, BodiesReply, GetHeaders, MAX_BLOCKS_PER_TX_IDS_REQUEST,
-    MAX_TX_IDS_PER_REQUEST, Message,
+    BlockTxHashesReply, BodiesReply, GetHeaders, MAX_BLOCKS_PER_TX_HASHES_REQUEST,
+    MAX_TX_HASHES_PER_REQUEST, Message,
 };
 use crate::node::fast_sync::{
     DerivedRange, ExtendProvenChainError, RangeBlock, chain_proof_at_end, count_of,
@@ -46,7 +46,7 @@ use crate::storage::{
     StateRow, StateRowKey, StateStorage, Storage, StoredHeader, WatcherState, WriteOp,
 };
 use crate::transaction::{Transaction, TransactionBody};
-use crate::tx_list_entry::{TxListEntry, listed_tx_ids};
+use crate::tx_list_entry::{TxListEntry, listed_tx_hashes};
 use crate::units::PeerId;
 use starknet_pq_authorization_proof::ProofOutput;
 use starknet_pq_pow::aux_pow::AuxPow;
@@ -69,16 +69,16 @@ pub(super) const INTERVAL_REPLY_TIMEOUT_SECS: u64 = 30;
 /// syncs: about four minutes of replies that never come.
 pub(super) const MAX_INTERVAL_SYNCS_PER_TIP: usize = 8;
 
-/// Most transaction IDs the node waits for at once, bodies and whole transactions each: 16
+/// Most transaction hashes the node waits for at once, bodies and whole transactions each: 16
 /// requests' worth.
-const MAX_TX_IDS_AWAITED: usize = 16 * MAX_TX_IDS_PER_REQUEST;
+const MAX_TX_HASHES_AWAITED: usize = 16 * MAX_TX_HASHES_PER_REQUEST;
 
 /// A block of the interval, held in memory.
 struct IntervalBlock {
     block_hash: BlockHash,
     stored: StoredHeader,
     aux_pow: AuxPow,
-    /// The block's transaction list, once the peer sent it: each ID with the key hashes of
+    /// The block's transaction list, once the peer sent it: each hash with the key hashes of
     /// the block's copy.
     tx_list: Vec<TxListEntry>,
     /// The record of each of them, from the listing.
@@ -92,8 +92,8 @@ enum Stage {
     Listing,
     /// The headers up to the listing's end.
     Headers,
-    /// The transaction IDs of the blocks.
-    TxIds,
+    /// The transaction hashes of the blocks.
+    TxHashes,
     /// The bodies of the covered transactions, and the others whole.
     Transactions,
     /// Nothing more: the interval is complete, and the node waits to be told whether the
@@ -120,7 +120,7 @@ struct IntervalCheck {
     /// reached.
     block_writes: Vec<Vec<WriteOp>>,
     /// Each delayed transfer the release phase of each block examined, in order, with its
-    /// ID and local effect, including a new deadline for each reschedule.
+    /// hash and local effect, including a new deadline for each reschedule.
     block_releases: Vec<Vec<ReleaseListEntry>>,
     /// The executor that executed the blocks: its cache of account records is the state
     /// after the interval.
@@ -178,14 +178,14 @@ pub(crate) struct IntervalSync {
     blocks: Vec<IntervalBlock>,
     /// The same blocks' headers by hash, for the rules that read an ancestor.
     views: HashMap<BlockHash, StoredHeader>,
-    /// How many of `blocks`, from the first, have their transaction IDs.
-    num_with_tx_ids: usize,
-    /// The range of the listing that the next block to get its transaction IDs belongs to,
-    /// by its index, and how many IDs the blocks of that range hold so far.
+    /// How many of `blocks`, from the first, have their transaction hashes.
+    num_with_tx_hashes: usize,
+    /// The range of the listing that the next block to get its transaction hashes belongs to,
+    /// by its index, and how many hashes the blocks of that range hold so far.
     range_index: usize,
     range_num_txs: usize,
-    /// The blocks whose transaction IDs were asked for and not answered yet.
-    tx_ids_asked: Vec<BlockHash>,
+    /// The blocks whose transaction hashes were asked for and not answered yet.
+    tx_hashes_asked: Vec<BlockHash>,
     bodies: HashMap<TxHash, TransactionBody>,
     /// The transactions the proof does not cover, each with its signature verified.
     transactions: HashMap<TxHash, Transaction>,
@@ -399,10 +399,10 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             listing: None,
             blocks: Vec::new(),
             views: HashMap::new(),
-            num_with_tx_ids: 0,
+            num_with_tx_hashes: 0,
             range_index: 0,
             range_num_txs: 0,
-            tx_ids_asked: Vec::new(),
+            tx_hashes_asked: Vec::new(),
             bodies: HashMap::new(),
             transactions: HashMap::new(),
             bodies_to_ask: VecDeque::new(),
@@ -640,8 +640,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 records: Vec::new(),
             });
             if block_hash == end {
-                sync.stage = Stage::TxIds;
-                self.ask_interval_tx_ids(sync, now);
+                sync.stage = Stage::TxHashes;
+                self.ask_interval_tx_hashes(sync, now);
                 return Ok(());
             }
         }
@@ -655,39 +655,42 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         Ok(())
     }
 
-    /// Asks for the transaction IDs of the next blocks that lack them.
-    fn ask_interval_tx_ids(&mut self, sync: &mut IntervalSync, now: u64) {
-        sync.tx_ids_asked = sync.blocks[sync.num_with_tx_ids..]
+    /// Asks for the transaction hashes of the next blocks that lack them.
+    fn ask_interval_tx_hashes(&mut self, sync: &mut IntervalSync, now: u64) {
+        sync.tx_hashes_asked = sync.blocks[sync.num_with_tx_hashes..]
             .iter()
-            .take(MAX_BLOCKS_PER_TX_IDS_REQUEST)
+            .take(MAX_BLOCKS_PER_TX_HASHES_REQUEST)
             .map(|block| block.block_hash)
             .collect();
         sync.deadline = interval_reply_deadline(now);
-        self.send(sync.peer, Message::GetBlockTxIds(sync.tx_ids_asked.clone()));
+        self.send(
+            sync.peer,
+            Message::GetBlockTxHashes(sync.tx_hashes_asked.clone()),
+        );
     }
 
-    /// A `BlockTxIds` reply, if `peer` owes the interval's: `true` if the reply was the
+    /// A `BlockTxHashes` reply, if `peer` owes the interval's: `true` if the reply was the
     /// sync's. Each list is held to its header's commitment and to the rules of an announced
     /// block's list (design §2.5).
-    pub(crate) fn on_interval_block_tx_ids(
+    pub(crate) fn on_interval_block_tx_hashes(
         &mut self,
         peer: PeerId,
-        reply: &BlockTxIdsReply,
+        reply: &BlockTxHashesReply,
         now: u64,
     ) -> bool {
-        let Some(mut sync) = self.take_interval_sync(peer, Stage::TxIds) else {
+        let Some(mut sync) = self.take_interval_sync(peer, Stage::TxHashes) else {
             return false;
         };
-        let result = self.take_interval_tx_ids(&mut sync, reply, now);
+        let result = self.take_interval_tx_hashes(&mut sync, reply, now);
         // With every transaction already held there is nothing to wait for.
         self.finish_or_continue(sync, result, now);
         true
     }
 
-    fn take_interval_tx_ids(
+    fn take_interval_tx_hashes(
         &mut self,
         sync: &mut IntervalSync,
-        reply: &BlockTxIdsReply,
+        reply: &BlockTxHashesReply,
         now: u64,
     ) -> Result<(), IntervalEnd> {
         let listing = sync
@@ -699,8 +702,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             .iter()
             .map(|block| (block.block_hash, &block.tx_list))
             .collect();
-        for block_hash in std::mem::take(&mut sync.tx_ids_asked) {
-            let block = &mut sync.blocks[sync.num_with_tx_ids];
+        for block_hash in std::mem::take(&mut sync.tx_hashes_asked) {
+            let block = &mut sync.blocks[sync.num_with_tx_hashes];
             debug_assert_eq!(block.block_hash, block_hash);
             // The peer no longer holds the block: its chain changed.
             let tx_list = *lists.get(&block_hash).ok_or(IntervalEnd::NotTaken)?;
@@ -713,8 +716,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 return Err(IntervalEnd::Fault(DisconnectReason::CommitmentMismatch));
             }
             let mut listed: HashSet<TxHash> = HashSet::new();
-            if !tx_list.iter().all(|entry| listed.insert(entry.tx_id)) {
-                return Err(IntervalEnd::Fault(DisconnectReason::DuplicateTxId));
+            if !tx_list.iter().all(|entry| listed.insert(entry.tx_hash)) {
+                return Err(IntervalEnd::Fault(DisconnectReason::DuplicateTxHash));
             }
             // The block's records are the next of its range's, one per transaction (design
             // §8.5 step 2), and the range's last block takes the last of them: a listing
@@ -737,7 +740,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 )))?;
             block.tx_list.clone_from(tx_list);
             block.records = records.to_vec();
-            sync.num_with_tx_ids += 1;
+            sync.num_with_tx_hashes += 1;
             if ends_the_range {
                 sync.range_index += 1;
                 sync.range_num_txs = 0;
@@ -745,8 +748,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 sync.range_num_txs = range_num_txs;
             }
         }
-        if sync.num_with_tx_ids < sync.blocks.len() {
-            self.ask_interval_tx_ids(sync, now);
+        if sync.num_with_tx_hashes < sync.blocks.len() {
+            self.ask_interval_tx_hashes(sync, now);
             return Ok(());
         }
         // A range that ends at none of the headers the peer served.
@@ -764,22 +767,22 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     fn sort_interval_transactions(&self, sync: &mut IntervalSync) {
         for block in &sync.blocks {
             for (entry, record) in block.tx_list.iter().zip(&block.records) {
-                let tx_id = entry.tx_id;
+                let tx_hash = entry.tx_hash;
                 if *record == AuthorizationRecord::NotCovered {
                     // The node holds one only with a signature it verified, and it is the
                     // block's copy only when signed by the keys the entry names.
                     match self.held_copy(entry) {
                         Some(transaction) => {
-                            sync.transactions.insert(tx_id, transaction);
+                            sync.transactions.insert(tx_hash, transaction);
                         }
                         None => sync.transactions_to_ask.push_back(*entry),
                     }
                 } else {
-                    match self.held_body(tx_id) {
+                    match self.held_body(tx_hash) {
                         Some(body) => {
-                            sync.bodies.insert(tx_id, body);
+                            sync.bodies.insert(tx_hash, body);
                         }
-                        None => sync.bodies_to_ask.push_back(tx_id),
+                        None => sync.bodies_to_ask.push_back(tx_hash),
                     }
                 }
             }
@@ -788,8 +791,9 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
 
     /// Asks for more of the interval's transactions, up to what the node waits for at once.
     fn ask_interval_transactions(&mut self, sync: &mut IntervalSync, now: u64) {
-        while let Some(tx_ids) = next_request(&mut sync.bodies_to_ask, &mut sync.bodies_awaited) {
-            self.send(sync.peer, Message::GetBodies(tx_ids));
+        while let Some(tx_hashes) = next_request(&mut sync.bodies_to_ask, &mut sync.bodies_awaited)
+        {
+            self.send(sync.peer, Message::GetBodies(tx_hashes));
         }
         while let Some(entries) = next_request(
             &mut sync.transactions_to_ask,
@@ -801,7 +805,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     }
 
     /// A `Bodies` reply (design §8.7). One the node did not ask `peer` for is ignored. A body
-    /// is named by its hash, which is the ID asked for, so a body is what the header
+    /// is named by its hash, which is the hash asked for, so a body is what the header
     /// committed to.
     pub(crate) fn on_bodies(&mut self, peer: PeerId, reply: BodiesReply, now: u64) {
         let Some(mut sync) = self.take_interval_sync(peer, Stage::Transactions) else {
@@ -809,16 +813,16 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         };
         let mut num_taken = 0;
         for body in reply.bodies {
-            let tx_id = body.tx_hash();
-            if sync.bodies_awaited.remove(&tx_id) {
-                sync.bodies.insert(tx_id, body);
+            let tx_hash = body.tx_hash();
+            if sync.bodies_awaited.remove(&tx_hash) {
+                sync.bodies.insert(tx_hash, body);
                 num_taken += 1;
             }
         }
         if reply
             .not_found
             .iter()
-            .any(|tx_id| sync.bodies_awaited.contains(tx_id))
+            .any(|tx_hash| sync.bodies_awaited.contains(tx_hash))
         {
             // The peer listed the interval and does not hold a transaction of it.
             self.end_interval_sync(peer, IntervalEnd::NotTaken, now);
@@ -871,7 +875,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             .take_interval_sync(peer, Stage::Transactions)
             .expect("checked above");
         sync.transactions_awaited.remove(&entry);
-        sync.transactions.insert(entry.tx_id, transaction.clone());
+        sync.transactions.insert(entry.tx_hash, transaction.clone());
         self.ask_interval_transactions(&mut sync, now);
         self.finish_or_continue(sync, Ok(()), now);
         true
@@ -881,7 +885,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     pub(crate) fn on_interval_transaction_not_found(
         &mut self,
         peer: PeerId,
-        tx_id: TxHash,
+        tx_hash: TxHash,
         now: u64,
     ) {
         if self.interval_sync.as_ref().is_some_and(|sync| {
@@ -889,7 +893,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 && sync
                     .transactions_awaited
                     .iter()
-                    .any(|entry| entry.tx_id == tx_id)
+                    .any(|entry| entry.tx_hash == tx_hash)
         }) {
             self.end_interval_sync(peer, IntervalEnd::NotTaken, now);
         }
@@ -1002,27 +1006,27 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             // Each transaction's body: of a covered one as the interval holds it, of another
             // the copy fetched whole, signed by the keys its entry names.
             let mut tx_bodies: Vec<TransactionBody> = Vec::with_capacity(block.tx_list.len());
-            for (tx_id, record) in block
+            for (tx_hash, record) in block
                 .tx_list
                 .iter()
-                .map(|entry| &entry.tx_id)
+                .map(|entry| &entry.tx_hash)
                 .zip(&block.records)
             {
                 match *record {
                     AuthorizationRecord::Covered { .. } => {
-                        let body = bodies.get(tx_id).expect(
+                        let body = bodies.get(tx_hash).expect(
                             "a complete interval holds the body of every covered transaction",
                         );
                         tx_bodies.push(body.clone());
                     }
                     AuthorizationRecord::NotCovered => {
-                        if bodies.contains_key(tx_id) {
+                        if bodies.contains_key(tx_hash) {
                             // A body the interval holds for a covered record, and this one is
                             // not: the blocks list the transaction twice, and no chain holds
                             // both.
                             return Err(IntervalEnd::NotTaken);
                         }
-                        let transaction = sync.transactions.get(tx_id).expect(
+                        let transaction = sync.transactions.get(tx_hash).expect(
                             "a complete interval holds every transaction whose record is not \
                              covered",
                         );
@@ -1071,7 +1075,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 check_record(*record, resolved.signer_keys).map_err(
                     |NotTheSigners { signer_keys }| {
                         fault(ExtendProvenChainError::NotTheListedKeys {
-                            tx_id: entry.tx_id,
+                            tx_hash: entry.tx_hash,
                             signer_keys,
                         })
                     },
@@ -1099,10 +1103,10 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
 
         // Step 5: the entries, the digests, and the output the proof must have.
         let mut derived_ranges = Vec::with_capacity(listing.ranges().len());
-        let block_tx_ids: Vec<Vec<TxHash>> = sync
+        let block_tx_hashes: Vec<Vec<TxHash>> = sync
             .blocks
             .iter()
-            .map(|block| listed_tx_ids(&block.tx_list))
+            .map(|block| listed_tx_hashes(&block.tx_list))
             .collect();
         let mut range_start = sync.after;
         let mut num_blocks_before = 0;
@@ -1120,11 +1124,11 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 (last.block_hash, last.stored.height),
                 sync.blocks[range_blocks.clone()]
                     .iter()
-                    .zip(&block_tx_ids[range_blocks.clone()])
+                    .zip(&block_tx_hashes[range_blocks.clone()])
                     .zip(&block_signers[range_blocks])
-                    .map(|((block, tx_ids), signers)| RangeBlock {
+                    .map(|((block, tx_hashes), signers)| RangeBlock {
                         block_hash: block.block_hash,
-                        tx_ids,
+                        tx_hashes,
                         signers,
                         records: &block.records,
                     }),
@@ -1205,15 +1209,15 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         for (((block, bodies), all_signers), (writes, range_start)) in
             blocks.zip(block_writes.into_iter().zip(range_starts))
         {
-            for ((tx_id, body), signers) in block
+            for ((tx_hash, body), signers) in block
                 .tx_list
                 .iter()
-                .map(|entry| &entry.tx_id)
+                .map(|entry| &entry.tx_hash)
                 .zip(bodies)
                 .zip(all_signers)
             {
                 // A copy with signatures, in a row or in memory, is kept only if its keys are
-                // the ones execution read: those the block's entry names. The `tx_id` covers
+                // the ones execution read: those the block's entry names. The `tx_hash` covers
                 // the body alone, so a copy the node holds may be signed by other keys of the
                 // account, and the entry's keys are the ones the node stores per block, serves
                 // and extends its proven chain over.
@@ -1222,7 +1226,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 // A row that holds such a copy stays as it is.
                 if self
                     .storage
-                    .tx(*tx_id)
+                    .tx(*tx_hash)
                     .is_some_and(|copy| signed_by_these_keys(&copy))
                 {
                     continue;
@@ -1232,10 +1236,10 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                 // alone with the keys, in place of any row with other keys.
                 let signed = sync
                     .transactions
-                    .get(tx_id)
+                    .get(tx_hash)
                     .into_iter()
-                    .chain(self.pending.held_copies(*tx_id))
-                    .chain(self.waiting.get(*tx_id))
+                    .chain(self.pending.held_copies(*tx_hash))
+                    .chain(self.waiting.get(*tx_hash))
                     .find(|copy| signed_by_these_keys(copy))
                     .cloned();
                 match signed {
@@ -1265,11 +1269,11 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
                     total_work: block.stored.total_work,
                 },
             });
-            for tx_id in block.tx_list.iter().map(|entry| entry.tx_id) {
-                if self.pool.remove(tx_id).is_some() {
-                    ops.push(WriteOp::DeletePoolMember { tx_id });
+            for tx_hash in block.tx_list.iter().map(|entry| entry.tx_hash) {
+                if self.pool.remove(tx_hash).is_some() {
+                    ops.push(WriteOp::DeletePoolMember { tx_hash });
                 }
-                self.waiting.remove(tx_id);
+                self.waiting.remove(tx_hash);
             }
             num_txs += block.tx_list.len();
         }
@@ -1295,20 +1299,20 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
     }
 }
 
-/// The items of the next request, IDs or entries, moved from `to_ask` to `awaited`: as many
+/// The items of the next request, hashes or entries, moved from `to_ask` to `awaited`: as many
 /// as one request names and the node waits for at once. `None` when nothing is left to ask for, or the node
-/// already waits for [`MAX_TX_IDS_AWAITED`].
+/// already waits for [`MAX_TX_HASHES_AWAITED`].
 fn next_request<T: Copy + Eq + Hash>(
     to_ask: &mut VecDeque<T>,
     awaited: &mut HashSet<T>,
 ) -> Option<Vec<T>> {
-    if to_ask.is_empty() || awaited.len() >= MAX_TX_IDS_AWAITED {
+    if to_ask.is_empty() || awaited.len() >= MAX_TX_HASHES_AWAITED {
         return None;
     }
     let num_asked = to_ask
         .len()
-        .min(MAX_TX_IDS_PER_REQUEST)
-        .min(MAX_TX_IDS_AWAITED - awaited.len());
+        .min(MAX_TX_HASHES_PER_REQUEST)
+        .min(MAX_TX_HASHES_AWAITED - awaited.len());
     let asked: Vec<T> = to_ask.drain(..num_asked).collect();
     awaited.extend(&asked);
     Some(asked)

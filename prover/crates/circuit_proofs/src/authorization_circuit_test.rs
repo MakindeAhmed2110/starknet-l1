@@ -1,5 +1,5 @@
 //! The leaf circuit: it holds exactly when every entry's key has the entry's key hash and signed
-//! its transaction ID, its output is the list's digest, and its shape depends only on the count.
+//! its transaction hash, its output is the list's digest, and its shape depends only on the count.
 
 use circuit_common::finalize::{ComponentSizes, raw_component_sizes};
 use circuits::context::FinalizedContext;
@@ -25,7 +25,7 @@ fn test_circuit_holds_for_signed_transactions_and_outputs_the_list_hash() {
     let entries: Vec<AuthorizationEntry> = witnesses
         .iter()
         .map(|witness| AuthorizationEntry {
-            tx_id: witness.tx_id.into(),
+            tx_hash: witness.tx_hash.into(),
             key_hash: witness.key_hash.into(),
         })
         .collect();
@@ -94,7 +94,7 @@ fn test_any_key_s_signature_holds_under_its_own_hash_and_under_no_other() {
 
 #[test]
 fn test_a_signature_on_another_transaction_fails_the_circuit() {
-    // The entry names the first transaction's ID, but the signature is the second's, by the
+    // The entry names the first transaction's hash, but the signature is the second's, by the
     // same account.
     let mut generator = FakeTxGenerator::with_scheme(9, SignatureScheme::SlhBlake2s128s);
     let account = generator.account();

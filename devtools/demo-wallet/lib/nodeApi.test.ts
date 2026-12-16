@@ -913,8 +913,8 @@ describe("NodeApi.blocks", () => {
     expect(() => parseBlock({ ...BLOCK_1, tx_hashes: "0x01" })).toThrow("the node's transaction hashes are not a list");
   });
 
-  it("reads final release IDs and outcomes in commitment order", () => {
-    const release = (outcome: string) => ({ tx_id: PAYMENT.hash, outcome });
+  it("reads final release hashes and outcomes in commitment order", () => {
+    const release = (outcome: string) => ({ tx_hash: PAYMENT.hash, outcome });
     const releases = ["accepted", "rejected"].map(release);
     expect(parseBlock({ ...BLOCK_1, releases }).releases).toEqual([
       { hash: PAYMENT.hash, outcome: "accepted" },
@@ -924,7 +924,7 @@ describe("NodeApi.blocks", () => {
     expect(() => parseBlock({ ...BLOCK_1, releases: [release("rescheduled")] })).toThrow(
       "the node's release outcome is not one the wallet knows: rescheduled",
     );
-    expect(() => parseBlock({ ...BLOCK_1, releases: [{ ...release("accepted"), tx_id: "0x" + "12".repeat(40) }] })).toThrow(
+    expect(() => parseBlock({ ...BLOCK_1, releases: [{ ...release("accepted"), tx_hash: "0x" + "12".repeat(40) }] })).toThrow(
       "the node's released transaction hash is longer than 32 bytes",
     );
     // A list longer than any block's release gas pays for is refused before its entries are read.

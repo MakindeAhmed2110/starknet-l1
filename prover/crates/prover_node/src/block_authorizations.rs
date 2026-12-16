@@ -44,9 +44,9 @@ pub(crate) fn block_authorizations(
         .filter(|(_, record)| **record != AuthorizationRecord::NotCovered)
         .flat_map(|(transaction, _)| {
             let Transaction::Action { authorization, .. } = transaction;
-            let tx_id = transaction.tx_hash();
+            let tx_hash = transaction.tx_hash();
             authorization.iter().map(move |signature| TxSignature {
-                tx_id,
+                tx_hash,
                 authorization: signature.clone(),
             })
         })

@@ -171,8 +171,8 @@ impl Tx {
         }
     }
 
-    /// The ID a delayed transfer keeps of the transaction that requested it.
-    pub(crate) fn tx_id(&self) -> TxHash {
+    /// The hash a delayed transfer keeps of the transaction that requested it.
+    pub(crate) fn tx_hash(&self) -> TxHash {
         self.action_body().action_hash()
     }
 
@@ -284,12 +284,12 @@ pub(crate) fn alert(sender: &TestAccount, nonce: u64, level: AlertLevel) -> Tx {
     action(sender, nonce, Action::Alert(level))
 }
 
-/// A block that was applied: its header, the ID and the gas of each of its transactions, and
-/// the rows its release phase examined, each with its ID and local effect.
+/// A block that was applied: its header, the hash and the gas of each of its transactions, and
+/// the rows its release phase examined, each with its hash and local effect.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Applied {
     pub header: BlockHeader,
-    pub tx_ids: Vec<TxHash>,
+    pub tx_hashes: Vec<TxHash>,
     pub gas: Vec<GasAmount>,
     pub releases: Vec<ReleaseListEntry>,
 }
@@ -413,7 +413,7 @@ impl World {
     }
 
     /// The rows the release phase of a block stamped `now` on the tip examines, each with its
-    /// ID and local effect, and the gas of each of `txs` executed in order after it, up to
+    /// hash and local effect, and the gas of each of `txs` executed in order after it, up to
     /// the first that fails: what the header of a block of them must commit to and sum. A
     /// phase that fails gives no row.
     pub(crate) fn releases_and_gas(
@@ -459,7 +459,7 @@ impl World {
         };
         Applied {
             header,
-            tx_ids: txs.iter().map(Tx::tx_id).collect(),
+            tx_hashes: txs.iter().map(Tx::tx_hash).collect(),
             gas,
             releases,
         }
@@ -530,13 +530,15 @@ impl World {
             .storage
             .block_undo(applied.header.hash())
             .expect("the block was applied: it has an undo record");
-        let transfer_ids: Vec<TxHash> = applied
-            .tx_ids
+        let transfer_hashes: Vec<TxHash> = applied
+            .tx_hashes
             .iter()
             .copied()
-            .chain(applied.releases.iter().map(|release| release.tx_id))
+            .chain(applied.releases.iter().map(|release| release.tx_hash))
             .collect();
-        let ops = self.executor.revert(&applied.header, undo, &transfer_ids);
+        let ops = self
+            .executor
+            .revert(&applied.header, undo, &transfer_hashes);
         self.storage.write(ops);
     }
 

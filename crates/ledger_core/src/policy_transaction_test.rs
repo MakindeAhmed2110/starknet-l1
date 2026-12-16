@@ -5,7 +5,7 @@ use crate::{
 };
 
 #[test]
-fn test_transfer_id_binds_the_network_and_triplet_but_the_body_omits_the_network() {
+fn test_transfer_hash_binds_the_network_and_triplet_but_the_body_omits_the_network() {
     let transfers = Transfers::new(vec![Transfer {
         recipient: Address::from([0x33; 32]),
         amount: Amount(1000),
@@ -29,9 +29,9 @@ fn test_transfer_id_binds_the_network_and_triplet_but_the_body_omits_the_network
     expected_bytes.extend(1000_u128.to_le_bytes());
     expected_bytes.push(0); // No metadata.
     assert_eq!(bytes, expected_bytes);
-    let id = payment.action_hash(NetworkId(42));
+    let tx_hash = payment.action_hash(NetworkId(42));
     assert_eq!(
-        id.0.to_string(),
+        tx_hash.0.to_string(),
         "284994359eed2e1da19b121f5a93759b3ab26103b150f57183eb123c367f2ae0"
     );
     let other_triplet = body(PolicyPayload::Transfer(
@@ -44,7 +44,7 @@ fn test_transfer_id_binds_the_network_and_triplet_but_the_body_omits_the_network
     );
 
     let signature = SigningKey::slh_blake2s_128f(&[1; 48])
-        .authorize_tx(&id)
+        .authorize_tx(&tx_hash)
         .unwrap();
     let transaction = PolicyTransaction {
         body: payment,
@@ -55,7 +55,10 @@ fn test_transfer_id_binds_the_network_and_triplet_but_the_body_omits_the_network
     let decoded_tx = decode_exact::<PolicyTransaction>(&wire).unwrap();
     assert_eq!(decoded_tx, transaction);
     let enabled = SchemeSet::single(SignatureScheme::SlhBlake2s128f);
-    assert_eq!(decoded_tx.verify_stateless(NetworkId(42), enabled), Ok(id));
+    assert_eq!(
+        decoded_tx.verify_stateless(NetworkId(42), enabled),
+        Ok(tx_hash)
+    );
     assert_eq!(
         decoded_tx.verify_stateless(NetworkId(43), enabled),
         Err(PolicyTransactionError::Signatures {
@@ -235,11 +238,11 @@ fn test_policy_signature_cannot_authorize_an_identically_encoded_signer_set_inpu
     let signer_set_body = decode_exact::<ActionBody>(&input).unwrap();
     assert_eq!(signer_set_body.encode(), input);
 
-    let policy_id = payment.action_hash(network);
+    let policy_tx_hash = payment.action_hash(network);
     let authorization = SigningKey::slh_blake2s_128f(&[1; 48])
-        .authorize_tx(&policy_id)
+        .authorize_tx(&policy_tx_hash)
         .unwrap();
-    assert_eq!(authorization.verify_tx_signature(&policy_id), Ok(()));
+    assert_eq!(authorization.verify_tx_signature(&policy_tx_hash), Ok(()));
     assert_eq!(
         authorization.verify_tx_signature(&signer_set_body.action_hash()),
         Err(AuthorizationError::InvalidSignature)

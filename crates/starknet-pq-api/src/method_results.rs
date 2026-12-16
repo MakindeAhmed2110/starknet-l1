@@ -177,9 +177,9 @@ pub struct SubmitResult {
 }
 
 impl SubmitResult {
-    pub fn new(tx_id: TxHash, status: StatusName) -> Self {
+    pub fn new(tx_hash: TxHash, status: StatusName) -> Self {
         Self {
-            hash: to_hex(tx_id.as_bytes()),
+            hash: to_hex(tx_hash.as_bytes()),
             status,
         }
     }
@@ -199,12 +199,12 @@ impl TxStatusResult {
     /// # Errors
     ///
     /// Returns an internal error for inconsistent canonical status history.
-    pub fn new(tx_id: TxHash, status: TxStatus) -> Result<Self, ApiError> {
+    pub fn new(tx_hash: TxHash, status: TxStatus) -> Result<Self, ApiError> {
         let tip = status.tip;
         let delayed = status.delayed.map_err(|error| ApiError::Internal {
             reason: format!(
                 "the delayed transfer of {}: {error}",
-                to_hex(tx_id.as_bytes())
+                to_hex(tx_hash.as_bytes())
             ),
         })?;
         let Some(entry) = status.inclusion else {
@@ -396,14 +396,14 @@ impl From<DropReason> for DropReasonName {
 /// One final transfer in the order used to compute the release commitment.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ReleaseResult {
-    pub tx_id: String,
+    pub tx_hash: String,
     pub outcome: ReleaseOutcomeName,
 }
 
 impl From<FinalRelease> for ReleaseResult {
     fn from(release: FinalRelease) -> Self {
         Self {
-            tx_id: to_hex(release.tx_id.as_bytes()),
+            tx_hash: to_hex(release.tx_hash.as_bytes()),
             outcome: match release.outcome {
                 ReleaseOutcome::Accepted => ReleaseOutcomeName::Accepted,
                 ReleaseOutcome::Rejected => ReleaseOutcomeName::Rejected,
@@ -426,12 +426,12 @@ pub struct BlockResult {
     pub base_price: String,
     pub reward_address: String,
     pub tx_list_commitment: String,
-    /// The header commits to each final transaction ID and outcome, in order.
+    /// The header commits to each final transaction hash and outcome, in order.
     pub release_commitment: String,
     /// The block's transactions, in block order.
     pub tx_hashes: Vec<String>,
     /// The keys that signed each, in the same order: those the block's transaction list names
-    /// with its ID, which `tx_list_commitment` commits to.
+    /// with its hash, which `tx_list_commitment` commits to.
     pub tx_key_hashes: Vec<TxKeyHashesResult>,
     /// Their bodies, in the same order: present when `bodies` was asked for, and `null` if the
     /// node does not hold them all.
@@ -489,7 +489,7 @@ impl BlockResult {
             tx_hashes: block
                 .tx_list
                 .iter()
-                .map(|entry| to_hex(entry.tx_id.as_bytes()))
+                .map(|entry| to_hex(entry.tx_hash.as_bytes()))
                 .collect(),
             tx_key_hashes: block.tx_list.iter().map(TxKeyHashesResult::from).collect(),
             transactions: parts.bodies.then(|| {
