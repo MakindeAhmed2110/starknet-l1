@@ -242,10 +242,18 @@ flag is independent.
   uses the little-endian network ID followed by the encoded body under
   `SNPQ/TX/ACTION/v0`. Submission also needs the two authorization lists.
 
+An exact retry returns the local status. The transaction hash covers the body alone.
+If the authorization changes for a pooled or waiting transaction, the node checks
+the new copy and replaces a stale one when the new copy is valid and fits.
+If the new copy is refused, the original keeps its place. If submission completes
+a block that joins the current chain, it returns `included`.
+
 A transaction refusal carries a code, a symbolic message and any details in the table below.
 An invalid transaction parameter, including malformed or oversized hex, gives `-32602`
-(`Invalid params`). Valid hex that fails transaction decoding gives code 1. Neither
-response carries `data`. Internal failures, including shutdowns and inconsistent node
+(`Invalid params`) without `data`. Decoding valid hex can identify a duplicate
+signer (3), incorrect signature order (4) or an invalid account configuration (18).
+Other decoding failures give code 1 without `data`.
+Internal failures, including shutdowns and inconsistent node
 state, give `-32603` (`Internal error`) without `data`. The node logs the cause. A wallet
 should check for inclusion after a submission returns an internal error.
 

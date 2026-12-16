@@ -1413,6 +1413,12 @@ data if no block of the current chain does.
 
 ### 4.4 `Txs(List[tx])` (response to `GetTxs` or `GetListedTxs`)
 
+For a local submission already in the pool or `waiting`, an exact retry returns its placement.
+Check a different authorization under the current policy. Keep a valid local copy. A valid
+copy can replace a stale one without a fee bump. If the new authorization does not fit,
+keep the old copy in its original place. If this submission completes a pending block
+that joins the current chain, report `included` immediately.
+
 Per transaction (body + authorization). A copy in reply to `GetListedTxs` that is not signed by the keys of
 the entry asked for is no reply: it is refused before any of these steps, with no penalty (the peer may be
 answering an earlier `GetTxs` for that hash), and the request waits for its reply or its deadline (2.2 step 7).

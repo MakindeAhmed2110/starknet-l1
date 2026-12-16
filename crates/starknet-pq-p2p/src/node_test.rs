@@ -3974,6 +3974,149 @@ fn a_wrong_key_payload_is_not_held_for_a_block_and_the_real_transaction_validate
 }
 
 #[test]
+fn test_resubmission_checks_changed_signatures_in_the_pool_and_waiting() {
+    let mut node = new_node();
+    let tx = transaction(1, 0, 5, 2, 100);
+    let mut unsigned = tx.clone();
+    unsigned.authorization = RoleLists::from_single_signers(None, None);
+    assert_eq!(
+        node.submit_transaction(tx.clone(), NOW),
+        SubmitOutcome::Placed(Placement::Pool)
+    );
+    for placement in [Placement::Pool, Placement::Waiting] {
+        if placement == Placement::Waiting {
+            let dear = transaction(1, 0, 11, 2, 100);
+            assert_eq!(
+                node.submit_transaction(dear, NOW),
+                SubmitOutcome::Placed(Placement::Pool)
+            );
+        }
+        assert_eq!(
+            node.submit_transaction(unsigned.clone(), NOW),
+            SubmitOutcome::Placed(Placement::Refused(Refusal::RuleNotMet(
+                TxFailure::Preparation(PreparationError::Signers(SignerError::SenderCount {
+                    expected: 1,
+                    actual: 0,
+                }))
+            )))
+        );
+        assert_eq!(
+            node.submit_transaction(tx.clone(), NOW),
+            SubmitOutcome::Placed(placement)
+        );
+    }
+}
+
+fn guarded_transfer_policy() -> AccountPolicy {
+    AccountPolicy::new(
+        BoundedVec::new(policy(&[1], Delay::Zero, vec![]).keys().to_vec()).unwrap(),
+        BoundedVec::new(vec![Triplet::new(true, 1, Delay::Zero).unwrap()]).unwrap(),
+        BoundedVec::new(vec![Triplet::INITIAL]).unwrap(),
+        Some(address(2)),
+        BoundedVec::new(vec![]).unwrap(),
+        None,
+        None,
+    )
+    .unwrap()
+}
+
+#[test]
+fn test_resubmission_keeps_the_original_copy_when_the_new_authorization_does_not_fit() {
+    let original = transaction(1, 0, 2, 2, 100);
+    let hash = original.tx_hash(TEST_NETWORK);
+    let mut config = funded(&[(1, FUNDS), (2, FUNDS)]);
+    config.pool_limits.max_bytes = size_bytes(&original);
+    let mut node = node_with(config);
+    assert_eq!(
+        node.submit_transaction(original.clone(), NOW),
+        SubmitOutcome::Placed(Placement::Pool)
+    );
+    // The same body now needs a guardian too, but only the smaller copy fits.
+    node.storage
+        .write(vec![WriteOp::PutStateRow(StateRow::AccountConfig(
+            address(1),
+            Some(configured(guarded_transfer_policy())),
+        ))]);
+    let larger = Transaction {
+        body: original.body.clone(),
+        authorization: RoleLists::from_single_signers(
+            Some(signing_key(1).authorize_tx(&hash).unwrap()),
+            Some(signing_key(2).authorize_tx(&hash).unwrap()),
+        ),
+    };
+    assert_eq!(
+        node.submit_transaction(larger.clone(), NOW + 1),
+        SubmitOutcome::Placed(Placement::Refused(Refusal::PoolFull))
+    );
+    assert_eq!(node.pool().of_sender(address(1)), Some(hash));
+    assert_eq!(node.storage().pool_members(), vec![(hash, NOW)]);
+    assert_eq!(node.storage().tx(hash), Some(original.clone()));
+
+    // A copy waiting outside the pool can meet the same capacity refusal.
+    node.remove_from_pool(hash);
+    assert!(node.waiting.insert(hash, original.clone(), address(1), NOW));
+    assert_eq!(
+        node.submit_transaction(larger, NOW + 1),
+        SubmitOutcome::Placed(Placement::Refused(Refusal::PoolFull))
+    );
+    assert_eq!(node.waiting().get(hash), Some(&original));
+    assert_eq!(node.pool().of_sender(address(1)), None);
+}
+
+#[test]
+fn test_resubmission_replaces_stale_guardian_signatures() {
+    let mut node = node_with_policy(
+        funded(&[(1, FUNDS), (2, FUNDS)]),
+        1,
+        guarded_transfer_policy(),
+    );
+    let transfer = body(1, 0, 2, 2, 100);
+    let hash = transfer.action_hash(TEST_NETWORK);
+    let co_signed = |guardian| Transaction {
+        body: transfer.clone(),
+        authorization: RoleLists::from_single_signers(
+            Some(signing_key(1).authorize_tx(&hash).unwrap()),
+            Some(signing_key(guardian).authorize_tx(&hash).unwrap()),
+        ),
+    };
+    assert_eq!(
+        node.submit_transaction(co_signed(2), NOW),
+        SubmitOutcome::Placed(Placement::Pool)
+    );
+    // The guardian rotated its key without spending the sender's nonce.
+    node.storage
+        .write(vec![WriteOp::PutStateRow(StateRow::AccountConfig(
+            address(2),
+            Some(configured(policy(&[3], Delay::Zero, vec![]))),
+        ))]);
+    let replacement = co_signed(3);
+    assert_eq!(
+        node.submit_transaction(replacement.clone(), NOW),
+        SubmitOutcome::Placed(Placement::Pool)
+    );
+    assert_eq!(node.storage().tx(hash), Some(replacement));
+}
+
+#[test]
+fn test_submission_reports_inclusion_when_it_completes_a_pending_block() {
+    let mut node = new_node();
+    let peer = pool_peer(&mut node, 1);
+    let tx = transaction(1, 0, 2, 2, 100);
+    let block = block_on(node.tip().hash, &[&tx], 1);
+    announce(&mut node, peer, &block);
+    assert!(node.pending().contains(block.hash()));
+    assert_eq!(
+        node.submit_transaction(tx, NOW),
+        SubmitOutcome::AlreadyIncluded
+    );
+    assert_eq!(node.tip().hash, block.hash());
+    assert_eq!(
+        node.submit_transaction(transaction(1, 0, 2, 2, 101), NOW),
+        SubmitOutcome::Placed(Placement::Refused(Refusal::Expired))
+    );
+}
+
+#[test]
 fn a_wrong_key_local_submission_is_refused_and_not_held() {
     let mut node = new_node();
     let peer = pool_peer(&mut node, 1);
