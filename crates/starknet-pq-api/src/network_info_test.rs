@@ -18,7 +18,7 @@ fn test_network_reports_fee_caps_and_release_budget() {
         json!({
             "max_config_change_tip": "1000",
             "max_alert_tip": "2000",
-            "block_release_gas_limit": BLOCK_GAS_LIMIT.0,
+            "block_release_gas_limit": BLOCK_GAS_LIMIT.0.to_string(),
         })
     );
 }

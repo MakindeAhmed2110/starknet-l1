@@ -33,11 +33,11 @@ fn a_node_is_healthy_exactly_while_no_sync_is_under_way_and_its_tip_is_its_best_
 fn the_health_body_names_the_tip_height_the_peers_and_why_a_node_is_not_healthy() {
     assert_eq!(
         serde_json::to_value(HealthBody::new(&state(8, true, 3))).unwrap(),
-        serde_json::json!({"status": "ok", "tip_height": 8, "peers": 3})
+        serde_json::json!({"status": "ok", "tip_height": "8", "peers": 3})
     );
     assert_eq!(
         serde_json::to_value(HealthBody::new(&state(1, false, 2))).unwrap(),
-        serde_json::json!({"status": "syncing", "tip_height": 1, "peers": 2})
+        serde_json::json!({"status": "syncing", "tip_height": "1", "peers": 2})
     );
     // No sync runs, and the tip is behind a block the node stores.
     let tip_behind = SyncState {
@@ -46,7 +46,7 @@ fn the_health_body_names_the_tip_height_the_peers_and_why_a_node_is_not_healthy(
     };
     assert_eq!(
         serde_json::to_value(HealthBody::new(&tip_behind)).unwrap(),
-        serde_json::json!({"status": "tip_behind", "tip_height": 5, "peers": 0})
+        serde_json::json!({"status": "tip_behind", "tip_height": "5", "peers": 0})
     );
     // Both at once: a sync is named first.
     let both = SyncState {

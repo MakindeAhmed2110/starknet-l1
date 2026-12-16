@@ -4,6 +4,7 @@ use ledger_core::{PolicyRef, PublicKey, Triplet, due};
 use serde::Serialize;
 use starknet_pq_p2p::node::ConfigAtTip;
 
+use crate::decimal_u64::DecimalU64;
 use crate::hex_param::to_hex;
 
 /// Configuration of an account at the requested tip.
@@ -29,9 +30,9 @@ impl From<&ConfigAtTip> for ConfigResult {
                 PendingChangeResult {
                     triplet_index: index,
                     proposed_config: PolicyRef::Stored(change.proposal()).into(),
-                    requested_at: change.requested_at(),
-                    own_due_time: due(change.requested_at(), base.seconds()),
-                    expected_activation_at: *deadline,
+                    requested_at: DecimalU64(change.requested_at()),
+                    own_due_time: DecimalU64(due(change.requested_at(), base.seconds())),
+                    expected_activation_at: DecimalU64(*deadline),
                 }
             }),
         }
@@ -46,11 +47,11 @@ pub struct PendingChangeResult {
     /// Complete replacement policy.
     pub proposed_config: PolicyResult,
     /// Inclusion time in Unix seconds.
-    pub requested_at: u64,
+    pub requested_at: DecimalU64,
     /// Base deadline in Unix seconds before watcher delays.
-    pub own_due_time: u64,
+    pub own_due_time: DecimalU64,
     /// Expected activation in Unix seconds given the alerts at the tip.
-    pub expected_activation_at: u64,
+    pub expected_activation_at: DecimalU64,
 }
 
 /// The initial or configured rules for this account.

@@ -3,12 +3,13 @@
 
 use jsonrpsee::types::ErrorObjectOwned;
 use jsonrpsee::types::error::{INTERNAL_ERROR_CODE, INTERNAL_ERROR_MSG};
-use ledger_core::GasPrice;
+use ledger_core::{GasPrice, Nonce};
 use serde_json::{Value, json};
 use starknet_pq_net::service::ServiceStopped;
 use starknet_pq_p2p::hash::TxHash;
 use tracing::error;
 
+use crate::decimal_u64::DecimalU64;
 use crate::hex_param::to_hex;
 use crate::method_results::TipRef;
 
@@ -50,9 +51,9 @@ pub enum ApiError {
     /// The active policy has no row at the selected index for this action.
     InvalidTripletIndex,
     /// The account has already used this nonce.
-    NonceExpired { expected_nonce: u64 },
+    NonceExpired { expected_nonce: Nonce },
     /// The nonce exceeds the next one the account can use.
-    NonceAhead { expected_nonce: u64 },
+    NonceAhead { expected_nonce: Nonce },
     /// The balance cannot cover the maximum fee and any principal due immediately.
     BalanceNotCovered,
     /// The priority fee per gas exceeds the limit for this action.
@@ -197,10 +198,10 @@ impl ApiError {
             }
             Self::ChangeReplacementTooEarly {
                 replacement_allowed_at,
-            } => Some(json!({"replacement_allowed_at":replacement_allowed_at})),
+            } => Some(json!({"replacement_allowed_at":DecimalU64(*replacement_allowed_at)})),
             Self::AlertLoweringTooEarly {
                 lowering_allowed_at,
-            } => Some(json!({"lowering_allowed_at":lowering_allowed_at})),
+            } => Some(json!({"lowering_allowed_at":DecimalU64(*lowering_allowed_at)})),
             Self::MarginNotMet { pool_tx } | Self::ReplacementNotAllowed { pool_tx } => {
                 Some(json!({"pool_tx":pool_tx.map(|id| to_hex(id.as_bytes()))}))
             }

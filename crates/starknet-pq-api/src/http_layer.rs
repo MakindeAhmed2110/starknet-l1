@@ -22,6 +22,7 @@ use jsonrpsee::core::BoxError;
 use jsonrpsee::server::{HttpBody, HttpRequest, HttpResponse};
 use serde::Serialize;
 use starknet_pq_net::service::{NodeHandle, SyncState};
+use starknet_pq_p2p::units::Height;
 use tower::{Layer, Service};
 
 /// The path of the JSON-RPC methods. Its number is the API's major version.
@@ -57,7 +58,7 @@ pub struct HealthBody {
     /// [`STATUS_OK`] with a 200; with a 503, [`STATUS_SYNCING`] or [`STATUS_TIP_BEHIND`]. A
     /// sync is named first: a node in both states is syncing.
     pub status: &'static str,
-    pub tip_height: u64,
+    pub tip_height: Height,
     pub peers: usize,
 }
 
@@ -74,7 +75,7 @@ impl HealthBody {
         };
         Self {
             status,
-            tip_height: state.tip_height.0,
+            tip_height: state.tip_height,
             peers: state.num_peers,
         }
     }

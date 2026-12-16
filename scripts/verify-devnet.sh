@@ -223,7 +223,7 @@ recovery_pending() {
     account=$(curl --silent --max-time 2 --noproxy '*' --header 'Content-Type: application/json' \
         --data "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"spq_getAccount\",\"params\":{\"address\":\"0x$address\"}}" \
         "http://127.0.0.1:$api_port/v0" || true)
-    nonce=$(printf '%s' "$account" | grep -o '"nonce":[0-9]*' | head -n 1 | cut -d: -f2 || true)
+    nonce=$(printf '%s' "$account" | grep -o '"nonce":"[0-9]*"' | head -n 1 | cut -d'"' -f4 || true)
     in_force=$(printf '%s' "$account" | sed -n 's/.*"in_force":{"keys":\[{"slots":\[{"scheme_type":[0-9]*,"public_key":"0x\([0-9a-f]*\)".*/\1/p')
     proposed=$(printf '%s' "$account" | sed -n 's/.*"proposed_config":{"keys":\[{"slots":\[{"scheme_type":[0-9]*,"public_key":"0x\([0-9a-f]*\)".*/\1/p')
     triplet_index=$(printf '%s' "$account" | sed -n 's/.*"pending_change":{"triplet_index":\([0-9]*\).*/\1/p')
@@ -272,7 +272,7 @@ api_answers() {
     tip=$(curl --silent --max-time 2 --noproxy '*' --header 'Content-Type: application/json' \
         --data '{"jsonrpc":"2.0","id":1,"method":"spq_getTip"}' \
         "http://127.0.0.1:$api_port/v0" || true)
-    height=$(printf '%s' "$tip" | sed -n 's/.*"height":\([0-9][0-9]*\).*/\1/p')
+    height=$(printf '%s' "$tip" | sed -n 's/.*"height":"\([0-9][0-9]*\)".*/\1/p')
     seen="health check: HTTP ${health:-no answer}; spq_getTip: ${tip:-no answer}"
     [ "$health" = 200 ] && [ -n "$height" ] && [ "$height" -ge "$target_height" ]
 }

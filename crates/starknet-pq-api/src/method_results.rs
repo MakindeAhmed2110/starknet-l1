@@ -1,7 +1,9 @@
 //! What the methods return, as JSON: field names in snake case, hashes and addresses as hex,
-//! amounts and prices as decimal strings.
+//! every integer wider than 32 bits as a decimal string.
 
-use ledger_core::{Action, Encode, Metadata, PolicyRef, TransactionVersion, Transfer};
+use ledger_core::{
+    Action, Encode, GasAmount, Metadata, Nonce, PolicyRef, TransactionVersion, Transfer,
+};
 use serde::Serialize;
 use starknet_pq_net::service::{AccountAtTip, BlockContents, BlockParts, TipWithHeader, TxStatus};
 use starknet_pq_p2p::hash::{Address, BlockHash, TxHash};
@@ -16,20 +18,21 @@ use starknet_pq_pow::aux_pow::AuxPow;
 
 use crate::api_error::ApiError;
 use crate::config_result::{ConfigResult, KeyResult, PolicyResult};
+use crate::decimal_u64::DecimalU64;
 use crate::hex_param::{HEX_PREFIX, to_hex};
 
 /// The tip a read was made at.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct TipRef {
     pub hash: String,
-    pub height: u64,
+    pub height: Height,
 }
 
 impl From<ChainTip> for TipRef {
     fn from(tip: ChainTip) -> Self {
         Self {
             hash: to_hex(tip.hash.as_bytes()),
-            height: tip.height.0,
+            height: tip.height,
         }
     }
 }
@@ -38,9 +41,9 @@ impl From<ChainTip> for TipRef {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct TipResult {
     pub hash: String,
-    pub height: u64,
+    pub height: Height,
     /// The tip block's timestamp, in seconds since the Unix epoch.
-    pub timestamp: u64,
+    pub timestamp: DecimalU64,
     /// The base price the next block will carry, per unit of gas.
     pub next_base_price: String,
 }
@@ -49,8 +52,8 @@ impl From<TipWithHeader> for TipResult {
     fn from(tip: TipWithHeader) -> Self {
         Self {
             hash: to_hex(tip.tip.hash.as_bytes()),
-            height: tip.tip.height.0,
-            timestamp: tip.header.timestamp,
+            height: tip.tip.height,
+            timestamp: DecimalU64(tip.header.timestamp),
             next_base_price: tip.next_base_price.to_string(),
         }
     }
@@ -65,7 +68,7 @@ pub struct AccountResult {
     /// nonce are zero.
     pub exists: bool,
     pub balance: String,
-    pub nonce: u64,
+    pub nonce: Nonce,
     /// The config at the tip, initially the single key whose hash is the address.
     pub config: ConfigResult,
     /// The active alert. Absent before the first raise or after an explicit clear.
@@ -79,11 +82,11 @@ impl AccountResult {
             address: to_hex(address.as_bytes()),
             exists: account.record != AccountRecord::default(),
             balance: account.record.balance.to_string(),
-            nonce: account.record.nonce.0,
+            nonce: account.record.nonce,
             config: ConfigResult::from(&account.config),
             alert: account.config.watcher.current().map(|alert| AlertResult {
                 level: alert.level().tag(),
-                level_set_at: alert.level_set_at(),
+                level_set_at: DecimalU64(alert.level_set_at()),
             }),
         }
     }
@@ -95,7 +98,7 @@ pub struct AlertResult {
     /// Delay tag 3 through 9 from `ledger_core::Delay`. Tag 8 means one week.
     pub level: u8,
     /// Unix seconds when the current level took effect.
-    pub level_set_at: u64,
+    pub level_set_at: DecimalU64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -183,27 +186,27 @@ pub struct InclusionResult {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ConfirmedBlock {
     pub hash: String,
-    pub height: u64,
-    pub depth: u64,
+    pub height: Height,
+    pub depth: DecimalU64,
 }
 
 impl ConfirmedBlock {
-    fn new(hash: BlockHash, Height(height): Height, tip: ChainTip) -> Result<Self, ApiError> {
+    fn new(hash: BlockHash, height: Height, tip: ChainTip) -> Result<Self, ApiError> {
         let depth = tip
             .height
             .0
-            .checked_sub(height)
+            .checked_sub(height.0)
             .and_then(|distance| distance.checked_add(1))
             .ok_or_else(|| ApiError::Internal {
                 reason: format!(
-                    "invalid depth for block at height {height} with tip at {}",
-                    tip.height.0
+                    "invalid depth for block at height {} with tip at {}",
+                    height.0, tip.height.0
                 ),
             })?;
         Ok(Self {
             hash: to_hex(hash.as_bytes()),
             height,
-            depth,
+            depth: DecimalU64(depth),
         })
     }
 }
@@ -211,7 +214,7 @@ impl ConfirmedBlock {
 /// The last scheduled time in Unix seconds and any final outcome at this tip.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct DelayedResult {
-    pub release_time: u64,
+    pub release_time: DecimalU64,
     /// Null until a release block decides the transfer. See ACCOUNT_TX_DESIGN.md §4.4.
     pub outcome: Option<ReleaseOutcomeName>,
     /// Null unless the release was rejected.
@@ -240,7 +243,7 @@ impl DelayedResult {
             ),
         };
         Ok(Self {
-            release_time: status.release_time,
+            release_time: DecimalU64(status.release_time),
             outcome,
             reason,
             release_block,
@@ -328,7 +331,7 @@ pub struct BodyResult {
     /// Account issuing the action.
     pub sender: Address,
     /// Sender nonce consumed by the action.
-    pub nonce: u64,
+    pub nonce: Nonce,
     /// Maximum price per gas unit in decimal.
     pub price: String,
     /// Maximum priority fee per gas unit in decimal.
@@ -345,7 +348,7 @@ impl From<&ActionBody> for BodyResult {
         Self {
             version: body.version,
             sender: body.sender,
-            nonce: body.nonce.0,
+            nonce: body.nonce,
             price: body.price.to_string(),
             priority: body.priority.to_string(),
             metadata: body.metadata,
@@ -438,12 +441,12 @@ impl From<FinalRelease> for ReleaseResult {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct BlockResult {
     pub hash: String,
-    pub height: u64,
+    pub height: Height,
     pub parent_hash: String,
     /// The block's timestamp, in seconds since the Unix epoch.
-    pub timestamp: u64,
+    pub timestamp: DecimalU64,
     /// The gas of the block's transactions.
-    pub gas_used: u64,
+    pub gas_used: GasAmount,
     /// The block's base price, per unit of gas.
     pub base_price: String,
     pub reward_address: String,
@@ -494,10 +497,10 @@ impl BlockResult {
         let header = &block.stored.header;
         Ok(Self {
             hash: to_hex(block.hash.as_bytes()),
-            height: block.stored.height.0,
+            height: block.stored.height,
             parent_hash: to_hex(header.parent_hash.as_bytes()),
-            timestamp: header.timestamp,
-            gas_used: header.gas_used.0,
+            timestamp: DecimalU64(header.timestamp),
+            gas_used: header.gas_used,
             base_price: header.base_price.to_string(),
             reward_address: to_hex(header.reward_address.as_bytes()),
             tx_list_commitment: to_hex(header.tx_list_commitment.as_bytes()),

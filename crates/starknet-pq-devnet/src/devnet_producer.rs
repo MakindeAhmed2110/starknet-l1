@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use ledger_core::{Digest, TransactionVersion};
 use starknet_pq_api::api_server::{ApiLimits, ApiServer};
 use starknet_pq_api::aux_calls::{AuxCalls, TargetName};
+use starknet_pq_api::decimal_u64::DecimalU64;
 use starknet_pq_api::mining_counters::MiningCounters;
 use starknet_pq_api::mining_credential::MiningAuth;
 use starknet_pq_api::mining_server::{MiningLimits, MiningServer, serve_mining};
@@ -497,13 +498,13 @@ const TX_VERSIONS: &[u8] = &[TransactionVersion::V1.number()];
 pub fn api_network_info(params: &ChainParams) -> NetworkInfo {
     NetworkInfo {
         api_version: API_VERSION,
-        network_id: params.network.0,
+        network_id: params.network,
         genesis_hash: params.genesis().hash(),
         schemes: params.schemes.iter().map(SignatureScheme::tag).collect(),
         tx_versions: TX_VERSIONS,
-        block_interval_secs: params.block_interval_secs,
-        max_future_timestamp_secs: MAX_FUTURE_TIMESTAMP_SECS,
-        funded_accounts: Some(params.num_funded_accounts),
+        block_interval_secs: DecimalU64(params.block_interval_secs),
+        max_future_timestamp_secs: DecimalU64(MAX_FUTURE_TIMESTAMP_SECS),
+        funded_accounts: Some(DecimalU64(params.num_funded_accounts)),
         // An empty value is a build that was given no commit.
         node_commit: NODE_COMMIT.filter(|commit| !commit.is_empty()),
         delay_params: DelayParamsInfo::new(&params.delay_params()),

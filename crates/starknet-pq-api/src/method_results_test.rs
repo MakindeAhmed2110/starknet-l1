@@ -1,7 +1,9 @@
+use std::collections::BTreeSet;
+
 use ledger_core::transaction_kinds::ACTION_HASH_TAG;
 use ledger_core::{
-    AccountPolicy, Delay, GasAmount, GasPrice, METADATA_BYTES, Metadata, NetworkId, PublicKey,
-    RoleLists, SignatureScheme, TransactionVersion, TripletIndex,
+    AccountPolicy, BoundedVec, Delay, GasAmount, GasPrice, LogicalKey, METADATA_BYTES, Metadata,
+    NetworkId, PublicKey, RoleLists, SignatureScheme, TransactionVersion, Triplet, TripletIndex,
 };
 use ledger_core::{Decode, decode_exact};
 use proptest::prelude::*;
@@ -21,7 +23,10 @@ use starknet_pq_pow::compact_target::CompactTarget;
 use starknet_pq_pow::work::Work;
 
 use super::*;
+use crate::api_error::Role;
+use crate::config_result::PendingChangeResult;
 use crate::hex_param::from_hex;
+use crate::network_info::{API_VERSION, DelayParamsInfo, NetworkInfo};
 
 fn hex_of(byte: u8) -> String {
     format!("0x{}", format!("{byte:02x}").repeat(32))
@@ -65,11 +70,11 @@ fn amounts_and_prices_are_decimal_strings_up_to_the_largest() {
     assert_eq!(
         serde_json::to_value(AccountResult::new(Address(Digest([4; 32])), &account)).unwrap(),
         json!({
-            "tip": {"hash": hex_of(0xaa), "height": 7},
+            "tip": {"hash": hex_of(0xaa), "height": "7"},
             "address": hex_of(4),
             "exists": true,
             "balance": "340282366920938463463374607431768211455",
-            "nonce": u64::MAX,
+            "nonce": "18446744073709551615",
             "config": ConfigResult::from(&ConfigAtTip::default()),
             "alert": null,
         })
@@ -83,8 +88,8 @@ fn amounts_and_prices_are_decimal_strings_up_to_the_largest() {
         serde_json::to_value(tip_result).unwrap(),
         json!({
             "hash": hex_of(0xaa),
-            "height": 7,
-            "timestamp": 1_764_750_000u64,
+            "height": "7",
+            "timestamp": "1764750000",
             "next_base_price": "340282366920938463463374607431768211455",
         })
     );
@@ -100,7 +105,7 @@ fn an_address_without_a_record_does_not_exist() {
     let result = serde_json::to_value(AccountResult::new(Address::default(), &account)).unwrap();
     assert_eq!(result["exists"], json!(false));
     assert_eq!(result["balance"], json!("0"));
-    assert_eq!(result["nonce"], json!(0));
+    assert_eq!(result["nonce"], json!("0"));
     assert_eq!(result.get("pool_tx"), None);
     // A record with a nonce and no balance exists: the account spent all it had.
     let spent = AccountAtTip {
@@ -130,13 +135,13 @@ fn test_an_account_shows_its_current_alert_until_cleared() {
         .watcher
         .transition(Delay::TwoHours, 1_000_030)
         .unwrap();
-    assert_eq!(alert(&account), json!({"level":3,"level_set_at":1_000_030}));
+    assert_eq!(alert(&account), json!({"level":3,"level_set_at":"1000030"}));
     account
         .config
         .watcher
         .transition(Delay::SixHours, 1_000_031)
         .unwrap();
-    assert_eq!(alert(&account), json!({"level":4,"level_set_at":1_000_031}));
+    assert_eq!(alert(&account), json!({"level":4,"level_set_at":"1000031"}));
     account
         .config
         .watcher
@@ -190,9 +195,9 @@ fn status_reports_only_canonical_inclusion_at_the_observed_tip() {
         };
         serde_json::to_value(TxStatusResult::new(TxHash(Digest([5; 32])), status).unwrap()).unwrap()
     };
-    let tip_ref = json!({"hash": hex_of(0xaa), "height": 10});
+    let tip_ref = json!({"hash": hex_of(0xaa), "height": "10"});
     assert_eq!(status(None), json!({"tip": tip_ref, "inclusion": null}));
-    for (height, depth) in [(10, 1), (7, 4)] {
+    for (height, depth) in [(10, "1"), (7, "4")] {
         assert_eq!(
             status(Some(TxInclusion {
                 block_hash: BlockHash(Digest([6; 32])),
@@ -201,7 +206,7 @@ fn status_reports_only_canonical_inclusion_at_the_observed_tip() {
             })),
             json!({
                 "tip": tip_ref,
-                "inclusion": {"hash": hex_of(6), "height": height, "position": 2, "depth": depth},
+                "inclusion": {"hash": hex_of(6), "height": height.to_string(), "position": 2, "depth": depth},
                 "delayed": null,
             })
         );
@@ -224,13 +229,16 @@ fn test_an_included_transfer_that_waits_shows_where_it_stands() {
             })),
         };
         let result = TxStatusResult::new(TxHash(Digest([5; 32])), status).unwrap();
-        assert_eq!(result.inclusion.as_ref().unwrap().block.depth, 4);
+        assert_eq!(
+            result.inclusion.as_ref().unwrap().block.depth,
+            DecimalU64(4)
+        );
         serde_json::to_value(result).unwrap()["delayed"].clone()
     };
     let shown = [
         (
             DelayedState::Waiting,
-            json!({"outcome": null, "reason": null, "release_time": 1_764_750_120_u64,
+            json!({"outcome": null, "reason": null, "release_time": "1764750120",
                 "release_block": null}),
         ),
         (
@@ -238,8 +246,8 @@ fn test_an_included_transfer_that_waits_shows_where_it_stands() {
                 block_hash: BlockHash(Digest([9; 32])),
                 height: Height(9),
             },
-            json!({"outcome": "accepted", "reason": null, "release_time": 1_764_750_120_u64,
-                "release_block": {"hash": hex_of(9), "height": 9, "depth": 2}}),
+            json!({"outcome": "accepted", "reason": null, "release_time": "1764750120",
+                "release_block": {"hash": hex_of(9), "height": "9", "depth": "2"}}),
         ),
         (
             DelayedState::Dropped {
@@ -248,7 +256,7 @@ fn test_an_included_transfer_that_waits_shows_where_it_stands() {
                 height: Height(9),
             },
             json!({"outcome": "rejected", "reason": "insufficient_funds",
-                "release_time": 1_764_750_120_u64, "release_block": {"hash": hex_of(9), "height": 9, "depth": 2}}),
+                "release_time": "1764750120", "release_block": {"hash": hex_of(9), "height": "9", "depth": "2"}}),
         ),
         (
             DelayedState::Dropped {
@@ -256,8 +264,8 @@ fn test_an_included_transfer_that_waits_shows_where_it_stands() {
                 block_hash: BlockHash(Digest([9; 32])),
                 height: Height(9),
             },
-            json!({"outcome": "rejected", "reason": "canceled", "release_time": 1_764_750_120_u64,
-                "release_block": {"hash": hex_of(9), "height": 9, "depth": 2}}),
+            json!({"outcome": "rejected", "reason": "canceled", "release_time": "1764750120",
+                "release_block": {"hash": hex_of(9), "height": "9", "depth": "2"}}),
         ),
     ];
     for (state, expected) in shown {
@@ -350,7 +358,7 @@ fn test_a_body_that_is_not_a_transfer_shows_what_its_action_carries() {
     assert_eq!(
         serde_json::to_value(BodyResult::from(&alert)).unwrap(),
         json!({
-            "version":1, "sender":hex_of(7),"nonce":3,"price":"30","priority":"2","action":"alert","level":4,"metadata":null
+            "version":1, "sender":hex_of(7),"nonce":"3","price":"30","priority":"2","action":"alert","level":4,"metadata":null
         })
     );
 }
@@ -472,10 +480,10 @@ fn a_block_lists_its_hashes_and_its_bodies_only_when_asked() {
     let tx_hash = to_hex(body.action_hash(NetworkId(1)).as_bytes());
     let without = json!({
         "hash": hex_of(0xbb),
-        "height": 12,
+        "height": "12",
         "parent_hash": hex_of(1),
-        "timestamp": 1_764_750_000u64,
-        "gas_used": 52_048,
+        "timestamp": "1764750000",
+        "gas_used": "52048",
         "base_price": u128::MAX.to_string(),
         "reward_address": hex_of(3),
         "tx_list_commitment": hex_of(2),
@@ -501,7 +509,7 @@ fn a_block_lists_its_hashes_and_its_bodies_only_when_asked() {
     with["tx_entries"][0]["body"] = json!({
         "version": 1,
         "sender": hex_of(7),
-        "nonce": 3,
+        "nonce": "3",
         "price": "30",
         "priority": "2",
         "action":"transfer","triplet_index":0,"transfers": [
@@ -1035,6 +1043,214 @@ const BODIES: BlockParts = BlockParts {
     raw: false,
     releases: false,
 };
+
+/// The names of the fields of `value`, at any depth, that hold a JSON number or a list of
+/// them, into `number_fields`, and of every field into `all_fields`.
+fn collect_fields(
+    value: &Value,
+    number_fields: &mut BTreeSet<String>,
+    all_fields: &mut BTreeSet<String>,
+) {
+    match value {
+        Value::Object(fields) => {
+            for (name, field) in fields {
+                all_fields.insert(name.clone());
+                let holds_a_number = match field {
+                    Value::Number(_) => true,
+                    Value::Array(items) => items.iter().any(Value::is_number),
+                    _ => false,
+                };
+                if holds_a_number {
+                    number_fields.insert(name.clone());
+                }
+                collect_fields(field, number_fields, all_fields);
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                collect_fields(item, number_fields, all_fields);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The fields the API writes as JSON numbers: each is 32 bits or fewer, or an index or a
+/// count of a list that short. Every other integer is a decimal string.
+const NUMBER_FIELDS: [&str; 14] = [
+    "actual",
+    "delay",
+    "expected",
+    "level",
+    "owner_threshold",
+    "position",
+    "scheme_type",
+    "schemes",
+    "signature_index",
+    "threshold_as_guardian",
+    "threshold_as_watcher",
+    "triplet_index",
+    "tx_versions",
+    "version",
+];
+
+/// The fields wider than 32 bits that the results of this test hold, none of which is a
+/// number.
+const WIDE_FIELDS: [&str; 26] = [
+    "amount",
+    "balance",
+    "base_price",
+    "block_interval_secs",
+    "block_release_gas_limit",
+    "depth",
+    "expected_activation_at",
+    "expected_nonce",
+    "funded_accounts",
+    "gas_used",
+    "height",
+    "level_set_at",
+    "lowering_allowed_at",
+    "max_alert_tip",
+    "max_config_change_tip",
+    "max_future_timestamp_secs",
+    "network_id",
+    "next_base_price",
+    "nonce",
+    "own_due_time",
+    "price",
+    "priority",
+    "release_time",
+    "replacement_allowed_at",
+    "requested_at",
+    "timestamp",
+];
+
+#[test]
+fn test_no_result_writes_an_integer_wider_than_32_bits_as_a_json_number() {
+    let network = NetworkInfo {
+        api_version: API_VERSION,
+        network_id: NetworkId(u64::MAX),
+        genesis_hash: BlockHash(Digest([1; 32])),
+        schemes: vec![2],
+        tx_versions: &[1],
+        block_interval_secs: DecimalU64(60),
+        max_future_timestamp_secs: DecimalU64(7_200),
+        funded_accounts: Some(DecimalU64(8)),
+        node_commit: None,
+        delay_params: DelayParamsInfo {
+            max_config_change_tip: "1".to_owned(),
+            max_alert_tip: "2".to_owned(),
+            block_release_gas_limit: GasAmount(u64::MAX),
+        },
+    };
+    let tip_result = TipResult::from(TipWithHeader {
+        tip: tip(7),
+        header: header(),
+        next_base_price: GasPrice(1),
+    });
+    let mut account = AccountAtTip {
+        tip: tip(7),
+        record: AccountRecord::default(),
+        config: ConfigAtTip::default(),
+    };
+    account
+        .config
+        .watcher
+        .transition(Delay::TwoHours, 1_000_030)
+        .unwrap();
+    // A policy with every optional threshold set, so that each is written.
+    let proposed_policy = AccountPolicy::new(
+        BoundedVec::new(vec![LogicalKey::new(block_key(0xc1), None).unwrap()]).unwrap(),
+        BoundedVec::new(vec![Triplet::new(true, 1, Delay::TenMinutes).unwrap()]).unwrap(),
+        BoundedVec::new(vec![Triplet::new(false, 1, Delay::OneDay).unwrap()]).unwrap(),
+        Some(Address::from([3; 32])),
+        BoundedVec::new(vec![Address::from([4; 32])]).unwrap(),
+        Some(1),
+        Some(1),
+    )
+    .unwrap();
+    let pending_change = PendingChangeResult {
+        triplet_index: 0,
+        proposed_config: PolicyRef::Stored(&proposed_policy).into(),
+        requested_at: DecimalU64(1),
+        own_due_time: DecimalU64(2),
+        expected_activation_at: DecimalU64(3),
+    };
+    let status = TxStatus {
+        tip: tip(10),
+        inclusion: Some(TxInclusion {
+            block_hash: BlockHash(Digest([6; 32])),
+            height: Height(7),
+            position: 0,
+        }),
+        delayed: Ok(Some(DelayedStatus {
+            state: DelayedState::Released {
+                block_hash: BlockHash(Digest([9; 32])),
+                height: Height(9),
+            },
+            release_time: 1_764_750_120,
+        })),
+    };
+    let body = body();
+    let block = BlockContents {
+        bodies: Some(vec![Some(BlockBody {
+            body: body.clone(),
+            effect: None,
+        })]),
+        ..block_contents(vec![TxListEntry {
+            tx_hash: body.action_hash(NetworkId(1)),
+            keys: RoleLists::from_single_signers(Some(block_key(0xc1)), Some(block_key(0xc2))),
+        }])
+    };
+    let errors = [
+        ApiError::NonceExpired {
+            expected_nonce: Nonce(u64::MAX),
+        },
+        ApiError::ChangeReplacementTooEarly {
+            replacement_allowed_at: 410,
+        },
+        ApiError::AlertLoweringTooEarly {
+            lowering_allowed_at: 8_000,
+        },
+        ApiError::TipMoved { tip: tip(7).into() },
+        ApiError::InvalidSignature {
+            role: Role::Owner,
+            signature_index: 1,
+        },
+        ApiError::SignatureCountMismatch {
+            role: Role::Owner,
+            expected: 2,
+            actual: 1,
+        },
+    ];
+    let mut results = vec![
+        serde_json::to_value(network).unwrap(),
+        serde_json::to_value(tip_result).unwrap(),
+        serde_json::to_value(AccountResult::new(Address::default(), &account)).unwrap(),
+        serde_json::to_value(pending_change).unwrap(),
+        serde_json::to_value(TxStatusResult::new(TxHash(Digest([5; 32])), status).unwrap())
+            .unwrap(),
+        serde_json::to_value(BlockResult::new(&block, BODIES).unwrap()).unwrap(),
+    ];
+    results.extend(errors.iter().map(|error| error.data().unwrap()));
+
+    let mut number_fields = BTreeSet::new();
+    let mut all_fields = BTreeSet::new();
+    for result in &results {
+        collect_fields(result, &mut number_fields, &mut all_fields);
+    }
+    assert_eq!(
+        number_fields,
+        NUMBER_FIELDS
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect()
+    );
+    // The results above hold every wide field, so none is missing from what was checked.
+    for name in WIDE_FIELDS {
+        assert!(all_fields.contains(name), "{name}");
+    }
+}
 
 /// What `spq_getBlock` asks for with `releases` alone.
 const RELEASES: BlockParts = BlockParts {

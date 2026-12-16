@@ -7,7 +7,7 @@ use jsonrpsee::core::RegisterMethodError;
 use jsonrpsee::types::error::ErrorCode;
 use jsonrpsee::types::{ErrorObjectOwned, Params};
 use ledger_core::{
-    ActionBodyError, AlertTransitionError, DecodeError, NetworkId, PolicyAction, PolicyChangeError,
+    ActionBodyError, AlertTransitionError, DecodeError, PolicyAction, PolicyChangeError,
     PreparationError, RoleListError, SchemeSet, SignaturePosition, SignatureScheme, SignerError,
     decode_exact,
 };
@@ -177,7 +177,7 @@ async fn get_block(
 fn refusal_error(
     refusal: Refusal,
     action: PolicyAction,
-    Nonce(expected_nonce): Nonce,
+    expected_nonce: Nonce,
     pool_tx: Option<TxHash>,
 ) -> ApiError {
     match refusal {
@@ -340,7 +340,7 @@ async fn submit_transaction(
         }
     })?;
     let action = transaction.body.payload.action();
-    let network = NetworkId(context.network.network_id);
+    let network = context.network.network_id;
     let enabled = SignatureScheme::ALL
         .into_iter()
         .filter(|scheme| context.network.schemes.contains(&scheme.tag()))

@@ -4,6 +4,7 @@ use core::fmt;
 #[cfg(feature = "serde")]
 use serde::{Serialize, Serializer};
 
+use crate::decimal_string_json::decimal_string_json;
 use crate::quantities::GAS_PRICE_BYTES;
 use crate::transaction::{NONCE_BYTES, TRANSFER_BYTES, have_positive_amounts};
 use crate::{
@@ -93,6 +94,8 @@ impl Decode for NetworkId {
         reader.read_u64().map(Self)
     }
 }
+
+decimal_string_json!(NetworkId);
 
 /// Maximum encoded action body. A full policy is larger than sixteen payments.
 pub const MAX_ACTION_BODY_BYTES: usize = 1

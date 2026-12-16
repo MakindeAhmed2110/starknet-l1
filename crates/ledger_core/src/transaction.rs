@@ -3,9 +3,8 @@
 
 use core::fmt;
 use core::ops::{Deref, DerefMut};
-#[cfg(feature = "serde")]
-use serde::{Serialize, Serializer};
 
+use crate::decimal_string_json::decimal_string_json;
 use crate::encoding::{BoundedVec, Decode, DecodeError, Encode, Reader};
 use crate::hash::{DIGEST_LEN, Digest};
 
@@ -131,18 +130,11 @@ impl Decode for Amount {
     }
 }
 
-#[cfg(feature = "serde")]
-/// The amount in base units, as a decimal string.
-impl Serialize for Amount {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_str(&self.0)
-    }
-}
+decimal_string_json!(Amount);
 
 /// An account's sequence number. It starts at zero and advances by one with every
 /// transaction of the account that executes; a transaction carries the nonce it expects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize), serde(transparent))]
 pub struct Nonce(pub u64);
 
 impl Deref for Nonce {
@@ -170,6 +162,8 @@ impl Decode for Nonce {
         reader.read_u64().map(Self)
     }
 }
+
+decimal_string_json!(Nonce);
 
 /// One transfer of a transaction: `amount` to `recipient`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

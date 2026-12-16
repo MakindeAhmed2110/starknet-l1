@@ -13,6 +13,33 @@ const WALLET_TX_VERSION = 1;
 const WAIT_MS = 180_000;
 let nextId = 1;
 
+/**
+ * The fields the node writes as decimal strings because they are 64 bits wide. The checks below
+ * compare and add them, and the signer takes a network ID and a nonce as numbers.
+ */
+const WIDE_FIELDS = new Set([
+  "network_id", "block_interval_secs", "max_future_timestamp_secs", "funded_accounts", "height", "timestamp",
+  "nonce", "depth", "gas_used", "release_time", "level_set_at", "requested_at", "own_due_time",
+  "expected_activation_at", "block_release_gas_limit",
+]);
+
+/** `value` with every wide field, at any depth, read from its decimal string as a number. */
+function withNumbers(value) {
+  if (Array.isArray(value)) return value.map(withNumbers);
+  if (typeof value !== "object" || value === null) return value;
+  return Object.fromEntries(
+    Object.entries(value).map(([name, field]) => {
+      if (!WIDE_FIELDS.has(name) || field === null) return [name, withNumbers(field)];
+      const read = Number(field);
+      check(
+        typeof field === "string" && /^(0|[1-9][0-9]*)$/.test(field) && Number.isSafeInteger(read),
+        `the node's ${name} is ${JSON.stringify(field)}, not a decimal string this script can hold`,
+      );
+      return [name, read];
+    }),
+  );
+}
+
 /** One JSON-RPC call; a refusal throws with its name and data. */
 async function call(method, params) {
   const response = await fetch(url, {
@@ -24,7 +51,7 @@ async function call(method, params) {
   if (answer.error !== undefined) {
     throw new Error(`${method}: ${answer.error.message} ${JSON.stringify(answer.error.data ?? "")}`);
   }
-  return answer.result;
+  return withNumbers(answer.result);
 }
 
 function check(condition, message) {

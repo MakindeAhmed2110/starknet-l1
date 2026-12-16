@@ -46,13 +46,13 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
     expect(
       parseNetwork({
         api_version: "0.2.0",
-        network_id: 1,
+        network_id: "1",
         genesis_hash: hash,
         schemes: [2],
         tx_versions: [1],
-        block_interval_secs: 60,
-        max_future_timestamp_secs: 60,
-        funded_accounts: 512,
+        block_interval_secs: "60",
+        max_future_timestamp_secs: "60",
+        funded_accounts: "512",
         node_commit: "1697780",
         delay_params: { max_alert_tip: "10", max_config_change_tip: "1" },
       }),
@@ -70,7 +70,7 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
     });
     // A node that reports no delays, or not both bounds in order, gives none.
     const offDevnet = parseNetwork({
-      network_id: 7,
+      network_id: "7",
       tx_versions: [1],
       schemes: [1],
       funded_accounts: null,
@@ -81,7 +81,7 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
   });
 
   it("requires enabled scheme IDs in wire order, even for one scheme", () => {
-    const network = { network_id: 1, tx_versions: [1] };
+    const network = { network_id: "1", tx_versions: [1] };
     expect(parseNetwork({ ...network, schemes: [1, 2, 3, 4] }).schemes).toEqual([
       "SLH-DSA-SHA2-128s", "SLH-BLAKE2s-128s", "SLH-BLAKE2s-128f", "SLH-DSA-SHA2-128f",
     ]);
@@ -91,16 +91,16 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
   });
 
   it("requires a strictly increasing list of one-byte transaction versions", () => {
-    expect(() => parseNetwork({ network_id: 1 })).toThrow(/transaction versions/);
+    expect(() => parseNetwork({ network_id: "1" })).toThrow(/transaction versions/);
     const allVersions = Array.from({ length: 256 }, (_, index) => index);
-    expect(parseNetwork({ network_id: 1, schemes: [2], tx_versions: allVersions }).txVersions).toEqual(allVersions);
+    expect(parseNetwork({ network_id: "1", schemes: [2], tx_versions: allVersions }).txVersions).toEqual(allVersions);
     for (const versions of [1, null, ["1"], [-1], [1.5], [256], [1, 1], [2, 1], [...allVersions, 256]]) {
-      expect(() => parseNetwork({ network_id: 1, tx_versions: versions })).toThrow(NodeApiError);
+      expect(() => parseNetwork({ network_id: "1", tx_versions: versions })).toThrow(NodeApiError);
     }
   });
 
   it("read a tip", () => {
-    expect(parseTip({ hash, height: 1234, timestamp: 1764750000, next_base_price: "25" })).toEqual({
+    expect(parseTip({ hash, height: "1234", timestamp: "1764750000", next_base_price: "25" })).toEqual({
       hash,
       height: 1234,
       timestamp: 1764750000,
@@ -108,44 +108,83 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
     });
   });
 
+  it("read a 64-bit integer only from its canonical decimal string, up to the largest a number holds exactly", () => {
+    const tip = { hash, height: "1234", timestamp: "1764750000", next_base_price: "25" };
+    const largestSafe = "9007199254740991";
+    expect(parseTip({ ...tip, height: largestSafe }).height).toBe(Number.MAX_SAFE_INTEGER);
+    expect(parseTip({ ...tip, height: "0" }).height).toBe(0);
+    for (const height of ["9007199254740992", "9007199254740993", "18446744073709551615"]) {
+      expect(() => parseTip({ ...tip, height })).toThrow("the node's tip height is larger than this wallet can hold");
+    }
+    // A JSON number, a decimal that is not canonical, and one longer than any u64 are not read.
+    for (const height of [1234, "07", "00", "+7", "-1", "1e3", "1.0", " 7", "", "0x10", null, undefined, "1".repeat(21)]) {
+      expect(() => parseTip({ ...tip, height })).toThrow("the node's tip height is not a whole number in decimal");
+    }
+    expect(() => parseTip({ ...tip, timestamp: 1764750000 })).toThrow(
+      "the node's tip timestamp is not a whole number in decimal",
+    );
+    expect(() => parseNetwork({ network_id: 1, tx_versions: [1], schemes: [2] })).toThrow(
+      "the node's network id is not a whole number in decimal",
+    );
+  });
+
+  it("leave out an optional 64-bit field that is not a canonical decimal string", () => {
+    const network = { network_id: "1", tx_versions: [1], schemes: [2] };
+    expect(parseNetwork({ ...network, block_interval_secs: "60" }).blockIntervalSecs).toBe(60);
+    for (const block_interval_secs of [60, "060", "9007199254740993", null]) {
+      expect(parseNetwork({ ...network, block_interval_secs }).blockIntervalSecs).toBeUndefined();
+    }
+    // So is the height of the tip an account was read at.
+    expect(parseAccount("0x01", { exists: true, balance: "5", nonce: "1", tip: { hash, height: 1234 } }).tipHeight)
+      .toBeUndefined();
+  });
+
   it("read the canonical account at its tip", () => {
     expect(
       parseAccount("0x01", {
-        tip: { hash, height: 1234 },
+        tip: { hash, height: "1234" },
         address: "0x01",
         exists: true,
         balance: "1000000",
-        nonce: 7,
+        nonce: "7",
       }),
     ).toEqual({ address: "0x01", exists: true, balance: "1000000", nonce: 7, tipHeight: 1234, tipHash: hash });
-    expect(parseAccount("0x02", { exists: false, balance: "0", nonce: 0 }).exists).toBe(false);
+    expect(parseAccount("0x02", { exists: false, balance: "0", nonce: "0" }).exists).toBe(false);
   });
 
   it("read a watchtower's alert, and none for an account that never raised one", () => {
-    const account = { exists: true, balance: "5", nonce: 1 };
-    expect(parseAccount("0x01", { ...account, alert: { level: 3, level_set_at: 1_000 } }).alert).toEqual({
+    const account = { exists: true, balance: "5", nonce: "1" };
+    expect(parseAccount("0x01", { ...account, alert: { level: 3, level_set_at: "1000" } }).alert).toEqual({
       level: 3,
       levelSetAt: 1_000,
     });
     expect(parseAccount("0x01", { ...account, alert: null }).alert).toBeUndefined();
     expect(parseAccount("0x01", account).alert).toBeUndefined();
-    expect(() => parseAccount("0x01", { ...account, alert: { level: "3", level_set_at: 1_000 } })).toThrow(
+    expect(() => parseAccount("0x01", { ...account, alert: { level: "3", level_set_at: "1000" } })).toThrow(
       NodeApiError,
     );
   });
 
   it("refuse an account whose amounts are not decimal strings", () => {
-    expect(() => parseAccount("0x01", { exists: true, balance: "1e15", nonce: 0 })).toThrow(NodeApiError);
-    expect(() => parseAccount("0x01", { exists: true, balance: 1000, nonce: 0 })).toThrow(NodeApiError);
-    expect(() => parseAccount("0x01", { exists: true, balance: "01", nonce: 0 })).toThrow(NodeApiError);
-    expect(() => parseAccount("0x01", { exists: true, balance: "5", nonce: -1 })).toThrow(NodeApiError);
+    expect(() => parseAccount("0x01", { exists: true, balance: "1e15", nonce: "0" })).toThrow(
+      "the node's balance is not a decimal amount",
+    );
+    expect(() => parseAccount("0x01", { exists: true, balance: 1000, nonce: "0" })).toThrow(
+      "the node's balance is not a decimal amount",
+    );
+    expect(() => parseAccount("0x01", { exists: true, balance: "01", nonce: "0" })).toThrow(
+      "the node's balance is not a decimal amount",
+    );
+    expect(() => parseAccount("0x01", { exists: true, balance: "5", nonce: "-1" })).toThrow(
+      "the node's nonce is not a whole number in decimal",
+    );
   });
 
   it("separates submission feedback from canonical inclusion", () => {
-    expect(parseStatus({ tip: { hash, height: 1 }, inclusion: null })).toEqual({ kind: "absent", tipHash: hash });
+    expect(parseStatus({ tip: { hash, height: "1" }, inclusion: null })).toEqual({ kind: "absent", tipHash: hash });
     expect(() => parseStatus({ tip: 7, inclusion: null })).toThrow("the node's status tip is not an object");
     expect(() => parseStatus({ tip: { hash: "nope" }, inclusion: null })).toThrow("the node's tip hash is not 0x hex");
-    expect(parseStatus({ inclusion: { hash, height: 1230, position: 3, depth: 5 }, delayed: null })).toEqual({
+    expect(parseStatus({ inclusion: { hash, height: "1230", position: 3, depth: "5" }, delayed: null })).toEqual({
       kind: "included", blockHash: hash, height: 1230, position: 3, depth: 5,
     });
     expect(parseSubmit({ hash, status: "waiting" })).toEqual({ kind: "accepted", hash, where: "waiting" });
@@ -153,14 +192,14 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
   });
 
   it("reads a delayed request and rejects inconsistent outcomes", () => {
-    const inclusion = { hash, height: 12, position: 3, depth: 5 };
-    const delayed = { outcome: null, reason: null, release_time: 7, release_block: null };
+    const inclusion = { hash, height: "12", position: 3, depth: "5" };
+    const delayed = { outcome: null, reason: null, release_time: "7", release_block: null };
     const included = { kind: "included", blockHash: hash, height: 12, position: 3, depth: 5 };
     expect(parseStatus({ inclusion, delayed })).toEqual({
       ...included,
       delayed: { state: "waiting", releaseTime: 7, reason: undefined },
     });
-    const release = { hash, height: 15, depth: 2 };
+    const release = { hash, height: "15", depth: "2" };
     const rejected = { ...delayed, outcome: "rejected", reason: "insufficient_funds", release_block: release };
     expect(parseStatus({ inclusion, delayed: rejected })).toEqual({
       ...included,
@@ -170,9 +209,11 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
       "the node's release block is not an object",
     );
     for (const invalid of [
-      { ...rejected, release_block: { depth: 2 } },
-      { ...rejected, release_block: { height: -1 } },
-      { ...rejected, release_time: "7" },
+      { ...rejected, release_block: { depth: "2" } },
+      { ...rejected, release_block: { height: "-1" } },
+      { ...rejected, release_block: { height: 15 } },
+      { ...rejected, release_time: 7 },
+      { ...rejected, release_time: "07" },
       { ...rejected, reason: null },
       { ...rejected, outcome: "accepted" },
       { ...rejected, release_block: null },
@@ -201,8 +242,8 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
   });
 
   it("reads a full pending proposal, its index and both deadlines", () => {
-    const pending = { triplet_index: 0, proposed_config: policy, requested_at: 100, own_due_time: 700, expected_activation_at: 7300 };
-    const account = { exists: true, balance: "1", nonce: 1, config: { in_force: policy, pending_change: pending } };
+    const pending = { triplet_index: 0, proposed_config: policy, requested_at: "100", own_due_time: "700", expected_activation_at: "7300" };
+    const account = { exists: true, balance: "1", nonce: "1", config: { in_force: policy, pending_change: pending } };
     expect(parseAccount(hash, account).config).toEqual({
       inForce: parsePolicy(policy),
       pendingChange: { tripletIndex: 0, proposedConfig: parsePolicy(policy), requestedAt: 100, ownDueTime: 700, expectedActivationAt: 7300 },
@@ -211,7 +252,7 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
   });
 
   it("reads the two tip caps together", () => {
-    const network = { network_id: 1, tx_versions: [1], schemes: [2] };
+    const network = { network_id: "1", tx_versions: [1], schemes: [2] };
     for (const delay_params of [null, [], { max_alert_tip: "1" }, { max_config_change_tip: "1" }]) {
       expect(parseNetwork({ ...network, delay_params }).delayParams).toBeUndefined();
     }
@@ -233,7 +274,7 @@ describe("NodeApi", () => {
   it("posts to the endpoint, with params by name and none where a method takes none", async () => {
     const { batches, urls, fetchImpl } = nodeFetch((method) =>
       method === "spq_getTip"
-        ? { result: { hash, height: 1, timestamp: 2, next_base_price: "1" } }
+        ? { result: { hash, height: "1", timestamp: "2", next_base_price: "1" } }
         : { result: { hash, status: "pool" } },
     );
     const api = new NodeApi(endpoint, fetchImpl);
@@ -248,7 +289,7 @@ describe("NodeApi", () => {
     const { batches, fetchImpl } = nodeFetch((_method, params) =>
       params?.address === "0x02"
         ? { error: { code: -32602, message: "not an address" } }
-        : { result: { exists: true, balance: "10", nonce: 1 } },
+        : { result: { exists: true, balance: "10", nonce: "1" } },
     );
     const accounts = await new NodeApi(endpoint, fetchImpl).accounts(["0x01", "0x02"]);
     expect(batches).toHaveLength(1);
@@ -267,13 +308,22 @@ describe("NodeApi", () => {
 
   it("takes a refusal as an answer, with its name and fields", async () => {
     const expired = nodeFetch(() => ({
-      error: { code: 10, message: "NONCE_EXPIRED", data: { expected_nonce: 7 } },
+      error: { code: 10, message: "NONCE_EXPIRED", data: { expected_nonce: "7" } },
     }));
     expect(await new NodeApi(endpoint, expired.fetchImpl).submit("0x00")).toEqual({
       kind: "refused",
       reason: "the account already used this nonce: its next is 7 (NONCE_EXPIRED)",
       code: "NONCE_EXPIRED",
       expectedNonce: 7,
+    });
+    // A nonce that is not a canonical decimal string is left out of the outcome and of its text.
+    const numberNonce = nodeFetch(() => ({
+      error: { code: 10, message: "NONCE_EXPIRED", data: { expected_nonce: 7 } },
+    }));
+    expect(await new NodeApi(endpoint, numberNonce.fetchImpl).submit("0x00")).toEqual({
+      kind: "refused",
+      reason: "the account already used this nonce: its next is (NONCE_EXPIRED)",
+      code: "NONCE_EXPIRED",
     });
     const margin = nodeFetch(() => ({
       error: { code: 26, message: "MARGIN_NOT_MET", data: { pool_tx: hash } },
@@ -313,7 +363,7 @@ describe("NodeApi", () => {
       reason: "the transaction does not decode (MALFORMED_TRANSACTION)",
       code: "MALFORMED_TRANSACTION",
     });
-    const ahead = nodeFetch(() => ({ error: { code: 11, message: "NONCE_AHEAD", data: { expected_nonce: 3 } } }));
+    const ahead = nodeFetch(() => ({ error: { code: 11, message: "NONCE_AHEAD", data: { expected_nonce: "3" } } }));
     expect(await new NodeApi(endpoint, ahead.fetchImpl).submit("0x00")).toEqual({
       kind: "refused",
       reason:
@@ -336,8 +386,8 @@ describe("NodeApi", () => {
   it("maps a malformed result to that address alone", async () => {
     const { fetchImpl } = nodeFetch((_method, params) =>
       params?.address === "0x02"
-        ? { result: { exists: true, balance: "1e15", nonce: 0 } }
-        : { result: { exists: true, balance: "10", nonce: 1 } },
+        ? { result: { exists: true, balance: "1e15", nonce: "0" } }
+        : { result: { exists: true, balance: "10", nonce: "1" } },
     );
     const accounts = await new NodeApi(endpoint, fetchImpl).accounts(["0x01", "0x02", "0x03"]);
     expect((accounts.get("0x01") as { balance: string }).balance).toBe("10");
@@ -354,7 +404,7 @@ describe("NodeApi", () => {
         ? { error: { code: -32603, message: "busy" } }
         : params?.hash === other
           ? { result: { inclusion: { hash, height: "not a number" }, delayed: null } }
-          : { result: { tip: { hash, height: 1 }, inclusion: null } },
+          : { result: { tip: { hash, height: "1" }, inclusion: null } },
     );
     const statuses = await new NodeApi(endpoint, fetchImpl).statuses([hash, other, third]);
     expect([...statuses.keys()]).toEqual([third]);
@@ -364,10 +414,10 @@ describe("NodeApi", () => {
   it("reads the release height from status without a second block lookup", async () => {
     const { batches, fetchImpl } = nodeFetch(() => ({
       result: {
-        inclusion: { hash, height: 12, position: 0, depth: 20 },
+        inclusion: { hash, height: "12", position: 0, depth: "20" },
         delayed: {
-          outcome: "accepted", reason: null, release_time: 1_000,
-          release_block: { height: 30, depth: 2 },
+          outcome: "accepted", reason: null, release_time: "1000",
+          release_block: { height: "30", depth: "2" },
         },
       },
     }));
@@ -381,7 +431,7 @@ describe("NodeApi", () => {
 
   it("splits a long list into batches of at most 50 calls, keeping the order", async () => {
     const { batches, fetchImpl } = nodeFetch((_method, params) => ({
-      result: { exists: true, balance: String(params?.address).slice(2), nonce: 0 },
+      result: { exists: true, balance: String(params?.address).slice(2), nonce: "0" },
     }));
     const addresses = Array.from({ length: 120 }, (_, index) => `0x${index + 1}`);
     const accounts = await new NodeApi(endpoint, fetchImpl).accounts(addresses);
@@ -526,7 +576,7 @@ describe("NodeApi.account", () => {
     const { fetchImpl } = nodeFetch((_method, params) =>
       params?.address === "0x02"
         ? { error: { code: -32602, message: "not an address" } }
-        : { result: { exists: true, balance: "10", nonce: 1 } },
+        : { result: { exists: true, balance: "10", nonce: "1" } },
     );
     const api = new NodeApi(endpoint, fetchImpl);
     expect(await api.account("0x01")).toEqual({
@@ -547,7 +597,7 @@ const PAYMENT = {
   version: 1,
   triplet_index: 0,
   sender: "0xfb4339ff0ef353c21c54172a49d29729a6460a05c386211f3ca9c4be1f0d4aa9",
-  nonce: 0,
+  nonce: "0",
   price: "2",
   priority: "1",
   action: "transfer",
@@ -561,15 +611,15 @@ const slotForPayment = { scheme_type: 2, public_key: hash };
 
 function parsedTx(body: typeof PAYMENT) {
   const { sender, nonce, price, priority, action, transfers } = body;
-  return { sender, nonce, price, priority, action, transfers, hash: txHash };
+  return { sender, nonce: Number(nonce), price, priority, action, transfers, hash: txHash };
 }
 
 const BLOCK_1 = {
   hash: "0xf59f2339cdf0034575f2364b4a1fb3c9b030bbcd91f640b2674398e3684a8a31",
-  height: 1,
+  height: "1",
   parent_hash: "0xb7ef3561cd8fd4e74b8469edfe95c1d090149e9866e9d454f21f84ebe608da93",
-  timestamp: 1796841337,
-  gas_used: 78408,
+  timestamp: "1796841337",
+  gas_used: "78408",
   base_price: "1",
   reward_address: "0x0000000000000000000000000000000000000000000000000000000000000001",
   tx_list_commitment: "0xc81dccc17ad39cd05e3b6b41b8a933dd8e56cfbe4bdcc2c5c36e83bd15858c3f",
@@ -638,7 +688,9 @@ describe("parseBlockTx", () => {
 
   it("refuses a body that lacks a field or whose fields are malformed", () => {
     expect(() => parseBlockTx(entry({ ...PAYMENT, sender: null }))).toThrow("the node's sender is not 0x hex");
-    expect(() => parseBlockTx(entry({ ...PAYMENT, nonce: null }))).toThrow("the node's nonce is not a whole number");
+    expect(() => parseBlockTx(entry({ ...PAYMENT, nonce: null }))).toThrow(
+      "the node's nonce is not a whole number in decimal",
+    );
     expect(() => parseBlockTx(entry({ ...PAYMENT, price: null }))).toThrow("the node's price is not a decimal amount");
     expect(() => parseBlockTx(entry({ ...PAYMENT, priority: "1.5" }))).toThrow("the node's priority is not a decimal amount");
     // The largest u128 is accepted; one more, of the same 39 digits, and a 40-digit value are refused.
@@ -699,11 +751,11 @@ describe("NodeApi.blocks", () => {
   it("asks for each height by name in one batch, and tells a missing block from a failed read", async () => {
     const { batches, fetchImpl } = nodeFetch((_method, params) => {
       switch (params?.block_id) {
-        case 1:
+        case "1":
           return { result: BLOCK_1 };
-        case 2:
+        case "2":
           return { result: null };
-        case 3:
+        case "3":
           return { error: { code: -32603, message: "Internal error" } };
         default:
           // An answer for another height than the one asked.
@@ -713,10 +765,10 @@ describe("NodeApi.blocks", () => {
     const reads = await new NodeApi(endpoint, fetchImpl).blocks([1, 2, 3, 4], true);
     expect(batches).toHaveLength(1);
     expect(batches[0]?.map((call) => call.params)).toEqual([
-      { block_id: 1, bodies: true, releases: true },
-      { block_id: 2, bodies: true, releases: true },
-      { block_id: 3, bodies: true, releases: true },
-      { block_id: 4, bodies: true, releases: true },
+      { block_id: "1", bodies: true, releases: true },
+      { block_id: "2", bodies: true, releases: true },
+      { block_id: "3", bodies: true, releases: true },
+      { block_id: "4", bodies: true, releases: true },
     ]);
     expect([...reads.blocks.keys()]).toEqual([1]);
     expect(reads.blocks.get(1)?.hash).toBe(BLOCK_1.hash);

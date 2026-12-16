@@ -6,9 +6,8 @@
 
 use core::fmt;
 use core::num::NonZeroU128;
-#[cfg(feature = "serde")]
-use serde::{Serialize, Serializer};
 
+use crate::decimal_string_json::decimal_string_json;
 use crate::encoding::{Decode, DecodeError, Encode, Reader};
 use crate::transaction::Amount;
 
@@ -63,6 +62,8 @@ impl Decode for GasAmount {
     }
 }
 
+decimal_string_json!(GasAmount);
+
 /// Bytes of an encoded [`GasPrice`].
 pub const GAS_PRICE_BYTES: usize = 16;
 
@@ -108,13 +109,7 @@ impl Decode for GasPrice {
     }
 }
 
-#[cfg(feature = "serde")]
-/// The price in base units per unit of gas, as a decimal string.
-impl Serialize for GasPrice {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_str(&self.0)
-    }
-}
+decimal_string_json!(GasPrice);
 
 /// A [`GasPrice`] that is not zero, such as the least base price of a network.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

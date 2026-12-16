@@ -36,10 +36,10 @@ function accountJson(alert: unknown = null) {
     threshold_as_guardian: 1, threshold_as_watcher: 1 as number | null, watchers: [], guardian: null,
   };
   return {
-    tip: { hash: "0x" + "22".repeat(32), height: 119 },
+    tip: { hash: "0x" + "22".repeat(32), height: "119" },
     exists: true,
     balance: "1000000000",
-    nonce: 4,
+    nonce: "4",
     config: {
       in_force: policy,
       pending_change: null,
@@ -72,7 +72,7 @@ function node(account: unknown, error?: { code: number; message: string; data?: 
           ? { jsonrpc: "2.0", id: call.id, result: { hash: signed.hash, status: "pool" } }
           : { jsonrpc: "2.0", id: call.id, error }
         : call.method === "spq_getTip"
-          ? { jsonrpc: "2.0", id: call.id, result: { hash: "0x" + "22".repeat(32), height: 119, timestamp: 2_000, next_base_price: "1" } }
+          ? { jsonrpc: "2.0", id: call.id, result: { hash: "0x" + "22".repeat(32), height: "119", timestamp: "2000", next_base_price: "1" } }
           : { jsonrpc: "2.0", id: call.id, result: account },
     );
     return new Response(JSON.stringify(answers), { status: 200 });
@@ -161,7 +161,7 @@ describe("AlertSheet", () => {
   });
 
   it("blocks repeats and early lowering while allowing an increase", () => {
-    renderSheet({}, accountJson({ level: 4, level_set_at: 1000 }));
+    renderSheet({}, accountJson({ level: 4, level_set_at: "1000" }));
     expect(screen.getByLabelText("Clear alert")).toHaveProperty("disabled", true);
     expect(screen.getByLabelText(/Level 3/)).toHaveProperty("disabled", true);
     expect(screen.getByLabelText(/Level 4/)).toHaveProperty("disabled", true);
@@ -169,14 +169,14 @@ describe("AlertSheet", () => {
   });
 
   it("offers no level when a new alert is already at the maximum", () => {
-    renderSheet({}, accountJson({ level: 9, level_set_at: 1000 }));
+    renderSheet({}, accountJson({ level: 9, level_set_at: "1000" }));
     expect(screen.getByRole("button", { name: "Review" })).toHaveProperty("disabled", true);
   });
 
   it("shows the rejection of an early clear when sending unchecked", async () => {
     const previewAction = vi.fn().mockResolvedValue(preview);
     const signAction = vi.fn().mockResolvedValue(signed);
-    renderSheet({ previewAction, signAction }, accountJson({ level: 3, level_set_at: 1000 }), {
+    renderSheet({ previewAction, signAction }, accountJson({ level: 3, level_set_at: "1000" }), {
       checksOff: true, error: { code: 23, message: "ALERT_LOWERING_TOO_EARLY" },
     });
     fireEvent.click(screen.getByRole("radio", { name: "Clear alert" }));
@@ -188,7 +188,7 @@ describe("AlertSheet", () => {
   it("signs an explicit clear once the minimum duration has passed", async () => {
     const previewAction = vi.fn().mockResolvedValue(preview);
     const signAction = vi.fn().mockResolvedValue(signed);
-    const props = sheetProps({ previewAction, signAction }, accountJson({ level: 3, level_set_at: 1000 }));
+    const props = sheetProps({ previewAction, signAction }, accountJson({ level: 3, level_set_at: "1000" }));
     const api = props.api;
     vi.spyOn(api, "tip").mockResolvedValue({ hash: TOWER, height: 50, timestamp: 8200, nextBasePrice: "1" });
     render(<AlertSheet {...props} timestamp={8200} />);

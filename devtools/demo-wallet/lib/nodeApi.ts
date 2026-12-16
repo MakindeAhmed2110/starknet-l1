@@ -402,7 +402,7 @@ export class NodeApi {
    */
   async blocks(heights: number[], bodies: boolean): Promise<BlockReads> {
     const outcomes = await this.batch(
-      heights.map((height) => ({ method: "spq_getBlock", params: { block_id: height, bodies, releases: bodies } })),
+      heights.map((height) => ({ method: "spq_getBlock", params: { block_id: String(height), bodies, releases: bodies } })),
     );
     const reads: BlockReads = { blocks: new Map(), missing: [], failed: [], problem: undefined };
     const fail = (height: number, problem: string) => {
@@ -575,8 +575,8 @@ function refusal(error: NodeApiError): SubmitOutcome {
   const data = (typeof error.data === "object" && error.data !== null ? error.data : {}) as Record<string, unknown>;
   const code = REFUSAL_NAMES[error.code];
   const outcome: SubmitOutcome = { kind: "refused", reason: capped(refusalText(code, error.message, data)), code };
-  const expectedNonce = field(data, "expectedNonce");
-  if (typeof expectedNonce === "number") {
+  const expectedNonce = optionalDecimalNumber(field(data, "expectedNonce"));
+  if (expectedNonce !== undefined) {
     outcome.expectedNonce = expectedNonce;
   }
   const poolTx = field(data, "poolTx");
@@ -591,8 +591,8 @@ function refusal(error: NodeApiError): SubmitOutcome {
  * its detail is in `data`. A code the wallet does not know keeps the node's `message`.
  */
 function refusalText(code: string | undefined, message: string, data: Record<string, unknown>): string {
-  const expectedNonce = field(data, "expectedNonce");
-  const nonceText = typeof expectedNonce === "number" ? ` ${expectedNonce}` : "";
+  const expectedNonce = optionalDecimalNumber(field(data, "expectedNonce"));
+  const nonceText = expectedNonce !== undefined ? ` ${expectedNonce}` : "";
   switch (code) {
     case "MALFORMED_TRANSACTION":
       return `the transaction does not decode (${code})`;
@@ -663,21 +663,41 @@ function asNumber(value: unknown, what: string): number {
   return value;
 }
 
+/**
+ * Whether `value` is the canonical decimal string of a whole number, with at most `maxDigits`
+ * digits: the one form the node writes an integer wider than 32 bits in. The length is checked
+ * first, so a long answer is refused without the work of reading it.
+ */
+function isCanonicalDecimal(value: unknown, maxDigits: number): value is string {
+  return typeof value === "string" && value.length <= maxDigits && /^(0|[1-9][0-9]*)$/.test(value);
+}
+
+/** A `u64` has at most 20 decimal digits. */
+const MAX_U64_DIGITS = 20;
+
+/**
+ * `value` as a number: the node writes every 64-bit integer (a height, a time, a nonce, an
+ * amount of gas) as its canonical decimal string, since a JSON number is exact only up to 2^53.
+ * The wallet holds them as numbers, so one past that is refused, not rounded.
+ */
+function asDecimalNumber(value: unknown, what: string): number {
+  if (!isCanonicalDecimal(value, MAX_U64_DIGITS)) {
+    throw new NodeApiError(-32603, `the node's ${what} is not a whole number in decimal`, value);
+  }
+  const read = Number(value);
+  if (!Number.isSafeInteger(read)) {
+    throw new NodeApiError(-32603, `the node's ${what} is larger than this wallet can hold`, value);
+  }
+  return read;
+}
+
 /** The largest u128, the type of every amount and price the node sends, and its 39 digits. */
 const MAX_U128 = 2n ** 128n - 1n;
 const MAX_DECIMAL_DIGITS = 39;
 
-/**
- * `value`, a canonical decimal of at most `MAX_U128`. Its length is checked before it is read
- * as a number, so a long answer is refused without the work of parsing it.
- */
+/** `value`, a canonical decimal of at most `MAX_U128`. */
 function asDecimal(value: unknown, what: string): string {
-  if (
-    typeof value !== "string" ||
-    value.length > MAX_DECIMAL_DIGITS ||
-    !/^(0|[1-9]\d*)$/.test(value) ||
-    BigInt(value) > MAX_U128
-  ) {
+  if (!isCanonicalDecimal(value, MAX_DECIMAL_DIGITS) || BigInt(value) > MAX_U128) {
     throw new NodeApiError(-32603, `the node's ${what} is not a decimal amount`, value);
   }
   return value;
@@ -721,8 +741,13 @@ function hexList(list: unknown, what: string, maxLength: number): string[] {
   return cappedList(list, what, maxLength, (each) => asHex(each, what));
 }
 
-function optionalNumber(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isSafeInteger(value) ? value : undefined;
+/** An optional 64-bit field, a decimal string, or `undefined` if it is absent or malformed. */
+function optionalDecimalNumber(value: unknown): number | undefined {
+  try {
+    return asDecimalNumber(value, "optional number");
+  } catch {
+    return undefined;
+  }
 }
 
 function optionalString(value: unknown): string | undefined {
@@ -754,13 +779,13 @@ export function parseNetwork(value: unknown): NetworkInfo {
   const genesisHash = field(record, "genesisHash");
   return {
     apiVersion: optionalString(field(record, "apiVersion")),
-    networkId: asNumber(field(record, "networkId"), "network id"),
+    networkId: asDecimalNumber(field(record, "networkId"), "network id"),
     genesisHash: genesisHash === undefined || genesisHash === null ? undefined : asHex(genesisHash, "genesis hash"),
     schemes,
     txVersions,
-    blockIntervalSecs: optionalNumber(field(record, "blockIntervalSecs")),
-    maxFutureTimestampSecs: optionalNumber(field(record, "maxFutureTimestampSecs")),
-    fundedAccounts: optionalNumber(field(record, "fundedAccounts")),
+    blockIntervalSecs: optionalDecimalNumber(field(record, "blockIntervalSecs")),
+    maxFutureTimestampSecs: optionalDecimalNumber(field(record, "maxFutureTimestampSecs")),
+    fundedAccounts: optionalDecimalNumber(field(record, "fundedAccounts")),
     nodeCommit: optionalString(field(record, "nodeCommit")),
     delayParams: parseDelayParams(field(record, "delayParams")),
   };
@@ -786,8 +811,8 @@ export function parseTip(value: unknown): Tip {
   const record = asRecord(value, "tip");
   return {
     hash: asHex(field(record, "hash"), "tip hash"),
-    height: asNumber(field(record, "height"), "tip height"),
-    timestamp: asNumber(field(record, "timestamp"), "tip timestamp"),
+    height: asDecimalNumber(field(record, "height"), "tip height"),
+    timestamp: asDecimalNumber(field(record, "timestamp"), "tip timestamp"),
     nextBasePrice: asDecimal(field(record, "nextBasePrice"), "base price"),
   };
 }
@@ -799,9 +824,9 @@ export function parseAccount(address: string, value: unknown): AccountState {
     address,
     exists: field(record, "exists") === true,
     balance: asDecimal(field(record, "balance"), "balance"),
-    nonce: asNumber(field(record, "nonce"), "nonce"),
+    nonce: asDecimalNumber(field(record, "nonce"), "nonce"),
     tipHeight:
-      typeof tip === "object" && tip !== null ? optionalNumber((tip as Record<string, unknown>).height) : undefined,
+      typeof tip === "object" && tip !== null ? optionalDecimalNumber((tip as Record<string, unknown>).height) : undefined,
     tipHash:
       typeof tip === "object" && tip !== null && typeof (tip as Record<string, unknown>).hash === "string"
         ? asHex((tip as Record<string, unknown>).hash, "tip hash")
@@ -816,7 +841,7 @@ function parseAlert(value: unknown): AccountAlert | undefined {
   const record = asRecord(value, "alert");
   const level = asNumber(record.level, "alert level");
   if (level < 3 || level > 9) throw new NodeApiError(-32603, "invalid alert level", level);
-  return { level, levelSetAt: asNumber(field(record, "levelSetAt"), "alert start") };
+  return { level, levelSetAt: asDecimalNumber(field(record, "levelSetAt"), "alert start") };
 }
 
 function parseConfig(value: unknown): AccountConfig | undefined {
@@ -836,9 +861,9 @@ function parsePendingChange(value: unknown): PendingChange {
   return {
     tripletIndex: asNumber(field(record, "tripletIndex"), "triplet index"),
     proposedConfig: { ...proposed, keys: proposed.keys },
-    requestedAt: asNumber(field(record, "requestedAt"), "request time"),
-    ownDueTime: asNumber(field(record, "ownDueTime"), "base due time"),
-    expectedActivationAt: asNumber(field(record, "expectedActivationAt"), "expected activation"),
+    requestedAt: asDecimalNumber(field(record, "requestedAt"), "request time"),
+    ownDueTime: asDecimalNumber(field(record, "ownDueTime"), "base due time"),
+    expectedActivationAt: asDecimalNumber(field(record, "expectedActivationAt"), "expected activation"),
   };
 }
 
@@ -890,7 +915,7 @@ export function parsePolicy(value: unknown): ActivePolicy {
 function parseDelayed(value: unknown): DelayedStatus | undefined {
   if (value === null) return undefined;
   const record = asRecord(value, "delayed transfer");
-  const releaseTime = asNumber(field(record, "releaseTime"), "release time");
+  const releaseTime = asDecimalNumber(field(record, "releaseTime"), "release time");
   const releaseBlock = field(record, "releaseBlock");
   if (record.outcome === null && record.reason === null && releaseBlock === null) {
     return { state: "waiting", releaseTime, reason: undefined };
@@ -906,7 +931,7 @@ function parseDelayed(value: unknown): DelayedStatus | undefined {
       ? asName(record.reason, ["canceled", "insufficient_funds"] as const, "rejection reason")
       : undefined,
     releaseTime,
-    blockHeight: asNumber(block.height, "release height"),
+    blockHeight: asDecimalNumber(block.height, "release height"),
   };
 }
 
@@ -930,9 +955,9 @@ export function parseStatus(value: unknown): TxStatus {
   return {
     kind: "included",
     blockHash: asHex(inclusion.hash, "block hash"),
-    height: asNumber(inclusion.height, "block height"),
+    height: asDecimalNumber(inclusion.height, "block height"),
     position: asNumber(inclusion.position, "position"),
-    depth: asNumber(inclusion.depth, "depth"),
+    depth: asDecimalNumber(inclusion.depth, "depth"),
     ...(delayed === undefined ? {} : { delayed }),
   };
 }
@@ -971,7 +996,7 @@ export function parseBlockTx(value: unknown): BlockTx {
     hash: asHex(field(entry, "txHash"), "transaction hash"),
     ...(entry.effect === undefined ? {} : { effect: asName(entry.effect, ["paid", "delayed"] as const, "transfer effect") }),
     sender: asHex(field(record, "sender"), "sender"),
-    nonce: asNumber(field(record, "nonce"), "nonce"),
+    nonce: asDecimalNumber(field(record, "nonce"), "nonce"),
     price: asDecimal(field(record, "price"), "price"),
     priority: asDecimal(field(record, "priority"), "priority"),
     action,
@@ -1010,10 +1035,10 @@ export function parseBlock(value: unknown): BlockInfo {
   }
   return {
     hash: asHex(field(record, "hash"), "block hash"),
-    height: asNumber(field(record, "height"), "block height"),
+    height: asDecimalNumber(field(record, "height"), "block height"),
     parentHash: asHex(field(record, "parentHash"), "parent hash"),
-    timestamp: asNumber(field(record, "timestamp"), "block timestamp"),
-    gas: asNumber(field(record, "gasUsed"), "block gas"),
+    timestamp: asDecimalNumber(field(record, "timestamp"), "block timestamp"),
+    gas: asDecimalNumber(field(record, "gasUsed"), "block gas"),
     basePrice: asDecimal(field(record, "basePrice"), "base price"),
     rewardAddress: asHex(field(record, "rewardAddress"), "reward address"),
     txHashes,

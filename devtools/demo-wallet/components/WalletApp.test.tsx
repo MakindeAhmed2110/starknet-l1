@@ -77,7 +77,7 @@ function fakeBlock(height: number): unknown {
             {
               hash: delayedHash,
               sender,
-              nonce: 3,
+              nonce: "3",
               price: "2",
               priority: "1",
               action: { transfers: [{ recipient: releaseRecipient, amount: "700" }] },
@@ -89,7 +89,7 @@ function fakeBlock(height: number): unknown {
           {
             hash: "0x" + "77".repeat(32),
             sender,
-            nonce: 4,
+            nonce: "4",
             price: "2",
             priority: "1",
             action: { transfers: [{ recipient: watchedAddress, amount: "2500000" }] },
@@ -98,11 +98,11 @@ function fakeBlock(height: number): unknown {
       : [];
   return {
     hash: blockHash(height),
-    height,
+    height: String(height),
     // Genesis has no parent; its field holds a hash all the same.
     parent_hash: height === 0 ? "0x" + "ff".repeat(32) : blockHash(height - 1),
-    timestamp: Math.floor(Date.now() / 1_000) - (chainTip - height) * 60,
-    gas_used: 53_128 * transactions.length,
+    timestamp: String(Math.floor(Date.now() / 1_000) - (chainTip - height) * 60),
+    gas_used: String(53_128 * transactions.length),
     base_price: "1",
     reward_address: "0x" + "00".repeat(31) + "01",
     tx_list_commitment: "0x" + "00".repeat(32),
@@ -252,25 +252,25 @@ function answer(method: string, params: Record<string, unknown> | undefined): un
     case "spq_getNetwork":
       return {
         api_version: "0.2.0",
-        network_id: 1,
+        network_id: "1",
         genesis_hash: "0x" + "11".repeat(32),
         schemes: [2],
         tx_versions: txVersions,
-        block_interval_secs: 60,
-        max_future_timestamp_secs: 60,
-        funded_accounts: fundedAccounts,
+        block_interval_secs: "60",
+        max_future_timestamp_secs: "60",
+        funded_accounts: String(fundedAccounts),
         node_commit: null,
         ...(delayParams === undefined ? {} : { delay_params: delayParams }),
       };
     case "spq_getTip":
-      return { hash: tipHash, height: chainTip, timestamp: Math.floor(Date.now() / 1_000), next_base_price: "1" };
+      return { hash: tipHash, height: String(chainTip), timestamp: String(Math.floor(Date.now() / 1_000)), next_base_price: "1" };
     case "spq_getAccount":
       return {
-        tip: { hash: tipHash, height: chainTip },
+        tip: { hash: tipHash, height: String(chainTip) },
         address: params?.address,
         exists: true,
         balance: accountBalance,
-        nonce: 0,
+        nonce: "0",
         alert: alerts[String(params?.address)] ?? null,
         config: {
           pending_change: pendingChange,
@@ -279,13 +279,17 @@ function answer(method: string, params: Record<string, unknown> | undefined): un
       };
     case "spq_getTransactionStatus":
       return delayedAt !== undefined && delayedStatus === "included" && params?.hash === delayedHash
-        ? { tip: { hash: tipHash, height: chainTip }, inclusion: { hash: blockHash(delayedAt), height: delayedAt, position: 0, depth: chainTip - delayedAt + 1 }, delayed: { release_time: 1000, release_block: { height: releaseHeight ?? chainTip, hash: blockHash(releaseHeight ?? chainTip), depth: 1 }, outcome: "accepted", reason: null } }
-        : { tip: { hash: tipHash, height: chainTip }, inclusion: null };
-    case "spq_getBlock":
+        ? { tip: { hash: tipHash, height: String(chainTip) }, inclusion: { hash: blockHash(delayedAt), height: String(delayedAt), position: 0, depth: String(chainTip - delayedAt + 1) }, delayed: { release_time: "1000", release_block: { height: String(releaseHeight ?? chainTip), hash: blockHash(releaseHeight ?? chainTip), depth: "1" }, outcome: "accepted", reason: null } }
+        : { tip: { hash: tipHash, height: String(chainTip) }, inclusion: null };
+    case "spq_getBlock": {
+      // A height is asked for as its decimal string; a number is no block id.
+      const blockId = params?.block_id;
+      const height = typeof blockId === "string" && /^(0|[1-9][0-9]*)$/.test(blockId) ? Number(blockId) : undefined;
       // Unless asked for, no blocks: the chain panel stays empty, which most flows do not look at.
-      return servesBlocks && typeof params?.block_id === "number" && params.block_id <= chainTip && !missingHeights.has(params.block_id)
-        ? fakeBlock(params.block_id)
+      return servesBlocks && height !== undefined && height <= chainTip && !missingHeights.has(height)
+        ? fakeBlock(height)
         : null;
+    }
     default:
       throw new Error(`the fake node has no ${method}`);
   }
@@ -493,9 +497,9 @@ describe("WalletApp", () => {
     pendingChange = {
       triplet_index: 0,
       proposed_config: { ...policy, watchers: ["0x" + (504).toString(16).padStart(64, "0")] },
-      requested_at: now,
-      own_due_time: now + 600,
-      expected_activation_at: now + 600,
+      requested_at: String(now),
+      own_due_time: String(now + 600),
+      expected_activation_at: String(now + 600),
     };
     render(<WalletApp />);
     const note = await screen.findByText((_, element) => element?.tagName === "P" && /^Pending change/.test(element.textContent ?? ""));
@@ -546,7 +550,7 @@ describe("WalletApp", () => {
     delayParams = FULL_DELAY_PARAMS;
     followedTowers = [tower];
     const now = Math.floor(Date.now() / 1_000);
-    alerts = { [tower]: { level: 3, level_set_at: now } };
+    alerts = { [tower]: { level: 3, level_set_at: String(now) } };
     render(<WalletApp />);
     await screen.findByText("250,000");
     // The tip has not moved: one read of the account, and the watchtower's with it.
@@ -566,7 +570,7 @@ describe("WalletApp", () => {
     delayParams = FULL_DELAY_PARAMS;
     followedTowers = [tower];
     const now = Math.floor(Date.now() / 1_000);
-    alerts = { [tower]: { level: 3, level_set_at: now } };
+    alerts = { [tower]: { level: 3, level_set_at: String(now) } };
     render(<WalletApp />);
     // A poll reads the account, which names the watchtower; the poll of the next tip reads it.
     await screen.findByText("250,000");

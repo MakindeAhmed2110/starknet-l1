@@ -65,8 +65,8 @@ function fakeNodeFetch(submitResponse: () => Response): typeof fetch {
       id: call.id,
       result:
         call.method === "spq_getTip"
-          ? { hash: "0x" + "22".repeat(32), height: 10, timestamp: 1_764_750_000, next_base_price: "1" }
-          : { exists: true, balance: faucetState.balance, nonce: faucetState.nonce },
+          ? { hash: "0x" + "22".repeat(32), height: "10", timestamp: "1764750000", next_base_price: "1" }
+          : { exists: true, balance: faucetState.balance, nonce: String(faucetState.nonce) },
     }));
     return new Response(JSON.stringify(answers), { status: 200 });
   }) as typeof fetch;

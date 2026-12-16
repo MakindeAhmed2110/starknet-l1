@@ -10,11 +10,15 @@ use super::*;
 fn a_refusal_carries_the_nonce_and_the_pool_transaction_of_the_turn_that_refused() {
     assert_eq!(
         refusal_error(Refusal::Expired, PolicyAction::Alert, Nonce(7), None),
-        ApiError::NonceExpired { expected_nonce: 7 }
+        ApiError::NonceExpired {
+            expected_nonce: Nonce(7)
+        }
     );
     assert_eq!(
         refusal_error(Refusal::NonceAhead, PolicyAction::Alert, Nonce(7), None),
-        ApiError::NonceAhead { expected_nonce: 7 }
+        ApiError::NonceAhead {
+            expected_nonce: Nonce(7)
+        }
     );
     assert_eq!(
         refusal_error(

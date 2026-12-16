@@ -70,7 +70,7 @@ function node(
     }[];
     const answers = calls.map((call) => {
       if (call.method === "spq_getTransactionStatus") {
-        return { jsonrpc: "2.0", id: call.id, result: { tip: { hash: "0x" + "22".repeat(32), height: 119 }, inclusion: null } };
+        return { jsonrpc: "2.0", id: call.id, result: { tip: { hash: "0x" + "22".repeat(32), height: "119" }, inclusion: null } };
       }
       if (call.method === "spq_submitTransaction") {
         submit.submitted?.push(String(call.params?.transaction));
@@ -83,10 +83,10 @@ function node(
         id: call.id,
         result:
           call.params?.address === me.address
-            ? { tip: { hash: "0x" + "22".repeat(32), height: 119 }, exists: true, balance: "999893903", nonce: 2 }
+            ? { tip: { hash: "0x" + "22".repeat(32), height: "119" }, exists: true, balance: "999893903", nonce: "2" }
             : newAccounts.has(String(call.params?.address))
-              ? { tip: { hash: "0x" + "22".repeat(32), height: 119 }, exists: false, balance: "0", nonce: 0 }
-              : { tip: { hash: "0x" + "22".repeat(32), height: 119 }, exists: true, balance: "5", nonce: 0 },
+              ? { tip: { hash: "0x" + "22".repeat(32), height: "119" }, exists: false, balance: "0", nonce: "0" }
+              : { tip: { hash: "0x" + "22".repeat(32), height: "119" }, exists: true, balance: "5", nonce: "0" },
       };
     });
     return new Response(JSON.stringify(answers), { status: 200 });
@@ -524,7 +524,7 @@ describe("SendSheet on an account with a guardian", () => {
     pending_change: null,
     transfers_blocked: false,
   });
-  const tip = { hash: "0x" + "22".repeat(32), height: 119 };
+  const tip = { hash: "0x" + "22".repeat(32), height: "119" };
 
   /** A node where the guarded account waits 10 min, and its guardian has a config unless `missingConfig`. */
   function guardedNode(missingConfig = false, submit: { error?: { code: number; message: string; data?: unknown } } = {}) {
@@ -542,10 +542,10 @@ describe("SendSheet on an account with a guardian", () => {
         const address = call.params?.address;
         const result =
           address === guarded.address
-            ? { tip, exists: true, balance: "1000000", nonce: 4, config: configOf(policy("0x" + "aa".repeat(32), 1, guardianAddress)) }
+            ? { tip, exists: true, balance: "1000000", nonce: "4", config: configOf(policy("0x" + "aa".repeat(32), 1, guardianAddress)) }
             : address === guardianAddress
-              ? { tip, exists: true, balance: "5", nonce: 9, config: missingConfig ? null : configOf(policy("0x" + "cc".repeat(32), 0, null)) }
-              : { tip, exists: true, balance: "5", nonce: 0, config: null };
+              ? { tip, exists: true, balance: "5", nonce: "9", config: missingConfig ? null : configOf(policy("0x" + "cc".repeat(32), 0, null)) }
+              : { tip, exists: true, balance: "5", nonce: "0", config: null };
         return { jsonrpc: "2.0", id: call.id, result };
       });
       return new Response(JSON.stringify(answers), { status: 200 });
@@ -602,7 +602,7 @@ describe("SendSheet on an account with a guardian", () => {
 
 describe("SendSheet on an account that follows a watchtower", () => {
   const TOWER = "0x" + "0b".repeat(32);
-  const tip = { hash: "0x" + "22".repeat(32), height: 119 };
+  const tip = { hash: "0x" + "22".repeat(32), height: "119" };
   function followerNode(alert: unknown, delay = 0) {
     const followerInForce = {
       keys: [{ slots: [{ scheme_type: 2, public_key: me.address }] }],
@@ -620,7 +620,7 @@ describe("SendSheet on an account that follows a watchtower", () => {
                 tip,
                 exists: true,
                 balance: "1000000",
-                nonce: 2,
+                nonce: "2",
                 config: {
                   timestamp: 1_050,
                   stored: followerInForce,
@@ -630,8 +630,8 @@ describe("SendSheet on an account that follows a watchtower", () => {
                 },
               }
             : address === TOWER
-              ? { tip, exists: true, balance: "5", nonce: 3, config: null, alert }
-              : { tip, exists: true, balance: "5", nonce: 0, config: null };
+              ? { tip, exists: true, balance: "5", nonce: "3", config: null, alert }
+              : { tip, exists: true, balance: "5", nonce: "0", config: null };
         return { jsonrpc: "2.0", id: call.id, result };
       });
       return new Response(JSON.stringify(answers), { status: 200 });
@@ -660,7 +660,7 @@ describe("SendSheet on an account that follows a watchtower", () => {
   it("prices the transfer as waiting while the watchtower's alert is active, and says for how long at least", async () => {
     const previewAction = vi.fn<SignerClient["previewAction"]>().mockResolvedValue({ ...preview, waits: true });
     // Level 2, until 1,620: active at 1,050.
-    renderFollower(previewAction, { level: 3, level_set_at: 1_000 });
+    renderFollower(previewAction, { level: 3, level_set_at: "1000" });
     fillAndReview();
     await screen.findByText(/This transfer waits out at least 2 h: a watchtower this account follows raised an alert/);
     expect(previewAction.mock.calls[0]?.[2]?.waits).toBe(true);
@@ -669,7 +669,7 @@ describe("SendSheet on an account that follows a watchtower", () => {
   it("names the transfer delay, not the alert, when the delay is the longer wait", async () => {
     const previewAction = vi.fn<SignerClient["previewAction"]>().mockResolvedValue({ ...preview, waits: true });
     // The alert lasts two hours and the transfer delay is six hours.
-    renderFollower(previewAction, { level: 3, level_set_at: 1_000 }, 4);
+    renderFollower(previewAction, { level: 3, level_set_at: "1000" }, 4);
     fillAndReview();
     await screen.findByText(/This transfer waits out its transfer delay, 6 h\./);
     expect(screen.queryByText(/raised an alert/)).toBeNull();

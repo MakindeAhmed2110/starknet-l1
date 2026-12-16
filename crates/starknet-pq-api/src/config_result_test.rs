@@ -23,9 +23,9 @@ fn test_pending_change_reports_the_authorizing_row_and_both_deadlines() {
     let result = at(OWN_DUE_TIME - 1, &WatcherState::default());
     let pending = result.pending_change.unwrap();
     assert_eq!(pending.triplet_index, 0);
-    assert_eq!(pending.requested_at, REQUESTED_AT);
-    assert_eq!(pending.own_due_time, OWN_DUE_TIME);
-    assert_eq!(pending.expected_activation_at, OWN_DUE_TIME);
+    assert_eq!(pending.requested_at, DecimalU64(REQUESTED_AT));
+    assert_eq!(pending.own_due_time, DecimalU64(OWN_DUE_TIME));
+    assert_eq!(pending.expected_activation_at, DecimalU64(OWN_DUE_TIME));
     assert_eq!(result.in_force.change_config_triplets[0].delay, 5);
     assert_eq!(pending.proposed_config.change_config_triplets[0].delay, 0);
 }
@@ -38,8 +38,11 @@ fn test_an_alert_that_holds_a_change_past_its_own_due_time_shows_until_when() {
         .unwrap();
     let result = at(OWN_DUE_TIME, &watcher);
     let pending = result.pending_change.unwrap();
-    assert_eq!(pending.own_due_time, OWN_DUE_TIME);
-    assert_eq!(pending.expected_activation_at, REQUESTED_AT + 172_800);
+    assert_eq!(pending.own_due_time, DecimalU64(OWN_DUE_TIME));
+    assert_eq!(
+        pending.expected_activation_at,
+        DecimalU64(REQUESTED_AT + 172_800)
+    );
 }
 
 #[test]

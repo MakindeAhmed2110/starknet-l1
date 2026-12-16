@@ -167,7 +167,7 @@ while no header sync or block download from a peer is under way and the tip is t
 the node stores, and 503 otherwise, for a load balancer. Startup runs fork choice on the stored
 blocks before serving requests, even without peers. A node alone at its best tip answers 200.
 The running node reports `"status"` as `"ok"` or `"syncing"`, alongside
-`"tip_height"` and `"peers"`. A node that is shutting down answers 503 with `{"status":"stopped"}`
+`"tip_height"`, a decimal string like every height of this port, and `"peers"`. A node that is shutting down answers 503 with `{"status":"stopped"}`
 alone. The API is not authenticated, and it answers a browser's CORS preflight for any
 origin, so a web page can call it: give it a public address only behind a load balancer that
 ends TLS and limits clients.
@@ -177,8 +177,13 @@ curl -s -H 'Content-Type: application/json' http://127.0.0.1:9545/v0 \
     -d '{"jsonrpc":"2.0","id":1,"method":"spq_getTip"}'
 ```
 
-Hashes and addresses are `0x` and 64 lowercase hex digits, byte strings are `0x` and lowercase
-hex, amounts and prices are decimal strings, and heights, times, nonces and gas are numbers.
+Hashes and addresses are `0x` and 64 lowercase hex digits, and byte strings are `0x` and
+lowercase hex. An integer wider than 32 bits is a decimal string with no sign and no leading
+zero, since a JSON number is exact only up to 2^53 in most clients: amounts and prices, which
+are 128 bits, and heights, times, counts of seconds, nonces, gas and the network ID, which are
+64 bits. An integer of 32 bits or fewer is a JSON number: a version, a level, a threshold, a
+delay tag, a scheme ID, a position or an index. A parameter takes the form a result gives, so
+a height in `block_id` is a decimal string.
 `spq_getTip` answers the tip itself. `spq_getAccount` and `spq_getTransactionStatus` name the
 tip they were made at, and take an optional `at`, a block hash: they fail with `TIP_MOVED` if
 the tip is another block. `spq_getNetwork` and `spq_getBlock` name no tip and take no `at`.
@@ -190,7 +195,7 @@ the tip is another block. `spq_getNetwork` and `spq_getBlock` name no tip and ta
 | `spq_getAccount` | `address`, optional `at` | `tip`, `address`, `exists`, `balance`, `nonce`, `config` and `alert` |
 | `spq_submitTransaction` | `transaction`: the canonical encoding, as hex | `hash`, and `status`: `pool`, `waiting` or `included` |
 | `spq_getTransactionStatus` | `hash`, `at` | `tip` and `inclusion`. A transaction outside the current chain returns `inclusion: null` and no other fields besides `tip`. An inclusion gives `hash`, `height`, zero-based `position` and `depth`. The separate `delayed` field is null unless this transaction requested a delayed transfer. Otherwise it gives `release_time`, `outcome`, `reason` and `release_block` as described below. |
-| `spq_getBlock` | `block_id` (hash, canonical height or `"latest"`), optional `bodies`, `releases` and `raw` flags | `hash`, `height`, `parent_hash`, `timestamp`, `gas_used`, `base_price`, `reward_address`, `difficulty_target` (compact target as eight hex digits prefixed with `0x`), `tx_list_commitment`, `release_commitment` and `tx_entries`. An unknown block returns `null`. |
+| `spq_getBlock` | `block_id`, a string (hash, height in decimal or `"latest"`), optional `bodies`, `releases` and `raw` flags | `hash`, `height`, `parent_hash`, `timestamp`, `gas_used`, `base_price`, `reward_address`, `difficulty_target` (compact target as eight hex digits prefixed with `0x`), `tx_list_commitment`, `release_commitment` and `tx_entries`. An unknown block returns `null`. |
 
 **Network.** `schemes` and `tx_versions` give enabled IDs in ascending order.
 Version 1 is supported. The scheme IDs are 1 for SHA2-128s, 2 for BLAKE2s-128s,

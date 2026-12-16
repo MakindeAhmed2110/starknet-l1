@@ -219,6 +219,11 @@ fn hex(bytes: &[u8]) -> String {
     hex
 }
 
+/// The number a result's decimal string `field` stands for: every 64-bit number of the API.
+fn number_of(field: &Value) -> u64 {
+    field.as_str().unwrap().parse().unwrap()
+}
+
 /// The bytes a result's hex string `field` stands for: a raw header or a raw body.
 fn bytes_of_hex(field: &Value) -> Vec<u8> {
     from_hex(field.as_str().unwrap(), ActionBody::MAX_ENCODED_BYTES).unwrap()
@@ -329,18 +334,18 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
         result(api, "spq_getNetwork", json!({})).await,
         json!({
             "api_version": "0.1.0",
-            "network_id": 45,
+            "network_id": "45",
             "genesis_hash": genesis_hash,
             "schemes": [2],
             "tx_versions": [1],
-            "block_interval_secs": 10,
-            "max_future_timestamp_secs": 60,
-            "funded_accounts": 8,
+            "block_interval_secs": "10",
+            "max_future_timestamp_secs": "60",
+            "funded_accounts": "8",
             "node_commit": NODE_COMMIT.filter(|commit| !commit.is_empty()),
             "delay_params": {
                 "max_config_change_tip": "1000",
                 "max_alert_tip": "1000",
-                "block_release_gas_limit": BLOCK_GAS_LIMIT.0,
+                "block_release_gas_limit": BLOCK_GAS_LIMIT.0.to_string(),
             },
         })
     );
@@ -348,12 +353,12 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
         result(api, "spq_getTip", json!({})).await,
         json!({
             "hash": genesis_hash,
-            "height": 0,
-            "timestamp": PARAMS.genesis().timestamp,
+            "height": "0",
+            "timestamp": PARAMS.genesis().timestamp.to_string(),
             "next_base_price": BASE_PRICE.to_string(),
         })
     );
-    let genesis_tip = json!({"hash": genesis_hash, "height": 0});
+    let genesis_tip = json!({"hash": genesis_hash, "height": "0"});
     let before = result(api, "spq_getAccount", json!({"address": payer})).await;
     assert_eq!(
         before,
@@ -362,7 +367,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             "address": payer,
             "exists": true,
             "balance": FUNDED_BALANCE.to_string(),
-            "nonce": 0,
+            "nonce": "0",
             "config": initial_config(),
             "alert": null,
         })
@@ -374,7 +379,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             "address": recipient,
             "exists": false,
             "balance": "0",
-            "nonce": 0,
+            "nonce": "0",
             "config": initial_config(),
             "alert": null,
         })
@@ -403,14 +408,18 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             json!({"address": payer, "at": genesis_hash})
         )
         .await["nonce"],
-        json!(0)
+        json!("0")
     );
 
     // --- Refusals while it waits in the pool, each under its code.
     // The account's next transaction, before this one is included.
     assert_eq!(
         refused(api, &transfer(&api_node, 1, recipient_address, AMOUNT)).await,
-        (11, "NONCE_AHEAD".to_string(), json!({"expected_nonce": 0}))
+        (
+            11,
+            "NONCE_AHEAD".to_string(),
+            json!({"expected_nonce": "0"})
+        )
     );
     // Another transaction at the same nonce that pays no more.
     assert_eq!(
@@ -516,16 +525,16 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     .await;
     let tip_ref = json!({"hash": tip["hash"], "height": tip["height"]});
     let status = result(api, "spq_getTransactionStatus", json!({"hash": paid_hash})).await;
-    let included_height = included["inclusion"]["height"].as_u64().unwrap();
+    let included_height = number_of(&included["inclusion"]["height"]);
     assert_eq!(
         status,
         json!({
             "tip": tip_ref,
             "inclusion": {
                 "hash": included["inclusion"]["hash"],
-                "height": included_height,
+                "height": included_height.to_string(),
                 "position": 0,
-                "depth": tip["height"].as_u64().unwrap() - included_height + 1,
+                "depth": (number_of(&tip["height"]) - included_height + 1).to_string(),
             },
             // Paid at once: nothing waits.
             "delayed": null,
@@ -540,7 +549,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     )
     .await;
     assert_eq!(block["hash"], included["inclusion"]["hash"]);
-    assert_eq!(block["height"], json!(included_height));
+    assert_eq!(block["height"], json!(included_height.to_string()));
     // One entry: a client can reconstruct the header commitment from the compact response.
     let compact = &block["tx_entries"][0];
     let signer_hash = ledger_hash(SIGNERS_TAG, &[&paid.authorization.signers().encode()]);
@@ -561,7 +570,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     let with_bodies = result(
         api,
         "spq_getBlock",
-        json!({"block_id": included_height, "bodies": true}),
+        json!({"block_id": included_height.to_string(), "bodies": true}),
     )
     .await;
     assert_eq!(
@@ -569,7 +578,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
         json!({
             "version": 1,
             "sender": payer,
-            "nonce": 0,
+            "nonce": "0",
             "price": (BASE_PRICE.0 + PRIORITY).to_string(),
             "priority": PRIORITY.to_string(),
             "triplet_index": 0,
@@ -616,7 +625,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
         Ok(())
     );
     // Genesis has none.
-    let raw_genesis = result(api, "spq_getBlock", json!({"block_id": 0, "raw": true})).await;
+    let raw_genesis = result(api, "spq_getBlock", json!({"block_id": "0", "raw": true})).await;
     assert_eq!(raw_genesis.get("raw_aux_pow"), Some(&json!(null)));
     let raw_bodies: Vec<ActionBody> = raw["raw_bodies"]
         .as_array()
@@ -641,7 +650,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     let both_forms = result(
         api,
         "spq_getBlock",
-        json!({"block_id": included_height, "bodies": true, "raw": true}),
+        json!({"block_id": included_height.to_string(), "bodies": true, "raw": true}),
     )
     .await;
     assert_eq!(both_forms["tx_entries"], with_bodies["tx_entries"]);
@@ -655,7 +664,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
         result(
             api,
             "spq_getBlock",
-            json!({"block_id": tip["height"].as_u64().unwrap() + 1})
+            json!({"block_id": (number_of(&tip["height"]) + 1).to_string()})
         )
         .await,
         Value::Null
@@ -668,7 +677,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     // --- The accounts after it: the amount moved, and the payer paid its gas at the base
     // price and at its priority. The block holds this transaction alone, so its gas is the
     // transaction's.
-    let gas = u128::from(block["gas_used"].as_u64().unwrap());
+    let gas = u128::from(number_of(&block["gas_used"]));
     let fee = gas * (BASE_PRICE.0 + PRIORITY);
     assert_eq!(
         result(api, "spq_getAccount", json!({"address": payer})).await,
@@ -677,7 +686,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             "address": payer,
             "exists": true,
             "balance": (FUNDED_BALANCE - AMOUNT - fee).to_string(),
-            "nonce": 1,
+            "nonce": "1",
             "config": initial_config(),
             "alert": null,
         })
@@ -689,7 +698,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             "address": recipient,
             "exists": true,
             "balance": AMOUNT.to_string(),
-            "nonce": 0,
+            "nonce": "0",
             "config": initial_config(),
             "alert": null,
         })
@@ -706,7 +715,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
         (
             10,
             "NONCE_EXPIRED".to_string(),
-            json!({"expected_nonce": 1})
+            json!({"expected_nonce": "1"})
         )
     );
     assert_eq!(
@@ -896,7 +905,7 @@ async fn a_transfer_with_metadata_is_included_and_read_back_with_it() {
         json!({
             "version": 1,
             "sender": payer,
-            "nonce": 0,
+            "nonce": "0",
             "price": (BASE_PRICE.0 + PRIORITY).to_string(),
             "priority": PRIORITY.to_string(),
             "triplet_index": 0,
@@ -909,7 +918,7 @@ async fn a_transfer_with_metadata_is_included_and_read_back_with_it() {
     // holds this transaction alone.
     assert_eq!(
         block["gas_used"],
-        json!(50_000 + 157 * 16 + 500 + 500 + 20_000)
+        json!((50_000 + 157 * 16 + 500 + 500 + 20_000).to_string())
     );
 
     api_server.stop().await;
@@ -992,9 +1001,8 @@ async fn an_alert_from_a_watchtower_is_pooled_and_mined() {
     miner.shutdown().await;
 
     // The account reports when the level was set. It remains until changed.
-    let raised_at = result(api, "spq_getBlock", json!({"block_id": block_hash})).await["timestamp"]
-        .as_u64()
-        .unwrap();
+    let raised_at =
+        result(api, "spq_getBlock", json!({"block_id": block_hash})).await["timestamp"].clone();
     let account = result(
         api,
         "spq_getAccount",
@@ -1111,7 +1119,7 @@ async fn a_transfer_that_waits_is_queued_until_its_release_time() {
         (&requested["release_commitment"], &requested["releases"]),
         (&json!(empty_root), &json!([]))
     );
-    let due_time = requested["timestamp"].as_u64().unwrap() + Delay::TenMinutes.seconds();
+    let due_time = number_of(&requested["timestamp"]) + Delay::TenMinutes.seconds();
     let with_bodies = result(
         api,
         "spq_getBlock",
@@ -1132,8 +1140,7 @@ async fn a_transfer_that_waits_is_queued_until_its_release_time() {
     // `tx_execution_test.rs` follows a
     // transfer to its release, `release_outcome_test.rs` the commitment of a block's releases, and the API's
     // `method_results_test.rs` how a block lists its releases and a released transfer's status.
-    let waiting_status =
-        json!({"outcome": null, "reason": null, "release_time": due_time, "release_block": null});
+    let waiting_status = json!({"outcome": null, "reason": null, "release_time": due_time.to_string(), "release_block": null});
     assert_eq!(included["delayed"], waiting_status, "{included}");
     let status = result(
         api,
@@ -1159,7 +1166,7 @@ async fn the_api_port_answers_health_checks_and_preflights_and_nothing_else() {
     assert_eq!(health.status, 200, "{}", health.body);
     assert_eq!(
         serde_json::from_str::<Value>(&health.body).unwrap(),
-        json!({"status": "ok", "tip_height": 0, "peers": 0})
+        json!({"status": "ok", "tip_height": "0", "peers": 0})
     );
     assert_eq!(health.header("access-control-allow-origin"), Some("*"));
 
@@ -1268,7 +1275,7 @@ async fn a_process_serves_the_api_where_its_configuration_says_and_stops_it_with
     let api = wait_for("the `api on` line", || async { printed.api_addr() }).await;
     assert_eq!(
         result(api, "spq_getTip", json!({})).await["height"],
-        json!(0)
+        json!("0")
     );
     // The run ends at its deadline, and the API with it.
     process.await.unwrap().unwrap();

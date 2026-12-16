@@ -8,14 +8,14 @@ fn hex_of(byte: u8) -> String {
 }
 
 #[test]
-fn a_block_id_is_a_hash_a_height_or_the_word_latest() {
+fn a_block_id_is_a_hash_a_height_in_decimal_or_the_word_latest() {
     let parse = |value| serde_json::from_value::<BlockId>(value).map(|block_id| block_id.0);
     assert_eq!(
-        parse(json!(0)).unwrap(),
+        parse(json!("0")).unwrap(),
         BlockSelector::Height(Height::GENESIS)
     );
     assert_eq!(
-        parse(json!(u64::MAX)).unwrap(),
+        parse(json!("18446744073709551615")).unwrap(),
         BlockSelector::Height(Height(u64::MAX))
     );
     assert_eq!(parse(json!("latest")).unwrap(), BlockSelector::Tip);
@@ -24,10 +24,15 @@ fn a_block_id_is_a_hash_a_height_or_the_word_latest() {
         BlockSelector::Hash(BlockHash(Digest([9; 32])))
     );
     for not_a_block_id in [
+        // A height is a string, as the API writes one, never a JSON number.
+        json!(12),
         json!(-1),
         json!(1.5),
         json!("Latest"),
-        json!("12"),
+        // Not the canonical decimal, and the first number past the largest height.
+        json!("012"),
+        json!("+12"),
+        json!("18446744073709551616"),
         json!("0x12"),
         json!(null),
         json!([1]),
@@ -35,6 +40,32 @@ fn a_block_id_is_a_hash_a_height_or_the_word_latest() {
     ] {
         assert!(parse(not_a_block_id.clone()).is_err(), "{not_a_block_id}");
     }
+}
+
+#[test]
+fn test_a_refused_block_id_says_what_form_it_must_have() {
+    let refusal = |value| {
+        serde_json::from_value::<BlockId>(value)
+            .unwrap_err()
+            .to_string()
+    };
+    let every_form = "block_id must be a string: a block hash as 0x and 64 lowercase hex digits; \
+                      a height in decimal digits alone, with no sign and no leading zero, at \
+                      most 18446744073709551615; or \"latest\"";
+    // A hash without its prefix is no decimal either: the answer names the prefix.
+    assert_eq!(refusal(json!("09".repeat(32))), every_form);
+    assert_eq!(refusal(json!("012")), every_form);
+    assert_eq!(refusal(json!("+12")), every_form);
+    // An uppercase hash without its prefix: the answer names the prefix and the case.
+    assert_eq!(refusal(json!("AB".repeat(32))), every_form);
+    // The first height past the largest: the answer names the bound.
+    assert_eq!(refusal(json!("18446744073709551616")), every_form);
+    assert_eq!(refusal(json!(12)), every_form);
+    // With the prefix, the answer says what is wrong with the hex.
+    assert_eq!(
+        refusal(json!("0x12")),
+        "block_id: expected 32 bytes of hex, got 1"
+    );
 }
 
 #[test]
@@ -52,7 +83,7 @@ fn parameters_are_read_by_name_and_unknown_names_are_refused() {
     );
     assert!(serde_json::from_value::<AccountParams>(json!({})).is_err());
 
-    let block: BlockParams = serde_json::from_value(json!({"block_id": 3})).unwrap();
+    let block: BlockParams = serde_json::from_value(json!({"block_id": "3"})).unwrap();
     assert_eq!(block.block_id.0, BlockSelector::Height(Height(3)));
     assert_eq!((block.bodies, block.releases), (false, false));
     let with_bodies: BlockParams =
@@ -72,10 +103,10 @@ fn parameters_are_read_by_name_and_unknown_names_are_refused() {
         (false, false, true)
     );
     assert!(
-        serde_json::from_value::<BlockParams>(json!({"block_id": 3, "releases": "yes"})).is_err()
+        serde_json::from_value::<BlockParams>(json!({"block_id": "3", "releases": "yes"})).is_err()
     );
-    assert!(serde_json::from_value::<BlockParams>(json!({"block_id": 3, "raw": 1})).is_err());
-    assert!(serde_json::from_value::<BlockParams>(json!({"block_id": 3, "Raw": true})).is_err());
+    assert!(serde_json::from_value::<BlockParams>(json!({"block_id": "3", "raw": 1})).is_err());
+    assert!(serde_json::from_value::<BlockParams>(json!({"block_id": "3", "Raw": true})).is_err());
     assert!(serde_json::from_value::<BlockParams>(json!({"bodies": true})).is_err());
 
     let status: StatusParams = serde_json::from_value(json!({"hash": hex_of(4)})).unwrap();

@@ -6,7 +6,8 @@ use serde::de::{Deserializer, Error as _};
 use starknet_pq_net::service::BlockSelector;
 use starknet_pq_p2p::units::Height;
 
-use crate::hex_param::{DigestParam, digest_from_hex};
+use crate::decimal_u64::u64_from_decimal;
+use crate::hex_param::{DigestParam, HEX_PREFIX, digest_from_hex};
 
 /// The parameters of `spq_getAccount`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -39,29 +40,32 @@ pub struct StatusParams {
 /// The word that names the tip as a `block_id`.
 pub const LATEST: &str = "latest";
 
-/// A `block_id`: a block's hash as hex, a height on the current chain as a number, or
-/// `"latest"` for the tip.
+/// A `block_id`, always a string: a block's hash as `0x` and 64 lowercase hex digits; a height
+/// on the current chain as the API writes one, in decimal digits alone, with no sign and no
+/// leading zero, at most `u64::MAX`; or `"latest"` for the tip.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BlockId(pub BlockSelector);
 
 impl<'de> Deserialize<'de> for BlockId {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        #[serde(untagged)]
-        enum Written {
-            Height(u64),
-            Text(String),
+        const NOT_A_BLOCK_ID: &str = "block_id must be a string: a block hash as 0x and 64 \
+                                      lowercase hex digits; a height in decimal digits alone, \
+                                      with no sign and no leading zero, at most \
+                                      18446744073709551615; or \"latest\"";
+        let Ok(text) = String::deserialize(deserializer) else {
+            return Err(D::Error::custom(NOT_A_BLOCK_ID));
+        };
+        if text == LATEST {
+            return Ok(Self(BlockSelector::Tip));
         }
-        match Written::deserialize(deserializer) {
-            Ok(Written::Height(height)) => Ok(Self(BlockSelector::Height(Height(height)))),
-            Ok(Written::Text(text)) if text == LATEST => Ok(Self(BlockSelector::Tip)),
-            Ok(Written::Text(text)) => digest_from_hex(&text)
+        if text.starts_with(HEX_PREFIX) {
+            return digest_from_hex(&text)
                 .map(|digest| Self(BlockSelector::Hash(DigestParam(digest).block_hash())))
-                .map_err(|error| D::Error::custom(format!("block_id: {error}"))),
-            Err(_) => Err(D::Error::custom(
-                "block_id must be a block hash, a height or \"latest\"",
-            )),
+                .map_err(|error| D::Error::custom(format!("block_id: {error}")));
         }
+        u64_from_decimal(&text)
+            .map(|height| Self(BlockSelector::Height(Height(height))))
+            .ok_or_else(|| D::Error::custom(NOT_A_BLOCK_ID))
     }
 }
 

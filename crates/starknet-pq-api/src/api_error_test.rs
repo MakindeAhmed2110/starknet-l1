@@ -1,5 +1,6 @@
 use serde_json::json;
 use starknet_pq_p2p::hash::Digest;
+use starknet_pq_p2p::units::Height;
 
 use serde_json::Value;
 
@@ -8,7 +9,7 @@ use super::*;
 fn tip_ref() -> TipRef {
     TipRef {
         hash: format!("0x{}", "aa".repeat(32)),
-        height: 9,
+        height: Height(9),
     }
 }
 
@@ -95,16 +96,20 @@ fn errors() -> Vec<(ApiError, i32, &'static str, Option<Value>)> {
             None,
         ),
         (
-            ApiError::NonceExpired { expected_nonce: 4 },
+            ApiError::NonceExpired {
+                expected_nonce: Nonce(4),
+            },
             10,
             "NONCE_EXPIRED",
-            Some(json!({"expected_nonce":4})),
+            Some(json!({"expected_nonce":"4"})),
         ),
         (
-            ApiError::NonceAhead { expected_nonce: 7 },
+            ApiError::NonceAhead {
+                expected_nonce: Nonce(7),
+            },
             11,
             "NONCE_AHEAD",
-            Some(json!({"expected_nonce":7})),
+            Some(json!({"expected_nonce":"7"})),
         ),
         (ApiError::BalanceNotCovered, 12, "BALANCE_NOT_COVERED", None),
         (
@@ -148,7 +153,7 @@ fn errors() -> Vec<(ApiError, i32, &'static str, Option<Value>)> {
             },
             20,
             "CHANGE_REPLACEMENT_TOO_EARLY",
-            Some(json!({"replacement_allowed_at":410})),
+            Some(json!({"replacement_allowed_at":"410"})),
         ),
         (ApiError::InvalidAlertLevel, 21, "INVALID_ALERT_LEVEL", None),
         (
@@ -163,7 +168,7 @@ fn errors() -> Vec<(ApiError, i32, &'static str, Option<Value>)> {
             },
             23,
             "ALERT_LOWERING_TOO_EARLY",
-            Some(json!({"lowering_allowed_at":8000})),
+            Some(json!({"lowering_allowed_at":"8000"})),
         ),
         (ApiError::PoolFull, 24, "POOL_FULL", None),
         (ApiError::WaitingFull, 25, "WAITING_FULL", None),
@@ -183,7 +188,7 @@ fn errors() -> Vec<(ApiError, i32, &'static str, Option<Value>)> {
             ApiError::TipMoved { tip: tip_ref() },
             28,
             "TIP_MOVED",
-            Some(json!({"tip": {"hash": format!("0x{}", "aa".repeat(32)), "height": 9}})),
+            Some(json!({"tip": {"hash": format!("0x{}", "aa".repeat(32)), "height": "9"}})),
         ),
         (
             ApiError::Internal {

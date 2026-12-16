@@ -45,10 +45,10 @@ function policyJson(guardian: string | null, delay: number) {
 /** An account as the node writes it, at timestamp 1,050, with `pending` the change it requested last. */
 function accountJson(guardian: string | null, delay: number, pending: unknown = null) {
   return {
-    tip: { hash: "0x" + "22".repeat(32), height: 119 },
+    tip: { hash: "0x" + "22".repeat(32), height: "119" },
     exists: true,
     balance: "1000000000",
-    nonce: 4,
+    nonce: "4",
     config: {
       in_force: policyJson(guardian, delay),
       pending_change: pending,
@@ -77,10 +77,10 @@ function node(account: unknown, error?: { code: number; message: string; data?: 
     const calls = JSON.parse(String(init?.body)) as { id: number; method: string; params?: { address?: string } }[];
     const answers = calls.map((call) => {
       if (call.method === "spq_getTip") {
-        return { jsonrpc: "2.0", id: call.id, result: { hash: ME, height: 119, timestamp: 1050, next_base_price: "1" } };
+        return { jsonrpc: "2.0", id: call.id, result: { hash: ME, height: "119", timestamp: "1050", next_base_price: "1" } };
       }
       if (call.method === "spq_getTransactionStatus") {
-        return { jsonrpc: "2.0", id: call.id, result: { tip: { hash: "0x" + "22".repeat(32), height: 119 }, inclusion: null } };
+        return { jsonrpc: "2.0", id: call.id, result: { tip: { hash: "0x" + "22".repeat(32), height: "119" }, inclusion: null } };
       }
       if (call.method === "spq_submitTransaction") {
         return error === undefined
@@ -130,8 +130,8 @@ function renderSheet(...args: Parameters<typeof sheetProps>) {
 }
 
 const pending = {
-  proposed_config: policyJson(null, 1), requested_at: 1000, own_due_time: 1600,
-  triplet_index: 0, expected_activation_at: 8200,
+  proposed_config: policyJson(null, 1), requested_at: "1000", own_due_time: "1600",
+  triplet_index: 0, expected_activation_at: "8200",
 };
 
 function signerMock() {

@@ -7,9 +7,12 @@
 //! authenticated: the reads show what the requirements make public, and the one method that
 //! changes anything submits a transaction, which any peer may send.
 //!
-//! Conventions: hashes and addresses are `0x` and 64 lowercase hex digits, byte strings are
-//! `0x` and lowercase hex, amounts and prices are decimal strings (a `u128` does not fit a
-//! JSON number), and heights, times, nonces and gas are JSON numbers. The reads of an account
+//! Conventions: hashes and addresses are `0x` and 64 lowercase hex digits, and byte strings
+//! are `0x` and lowercase hex. An integer wider than 32 bits is a canonical decimal string,
+//! since a JSON number is exact only up to 2^53 in most clients: amounts and prices, and
+//! heights, times, nonces, gas and the network ID. An integer of 32 bits or fewer is a JSON
+//! number. Each type of the ledger has its one JSON form, and a 64-bit number without a type
+//! of its own is a [`decimal_u64::DecimalU64`]. The reads of an account
 //! and of a transaction's status name the tip they were made at, and take an optional `at`, a
 //! block hash: the read fails with [`api_error::ApiError::TipMoved`] if the tip is another
 //! block. A block is read by its own hash or height, and takes no `at`.
@@ -48,6 +51,7 @@ pub mod api_server;
 pub mod aux_calls;
 pub mod coinbase_value;
 pub mod config_result;
+pub mod decimal_u64;
 pub mod help_call;
 pub mod hex_param;
 pub mod http_layer;

@@ -12,6 +12,7 @@ pub mod account_policy_state;
 pub mod authorization;
 pub mod block_hash;
 pub mod block_time;
+mod decimal_string_json;
 pub mod delay;
 pub mod delay_params;
 pub mod delayed_transfer;
