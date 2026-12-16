@@ -1,5 +1,5 @@
 use ledger_core::{
-    AccountPolicyState, BLOCK_GAS_LIMIT, BoundedVec, CancelCount, DelayParams, Digest, LogicalKey,
+    AccountPolicyState, BLOCK_GAS_LIMIT, BoundedVec, DelayParams, Digest, LogicalKey,
     METADATA_BYTES, NumRequiredSignatures, PendingPolicyChange, PreparationError, PublicKey,
     SchemeSet, SignaturePosition, SignatureScheme, SignerError, TipCaps, Transfer, Triplet,
 };
@@ -1096,7 +1096,6 @@ fn signatures(guardian: bool) -> NumRequiredSignatures {
 fn configured_in_force(policy: AccountPolicy) -> ConfigAtTip {
     ConfigAtTip {
         active: Some(policy),
-        cancel_count: CancelCount(1),
         ..ConfigAtTip::default()
     }
 }
@@ -1116,7 +1115,6 @@ fn after_one_change(policy: AccountPolicy, requested: Option<u64>) -> ConfigAtTi
     });
     ConfigAtTip {
         pending,
-        cancel_count: CancelCount(2),
         ..configured_in_force(policy)
     }
 }

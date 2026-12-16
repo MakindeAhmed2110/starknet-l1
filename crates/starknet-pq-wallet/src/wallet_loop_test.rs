@@ -2,9 +2,9 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use ledger_core::{
-    AccountPolicy, AccountRecord, Amount, BoundedVec, CancelCount, Delay, Digest, GasPrice,
-    KeyHash, LogicalKey, NetworkId, Nonce, PendingPolicyChange, PolicyRef, SigningKey, Transfer,
-    Transfers, Triplet, TripletIndex,
+    AccountPolicy, AccountRecord, Amount, BoundedVec, Delay, Digest, GasPrice, KeyHash, LogicalKey,
+    NetworkId, Nonce, PendingPolicyChange, PolicyRef, SigningKey, Transfer, Transfers, Triplet,
+    TripletIndex,
 };
 use starknet_pq_p2p::node::Refusal;
 use starknet_pq_p2p::transfer_status::{DelayedState, DropReason};
@@ -354,7 +354,6 @@ fn wallet_with_two_delayed_transfers() -> (SharedWallet, [TxHash; 2]) {
 fn observed(policy: AccountPolicy) -> ConfigAtTip {
     ConfigAtTip {
         active: Some(policy),
-        cancel_count: CancelCount(1),
         ..ConfigAtTip::default()
     }
 }

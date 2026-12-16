@@ -202,7 +202,7 @@ Triplet `delay` and alert `level` use the same [delay tags](agents/ACCOUNT_TX_DE
 For example, tag 8 means one week. Alert transactions accept 3 through 9 or 0 to
 clear. A cleared alert appears as `null` on the account.
 
-**Account.** The `config` object always includes `in_force`, `cancel_count` and
+**Account.** The `config` object always includes `in_force` and
 `pending_change`. The active policy contains `keys`, `transfer_triplets`,
 `change_config_triplets`, `guardian`, `watchers`, `threshold_as_guardian` and
 `threshold_as_watcher`. Each logical key has ordered `slots` with `scheme_type`

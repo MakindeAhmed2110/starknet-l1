@@ -227,7 +227,7 @@ fn initial_config() -> Value {
     json!({
         "in_force": {"keys": null, "transfer_triplets": initial,"change_config_triplets": initial,
             "guardian": null, "watchers": [], "threshold_as_guardian": 1, "threshold_as_watcher": null},
-        "cancel_count": 0, "pending_change": null,
+        "pending_change": null,
     })
 }
 

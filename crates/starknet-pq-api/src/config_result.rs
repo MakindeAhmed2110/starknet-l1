@@ -11,8 +11,6 @@ use crate::hex_param::to_hex;
 pub struct ConfigResult {
     /// Policy applied at the tip.
     pub in_force: PolicyResult,
-    /// Number of accepted changes that cancel older queued transfers, including pending changes.
-    pub cancel_count: u64,
     /// Proposed replacement, if a change is pending.
     pub pending_change: Option<PendingChangeResult>,
 }
@@ -25,7 +23,6 @@ impl From<&ConfigAtTip> for ConfigResult {
             .map_or(PolicyRef::Initial, PolicyRef::Stored);
         Self {
             in_force: active.into(),
-            cancel_count: config.cancel_count.0,
             pending_change: config.pending.as_ref().map(|(change, deadline)| {
                 let index = change.triplet_index().get();
                 let base = active.change_config_triplets()[usize::from(index)].delay();

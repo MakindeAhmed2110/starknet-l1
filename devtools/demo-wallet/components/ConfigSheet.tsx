@@ -222,10 +222,6 @@ export function ConfigSheet(props: ConfigSheetProps) {
             <dd>{policy.guardian === null ? "none" : props.labelOf(policy.guardian)}</dd>
             <dt>Watchtowers</dt>
             <dd>{policy.watchers.length === 0 ? "none" : policy.watchers.map(props.labelOf).join(", ")}</dd>
-            <dt>Canceled</dt>
-            <dd>
-              {config.cancelCount === 1 ? "once" : `${config.cancelCount} times`}
-            </dd>
           </dl>
           {config.pendingChange !== undefined && (
             <PendingNote pending={config.pendingChange} labelOf={props.labelOf} />

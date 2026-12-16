@@ -572,7 +572,7 @@ block through the same tip, inclusive.
   the chain, the transfer still cannot pay.
 - No Merkle path is served. A client that does not trust its node computes one from the block's `releases`.
 
-**`spq_getAccount`** returns `config.in_force`, `config.cancel_count` and
+**`spq_getAccount`** returns `config.in_force` and
 `config.pending_change` even for an unused address. Initial keys are null.
 A pending change reports its triplet index, full proposal, request timestamp,
 base deadline (`own_due_time`) and deadline including known watcher raises

@@ -1,7 +1,7 @@
 use ledger_core::transaction_kinds::ACTION_HASH_TAG;
 use ledger_core::{
-    AccountPolicy, CancelCount, Delay, GasAmount, GasPrice, METADATA_BYTES, Metadata, NetworkId,
-    PublicKey, RoleLists, SignatureScheme, TransactionVersion, TripletIndex,
+    AccountPolicy, Delay, GasAmount, GasPrice, METADATA_BYTES, Metadata, NetworkId, PublicKey,
+    RoleLists, SignatureScheme, TransactionVersion, TripletIndex,
 };
 use ledger_core::{Decode, decode_exact};
 use proptest::prelude::*;
@@ -149,7 +149,6 @@ fn test_an_account_shows_its_current_alert_until_cleared() {
 fn test_an_account_shows_full_active_keys() {
     let config = ConfigAtTip {
         active: Some(AccountPolicy::single_key(block_key(0xc1))),
-        cancel_count: CancelCount(1),
         ..ConfigAtTip::default()
     };
     let account = AccountAtTip {

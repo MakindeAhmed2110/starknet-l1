@@ -202,9 +202,9 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
 
   it("reads a full pending proposal, its index and both deadlines", () => {
     const pending = { triplet_index: 0, proposed_config: policy, requested_at: 100, own_due_time: 700, expected_activation_at: 7300 };
-    const account = { exists: true, balance: "1", nonce: 1, config: { in_force: policy, cancel_count: 1, pending_change: pending } };
+    const account = { exists: true, balance: "1", nonce: 1, config: { in_force: policy, pending_change: pending } };
     expect(parseAccount(hash, account).config).toEqual({
-      inForce: parsePolicy(policy), cancelCount: 1,
+      inForce: parsePolicy(policy),
       pendingChange: { tripletIndex: 0, proposedConfig: parsePolicy(policy), requestedAt: 100, ownDueTime: 700, expectedActivationAt: 7300 },
     });
     expect(() => parseAccount(hash, { ...account, config: { ...account.config, pending_change: { ...pending, proposed_config: { ...policy, keys: null } } } })).toThrow("missing proposed keys");

@@ -80,8 +80,6 @@ export interface AccountState {
 export interface AccountConfig {
   /** The policy in force: what signs for the account and how long its transfers wait. */
   inForce: ActivePolicy;
-  /** How many times the account's delayed transfers were canceled: each config change cancels them. */
-  cancelCount: number;
   /** The config change the account requested and still waiting; `undefined` for none. */
   pendingChange: PendingChange | undefined;
 }
@@ -825,7 +823,6 @@ function parseConfig(value: unknown): AccountConfig | undefined {
   const pending = field(record, "pendingChange");
   return {
     inForce: parsePolicy(field(record, "inForce")),
-    cancelCount: asNumber(field(record, "cancelCount"), "cancellation count"),
     pendingChange: pending == null ? undefined : parsePendingChange(pending),
   };
 }

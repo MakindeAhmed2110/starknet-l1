@@ -42,7 +42,6 @@ function accountJson(alert: unknown = null) {
     nonce: 4,
     config: {
       in_force: policy,
-      cancel_count: 0,
       pending_change: null,
     },
     alert,

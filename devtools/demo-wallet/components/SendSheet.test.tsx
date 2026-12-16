@@ -521,7 +521,6 @@ describe("SendSheet on an account with a guardian", () => {
     timestamp: 1,
     stored: inForce,
     in_force: inForce,
-    cancel_count: 0,
     pending_change: null,
     transfers_blocked: false,
   });
@@ -626,7 +625,6 @@ describe("SendSheet on an account that follows a watchtower", () => {
                   timestamp: 1_050,
                   stored: followerInForce,
                   in_force: followerInForce,
-                  cancel_count: 0,
                   pending_change: null,
                   transfers_blocked: false,
                 },

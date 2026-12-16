@@ -363,7 +363,7 @@ through them (`Executor::apply_kinds`, item 34):
       `[1]`. `spq_getBlock` returns ordered transaction entries. Decoded bodies
       carry their version and action, with a triplet index for a transfer or
       change and a level for an alert. A change carries the complete proposal.
-      `spq_getAccount` returns the policy in force, cancellation count, optional
+      `spq_getAccount` returns the policy in force, optional
       pending proposal and the account's own alert at the tip. Reading an unused
       address returns the initial policy with null keys and creates no row.
       See [the API](ACCOUNT_TX_DESIGN.md#44-the-api) and [RPC errors](../DEVNET.md).

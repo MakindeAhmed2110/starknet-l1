@@ -13,9 +13,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::net::IpAddr;
 use std::sync::Arc;
 
-use ledger_core::{
-    AccountPolicy, CancelCount, MAX_BLOCK_TIMESTAMP, PendingPolicyChange, WatcherState,
-};
+use ledger_core::{AccountPolicy, MAX_BLOCK_TIMESTAMP, PendingPolicyChange, WatcherState};
 
 use crate::authorization_record::RecordSigners;
 use crate::block::BlockHeader;
@@ -87,27 +85,14 @@ pub struct TxInclusion {
 }
 
 /// An account's config as the node shows it at its tip ([`Node::account_config`]).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ConfigAtTip {
     /// `None` means the initial policy applies and the signing key derives the address.
     pub active: Option<AccountPolicy>,
-    /// Number of accepted changes, including pending ones, that cancel older transfers.
-    pub cancel_count: CancelCount,
     /// Pending proposal and expected activation time in Unix seconds at this tip.
     pub pending: Option<(PendingPolicyChange, u64)>,
     /// Alerts this account has issued as a watcher.
     pub watcher: WatcherState,
-}
-
-impl Default for ConfigAtTip {
-    fn default() -> Self {
-        Self {
-            active: None,
-            cancel_count: CancelCount(0),
-            pending: None,
-            watcher: WatcherState::default(),
-        }
-    }
 }
 
 /// Why the node closed a connection (design §4.8).
@@ -837,9 +822,6 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         });
         ConfigAtTip {
             active: view.map(|v| v.active.clone()),
-            cancel_count: row
-                .as_ref()
-                .map_or(CancelCount(0), |row| row.cancel_count()),
             pending: view.and_then(|v| v.pending.map(|(p, t)| (p.clone(), t))),
             watcher: self.storage.watcher(address),
         }

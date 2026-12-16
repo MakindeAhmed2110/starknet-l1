@@ -15,7 +15,6 @@ fn test_initial_policy_has_no_published_key_or_watcher_authority() {
     assert_eq!(result.in_force.keys, None);
     assert_eq!(result.in_force.threshold_as_guardian, Some(1));
     assert_eq!(result.in_force.threshold_as_watcher, None);
-    assert_eq!(result.cancel_count, 0);
     assert_eq!(result.pending_change, None);
 }
 
@@ -27,7 +26,6 @@ fn test_pending_change_reports_the_authorizing_row_and_both_deadlines() {
     assert_eq!(pending.requested_at, REQUESTED_AT);
     assert_eq!(pending.own_due_time, OWN_DUE_TIME);
     assert_eq!(pending.expected_activation_at, OWN_DUE_TIME);
-    assert_eq!(result.cancel_count, 2);
     assert_eq!(result.in_force.change_config_triplets[0].delay, 5);
     assert_eq!(pending.proposed_config.change_config_triplets[0].delay, 0);
 }
@@ -52,7 +50,6 @@ fn test_a_change_that_is_due_is_in_force_and_no_longer_pending() {
         result.in_force,
         PolicyResult::from(PolicyRef::Stored(&proposal()))
     );
-    assert_eq!(result.cancel_count, 2);
 }
 
 #[test]
@@ -117,7 +114,6 @@ fn at(timestamp: u64, watcher: &WatcherState) -> ConfigResult {
     let view = changed.in_force(timestamp, |_| watcher.history());
     ConfigResult::from(&ConfigAtTip {
         active: Some(view.active.clone()),
-        cancel_count: changed.cancel_count(),
         pending: view
             .pending
             .map(|(change, deadline)| (change.clone(), deadline)),

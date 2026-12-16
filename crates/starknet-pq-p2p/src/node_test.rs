@@ -594,7 +594,14 @@ fn test_account_config_resolves_pending_changes_and_watcher_holds_at_the_tip() {
     ]);
     let pending = node.account_config(address(1));
     assert_eq!(pending.pending.unwrap().1, now + 600);
-    assert_eq!(pending.cancel_count.0, 2);
+    assert_eq!(
+        node.storage
+            .account_config(address(1))
+            .unwrap()
+            .cancel_count()
+            .0,
+        2
+    );
     let due = node.account_config(address(2));
     assert_eq!(due.active, Some(proposal));
     assert_eq!(due.pending, None);

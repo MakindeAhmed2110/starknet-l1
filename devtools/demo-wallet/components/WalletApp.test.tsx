@@ -273,7 +273,6 @@ function answer(method: string, params: Record<string, unknown> | undefined): un
         nonce: 0,
         alert: alerts[String(params?.address)] ?? null,
         config: {
-          cancel_count: 0,
           pending_change: pendingChange,
           in_force: { ...policy, watchers: followedTowers, threshold_as_watcher: towers.has(String(params?.address)) ? 1 : null },
         },

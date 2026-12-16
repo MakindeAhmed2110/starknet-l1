@@ -1,4 +1,4 @@
-use ledger_core::{AccountRecord, CancelCount, RoleLists};
+use ledger_core::{AccountRecord, RoleLists};
 use starknet_pq_p2p::node::ConfigAtTip;
 use starknet_pq_p2p::scheme_set::SchemeSet;
 use starknet_pq_p2p::transaction::SignatureScheme;
@@ -213,9 +213,8 @@ fn test_the_wallet_has_account_0_alone_recover_account_5_then_pays_with_its_reco
         balance: Amount(FUNDED_BALANCE),
         nonce: Nonce(nonce),
     };
-    let in_force = |policy, cancel_count| ConfigAtTip {
+    let in_force = |policy| ConfigAtTip {
         active: Some(policy),
-        cancel_count: CancelCount(cancel_count),
         ..ConfigAtTip::default()
     };
     let guardian = accounts.key(0).public_key();
@@ -224,7 +223,7 @@ fn test_the_wallet_has_account_0_alone_recover_account_5_then_pays_with_its_reco
     wallet.observe(0, record(0), 1_000);
     wallet.observe(5, record(RECOVERY_NONCE), 1_000);
     let policy = accounts.policy(5).clone();
-    wallet.observe_config(5, in_force(policy.clone(), 1));
+    wallet.observe_config(5, in_force(policy.clone()));
     // The recovery: account 0's key alone signs a change to the recovery key alone, at a
     // threshold of 1.
     let recovery = wallet
@@ -245,7 +244,7 @@ fn test_the_wallet_has_account_0_alone_recover_account_5_then_pays_with_its_reco
         RoleLists::from_single_signers(None, Some(guardian.clone()))
     );
     wallet.observe(5, record(RECOVERY_NONCE + 1), 1_010);
-    wallet.observe_config(5, in_force(change, 2));
+    wallet.observe_config(5, in_force(change));
     let payment = wallet
         .send(5, payments.order(5, RECOVERY_NONCE + 1), 1_010)
         .unwrap();
@@ -290,7 +289,6 @@ fn test_the_overdrawn_amount_is_far_above_the_most_a_fake_payment_costs_in_fees(
         3,
         ConfigAtTip {
             active: Some(accounts.policy(3).clone()),
-            cancel_count: CancelCount(2),
             ..ConfigAtTip::default()
         },
     );

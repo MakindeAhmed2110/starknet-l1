@@ -51,7 +51,6 @@ function accountJson(guardian: string | null, delay: number, pending: unknown = 
     nonce: 4,
     config: {
       in_force: policyJson(guardian, delay),
-      cancel_count: 1,
       pending_change: pending,
     },
   };

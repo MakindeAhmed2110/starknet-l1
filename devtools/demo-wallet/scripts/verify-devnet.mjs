@@ -211,10 +211,7 @@ async function changeConfig(what, network, key, proposedConfig) {
     basePrice: tip.next_base_price, balance: sender.balance,
   });
   check(!preview.waits && preview.totalAmount === "0", "unexpected payment in config preview");
-  check(
-    after.config.cancel_count === sender.config.cancel_count + 1,
-    `${what}: the cancel count went from ${sender.config.cancel_count} to ${after.config.cancel_count}`,
-  );
+  check(!("cancel_count" in after.config), "the account view exposed the cancellation counter");
   console.log(`ok  ${what}: nonce ${request.nonce}, gas ${preview.gas}, block ${status.inclusion.height}`);
   return { after, block };
 }
