@@ -196,6 +196,10 @@ item 34 says, with what of it is provisional):
     still needs coordinated changes to the transaction format, storage,
     clients, block commitments and proof inputs.
 
+    The library's [pending policy rule](ACCOUNT_TX_DESIGN.md#replacing-a-pending-policy)
+    compares base delays and enforces five minutes between equal-delay
+    requests. Current transactions still follow the signer rules in item 30.
+
 For the state of the account design (sections 4.2 and 5.1; the node storage layout design):
 
 29. **The state holds an alert, a config row and the queue of delayed transfers.** The account record is a

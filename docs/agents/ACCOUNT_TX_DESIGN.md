@@ -115,6 +115,24 @@ in each list to count for both. An initial account must match the address
 derived from its enabled key. These checks return the selected base delay
 before any watcher delay applies.
 
+### Replacing a pending policy
+
+`PendingPolicyChange` schedules a complete proposal after authorization.
+Look up both triplet indices in the active change list. A pending change
+held by a watcher still occupies the slot. A change already in force
+does not. The caller resolves that distinction before scheduling.
+
+A shorter base delay can replace immediately. A longer base delay
+cannot replace. For equal base delays, the new request must arrive at
+least 300 seconds after the pending request, even across different
+triplets or roles. Ignore elapsed time and watcher delays when ranking.
+
+An accepted replacement starts its full wait and the next spacing
+interval from its own inclusion timestamp. Record the greater of its
+base delay and the longest active watcher delay at that point. Later
+watcher increases can extend this initial deadline. A refusal leaves
+the pending proposal intact.
+
 ### Coordinating the policy switch
 
 The policy and signature types above are available in the ledger library.
