@@ -1,0 +1,116 @@
+//! Same-sender, same-nonce replacement for configurable accounts.
+//! This is local pool policy. It does not determine block ordering.
+
+use core::cmp::Ordering;
+use core::fmt;
+
+use ledger_core::{Delay, GasPrice, TipCaps};
+
+/// An action resolved against the policy in force. Delays exclude watcher effects.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PoolAction {
+    /// Transfer under its selected triplet.
+    Transfer(Delay),
+    /// Alert regardless of the proposed level.
+    Alert,
+    /// Change under its selected triplet.
+    ChangeConfig(Delay),
+}
+
+impl PoolAction {
+    /// Compare action priority before considering fees. A shorter delay wins
+    /// within the same action. Two alerts always compete on fees.
+    fn priority_against(self, old: Self) -> Ordering {
+        match (self, old) {
+            (Self::Transfer(new), Self::Transfer(old))
+            | (Self::ChangeConfig(new), Self::ChangeConfig(old)) => old.cmp(&new),
+            (Self::Alert, Self::Alert) => Ordering::Equal,
+            (Self::ChangeConfig(_), _) | (Self::Alert, Self::Transfer(_)) => Ordering::Greater,
+            (Self::Transfer(_), _) | (Self::Alert, Self::ChangeConfig(_)) => Ordering::Less,
+        }
+    }
+}
+
+/// Fields used to compare two otherwise valid transactions at one tip.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReplacementBid {
+    /// Kind and base delay at this tip.
+    pub action: PoolAction,
+    /// Maximum price per gas unit.
+    pub price: GasPrice,
+    /// Maximum tip per gas unit.
+    pub priority: GasPrice,
+}
+
+/// Why a competing bid cannot take the existing bid's place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReplacementRefusal {
+    /// Lower action rank, longer delay, or an unattainable minimum fee.
+    NotAllowed,
+    /// A required increase was possible but the new bid fell short.
+    MarginNotMet,
+}
+
+impl fmt::Display for ReplacementRefusal {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotAllowed => formatter.write_str("replacement is not allowed"),
+            Self::MarginNotMet => formatter.write_str("replacement fee increase is insufficient"),
+        }
+    }
+}
+
+impl std::error::Error for ReplacementRefusal {}
+
+impl ReplacementBid {
+    /// Compare a new bid with a valid pooled bid of the same sender and nonce.
+    /// Recheck the old bid at the same timestamp before calling. A stale bid
+    /// does not compete. Admission checks the submitted tip against its cap first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ReplacementRefusal::NotAllowed`] when action priority or the
+    /// required fee floor rules out replacement. For an attainable fee floor,
+    /// both price and priority must meet it or [`ReplacementRefusal::MarginNotMet`]
+    /// is returned.
+    pub fn replaces(
+        self,
+        old: Self,
+        bump_percent: u64,
+        caps: TipCaps,
+    ) -> Result<(), ReplacementRefusal> {
+        match self.action.priority_against(old.action) {
+            Ordering::Greater => return Ok(()),
+            Ordering::Less => return Err(ReplacementRefusal::NotAllowed),
+            Ordering::Equal => {}
+        }
+        let cap = match self.action {
+            PoolAction::Transfer(_) => GasPrice(u128::MAX),
+            PoolAction::Alert => caps.max_alert_tip,
+            PoolAction::ChangeConfig(_) => caps.max_config_change_tip,
+        };
+        let price = minimum_bump(old.price, bump_percent).ok_or(ReplacementRefusal::NotAllowed)?;
+        let priority = minimum_bump(old.priority, bump_percent)
+            .filter(|required| *required <= cap)
+            .ok_or(ReplacementRefusal::NotAllowed)?;
+        if self.price < price || self.priority < priority {
+            return Err(ReplacementRefusal::MarginNotMet);
+        }
+        Ok(())
+    }
+}
+
+/// Smallest strictly higher bid meeting the percentage, or `None` when no
+/// `u128` can reach it. Divide first to avoid overflowing a representable
+/// minimum. Only the remainder term can have a fraction.
+pub(crate) fn minimum_bump(old: GasPrice, bump_percent: u64) -> Option<GasPrice> {
+    let percent = u128::from(bump_percent);
+    let whole = (old.0 / 100).checked_mul(percent)?;
+    let rest = (old.0 % 100 * percent).div_ceil(100);
+    let increase = whole.checked_add(rest)?.max(1);
+    old.0.checked_add(increase).map(GasPrice)
+}
+
+#[cfg(test)]
+#[path = "pool_replacement_test.rs"]
+mod pool_replacement_test;

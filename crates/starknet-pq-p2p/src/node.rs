@@ -30,6 +30,7 @@ use crate::message::{
 use crate::peer::{Direction, InFlightRequest, Peer, PeerCounts};
 use crate::pending::{BlockOrigin, PendingBlocks};
 use crate::pool::TxPool;
+use crate::pool_replacement::minimum_bump;
 use crate::producer::{BuiltBlock, SharedTemplate, Template};
 use crate::proof_check::ProofCheckId;
 use crate::recent::RecentSet;
@@ -1342,23 +1343,9 @@ fn check_tx_rules(header: &BlockHeader, action: &ActionBody) -> Result<(), Block
     Ok(())
 }
 
-/// Whether `new` is above `old` by at least `bump_percent` percent, and strictly above it:
-/// `new − old ≥ ⌈old × bump_percent / 100⌉`, computed exactly for every `u128`. A `priority` is
-/// not bounded by the sender's balance, so the values can be too large to multiply by 100.
+/// Whether the new bid reaches the strictly higher minimum, if one exists.
 fn is_bumped(new: GasPrice, old: GasPrice, bump_percent: u64) -> bool {
-    let (new, old) = (new.0, old.0);
-    let Some(increase) = new.checked_sub(old).filter(|increase| *increase > 0) else {
-        return false;
-    };
-    let bump_percent = u128::from(bump_percent);
-    // old × bump / 100 = (old / 100) × bump + (old % 100) × bump / 100; the second term is
-    // below 100 × 2^64, and only it has a fraction to round up.
-    let whole = (old / 100).checked_mul(bump_percent);
-    let rounded_up_rest = (old % 100 * bump_percent).div_ceil(100);
-    // A required increase beyond a `u128` is one no `new` reaches.
-    whole
-        .and_then(|whole| whole.checked_add(rounded_up_rest))
-        .is_some_and(|required_increase| increase >= required_increase)
+    minimum_bump(old, bump_percent).is_some_and(|required| new >= required)
 }
 
 /// Whether `copy`, a transaction whose signatures verified, may be written to `txs`: when the

@@ -734,6 +734,26 @@ account itself as its guardian or among its watchtowers; an alert whose level na
 above the active one; a recovery on an account whose recovery
 delay is "never".
 
+### Configurable policy replacement in the pool
+
+Compare two valid requests with the same sender and nonce. Recheck the pooled
+request at the same tip and timestamp before comparing. A stale request
+does not compete. Check the incoming request's own priority cap at admission.
+
+`ReplacementBid` gives ChangeConfig precedence over Alert and Alert over
+Transfer. Between transfers or between configuration changes a shorter
+base delay wins regardless of fees. Watcher holds never affect this order.
+A lower-ranked action or longer delay loses. Spacing applies only to changes already included on chain. It does not
+govern a pair in the pool. The live signer rules use the minimum transfer
+delay for spacing (3.4).
+
+For equal delays or two alerts, require the full increase in both price
+and priority. For each field, the minimum is the old value plus the larger
+of one and the percentage increase rounded up. If either minimum exceeds
+the integer range or the required priority exceeds the cap, replacement
+is impossible. Equality at the cap is allowed. A bid below an attainable
+minimum misses the margin.
+
 ### 4.5 The pool, admission and templates
 
 These rules govern local node policy.

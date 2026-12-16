@@ -1627,6 +1627,10 @@ answering an earlier `GetTxs` for that ID), and the request waits for its reply 
      weaker, never. Else → refuse (`Refusal::MarginNotMet`). This is checked here, with the nonce and before
      the authorization.
 
+     The [configurable policy comparison](ACCOUNT_TX_DESIGN.md#configurable-policy-replacement-in-the-pool)
+     ranks actions and base delays separately. It shares the existing fee
+     arithmetic. The live pool still ranks signer sets.
+
    A refused transaction's authorization is not verified (unless step 3 did), and nothing is cached about it.
 5. **Authorization, then the pool → E1** (section 5.3). Unless step 3 verified it already:
    `(tx_id, H(authorization bytes))` in `invalid_signatures` → the same failed pair again: invalid without

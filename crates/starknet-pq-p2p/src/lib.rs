@@ -36,6 +36,7 @@ pub mod node;
 pub mod peer;
 pub mod pending;
 pub mod pool;
+pub mod pool_replacement;
 pub mod producer;
 pub mod proof_check;
 pub mod proven_range;
