@@ -145,7 +145,11 @@ impl TreeAddress {
         kind: AdrsType,
         tree: &(Word, Word),
     ) -> Self {
-        let first = constant_word(context, layer as u32 | ((kind as u32) << 16));
+        let first = constant_word(
+            context,
+            u32::try_from(layer).expect("the layer index fits the address word")
+                | ((kind as u32) << 16),
+        );
         Self {
             first,
             tree_low: tree.0,
@@ -175,7 +179,8 @@ fn node(signature: &[Word], offset: usize) -> NodeWords {
 }
 
 /// The constant field element `value`.
-fn constant<Value: IValue>(context: &mut Context<Value>, value: u32) -> Var {
+fn constant<Value: IValue>(context: &mut Context<Value>, value: usize) -> Var {
+    let value = u32::try_from(value).expect("SLH parameters and tree indices fit one word");
     context.constant(qm31_from_u32s(value, 0, 0, 0))
 }
 
@@ -232,7 +237,7 @@ pub fn verify_signature<Value: IValue>(
             .map(|position| stream_bit(FORS_HEIGHT * tree_index + FORS_HEIGHT - 1 - position))
             .collect();
         let tree_signature_offset = NODE_WORDS * (1 + tree_index * (1 + FORS_HEIGHT));
-        let base = constant(context, (tree_index << FORS_HEIGHT) as u32);
+        let base = constant(context, tree_index << FORS_HEIGHT);
         let index = from_bits(context, &index_bits);
         let leaf_position = add(context, base, index);
         let height_zero = constant(context, 0);
@@ -244,10 +249,10 @@ pub fn verify_signature<Value: IValue>(
             let sibling = node(signature, tree_signature_offset + NODE_WORDS * (1 + height));
             let (left, right) = ordered(context, index_bits[height], &current, &sibling);
             // The parent's index: tree_index · 2^(a − height − 1) + (index >> (height + 1)).
-            let parent_base = constant(context, (tree_index << (FORS_HEIGHT - height - 1)) as u32);
+            let parent_base = constant(context, tree_index << (FORS_HEIGHT - height - 1));
             let parent_offset = from_bits(context, &index_bits[height + 1..]);
             let parent_index = add(context, parent_base, parent_offset);
-            let parent_height = constant(context, height as u32 + 1);
+            let parent_height = constant(context, height + 1);
             let pair = pack_limbs(context, bottom_leaf, parent_height);
             let adrs = fors_tree.with(pair, small_word(parent_index));
             current = hashes.h(context, &adrs, &left, &right);
@@ -280,11 +285,11 @@ pub fn verify_signature<Value: IValue>(
         let chain_address = TreeAddress::new(context, layer, AdrsType::WotsHash, &layer_tree);
         let mut ends = Vec::with_capacity(LEN);
         for (chain_index, digit) in digits.iter().enumerate() {
-            let chain_constant = constant(context, chain_index as u32);
+            let chain_constant = constant(context, chain_index);
             let pair = pack_limbs(context, layer_leaf, chain_constant);
             let mut values = vec![node(signature, xmss_offset + NODE_WORDS * chain_index)];
             for step in 0..W - 1 {
-                let step_constant = constant(context, step as u32);
+                let step_constant = constant(context, step);
                 let hash_address = add(context, *digit, step_constant);
                 let adrs = chain_address.with(pair, small_word(hash_address));
                 let next = hashes.f(context, &adrs, &values[step]);
@@ -303,7 +308,7 @@ pub fn verify_signature<Value: IValue>(
             let sibling = node(signature, xmss_offset + NODE_WORDS * (LEN + height));
             let (left, right) = ordered(context, layer_leaf_bits[height], &current, &sibling);
             let parent_index = from_bits(context, &layer_leaf_bits[height + 1..]);
-            let parent_height = constant(context, height as u32 + 1);
+            let parent_height = constant(context, height + 1);
             let pair = pack_limbs(context, zero, parent_height);
             let adrs = tree_address.with(pair, small_word(parent_index));
             current = hashes.h(context, &adrs, &left, &right);
@@ -351,7 +356,7 @@ fn wots_digits<Value: IValue>(context: &mut Context<Value>, message: &NodeWords)
     debug_assert_eq!(digits.len(), LEN1);
     // checksum = Σ (w − 1 − digit) = len1 · (w − 1) − Σ digit, at most 480: its 12 bits, as three
     // big-endian nibbles, are the checksum digits (the shift by 4 drops a zero nibble).
-    let total = constant(context, (LEN1 * (W - 1)) as u32);
+    let total = constant(context, LEN1 * (W - 1));
     let mut checksum = total;
     for digit in &digits {
         checksum = sub(context, checksum, *digit);
@@ -373,8 +378,9 @@ fn select_chain_end<Value: IValue>(
     digit: Var,
     values: &[NodeWords],
 ) -> NodeWords {
-    let digit_value = Value::unpack_u32(&context.get(digit));
-    let end_position = (W as u32 - 1).wrapping_sub(digit_value);
+    let digit_value = usize::try_from(Value::unpack_u32(&context.get(digit)))
+        .expect("the prover supports at least 32-bit indices");
+    let end_position = (W - 1).wrapping_sub(digit_value);
     let mut num_selected = context.zero();
     let mut selected_position = context.zero();
     let zero_word = constant(context, 0);
@@ -382,16 +388,11 @@ fn select_chain_end<Value: IValue>(
     for (position, value) in values.iter().enumerate() {
         let selector = guess(
             context,
-            Value::from_qm31(qm31_from_u32s(
-                u32::from(position as u32 == end_position),
-                0,
-                0,
-                0,
-            )),
+            Value::from_qm31(qm31_from_u32s(u32::from(position == end_position), 0, 0, 0)),
         );
         assert_bit(context, selector);
         num_selected = add(context, num_selected, selector);
-        let position_constant = constant(context, position as u32);
+        let position_constant = constant(context, position);
         let weighted = mul(context, selector, position_constant);
         selected_position = add(context, selected_position, weighted);
         for (end_word, word) in end.iter_mut().zip(value) {
@@ -401,7 +402,7 @@ fn select_chain_end<Value: IValue>(
     }
     let one = context.one();
     eq(context, num_selected, one);
-    let last = constant(context, W as u32 - 1);
+    let last = constant(context, W - 1);
     let expected_position = sub(context, last, digit);
     eq(context, selected_position, expected_position);
     end.map(U32Wrapper::new_unsafe)

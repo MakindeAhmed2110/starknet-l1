@@ -17,6 +17,7 @@ use circuit_proofs::{
 };
 use fakes::FakeTxGenerator;
 use ledger_core::SignatureScheme;
+use num_traits::ToPrimitive;
 use starknet_pq_authorization_proof::AuthorizationEntry;
 
 /// Seed of the fake transactions both phases generate.
@@ -65,7 +66,10 @@ fn prove(num_signatures: usize, proof_path: &str) -> Result<(), Box<dyn std::err
         setup_time.as_millis(),
         prove_time.as_millis(),
         proof.len(),
-        proof.len() as f64 / signature_bytes as f64,
+        proof.len().to_f64().ok_or("proof size out of range")?
+            / signature_bytes
+                .to_f64()
+                .ok_or("signature size out of range")?,
     );
     Ok(())
 }

@@ -756,6 +756,7 @@ dependencies = [
  "circuits-stark-verifier",
  "fakes",
  "ledger_core",
+ "num-traits",
  "starknet-pq-authorization-proof",
  "starknet-pq-proof-verifier",
  "stwo",

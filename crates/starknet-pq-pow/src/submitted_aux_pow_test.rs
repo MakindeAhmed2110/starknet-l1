@@ -356,7 +356,8 @@ fn the_proof_of_namecoin_cores_test_helper_reads_and_commits_to_its_block() {
     assert_eq!(aux_pow.chain_index, 0);
     // The helper writes the hash in the coinbase as `createauxblock` prints it, which is
     // the reverse of the bytes that are hashed.
-    let mut block_hash_bytes: [u8; 32] = std::array::from_fn(|index| 0x20 + index as u8);
+    let mut block_hash_bytes: [u8; 32] =
+        std::array::from_fn(|index| 0x20 + u8::try_from(index).unwrap());
     block_hash_bytes.reverse();
     let block_hash = BlockHash::from(block_hash_bytes);
     // A tree of one leaf has the same slot for every chain.

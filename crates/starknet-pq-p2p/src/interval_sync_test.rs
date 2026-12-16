@@ -1054,7 +1054,7 @@ fn past_the_most_interval_syncs_at_one_tip_every_peer_is_synced_from_by_signatur
     assert_eq!(kinds_sent_to_lister(&first), vec!["GetProvenRanges"]);
     // One peer more than the syncs the node starts at one tip, each claiming more work: as
     // a peer that connects again and again under a new ID would.
-    let num_peers = MAX_INTERVAL_SYNCS_PER_TIP as u64 + 1;
+    let num_peers = u64::try_from(MAX_INTERVAL_SYNCS_PER_TIP).unwrap() + 1;
     let others: Vec<PeerId> = (2..=num_peers).map(PeerId).collect();
     for peer in &others {
         connect_with_work(&mut syncer, peer.0, true, lister.tip().total_work);
@@ -1095,7 +1095,7 @@ fn past_the_most_interval_syncs_at_one_tip_every_peer_is_synced_from_by_signatur
     assert_eq!(disconnects(&actions), vec![]);
     assert_eq!(
         syncer.metrics().intervals_declined,
-        MAX_INTERVAL_SYNCS_PER_TIP as u64
+        u64::try_from(MAX_INTERVAL_SYNCS_PER_TIP).unwrap()
     );
 }
 

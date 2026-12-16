@@ -32,7 +32,7 @@ use crate::tx_execution::{
 /// sender's balance change.
 fn base_gas(tx: &Tx, num_signatures: u64) -> u64 {
     let body = tx.action_body();
-    num_signatures * 50_000 + body.encoded_len() as u64 * 16 + 500
+    num_signatures * 50_000 + u64::try_from(body.encoded_len()).unwrap() * 16 + 500
 }
 
 /// A chain on which these have sent their first action: the guardian, an account it guards
@@ -658,7 +658,8 @@ fn test_a_recovery_is_signed_by_a_key_of_the_guardians_config_in_force_at_its_th
     assert_eq!(
         world.check(START, &by_third_key),
         Ok(GasAmount(
-            base_gas(&by_third_key, 1) + alice.definition().encoded_len() as u64 * 64
+            base_gas(&by_third_key, 1)
+                + u64::try_from(alice.definition().encoded_len()).unwrap() * 64
         ))
     );
     // The guardian raises its threshold to two, in force at once: one signature, which is

@@ -24,7 +24,7 @@ const FRAME_LEN_BYTES: usize = 4;
 /// and an authorization at its longest.
 pub const MAX_PROVER_MESSAGE_BYTES: usize =
     16 + MAX_RANGE_SIGNATURES * (DIGEST_LEN + MAX_AUTHORIZATION_BYTES);
-const _: () = assert!(MAX_PROVER_MESSAGE_BYTES <= u32::MAX as usize);
+const _: () = assert!(MAX_PROVER_MESSAGE_BYTES as u64 <= u32::MAX as u64);
 // The two proofs to combine, each with its length and its output, fit a message.
 const _: () =
     assert!(MAX_PROVER_MESSAGE_BYTES >= 16 + 2 * (4 + MAX_AUTHORIZATION_PROOF_BYTES + 32));

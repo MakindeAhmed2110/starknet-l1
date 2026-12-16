@@ -143,7 +143,7 @@ impl FullTarget {
     /// this chain on its range or on its form.
     fn set_compact(bits: u32) -> Result<Self, CompactTargetError> {
         // The size is a byte, so it fits a `usize`.
-        let size = (bits >> 24) as usize;
+        let size = usize::from(bits.to_be_bytes()[0]);
         let mut mantissa = bits & MANTISSA_MASK;
         if size < MANTISSA_BYTES {
             mantissa >>= 8 * (MANTISSA_BYTES - size);
@@ -301,7 +301,7 @@ impl CompactTarget {
     /// The target in full.
     pub fn full(self) -> FullTarget {
         // The size is a byte, so it fits a `usize`; the range leaves it between 9 and 32.
-        let size = (self.0 >> 24) as usize;
+        let size = usize::from(self.0.to_be_bytes()[0]);
         let mantissa = self.0 & MANTISSA_MASK;
         let mut bytes = [0u8; FULL_TARGET_BYTES];
         let first_position = FULL_TARGET_BYTES

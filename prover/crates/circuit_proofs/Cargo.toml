@@ -23,6 +23,7 @@ stwo.workspace = true
 stwo-constraint-framework.workspace = true
 
 [dev-dependencies]
+num-traits.workspace = true
 fakes.workspace = true
 
 [lints]

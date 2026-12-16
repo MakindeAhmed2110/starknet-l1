@@ -52,9 +52,10 @@ fn config(peers: Vec<SocketAddr>, producer_id: Option<u64>) -> DevnetConfig {
         metrics_listen: None,
         api_listen: None,
         mining_rpc: None,
-        tx_simulator_accounts: producer_id
-            .is_none()
-            .then_some(NUM_TX_SIMULATOR_ACCOUNTS as u64),
+        tx_simulator_accounts: producer_id.is_none().then_some(
+            u64::try_from(NUM_TX_SIMULATOR_ACCOUNTS)
+                .expect("the test funds at most eight accounts"),
+        ),
         verbose: false,
         proof_format: None,
         replace_proven_signatures: false,

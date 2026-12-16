@@ -957,7 +957,10 @@ mod test {
             let local_node_id = discv5::Key::from(local_node_id);
             let target = discv5::Key::from(target);
 
-            assert_eq!(local_node_id.log2_distance(&target), Some(bucket_index as u64 + 1));
+            assert_eq!(
+                local_node_id.log2_distance(&target),
+                Some(u64::try_from(bucket_index).unwrap() + 1)
+            );
         }
     }
 

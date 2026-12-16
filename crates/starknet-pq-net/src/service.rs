@@ -1665,9 +1665,11 @@ mod tests {
         Message::BlockTxIds(BlockTxIdsReply {
             blocks: vec![BlockTxIds {
                 block_hash: BlockHash::from([1; 32]),
-                tx_list: (0..8_192)
+                tx_list: (0..=u8::MAX)
+                    .cycle()
+                    .take(8_192)
                     .map(|i| TxListEntry {
-                        tx_id: tx_id(i as u8),
+                        tx_id: tx_id(i),
                         keys: EntryKeys::Owner(KeyHash(Digest([0; 32]))),
                     })
                     .collect(),
@@ -1745,7 +1747,7 @@ mod tests {
         tokio::time::timeout(WAIT, async {
             loop {
                 let sent: u64 = stats.snapshot().iter().map(|kind| kind.sent_bytes).sum();
-                if sent == wire_bytes as u64 {
+                if sent == u64::try_from(wire_bytes).unwrap() {
                     return;
                 }
                 tokio::task::yield_now().await;

@@ -84,10 +84,12 @@ pub fn adrs_words(adrs: &Adrs) -> [u32; ADRS_WORDS] {
             && adrs.chain_or_height < 1 << 16,
         "both parameter sets keep these fields under 16 bits"
     );
+    let tree = adrs.tree.to_le_bytes();
+    let (words, _) = tree.as_chunks::<4>();
     [
         adrs.layer | (adrs.kind << 16),
-        adrs.tree as u32,
-        (adrs.tree >> 32) as u32,
+        u32::from_le_bytes(words[0]),
+        u32::from_le_bytes(words[1]),
         adrs.keypair | (adrs.chain_or_height << 16),
         adrs.hash_or_index,
     ]

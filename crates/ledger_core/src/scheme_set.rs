@@ -118,17 +118,12 @@ impl std::error::Error for SchemeSetError {}
 const fn bit_of(scheme: SignatureScheme) -> u16 {
     let mut position = 0;
     while position < SignatureScheme::ALL.len() {
-        if matches_scheme(SignatureScheme::ALL[position], scheme) {
+        if SignatureScheme::ALL[position].tag() == scheme.tag() {
             return 1 << position;
         }
         position += 1;
     }
     panic!("every scheme is in SignatureScheme::ALL");
-}
-
-/// `left == right`, in a `const fn`, where `PartialEq` cannot be called.
-const fn matches_scheme(left: SignatureScheme, right: SignatureScheme) -> bool {
-    left as u8 == right as u8
 }
 
 #[cfg(test)]

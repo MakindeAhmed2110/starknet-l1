@@ -249,11 +249,13 @@ pub fn wots_digits(message: &Node) -> [u32; LEN] {
     let message_digits = base_2b(message, LG_W, LEN1);
     let checksum: u32 = message_digits
         .iter()
-        .map(|digit| (W as u32 - 1) - digit)
+        .map(|digit| parameter_word(W - 1) - digit)
         .sum();
     // Shifted left so the len2 digits fill whole bytes: (8 - (len2·lg_w mod 8)) mod 8 = 4.
     let checksum = checksum << ((8 - ((LEN2 * LG_W) % 8)) % 8);
-    let checksum_bytes = (checksum as u16).to_be_bytes();
+    let checksum_bytes = u16::try_from(checksum)
+        .expect("32 digits of at most 15, shifted by four bits")
+        .to_be_bytes();
     digits[..LEN1].copy_from_slice(&message_digits);
     digits[LEN1..].copy_from_slice(&base_2b(&checksum_bytes, LG_W, LEN2));
     digits
@@ -286,7 +288,7 @@ fn wots_pk_gen<Hs: SlhHash>(sk_seed: &Node, pk_seed: &Node, adrs: &mut Adrs) -> 
         sk_adrs.chain_or_height = chain_index;
         let mut secret = Hs::prf(pk_seed, sk_seed, &sk_adrs);
         adrs.chain_or_height = chain_index;
-        *end = chain::<Hs>(&secret, 0, W as u32 - 1, pk_seed, adrs);
+        *end = chain::<Hs>(&secret, 0, parameter_word(W - 1), pk_seed, adrs);
         secret.zeroize();
     }
     wots_compress::<Hs>(&ends, pk_seed, adrs)
@@ -335,7 +337,7 @@ fn wots_pk_from_sig<Hs: SlhHash>(
         (0u32..).zip(ends.iter_mut().zip(signature).zip(digits))
     {
         adrs.chain_or_height = chain_index;
-        *end = chain::<Hs>(value, digit, W as u32 - 1 - digit, pk_seed, adrs);
+        *end = chain::<Hs>(value, digit, parameter_word(W - 1) - digit, pk_seed, adrs);
     }
     wots_compress::<Hs>(&ends, pk_seed, adrs)
 }
@@ -375,7 +377,7 @@ fn xmss_sign<Hs: SlhHash>(
     adrs.keypair = leaf;
     wots_sign::<Hs>(message, sk_seed, pk_seed, adrs, signature);
     // `xmss_node` sets the address type itself, so it can run after the WOTS+ signature.
-    for height in 0..params.tree_height() as u32 {
+    for height in 0..parameter_word(params.tree_height()) {
         let sibling = (leaf >> height) ^ 1;
         signature.extend_from_slice(&xmss_node::<Hs>(sk_seed, sibling, height, pk_seed, adrs));
     }
@@ -415,7 +417,8 @@ fn layer_position(params: &Params, tree: u64, leaf: u32, layer: usize) -> (u64, 
         return (tree, leaf);
     }
     let shift = params.tree_height() * (layer - 1);
-    let layer_leaf = ((tree >> shift) & ((1 << params.tree_height()) - 1)) as u32;
+    let layer_leaf = u32::try_from((tree >> shift) & ((1 << params.tree_height()) - 1))
+        .expect("the leaf index is at most nine bits");
     (tree >> (shift + params.tree_height()), layer_leaf)
 }
 
@@ -433,7 +436,7 @@ fn ht_sign<Hs: SlhHash>(
     for layer in 0..params.layers {
         let (layer_tree, layer_leaf) = layer_position(params, tree, leaf, layer);
         let mut adrs = Adrs {
-            layer: layer as u32,
+            layer: parameter_word(layer),
             tree: layer_tree,
             ..Adrs::default()
         };
@@ -462,7 +465,7 @@ fn ht_root<Hs: SlhHash>(
     for (layer, xmss_signature) in signature.chunks_exact(xmss_len).enumerate() {
         let (layer_tree, layer_leaf) = layer_position(params, tree, leaf, layer);
         let mut adrs = Adrs {
-            layer: layer as u32,
+            layer: parameter_word(layer),
             tree: layer_tree,
             ..Adrs::default()
         };
@@ -518,7 +521,7 @@ fn fors_sign<Hs: SlhHash>(
     adrs: &mut Adrs,
     signature: &mut Vec<u8>,
 ) {
-    let fors_height = params.fors_height as u32;
+    let fors_height = parameter_word(params.fors_height);
     for (tree_index, leaf) in (0u32..).zip(fors_indices(params, md)) {
         let mut secret =
             fors_sk_gen::<Hs>(sk_seed, pk_seed, adrs, (tree_index << fors_height) + leaf);
@@ -540,7 +543,7 @@ fn fors_pk_from_sig<Hs: SlhHash>(
     pk_seed: &Node,
     adrs: &mut Adrs,
 ) -> Node {
-    let fors_height = params.fors_height as u32;
+    let fors_height = parameter_word(params.fors_height);
     let roots: Vec<Node> = (0u32..)
         .zip(fors_indices(params, md))
         .zip(signature.chunks_exact(1 + params.fors_height))
@@ -587,10 +590,16 @@ pub fn split_digest<'a>(params: &Params, digest: &'a [u8]) -> (&'a [u8], u64, u3
 /// FIPS 205 Algorithm 18, `slh_keygen_internal`: PK.root for the seeds at `params`.
 pub fn keygen_internal<Hs: SlhHash>(params: &Params, sk_seed: &Node, pk_seed: &Node) -> Node {
     let mut adrs = Adrs {
-        layer: params.layers as u32 - 1,
+        layer: parameter_word(params.layers) - 1,
         ..Adrs::default()
     };
-    xmss_node::<Hs>(sk_seed, 0, params.tree_height() as u32, pk_seed, &mut adrs)
+    xmss_node::<Hs>(
+        sk_seed,
+        0,
+        parameter_word(params.tree_height()),
+        pk_seed,
+        &mut adrs,
+    )
 }
 
 /// A secret key: SK.seed, SK.prf, PK.seed and PK.root. Zeroized on drop. Independent of the set,
@@ -697,6 +706,10 @@ pub fn verify_internal<Hs: SlhHash>(
 pub fn pure_message(context: &[u8], message: &[u8]) -> Option<Vec<u8>> {
     let context_len = u8::try_from(context.len()).ok()?;
     Some([&[0, context_len], context, message].concat())
+}
+
+fn parameter_word(value: usize) -> u32 {
+    u32::try_from(value).expect("SLH parameters and layer indices fit one address word")
 }
 
 /// `bytes` as n-byte nodes. Its length must be a multiple of n.

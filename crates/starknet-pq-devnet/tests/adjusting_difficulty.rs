@@ -121,13 +121,13 @@ async fn chain(
 /// seconds, more than 2 seconds and less than 32.
 fn num_measured_adjustments(by_height: &[StoredHeader]) -> usize {
     let expected_secs = PERIOD_BLOCKS * PARAMS.block_interval_secs;
-    let timestamp = |height: u64| by_height[height as usize].header.timestamp;
-    let tip_height = by_height.len() as u64 - 1;
-    (2 * PERIOD_BLOCKS..=tip_height)
-        .step_by(PERIOD_BLOCKS as usize)
+    let period = usize::try_from(PERIOD_BLOCKS).unwrap();
+    let timestamp = |height: usize| by_height[height].header.timestamp;
+    let tip_height = by_height.len() - 1;
+    (2 * period..=tip_height)
+        .step_by(period)
         .filter(|period_end| {
-            let took_secs =
-                timestamp(*period_end).saturating_sub(timestamp(period_end - PERIOD_BLOCKS));
+            let took_secs = timestamp(*period_end).saturating_sub(timestamp(period_end - period));
             took_secs > expected_secs / 4 && took_secs < expected_secs * 4
         })
         .count()
@@ -178,8 +178,12 @@ async fn the_difficulty_follows_the_rule_and_every_node_of_the_network_agrees() 
     assert_eq!(genesis_target, PARAMS.target());
     assert_every_target_follows_the_rule(&adjustment, &by_hash, &by_height);
     // The first period is mined at the genesis target, and a period has one target.
-    let target_at = |height: u64| by_height[height as usize].header.difficulty_target;
-    let timestamp_at = |height: u64| by_height[height as usize].header.timestamp;
+    let target_at = |height: u64| {
+        by_height[usize::try_from(height).unwrap()]
+            .header
+            .difficulty_target
+    };
+    let timestamp_at = |height: u64| by_height[usize::try_from(height).unwrap()].header.timestamp;
     assert_eq!(target_at(1), genesis_target);
     for period in 1..=4 {
         let last = period * PERIOD_BLOCKS;
@@ -232,7 +236,7 @@ async fn the_difficulty_follows_the_rule_and_every_node_of_the_network_agrees() 
     let continued_height = Height(stored_tip.height.0 + 2 * PERIOD_BLOCKS);
     let mut continued = (by_hash, by_height);
     let started = Instant::now();
-    while continued.1.len() as u64 <= continued_height.0
+    while u64::try_from(continued.1.len()).unwrap() <= continued_height.0
         || num_measured_adjustments(&continued.1) == 0
     {
         assert!(
@@ -246,7 +250,12 @@ async fn the_difficulty_follows_the_rule_and_every_node_of_the_network_agrees() 
     }
     let (by_hash, by_height) = continued;
     // The chain mined before the restart is the start of the one mined after it.
-    assert_eq!(by_height[tip.height.0 as usize].header.hash(), tip.hash);
+    assert_eq!(
+        by_height[usize::try_from(tip.height.0).unwrap()]
+            .header
+            .hash(),
+        tip.hash
+    );
     assert_every_target_follows_the_rule(&adjustment, &by_hash, &by_height);
 
     // A node that joins now validates every header's target under the same rule and follows

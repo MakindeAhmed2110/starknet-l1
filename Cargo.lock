@@ -3193,6 +3193,7 @@ name = "starknet-pq-devnet"
 version = "0.1.0"
 dependencies = [
  "ledger_core",
+ "num-traits",
  "redb",
  "serde_json",
  "starknet-pq-api",
@@ -3222,6 +3223,7 @@ dependencies = [
  "enr",
  "itertools 0.14.0",
  "metrics",
+ "num-traits",
  "rand 0.10.3",
  "thiserror",
  "tokio",

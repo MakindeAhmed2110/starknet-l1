@@ -360,7 +360,7 @@ fn the_number_of_funded_accounts_is_the_network_s_and_keeps_each_account() {
         let scheme = params.schemes.first();
         let key = SigningKey::from_seed(scheme, &params.funded_seed(scheme, index)).unwrap();
         assert_eq!(
-            *many.definition(index as usize),
+            *many.definition(usize::try_from(index).unwrap()),
             funded_definition(
                 index,
                 key.public_key().key_hash(),
@@ -368,7 +368,10 @@ fn the_number_of_funded_accounts_is_the_network_s_and_keeps_each_account() {
                 || many.address(0)
             )
         );
-        assert_eq!(many.key(index as usize).public_key(), key.public_key());
+        assert_eq!(
+            many.key(usize::try_from(index).unwrap()).public_key(),
+            key.public_key()
+        );
     }
 }
 
@@ -479,7 +482,7 @@ fn the_schemes_take_the_funded_accounts_in_turn() {
         assert_eq!(
             *accounts.definition(position),
             funded_definition(
-                position as u64,
+                u64::try_from(position).unwrap(),
                 accounts.key(position).public_key().key_hash(),
                 two_schemes.long_delay_secs(),
                 || accounts.address(0)

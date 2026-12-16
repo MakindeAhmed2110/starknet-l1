@@ -84,7 +84,10 @@ const ONE_SIGNATURE: NumRequiredSignatures = NumRequiredSignatures(1);
 fn transfers(num_transfers: usize) -> Transfers {
     Transfers::new(
         (1..=num_transfers)
-            .map(|index| transfer(u8::try_from(index).expect("small"), index as u128))
+            .map(|index| {
+                let index = u8::try_from(index).unwrap();
+                transfer(index, u128::from(index))
+            })
             .collect(),
     )
     .expect("within the cap")
@@ -777,7 +780,7 @@ proptest! {
             gas,
             GasAmount(
                 u64::from(num_signatures) * 50_000
-                    + body.encode().len() as u64 * 16
+                    + u64::try_from(body.encode().len()).unwrap() * 16
                     + 500
                     + of_the_effect
             )
@@ -808,12 +811,12 @@ proptest! {
         if let Action::Transfers(transfers) = &body.action {
             let fewest_signatures = 1
                 + u64::from(body.signed_with_custodian());
-            let credits = transfers.len() as u64 * 500;
+            let credits = u64::try_from(transfers.len()).unwrap() * 500;
             prop_assert_eq!(
                 least,
                 GasAmount(
                     fewest_signatures * 50_000
-                        + body.encode().len() as u64 * 16
+                        + u64::try_from(body.encode().len()).unwrap() * 16
                         + 500
                         + credits
                 )
@@ -834,7 +837,7 @@ proptest! {
         prop_assert_eq!(
             weight,
             GasAmount(
-                20_000 + 500 * num_transfers as u64 + 20_000 * u64::from(num_records_paid_for)
+                20_000 + 500 * u64::try_from(num_transfers).unwrap() + 20_000 * u64::from(num_records_paid_for)
             )
         );
         prop_assert!(weight <= MAX_DELAYED_TRANSFER_WEIGHT);

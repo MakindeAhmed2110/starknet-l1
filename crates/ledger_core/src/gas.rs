@@ -48,12 +48,7 @@ pub const DELAYED_ROW_GAS: u64 = 20_000;
 /// ([`GasEffect::delays`]) and the release phase of a block counts it against the block's
 /// limit.
 pub fn delayed_transfer_weight(delayed_transfer: &DelayedTransfer) -> GasAmount {
-    // Exact: at most `MAX_RECIPIENTS` transfers, and no more records than transfers.
-    GasAmount(
-        DELAYED_ROW_GAS
-            + delayed_transfer.transfers().len() as u64 * BALANCE_CHANGE_GAS
-            + delayed_transfer.num_records_paid_for() as u64 * RECORD_CREATE_GAS,
-    )
+    GasAmount(GasEffect::delays(delayed_transfer).gas())
 }
 
 /// The weight of the heaviest delayed transfer ([`delayed_transfer_weight`]):
@@ -227,22 +222,19 @@ impl GasEffect {
     /// A config change: the effect of writing a pending change that gives `definition` when
     /// it is in force.
     pub fn writes(definition: &AccountDefinition) -> Self {
+        Self::writes_bytes(definition.encoded_len())
+    }
+
+    fn writes_bytes(len: usize) -> Self {
         Self(Effect::WritesDefinition {
-            num_definition_bytes: u16::try_from(definition.encoded_len()).expect(
+            num_definition_bytes: u16::try_from(len).expect(
                 "a definition encodes to at most MAX_ACCOUNT_DEFINITION_BYTES, which fits a u16",
             ),
         })
     }
 
-    /// Writes a definition of [`MAX_ACCOUNT_DEFINITION_BYTES`], the most any change can write:
-    /// the fields it leaves unchanged come from the state.
-    // Exact: the longest definition's length fits a `u16`, asserted with the caps above.
-    const WRITES_LONGEST: Self = Self(Effect::WritesDefinition {
-        num_definition_bytes: MAX_ACCOUNT_DEFINITION_BYTES as u16,
-    });
-
     /// The gas the effect adds to what every transaction pays for.
-    const fn gas(self) -> u64 {
+    fn gas(self) -> u64 {
         match self.0 {
             Effect::Nothing => 0,
             Effect::DelaysTransfers {
@@ -250,19 +242,19 @@ impl GasEffect {
                 num_records_paid_for,
             } => {
                 DELAYED_ROW_GAS
-                    + num_transfers as u64 * BALANCE_CHANGE_GAS
-                    + num_records_paid_for as u64 * RECORD_CREATE_GAS
+                    + u64::from(num_transfers) * BALANCE_CHANGE_GAS
+                    + u64::from(num_records_paid_for) * RECORD_CREATE_GAS
             }
             Effect::PaysTransfers {
                 num_transfers,
                 num_created_records,
             } => {
-                num_transfers as u64 * BALANCE_CHANGE_GAS
-                    + num_created_records as u64 * RECORD_CREATE_GAS
+                u64::from(num_transfers) * BALANCE_CHANGE_GAS
+                    + u64::from(num_created_records) * RECORD_CREATE_GAS
             }
             Effect::WritesDefinition {
                 num_definition_bytes,
-            } => num_definition_bytes as u64 * DEFINITION_BYTE_GAS,
+            } => u64::from(num_definition_bytes) * DEFINITION_BYTE_GAS,
         }
     }
 }
@@ -304,9 +296,9 @@ pub fn action_gas(
 /// What every transaction of the account design pays for: `num_signatures` signature
 /// verifications, the `num_body_bytes` of its encoded body, and the balance change of the
 /// account that pays its fee.
-const fn base_gas(num_signatures: u16, num_body_bytes: u16) -> u64 {
-    num_signatures as u64 * SIGNATURE_VERIFICATION_GAS
-        + num_body_bytes as u64 * BODY_BYTE_GAS
+fn base_gas(num_signatures: u16, num_body_bytes: u16) -> u64 {
+    u64::from(num_signatures) * SIGNATURE_VERIFICATION_GAS
+        + u64::from(num_body_bytes) * BODY_BYTE_GAS
         + BALANCE_CHANGE_GAS
 }
 
@@ -334,7 +326,7 @@ pub fn action_least_gas(action: &ActionBody) -> GasAmount {
 pub fn action_max_gas(body: &ActionBody, num_signatures: NumRequiredSignatures) -> GasAmount {
     let effect = match &body.action {
         Action::Transfers(transfers) => GasEffect::delays_every_new_recipient(transfers),
-        Action::ChangeDefinition(_) => GasEffect::WRITES_LONGEST,
+        Action::ChangeDefinition(_) => GasEffect::writes_bytes(MAX_ACCOUNT_DEFINITION_BYTES),
         Action::Alert(_) => GasEffect::NOTHING,
     };
     action_gas(body, num_signatures, effect)

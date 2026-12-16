@@ -187,8 +187,8 @@ async fn test_a_worker_combines_two_proofs_in_order_and_refuses_one_that_is_not_
         .map(|signature| vec![signature])
         .collect();
     let mut proofs = Vec::new();
-    for (index, range) in ranges.iter().enumerate() {
-        let job = JobId(index as u64);
+    for (index, range) in (0u64..).zip(&ranges) {
+        let job = JobId(index);
         write_message(
             &mut prover,
             &ProverMessage::Prove {

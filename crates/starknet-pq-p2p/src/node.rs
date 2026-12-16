@@ -74,7 +74,7 @@ use interval_sync::{IntervalAttempts, IntervalSync};
 pub use fast_sync::{
     ExtendProvenChainError, PROOF_REQUEST_TIMEOUT_SECS, PROVEN_RANGES_ASK_INTERVAL_SECS, ProvenTip,
 };
-use fast_sync::{Extension, ListingOrigin, ProvenRangesRequest};
+use fast_sync::{Extension, ListingOrigin, ProvenRangesRequest, count_of};
 
 /// Heights below `tip - FIRST_SEEN_RETENTION` leave `first_seen_at_height` (design §5.2:
 /// "heights near the tip").
@@ -703,7 +703,9 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             pending: PendingBlocks::new(),
             first_seen_at_height: HashMap::new(),
             relay: HashMap::new(),
-            announced: RecentSet::new(FIRST_SEEN_RETENTION as usize),
+            announced: RecentSet::new(
+                usize::try_from(FIRST_SEEN_RETENTION).expect("64 heights fit in memory"),
+            ),
             in_flight: HashMap::new(),
             delayed_requests: HashMap::new(),
             delayed_batches: HashMap::new(),
@@ -801,7 +803,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
 
     pub fn metrics(&self) -> NodeMetrics {
         NodeMetrics {
-            held_bytes: self.pending.held_bytes() as u64,
+            held_bytes: count_of(self.pending.held_bytes()),
             ..self.metrics
         }
     }

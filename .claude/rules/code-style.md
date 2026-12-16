@@ -76,6 +76,12 @@
 
 ## Types and errors
 
+- Never use `as` to narrow a number or to convert between numeric types when the
+  conversion can lose data. Use `TryFrom` or an equivalent checked conversion.
+  For deliberate bit extraction, select the required bits or bytes explicitly.
+- Prefer `From` or `Into` when widening. Use `as` only for a lossless widening
+  when those conversions are unavailable, such as in a constant expression.
+  Extracting an enum discriminant at its representation width is also fine.
 - Encode invariants in types: fixed-size arrays or newtypes for keys, signatures, and seeds, not
   `Vec<u8>`.
 - A quantity of the protocol has one type, a wrapper around one integer width, used wherever

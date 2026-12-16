@@ -8,7 +8,7 @@ use ledger_core::{Decode, DecodeError, Encode, Reader, encode_len};
 
 use crate::authorization_record::AuthorizationRecord;
 use crate::hash::BlockHash;
-use starknet_pq_authorization_proof::{CHECKPOINT_ENTRIES, ProofBytes};
+use starknet_pq_authorization_proof::{CHECKPOINT_CAPACITY, ProofBytes};
 
 /// Most ranges in one reply. A range holds at least one entry, so the entries of an interval
 /// allow as many ranges as entries; the ranges have a lower cap of their own. Provisional
@@ -18,7 +18,7 @@ pub const MAX_PROVEN_RANGES_PER_REPLY: usize = 8_192;
 /// Most records in one reply, over all its ranges: one per transaction, and a transaction may
 /// add no entry (one the proof does not cover), so the records need a cap of their
 /// own, here twice the entries of an interval. Provisional (design §8.11).
-pub const MAX_RECORDS_PER_REPLY: usize = 2 * CHECKPOINT_ENTRIES as usize;
+pub const MAX_RECORDS_PER_REPLY: usize = 2 * CHECKPOINT_CAPACITY;
 
 /// One range as a reply lists it: where it ends, and the record of each transaction of its
 /// blocks, in chain order and block order. It starts after the range listed before it, and the

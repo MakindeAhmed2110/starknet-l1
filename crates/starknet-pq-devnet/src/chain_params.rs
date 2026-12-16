@@ -273,7 +273,8 @@ impl ChainParams {
     /// is index `index / k` of the scheme at `index % k`. A network of one scheme has account
     /// `index` at index `index` of its scheme.
     pub fn funded_account(&self, index: u64) -> (SignatureScheme, u64) {
-        let num_schemes = self.schemes.num_schemes() as u64;
+        let num_schemes = u64::try_from(self.schemes.num_schemes())
+            .expect("the scheme set fits in a 16-bit mask");
         let scheme_position = usize::try_from(index % num_schemes)
             .expect("below the number of schemes, which fits a usize");
         let scheme = self
@@ -428,16 +429,17 @@ impl FundedAccounts {
     /// recovery key is of the recovered account's scheme, and derived as a funded key is, from
     /// `H(RECOVERY_KEY_TAG, network id, RECOVERED_ACCOUNT_INDEX, counter)`.
     pub fn new(params: &ChainParams) -> Self {
-        let key = |index: u64| {
-            let (scheme, scheme_index) = params.funded_account(index);
+        let key = |index: usize| {
+            let (scheme, scheme_index) = params.funded_account(account_index(index));
             let seed = params.funded_seed(scheme, scheme_index);
             let key =
                 SigningKey::from_seed(scheme, &seed).expect("the seed has the scheme's length");
             Arc::new(key)
         };
-        let num_accounts = params.num_funded_accounts;
+        let num_accounts = usize::try_from(params.num_funded_accounts)
+            .expect("the funded account limit fits in memory");
         let num_threads = std::thread::available_parallelism()
-            .map_or(1, |parallelism| parallelism.get() as u64)
+            .map_or(1, |parallelism| parallelism.get())
             .min(num_accounts.max(1));
         // Thread `thread` derives the accounts `thread`, `thread + num_threads`, and so on.
         let per_thread: Vec<Vec<Arc<SigningKey>>> = std::thread::scope(|scope| {
@@ -446,7 +448,7 @@ impl FundedAccounts {
                     let key = &key;
                     scope.spawn(move || {
                         (thread..num_accounts)
-                            .step_by(num_threads as usize)
+                            .step_by(num_threads)
                             .map(key)
                             .collect()
                     })
@@ -459,13 +461,13 @@ impl FundedAccounts {
         });
         let keys: Vec<Arc<SigningKey>> = (0..num_accounts)
             .map(|index| {
-                let thread = (index % num_threads) as usize;
-                let position = (index / num_threads) as usize;
+                let thread = index % num_threads;
+                let position = index / num_threads;
                 Arc::clone(&per_thread[thread][position])
             })
             .collect();
         let mut definitions: Vec<AccountDefinition> = Vec::with_capacity(keys.len());
-        for (index, key) in (0..num_accounts).zip(&keys) {
+        for (index, key) in (0..params.num_funded_accounts).zip(&keys) {
             let guardian = || keys[0].address();
             let definition = funded_definition(
                 index,
@@ -475,7 +477,7 @@ impl FundedAccounts {
             );
             definitions.push(definition);
         }
-        let recovery_key = (RECOVERED_ACCOUNT_INDEX < num_accounts).then(|| {
+        let recovery_key = (RECOVERED_ACCOUNT_INDEX < params.num_funded_accounts).then(|| {
             let (scheme, _) = params.funded_account(RECOVERED_ACCOUNT_INDEX);
             let seed = params.seed(RECOVERY_KEY_TAG, scheme, RECOVERED_ACCOUNT_INDEX);
             let key =
@@ -507,7 +509,7 @@ impl FundedAccounts {
     pub fn recovery_key(&self, index: usize) -> Option<&SigningKey> {
         self.recovery_key
             .as_deref()
-            .filter(|_| index as u64 == RECOVERED_ACCOUNT_INDEX)
+            .filter(|_| account_index(index) == RECOVERED_ACCOUNT_INDEX)
     }
 
     /// The address funded at genesis, independent of the policy the transaction simulator
@@ -538,9 +540,11 @@ impl FundedAccounts {
                          of 1, and names account 0",
                     );
                     match &self.recovery_key {
-                        Some(recovery_key) if index as u64 == RECOVERED_ACCOUNT_INDEX => account
-                            .with_recovery_key(Arc::clone(recovery_key))
-                            .expect("the recovered account has a guardian and a recovery delay"),
+                        Some(recovery_key) if account_index(index) == RECOVERED_ACCOUNT_INDEX => {
+                            account
+                                .with_recovery_key(Arc::clone(recovery_key))
+                                .expect("the recovered account has a guardian and a recovery delay")
+                        }
                         _ => account,
                     }
                 }
@@ -561,6 +565,11 @@ impl FundedAccounts {
             .map(|key| (key.address(), FUNDED_BALANCE))
             .collect()
     }
+}
+
+/// A position in the funded accounts list, in the units used for key derivation.
+pub(crate) fn account_index(position: usize) -> u64 {
+    u64::try_from(position).expect("a funded account index fits in u64")
 }
 
 /// Whether funded account `index` is one whose transfers and owner's config changes wait

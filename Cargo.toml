@@ -17,10 +17,16 @@ unsafe_code = "forbid"
 # Tests may unwrap (`clippy.toml`); other code returns a typed error or names the guarantee in
 # an `expect`.
 [workspace.lints.clippy]
+cast_possible_truncation = "deny"
+cast_possible_wrap = "deny"
+cast_sign_loss = "deny"
+cast_precision_loss = "deny"
+cast_lossless = "deny"
 unwrap_used = "deny"
 map_unwrap_or = "deny"
 
 [workspace.dependencies]
+num-traits = { version = "0.2.19", default-features = false }
 blake2 = "0.10.6"
 # The verifier crates of the public proving repo, pinned to the revision the prover workspace
 # proves with (`prover/Cargo.toml`): every crate below, there and here, must use the same `rev`.

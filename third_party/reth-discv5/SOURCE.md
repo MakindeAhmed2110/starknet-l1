@@ -43,6 +43,7 @@ Changed:
   ENR without a TCP port is unreachable (`Error::TransportPortMissing`).
 - Building an oversized local ENR returns `Error::LocalEnr` instead of panicking.
 - Metrics use the `metrics` crate directly (names `discv5_<field>`) instead of `reth-metrics`' derive.
+  Peer counts use `num_traits::ToPrimitive` for gauge values.
 - "RLPx" (Ethereum's transport) is renamed to the transport / TCP socket in names and docs.
 - `bootstrap` is a plain `fn`: with only signed ENRs there is nothing to request over the network.
 

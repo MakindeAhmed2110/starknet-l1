@@ -94,12 +94,12 @@ fn relayed_block_rejects_more_transactions_than_the_wire_cap() {
     let block_header = header(BlockHash::default(), 0);
     let mut bytes = block_header.encode();
     aux_pow(&block_header).encode_to(&mut bytes);
-    (MAX_TXS_PER_BLOCK_WIRE as u32 + 1).encode_to(&mut bytes);
+    (u32::try_from(MAX_TXS_PER_BLOCK_WIRE).unwrap() + 1).encode_to(&mut bytes);
     assert_eq!(
         decode_exact::<RelayedBlock>(&bytes),
         Err(DecodeError::LengthOverCap {
             type_name: "RelayedBlock.tx_list",
-            len: (MAX_TXS_PER_BLOCK_WIRE + 1) as u64,
+            len: u64::try_from(MAX_TXS_PER_BLOCK_WIRE + 1).unwrap(),
             cap: MAX_TXS_PER_BLOCK_WIRE,
         })
     );

@@ -25,7 +25,8 @@ use crate::tx_execution::Signers;
 use starknet_pq_authorization_proof::AuthorizationEntry;
 
 // One byte holds a bit per key of any definition.
-const _: () = assert!(MAX_KEYS <= u8::BITS as usize);
+const KEY_BITS: usize = u8::BITS as usize;
+const _: () = assert!(MAX_KEYS <= KEY_BITS);
 
 /// Which keys of an account's definition signed a transaction: bit `i` is set if the key at
 /// index `i` of the definition's key hashes signed. The definition is not part of it: the same
@@ -67,8 +68,10 @@ impl KeyBits {
         definition: &AccountDefinition,
     ) -> Result<Vec<KeyHash>, KeyBitOutOfRange> {
         let key_hashes = definition.key_hashes();
-        let mut named = Vec::with_capacity(self.num_keys() as usize);
-        for index in 0..u8::BITS as usize {
+        let mut named = Vec::with_capacity(
+            usize::try_from(self.num_keys()).expect("a byte names at most eight keys"),
+        );
+        for index in 0..KEY_BITS {
             if self.0 & (1 << index) == 0 {
                 continue;
             }

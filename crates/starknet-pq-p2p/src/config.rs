@@ -154,31 +154,35 @@ impl NodeConfig {
                 timestamp: self.genesis.timestamp,
             });
         }
-        let positives = [
-            (self.block_interval_secs, "block_interval_secs"),
-            (self.pending_forget_intervals, "pending_forget_intervals"),
-            (self.request_timeout_secs, "request_timeout_secs"),
+        for (is_zero, what) in [
+            (self.block_interval_secs == 0, "block_interval_secs"),
             (
-                self.max_pending_headers_per_peer as u64,
+                self.pending_forget_intervals == 0,
+                "pending_forget_intervals",
+            ),
+            (self.request_timeout_secs == 0, "request_timeout_secs"),
+            (
+                self.max_pending_headers_per_peer == 0,
                 "max_pending_headers_per_peer",
             ),
             (
-                self.max_blocks_in_flight_per_peer as u64,
+                self.max_blocks_in_flight_per_peer == 0,
                 "max_blocks_in_flight_per_peer",
             ),
-            (self.max_sync_txs_per_pass as u64, "max_sync_txs_per_pass"),
+            (self.max_sync_txs_per_pass == 0, "max_sync_txs_per_pass"),
             (
-                self.max_pending_blocks_per_peer as u64,
+                self.max_pending_blocks_per_peer == 0,
                 "max_pending_blocks_per_peer",
             ),
-            (self.max_held_bytes as u64, "max_held_bytes"),
-            (self.pool_limits.max_txs as u64, "pool_limits.max_txs"),
-            (self.pool_limits.max_bytes as u64, "pool_limits.max_bytes"),
-            (self.pool_tx_ttl_secs, "pool_tx_ttl_secs"),
-            (self.waiting_limits.ttl_secs, "waiting_limits.ttl_secs"),
-        ];
-        if let Some((_, what)) = positives.iter().find(|(value, _)| *value == 0) {
-            return Err(ConfigError::Zero { what });
+            (self.max_held_bytes == 0, "max_held_bytes"),
+            (self.pool_limits.max_txs == 0, "pool_limits.max_txs"),
+            (self.pool_limits.max_bytes == 0, "pool_limits.max_bytes"),
+            (self.pool_tx_ttl_secs == 0, "pool_tx_ttl_secs"),
+            (self.waiting_limits.ttl_secs == 0, "waiting_limits.ttl_secs"),
+        ] {
+            if is_zero {
+                return Err(ConfigError::Zero { what });
+            }
         }
         if let Some(producer) = &self.producer
             && producer.rebuild_interval_secs == 0

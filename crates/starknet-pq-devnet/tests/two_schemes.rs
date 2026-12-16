@@ -29,7 +29,8 @@ fn params() -> ChainParams {
         // Tests run unoptimized but for the hash itself: a block every few hundred milliseconds.
         difficulty: 100_000,
         schemes: SchemeSet::new(&SCHEMES).expect("two distinct schemes"),
-        num_funded_accounts: NUM_FUNDED_ACCOUNTS as u64,
+        num_funded_accounts: u64::try_from(NUM_FUNDED_ACCOUNTS)
+            .expect("the test funds at most eight accounts"),
         block_interval_secs: 10,
         difficulty_period_blocks: None,
     }

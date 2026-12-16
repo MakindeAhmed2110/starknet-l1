@@ -326,7 +326,7 @@ fn decoding_refuses_fields_that_are_not_a_definition() {
         decode_exact::<AccountDefinition>(&too_many_keys),
         Err(DecodeError::LengthOverCap {
             type_name: "AccountDefinition.key_hashes",
-            len: MAX_KEYS as u64 + 1,
+            len: u64::try_from(MAX_KEYS).unwrap() + 1,
             cap: MAX_KEYS,
         })
     );

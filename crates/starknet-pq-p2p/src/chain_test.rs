@@ -247,7 +247,7 @@ fn from_storage_rebuilds_blocks_and_main_chain() {
         ops.push(WriteOp::ConnectTip {
             tip: ChainTip {
                 hash: *hash,
-                height: Height(height as u64),
+                height: Height(u64::try_from(height).unwrap()),
                 total_work: index.blocks[hash].total_work,
             },
         });

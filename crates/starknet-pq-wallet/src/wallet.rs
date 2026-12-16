@@ -1248,7 +1248,7 @@ impl Wallet {
                 due.push((index, sent.transaction.clone()));
             }
         }
-        self.rebroadcasts += due.len() as u64;
+        self.rebroadcasts += u64::try_from(due.len()).expect("a rebroadcast count fits in u64");
         due
     }
 
@@ -1282,19 +1282,23 @@ impl Wallet {
             }),
             sent: self.sent,
             confirmed: self.confirmed,
-            pending: self
-                .accounts
-                .iter()
-                .filter(|account| account.sent.contains_key(&*account.record.nonce))
-                .count() as u64,
+            pending: u64::try_from(
+                self.accounts
+                    .iter()
+                    .filter(|account| account.sent.contains_key(&*account.record.nonce))
+                    .count(),
+            )
+            .expect("wallet entries fit in u64"),
             rebroadcasts: self.rebroadcasts,
             reverted: self.reverted,
-            waiting: self
-                .accounts
-                .iter()
-                .flat_map(|account| account.sent.values())
-                .filter(|sent| sent.awaits_release())
-                .count() as u64,
+            waiting: u64::try_from(
+                self.accounts
+                    .iter()
+                    .flat_map(|account| account.sent.values())
+                    .filter(|sent| sent.awaits_release())
+                    .count(),
+            )
+            .expect("wallet entries fit in u64"),
             released: self.released,
             dropped: self.dropped,
         }

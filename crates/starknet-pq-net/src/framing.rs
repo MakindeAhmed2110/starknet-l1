@@ -143,7 +143,8 @@ pub async fn write_message<W: AsyncWrite + Unpin>(
 pub async fn read_message<R: AsyncRead + Unpin>(
     reader: &mut R,
 ) -> Result<(Message, usize), FrameError> {
-    let len = usize::try_from(reader.read_u32_le().await?).unwrap_or(usize::MAX);
+    let wire_len = reader.read_u32_le().await?;
+    let len = usize::try_from(wire_len).unwrap_or(usize::MAX);
     if len > MAX_MESSAGE_BYTES {
         return Err(FrameError::TooLong {
             len,
@@ -152,7 +153,10 @@ pub async fn read_message<R: AsyncRead + Unpin>(
     }
     let mut bytes = Vec::new();
     // `len` is at most `MAX_MESSAGE_BYTES`.
-    let num_read = reader.take(len as u64).read_to_end(&mut bytes).await?;
+    let num_read = reader
+        .take(u64::from(wire_len))
+        .read_to_end(&mut bytes)
+        .await?;
     if num_read < len {
         return Err(FrameError::Io(io::ErrorKind::UnexpectedEof.into()));
     }
@@ -175,7 +179,13 @@ mod tests {
     }
 
     fn announce(num_ids: usize) -> Message {
-        Message::TxAnnounce((0..num_ids).map(|i| TxHash::from([i as u8; 32])).collect())
+        Message::TxAnnounce(
+            (0..=u8::MAX)
+                .cycle()
+                .take(num_ids)
+                .map(|i| TxHash::from([i; 32]))
+                .collect(),
+        )
     }
 
     /// A message of a few hundred kilobytes: the transaction list of a block of 8,192
@@ -184,9 +194,11 @@ mod tests {
         Message::BlockTxIds(BlockTxIdsReply {
             blocks: vec![BlockTxIds {
                 block_hash: BlockHash::from([1; 32]),
-                tx_list: (0..8_192)
+                tx_list: (0..=u8::MAX)
+                    .cycle()
+                    .take(8_192)
                     .map(|i| TxListEntry {
-                        tx_id: TxHash::from([i as u8; 32]),
+                        tx_id: TxHash::from([i; 32]),
                         keys: EntryKeys::Owner(KeyHash(Digest([0; 32]))),
                     })
                     .collect(),
@@ -220,7 +232,7 @@ mod tests {
             assert_eq!(frame.len(), FRAME_LEN_BYTES + encoded.len());
             assert_eq!(
                 frame[..FRAME_LEN_BYTES],
-                (encoded.len() as u32).to_le_bytes()
+                (u32::try_from(encoded.len()).unwrap()).to_le_bytes()
             );
             assert_eq!(frame[FRAME_LEN_BYTES..], encoded);
         }
@@ -251,7 +263,7 @@ mod tests {
         let (mut client, mut server) = tokio::io::duplex(64);
         let too_long = MAX_MESSAGE_BYTES + 1;
         client
-            .write_all(&(too_long as u32).to_le_bytes())
+            .write_all(&(u32::try_from(too_long).unwrap()).to_le_bytes())
             .await
             .unwrap();
         match read_message(&mut server).await {

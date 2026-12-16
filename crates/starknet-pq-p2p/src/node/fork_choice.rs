@@ -8,6 +8,7 @@ use crate::authorization_record::RecordSigners;
 use crate::executor::SignedBody;
 use crate::hash::{Address, BlockHash, TxHash};
 use crate::message::Message;
+use crate::node::fast_sync::count_of;
 use crate::rules::ConsensusRules;
 use crate::storage::{BlockStatus, Storage, WriteOp};
 use crate::transaction::{Transaction, TransactionBody};
@@ -195,7 +196,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             self.proven_chain_cut_back();
         }
         self.metrics.blocks_disconnected += 1;
-        self.metrics.txs_disconnected += tx_ids.len() as u64;
+        self.metrics.txs_disconnected += count_of(tx_ids.len());
         self.returning.extend(tx_ids);
     }
 
@@ -257,7 +258,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         }
         self.storage.write(ops);
         self.metrics.blocks_connected += 1;
-        self.metrics.txs_connected += tx_ids.len() as u64;
+        self.metrics.txs_connected += count_of(tx_ids.len());
         self.metrics.count_releases(&applied.releases);
         true
     }

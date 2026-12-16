@@ -7,6 +7,7 @@ use ledger_core::GasAmount;
 
 use crate::hash::{Address, TxHash};
 use crate::message::Message;
+use crate::node::fast_sync::count_of;
 use crate::pool::PoolEntry;
 use crate::rules::ConsensusRules;
 use crate::storage::{Storage, WriteOp};
@@ -232,7 +233,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             return false;
         }
         // A metric: a count of signatures, at most two for each transaction.
-        self.metrics.signatures_verified += num_signatures as u64;
+        self.metrics.signatures_verified += count_of(num_signatures);
         let signatures_valid = transaction.verify_signatures().is_ok();
         if !signatures_valid {
             self.invalid_signatures.insert(verdict_key);

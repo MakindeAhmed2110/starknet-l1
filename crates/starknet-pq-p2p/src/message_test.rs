@@ -273,12 +273,12 @@ fn list_caps_are_enforced() {
     ];
     for (tag, what, max) in cases {
         let mut bytes = vec![tag];
-        (max as u32 + 1).encode_to(&mut bytes);
+        (u32::try_from(max).unwrap() + 1).encode_to(&mut bytes);
         assert_eq!(
             decode_exact::<Message>(&bytes),
             Err(DecodeError::LengthOverCap {
                 type_name: what,
-                len: (max + 1) as u64,
+                len: u64::try_from(max + 1).unwrap(),
                 cap: max,
             })
         );
@@ -290,12 +290,12 @@ fn a_bodies_reply_s_not_found_list_is_capped() {
     // An empty list of bodies, then one ID more than the cap.
     let mut bytes = vec![Message::BODIES_TAG];
     0u32.encode_to(&mut bytes);
-    (MAX_TX_IDS_PER_REQUEST as u32 + 1).encode_to(&mut bytes);
+    (u32::try_from(MAX_TX_IDS_PER_REQUEST).unwrap() + 1).encode_to(&mut bytes);
     assert_eq!(
         decode_exact::<Message>(&bytes),
         Err(DecodeError::LengthOverCap {
             type_name: "BodiesReply.not_found",
-            len: (MAX_TX_IDS_PER_REQUEST + 1) as u64,
+            len: u64::try_from(MAX_TX_IDS_PER_REQUEST + 1).unwrap(),
             cap: MAX_TX_IDS_PER_REQUEST,
         })
     );
@@ -346,12 +346,12 @@ fn the_messages_with_an_aux_pow_fit_a_frame_at_their_largest() {
 #[test]
 fn a_headers_reply_over_the_cap_is_rejected() {
     let mut bytes = vec![Message::HEADERS_TAG];
-    (MAX_HEADERS_PER_MESSAGE as u32 + 1).encode_to(&mut bytes);
+    (u32::try_from(MAX_HEADERS_PER_MESSAGE).unwrap() + 1).encode_to(&mut bytes);
     assert_eq!(
         decode_exact::<Message>(&bytes),
         Err(DecodeError::LengthOverCap {
             type_name: "Headers",
-            len: MAX_HEADERS_PER_MESSAGE as u64 + 1,
+            len: u64::try_from(MAX_HEADERS_PER_MESSAGE).unwrap() + 1,
             cap: MAX_HEADERS_PER_MESSAGE,
         })
     );

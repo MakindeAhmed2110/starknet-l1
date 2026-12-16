@@ -97,7 +97,10 @@ impl std::error::Error for ProofBytesError {}
 /// §8.10): how many signatures a node executes in memory before it knows they were there. A
 /// protocol value: a node refuses a reply with more. Provisional, to be tuned once execution
 /// speed is measured.
-pub const CHECKPOINT_ENTRIES: u64 = 262_144;
+pub const CHECKPOINT_ENTRIES: u64 = CHECKPOINT_CAPACITY as u64;
+
+/// Capacity of one checkpoint in memory, for sizing lists and decoding replies.
+pub const CHECKPOINT_CAPACITY: usize = 262_144;
 
 /// The public output of a proof (design §8.1, §8.4): of a range's entries, which is the
 /// range's digest, or of a chain proof, which is the fold of the chain proof before it with

@@ -17,6 +17,11 @@ unsafe_code = "forbid"
 # Tests may unwrap (`clippy.toml`); other code returns a typed error or names the guarantee in
 # an `expect`.
 [workspace.lints.clippy]
+cast_possible_truncation = "deny"
+cast_possible_wrap = "deny"
+cast_sign_loss = "deny"
+cast_precision_loss = "deny"
+cast_lossless = "deny"
 unwrap_used = "deny"
 
 [workspace.dependencies]
@@ -40,6 +45,7 @@ tracing = { version = "0.1.0", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std"] }
 
 blake2 = "0.10.6"
+num-traits = { version = "0.2.19", default-features = false }
 
 # The public proving repo, pinned to one revision. Every crate below must use the same `rev`.
 circuit-common = { git = "https://github.com/starkware-libs/proving", rev = "3a396f51036e91f17d694a5523bc064782dd9ddf", features = ["prover"] }

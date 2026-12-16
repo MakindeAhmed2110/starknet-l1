@@ -4303,7 +4303,10 @@ fn a_pending_block_is_forgotten_and_its_held_transactions_released() {
         !node.storage().has_tx(unplaceable.tx_hash()),
         "in memory only"
     );
-    assert_eq!(node.metrics().held_bytes, size_bytes(&unplaceable) as u64);
+    assert_eq!(
+        node.metrics().held_bytes,
+        u64::try_from(size_bytes(&unplaceable)).unwrap()
+    );
     assert!(node.pending().contains(block.hash()));
 
     let forget = node.config().pending_forget_intervals * node.config().block_interval_secs;
@@ -4333,7 +4336,7 @@ fn a_header_sync_paused_behind_blocks_the_peer_announced_resumes_and_then_times_
     // transaction of the first, so all of them are pending.
     let withheld = transaction(1, 0, 2, 2, 100);
     let mut blocks = vec![block_on(genesis, &[&withheld], 1)];
-    for nonce in 2..=config.max_pending_headers_per_peer as u64 {
+    for nonce in 2..=u64::try_from(config.max_pending_headers_per_peer).unwrap() {
         let parent = blocks.last().expect("one block above").hash();
         blocks.push(block_on(parent, &[], nonce));
     }
@@ -5527,7 +5530,10 @@ fn a_transaction_held_from_waiting_reaches_txs_only_with_its_block() {
     assert_eq!(messages_to(&asked, peer), vec![listed_request(&[&other])]);
     assert!(node.pending().holds(replaced.tx_hash()));
     assert!(!node.storage().has_tx(replaced.tx_hash()));
-    assert_eq!(node.metrics().held_bytes, size_bytes(&replaced) as u64);
+    assert_eq!(
+        node.metrics().held_bytes,
+        u64::try_from(size_bytes(&replaced)).unwrap()
+    );
 
     // The other arrives: the block is stored, and the held transaction with it.
     node.handle_message(peer, txs_reply(&[&other]), NOW);
@@ -5570,7 +5576,10 @@ fn a_pool_transaction_a_pending_block_lists_moves_to_memory_when_it_leaves_the_p
     assert_eq!(node.pool().of_sender(address(1)), Some(replacing.tx_hash()));
     assert!(!node.storage().has_tx(pooled.tx_hash()));
     assert!(node.pending().holds(pooled.tx_hash()));
-    assert_eq!(node.metrics().held_bytes, size_bytes(&pooled) as u64);
+    assert_eq!(
+        node.metrics().held_bytes,
+        u64::try_from(size_bytes(&pooled)).unwrap()
+    );
     // Peers are still served it.
     node.handle_message(peer, Message::GetTxs(vec![pooled.tx_hash()]), NOW);
     assert_eq!(
@@ -5617,7 +5626,10 @@ fn past_the_held_bytes_cap_the_oldest_of_equally_deep_pending_blocks_is_forgotte
     assert!(node.pending().contains(newer.hash()));
     assert!(!node.pending().holds(older_tx.tx_hash()));
     assert!(node.pending().holds(newer_tx.tx_hash()));
-    assert_eq!(node.metrics().held_bytes, size_bytes(&newer_tx) as u64);
+    assert_eq!(
+        node.metrics().held_bytes,
+        u64::try_from(size_bytes(&newer_tx)).unwrap()
+    );
     assert_eq!(node.storage().tx_ids(), vec![]);
 }
 
@@ -6120,7 +6132,10 @@ fn past_the_held_bytes_cap_a_deeper_pending_block_goes_before_an_older_shallow_o
     assert!(!node.pending().contains(deep.hash()));
     assert!(node.pending().contains(shallow.hash()));
     assert!(node.pending().contains(parent.hash()));
-    assert_eq!(node.metrics().held_bytes, size_bytes(&shallow_tx) as u64);
+    assert_eq!(
+        node.metrics().held_bytes,
+        u64::try_from(size_bytes(&shallow_tx)).unwrap()
+    );
 }
 
 #[test]
@@ -6508,7 +6523,10 @@ fn blocks_that_share_their_held_bytes_get_no_shelter_from_the_sweep() {
     assert!(!node.pending().contains(first_sharing.hash()));
     assert!(!node.pending().contains(second_sharing.hash()));
     assert!(node.pending().contains(alone.hash()));
-    assert_eq!(node.metrics().held_bytes, size_bytes(&own) as u64);
+    assert_eq!(
+        node.metrics().held_bytes,
+        u64::try_from(size_bytes(&own)).unwrap()
+    );
 }
 
 #[test]
@@ -6605,7 +6623,7 @@ fn a_long_chain_of_pending_blocks_is_stored_when_its_first_block_completes() {
     let mut config = funded(&[(1, FUNDS), (2, FUNDS)]);
     config.max_pending_blocks_per_peer = NUM_BLOCKS_BEHIND + 1;
     // The blocks are stamped a second apart, all at one time of the node's clock.
-    config.max_future_timestamp_secs = NUM_BLOCKS_BEHIND as u64 + 1;
+    config.max_future_timestamp_secs = u64::try_from(NUM_BLOCKS_BEHIND).unwrap() + 1;
     let mut node = node_with(config);
     let peer = pool_peer(&mut node, 1);
     let withheld = transaction(1, 0, 2, 2, 100);
@@ -6630,7 +6648,10 @@ fn a_long_chain_of_pending_blocks_is_stored_when_its_first_block_completes() {
         .join()
         .unwrap();
     assert_eq!(node.tip().hash, tip_hash);
-    assert_eq!(node.tip().height, Height(NUM_BLOCKS_BEHIND as u64 + 1));
+    assert_eq!(
+        node.tip().height,
+        Height(u64::try_from(NUM_BLOCKS_BEHIND).unwrap() + 1)
+    );
     assert!(node.pending().is_empty());
 }
 
@@ -6712,7 +6733,7 @@ fn node_resuming_a_sync_past_forgotten_headers() -> (
     let page_len = config.max_headers_per_reply;
     let withheld = transaction(1, 0, 2, 2, 100);
     let mut blocks = vec![block_on(genesis, &[&withheld], 1)];
-    for block_nonce in 2..=(num_pending as u64 + 2) {
+    for block_nonce in 2..=(u64::try_from(num_pending).unwrap() + 2) {
         let parent_hash = blocks.last().expect("one block above").hash();
         blocks.push(block_on(parent_hash, &[], block_nonce));
     }

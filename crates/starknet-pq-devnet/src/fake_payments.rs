@@ -19,7 +19,8 @@ use starknet_pq_wallet::wallet::{Order, Payment};
 use starknet_pq_wallet::wallet_loop::OrderSource;
 
 use crate::chain_params::{
-    BASE_PRICE, FundedAccounts, MAX_CONFIG_CHANGE_TIP, RECOVERED_ACCOUNT_INDEX, has_long_delay,
+    BASE_PRICE, FundedAccounts, MAX_CONFIG_CHANGE_TIP, RECOVERED_ACCOUNT_INDEX, account_index,
+    has_long_delay,
 };
 
 /// Amounts are drawn from `1..=MAX_FAKE_AMOUNT`.
@@ -105,13 +106,15 @@ impl FakePayments {
     /// The payment of paying account `account` at `nonce`: one transfer to another paying
     /// account.
     pub fn payment(&self, account: usize, nonce: u64) -> Payment {
-        let num_accounts = self.num_paying_accounts as u64;
+        let num_accounts = u64::try_from(self.num_paying_accounts)
+            .expect("at most MAX_FUNDED_ACCOUNTS paying accounts");
+        let sender = account_index(account);
         let mut generator = SplitMix64(
             self.seed
-                ^ (account as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                ^ sender.wrapping_mul(0x9E37_79B9_7F4A_7C15)
                 ^ nonce.wrapping_mul(0xBF58_476D_1CE4_E5B9),
         );
-        let recipient = (account as u64 + generator.in_range(1, num_accounts - 1)) % num_accounts;
+        let recipient = (sender + generator.in_range(1, num_accounts - 1)) % num_accounts;
         let recipient = usize::try_from(recipient).expect("below the account count");
         let priority = u128::from(generator.in_range(1, MAX_FAKE_PRIORITY));
         Payment {
@@ -151,10 +154,11 @@ impl FakePayments {
         if nonce == 0 && account % 2 == 1 {
             return Order::Configure { price, priority };
         }
-        if account as u64 == RECOVERED_ACCOUNT_INDEX && nonce == RECOVERY_NONCE {
+        let index = account_index(account);
+        if index == RECOVERED_ACCOUNT_INDEX && nonce == RECOVERY_NONCE {
             return Order::Recover { price, priority };
         }
-        if !has_long_delay(account as u64) {
+        if !has_long_delay(index) {
             return Order::Pay(payment);
         }
         match nonce % 4 {
@@ -190,7 +194,7 @@ impl OrderSource for FakePayments {
 /// Whether the order of paying account `account` at `nonce` follows a payment of the account
 /// that it must reach a block before: a change or an overdraft ([`FakePayments::order`]).
 fn follows_a_payment(account: usize, nonce: u64) -> bool {
-    has_long_delay(account as u64) && nonce != 0 && nonce.is_multiple_of(2)
+    has_long_delay(account_index(account)) && nonce != 0 && nonce.is_multiple_of(2)
 }
 
 /// SplitMix64, the generator of Steele, Lea and Flood (2014); its output is uniform enough

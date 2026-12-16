@@ -816,7 +816,10 @@ fn test_prices_a_change_by_the_definition_it_leaves() {
     // definition written.
     assert_eq!(
         preview.gas,
-        50_000 + 16 * preview.body_bytes as u64 + 500 + 64 * changed.encoded_len() as u64
+        50_000
+            + 16 * u64::try_from(preview.body_bytes).unwrap()
+            + 500
+            + 64 * u64::try_from(changed.encoded_len()).unwrap()
     );
     assert_eq!(preview.total_amount, "0");
     // A threshold above the one key gives no config.
@@ -856,7 +859,10 @@ fn test_an_alert_names_a_level_and_costs_what_every_action_costs() {
     let preview = preview_action(sender(), &body, &context(&[], 1, 10)).unwrap();
     assert_eq!(preview.gas, preview.least_gas);
     assert_eq!(preview.gas, preview.max_gas);
-    assert_eq!(preview.gas, 50_000 + 16 * preview.body_bytes as u64 + 500);
+    assert_eq!(
+        preview.gas,
+        50_000 + 16 * u64::try_from(preview.body_bytes).unwrap() + 500
+    );
     assert_eq!(preview.total_amount, "0");
 }
 
