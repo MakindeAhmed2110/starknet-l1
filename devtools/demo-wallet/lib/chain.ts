@@ -87,13 +87,21 @@ export function withBlocks(
   return next;
 }
 
-/** Whether `read` holds a block at a height where `held` holds another: the chain reorganized. */
-export function replacesHeld(held: ReadonlyMap<number, BlockInfo>, read: ReadonlyMap<number, BlockInfo>): boolean {
+/**
+ * First replaced height, or zero if the common parent is outside the blocks we could
+ * compare. Returns `undefined` when the read replaces no held block.
+ */
+export function replacedFrom(
+  held: ReadonlyMap<number, BlockInfo>,
+  read: ReadonlyMap<number, BlockInfo>,
+): number | undefined {
+  let first: BlockInfo | undefined;
   for (const [height, block] of read) {
     const before = held.get(height);
-    if (before !== undefined && before.hash !== block.hash) return true;
+    if (before && before.hash !== block.hash && (!first || height < first.height)) first = block;
   }
-  return false;
+  if (!first) return undefined;
+  return held.get(first.height)?.parentHash === first.parentHash ? first.height : 0;
 }
 
 /**
@@ -172,7 +180,8 @@ export interface BlockStats {
 
 /** The figures of `block`, whose parent is `parent` when it was read. */
 export function blockStats(block: BlockInfo, parent: BlockInfo | undefined): BlockStats {
-  const transactions = block.transactions;
+  // Partial totals would look like complete block statistics.
+  const transactions = block.transactions?.every((tx) => tx !== null) ? block.transactions : undefined;
   return {
     txs: block.txHashes.length,
     transfers: transactions?.reduce((sum, tx) => sum + tx.transfers.length, 0),
@@ -210,7 +219,7 @@ export function touches(block: BlockInfo, address: string, hashes: ReadonlySet<s
   if (block.txHashes.some((hash) => hashes.has(hash))) return true;
   return (
     block.transactions?.some(
-      (tx) => tx.sender === address || tx.transfers.some((transfer) => transfer.recipient === address),
+      (tx) => tx !== null && (tx.sender === address || tx.transfers.some((transfer) => transfer.recipient === address)),
     ) ?? false
   );
 }
@@ -264,7 +273,7 @@ export function transfersTo(
   const found: IncomingTransfer[] = [];
   for (const block of [...blocks].sort((first, second) => first.height - second.height)) {
     block.transactions?.forEach((tx, position) => {
-      if (tx.effect !== "paid" || excluded.has(tx.hash) || tx.sender === address) return;
+      if (tx?.effect !== "paid" || excluded.has(tx.hash) || tx.sender === address) return;
       for (const transfer of tx.transfers) {
         if (transfer.recipient === address) {
           found.push({ txHash: tx.hash, sender: tx.sender, amount: transfer.amount, height: block.height, position });
@@ -307,19 +316,19 @@ export function changeHeights(change: { height: number; heightBefore: number }):
 }
 
 /**
- * What the lookup of a received change's senders found: its transfers, or why there are none to
- * show:
+ * The incoming transfers found, marked partial when some bodies are missing, or why none show:
  * - "reading" until its blocks are read, also for a change up to `TIP_LAG_BLOCKS` above the
  *   polled tip, which an account read saw first;
  * - "too wide" for a change over more than `BLOCKS_PER_LOOKUP` blocks;
  * - "unavailable" when the chain no longer has one of them: more than `TIP_LAG_BLOCKS` above the
  *   tip, or a read found none, as after a devnet restart;
- * - "no bodies" when the node does not hold one's transactions;
+ * - "no bodies" when bodies are missing and no known transfer explains the change;
  * - "replaced" when the block at the change's height is no longer the one it came with;
  * - "too old" for a change past the newest `RECEIVED_LOOKUPS`.
  */
 export type IncomingLookup =
   | IncomingTransfer[]
+  | { partial: IncomingTransfer[] }
   | "reading"
   | "too wide"
   | "unavailable"
@@ -340,7 +349,7 @@ export function releasedHashes(blocks: readonly (BlockInfo | undefined)[], exclu
 /**
  * Find accepted releases to `address` in their original inclusion blocks.
  * Return "reading" while the origin height or block is loading and "no bodies" if
- * the block has no decoded transactions. Skip an individual release if its origin
+ * a released transaction's body is missing. Skip an individual release if its origin
  * is unknown, the block hash changed, or the matching entry lacks `effect: "delayed"`.
  */
 function releasedTo(
@@ -349,8 +358,9 @@ function releasedTo(
   origins: ReadonlyMap<string, PaymentOrigin>,
   address: string,
   excluded: ReadonlySet<string>,
-): IncomingTransfer[] | "reading" | "no bodies" {
-  const found: IncomingTransfer[] = [];
+  found: IncomingTransfer[],
+): "complete" | "reading" | "no bodies" {
+  let missingBody = false;
   for (const hash of releasedHashes([releaseBlock], excluded)) {
     const payment = origins.get(hash);
     if (payment === undefined) return "reading";
@@ -359,17 +369,21 @@ function releasedTo(
     const origin = held.get(height);
     if (!origin) return "reading";
     if (origin.hash !== payment.hash) continue;
-    if (origin.transactions === undefined) return "no bodies";
-    const position = origin.transactions.findIndex((tx) => tx.hash === hash);
-    const tx = origin.transactions[position];
-    if (tx?.effect !== "delayed" || tx.sender === address) continue;
+    const position = origin.txHashes.indexOf(hash);
+    if (position < 0) continue;
+    const tx = origin.transactions?.[position];
+    if (tx == null) {
+      missingBody = true;
+      continue;
+    }
+    if (tx.effect !== "delayed" || tx.sender === address) continue;
     for (const transfer of tx.transfers) {
       if (transfer.recipient === address) {
         found.push({ txHash: hash, sender: tx.sender, amount: transfer.amount, height, position, releasedAt: releaseBlock.height });
       }
     }
   }
-  return found;
+  return missingBody ? "no bodies" : "complete";
 }
 
 /**
@@ -403,12 +417,13 @@ export function lookupIncoming(
   for (let index = 1; index < blocks.length; index++) {
     if (blocks[index]?.hash !== blocks[index - 1]?.parentHash) return "reading";
   }
-  if (blocks.some((block) => block?.transactions === undefined)) return "no bodies";
+  let incomplete = blocks.some((block) => block?.transactions === undefined || block.transactions.includes(null));
   const found = transfersTo(blocks as BlockInfo[], address, excluded);
   for (const block of [...(blocks as BlockInfo[])].sort((first, second) => first.height - second.height)) {
-    const released = releasedTo(block, held, origins, address, excluded);
-    if (!Array.isArray(released)) return released;
-    found.push(...released);
+    const released = releasedTo(block, held, origins, address, excluded, found);
+    if (released === "reading") return released;
+    if (released === "no bodies") incomplete = true;
   }
-  return found;
+  if (!incomplete) return found;
+  return found.length === 0 ? "no bodies" : { partial: found };
 }

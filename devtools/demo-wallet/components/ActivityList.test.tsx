@@ -81,6 +81,18 @@ describe("ActivityList", () => {
     expect(onOpenBlock).toHaveBeenCalledWith(92);
   });
 
+  it("lists a known transfer without attributing the entire change to its sender", () => {
+    renderList(
+      [{ kind: "received", at: change.seenAt, change, amount: "2500000", besideMyTransfer: false }],
+      { partial: [{ txHash, sender, amount: "100", height: 92, position: 4 }] },
+    );
+    expect(within(screen.getByRole("listitem")).getByText("Received")).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "Show details" }));
+    expect(screen.getByText(/Only known transfers are shown/)).toBeDefined();
+    expect(screen.getByText(txHash)).toBeDefined();
+    expect(screen.getByText(sender)).toBeDefined();
+  });
+
   it("names who sent a transfer that waited, and the block that released it", () => {
     // Included in block 80, released in block 92, the change's block.
     const onOpenBlock = renderList(
@@ -122,7 +134,7 @@ describe("ActivityList", () => {
       ],
       ["unavailable", "The chain no longer has its block, as after a devnet restart, so who sent it is not shown."],
       ["replaced", "A reorganization replaced its block since the wallet saw it, so who sent it is not shown."],
-      ["no bodies", "The node does not hold its block's transactions, so who sent it is not shown."],
+      ["no bodies", "Some transaction bodies are unavailable, so the wallet could not identify the sender."],
       ["too old", "Older than the changes the wallet looks up, so who sent it is not shown."],
     ];
     for (const [lookup, note] of notes) {

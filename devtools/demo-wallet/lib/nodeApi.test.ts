@@ -722,9 +722,14 @@ describe("NodeApi.blocks", () => {
     });
     // One body that is malformed fails the block's read.
     expect(() => parseBlock({ ...BLOCK_1, tx_entries: [entry({ ...PAYMENT, action: "vote" })] })).toThrow("vote");
-    for (const body of [null, undefined]) {
-      expect(parseBlock({ ...BLOCK_1, tx_entries: [entry(body)] }).transactions).toBeUndefined();
-    }
+    expect(parseBlock({ ...BLOCK_1, tx_entries: [entry(undefined)] }).transactions).toBeUndefined();
+    expect(parseBlock({ ...BLOCK_1, tx_entries: [entry(null)] }).transactions).toEqual([null]);
+    const partial = parseBlock({
+      ...BLOCK_1,
+      tx_entries: [{ ...entry(null), tx_hash: hash }, { ...entry(PAYMENT), effect: "paid" }],
+    });
+    expect(partial.txHashes).toEqual([hash, txHash]);
+    expect(partial.transactions).toEqual([null, { ...parsedTx(PAYMENT), effect: "paid" }]);
     expect(() => parseBlock({ ...BLOCK_1, tx_entries: "0x01" })).toThrow("expected a transaction list");
   });
 

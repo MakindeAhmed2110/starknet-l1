@@ -78,7 +78,7 @@ export function activityOf(address: string, sent: SentTransaction[], changes: Ba
   const releasedIn = new Map<BalanceChange, bigint>();
   for (const entry of mine) {
     const delayed = entry.status?.kind === "included" ? entry.status.delayed : undefined;
-    if (entry.waits !== true || delayed?.state !== "released" || delayed.blockHeight === undefined) continue;
+    if (delayed?.state !== "released" || delayed.blockHeight === undefined) continue;
     const height = delayed.blockHeight;
     const change = oldestFirst.find((candidate) => candidate.seenAt >= entry.sentAt && holdsBlock(candidate, height));
     if (change !== undefined) {
@@ -104,9 +104,12 @@ export function activityOf(address: string, sent: SentTransaction[], changes: Ba
         items.push({ kind: "elsewhere", at: change.seenAt, change });
         continue;
       }
-      const netIn =
-        othersIn +
-        transfers.reduce((total, transfer) => total + (transfer.waits === true ? 0n : BigInt(transfer.amount)), 0n);
+      let netIn = othersIn;
+      for (const transfer of transfers) {
+        const { status } = transfer;
+        const waits = status?.kind === "included" ? status.delayed !== undefined : transfer.waits;
+        if (!waits) netIn += BigInt(transfer.amount);
+      }
       if (netIn > 0n) {
         items.push({ kind: "received", at: change.seenAt, change, amount: netIn.toString(), besideMyTransfer: true });
       }

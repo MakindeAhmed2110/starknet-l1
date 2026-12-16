@@ -62,11 +62,12 @@ describe("ChainPanel", () => {
     const withMetadata: BlockTx = { ...payment("0x" + "c1".repeat(32)), metadata };
     const withZeros: BlockTx = { ...payment("0x" + "c2".repeat(32)), metadata: zeros };
     const without = payment("0x" + "c3".repeat(32));
+    const missing = "0x" + "c4".repeat(32);
     const tipBlock: BlockInfo = {
       ...oldTipBlock,
       hash: tip.hash,
-      txHashes: [withMetadata.hash, withZeros.hash, without.hash],
-      transactions: [withMetadata, withZeros, without],
+      txHashes: [withMetadata.hash, missing, withZeros.hash, without.hash],
+      transactions: [withMetadata, null, withZeros, without],
     };
     render(
       <ChainPanel
@@ -83,6 +84,9 @@ describe("ChainPanel", () => {
         myHashes={new Set()}
       />,
     );
+    expect(screen.getByText(/Incomplete block data/)).toBeDefined();
+    expect(screen.getByText("Body unavailable")).toBeDefined();
+    expect(screen.getByTitle(missing)).toBeDefined();
     expect(screen.getAllByText("Metadata")).toHaveLength(2);
     expect(screen.getAllByRole("button", { name: "Copy metadata" })).toHaveLength(2);
     expect(screen.getByTitle(metadata)).toBeDefined();

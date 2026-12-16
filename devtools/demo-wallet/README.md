@@ -36,12 +36,18 @@ It cannot send when the owner or guardian threshold exceeds one.
   charges the fee. Release attempts the payment from the then-current balance.
   The wallet reads `effect` beside the block entry's body to identify immediate
   payments without a separate status lookup for each incoming transfer.
+  When bodies are missing, the chain panel marks the block as incomplete and keeps
+  the hashes in their original slots. Activity lists the known transfers in the
+  details without assigning the entire balance change to one sender.
   Activity shows a queued payment as Delayed, then Released, or Dropped when a config change canceled it or the balance no longer covered
   it. A recipient's Activity shows the amount as received in the block that released it, and
   names its sender from the block that included it: the release block lists the transaction
   (`spq_getBlock` with `releases`). The transaction status gives both the original inclusion
-  height and the final release height. The wallet keeps checking absent submissions because
-  absence from the chain says nothing about eviction.
+  height and the final release height. Once included, that status determines when
+  the amounts moved, even if the preview predicted a different delay. After detecting
+  a chain reorganization the wallet rechecks affected inclusions and releases.
+  It resumes tracking absent submissions because absence from the chain says
+  nothing about eviction.
 - **Config.** Review the active triplets, guardian and watchers. Config changes
   submit a full proposal. The demo lets you edit the first transfer and change
   delays, enable watcher authority and choose funded accounts to follow.

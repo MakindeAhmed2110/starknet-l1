@@ -446,6 +446,75 @@ describe("WalletApp", () => {
     expect(submit).toHaveBeenCalledTimes(1);
   });
 
+  it.each(["included", "released", "dropped"])("rechecks an affected %s receipt and resumes tracking it if absent", async (state) => {
+    const key = `spq-demo-wallet:1:${"0x" + "11".repeat(32)}:sent`;
+    const originalTip = tipHash;
+    const inclusion = (height: number) => ({ kind: "included", height, blockHash: blockHash(height), position: 0, depth: 1 });
+    const receipt = state === "included" ? inclusion(10) : {
+      ...inclusion(4),
+      delayed: { state, releaseTime: 1000, blockHeight: 10, reason: state === "dropped" ? "canceled" : undefined },
+    };
+    const transfer = {
+      kind: "transfer", hash: delayedHash, fromLabel: "Account 503", from: sender, nonce: 3,
+      transfers: [{ to: watchedAddress, amount: "700" }], amount: "700", gas: 60_000,
+      maxFee: "120000", sentAt: 100, signingMs: 25, answer: { kind: "accepted", hash: delayedHash, where: "pool" },
+    };
+    const earlier = { ...transfer, hash: "0x" + "77".repeat(32), status: inclusion(3), sentAt: 50 };
+    const log = [{ ...transfer, status: receipt }];
+    if (state !== "included") log.push(earlier);
+    window.localStorage.setItem(key, JSON.stringify(log));
+    const stored = () => JSON.parse(window.localStorage.getItem(key)!)[0].status;
+    servesBlocks = true;
+    const { node, fetchImpl } = fakeNode();
+    vi.stubGlobal("fetch", fetchImpl);
+    render(<WalletApp />);
+    await waitFor(() => expect(node.blockReads).toBe(1));
+    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    expect(node.statusReads).toBe(0);
+
+    // Replace block 10, or roll back to its parent without replacing any held block.
+    if (state === "dropped") {
+      tipHash = blockHash(9);
+      chainTip = 9;
+    } else {
+      tipHash = "0x" + (10).toString(16).padStart(64, "0");
+    }
+    // A changed tip proves a fork even if the block read fails.
+    blocksDown = state === "included";
+    delayedStatus = "fails";
+    // The poll that notices the fork requests the receipt before the next interval.
+    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    await waitFor(() => expect(node.statusReads).toBe(1));
+    expect(stored()).toEqual(receipt);
+    if (state === "included") {
+      // A receipt arrives on the new tip before we can read its block. When the
+      // original tip returns, the cached block already matches it.
+      delayedAt = 4;
+      delayedStatus = "included";
+      await act(() => vi.advanceTimersByTimeAsync(5_000));
+      expect(stored()).toMatchObject({ kind: "included", delayed: { state: "released", blockHeight: 10 } });
+      tipHash = originalTip;
+    }
+    delayedStatus = "absent";
+    const failedReads = node.statusReads;
+    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    expect(stored()).toEqual({ kind: "absent", tipHash });
+    // With a known common ancestor, the unaffected receipt in block 3 stays closed.
+    expect(node.statusReads).toBe(failedReads + 1);
+
+    chainTip += 1;
+    tipHash = "0x" + chainTip.toString(16).padStart(64, "0");
+    delayedAt = 4;
+    delayedStatus = "included";
+    await act(() => vi.advanceTimersByTimeAsync(5_000));
+    expect(stored()).toMatchObject({ kind: "included", height: 4, delayed: { state: "released", blockHeight: chainTip } });
+    // Once the release is final again, ordinary tip advances no longer trigger reads.
+    chainTip += 1;
+    tipHash = "0x" + chainTip.toString(16).padStart(64, "0");
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    expect(node.statusReads).toBe(failedReads + 2);
+  });
+
   it("warns before guardian setup can replace a pooled transfer after an absent status", async () => {
     const prefix = `spq-demo-wallet:1:${"0x" + "11".repeat(32)}`;
     window.localStorage.setItem(`${prefix}:choice`, JSON.stringify({ kind: "funded", index: 503 }));
@@ -778,6 +847,8 @@ describe("WalletApp", () => {
   });
 
   it("reads a wanted block the node does not have once per poll, not back to back", async () => {
+    // Keep block 10 as block 11's parent. A fork would itself request another read.
+    tipHash = "0x" + (10).toString(16).padStart(64, "0");
     // The block that includes the released transaction is not there to read.
     missingHeights = new Set([4]);
     const node = await renderBeforeRelease();

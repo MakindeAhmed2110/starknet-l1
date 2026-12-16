@@ -188,8 +188,8 @@ export interface BlockInfo {
   rewardAddress: string;
   /** Its transactions' hashes, in block order. */
   txHashes: string[];
-  /** Its transactions' bodies, in block order; `undefined` when they were not asked for or the node does not hold them all. */
-  transactions: BlockTx[] | undefined;
+  /** In block order. A null slot means missing data. An unrequested list is undefined. */
+  transactions: (BlockTx | null)[] | undefined;
   /**
    * The final releases in commitment order, `undefined` when they were not
    * asked for, or for a block off the current chain.
@@ -1028,7 +1028,9 @@ export function parseBlock(value: unknown): BlockInfo {
   const entries = field(record, "txEntries");
   if (!Array.isArray(entries)) throw new NodeApiError(-32603, "expected a transaction list", value);
   const txHashes = entries.map((entry) => asHex(field(asRecord(entry, "entry"), "txHash"), "transaction hash"));
-  const transactions = entries.every((entry) => entry.body != null) ? entries.map(parseBlockTx) : undefined;
+  const transactions = entries.length > 0 && entries.every((entry) => entry.body === undefined)
+    ? undefined
+    : entries.map((entry) => entry.body == null ? null : parseBlockTx(entry));
   const releases = field(record, "releases");
   if (Array.isArray(releases) && releases.length > MAX_BLOCK_RELEASES) {
     throw new NodeApiError(-32603, `the node lists ${releases.length} releases, above the ${MAX_BLOCK_RELEASES} the wallet reads`, undefined);

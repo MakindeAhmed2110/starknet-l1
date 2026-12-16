@@ -50,10 +50,7 @@ export interface SentTransaction {
    * picker names it; absent for a transaction sent as built.
    */
   fault?: string | undefined;
-  /**
-   * Whether its transfers wait for their release, as the signer priced it: the block that
-   * includes it takes the fee alone, and a later block the amounts. Absent: paid in its block.
-   */
+  /** The signer's preview of a delay. Once included, the receipt determines when amounts move. */
   waits?: boolean;
   /** What a config change sets, one line per field, as the wallet described it when it was sent. */
   change?: string[];

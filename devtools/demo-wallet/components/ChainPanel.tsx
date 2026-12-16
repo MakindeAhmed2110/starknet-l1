@@ -386,8 +386,14 @@ function BlockTransactions(props: { block: BlockInfo; me: string | undefined; my
   const listed =
     transactions === undefined
       ? []
-      : [...transactions]
-          .map((tx, position) => ({ tx, position, mine: yours(tx.hash, tx.sender, tx.transfers.map((t) => t.recipient)) }))
+      : transactions
+          .map((tx, position) => ({
+            tx,
+            position,
+            mine: tx === null
+              ? props.me !== undefined && props.myHashes.has(block.txHashes[position]!)
+              : yours(tx.hash, tx.sender, tx.transfers.map((t) => t.recipient)),
+          }))
           .sort((first, second) => Number(second.mine) - Number(first.mine) || first.position - second.position)
           .slice(0, LISTED_TXS);
   return (
@@ -400,6 +406,7 @@ function BlockTransactions(props: { block: BlockInfo; me: string | undefined; my
           {total > LISTED_TXS ? `${fmt(total)} in all, showing ${LISTED_TXS}, yours first` : `${fmt(total)} in all`}
         </span>
       </div>
+      {transactions?.includes(null) && <p className="empty">Incomplete block data. Some transaction bodies are unavailable.</p>}
       {total === 0 ? (
         <p className="empty">No transactions: a block with only its reward.</p>
       ) : transactions === undefined ? (
@@ -413,7 +420,16 @@ function BlockTransactions(props: { block: BlockInfo; me: string | undefined; my
               <span className="right">Transfers</span>
               <span className="right">Amount</span>
             </div>
-            {listed.map(({ tx, mine }) => {
+            {listed.map(({ tx, position, mine }) => {
+              if (tx === null) {
+                const hash = block.txHashes[position]!;
+                return (
+                  <div key={hash} className={mine ? "txrow mine" : "txrow"}>
+                    <CopyChip value={hash} what="transaction hash" />
+                    <span className="label">Body unavailable</span>
+                  </div>
+                );
+              }
               const first = tx.transfers[0];
               const amount = tx.transfers.reduce((sum, transfer) => sum + BigInt(transfer.amount), 0n);
               return (

@@ -414,12 +414,15 @@ function receivedView(
   besideMyTransfer: boolean,
   props: ActivityListProps,
 ): RowView {
-  const lookup = props.incoming(change);
+  const result = props.incoming(change);
+  const incomplete = typeof result === "object" && "partial" in result;
+  const lookup = incomplete ? result.partial : result;
   const transfers = Array.isArray(lookup) ? lookup : undefined;
   const senders = new Set(transfers?.map((transfer) => transfer.sender));
-  const only = transfers?.length === 1 ? transfers[0] : undefined;
-  const oneSender = transfers !== undefined && transfers.length > 0 && senders.size === 1 ? transfers[0]?.sender : undefined;
+  const only = !incomplete && transfers?.length === 1 ? transfers[0] : undefined;
+  const oneSender = !incomplete && transfers !== undefined && transfers.length > 0 && senders.size === 1 ? transfers[0]?.sender : undefined;
   const notes: string[] = [];
+  if (incomplete) notes.push("Some transaction bodies are unavailable. Only known transfers are shown.");
   switch (lookup) {
     case "reading":
       notes.push("Reading the block for who sent it…");
@@ -439,7 +442,7 @@ function receivedView(
       notes.push("A reorganization replaced its block since the wallet saw it, so who sent it is not shown.");
       break;
     case "no bodies":
-      notes.push("The node does not hold its block's transactions, so who sent it is not shown.");
+      notes.push("Some transaction bodies are unavailable, so the wallet could not identify the sender.");
       break;
     default:
       if (lookup.length === 0) {
@@ -453,7 +456,7 @@ function receivedView(
     icon: "in",
     tone: "in",
     title:
-      transfers !== undefined && transfers.length > 1
+      !incomplete && transfers !== undefined && transfers.length > 1
         ? `Received ${transfers.length} transfers${oneSender === undefined ? "" : " from"}`
         : oneSender === undefined
           ? "Received"
@@ -461,7 +464,7 @@ function receivedView(
     party: oneSender === undefined ? undefined : { value: oneSender, what: "sender address" },
     more: 0,
     hash: only?.txHash,
-    where: receivedWhere(change, transfers),
+    where: receivedWhere(change, incomplete ? undefined : transfers),
     at: change.seenAt,
     amount: formatDelta(BigInt(amount)),
     amountClass: "plus",

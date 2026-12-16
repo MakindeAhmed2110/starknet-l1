@@ -29,7 +29,7 @@ import {
   inWindow,
   lookupIncoming,
   releasedHashes,
-  replacesHeld,
+  replacedFrom,
   summarize,
   tipHealth,
   withBlocks,
@@ -489,15 +489,34 @@ export function WalletApp() {
   }, [api, released, releasedInLookups, releaseOrigins, tipHeight, originReadsDone]);
 
   // The poll reads the latest state through a ref, so the interval never sees stale values.
-  const latest = useRef({ network, tip, active, watched, sent, held, wantedHeights, tracked });
-  latest.current = { network, tip, active, watched, sent, held, wantedHeights, tracked };
+  const latest = useRef({ network, active, watched, sent, wantedHeights, tracked });
+  latest.current = { network, active, watched, sent, wantedHeights, tracked };
+
+  // A fork can undo a release even if the original inclusion survives. Include open sends
+  // too, since an earlier poll can still return a final receipt while the blocks are read.
+  const rechecks = useRef(new Set<string>());
+  const requestRead = useRef<() => void>(() => {});
+  const recheckFrom = useCallback((height: number) => {
+    const pending = new Set(rechecks.current);
+    for (const entry of latest.current.sent) {
+      const { status } = entry;
+      if (isOpen(entry) || (status?.kind === "included" && (status.delayed?.blockHeight ?? status.height) >= height)) {
+        pending.add(entry.hash);
+      }
+    }
+    rechecks.current = pending;
+    // Block reads can finish during or after the poll. Wake the serial reader in either case.
+    if (pending.size > 0) requestRead.current();
+  }, []);
 
   // Block reads run one at a time, so no answer applies over a newer one: a read asked for while
   // one runs runs again after it, from the state as it is then. `heldNow` is the held blocks as
-  // the last read left them, which only these reads write, ahead of the next render.
+  // the last read or rollback left them, ahead of the next render.
   const readingBlocks = useRef(false);
   const blocksAgain = useRef(false);
   const heldNow = useRef(held);
+  // Polls can run again before React commits the previous tip.
+  const polledTip = useRef(tip);
 
   // The window's missing or unlinked blocks and the wanted ones, with their bodies; the rest of
   // what the wallet holds is dropped. A failed read leaves them missing, the next tick reads them
@@ -522,12 +541,14 @@ export function WalletApp() {
         // The heights wanted now, not when this read began: a block picked meanwhile is kept.
         const wantedNow = new Set(latest.current.wantedHeights);
         // And the window around the tip now: a poll may have moved it during the read.
-        const tipNow = latest.current.tip ?? currentTip;
+        const tipNow = polledTip.current ?? currentTip;
         const previous = heldNow.current;
         // After a reorganization, a block kept outside the window may be the old branch's, and
         // nothing links it to the chain: drop those, and the next read takes them again. With one
         // read at a time, a block this read replaces is one an earlier, older read stored.
-        const reorganized = replacesHeld(previous, read);
+        const fork = replacedFrom(previous, read);
+        const reorganized = fork !== undefined;
+        if (reorganized) recheckFrom(fork);
         const next = withBlocks(
           previous,
           read,
@@ -550,7 +571,7 @@ export function WalletApp() {
         setBlockError(`Cannot read blocks: ${errorText(error)}`);
       }
     },
-    [api],
+    [api, recheckFrom],
   );
 
   const refreshBlocks = useCallback(
@@ -567,7 +588,7 @@ export function WalletApp() {
         for (let round = 0; round < MAX_BLOCK_READ_ROUNDS; round++) {
           blocksAgain.current = false;
           await readBlocksOnce(tipToRead);
-          tipToRead = latest.current.tip ?? tipToRead;
+          tipToRead = polledTip.current ?? tipToRead;
           if (!blocksAgain.current) break;
         }
       } finally {
@@ -580,7 +601,7 @@ export function WalletApp() {
   // A block newly wanted, such as one picked in the chain panel, is read at once, not at the
   // next tick.
   useEffect(() => {
-    const current = latest.current.tip;
+    const current = polledTip.current;
     if (current !== undefined) void refreshBlocks(current);
   }, [wantedHeights, refreshBlocks]);
 
@@ -594,12 +615,13 @@ export function WalletApp() {
         (address): address is string => address !== undefined,
       );
       const followedOnly = followed.filter((address) => !addresses.includes(address));
-      const openHashes = log.filter(isOpen).map((entry) => entry.hash);
+      const pending = rechecks.current;
+      const hashes = log.filter((entry) => isOpen(entry) || pending.has(entry.hash)).map((entry) => entry.hash);
       const [accounts, statuses] = await Promise.all([
         addresses.length > 0
           ? api.accounts([...addresses, ...followedOnly])
           : Promise.resolve(new Map<string, AccountState | Error>()),
-        openHashes.length > 0 ? api.statuses(openHashes) : Promise.resolve(new Map<string, TxStatus>()),
+        hashes.length > 0 ? api.statuses(hashes) : Promise.resolve(new Map<string, TxStatus>()),
       ]);
       const seenAt = Date.now();
       // The watchtowers the account follows as just read, which a config change may have changed
@@ -635,6 +657,11 @@ export function WalletApp() {
         }
         return next;
       });
+      // Keep failed reads for the next tick. A newer fork installs a fresh set, so this
+      // poll cannot clear rechecks requested while its answers were in flight.
+      if (pending === rechecks.current && pending.size > 0) {
+        rechecks.current = new Set(hashes.filter((hash) => pending.has(hash) && !statuses.has(hash)));
+      }
       if (statuses.size > 0) {
         setSent((previous) => withStatuses(previous, statuses));
       }
@@ -645,8 +672,8 @@ export function WalletApp() {
   // Every read behind the tracked balances and statuses goes through the poll, one at a time, so
   // those reads never overlap and the last one applied is the newest. (The sheets read the node
   // for their own forms; they write none of this state.) The accounts are read again until a read succeeds at the
-  // current tip, not only when the tip moves, and at once when a new account or watch entry
-  // asks for it: `readRequests` counts those asks, `readRequestsServed` the ones a read covered.
+  // current tip, not only when the tip moves. A changed account, watch entry or fork requests
+  // an immediate read. `readRequestsServed` counts the requests a read covered.
   const polling = useRef(false);
   const refreshedTip = useRef<string | undefined>(undefined);
   const readRequests = useRef(0);
@@ -662,14 +689,36 @@ export function WalletApp() {
           setNetwork(await api.network());
         }
         const nextTip = await api.tip();
-        if (nextTip.hash !== latest.current.tip?.hash) {
+        const before = polledTip.current;
+        const changed = nextTip.hash !== before?.hash;
+        const rollback = changed && before !== undefined && nextTip.height <= before.height;
+        const heldTip = heldNow.current.get(nextTip.height);
+        if (rollback) {
+          // Returning to a cached block replaces no held block. Only skip it if it
+          // links to the previous tip. An unread branch may have replaced it in between.
+          if (heldTip?.hash === nextTip.hash) {
+            const shared = chainWindow(heldNow.current, before).includes(heldTip);
+            recheckFrom(shared ? nextTip.height + 1 : 0);
+          }
+          if (nextTip.height < before.height) {
+            // A return to these heights must read new blocks, even when the shorter
+            // window is complete and readBlocksOnce has nothing to fetch.
+            const kept = new Map([...heldNow.current].filter(([height]) => height <= nextTip.height));
+            heldNow.current = kept;
+            setHeld(kept);
+          }
+        }
+        if (changed) {
+          polledTip.current = nextTip;
           setTip(nextTip);
         }
-        // Not awaited: balances, nonces and Send do not wait on block reads. It never rejects;
-        // its errors go to `blockError`.
-        void refreshBlocks(nextTip);
+        // Balances and Send do not wait on block reads. If either side of a known
+        // rollback is missing, we cannot narrow the recheck to a common ancestor.
+        void refreshBlocks(nextTip).then(() => {
+          if (rollback && (!heldTip || heldNow.current.get(nextTip.height)?.hash !== nextTip.hash)) recheckFrom(0);
+        });
         const requests = readRequests.current;
-        if (nextTip.hash !== refreshedTip.current || requests !== readRequestsServed.current) {
+        if (nextTip.hash !== refreshedTip.current || requests !== readRequestsServed.current || rechecks.current.size > 0) {
           await refreshAccounts(nextTip.height);
           refreshedTip.current = nextTip.hash;
           readRequestsServed.current = requests;
@@ -683,12 +732,19 @@ export function WalletApp() {
     } finally {
       polling.current = false;
     }
-  }, [api, refreshAccounts, refreshBlocks]);
+  }, [api, refreshAccounts, refreshBlocks, recheckFrom]);
 
   useEffect(() => {
+    requestRead.current = () => {
+      readRequests.current += 1;
+      void poll();
+    };
     void poll();
     const timer = setInterval(() => void poll(), POLL_MS);
-    return () => clearInterval(timer);
+    return () => {
+      requestRead.current = () => {};
+      clearInterval(timer);
+    };
   }, [poll]);
 
   // A new account, or a watch entry added or moved to another address, is read at once, not at
@@ -696,9 +752,8 @@ export function WalletApp() {
   // read is tried again next tick.
   const watchedAddresses = watched.map((entry) => entry.address).join(",");
   useEffect(() => {
-    readRequests.current += 1;
-    void poll();
-  }, [active?.address, watchedAddresses, poll]);
+    requestRead.current();
+  }, [active?.address, watchedAddresses]);
 
   const myTracked = active === undefined ? undefined : tracked[active.address];
   const myAccount = myTracked?.account;

@@ -6,7 +6,7 @@ import {
   changeHeights,
   lookupIncoming,
   releasedHashes,
-  replacesHeld,
+  replacedFrom,
   chainWindow,
   heightsToRead,
   inWindow,
@@ -181,7 +181,7 @@ describe("a block with transactions that are not payments", () => {
   });
 
   it("names what is not a payment", () => {
-    expect(mixed.transactions?.map(txKindLabel)).toEqual([undefined, "Alert", "Policy change", undefined]);
+    expect(mixed.transactions?.map((tx) => tx && txKindLabel(tx))).toEqual([undefined, "Alert", "Policy change", undefined]);
   });
 });
 
@@ -305,6 +305,22 @@ describe("lookupIncoming of a transfer that waited", () => {
   });
   const change = { heightBefore: 8, height: 9 };
 
+  it("keeps positions and received amounts when other bodies are missing", () => {
+    const paid = tx("0x09", faucet, [[me, "4"]]);
+    const partial = { ...releasing("accepted"), txHashes: ["0x08", paid.hash], transactions: [null, paid] };
+    const origins = new Map([[waiting.hash, { height: including.height, hash: including.hash }]]);
+    const direct = { txHash: paid.hash, sender: faucet, amount: "4", height: 9, position: 1 };
+    expect(blockStats(partial, undefined)).toMatchObject({ txs: 2, transfers: undefined, valueMoved: undefined, senders: undefined });
+    expect(touches(partial, me, new Set())).toBe(true);
+    expect(lookupIncoming(change, held(partial, including), 12, new Set(), me, new Set(), origins)).toEqual({
+      partial: [direct, { txHash: waiting.hash, sender: other, amount: "7", height: 3, position: 0, releasedAt: 9 }],
+    });
+    const unavailable = { ...including, transactions: [null, null] };
+    expect(lookupIncoming(change, held(partial, unavailable), 12, new Set(), me, new Set(), origins)).toEqual({
+      partial: [direct],
+    });
+  });
+
   it("moves nothing in the block that includes it: its release does", () => {
     expect(transfersTo([including], me, new Set())).toEqual([
       { txHash: "0x04", sender: faucet, amount: "2", height: 3, position: 1 },
@@ -345,12 +361,13 @@ describe("lookupIncoming of a transfer that waited", () => {
   });
 });
 
-describe("replacesHeld", () => {
-  it("is true when a read brings another block at a height already held", () => {
+describe("replacedFrom", () => {
+  it("finds the fork at a shared parent, or covers all heights if the parent changed too", () => {
     const blocks = held(block(3), block(4));
-    expect(replacesHeld(blocks, held(block(4, [], "1")))).toBe(true);
-    expect(replacesHeld(blocks, held(block(4), block(5)))).toBe(false);
-    expect(replacesHeld(new Map(), held(block(4)))).toBe(false);
+    expect(replacedFrom(blocks, held(block(4, [], "1"), block(3, [], "1", "0")))).toBe(3);
+    expect(replacedFrom(blocks, held(block(4, [], "1")))).toBe(0);
+    expect(replacedFrom(blocks, held(block(4), block(5)))).toBeUndefined();
+    expect(replacedFrom(new Map(), held(block(4)))).toBeUndefined();
   });
 });
 

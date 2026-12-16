@@ -75,6 +75,23 @@ describe("activityOf", () => {
     ).toEqual(["sent"]);
   });
 
+  it("uses the actual inclusion and release even when the preview predicted the opposite", () => {
+    const inclusion = { kind: "included", blockHash: "0xff", height: 12, position: 0, depth: 20 } as const;
+    const included = change({ delta: "-500" });
+    const paid = sent({ waits: true, status: inclusion });
+    expect(activityOf(me, [paid], [included])[0]).toMatchObject({ kind: "received", amount: "500" });
+
+    const delayed = sent({
+      waits: false,
+      status: { ...inclusion, delayed: { state: "released", releaseTime: 1000, reason: undefined, blockHeight: 30 } },
+    });
+    const release = change({ delta: "-700", heightBefore: 29, height: 30, nonceBefore: 4, nonceAfter: 4 });
+    expect(activityOf(me, [delayed], [included, release])).toMatchObject([
+      { kind: "received", amount: "300", change: release },
+      { kind: "sent" },
+    ]);
+  });
+
   it("adds a released transfer back in the change that holds its release block, so what came in beside it shows", () => {
     // Included at 12 (fee 500), released at 30 (1,000 out); 2,000 came in from someone else.
     const released = sent({
