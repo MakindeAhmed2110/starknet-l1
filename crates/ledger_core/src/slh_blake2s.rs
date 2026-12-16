@@ -1,7 +1,7 @@
 //! The BLAKE2s instantiation of SLH-DSA's six hash functions (FIPS 205 Section 4.1), with
 //! BLAKE2s-256, the ledger's hash, in place of SHA-2 or SHAKE: verifying a signature is then a few
 //! thousand BLAKE2s compressions, which a circuit proves with its native BLAKE2s gate. It serves
-//! both parameter sets of `slh_dsa` (128s, which the circuit verifies, and 128f); the functions are
+//! both parameter sets of `slh_dsa` (128s and 128f); the functions are
 //! identical for the two, only `H_msg`'s output length differs.
 //!
 //! This is not a FIPS 205 instantiation, and no official vectors exist for it. The algorithms are
@@ -112,7 +112,7 @@ impl SlhHash for Blake2sSlh {
     /// `H_msg` to `m` bytes, the first `m` of the buffer. Starts with one BLAKE2s-256 call under [`H_MSG_TAG`] over
     /// `R || PK.seed || PK.root || M`, then:
     ///
-    /// - `m <= 32` (128s, m = 30): that digest, truncated. This is the call the circuit verifies.
+    /// - `m <= 32` (128s, m = 30): that digest, truncated.
     /// - `m > 32` (128f, m = 34): the FIPS 205 SHA-2 shape (Section 11.2.1) with BLAKE2s for
     ///   SHA-256. MGF1 (RFC 2437 Section 10.2.1), under [`H_MSG_MGF1_TAG`], stretches the seed
     ///   `R || PK.seed || digest` to `m` with a 4-byte big-endian counter per 32-byte block (two

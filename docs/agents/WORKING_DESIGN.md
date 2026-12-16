@@ -2868,6 +2868,11 @@ fold output   BLAKE2s(circuit_hash_left ‖ output_left ‖ circuit_hash_right �
   of the circuit. Tag 255 (`crates/starknet-pq-proof-verifier`) is an insecure test format (one signature per
   leaf, folds of a smaller layout than the leaf's, 4 queries) that proves in seconds on a laptop, for tests
   and local runs only.
+- **Signature circuit.** The circuit library checks either BLAKE2s parameter set.
+  The builder fixes the set and signature length before reading witness values.
+  The 128s circuit uses 30 digest bytes. The 128f circuit uses 34 bytes from
+  two MGF1 blocks, with the same seed and big-endian counters as the native
+  verifier. The authorization proof formats above still use only 128s.
 - **Costs** under the standard format, measured with `authorization_proof_cost` on an e2-standard-32 (Intel at
   2.2 GHz), the machine the devnet's workers run on:
   - a proof is 1,185,676 bytes whatever it covers, against 7,856 bytes per signature, so it is smaller than

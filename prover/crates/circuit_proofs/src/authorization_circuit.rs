@@ -27,15 +27,16 @@ use circuit_common::N_RESERVED;
 use circuits::context::{Context, FinalizedContext, Var};
 use circuits::ivalue::{IValue, NoValue};
 use ledger_core::authorization::{ADDRESS_TAG, TX_AUTHORIZATION_CONTEXT};
+use ledger_core::slh_dsa::SMALL_128;
 use ledger_core::{DIGEST_LEN, Encode, SignatureScheme};
 use starknet_pq_authorization_proof::AUTHORIZATION_LIST_TAG;
 use stwo::core::fields::qm31::QM31;
 
 use crate::byte_wires::{
-    Byte, assert_equal_words, constant_bytes, guess_bytes, guess_words, words,
+    Byte, WORD_BYTES, assert_equal_words, constant_bytes, guess_bytes, guess_words, words,
 };
 use crate::ledger_hash::ledger_hash;
-use crate::slh_circuit::{SIGNATURE_WORDS, key_words, verify_signature};
+use crate::slh_circuit::{key_words, verify_signature};
 use crate::tx_signature::TxSignature;
 
 /// Bytes of an SLH-BLAKE2s-128s public key: PK.seed || PK.root.
@@ -82,7 +83,7 @@ impl AuthorizationWitness {
             tx_id: [0; DIGEST_LEN],
             key_hash: [0; DIGEST_LEN],
             public_key: [0; PUBLIC_KEY_BYTES],
-            signature_words: vec![0; SIGNATURE_WORDS],
+            signature_words: vec![0; SMALL_128.signature_bytes() / WORD_BYTES],
         }
     }
 }
@@ -143,7 +144,7 @@ fn verify_signature_of_key<Value: IValue>(
         tx_id.to_vec(),
     ]
     .concat();
-    verify_signature(context, &key, &signature, &message);
+    verify_signature(context, &SMALL_128, &key, &signature, &message);
 }
 
 #[cfg(test)]

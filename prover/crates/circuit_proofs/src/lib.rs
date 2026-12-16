@@ -19,7 +19,7 @@
 //!
 //! - `byte_wires`: byte, word and bit gadgets, and BLAKE2s hashing of bytes.
 //! - `ledger_hash`: the protocol's hash in the circuit, the one place that follows it.
-//! - `slh_circuit`: SLH-BLAKE2s-128s verification in the circuit.
+//! - `slh_circuit`: SLH-BLAKE2s-128s and 128f signature constraints. The proof tree uses 128s.
 //! - `tx_signature`: [`TxSignature`], a signature for a proof to cover, and its entry. The
 //!   entries and the digest of a list of them are the peer protocol's
 //!   (`starknet_pq_authorization_proof`).

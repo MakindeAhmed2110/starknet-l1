@@ -5,30 +5,40 @@ use circuits::context::Context;
 use circuits::ivalue::{IValue, qm31_from_u32s};
 use circuits::ops::guess;
 use ledger_core::slh_blake2s::Blake2sSlh;
-use ledger_core::slh_dsa::{self, N, Node, SMALL_128, SecretKey, keygen_internal, sign_internal};
+use ledger_core::slh_dsa::{
+    self, FAST_128, N, Node, Params, SMALL_128, SecretKey, keygen_internal, sign_internal,
+};
 use stwo::core::fields::qm31::QM31;
 
 use crate::byte_wires::{bits, constant_bytes, guess_bytes, guess_words};
-use crate::slh_circuit::{SIGNATURE_WORDS, key_words, verify_signature, wots_digits};
+use crate::slh_circuit::{key_words, verify_signature, wots_digits};
 
 const MESSAGE: &[u8] = b"\x00\x03ctxa message the circuit hashes";
 
 #[test]
 fn test_a_native_signature_holds_in_the_circuit() {
-    let (public_key, signature) = signed(MESSAGE);
-    assert!(holds(&public_key, &signature, MESSAGE));
+    let (public_key, signature) = signed(&SMALL_128, MESSAGE);
+    assert!(holds(&SMALL_128, &public_key, &signature, MESSAGE));
+}
+
+#[test]
+fn test_128f_accepts_a_native_signature_and_rejects_a_changed_final_path_node() {
+    let (public_key, mut signature) = signed(&FAST_128, MESSAGE);
+    assert!(holds(&FAST_128, &public_key, &signature, MESSAGE));
+    *signature.last_mut().unwrap() ^= 1;
+    assert!(!holds(&FAST_128, &public_key, &signature, MESSAGE));
 }
 
 #[test]
 fn test_a_changed_signature_fails_the_circuit() {
-    let (public_key, signature) = signed(MESSAGE);
+    let (public_key, signature) = signed(&SMALL_128, MESSAGE);
     // The randomizer, a FORS secret, a FORS path node, a WOTS+ value of the top layer, and the
     // last authentication path node.
-    for word_index in [0, 4, 100, 1_000, SIGNATURE_WORDS - 1] {
+    for word_index in [0, 4, 100, 1_000, signature.len() - 1] {
         let mut changed = signature.clone();
         changed[word_index] ^= 1;
         assert!(
-            !holds(&public_key, &changed, MESSAGE),
+            !holds(&SMALL_128, &public_key, &changed, MESSAGE),
             "word {word_index} changed"
         );
     }
@@ -36,16 +46,16 @@ fn test_a_changed_signature_fails_the_circuit() {
 
 #[test]
 fn test_another_message_or_key_fails_the_circuit() {
-    let (public_key, signature) = signed(MESSAGE);
+    let (public_key, signature) = signed(&SMALL_128, MESSAGE);
     let mut other_message = MESSAGE.to_vec();
     other_message[5] ^= 1;
-    assert!(!holds(&public_key, &signature, &other_message));
+    assert!(!holds(&SMALL_128, &public_key, &signature, &other_message));
     let mut other_root = public_key;
     other_root[N] ^= 1;
-    assert!(!holds(&other_root, &signature, MESSAGE));
+    assert!(!holds(&SMALL_128, &other_root, &signature, MESSAGE));
     let mut other_seed = public_key;
     other_seed[0] ^= 1;
-    assert!(!holds(&other_seed, &signature, MESSAGE));
+    assert!(!holds(&SMALL_128, &other_seed, &signature, MESSAGE));
 }
 
 #[test]
@@ -73,10 +83,10 @@ fn test_a_digit_out_of_its_range_fails_the_circuit() {
 }
 
 #[test]
-fn test_one_signature_costs_about_four_thousand_compressions() {
-    let (public_key, signature) = signed(MESSAGE);
+fn test_one_128s_signature_costs_about_four_thousand_compressions() {
+    let (public_key, signature) = signed(&SMALL_128, MESSAGE);
     let mut context = Context::<QM31>::new(0);
-    build(&mut context, &public_key, &signature, MESSAGE);
+    build(&mut context, &SMALL_128, &public_key, &signature, MESSAGE);
     // 3,689 F, 231 two-block H, 7 ten-block and 1 five-block T, and a two-block H_msg.
     assert_eq!(
         context.stats.blake_updates,
@@ -84,19 +94,19 @@ fn test_one_signature_costs_about_four_thousand_compressions() {
     );
 }
 
-/// An SLH-BLAKE2s-128s signature of `message`, by a fixed key: the 32-byte public key and the
+/// An SLH-BLAKE2s signature of `message`, by a fixed key: the 32-byte public key and the
 /// signature as words.
-fn signed(message: &[u8]) -> ([u8; 32], Vec<u32>) {
+fn signed(params: &Params, message: &[u8]) -> ([u8; 32], Vec<u32>) {
     let (sk_seed, sk_prf, pk_seed): (Node, Node, Node) = ([1; N], [2; N], [3; N]);
     let key = SecretKey {
         sk_seed,
         sk_prf,
         pk_seed,
-        pk_root: keygen_internal::<Blake2sSlh>(&SMALL_128, &sk_seed, &pk_seed),
+        pk_root: keygen_internal::<Blake2sSlh>(params, &sk_seed, &pk_seed),
     };
-    let signature = sign_internal::<Blake2sSlh>(&SMALL_128, message, &key, &key.pk_seed);
+    let signature = sign_internal::<Blake2sSlh>(params, message, &key, &key.pk_seed);
     assert!(slh_dsa::verify_internal::<Blake2sSlh>(
-        &SMALL_128,
+        params,
         message,
         &signature,
         &key.pk_seed,
@@ -118,6 +128,7 @@ fn node_words(bytes: &[u8]) -> Vec<u32> {
 
 fn build<Value: IValue>(
     context: &mut Context<Value>,
+    params: &Params,
     public_key: &[u8; 32],
     signature: &[u32],
     message: &[u8],
@@ -125,11 +136,11 @@ fn build<Value: IValue>(
     let key_bytes = guess_bytes(context, public_key);
     let key = key_words(context, &key_bytes);
     let signature = guess_words(context, signature);
-    verify_signature(context, &key, &signature, &constant_bytes(message));
+    verify_signature(context, params, &key, &signature, &constant_bytes(message));
 }
 
-fn holds(public_key: &[u8; 32], signature: &[u32], message: &[u8]) -> bool {
+fn holds(params: &Params, public_key: &[u8; 32], signature: &[u32], message: &[u8]) -> bool {
     let mut context = Context::<QM31>::new(0);
-    build(&mut context, public_key, signature, message);
+    build(&mut context, params, public_key, signature, message);
     context.finalize(false).is_circuit_valid()
 }

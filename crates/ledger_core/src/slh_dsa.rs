@@ -10,8 +10,7 @@
 //! security level (`n = 16`): [`SMALL_128`] (the 128s set: a tall hypertree, small signatures,
 //! slow signing) and [`FAST_128`] (the 128f set: a short hypertree, larger signatures, fast
 //! signing), FIPS 205 Table 2. [`keygen_internal`], [`sign_internal`] and [`verify_internal`] take
-//! the set. The module-level size constants ([`LEN`], [`SIGNATURE_BYTES`], …) are the 128s values,
-//! kept for the circuit.
+//! the set. The signature circuit uses the same parameters and derived sizes.
 //!
 //! Signing walks the trees in the same order whatever the secret key; the indices it branches on
 //! come from the message digest, which the signature reveals.
@@ -76,8 +75,7 @@ impl Params {
     }
 }
 
-/// The 128s parameter set (FIPS 205 Table 2): small signatures, slow signing. The set this
-/// repository ships and the signature circuit verifies.
+/// The 128s parameter set (FIPS 205 Table 2): small signatures, slow signing.
 pub const SMALL_128: Params = Params {
     full_height: 63,
     layers: 7,
@@ -95,16 +93,6 @@ pub const FAST_128: Params = Params {
     digest_bytes: 34,
 };
 
-/// The total tree height h, at [`SMALL_128`].
-pub const FULL_HEIGHT: usize = SMALL_128.full_height;
-/// The number of hypertree layers d, at [`SMALL_128`].
-pub const LAYERS: usize = SMALL_128.layers;
-/// The height h' of one XMSS tree, h / d, at [`SMALL_128`].
-pub const TREE_HEIGHT: usize = SMALL_128.tree_height();
-/// The height a of one FORS tree, at [`SMALL_128`].
-pub const FORS_HEIGHT: usize = SMALL_128.fors_height;
-/// The number k of FORS trees, at [`SMALL_128`].
-pub const FORS_TREES: usize = SMALL_128.fors_trees;
 /// lg_w, the bits per WOTS+ digit. 4 in every FIPS 205 parameter set.
 pub const LG_W: usize = 4;
 /// The Winternitz parameter w, 2^lg_w.
