@@ -16,7 +16,7 @@ use starknet_pq_pow::aux_pow::AuxPow;
 
 use crate::api_error::ApiError;
 use crate::config_result::ConfigResult;
-use crate::hex_param::to_hex;
+use crate::hex_param::{HEX_PREFIX, to_hex};
 use crate::network_info::DelayParamsInfo;
 
 /// The tip a read was made at.
@@ -427,6 +427,10 @@ pub struct BlockResult {
     pub tx_list_commitment: String,
     /// The header commits to each final transaction hash and outcome, in order.
     pub release_commitment: String,
+    /// The header's difficulty target in Bitcoin's compact form, `bits`, as eight hex digits:
+    /// the first byte is the target's size in bytes and the other three its most significant
+    /// bytes.
+    pub difficulty_target: String,
     /// The block's transactions, in block order.
     pub tx_hashes: Vec<String>,
     /// The keys that signed each, in the same order: those the block's transaction list names
@@ -442,8 +446,8 @@ pub struct BlockResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub releases: Option<Option<Vec<ReleaseResult>>>,
     /// The header's canonical encoding, whose hash under the block hash's tag is `hash`:
-    /// present when `raw` was asked for. It carries the difficulty target, which no decoded
-    /// field shows, and not the block's proof of work, which is `raw_aux_pow`.
+    /// present when `raw` was asked for. It does not carry the block's proof of work, which
+    /// is `raw_aux_pow`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub raw_header: Option<String>,
     /// The canonical encoding of each transaction's body, in block order, whose hash under
@@ -485,6 +489,7 @@ impl BlockResult {
             reward_address: to_hex(header.reward_address.as_bytes()),
             tx_list_commitment: to_hex(header.tx_list_commitment.as_bytes()),
             release_commitment: to_hex(header.release_commitment.as_bytes()),
+            difficulty_target: format!("{HEX_PREFIX}{}", header.difficulty_target),
             tx_hashes: block
                 .tx_list
                 .iter()

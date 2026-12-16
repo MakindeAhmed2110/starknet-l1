@@ -548,6 +548,20 @@ fn test_a_transactions_key_hashes_name_the_keys_of_its_signer_set() {
 }
 
 #[test]
+fn a_block_gives_its_difficulty_target_as_eight_hex_digits_of_the_compact_form() {
+    // The hardest target's first byte is `0x09`: its leading zero is kept.
+    for (difficulty_target, expected) in [
+        (CompactTarget::EASIEST, "0x207fffff"),
+        (CompactTarget::HARDEST, "0x09010000"),
+    ] {
+        let mut contents = block_contents(Vec::new());
+        contents.stored.header.difficulty_target = difficulty_target;
+        let result = BlockResult::new(&contents, BlockParts::default()).unwrap();
+        assert_eq!(result.difficulty_target, expected);
+    }
+}
+
+#[test]
 fn a_block_lists_its_hashes_and_its_bodies_only_when_asked() {
     let body = body();
     let contents = |bodies| BlockContents {
@@ -572,6 +586,7 @@ fn a_block_lists_its_hashes_and_its_bodies_only_when_asked() {
         "reward_address": hex_of(3),
         "tx_list_commitment": hex_of(2),
         "release_commitment": hex_of(4),
+        "difficulty_target": "0x207fffff",
         "tx_hashes": [tx_hash],
         "tx_key_hashes": [{"owner": to_hex(block_key(0xc1).key_hash().as_bytes()), "guardian": to_hex(block_key(0xc2).key_hash().as_bytes())}],
     });
@@ -786,7 +801,7 @@ fn a_block_without_its_raw_form_serializes_to_the_bytes_it_did_before_there_was_
             concat!(
                 r#"{{"hash":"{}","height":12,"parent_hash":"{}","timestamp":1764750000,"#,
                 r#""gas_used":52048,"base_price":"340282366920938463463374607431768211455","reward_address":"{}","#,
-                r#""tx_list_commitment":"{}","release_commitment":"{}","tx_hashes":["{}"],"#,
+                r#""tx_list_commitment":"{}","release_commitment":"{}","difficulty_target":"0x207fffff","tx_hashes":["{}"],"#,
                 r#""tx_key_hashes":[{{"owner":"{}","guardian":null}}],"transactions":null,"#,
                 r#""releases":[]}}"#,
             ),
