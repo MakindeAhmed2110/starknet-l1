@@ -322,7 +322,10 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     })
     .await;
 
-    let genesis_hash = hex(PARAMS.genesis().hash().as_bytes());
+    let genesis_hash = hex(PARAMS
+        .genesis_header(api_node.accounts.genesis_accounts())
+        .hash()
+        .as_bytes());
     let payer = hex(api_node.accounts.address(PAYER).as_bytes());
     // An address nobody was ever paid at: the transfer creates its record.
     let recipient_address = Address::from([0xab; 32]);
@@ -354,7 +357,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
         json!({
             "hash": genesis_hash,
             "height": "0",
-            "timestamp": PARAMS.genesis().timestamp.to_string(),
+            "timestamp": PARAMS.genesis_params().timestamp.to_string(),
             "next_base_price": BASE_PRICE.to_string(),
         })
     );
@@ -615,7 +618,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     // difficulty.
     assert_eq!(
         raw_header.difficulty_target,
-        PARAMS.genesis().difficulty_target
+        PARAMS.genesis_params().difficulty_target
     );
     // The block's proof of work, which a client checks from the bytes alone: it commits to
     // the block hash and meets the target the raw header names.

@@ -27,10 +27,9 @@ use starknet_pq_net::service::{
 use starknet_pq_net::transport::{NoSessionAuth, dial};
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::candidate_book::{CandidateCap, CandidateRefreshSecs};
-use starknet_pq_p2p::config::{NodeConfig, ProducerConfig};
+use starknet_pq_p2p::config::{GenesisParams, NodeConfig, ProducerConfig};
 use starknet_pq_p2p::hash::{Address, BlockHash, Digest};
 use starknet_pq_p2p::interval_size::IntervalSize;
-use starknet_pq_p2p::merkle::tx_list_root;
 use starknet_pq_p2p::message::{Channel, Handshake, MAX_TX_HASHES_PER_REQUEST, Message, TxsReply};
 use starknet_pq_p2p::node::{
     AuxProofRefusal, CandidateRefusal, ConfigAtTip, ExtendProvenChainError, Node, Placement,
@@ -63,16 +62,16 @@ fn payer_address() -> Address {
 }
 const REWARD: u128 = 1_000_000;
 
+/// The genesis header every node of the test's network stores: what a node picks for itself
+/// does not change it.
 fn genesis() -> BlockHeader {
-    BlockHeader {
-        parent_hash: BlockHash::default(),
-        height: Height::GENESIS,
-        tx_list_commitment: tx_list_root(&[]),
-        release_commitment: starknet_pq_p2p::release_outcome::release_commitment(&[]),
-        gas_used: GasAmount(0),
-        base_price: GasPrice(1),
-        reward_address: Address::default(),
+    node_config(true, false).genesis_header()
+}
+
+fn genesis_params() -> GenesisParams {
+    GenesisParams {
         timestamp: 1_700_000_000,
+        base_price: GasPrice(1),
         difficulty_target: CompactTarget::EASIEST,
     }
 }
@@ -94,7 +93,7 @@ fn node_config(relay_txs: bool, producer: bool) -> NodeConfig {
         relay_txs,
         min_version: ProtocolVersion::V1,
         max_version: ProtocolVersion::V1,
-        genesis: genesis(),
+        genesis: genesis_params(),
         genesis_accounts: vec![(payer_address(), PAYER_FUNDS)],
         signature_schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
         block_gas_limit: GasAmount(10_000_000),

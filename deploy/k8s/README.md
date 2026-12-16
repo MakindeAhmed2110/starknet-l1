@@ -720,9 +720,9 @@ kubectl delete -n <namespace> statefulset rpc-miner --ignore-not-found
   other circuit keys under the same tag, which no pod detects, "Deploy the prover"): a volume
   is bound to the parameters and the storage format version it was created with, there is no migration, and
   a pod refuses to start on a volume of other ones, then restarts in a loop. On a volume with
-  another genesis block (another `NETWORK` or `DIFFICULTY`) it exits with "holds the chain of
-  another network"; with another scheme, set of funded accounts or difficulty adjustment,
-  with "holds the chain of a network with other parameters"; on a file of another format,
+  another genesis block (another `NETWORK`, `DIFFICULTY`, `SCHEME`, `FUNDED_ACCOUNTS` or delay
+  parameters) it exits with "holds the chain of another network"; with another difficulty
+  adjustment, with "holds the chain of a network with other parameters"; on a file of another format,
   with "the storage has format version ..., this build reads version ...". Pods that share no
   protocol version refuse each other. The same goes for a `DATA_DIR` of `scripts/devnet.sh`
   written with other parameters: the processes exit at once, with the error in
@@ -758,7 +758,8 @@ kubectl delete -n <namespace> statefulset rpc-miner --ignore-not-found
 - The miner works on a simulated Bitcoin mining job inside the binary. No Bitcoin node or
   pool is involved.
 - Processes started with different block intervals, or one of them with a fixed difficulty,
-  are not told apart when they connect: the genesis block is the same. They agree on the first
+  are not told apart when they connect: the genesis block covers the scheme, the funded
+  accounts and the delay parameters, but not the difficulty adjustment. They agree on the first
   60 blocks, then each drops the other for a wrong target, again at every redial. Every pod
   takes its parameters from the one ConfigMap, which is what keeps this from happening.
 - The mining calls are behind a password but not encrypted: the password crosses the cluster's

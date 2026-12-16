@@ -77,7 +77,7 @@ fn held(chain_proof: &ChainProof) -> HeldChainProof {
 
 /// A prover on a node whose storage holds `rows(genesis)` of a proven chain, with no worker.
 async fn prover_on(rows: impl FnOnce(BlockHash) -> Vec<WriteOp>) -> ChainProver {
-    let genesis = PARAMS.genesis().hash();
+    let genesis = PARAMS.genesis_header(Vec::new()).hash();
     let config = PARAMS.node_config(Vec::new(), false, None);
     // The node writes genesis at its first start; the proven chain's rows go in after it.
     let mut storage =
@@ -114,7 +114,7 @@ async fn proven_tip(handle: &NodeHandle) -> ProvenTip {
 #[tokio::test]
 async fn test_at_genesis_there_is_no_proof_to_hold() {
     let prover = prover_on(|_| Vec::new()).await;
-    let genesis = PARAMS.genesis().hash();
+    let genesis = PARAMS.genesis_header(Vec::new()).hash();
     let mut work = Work::default();
     assert_eq!(
         prover
@@ -262,7 +262,7 @@ async fn test_with_no_proof_at_the_proven_end_the_node_goes_back_to_its_last_che
 #[tokio::test]
 async fn test_with_no_proof_and_no_checkpoint_the_node_goes_back_to_genesis() {
     let prover = prover_on(|genesis| vec![range(genesis, 5, 5)]).await;
-    let genesis = PARAMS.genesis().hash();
+    let genesis = PARAMS.genesis_header(Vec::new()).hash();
     let mut work = Work::default();
     assert_eq!(
         prover

@@ -8,14 +8,13 @@ use std::sync::Arc;
 pub use fakes::funded_account::{FUNDED_KEY_TAG, RECOVERED_ACCOUNT_INDEX, has_long_delay};
 use fakes::funded_account::{devnet_seed, funded_policy, funded_seed};
 use ledger_core::{
-    AccountPolicy, BLOCK_GAS_LIMIT, DelayParams, Encode, GasAmount, GasPrice, Height,
-    NonZeroGasPrice, PolicyRef, SigningKey, TipCaps,
+    AccountPolicy, BLOCK_GAS_LIMIT, DelayParams, GasPrice, NonZeroGasPrice, PolicyRef, SigningKey,
+    TipCaps,
 };
 use starknet_pq_p2p::block::BlockHeader;
 use starknet_pq_p2p::candidate_book::{CandidateCap, CandidateRefreshSecs};
-use starknet_pq_p2p::config::{NodeConfig, ProducerConfig};
-use starknet_pq_p2p::hash::{Address, BlockHash, DomainTag, ledger_hash};
-use starknet_pq_p2p::merkle::tx_list_root;
+use starknet_pq_p2p::config::{GenesisParams, NodeConfig, ProducerConfig};
+use starknet_pq_p2p::hash::{Address, DomainTag};
 use starknet_pq_p2p::pool::PoolLimits;
 use starknet_pq_p2p::rules::BasePriceRule;
 use starknet_pq_p2p::scheme_set::SchemeSet;
@@ -33,10 +32,6 @@ use crate::difficulty_adjustment::DifficultyAdjustment;
 /// `H(tag, network id, index, counter)` as a funded account's key seed is under
 /// [`FUNDED_KEY_TAG`], so that anyone can derive it too.
 pub const RECOVERY_KEY_TAG: DomainTag = DomainTag::new("SNPQ/DEVNET-RECOVERY-KEY/v0");
-/// Domain tag of the digest of a network's genesis accounts in [`network_params`].
-pub const GENESIS_ACCOUNTS_TAG: DomainTag = DomainTag::new("SNPQ/DEVNET-GENESIS-ACCOUNTS/v0");
-/// Domain tag of the digest of a network's delay parameters in [`network_params`].
-pub const DELAY_PARAMS_TAG: DomainTag = DomainTag::new("SNPQ/DEVNET-DELAY-PARAMS/v0");
 
 /// The devnets' slot in a miner's aux Merkle tree ("SP"). No other merge-mined chain is known
 /// to use it.
@@ -158,21 +153,25 @@ impl ChainParams {
             .expect("the target of a difficulty from 2 to 2^64 - 1 is in range")
     }
 
-    /// The genesis block: no parent, no transactions, no reward; the starting target and base
-    /// price. The network id is in its reward address, so that networks differ in their
-    /// genesis hash.
-    pub fn genesis(&self) -> BlockHeader {
-        BlockHeader {
-            parent_hash: BlockHash::default(),
-            height: Height::GENESIS,
-            tx_list_commitment: tx_list_root(&[]),
-            release_commitment: starknet_pq_p2p::release_outcome::release_commitment(&[]),
-            gas_used: GasAmount(0),
-            base_price: BASE_PRICE,
-            reward_address: reward_address(self.network.0),
+    /// What the devnet picks for its genesis header: the fixed timestamp, the base price and the
+    /// starting target. The header itself also carries the digest of the network's config
+    /// ([`Self::genesis_header`]).
+    pub fn genesis_params(&self) -> GenesisParams {
+        GenesisParams {
             timestamp: GENESIS_TIMESTAMP,
+            base_price: BASE_PRICE,
             difficulty_target: self.target(),
         }
+    }
+
+    /// The genesis header of this network when its genesis funds `genesis_accounts`: no
+    /// parent, no transactions, no reward, and the digest of the network's config in place of a
+    /// reward address ([`NodeConfig::genesis_header`]), so that networks that differ in their
+    /// id, their schemes, their funded accounts or their delay parameters differ in their
+    /// genesis hash.
+    pub fn genesis_header(&self, genesis_accounts: Vec<(Address, u128)>) -> BlockHeader {
+        self.node_config(genesis_accounts, false, None)
+            .genesis_header()
     }
 
     /// Common fee limits and budget for the release phase.
@@ -239,7 +238,7 @@ impl ChainParams {
             relay_txs,
             min_version: PROTOCOL_VERSION,
             max_version: PROTOCOL_VERSION,
-            genesis: self.genesis(),
+            genesis: self.genesis_params(),
             genesis_accounts,
             signature_schemes: self.schemes,
             block_gas_limit: BLOCK_GAS_LIMIT,
@@ -482,32 +481,18 @@ pub fn reward_address(producer_id: u64) -> Address {
     Address::from(bytes)
 }
 
-/// What a stored chain of `config`'s network depends on, as one line: the genesis block (which
-/// holds the network id and the starting target and base price), the signature schemes (a
-/// set of one scheme as that scheme's name alone), the accounts the genesis state funds, and
-/// `difficulty_adjustment`, the rule the targets of its blocks follow, if it has one. A data
-/// directory is bound to it, so a later run with other parameters is refused instead of
-/// continuing a chain it cannot extend.
-/// The line also names `config.delay_params`, all of them (their encoding, which names every
-/// field), which the rules of every block read: a node with others judges the same chain
-/// differently.
+/// What a stored chain of `config`'s network depends on, as one line: the genesis hash, which
+/// covers the network id, the signature schemes, the accounts the genesis state funds, the
+/// delay parameters and the block limits ([`NodeConfig::genesis_header`]), and
+/// `difficulty_adjustment`, the rule the targets of its blocks follow, if it has one, which the
+/// genesis hash does not cover. A data directory is bound to it, so a later run with other
+/// parameters is refused instead of continuing a chain it cannot extend.
 pub fn network_params(
     config: &NodeConfig,
     difficulty_adjustment: Option<DifficultyAdjustment>,
 ) -> String {
-    let mut accounts = Vec::new();
-    for (address, balance) in &config.genesis_accounts {
-        address.encode_to(&mut accounts);
-        balance.encode_to(&mut accounts);
-    }
-    let mut params = format!(
-        "genesis={} scheme={} genesis-accounts={} delay-params={}",
-        config.genesis.hash(),
-        config.signature_schemes,
-        ledger_hash(GENESIS_ACCOUNTS_TAG, &[&accounts]),
-        ledger_hash(DELAY_PARAMS_TAG, &[&config.delay_params.encode()]),
-    );
-    // A chain of a fixed difficulty is bound as it was before there was an adjustment.
+    let mut params = format!("genesis={}", config.genesis_header().hash());
+    // A chain of a fixed difficulty is bound by its genesis hash alone.
     if let Some(difficulty_adjustment) = difficulty_adjustment {
         params.push_str(&format!(
             " block-interval-secs={} difficulty-period-blocks={}",

@@ -282,7 +282,10 @@ async fn the_difficulty_follows_the_rule_and_every_node_of_the_network_agrees() 
         difficulty_period_blocks: None,
         ..PARAMS
     };
-    assert_eq!(fixed_params.genesis(), PARAMS.genesis());
+    assert_eq!(
+        fixed_params.genesis_header(Vec::new()),
+        PARAMS.genesis_header(Vec::new())
+    );
     let fixed = launch(&config(fixed_params, vec![], None)).await.unwrap();
     let mut events = fixed.handle().subscribe();
     fixed.handle().add_static_peer(producer_addr).await.unwrap();

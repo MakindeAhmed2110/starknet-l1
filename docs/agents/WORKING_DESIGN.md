@@ -404,8 +404,8 @@ through them (`Executor::apply_kinds`, item 34):
     covers it. Bitcoin's header has none and a node there counts it; Ethereum's has `number`. It is here so
     that a header given without its ancestors, as a light client or a reader of a chain proof is given one,
     says where it is in the chain, and so that a rule keyed on a height can be checked on one header. A
-    header at another height is refused as one with a wrong base price is (4.5 step 3), and a node refuses
-    to start with a genesis header that is not at height 0.
+    header at another height is refused as one with a wrong base price is (4.5 step 3). A node builds its
+    genesis header from its config at height 0 (6.6), so no config gives it another.
 
 For the implementation: storage is behind a general `Storage` trait, with an in-memory implementation
 and one on disk; the protocol has one hash function `H`, BLAKE2s-256 today, behind one name
@@ -2335,6 +2335,18 @@ appears.
 definition, as in Bitcoin. It has no parent, no transactions and no reward. Its header carries what the rules need
 to start from: the initial difficulty target, the initial base price and a timestamp. Its hash identifies the
 network (every block locator ends with it, section 3). It is never reverted: it is the deepest possible fork point.
+
+**The genesis config digest.** A genesis block pays no reward, so its `reward_address` holds instead
+`H("SNPQ/GENESIS-CONFIG/v0", config)` (`NodeConfig::genesis_config_digest`), and the node builds the whole header
+from its config (`NodeConfig::genesis_header`). The preimage is, in the canonical encoding: the network id; the
+genesis accounts as a `u32` count, then each address and its balance as a `u128`, in the configured order; the
+enabled signature schemes as a `u32` count, then each tag in tag order; the block gas limit; the delay parameters;
+and the most transactions per block as a `u64`. So two configs that would start from other balances or judge a
+block differently by any of these have different genesis hashes, and their nodes find no common block (3.3). The
+header format is unchanged. Bitcoin and Ethereum commit the genesis state the same way (a coinbase Merkle root, a
+state root); the header here has no state root, so the digest takes the reward address's place. What the caller's
+consensus rules hold (the chain ID, the target and base-price rules, the block reward) is not in the digest: a
+network fixes those in code, and a devnet binds the difficulty adjustment to its data directory instead.
 
 **The state after genesis** is a config value, `genesis_accounts`: a list of (address, balance). It is **empty** on
 a real network: every account has balance 0 and nonce 0. A development network may fill it, to have funded

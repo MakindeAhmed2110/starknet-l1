@@ -195,7 +195,7 @@ impl DevnetProducer {
         starknet_pq_api::api_server::serve(
             listener,
             self.handle().clone(),
-            api_network_info(params),
+            api_network_info(params, &self.accounts),
             ApiLimits::default(),
         )
     }
@@ -440,10 +440,10 @@ pub fn devnet_build() -> NodeBuild {
 /// # Errors
 ///
 /// The directory or the file could not be created or opened, another process holds the file,
-/// or the file holds the chain of a network with another genesis block (another `--network` or
-/// `--difficulty`), signature scheme (`--scheme`), funded accounts (`--funded-accounts`),
-/// difficulty adjustment (`--block-interval-secs` with an adjustment, `--fixed-difficulty`
-/// without) or delay parameters (another build's).
+/// or the file holds the chain of a network with another genesis block (another `--network`,
+/// `--difficulty`, `--scheme` or `--funded-accounts`, or another build's delay parameters) or
+/// another difficulty adjustment (`--block-interval-secs` with an adjustment,
+/// `--fixed-difficulty` without).
 fn open_storage(
     data_dir: &Path,
     node_config: &NodeConfig,
@@ -453,7 +453,7 @@ fn open_storage(
     let path = data_dir.join(STORAGE_FILE_NAME);
     let mut storage = RedbStorage::open(&path)
         .map_err(|error| io::Error::other(format!("{}: {error}", path.display())))?;
-    let genesis_hash = node_config.genesis.hash();
+    let genesis_hash = node_config.genesis_header().hash();
     match storage.tip() {
         Some(tip) => info!(
             target: "devnet::storage",
@@ -472,8 +472,7 @@ fn open_storage(
             path.display()
         )));
     }
-    // The genesis block does not say which signature scheme the accounts use or which
-    // accounts the state started with.
+    // The genesis hash does not cover the difficulty adjustment.
     let params = network_params(node_config, difficulty_adjustment);
     storage
         .bind_to_network(params.as_bytes())
@@ -494,12 +493,13 @@ pub const NODE_COMMIT: Option<&str> = option_env!("SPQ_NODE_COMMIT");
 
 const TX_VERSIONS: &[u8] = &[TransactionVersion::V1.number()];
 
-/// What the API's `spq_getNetwork` answers for the devnet `params` describe.
-pub fn api_network_info(params: &ChainParams) -> NetworkInfo {
+/// What the API's `spq_getNetwork` answers for the devnet `params` describe, whose genesis
+/// funds `accounts`.
+pub fn api_network_info(params: &ChainParams, accounts: &FundedAccounts) -> NetworkInfo {
     NetworkInfo {
         api_version: API_VERSION,
         network_id: params.network,
-        genesis_hash: params.genesis().hash(),
+        genesis_hash: params.genesis_header(accounts.genesis_accounts()).hash(),
         schemes: params.schemes.iter().map(SignatureScheme::tag).collect(),
         tx_versions: TX_VERSIONS,
         block_interval_secs: DecimalU64(params.block_interval_secs),

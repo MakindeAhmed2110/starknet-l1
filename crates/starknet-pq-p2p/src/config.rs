@@ -3,13 +3,19 @@
 
 use core::fmt;
 
-use ledger_core::{DelayParams, GasAmount, Height, KIND_GAS_MAX, MAX_BLOCK_TIMESTAMP};
+use ledger_core::{
+    DelayParams, Encode, GasAmount, GasPrice, Height, KIND_GAS_MAX, LedgerHash, LedgerHasher,
+    MAX_BLOCK_TIMESTAMP, SignatureScheme, encode_len, encode_list,
+};
+use starknet_pq_pow::compact_target::CompactTarget;
 
 use crate::block::{BlockHeader, MAX_TXS_PER_BLOCK_WIRE};
 use crate::candidate_book::{CandidateCap, CandidateRefreshSecs};
-use crate::hash::Address;
+use crate::hash::{Address, BlockHash, Digest, DomainTag};
+use crate::merkle::tx_list_root;
 use crate::message::MAX_HEADERS_PER_MESSAGE;
 use crate::pool::PoolLimits;
+use crate::release_outcome::release_commitment;
 use crate::scheme_set::SchemeSet;
 use crate::tx_execution::ExecutionParams;
 use crate::units::{NetworkId, ProtocolVersion};
@@ -34,6 +40,23 @@ pub struct ProducerConfig {
     pub candidate_cap: CandidateCap,
 }
 
+/// Domain tag of the digest of a network's config, which its genesis header carries
+/// ([`NodeConfig::genesis_config_digest`]).
+pub const GENESIS_CONFIG_TAG: DomainTag = DomainTag::new("SNPQ/GENESIS-CONFIG/v0");
+
+/// What a network picks for its genesis header (design §6.6). The header's other fields follow
+/// from the rest of the config ([`NodeConfig::genesis_header`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GenesisParams {
+    /// Seconds since the Unix epoch; at most
+    /// [`MAX_BLOCK_TIMESTAMP`](ledger_core::MAX_BLOCK_TIMESTAMP).
+    pub timestamp: u64,
+    /// The base price the first block's is computed from.
+    pub base_price: GasPrice,
+    /// The target the first block's is computed from.
+    pub difficulty_target: CompactTarget,
+}
+
 /// Everything a node needs besides its storage and rules.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NodeConfig {
@@ -44,10 +67,12 @@ pub struct NodeConfig {
     /// The lowest and highest protocol versions this node speaks.
     pub min_version: ProtocolVersion,
     pub max_version: ProtocolVersion,
-    /// The genesis header (design §6.6): valid by definition, never reverted.
-    pub genesis: BlockHeader,
+    /// What the network picks for its genesis header (design §6.6); the header itself is
+    /// [`Self::genesis_header`].
+    pub genesis: GenesisParams,
     /// The state after genesis: `(address, balance)` pairs. Empty on a real network; a
-    /// development network may fund accounts here.
+    /// development network may fund accounts here. The genesis hash covers the list in this
+    /// order ([`Self::genesis_config_digest`]).
     pub genesis_accounts: Vec<(Address, u128)>,
     /// The signature schemes the network accepts: a transaction with a signature under another
     /// scheme is never includable. An account's keys may be of any of these.
@@ -130,6 +155,49 @@ impl NodeConfig {
         }
     }
 
+    /// The digest the genesis header carries in place of a reward address: `H(`
+    /// [`GENESIS_CONFIG_TAG`]`, config)` over what every node of the network must agree on
+    /// besides the header's own fields and the caller's `ConsensusRules`. The preimage is, in
+    /// the canonical encoding: `network`; `genesis_accounts` as a `u32` count, then each
+    /// address and its balance as a `u128`, in the list's order; `signature_schemes` as a
+    /// `u32` count, then each scheme's tag in tag order; `block_gas_limit`; `delay_params`;
+    /// and `max_txs_per_block` as a `u64`.
+    pub fn genesis_config_digest(&self) -> Digest {
+        let mut preimage = self.network.encode();
+        encode_len(self.genesis_accounts.len(), &mut preimage);
+        for (address, balance) in &self.genesis_accounts {
+            address.encode_to(&mut preimage);
+            balance.encode_to(&mut preimage);
+        }
+        let schemes: Vec<SignatureScheme> = self.signature_schemes.iter().collect();
+        encode_list(&schemes, &mut preimage);
+        self.block_gas_limit.encode_to(&mut preimage);
+        self.delay_params.encode_to(&mut preimage);
+        u64::try_from(self.max_txs_per_block)
+            .expect("a usize fits a u64")
+            .encode_to(&mut preimage);
+        LedgerHasher::hash(GENESIS_CONFIG_TAG, &preimage)
+    }
+
+    /// The genesis header (design §6.6): valid by definition, never reverted. It has no parent,
+    /// no transactions and no reward, so its `reward_address` holds
+    /// [`Self::genesis_config_digest`] instead: two networks that differ in a field the digest
+    /// covers differ in their genesis hash. Networks that differ only in their `ConsensusRules`
+    /// can share one.
+    pub fn genesis_header(&self) -> BlockHeader {
+        BlockHeader {
+            parent_hash: BlockHash::default(),
+            height: Height::GENESIS,
+            tx_list_commitment: tx_list_root(&[]),
+            release_commitment: release_commitment(&[]),
+            gas_used: GasAmount(0),
+            base_price: self.genesis.base_price,
+            reward_address: Address(self.genesis_config_digest()),
+            timestamp: self.genesis.timestamp,
+            difficulty_target: self.genesis.difficulty_target,
+        }
+    }
+
     /// Checks the bounds the node relies on.
     pub fn validate(&self) -> Result<(), ConfigError> {
         if self.max_txs_per_block == 0 || self.max_txs_per_block > MAX_TXS_PER_BLOCK_WIRE {
@@ -148,11 +216,6 @@ impl NodeConfig {
         if self.block_gas_limit < KIND_GAS_MAX {
             return Err(ConfigError::BlockGasLimit {
                 value: self.block_gas_limit,
-            });
-        }
-        if self.genesis.height != Height::GENESIS {
-            return Err(ConfigError::GenesisHeight {
-                height: self.genesis.height,
             });
         }
         if self.genesis.timestamp > MAX_BLOCK_TIMESTAMP {
@@ -233,8 +296,6 @@ pub enum ConfigError {
     /// The genesis header's `timestamp` is above
     /// [`MAX_BLOCK_TIMESTAMP`](ledger_core::MAX_BLOCK_TIMESTAMP), the last a block may carry.
     GenesisTimestamp { timestamp: u64 },
-    /// The genesis header's `height` is not [`Height::GENESIS`].
-    GenesisHeight { height: Height },
     /// A value that must be positive is zero (`what` names it).
     Zero { what: &'static str },
 }
@@ -263,12 +324,6 @@ impl fmt::Display for ConfigError {
                 "genesis timestamp {timestamp} is above {MAX_BLOCK_TIMESTAMP}, the last a block \
                  may carry"
             ),
-            Self::GenesisHeight { height } => write!(
-                formatter,
-                "genesis height {} must be {}",
-                height.0,
-                Height::GENESIS.0
-            ),
             Self::Zero { what } => write!(formatter, "{what} must be positive"),
         }
     }
@@ -281,7 +336,6 @@ pub(crate) mod test_support {
     use ledger_core::{BLOCK_GAS_LIMIT, GasPrice, TipCaps};
 
     use super::*;
-    use crate::block::test_support::header;
     use crate::transaction::test_support::TEST_SCHEME;
 
     /// Cap both tips at 1,000 and allow up to a full block of releases.
@@ -305,10 +359,10 @@ pub(crate) mod test_support {
             min_version: ProtocolVersion::V1,
             max_version: ProtocolVersion::V1,
             // Stamped before the clock of the tests, so that a block stamped at it is valid.
-            genesis: BlockHeader {
-                height: Height::GENESIS,
+            genesis: GenesisParams {
                 timestamp: 1_600_000_000,
-                ..header(Default::default(), 0)
+                base_price: GasPrice(1),
+                difficulty_target: CompactTarget::EASIEST,
             },
             genesis_accounts: Vec::new(),
             signature_schemes: SchemeSet::single(TEST_SCHEME),

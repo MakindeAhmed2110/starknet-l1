@@ -5777,6 +5777,21 @@ fn a_restart_loads_the_state_the_chain_and_the_pool_from_storage() {
 }
 
 #[test]
+fn test_new_node_stores_the_genesis_header_of_its_config() {
+    let config = funded(&[(1, 500)]);
+    let genesis = config.genesis_header();
+    let node = node_with(config);
+    assert_eq!(node.tip().hash, genesis.hash());
+    assert_eq!(node.tip().height, Height::GENESIS);
+    assert_eq!(
+        node.storage()
+            .header(genesis.hash())
+            .map(|stored| stored.header),
+        Some(genesis)
+    );
+}
+
+#[test]
 fn genesis_accounts_are_written_once() {
     let node = node_with(funded(&[(1, 500)]));
     assert_eq!(balance(&node, 1), 500);

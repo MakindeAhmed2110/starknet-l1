@@ -631,13 +631,14 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         let chain = match ChainIndex::from_storage(&storage) {
             Some(chain) => chain,
             None => {
-                let chain = ChainIndex::new(config.genesis);
+                let genesis = config.genesis_header();
+                let chain = ChainIndex::new(genesis);
                 let tip = chain.tip();
                 let mut ops = vec![
                     WriteOp::PutBlock {
                         block_hash: tip.hash,
                         stored: StoredHeader {
-                            header: config.genesis,
+                            header: genesis,
                             height: Height::GENESIS,
                             total_work: tip.total_work,
                             status: BlockStatus::Stored,

@@ -1,4 +1,6 @@
-use ledger_core::{Delay, NonZeroGasPrice, Triplet};
+use ledger_core::{Delay, GasAmount, NonZeroGasPrice, Triplet};
+use starknet_pq_p2p::hash::ledger_hash;
+use starknet_pq_p2p::merkle::tx_list_root;
 
 use super::*;
 use starknet_pq_pow::compact_target::CompactTarget;
@@ -52,15 +54,45 @@ fn a_difficulty_below_the_least_has_no_target() {
 
 #[test]
 fn genesis_differs_per_network_and_carries_the_target_and_no_transactions() {
-    let genesis_7 = params(7, 10).genesis();
-    let genesis_8 = params(8, 10).genesis();
+    let genesis_7 = params(7, 10).genesis_header(Vec::new());
+    let genesis_8 = params(8, 10).genesis_header(Vec::new());
     assert_ne!(genesis_7.hash(), genesis_8.hash());
     assert_eq!(genesis_7.difficulty_target, compact(0x2019_9999));
     assert_eq!(genesis_7.timestamp, GENESIS_TIMESTAMP);
     assert_eq!(genesis_7.base_price, BASE_PRICE);
     assert_eq!(genesis_7.tx_list_commitment, tx_list_root(&[]));
     assert_eq!(genesis_7.gas_used, GasAmount(0));
-    assert_eq!(params(7, 10).genesis(), genesis_7);
+    assert_eq!(params(7, 10).genesis_header(Vec::new()), genesis_7);
+}
+
+#[test]
+fn test_genesis_differs_per_funded_accounts_and_schemes() {
+    let accounts = FundedAccounts::new(&params(7, 10));
+    let funded = params(7, 10).genesis_header(accounts.genesis_accounts());
+    assert_ne!(
+        funded.hash(),
+        params(7, 10).genesis_header(Vec::new()).hash()
+    );
+    let more_accounts = FundedAccounts::new(&ChainParams {
+        num_funded_accounts: 9,
+        ..params(7, 10)
+    });
+    assert_ne!(
+        params(7, 10)
+            .genesis_header(more_accounts.genesis_accounts())
+            .hash(),
+        funded.hash()
+    );
+    let two_schemes = ChainParams {
+        schemes: SchemeSet::new(&[SLH_BLAKE2S, SLH_SHA2]).unwrap(),
+        ..params(7, 10)
+    };
+    assert_ne!(
+        two_schemes
+            .genesis_header(accounts.genesis_accounts())
+            .hash(),
+        funded.hash()
+    );
 }
 
 #[test]
@@ -265,7 +297,11 @@ fn node_config_validates_for_a_relay_node_and_a_producer() {
     let tx_simulator = params(7, 10).node_config(accounts.genesis_accounts(), false, None);
     assert_eq!(tx_simulator.validate(), Ok(()));
     assert!(!tx_simulator.relay_txs);
-    assert_eq!(relay.genesis, params(7, 10).genesis());
+    assert_eq!(relay.genesis, params(7, 10).genesis_params());
+    assert_eq!(
+        relay.genesis_header(),
+        params(7, 10).genesis_header(accounts.genesis_accounts())
+    );
     assert_eq!(relay.genesis_accounts, accounts.genesis_accounts());
     assert_eq!(
         relay.signature_schemes,
@@ -361,12 +397,8 @@ fn a_stored_chain_is_bound_to_its_difficulty_adjustment() {
     let accounts = FundedAccounts::new(&params(7, 10));
     let config = params(7, 10).node_config(accounts.genesis_accounts(), true, None);
     let fixed = network_params(&config, None);
-    // A chain of a fixed difficulty is bound as before there was an adjustment.
-    assert!(fixed.starts_with(&format!(
-        "genesis={} scheme=SLH-BLAKE2s-128s genesis-accounts=",
-        config.genesis.hash()
-    )));
-    assert!(!fixed.contains("difficulty-period-blocks"));
+    // A chain of a fixed difficulty is bound by its genesis hash alone.
+    assert_eq!(fixed, format!("genesis={}", config.genesis_header().hash()));
     let adjustment = |block_interval_secs, period_blocks| {
         Some(DifficultyAdjustment {
             block_interval_secs,
@@ -398,10 +430,12 @@ fn a_stored_chain_of_several_schemes_is_bound_to_all_of_them() {
     };
     let accounts = FundedAccounts::new(&two_schemes);
     let config = two_schemes.node_config(accounts.genesis_accounts(), true, None);
-    assert!(network_params(&config, None).starts_with(&format!(
-        "genesis={} scheme=SLH-DSA-SHA2-128s,SLH-BLAKE2s-128s genesis-accounts=",
-        config.genesis.hash()
-    )));
+    // The same accounts under one scheme alone are another network.
+    let one_scheme = params(7, 10).node_config(accounts.genesis_accounts(), true, None);
+    assert_ne!(
+        network_params(&config, None),
+        network_params(&one_scheme, None)
+    );
 }
 
 #[test]

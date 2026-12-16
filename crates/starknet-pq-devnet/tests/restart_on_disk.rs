@@ -235,7 +235,7 @@ async fn a_restarted_producer_continues_from_its_stored_tip_and_state() {
         panic!("a data directory of another network was accepted");
     };
     assert!(error.to_string().contains("another network"), "{error}");
-    // And to this signature scheme, which the genesis block does not say.
+    // And to this signature scheme, which the genesis block covers.
     let other_scheme = DevnetConfig {
         params: ChainParams {
             schemes: SchemeSet::single(SignatureScheme::SlhDsaSha2_128s),
@@ -246,7 +246,7 @@ async fn a_restarted_producer_continues_from_its_stored_tip_and_state() {
     let Err(error) = launch(&other_scheme).await else {
         panic!("a data directory of another signature scheme was accepted");
     };
-    assert!(error.to_string().contains("other parameters"), "{error}");
+    assert!(error.to_string().contains("another network"), "{error}");
     // And to the rule its targets follow: this chain's difficulty is fixed, and a run that
     // adjusts it would reject the chain's own blocks after the first period.
     let adjusted = DevnetConfig {
@@ -264,7 +264,7 @@ async fn a_restarted_producer_continues_from_its_stored_tip_and_state() {
         error.to_string().contains("difficulty-period-blocks=60"),
         "{error}"
     );
-    // And to the accounts its state started with.
+    // And to the accounts its state started with, which the genesis block covers too.
     let more_accounts = DevnetConfig {
         params: ChainParams {
             num_funded_accounts: PARAMS.num_funded_accounts + 1,
@@ -275,7 +275,7 @@ async fn a_restarted_producer_continues_from_its_stored_tip_and_state() {
     let Err(error) = launch(&more_accounts).await else {
         panic!("a data directory of other funded accounts was accepted");
     };
-    assert!(error.to_string().contains("other parameters"), "{error}");
+    assert!(error.to_string().contains("another network"), "{error}");
     // None of the refusals changed what the directory is bound to.
     launch(&config(vec![], Some(&producer_dir)))
         .await

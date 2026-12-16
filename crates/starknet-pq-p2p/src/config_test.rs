@@ -1,8 +1,11 @@
+use std::collections::HashSet;
+
 use ledger_core::{BLOCK_GAS_LIMIT, GasPrice, KIND_GAS_MAX, TipCaps};
 
 use super::test_support::config;
 use super::*;
 use crate::candidate_book::{CandidateCap, CandidateRefreshSecs};
+use crate::transaction::test_support::address;
 
 #[test]
 fn default_test_config_is_valid() {
@@ -75,13 +78,6 @@ fn invalid_configs_are_named() {
             timestamp: MAX_BLOCK_TIMESTAMP + 1
         })
     );
-    // A genesis block is at height 0 and no other.
-    let mut genesis_height = config();
-    genesis_height.genesis.height = Height(1);
-    assert_eq!(
-        genesis_height.validate(),
-        Err(ConfigError::GenesisHeight { height: Height(1) })
-    );
     let mut zero = config();
     zero.request_timeout_secs = 0;
     assert_eq!(
@@ -124,4 +120,115 @@ fn invalid_configs_are_named() {
         ConfigError::VersionRange.to_string(),
         "min_version is above max_version"
     );
+}
+
+/// A config whose every field of the digest is set apart from the test default.
+fn config_with_two_accounts_and_two_schemes() -> NodeConfig {
+    let mut config = config();
+    config.network = NetworkId(0x0102_0304_0506_0708);
+    config.genesis_accounts = vec![(address(2), 5), (address(1), u128::MAX)];
+    config.signature_schemes = SchemeSet::new(&[
+        SignatureScheme::SlhBlake2s128f,
+        SignatureScheme::SlhDsaSha2_128s,
+    ])
+    .unwrap();
+    config.block_gas_limit = GasAmount(KIND_GAS_MAX.0 + 1);
+    config.max_txs_per_block = 0x0a0b;
+    config
+}
+
+#[test]
+fn test_genesis_config_digest_hashes_the_documented_preimage() {
+    let config = config_with_two_accounts_and_two_schemes();
+    let mut preimage = vec![8, 7, 6, 5, 4, 3, 2, 1];
+    // The accounts in the list's order, not in address order.
+    preimage.extend([2, 0, 0, 0]);
+    preimage.extend(address(2).as_bytes());
+    preimage.extend(5u128.to_le_bytes());
+    preimage.extend(address(1).as_bytes());
+    preimage.extend([0xff; 16]);
+    // The schemes in tag order, not in the order given: SLH-DSA-SHA2-128s is 1,
+    // SLH-BLAKE2s-128f is 3.
+    preimage.extend([2, 0, 0, 0, 1, 3]);
+    preimage.extend((KIND_GAS_MAX.0 + 1).to_le_bytes());
+    preimage.extend(config.delay_params.encode());
+    preimage.extend([0x0b, 0x0a, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(
+        config.genesis_config_digest(),
+        LedgerHasher::hash(GENESIS_CONFIG_TAG, &preimage)
+    );
+    assert_eq!(GENESIS_CONFIG_TAG.as_str(), "SNPQ/GENESIS-CONFIG/v0");
+    assert_eq!(
+        config.genesis_config_digest().to_string(),
+        "cebdf6afe4da0df963786d39a650906fd769ac85e8779e6167dd1a02bddffc4b"
+    );
+}
+
+#[test]
+fn test_genesis_header_carries_the_config_digest_and_the_genesis_params() {
+    let config = config_with_two_accounts_and_two_schemes();
+    assert_eq!(
+        config.genesis_header(),
+        BlockHeader {
+            parent_hash: BlockHash::default(),
+            height: Height::GENESIS,
+            tx_list_commitment: tx_list_root(&[]),
+            release_commitment: release_commitment(&[]),
+            gas_used: GasAmount(0),
+            base_price: GasPrice(1),
+            reward_address: Address(config.genesis_config_digest()),
+            timestamp: 1_600_000_000,
+            difficulty_target: CompactTarget::EASIEST,
+        }
+    );
+}
+
+#[test]
+fn test_genesis_hash_differs_for_every_change_to_state_or_rules() {
+    let base = config_with_two_accounts_and_two_schemes();
+    let changes: [fn(&mut NodeConfig); 10] = [
+        |_| {},
+        |config| config.network = NetworkId(1),
+        |config| config.genesis_accounts[0].1 = 6,
+        |config| config.genesis_accounts[0].0 = address(3),
+        |config| config.genesis_accounts.reverse(),
+        |config| {
+            config.genesis_accounts.pop();
+        },
+        |config| config.signature_schemes = SchemeSet::single(SignatureScheme::SlhBlake2s128f),
+        |config| config.block_gas_limit = GasAmount(KIND_GAS_MAX.0 + 2),
+        |config| {
+            config.delay_params = DelayParams::new(
+                TipCaps {
+                    max_config_change_tip: GasPrice(1_001),
+                    max_alert_tip: GasPrice(1_000),
+                },
+                BLOCK_GAS_LIMIT,
+            )
+            .unwrap();
+        },
+        |config| config.max_txs_per_block = 0x0a0c,
+    ];
+    let genesis_hashes: HashSet<BlockHash> = changes
+        .iter()
+        .map(|change| {
+            let mut config = base.clone();
+            change(&mut config);
+            config.genesis_header().hash()
+        })
+        .collect();
+    assert_eq!(genesis_hashes.len(), changes.len());
+}
+
+#[test]
+fn test_genesis_hash_ignores_what_a_node_picks_for_itself() {
+    let base = config_with_two_accounts_and_two_schemes();
+    let mut own = base.clone();
+    own.relay_txs = !base.relay_txs;
+    own.max_headers_per_reply += 1;
+    own.pool_limits.max_txs += 1;
+    own.block_interval_secs += 1;
+    own.max_future_timestamp_secs += 1;
+    own.replace_proven_signatures = !base.replace_proven_signatures;
+    assert_eq!(own.genesis_header(), base.genesis_header());
 }
