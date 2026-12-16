@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use jsonrpsee::RpcModule;
 use jsonrpsee::core::RegisterMethodError;
-use jsonrpsee::types::error::{INVALID_PARAMS_CODE, INVALID_PARAMS_MSG};
+use jsonrpsee::types::error::ErrorCode;
 use jsonrpsee::types::{ErrorObjectOwned, Params};
 use ledger_core::decode_exact;
 use starknet_pq_net::service::{AccountAtTip, BlockParts, NodeHandle};
@@ -13,6 +13,7 @@ use starknet_pq_p2p::storage::ChainTip;
 use starknet_pq_p2p::transaction::{MAX_TRANSACTION_BYTES, Transaction};
 use starknet_pq_p2p::tx_execution::TxFailure;
 use tokio::sync::Semaphore;
+use tracing::debug;
 
 use crate::api_error::ApiError;
 use crate::hex_param::{DigestParam, from_hex};
@@ -79,7 +80,10 @@ pub fn rpc_module(
     module.register_async_method(
         SUBMIT_TRANSACTION,
         |params: Params<'static>, context, _| async move {
-            let params = params.parse::<SubmitParams>()?;
+            let params = params.parse::<SubmitParams>().map_err(|error| {
+                debug!(target: "api", ?error, "invalid submission parameters");
+                ErrorCode::InvalidParams
+            })?;
             submit_transaction(&context, params).await
         },
     )?;
@@ -100,15 +104,6 @@ pub fn rpc_module(
     Ok(module)
 }
 
-/// The error of a parameter that parsed as JSON but names no valid value.
-fn invalid_param(name: &str, reason: impl core::fmt::Display) -> ErrorObjectOwned {
-    ErrorObjectOwned::owned(
-        INVALID_PARAMS_CODE,
-        INVALID_PARAMS_MSG,
-        Some(format!("{name}: {reason}")),
-    )
-}
-
 /// Fails a read pinned to `at` when it was made at another tip.
 fn check_pinned(at: Option<DigestParam>, tip: ChainTip) -> Result<(), ApiError> {
     match at {
@@ -123,7 +118,9 @@ async fn get_tip(context: &ApiContext) -> Result<TipResult, ApiError> {
         .node
         .tip_with_header()
         .await?
-        .ok_or(ApiError::NodeStopped)?;
+        .ok_or_else(|| ApiError::Internal {
+            reason: "the tip header is missing".to_owned(),
+        })?;
     Ok(tip.into())
 }
 
@@ -196,8 +193,7 @@ fn refusal_error(refusal: Refusal, sender_account: &AccountAtTip) -> ApiError {
 
 /// The error of a refusal by a rule of execution: a code of its own for each refusal of the
 /// account design (`docs/agents/ACCOUNT_TX_DESIGN.md`, 4.4), and `RULE_NOT_MET` with the
-/// rule's name for any other; `BROKEN_STATE` for a rule of the state that is broken: the
-/// transaction is refused all the same, but not for what it asks. A transfer with no
+/// rule's name for any other. Broken state is an internal error. A transfer with no
 /// recipient is among the refusals of 4.4, and no rule refuses it here: the node refuses it
 /// before any rule, as one no block can include ([`ApiError::NeverIncludable`]).
 fn rule_error(failure: TxFailure) -> ApiError {
@@ -224,7 +220,7 @@ fn rule_error(failure: TxFailure) -> ApiError {
             ApiError::AlertNotAboveActive { active_level }
         }
         TxFailure::RecoveryOff => ApiError::RecoveryOff,
-        TxFailure::BrokenInvariant(invariant) => ApiError::BrokenState {
+        TxFailure::BrokenInvariant(invariant) => ApiError::Internal {
             reason: format!("{invariant:?}"),
         },
         // The rules without a code of their own. Listed, so that a new rule is given its
@@ -251,26 +247,32 @@ async fn submit_transaction(
     context: &ApiContext,
     params: SubmitParams,
 ) -> Result<SubmitResult, ErrorObjectOwned> {
-    let bytes = from_hex(&params.transaction, MAX_TRANSACTION_BYTES)
-        .map_err(|error| invalid_param("transaction", error))?;
-    let transaction: Transaction =
-        decode_exact(&bytes).map_err(|error| ApiError::MalformedTransaction {
-            reason: error.to_string(),
-        })?;
+    let bytes = from_hex(&params.transaction, MAX_TRANSACTION_BYTES).map_err(|error| {
+        debug!(target: "api", %error, "invalid transaction hex");
+        ErrorCode::InvalidParams
+    })?;
+    let transaction: Transaction = decode_exact(&bytes).map_err(|error| {
+        debug!(target: "api", %error, "malformed transaction");
+        ApiError::MalformedTransaction
+    })?;
     // The signature is verified here, off the node's service loop, so one that does not verify
     // never takes the loop's time. The node verifies again what it is handed, as it does a
     // transaction from a peer.
     let permit = Arc::clone(&context.signature_checks)
         .acquire_owned()
         .await
-        .map_err(|_| ApiError::NodeStopped)?;
+        .map_err(|_| ApiError::Internal {
+            reason: "signature checks are closed".to_owned(),
+        })?;
     let (transaction, verifies) = tokio::task::spawn_blocking(move || {
         let verifies = transaction.verify_signatures().is_ok();
         drop(permit);
         (transaction, verifies)
     })
     .await
-    .map_err(|_| ApiError::NodeStopped)?;
+    .map_err(|error| ApiError::Internal {
+        reason: format!("signature verification task failed: {error}"),
+    })?;
     if !verifies {
         return Err(ApiError::InvalidSignature.into());
     }

@@ -494,7 +494,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
     let (code, message, data) =
         error(api, "spq_submitTransaction", json!({"transaction": "0x00"})).await;
     assert_eq!((code, message.as_str()), (1, "MALFORMED_TRANSACTION"));
-    assert!(data["reason"].is_string(), "{data}");
+    assert_eq!(data, Value::Null);
     // A valid encoding with a byte after it.
     let mut trailing = paid.encode();
     trailing.push(0);
@@ -774,8 +774,12 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
         ("spq_submitTransaction", json!({"transaction": "0xabc"})),
         ("spq_submitTransaction", json!({"transaction": "abcd"})),
     ] {
-        let (code, _, _) = error(api, method, params.clone()).await;
+        let (code, message, data) = error(api, method, params.clone()).await;
         assert_eq!(code, -32602, "{method} {params}");
+        if method == "spq_submitTransaction" {
+            assert_eq!(message, "Invalid params");
+            assert_eq!(data, Value::Null);
+        }
     }
     assert_eq!(error(api, "spq_getBalance", json!({})).await.0, -32601);
     let unparsable = http(api, "POST", "/v0", &[], Some("{not json")).await;
@@ -862,11 +866,7 @@ async fn a_transfer_with_metadata_is_included_and_read_back_with_it() {
             json!({"transaction": hex(&unknown_field_byte)}),
         )
         .await,
-        (
-            1,
-            "MALFORMED_TRANSACTION".to_string(),
-            json!({"reason": "unknown ActionBody.metadata tag 2"})
-        )
+        (1, "MALFORMED_TRANSACTION".to_string(), Value::Null)
     );
 
     // The node pools the transfer as it does any other.
@@ -1193,7 +1193,7 @@ async fn the_api_port_answers_health_checks_and_preflights_and_nothing_else() {
     assert_eq!(health.header("access-control-allow-origin"), Some("*"));
     assert_eq!(
         error(api, "spq_getTip", json!({})).await,
-        (-32603, "NODE_STOPPED".to_string(), Value::Null)
+        (-32603, "Internal error".to_string(), Value::Null)
     );
     api_server.stop().await;
 }

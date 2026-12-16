@@ -243,7 +243,7 @@ function fakeNode(networkGate: Promise<void> = Promise.resolve()) {
       (blockItemsFail && call.method === "spq_getBlock") ||
       (delayedStatus === "fails" && call.method === "spq_getTransactionStatus") ||
       (call.method === "spq_getAccount" && failingAccounts.has(String(call.params?.address)))
-        ? { jsonrpc: "2.0", id: call.id, error: { code: -32603, message: "NODE_STOPPED" } }
+        ? { jsonrpc: "2.0", id: call.id, error: { code: -32603, message: "Internal error" } }
         : { jsonrpc: "2.0", id: call.id, result: answer(call.method, call.params) },
     );
     return new Response(JSON.stringify(answers), { status: 200 });
@@ -1023,7 +1023,7 @@ describe("WalletApp", () => {
     vi.stubGlobal("fetch", fetchImpl);
     render(<WalletApp />);
 
-    await screen.findByText("Cannot read block 10: NODE_STOPPED");
+    await screen.findByText("Cannot read block 10: Internal error");
     expect(screen.getByRole("button", { name: /Block 10/ })).toBeDefined();
   });
 

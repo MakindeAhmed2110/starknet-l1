@@ -193,7 +193,7 @@ fn test_an_account_shows_its_last_alert_and_when_it_expires() {
             &watchtower(AlertLevel::High, 1_000_020),
             &two_steps
         ),
-        Err(ApiError::BrokenState {
+        Err(ApiError::Internal {
             reason: "an alert at level 3, which names no step".to_owned(),
         })
     );
@@ -234,7 +234,7 @@ fn test_an_account_shows_its_config_and_fails_on_a_row_that_gives_none() {
     };
     assert_eq!(
         AccountResult::new(Address(Digest([4; 32])), &broken, &delay_params()),
-        Err(ApiError::BrokenState {
+        Err(ApiError::Internal {
             reason: format!(
                 "the config row of {}: a pending change of the guardian on a config that has \
                  no recovery delay",
@@ -358,7 +358,7 @@ fn test_a_status_index_that_breaks_its_rules_is_a_broken_state() {
     };
     assert_eq!(
         TxStatusResult::new(TxHash(Digest([5; 32])), status),
-        Err(ApiError::BrokenState {
+        Err(ApiError::Internal {
             reason: format!(
                 "the delayed transfer of {}: block {} has a second request of the transfer in \
                  the status index",
@@ -779,7 +779,7 @@ fn test_a_block_of_the_current_chain_without_its_list_of_releases_is_a_broken_st
             },
             RELEASES,
         ),
-        Err(ApiError::BrokenState {
+        Err(ApiError::Internal {
             reason: format!(
                 "block {} of the current chain has no stored list of releases",
                 hex_of(0xbb)
@@ -936,7 +936,7 @@ fn a_block_past_genesis_stored_without_an_aux_pow_is_a_broken_state() {
     let result = BlockResult::new(&contents, BlockParts::default()).unwrap();
     assert_eq!(
         result.with_raw(&contents, None),
-        Err(ApiError::BrokenState {
+        Err(ApiError::Internal {
             reason: format!(
                 "block {} at height 12 is stored without an AuxPoW",
                 to_hex(contents.hash.as_bytes())
@@ -951,7 +951,7 @@ fn a_genesis_block_stored_with_an_aux_pow_is_a_broken_state() {
     let result = BlockResult::new(&genesis, BlockParts::default()).unwrap();
     assert_eq!(
         result.with_raw(&genesis, Some(&aux_pow_of(&genesis))),
-        Err(ApiError::BrokenState {
+        Err(ApiError::Internal {
             reason: format!(
                 "block {} at height 0 is stored with an AuxPoW",
                 to_hex(genesis.hash.as_bytes())

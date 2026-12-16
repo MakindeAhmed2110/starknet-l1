@@ -2,11 +2,12 @@
 //! wallet acts on the code and never on the words.
 
 use jsonrpsee::types::ErrorObjectOwned;
-use jsonrpsee::types::error::INTERNAL_ERROR_CODE;
+use jsonrpsee::types::error::{INTERNAL_ERROR_CODE, INTERNAL_ERROR_MSG};
 use ledger_core::{AlertLevel, GasPrice, SignerSet};
 use serde_json::{Value, json};
 use starknet_pq_net::service::ServiceStopped;
 use starknet_pq_p2p::hash::{Address, TxHash};
+use tracing::error;
 
 use crate::hex_param::to_hex;
 use crate::method_results::TipRef;
@@ -16,7 +17,7 @@ use crate::method_results::TipRef;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ApiError {
     /// The submitted bytes do not decode as a transaction, or not canonically.
-    MalformedTransaction { reason: String },
+    MalformedTransaction,
     /// The authorization does not verify under the sender's definition.
     InvalidSignature,
     /// No block can ever include the transaction.
@@ -72,18 +73,16 @@ pub enum ApiError {
     RecoveryOff,
     /// A read pinned with `at`, and the tip is another block.
     TipMoved { tip: TipRef },
-    /// The node's service stopped.
-    NodeStopped,
-    /// The node's state breaks one of its own rules, such as an account's config row that
-    /// gives no config in force. `reason` says which, for a person to read.
-    BrokenState { reason: String },
+    /// The node could not complete the call. Only the node log receives the reason.
+    Internal { reason: String },
 }
 
 impl ApiError {
-    /// The JSON-RPC error code.
+    /// The JSON-RPC error code. Codes 6, 12, 21, 30 and 40 are retired in this
+    /// format. Internal failures use the standard JSON-RPC code.
     pub const fn code(&self) -> i32 {
         match self {
-            Self::MalformedTransaction { .. } => 1,
+            Self::MalformedTransaction => 1,
             Self::InvalidSignature => 2,
             Self::NeverIncludable => 3,
             Self::NonceExpired { .. } => 4,
@@ -93,10 +92,6 @@ impl ApiError {
             Self::MarginNotMet { .. } => 9,
             Self::WaitingFull => 10,
             Self::RuleNotMet { .. } => 11,
-            // 6, 12, 30 and 40 were refusals that no longer exist. 20 is no refusal, and 21
-            // is none for what a transaction asks: it is the state breaking a rule of its
-            // own, which also refuses a submitted transaction that meets it. 31 and on are
-            // the refusals of the account design.
             Self::TransferBlocked => 31,
             Self::ChangeWeakerThanPending { .. } => 32,
             Self::ChangeInsideSpacing { .. } => 33,
@@ -108,15 +103,14 @@ impl ApiError {
             Self::AlertNotAboveActive { .. } => 39,
             Self::RecoveryOff => 41,
             Self::TipMoved { .. } => 20,
-            Self::BrokenState { .. } => 21,
-            Self::NodeStopped => INTERNAL_ERROR_CODE,
+            Self::Internal { .. } => INTERNAL_ERROR_CODE,
         }
     }
 
     /// The error's name, which is its JSON-RPC message.
     pub const fn name(&self) -> &'static str {
         match self {
-            Self::MalformedTransaction { .. } => "MALFORMED_TRANSACTION",
+            Self::MalformedTransaction => "MALFORMED_TRANSACTION",
             Self::InvalidSignature => "INVALID_SIGNATURE",
             Self::NeverIncludable => "NEVER_INCLUDABLE",
             Self::NonceExpired { .. } => "NONCE_EXPIRED",
@@ -137,17 +131,13 @@ impl ApiError {
             Self::AlertNotAboveActive { .. } => "ALERT_NOT_ABOVE_ACTIVE",
             Self::RecoveryOff => "RECOVERY_OFF",
             Self::TipMoved { .. } => "TIP_MOVED",
-            Self::NodeStopped => "NODE_STOPPED",
-            Self::BrokenState { .. } => "BROKEN_STATE",
+            Self::Internal { .. } => INTERNAL_ERROR_MSG,
         }
     }
 
     /// The error's `data`: the fields a client acts on, or `None` for an error without any.
     pub fn data(&self) -> Option<Value> {
         match self {
-            Self::MalformedTransaction { reason } | Self::BrokenState { reason } => {
-                Some(json!({ "reason": reason }))
-            }
             Self::NonceExpired { expected_nonce } | Self::NonceAhead { expected_nonce } => {
                 Some(json!({ "expected_nonce": expected_nonce }))
             }
@@ -184,19 +174,25 @@ impl ApiError {
             | Self::BalanceNotCovered
             | Self::PoolFull
             | Self::WaitingFull
-            | Self::NodeStopped => None,
+            | Self::MalformedTransaction
+            | Self::Internal { .. } => None,
         }
     }
 }
 
 impl From<ServiceStopped> for ApiError {
-    fn from(_: ServiceStopped) -> Self {
-        Self::NodeStopped
+    fn from(error: ServiceStopped) -> Self {
+        Self::Internal {
+            reason: error.to_string(),
+        }
     }
 }
 
 impl From<ApiError> for ErrorObjectOwned {
     fn from(error: ApiError) -> Self {
+        if let ApiError::Internal { reason } = &error {
+            error!(target: "api", %reason, "internal RPC error");
+        }
         Self::owned(error.code(), error.name(), error.data())
     }
 }

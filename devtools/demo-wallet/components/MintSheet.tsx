@@ -138,8 +138,7 @@ export function MintSheet(props: MintSheetProps) {
           return;
         }
         const signed = await props.signer.signTransfer(faucetKey, request);
-        // A lost answer comes back as unconfirmed; a request no node saw throws, and the sheet
-        // shows why.
+        // Internal errors and missing replies both leave the submission unconfirmed.
         // Stamped before the request: a block can land, and the poll see it, while it is under way.
         const sentAt = Date.now();
         const answer = await props.api.submitSigned(signed.raw, signed.hash);
@@ -226,7 +225,7 @@ export function MintSheet(props: MintSheetProps) {
           <>
             {step.sent.answer.kind === "unconfirmed" ? (
               <p className="note">
-                Sent {formatAmount(step.sent.amount)}, but the node&apos;s answer was lost ({step.sent.answer.reason}).
+                The mint of {formatAmount(step.sent.amount)} is unconfirmed ({step.sent.answer.reason}).
                 The wallet asks for its status, and Activity shows whether it lands.
               </p>
             ) : (

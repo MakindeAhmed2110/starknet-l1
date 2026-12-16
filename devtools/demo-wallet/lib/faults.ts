@@ -282,7 +282,7 @@ export function expectHeld(id: FaultId, expected: Expectation, heldAt: HeldAt): 
 }
 
 /**
- * Whether the node's `answer` is what `expected` says: `undefined` when the answer was lost, and
+ * Whether the node's `answer` is what `expected` says: `undefined` when submission is unconfirmed, and
  * so says nothing.
  */
 export function answerMatches(expected: Expectation, answer: SubmitOutcome): boolean | undefined {

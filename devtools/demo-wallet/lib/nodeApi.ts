@@ -275,14 +275,12 @@ export const REFUSAL_NAMES: Readonly<Record<number, string>> = {
   38: "ALERT_LEVEL_NAMES_NO_STEP",
   39: "ALERT_NOT_ABOVE_ACTIVE",
   20: "TIP_MOVED",
-  21: "BROKEN_STATE",
 };
 
 /**
- * Where a submitted transaction went, from spq_submitTransaction; a refusal is its error.
- * `unconfirmed` is the wallet's own: the request failed in transport (no answer, a timeout, a
- * page that is not JSON), so the node may or may not hold the transaction, and the wallet asks
- * for its status as for an accepted one.
+ * A submission is unconfirmed when the node reports an internal error or the wallet
+ * cannot read a matching response. The node may hold the transaction in either case,
+ * so the wallet polls its status by hash.
  */
 export type SubmitOutcome =
   | { kind: "accepted"; hash: string; where: "pool" | "waiting" | "included" }
@@ -431,17 +429,16 @@ export class NodeApi {
     }
   }
 
-  /** Submits the canonical encoding `raw` (0x hex). A refusal is an answer, not an exception. */
+  /** Returns an admission decision. Throws on internal errors and unreliable responses. */
   async submit(raw: string): Promise<SubmitOutcome> {
     const [outcome] = await this.batch([{ method: "spq_submitTransaction", params: { transaction: raw } }]);
     if (outcome === undefined) {
       throw new NodeApiError(-32603, "the node answered no result", undefined);
     }
     if ("error" in outcome) {
-      // Only an error the node gave this request is a refusal. An answer to nothing in
-      // particular (a gateway's error body, an error with no id) says nothing about the
-      // transaction, so it throws, and `submitSigned` takes it as unconfirmed.
-      if (!outcome.answered) {
+      // A server failure can happen after submission. Keep the hash and check for
+      // inclusion, just as for a response that cannot be matched to this request.
+      if (!outcome.answered || outcome.error.code === -32603) {
         throw outcome.error;
       }
       return refusal(outcome.error);
@@ -692,10 +689,8 @@ function refusalText(code: string | undefined, message: string, data: Record<str
   const expectedNonce = field(data, "expectedNonce");
   const nonceText = typeof expectedNonce === "number" ? ` ${expectedNonce}` : "";
   switch (code) {
-    case "MALFORMED_TRANSACTION": {
-      const reason = field(data, "reason");
-      return `the transaction does not decode${typeof reason === "string" ? `: ${reason}` : ""} (${code})`;
-    }
+    case "MALFORMED_TRANSACTION":
+      return `the transaction does not decode (${code})`;
     case "INVALID_SIGNATURE":
       return `the signature does not verify for this account (${code})`;
     case "NEVER_INCLUDABLE":
@@ -744,10 +739,6 @@ function refusalText(code: string | undefined, message: string, data: Record<str
     case "ALERT_NOT_ABOVE_ACTIVE": {
       const active = field(data, "activeLevel");
       return `the alert is not above the active one${typeof active === "number" ? `, at level ${active}` : ""} (${code})`;
-    }
-    case "BROKEN_STATE": {
-      const reason = field(data, "reason");
-      return `the node's state breaks one of its own rules${typeof reason === "string" ? `: ${reason}` : ""}, which is the node's fault, not this transaction's (${code})`;
     }
     default:
       return message;

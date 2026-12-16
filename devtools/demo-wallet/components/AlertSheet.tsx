@@ -227,7 +227,7 @@ export function AlertSheet(props: AlertSheetProps) {
             {step.sent.answer.kind === "accepted" && <p>{describeSent(step.sent)}. Activity shows it.</p>}
             {step.sent.answer.kind === "unconfirmed" && (
               <p className="note">
-                The node&apos;s answer was lost ({step.sent.answer.reason}). The wallet asks for its status, and Activity
+                Submission is unconfirmed ({step.sent.answer.reason}). The wallet asks for its status, and Activity
                 shows whether it lands.
               </p>
             )}

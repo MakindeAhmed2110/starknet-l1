@@ -82,7 +82,7 @@ describe("isOpen", () => {
     const lost = { kind: "unconfirmed", hash: "0x1", reason: "Failed to fetch" } as const;
     expect(isOpen(sent("0x1", { answer: lost }))).toBe(true);
     expect(describeSent(sent("0x1", { answer: lost }))).toBe(
-      "Sent, but the node's answer was lost (Failed to fetch). Asking for its status",
+      "Submission is unconfirmed (Failed to fetch). Asking for its status",
     );
     expect(isOpen(sent("0x1", { answer: lost, status: { kind: "unknown" } }))).toBe(false);
   });
@@ -339,8 +339,8 @@ describe("sentState", () => {
     expect(sentState(lost, 3)).toEqual({
       pill: "Unconfirmed",
       inFlight: true,
-      where: "answer lost",
-      note: "The node's answer was lost (Failed to fetch). The wallet asks for its status at each block.",
+      where: "unconfirmed",
+      note: "Submission is unconfirmed (Failed to fetch). The wallet asks for its status at each block.",
     });
     // Once a status is read, the lost answer no longer matters.
     expect(sentState({ ...lost, status: included }, 4).pill).toBe("Included");

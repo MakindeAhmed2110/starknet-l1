@@ -304,8 +304,7 @@ export function SendSheet(props: SendSheetProps) {
         review.signerSet === "both" ? props.me.guardian?.key : undefined,
       );
       const expectation = await heldExpectation(props.api, review, signed.hash);
-      // A lost answer comes back as unconfirmed; a request no node saw throws, and the form
-      // shows why.
+      // Internal errors and missing replies both leave the submission unconfirmed.
       // Stamped before the request: a block can land, and the poll see it, while it is under way.
       const sentAt = Date.now();
       const answer = await props.api.submitSigned(tamperRaw(review.fault, signed.raw), signed.hash);
@@ -508,8 +507,8 @@ export function SendSheet(props: SendSheetProps) {
             )}
             {step.sent.answer.kind === "unconfirmed" && (
               <p className="note">
-                The node&apos;s answer was lost ({step.sent.answer.reason}), so the node may or may not hold it. The
-                wallet asks for its status, and Activity shows whether it lands.
+                Submission is unconfirmed ({step.sent.answer.reason}). The wallet checks its status, and Activity
+                shows whether it lands.
               </p>
             )}
             {step.sent.answer.kind === "refused" && (

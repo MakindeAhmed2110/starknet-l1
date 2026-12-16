@@ -69,7 +69,7 @@ export interface SentTransaction {
 export const MAX_SENT_KEPT = 100;
 
 /**
- * Whether the wallet still asks the node about `sent`: accepted (or sent with its answer lost),
+ * Whether the wallet still asks the node about `sent`: accepted or unconfirmed,
  * and neither in a block nor unknown to the node, or in a block with transfers that wait for
  * their release. A transaction the node no longer knows, after its pool dropped it or a devnet
  * started over, is closed: it no longer holds the account's next transaction back.
@@ -103,7 +103,7 @@ const ANSWER_RANK: Record<SubmitOutcome["kind"], number> = { refused: 0, unconfi
  * One transaction sent twice, `older` then `newer`, as one entry. A transaction's hash covers
  * its body and not its signature, so the same transfer at the same nonce, sent again, has the
  * same hash. The entry takes the answer that says most that the node may hold it (accepted over
- * lost over refused), the newer of equals. When that is `newer`'s, so is the status, and an
+ * unconfirmed over refused), the newer of equals. When that is `newer`'s, so is the status, and an
  * entry the poll had closed (refused, unknown to the node) is asked about again; one `older`
  * read in a block keeps that status until `newer` has one. It keeps
  * `older`'s send time, when the transaction first went out.
@@ -176,7 +176,7 @@ export function describeSent(sent: SentTransaction): string {
   const status = sent.status;
   if (status === undefined) {
     if (sent.answer.kind === "unconfirmed") {
-      return `Sent, but the node's answer was lost (${sent.answer.reason}). Asking for its status`;
+      return `Submission is unconfirmed (${sent.answer.reason}). Asking for its status`;
     }
     // Until the first status read, where the node said it put the transaction.
     switch (sent.answer.where) {
@@ -256,8 +256,8 @@ export function sentState(sent: SentTransaction, senderNonce: number | undefined
     return {
       pill: "Unconfirmed",
       inFlight: true,
-      where: "answer lost",
-      note: `The node's answer was lost (${sent.answer.reason}). The wallet asks for its status at each block.`,
+      where: "unconfirmed",
+      note: `Submission is unconfirmed (${sent.answer.reason}). The wallet asks for its status at each block.`,
     };
   }
   const kind = status?.kind ?? (sent.answer.kind === "accepted" ? sent.answer.where : "pool");

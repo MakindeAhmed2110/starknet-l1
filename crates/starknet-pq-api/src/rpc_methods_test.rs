@@ -131,7 +131,7 @@ fn test_each_refusal_of_the_account_design_has_its_own_error_and_any_other_rule_
         // does not meet.
         (
             TxFailure::BrokenInvariant(BrokenInvariant::DelayedAmountsOverflow),
-            ApiError::BrokenState {
+            ApiError::Internal {
                 reason: "DelayedAmountsOverflow".to_owned(),
             },
         ),

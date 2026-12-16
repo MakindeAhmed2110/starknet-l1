@@ -510,12 +510,6 @@ describe("NodeApi", () => {
       reason: "the alert is not above the active one, at level 2 (ALERT_NOT_ABOVE_ACTIVE)",
       code: "ALERT_NOT_ABOVE_ACTIVE",
     });
-    expect(await refusal({ code: 21, message: "BROKEN_STATE", data: { reason: "a config row gives no config" } })).toEqual({
-      kind: "refused",
-      reason:
-        "the node's state breaks one of its own rules: a config row gives no config, which is the node's fault, not this transaction's (BROKEN_STATE)",
-      code: "BROKEN_STATE",
-    });
     // Code 12 is no longer one the node gives: an answer with it keeps the node's message.
     expect(await refusal({ code: 12, message: "SIGNED_BY_OTHER_KEYS" })).toEqual({
       kind: "refused",
@@ -531,13 +525,12 @@ describe("NodeApi", () => {
   });
 
   it("reads the node's own answers: a refusal's detail in data, and a params error's", async () => {
-    // As spq-devnet answered them (feat/node-api at 8724182).
     const malformed = nodeFetch(() => ({
-      error: { code: 1, message: "MALFORMED_TRANSACTION", data: { reason: "input ended: needed 32 bytes, 1 left" } },
+      error: { code: 1, message: "MALFORMED_TRANSACTION" },
     }));
     expect(await new NodeApi(endpoint, malformed.fetchImpl).submit("0x00")).toEqual({
       kind: "refused",
-      reason: "the transaction does not decode: input ended: needed 32 bytes, 1 left (MALFORMED_TRANSACTION)",
+      reason: "the transaction does not decode (MALFORMED_TRANSACTION)",
       code: "MALFORMED_TRANSACTION",
     });
     const ahead = nodeFetch(() => ({ error: { code: 5, message: "NONCE_AHEAD", data: { expected_nonce: 3 } } }));
@@ -704,6 +697,15 @@ describe("NodeApi", () => {
 
 describe("NodeApi.submitSigned", () => {
   const raw = "0xabcd";
+
+  it("keeps the hash for confirmation when the node reports an internal error", async () => {
+    const failed = nodeFetch(() => ({ error: { code: -32603, message: "Internal error" } }));
+    expect(await new NodeApi(endpoint, failed.fetchImpl).submitSigned(raw, hash)).toEqual({
+      kind: "unconfirmed",
+      hash,
+      reason: "Internal error",
+    });
+  });
 
   it("passes an acceptance and a refusal through", async () => {
     const accepted = nodeFetch(() => ({ result: { hash, status: "pool" } }));
@@ -1009,7 +1011,7 @@ describe("NodeApi.blocks", () => {
         case 2:
           return { result: null };
         case 3:
-          return { error: { code: -32603, message: "NODE_STOPPED" } };
+          return { error: { code: -32603, message: "Internal error" } };
         default:
           // An answer for another height than the one asked.
           return { result: BLOCK_1 };
@@ -1028,7 +1030,7 @@ describe("NodeApi.blocks", () => {
     // A null answer is a block the node does not have; an error or another height is a failed read.
     expect(reads.missing).toEqual([2]);
     expect(reads.failed).toEqual([3, 4]);
-    expect(reads.problem).toBe("block 3: NODE_STOPPED");
+    expect(reads.problem).toBe("block 3: Internal error");
   });
 });
 

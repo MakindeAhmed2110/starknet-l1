@@ -82,7 +82,7 @@ impl AccountResult {
     ///
     /// # Errors
     ///
-    /// [`ApiError::BrokenState`] for a config row that gives no config in force, or a record
+    /// [`ApiError::Internal`] for a config row that gives no config in force, or a record
     /// whose alert names no step of the network.
     pub fn new(
         address: Address,
@@ -93,7 +93,7 @@ impl AccountResult {
         let config = account
             .config
             .as_ref()
-            .map_err(|error| ApiError::BrokenState {
+            .map_err(|error| ApiError::Internal {
                 reason: format!("the config row of {address}: {error}"),
             })?;
         Ok(Self {
@@ -135,7 +135,7 @@ impl AlertResult {
     ///
     /// # Errors
     ///
-    /// [`ApiError::BrokenState`] for a record whose level names no step of the network, or a
+    /// [`ApiError::Internal`] for a record whose level names no step of the network, or a
     /// network whose parameters are not ones the node runs with.
     fn new(
         record: &AccountRecord,
@@ -145,7 +145,7 @@ impl AlertResult {
         if level == AlertLevel::None {
             return Ok(None);
         }
-        let broken = |reason: String| ApiError::BrokenState { reason };
+        let broken = |reason: String| ApiError::Internal { reason };
         let alert_delays = AlertDelays::new(&delay_params.alert_delays_seconds)
             .map_err(|error| broken(format!("the network's alert steps: {error}")))?;
         let step_seconds = alert_delays
@@ -225,10 +225,10 @@ impl TxStatusResult {
     ///
     /// # Errors
     ///
-    /// [`ApiError::BrokenState`] for entries of the status index, or a sender's config row,
+    /// [`ApiError::Internal`] for entries of the status index, or a sender's config row,
     /// that break their rules.
     pub fn new(tx_id: TxHash, status: TxStatus) -> Result<Self, ApiError> {
-        let delayed = status.delayed.map_err(|error| ApiError::BrokenState {
+        let delayed = status.delayed.map_err(|error| ApiError::Internal {
             reason: format!(
                 "the delayed transfer of {}: {error}",
                 to_hex(tx_id.as_bytes())
@@ -519,13 +519,13 @@ impl BlockResult {
     ///
     /// # Errors
     ///
-    /// [`ApiError::BrokenState`] for a block of the current chain whose list of releases,
+    /// [`ApiError::Internal`] for a block of the current chain whose list of releases,
     /// which was asked for, is not stored.
     pub fn new(block: &BlockContents, parts: BlockParts) -> Result<Self, ApiError> {
         let releases = block
             .releases
             .as_ref()
-            .map_err(|error| ApiError::BrokenState {
+            .map_err(|error| ApiError::Internal {
                 reason: error.to_string(),
             })?;
         let header = &block.stored.header;
@@ -582,7 +582,7 @@ impl BlockResult {
     ///
     /// # Errors
     ///
-    /// [`ApiError::BrokenState`] for a block other than genesis with no AuxPoW, and for a
+    /// [`ApiError::Internal`] for a block other than genesis with no AuxPoW, and for a
     /// genesis block with one: every stored block but genesis has an AuxPoW.
     pub(crate) fn with_raw(
         self,
@@ -591,7 +591,7 @@ impl BlockResult {
     ) -> Result<Self, ApiError> {
         let is_genesis = block.stored.height == Height::GENESIS;
         if is_genesis == aux_pow.is_some() {
-            return Err(ApiError::BrokenState {
+            return Err(ApiError::Internal {
                 reason: format!(
                     "block {} at height {} is stored {} an AuxPoW",
                     to_hex(block.hash.as_bytes()),

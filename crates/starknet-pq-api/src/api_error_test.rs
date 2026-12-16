@@ -16,12 +16,10 @@ fn tip_ref() -> TipRef {
 fn errors() -> Vec<(ApiError, i32, &'static str, Option<Value>)> {
     vec![
         (
-            ApiError::MalformedTransaction {
-                reason: "short".to_string(),
-            },
+            ApiError::MalformedTransaction,
             1,
             "MALFORMED_TRANSACTION",
-            Some(json!({"reason": "short"})),
+            None,
         ),
         (ApiError::InvalidSignature, 2, "INVALID_SIGNATURE", None),
         (ApiError::NeverIncludable, 3, "NEVER_INCLUDABLE", None),
@@ -130,14 +128,13 @@ fn errors() -> Vec<(ApiError, i32, &'static str, Option<Value>)> {
             "TIP_MOVED",
             Some(json!({"tip": {"hash": format!("0x{}", "aa".repeat(32)), "height": 9}})),
         ),
-        (ApiError::NodeStopped, -32603, "NODE_STOPPED", None),
         (
-            ApiError::BrokenState {
+            ApiError::Internal {
                 reason: "a config row".to_owned(),
             },
-            21,
-            "BROKEN_STATE",
-            Some(json!({"reason": "a config row"})),
+            -32603,
+            "Internal error",
+            None,
         ),
     ]
 }
@@ -172,7 +169,7 @@ fn no_two_reasons_share_a_code_and_none_is_a_code_json_rpc_reserves() {
     // JSON-RPC reserves -32768 to -32000; only the internal error is one of them.
     for (code, name) in codes {
         assert!(
-            !(-32768..=-32000).contains(&code) || name == "NODE_STOPPED",
+            !(-32768..=-32000).contains(&code) || name == "Internal error",
             "{name} has the reserved code {code}"
         );
     }

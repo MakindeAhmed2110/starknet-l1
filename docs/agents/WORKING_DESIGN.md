@@ -563,9 +563,11 @@ step):
       `Serialize` alone), so the API keeps no second type of a body to fall out of step with
       it; a transaction still enters a node as its canonical encoding, never as JSON.
       Each refusal of the account design's 4.4 has a code of its own (30 to 41, `docs/DEVNET.md`),
-      and a refusal by any other rule has `RULE_NOT_MET`. A rule of the state that execution
-      finds broken (`BrokenInvariant`) has `BROKEN_STATE`: the node refuses the transaction
-      all the same, but not for what it asks. A transfer with no recipient, which 4.4
+      and a refusal by any other rule has `RULE_NOT_MET`. A broken state invariant or a stopped node
+      gives JSON-RPC `-32603` (`Internal error`). Internal and transaction decoder
+      diagnostics stay in the node logs. A malformed transaction parameter returns
+      `-32602` and undecodable bytes return `MALFORMED_TRANSACTION` (1). All three
+      omit `error.data`. A transfer with no recipient, which 4.4
       lists too, has no code: the node refuses it before any rule, as `NEVER_INCLUDABLE`, so no
       rule's refusal of it reaches the API. `spq_getAccount` shows the account's config at the
       tip's timestamp, the time admission judges at: the stored config, the config in force, the cancel
