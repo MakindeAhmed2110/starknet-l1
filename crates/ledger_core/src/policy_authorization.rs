@@ -16,6 +16,20 @@ pub enum PolicyAction {
     Alert,
 }
 
+impl fmt::Display for PolicyAction {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Transfer(index) => write!(formatter, "transfer with triplet {}", index.get()),
+            Self::ChangeConfig(index) => write!(
+                formatter,
+                "configuration change with triplet {}",
+                index.get()
+            ),
+            Self::Alert => formatter.write_str("watcher alert"),
+        }
+    }
+}
+
 /// Why the committed signers cannot authorize the action in the current state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SignerError {

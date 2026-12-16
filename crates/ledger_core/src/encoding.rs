@@ -21,13 +21,18 @@
 
 use core::fmt;
 
-use crate::RoleListError;
+use crate::{PolicyAction, RoleListError};
 
 /// Why a byte string is not the canonical encoding of the expected value.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DecodeError {
     /// A decoded signer list is noncanonical. Preserve its position for the submitter.
     InvalidRoleList(RoleListError),
+    /// Preserve the action so a submitter can distinguish an owner from a watcher.
+    InvalidPolicySignatures {
+        action: PolicyAction,
+        error: RoleListError,
+    },
     /// A read needed `needed` bytes but only `remaining` were left. Reads are all or nothing, so
     /// `needed` is the whole length of the read that did not fit.
     UnexpectedEnd { needed: usize, remaining: usize },
@@ -56,6 +61,9 @@ impl fmt::Display for DecodeError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidRoleList(error) => error.fmt(formatter),
+            Self::InvalidPolicySignatures { action, error } => {
+                write!(formatter, "{error} for {action}")
+            }
             Self::UnexpectedEnd { needed, remaining } => {
                 write!(
                     formatter,

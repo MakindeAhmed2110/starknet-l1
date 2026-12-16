@@ -15,7 +15,7 @@ fn test_initial_key_binds_the_address_and_cannot_issue_alerts() {
         entries.authorize(
             action,
             (address, sender.1),
-            None,
+            || None,
             SchemeSet::single(scheme),
             &[],
         )
@@ -49,7 +49,7 @@ fn test_exact_counts_and_scheme_selection_apply_to_any_subset_of_keys() {
         signers(entries, vec![]).authorize(
             action,
             ([8; 32].into(), PolicyRef::Stored(&active)),
-            None,
+            || None,
             SchemeSet::new(&[SHA, BLAKE]).unwrap(),
             unsafe_schemes,
         )
@@ -103,7 +103,7 @@ fn test_guardian_counts_separately_and_does_not_consult_its_own_guardian() {
         entries.authorize(
             action,
             ([8; 32].into(), PolicyRef::Stored(&owner)),
-            account,
+            || account,
             SchemeSet::single(SHA),
             &[],
         )
@@ -128,9 +128,27 @@ fn test_guardian_counts_separately_and_does_not_consult_its_own_guardian() {
     );
     assert_eq!(
         check(PolicyAction::Alert, both, configured),
+        Err(SignerError::SenderCount {
+            expected: 2,
+            actual: 1
+        })
+    );
+    assert_eq!(
+        check(
+            PolicyAction::Alert,
+            signers(vec![key(SHA, 1), key(SHA, 2)], vec![key(SHA, 1)]),
+            configured
+        ),
         Err(SignerError::GuardianCount {
             expected: 0,
-            actual: 2
+            actual: 1
+        })
+    );
+    assert_eq!(
+        check(transfer(1), signers(vec![], vec![]), configured),
+        Err(SignerError::SenderCount {
+            expected: 1,
+            actual: 0
         })
     );
     let change = PolicyAction::ChangeConfig(TripletIndex::new(0).unwrap());
@@ -158,7 +176,7 @@ fn test_guardian_must_match_the_named_account_and_use_its_selected_key() {
         signers(vec![], vec![signer]).authorize(
             PolicyAction::ChangeConfig(TripletIndex::new(0).unwrap()),
             (sender_address, PolicyRef::Stored(&owner_policy)),
-            Some((supplied_guardian, PolicyRef::Stored(&guardian_policy))),
+            || Some((supplied_guardian, PolicyRef::Stored(&guardian_policy))),
             SchemeSet::new(&[SHA, BLAKE]).unwrap(),
             &[],
         )

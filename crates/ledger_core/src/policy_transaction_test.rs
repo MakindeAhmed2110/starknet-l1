@@ -54,15 +54,24 @@ fn test_transfer_id_binds_the_network_and_triplet_but_the_body_omits_the_network
     assert_eq!(wire, [bytes, transaction.authorization.encode()].concat());
     let decoded_tx = decode_exact::<PolicyTransaction>(&wire).unwrap();
     assert_eq!(decoded_tx, transaction);
-    decoded_tx.authorization.verify_signatures(&id).unwrap();
-    let other_network_tx_id = decoded_tx.body.action_hash(NetworkId(43));
+    let enabled = SchemeSet::single(SignatureScheme::SlhBlake2s128f);
+    assert_eq!(decoded_tx.verify_stateless(NetworkId(42), enabled), Ok(id));
     assert_eq!(
-        decoded_tx
-            .authorization
-            .verify_signatures(&other_network_tx_id),
-        Err(RoleListError::InvalidSignature(SignaturePosition::Sender(
-            0
-        )))
+        decoded_tx.verify_stateless(NetworkId(43), enabled),
+        Err(PolicyTransactionError::Signatures {
+            action: PolicyAction::Transfer(index),
+            error: RoleListError::InvalidSignature(SignaturePosition::Sender(0)),
+        })
+    );
+    assert_eq!(
+        decoded_tx.verify_stateless(
+            NetworkId(42),
+            SchemeSet::single(SignatureScheme::SlhBlake2s128s)
+        ),
+        Err(PolicyTransactionError::Signatures {
+            action: PolicyAction::Transfer(index),
+            error: RoleListError::DisabledScheme(SignaturePosition::Sender(0)),
+        })
     );
     assert_eq!(
         decode_exact::<PolicyTransaction>(&wire[..wire.len() - 1]),
@@ -234,6 +243,157 @@ fn test_policy_signature_cannot_authorize_an_identically_encoded_signer_set_inpu
     assert_eq!(
         authorization.verify_tx_signature(&signer_set_body.action_hash()),
         Err(AuthorizationError::InvalidSignature)
+    );
+}
+
+#[test]
+fn test_two_empty_lists_decode_but_cannot_authorize_an_initial_transfer() {
+    let payment = body(PolicyPayload::Transfer(
+        TripletIndex::new(0).unwrap(),
+        list(vec![Transfer {
+            recipient: [3; 32].into(),
+            amount: Amount(1),
+        }]),
+    ));
+    let wire = [payment.encode(), vec![0, 0]].concat();
+    let transaction = decode_exact::<PolicyTransaction>(&wire).unwrap();
+    let enabled = SchemeSet::single(SignatureScheme::SlhBlake2s128f);
+    assert_eq!(transaction.encode(), wire);
+    assert_eq!(
+        transaction.verify_stateless(NetworkId(42), enabled),
+        Ok(payment.action_hash(NetworkId(42)))
+    );
+    assert_eq!(
+        transaction.body.authorize(
+            &transaction.authorization.signers(),
+            |address| {
+                assert_eq!(address, payment.sender);
+                PolicyRef::Initial
+            },
+            enabled,
+            &[]
+        ),
+        Err(SignerError::SenderCount {
+            expected: 1,
+            actual: 0
+        })
+    );
+}
+
+#[test]
+fn test_duplicate_watcher_keeps_the_action_and_the_list_position() {
+    let scheme = SignatureScheme::SlhBlake2s128f;
+    let entry = Authorization::new(
+        PublicKey::new(scheme, &[2; 32]).unwrap(),
+        Signature::new(scheme, &vec![0; scheme.signature_bytes()]).unwrap(),
+    )
+    .unwrap()
+    .encode();
+    let wire = [
+        body(PolicyPayload::Alert(Delay::TwoHours)).encode(),
+        vec![2],
+        entry.clone(),
+        entry,
+        vec![0],
+    ]
+    .concat();
+    assert_eq!(
+        decode_exact::<PolicyTransaction>(&wire),
+        Err(DecodeError::InvalidPolicySignatures {
+            action: PolicyAction::Alert,
+            error: RoleListError::DuplicateSigner(SignaturePosition::Sender(1))
+        })
+    );
+}
+
+#[test]
+fn test_authorization_uses_the_active_guardian_and_rechecks_slot_safety() {
+    let scheme = SignatureScheme::SlhBlake2s128f;
+    let fallback = SignatureScheme::SlhDsaSha2_128f;
+    let enabled = SchemeSet::new(&[scheme, fallback]).unwrap();
+    let key = PublicKey::new(scheme, &[3; 32]).unwrap();
+    let other = PublicKey::new(fallback, &[4; 32]).unwrap();
+    let guardian = key.address();
+    let active = AccountPolicy::new(
+        list(vec![LogicalKey::new(key.clone(), Some(other)).unwrap()]),
+        list(vec![Triplet::new(true, 1, Delay::OneDay).unwrap()]),
+        list(vec![Triplet::INITIAL]),
+        Some(guardian),
+        list(vec![]),
+        None,
+        Some(1),
+    )
+    .unwrap();
+    let payment = body(PolicyPayload::Transfer(
+        TripletIndex::new(0).unwrap(),
+        list(vec![Transfer {
+            recipient: [3; 32].into(),
+            amount: Amount(1),
+        }]),
+    ));
+    let signers = RoleLists::new(list(vec![key.clone()]), list(vec![key.clone()])).unwrap();
+    let mut reads = Vec::new();
+    let result = payment.authorize(
+        &signers,
+        |address| {
+            reads.push(address);
+            if address == payment.sender {
+                PolicyRef::Stored(&active)
+            } else {
+                PolicyRef::Initial
+            }
+        },
+        enabled,
+        &[],
+    );
+    assert_eq!(reads, [payment.sender, guardian]);
+    assert_eq!(result, Ok(Delay::OneDay));
+    assert_eq!(
+        payment.authorize(
+            &signers,
+            |address| if address == payment.sender {
+                PolicyRef::Stored(&active)
+            } else {
+                PolicyRef::Initial
+            },
+            enabled,
+            &[scheme]
+        ),
+        Err(SignerError::WrongScheme(SignaturePosition::Sender(0)))
+    );
+    let alert = body(PolicyPayload::Alert(Delay::Zero));
+    let watcher = RoleLists::new(list(vec![key]), list(vec![])).unwrap();
+    assert_eq!(
+        alert.authorize(
+            &watcher,
+            |address| {
+                assert_eq!(address, alert.sender);
+                PolicyRef::Stored(&active)
+            },
+            enabled,
+            &[]
+        ),
+        Ok(Delay::Zero)
+    );
+}
+
+#[test]
+fn test_signature_errors_identify_the_action_and_entry() {
+    let duplicate = DecodeError::InvalidPolicySignatures {
+        action: PolicyAction::Alert,
+        error: RoleListError::DuplicateSigner(SignaturePosition::Sender(1)),
+    };
+    assert_eq!(
+        duplicate.to_string(),
+        "duplicate signer at sender signature 1 for watcher alert"
+    );
+    let disabled = PolicyTransactionError::Signatures {
+        action: PolicyAction::Transfer(TripletIndex::new(2).unwrap()),
+        error: RoleListError::DisabledScheme(SignaturePosition::Sender(0)),
+    };
+    assert_eq!(
+        disabled.to_string(),
+        "disabled signature scheme at sender signature 0 for transfer with triplet 2"
     );
 }
 

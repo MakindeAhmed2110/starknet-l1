@@ -21,14 +21,12 @@ impl<T: AsRef<PublicKey>> RoleLists<T> {
     ///
     /// # Errors
     ///
-    /// Rejects two empty lists or a list out of order, including duplicate public keys.
+    /// Rejects a list out of order, including duplicate public keys.
+    /// The active policy determines the exact counts, even for two empty lists.
     pub fn new(
         sender: BoundedVec<T, MAX_LOGICAL_KEYS>,
         guardian: BoundedVec<T, MAX_LOGICAL_KEYS>,
     ) -> Result<Self, RoleListError> {
-        if sender.is_empty() && guardian.is_empty() {
-            return Err(RoleListError::NoSignatures);
-        }
         Self::check_order(sender.as_slice(), SignaturePosition::Sender)?;
         Self::check_order(guardian.as_slice(), SignaturePosition::Guardian)?;
         Ok(Self { sender, guardian })
@@ -75,13 +73,21 @@ impl<T: AsRef<PublicKey>> RoleLists<T> {
 }
 
 impl RoleLists<Authorization> {
-    /// Checks the cryptography only. The policy in force determines eligibility separately.
+    /// Check network support and cryptography in sender then guardian order.
+    /// The policy in force still determines counts and key eligibility.
     ///
     /// # Errors
     ///
     /// Returns the first signature failure. Every entry must verify over the same hash.
-    pub fn verify_signatures(&self, tx_hash: &TxHash) -> Result<(), RoleListError> {
+    pub fn verify_signatures(
+        &self,
+        tx_hash: &TxHash,
+        enabled: SchemeSet,
+    ) -> Result<(), RoleListError> {
         for (position, entry) in self.entries() {
+            if !enabled.contains(entry.public_key().scheme()) {
+                return Err(RoleListError::DisabledScheme(position));
+            }
             entry
                 .verify_tx_signature(tx_hash)
                 .map_err(|_| RoleListError::InvalidSignature(position))?;
@@ -108,18 +114,18 @@ impl RoleLists<Authorization> {
 }
 
 impl RoleLists<PublicKey> {
-    /// Checks authority after cryptographic verification. Supply the named guardian's
+    /// Checks authority after cryptographic verification. Read the named guardian's
     /// account when the row requires it, including an explicit initial policy for an
     /// unconfigured guardian. The return value is the base delay before watcher effects.
     ///
     /// # Errors
     ///
     /// Rejects an absent row, a disabled role, a wrong count or any ineligible signer.
-    pub fn authorize(
+    pub fn authorize<'a>(
         &self,
         action: PolicyAction,
         sender: (Address, PolicyRef<'_>),
-        guardian: Option<(Address, PolicyRef<'_>)>,
+        guardian: impl FnOnce() -> Option<(Address, PolicyRef<'a>)>,
         enabled: SchemeSet,
         unsafe_schemes: &[SignatureScheme],
     ) -> Result<Delay, SignerError> {
@@ -149,7 +155,7 @@ impl RoleLists<PublicKey> {
                 num_rows: rows.len(),
             })?;
         if row.guardian_required() {
-            let account = guardian.ok_or(SignerError::WrongGuardian)?;
+            let account = guardian().ok_or(SignerError::WrongGuardian)?;
             if Some(account.0) != policy.guardian() || account.0 == sender.0 {
                 return Err(SignerError::WrongGuardian);
             }
@@ -180,16 +186,16 @@ impl RoleLists<PublicKey> {
 
     /// A surplus in either role cannot substitute for a missing signature in the other.
     fn check_counts(&self, sender_count: u8, guardian_count: u8) -> Result<(), SignerError> {
-        if self.guardian().len() != usize::from(guardian_count) {
-            return Err(SignerError::GuardianCount {
-                expected: guardian_count,
-                actual: self.guardian().len(),
-            });
-        }
         if self.sender().len() != usize::from(sender_count) {
             return Err(SignerError::SenderCount {
                 expected: sender_count,
                 actual: self.sender().len(),
+            });
+        }
+        if self.guardian().len() != usize::from(guardian_count) {
+            return Err(SignerError::GuardianCount {
+                expected: guardian_count,
+                actual: self.guardian().len(),
             });
         }
         Ok(())
@@ -235,12 +241,12 @@ impl fmt::Display for SignaturePosition {
 /// Invalid before looking up any account.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RoleListError {
-    /// Neither role supplied an entry.
-    NoSignatures,
     /// The indicated entry repeats the previous key.
     DuplicateSigner(SignaturePosition),
     /// The indicated entry sorts before the previous key.
     InvalidOrder(SignaturePosition),
+    /// The network does not accept the signature's scheme.
+    DisabledScheme(SignaturePosition),
     /// Verification failed at this position.
     InvalidSignature(SignaturePosition),
 }
@@ -248,9 +254,9 @@ pub enum RoleListError {
 impl fmt::Display for RoleListError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NoSignatures => formatter.write_str("at least one signature is required"),
             Self::DuplicateSigner(at) => write!(formatter, "duplicate signer at {at}"),
             Self::InvalidOrder(at) => write!(formatter, "out-of-order key at {at}"),
+            Self::DisabledScheme(at) => write!(formatter, "disabled signature scheme at {at}"),
             Self::InvalidSignature(at) => write!(formatter, "invalid {at}"),
         }
     }

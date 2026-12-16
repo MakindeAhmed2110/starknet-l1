@@ -181,16 +181,22 @@ transaction occupies 412,087 bytes.
 The library checks each role in two stages. `RoleLists<Authorization>`
 encodes the sender list followed by the guardian list. Encode each count in one
 byte and each entry as the scheme tag, public key and signature. The
-scheme fixes the byte lengths. Keep both counts, even if one is zero.
-Reject two empty lists or a list with more than twelve entries.
+scheme fixes the byte lengths. Both counts are mandatory and neither
+may exceed twelve. Two zero counts decode. They cannot authorize any
+action because every valid rule requires at least one signature.
 
 Within each list, require strictly increasing pairs of numeric scheme
 tag and unsigned public key bytes. Signature bytes never break a tie.
-Verify every signature over the same transaction ID. The corresponding
-signer lists omit the signature bytes and preserve both roles and order.
+`PolicyTransaction::verify_stateless` checks the body, derives the ID
+with the caller's network ID and verifies each supplied signature against
+it. Check the sender before the guardian and stop at the first disabled
+scheme or invalid signature. Positions start at zero in each list.
+The signer lists omit signature bytes and preserve both roles and order.
 
-The caller supplies the policy in force for each signing account. Require
-exactly the selected row's owner count. A required guardian supplies
+`PolicyBody::authorize` reads the sender's active policy and looks up
+the named guardian only when the selected row requires one. Check the
+sender count first, then the guardian count. Return only the first
+mismatch. Require exactly the selected row's owner count. A required guardian supplies
 exactly its own guardian threshold. Otherwise its list must be empty.
 An alert requires just the sender's watcher threshold. A disabled role
 cannot sign. Neither role consults a second guardian.

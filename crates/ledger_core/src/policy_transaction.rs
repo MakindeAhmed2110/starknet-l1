@@ -7,9 +7,9 @@ use core::fmt;
 use crate::transaction::have_positive_amounts;
 use crate::{
     AccountPolicy, Address, Authorization, Decode, DecodeError, Delay, DomainTag, Encode, GasPrice,
-    LedgerHash, LedgerHasher, Metadata, NetworkId, Nonce, PolicyAction, PolicyError, Reader,
-    RoleLists, SchemeSet, TransactionVersion, Transfers, TripletIndex, TxHash, decode_option,
-    encode_option,
+    LedgerHash, LedgerHasher, Metadata, NetworkId, Nonce, PolicyAction, PolicyError, PolicyRef,
+    PublicKey, Reader, RoleListError, RoleLists, SchemeSet, SignatureScheme, SignerError,
+    TransactionVersion, Transfers, TripletIndex, TxHash, decode_option, encode_option,
 };
 
 /// A network-prefixed policy body can have the same bytes as a signer-set body.
@@ -131,6 +131,34 @@ impl PolicyBody {
         }
     }
 
+    /// Authorize the committed signers using the policies in force at this block position.
+    /// Resolve due changes in the lookup and return the initial policy for an unconfigured account.
+    /// Only a row requiring a guardian reads that account. The returned delay excludes alerts.
+    ///
+    /// # Errors
+    ///
+    /// Rejects a missing row, a disabled role, a wrong count or an ineligible key.
+    pub fn authorize<'a>(
+        &self,
+        signers: &RoleLists<PublicKey>,
+        mut policy_at: impl FnMut(Address) -> PolicyRef<'a>,
+        enabled: SchemeSet,
+        unsafe_schemes: &[SignatureScheme],
+    ) -> Result<Delay, SignerError> {
+        let sender = policy_at(self.sender);
+        signers.authorize(
+            self.payload.action(),
+            (self.sender, sender),
+            || {
+                sender
+                    .guardian()
+                    .map(|address| (address, policy_at(address)))
+            },
+            enabled,
+            unsafe_schemes,
+        )
+    }
+
     /// The transaction ID and signing digest. The network comes from the caller.
     pub fn action_hash(&self, network: NetworkId) -> TxHash {
         let mut input = network.encode();
@@ -200,6 +228,33 @@ pub struct PolicyTransaction {
     pub authorization: RoleLists<Authorization>,
 }
 
+impl PolicyTransaction {
+    /// Check the action and all supplied signatures before looking up any accounts.
+    /// The submitter and the node each compute the ID with their own network ID.
+    /// Success does not authorize inclusion. Required counts depend on the policy in force.
+    ///
+    /// # Errors
+    ///
+    /// Returns a body error or the first failing entry, with its action and role list position.
+    pub fn verify_stateless(
+        &self,
+        network: NetworkId,
+        enabled: SchemeSet,
+    ) -> Result<TxHash, PolicyTransactionError> {
+        self.body
+            .check(enabled)
+            .map_err(PolicyTransactionError::Body)?;
+        let id = self.body.action_hash(network);
+        self.authorization
+            .verify_signatures(&id, enabled)
+            .map_err(|error| PolicyTransactionError::Signatures {
+                action: self.body.payload.action(),
+                error,
+            })?;
+        Ok(id)
+    }
+}
+
 impl Encode for PolicyTransaction {
     fn encode_to(&self, out: &mut Vec<u8>) {
         self.body.encode_to(out);
@@ -209,12 +264,43 @@ impl Encode for PolicyTransaction {
 
 impl Decode for PolicyTransaction {
     fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let body = PolicyBody::decode_from(reader)?;
+        let authorization = RoleLists::decode_from(reader).map_err(|error| match error {
+            DecodeError::InvalidRoleList(error) => DecodeError::InvalidPolicySignatures {
+                action: body.payload.action(),
+                error,
+            },
+            other => other,
+        })?;
         Ok(Self {
-            body: PolicyBody::decode_from(reader)?,
-            authorization: RoleLists::decode_from(reader)?,
+            body,
+            authorization,
         })
     }
 }
+
+/// A policy transaction rejected before reading account state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PolicyTransactionError {
+    /// The decoded action violates a stateless rule.
+    Body(PolicyBodyError),
+    /// The action determines whether a sender position identifies an owner or a watcher.
+    Signatures {
+        action: PolicyAction,
+        error: RoleListError,
+    },
+}
+
+impl fmt::Display for PolicyTransactionError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Body(error) => error.fmt(formatter),
+            Self::Signatures { action, error } => write!(formatter, "{error} for {action}"),
+        }
+    }
+}
+
+impl std::error::Error for PolicyTransactionError {}
 
 #[cfg(test)]
 #[path = "policy_transaction_test.rs"]

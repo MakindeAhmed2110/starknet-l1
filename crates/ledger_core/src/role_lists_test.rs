@@ -1,6 +1,6 @@
 use crate::{
-    Authorization, BoundedVec, DecodeError, Encode, PublicKey, RoleListError, RoleLists, Signature,
-    SignaturePosition, SignatureScheme, SigningKey, TxHash, decode_exact,
+    Authorization, BoundedVec, DecodeError, Encode, PublicKey, RoleListError, RoleLists, SchemeSet,
+    Signature, SignaturePosition, SignatureScheme, SigningKey, TxHash, decode_exact,
 };
 
 #[test]
@@ -13,7 +13,8 @@ fn test_every_entry_signs_the_same_hash_and_the_commitment_keeps_both_roles() {
         .authorize_tx(&hash)
         .unwrap();
     let signed = lists(vec![sender.clone()], vec![sender.clone(), guardian.clone()]).unwrap();
-    assert_eq!(signed.verify_signatures(&hash), Ok(()));
+    let enabled = SchemeSet::new(&SignatureScheme::ALL).unwrap();
+    assert_eq!(signed.verify_signatures(&hash, enabled), Ok(()));
     let bytes = [
         vec![1],
         sender.encode(),
@@ -56,7 +57,7 @@ fn test_every_entry_signs_the_same_hash_and_the_commitment_keeps_both_roles() {
         .unwrap();
     let invalid = lists(vec![sender.clone()], vec![sender, wrong]).unwrap();
     assert_eq!(
-        invalid.verify_signatures(&hash),
+        invalid.verify_signatures(&hash, enabled),
         Err(RoleListError::InvalidSignature(
             SignaturePosition::Guardian(1)
         ))
@@ -123,8 +124,11 @@ fn test_decoding_bounds_each_list_before_reading_its_items() {
         );
     }
     assert_eq!(
-        decode_exact::<RoleLists<Authorization>>(&[0, 0]),
-        Err(DecodeError::InvalidRoleList(RoleListError::NoSignatures))
+        decode_exact::<RoleLists<Authorization>>(&[0]),
+        Err(DecodeError::UnexpectedEnd {
+            needed: 1,
+            remaining: 0
+        })
     );
     assert_eq!(
         decode_exact::<RoleLists<Authorization>>(&[0, 1]),
