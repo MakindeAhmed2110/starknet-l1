@@ -18,8 +18,8 @@ use crate::rpc_methods::rpc_module;
 pub struct ApiLimits {
     /// Connections served at once; one beyond them is answered 429.
     pub max_connections: u32,
-    /// The longest request body, in bytes. A batch counts whole: the default holds a few
-    /// transactions of the longest encoding, as hex.
+    /// Maximum request bytes, counting the complete JSON-RPC envelope or batch.
+    /// Each submitted transaction has its own limit after hex decoding.
     pub max_request_bytes: u32,
     /// The longest response body, in bytes.
     pub max_response_bytes: u32,
@@ -33,7 +33,7 @@ impl Default for ApiLimits {
     fn default() -> Self {
         Self {
             max_connections: 256,
-            max_request_bytes: 256 * 1024,
+            max_request_bytes: 1024 * 1024,
             max_response_bytes: 4 * 1024 * 1024,
             max_batch_calls: 50,
             max_signature_checks: 2,

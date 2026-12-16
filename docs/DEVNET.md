@@ -154,7 +154,10 @@ With `--api-listen ADDR` a process serves the node's API for wallets and explore
 (`crates/starknet-pq-api`; its design is the "RPC API" part of the implementation design, which
 is not published).
 `API_PORT=9545 scripts/devnet.sh` gives it to the first producer. It is JSON-RPC 2.0 at
-`POST /v0`, with parameters by name and batches of up to 50 calls. `GET /health` answers 200
+`POST /v0`, with parameters by name and batches of up to 50 calls. The default 1 MiB HTTP limit
+covers the entire request, including a batch. Larger requests receive HTTP 413. Each hex
+transaction must also fit the protocol byte limit or the call returns `-32602`.
+`GET /health` answers 200
 while no header sync or block download from a peer is under way and the tip is the best block
 the node stores, and 503 otherwise, for a load balancer. Startup runs fork choice on the stored
 blocks before serving requests, even without peers. A node alone at its best tip answers 200.

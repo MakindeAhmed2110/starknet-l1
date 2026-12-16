@@ -809,13 +809,18 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
         "{refused_batch}"
     );
 
-    // --- A request longer than the cap is refused before it is parsed.
-    let long = json!({
-        "jsonrpc": "2.0", "id": 1, "method": "spq_submitTransaction",
-        "params": {"transaction": format!("0x{}", "00".repeat(200_000))},
-    });
-    let answer = http(api, "POST", "/v0", &[], Some(&long.to_string())).await;
-    assert_eq!(answer.status, 413, "{}", answer.body);
+    // The transaction byte cap still applies inside the larger HTTP envelope.
+    let oversized = format!("0x{}", "00".repeat(Transaction::MAX_ENCODED_BYTES + 1));
+    assert_eq!(
+        error(
+            api,
+            "spq_submitTransaction",
+            json!({"transaction": oversized})
+        )
+        .await
+        .0,
+        -32602
+    );
 
     api_server.stop().await;
     // A stopped server answers nothing more.
@@ -1019,8 +1024,22 @@ async fn a_transfer_that_waits_is_queued_until_its_release_time() {
         },
     );
     let setup_hash = hex(setup.tx_hash().as_bytes());
-    let submitted = submit(api, &setup).await;
+    // Exercise the default public listener with a signed config change. Pad the JSON
+    // with whitespace to reach the exact transport cap without changing signed bytes.
+    let request = json!({
+        "jsonrpc": "2.0", "id": 1, "method": "spq_submitTransaction",
+        "params": {"transaction": hex(&setup.encode())},
+    });
+    let mut body = request.to_string();
+    body.push_str(&" ".repeat(1024 * 1024 - body.len()));
+    assert_eq!(body.len(), 1024 * 1024);
+    let answer = http(api, "POST", "/v0", &[], Some(&body)).await;
+    assert_eq!(answer.status, 200);
+    let submitted: Value = serde_json::from_str(&answer.body).unwrap();
     assert_eq!(submitted["result"]["hash"], setup_hash, "{submitted}");
+    body.push(' ');
+    let too_long = http(api, "POST", "/v0", &[], Some(&body)).await;
+    assert_eq!(too_long.status, 413);
     wait_for("the policy to take effect", || async {
         let account = result(
             api,
