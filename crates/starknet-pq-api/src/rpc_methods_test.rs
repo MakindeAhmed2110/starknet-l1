@@ -10,24 +10,24 @@ use super::*;
 fn a_refusal_carries_the_nonce_and_the_pool_transaction_of_the_turn_that_refused() {
     assert_eq!(
         refusal_error(Refusal::Expired, PolicyAction::Alert, Nonce(7), None),
-        ApiError::NonceExpired {
+        ApiError::NonceTooLow {
             expected_nonce: Nonce(7)
         }
     );
     assert_eq!(
-        refusal_error(Refusal::NonceAhead, PolicyAction::Alert, Nonce(7), None),
-        ApiError::NonceAhead {
+        refusal_error(Refusal::NonceTooHigh, PolicyAction::Alert, Nonce(7), None),
+        ApiError::NonceTooHigh {
             expected_nonce: Nonce(7)
         }
     );
     assert_eq!(
         refusal_error(
-            Refusal::MarginNotMet,
+            Refusal::ReplacementUnderpriced,
             PolicyAction::Alert,
             Nonce(7),
             Some(TxHash(Digest([2; 32])))
         ),
-        ApiError::MarginNotMet {
+        ApiError::ReplacementUnderpriced {
             pool_tx_hash: Some(TxHash(Digest([2; 32])))
         }
     );
@@ -36,7 +36,7 @@ fn a_refusal_carries_the_nonce_and_the_pool_transaction_of_the_turn_that_refused
 #[test]
 fn every_other_refusal_maps_to_its_own_error() {
     for (refusal, error) in [
-        (Refusal::BalanceNotCovered, ApiError::BalanceNotCovered),
+        (Refusal::InsufficientFunds, ApiError::InsufficientFunds),
         (Refusal::PoolFull, ApiError::PoolFull),
         (Refusal::WaitingFull, ApiError::WaitingFull),
     ] {

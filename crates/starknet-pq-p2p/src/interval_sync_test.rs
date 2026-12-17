@@ -309,7 +309,7 @@ fn test_a_release_in_a_synced_interval_is_logged_and_counted() {
     let due_time = requested_at + delay;
     let released = [FinalRelease {
         tx_hash: txs[1].tx_hash(TEST_NETWORK),
-        outcome: ReleaseOutcome::Accepted,
+        outcome: ReleaseOutcome::Released,
     }];
     let release_block = relayed(
         BlockHeader {

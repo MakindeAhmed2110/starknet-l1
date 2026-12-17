@@ -293,7 +293,7 @@ const canceled = (await call("spq_getTransactionStatus", { hash: delayed.hash })
 check(
   canceled?.release_at > cancel.block.timestamp &&
     ((canceled.outcome === null && canceled.reason === null && canceled.release_block === null) ||
-      (canceled.outcome === "rejected" && canceled.reason === "canceled" && typeof canceled.release_block?.hash === "string")),
+      (canceled.outcome === "dropped" && canceled.reason === "canceled" && typeof canceled.release_block?.hash === "string")),
   `the canceled transfer is ${JSON.stringify(canceled)}`,
 );
 const pendingCancel = cancel.after.config.pending_change;

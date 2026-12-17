@@ -182,11 +182,11 @@ fn refusal_error(
     pool_tx_hash: Option<TxHash>,
 ) -> ApiError {
     match refusal {
-        Refusal::Expired => ApiError::NonceExpired { expected_nonce },
-        Refusal::NonceAhead => ApiError::NonceAhead { expected_nonce },
+        Refusal::Expired => ApiError::NonceTooLow { expected_nonce },
+        Refusal::NonceTooHigh => ApiError::NonceTooHigh { expected_nonce },
         Refusal::ReplacementNotAllowed => ApiError::ReplacementNotAllowed { pool_tx_hash },
-        Refusal::MarginNotMet => ApiError::MarginNotMet { pool_tx_hash },
-        Refusal::BalanceNotCovered => ApiError::BalanceNotCovered,
+        Refusal::ReplacementUnderpriced => ApiError::ReplacementUnderpriced { pool_tx_hash },
+        Refusal::InsufficientFunds => ApiError::InsufficientFunds,
         Refusal::PoolFull => ApiError::PoolFull,
         Refusal::WaitingFull => ApiError::WaitingFull,
         Refusal::RuleNotMet(failure) => rule_error(action, failure),
@@ -310,7 +310,7 @@ fn rule_error(action: PolicyAction, failure: TxFailure) -> ApiError {
             PreparationError::AmountOverflow
             | PreparationError::ChangeConfig(PolicyChangeError::CancelCountOverflow),
         ) => ApiError::ArithmeticOverflow,
-        TxFailure::Balance => ApiError::BalanceNotCovered,
+        TxFailure::Balance => ApiError::InsufficientFunds,
         TxFailure::Preparation(_)
         | TxFailure::Nonce { .. }
         | TxFailure::TimestampPastBound { .. }

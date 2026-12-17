@@ -341,13 +341,13 @@ export function releasedHashes(blocks: readonly (BlockInfo | undefined)[], exclu
   return blocks.flatMap(
     (block) =>
       block?.releases
-        ?.filter((release) => release.outcome === "accepted" && !excluded.has(release.hash))
+        ?.filter((release) => release.outcome === "released" && !excluded.has(release.hash))
         .map((release) => release.hash) ?? [],
   );
 }
 
 /**
- * Find accepted releases to `address` in their original inclusion blocks.
+ * Find released transfers to `address` in their original inclusion blocks.
  * Return "reading" while the origin height or block is loading and "no bodies" if
  * a released transaction's body is missing. Skip an individual release if its origin
  * is unknown, the block hash changed, or the matching entry lacks `effect: "delayed"`.

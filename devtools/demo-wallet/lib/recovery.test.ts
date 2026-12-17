@@ -63,7 +63,7 @@ describe("recovery rules", () => {
     expect(brokenRecoveryRule(2, "1", context)?.refusal).toBe("INVALID_TRIPLET_INDEX");
     expect(brokenRecoveryRule(0, "1", context)?.refusal).toBe("SIGNATURE_COUNT_MISMATCH");
     expect(brokenRecoveryRule(1, "11", context)?.refusal).toBe("PRIORITY_ABOVE_CAP");
-    expect(expectRecoveryAnswer(1, "1", context, false, false).refusals).toEqual(["BALANCE_NOT_COVERED"]);
+    expect(expectRecoveryAnswer(1, "1", context, false, false).refusals).toEqual(["INSUFFICIENT_FUNDS"]);
     // A change waits: the recovery, a change too, replaces it under the same rules as an owner's.
     const waiting = { proposedConfig: policy, tripletIndex: 0, requestedAt: 1_900, expectedActivationAt: 2_500 };
     expect(brokenRecoveryRule(1, "1", { ...context, pending: { ...waiting, ownDueAt: 2_500 } })?.refusal)

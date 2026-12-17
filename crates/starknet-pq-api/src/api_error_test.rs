@@ -96,22 +96,22 @@ fn errors() -> Vec<(ApiError, i32, &'static str, Option<Value>)> {
             None,
         ),
         (
-            ApiError::NonceExpired {
+            ApiError::NonceTooLow {
                 expected_nonce: Nonce(4),
             },
             10,
-            "NONCE_EXPIRED",
+            "NONCE_TOO_LOW",
             Some(json!({"expected_nonce":"4"})),
         ),
         (
-            ApiError::NonceAhead {
+            ApiError::NonceTooHigh {
                 expected_nonce: Nonce(7),
             },
             11,
-            "NONCE_AHEAD",
+            "NONCE_TOO_HIGH",
             Some(json!({"expected_nonce":"7"})),
         ),
-        (ApiError::BalanceNotCovered, 12, "BALANCE_NOT_COVERED", None),
+        (ApiError::InsufficientFunds, 12, "INSUFFICIENT_FUNDS", None),
         (
             ApiError::PriorityAboveCap {
                 priority: GasPrice(7),
@@ -172,9 +172,9 @@ fn errors() -> Vec<(ApiError, i32, &'static str, Option<Value>)> {
         (ApiError::PoolFull, 24, "POOL_FULL", None),
         (ApiError::WaitingFull, 25, "WAITING_FULL", None),
         (
-            ApiError::MarginNotMet { pool_tx_hash },
+            ApiError::ReplacementUnderpriced { pool_tx_hash },
             26,
-            "MARGIN_NOT_MET",
+            "REPLACEMENT_UNDERPRICED",
             Some(json!({"pool_tx_hash": format!("0x{}", "02".repeat(32))})),
         ),
         (

@@ -421,7 +421,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
         refused(api, &transfer(&api_node, 1, recipient_address, AMOUNT)).await,
         (
             11,
-            "NONCE_AHEAD".to_string(),
+            "NONCE_TOO_HIGH".to_string(),
             json!({"expected_nonce": "0"})
         )
     );
@@ -430,7 +430,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
         refused(api, &transfer(&api_node, 0, recipient_address, AMOUNT + 1)).await,
         (
             26,
-            "MARGIN_NOT_MET".to_string(),
+            "REPLACEMENT_UNDERPRICED".to_string(),
             json!({"pool_tx_hash": paid_hash})
         )
     );
@@ -460,7 +460,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
         refused(api, &signed(&api_node, no_recipient)).await,
         (
             26,
-            "MARGIN_NOT_MET".to_string(),
+            "REPLACEMENT_UNDERPRICED".to_string(),
             json!({"pool_tx_hash": paid_hash})
         )
     );
@@ -724,7 +724,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
         refused(api, &transfer(&api_node, 0, recipient_address, AMOUNT + 7)).await,
         (
             10,
-            "NONCE_EXPIRED".to_string(),
+            "NONCE_TOO_LOW".to_string(),
             json!({"expected_nonce": "1"})
         )
     );
@@ -734,7 +734,7 @@ async fn a_transfer_sent_through_the_api_is_pooled_included_and_refused_by_code(
             &transfer(&api_node, 1, recipient_address, FUNDED_BALANCE)
         )
         .await,
-        (12, "BALANCE_NOT_COVERED".to_string(), Value::Null)
+        (12, "INSUFFICIENT_FUNDS".to_string(), Value::Null)
     );
     // A transaction the node never saw.
     assert_eq!(

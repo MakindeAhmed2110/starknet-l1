@@ -297,7 +297,7 @@ describe("lookupIncoming of a transfer that waited", () => {
   // Block 3 includes a payment to `me` that waits, beside one paid at once; block 9 releases it.
   const waiting: BlockTx = { ...tx("0x03", other, [[me, "7"], [faucet, "1"]]), effect: "delayed" };
   const including = block(3, [waiting, tx("0x04", faucet, [[me, "2"]])]);
-  const releasing = (outcome: "accepted" | "rejected") => ({
+  const releasing = (outcome: "released" | "dropped") => ({
     ...block(9, []),
     releases: [{ hash: "0x03", outcome }],
   });
@@ -305,7 +305,7 @@ describe("lookupIncoming of a transfer that waited", () => {
 
   it("keeps positions and received amounts when other bodies are missing", () => {
     const paid = tx("0x09", faucet, [[me, "4"]]);
-    const partial = { ...releasing("accepted"), txHashes: ["0x08", paid.hash], transactions: [null, paid] };
+    const partial = { ...releasing("released"), txHashes: ["0x08", paid.hash], transactions: [null, paid] };
     const origins = new Map([[waiting.hash, { height: including.height, hash: including.hash }]]);
     const direct = { txHash: paid.hash, sender: faucet, amount: "4", height: 9, position: 1 };
     expect(blockStats(partial, undefined)).toMatchObject({ txs: 2, transfers: undefined, valueMoved: undefined, senders: undefined });
@@ -327,35 +327,35 @@ describe("lookupIncoming of a transfer that waited", () => {
 
   it("names the sender and amount from the block that includes it, once that is read", () => {
     const origins = new Map([[waiting.hash, { height: including.height, hash: including.hash }]]);
-    expect(lookupIncoming(change, held(releasing("accepted"), including), 12, new Set(), me, new Set(), origins)).toEqual([
+    expect(lookupIncoming(change, held(releasing("released"), including), 12, new Set(), me, new Set(), origins)).toEqual([
       { txHash: "0x03", sender: other, amount: "7", height: 3, position: 0, releasedAt: 9 },
     ]);
-    expect(releasedHashes([releasing("accepted")], new Set())).toEqual(["0x03"]);
+    expect(releasedHashes([releasing("released")], new Set())).toEqual(["0x03"]);
     // Until the including height is known, and then its block read.
-    expect(lookupIncoming(change, held(releasing("accepted"), including), 12, new Set(), me, new Set())).toBe("reading");
-    expect(lookupIncoming(change, held(releasing("accepted")), 12, new Set(), me, new Set(), origins)).toBe("reading");
+    expect(lookupIncoming(change, held(releasing("released"), including), 12, new Set(), me, new Set())).toBe("reading");
+    expect(lookupIncoming(change, held(releasing("released")), 12, new Set(), me, new Set(), origins)).toBe("reading");
     // The block at that height has no such transaction, as after a reorganization: that release
     // is left out, and the change's other transfers still show.
-    expect(lookupIncoming(change, held(releasing("accepted"), block(3, [])), 12, new Set(), me, new Set(), origins)).toEqual(
+    expect(lookupIncoming(change, held(releasing("released"), block(3, [])), 12, new Set(), me, new Set(), origins)).toEqual(
       [],
     );
-    const alsoPaid = { ...releasing("accepted"), transactions: [tx("0x09", faucet, [[me, "4"]])] };
+    const alsoPaid = { ...releasing("released"), transactions: [tx("0x09", faucet, [[me, "4"]])] };
     expect(lookupIncoming(change, held(alsoPaid, block(3, [])), 12, new Set(), me, new Set(), origins)).toEqual([
       { txHash: "0x09", sender: faucet, amount: "4", height: 9, position: 0 },
     ]);
     // Its bodies are not held.
     const bare = { ...including, transactions: undefined };
-    expect(lookupIncoming(change, held(releasing("accepted"), bare), 12, new Set(), me, new Set(), origins)).toBe(
+    expect(lookupIncoming(change, held(releasing("released"), bare), 12, new Set(), me, new Set(), origins)).toBe(
       "no bodies",
     );
   });
 
-  it("skips rejections and local rows before lookup, then checks the original sender", () => {
-    expect(releasedHashes([releasing("rejected")], new Set())).toEqual([]);
-    const accepted = releasing("accepted");
-    expect(releasedHashes([accepted], new Set(["0x03"]))).toEqual([]);
+  it("skips drops and local rows before lookup, then checks the original sender", () => {
+    expect(releasedHashes([releasing("dropped")], new Set())).toEqual([]);
+    const released = releasing("released");
+    expect(releasedHashes([released], new Set(["0x03"]))).toEqual([]);
     const self = block(3, [{ ...waiting, sender: me }]);
-    expect(lookupIncoming(change, held(accepted, self), 12, new Set(), me, new Set(), new Map([[waiting.hash, { height: self.height, hash: self.hash }]]))).toEqual([]);
+    expect(lookupIncoming(change, held(released, self), 12, new Set(), me, new Set(), new Map([[waiting.hash, { height: self.height, hash: self.hash }]]))).toEqual([]);
   });
 });
 

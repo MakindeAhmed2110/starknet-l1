@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { NodeAnswer } from "./NodeAnswer";
 
-const refusal = { accepts: false, refusals: ["NONCE_AHEAD"], text: "Refused: the nonce is ahead of the account's." };
+const refusal = { accepts: false, refusals: ["NONCE_TOO_HIGH"], text: "Refused: the nonce is ahead of the account's." };
 
 describe("NodeAnswer", () => {
   afterEach(cleanup);
@@ -13,7 +13,7 @@ describe("NodeAnswer", () => {
     render(
       <NodeAnswer
         expectation={refusal}
-        answer={{ kind: "refused", reason: "ahead", code: "NONCE_AHEAD", expectedNonce: 3 }}
+        answer={{ kind: "refused", reason: "ahead", code: "NONCE_TOO_HIGH", expectedNonce: 3 }}
         fault="nonceAhead"
       />,
     );

@@ -113,7 +113,7 @@ refuses it when it is submitted, so the refusal is what there is to see.
   The node checks the nonce, selected row, required roles, pending changes,
   balance and any competing submission. Account reads
   show chain state only. A locally pending transaction might have left the pool, so a retry can
-  succeed or return `MARGIN_NOT_MET` with the competing hash. After sending, the sheet shows
+  succeed or return `REPLACEMENT_UNDERPRICED` with the competing hash. After sending, the sheet shows
   the node's answer against the prediction, and Activity keeps the fault
   with the transaction. An answer the rules do not give is worth a look: the bug is in the node or
   in the wallet.

@@ -224,25 +224,25 @@ describe("parsers, on the shapes docs/DEVNET.md lists", () => {
       delayed: { state: "waiting", releaseAt: 7, reason: undefined },
     });
     const release = { hash, height: "15", depth: "2" };
-    const rejected = { ...delayed, outcome: "rejected", reason: "insufficient_funds", release_block: release };
-    expect(parseStatus({ inclusion, delayed: rejected })).toEqual({
+    const dropped = { ...delayed, outcome: "dropped", reason: "insufficient_funds", release_block: release };
+    expect(parseStatus({ inclusion, delayed: dropped })).toEqual({
       ...included,
       delayed: { state: "dropped", reason: "insufficient_funds", releaseAt: 7, blockHeight: 15 },
     });
-    expect(() => parseStatus({ inclusion, delayed: { ...rejected, release_block: 7 } })).toThrow(
+    expect(() => parseStatus({ inclusion, delayed: { ...dropped, release_block: 7 } })).toThrow(
       "the node's release block is not an object",
     );
     for (const invalid of [
-      { ...rejected, release_block: { depth: "2" } },
-      { ...rejected, release_block: { height: "-1" } },
-      { ...rejected, release_block: { height: 15 } },
-      { ...rejected, release_at: 7 },
-      { ...rejected, release_at: "07" },
-      { ...rejected, reason: null },
-      { ...rejected, outcome: "accepted" },
-      { ...rejected, release_block: null },
-      { ...rejected, outcome: "bounced", reason: null },
-      { ...rejected, reason: "unknown" },
+      { ...dropped, release_block: { depth: "2" } },
+      { ...dropped, release_block: { height: "-1" } },
+      { ...dropped, release_block: { height: 15 } },
+      { ...dropped, release_at: 7 },
+      { ...dropped, release_at: "07" },
+      { ...dropped, reason: null },
+      { ...dropped, outcome: "released" },
+      { ...dropped, release_block: null },
+      { ...dropped, outcome: "bounced", reason: null },
+      { ...dropped, reason: "unknown" },
     ]) {
       expect(() => parseStatus({ inclusion, delayed: invalid })).toThrow(NodeApiError);
     }
@@ -318,30 +318,30 @@ describe("NodeApi", () => {
 
   it("takes a refusal as an answer, with its name and fields", async () => {
     const expired = nodeFetch(() => ({
-      error: { code: 10, message: "NONCE_EXPIRED", data: { expected_nonce: "7" } },
+      error: { code: 10, message: "NONCE_TOO_LOW", data: { expected_nonce: "7" } },
     }));
     expect(await new NodeApi(endpoint, expired.fetchImpl).submit("0x00")).toEqual({
       kind: "refused",
-      reason: "the account already used this nonce: its next is 7 (NONCE_EXPIRED)",
-      code: "NONCE_EXPIRED",
+      reason: "the account already used this nonce: its next is 7 (NONCE_TOO_LOW)",
+      code: "NONCE_TOO_LOW",
       expectedNonce: 7,
     });
     // A nonce that is not a canonical decimal string is left out of the outcome and of its text.
     const numberNonce = nodeFetch(() => ({
-      error: { code: 10, message: "NONCE_EXPIRED", data: { expected_nonce: 7 } },
+      error: { code: 10, message: "NONCE_TOO_LOW", data: { expected_nonce: 7 } },
     }));
     expect(await new NodeApi(endpoint, numberNonce.fetchImpl).submit("0x00")).toEqual({
       kind: "refused",
-      reason: "the account already used this nonce: its next is (NONCE_EXPIRED)",
-      code: "NONCE_EXPIRED",
+      reason: "the account already used this nonce: its next is (NONCE_TOO_LOW)",
+      code: "NONCE_TOO_LOW",
     });
     const margin = nodeFetch(() => ({
-      error: { code: 26, message: "MARGIN_NOT_MET", data: { pool_tx_hash: hash } },
+      error: { code: 26, message: "REPLACEMENT_UNDERPRICED", data: { pool_tx_hash: hash } },
     }));
     expect(await new NodeApi(endpoint, margin.fetchImpl).submit("0x00")).toEqual({
       kind: "refused",
-      reason: "the account already has a transaction in the pool, and this one does not outbid it (MARGIN_NOT_MET)",
-      code: "MARGIN_NOT_MET",
+      reason: "the account already has a transaction in the pool, and this one does not outbid it (REPLACEMENT_UNDERPRICED)",
+      code: "REPLACEMENT_UNDERPRICED",
       poolTxHash: hash,
     });
     const refusal = async (error: { code: number; message: string; data?: unknown }) =>
@@ -375,12 +375,12 @@ describe("NodeApi", () => {
       reason: "the transaction does not decode (MALFORMED_TRANSACTION)",
       code: "MALFORMED_TRANSACTION",
     });
-    const ahead = nodeFetch(() => ({ error: { code: 11, message: "NONCE_AHEAD", data: { expected_nonce: "3" } } }));
+    const ahead = nodeFetch(() => ({ error: { code: 11, message: "NONCE_TOO_HIGH", data: { expected_nonce: "3" } } }));
     expect(await new NodeApi(endpoint, ahead.fetchImpl).submit("0x00")).toEqual({
       kind: "refused",
       reason:
-        "the nonce is ahead of the account's 3: an account has one transaction in flight at a time (NONCE_AHEAD)",
-      code: "NONCE_AHEAD",
+        "the nonce is ahead of the account's 3: an account has one transaction in flight at a time (NONCE_TOO_HIGH)",
+      code: "NONCE_TOO_HIGH",
       expectedNonce: 3,
     });
     const badParams = nodeFetch(() => ({
@@ -428,7 +428,7 @@ describe("NodeApi", () => {
       result: {
         inclusion: { hash, height: "12", position: 0, depth: "20" },
         delayed: {
-          outcome: "accepted", reason: null, release_at: "1000",
+          outcome: "released", reason: null, release_at: "1000",
           release_block: { height: "30", depth: "2" },
         },
       },
@@ -507,11 +507,11 @@ describe("NodeApi.submitSigned", () => {
       hash,
       where: "pool",
     });
-    const refused = nodeFetch(() => ({ error: { code: 12, message: "BALANCE_NOT_COVERED" } }));
+    const refused = nodeFetch(() => ({ error: { code: 12, message: "INSUFFICIENT_FUNDS" } }));
     expect(await new NodeApi(endpoint, refused.fetchImpl).submitSigned(raw, hash)).toEqual({
       kind: "refused",
-      reason: "the balance does not cover the most this transaction can cost (BALANCE_NOT_COVERED)",
-      code: "BALANCE_NOT_COVERED",
+      reason: "the balance does not cover the most this transaction can cost (INSUFFICIENT_FUNDS)",
+      code: "INSUFFICIENT_FUNDS",
     });
   });
 
@@ -804,16 +804,16 @@ describe("NodeApi.blocks", () => {
 
   it("reads final release hashes and outcomes in commitment order", () => {
     const release = (outcome: string) => ({ tx_hash: txHash, outcome });
-    const releases = ["accepted", "rejected"].map(release);
+    const releases = ["released", "dropped"].map(release);
     expect(parseBlock({ ...BLOCK_1, releases }).releases).toEqual([
-      { hash: txHash, outcome: "accepted" },
-      { hash: txHash, outcome: "rejected" },
+      { hash: txHash, outcome: "released" },
+      { hash: txHash, outcome: "dropped" },
     ]);
     expect(parseBlock({ ...BLOCK_1, releases: null }).releases).toBeUndefined();
     expect(() => parseBlock({ ...BLOCK_1, releases: [release("rescheduled")] })).toThrow(
       "the node's release outcome is not one the wallet knows: rescheduled",
     );
-    expect(() => parseBlock({ ...BLOCK_1, releases: [{ ...release("accepted"), tx_hash: "0x" + "12".repeat(40) }] })).toThrow(
+    expect(() => parseBlock({ ...BLOCK_1, releases: [{ ...release("released"), tx_hash: "0x" + "12".repeat(40) }] })).toThrow(
       "the node's released transaction hash is longer than 32 bytes",
     );
     // A list longer than any block's release gas pays for is refused before its entries are read.

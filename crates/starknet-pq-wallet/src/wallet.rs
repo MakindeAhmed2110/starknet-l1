@@ -120,7 +120,7 @@ pub enum OrderError {
     ChangePending,
     /// The balance does not cover the most the transaction can cost on top of the amounts of
     /// the account's delayed transfers that await their release.
-    BalanceNotCovered,
+    InsufficientFunds,
     /// The body breaks a rule of [`ActionBody::check`]: its priority is above its price, or
     /// its transfer list breaks a payment rule.
     InvalidBody(ActionBodyError),
@@ -174,7 +174,7 @@ impl fmt::Display for OrderError {
             ),
             Self::ChangePending => write!(formatter, "the account's config change is not due"),
             Self::InvalidBody(error) => error.fmt(formatter),
-            Self::BalanceNotCovered => {
+            Self::InsufficientFunds => {
                 write!(formatter, "the balance does not cover the transaction")
             }
             Self::SetupRequired => write!(
@@ -969,7 +969,7 @@ impl Wallet {
             Order::Pay(payment) => {
                 let transfers = combine_transfers(payment.transfers)?;
                 let total =
-                    total_amount(transfers.as_slice()).ok_or(OrderError::BalanceNotCovered)?;
+                    total_amount(transfers.as_slice()).ok_or(OrderError::InsufficientFunds)?;
                 (
                     Action::Transfer(first, transfers),
                     total,
@@ -1087,13 +1087,13 @@ impl Wallet {
             // The body's encoding is fixed-width, so its gas does not depend on the amount:
             // the stand-in's most is the transfer's. The overdraft is meant to spend the
             // amounts promised to the account's waiting transfers.
-            let most_fees = max_fee(max_gas, price).ok_or(OrderError::BalanceNotCovered)?;
+            let most_fees = max_fee(max_gas, price).ok_or(OrderError::InsufficientFunds)?;
             let amount = entry
                 .record
                 .balance
                 .checked_sub(most_fees)
                 .filter(|amount| *amount > Amount(0))
-                .ok_or(OrderError::BalanceNotCovered)?;
+                .ok_or(OrderError::InsufficientFunds)?;
             body.payload = Action::Transfer(first, one_transfer(recipient, amount));
             (amount, Some(Amount(0)))
         } else {
@@ -1107,7 +1107,7 @@ impl Wallet {
             .and_then(|(max_cost, promised)| max_cost.checked_add(promised));
         match needed {
             Some(needed) if needed <= entry.record.balance => {}
-            _ => return Err(OrderError::BalanceNotCovered),
+            _ => return Err(OrderError::InsufficientFunds),
         }
         Ok(UnsignedOrder {
             body,
@@ -1290,7 +1290,7 @@ fn combine_transfers(transfers: Transfers) -> Result<Transfers, OrderError> {
         let total = totals.entry(transfer.recipient).or_insert(Amount(0));
         *total = total
             .checked_add(transfer.amount)
-            .ok_or(OrderError::BalanceNotCovered)?;
+            .ok_or(OrderError::InsufficientFunds)?;
     }
     let entries = totals
         .into_iter()

@@ -249,7 +249,7 @@ fn test_an_included_transfer_that_waits_shows_where_it_stands() {
                 block_hash: BlockHash(Digest([9; 32])),
                 height: Height(9),
             },
-            json!({"outcome": "accepted", "reason": null, "release_at": "1764750120",
+            json!({"outcome": "released", "reason": null, "release_at": "1764750120",
                 "release_block": {"hash": hex_of(9), "height": "9", "depth": "2"}}),
         ),
         (
@@ -258,7 +258,7 @@ fn test_an_included_transfer_that_waits_shows_where_it_stands() {
                 block_hash: BlockHash(Digest([9; 32])),
                 height: Height(9),
             },
-            json!({"outcome": "rejected", "reason": "insufficient_funds",
+            json!({"outcome": "dropped", "reason": "insufficient_funds",
                 "release_at": "1764750120", "release_block": {"hash": hex_of(9), "height": "9", "depth": "2"}}),
         ),
         (
@@ -267,7 +267,7 @@ fn test_an_included_transfer_that_waits_shows_where_it_stands() {
                 block_hash: BlockHash(Digest([9; 32])),
                 height: Height(9),
             },
-            json!({"outcome": "rejected", "reason": "canceled", "release_at": "1764750120",
+            json!({"outcome": "dropped", "reason": "canceled", "release_at": "1764750120",
                 "release_block": {"hash": hex_of(9), "height": "9", "depth": "2"}}),
         ),
     ];
@@ -609,9 +609,9 @@ fn test_a_block_lists_only_final_releases_in_commitment_order_when_asked() {
     // Asked for, and held: each in order, with what became of it.
     let mut with = without.clone();
     with["releases"] = json!([
-        {"tx_hash": hex_of(0xd1), "outcome": "accepted"},
-        {"tx_hash": hex_of(0xd3), "outcome": "rejected"},
-        {"tx_hash": hex_of(0xd4), "outcome": "rejected"},
+        {"tx_hash": hex_of(0xd1), "outcome": "released"},
+        {"tx_hash": hex_of(0xd3), "outcome": "dropped"},
+        {"tx_hash": hex_of(0xd4), "outcome": "dropped"},
     ]);
     assert_eq!(
         serde_json::to_value(BlockResult::new(&contents(Ok(Some(releases))), RELEASES).unwrap())
@@ -1206,7 +1206,7 @@ fn test_no_result_writes_an_integer_wider_than_32_bits_as_a_json_number() {
         }])
     };
     let errors = [
-        ApiError::NonceExpired {
+        ApiError::NonceTooLow {
             expected_nonce: Nonce(u64::MAX),
         },
         ApiError::ChangeReplacementTooEarly {

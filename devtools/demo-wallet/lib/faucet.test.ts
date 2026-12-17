@@ -76,11 +76,11 @@ describe("isFaucetBusy", () => {
   });
 
   it("reads the refusal code when the node gives one", () => {
-    expect(isFaucetBusy({ kind: "refused", reason: "anything", code: "NONCE_EXPIRED" })).toBe(true);
-    expect(isFaucetBusy({ kind: "refused", reason: "anything", code: "NONCE_AHEAD" })).toBe(true);
-    expect(isFaucetBusy({ kind: "refused", reason: "anything", code: "MARGIN_NOT_MET" })).toBe(true);
+    expect(isFaucetBusy({ kind: "refused", reason: "anything", code: "NONCE_TOO_LOW" })).toBe(true);
+    expect(isFaucetBusy({ kind: "refused", reason: "anything", code: "NONCE_TOO_HIGH" })).toBe(true);
+    expect(isFaucetBusy({ kind: "refused", reason: "anything", code: "REPLACEMENT_UNDERPRICED" })).toBe(true);
     expect(isFaucetBusy({ kind: "refused", reason: "nonce", code: "INVALID_SIGNATURE" })).toBe(false);
-    expect(isFaucetBusy({ kind: "refused", reason: "pool", code: "BALANCE_NOT_COVERED" })).toBe(false);
+    expect(isFaucetBusy({ kind: "refused", reason: "pool", code: "INSUFFICIENT_FUNDS" })).toBe(false);
     expect(isFaucetBusy({ kind: "refused", reason: "pool", code: "POOL_FULL" })).toBe(false);
   });
 

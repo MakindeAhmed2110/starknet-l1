@@ -139,21 +139,21 @@ describe("expectAnswer", () => {
     const exact = { waits: true, balanceAfter: "0" };
     expect(expectAnswer("amountAboveBalance", payment, context, exact).accepts).toBe(true);
     const short = { waits: true, balanceAfter: null };
-    expect(expectAnswer("amountAboveBalance", payment, context, short).refusals).toEqual(["BALANCE_NOT_COVERED"]);
+    expect(expectAnswer("amountAboveBalance", payment, context, short).refusals).toEqual(["INSUFFICIENT_FUNDS"]);
   });
 
   it("gives each fault the refusal the node's first failing check names", () => {
     expect(expected("none")).toBe("accepted");
-    expect(expected("none", context, false)).toBe("BALANCE_NOT_COVERED");
-    expect(expected("amountAboveBalance", context, false)).toBe("BALANCE_NOT_COVERED");
+    expect(expected("none", context, false)).toBe("INSUFFICIENT_FUNDS");
+    expect(expected("amountAboveBalance", context, false)).toBe("INSUFFICIENT_FUNDS");
     expect(expected("zeroAmount")).toBe("ZERO_TRANSFER_AMOUNT");
     expect(expected("priorityAbovePrice")).toBe("PRIORITY_ABOVE_PRICE");
-    expect(expected("spentNonce")).toBe("NONCE_EXPIRED");
-    expect(expected("nonceAhead")).toBe("NONCE_AHEAD");
+    expect(expected("spentNonce")).toBe("NONCE_TOO_LOW");
+    expect(expected("nonceAhead")).toBe("NONCE_TOO_HIGH");
     expect(expected("badSignature")).toBe("INVALID_SIGNATURE");
     expect(expected("truncated")).toBe("MALFORMED_TRANSACTION");
     expect(expected("trailingByte")).toBe("MALFORMED_TRANSACTION");
-    expect(expected("replaceNotOutbid", { ...context, hasPending: true })).toBe("accepted or MARGIN_NOT_MET");
+    expect(expected("replaceNotOutbid", { ...context, hasPending: true })).toBe("accepted or REPLACEMENT_UNDERPRICED");
     expect(expected("withoutGuardian", { ...context, hasGuardian: true })).toBe("SIGNATURE_COUNT_MISMATCH");
     expect(expected("none", { ...context, transfersBlocked: true })).toBe("TRANSFER_BLOCKED");
   });
@@ -163,7 +163,7 @@ describe("expectAnswer", () => {
     // The row's required signatures are checked before the pending change.
     expect(expected("withoutGuardian", guarded, false)).toBe("SIGNATURE_COUNT_MISMATCH");
     expect(expected("none", guarded, false)).toBe("TRANSFER_BLOCKED");
-    expect(expectAnswer("withoutGuardian", { ...request, nonce: 5 }, guarded, immediate(false)).refusals).toEqual(["NONCE_AHEAD"]);
+    expect(expectAnswer("withoutGuardian", { ...request, nonce: 5 }, guarded, immediate(false)).refusals).toEqual(["NONCE_TOO_HIGH"]);
   });
 
   it("takes a price below the base price into the pool, where it waits", () => {
@@ -187,20 +187,20 @@ describe("expectAnswer", () => {
     // The node checks the priority, which the body holds before its transfers, first.
     const priorityAndZero = { ...zeroAndSpent, priority: "3" };
     expect(expectAnswer("zeroAmount", priorityAndZero, context, immediate(false)).refusals).toEqual(["PRIORITY_ABOVE_PRICE"]);
-    expect(expectAnswer("none", { ...request, nonce: 3 }, context, immediate(false)).refusals).toEqual(["NONCE_EXPIRED"]);
+    expect(expectAnswer("none", { ...request, nonce: 3 }, context, immediate(false)).refusals).toEqual(["NONCE_TOO_LOW"]);
     expect(expectAnswer("none", request, { ...context, hasPending: true }, immediate(false)).refusals).toEqual([
-      "BALANCE_NOT_COVERED",
+      "INSUFFICIENT_FUNDS",
     ]);
   });
 
   it("cannot tell whether a transfer outbids the pool transaction it does not know", () => {
     const pooled = { ...context, hasPending: true };
-    expect(expected("none", pooled)).toBe("accepted or MARGIN_NOT_MET");
+    expect(expected("none", pooled)).toBe("accepted or REPLACEMENT_UNDERPRICED");
     expect(expected("badSignature", pooled)).toBe("INVALID_SIGNATURE");
     // A locally pending transaction might have left the pool.
-    expect(expected("priceBelowBase", { ...pooled, nextBasePrice: "1" })).toBe("accepted or MARGIN_NOT_MET");
-    expect(expected("priceBelowBase", { ...pooled, nextBasePrice: "7" })).toBe("accepted or MARGIN_NOT_MET");
-    expect(expectAnswer("none", { ...request, priority: "0" }, pooled, immediate(true)).refusals).toEqual(["MARGIN_NOT_MET"]);
+    expect(expected("priceBelowBase", { ...pooled, nextBasePrice: "1" })).toBe("accepted or REPLACEMENT_UNDERPRICED");
+    expect(expected("priceBelowBase", { ...pooled, nextBasePrice: "7" })).toBe("accepted or REPLACEMENT_UNDERPRICED");
+    expect(expectAnswer("none", { ...request, priority: "0" }, pooled, immediate(true)).refusals).toEqual(["REPLACEMENT_UNDERPRICED"]);
   });
 });
 
@@ -223,8 +223,8 @@ describe("answerMatches", () => {
   const refusedAs = (code: string | undefined) => ({ kind: "refused" as const, reason: "", code });
   it("matches an accepted or refused answer against the expectation, and a lost one against nothing", () => {
     const balance = expectAnswer("none", request, context, immediate(false));
-    expect(answerMatches(balance, refusedAs("BALANCE_NOT_COVERED"))).toBe(true);
-    expect(answerMatches(balance, refusedAs("NONCE_AHEAD"))).toBe(false);
+    expect(answerMatches(balance, refusedAs("INSUFFICIENT_FUNDS"))).toBe(true);
+    expect(answerMatches(balance, refusedAs("NONCE_TOO_HIGH"))).toBe(false);
     expect(answerMatches(balance, refusedAs(undefined))).toBe(false);
     expect(answerMatches(balance, { kind: "accepted", hash: "0x01", where: "pool" })).toBe(false);
     const accepted = expectAnswer("none", request, context, immediate(true));

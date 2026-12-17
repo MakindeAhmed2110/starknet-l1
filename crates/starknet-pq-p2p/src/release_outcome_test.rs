@@ -22,11 +22,11 @@ fn final_release(byte: u8, outcome: ReleaseOutcome) -> FinalRelease {
 
 fn five_outcomes() -> Vec<FinalRelease> {
     vec![
-        final_release(1, ReleaseOutcome::Accepted),
-        final_release(2, ReleaseOutcome::Rejected),
-        final_release(3, ReleaseOutcome::Rejected),
-        final_release(4, ReleaseOutcome::Accepted),
-        final_release(5, ReleaseOutcome::Accepted),
+        final_release(1, ReleaseOutcome::Released),
+        final_release(2, ReleaseOutcome::Dropped),
+        final_release(3, ReleaseOutcome::Dropped),
+        final_release(4, ReleaseOutcome::Released),
+        final_release(5, ReleaseOutcome::Released),
     ]
 }
 
@@ -48,7 +48,7 @@ fn test_final_release_is_a_hash_and_one_outcome_byte() {
             remaining: 0
         })
     );
-    for (tag, result) in [(0, ReleaseOutcome::Accepted), (1, ReleaseOutcome::Rejected)] {
+    for (tag, result) in [(0, ReleaseOutcome::Released), (1, ReleaseOutcome::Dropped)] {
         bytes.truncate(32);
         bytes.push(tag);
         let release = final_release(7, result);
@@ -86,7 +86,7 @@ fn test_an_entry_refuses_a_cut_hash_or_an_unknown_effect() {
 }
 
 #[test]
-fn test_reschedules_and_rejection_reasons_stay_local() {
+fn test_reschedules_and_drop_reasons_stay_local() {
     let entry = |byte, effect| ReleaseListEntry {
         tx_hash: tx_hash(byte),
         effect,
@@ -105,9 +105,9 @@ fn test_reschedules_and_rejection_reasons_stay_local() {
     assert_eq!(
         outcomes_of(&entries),
         [
-            final_release(3, ReleaseOutcome::Rejected),
-            final_release(1, ReleaseOutcome::Accepted),
-            final_release(4, ReleaseOutcome::Rejected),
+            final_release(3, ReleaseOutcome::Dropped),
+            final_release(1, ReleaseOutcome::Released),
+            final_release(4, ReleaseOutcome::Dropped),
         ]
     );
 }
@@ -165,7 +165,7 @@ fn test_the_commitment_of_no_outcome_is_the_constant_root_of_the_empty_list() {
 
 #[test]
 fn test_the_commitment_of_one_outcome_is_its_leaf() {
-    let released = final_release(1, ReleaseOutcome::Accepted);
+    let released = final_release(1, ReleaseOutcome::Released);
     assert_eq!(release_commitment(&[released]), leaf(&released));
     assert_eq!(
         release_commitment(&[released]).to_string(),
@@ -173,7 +173,7 @@ fn test_the_commitment_of_one_outcome_is_its_leaf() {
     );
     // The effect is under the root: the same transfer, dropped, has another.
     assert_ne!(
-        release_commitment(&[final_release(1, ReleaseOutcome::Rejected)]),
+        release_commitment(&[final_release(1, ReleaseOutcome::Dropped)]),
         release_commitment(&[released])
     );
     // And it is no leaf of a transaction list.
@@ -239,8 +239,8 @@ fn test_a_path_verifies_its_outcome_under_its_header_alone() {
         assert!(!path.verifies(&other_outcome, block_header.release_commitment));
         let other_effect = FinalRelease {
             outcome: match outcome.outcome {
-                ReleaseOutcome::Accepted => ReleaseOutcome::Rejected,
-                ReleaseOutcome::Rejected => ReleaseOutcome::Accepted,
+                ReleaseOutcome::Released => ReleaseOutcome::Dropped,
+                ReleaseOutcome::Dropped => ReleaseOutcome::Released,
             },
             ..*outcome
         };

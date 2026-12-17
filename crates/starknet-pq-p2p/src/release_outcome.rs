@@ -1,5 +1,5 @@
 //! The local list records every examination so disconnect can roll back status changes.
-//! Only final payments and rejections enter the header and the public release list.
+//! Only final payments and drops enter the header and the public release list.
 //! Nodes derive both lists from the parent state and block timestamp.
 
 use ledger_core::domain_tags::{RELEASE_EMPTY_TAG, RELEASE_LEAF_TAG, RELEASE_NODE_TAG};
@@ -93,16 +93,16 @@ impl Decode for ReleaseListEntry {
     }
 }
 
-/// The last byte of a release leaf. Both reasons for rejection have the same tag.
+/// The last byte of a release leaf. Both reasons for a drop have the same tag.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum ReleaseOutcome {
-    Accepted = 0,
-    Rejected = 1,
+    Released = 0,
+    Dropped = 1,
 }
 
 /// A release leaf encodes the original 32-byte transaction hash followed by one
-/// outcome byte (0 accepted, 1 rejected). See ACCOUNT_TX_DESIGN.md, section 4.3.
+/// outcome byte (0 released, 1 dropped). See ACCOUNT_TX_DESIGN.md, section 4.3.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct FinalRelease {
     pub tx_hash: TxHash,
@@ -120,8 +120,8 @@ impl Decode for FinalRelease {
     fn decode_from(reader: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let tx_hash = TxHash::decode_from(reader)?;
         let outcome = match reader.read_u8()? {
-            0 => ReleaseOutcome::Accepted,
-            1 => ReleaseOutcome::Rejected,
+            0 => ReleaseOutcome::Released,
+            1 => ReleaseOutcome::Dropped,
             tag => {
                 return Err(DecodeError::UnknownTag {
                     type_name: "ReleaseOutcome",
@@ -139,9 +139,9 @@ pub fn outcomes_of(entries: &[ReleaseListEntry]) -> Vec<FinalRelease> {
         .iter()
         .filter_map(|entry| {
             let outcome = match entry.effect {
-                ReleaseEffect::Released => ReleaseOutcome::Accepted,
+                ReleaseEffect::Released => ReleaseOutcome::Released,
                 ReleaseEffect::DroppedCanceled | ReleaseEffect::DroppedInsufficientFunds => {
-                    ReleaseOutcome::Rejected
+                    ReleaseOutcome::Dropped
                 }
                 ReleaseEffect::Rescheduled { .. } => return None,
             };

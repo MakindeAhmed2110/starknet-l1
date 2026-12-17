@@ -141,8 +141,8 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
         ) {
             Ok(outcome) => Ok(outcome.gas),
             Err(TxFailure::Nonce { expected, found }) if found < expected => Err(Refusal::Expired),
-            Err(TxFailure::Nonce { .. }) => Err(Refusal::NonceAhead),
-            Err(TxFailure::Balance) => Err(Refusal::BalanceNotCovered),
+            Err(TxFailure::Nonce { .. }) => Err(Refusal::NonceTooHigh),
+            Err(TxFailure::Balance) => Err(Refusal::InsufficientFunds),
             Err(failure) => Err(Refusal::RuleNotMet(failure)),
         }
     }
@@ -261,7 +261,7 @@ impl<S: Storage, R: ConsensusRules> Node<S, R> {
             )
             .map_err(|reason| match reason {
                 ReplacementRefusal::NotAllowed => Refusal::ReplacementNotAllowed,
-                ReplacementRefusal::MarginNotMet => Refusal::MarginNotMet,
+                ReplacementRefusal::Underpriced => Refusal::ReplacementUnderpriced,
             })?;
         Ok(Some(id))
     }

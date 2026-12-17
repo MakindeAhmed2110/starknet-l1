@@ -50,11 +50,11 @@ pub enum ApiError {
     /// The active policy has no row at the selected index for this action.
     InvalidTripletIndex,
     /// The account has already used this nonce.
-    NonceExpired { expected_nonce: Nonce },
+    NonceTooLow { expected_nonce: Nonce },
     /// The nonce exceeds the next one the account can use.
-    NonceAhead { expected_nonce: Nonce },
+    NonceTooHigh { expected_nonce: Nonce },
     /// The balance cannot cover the maximum fee and any principal due immediately.
-    BalanceNotCovered,
+    InsufficientFunds,
     /// The priority fee per gas exceeds the limit for this action.
     PriorityAboveCap { priority: GasPrice, cap: GasPrice },
     /// A transaction calculation exceeds its numeric range.
@@ -80,7 +80,7 @@ pub enum ApiError {
     /// The waiting cache has no room for the transaction.
     WaitingFull,
     /// The bid falls short of the fee increase required to replace a pooled transaction.
-    MarginNotMet { pool_tx_hash: Option<TxHash> },
+    ReplacementUnderpriced { pool_tx_hash: Option<TxHash> },
     /// The competing action or delay has precedence under the pool replacement rules.
     ReplacementNotAllowed { pool_tx_hash: Option<TxHash> },
     /// The requested head no longer matches the current chain head.
@@ -110,9 +110,9 @@ impl ApiError {
             Self::WrongSignatureScheme { .. } => 7,
             Self::RoleDisabled { .. } => 8,
             Self::InvalidTripletIndex => 9,
-            Self::NonceExpired { .. } => 10,
-            Self::NonceAhead { .. } => 11,
-            Self::BalanceNotCovered => 12,
+            Self::NonceTooLow { .. } => 10,
+            Self::NonceTooHigh { .. } => 11,
+            Self::InsufficientFunds => 12,
             Self::PriorityAboveCap { .. } => 13,
             Self::ArithmeticOverflow => 14,
             Self::ZeroTransferAmount => 16,
@@ -125,7 +125,7 @@ impl ApiError {
             Self::AlertLoweringTooEarly { .. } => 23,
             Self::PoolFull => 24,
             Self::WaitingFull => 25,
-            Self::MarginNotMet { .. } => 26,
+            Self::ReplacementUnderpriced { .. } => 26,
             Self::ReplacementNotAllowed { .. } => 27,
             Self::HeadMoved { .. } => 28,
             Self::SelfTransfer => 29,
@@ -147,9 +147,9 @@ impl ApiError {
             Self::WrongSignatureScheme { .. } => "WRONG_SIGNATURE_SCHEME",
             Self::RoleDisabled { .. } => "ROLE_DISABLED",
             Self::InvalidTripletIndex => "INVALID_TRIPLET_INDEX",
-            Self::NonceExpired { .. } => "NONCE_EXPIRED",
-            Self::NonceAhead { .. } => "NONCE_AHEAD",
-            Self::BalanceNotCovered => "BALANCE_NOT_COVERED",
+            Self::NonceTooLow { .. } => "NONCE_TOO_LOW",
+            Self::NonceTooHigh { .. } => "NONCE_TOO_HIGH",
+            Self::InsufficientFunds => "INSUFFICIENT_FUNDS",
             Self::PriorityAboveCap { .. } => "PRIORITY_ABOVE_CAP",
             Self::ArithmeticOverflow => "ARITHMETIC_OVERFLOW",
             Self::ZeroTransferAmount => "ZERO_TRANSFER_AMOUNT",
@@ -162,7 +162,7 @@ impl ApiError {
             Self::AlertLoweringTooEarly { .. } => "ALERT_LOWERING_TOO_EARLY",
             Self::PoolFull => "POOL_FULL",
             Self::WaitingFull => "WAITING_FULL",
-            Self::MarginNotMet { .. } => "MARGIN_NOT_MET",
+            Self::ReplacementUnderpriced { .. } => "REPLACEMENT_UNDERPRICED",
             Self::ReplacementNotAllowed { .. } => "REPLACEMENT_NOT_ALLOWED",
             Self::HeadMoved { .. } => "HEAD_MOVED",
             Self::SelfTransfer => "SELF_TRANSFER",
@@ -201,7 +201,7 @@ impl ApiError {
                 actual,
             } => Some(json!({"role":role,"expected":expected,"actual":actual})),
             Self::RoleDisabled { role } => Some(json!({"role":role})),
-            Self::NonceExpired { expected_nonce } | Self::NonceAhead { expected_nonce } => {
+            Self::NonceTooLow { expected_nonce } | Self::NonceTooHigh { expected_nonce } => {
                 Some(json!({"expected_nonce":expected_nonce}))
             }
             Self::PriorityAboveCap { priority, cap } => {
@@ -213,13 +213,14 @@ impl ApiError {
             Self::AlertLoweringTooEarly {
                 lowering_allowed_at,
             } => Some(json!({"lowering_allowed_at":DecimalU64(*lowering_allowed_at)})),
-            Self::MarginNotMet { pool_tx_hash } | Self::ReplacementNotAllowed { pool_tx_hash } => {
+            Self::ReplacementUnderpriced { pool_tx_hash }
+            | Self::ReplacementNotAllowed { pool_tx_hash } => {
                 Some(json!({"pool_tx_hash":pool_tx_hash}))
             }
             Self::HeadMoved { head } => Some(json!({"head":head})),
             Self::MalformedTransaction
             | Self::InvalidTripletIndex
-            | Self::BalanceNotCovered
+            | Self::InsufficientFunds
             | Self::ArithmeticOverflow
             | Self::ZeroTransferAmount
             | Self::SelfTransfer

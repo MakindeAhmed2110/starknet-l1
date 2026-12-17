@@ -192,15 +192,15 @@ export function expectActionAnswer(checks: ActionChecks): Expectation {
   if (checks.bytes === "malformed") return refused("MALFORMED_TRANSACTION", "Refused: the bytes do not decode.");
   if (checks.beforeNonce !== undefined) return checks.beforeNonce;
   if (checks.bytes === "badSignature") return refused("INVALID_SIGNATURE", "Refused: the signature does not verify.");
-  if (checks.sentNonce < checks.accountNonce) return refused("NONCE_EXPIRED", "Refused: the account already used this nonce.");
-  if (checks.sentNonce > checks.accountNonce) return refused("NONCE_AHEAD", "Refused: the nonce is ahead of the account's.");
+  if (checks.sentNonce < checks.accountNonce) return refused("NONCE_TOO_LOW", "Refused: the account already used this nonce.");
+  if (checks.sentNonce > checks.accountNonce) return refused("NONCE_TOO_HIGH", "Refused: the nonce is ahead of the account's.");
   if (checks.rule !== undefined) return checks.rule;
-  if (!checks.covered) return refused("BALANCE_NOT_COVERED", `Refused: the balance does not cover ${checks.balanceCovers}.`);
+  if (!checks.covered) return refused("INSUFFICIENT_FUNDS", `Refused: the balance does not cover ${checks.balanceCovers}.`);
   if (checks.hasPending) {
     return {
       accepts: true,
-      refusals: ["MARGIN_NOT_MET"],
-      text: "The earlier submission may still be in the pool. Expect acceptance or MARGIN_NOT_MET.",
+      refusals: ["REPLACEMENT_UNDERPRICED"],
+      text: "The earlier submission may still be in the pool. Expect acceptance or REPLACEMENT_UNDERPRICED.",
     };
   }
   return checks.accepted ?? { accepts: true, refusals: [], text: "Accepted." };

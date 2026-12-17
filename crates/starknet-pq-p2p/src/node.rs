@@ -273,14 +273,14 @@ pub enum Refusal {
     Expired,
     /// The nonce is above the account's. An account has a single live transaction, the one
     /// with its next nonce; its wallet sends the following one after that one is included.
-    NonceAhead,
-    BalanceNotCovered,
+    NonceTooHigh,
+    InsufficientFunds,
     /// A new admission cannot make enough room by evicting lower-paying transactions,
     /// a replacement would exceed the byte limit, or a new authorization of a waiting
     /// copy needs a slot and none is free.
     PoolFull,
     /// Both fee bumps are attainable but the bid falls short.
-    MarginNotMet,
+    ReplacementUnderpriced,
     /// The action ranks lower or the required bump cannot fit the cap.
     ReplacementNotAllowed,
     /// A verified transaction that is not the pool's had no room left in `waiting`.

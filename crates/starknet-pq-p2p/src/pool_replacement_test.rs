@@ -40,7 +40,7 @@ fn test_ties_need_both_bumps_and_the_priority_floor_must_be_attainable() {
         for (price, tip) in [(111, 11), (112, 10)] {
             assert_eq!(
                 bid(action, price, tip).replaces(pooled, 10, CAPS),
-                Err(ReplacementRefusal::MarginNotMet)
+                Err(ReplacementRefusal::Underpriced)
             );
         }
         assert_eq!(bid(action, 112, 11).replaces(pooled, 10, CAPS), Ok(()));

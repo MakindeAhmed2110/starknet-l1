@@ -147,7 +147,7 @@ export interface BlockTx {
 }
 
 /** What a block's release phase did with a delayed transfer, as spq_getBlock names it. */
-export const RELEASE_OUTCOMES = ["accepted", "rejected"] as const;
+export const RELEASE_OUTCOMES = ["released", "dropped"] as const;
 
 /** A final release in commitment order. The inclusion block identifies the sender. */
 export interface BlockRelease {
@@ -208,9 +208,9 @@ export const REFUSAL_NAMES: Readonly<Record<number, string>> = {
   7: "WRONG_SIGNATURE_SCHEME",
   8: "ROLE_DISABLED",
   9: "INVALID_TRIPLET_INDEX",
-  10: "NONCE_EXPIRED",
-  11: "NONCE_AHEAD",
-  12: "BALANCE_NOT_COVERED",
+  10: "NONCE_TOO_LOW",
+  11: "NONCE_TOO_HIGH",
+  12: "INSUFFICIENT_FUNDS",
   13: "PRIORITY_ABOVE_CAP",
   14: "ARITHMETIC_OVERFLOW",
   16: "ZERO_TRANSFER_AMOUNT",
@@ -223,7 +223,7 @@ export const REFUSAL_NAMES: Readonly<Record<number, string>> = {
   23: "ALERT_LOWERING_TOO_EARLY",
   24: "POOL_FULL",
   25: "WAITING_FULL",
-  26: "MARGIN_NOT_MET",
+  26: "REPLACEMENT_UNDERPRICED",
   27: "REPLACEMENT_NOT_ALLOWED",
   28: "HEAD_MOVED",
   29: "SELF_TRANSFER",
@@ -243,11 +243,11 @@ export type SubmitOutcome =
   | {
       kind: "refused";
       reason: string;
-      /** The refusal's name, such as NONCE_AHEAD; `undefined` for a code the wallet does not know. */
+      /** The refusal's name, such as NONCE_TOO_HIGH; `undefined` for a code the wallet does not know. */
       code: string | undefined;
-      /** The nonce the account is at, for NONCE_EXPIRED and NONCE_AHEAD. */
+      /** The nonce the account is at, for NONCE_TOO_LOW and NONCE_TOO_HIGH. */
       expectedNonce?: number;
-      /** The account's transaction in the pool, for MARGIN_NOT_MET. */
+      /** The account's transaction in the pool, for REPLACEMENT_UNDERPRICED. */
       poolTxHash?: string;
     };
 
@@ -630,15 +630,15 @@ function refusalText(code: string | undefined, message: string, data: Record<str
       return `the priority is above the price (${code})`;
     case "ZERO_TRANSFER_AMOUNT":
       return `each transfer must have a positive amount (${code})`;
-    case "NONCE_EXPIRED":
+    case "NONCE_TOO_LOW":
       return `the account already used this nonce: its next is${nonceText} (${code})`;
-    case "NONCE_AHEAD":
+    case "NONCE_TOO_HIGH":
       return `the nonce is ahead of the account's${nonceText}: an account has one transaction in flight at a time (${code})`;
-    case "BALANCE_NOT_COVERED":
+    case "INSUFFICIENT_FUNDS":
       return `the balance does not cover the most this transaction can cost (${code})`;
     case "POOL_FULL":
       return `the node's pool is full and this transaction pays too little to enter it (${code})`;
-    case "MARGIN_NOT_MET":
+    case "REPLACEMENT_UNDERPRICED":
       return `the account already has a transaction in the pool, and this one does not outbid it (${code})`;
     case "WAITING_FULL":
       return `the node has no room to keep this transaction until it can enter the pool (${code})`;
@@ -939,13 +939,13 @@ function parseDelayed(value: unknown): DelayedStatus | undefined {
   }
   const outcome = asName(record.outcome, RELEASE_OUTCOMES, "release outcome");
   const block = asRecord(releaseBlock, "release block");
-  if (outcome === "accepted" && record.reason !== null) {
-    throw new NodeApiError(-32603, "the accepted transfer has a rejection reason", value);
+  if (outcome === "released" && record.reason !== null) {
+    throw new NodeApiError(-32603, "the released transfer has a drop reason", value);
   }
   return {
-    state: outcome === "accepted" ? "released" : "dropped",
-    reason: outcome === "rejected"
-      ? asName(record.reason, ["canceled", "insufficient_funds"] as const, "rejection reason")
+    state: outcome,
+    reason: outcome === "dropped"
+      ? asName(record.reason, ["canceled", "insufficient_funds"] as const, "drop reason")
       : undefined,
     releaseAt,
     blockHeight: asDecimalNumber(block.height, "release height"),

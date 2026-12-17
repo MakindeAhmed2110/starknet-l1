@@ -183,7 +183,7 @@ describe("describeSent", () => {
       ),
     ).toBe("In block 18,442, 4 deep");
     expect(
-      describeSent(sent("0x1", { answer: { kind: "refused", reason: "nonce 6 is expired", code: "NONCE_EXPIRED" } })),
+      describeSent(sent("0x1", { answer: { kind: "refused", reason: "nonce 6 is expired", code: "NONCE_TOO_LOW" } })),
     ).toBe("Refused: nonce 6 is expired");
   });
 });

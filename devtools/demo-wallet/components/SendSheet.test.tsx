@@ -360,7 +360,7 @@ describe("SendSheet with the checks off", () => {
     const submitted: string[] = [];
     const onSent = renderSheet(
       { previewAction, signAction },
-      node(new Set(), { error: { code: 12, message: "BALANCE_NOT_COVERED", data: null }, submitted }),
+      node(new Set(), { error: { code: 12, message: "INSUFFICIENT_FUNDS", data: null }, submitted }),
       vi.fn(),
       true,
     );
@@ -371,9 +371,9 @@ describe("SendSheet with the checks off", () => {
 
     await screen.findByText("As expected");
     expect(submitted).toEqual([signed.raw]);
-    expect(screen.getByText("BALANCE_NOT_COVERED")).toBeDefined();
+    expect(screen.getByText("INSUFFICIENT_FUNDS")).toBeDefined();
     const entry = onSent.mock.calls[0]?.[0] as SentTransaction;
-    expect(entry.answer).toMatchObject({ kind: "refused", code: "BALANCE_NOT_COVERED" });
+    expect(entry.answer).toMatchObject({ kind: "refused", code: "INSUFFICIENT_FUNDS" });
     expect(entry.fault).toBeUndefined();
   });
 
@@ -413,7 +413,7 @@ describe("SendSheet with the checks off", () => {
     const signAction = vi.fn<SignerClient["signAction"]>().mockResolvedValue(signed);
     renderSheet(
       { previewAction, signAction },
-      node(new Set(), { error: { code: 12, message: "BALANCE_NOT_COVERED", data: null } }),
+      node(new Set(), { error: { code: 12, message: "INSUFFICIENT_FUNDS", data: null } }),
       vi.fn(),
       true,
     );
@@ -434,7 +434,7 @@ describe("SendSheet with the checks off", () => {
     const previewAction = vi.fn<SignerClient["previewAction"]>().mockResolvedValue(short);
     renderSheet(
       { previewAction },
-      node(new Set(), { error: { code: 12, message: "BALANCE_NOT_COVERED", data: null } }),
+      node(new Set(), { error: { code: 12, message: "INSUFFICIENT_FUNDS", data: null } }),
       vi.fn(),
       true,
     );
@@ -462,7 +462,7 @@ describe("SendSheet with the checks off", () => {
     const signAction = vi.fn<SignerClient["signAction"]>().mockResolvedValue(signed);
     renderSheet(
       { previewAction: vi.fn<SignerClient["previewAction"]>().mockResolvedValue(preview), signAction },
-      node(new Set(), { error: { code: 26, message: "MARGIN_NOT_MET", data: { pool_tx_hash: poolTxHash } } }),
+      node(new Set(), { error: { code: 26, message: "REPLACEMENT_UNDERPRICED", data: { pool_tx_hash: poolTxHash } } }),
       vi.fn(),
       true,
       { ...polled, nonce: 2 },
@@ -475,7 +475,7 @@ describe("SendSheet with the checks off", () => {
     await screen.findByText(
       "This wallet already used this nonce. Submitting again may replace the earlier transaction.",
     );
-    expect(screen.getByText("The earlier submission may still be in the pool. Expect acceptance or MARGIN_NOT_MET.")).toBeDefined();
+    expect(screen.getByText("The earlier submission may still be in the pool. Expect acceptance or REPLACEMENT_UNDERPRICED.")).toBeDefined();
     fireEvent.click(screen.getByRole("button", { name: "Send unchecked" }));
 
     await screen.findByText("As expected");
@@ -519,7 +519,7 @@ describe("SendSheet with the checks off", () => {
   });
 
   it("says when the node answers otherwise than its rules", async () => {
-    // A spent nonce the node took: the rules say NONCE_EXPIRED.
+    // A spent nonce the node took: the rules say NONCE_TOO_LOW.
     renderSheet(
       {
         previewAction: vi.fn<SignerClient["previewAction"]>().mockResolvedValue(preview),

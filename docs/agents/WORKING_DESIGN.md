@@ -2228,7 +2228,7 @@ parameter (`0x5350` on the devnets).
 | `parent_hash` | the current head (always fully validated), never a pending or side-branch block |
 | `height` | the head's height plus one (item 37) |
 | `tx_list_commitment` | Merkle root of the ordered transaction list. Each leaf hashes the 32-byte `tx_hash` followed by the 32-byte `signer_keys_hash` under `SNPQ/TX-LIST/LEAF/v0` (item 35). |
-| `release_commitment` | Merkle root of final releases in examination order (item 30). Each leaf contains the original 32-byte transaction hash followed by 0 for accepted or 1 for rejected. Both rejection reasons share the same tag. Reschedules add no leaf. With no final release the root is the empty-list root. Leaf, node and empty-list hashes have their own domain tags (`SNPQ/RELEASE-LIST/...`). Each node derives the list from the parent state and timestamp and checks the root when applying the block (`Executor::apply_kinds`, 4.2). |
+| `release_commitment` | Merkle root of final releases in examination order (item 30). Each leaf contains the original 32-byte transaction hash followed by 0 for released or 1 for dropped. Both drop reasons share the same tag. Reschedules add no leaf. With no final release the root is the empty-list root. Leaf, node and empty-list hashes have their own domain tags (`SNPQ/RELEASE-LIST/...`). Each node derives the list from the parent state and timestamp and checks the root when applying the block (`Executor::apply_kinds`, 4.2). |
 | `gas_used` | sum of the gas of the block's transactions, each in the state it executes against (6.2); ≤ `block_gas_limit` |
 | `base_price` | a `u128`, as a transaction's `price` is; from the parent header: its base price and its `gas_used` (EIP-1559 style). Every included transaction executes, so the parent's `gas_used` is its paid gas; no lagged field is needed. Rounded down, and by at least one unit when the gas is off the target (item 19) |
 | `reward_address` | the producer's reward account, from the config (6.4) |
@@ -2244,7 +2244,7 @@ an unpaired digest up unchanged. An empty list hashes the empty byte string unde
 `SNPQ/TX-LIST/EMPTY/v0`.
 
 The 172-byte header commits to final releases through `release_commitment`. It has no state
-root. A difference confined to reschedules or rejection reasons cannot be detected from
+root. A difference confined to reschedules or drop reasons cannot be detected from
 the header alone.
 
 **The target is compact** (decided 2026-12-09). A header holds its target as Bitcoin's `nBits`: 4 bytes,

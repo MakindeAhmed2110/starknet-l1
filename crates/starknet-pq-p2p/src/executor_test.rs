@@ -300,7 +300,7 @@ fn test_a_block_whose_release_commitment_is_not_the_one_of_no_outcome_is_refused
     let expected = release_commitment(&[]);
     let released_something = release_commitment(&[FinalRelease {
         tx_hash: TxHash::from([7; 32]),
-        outcome: ReleaseOutcome::Accepted,
+        outcome: ReleaseOutcome::Released,
     }]);
     for release_commitment in [released_something, Digest([0; 32])] {
         // A block of the account design's transactions.

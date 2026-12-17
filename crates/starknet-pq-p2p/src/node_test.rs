@@ -1130,7 +1130,7 @@ fn a_same_nonce_transaction_that_misses_the_margin_is_refused_before_its_authori
     // A local submission is refused the same way.
     assert_eq!(
         node.submit_transaction(transaction(1, 0, 10, 3, 1_002), NOW),
-        SubmitOutcome::Placed(Placement::Refused(Refusal::MarginNotMet))
+        SubmitOutcome::Placed(Placement::Refused(Refusal::ReplacementUnderpriced))
     );
     assert_eq!(node.metrics().signatures_verified, signatures_verified);
     assert_eq!(node.metrics().txs_refused, txs_refused + 3);
@@ -1245,7 +1245,7 @@ fn test_rejected_replacements_read_the_incumbent_only_once_per_head() {
         for _ in 0..2 {
             assert!(matches!(
                 node.check_offered_tx(&rival),
-                Err(NotAdmitted::Refused(Refusal::MarginNotMet))
+                Err(NotAdmitted::Refused(Refusal::ReplacementUnderpriced))
             ));
         }
         assert_eq!(node.storage().num_tx_reads.get() - before, 1);
@@ -1943,15 +1943,15 @@ fn a_local_submission_is_placed_and_announced() {
     );
     assert_eq!(
         node.submit_transaction(transaction(1, 0, 1, 2, 100), NOW),
-        SubmitOutcome::Placed(Placement::Refused(Refusal::MarginNotMet))
+        SubmitOutcome::Placed(Placement::Refused(Refusal::ReplacementUnderpriced))
     );
     assert_eq!(
         node.submit_transaction(transaction(1, 1, 2, 2, 100), NOW),
-        SubmitOutcome::Placed(Placement::Refused(Refusal::NonceAhead))
+        SubmitOutcome::Placed(Placement::Refused(Refusal::NonceTooHigh))
     );
     assert_eq!(
         node.submit_transaction(transaction(1, 0, 2, 2, FUNDS), NOW),
-        SubmitOutcome::Placed(Placement::Refused(Refusal::BalanceNotCovered))
+        SubmitOutcome::Placed(Placement::Refused(Refusal::InsufficientFunds))
     );
     let forged = forged(3, body(3, 0, 2, 2, 100));
     assert_eq!(
@@ -9001,7 +9001,7 @@ fn test_a_delayed_transfer_is_released_by_a_later_block_that_commits_to_the_outc
     assert_eq!(listed_tx_hashes(&releasing.tx_list), vec![]);
     let released = release_commitment(&[FinalRelease {
         tx_hash: delayed.tx_hash(TEST_NETWORK),
-        outcome: ReleaseOutcome::Accepted,
+        outcome: ReleaseOutcome::Released,
     }]);
     assert_eq!(releasing.header.release_commitment, released);
 
@@ -9149,7 +9149,7 @@ fn test_admission_reads_the_head_alone_and_a_transaction_that_fails_in_a_templat
     let by_recipient = transaction(9, 0, 2, 2, 1_000);
     assert_eq!(
         node.submit_transaction(by_recipient.clone(), due_time),
-        SubmitOutcome::Placed(Placement::Refused(Refusal::BalanceNotCovered))
+        SubmitOutcome::Placed(Placement::Refused(Refusal::InsufficientFunds))
     );
 
     // The block stamped at the release time releases the first transfer, which leaves the
@@ -9166,7 +9166,7 @@ fn test_admission_reads_the_head_alone_and_a_transaction_that_fails_in_a_templat
         releasing.header.release_commitment,
         release_commitment(&[FinalRelease {
             tx_hash: first.tx_hash(TEST_NETWORK),
-            outcome: ReleaseOutcome::Accepted,
+            outcome: ReleaseOutcome::Released,
         }])
     );
     assert!(!node.pool().contains(second.tx_hash(TEST_NETWORK)));
@@ -9720,7 +9720,7 @@ fn test_a_fake_guarded_accounts_co_signed_transfer_waits_and_is_released() {
         releasing.header.release_commitment,
         release_commitment(&[FinalRelease {
             tx_hash: delayed.tx_hash(FAKE_NETWORK),
-            outcome: ReleaseOutcome::Accepted,
+            outcome: ReleaseOutcome::Released,
         }])
     );
     let release_block = relayed(releasing.header, vec![]);

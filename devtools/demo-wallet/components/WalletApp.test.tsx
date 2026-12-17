@@ -117,14 +117,14 @@ function fakeBlock(height: number): unknown {
       delayedAt !== undefined && height === crowdAt
         ? Array.from({ length: crowdReleases }, (_, index) => ({
             tx_hash: "0x" + (1_000 + index).toString(16).padStart(64, "0"),
-            outcome: "accepted",
+            outcome: "released",
           }))
         : delayedAt !== undefined && height === (releaseHeight ?? chainHead)
         ? [
-            { tx_hash: delayedHash, outcome: "accepted" },
+            { tx_hash: delayedHash, outcome: "released" },
             ...Array.from({ length: extraReleases }, (_, index) => ({
               tx_hash: "0x" + (index + 1).toString(16).padStart(64, "0"),
-              outcome: "accepted",
+              outcome: "released",
             })),
           ]
         : [],
@@ -318,7 +318,7 @@ function answer(method: string, params: Record<string, unknown> | undefined): un
       };
     case "spq_getTransactionStatus":
       return delayedAt !== undefined && delayedStatus === "included" && params?.hash === delayedHash
-        ? { head: { hash: headHash, height: String(chainHead) }, inclusion: { hash: blockHash(delayedAt), height: String(delayedAt), position: 0, depth: String(chainHead - delayedAt + 1) }, delayed: { release_at: "1000", release_block: { height: String(releaseHeight ?? chainHead), hash: blockHash(releaseHeight ?? chainHead), depth: "1" }, outcome: "accepted", reason: null } }
+        ? { head: { hash: headHash, height: String(chainHead) }, inclusion: { hash: blockHash(delayedAt), height: String(delayedAt), position: 0, depth: String(chainHead - delayedAt + 1) }, delayed: { release_at: "1000", release_block: { height: String(releaseHeight ?? chainHead), hash: blockHash(releaseHeight ?? chainHead), depth: "1" }, outcome: "released", reason: null } }
         : { head: { hash: headHash, height: String(chainHead) }, inclusion: null };
     case "spq_getBlock": {
       // A height is asked for as its decimal string; a number is no block id.

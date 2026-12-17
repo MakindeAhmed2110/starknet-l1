@@ -217,12 +217,12 @@ fn test_the_balance_of_a_payment_with_metadata_covers_the_gas_of_its_32_bytes() 
     assert!(wallet.prepare(0, payment(100)).is_ok());
     assert_eq!(
         wallet.prepare(0, with_metadata()).err(),
-        Some(OrderError::BalanceNotCovered)
+        Some(OrderError::InsufficientFunds)
     );
     wallet.observe(0, record(max_cost_with - 1, 0), 1_000);
     assert_eq!(
         wallet.prepare(0, with_metadata()).err(),
-        Some(OrderError::BalanceNotCovered)
+        Some(OrderError::InsufficientFunds)
     );
     wallet.observe(0, record(max_cost_with, 0), 1_000);
     assert_eq!(
@@ -343,7 +343,7 @@ fn test_the_balance_of_an_account_with_a_guardian_covers_both_signatures() {
     wallet.observe(0, record(max_cost - 1, 0), 1_000);
     assert_eq!(
         wallet.prepare(0, payment(100)).err(),
-        Some(OrderError::BalanceNotCovered)
+        Some(OrderError::InsufficientFunds)
     );
     wallet.observe(0, record(max_cost, 0), 1_000);
     assert!(wallet.prepare(0, payment(100)).is_ok());
@@ -463,7 +463,7 @@ fn the_balance_must_cover_the_most_the_payment_can_cost() {
     wallet.observe(0, record(max_cost - 1, 0), 1_000);
     assert_eq!(
         wallet.send(0, payment(100), 1_000),
-        Err(OrderError::BalanceNotCovered)
+        Err(OrderError::InsufficientFunds)
     );
     assert!(wallet.is_idle(0), "nothing was recorded");
     wallet.observe(0, record(max_cost, 0), 1_000);
@@ -769,7 +769,7 @@ fn test_a_canceled_transfer_awaits_its_release_until_a_block_drops_it() {
     wallet.observe(0, record(max_cost + 99, 1), 1_002);
     assert_eq!(
         wallet.prepare(0, payment(100)).err(),
-        Some(OrderError::BalanceNotCovered)
+        Some(OrderError::InsufficientFunds)
     );
 
     // The release phase of `END_BLOCK` drops it: it ended, and its 100 are promised no more.
@@ -874,7 +874,7 @@ fn test_a_payment_may_not_spend_the_amounts_of_a_transfer_awaiting_its_release()
         wallet.observe(0, record(max_cost + 99, 1), 1_002);
         assert_eq!(
             wallet.prepare(0, payment(100)).err(),
-            Some(OrderError::BalanceNotCovered),
+            Some(OrderError::InsufficientFunds),
             "{state:?}"
         );
         wallet.observe(0, record(max_cost + 100, 1), 1_002);
@@ -885,7 +885,7 @@ fn test_a_payment_may_not_spend_the_amounts_of_a_transfer_awaiting_its_release()
         wallet.observe(0, record(max_cost + 99, 1), 1_003);
         assert_eq!(
             wallet.prepare(0, payment(100)).err(),
-            Some(OrderError::BalanceNotCovered),
+            Some(OrderError::InsufficientFunds),
             "{state:?}"
         );
 
@@ -896,7 +896,7 @@ fn test_a_payment_may_not_spend_the_amounts_of_a_transfer_awaiting_its_release()
         wallet.observe(0, record(max_cost - 1, 1), 1_004);
         assert_eq!(
             wallet.prepare(0, payment(100)).err(),
-            Some(OrderError::BalanceNotCovered),
+            Some(OrderError::InsufficientFunds),
             "{state:?}"
         );
     }
@@ -961,7 +961,7 @@ fn test_an_ended_transfer_is_remembered_keep_nonces_past_its_end() {
     wallet.observe(0, record(max_cost + 102, 4), 1_013);
     assert_eq!(
         wallet.prepare(0, payment(100)).err(),
-        Some(OrderError::BalanceNotCovered)
+        Some(OrderError::InsufficientFunds)
     );
     wallet.observe(0, record(max_cost + 103, 4), 1_013);
     assert!(wallet.prepare(0, payment(100)).is_ok());
@@ -1099,7 +1099,7 @@ fn test_the_balance_covers_a_cancel_and_the_amounts_awaiting_release() {
     wallet.observe(0, record(max_cost + 99, 1), 1_002);
     assert_eq!(
         wallet.prepare(0, CANCEL).err(),
-        Some(OrderError::BalanceNotCovered)
+        Some(OrderError::InsufficientFunds)
     );
 }
 
@@ -1336,7 +1336,7 @@ fn test_an_overdraft_sends_the_recipient_the_balance_less_maximum_fees() {
     );
     assert_eq!(
         wallet.prepare(0, payment(balance - most_fees)).err(),
-        Some(OrderError::BalanceNotCovered)
+        Some(OrderError::InsufficientFunds)
     );
 
     // The least balance it is sent from covers its most fees and an amount of 1.
@@ -1347,7 +1347,7 @@ fn test_an_overdraft_sends_the_recipient_the_balance_less_maximum_fees() {
     wallet.observe(0, record(most_fees, 1), 1_002);
     assert_eq!(
         wallet.prepare(0, OVERDRAW).err(),
-        Some(OrderError::BalanceNotCovered)
+        Some(OrderError::InsufficientFunds)
     );
 }
 
@@ -1369,7 +1369,7 @@ fn test_an_overdrawn_account_pays_again_once_its_promised_amounts_are_within_its
     assert!(!wallet.may_send(0));
     assert_eq!(
         wallet.prepare(0, payment(1)).err(),
-        Some(OrderError::BalanceNotCovered)
+        Some(OrderError::InsufficientFunds)
     );
 
     // The transfer of 100 is released: the overdraft alone is above the balance.
@@ -1486,7 +1486,7 @@ fn test_a_recovery_is_signed_by_the_guardian_alone_and_paid_at_its_threshold_alo
     wallet.observe(1, record(recovery_cost - 1, 4), 1_000);
     assert_eq!(
         wallet.send(1, RECOVER, 1_000),
-        Err(OrderError::BalanceNotCovered)
+        Err(OrderError::InsufficientFunds)
     );
     wallet.observe(1, record(recovery_cost, 4), 1_000);
 

@@ -304,12 +304,12 @@ async fn transactions_and_blocks_relay_and_a_late_joiner_syncs() {
     let next_hash = next.tx_hash(NETWORK);
     assert_eq!(
         producer.submit_transaction(next.clone()).await.unwrap(),
-        SubmitOutcome::Placed(Placement::Refused(Refusal::NonceAhead))
+        SubmitOutcome::Placed(Placement::Refused(Refusal::NonceTooHigh))
     );
     let cheaper = signed(payment_body(0, 1, payee, 7));
     assert_eq!(
         producer.submit_transaction(cheaper).await.unwrap(),
-        SubmitOutcome::Placed(Placement::Refused(Refusal::MarginNotMet))
+        SubmitOutcome::Placed(Placement::Refused(Refusal::ReplacementUnderpriced))
     );
     assert_eq!(producer.waiting_size().await.unwrap(), 0);
 
@@ -655,7 +655,7 @@ async fn a_local_submission_reports_the_nonce_and_pool_slot_of_its_own_turn() {
     assert_eq!(
         node.submit_transaction_reporting(rival).await.unwrap(),
         SubmitReport {
-            outcome: SubmitOutcome::Placed(Placement::Refused(Refusal::MarginNotMet)),
+            outcome: SubmitOutcome::Placed(Placement::Refused(Refusal::ReplacementUnderpriced)),
             expected_nonce: Nonce(0),
             pool_tx: Some(first_hash),
         }
@@ -665,7 +665,7 @@ async fn a_local_submission_reports_the_nonce_and_pool_slot_of_its_own_turn() {
             .await
             .unwrap(),
         SubmitReport {
-            outcome: SubmitOutcome::Placed(Placement::Refused(Refusal::NonceAhead)),
+            outcome: SubmitOutcome::Placed(Placement::Refused(Refusal::NonceTooHigh)),
             expected_nonce: Nonce(0),
             pool_tx: Some(first_hash),
         }

@@ -51,7 +51,7 @@ impl ReplacementBid {
     ///
     /// Returns [`ReplacementRefusal::NotAllowed`] when action priority or the
     /// required fee floor rules out replacement. For an attainable fee floor,
-    /// both price and priority must meet it or [`ReplacementRefusal::MarginNotMet`]
+    /// both price and priority must meet it or [`ReplacementRefusal::Underpriced`]
     /// is returned.
     pub fn replaces(
         self,
@@ -74,7 +74,7 @@ impl ReplacementBid {
             .filter(|required| *required <= cap)
             .ok_or(ReplacementRefusal::NotAllowed)?;
         if self.price < price || self.priority < priority {
-            return Err(ReplacementRefusal::MarginNotMet);
+            return Err(ReplacementRefusal::Underpriced);
         }
         Ok(())
     }
@@ -86,14 +86,14 @@ pub enum ReplacementRefusal {
     /// Lower action rank, longer delay, or an unattainable minimum fee.
     NotAllowed,
     /// A required increase was possible but the new bid fell short.
-    MarginNotMet,
+    Underpriced,
 }
 
 impl fmt::Display for ReplacementRefusal {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotAllowed => formatter.write_str("replacement is not allowed"),
-            Self::MarginNotMet => formatter.write_str("replacement fee increase is insufficient"),
+            Self::Underpriced => formatter.write_str("replacement fee increase is insufficient"),
         }
     }
 }

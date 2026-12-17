@@ -125,7 +125,7 @@ describe("config faults", () => {
   it("predicts the refusal for each injected fault", () => {
     const expected: Record<Exclude<ChangeFaultId, "none">, string> = {
       longerDelay: "CHANGE_DELAY_LONGER_THAN_PENDING", insideSpacing: "CHANGE_REPLACEMENT_TOO_EARLY",
-      spentNonce: "NONCE_EXPIRED", nonceAhead: "NONCE_AHEAD", namesItself: "INVALID_ACCOUNT_CONFIG",
+      spentNonce: "NONCE_TOO_LOW", nonceAhead: "NONCE_TOO_HIGH", namesItself: "INVALID_ACCOUNT_CONFIG",
       unknownRule: "INVALID_TRIPLET_INDEX", withoutGuardian: "SIGNATURE_COUNT_MISMATCH",
       truncated: "MALFORMED_TRANSACTION", badSignature: "INVALID_SIGNATURE", priorityAboveCap: "PRIORITY_ABOVE_CAP",
     };
@@ -147,6 +147,6 @@ describe("config faults", () => {
   it("distinguishes insufficient balance from a valid request", () => {
     const free = { ...context, pending: undefined };
     expect(expectChangeAnswer("none", draft, free, true, false).accepts).toBe(true);
-    expect(expectChangeAnswer("none", draft, free, false, false).refusals).toEqual(["BALANCE_NOT_COVERED"]);
+    expect(expectChangeAnswer("none", draft, free, false, false).refusals).toEqual(["INSUFFICIENT_FUNDS"]);
   });
 });

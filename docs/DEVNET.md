@@ -286,9 +286,9 @@ should check for inclusion after a submission returns an internal error.
 | 7 | `WRONG_SIGNATURE_SCHEME` | `role`, `signature_index` |
 | 8 | `ROLE_DISABLED` | `role` |
 | 9 | `INVALID_TRIPLET_INDEX` |  |
-| 10 | `NONCE_EXPIRED` | `expected_nonce` |
-| 11 | `NONCE_AHEAD` | `expected_nonce` |
-| 12 | `BALANCE_NOT_COVERED` |  |
+| 10 | `NONCE_TOO_LOW` | `expected_nonce` |
+| 11 | `NONCE_TOO_HIGH` | `expected_nonce` |
+| 12 | `INSUFFICIENT_FUNDS` |  |
 | 13 | `PRIORITY_ABOVE_CAP` | `priority`, `cap` |
 | 14 | `ARITHMETIC_OVERFLOW` |  |
 | 16 | `ZERO_TRANSFER_AMOUNT` |  |
@@ -301,7 +301,7 @@ should check for inclusion after a submission returns an internal error.
 | 23 | `ALERT_LOWERING_TOO_EARLY` | `lowering_allowed_at` |
 | 24 | `POOL_FULL` |  |
 | 25 | `WAITING_FULL` |  |
-| 26 | `MARGIN_NOT_MET` | `pool_tx_hash` |
+| 26 | `REPLACEMENT_UNDERPRICED` | `pool_tx_hash` |
 | 27 | `REPLACEMENT_NOT_ALLOWED` | `pool_tx_hash` |
 | 28 | `HEAD_MOVED` | `head` |
 | 29 | `SELF_TRANSFER` |  |
@@ -329,14 +329,14 @@ be mined. The sender can replace it subject to the usual replacement rules. Subm
 inclusion cannot tell a client whether the node still holds the transaction.
 
 For delayed transfers, `release_at` is the last scheduled time in Unix seconds. While pending,
-`outcome`, `reason` and `release_block` are null. After processing, `outcome` is `accepted`
-for payment or `rejected` with reason `canceled` or `insufficient_funds`. Only a rejected
+`outcome`, `reason` and `release_block` are null. After processing, `outcome` is `released`
+for payment or `dropped` with reason `canceled` or `insufficient_funds`. Only a dropped
 transfer has a non-null reason. The final `release_block` contains `hash`, `height` and
 `depth`. Both depths count from the named block through the same head, inclusive.
 
 To reconstruct `release_commitment`, use the ordered `releases` array. Each leaf payload
-is the original 32-byte `tx_hash` followed by one byte, `0x00` for `accepted` or `0x01`
-for `rejected`. Both rejection reasons have the same tag. Use the transaction tree shape
+is the original 32-byte `tx_hash` followed by one byte, `0x00` for `released` or `0x01`
+for `dropped`. Both drop reasons have the same tag. Use the transaction tree shape
 with the `SNPQ/RELEASE-LIST/{LEAF,NODE,EMPTY}/v0` tags. With no final outcome, including
 a block that only reschedules payments, the root is the empty-list hash.
 
@@ -346,7 +346,7 @@ The queue holds the sender and cancel count while a transfer waits. The
 `transfer_status` request uses nine bytes for the tag and initial deadline.
 A config change prevents payment immediately. The delayed outcome stays
 `null` until a release block records the cancellation. Then `outcome` is
-`rejected`, `reason` is `canceled` and `release_block` identifies that block.
+`dropped`, `reason` is `canceled` and `release_block` identifies that block.
 
 **Use fresh data directories on all nodes.** The unreleased storage format stays at
 version 1. An older database can pass the startup check and then fail when

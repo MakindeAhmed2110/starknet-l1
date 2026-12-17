@@ -86,10 +86,10 @@ export const MAX_MINT_ATTEMPTS = 5;
 
 /**
  * The refusals that mean the faucet is busy rather than that the mint is wrong: its nonce moved
- * under the mint (NONCE_EXPIRED, NONCE_AHEAD), or the pool holds one of its transactions and the
- * mint does not outbid it (MARGIN_NOT_MET).
+ * under the mint (NONCE_TOO_LOW, NONCE_TOO_HIGH), or the pool holds one of its transactions and the
+ * mint does not outbid it (REPLACEMENT_UNDERPRICED).
  */
-const BUSY_CODES = new Set(["NONCE_EXPIRED", "NONCE_AHEAD", "MARGIN_NOT_MET"]);
+const BUSY_CODES = new Set(["NONCE_TOO_LOW", "NONCE_TOO_HIGH", "REPLACEMENT_UNDERPRICED"]);
 
 /**
  * Whether `outcome` refuses a mint only because the faucet is busy: its nonce moved under the

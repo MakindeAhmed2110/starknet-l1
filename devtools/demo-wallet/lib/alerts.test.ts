@@ -74,16 +74,16 @@ describe("alert faults", () => {
       expectAlertAnswer(id, applyAlertFault(id, draft, 4, alert, PARAMS), 4, context({ alert }), covered, pending);
     expect(expect_("truncated").refusals).toEqual(["MALFORMED_TRANSACTION"]);
     expect(expect_("badSignature").refusals).toEqual(["INVALID_SIGNATURE"]);
-    expect(expect_("spentNonce").refusals).toEqual(["NONCE_EXPIRED"]);
-    expect(expect_("nonceAhead").refusals).toEqual(["NONCE_AHEAD"]);
+    expect(expect_("spentNonce").refusals).toEqual(["NONCE_TOO_LOW"]);
+    expect(expect_("nonceAhead").refusals).toEqual(["NONCE_TOO_HIGH"]);
     expect(expect_("clear").refusals).toEqual(["ALERT_LEVEL_UNCHANGED"]);
     expect(expect_("repeatLevel", RAISED).refusals).toEqual(["ALERT_LEVEL_UNCHANGED"]);
     expect(expect_("priorityAboveCap").refusals).toEqual(["PRIORITY_ABOVE_CAP"]);
-    expect(expect_("none", undefined, false).refusals).toEqual(["BALANCE_NOT_COVERED"]);
+    expect(expect_("none", undefined, false).refusals).toEqual(["INSUFFICIENT_FUNDS"]);
     expect(expect_("none")).toEqual({ accepts: true, refusals: [], text: "Accepted." });
-    expect(expect_("none", undefined, true, true)).toMatchObject({ accepts: true, refusals: ["MARGIN_NOT_MET"] });
+    expect(expect_("none", undefined, true, true)).toMatchObject({ accepts: true, refusals: ["REPLACEMENT_UNDERPRICED"] });
     // The earlier submission might already have left the pool.
     const free = { ...draft, priority: "0" };
-    expect(expectAlertAnswer("none", free, 4, context({}), true, true)).toMatchObject({ accepts: true, refusals: ["MARGIN_NOT_MET"] });
+    expect(expectAlertAnswer("none", free, 4, context({}), true, true)).toMatchObject({ accepts: true, refusals: ["REPLACEMENT_UNDERPRICED"] });
   });
 });

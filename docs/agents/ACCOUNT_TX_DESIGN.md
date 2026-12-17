@@ -465,7 +465,7 @@ A block's execution starts with it, before the block's first transaction, on the
 2. If the row's weight (4.2) is above `budget`, the phase ends. Otherwise subtract it.
 3. Read the sender's stored policy. An initial account always pays immediately,
    so a missing row fails the block with `BrokenInvariant::DelayedTransferSenderHasNoConfig`.
-   If the cancellation counts differ, remove the queue row and record **rejected, canceled**.
+   If the cancellation counts differ, remove the queue row and record **dropped, canceled**.
    Continue at step 1 without loading watchers.
 4. Resolve the policy in force and read its longest current watcher duration.
    An alert raised after the scheduled time still counts if the release
@@ -532,11 +532,11 @@ A triplet can require a guardian even when its delay is zero.
 - The Merkle root covers final releases in examination order. It uses the transaction list's
   tree shape (`starknet-pq-p2p/src/merkle.rs`) with separate leaf, node and empty-list tags.
   Each leaf contains the original 32-byte transaction hash followed by one outcome byte,
-  `0x00` for accepted or `0x01` for rejected. All other tags are invalid.
+  `0x00` for released or `0x01` for dropped. All other tags are invalid.
 - A reschedule changes the schedule and contributes no leaf. A block with only
-  reschedules has the empty-list root. Both rejection reasons produce the same tag.
+  reschedules has the empty-list root. Both drop reasons produce the same tag.
 - A node rejects a block whose commitment disagrees with the final outcomes it derives.
-  The header cannot distinguish a difference confined to schedules or rejection reasons.
+  The header cannot distinguish a difference confined to schedules or drop reasons.
 - The block hash covers the header, so it covers the field. `BlockHeader::ENCODED_BYTES` is 172.
 - A path proves that an outcome is in the list, and nothing about its position: the header does not carry
   the number of leaves.
@@ -554,7 +554,7 @@ transaction. A release needs no signature, no record and no proof entry.
   | Field | Meaning |
   |---|---|
   | `tx_hash` | Original transaction hash |
-  | `outcome` | `accepted` on payment or `rejected` on cancellation or insufficient funds |
+  | `outcome` | `released` on payment or `dropped` on cancellation or insufficient funds |
 
 - Each `tx_entries` item has `tx_hash` and, by default, `signer_keys_hash`. This
   single digest covers the two counted lists of scheme-tagged public keys in
@@ -581,7 +581,7 @@ An included transaction has an `inclusion` with the original block hash, height,
 position and depth. The separate `delayed` field is null for an immediate transaction.
 A delayed transfer keeps its last scheduled `release_at` even after a final outcome.
 While pending, `outcome`, `reason` and `release_block` are null. The final block gives
-`accepted` on payment or `rejected` with reason `canceled` or `insufficient_funds`.
+`released` on payment or `dropped` with reason `canceled` or `insufficient_funds`.
 The release block has its own hash, height and depth. Both depths count from the respective
 block through the same head, inclusive.
 
@@ -591,7 +591,7 @@ block through the same head, inclusive.
   release effect. Read these entries in chain order to recover the last scheduled time and
   any final outcome. This lookup reads neither the queue nor the sender's configuration.
 - **Cancellation.** A config change immediately prevents payment. The outcome stays null
-  until a release block records `rejected` with reason `canceled`. Disconnecting that
+  until a release block records `dropped` with reason `canceled`. Disconnecting that
   block clears the outcome, reason and release block. If the config change remains on
   the chain, the transfer still cannot pay.
 - No Merkle path is served. A client that does not trust its node computes one from the block's `releases`.
@@ -693,7 +693,7 @@ guardian's own policy can change which keys the guardian must supply.
 - The release phase stops at the first row that does not fit: with a heavy due row first and a lighter one
   behind it, on a budget below the heavy row's weight, nothing is released.
 - A due row whose sender cannot pay the amounts pays nothing. The commitment records
-  `rejected` and the status index records `insufficient_funds`.
+  `dropped` and the status index records `insufficient_funds`.
 - A transfer that pays in its block is accepted when its balance covers the fee and the amounts
   exactly, and refused a unit short. A transfer that waits is accepted when its balance covers the
   fee exactly, whatever its amounts, and refused a unit short.

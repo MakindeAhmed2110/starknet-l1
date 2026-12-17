@@ -221,7 +221,7 @@ pub struct DelayedResult {
     pub release_at: DecimalU64,
     /// Null until a release block decides the transfer. See ACCOUNT_TX_DESIGN.md §4.4.
     pub outcome: Option<ReleaseOutcomeName>,
-    /// Null unless the release was rejected.
+    /// Null unless the transfer was dropped.
     pub reason: Option<DropReasonName>,
     /// Null while the transfer waits.
     pub release_block: Option<ConfirmedBlock>,
@@ -232,7 +232,7 @@ impl DelayedResult {
         let (outcome, reason, release_block) = match status.state {
             DelayedState::Waiting => (None, None, None),
             DelayedState::Released { block_hash, height } => (
-                Some(ReleaseOutcomeName::Accepted),
+                Some(ReleaseOutcomeName::Released),
                 None,
                 Some(ConfirmedBlock::new(block_hash, height, head)?),
             ),
@@ -241,7 +241,7 @@ impl DelayedResult {
                 block_hash,
                 height,
             } => (
-                Some(ReleaseOutcomeName::Rejected),
+                Some(ReleaseOutcomeName::Dropped),
                 Some(reason.into()),
                 Some(ConfirmedBlock::new(block_hash, height, head)?),
             ),
@@ -399,8 +399,8 @@ pub enum ActionResult {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReleaseOutcomeName {
-    Accepted,
-    Rejected,
+    Released,
+    Dropped,
 }
 
 /// Why the release phase dropped a delayed transfer.
@@ -434,8 +434,8 @@ impl From<FinalRelease> for ReleaseResult {
         Self {
             tx_hash: release.tx_hash,
             outcome: match release.outcome {
-                ReleaseOutcome::Accepted => ReleaseOutcomeName::Accepted,
-                ReleaseOutcome::Rejected => ReleaseOutcomeName::Rejected,
+                ReleaseOutcome::Released => ReleaseOutcomeName::Released,
+                ReleaseOutcome::Dropped => ReleaseOutcomeName::Dropped,
             },
         }
     }

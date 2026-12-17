@@ -24,7 +24,7 @@ fn a_transaction_the_node_holds_stays_the_accounts_live_transaction() {
         assert!(node_holds(held), "{held:?}");
     }
     for dropped in [
-        SubmitOutcome::Placed(Placement::Refused(Refusal::BalanceNotCovered)),
+        SubmitOutcome::Placed(Placement::Refused(Refusal::InsufficientFunds)),
         SubmitOutcome::InvalidSignature,
         SubmitOutcome::NeverIncludable(TxFailure::DisabledScheme),
     ] {

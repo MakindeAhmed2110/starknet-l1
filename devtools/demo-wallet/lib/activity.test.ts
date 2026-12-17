@@ -76,7 +76,7 @@ describe("activityOf", () => {
   });
 
   it("points out a nonce move from somewhere else, even at the nonce of a refused send", () => {
-    const refused = sent({ answer: { kind: "refused", reason: "nonce 3 is ahead", code: "NONCE_AHEAD" } });
+    const refused = sent({ answer: { kind: "refused", reason: "nonce 3 is ahead", code: "NONCE_TOO_HIGH" } });
     const items = activityOf(me, [refused], [change({})]);
     expect(items.map((item) => item.kind)).toEqual(["elsewhere", "sent"]);
   });
