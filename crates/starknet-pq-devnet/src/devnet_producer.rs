@@ -268,10 +268,12 @@ impl fmt::Display for DevnetStatus {
 ///
 /// See [`launch_on_storage`]. A transaction simulator limited to fewer than two accounts
 /// (`config.tx_simulator_accounts`) has nobody to pay, and one limited to accounts past the
-/// last funded one has no keys for them. With a data directory also: the
+/// last funded one has no keys for them. Its funded balance must cover the first
+/// cycle at the network's minimum price. With a data directory also: the
 /// directory or its database file could not be created or opened, another process holds the
-/// file, or the file holds the chain of a network with another genesis block, signature
-/// scheme, funded accounts, delay parameters or difficulty adjustment.
+/// file, or its chain has a different genesis block or difficulty adjustment. The genesis
+/// hash covers the network id, starting target, minimum price, signature schemes, funded
+/// accounts, delay parameters and block limits.
 pub async fn launch(config: &DevnetConfig) -> Result<DevnetProducer, RunError> {
     let params = config.params;
     let with_tx_simulator = config.payment_interval.is_some();
@@ -310,6 +312,17 @@ pub async fn launch(config: &DevnetConfig) -> Result<DevnetProducer, RunError> {
         }
         payers
     });
+    let payments = tx_simulator_accounts
+        .map(|range| {
+            FakePayments::new(Arc::clone(&accounts), range, config.seed, params.min_price)
+                .ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "the funded balance cannot cover the first simulator cycle at this minimum price",
+                    )
+                })
+        })
+        .transpose()?;
     let producer = config
         .producer_id
         .map(|producer_id| ChainParams::producer_config(reward_address(producer_id)));
@@ -338,10 +351,8 @@ pub async fn launch(config: &DevnetConfig) -> Result<DevnetProducer, RunError> {
             launch_on_storage(node_config, storage, rules, verifier, &run).await?
         }
     };
-    let tx_simulator = payers
-        .zip(tx_simulator_accounts)
-        .zip(config.payment_interval)
-        .map(|((payers, tx_simulator_accounts), payment_interval)| {
+    let tx_simulator = payers.zip(payments).zip(config.payment_interval).map(
+        |((payers, payments), payment_interval)| {
             let wallet: SharedWallet = Arc::new(Mutex::new(Wallet::new(
                 payers,
                 WalletConfig {
@@ -351,8 +362,6 @@ pub async fn launch(config: &DevnetConfig) -> Result<DevnetProducer, RunError> {
                     keep_nonces: TX_SIMULATOR_KEEP_NONCES,
                 },
             )));
-            let payments =
-                FakePayments::new(Arc::clone(&accounts), tx_simulator_accounts, config.seed);
             let task = wallet_loop::spawn(
                 producer.handle.clone(),
                 Arc::clone(&wallet),
@@ -365,7 +374,8 @@ pub async fn launch(config: &DevnetConfig) -> Result<DevnetProducer, RunError> {
                 },
             );
             (wallet, task)
-        });
+        },
+    );
     Ok(DevnetProducer {
         producer,
         accounts,
@@ -440,10 +450,10 @@ pub fn devnet_build() -> NodeBuild {
 /// # Errors
 ///
 /// The directory or the file could not be created or opened, another process holds the file,
-/// or the file holds the chain of a network with another genesis block (another `--network`,
-/// `--difficulty`, `--scheme` or `--funded-accounts`, or another build's delay parameters) or
-/// another difficulty adjustment (`--block-interval-secs` with an adjustment,
-/// `--fixed-difficulty` without).
+/// or the file belongs to another chain. The genesis hash covers `--network`, the target
+/// from `--difficulty`, `--min-price`, `--scheme`, `--funded-accounts`, delay parameters
+/// and block limits. Storage also records the difficulty adjustment (`--block-interval-secs`
+/// with an adjustment, `--fixed-difficulty` without).
 fn open_storage(
     data_dir: &Path,
     node_config: &NodeConfig,

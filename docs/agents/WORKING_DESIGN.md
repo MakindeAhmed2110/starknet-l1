@@ -83,6 +83,11 @@ For the base-price update in integers:
     and the update is computed in 256 bits, which hold the largest price times the largest `step` times the
     largest gas.
 
+    The devnet sets the genesis base price and the minimum to the same positive
+    `--min-price` value (default 1). Both steps are zero, so every block carries that
+    price. The genesis hash binds the setting. Admission can still pool an underpriced
+    transaction, but block selection skips it and block validation rejects its inclusion.
+
 For authorization proofs (section 8):
 
 20. **Authorization proofs.** A proof attests which keys
@@ -2391,9 +2396,10 @@ enabled signature schemes as a `u32` count, then each tag in tag order; the bloc
 and the most transactions per block as a `u64`. So two configs that would start from other balances or judge a
 block differently by any of these have different genesis hashes, and their nodes find no common block (3.3). The
 header format is unchanged. Bitcoin and Ethereum commit the genesis state the same way (a coinbase Merkle root, a
-state root); the header here has no state root, so the digest takes the reward address's place. What the caller's
-consensus rules hold (the chain ID, the target and base-price rules, the block reward) is not in the digest: a
-network fixes those in code, and a devnet binds the difficulty adjustment to its data directory instead.
+state root); the header here has no state root, so the digest takes the reward address's place. The digest omits the chain ID,
+target and base-price update rules and block reward. The genesis header directly binds the starting target
+and base price, which the devnet sets to `--min-price`. A devnet also binds the difficulty adjustment to
+its data directory.
 
 **The state after genesis** is a config value, `genesis_accounts`: a list of (address, balance). It is **empty** on
 a real network: every account has balance 0 and nonce 0. A development network may fill it, to have funded

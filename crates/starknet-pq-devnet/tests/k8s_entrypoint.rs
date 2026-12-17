@@ -378,6 +378,7 @@ fn every_kind_of_pod_is_deployed_and_scraped() {
 fn the_network_s_block_interval_accounts_and_start_difficulty_reach_every_pod() {
     let settings = [
         ("BLOCK_INTERVAL_SECS", "60"),
+        ("MIN_PRICE", "7"),
         ("FUNDED_ACCOUNTS", "300"),
         ("TXS_PER_BLOCK", "141"),
     ];
@@ -389,6 +390,7 @@ fn the_network_s_block_interval_accounts_and_start_difficulty_reach_every_pod() 
     // All are of the same network.
     assert_eq!(producer.params, tx_simulator.params);
     assert_eq!(producer.params.block_interval_secs, 60);
+    assert_eq!(producer.params.min_price.get().0, 7);
     assert_eq!(producer.params.num_funded_accounts, 300);
     assert_eq!(producer.params.difficulty, 5000);
     // A pod's difficulty is adjusted: the entrypoint has no way to fix it.
@@ -432,6 +434,7 @@ fn the_shipped_configuration_is_a_minute_a_block_and_141_payments_per_block() {
             "NETWORK",
             "BLOCK_INTERVAL_SECS",
             "DIFFICULTY",
+            "MIN_PRICE",
             "FUNDED_ACCOUNTS",
             "SCHEME",
             "PRODUCERS",

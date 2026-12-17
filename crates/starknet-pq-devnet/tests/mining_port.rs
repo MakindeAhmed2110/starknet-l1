@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ledger_core::Encode as _;
+use ledger_core::NonZeroGasPrice;
 use starknet_pq_api::aux_calls::TargetName;
 use starknet_pq_devnet::chain_params::{BLOCK_REWARD, CHAIN_ID, ChainParams, reward_address};
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, launch, run};
@@ -45,6 +46,7 @@ fn config(data_dir: Option<PathBuf>, mining_rpc: MiningRpcConfig) -> DevnetConfi
         params: ChainParams {
             network: NetworkId(46),
             difficulty: 100_000,
+            min_price: NonZeroGasPrice::MIN,
             schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
             num_funded_accounts: 2,
             block_interval_secs: 10,

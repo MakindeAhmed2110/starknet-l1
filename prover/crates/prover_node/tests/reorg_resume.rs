@@ -25,6 +25,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use ledger_core::Digest;
+use ledger_core::NonZeroGasPrice;
 use prover_node::chain_prover::{ChainProver, PROVEN_SCHEME};
 use prover_node::range_policy::RangePolicy;
 use prover_node::worker_pool::WorkerPool;
@@ -51,6 +52,7 @@ const LEAD: u64 = 3;
 const PARAMS: ChainParams = ChainParams {
     network: NetworkId(45),
     difficulty: TEST_DIFFICULTY,
+    min_price: NonZeroGasPrice::MIN,
     schemes: SchemeSet::single(PROVEN_SCHEME),
     num_funded_accounts: 4,
     block_interval_secs: 10,

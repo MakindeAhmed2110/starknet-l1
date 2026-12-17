@@ -2,7 +2,7 @@
 # place. PRODUCERS must equal the `replicas` of the producer StatefulSet (producers.yaml).
 #
 # Two of them are what to tune: BLOCK_INTERVAL_SECS and TXS_PER_BLOCK. A change to
-# BLOCK_INTERVAL_SECS, DIFFICULTY, SCHEME, NETWORK or FUNDED_ACCOUNTS makes another chain: the
+# BLOCK_INTERVAL_SECS, DIFFICULTY, MIN_PRICE, SCHEME, NETWORK or FUNDED_ACCOUNTS makes another chain: the
 # volumes of the old one refuse it (README, "Start over"). TXS_PER_BLOCK and SPLIT_ACCOUNTS
 # need only a restart of the transaction simulator, and so does TX_SIMULATOR_ACCOUNTS.
 apiVersion: v1
@@ -23,6 +23,8 @@ data:
   # about 21, until the adjustment holds the interval. Changing it on a running devnet makes
   # another chain.
   DIFFICULTY: "36000000"
+  # Minimum base units per unit of gas.
+  MIN_PRICE: "1"
   # Accounts the genesis state funds and the transaction simulator pays from, 2 to 1024 (256
   # if unset). A block holds at most one payment per account, and block times are spread out,
   # so the accounts must cover the payments of a block that takes several intervals: 512 cover

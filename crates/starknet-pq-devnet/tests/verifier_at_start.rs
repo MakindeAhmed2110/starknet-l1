@@ -4,6 +4,7 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
+use ledger_core::NonZeroGasPrice;
 use starknet_pq_devnet::chain_params::ChainParams;
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, launch};
 use starknet_pq_net::framing::{read_message, write_message};
@@ -28,6 +29,7 @@ fn config(peers: Vec<SocketAddr>) -> DevnetConfig {
         params: ChainParams {
             network: NETWORK,
             difficulty: 100_000,
+            min_price: NonZeroGasPrice::MIN,
             schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
             // The fewest a network may fund: nothing here pays.
             num_funded_accounts: 2,

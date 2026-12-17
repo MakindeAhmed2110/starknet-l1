@@ -7,6 +7,7 @@ use std::net::SocketAddr;
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
+use ledger_core::{GasPrice, NonZeroGasPrice};
 use starknet_pq_devnet::chain_params::{ChainParams, FUNDED_BALANCE, reward_address};
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, DevnetProducer, launch};
 use starknet_pq_devnet::local_miner::LocalMiner;
@@ -32,6 +33,7 @@ const PARAMS: ChainParams = ChainParams {
     // Tests run unoptimized but for the hash itself: a block every few hundred milliseconds.
     difficulty: 100_000,
     // The scheme the devnet runs by default.
+    min_price: NonZeroGasPrice::MIN,
     schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
     num_funded_accounts: NUM_FUNDED_ACCOUNTS,
     block_interval_secs: 10,
@@ -144,6 +146,26 @@ async fn two_tx_simulators_of_their_own_accounts_leave_the_others_untouched() {
     first.shutdown().await;
     miner.shutdown().await;
     producer.shutdown().await;
+}
+
+#[tokio::test]
+async fn the_simulator_refuses_a_price_its_funded_accounts_cannot_afford() {
+    let mut simulator = config(vec![], None, None);
+    // The first cycle fits at 93,000 gas per order with just the owner. Counting
+    // the guardian too raises the budget to 143,000 gas per order and puts it over.
+    simulator.params.min_price = NonZeroGasPrice::new(GasPrice(1_200_000_000)).unwrap();
+    let Err(error) = launch(&simulator).await else {
+        panic!("the simulator started without enough funds for its first cycle");
+    };
+    assert!(
+        matches!(&error, RunError::Io(io_error)
+            if io_error.kind() == std::io::ErrorKind::InvalidInput),
+        "{error}"
+    );
+    assert_eq!(
+        error.to_string(),
+        "the funded balance cannot cover the first simulator cycle at this minimum price"
+    );
 }
 
 #[tokio::test]

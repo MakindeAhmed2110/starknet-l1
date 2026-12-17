@@ -39,9 +39,9 @@ The images must have this chart's entrypoint, which reads `PRODUCER_NUMBER` and 
 image built before it dials names this chart does not make.
 
 **`network` and `ports` must be identical in the values of every cluster.** A node with
-another network id, scheme, block interval, difficulty, funded accounts or proof format is on
-another chain. Changing one of the first five on a running devnet makes a new chain, which the
-old volumes refuse.
+another network id, scheme, block interval, difficulty, minimum price, funded accounts or
+proof format is on another chain. Changing any of the first six requires fresh volumes.
+`network.minPrice` sets the fixed base price in base units per unit of gas and defaults to `"1"`.
 
 **Each cluster's simulator pays between accounts of its own, and only one cluster runs the
 prover.** Two simulators of one account sign different transactions for the same nonces, and two

@@ -17,6 +17,20 @@ late joiner; logs go to `devnet-logs/`. With `DATA_DIR=<dir>` every node keeps i
 format and bound network parameters on open. Use a fresh data directory on each node
 when starting a new chain or changing incompatible network settings.
 
+Set the minimum price in base units per unit of gas with `MIN_PRICE=7 scripts/devnet.sh 3`
+or pass `--min-price 7` to every node, including the transaction simulator. The setting
+accepts a positive 64-bit integer and defaults to 1. It sets the genesis base price and
+keeps that price fixed for the chain. Changing it requires a new chain and fresh data
+directories. Wallets read the price from `spq_getHead.next_base_price`.
+
+The simulator offers twice the minimum plus its priority. It checks every account
+range against the same conservative startup budget. Allow for four paid fees
+(setup, payment, cancellation and a second payment), the outstanding amount and
+the maximum fee for an overdraft. Each fee assumes an owner and a guardian
+signature at maximum priority. Higher prices can exhaust balances sooner.
+This check applies only to the simulator. Set `TXS_PER_BLOCK=0` in
+`scripts/devnet.sh` to start only the nodes and miners.
+
 To run a network on Kubernetes, one producer, miner or transaction simulator per pod, see
 [`deploy/k8s`](../deploy/k8s/README.md).
 
@@ -308,8 +322,8 @@ local pool.
 
 The RPC checks the decoded body and signatures before local admission. Signing
 for a different network changes the hash and fails signature verification.
-A price below the next base price can
-leave the transaction in the pool. Submission reports placement at that moment. An absent
+A transaction priced below the fixed base price can enter the pool but cannot
+be mined. The sender can replace it subject to the usual replacement rules. Submission reports placement at that moment. An absent
 inclusion cannot tell a client whether the node still holds the transaction.
 
 For delayed transfers, `release_at` is the last scheduled time in Unix seconds. While pending,
@@ -364,9 +378,11 @@ The simulator waits for the change to activate before issuing another payment.
 
 The same accounts then send a payment of 1,000,000,000. Once a block includes it, the simulator
 sends the remaining balance less the maximum fee to a funded recipient. Inclusion of this second
-request checks only the fee. When the first payment settles, the second usually fails for
-insufficient funds (`spq_releases_total{effect="dropped_insufficient_funds"}`).
-Both can settle if the account receives enough in the meantime.
+request checks only the fee. At the default price, once the first payment settles, the
+second usually fails for insufficient funds
+(`spq_releases_total{effect="dropped_insufficient_funds"}`). Both can settle if the
+account receives enough in the meantime or a higher price leaves enough of the
+maximum fee unspent.
 The transaction simulator sends nothing from the account until neither waits or its balance covers
 both again.
 

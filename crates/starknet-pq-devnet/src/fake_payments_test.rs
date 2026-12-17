@@ -1,3 +1,4 @@
+use ledger_core::NonZeroGasPrice;
 use ledger_core::{AccountRecord, RoleLists};
 use starknet_pq_p2p::node::ConfigAtHead;
 use starknet_pq_p2p::scheme_set::SchemeSet;
@@ -13,10 +14,15 @@ use starknet_pq_wallet::wallet::{Wallet, WalletConfig};
 use super::*;
 use crate::chain_params::{ChainParams, FUNDED_BALANCE};
 
+fn default_payments(accounts: Arc<FundedAccounts>, range: Range<usize>, seed: u64) -> FakePayments {
+    FakePayments::new(accounts, range, seed, NonZeroGasPrice::MIN).unwrap()
+}
+
 fn accounts() -> Arc<FundedAccounts> {
     Arc::new(FundedAccounts::new(&ChainParams {
         network: NetworkId(7),
         difficulty: 2,
+        min_price: NonZeroGasPrice::MIN,
         schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
         num_funded_accounts: 32,
         block_interval_secs: 10,
@@ -27,9 +33,9 @@ fn accounts() -> Arc<FundedAccounts> {
 #[test]
 fn the_same_seed_account_and_nonce_give_the_same_payment() {
     let accounts = accounts();
-    let first = FakePayments::new(Arc::clone(&accounts), 0..accounts.len(), 2026);
-    let same = FakePayments::new(Arc::clone(&accounts), 0..accounts.len(), 2026);
-    let other = FakePayments::new(Arc::clone(&accounts), 0..accounts.len(), 2027);
+    let first = default_payments(Arc::clone(&accounts), 0..accounts.len(), 2026);
+    let same = default_payments(Arc::clone(&accounts), 0..accounts.len(), 2026);
+    let other = default_payments(Arc::clone(&accounts), 0..accounts.len(), 2027);
     let payment = first.payment(3, Nonce(0));
     assert_eq!(same.payment(3, Nonce(0)), payment);
     assert_ne!(other.payment(3, Nonce(0)), payment);
@@ -38,15 +44,35 @@ fn the_same_seed_account_and_nonce_give_the_same_payment() {
 }
 
 #[test]
+fn simulator_budgets_the_guardian_and_the_fees_before_the_overdraft() {
+    let accounts = accounts();
+    let affordable = |price| {
+        let min = NonZeroGasPrice::new(GasPrice(price)).unwrap();
+        FakePayments::new(Arc::clone(&accounts), 0..4, 1, min).is_some()
+    };
+    // Four fees at p + 20 and one at 2p + 20, plus the outstanding amount.
+    // 143,000 × (6p + 100) + 1,000,000,000 must leave at least one unit to send.
+    assert!(affordable(1_165_499_983));
+    assert!(!affordable(1_165_499_984));
+    assert!(!affordable(u128::MAX / 2));
+}
+
+#[test]
 fn payments_are_within_the_fake_limits_and_go_to_another_funded_account() {
     let accounts = accounts();
-    let payments = FakePayments::new(Arc::clone(&accounts), 0..accounts.len(), 1);
+    let payments = FakePayments::new(
+        Arc::clone(&accounts),
+        0..accounts.len(),
+        1,
+        NonZeroGasPrice::new(GasPrice(7)).unwrap(),
+    )
+    .unwrap();
     for account in 0..accounts.len() {
         for nonce in 0..4 {
             let payment = payments.payment(account, Nonce(nonce));
             assert!((1..=u128::from(MAX_FAKE_PRIORITY)).contains(&payment.priority.0));
             // The price leaves room for the whole priority at the highest base price.
-            assert_eq!(payment.price.0, FAKE_MAX_BASE_PRICE.0 + payment.priority.0);
+            assert_eq!(payment.price.0, 14 + payment.priority.0);
             assert_eq!(payment.transfers.len(), 1);
             let transfer = payment.transfers.as_slice()[0];
             assert!((1..=u128::from(MAX_FAKE_AMOUNT)).contains(&*transfer.amount));
@@ -64,7 +90,7 @@ fn payments_are_within_the_fake_limits_and_go_to_another_funded_account() {
 fn every_payment_has_the_fake_payment_gas() {
     assert_eq!(fake_payment_gas(), GasAmount(PINNED_GAS));
     let accounts = accounts();
-    let payments = FakePayments::new(Arc::clone(&accounts), 0..accounts.len(), 5);
+    let payments = default_payments(Arc::clone(&accounts), 0..accounts.len(), 5);
     let body_of = |account: usize, nonce: u64| {
         let payment = payments.payment(account, Nonce(nonce));
         ActionBody {
@@ -109,7 +135,7 @@ fn in_range_stays_within_bounds() {
 fn payments_stay_between_the_paying_accounts() {
     let accounts = accounts();
     let num_paying_accounts = 5;
-    let payments = FakePayments::new(Arc::clone(&accounts), 0..num_paying_accounts, 9);
+    let payments = default_payments(Arc::clone(&accounts), 0..num_paying_accounts, 9);
     let paying: Vec<Address> = (0..num_paying_accounts)
         .map(|index| accounts.address(index))
         .collect();
@@ -132,7 +158,7 @@ fn payments_stay_between_the_paying_accounts() {
 
 #[test]
 fn test_an_account_with_a_long_delay_cancels_a_payment_and_overdraws_another() {
-    let mut payments = FakePayments::new(accounts(), 0..8, 3);
+    let mut payments = default_payments(accounts(), 0..8, 3);
     for account in 0..8 {
         let payment = payments.payment(account, Nonce(0));
         let expected = if account % 2 == 1 {
@@ -190,7 +216,7 @@ fn test_an_account_with_a_long_delay_cancels_a_payment_and_overdraws_another() {
 
 #[test]
 fn test_account_5_recovers_after_setup_and_then_pays() {
-    let mut payments = FakePayments::new(accounts(), 0..8, 3);
+    let mut payments = default_payments(accounts(), 0..8, 3);
     for nonce in 1..=8 {
         // The recovery takes the price and the priority of the payment at its nonce, and waits
         // its turn like a payment.
@@ -209,7 +235,7 @@ fn test_account_5_recovers_after_setup_and_then_pays() {
 #[test]
 fn test_the_wallet_has_account_0_alone_recover_account_5_then_pays_with_its_recovery_key() {
     let accounts = accounts();
-    let payments = FakePayments::new(Arc::clone(&accounts), 0..accounts.len(), 3);
+    let payments = default_payments(Arc::clone(&accounts), 0..accounts.len(), 3);
     let mut wallet = Wallet::new(
         accounts.wallet_accounts(),
         WalletConfig {
@@ -275,7 +301,7 @@ fn test_the_wallet_has_account_0_alone_recover_account_5_then_pays_with_its_reco
 }
 
 #[test]
-fn test_the_overdrawn_amount_is_far_above_the_most_a_fake_payment_costs_in_fees() {
+fn test_the_overdrawn_amount_exceeds_fees_at_the_default_price() {
     // The most an overdraft of account 3 costs in fees, at the highest price a fabricated
     // payment names, is its balance less its amount: its gas is that of any transfer of the
     // account, with its guardian's signature and a recipient the wallet budgets as new.
@@ -301,7 +327,7 @@ fn test_the_overdrawn_amount_is_far_above_the_most_a_fake_payment_costs_in_fees(
             ..ConfigAtHead::default()
         },
     );
-    let highest_price = FAKE_MAX_BASE_PRICE.0 + u128::from(MAX_FAKE_PRIORITY);
+    let highest_price = 2 + u128::from(MAX_FAKE_PRIORITY);
     let overdraft = wallet
         .send(
             3,
@@ -327,26 +353,26 @@ fn test_the_overdrawn_amount_is_far_above_the_most_a_fake_payment_costs_in_fees(
 #[test]
 #[should_panic(expected = "paying accounts 7..8 of 32 funded")]
 fn one_paying_account_has_nobody_to_pay() {
-    let _ = FakePayments::new(accounts(), 7..8, 9);
+    let _ = default_payments(accounts(), 7..8, 9);
 }
 
 #[test]
 #[should_panic(expected = "paying accounts 0..33 of 32 funded")]
 fn more_paying_accounts_than_funded_ones_are_refused() {
-    let _ = FakePayments::new(accounts(), 0..33, 9);
+    let _ = default_payments(accounts(), 0..33, 9);
 }
 
 #[test]
 #[should_panic(expected = "paying accounts 31..33 of 32 funded")]
 fn paying_accounts_past_the_last_funded_one_are_refused() {
-    let _ = FakePayments::new(accounts(), 31..33, 9);
+    let _ = default_payments(accounts(), 31..33, 9);
 }
 
 #[test]
 fn payments_of_a_range_stay_within_it_and_each_account_acts_by_its_index() {
     let accounts = accounts();
     let paying_accounts = 5..12;
-    let payments = FakePayments::new(Arc::clone(&accounts), paying_accounts.clone(), 9);
+    let payments = default_payments(Arc::clone(&accounts), paying_accounts.clone(), 9);
     let paying: Vec<Address> = paying_accounts
         .clone()
         .map(|index| accounts.address(index))
@@ -405,7 +431,7 @@ fn payments_of_a_range_stay_within_it_and_each_account_acts_by_its_index() {
 fn a_range_from_zero_pays_as_the_whole_set_of_paying_accounts_of_that_size_did() {
     // The range starting at 0 is the former "first N accounts": the same payments.
     let accounts = accounts();
-    let from_zero = FakePayments::new(Arc::clone(&accounts), 0..8, 4);
+    let from_zero = default_payments(Arc::clone(&accounts), 0..8, 4);
     for account in 0..8 {
         for nonce in 0..16 {
             let payment = from_zero.payment(account, Nonce(nonce));

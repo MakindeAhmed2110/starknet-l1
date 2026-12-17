@@ -30,6 +30,7 @@ use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use ledger_core::Digest;
+use ledger_core::NonZeroGasPrice;
 use prover_node::chain_prover::{ChainProver, PROVEN_SCHEME};
 use prover_node::range_policy::RangePolicy;
 use prover_node::worker_pool::WorkerPool;
@@ -70,6 +71,7 @@ fn params() -> ChainParams {
     ChainParams {
         network: NetworkId(44),
         difficulty: TEST_DIFFICULTY,
+        min_price: NonZeroGasPrice::MIN,
         schemes: SchemeSet::new(&[PROVEN_SCHEME, UNPROVEN_SCHEME]).expect("two distinct schemes"),
         num_funded_accounts: 4,
         block_interval_secs: 10,

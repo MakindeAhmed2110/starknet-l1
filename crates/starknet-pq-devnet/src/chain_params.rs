@@ -38,7 +38,6 @@ pub const RECOVERY_KEY_TAG: DomainTag = DomainTag::new("SNPQ/DEVNET-RECOVERY-KEY
 pub const CHAIN_ID: ChainId = ChainId(0x5350);
 /// The one version of the peer protocol a devnet node speaks.
 pub const PROTOCOL_VERSION: ProtocolVersion = ProtocolVersion::V1;
-pub const BASE_PRICE: GasPrice = GasPrice(1);
 /// The reward minted per block, on top of the priority fees of its transactions.
 pub const BLOCK_REWARD: u128 = 1_000_000;
 pub const MAX_TXS_PER_BLOCK: usize = 1_024;
@@ -101,15 +100,16 @@ pub const INBOUND_TX_REQUEST_DELAY_MILLIS: u64 = 300;
 pub const MATURITY_SECS: u64 = 0;
 pub const REBUILD_INTERVAL_SECS: u64 = 1;
 
-/// A development network: its id, the expected number of hashes its first blocks take, the
-/// signature schemes it accepts, how many accounts its genesis state funds, its block interval,
-/// and whether the difficulty is adjusted to hold it.
+/// A development network's id, initial difficulty, minimum gas price, signature schemes,
+/// funded account count, block interval and difficulty adjustment.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ChainParams {
     pub network: NetworkId,
     /// Expected hashes per block at the genesis block's target, at least [`MIN_DIFFICULTY`].
     /// With a difficulty adjustment it is where the difficulty starts.
     pub difficulty: u64,
+    /// The network's minimum base price per unit of gas, also its price at genesis.
+    pub min_price: NonZeroGasPrice,
     /// The signature schemes the network accepts. The funded accounts take them in turn
     /// ([`Self::funded_account`]).
     pub schemes: SchemeSet,
@@ -159,7 +159,7 @@ impl ChainParams {
     pub fn genesis_params(&self) -> GenesisParams {
         GenesisParams {
             timestamp: GENESIS_TIMESTAMP,
-            base_price: BASE_PRICE,
+            base_price: self.min_price.get(),
             difficulty_target: self.target(),
         }
     }
@@ -167,8 +167,8 @@ impl ChainParams {
     /// The genesis header of this network when its genesis funds `genesis_accounts`: no
     /// parent, no transactions, no reward, and the digest of the network's config in place of a
     /// reward address ([`NodeConfig::genesis_header`]), so that networks that differ in their
-    /// id, their schemes, their funded accounts or their delay parameters differ in their
-    /// genesis hash.
+    /// id, schemes, funded accounts or delay parameters have different genesis hashes.
+    /// The header also binds the starting target and the minimum price directly.
     pub fn genesis_header(&self, genesis_accounts: Vec<(Address, u128)>) -> BlockHeader {
         self.node_config(genesis_accounts, false, None)
             .genesis_header()
@@ -217,9 +217,7 @@ impl ChainParams {
             chain_id: CHAIN_ID,
             start_target: self.target(),
             difficulty_adjustment: self.difficulty_adjustment(),
-            base_price: BasePriceRule::constant(
-                NonZeroGasPrice::new(BASE_PRICE).expect("the devnet's base price is positive"),
-            ),
+            base_price: BasePriceRule::constant(self.min_price),
             reward: Amount(BLOCK_REWARD),
         }
     }
@@ -483,7 +481,7 @@ pub fn reward_address(producer_id: u64) -> Address {
 
 /// What a stored chain of `config`'s network depends on, as one line: the genesis hash, which
 /// covers the network id, the signature schemes, the accounts the genesis state funds, the
-/// delay parameters and the block limits ([`NodeConfig::genesis_header`]), and
+/// minimum price, the delay parameters and the block limits ([`NodeConfig::genesis_header`]), and
 /// `difficulty_adjustment`, the rule the targets of its blocks follow, if it has one, which the
 /// genesis hash does not cover. A data directory is bound to it, so a later run with other
 /// parameters is refused instead of continuing a chain it cannot extend.

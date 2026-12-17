@@ -21,6 +21,7 @@ fn run_without_flags_is_the_default_relay_node() {
     assert_eq!(config.listen, addr("127.0.0.1:0"));
     assert_eq!(config.producer_id, None);
     assert_eq!(config.params.difficulty, DEFAULT_DIFFICULTY);
+    assert_eq!(config.params.min_price.get(), GasPrice(1));
     assert_eq!(config.params.network, DEFAULT_NETWORK);
     assert_eq!(
         config.params.schemes,
@@ -94,6 +95,8 @@ fn every_flag_applies() {
         "3",
         "--difficulty",
         "1000",
+        "--min-price",
+        "7",
         "--scheme",
         "slh-dsa-sha2-128s",
         "--network",
@@ -126,6 +129,7 @@ fn every_flag_applies() {
             params: ChainParams {
                 network: NetworkId(42),
                 difficulty: 1000,
+                min_price: NonZeroGasPrice::new(GasPrice(7)).unwrap(),
                 schemes: SchemeSet::single(SignatureScheme::SlhDsaSha2_128s),
                 num_funded_accounts: 300,
                 block_interval_secs: 60,
@@ -217,6 +221,15 @@ fn numbers_are_checked_for_shape_and_range() {
             min: 2,
             max: u64::MAX,
             value: "99999999999999999999999".to_string(),
+        })
+    );
+    assert_eq!(
+        parse(&["run", "--min-price", "0"]),
+        Err(CliError::OutOfRange {
+            flag: "--min-price".to_string(),
+            min: 1,
+            max: u64::MAX,
+            value: "0".to_string(),
         })
     );
     // A difficulty of 2 is the easiest target a header may hold; below it there is none.

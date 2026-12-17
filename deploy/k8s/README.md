@@ -143,6 +143,8 @@ devnet that already runs the miners that were peers is moved first: "A devnet de
 the miner was on the mining calls".
 
 - `BLOCK_INTERVAL_SECS` and `TXS_PER_BLOCK`: see "Tune" below.
+- `MIN_PRICE` sets the fixed base price in base units per unit of gas. It defaults to 1.
+  Set the same positive integer on every node. Changing it starts a different chain.
 - `DIFFICULTY`: where the difficulty starts, in expected hashes per block. The adjustment
   corrects it, so any value from 2 up works; one near `miners × hash rate of one miner ×
   BLOCK_INTERVAL_SECS` starts at the right pace. Too low costs little, a burst of fast blocks
@@ -715,16 +717,16 @@ kubectl delete -n <namespace> statefulset rpc-miner --ignore-not-found
 - **Add a miner:** raise `replicas` in `miner.yaml` and apply. `miner-<i>` mines on producer
   `i` modulo `PRODUCERS`. Blocks come faster until the period ends, then the difficulty
   takes the new miner in.
-- **Start over** (new chain; new `BLOCK_INTERVAL_SECS`, `DIFFICULTY`, `SCHEME`, `NETWORK` or
-  `FUNDED_ACCOUNTS`; an image with another storage format or other delay parameters; or an image whose proof format has
-  other circuit keys under the same tag, which no pod detects, "Deploy the prover"): a volume
-  is bound to the parameters and the storage format version it was created with, there is no migration, and
-  a pod refuses to start on a volume of other ones, then restarts in a loop. On a volume with
-  another genesis block (another `NETWORK`, `DIFFICULTY`, `SCHEME`, `FUNDED_ACCOUNTS` or delay
-  parameters) it exits with "holds the chain of another network"; with another difficulty
-  adjustment, with "holds the chain of a network with other parameters"; on a file of another format,
-  with "the storage has format version ..., this build reads version ...". Pods that share no
-  protocol version refuse each other. The same goes for a `DATA_DIR` of `scripts/devnet.sh`
+- **Start over** with fresh volumes when changing `BLOCK_INTERVAL_SECS`, `DIFFICULTY`,
+  `MIN_PRICE`, `SCHEME`, `NETWORK`, `FUNDED_ACCOUNTS`, delay parameters, block limits or
+  storage format. Also start over if a build changes circuit keys under the same proof
+  format tag. No pod detects that change (see "Deploy the prover").
+  An incompatible volume puts a pod in a restart loop. A different genesis hash, including
+  a change to `MIN_PRICE`, gives "holds the chain of another network". A different
+  difficulty adjustment gives "holds the chain of a network with other parameters".
+  An invalid or missing storage marker gives "the storage has an incompatible format
+  marker ..., this build reads version ...". Pods that share no protocol version
+  refuse each other. The same goes for a `DATA_DIR` of `scripts/devnet.sh`
   written with other parameters: the processes exit at once, with the error in
   `devnet-logs/`. To start over, run `start-devnet-over.sh` ("Deploy"), which also
   builds and pushes the image of the current commit, or delete the volumes by hand:
@@ -758,8 +760,9 @@ kubectl delete -n <namespace> statefulset rpc-miner --ignore-not-found
 - The miner works on a simulated Bitcoin mining job inside the binary. No Bitcoin node or
   pool is involved.
 - Processes started with different block intervals, or one of them with a fixed difficulty,
-  are not told apart when they connect: the genesis block covers the scheme, the funded
-  accounts and the delay parameters, but not the difficulty adjustment. They agree on the first
+  can still connect. The genesis block binds the network id, starting target, minimum price,
+  signature schemes, funded accounts, delay parameters and block limits. The difficulty
+  adjustment is separate. These processes agree on the first
   60 blocks, then each drops the other for a wrong target, again at every redial. Every pod
   takes its parameters from the one ConfigMap, which is what keeps this from happening.
 - The mining calls are behind a password but not encrypted: the password crosses the cluster's

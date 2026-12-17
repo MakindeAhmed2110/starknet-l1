@@ -5,6 +5,7 @@ use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use ledger_core::Height;
+use ledger_core::NonZeroGasPrice;
 use starknet_pq_devnet::chain_params::{ChainParams, reward_address};
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, api_network_info, launch};
 use starknet_pq_devnet::local_miner::LocalMiner;
@@ -29,6 +30,7 @@ fn params() -> ChainParams {
         network: NetworkId(47),
         // Tests run unoptimized but for the hash itself: a block every few hundred milliseconds.
         difficulty: 100_000,
+        min_price: NonZeroGasPrice::MIN,
         schemes: SchemeSet::new(&SCHEMES).expect("two distinct schemes"),
         num_funded_accounts: u64::try_from(NUM_FUNDED_ACCOUNTS)
             .expect("the test funds at most eight accounts"),

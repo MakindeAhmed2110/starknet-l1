@@ -14,6 +14,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use ledger_core::NonZeroGasPrice;
 use ledger_core::{DecodeError, Encode as _, decode_exact};
 use redb::{Database, ReadableDatabase as _, TableDefinition};
 use starknet_pq_api::aux_calls::TargetName;
@@ -47,6 +48,7 @@ fn config(peers: Vec<SocketAddr>, producer_id: Option<u64>, data_dir: &Path) -> 
             network: NetworkId(53),
             // 16 hashes a block, so the test finds a proof in one batch.
             difficulty: 16,
+            min_price: NonZeroGasPrice::MIN,
             schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
             num_funded_accounts: 2,
             block_interval_secs: 10,

@@ -8,6 +8,7 @@ use std::ops::Range;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use ledger_core::{GasPrice, NonZeroGasPrice};
 use starknet_pq_p2p::scheme_set::{SchemeSet, SchemeSetError};
 use starknet_pq_p2p::transaction::SignatureScheme;
 use starknet_pq_p2p::units::NetworkId;
@@ -40,7 +41,7 @@ pub const DEFAULT_TX_SIMULATOR_TXS_PER_BLOCK: u64 = 5;
 /// The usage text.
 pub const USAGE: &str = "\
 usage: spq-devnet run [--listen ADDR] [--peer ADDR]... [--producer N] [--data-dir DIR]
-                      [--block-interval-secs N] [--difficulty N] [--fixed-difficulty]
+                      [--block-interval-secs N] [--difficulty N] [--fixed-difficulty] [--min-price N]
                       [--scheme NAME[,NAME]] [--network N] [--funded-accounts N]
                       [--metrics-listen ADDR] [--api-listen ADDR] [--status-secs N]
                       [--mining-listen ADDR] [--mining-user USER --mining-password PW]
@@ -51,7 +52,7 @@ usage: spq-devnet run [--listen ADDR] [--peer ADDR]... [--producer N] [--data-di
        spq-devnet tx-simulator [--listen ADDR] [--peer ADDR]... [--txs-per-block N]
                       [--seed N] [--split-accounts] [--tx-simulator-first-account N]
                       [--tx-simulator-accounts N] [--data-dir DIR]
-                      [--block-interval-secs N] [--difficulty N] [--fixed-difficulty]
+                      [--block-interval-secs N] [--difficulty N] [--fixed-difficulty] [--min-price N]
                       [--scheme NAME[,NAME]] [--network N] [--funded-accounts N]
                       [--metrics-listen ADDR] [--api-listen ADDR] [--status-secs N]
                       [--run-secs N] [--verbose] [--insecure-test-proofs | --no-proofs]
@@ -71,7 +72,7 @@ between them to the producers it is connected to, and tracks their balances and 
 may run on one network, each on accounts of its own (--tx-simulator-first-account).
 
 Every process of a network must be started with the same --network, --block-interval-secs,
---difficulty, --fixed-difficulty, --scheme and --funded-accounts.
+--difficulty, --fixed-difficulty, --min-price, --scheme and --funded-accounts.
 Logs go to stderr, status lines to stdout. Ctrl-C or SIGTERM stops the process.
 
   --listen ADDR         address to accept peers on (default 127.0.0.1:0, a port the OS picks)
@@ -106,6 +107,7 @@ Logs go to stderr, status lines to stdout. Ctrl-C or SIGTERM stops the process.
                         the block interval, 1 to 86400 (default 10). Every 60 blocks the
                         difficulty is set again from the time they took, so as to hold it,
                         and the timeouts are multiples of it
+  --min-price N         minimum base units per unit of gas, 1 or more (default 1)
   --difficulty N        expected hashes per block at the start, 2 or more (default 90000000).
                         The adjustment corrects it; a value near miners x hash rate x block
                         interval starts at the right pace
@@ -301,6 +303,7 @@ pub fn default_config() -> DevnetConfig {
         params: ChainParams {
             network: DEFAULT_NETWORK,
             difficulty: DEFAULT_DIFFICULTY,
+            min_price: NonZeroGasPrice::MIN,
             schemes: SchemeSet::single(DEFAULT_SCHEME),
             num_funded_accounts: DEFAULT_NUM_FUNDED_ACCOUNTS,
             block_interval_secs: DEFAULT_BLOCK_INTERVAL_SECS,
@@ -404,6 +407,7 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Command, C
             "--producer" if process == Process::Producer => RunFlag::Producer,
             "--data-dir" => RunFlag::DataDir,
             "--difficulty" => RunFlag::Difficulty,
+            "--min-price" => RunFlag::MinPrice,
             "--scheme" => RunFlag::Scheme,
             "--txs-per-block" if tx_simulator => RunFlag::TxsPerBlock,
             "--tx-simulator-accounts" if tx_simulator => RunFlag::TxSimulatorAccounts,
@@ -441,6 +445,11 @@ pub fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Command, C
                 config.producer_id = Some(parse_in_range(flag, value, 1, u64::MAX)?)
             }
             RunFlag::DataDir => config.data_dir = Some(PathBuf::from(value)),
+            RunFlag::MinPrice => {
+                let price = parse_in_range(flag, value, 1, u64::MAX)?;
+                config.params.min_price = NonZeroGasPrice::new(GasPrice(u128::from(price)))
+                    .expect("the command line requires a positive price");
+            }
             RunFlag::Difficulty => {
                 config.params.difficulty = parse_in_range(flag, value, MIN_DIFFICULTY, u64::MAX)?;
             }
@@ -601,6 +610,7 @@ enum RunFlag {
     Producer,
     DataDir,
     Difficulty,
+    MinPrice,
     Scheme,
     TxsPerBlock,
     TxSimulatorAccounts,

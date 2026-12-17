@@ -1,9 +1,9 @@
 //! Fabricated payments for a development network's transaction simulator: small amounts
 //! between the accounts the devnet's genesis funds ([`crate::chain_params`]), and for the
 //! accounts whose transfers wait long, config changes that cancel their payments and overdrafts
-//! that a release phase drops for insufficient funds unless the account received enough
-//! meanwhile, and for the account with recovery on, one recovery by its guardian. They exercise
-//! relay, signature verification, the pool, templates, the executor and its release phase.
+//! that can fail at release, and for the account with recovery on, one recovery by its
+//! guardian. They exercise relay, signature verification, the pool, templates, the executor
+//! and its release phase.
 //! The `MAX_FAKE_*` bounds and [`OVERDRAWN_AMOUNT`] shape the fabricated payments; they are
 //! not protocol values.
 
@@ -11,7 +11,10 @@ use std::ops::Range;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ledger_core::{GasAmount, GasPrice, TransactionVersion, TripletIndex};
+use ledger_core::{
+    GasAmount, GasPrice, NonZeroGasPrice, RoleLists, TransactionVersion, TripletIndex,
+    action_max_cost, action_max_gas, num_required_signatures,
+};
 use starknet_pq_p2p::hash::Address;
 use starknet_pq_p2p::transaction::{
     Action, ActionBody, Amount, Nonce, Transfer, Transfers, action_least_gas,
@@ -20,7 +23,7 @@ use starknet_pq_wallet::wallet::{Order, Payment};
 use starknet_pq_wallet::wallet_loop::OrderSource;
 
 use crate::chain_params::{
-    BASE_PRICE, FundedAccounts, MAX_CONFIG_CHANGE_TIP, RECOVERED_ACCOUNT_INDEX, account_index,
+    FUNDED_BALANCE, FundedAccounts, MAX_CONFIG_CHANGE_TIP, RECOVERED_ACCOUNT_INDEX, account_index,
     has_long_delay,
 };
 
@@ -31,14 +34,9 @@ pub const MAX_FAKE_PRIORITY: u64 = 20;
 // A change, a recovery included, takes the priority of the payment it stands in place of, so
 // the cap of a change holds every priority drawn.
 const _: () = assert!(MAX_FAKE_PRIORITY as u128 <= MAX_CONFIG_CHANGE_TIP.0);
-/// The highest base price a fabricated payment can be included at with its whole priority
-/// paid: twice the devnet's constant one. Its `price` is this plus its priority.
-pub const FAKE_MAX_BASE_PRICE: GasPrice = GasPrice(2 * BASE_PRICE.0);
-/// The amount of the payment an overdraft spends: far above the most a fabricated payment can
-/// cost in fees, so that once a release phase pays it, the overdraft is short by more than
-/// that most and the small payments the account may receive meanwhile. A payment of this
-/// amount from another account with a long delay can cover it, and the overdraft is then
-/// paid. A millionth of a funded balance.
+/// A millionth of a funded balance. At the default price this far exceeds the fees on a
+/// payment, so paying it leaves the following overdraft short unless another payment
+/// covers the difference. At higher prices the unused fee budget can cover it too.
 pub const OVERDRAWN_AMOUNT: u128 = 1_000_000_000;
 /// The least time between two payments of the transaction simulator: 6000 a minute.
 pub const MIN_PAYMENT_INTERVAL: Duration = Duration::from_millis(10);
@@ -54,23 +52,27 @@ pub const RECOVERY_NONCE: Nonce = Nonce(1);
 /// recipient. The body's encoding is fixed-width, so the network, the sender, the recipient,
 /// the nonce, the amount and the priority do not change it.
 pub fn fake_payment_gas() -> GasAmount {
-    let body = ActionBody {
+    action_least_gas(&sample_payment(GasPrice(u128::from(MAX_FAKE_PRIORITY))))
+}
+
+/// One transfer at the maximum priority, reserving the amount promised before an overdraft.
+fn sample_payment(price: GasPrice) -> ActionBody {
+    ActionBody {
         version: TransactionVersion::V1,
         sender: Address::default(),
         nonce: Nonce(1),
-        price: GasPrice(FAKE_MAX_BASE_PRICE.0 + 1),
-        priority: GasPrice(1),
+        price,
+        priority: GasPrice(u128::from(MAX_FAKE_PRIORITY)),
         payload: Action::Transfer(
             TripletIndex::new(0).expect("the initial transfer row"),
             Transfers::new(vec![Transfer {
                 recipient: Address::from([1; 32]),
-                amount: Amount(1),
+                amount: Amount(OVERDRAWN_AMOUNT),
             }])
             .expect("one transfer is within the limit"),
         ),
         metadata: None,
-    };
-    action_least_gas(&body)
+    }
 }
 
 /// A deterministic source of fabricated orders: the order of an account at a nonce is a
@@ -81,27 +83,51 @@ pub struct FakePayments {
     /// A paying account's position is its index less the range's start.
     paying_accounts: Range<usize>,
     seed: u64,
+    /// Twice the network's minimum, leaving room for the whole priority.
+    max_base_price: GasPrice,
 }
 
 impl FakePayments {
     /// Payments between the accounts of `accounts` whose indexes are in `paying_accounts`;
-    /// `seed` picks the amounts, priorities and recipients.
+    /// `seed` picks the amounts, priorities and recipients. Returns `None` if a fresh
+    /// funded account cannot cover the startup budget for the first cycle at `min_price`.
     ///
     /// # Panics
     ///
     /// If `paying_accounts` holds fewer than 2 indexes, or one past the last account: a
     /// payment needs another funded account to go to.
-    pub fn new(accounts: Arc<FundedAccounts>, paying_accounts: Range<usize>, seed: u64) -> Self {
+    pub fn new(
+        accounts: Arc<FundedAccounts>,
+        paying_accounts: Range<usize>,
+        seed: u64,
+        min_price: NonZeroGasPrice,
+    ) -> Option<Self> {
         assert!(
             paying_accounts.len() >= 2 && paying_accounts.end <= accounts.len(),
             "paying accounts {paying_accounts:?} of {} funded",
             accounts.len()
         );
-        Self {
+        let max_base_price = min_price.get().checked_add(min_price.get())?;
+        let price = max_base_price.checked_add(GasPrice(u128::from(MAX_FAKE_PRIORITY)))?;
+        // Budget every range for the longest startup sequence. The guardian-signed transfer
+        // costs more gas than the simulator's single-key policy changes. Before the overdraft,
+        // setup, payment, cancellation and the next payment have paid at most the fixed
+        // price plus priority. The wallet reserves the full bid for the next fee.
+        let body = sample_payment(price);
+        let both = RoleLists::from_single_signers(Some(()), Some(()));
+        let gas = action_max_gas(&body, num_required_signatures(&both));
+        let fee = gas.checked_mul(min_price.get().checked_add(body.priority)?)?;
+        let previous_fees = Amount(fee.0.checked_mul(4)?);
+        let budget = previous_fees.checked_add(action_max_cost(&body, gas)?)?;
+        if budget >= Amount(FUNDED_BALANCE) {
+            return None;
+        }
+        Some(Self {
             accounts,
             paying_accounts,
             seed,
-        }
+            max_base_price,
+        })
     }
 
     /// The payment of the paying account at position `account` at `nonce`: one transfer to
@@ -124,7 +150,10 @@ impl FakePayments {
                 amount: Amount(u128::from(generator.in_range(1, MAX_FAKE_AMOUNT))),
             }])
             .expect("one transfer is within the limit"),
-            price: GasPrice(FAKE_MAX_BASE_PRICE.0 + priority),
+            price: self
+                .max_base_price
+                .checked_add(GasPrice(priority))
+                .expect("the maximum priority fits at construction"),
             priority: GasPrice(priority),
             // The simulator has nothing to say to a reader of its payments.
             metadata: None,
@@ -143,7 +172,7 @@ impl FakePayments {
     /// 3. the payment, of [`OVERDRAWN_AMOUNT`];
     /// 4. an overdraft ([`Order::Overdraw`]), which spends that payment's amount while it
     ///    waits: a release phase pays that payment, then drops the overdraft for insufficient
-    ///    funds, unless the account received enough meanwhile to cover it as well.
+    ///    funds, unless incoming payments or unused fee budget cover it as well.
     ///    The overdraft uses the payment's ordinary funded recipient.
     ///
     /// A recovery, a change and an overdraft take the price and the priority of the payment at

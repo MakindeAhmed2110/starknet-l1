@@ -19,6 +19,7 @@ use std::num::NonZeroU16;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use ledger_core::NonZeroGasPrice;
 use starknet_pq_api::aux_calls::TargetName;
 use starknet_pq_devnet::chain_params::{ChainParams, GENESIS_TIMESTAMP, reward_address};
 use starknet_pq_devnet::devnet_producer::{
@@ -81,6 +82,7 @@ fn relay_config() -> DevnetConfig {
             network: NetworkId(77),
             difficulty: 100_000,
             // The scheme the devnet runs by default.
+            min_price: NonZeroGasPrice::MIN,
             schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
             // The fewest a network may fund: nothing here pays, and every process derives the
             // funded accounts' keys when it starts.

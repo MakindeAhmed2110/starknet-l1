@@ -35,6 +35,7 @@
 #                     process: the difficulty is adjusted to it
 #   DIFFICULTY        expected hashes per block at the start (default: the binary's), the
 #                     same in every process; the adjustment corrects it
+#   MIN_PRICE         minimum base units per unit of gas (default 1), the same in every process
 #   FUNDED_ACCOUNTS   accounts the genesis state funds (default: the binary's, 256), the same
 #                     in every process
 #   PRODUCER_PREFIX   the producers' StatefulSet name (default producer)
@@ -98,7 +99,7 @@ port=${PORT:-9000}
 mining_port=${MINING_PORT:-9550}
 
 args=(--listen "0.0.0.0:$port" --network "$network" --scheme "$scheme"
-    --block-interval-secs "${BLOCK_INTERVAL_SECS:-10}"
+    --block-interval-secs "${BLOCK_INTERVAL_SECS:-10}" --min-price "${MIN_PRICE:-1}"
     --data-dir "${DATA_DIR:-/data}" --status-secs "${STATUS_SECS:-30}")
 if [ -n "${DIFFICULTY:-}" ]; then
     args+=(--difficulty "$DIFFICULTY")

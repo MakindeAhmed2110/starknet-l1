@@ -17,15 +17,14 @@ use std::time::{Duration, Instant};
 use ledger_core::domain_tags::{SIGNERS_TAG, TX_LIST_LEAF_TAG};
 use ledger_core::{
     AccountPolicy, BLOCK_GAS_LIMIT, BoundedVec, Delay, Encode, GasPrice, LogicalKey, Metadata,
-    RoleLists, TransactionVersion, Triplet, TripletIndex, decode_exact, hash_encoded,
+    NonZeroGasPrice, RoleLists, TransactionVersion, Triplet, TripletIndex, decode_exact,
+    hash_encoded,
 };
 use ledger_core::{LedgerHash, LedgerHasher};
 use serde_json::{Value, json};
 use starknet_pq_api::api_server::{ApiLimits, serve};
 use starknet_pq_api::hex_param::from_hex;
-use starknet_pq_devnet::chain_params::{
-    BASE_PRICE, CHAIN_ID, ChainParams, FUNDED_BALANCE, reward_address,
-};
+use starknet_pq_devnet::chain_params::{CHAIN_ID, ChainParams, FUNDED_BALANCE, reward_address};
 use starknet_pq_devnet::devnet_producer::{
     DevnetConfig, DevnetProducer, NODE_COMMIT, api_network_info, launch, run,
 };
@@ -45,8 +44,10 @@ use tokio::net::{TcpListener, TcpStream};
 
 const WAIT: Duration = Duration::from_secs(120);
 
+const BASE_PRICE: GasPrice = GasPrice(7);
 const PARAMS: ChainParams = ChainParams {
     network: NetworkId(45),
+    min_price: NonZeroGasPrice::new(BASE_PRICE).unwrap(),
     // Tests run unoptimized but for the hash itself: a block every few hundred milliseconds.
     difficulty: 100_000,
     // The scheme the devnet runs by default.

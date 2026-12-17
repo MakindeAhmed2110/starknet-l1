@@ -13,6 +13,7 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use ledger_core::NonZeroGasPrice;
 use starknet_pq_devnet::chain_params::{ChainParams, reward_address};
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, DevnetProducer, launch};
 use starknet_pq_devnet::local_miner::LocalMiner;
@@ -32,6 +33,7 @@ const PARAMS: ChainParams = ChainParams {
     // thousand headers per second.
     difficulty: 100_000,
     // The scheme the devnet runs by default.
+    min_price: NonZeroGasPrice::MIN,
     schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
     // Every process derives the funded accounts' keys when it starts, and the transaction simulator
     // needs few.

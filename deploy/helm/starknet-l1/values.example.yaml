@@ -16,6 +16,8 @@ network:
   producers: 3
   blockIntervalSecs: 60
   difficulty: "36000000"
+  # Minimum base units per unit of gas.
+  minPrice: "1"
   fundedAccounts: 512
   proofs: standard
   replaceSignatures: true

@@ -15,6 +15,7 @@ use std::net::SocketAddr;
 use std::num::NonZeroU64;
 use std::time::{Duration, Instant};
 
+use ledger_core::NonZeroGasPrice;
 use starknet_pq_devnet::chain_params::{ChainParams, reward_address};
 use starknet_pq_devnet::devnet_producer::{DevnetConfig, DevnetProducer, launch};
 use starknet_pq_devnet::difficulty_adjustment::DifficultyAdjustment;
@@ -39,6 +40,7 @@ const PARAMS: ChainParams = ChainParams {
     // a thread hashes a few hundred thousand headers per second.
     difficulty: 500,
     // The scheme the devnet runs by default.
+    min_price: NonZeroGasPrice::MIN,
     schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
     num_funded_accounts: 2,
     // Above a second: timestamps a second apart are the fastest a chain can show, and the

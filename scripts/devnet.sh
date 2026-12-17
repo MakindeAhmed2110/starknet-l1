@@ -13,7 +13,8 @@
 #
 # Environment: BLOCK_INTERVAL_SECS (the block interval the difficulty is adjusted to, default
 # 10), DIFFICULTY (expected hashes per block at the start, default 90000000 for one miner; the
-# adjustment corrects it for more), MINERS (default N, one on each producer; 0 makes no blocks;
+# adjustment corrects it for more), MIN_PRICE (base units per unit of gas, default 1),
+# MINERS (default N, one on each producer; 0 makes no blocks;
 # with fewer than N, the producers without a miner make none), MINER_THREADS (threads each miner
 # hashes on, default 1), BASE_PORT (default 9000), RUN_SECS (0 = until this script is interrupted, default 0), LATE_JOINER_AFTER_SECS
 # (default 60, 0 for none), TXS_PER_BLOCK (payments the transaction simulator sends per block
@@ -31,6 +32,7 @@ set -euo pipefail
 
 count=${1:-3}
 difficulty=${DIFFICULTY:-90000000}
+min_price=${MIN_PRICE:-1}
 miner_count=${MINERS:-$count}
 base_port=${BASE_PORT:-9000}
 run_secs=${RUN_SECS:-0}
@@ -71,7 +73,7 @@ start_node() {
     local index=$1 producer=$2
     shift 2
     local args=(run --listen "127.0.0.1:$((base_port + index))" --network "$network" \
-        --difficulty "$difficulty" --block-interval-secs "$block_interval_secs" \
+        --difficulty "$difficulty" --min-price "$min_price" --block-interval-secs "$block_interval_secs" \
         --run-secs "$run_secs")
     if [ "$producer" -gt 0 ]; then
         args+=(--producer "$producer")
@@ -154,7 +156,7 @@ if [ "$txs_per_block" -gt 0 ]; then
         tx_simulator_args+=(--tx-simulator-accounts "$TX_SIMULATOR_ACCOUNTS")
     fi
     "$node_bin" tx-simulator --listen "127.0.0.1:$((base_port + 99))" --network "$network" \
-        --difficulty "$difficulty" --block-interval-secs "$block_interval_secs" \
+        --difficulty "$difficulty" --min-price "$min_price" --block-interval-secs "$block_interval_secs" \
         --run-secs "$run_secs" --txs-per-block "$txs_per_block" \
         "${tx_simulator_args[@]}" >devnet-logs/tx-simulator.log 2>&1 &
     pids+=($!)

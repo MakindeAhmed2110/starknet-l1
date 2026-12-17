@@ -9,6 +9,7 @@ fn params(network: u64, difficulty: u64) -> ChainParams {
     ChainParams {
         network: NetworkId(network),
         difficulty,
+        min_price: NonZeroGasPrice::MIN,
         schemes: SchemeSet::single(SignatureScheme::SlhBlake2s128s),
         // `FundedAccounts::new` derives a key for each, and the tests here read the first few.
         num_funded_accounts: 8,
@@ -58,7 +59,24 @@ fn genesis_differs_per_network_and_carries_the_target_and_no_transactions() {
     assert_ne!(genesis_7.hash(), genesis_8.hash());
     assert_eq!(genesis_7.difficulty_target, compact(0x2019_9999));
     assert_eq!(genesis_7.timestamp, GENESIS_TIMESTAMP);
-    assert_eq!(genesis_7.base_price, BASE_PRICE);
+    assert_eq!(genesis_7.base_price, GasPrice(1));
+    let priced = ChainParams {
+        min_price: NonZeroGasPrice::new(GasPrice(7)).unwrap(),
+        ..params(7, 10)
+    };
+    let genesis = priced.genesis_header(Vec::new());
+    assert_eq!(
+        genesis,
+        BlockHeader {
+            base_price: GasPrice(7),
+            ..genesis_7
+        }
+    );
+    assert_ne!(genesis.hash(), genesis_7.hash());
+    assert_eq!(
+        priced.rules().base_price.next(GasAmount(0), GasPrice(1)),
+        GasPrice(7)
+    );
     assert_eq!(genesis_7.tx_list_commitment, tx_list_root(&[]));
     assert_eq!(genesis_7.gas_used, GasAmount(0));
     assert_eq!(params(7, 10).genesis_header(Vec::new()), genesis_7);
@@ -498,7 +516,7 @@ fn the_rules_are_the_network_s_target_adjustment_base_price_and_reward() {
             chain_id: ChainId(0x5350),
             start_target: compact(0x2019_9999),
             difficulty_adjustment: None,
-            base_price: BasePriceRule::constant(NonZeroGasPrice::new(BASE_PRICE).unwrap()),
+            base_price: BasePriceRule::constant(NonZeroGasPrice::MIN),
             reward: Amount(BLOCK_REWARD),
         }
     );
