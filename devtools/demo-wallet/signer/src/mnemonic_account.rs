@@ -6,7 +6,7 @@
 //! ```text
 //! S    = BIP-39 seed of (mnemonic, passphrase), 64 bytes
 //! K    = key of the SLIP-0021 node m/<label> of S
-//!        label = "Starknet L1 account/" || <scheme name> || "/" || decimal(account_index)
+//!        label = "Starknet L1 account:" || <scheme name> || ":" || decimal(account_index)
 //! seed = HMAC-SHA512(K, "<scheme name> keygen")[0..48]
 //! ```
 //!
@@ -30,10 +30,11 @@ pub const BIP39_SEED_BYTES: usize = 64;
 pub const MAX_ACCOUNT_INDEX: u32 = 0x7fff_ffff;
 
 /// What every account's SLIP-0021 label starts with.
-const ACCOUNT_LABEL_PREFIX: &[u8] = b"Starknet L1 account/";
+const ACCOUNT_LABEL_PREFIX: &[u8] = b"Starknet L1 account:";
 /// What stands between the scheme's name and the account index in an account's label. No
-/// scheme's name holds it and no index does, so a label reads one way.
-const ACCOUNT_LABEL_SEPARATOR: u8 = b'/';
+/// scheme's name holds it and no index does, so a label reads one way. It is not a slash, which
+/// SLIP-0021 writes between the labels of a path: the label is one, not a path of three.
+const ACCOUNT_LABEL_SEPARATOR: u8 = b':';
 /// What follows the scheme's name in the message that gives the keygen seed.
 const KEYGEN_SUFFIX: &[u8] = b" keygen";
 /// Key of SLIP-0021's master node.

@@ -13,7 +13,7 @@ another label prefix and leaves this one as it is.
 ```text
 S    = BIP-39 seed of (mnemonic, passphrase), 64 bytes
 K    = key of the SLIP-0021 node m/<label> of S
-       label = "Starknet L1 account/" || <scheme name> || "/" || decimal(i)
+       label = "Starknet L1 account:" || <scheme name> || ":" || decimal(i)
 seed = HMAC-SHA512(key = K, message = "<scheme name> keygen")[0..48]
      = SK.seed || SK.prf || PK.seed
 ```
@@ -32,15 +32,15 @@ The inputs are a mnemonic, an optional passphrase, a signature scheme and an acc
    `HMAC-SHA512(key = node[0..32], message = 0x00 || label)`, and the key of a node is
    `node[32..64]`. `K` is the key of the child of the master node at one label, which is these
    bytes in this order, with nothing between them or after them:
-   - `"Starknet L1 account/"`, 20 bytes of ASCII that end with a slash;
+   - `"Starknet L1 account:"`, 20 bytes of ASCII that end with a colon;
    - the scheme's name, in ASCII, from the table below;
-   - `"/"`, one byte;
+   - `":"`, one byte;
    - the account index in decimal ASCII: the digits `0` to `9`, most significant first, with
      no leading zero, no sign and no separator. Index 0 is `"0"`, one byte, and the largest
      index is `"2147483647"`, ten bytes.
 
    So the label of index 1 under `SLH-DSA-SHA2-128s` is the 39 bytes of ASCII
-   `Starknet L1 account/SLH-DSA-SHA2-128s/1`.
+   `Starknet L1 account:SLH-DSA-SHA2-128s:1`.
 
    The `0x00` before the label is SLIP-0021's and is not part of the label. An interface that
    asks for the label with that byte in front takes `0x00 || label`, and one that puts it there
@@ -54,8 +54,8 @@ The inputs are a mnemonic, an optional passphrase, a signature scheme and an acc
 ### Scheme names
 
 The name is the one `SignatureScheme::name()` returns in `crates/ledger_core`. It is
-case-sensitive and has no terminator. No name holds a slash, and none may: the slash after
-the name is what ends it in the label.
+case-sensitive and has no terminator. No name holds a colon, and none may: the colon after
+the name is what ends it in the label. None holds a slash either.
 
 | Tag on the wire | Name in the derivation |
 |---|---|
@@ -75,11 +75,15 @@ under a scheme is index 0, and it counts up from there.
   that gives an application the key of such a child and nothing else of the tree can follow
   the convention. A hardware wallet's operating system may work that way: it never shows an
   application the seed or the half of a node that children are derived from, and it can hold an
-  application to the labels that begin with `"Starknet L1 account/"`.
-- **A label reads one way.** The prefix is fixed, the scheme's name holds no slash, and an
+  application to the labels that begin with `"Starknet L1 account:"`.
+- **A label reads one way.** The prefix is fixed, the scheme's name holds no colon, and an
   index has one way to be written, so two different pairs of scheme and index never give one
-  label. A label with a leading zero in its index, such as one that ends with `/01`, is no
+  label. A label with a leading zero in its index, such as one that ends with `:01`, is no
   account's.
+- **The separator is not a slash.** SLIP-0021 writes a path with a slash between its labels,
+  so a label with slashes in it would read as a path of three labels, which gives other keys
+  and no error. No label holds a slash: its three parts are joined by colons, and it is one
+  label.
 - **Each scheme has its own keys.** The scheme's name is in the label and in the keygen message,
   so no secret is ever used under two hash functions or two parameter sets, and the same index
   under two schemes gives two unrelated keys.

@@ -57,31 +57,31 @@ fn test_slip21_node_keys_are_those_of_the_slip21_example() {
     );
 }
 
-/// An account's label, byte for byte: the prefix, the scheme's name, a slash, then the index in
+/// An account's label, byte for byte: the prefix, the scheme's name, a colon, then the index in
 /// decimal with no leading zero, with no `0x00` before it and nothing after.
 #[test]
-fn test_an_account_label_is_the_prefix_the_scheme_a_slash_and_the_decimal_index() {
+fn test_an_account_label_is_the_prefix_the_scheme_a_colon_and_the_decimal_index() {
     let label = |scheme, index| account_label(scheme, AccountIndex::new(index).unwrap());
     assert_eq!(
         label(SignatureScheme::SlhDsaSha2_128s, 0),
-        b"Starknet L1 account/SLH-DSA-SHA2-128s/0"
+        b"Starknet L1 account:SLH-DSA-SHA2-128s:0"
     );
     assert_eq!(
         label(SignatureScheme::SlhDsaSha2_128f, 1),
-        b"Starknet L1 account/SLH-DSA-SHA2-128f/1"
+        b"Starknet L1 account:SLH-DSA-SHA2-128f:1"
     );
     assert_eq!(
         label(SignatureScheme::SlhBlake2s128f, 10),
-        b"Starknet L1 account/SLH-BLAKE2s-128f/10"
+        b"Starknet L1 account:SLH-BLAKE2s-128f:10"
     );
     // 0x0102_0304: the digits are the number's, not its bytes'.
     assert_eq!(
         label(SignatureScheme::SlhBlake2s128f, 0x0102_0304),
-        b"Starknet L1 account/SLH-BLAKE2s-128f/16909060"
+        b"Starknet L1 account:SLH-BLAKE2s-128f:16909060"
     );
     assert_eq!(
         label(SignatureScheme::SlhBlake2s128s, MAX_ACCOUNT_INDEX),
-        b"Starknet L1 account/SLH-BLAKE2s-128s/2147483647"
+        b"Starknet L1 account:SLH-BLAKE2s-128s:2147483647"
     );
 }
 
@@ -102,21 +102,37 @@ fn test_every_byte_of_an_account_label_is_printable_ascii() {
     }
 }
 
-/// No scheme's name holds the slash that ends it in a label, which is what lets a label be read
-/// one way.
+/// No scheme's name holds the colon that ends it in a label, which is what lets a label be read
+/// one way, nor the slash that SLIP-0021 writes between the labels of a path.
 #[test]
-fn test_no_scheme_name_holds_a_slash() {
-    let names_with_a_slash: Vec<&str> = SignatureScheme::ALL
+fn test_no_scheme_name_holds_a_colon_or_a_slash() {
+    let names_with_a_separator: Vec<&str> = SignatureScheme::ALL
         .into_iter()
         .map(SignatureScheme::name)
-        .filter(|name| name.contains('/'))
+        .filter(|name| name.contains([':', '/']))
         .collect();
-    assert_eq!(names_with_a_slash, Vec::<&str>::new());
+    assert_eq!(names_with_a_separator, Vec::<&str>::new());
+}
+
+/// No label holds a slash, at small and large indices of every scheme: written as SLIP-0021
+/// writes a path, with slashes between labels, an account's is one label and reads as one.
+#[test]
+fn test_no_account_label_holds_a_slash() {
+    for scheme in SignatureScheme::ALL {
+        for index in [0, 1, MAX_ACCOUNT_INDEX] {
+            let label = account_label(scheme, AccountIndex::new(index).unwrap());
+            assert_eq!(
+                label.iter().filter(|byte| **byte == b'/').count(),
+                0,
+                "{scheme} index {index}"
+            );
+        }
+    }
 }
 
 /// The node of an account is a child of the master node, at the account's label alone: a path
-/// of the label's three parts as three labels gives another key, and so does the index as 4
-/// bytes in place of its digits.
+/// of the label's three parts as three labels gives another key, and so do slashes in place of
+/// the colons and the index as 4 bytes in place of its digits.
 #[test]
 fn test_an_account_node_is_one_label_under_the_master_node() {
     let bip39_seed: [u8; BIP39_SEED_BYTES] = from_hex(bip39_seed_of_the_test_mnemonic(""))
@@ -128,7 +144,11 @@ fn test_an_account_node_is_one_label_under_the_master_node() {
     let account_index = AccountIndex::new(1).unwrap();
     assert_eq!(
         to_hex(&account_node_key(&bip39_seed, scheme, account_index)[..]),
-        node_key(&[b"Starknet L1 account/SLH-DSA-SHA2-128s/1"])
+        node_key(&[b"Starknet L1 account:SLH-DSA-SHA2-128s:1"])
+    );
+    assert_eq!(
+        node_key(&[b"Starknet L1 account:SLH-DSA-SHA2-128s:1"]),
+        "0x76372de3bf317ab6113600eef81c352cff3e920ec86b3009ca700c1946ec7f12"
     );
     assert_eq!(
         node_key(&[b"Starknet L1 account/SLH-DSA-SHA2-128s/1"]),
