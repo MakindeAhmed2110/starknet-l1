@@ -88,9 +88,10 @@ fn test_generated_bodies_stay_within_the_documented_ranges() {
             body.price
         );
         assert!(
-            body.priority <= MAX_FAKE_PRIORITY,
-            "priority {}",
-            body.priority
+            body.priority <= MAX_FAKE_PRIORITY && body.priority < body.price,
+            "priority {} at price {}",
+            body.priority,
+            body.price
         );
         match &body.payload {
             Action::Transfer(_, transfers) => {

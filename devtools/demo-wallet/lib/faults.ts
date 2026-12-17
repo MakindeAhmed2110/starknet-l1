@@ -20,6 +20,7 @@ export type FaultId =
   | "spentNonce"
   | "nonceAhead"
   | "priceBelowBase"
+  | "priorityAbovePrice"
   | "replaceNotOutbid"
   | "withoutGuardian"
   | "badSignature"
@@ -62,6 +63,7 @@ export const FAULTS: readonly Fault[] = [
     label: "Price below the base price",
     detail: "A price 1 below the next block's base price, and no tip. It holds the account's place in the pool.",
   },
+  { id: "priorityAbovePrice", label: "Priority above the price", detail: "A priority 1 above the price." },
   {
     id: "replaceNotOutbid",
     label: "Replace without outbidding",
@@ -120,6 +122,8 @@ export function applyFault(id: FaultId, request: TransferRequest, context: Fault
       const base = BigInt(context.nextBasePrice);
       return { ...request, price: (base > 0n ? base - 1n : 0n).toString(), priority: "0" };
     }
+    case "priorityAbovePrice":
+      return { ...request, priority: (BigInt(request.price) + 1n).toString() };
     case "replaceNotOutbid":
       return { ...request, nonce: context.nonce, price: "0", priority: "0" };
     default:
@@ -211,11 +215,14 @@ export function expectAnswer(
 ): Expectation {
   return expectActionAnswer({
     bytes: id === "truncated" || id === "trailingByte" ? "malformed" : id === "badSignature" ? "badSignature" : undefined,
-    beforeNonce: request.transfers.some((transfer) => BigInt(transfer.amount) === 0n)
-      ? refused("ZERO_TRANSFER_AMOUNT", "Refused: no block can include a transfer of 0.")
-      : request.allowSelfTransfer
-        ? refused("SELF_TRANSFER", "Refused: a transfer cannot pay its sender.")
-        : undefined,
+    beforeNonce:
+      BigInt(request.priority) > BigInt(request.price)
+        ? refused("PRIORITY_ABOVE_PRICE", "Refused: the priority cannot be above the price.")
+        : request.transfers.some((transfer) => BigInt(transfer.amount) === 0n)
+          ? refused("ZERO_TRANSFER_AMOUNT", "Refused: no block can include a transfer of 0.")
+          : request.allowSelfTransfer
+            ? refused("SELF_TRANSFER", "Refused: a transfer cannot pay its sender.")
+            : undefined,
     sentNonce: request.nonce,
     accountNonce: context.nonce,
     // The rules of execution come in their order, before the balance's.

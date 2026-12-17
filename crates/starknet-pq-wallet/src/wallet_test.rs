@@ -90,7 +90,7 @@ fn test_the_wallet_combines_and_sorts_before_signing_and_rejects_self_payment() 
     let own = payment_to(wallet.address(0), 1);
     assert_eq!(
         wallet.send(0, own, 1_000),
-        Err(OrderError::InvalidPayment(
+        Err(OrderError::InvalidBody(
             ledger_core::ActionBodyError::SelfTransfer
         ))
     );
@@ -124,6 +124,32 @@ fn test_wallet_signs_a_transfer_without_recipients() {
     assert_eq!(
         signed_payment.body.payload,
         Action::Transfer(first(), Transfers::new(vec![]).unwrap())
+    );
+}
+
+#[test]
+fn test_the_wallet_signs_a_priority_equal_to_the_price_and_refuses_one_above_it() {
+    let mut wallet = configured_wallet(vec![account(1)], CONFIG);
+    wallet.observe(0, record(FUNDS, 0), 1_000);
+    let above = Payment {
+        priority: GasPrice(4),
+        ..payment(1)
+    };
+    assert_eq!(
+        wallet.send(0, above, 1_000),
+        Err(OrderError::InvalidBody(
+            ledger_core::ActionBodyError::PriorityAbovePrice
+        ))
+    );
+    assert!(wallet.is_idle(0));
+    let equal = Payment {
+        priority: GasPrice(3),
+        ..payment(1)
+    };
+    let signed = wallet.send(0, equal, 1_000).unwrap();
+    assert_eq!(
+        (body_of(&signed).price, body_of(&signed).priority),
+        (GasPrice(3), GasPrice(3))
     );
 }
 

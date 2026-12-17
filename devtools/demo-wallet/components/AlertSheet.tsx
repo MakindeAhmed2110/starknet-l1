@@ -4,7 +4,7 @@ import { errorText } from "@/lib/errorText";
 import { useState } from "react";
 
 import { type ActiveAccount, type KeyRef, withSender } from "@/lib/accounts";
-import { formatAmount, offeredPrice } from "@/lib/amounts";
+import { formatAmount, offeredPriceAtLeast } from "@/lib/amounts";
 import {
   ALERT_FAULTS,
   type AlertContext,
@@ -325,12 +325,15 @@ function ReviewStep(props: {
   );
 }
 
-/** The action of `draft` on network `networkId`, at twice the next base price (or 1), as Send prices a payment. */
+/**
+ * The action of `draft` on network `networkId`, at twice the next base price (or 1), as Send prices a
+ * payment, and at least at its priority, which the node refuses above the price.
+ */
 function actionOf(draft: AlertDraft, networkId: number, nextBasePrice: string): ActionRequest {
   return {
     network: networkId,
     nonce: draft.nonce,
-    price: offeredPrice(nextBasePrice),
+    price: offeredPriceAtLeast(nextBasePrice, draft.priority),
     priority: draft.priority,
     signingMode: "owner",
     action: { kind: "alert", level: draft.level },

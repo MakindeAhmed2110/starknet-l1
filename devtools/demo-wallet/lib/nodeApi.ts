@@ -229,6 +229,7 @@ export const REFUSAL_NAMES: Readonly<Record<number, string>> = {
   29: "SELF_TRANSFER",
   30: "DUPLICATE_RECIPIENT",
   31: "INVALID_RECIPIENT_ORDER",
+  32: "PRIORITY_ABOVE_PRICE",
 };
 
 /**
@@ -625,6 +626,8 @@ function refusalText(code: string | undefined, message: string, data: Record<str
       return `combine amounts for the same recipient (${code})`;
     case "INVALID_RECIPIENT_ORDER":
       return `sort recipients by increasing address (${code})`;
+    case "PRIORITY_ABOVE_PRICE":
+      return `the priority is above the price (${code})`;
     case "ZERO_TRANSFER_AMOUNT":
       return `each transfer must have a positive amount (${code})`;
     case "NONCE_EXPIRED":

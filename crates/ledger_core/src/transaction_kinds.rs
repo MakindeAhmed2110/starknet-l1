@@ -212,14 +212,21 @@ impl ActionBody {
             + self.metadata.map_or(0, |_| METADATA_BYTES)
     }
 
-    /// Check the decoded action before reading any account state.
+    /// Check the decoded body before reading any account state: `priority` is at most `price`,
+    /// then the action. A `priority` above `price` would pay what `price` does in every block.
+    /// Smaller priorities can still tie: in a block of base price `base`, every one from
+    /// `price - base` up pays what `price` does.
     /// Only a configuration change consults `enabled`, the network's enabled signature
     /// schemes. Transfers and alerts ignore it.
     ///
     /// # Errors
     ///
-    /// Returns the first invalid transfer, alert level or proposed policy condition.
+    /// Returns a priority above the price, then the first invalid transfer, alert level or
+    /// proposed policy condition.
     pub fn check(&self, enabled: SchemeSet) -> Result<(), ActionBodyError> {
+        if self.priority > self.price {
+            return Err(ActionBodyError::PriorityAbovePrice);
+        }
         match &self.payload {
             Action::Transfer(_, transfers) => {
                 if !have_positive_amounts(transfers.as_slice()) {
@@ -322,6 +329,8 @@ pub fn check_recipients(sender: Address, transfers: &Transfers) -> Result<(), Ac
 /// A decoded body that cannot be included under the network's rules.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ActionBodyError {
+    /// The priority per unit of gas is above the price per unit of gas.
+    PriorityAbovePrice,
     /// At least one listed recipient would receive zero units.
     ZeroTransferAmount,
     /// The sender appears among the recipients.
@@ -339,6 +348,7 @@ pub enum ActionBodyError {
 impl fmt::Display for ActionBodyError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::PriorityAbovePrice => formatter.write_str("the priority exceeds the price"),
             Self::ZeroTransferAmount => {
                 formatter.write_str("every transfer amount must be positive")
             }

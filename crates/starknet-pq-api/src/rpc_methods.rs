@@ -277,6 +277,7 @@ fn signer_error(action: PolicyAction, error: SignerError) -> ApiError {
 
 fn rule_error(action: PolicyAction, failure: TxFailure) -> ApiError {
     match failure {
+        TxFailure::Body(ActionBodyError::PriorityAbovePrice) => ApiError::PriorityAbovePrice,
         TxFailure::Body(ActionBodyError::ZeroTransferAmount) => ApiError::ZeroTransferAmount,
         TxFailure::Body(ActionBodyError::SelfTransfer) => ApiError::SelfTransfer,
         TxFailure::Body(ActionBodyError::DuplicateRecipient) => ApiError::DuplicateRecipient,

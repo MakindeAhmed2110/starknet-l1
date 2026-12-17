@@ -57,7 +57,7 @@ pub struct Payment {
     pub transfers: Transfers,
     /// The most the transaction pays per unit of gas, base price and priority fee together.
     pub price: GasPrice,
-    /// The most of `price` that goes to the block's producer.
+    /// The most of `price` that goes to the block's producer, at most `price`.
     pub priority: GasPrice,
     /// The transaction's metadata (`docs/agents/WORKING_DESIGN.md`, item 36); `None` sends none.
     pub metadata: Option<Metadata>,
@@ -121,8 +121,9 @@ pub enum OrderError {
     /// The balance does not cover the most the transaction can cost on top of the amounts of
     /// the account's delayed transfers that await their release.
     BalanceNotCovered,
-    /// A transfer list violates a payment rule.
-    InvalidPayment(ActionBodyError),
+    /// The body breaks a rule of [`ActionBody::check`]: its priority is above its price, or
+    /// its transfer list breaks a payment rule.
+    InvalidBody(ActionBodyError),
     /// A different policy needs the first nonce for its setup change.
     SetupRequired,
     /// The setup change is only for a fresh account.
@@ -172,7 +173,7 @@ impl fmt::Display for OrderError {
                 "the account's last transaction is not included yet"
             ),
             Self::ChangePending => write!(formatter, "the account's config change is not due"),
-            Self::InvalidPayment(error) => error.fmt(formatter),
+            Self::InvalidBody(error) => error.fmt(formatter),
             Self::BalanceNotCovered => {
                 write!(formatter, "the balance does not cover the transaction")
             }
@@ -911,7 +912,8 @@ impl Wallet {
     ///
     /// # Errors
     ///
-    /// A zero amount or self-payment returns [`OrderError::InvalidPayment`].
+    /// A priority above the price, a zero amount or a self-payment returns
+    /// [`OrderError::InvalidBody`].
     /// At nonce zero, a requested policy different from the one in force must be
     /// installed first ([`OrderError::SetupRequired`]) with [`Order::Configure`].
     /// Cancel requires a change row one owner can sign alone ([`OrderError::NoCancelRow`]).
@@ -1074,8 +1076,11 @@ impl Wallet {
             payload,
             metadata,
         };
+        if priority > price {
+            return Err(OrderError::InvalidBody(ActionBodyError::PriorityAbovePrice));
+        }
         if let Action::Transfer(_, transfers) = &body.payload {
-            check_recipients(entry.address, transfers).map_err(OrderError::InvalidPayment)?;
+            check_recipients(entry.address, transfers).map_err(OrderError::InvalidBody)?;
         }
         let max_gas = action_max_gas(&body, num_signatures);
         let (amounts, promised) = if let Some(recipient) = overdraft_recipient {
@@ -1275,9 +1280,7 @@ impl Wallet {
 /// payment needs no allocation.
 fn combine_transfers(transfers: Transfers) -> Result<Transfers, OrderError> {
     if !have_positive_amounts(transfers.as_slice()) {
-        return Err(OrderError::InvalidPayment(
-            ActionBodyError::ZeroTransferAmount,
-        ));
+        return Err(OrderError::InvalidBody(ActionBodyError::ZeroTransferAmount));
     }
     if transfers.len() <= 1 {
         return Ok(transfers);

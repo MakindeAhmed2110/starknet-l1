@@ -219,6 +219,56 @@ fn test_body_check_allows_empty_transfers_but_rejects_zero_amounts_and_non_alert
 }
 
 #[test]
+fn test_body_check_accepts_a_priority_up_to_the_price_for_every_action_and_checks_it_first() {
+    let enabled = SchemeSet::single(SignatureScheme::SlhBlake2s128s);
+    let index = TripletIndex::new(0).unwrap();
+    let payment = Action::Transfer(
+        index,
+        list(vec![Transfer {
+            recipient: [3; 32].into(),
+            amount: Amount(1),
+        }]),
+    );
+    let key = PublicKey::new(SignatureScheme::SlhBlake2s128s, &[4; 32]).unwrap();
+    let change = Action::ChangeConfig(index, AccountPolicy::single_key(key));
+    let alert = Action::Alert(Delay::TwoHours);
+    for payload in [payment, change, alert] {
+        let priced = |price, priority| ActionBody {
+            price: GasPrice(price),
+            priority: GasPrice(priority),
+            ..body(payload.clone())
+        };
+        assert_eq!(priced(5, 5).check(enabled), Ok(()), "{payload:?}");
+        assert_eq!(
+            priced(5, 6).check(enabled),
+            Err(ActionBodyError::PriorityAbovePrice),
+            "{payload:?}"
+        );
+        assert_eq!(priced(0, 0).check(enabled), Ok(()), "{payload:?}");
+        assert_eq!(
+            priced(u128::MAX - 1, u128::MAX).check(enabled),
+            Err(ActionBodyError::PriorityAbovePrice),
+            "{payload:?}"
+        );
+    }
+    // The fee fields precede the action in the body, and their rule is checked first.
+    let zero_amount = ActionBody {
+        priority: GasPrice(6),
+        ..body(Action::Transfer(
+            index,
+            list(vec![Transfer {
+                recipient: [3; 32].into(),
+                amount: Amount(0),
+            }]),
+        ))
+    };
+    assert_eq!(
+        zero_amount.check(enabled),
+        Err(ActionBodyError::PriorityAbovePrice)
+    );
+}
+
+#[test]
 fn test_recipient_rules_check_the_sender_then_the_first_unordered_pair() {
     let check = |addresses: &[u8]| {
         let entries = addresses

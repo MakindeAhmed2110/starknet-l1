@@ -144,7 +144,7 @@ export const CHANGE_FAULTS: readonly ChangeFault[] = [
   { id: "withoutGuardian", label: "Missing guardian", detail: "Omit a required guardian signature." },
   { id: "longerDelay", label: "Longer delay", detail: "Replace a pending change with a slower one." },
   { id: "insideSpacing", label: "Inside the spacing", detail: "Replace an equal delay before five minutes pass." },
-  { id: "priorityAboveCap", label: "Priority above the cap", detail: "A priority 1 above the network's cap for a change." },
+  { id: "priorityAboveCap", label: "Priority above the cap", detail: "A priority 1 above the network's cap for a change, at a price as high." },
   { id: "badSignature", label: "Broken signature", detail: "One bit of the last signature flipped." },
   { id: "truncated", label: "Truncated bytes", detail: "The encoding without its last byte." },
 ];

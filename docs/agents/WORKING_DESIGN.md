@@ -41,7 +41,10 @@ Nonce, balance, fees, gas and authorization:
     cost. Block: every nonce matches when the transactions run in order, and every balance covers the actual
     debit. One transaction per account is not a rule of block validity.
 14. The fee fields are `price`, the most the transaction pays per unit of gas, and `priority`, the
-    most of it that goes to the producer.
+    most of it that goes to the producer. `priority ≤ price`: a larger priority would pay what
+    `price` pays in every block. The rule removes only those: since `base_price` is at least the
+    positive `base_price_min` (item 19), every priority from `price − base_price_min` to `price`
+    also pays what `price` pays in every block.
 15. Gas is a function of the body and of the state the transaction executes against: a transfer that creates a
     record costs more than one that updates it. A block is undone from an undo record the node keeps
     for it: the records the block overwrote and the addresses of the records it created (the layout
@@ -259,8 +262,8 @@ through them (`Executor::apply_kinds`, item 34):
       changing the weight of a transfer. A pending change can activate and
       change the required signatures. A guardian can change its own threshold.
 
-    **Checks and parameters.** `ActionBody::check` checks the transfer list,
-    proposed policy or alert level independently of account state. Execution
+    **Checks and parameters.** `ActionBody::check` checks that `priority ≤ price`,
+    then the transfer list, proposed policy or alert level, independently of account state. Execution
     checks the nonce, resolves the policies in force at the transaction's block
     position, authorizes both roles and applies the action rules. The fee and
     balance checks depend on whether the transfer waits (4.1). `DelayParams`
@@ -1268,7 +1271,7 @@ A block is valid when every rule below holds. The rules split by what they read:
 | **Signer lists**. Up to twelve sender keys and six guardian keys, distinct and ordered within each role. | committed transaction list | stateless |
 | **Amount**: every listed recipient receives a positive amount | the block's transactions | stateless |
 | **Recipients**: 0–16 addresses in strictly increasing byte order, excluding the sender | the block's transactions | stateless |
-| **Price**: `base_price` is the value computed from the parent header's base price and gas; every transaction has `price ≥ base_price` | parent header, the block's transactions | stateless |
+| **Price**: `base_price` is the value computed from the parent header's base price and gas; every transaction has `price ≥ base_price` and `priority ≤ price` | parent header, the block's transactions | stateless |
 | **Height**: `height` is the parent header's plus one (item 37) | parent header | stateless |
 | **Timestamp**: `timestamp` is greater than the parent header's and at most `MAX_BLOCK_TIMESTAMP`. A timestamp more than `F` ahead of the local clock is not a rule of the block but of when a node accepts it (6.3) | parent header | stateless |
 | **Authorization**. Each signature verifies on the transaction hash using an enabled scheme. Exact counts and selected public keys match the policies in force (item 30). | account state and transaction | signatures stateless, authority **state** |
@@ -1454,9 +1457,9 @@ below.
 
 1. Malformed or over the size limit → protocol violation (4.8).
 2. **Stateless checks.** Refuse disabled signature schemes and bodies that
-   fail `ActionBody::check`. Check the transfer list and amounts, the proposed
-   policy or the alert level before reading the account. A transfer cannot
-   pay its sender or name recipients out of order or more than once.
+   fail `ActionBody::check`. Check that `priority ≤ price`, then the transfer list
+   and amounts, the proposed policy or the alert level before reading the account.
+   A transfer cannot pay its sender or name recipients out of order or more than once.
    The verifier supplies the local network ID when it computes the hash.
 3. **A pending block lists this copy** (`listed_by_pending`): its hash with the keys of its signatures
    (`tx_entry`, 2.0) → the block needs the copy whatever the head's state says of it, so its authorization is

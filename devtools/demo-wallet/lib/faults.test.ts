@@ -60,6 +60,7 @@ describe("applyFault", () => {
       price: "6",
       priority: "0",
     });
+    expect(applyFault("priorityAbovePrice", request, context)).toEqual({ ...request, priority: "3" });
     expect(applyFault("replaceNotOutbid", request, context)).toEqual({ ...request, price: "0", priority: "0" });
     // Without the guardian changes who signs, which the send sheet picks, and not the body.
     for (const id of ["withoutGuardian", "badSignature", "truncated", "trailingByte"] as const) {
@@ -146,6 +147,7 @@ describe("expectAnswer", () => {
     expect(expected("none", context, false)).toBe("BALANCE_NOT_COVERED");
     expect(expected("amountAboveBalance", context, false)).toBe("BALANCE_NOT_COVERED");
     expect(expected("zeroAmount")).toBe("ZERO_TRANSFER_AMOUNT");
+    expect(expected("priorityAbovePrice")).toBe("PRIORITY_ABOVE_PRICE");
     expect(expected("spentNonce")).toBe("NONCE_EXPIRED");
     expect(expected("nonceAhead")).toBe("NONCE_AHEAD");
     expect(expected("badSignature")).toBe("INVALID_SIGNATURE");
@@ -182,6 +184,9 @@ describe("expectAnswer", () => {
     ]);
     const zeroAndSpent = { ...applyFault("zeroAmount", request, context), nonce: 1 };
     expect(expectAnswer("zeroAmount", zeroAndSpent, context, immediate(false)).refusals).toEqual(["ZERO_TRANSFER_AMOUNT"]);
+    // The node checks the priority, which the body holds before its transfers, first.
+    const priorityAndZero = { ...zeroAndSpent, priority: "3" };
+    expect(expectAnswer("zeroAmount", priorityAndZero, context, immediate(false)).refusals).toEqual(["PRIORITY_ABOVE_PRICE"]);
     expect(expectAnswer("none", { ...request, nonce: 3 }, context, immediate(false)).refusals).toEqual(["NONCE_EXPIRED"]);
     expect(expectAnswer("none", request, { ...context, hasPending: true }, immediate(false)).refusals).toEqual([
       "BALANCE_NOT_COVERED",

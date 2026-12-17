@@ -1353,42 +1353,6 @@ fn the_next_block_is_stamped_now_or_a_second_after_a_head_that_is_not_before_now
 }
 
 #[test]
-fn a_huge_priority_is_not_replaced_without_the_margin() {
-    let mut node = new_node();
-    let peer = pool_peer(&mut node, 1);
-    // The priority is capped by the price when it is paid, so the balance does not bound it:
-    // it can be so large that a hundred times it does not fit a `u128`.
-    let huge = u128::MAX / 50;
-    let priced = |price: u128, priority: u128| {
-        signed_by(
-            1,
-            ActionBody {
-                price: GasPrice(price),
-                priority: GasPrice(priority),
-                ..body(1, 0, 0, 2, 100)
-            },
-        )
-    };
-    let first = priced(10, huge);
-    deliver(&mut node, peer, &first);
-    assert!(node.pool().contains(first.tx_hash(TEST_NETWORK)));
-    // The price is up by the margin of 10%; the priority is up by one, far from it.
-    let barely = priced(11, huge + 1);
-    deliver(&mut node, peer, &barely);
-    assert_eq!(
-        node.pool().of_sender(address(1)),
-        Some(first.tx_hash(TEST_NETWORK))
-    );
-    // Both up by the margin: it takes the pool slot.
-    let bumped = priced(11, huge + huge.div_ceil(10));
-    deliver(&mut node, peer, &bumped);
-    assert_eq!(
-        node.pool().of_sender(address(1)),
-        Some(bumped.tx_hash(TEST_NETWORK))
-    );
-}
-
-#[test]
 fn a_higher_price_replaces_the_pool_transaction_and_the_other_waits() {
     let mut node = new_node();
     let (peer, other) = (pool_peer(&mut node, 1), pool_peer(&mut node, 2));
@@ -1398,11 +1362,11 @@ fn a_higher_price_replaces_the_pool_transaction_and_the_other_waits() {
     let barely = transaction(1, 0, 10, 3, 100);
     // A lower priority.
     let lower = transaction(1, 0, 5, 2, 100);
-    // A higher priority under the same price: both fields must rise by the margin.
+    // A priority up by the margin, 10 to 12, under the same price: both fields must rise by it.
     let priority_only = signed_by(
         1,
         ActionBody {
-            priority: GasPrice(20),
+            priority: GasPrice(12),
             ..cheap.body.clone()
         },
     );
@@ -1449,7 +1413,7 @@ fn a_head_change_keeps_the_pool_transaction_over_a_waiting_one_that_does_not_mee
     let rival = signed_by(
         1,
         ActionBody {
-            priority: GasPrice(20),
+            priority: GasPrice(12),
             ..pooled.body.clone()
         },
     );

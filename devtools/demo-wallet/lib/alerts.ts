@@ -77,7 +77,7 @@ export const ALERT_FAULTS: readonly AlertFault[] = [
   { id: "nonceAhead", label: "Nonce ahead", detail: "The nonce after the account's." },
   { id: "clear", label: "Clear alert", detail: "Request a clear even during the minimum duration." },
   { id: "repeatLevel", label: "Repeat active level", detail: "The level of the alert that is active, again." },
-  { id: "priorityAboveCap", label: "Priority above the cap", detail: "A priority 1 above the network's cap for an alert." },
+  { id: "priorityAboveCap", label: "Priority above the cap", detail: "A priority 1 above the network's cap for an alert, at a price as high." },
   { id: "badSignature", label: "Broken signature", detail: "One bit of the last signature flipped." },
   { id: "truncated", label: "Truncated bytes", detail: "The encoding without its last byte." },
 ];

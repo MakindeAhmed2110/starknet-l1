@@ -105,6 +105,10 @@ fn test_rule_failures_report_the_matching_rpc_error() {
             },
         ),
         (
+            TxFailure::Body(ActionBodyError::PriorityAbovePrice),
+            ApiError::PriorityAbovePrice,
+        ),
+        (
             TxFailure::Body(ActionBodyError::ZeroTransferAmount),
             ApiError::ZeroTransferAmount,
         ),

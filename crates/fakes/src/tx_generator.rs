@@ -15,6 +15,7 @@ pub const MIN_FAKE_PRICE: GasPrice = GasPrice(1);
 /// The highest `price` per unit of gas [`FakeTxGenerator`] generates.
 pub const MAX_FAKE_PRICE: GasPrice = GasPrice(10);
 /// The highest `priority` per unit of gas [`FakeTxGenerator`] generates; the lowest is zero.
+/// Each is below its body's `price`.
 pub const MAX_FAKE_PRIORITY: GasPrice = GasPrice(9);
 
 /// The network every generated action is for (ASCII "FAKE"). No devnet runs on it by default.
@@ -111,12 +112,15 @@ impl FakeTxGenerator {
         nonce: Nonce,
         action: Action,
     ) -> ActionBody {
+        let price_above_min = self.rng.below(10);
+        // Below the price, which `ActionBody::check` requires to be at least the priority.
+        let priority = self.rng.below(price_above_min + 1);
         ActionBody {
             version: TransactionVersion::V1,
             sender: account.address(),
             nonce,
-            price: GasPrice(MIN_FAKE_PRICE.0 + u128::from(self.rng.below(10))),
-            priority: GasPrice(u128::from(self.rng.below(10))),
+            price: GasPrice(MIN_FAKE_PRICE.0 + u128::from(price_above_min)),
+            priority: GasPrice(u128::from(priority)),
             payload: action,
             metadata: None,
         }

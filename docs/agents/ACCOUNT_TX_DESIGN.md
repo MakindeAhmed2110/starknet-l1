@@ -157,7 +157,8 @@ refer to a missing row. The decoder accepts all known delay tags. Only
 0 and 3–9 are valid alert levels. The final body field is a metadata
 flag, 0 for absent or 1 followed by 32 bytes.
 
-Before signature and state checks, call `ActionBody::check`. A transfer can name
+Before signature and state checks, call `ActionBody::check`. The priority must
+be at most the price: a larger one pays what the price does in every block. A transfer can name
 zero to 16 recipients. Each amount must be positive. The sender cannot
 be a recipient. Addresses must be strictly increasing by their 32 bytes, so
 each recipient appears once. Wallets combine amounts and sort before signing.

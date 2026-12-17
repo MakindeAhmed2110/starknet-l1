@@ -307,7 +307,9 @@ should check for inclusion after a submission returns an internal error.
 | 29 | `SELF_TRANSFER` |  |
 | 30 | `DUPLICATE_RECIPIENT` |  |
 | 31 | `INVALID_RECIPIENT_ORDER` |  |
+| 32 | `PRIORITY_ABOVE_PRICE` |  |
 
+A priority above the price (32) is refused first, for every action.
 A transfer accepts zero to 16 recipients. Sign an empty list to advance the nonce
 without paying anyone. Inclusion still charges the fee and a delayed transfer still
 enters the queue. For payments, combine amounts for the same address and sort by

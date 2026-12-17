@@ -203,6 +203,12 @@ fn errors() -> Vec<(ApiError, i32, &'static str, Option<Value>)> {
             None,
         ),
         (
+            ApiError::PriorityAbovePrice,
+            32,
+            "PRIORITY_ABOVE_PRICE",
+            None,
+        ),
+        (
             ApiError::Internal {
                 reason: "a config row".to_owned(),
             },

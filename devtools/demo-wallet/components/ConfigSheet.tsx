@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { type ActiveAccount, type KeyRef, type ReplacementKey, randomSeedHex, submitKeepingKey, withSender } from "@/lib/accounts";
 import { NEW_KEY_LINE, isRecoveryRow, withOneKey } from "@/lib/recovery";
-import { formatAmount, offeredPrice } from "@/lib/amounts";
+import { formatAmount, offeredPriceAtLeast } from "@/lib/amounts";
 import {
   CHANGE_FAULTS, type ChangeContext, type ChangeDraft, type ChangeFaultId, applyChangeFault,
   brokenChangeRule, changeFaultUnavailable, changeFrom, delayText, describeChange, describeRule, expectChangeAnswer, formOf,
@@ -504,12 +504,15 @@ function ReviewStep(props: {
   );
 }
 
-/** The action of `draft` on network `networkId`, at twice the next base price (or 1), as Send prices a payment. */
+/**
+ * The action of `draft` on network `networkId`, at twice the next base price (or 1), as Send prices a
+ * payment, and at least at its priority, which the node refuses above the price.
+ */
 function actionOf(draft: ChangeDraft, networkId: number, nextBasePrice: string): ActionRequest {
   return {
     network: networkId,
     nonce: draft.nonce,
-    price: offeredPrice(nextBasePrice),
+    price: offeredPriceAtLeast(nextBasePrice, draft.priority),
     priority: draft.priority,
     signingMode: draft.signingMode,
     action: { kind: "changeConfig", proposedConfig: draft.proposedConfig, tripletIndex: draft.tripletIndex },
