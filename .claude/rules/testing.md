@@ -47,7 +47,7 @@ they apply.
   compare. Where this repo has two: a signature scheme of ours against the dependency's or the
   circuit's, and the in-memory `Storage` against the one on disk.
 - **Flows on the running system**: `crates/starknet-pq-devnet/tests` and the `verify` skill
-  (`.claude/skills/verify/SKILL.md`). A unit test can pass while the node is broken.
+  (`.agents/skills/verify/SKILL.md`). A unit test can pass while the node is broken.
 
 ## Flaky and slow tests
 
