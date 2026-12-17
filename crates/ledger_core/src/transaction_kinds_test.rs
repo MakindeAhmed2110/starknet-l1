@@ -658,6 +658,190 @@ fn test_the_undecodable_encodings_of_the_vectors_do_not_decode() {
     }
 }
 
+/// `docs/signed_transaction_vectors.json`: signed transactions as a node takes them, with keys
+/// and signatures from OpenSSL (`docs/signed_transaction_vectors.py`).
+const SIGNED_TRANSACTION_VECTORS: &str =
+    include_str!("../../../docs/signed_transaction_vectors.json");
+
+/// Every signed vector is what this crate signs from the vector's seeds, byte for byte, decodes
+/// to that transaction and verifies on the vector's network alone.
+#[test]
+fn test_signed_transactions_encode_and_verify_as_the_vectors_say() {
+    let vectors = signed_transaction_vectors();
+    let vectors = vectors["vectors"].as_array().expect("a list of vectors");
+    let names: Vec<&str> = vectors.iter().map(|vector| text(&vector["name"])).collect();
+    assert_eq!(
+        names,
+        [
+            "transfer_signed_by_its_sender",
+            "transfer_signed_by_three_owners_and_a_guardian",
+            "policy_change_signed_by_the_guardian_alone",
+            "alert_signed_by_a_watcher_on_network_2",
+        ]
+    );
+    let num_signatures: Vec<(usize, usize)> = vectors
+        .iter()
+        .map(|vector| {
+            let count = |role: &str| vector[role].as_array().expect("a list of signers").len();
+            (count("sender_signers"), count("guardian_signers"))
+        })
+        .collect();
+    assert_eq!(num_signatures, [(1, 0), (3, 1), (0, 1), (1, 0)]);
+    let every_scheme = SchemeSet::new(&SignatureScheme::ALL).expect("the schemes, once each");
+    for vector in vectors {
+        let name = text(&vector["name"]);
+        let network = NetworkId(integer(&vector["network"]));
+        let body = body_of_vector(&vector["body"]);
+        let tx_hash = TxHash(digest_of_hex(&vector["tx_hash"]));
+        let encoding = bytes_of_hex(&vector["encoding"]);
+        assert_eq!(body.action_hash(network), tx_hash, "{name}");
+        let transaction = Transaction {
+            body,
+            authorization: RoleLists::new(
+                authorizations_of_vector(&vector["sender_signers"], &tx_hash),
+                authorizations_of_vector(&vector["guardian_signers"], &tx_hash),
+            )
+            .expect("lists in the order of their keys"),
+        };
+        assert_eq!(transaction.encode(), encoding, "{name}");
+        assert_eq!(transaction.encoded_len(), encoding.len(), "{name}");
+        assert_eq!(
+            decode_exact::<Transaction>(&encoding),
+            Ok(transaction.clone()),
+            "{name}"
+        );
+        assert_eq!(
+            transaction.verify_stateless(network, every_scheme),
+            Ok(tx_hash),
+            "{name}"
+        );
+
+        // On another network the hash differs, so the first signature does not verify.
+        let first_position = if transaction.authorization.sender().is_empty() {
+            SignaturePosition::Guardian(0)
+        } else {
+            SignaturePosition::Sender(0)
+        };
+        let action = transaction.body.payload.action();
+        assert_eq!(
+            transaction.verify_stateless(NetworkId(network.0 + 1), every_scheme),
+            Err(TransactionError::Signatures {
+                action,
+                error: RoleListError::InvalidSignature(first_position),
+            }),
+            "{name}"
+        );
+
+        // The last signature ends the encoding, or precedes the count of an empty guardian
+        // list: with its last byte changed, the transaction still decodes and that signature
+        // does not verify.
+        let (last_position, signature_end) = match transaction.authorization.guardian().len() {
+            0 => (
+                SignaturePosition::Sender(transaction.authorization.sender().len() - 1),
+                encoding.len() - 1,
+            ),
+            num_guardian_signatures => (
+                SignaturePosition::Guardian(num_guardian_signatures - 1),
+                encoding.len(),
+            ),
+        };
+        let mut tampered_encoding = encoding;
+        tampered_encoding[signature_end - 1] ^= 1;
+        let tampered = decode_exact::<Transaction>(&tampered_encoding).expect("a transaction");
+        assert_eq!(
+            tampered.verify_stateless(network, every_scheme),
+            Err(TransactionError::Signatures {
+                action,
+                error: RoleListError::InvalidSignature(last_position),
+            }),
+            "{name}"
+        );
+    }
+}
+
+/// The sender of the vectors is the address of the first owner's key, as that of an account
+/// that never changed its policy, and each signer's key and address are its seed's.
+#[test]
+fn test_the_signers_of_the_vectors_have_the_keys_and_addresses_of_their_seeds() {
+    let vectors = signed_transaction_vectors();
+    let mut num_signers = 0;
+    for vector in vectors["vectors"].as_array().expect("a list of vectors") {
+        for role in ["sender_signers", "guardian_signers"] {
+            for signer in vector[role].as_array().expect("a list of signers") {
+                let signing_key = signing_key_of_vector(signer);
+                assert_eq!(signing_key.public_key(), &public_key_of_vector(signer));
+                assert_eq!(signing_key.address(), address_of_hex(&signer["address"]));
+                num_signers += 1;
+            }
+        }
+    }
+    assert_eq!(num_signers, 7);
+    let first = &vectors["vectors"][0];
+    assert_eq!(
+        address_of_hex(&first["body"]["sender"]),
+        address_of_hex(&first["sender_signers"][0]["address"])
+    );
+}
+
+/// None of the signed vectors' undecodable encodings decodes, each for the reason its name
+/// gives.
+#[test]
+fn test_the_undecodable_signed_encodings_of_the_vectors_do_not_decode() {
+    let unknown_tag = |type_name, tag| DecodeError::UnknownTag { type_name, tag };
+    let over_cap = |type_name, len, cap| DecodeError::LengthOverCap {
+        type_name,
+        len,
+        cap,
+    };
+    let unexpected_end = |needed, remaining| DecodeError::UnexpectedEnd { needed, remaining };
+    let invalid_list = |error| DecodeError::InvalidPolicySignatures {
+        action: PolicyAction::Transfer(TripletIndex::new(0).expect("an index under six")),
+        error,
+    };
+    let expected_errors = [
+        ("no_lists", unexpected_end(1, 0)),
+        ("no_guardian_list", unexpected_end(1, 0)),
+        ("trailing_byte", DecodeError::TrailingBytes { num_bytes: 1 }),
+        (
+            "thirteen_sender_signatures",
+            over_cap("RoleLists.sender", 13, 12),
+        ),
+        (
+            "seven_guardian_signatures",
+            over_cap("RoleLists.guardian", 7, 6),
+        ),
+        ("unknown_scheme_0", unknown_tag("SignatureScheme", 0)),
+        ("unknown_scheme_5", unknown_tag("SignatureScheme", 5)),
+        ("signature_cut_short", unexpected_end(1, 0)),
+        (
+            "sender_keys_out_of_order",
+            invalid_list(RoleListError::InvalidOrder(SignaturePosition::Sender(1))),
+        ),
+        (
+            "guardian_key_twice",
+            invalid_list(RoleListError::DuplicateSigner(SignaturePosition::Guardian(
+                1,
+            ))),
+        ),
+    ];
+    let vectors = signed_transaction_vectors();
+    let undecodable = vectors["undecodable"].as_array().expect("a list");
+    assert_eq!(
+        undecodable
+            .iter()
+            .map(|entry| text(&entry["name"]))
+            .collect::<Vec<_>>(),
+        expected_errors.each_ref().map(|(name, _)| *name)
+    );
+    for (entry, (name, expected_error)) in undecodable.iter().zip(expected_errors) {
+        assert_eq!(
+            decode_exact::<Transaction>(&bytes_of_hex(&entry["encoding"])),
+            Err(expected_error),
+            "{name}"
+        );
+    }
+}
+
 fn body(payload: Action) -> ActionBody {
     ActionBody {
         version: TransactionVersion::V1,
@@ -676,6 +860,11 @@ fn list<T, const MAX: u16>(items: Vec<T>) -> BoundedVec<T, MAX> {
 
 fn transaction_vectors() -> Value {
     serde_json::from_str(TRANSACTION_VECTORS).expect("docs/transaction_vectors.json is JSON")
+}
+
+fn signed_transaction_vectors() -> Value {
+    serde_json::from_str(SIGNED_TRANSACTION_VECTORS)
+        .expect("docs/signed_transaction_vectors.json is JSON")
 }
 
 fn text(value: &Value) -> &str {
@@ -775,6 +964,27 @@ fn public_key_of_vector(slot: &Value) -> PublicKey {
         other => panic!("a scheme named {other}"),
     };
     PublicKey::new(scheme, &bytes_of_hex(&slot["public_key"])).expect("a key of the scheme")
+}
+
+/// The signing key a vector writes as its scheme's name and its seed.
+fn signing_key_of_vector(signer: &Value) -> SigningKey {
+    SigningKey::from_seed(
+        public_key_of_vector(signer).scheme(),
+        &bytes_of_hex(&signer["seed"]),
+    )
+    .expect("a seed of the scheme")
+}
+
+/// The authorizations of `tx_hash` by the signers a vector lists, in its order.
+fn authorizations_of_vector<const MAX: u16>(
+    signers: &Value,
+    tx_hash: &TxHash,
+) -> BoundedVec<Authorization, MAX> {
+    list_of_vector(signers, |signer| {
+        signing_key_of_vector(signer)
+            .authorize_tx(tx_hash)
+            .expect("a signature")
+    })
 }
 
 /// The logical key a vector writes as the list of its slots.

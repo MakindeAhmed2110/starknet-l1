@@ -6,6 +6,7 @@ Dockerfile starknet-pq-devnet
 prover/Dockerfile starknet-pq-devnet
 crates/starknet-pq-proof-verifier/tests/vectors/ prover
 docs/transaction_vectors.json ledger_core
+docs/signed_transaction_vectors.json ledger_core
 
 # Rust files that build paths to read. A file that names `CARGO_MANIFEST_DIR` or has a string
 # starting with `../` must be listed here (`test_selection.py check-inputs` fails otherwise), and

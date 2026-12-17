@@ -23,7 +23,7 @@ zeroize.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
-# Reads `docs/transaction_vectors.json`.
+# Reads `docs/transaction_vectors.json` and `docs/signed_transaction_vectors.json`.
 serde_json = { version = "1.0.140", default-features = false, features = ["std"] }
 sha3.workspace = true
 

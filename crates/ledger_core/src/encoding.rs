@@ -17,8 +17,9 @@
 //! These rules, with the field order and caps documented on each type and the hash tags and
 //! preimage documented on `tx_hash`, are the spec of record for the wire
 //! format and the hashes. No external spec exists yet; another implementation, such as the
-//! circuit side, must match this one. For the body of a transaction it has vectors to match:
-//! `docs/transaction_vectors.json`, which this crate's tests hold it to.
+//! circuit side, must match this one. It has vectors to match, which this crate's tests hold it
+//! to: `docs/transaction_vectors.json` for the body of a transaction, and
+//! `docs/signed_transaction_vectors.json` for a transaction with its signatures.
 
 use core::fmt;
 
