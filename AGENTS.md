@@ -16,9 +16,12 @@ fresh one: Starky's of a commit with no new changes, and Bugbot's of a commit th
 since its last review, as after a rebase.
 
 Bugbot takes its instructions from `.cursor/BUGBOT.md`. Starky takes its from this file and
-from the `reliability-review` skill (`.claude/skills/reliability-review/SKILL.md`), and reads
-both at the base of the PR under review, so a change to them takes effect for the PRs after
+from the `reliability-review` and `simplicity-review` skills (`.claude/skills/`), and reads
+them at the base of the PR under review, so a change to them takes effect for the PRs after
 it. Both reviewers are pointed at `docs/agents/RELIABILITY_CHECKLIST.md`.
+`.github/review-guidance.txt` lists the files a review must apply: Starky reviews nothing, and
+its check fails, when one of them is not a regular file at the PR's base or head. A PR that
+moves one updates the list.
 
 ## Golden rules
 
@@ -88,7 +91,8 @@ it. Both reviewers are pointed at `docs/agents/RELIABILITY_CHECKLIST.md`.
 - Preserve behavior during refactoring. Explain any intended behavior change in the PR.
 - Before opening or updating a PR, review the full proposed diff using both
   `.claude/skills/simplicity-review/SKILL.md` and `.claude/skills/reliability-review/SKILL.md`.
-  Address applicable findings before pushing. Simplicity suggestions are advisory.
+  Address applicable findings before pushing. In this self-review a simplicity suggestion is
+  the author's to weigh; one Starky raises on the PR blocks merge like its other findings.
 
 ## Verification
 
@@ -164,5 +168,5 @@ unpushed work is CI-verified.
 | `rust-toolchain.toml` | Pinned toolchain; CI installs from it. |
 | `deny.toml` | Supply-chain policy (advisories, licenses, sources). |
 | `.claude/rules/` | Testing and code-style rules. |
-| `.claude/skills/` | `verify`: how to smoke-test a change on a running network (`scripts/verify-devnet.sh`). `simplicity-review`: author review for unnecessary complexity. `reliability-review`: what a reviewer, person or bot, checks on a change to this repository. |
+| `.claude/skills/` | `verify`: how to smoke-test a change on a running network (`scripts/verify-devnet.sh`). `simplicity-review`: what an author, and a reviewer of a PR, checks for unnecessary complexity. `reliability-review`: what a reviewer, person or bot, checks on a change to this repository. |
 | `.cursor/BUGBOT.md` | What the review bot prioritises. |

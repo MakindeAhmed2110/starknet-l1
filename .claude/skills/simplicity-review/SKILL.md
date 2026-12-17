@@ -1,6 +1,6 @@
 ---
 name: simplicity-review
-description: Review a Starknet L1 change for unnecessary complexity, work and public API surface. Use for author self-review before pushing a PR or when asked to simplify a diff, branch, PR, file or directory.
+description: Review a Starknet L1 change for unnecessary complexity, work and public API surface. Use for author self-review before pushing a PR, when reviewing a PR, or when asked to simplify a diff, branch, PR, file or directory.
 ---
 
 # Simplicity review
@@ -49,4 +49,7 @@ where its remaining responsibility belongs. When the simpler form changes what a
 report both forms, the simpler first, with what each costs. Say when there are no worthwhile
 simplifications.
 
-These suggestions are advisory. Report actual defects separately under `reliability-review`.
+An author weighs these suggestions in a self-review. In a review bot's review of a PR each is
+a finding like any other and blocks merge until its thread is resolved, so report only a
+simplification worth holding the PR for. Report actual defects separately under
+`reliability-review`.
